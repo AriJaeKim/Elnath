@@ -106,7 +106,7 @@ impl Simulation {
         let mut slots = HashMap::new();
         let mut residents = Vec::new();
         for building in &settlement.buildings {
-            let profile = building.resident.clone();
+            let profile = building.resident.npc.clone();
             if slots.insert(profile.id, residents.len()).is_some() {
                 return Err("Duplicate resident");
             }

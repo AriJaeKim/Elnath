@@ -1,0 +1,109 @@
+# Elnath Backlog & Reference Tracker
+
+Owned and prioritized in this repository, using Orbis (`proj-anime-mmo`) as the main entry point of work and engineering discipline. All external references follow [SPEC.md](../SPEC.md) license boundaries (permissive `MIT` / `Apache-2.0` / `CC0` for shipped code and assets; copyleft or non-commercial projects are study/R&D-only).
+
+## Core Pillars
+1. **Continuously Growing Procedural 3D World:** Everything—terrain, biomes, settlements, structures, foliage, wildlife, and routes—is procedurally generated in a continuous 3D anime cel-shaded world (`Bevy` / `wgpu`).
+2. **Living, Breathing AI People:** No authored main storyline required; every NPC has an individual personality, personal background, persistent memory, and motivating reason to live and act in the world.
+3. **Comprehensive OSS Reuse:** Adopt proven permissive open-source crates, pipelines, and game-feel/game-design references across every layer (worldgen, 3D geometry/foliage, VRM/rigging/cel-shading, physics/feel, NPC life-sim, networking, audio, headless QA) rather than hand-rolling solved problems.
+4. **Foundations First:** Lock the real OSS-backed architecture for mechanics, graphics, performance, and scalability from day 1 so every slice compounds toward the full game.
+
+---
+
+## Active Milestone: M0 — Playable Valley Vertical Slice
+
+- [ ] **3D Desktop Client (`feat/valley-desktop`)** *(in progress)*
+  - Native Rust Bevy `0.20.1` client (`--features desktop --bin valley`) reusing the authoritative `Game` / `Journal` in `src/`.
+  - Stylized 3D valley, readable controls, visible character & repair state, HUD, route guidance, bidirectional save compatibility with terminal client, and offscreen/hidden smoke test + screenshots.
+- [ ] **CI & Security Hygiene (Commit-1 Baseline)**
+  - Add `google/osv-scanner` (`Cargo.lock` vulnerability scanning), `ossf/scorecard`, and `CodeQL` to GitHub Actions CI.
+  - Keep `cargo fmt --check`, `cargo clippy`, `cargo test`, and architecture map check (`tools/generate_architecture_map.py --check`) green on every PR.
+- [ ] **Deterministic Replay & Race Verification (`Stateright` + `Proptest`)**
+  - Model two-actor crate pickup, crash-after-commit/before-reply, and retry idempotency.
+  - Export shortest failing action sequences as deterministic replay tests.
+  - Verify identical canonical digests across repeated runs and snapshot/restore.
+
+---
+
+## Planning Gate (M0 → M3)
+
+Each area requires a supported path or bounded experiment with pass/fail evidence and an explicit fallback:
+
+| Area | Gate Requirement |
+|---|---|
+| **Build & Replay** | Pinned CPU-only Rust dependency set, CI target, one-seed completion, snapshot/restore, and repeated canonical digest test. |
+| **Persistence** | Enforce uniqueness on `(actor, operation_id)` and consumed crate; commit credit, NPC memory, and bridge state atomically; verify crash-after-commit retry returns the same receipt. |
+| **Networking** | Two-client reconnect test on `Lightyear 0.31.0` + `bevy_replicon 0.45.11`, clear authority boundary (no client-predicted repair/rewards), tick time & bandwidth instrumentation. |
+| **Content & NPCs** | Typed Content IR validation, reachability checks, versioning tests, offline replay of recorded NPC decisions, and authored fallback behavior. |
+| **Client, XR & Licenses** | Desktop vertical slice verified; isolated XR experiment (`bevy_mod_openxr` currently targets Bevy 0.19 / wgpu 29, so isolate behind serialized intents/poses); full license/asset provenance audit. |
+
+---
+
+## Next Milestones
+
+### M1 — Stylized Anime Presence, Character Pipeline & Headless QA
+- [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**
+  - Render an original VRM 1.0 avatar with MToon shading, dedicated outline pass (`bevy_mod_outline 0.14.0`), spring bones, and look-at.
+  - Validate exported props with Khronos `glTF-Validator`.
+- [ ] **Flesh, muscle and cloth deformation ([NeDO](https://github.com/zhojyu/nedo))**
+  - After the first skinned rig, compare ordinary skinning with soft-tissue contact at the palm and forearm during crate pickup, carrying and release. Test sleeve contact separately.
+  - Check the upstream revision, weights and redistribution terms before a trial. Measure penetration, recovery after release, frame time and GPU memory on the same poses. Reject unstable motion or a changed replay digest. Keep ordinary skinning available.
+  - Track Rust, WGSL and WebGPU implementations. See the [systems list](SYSTEMS.md#soft-tissue-and-cloth).
+- [ ] **Headless CLI Visual/Audio QA Harness (Argus Layer)**
+  - Deterministic fixed-seed input replay, windowless CLI screenshot/video/audio capture, and structured agent introspection (inspired by `Baylel-Games/susuki` and `CoplayDev/unity-mcp` inspection contracts: paginated hierarchy, filtered logs, async playtest job + state hash).
+- [ ] **Physics & Motion (`bevy_rapier3d 0.37.0`)**
+  - 3D movement, collision, and hitboxes under a single physics owner.
+  - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.
+- [ ] **Localization & Dialogue (`Fluent Rust` trial)**
+  - Resolve validated dialogue keys and typed counts in the client; keep rendered prose out of quest conditions.
+
+### M2 — Authoritative Multiplayer & Durable World
+- [ ] **One-Zone Multiplayer (`Lightyear 0.31.0` + `bevy_replicon 0.45.11`)**
+  - Movement prediction, remote interpolation, AOI cells, and reconnect convergence on authoritative inventory and bridge state.
+- [ ] **PostgreSQL 18.7 Transactional Persistence**
+  - Single-transaction commits for crate, bridge, receipt, and NPC memories; study `Formance Ledger` posting/reversal patterns for economy invariants.
+
+### M3 — Procedural World, Persistent NPCs & Economy
+- [ ] **Seeded World Generation & Open-World LOD**
+  - Seeded heightfield, authored constraints, offline nav bake, typed JSON Content IR, and octahedral impostors for distant forests/foliage.
+- [ ] **Persistent NPCs & Local Model Integration**
+  - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).
+- [ ] **Economy Simulation & Invariant Stress-Testing**
+  - Interactive 30/90/365-day faucet/sink and inflation curve simulation using `marimo` + `plotly` before locking economy invariants.
+
+---
+
+## Curated OSS & Technique Watchlist
+
+### Core Stack & Engines
+- `bevyengine/bevy` (`v0.20.1`, MIT/Apache-2.0) — Primary client & headless ECS engine.
+- `not-elm/bevy_vrm1` (`v0.11.1`, MIT/Apache-2.0) — VRM 1.0, VRMA, MToon, outline pass, spring bones.
+- `cBournhonesque/lightyear` (`v0.31.0`, MIT/Apache-2.0) — UDP netcode, prediction, reconciliation, AOI.
+- `ponkoengine/ponko` (`v0.2.0`, MIT/Apache-2.0) — Watchlist newcomer for headless stepping & fast ECS benchmarks.
+- `FyroxEngine/Fyrox` (`v1.0.0`, MIT) — Study reference for Rust animation state machines and scene editor workflows.
+- `RSamaium/RPG-JS` (MIT, TypeScript 2D) — Architecture reference for "one codebase, two modes" (in-process solo/offline vs. dedicated authoritative MMO server), decoupled server/client/plugin modularity, and zone-as-room event scripting.
+
+### QA, Tooling & Workflow
+- `gamedev-skills/awesome-gamedev-agent-skills` (Apache-2.0) — `bevy-ecs` (0.20 headless `MinimalPlugins`) and `shader-programming` (outlines/Fresnel/dissolve) patterns.
+- `Baylel-Games/susuki` (MIT) — Rust/`wgpu` windowless CLI screenshot/video/audio QA harness reference.
+- `CoplayDev/unity-mcp` (MIT) — Study-only MCP inspection contracts (depth-limited hierarchy, filtered console, async playtest + state hash).
+- `google/osv-scanner` (Apache-2.0) + `ossf/scorecard` / `CodeQL` — Automated CI dependency & SAST scanning.
+- **Gray-box-first discipline** — Build and verify mechanics on gray-boxes before swapping in 3D assets; perfect one vertical-slice zone before scaling procedural generation.
+
+### 3D Assets, Characters & Rendering
+- `Sandflow-ai/sand3d` (Apache-2.0) — Procedural foliage/props 3D-as-code reference *(keep Dust 9B weights strictly offline R&D-only due to `CC-BY-NC-4.0`)*.
+- `azakhary/humanoit` (MIT) — Reference for character sculpting, NeDO cloth/soft-tissue sim, voice-to-face, and MCP authoring.
+- `EL4CTEO/blender-skills` (MIT) — Offline artist QA scripts (cel bands/inverted hulls, joint stress poses, ARKit/viseme/gaze shapekeys).
+- `donk569/local-3d-character-pipeline` (MIT) — Offline Blender auto-rigging & foot-grounding QA scripts *(swap non-commercial Stage 1–2 generators before asset production)*.
+- `maxliebscher/animaJS` (MIT) — Procedural wildlife gait-curve reference (263 animated animals with filmed foot-contact markers).
+- `asugan/aseprite-mcp-rust` (MIT) — Pixel-art / 2D UI icon & item authoring tool.
+- `fanhhh1103/nano-banana-3-live2d-rig` (MIT) — 2D portrait rigging/extraction reference.
+- **Rendering techniques:** Octahedral impostors for distant forests; layered indie lighting/color-palette specs; real-time tiny neural post-process stylization (`wgpu` compute).
+
+### NPCs, Voice, Economy & Compliance
+- `nokeepai/Qwen4-35B-A3B-Unbound-GGUF` (Apache-2.0) — Candidate local model for creative NPC dialogue/RP prototyping.
+- `unslothai/unsloth` (Apache-2.0) — Direct packed-GGUF LoRA training for typed Content IR & lore style.
+- `fishaudio/realtime1-mini-thinker` — Full-duplex interruptible voice NPC candidate *(verify commercial license terms before shipping)*.
+- `marimo-team/marimo` + `plotly/plotly.py` (Apache-2.0/MIT) — Reactive Python notebooks for MMO economy faucet/sink simulation.
+- `hypercho.com` — Interactive Game Dev Dictionary for visual vocabulary & tuning baselines.
+- **Pre-launch compliance checklist:** Self-hosted fonts, zero unconsented session-replay trackers, COPPA age gate, and DMCA designated agent registration before hosting UGC.

@@ -29,40 +29,56 @@ fn population(count: usize) -> WorldBundle {
                 base,
                 kind: BuildingKind::Cottage,
                 size_mm: [1_000; 3],
-                resident: Npc {
-                    id: NpcId::Resident(lot),
-                    personality: [
-                        Personality::Patient,
-                        Personality::Sociable,
-                        Personality::Curious,
-                        Personality::Cautious,
-                    ][i % 4],
-                    background: [
-                        Background::HillFarmer,
-                        Background::RiverPotter,
-                        Background::TravellingSmith,
-                    ][i % 3],
-                    motivation: [
-                        Motivation::TeachAnApprentice,
-                        Motivation::FeedNeighbours,
-                        Motivation::KeepCrossingSafe,
-                    ][i / 3 % 3],
-                    memories: vec![Memory::Settled(lot)],
+                layers: Vec::new(),
+                resident: elnath_core::Resident {
+                    npc: Npc {
+                        id: NpcId::Resident(lot),
+                        personality: [
+                            Personality::Patient,
+                            Personality::Sociable,
+                            Personality::Curious,
+                            Personality::Cautious,
+                        ][i % 4],
+                        background: [
+                            Background::HillFarmer,
+                            Background::RiverPotter,
+                            Background::TravellingSmith,
+                        ][i % 3],
+                        motivation: [
+                            Motivation::TeachAnApprentice,
+                            Motivation::FeedNeighbours,
+                            Motivation::KeepCrossingSafe,
+                        ][i / 3 % 3],
+                        memories: vec![Memory::Settled(lot)],
+                    },
+                    name: format!("Resident {i}"),
+                    secondary_trait: Personality::Patient,
+                    history: "Valley resident".to_string(),
+                    daily_drive: "Keep the settlement thriving".to_string(),
+                    home: lot,
+                    workplace: lot,
                 },
             }
         })
         .collect();
     WorldBundle::new(Region {
-        schema: 1,
-        generator: 1,
+        schema: 2,
+        generator: 2,
         id,
         side: 33,
         spacing_mm: 2_000,
+        water_mm: vec![None; 33 * 33],
         heights_mm: (0..33 * 33)
             .map(|i| ((i % 33) - 16_i32).abs() * 100)
             .collect(),
         biome_weights: vec![[255, 0, 0, 0]; 33 * 33],
-        settlement: Settlement { centre, buildings },
+        scatter: Vec::new(),
+        settlement: Settlement {
+            centre,
+            plaza: None,
+            roads: Vec::new(),
+            buildings,
+        },
     })
     .unwrap()
 }

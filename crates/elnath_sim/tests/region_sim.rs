@@ -13,26 +13,39 @@ fn valley() -> WorldBundle {
     };
     let centre = PositionMm([4_000, 0, 4_000]);
     WorldBundle::new(Region {
-        schema: 1,
-        generator: 1,
+        schema: 2,
+        generator: 2,
         id,
         side: 3,
         spacing_mm: 4_000,
+        water_mm: vec![None; 9],
         heights_mm: vec![0, 400, 800, 0, 400, 800, 0, 400, 800],
         biome_weights: vec![[255, 0, 0, 0]; 9],
+        scatter: Vec::new(),
         settlement: Settlement {
             centre,
+            plaza: None,
+            roads: Vec::new(),
             buildings: vec![Building {
                 id: lot,
                 base: centre,
                 kind: BuildingKind::Cottage,
                 size_mm: [1_000; 3],
-                resident: Npc {
-                    id: NpcId::Potter,
-                    personality: Personality::Curious,
-                    background: Background::TravellingSmith,
-                    motivation: Motivation::KeepCrossingSafe,
-                    memories: vec![Memory::Settled(lot)],
+                layers: Vec::new(),
+                resident: elnath_core::Resident {
+                    npc: Npc {
+                        id: NpcId::Potter,
+                        personality: Personality::Curious,
+                        background: Background::TravellingSmith,
+                        motivation: Motivation::KeepCrossingSafe,
+                        memories: vec![Memory::Settled(lot)],
+                    },
+                    name: "Potter".to_string(),
+                    secondary_trait: Personality::Patient,
+                    history: "Valley potter".to_string(),
+                    daily_drive: "Keep the crossing safe".to_string(),
+                    home: lot,
+                    workplace: lot,
                 },
             }],
         },
@@ -117,7 +130,7 @@ fn checkpoint_preserves_motion_goals_and_distinct_relationships() {
 fn preferences_trade_and_purpose_each_change_the_choice() {
     let choice = |personality, background, motivation| {
         let mut region = valley().region;
-        let npc = &mut region.settlement.buildings[0].resident;
+        let npc = &mut region.settlement.buildings[0].resident.npc;
         npc.personality = personality;
         npc.background = background;
         npc.motivation = motivation;
