@@ -1,8 +1,10 @@
 //! One authoritative zone over Lightyear netcode. The server owns the only
-//! `Simulation` and steps it at 60 Hz. Clients submit `RegionIntent`s and read
+//! `Atlas` and steps it at 60 Hz. Clients submit `RegionIntent`s and read
 //! back replicated poses, filtered by area-of-interest cell.
 mod client;
+mod persistence;
 mod server;
+pub use persistence::{enable_saves, load_atlas};
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
 pub use server::{Frames, ZoneServer, replay, server};
@@ -21,7 +23,7 @@ pub use lightyear::prelude::{Authentication, PeerId};
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
 /// Netcode rejects peers built against another wire format.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0002;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0003;
 /// Public fixture for local development only. Never use for public servers.
 pub const LOOPBACK_KEY: Key = [0; 32];
 /// Side of one area-of-interest cell.
@@ -53,9 +55,9 @@ pub enum Who {
     Resident(u16),
 }
 
-/// Authoritative position after the stamped tick.
+/// Local position and region after the stamped tick.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pose(pub PositionMm);
+pub struct Pose(pub PositionMm, pub elnath_sim::RegionCoord);
 
 /// The server's tick and the BLAKE3 digest of its whole simulation after that tick.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

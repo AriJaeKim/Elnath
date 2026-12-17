@@ -5,7 +5,7 @@ mod common;
 
 use RegionIntent::*;
 use bevy_app::App;
-use common::{KEY, hamlet, manual, token};
+use common::{HOME, KEY, hamlet, manual, token};
 use elnath_net::*;
 use elnath_sim::*;
 
@@ -117,7 +117,7 @@ impl Net {
 
     /// Hold a task intent for exactly as long as the task takes.
     fn work(&mut self, who: usize, intent: RegionIntent, task: Task) {
-        let ticks = self.zone().sim().task_ticks(who, task).unwrap();
+        let ticks = self.zone().sim(who).unwrap().task_ticks(who, task).unwrap();
         self.run(who, intent, ticks);
     }
 
@@ -154,9 +154,10 @@ fn kinds(owner: &OwnerState) -> Vec<ItemKind> {
 
 #[test]
 fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
-    let bundle = hamlet();
-    let ren = bundle.region.settlement.buildings[0].resident.id;
-    let sim = Simulation::new(&bundle, 2).unwrap();
+    let ren = common::source(HOME).unwrap().region.settlement.buildings[0]
+        .resident
+        .id;
+    let sim = hamlet(2);
     let mut net = Net {
         server: manual(server(sim, KEY, None)),
         clients: [manual(client()), manual(client())],
@@ -247,7 +248,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     assert!((x - REED_BED[0]).abs() <= 40 && (z - REED_BED[1]).abs() <= 40);
 
     // The returned client catches the potter and gives the pot away.
-    let resident = net.zone().sim().slot(ren).unwrap();
+    let resident = net.zone().sim(0).unwrap().slot(ren).unwrap();
     for _ in 0..200 {
         let [px, _, pz] = net.me(0);
         let [x, _, z] = net.view(0).poses[&Who::Resident(resident as u16)].0;
@@ -263,7 +264,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     let owner = net.owner(0).unwrap();
     assert_eq!(owner.rejected, None);
     assert!(owner.inventory.items().is_empty());
-    let routine = &net.zone().sim().residents()[resident].routine;
+    let routine = &net.zone().sim(0).unwrap().residents()[resident].routine;
     assert_eq!(routine.people[&0].gifts, 1);
     assert!(!routine.people.contains_key(&1));
 
@@ -280,12 +281,12 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     let zone = net.zone();
     assert_eq!(zone.fault(), None);
     let stamp = ZoneStamp {
-        tick: zone.sim().tick(),
-        digest: zone.sim().digest().unwrap(),
+        tick: zone.atlas().tick(),
+        digest: zone.atlas().digest().unwrap(),
     };
     assert_eq!(a.stamp.as_ref(), Some(&stamp));
     assert_eq!(b.stamp.as_ref(), Some(&stamp));
-    let replayed = replay(&bundle, 2, zone.frames()).unwrap();
+    let replayed = replay(hamlet(2), zone.frames()).unwrap();
     assert_eq!(replayed.tick(), stamp.tick);
     assert_eq!(replayed.digest().unwrap(), stamp.digest);
     assert_eq!(a.poses, zone.visible_to(0));
@@ -295,12 +296,70 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     assert_eq!(a.digest().unwrap(), b.digest().unwrap());
     for (who, at) in &a.poses {
         let truth = match *who {
-            Who::Actor(slot) => zone.sim().actor(slot as usize).unwrap(),
-            Who::Resident(slot) => zone.sim().residents()[slot as usize].position(),
+            Who::Actor(slot) => zone.sim(0).unwrap().actor(slot as usize).unwrap(),
+            Who::Resident(slot) => zone.sim(0).unwrap().residents()[slot as usize].position(),
         };
         assert_eq!(*at, truth, "{who:?}");
     }
     // The reconnect left no stale copies behind.
     assert_eq!(net.bodies(0), 4);
     assert_eq!(net.bodies(1), 4);
+
+    // Equal local cells across a border must not share a room, even with
+    // identical resident indices. Inspect raw replicas as well as ZoneView.
+    let south = RegionId { z: 1, ..HOME };
+    for who in [0, 1] {
+        net.walk(who, &[[14_950, 16_500], FAR_SOUTH]);
+    }
+    net.run(1, Move([0, 0, 75]), 416);
+    let [a, b] = net.settled();
+    assert_eq!(a.owner.unwrap().region, Some(HOME));
+    assert_eq!(b.owner.unwrap().region, Some(south));
+    assert_eq!(cell(PositionMm(net.me(0))), cell(PositionMm(net.me(1))));
+    for (slot, poses) in [a.poses, b.poses].iter().enumerate() {
+        assert_eq!(*poses, net.zone().visible_to(slot));
+        assert_eq!(poses.len(), net.bodies(slot));
+        assert!(!poses.contains_key(&Who::Actor((1 - slot) as u16)));
+    }
+    net.run(0, Move([0, 0, 75]), 416);
+    let stopped = net.zone().atlas().region([0, 0]).unwrap().tick();
+    net.pump(2 * TICKS_PER_SECOND as usize);
+    assert_eq!(
+        net.zone().atlas().status([0, 0]),
+        Some(RegionStatus::Dormant { since: stopped })
+    );
+    let saved = net.zone().atlas().save().unwrap();
+    let restored = Atlas::restore(common::source, &saved).unwrap();
+    assert_eq!(restored.save().unwrap(), saved);
+    assert!(restored.region([0, 0]).is_none());
+    net.run(0, Move([0, 0, -75]), 416);
+    let [a, b] = net.settled();
+    let zone = net.zone();
+    assert_eq!(a.owner.unwrap().region, Some(HOME));
+    assert_eq!(b.owner.unwrap().region, Some(south));
+    assert_eq!(a.poses, zone.visible_to(0));
+    assert_eq!(b.poses, zone.visible_to(1));
+    assert_eq!(zone.sim(0).unwrap().tick(), zone.atlas().tick());
+    assert_eq!(
+        zone.sim(0).unwrap().residents()[resident].routine.people[&0].gifts,
+        1
+    );
+    assert_eq!(
+        replay(hamlet(2), zone.frames()).unwrap().save().unwrap(),
+        zone.atlas().save().unwrap()
+    );
+    // Compare a return from the stored delta with the still-loaded world.
+    let mut skip = restored.tick();
+    let remaining = zone
+        .frames()
+        .iter()
+        .filter_map(|(ticks, intents)| {
+            let used = skip.min(u64::from(*ticks));
+            skip -= used;
+            let left = *ticks - used as u32;
+            (left > 0).then(|| (left, intents.clone()))
+        })
+        .collect();
+    let resumed = replay(restored, &remaining).unwrap();
+    assert_eq!(resumed.save().unwrap(), zone.atlas().save().unwrap());
 }

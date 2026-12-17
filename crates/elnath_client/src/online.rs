@@ -130,8 +130,11 @@ pub fn join(app: &mut App, addr: SocketAddrV4) -> Result<(), String> {
 pub fn register(app: &mut App) {
     // Flush arrivals and departures before VRMA queues bone initialization
     // in Update. A deferred despawn in the same schedule can invalidate it.
-    app.add_systems(PreUpdate, (receive.before(sample), sync_avatars).chain())
-        .add_systems(Update, send);
+    app.add_systems(
+        PreUpdate,
+        (receive.before(sample), crate::stream, sync_avatars).chain(),
+    )
+    .add_systems(Update, send);
 }
 
 fn receive(
@@ -228,6 +231,26 @@ impl Cast {
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Dressing<'w> {
+    cast: Res<'w, Cast>,
+    wardrobe: Res<'w, Wardrobe>,
+    assets: Option<Res<'w, AssetServer>>,
+}
+
+impl Dressing<'_> {
+    pub fn dress(&self, commands: &mut Commands, entity: Entity, style: usize) {
+        self.wardrobe.dress(
+            commands,
+            entity,
+            self.cast.gaze,
+            Some(style),
+            self.assets.as_deref(),
+            &self.cast.avatars,
+        );
+    }
+}
+
 fn place(transform: &mut Transform, position: PositionMm) {
     let feet = Motion::feet(position);
     let travel = feet - transform.translation;
@@ -243,9 +266,7 @@ pub(crate) fn sync_avatars(
     mut player: Single<&mut Transform, With<Player>>,
     mut others: Query<(Entity, &Who, &mut Transform), Without<Player>>,
     valley: Res<Valley>,
-    cast: Res<Cast>,
-    wardrobe: Res<Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    dressing: Dressing,
 ) {
     place(&mut player, snapshot.me);
     let mut pending = snapshot.poses.clone();
@@ -271,6 +292,7 @@ pub(crate) fn sync_avatars(
             }
         };
         let mut actor = commands.spawn((
+            crate::RegionVisual,
             who,
             Name::new(name),
             Visibility::default(),
@@ -282,13 +304,6 @@ pub(crate) fn sync_avatars(
             });
         }
         let entity = actor.id();
-        wardrobe.dress(
-            &mut commands,
-            entity,
-            cast.gaze,
-            Some(style),
-            assets.as_deref(),
-            &cast.avatars,
-        );
+        dressing.dress(&mut commands, entity, style);
     }
 }

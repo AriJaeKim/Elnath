@@ -2,7 +2,7 @@
 use crate::{Chase, Resident, Valley, follow, hud, scenery};
 use bevy::{input::InputSystems, prelude::*};
 use elnath_core::{Inventory, ItemKind};
-use elnath_sim::{MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND};
+use elnath_sim::{Atlas, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND};
 
 pub struct RegionPlugin;
 
@@ -17,40 +17,64 @@ impl Plugin for RegionPlugin {
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
         } else {
-            app.add_systems(FixedUpdate, advance)
+            app.add_systems(FixedUpdate, (advance, crate::stream).chain())
                 .add_systems(Update, interpolate.before(follow));
         }
     }
 }
 
-// In-memory journal for one region session. A change applies until the next
+// In-memory journal for a solo session. A change applies until the next
 // entry. Neither the camera nor wall time is needed to replay these ticks.
 #[derive(Resource)]
 pub struct RegionJournal {
-    pub sim: Simulation,
+    atlas: Atlas,
     changes: Vec<(u64, RegionIntent)>,
 }
 
+impl AsRef<Atlas> for RegionJournal {
+    fn as_ref(&self) -> &Atlas {
+        &self.atlas
+    }
+}
+
 impl RegionJournal {
-    pub fn new(sim: Simulation) -> Self {
+    pub fn sim(&self) -> &Simulation {
+        self.atlas
+            .region(self.atlas.whereabouts(0).unwrap().0)
+            .unwrap()
+    }
+
+    pub fn region(&self) -> elnath_core::RegionId {
+        let ([x, z], _) = self.atlas.whereabouts(0).unwrap();
+        elnath_core::RegionId {
+            seed: self.atlas.seed(),
+            x,
+            z,
+        }
+    }
+
+    pub fn new(atlas: Atlas) -> Self {
         Self {
-            sim,
+            atlas,
             changes: Vec::new(),
         }
     }
 
-    fn submit(&mut self, intent: RegionIntent) -> Result<(), &'static str> {
-        let tick = self.sim.tick();
-        self.sim.step(&[intent])?;
+    fn submit(
+        &mut self,
+        intent: RegionIntent,
+    ) -> Result<Option<elnath_sim::Crossing>, &'static str> {
+        let tick = self.atlas.tick();
+        let crossing = self.atlas.step(&[intent])?.pop();
         if self.changes.last().map(|&(_, action)| action) != Some(intent) {
             self.changes.push((tick, intent));
         }
-        Ok(())
+        Ok(crossing)
     }
 
     pub fn nearest(&self) -> Option<(&elnath_sim::Resident, i64)> {
-        let player = self.sim.actor(0).unwrap();
-        self.sim
+        let player = self.sim().actor(0).unwrap();
+        self.sim()
             .residents()
             .iter()
             .map(|resident| {
@@ -227,8 +251,8 @@ fn advance(
     mut actors: Query<(&mut Motion, Option<&Resident>)>,
 ) {
     let input = InputState {
-        at: journal.sim.actor(0).unwrap(),
-        pack: journal.sim.inventory(0).unwrap(),
+        at: journal.sim().actor(0).unwrap(),
+        pack: journal.sim().inventory(0).unwrap(),
         nearby: journal
             .nearest()
             .filter(|&(_, d)| d <= REACH_SQ_MM)
@@ -236,10 +260,14 @@ fn advance(
     };
     let result = controls.intent(input, &valley).and_then(|intent| {
         let gift = match intent {
-            RegionIntent::Gift(_, slot) => Some(journal.sim.inventory(0).unwrap().items()[slot]),
+            RegionIntent::Gift(_, slot) => Some(journal.sim().inventory(0).unwrap().items()[slot]),
             _ => None,
         };
-        journal.submit(intent)?;
+        if let Some(crossing) = journal.submit(intent)?
+            && let Err(reason) = crossing.outcome
+        {
+            feedback.show(journal.atlas.tick(), reason);
+        }
         Ok((intent, gift))
     });
     match result {
@@ -248,27 +276,36 @@ fn advance(
             journal
                 .submit(RegionIntent::Move([0; 3]))
                 .expect("valid idle tick");
-            feedback.show(journal.sim.tick(), reason);
+            feedback.show(journal.sim().tick(), reason);
         }
         Ok((RegionIntent::Gift(id, _), Some(item))) => {
-            let recipient = &journal.sim.residents()[journal.sim.slot(id).unwrap()];
+            let recipient = &journal.sim().residents()[journal.sim().slot(id).unwrap()];
             feedback.show(
-                journal.sim.tick(),
+                journal.sim().tick(),
                 format!("Gifted {:?} to {}", item.kind, recipient.profile.name),
             );
         }
-        Ok((RegionIntent::Gather | RegionIntent::Craft(_), _)) if journal.sim.task(0).is_none() => {
-            let item = journal.sim.inventory(0).unwrap().items().last().unwrap();
-            feedback.product(journal.sim.tick(), item);
+        Ok((RegionIntent::Gather | RegionIntent::Craft(_), _))
+            if journal.sim().task(0).is_none() =>
+        {
+            let item = journal.sim().inventory(0).unwrap().items().last().unwrap();
+            feedback.product(journal.sim().tick(), item);
         }
         _ => {}
     }
-    if journal.sim.task(0).is_none() {
+    if journal.sim().task(0).is_none() {
         controls.work = None;
     }
-    let sim = &journal.sim;
+    let sim = journal.sim();
     let player = sim.actor(0).unwrap();
+    let arrived = journal.region() != valley.id;
     for (mut motion, resident) in &mut actors {
+        if arrived {
+            if resident.is_none() {
+                *motion = Motion::new(player);
+            }
+            continue;
+        }
         let position = match resident {
             Some(r) => sim.residents()[r.slot].position(),
             None => player,
@@ -315,13 +352,16 @@ mod tests {
             .init_resource::<Assets<bevy_grass::GrassStyle>>()
             .init_resource::<Assets<paint::Paint>>()
             .init_resource::<Assets<bevy_vrm1::prelude::MToonMaterial>>()
-            .add_systems(Startup, (setup, hud::spawn));
+            .add_systems(Startup, ((setup, crate::stream).chain(), hud::spawn));
         app
     }
 
     fn client() -> App {
         let mut app = scene();
-        app.add_plugins(RegionPlugin);
+        app.insert_resource(RegionJournal::new(
+            Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
+        ))
+        .add_plugins(RegionPlugin);
         frame(&mut app, 0);
         app
     }
@@ -337,7 +377,7 @@ mod tests {
     }
 
     fn sim(app: &App) -> &Simulation {
-        &app.world().resource::<RegionJournal>().sim
+        app.world().resource::<RegionJournal>().sim()
     }
 
     fn press(app: &mut App, key: KeyCode) {
@@ -411,7 +451,7 @@ mod tests {
             poses: [(Who::Actor(1), me), (Who::Actor(0), other)].into(),
         })
         .init_resource::<hud::Feedback>()
-        .add_systems(PreUpdate, sync_avatars)
+        .add_systems(PreUpdate, (crate::stream, sync_avatars).chain())
         .add_systems(Update, hud::refresh);
         frame(&mut app, 0);
         assert!(lines(&mut app).contains("Player 2   /   1 nearby"));
@@ -441,6 +481,107 @@ mod tests {
             .remove(&Who::Actor(0));
         frame(&mut app, 16);
         assert!(app.world().get_entity(entity).is_err());
+        let world = app.world_mut();
+        let old = world
+            .query_filtered::<Entity, With<bevy_grass::GrassField>>()
+            .single(world)
+            .unwrap();
+        let mut next = world.resource_mut::<Snapshot>();
+        next.region.x = 1;
+        next.owner.region = Some(next.region);
+        next.poses.insert(Who::Resident(0), other);
+        frame(&mut app, 16);
+        assert!(app.world().get_entity(old).is_err());
+        assert!(lines(&mut app).contains("REGION  1 , 0    SEED 8"));
+        let world = app.world_mut();
+        let name = world
+            .query_filtered::<&Name, With<Resident>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(
+            name.as_str(),
+            world.resource::<Valley>().houses[0].resident.name
+        );
+    }
+
+    #[test]
+    fn solo_border_replaces_the_scene_snaps_motion_and_replays() {
+        use crate::RegionVisual;
+        let mut app = scene();
+        app.insert_resource(RegionJournal::new(
+            Atlas::new(8, 1, elnath_worldgen::generate).unwrap(),
+        ))
+        .add_plugins(RegionPlugin);
+        frame(&mut app, 0);
+        let world = app.world_mut();
+        world.query::<&mut Chase>().single_mut(world).unwrap().yaw = 0.;
+        let old: Vec<_> = world
+            .query_filtered::<Entity, With<RegionVisual>>()
+            .iter(world)
+            .collect();
+        assert!(!old.is_empty());
+        press(&mut app, KeyCode::KeyD);
+        for _ in 0..120 {
+            let before = sim(&app).actor(0).unwrap();
+            frame(&mut app, 250);
+            if app.world().resource::<Valley>().id.x == 1 {
+                break;
+            }
+            if sim(&app).actor(0).unwrap().0[0] == before.0[0] {
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .release(KeyCode::KeyD);
+                hold(&mut app, KeyCode::KeyW, 6);
+                press(&mut app, KeyCode::KeyD);
+            }
+        }
+        assert!(lines(&mut app).contains("REGION  1 , 0    SEED 8"));
+        let world = app.world_mut();
+        assert!(old.iter().all(|&e| world.get_entity(e).is_err()));
+        assert_eq!(
+            world.query::<&bevy_grass::GrassField>().iter(world).count(),
+            1
+        );
+        assert_eq!(world.query::<&DirectionalLight>().iter(world).count(), 1);
+        let count = world.query::<&Resident>().iter(world).count();
+        assert_eq!(
+            count,
+            world.resource::<RegionJournal>().sim().residents().len()
+        );
+        let player = world
+            .query_filtered::<&Motion, With<Player>>()
+            .single(world)
+            .unwrap();
+        assert!(player.current.x < 2. && player.previous.x < 2.);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::KeyD);
+        let stopped = app
+            .world()
+            .resource::<RegionJournal>()
+            .atlas
+            .region([0, 0])
+            .unwrap()
+            .tick();
+        for _ in 0..8 {
+            frame(&mut app, 250);
+        }
+        assert_eq!(
+            app.world()
+                .resource::<RegionJournal>()
+                .atlas
+                .region([0, 0])
+                .unwrap()
+                .tick(),
+            stopped
+        );
+        hold(&mut app, KeyCode::KeyA, 2);
+        assert!(lines(&mut app).contains("REGION  0 , 0    SEED 8"));
+        assert_eq!(
+            sim(&app).tick(),
+            app.world().resource::<RegionJournal>().atlas.tick()
+        );
+        assert_replay(&app);
     }
 
     #[test]
@@ -487,7 +628,7 @@ mod tests {
         let world = app.world_mut();
         let journal = world.resource::<RegionJournal>();
         let positions: Vec<_> = journal
-            .sim
+            .sim()
             .residents()
             .iter()
             .map(|r| r.position())
@@ -542,10 +683,9 @@ mod tests {
     }
 
     fn assert_replay(app: &App) {
-        let bundle = elnath_worldgen::generate(REGION).unwrap();
-        let mut replay = Simulation::new(&bundle, 1).unwrap();
         let journal = app.world().resource::<RegionJournal>();
-        for tick in 0..journal.sim.tick() {
+        let mut replay = Atlas::new(journal.atlas.seed(), 1, elnath_worldgen::generate).unwrap();
+        for tick in 0..journal.sim().tick() {
             let (_, action) = journal
                 .changes
                 .iter()
@@ -554,7 +694,7 @@ mod tests {
                 .unwrap();
             replay.step(&[*action]).unwrap();
         }
-        assert_eq!(replay.digest().unwrap(), journal.sim.digest().unwrap());
+        assert_eq!(replay.digest().unwrap(), journal.atlas.digest().unwrap());
     }
 
     #[test]
@@ -682,6 +822,40 @@ mod tests {
                 from: 0,
                 item: blade
             }));
+        // The same file can be resumed by either one-seat caller.
+        let path = std::env::temp_dir().join(format!("elnath-gift-{}.save", std::process::id()));
+        elnath_net::enable_saves::<RegionJournal>(&mut app, path.clone());
+        frame(&mut app, 17);
+        let bytes = std::fs::read(&path).unwrap();
+        let json = std::str::from_utf8(&bytes).unwrap();
+        for terrain in [
+            "heights_mm",
+            "water_mm",
+            "biome_weights",
+            "scatter",
+            "settlement",
+        ] {
+            assert!(!json.contains(terrain));
+        }
+        let restored = elnath_net::load_atlas(Some(&path), 8, 8).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(restored.save().unwrap(), bytes);
+        assert_eq!(
+            restored.digest().unwrap(),
+            app.world()
+                .resource::<RegionJournal>()
+                .atlas
+                .digest()
+                .unwrap()
+        );
+        let saved = restored.region([0, 0]).unwrap();
+        assert_eq!(saved.actor(0), sim(&app).actor(0));
+        assert_eq!(saved.inventory(0), sim(&app).inventory(0));
+        assert_eq!(saved.skills(0), sim(&app).skills(0));
+        assert_eq!(
+            saved.residents()[slot].routine,
+            sim(&app).residents()[slot].routine
+        );
         assert_replay(&app);
     }
 
@@ -707,14 +881,15 @@ mod tests {
         use elnath_sim::{LocalEvent, WEATHER_PERIOD_SECONDS};
         let mut app = client();
         // Seed 99 starts in a storm that clears at the first weather change.
-        let bundle =
-            elnath_worldgen::generate(elnath_core::RegionId { seed: 99, ..REGION }).unwrap();
-        let mut journal = RegionJournal::new(Simulation::new(&bundle, 1).unwrap());
+        let mut journal = RegionJournal::new(Atlas::new(99, 1, elnath_worldgen::generate).unwrap());
         for _ in 0..WEATHER_PERIOD_SECONDS * u64::from(TICKS_PER_SECOND) {
             journal.submit(RegionIntent::Move([0; 3])).unwrap();
         }
-        assert_eq!(journal.sim.local_event(), Some(LocalEvent::SupplyShortage));
-        let wanted = journal.sim.shortage();
+        assert_eq!(
+            journal.sim().local_event(),
+            Some(LocalEvent::SupplyShortage)
+        );
+        let wanted = journal.sim().shortage();
         assert!(!lines(&mut app).contains("SUPPLY SHORTAGE"));
         app.insert_resource(journal);
         frame(&mut app, 0);

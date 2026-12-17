@@ -43,8 +43,8 @@ fn gather(
         return;
     }
     let journal = journal.unwrap();
-    let count = journal.sim.inventory(0).unwrap().items().len();
-    if count == 0 || (count == 1 && journal.sim.tick() >= 105) {
+    let count = journal.sim().inventory(0).unwrap().items().len();
+    if count == 0 || (count == 1 && journal.sim().tick() >= 105) {
         keys.press(KeyCode::KeyF);
     } else {
         keys.release(KeyCode::KeyF);
@@ -57,8 +57,16 @@ struct Capture {
     started: Instant,
 }
 
+type ActorFilter = Or<(With<crate::Player>, With<elnath_net::Who>)>;
+type ActorInfo = (
+    Has<crate::Player>,
+    Option<&'static elnath_net::Who>,
+    &'static Children,
+);
+
 #[derive(bevy::ecs::system::SystemParam)]
 struct AvatarStatus<'w, 's> {
+    actors: Query<'w, 's, ActorInfo, ActorFilter>,
     waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
     models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
     springs: Query<'w, 's, (), With<SpringRoot>>,
@@ -76,10 +84,6 @@ fn capture(
     avatars: AvatarStatus,
     journal: Option<Res<crate::RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
-    actors: Query<
-        (Has<crate::Player>, Option<&elnath_net::Who>, &Children),
-        Or<(With<crate::Player>, With<elnath_net::Who>)>,
-    >,
     mut frames: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -89,6 +93,7 @@ fn capture(
         return;
     }
     let AvatarStatus {
+        actors,
         waiting,
         models,
         springs,
@@ -134,7 +139,8 @@ fn capture(
                 s.owner.inventory.items()[0].kind
             );
         }
-    } else if journal.as_ref().unwrap().sim.tick() < 3 * u64::from(elnath_core::TICKS_PER_SECOND) {
+    } else if journal.as_ref().unwrap().sim().tick() < 3 * u64::from(elnath_core::TICKS_PER_SECOND)
+    {
         return;
     }
     *frames += 1;
@@ -142,7 +148,7 @@ fn capture(
     // and the text atlas to reach the rendered frame before requesting readback.
     if *frames == 12 {
         if let Some(journal) = journal {
-            let sim = &journal.sim;
+            let sim = journal.sim();
             let items = sim.inventory(0).unwrap().items();
             let ground = sim.material(sim.actor(0).unwrap());
             if items.len() != 2
@@ -155,9 +161,9 @@ fn capture(
             }
             info!(
                 "Live region tick {} at {} Hz, {:?}",
-                journal.sim.tick(),
+                journal.sim().tick(),
                 elnath_core::TICKS_PER_SECOND,
-                journal.sim.clock()
+                journal.sim().clock()
             );
         }
         let ready = models.iter().filter(|(init, gaze)| *init && *gaze).count();

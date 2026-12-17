@@ -11,12 +11,17 @@ const FORGE: [i32; 2] = [22_000, 12_000];
 
 /// The `elnath_sim` crafting fixture: a cottage and a forge on flat ground 32 m
 /// wide, reeds from 12 m to 20 m, clay west of that and ore east of it.
-pub fn hamlet() -> WorldBundle {
-    let id = RegionId {
-        seed: 3,
-        x: 0,
-        z: 0,
-    };
+pub const HOME: RegionId = RegionId {
+    seed: 3,
+    x: 0,
+    z: 0,
+};
+
+pub fn hamlet(actors: usize) -> Atlas {
+    Atlas::new(HOME.seed, actors, source).unwrap()
+}
+
+pub fn source(id: RegionId) -> Result<WorldBundle, &'static str> {
     let lot = |slot| LotId { region: id, slot };
     let resident = |slot: u8, name: &str, personality, background| elnath_core::Resident {
         npc: Npc {
@@ -75,7 +80,7 @@ pub fn hamlet() -> WorldBundle {
             ],
         },
     })
-    .unwrap()
+    .map_err(|_| "invalid hamlet")
 }
 
 /// Advance by exactly one tick per `update`, whatever the wall clock says.

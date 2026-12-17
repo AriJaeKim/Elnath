@@ -7,6 +7,7 @@ use std::f32::consts::FRAC_PI_4;
 
 fn piece(mesh: &Handle<Mesh>, mat: &Handle<Paint>, at: Vec3, size: Vec3) -> impl Bundle {
     (
+        crate::RegionVisual,
         Mesh3d(mesh.clone()),
         MeshMaterial3d(mat.clone()),
         Transform::from_translation(at).with_scale(size),
@@ -44,6 +45,7 @@ pub fn spawn(
         .collect();
     terrain.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     commands.spawn((
+        crate::RegionVisual,
         Mesh3d(meshes.add(terrain)),
         MeshMaterial3d(materials.add(Paint::MEADOW)),
     ));
@@ -89,6 +91,7 @@ pub fn spawn(
             let pool = at + Vec3::Y * 0.008;
             for (radius, mat, lift) in [(1.9, &tile, 0.), (1.82, &amber, 0.003)] {
                 commands.spawn((
+                    crate::RegionVisual,
                     Mesh3d(meshes.add(Circle::new(radius).mesh().resolution(80))),
                     MeshMaterial3d(mat.clone()),
                     Transform::from_translation(pool + Vec3::Y * lift)
@@ -96,6 +99,7 @@ pub fn spawn(
                 ));
             }
             commands.spawn((
+                crate::RegionVisual,
                 Mesh3d(meshes.add(crate::garden::pool(1.76))),
                 MeshMaterial3d(materials.add(Paint::WATER)),
                 Transform::from_translation(pool + Vec3::Y * 0.006),
@@ -123,6 +127,7 @@ pub fn spawn(
                         &thatch
                     };
                     commands.spawn((
+                        crate::RegionVisual,
                         Mesh3d(roof.clone()),
                         MeshMaterial3d(mat.clone()),
                         Transform::from_translation(base + Vec3::Y * h).with_scale(Vec3::new(
@@ -165,6 +170,7 @@ pub fn spawn(
             // Cross braces beneath the long eave.
             let post = base + Vec3::new(sign * (w * 0.5 - 0.45), h - 0.38, d * 0.5 + 0.038);
             commands.spawn((
+                crate::RegionVisual,
                 Mesh3d(cube.clone()),
                 MeshMaterial3d(wood.clone()),
                 Transform::from_translation(post)
@@ -273,6 +279,7 @@ fn sky(
         ..default()
     });
     commands.spawn((
+        crate::RegionVisual,
         DirectionalLight {
             illuminance: 15500.,
             color: Color::srgb(1., 0.92, 0.82),
@@ -335,9 +342,9 @@ pub fn lighting(
 ) {
     let clock = snapshot
         .as_ref()
-        .map_or_else(|| journal.unwrap().sim.clock(), |s| s.clock());
+        .map_or_else(|| journal.unwrap().sim().clock(), |s| s.clock());
     let phase = (clock.time, clock.weather);
-    if *previous == Some(phase) {
+    if *previous == Some(phase) && !light.is_added() {
         return;
     }
     *previous = Some(phase);

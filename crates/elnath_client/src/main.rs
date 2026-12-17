@@ -29,6 +29,7 @@ const REGION: RegionId = RegionId {
 #[derive(Default)]
 struct Options {
     output: Option<PathBuf>,
+    save: Option<PathBuf>,
     avatar: Option<PathBuf>,
     connect: Option<std::net::SocketAddrV4>,
 }
@@ -41,7 +42,9 @@ impl Options {
             {
                 return None;
             }
-            if flag == "--smoke" && options.output.is_none() {
+            if flag == "--save" && options.save.is_none() {
+                options.save = Some(value);
+            } else if flag == "--smoke" && options.output.is_none() {
                 options.output = Some(value);
             } else if flag == "--connect" && options.connect.is_none() {
                 let addr: std::net::SocketAddrV4 = value.to_str()?.parse().ok()?;
@@ -58,23 +61,41 @@ impl Options {
                 return None;
             }
         }
-        Some(options)
+        (options.connect.is_none() || options.save.is_none()).then_some(options)
     }
 }
 
 fn main() -> AppExit {
     let Some(Options {
         output,
+        save,
         avatar,
         connect,
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--connect 127.0.0.1:5000] [--avatar <file.vrm>] [--smoke <output_dir>]"
+            "Usage: elnath_client [--connect 127.0.0.1:5000 | --save <path>] [--avatar <file.vrm>] [--smoke <output_dir>]"
         );
         return AppExit::error();
     };
     let mut app = App::new();
+    if connect.is_none() {
+        let atlas = match elnath_net::load_atlas(save.as_deref(), REGION.seed, 1) {
+            Ok(atlas) if atlas.actors() == 1 => atlas,
+            Ok(_) => {
+                eprintln!("Solo play requires a one-player atlas");
+                return AppExit::error();
+            }
+            Err(reason) => {
+                eprintln!("Could not load world: {reason}");
+                return AppExit::error();
+            }
+        };
+        app.insert_resource(RegionJournal::new(atlas));
+        if let Some(path) = save {
+            elnath_net::enable_saves::<RegionJournal>(&mut app, path);
+        }
+    }
     avatar::register(&mut app, avatar.as_deref());
     app.add_plugins((
         DefaultPlugins
@@ -115,12 +136,13 @@ fn main() -> AppExit {
             .add_plugins(smoke::Smoke(dir));
     }
     app.add_plugins(live::RegionPlugin)
-        .add_systems(Startup, (setup, hud::spawn))
+        .add_systems(Startup, ((setup, stream).chain(), hud::spawn))
         .run()
 }
 
 #[derive(Resource)]
 struct Valley {
+    id: RegionId,
     ground: HeightMap,
     houses: Vec<Building>,
 }
@@ -151,41 +173,18 @@ struct Chase {
     distance: f32,
 }
 
+#[derive(Component)]
+struct RegionVisual;
+
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<paint::Paint>>,
-    grass: garden::GrassAssets,
     wardrobe: Res<avatar::Wardrobe>,
     assets: Option<Res<AssetServer>>,
     snapshot: Option<Res<online::Snapshot>>,
+    journal: Option<Res<RegionJournal>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
 ) {
-    let id = snapshot.as_ref().map_or(REGION, |s| s.region);
-    let bundle = elnath_worldgen::generate(id).expect("valid zone region");
-    let sim = snapshot
-        .is_none()
-        .then(|| elnath_sim::Simulation::new(&bundle, 1).expect("valid region spawn"));
-    let mut region = bundle.region;
-    let side = usize::from(region.side);
-    let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
-    for (dst, mm) in ground.data_mut().iter_mut().zip(&region.heights_mm) {
-        *dst = *mm as f32 / 1000.;
-    }
-    let centre = Vec3::from_array(region.settlement.centre.metres());
-    let valley = Valley {
-        ground,
-        houses: std::mem::take(&mut region.settlement.buildings),
-    };
-    grass.plant(&mut commands, &valley, &region);
-    scenery::spawn(
-        &mut commands,
-        &mut meshes,
-        &mut materials,
-        &valley,
-        centre,
-        &region,
-    );
     let avatars = fallback::Avatars::new(&mut meshes, &mut toon);
     let camera = commands
         .spawn((
@@ -216,7 +215,7 @@ fn setup(
     let start = Motion::new(
         snapshot
             .as_ref()
-            .map_or_else(|| sim.as_ref().unwrap().actor(0).unwrap(), |s| s.me),
+            .map_or_else(|| journal.unwrap().sim().actor(0).unwrap(), |s| s.me),
     );
     let player = commands
         .spawn((
@@ -243,11 +242,62 @@ fn setup(
     let gaze = commands
         .spawn((ChildOf(player), Transform::from_xyz(0., 1.52, 0.)))
         .id();
-    if let Some(sim) = sim {
+    commands.insert_resource(online::Cast::new(gaze, avatars));
+}
+
+// Runs before the next input tick, including when multiple ticks share a frame.
+// The camera, traveler, gaze target and HUD persist across region changes.
+fn stream(
+    mut commands: Commands,
+    (mut meshes, mut materials, grass): (
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<paint::Paint>>,
+        garden::GrassAssets,
+    ),
+    dressing: online::Dressing,
+    snapshot: Option<Res<online::Snapshot>>,
+    journal: Option<Res<RegionJournal>>,
+    current: Option<Res<Valley>>,
+    old: Query<Entity, With<RegionVisual>>,
+) {
+    let id = snapshot
+        .as_ref()
+        .map_or_else(|| journal.as_ref().unwrap().region(), |s| s.region);
+    if current.is_some_and(|v| v.id == id) {
+        return;
+    }
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+    let bundle = elnath_worldgen::generate(id).expect("valid zone region");
+    let mut region = bundle.region;
+    let side = usize::from(region.side);
+    let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
+    for (dst, mm) in ground.data_mut().iter_mut().zip(&region.heights_mm) {
+        *dst = *mm as f32 / 1000.;
+    }
+    let centre = Vec3::from_array(region.settlement.centre.metres());
+    let valley = Valley {
+        id,
+        ground,
+        houses: std::mem::take(&mut region.settlement.buildings),
+    };
+    grass.plant(&mut commands, &valley, &region);
+    scenery::spawn(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &valley,
+        centre,
+        &region,
+    );
+    if let Some(journal) = journal {
+        let sim = journal.sim();
         for (slot, resident) in sim.residents().iter().enumerate() {
             let motion = Motion::new(resident.position());
             let id = commands
                 .spawn((
+                    RegionVisual,
                     Resident { slot },
                     Name::new(resident.profile.name.clone()),
                     Transform::from_translation(motion.current),
@@ -255,18 +305,8 @@ fn setup(
                     Visibility::default(),
                 ))
                 .id();
-            wardrobe.dress(
-                &mut commands,
-                id,
-                gaze,
-                Some(usize::from(resident.profile.home.slot)),
-                assets.as_deref(),
-                &avatars,
-            );
+            dressing.dress(&mut commands, id, usize::from(resident.profile.home.slot));
         }
-        commands.insert_resource(RegionJournal::new(sim));
-    } else {
-        commands.insert_resource(online::Cast::new(gaze, avatars));
     }
     commands.insert_resource(valley);
 }
@@ -304,6 +344,12 @@ mod tests {
     fn local_avatar_and_smoke_flags_compose() {
         let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
         assert!(parse(&[]).unwrap().connect.is_none());
+        assert_eq!(
+            parse(&["--save", "my world.save"]).unwrap().save,
+            Some("my world.save".into())
+        );
+        assert!(parse(&["--save", "a", "--save", "b"]).is_none());
+        assert!(parse(&["--connect", "127.0.0.1:5000", "--save", "a"]).is_none());
         let remote = parse(&["--connect", "127.0.0.1:5000", "--smoke", "out"]).unwrap();
         assert_eq!(remote.connect.unwrap().port(), 5000);
         assert!(parse(&["--connect", "localhost"]).is_none());

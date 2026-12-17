@@ -1,7 +1,9 @@
 use super::{
-    REGION, RegionJournal, Valley,
+    RegionJournal, Valley,
     live::{REACH_SQ_MM, interaction, newest_craft, workshop},
 };
+#[cfg(test)]
+use crate::REGION;
 use bevy::prelude::*;
 use elnath_core::{
     Background, INVENTORY_SLOTS, Item, ItemKind, Memory, Motivation, Skill, TICKS_PER_SECOND,
@@ -34,6 +36,7 @@ impl Feedback {
 
 #[derive(Component)]
 pub enum Field {
+    Region,
     Position,
     Clock,
     Event,
@@ -123,11 +126,7 @@ fn panel(
     )
 }
 
-pub fn spawn(
-    snapshot: Option<Res<crate::online::Snapshot>>,
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-) {
+pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands
         .spawn(panel(308, 161, 20, px(22), Val::Auto, LIME))
         .with_children(|p| {
@@ -173,8 +172,6 @@ pub fn spawn(
         Text::default(),
         Field::Toast,
     ));
-    let id = snapshot.as_ref().map_or(REGION, |s| s.region);
-    let region = format!("REGION  {} , {}    SEED {}", id.x, id.z, id.seed);
     commands
         .spawn(plate(
             &mut images,
@@ -185,7 +182,7 @@ pub fn spawn(
             Val::Auto,
         ))
         .with_children(|p| {
-            p.spawn(line(region, 14., AQUA, 18, 55));
+            p.spawn((line("", 14., AQUA, 18, 55), Field::Region));
             p.spawn((line("", 12., Color::WHITE, 18, 78), Field::Position));
         });
     commands
@@ -394,7 +391,7 @@ pub fn refresh(
             ),
         )
     } else {
-        let sim = &journal.as_ref().unwrap().sim;
+        let sim = journal.as_ref().unwrap().sim();
         let at = sim.actor(0).unwrap();
         let task = sim
             .task(0)
@@ -488,7 +485,7 @@ pub fn refresh(
                 local.map_or_else(String::new, |(r, _)| standing(&r.routine, clock.day))
             }
             (Field::Memories, _) => local.map_or_else(String::new, |(r, _)| {
-                memories(&r.routine, journal.as_ref().unwrap().sim.residents())
+                memories(&r.routine, journal.as_ref().unwrap().sim().residents())
             }),
             (Field::Profile, Some((npc, _, _))) => {
                 let goal =
@@ -496,6 +493,10 @@ pub fn refresh(
                 format!("{goal}{:?}  /  {:?}", npc.personality, npc.secondary_trait)
             }
             (Field::Profile, None) => String::new(),
+            (Field::Region, _) => format!(
+                "REGION  {} , {}    SEED {}",
+                valley.id.x, valley.id.z, valley.id.seed
+            ),
             (Field::Position, _) => format!("X {:.1}  Y {:.1}  Z {:.1} m", pos.x, pos.y, pos.z),
             (Field::Name, Some((npc, d, _))) => {
                 let distance = (d as f32).sqrt() / 1000.;

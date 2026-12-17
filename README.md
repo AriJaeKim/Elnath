@@ -62,7 +62,9 @@ Stand still and hold F to gather the material shown underfoot. Hold C within 1.5
 
 In seed 42, try clay at the plaza, ore near X 48 Z 58 and reeds near X 64 Z 70. Return to X 72 Z 56 for a cottage or X 72 Z 60 for a forge.
 
-A day lasts four minutes. The sky, sunlight and fog follow the same clock and weather as the residents. Watch for gatherings at the plaza and trips home during storms. Buildings have no interiors. The region session ends on exit and leaves terminal saves untouched.
+A day lasts four minutes. The sky, sunlight and fog follow the same clock and weather as the residents. Watch for gatherings at the plaza and trips home during storms. Buildings have no interiors. Keep walking outward at a border to enter the next region. The HUD shows the new coordinates. When the last actor leaves, the region sleeps until someone returns.
+
+Use `cargo run --locked -p elnath_client -- --save ../valley.save` to start or resume a solo world. For multiplayer, add `--save ../zone.save` to the server command only. Use one process per file and an existing parent directory. Saves contain the seed, actor state and region changes. They are separate from flooded-road journals. A one-seat world can move between solo and server. Existing saves supply the seed and seat count. Explicit server options must match. Checkpoints run on startup, every five simulation seconds and on exit (Ctrl+C for the server). A forced shutdown can lose changes since the last checkpoint.
 
 Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
 
@@ -79,7 +81,7 @@ cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000
 
 Players start together. Walk a few steps to see each other. The server steps at 60 Hz and supplies the region seed, nearby poses, pack, skills and task progress. Use the solo controls. The online HUD shows the assigned player number and nearby player count. Resident memories and event details are solo only. Other players use the bundled traveler. Custom avatars stay local.
 
-Both commands accept IPv4 loopback only. The development token key is public. Each desktop launch claims a fresh seat, reserved until the server exits. Restart the server to reset all seats and progress. A full or unavailable server times out after ten seconds. There is no persistence, prediction or network interpolation.
+Both commands accept IPv4 loopback only. The development token key is public. Each desktop launch claims a fresh seat, reserved until the server exits. Restarting releases all seats. With `--save`, returning players receive saved slots in join order. Peer identities are not persisted. A full or unavailable server times out after ten seconds. Prediction and network interpolation remain open.
 
 For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
 

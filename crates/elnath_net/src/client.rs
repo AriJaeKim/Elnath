@@ -115,13 +115,18 @@ impl ZoneView {
         let world = client.world_mut();
         let mut stamps = world.query_filtered::<&ZoneStamp, With<Remote>>();
         let mut bodies = world.query_filtered::<(&Who, &Pose), With<Remote>>();
+        // The ordered owner channel and replicated components can arrive
+        // separately. Never interpret another region's local pose here.
+        let owner = world.resource::<Owner>().state.clone();
+        let region = owner.as_ref().and_then(|o| o.region).map(|id| [id.x, id.z]);
         Self {
             stamp: stamps.iter(world).next().cloned(),
             poses: bodies
                 .iter(world)
+                .filter(|(_, pose)| Some(pose.1) == region)
                 .map(|(who, pose)| (*who, pose.0))
                 .collect(),
-            owner: world.resource::<Owner>().state.clone(),
+            owner,
         }
     }
     /// This client's own body, once the server has seated and replicated it.

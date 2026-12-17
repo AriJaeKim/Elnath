@@ -113,8 +113,7 @@ fn dress(
     residents: Query<&crate::Resident>,
     valley: Res<crate::Valley>,
     parts: Query<Part, Added<GltfMaterialName>>,
-    sources: Res<Assets<MToonMaterial>>,
-    mut materials: ResMut<Assets<Silk>>,
+    (sources, mut materials): (Res<Assets<MToonMaterial>>, ResMut<Assets<Silk>>),
 ) {
     let mut hull = None;
     for part in &parts {
