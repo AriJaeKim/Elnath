@@ -1,11 +1,14 @@
 //! The flooded road, one command per turn on its recorded 30 Hz tick, and
 //! the continuous region simulation on the authoritative 60 Hz tick.
 mod clock;
+mod craft;
 mod journal;
+mod obstacle;
 mod routine;
 mod simulation;
 mod terrain;
 pub use clock::{DAY_SECONDS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
+pub use craft::{Crafter, Task};
 pub use journal::Journal;
 pub use routine::{
     Bond, Episode, Event, FRIEND_SECONDS, Goal, MAX_BONDS, MAX_EPISODES, Relationship, Routine,

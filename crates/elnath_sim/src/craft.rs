@@ -1,0 +1,168 @@
+//! What one actor carries, has practised and is in the middle of making.
+use crate::{Inventory, Item, ItemKind, PositionMm, Skill, Skills, TICKS_PER_SECOND};
+use serde::{Deserialize, Serialize};
+
+/// Uninterrupted ticks to gather one raw material: one second.
+const GATHER_TICKS: u16 = TICKS_PER_SECOND as u16;
+/// Each athletics level takes a tenth of a second off gathering.
+const GATHER_TICKS_PER_ATHLETICS_LEVEL: u16 = 6;
+/// Uninterrupted ticks to craft one item: two seconds.
+const CRAFT_TICKS: u16 = 2 * TICKS_PER_SECOND as u16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Task {
+    Gather,
+    Craft(ItemKind),
+}
+
+/// Any other intent, or none, abandons the task and its progress.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crafter {
+    inventory: Inventory,
+    skills: Skills,
+    task: Option<Task>,
+    progress: u16,
+}
+
+impl Crafter {
+    pub fn inventory(&self) -> &Inventory {
+        &self.inventory
+    }
+    pub fn skills(&self) -> &Skills {
+        &self.skills
+    }
+    /// The task under way and the ticks already spent on it.
+    pub fn task(&self) -> Option<(Task, u16)> {
+        self.task.map(|task| (task, self.progress))
+    }
+
+    /// Ticks this actor needs for `task` from start to finish.
+    pub fn duration(&self, task: Task) -> u16 {
+        match task {
+            Task::Gather => {
+                let fitness = u16::from(self.skills.level(Skill::Athletics));
+                GATHER_TICKS - GATHER_TICKS_PER_ATHLETICS_LEVEL * fitness
+            }
+            Task::Craft(_) => CRAFT_TICKS,
+        }
+    }
+
+    pub(crate) fn rest(&mut self) {
+        self.task = None;
+        self.progress = 0;
+    }
+
+    /// One tick of `task`. The caller has checked room and materials. On the
+    /// last tick the product joins the inventory and its skill gains practice.
+    /// `ground` is the raw material underfoot.
+    pub(crate) fn work(&mut self, task: Task, maker_id: usize, tick: u64, ground: ItemKind) {
+        if self.task != Some(task) {
+            self.task = Some(task);
+            self.progress = 0;
+        }
+        self.progress += 1;
+        if self.progress < self.duration(task) {
+            return;
+        }
+        self.rest();
+        match task {
+            Task::Gather => {
+                if self.inventory.add(Item::raw(ground)).is_ok() {
+                    self.skills.practise(Skill::Foraging);
+                }
+            }
+            Task::Craft(kind) => {
+                let Some(recipe) = kind.recipe() else { return };
+                // The item is stamped with the level it was made at.
+                let level = self.skills.level(recipe.skill);
+                if self.inventory.craft(kind, maker_id, tick, level).is_ok() {
+                    self.skills.practise(recipe.skill);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn give(&mut self, slot: usize) -> Option<Item> {
+        self.inventory.take(slot)
+    }
+
+    pub(crate) fn travel(&mut self, from: PositionMm, to: PositionMm) {
+        self.skills.travel(ground_covered(from, to));
+    }
+
+    pub(crate) fn valid(&self, actors: usize, tick: u64) -> bool {
+        self.inventory.valid(actors, tick)
+            && self.skills.valid()
+            && match self.task {
+                None => self.progress == 0,
+                Some(task) => (1..self.duration(task)).contains(&self.progress),
+            }
+    }
+}
+
+/// Horizontal distance between two positions. Falls and climbs do not count.
+pub(crate) fn ground_covered(from: PositionMm, to: PositionMm) -> u32 {
+    let (dx, dz) = (
+        i64::from(to.0[0] - from.0[0]),
+        i64::from(to.0[2] - from.0[2]),
+    );
+    (dx * dx + dz * dz).isqrt() as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_finishes_only_after_uninterrupted_work() {
+        let mut crafter = Crafter::default();
+        for _ in 0..GATHER_TICKS - 1 {
+            crafter.work(Task::Gather, 0, 0, ItemKind::Clay);
+        }
+        assert_eq!(crafter.task(), Some((Task::Gather, GATHER_TICKS - 1)));
+        assert!(crafter.valid(1, 0));
+        crafter.rest();
+        assert_eq!(crafter.task(), None);
+        for _ in 0..GATHER_TICKS - 1 {
+            crafter.work(Task::Gather, 0, 0, ItemKind::Clay);
+        }
+        assert!(crafter.inventory().items().is_empty());
+        crafter.work(Task::Gather, 0, 0, ItemKind::Clay);
+        assert_eq!(crafter.inventory().items(), [Item::raw(ItemKind::Clay)]);
+        assert_eq!(crafter.skills().xp(Skill::Foraging), 1);
+        assert_eq!(crafter.task(), None);
+        // Switching task starts over.
+        crafter.work(Task::Gather, 0, 0, ItemKind::Reed);
+        crafter.work(Task::Craft(ItemKind::Pot), 0, 0, ItemKind::Reed);
+        assert_eq!(crafter.task(), Some((Task::Craft(ItemKind::Pot), 1)));
+    }
+
+    #[test]
+    fn athletics_shortens_gathering() {
+        let mut crafter = Crafter::default();
+        assert_eq!(crafter.duration(Task::Gather), 60);
+        // Fifty metres on foot is two points of practice and the first level.
+        crafter.travel(PositionMm([0; 3]), PositionMm([25_000, 900, 0]));
+        crafter.travel(
+            PositionMm([25_000, 900, 0]),
+            PositionMm([25_000, 0, 25_000]),
+        );
+        assert_eq!(crafter.skills().level(Skill::Athletics), 1);
+        assert_eq!(crafter.duration(Task::Gather), 54);
+        assert_eq!(crafter.duration(Task::Craft(ItemKind::Pot)), 120);
+    }
+
+    #[test]
+    fn progress_without_a_task_is_invalid() {
+        let mut crafter = Crafter {
+            progress: 1,
+            ..Crafter::default()
+        };
+        assert!(!crafter.valid(1, 0));
+        crafter.task = Some(Task::Gather);
+        assert!(crafter.valid(1, 0));
+        crafter.progress = GATHER_TICKS;
+        assert!(!crafter.valid(1, 0));
+    }
+}

@@ -1,22 +1,32 @@
 //! Continuous region simulation. Actor slots and settlement order are stable across ticks.
 use crate::{
-    Goal, Intent, LotId, MM_PER_TICK, NpcId, PositionMm, Routine, TICKS_PER_SECOND, WorldBundle,
-    WorldClock, digest,
+    Biome, BuildingKind, Goal, Intent, Inventory, ItemKind, LotId, MM_PER_TICK, NpcId, PositionMm,
+    Region, Routine, Skill, Skills, TICKS_PER_SECOND, WorldBundle, WorldClock,
+    craft::{Crafter, Task, ground_covered},
+    digest,
+    obstacle::{CLEARANCE_MM, Obstacles},
     terrain::{Body, Terrain, validate_move},
 };
 use elnath_core::Resident as Profile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Schema 3 counts 60 Hz ticks and stores vertical speed in quarter millimetres.
-/// Schema 2 counted 30 Hz ticks. It and the unversioned format before it are rejected.
-pub const CHECKPOINT_SCHEMA: u32 = 3;
+/// Schema 4 adds each actor's inventory, skills and task, resident skills and
+/// gift memories, and assumes solid buildings. Schema 3 had none of them and let
+/// bodies stand inside houses. Schema 2 counted 30 Hz ticks. All earlier
+/// formats are rejected.
+pub const CHECKPOINT_SCHEMA: u32 = 4;
 const WALK_MM_PER_SECOND: u64 = 2_250;
 const ARRIVAL_MM: i64 = 500;
-/// Residents work beside their bench and gather on the plot behind their home.
-const WORK_OFFSET_MM: [i32; 2] = [1_500, 0];
-const GATHER_OFFSET_MM: [i32; 2] = [0, 3_000];
+/// Residents work at a bench this far from the workplace's +X wall and gather
+/// on a plot this far from their home's +Z wall, past the door.
+const BENCH_GAP_MM: i32 = 1_000;
+const PLOT_GAP_MM: i32 = 2_500;
 const EXPLORE_MM: i32 = 5_000;
+/// Players greet, help and gift within this distance of a resident.
+const INTERACTION_REACH_MM: i64 = 2_000;
+/// Players craft within this distance of a workshop wall.
+const STATION_REACH_MM: i64 = 1_500;
 const EDGE_MARGIN_MM: i32 = 350;
 /// Standing places around the plaza centre, shared by resident slot modulo eight.
 const PLAZA_RING_MM: [[i32; 2]; 8] = [
@@ -40,6 +50,12 @@ pub enum RegionIntent {
     Move([i16; 3]),
     Greet(NpcId),
     Help(NpcId),
+    /// Gather the raw material of the ground underfoot. Hold for the task's duration.
+    Gather,
+    /// Craft at a workshop of the recipe's kind. Hold for the task's duration.
+    Craft(ItemKind),
+    /// Give the item in this inventory slot to a resident within reach.
+    Gift(NpcId, usize),
 }
 
 impl TryFrom<Intent> for RegionIntent {
@@ -74,12 +90,38 @@ pub struct Resident {
     pub routine: Routine,
     home: PositionMm,
     workplace: PositionMm,
+    skills: Skills,
     body: Body,
+}
+
+/// Where one resident stands for each errand. Derived from the bundle, never
+/// saved, and always clear of every building.
+#[derive(Clone, Copy)]
+struct Places {
+    /// Rest, shelter and spawn: outside the home's +Z wall.
+    door: [i32; 2],
+    bench: [i32; 2],
+    plot: [i32; 2],
+    /// The skill a finished piece of work trains.
+    trade: Skill,
+}
+
+/// What every resident steers by this tick.
+struct Scene<'a> {
+    actors: &'a [Body],
+    obstacles: &'a Obstacles,
+    plaza: PositionMm,
+    width: i32,
+    stride_mm: i64,
 }
 
 fn offset(from: PositionMm, [dx, dz]: [i32; 2]) -> [i32; 2] {
     let [x, _, z] = from.0;
     [x + dx, z + dz]
+}
+
+fn xz(at: PositionMm) -> [i32; 2] {
+    offset(at, [0; 2])
 }
 
 fn within(a: PositionMm, [x, z]: [i32; 2], reach_mm: i64) -> bool {
@@ -99,58 +141,70 @@ impl Resident {
     pub fn workplace(&self) -> PositionMm {
         self.workplace
     }
-
-    fn work_spot(&self) -> [i32; 2] {
-        offset(self.workplace, WORK_OFFSET_MM)
+    /// Foraging from gathering, the workplace's trade from finished goods and
+    /// athletics from walking.
+    pub fn skills(&self) -> &Skills {
+        &self.skills
     }
 
-    fn destination(&self, slot: usize, state: &[Body], plaza: PositionMm, width: i32) -> [i32; 2] {
+    fn destination(&self, slot: usize, places: &Places, scene: &Scene) -> [i32; 2] {
         let target = match self.routine.goal {
-            Goal::Work => self.work_spot(),
-            Goal::Gather => offset(self.home, GATHER_OFFSET_MM),
-            Goal::Rest => offset(self.home, [0; 2]),
+            Goal::Work => places.bench,
+            Goal::Gather => places.plot,
+            Goal::Rest => places.door,
             Goal::Socialize => match self.routine.responding_to {
-                Some(actor) => offset(state[actor].position, [0; 2]),
-                None => offset(plaza, PLAZA_RING_MM[slot % PLAZA_RING_MM.len()]),
+                Some(actor) => xz(scene.actors[actor].position),
+                None => offset(scene.plaza, PLAZA_RING_MM[slot % PLAZA_RING_MM.len()]),
             },
             Goal::Explore => {
                 let visits = self.routine.completed[Goal::Explore as usize];
-                offset(
-                    self.home,
-                    match visits % 4 {
-                        0 => [-EXPLORE_MM, 0],
-                        1 => [0, -EXPLORE_MM],
-                        2 => [EXPLORE_MM, 0],
-                        _ => [0, EXPLORE_MM],
-                    },
-                )
+                let [dx, dz] = match visits % 4 {
+                    0 => [-EXPLORE_MM, 0],
+                    1 => [0, -EXPLORE_MM],
+                    2 => [EXPLORE_MM, 0],
+                    _ => [0, EXPLORE_MM],
+                };
+                [places.door[0] + dx, places.door[1] + dz]
             }
         };
-        target.map(|v| v.clamp(EDGE_MARGIN_MM, width - EDGE_MARGIN_MM))
+        standing_place(scene.obstacles, scene.width, target)
     }
 
-    fn steering(
-        &self,
-        slot: usize,
-        actors: &[Body],
-        plaza: PositionMm,
-        width: i32,
-        stride_mm: i64,
-    ) -> [i16; 3] {
-        let [x, _, z] = self.body.position.0;
-        let [tx, tz] = self.destination(slot, actors, plaza, width);
-        let (dx, dz) = (i64::from(tx - x), i64::from(tz - z));
-        let distance = (dx * dx + dz * dz).isqrt();
-        if distance <= ARRIVAL_MM {
-            [0; 3]
-        } else {
-            [
-                (dx * stride_mm / distance) as i16,
-                0,
-                (dz * stride_mm / distance) as i16,
-            ]
+    fn steering(&self, slot: usize, places: &Places, scene: &Scene) -> [i16; 3] {
+        let from = xz(self.body.position);
+        let goal = self.destination(slot, places, scene);
+        if within(self.body.position, goal, ARRIVAL_MM) {
+            return [0; 3];
         }
+        // Around any building in the way, one corner at a time.
+        let mut next = scene.obstacles.waypoint(from, goal);
+        if next == from {
+            next = goal;
+        }
+        let (dx, dz) = (i64::from(next[0] - from[0]), i64::from(next[1] - from[1]));
+        let distance = (dx * dx + dz * dz).isqrt().max(1);
+        [
+            (dx * scene.stride_mm / distance) as i16,
+            0,
+            (dz * scene.stride_mm / distance) as i16,
+        ]
     }
+}
+
+/// The nearest place to `target` inside the terrain margin and clear of buildings.
+fn standing_place(obstacles: &Obstacles, width: i32, target: [i32; 2]) -> [i32; 2] {
+    obstacles.clear_of(target.map(|v| v.clamp(EDGE_MARGIN_MM, width - EDGE_MARGIN_MM)))
+}
+
+/// The raw material found at each height sample, row-major like the region.
+fn materials(region: &Region) -> Vec<ItemKind> {
+    const BIOMES: [Biome; 4] = [Biome::Grass, Biome::Dirt, Biome::Rock, Biome::Snow];
+    let dominant = |weights: &[u8; 4]| {
+        // The first channel wins a tie.
+        let strongest = (0..4).rev().max_by_key(|&channel| weights[channel]);
+        ItemKind::gathered(BIOMES[strongest.unwrap_or(0)])
+    };
+    region.biome_weights.iter().map(dominant).collect()
 }
 
 /// Walking distance for the tick that ends at `next`. The walking speed is
@@ -171,6 +225,8 @@ struct State {
     tick: u64,
     clock: WorldClock,
     actors: Vec<Body>,
+    /// One per actor, in actor order.
+    crafters: Vec<Crafter>,
     residents: Vec<Resident>,
 }
 
@@ -178,6 +234,11 @@ pub struct Simulation {
     terrain: Terrain,
     seed: u64,
     plaza: PositionMm,
+    /// One per resident, in resident order.
+    places: Vec<Places>,
+    materials: Vec<ItemKind>,
+    side: i32,
+    spacing_mm: i32,
     // Lookup only. Hash table iteration never orders decisions or serialization.
     slots: HashMap<NpcId, usize>,
     state: State,
@@ -200,18 +261,19 @@ impl Simulation {
         if !terrain.contains(plaza) {
             return Err("Plaza outside terrain");
         }
-        let spawn = terrain.spawn(settlement.centre)?;
-        let mut lots = HashMap::<LotId, PositionMm>::new();
-        for building in &settlement.buildings {
-            if !terrain.contains(building.base) {
-                return Err("Lot outside terrain");
-            }
-            if lots.insert(building.id, building.base).is_some() {
+        let (obstacles, width) = (&terrain.obstacles, terrain.width_mm);
+        // A settlement centre under a roof moves to the nearest open ground.
+        let [x, z] = obstacles.clear_of(xz(settlement.centre));
+        let spawn = terrain.spawn(PositionMm([x, 0, z]))?;
+        let mut lots = HashMap::<LotId, usize>::new();
+        for (index, building) in settlement.buildings.iter().enumerate() {
+            if lots.insert(building.id, index).is_some() {
                 return Err("Duplicate lot");
             }
         }
         let mut slots = HashMap::new();
         let mut residents = Vec::new();
+        let mut places = Vec::new();
         for building in &settlement.buildings {
             let profile = building.resident.clone();
             if slots.insert(profile.id, residents.len()).is_some() {
@@ -222,20 +284,39 @@ impl Simulation {
             else {
                 return Err("Resident home or workplace is not a settlement lot");
             };
+            let (home, workplace) = (obstacles.0[home], obstacles.0[workplace]);
+            let beside = |[x, z]: [i32; 2]| standing_place(obstacles, width, [x, z]);
+            let [hx, hz] = home.centre;
+            let [wx, wz] = workplace.centre;
+            let spots = Places {
+                door: beside([hx, hz + home.half[1] + CLEARANCE_MM]),
+                bench: beside([wx + workplace.half[0] + BENCH_GAP_MM, wz]),
+                plot: beside([hx, hz + home.half[1] + PLOT_GAP_MM]),
+                trade: match workplace.kind {
+                    BuildingKind::Forge => Skill::Smithing,
+                    BuildingKind::Cottage => Skill::Pottery,
+                },
+            };
             let mut routine = Routine::default();
             routine.decide(&profile, Some(profile.secondary_trait), &clock, 0, false);
             residents.push(Resident {
-                body: terrain.spawn(home)?,
+                body: terrain.spawn(PositionMm([spots.door[0], 0, spots.door[1]]))?,
+                home: settlement.buildings[lots[&profile.home]].base,
+                workplace: settlement.buildings[lots[&profile.workplace]].base,
+                skills: Skills::default(),
                 profile,
                 routine,
-                home,
-                workplace,
             });
+            places.push(spots);
         }
         Ok(Self {
             terrain,
             seed,
             plaza,
+            places,
+            materials: materials(&bundle.region),
+            side: i32::from(bundle.region.side),
+            spacing_mm: bundle.region.spacing_mm as i32,
             slots,
             state: State {
                 schema: CHECKPOINT_SCHEMA,
@@ -243,6 +324,7 @@ impl Simulation {
                 tick: 0,
                 clock,
                 actors: vec![spawn; actors],
+                crafters: vec![Crafter::default(); actors],
                 residents,
             },
         })
@@ -268,14 +350,46 @@ impl Simulation {
     pub fn slot(&self, id: NpcId) -> Option<usize> {
         self.slots.get(&id).copied()
     }
+    /// What this actor carries.
+    pub fn inventory(&self, slot: usize) -> Option<&Inventory> {
+        self.state.crafters.get(slot).map(Crafter::inventory)
+    }
+    /// What this actor has practised.
+    pub fn skills(&self, slot: usize) -> Option<&Skills> {
+        self.state.crafters.get(slot).map(Crafter::skills)
+    }
+    /// The task this actor is holding and the ticks spent on it so far.
+    pub fn task(&self, slot: usize) -> Option<(Task, u16)> {
+        self.state.crafters.get(slot).and_then(Crafter::task)
+    }
+    /// Ticks this actor needs to finish `task` without interruption.
+    pub fn task_ticks(&self, slot: usize, task: Task) -> Option<u16> {
+        self.state.crafters.get(slot).map(|c| c.duration(task))
+    }
+    /// The raw material `RegionIntent::Gather` yields at `at`.
+    pub fn material(&self, at: PositionMm) -> ItemKind {
+        let sample =
+            |v: i32| ((v + self.spacing_mm / 2) / self.spacing_mm).clamp(0, self.side - 1) as usize;
+        let [x, _, z] = at.0;
+        self.materials[sample(z) * self.side as usize + sample(x)]
+    }
+    /// The doorstep a resident rests, shelters and spawns at, and the bench
+    /// outside the workplace. Both are clear of every building.
+    pub fn doorstep(&self, slot: usize) -> Option<[i32; 2]> {
+        self.places.get(slot).map(|places| places.door)
+    }
+    pub fn bench(&self, slot: usize) -> Option<[i32; 2]> {
+        self.places.get(slot).map(|places| places.bench)
+    }
     pub fn whereabouts(&self, slot: usize) -> Option<Whereabouts> {
         let resident = self.state.residents.get(slot)?;
+        let places = &self.places[slot];
         let at = resident.position();
-        Some(if within(at, offset(resident.home, [0; 2]), AT_LOT_MM) {
+        Some(if within(at, places.door, AT_LOT_MM) {
             Whereabouts::Home
-        } else if within(at, resident.work_spot(), AT_LOT_MM) {
+        } else if within(at, places.bench, AT_LOT_MM) {
             Whereabouts::Workplace
-        } else if within(at, offset(self.plaza, [0; 2]), AT_PLAZA_MM) {
+        } else if within(at, xz(self.plaza), AT_PLAZA_MM) {
             Whereabouts::Plaza
         } else {
             Whereabouts::Outdoors
@@ -283,6 +397,22 @@ impl Simulation {
     }
     pub fn digest(&self) -> serde_json::Result<String> {
         digest(&self.state)
+    }
+
+    fn reach(&self, actor: &Body, id: NpcId) -> Result<(), &'static str> {
+        let slot = *self.slots.get(&id).ok_or("Unknown resident")?;
+        let target = self.state.residents[slot].position().0;
+        let distance_sq = actor
+            .position
+            .0
+            .into_iter()
+            .zip(target)
+            .map(|(a, b)| i64::from(a - b).pow(2))
+            .sum::<i64>();
+        if distance_sq > INTERACTION_REACH_MM.pow(2) {
+            return Err("Outside interaction range");
+        }
+        Ok(())
     }
 
     /// A local checkpoint. The original verified region supplies the static collision scene.
@@ -303,6 +433,11 @@ impl Simulation {
         let (actors, population) = (state.actors.len(), state.residents.len());
         if state.clock != WorldClock::at(sim.seed, state.tick)
             || population != sim.slots.len()
+            || state.crafters.len() != actors
+            || state
+                .crafters
+                .iter()
+                .any(|crafter| !crafter.valid(actors, state.tick))
             || state
                 .residents
                 .iter()
@@ -316,6 +451,7 @@ impl Simulation {
                         || !saved
                             .routine
                             .valid(actors, population, state.tick, state.clock.day)
+                        || !saved.skills.valid()
                         || !sim.terrain.valid(saved.body)
                 })
             || state.actors.iter().any(|&body| !sim.terrain.valid(body))
@@ -330,38 +466,66 @@ impl Simulation {
     /// against pre-tick positions before mutating anything, including memories.
     pub fn step(&mut self, inputs: &[RegionIntent]) -> Result<(), &'static str> {
         use RegionIntent::*;
-        let State {
-            tick,
-            clock,
-            actors,
-            residents,
-            ..
-        } = &mut self.state;
-        let next = tick.checked_add(1).ok_or("Simulation clock exhausted")?;
-        if inputs.len() > actors.len() {
+        let next = self
+            .state
+            .tick
+            .checked_add(1)
+            .ok_or("Simulation clock exhausted")?;
+        if inputs.len() > self.state.actors.len() {
             return Err("Unknown actor");
         }
-        for (actor, input) in actors.iter().zip(inputs) {
+        for (i, input) in inputs.iter().enumerate() {
+            let (actor, crafter) = (&self.state.actors[i], &self.state.crafters[i]);
             match *input {
                 Move(delta) => validate_move(delta, MM_PER_TICK)?,
-                Help(id) | Greet(id) => {
-                    let slot = *self.slots.get(&id).ok_or("Unknown resident")?;
-                    let target = residents[slot].position().0;
-                    let distance_sq = actor
-                        .position
-                        .0
-                        .into_iter()
-                        .zip(target)
-                        .map(|(a, b)| i64::from(a - b).pow(2))
-                        .sum::<i64>();
-                    if distance_sq > 2_000_i64.pow(2) {
-                        return Err("Outside interaction range");
+                Help(id) | Greet(id) => self.reach(actor, id)?,
+                Gather if crafter.inventory().is_full() => return Err("Inventory full"),
+                Gather => {}
+                Craft(kind) => {
+                    let recipe = kind.recipe().ok_or("Not a craftable item")?;
+                    let obstacles = &self.terrain.obstacles;
+                    if !obstacles.near(recipe.station, actor.position, STATION_REACH_MM) {
+                        return Err("No workshop for that within reach");
+                    }
+                    if !crafter.inventory().can_craft(kind) {
+                        return Err("Missing materials");
+                    }
+                }
+                Gift(id, slot) => {
+                    self.reach(actor, id)?;
+                    if slot >= crafter.inventory().items().len() {
+                        return Err("No item in that slot");
                     }
                 }
             }
         }
-        for (i, actor) in actors.iter_mut().enumerate() {
-            let delta = match inputs.get(i).copied() {
+        let grounds: Vec<(usize, ItemKind)> = inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, input)| matches!(input, Gather))
+            .map(|(i, _)| (i, self.material(self.state.actors[i].position)))
+            .collect();
+        let mut grounds = grounds.into_iter().peekable();
+        let State {
+            tick,
+            clock,
+            actors,
+            crafters,
+            residents,
+            ..
+        } = &mut self.state;
+        for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
+            let input = inputs.get(i).copied();
+            match input {
+                Some(Gather) => {
+                    // Raw materials come from the ground the actor stood on before this tick.
+                    let ground = grounds.next_if(|&(at, _)| at == i).map(|(_, kind)| kind);
+                    crafter.work(Task::Gather, i, *tick, ground.unwrap_or(ItemKind::Reed));
+                }
+                Some(Craft(kind)) => crafter.work(Task::Craft(kind), i, *tick, kind),
+                _ => crafter.rest(),
+            }
+            let delta = match input {
                 Some(Move(delta)) => delta,
                 Some(action @ (Help(id) | Greet(id))) => {
                     residents[self.slots[&id]].routine.meet(
@@ -372,20 +536,36 @@ impl Simulation {
                     );
                     [0; 3]
                 }
-                None => [0; 3],
+                Some(Gift(id, slot)) => {
+                    if let Some(item) = crafter.give(slot) {
+                        let routine = &mut residents[self.slots[&id]].routine;
+                        routine.receive(i, item, *tick, clock);
+                    }
+                    [0; 3]
+                }
+                Some(Gather | Craft(_)) | None => [0; 3],
             };
+            let from = actor.position;
             self.terrain.walk(actor, delta);
+            if delta != [0; 3] {
+                crafter.travel(from, actor.position);
+            }
         }
-        let (plaza, width) = (self.plaza, self.terrain.width_mm);
         let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));
-        let stride = stride_mm(next);
+        let scene = Scene {
+            actors,
+            obstacles: &self.terrain.obstacles,
+            plaza: self.plaza,
+            width: self.terrain.width_mm,
+            stride_mm: stride_mm(next),
+        };
         if deciding {
             *clock = WorldClock::at(self.seed, next);
         }
         // Residents who spent the last second standing together at the plaza.
         let mut gathered = Vec::new();
-        for (slot, resident) in residents.iter_mut().enumerate() {
-            let mut delta = resident.steering(slot, actors, plaza, width, stride);
+        for (slot, (resident, places)) in residents.iter_mut().zip(&self.places).enumerate() {
+            let mut delta = resident.steering(slot, places, &scene);
             if deciding {
                 let arrived = delta == [0; 3];
                 let routine = &mut resident.routine;
@@ -393,10 +573,23 @@ impl Simulation {
                     gathered.push(slot);
                 }
                 let profile = &resident.profile;
+                let done = (routine.completed[Goal::Gather as usize], routine.goods_made);
                 routine.decide(profile, Some(profile.secondary_trait), clock, next, arrived);
-                delta = resident.steering(slot, actors, plaza, width, stride);
+                if routine.completed[Goal::Gather as usize] != done.0 {
+                    resident.skills.practise(Skill::Foraging);
+                }
+                if routine.goods_made != done.1 {
+                    resident.skills.practise(places.trade);
+                }
+                delta = resident.steering(slot, places, &scene);
             }
-            self.terrain.walk(&mut resident.body, delta);
+            if delta != [0; 3] {
+                let from = resident.body.position;
+                self.terrain.walk(&mut resident.body, delta);
+                resident
+                    .skills
+                    .travel(ground_covered(from, resident.body.position));
+            }
         }
         // Linear in the crowd: each resident talks to the neighbour a rotating
         // number of places ahead and to the one who chose them.
@@ -608,12 +801,82 @@ mod tests {
     }
 
     #[test]
-    fn checkpoints_from_the_30_hz_schema_are_rejected() {
-        assert_eq!(CHECKPOINT_SCHEMA, 3);
+    fn checkpoints_from_older_schemas_are_rejected() {
+        assert_eq!(CHECKPOINT_SCHEMA, 4);
+        for schema in [2, 3, 5] {
+            assert_eq!(
+                forged(&bundle(), |state| state.schema = schema),
+                Err("Unsupported checkpoint schema")
+            );
+        }
+        // A schema 3 state has no crafters or resident skills and does not parse.
+        let sim = Simulation::new(&bundle(), 1).unwrap();
+        let mut state = serde_json::to_value(&sim.state).unwrap();
+        state["schema"] = json!(3);
+        state.as_object_mut().unwrap().remove("crafters");
+        let bytes = serde_json::to_vec(&("", &state)).unwrap();
+        assert!(Simulation::restore(&bundle(), &bytes).is_err());
+    }
+
+    #[test]
+    fn restore_rejects_forged_inventories_skills_tasks_and_bodies_in_walls() {
+        let bundle = bundle();
+        let invalid = Err("Invalid checkpoint population");
+        assert_eq!(resealed(&bundle, |s| s["crafters"] = json!([])), invalid);
+        // Progress without a task, and a task already past its last tick.
         assert_eq!(
-            forged(&bundle(), |state| state.schema = 2),
-            Err("Unsupported checkpoint schema")
+            resealed(&bundle, |s| s["crafters"][0]["progress"] = json!(1)),
+            invalid
         );
+        let task = |progress: u16| {
+            resealed(&bundle, |s| {
+                s["crafters"][0]["task"] = json!("Gather");
+                s["crafters"][0]["progress"] = json!(progress);
+            })
+        };
+        assert_eq!(task(59), Ok(()));
+        assert_eq!(task(60), invalid);
+        // An item made by an actor who does not exist, or made in the future.
+        let made = |maker_id: usize, tick_crafted: u64, quality: u8| {
+            resealed(&bundle, |s| {
+                s["crafters"][0]["inventory"]["items"] = json!([{
+                    "kind": "Pot",
+                    "provenance": {
+                        "maker_id": maker_id,
+                        "tick_crafted": tick_crafted,
+                        "quality": quality,
+                        "skill_level": 0,
+                    },
+                }]);
+            })
+        };
+        assert_eq!(made(0, 0, 30), Ok(()));
+        assert_eq!(made(1, 0, 30), invalid);
+        assert_eq!(made(0, 1, 30), invalid);
+        assert_eq!(made(0, 0, 99), invalid);
+        // The house is one metre wide and centred on the settlement.
+        let inside = |body: &mut Value| body["position"] = json!([4_000, 850, 4_000]);
+        assert_eq!(resealed(&bundle, |s| inside(&mut s["actors"][0])), invalid);
+        assert_eq!(
+            resealed(&bundle, |s| inside(&mut s["residents"][0]["body"])),
+            invalid
+        );
+    }
+
+    #[test]
+    fn nobody_spawns_inside_a_building() {
+        let sim = Simulation::new(&bundle(), 2).unwrap();
+        let obstacles = &sim.terrain.obstacles;
+        for position in [0, 1].map(|slot| sim.actor(slot).unwrap()) {
+            assert!(!obstacles.embeds(position), "{position:?}");
+            // The settlement centre is the house. Players start at its door.
+            assert_eq!(xz(position), [4_000, 4_950]);
+        }
+        let resident = &sim.state.residents[0];
+        assert!(!obstacles.embeds(resident.position()));
+        assert_eq!(sim.doorstep(0), Some([4_000, 4_950]));
+        assert_eq!(sim.bench(0), Some([5_500, 4_000]));
+        assert_eq!(sim.whereabouts(0), Some(Whereabouts::Home));
     }
 
     #[test]

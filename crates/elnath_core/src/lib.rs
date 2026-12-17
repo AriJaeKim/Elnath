@@ -1,5 +1,7 @@
 //! Wire and content types shared by the renderer, offline tools and simulation.
+mod craft;
 mod region;
+pub use craft::*;
 pub use region::*;
 
 use serde::{Deserialize, Serialize};

@@ -1,4 +1,7 @@
-use crate::{PositionMm, Region, TICKS_PER_SECOND};
+use crate::{
+    PositionMm, Region, TICKS_PER_SECOND,
+    obstacle::{Footprint, Obstacles},
+};
 use bevy_rapier3d::rapier::{
     control::{CharacterLength, KinematicCharacterController},
     parry::{query::ShapeCastOptions, utils::Array2},
@@ -22,6 +25,10 @@ const DIVE_QMM_PER_MM: i32 = 2;
 /// A checkpointed body that claims support must rest this close to the surface
 /// below it. The controller snaps to ground within 120 mm.
 const SUPPORT_TOLERANCE_MM: i32 = 150;
+/// Building colliders reach this far below their base, so no gap opens on a slope.
+const FOUNDATION_MM: u32 = 1_000;
+/// Terrain samples and building dimensions stay within a kilometre.
+const MAX_EXTENT_MM: u32 = 1_000_000;
 
 /// `limit_mm` is the caller's movement allowance for one of its own ticks.
 pub(crate) fn validate_move(delta: [i16; 3], limit_mm: u32) -> Result<(), &'static str> {
@@ -46,6 +53,7 @@ pub(crate) struct Terrain {
     controller: KinematicCharacterController,
     capsule: SharedShape,
     pub width_mm: i32,
+    pub obstacles: Obstacles,
     top_m: f32,
     bottom_m: f32,
 }
@@ -58,6 +66,7 @@ impl Terrain {
             && inside.contains(&z)
             && (self.bottom_m..=self.top_m).contains(&(y as f32 / 1000.0))
             && body.vertical_qmm.unsigned_abs() <= TERMINAL_QMM_PER_TICK as u32
+            && !self.obstacles.embeds(body.position)
             && (!body.grounded || (body.vertical_qmm == 0 && self.supports(body.position)))
     }
 
@@ -84,8 +93,15 @@ impl Terrain {
     }
 
     /// Height of a resting capsule centre on the highest surface at `at`.
+    /// A roof counts only under the capsule, so a wall beside it never does.
     fn surface_mm(&self, at: PositionMm) -> Option<i32> {
         let [x, _, z] = at.metres();
+        let under = |_: ColliderHandle, collider: &Collider| match collider.user_data {
+            0 => true,
+            building => self
+                .obstacles
+                .overhangs(building as usize - 1, [at.0[0], at.0[2]]),
+        };
         let (_, hit) = self.world.cast_shape(
             &Pose::from_translation(Vector::new(x, self.top_m, z)),
             -Vector::Y,
@@ -95,7 +111,7 @@ impl Terrain {
                 target_distance: SKIN_M,
                 ..Default::default()
             },
-            QueryFilter::default(),
+            QueryFilter::default().predicate(&under),
         )?;
         Some(((self.top_m - hit.time_of_impact) * 1000.0).ceil() as i32)
     }
@@ -107,13 +123,35 @@ impl Terrain {
             || region
                 .heights_mm
                 .iter()
-                .any(|h| h.unsigned_abs() > 1_000_000)
+                .any(|h| h.unsigned_abs() > MAX_EXTENT_MM)
         {
             return Err("Unsupported terrain dimensions");
         }
+        let mut footprints = Vec::new();
+        for building in &region.settlement.buildings {
+            let [x, y, z] = building.base.0;
+            if [x, z].iter().any(|v| !(0..=width as i32).contains(v))
+                || y.unsigned_abs() > MAX_EXTENT_MM
+            {
+                return Err("Lot outside terrain");
+            }
+            let [w, h, d] = building.size_mm;
+            if [w, h, d].iter().any(|v| !(1..=MAX_EXTENT_MM).contains(v)) {
+                return Err("Unsupported building dimensions");
+            }
+            footprints.push(Footprint {
+                centre: [x, z],
+                half: [(w / 2) as i32, (d / 2) as i32],
+                roof_mm: y + h as i32,
+                kind: building.kind,
+            });
+        }
         let width_mm = width as i32;
         let half = width_mm as f32 / 2000.0;
-        let top_m = *region.heights_mm.iter().max().unwrap() as f32 / 1000.0 + 10.0;
+        let peak_m = *region.heights_mm.iter().max().unwrap() as f32 / 1000.0;
+        // Surface sweeps start above every roof.
+        let roofs = footprints.iter().map(|f| f.roof_mm as f32 / 1000.0 + 2.0);
+        let top_m = roofs.fold(peak_m + 10.0, f32::max);
         let bottom_m = *region.heights_mm.iter().min().unwrap() as f32 / 1000.0 - 1.0;
         let mut world = PhysicsWorld::default();
         world.integration_parameters.dt = DT;
@@ -140,11 +178,34 @@ impl Terrain {
                 None,
             );
         }
+        // One solid box per building, tagged with its place in the bundle.
+        for (index, (building, footprint)) in region
+            .settlement
+            .buildings
+            .iter()
+            .zip(&footprints)
+            .enumerate()
+        {
+            let [hx, hz] = footprint.half.map(|mm| mm as f32 / 1000.0);
+            let half_y = (building.size_mm[1] + FOUNDATION_MM) as f32 / 2000.0;
+            let [x, _, z] = building.base.metres();
+            world.insert_collider(
+                ColliderBuilder::cuboid(hx, half_y, hz)
+                    .translation(Vector::new(
+                        x,
+                        footprint.roof_mm as f32 / 1000.0 - half_y,
+                        z,
+                    ))
+                    .user_data(index as u128 + 1),
+                None,
+            );
+        }
         // Build the static broad phase once. Every walker queries the same scene.
         world.step();
         Ok(Self {
             world,
             width_mm,
+            obstacles: Obstacles(footprints),
             top_m,
             bottom_m,
             capsule: SharedShape::capsule_y(0.55, RADIUS_M),
