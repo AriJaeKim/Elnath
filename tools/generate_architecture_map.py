@@ -1,0 +1,843 @@
+#!/usr/bin/env python3
+"""Generate docs/ARCHITECTURE_MAP.md from the Cargo workspace.
+
+Standard library only. Output depends only on tracked manifests and Rust
+sources, so two runs on the same tree are byte-identical.
+
+    python -I -B tools/generate_architecture_map.py          # rewrite the map
+    python -I -B tools/generate_architecture_map.py --check  # exit 1 if stale
+
+Rust is read with regular expressions over rustfmt-formatted source, not a
+compiler. Calls are resolved by name. The limits are printed in the map.
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import difflib
+import re
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_OUTPUT = "docs/ARCHITECTURE_MAP.md"
+MAX_DIFF_LINES = 60
+
+# Receiver calls (`x.name(`) with these names are never resolved to a workspace
+# method, because the same name is a common standard-library method.
+AMBIGUOUS_METHODS = frozenset(
+    "apply clone first get insert iter len map max min new next open parse push "
+    "remove state step take".split()
+)
+
+FN_RE = re.compile(
+    r"^[ \t]*(pub(?:\([^)]*\))?[ \t]+)?"
+    r"(?:(?:const|async|unsafe|extern(?:[ \t]*\"[^\"]*\")?)[ \t]+)*fn[ \t]+(\w+)",
+    re.M,
+)
+IMPL_RE = re.compile(r"^[ \t]*(?:unsafe[ \t]+)?impl\b([^{;]*)\{", re.M)
+MOD_RE = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+(\w+)[ \t]*\{", re.M)
+ITEM_RE = re.compile(
+    r"^(pub(?:\([^)]*\))?[ \t]+)?(struct|enum|trait|type|const|static)[ \t]+(\w+)", re.M
+)
+REEXPORT_RE = re.compile(r"^pub use ([^;]+);", re.M)
+CALL_RE = re.compile(r"(\w+)\s*\(")
+ADD_SYSTEMS_RE = re.compile(r"add_systems\(\s*(\w+)\s*,\s*([^)]*)\)")
+RUN_SCHEDULE_RE = re.compile(r"run_schedule\(\s*(\w+)\s*\)")
+RESOURCE_SETUP_RE = re.compile(r"(?:insert_resource\(\s*|init_resource::<\s*)(\w+)")
+RESOURCE_PARAM_RE = re.compile(r"\b(Res|ResMut)<\s*(\w+)\s*>")
+SERDE_FN_RE = re.compile(r"(?:skip_serializing_if|with|default)\s*=\s*\"([\w:]+)\"")
+BIN_ENV_RE = re.compile(r"CARGO_BIN_EXE_(\w+)")
+INCLUDE_RE = re.compile(r"include_(?:str|bytes)!\(\s*\"([^\"]+)\"")
+IO_MARKERS = (
+    ("argv", re.compile(r"\benv::args(?:_os)?\(")),
+    ("stdin", re.compile(r"\bstdin\(\)")),
+    ("stdout", re.compile(r"\bstdout\(\)")),
+    ("file open", re.compile(r"\bOpenOptions::new\(|\bFile::(?:open|create)\(")),
+    ("file lock", re.compile(r"\.try_lock\(|\.lock_exclusive\(")),
+    ("fsync", re.compile(r"\.sync_all\(|\.sync_data\(")),
+)
+
+
+def sanitize(src: str) -> str:
+    """Blank comments, string contents and char literals. Offsets are kept."""
+    out = list(src)
+    n = len(src)
+
+    def blank(start: int, end: int) -> None:
+        for k in range(start, min(end, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    i = 0
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            blank(i, j)
+            i = j
+        elif src.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if src.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif src.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            blank(i, j)
+            i = j
+        elif c == "r" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            m = re.compile(r'r(#*)"').match(src, i)
+            if not m:
+                i += 1
+                continue
+            close = '"' + m.group(1)
+            j = src.find(close, m.end())
+            j = n if j < 0 else j
+            blank(m.end(), j)
+            i = j + len(close)
+        elif c == '"':
+            j = i + 1
+            while j < n and src[j] != '"':
+                j += 2 if src[j] == "\\" else 1
+            blank(i + 1, j)
+            i = j + 1
+        elif c == "'":
+            if i + 1 < n and src[i + 1] == "\\":
+                j = src.find("'", i + 3)
+                j = n if j < 0 else j
+                blank(i + 1, j)
+                i = j + 1
+            elif i + 2 < n and src[i + 2] == "'":
+                blank(i + 1, i + 2)
+                i += 3
+            else:  # lifetime
+                i += 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def match_brace(clean: str, open_idx: int) -> int:
+    """Index of the brace closing the one at open_idx, in sanitized text."""
+    depth = 0
+    for k in range(open_idx, len(clean)):
+        if clean[k] == "{":
+            depth += 1
+        elif clean[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return k
+    return len(clean) - 1
+
+
+def strip_generics(text: str) -> str:
+    previous = None
+    while previous != text:
+        previous = text
+        text = re.sub(r"<[^<>]*>", "", text)
+    return text
+
+
+@dataclass
+class Fn:
+    file: str
+    crate: str
+    target: str  # lib | bin | test
+    name: str
+    owner: str | None
+    line: int
+    vis: str
+    is_test: bool
+    test_scope: bool
+    signature: str
+    body: tuple[int, int] | None
+
+    @property
+    def qual(self) -> str:
+        return f"{self.owner}::{self.name}" if self.owner else self.name
+
+    @property
+    def key(self) -> tuple[str, str, int]:
+        return (self.file, self.qual, self.line)
+
+    @property
+    def label(self) -> str:
+        return f"`{self.crate}::{self.qual}`"
+
+    @property
+    def where(self) -> str:
+        return f"`{self.file}:{self.line}`"
+
+
+@dataclass
+class Item:
+    file: str
+    crate: str
+    kind: str
+    name: str
+    line: int
+    vis: str
+    derives: tuple[str, ...]
+    fields: tuple[tuple[str, str], ...]
+
+
+@dataclass
+class SourceFile:
+    rel: str
+    crate: str
+    target: str
+    text: str
+    clean: str
+    line_starts: list[int]
+    doc: str = ""
+    fns: list[Fn] = field(default_factory=list)
+    items: list[Item] = field(default_factory=list)
+    reexports: list[str] = field(default_factory=list)
+
+    def line_of(self, offset: int) -> int:
+        return bisect.bisect_right(self.line_starts, offset)
+
+    def fn_at(self, offset: int) -> Fn | None:
+        best = None
+        for f in self.fns:
+            if f.body and f.body[0] <= offset <= f.body[1]:
+                if best is None or f.body[0] > best.body[0]:
+                    best = f
+        return best
+
+
+@dataclass
+class Crate:
+    name: str
+    dir: str
+    default_member: bool
+    deps: list[dict]
+    bins: list[tuple[str, str]]  # (binary name, relative source path)
+    files: list[SourceFile] = field(default_factory=list)
+
+
+def attrs_above(lines: list[str], line_no: int) -> str:
+    """Attribute lines directly above a 1-based line."""
+    found = []
+    k = line_no - 2
+    while k >= 0:
+        stripped = lines[k].strip()
+        if stripped.startswith("#["):
+            found.append(stripped)
+        elif not stripped.startswith("///"):
+            break
+        k -= 1
+    return " ".join(found)
+
+
+def parse_fields(clean: str, start: int) -> tuple[tuple[str, str], ...]:
+    """Fields of the struct whose name ends at start."""
+    k = start
+    while k < len(clean) and clean[k] not in "{(;":
+        k += 1
+    if k >= len(clean) or clean[k] == ";":
+        return ()
+    if clean[k] == "(":
+        end = clean.find(")", k)
+        return (("0", " ".join(clean[k + 1 : end].split())),)
+    body = clean[k + 1 : match_brace(clean, k)]
+    fields = []
+    for line in body.splitlines():
+        m = re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?(\w+):\s*(.+?),?\s*$", line)
+        if m:
+            fields.append((m.group(1), m.group(2)))
+    return tuple(fields)
+
+
+def parse_source(crate: str, target: str, rel: str, text: str) -> SourceFile:
+    text = text.replace("\r\n", "\n")
+    clean = sanitize(text)
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    sf = SourceFile(rel, crate, target, text, clean, starts)
+    lines = text.split("\n")
+    doc = [ln[3:].strip() for ln in lines if ln.startswith("//!")]
+    sf.doc = doc[0] if doc else ""
+
+    impls = []
+    for m in IMPL_RE.finditer(clean):
+        header = strip_generics(m.group(1)).split(" where ")[0]
+        header = header.split(" for ")[-1].strip().lstrip("&").split("::")[-1]
+        name = re.match(r"\w+", header)
+        if name:
+            impls.append((m.end() - 1, match_brace(clean, m.end() - 1), name.group(0)))
+    test_spans = []
+    for m in MOD_RE.finditer(clean):
+        if "cfg(test)" in attrs_above(lines, sf.line_of(m.start())):
+            test_spans.append((m.end() - 1, match_brace(clean, m.end() - 1)))
+
+    for m in FN_RE.finditer(clean):
+        name_at = m.start(2)
+        line = sf.line_of(name_at)
+        depth, k, body = 0, m.end(), None
+        while k < len(clean):
+            ch = clean[k]
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth -= 1
+            elif depth == 0 and ch == ";":
+                break
+            elif depth == 0 and ch == "{":
+                body = (k, match_brace(clean, k))
+                break
+            k += 1
+        owner = None
+        for a, b, type_name in impls:
+            if a < name_at < b:
+                owner = type_name  # impl blocks do not nest; last match wins
+        sf.fns.append(
+            Fn(
+                file=rel,
+                crate=crate,
+                target=target,
+                name=m.group(2),
+                owner=owner,
+                line=line,
+                vis=(m.group(1) or "").strip(),
+                is_test="#[test]" in attrs_above(lines, line),
+                test_scope=target == "test"
+                or any(a < name_at < b for a, b in test_spans),
+                signature=" ".join(clean[m.start() : k].split()),
+                body=body,
+            )
+        )
+
+    for m in ITEM_RE.finditer(clean):
+        line = sf.line_of(m.start())
+        derives = re.findall(r"derive\(([^)]*)\)", attrs_above(lines, line))
+        names = tuple(sorted({d.strip() for group in derives for d in group.split(",") if d.strip()}))
+        fields = parse_fields(clean, m.end()) if m.group(2) == "struct" else ()
+        sf.items.append(
+            Item(rel, crate, m.group(2), m.group(3), line, (m.group(1) or "").strip(), names, fields)
+        )
+    sf.reexports = [" ".join(m.group(1).split()) for m in REEXPORT_RE.finditer(clean)]
+    return sf
+
+
+def load_workspace(root: Path) -> list[Crate]:
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    workspace = manifest["workspace"]
+    shared = workspace.get("dependencies", {})
+    defaults = set(workspace.get("default-members", workspace["members"]))
+    crates = []
+    for member in sorted(workspace["members"]):
+        cargo = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))
+        name = cargo["package"]["name"]
+        deps = []
+        for dep, spec in sorted(cargo.get("dependencies", {}).items()):
+            spec = {"version": spec} if isinstance(spec, str) else dict(spec)
+            if spec.pop("workspace", False):
+                base = shared[dep]
+                base = {"version": base} if isinstance(base, str) else dict(base)
+                spec = {**base, **spec}
+            deps.append(
+                {
+                    "name": dep,
+                    "version": spec.get("version", ""),
+                    "local": "path" in spec,
+                    "default_features": spec.get("default-features", True),
+                    "features": sorted(spec.get("features", [])),
+                }
+            )
+        crate_dir = root / member
+        bins = [(b["name"], f"{member}/{b['path']}") for b in cargo.get("bin", [])]
+        if not bins and (crate_dir / "src" / "main.rs").is_file():
+            bins = [(name, f"{member}/src/main.rs")]
+        crate = Crate(name, member, member in defaults, deps, sorted(bins))
+        bin_paths = {path for _, path in bins}
+        for path in sorted(crate_dir.rglob("*.rs"), key=lambda p: p.as_posix()):
+            rel = path.relative_to(root).as_posix()
+            sub = path.relative_to(crate_dir).parts
+            if sub[0] == "tests":
+                target = "test"
+            elif sub[0] == "src":
+                target = "bin" if rel in bin_paths else "lib"
+            else:
+                continue
+            crate.files.append(parse_source(name, target, rel, path.read_text(encoding="utf-8")))
+        crates.append(crate)
+    return crates
+
+
+class Workspace:
+    def __init__(self, crates: list[Crate]):
+        self.crates = crates
+        self.by_name = {c.name: c for c in crates}
+        self.files = [f for c in crates for f in c.files]
+        self.fns = [fn for f in self.files for fn in f.fns]
+        self.by_key = {fn.key: fn for fn in self.fns}
+        self.closure = {c.name: self._closure(c.name) for c in crates}
+        self.edges: dict[tuple, list[tuple[tuple, str]]] = {fn.key: [] for fn in self.fns}
+        self.attr_callers: dict[tuple, list[str]] = {}
+        self.systems: list[tuple[str, str, Fn, Fn | None, int, str]] = []
+        self._resolve()
+
+    def _closure(self, name: str) -> frozenset[str]:
+        seen, stack = set(), [name]
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            stack += [d["name"] for d in self.by_name[current].deps if d["name"] in self.by_name]
+        return frozenset(seen)
+
+    def _visible(self, caller: Fn) -> list[Fn]:
+        out = []
+        for fn in self.fns:
+            if fn.file == caller.file:
+                out.append(fn)
+            elif fn.test_scope or fn.crate not in self.closure[caller.crate]:
+                continue
+            elif fn.target == "lib" or (fn.crate == caller.crate and fn.target == caller.target):
+                out.append(fn)
+        return out
+
+    def _add(self, caller: Fn, callee: Fn, via: str = "") -> None:
+        if callee.key != caller.key and all(k != callee.key for k, _ in self.edges[caller.key]):
+            self.edges[caller.key].append((callee.key, via))
+
+    @staticmethod
+    def _nearest(caller: Fn, found: list[Fn]) -> list[Fn]:
+        for tier in (
+            [f for f in found if f.file == caller.file],
+            [f for f in found if f.crate == caller.crate],
+            found,
+        ):
+            if tier:
+                return tier if len(tier) == 1 else []
+        return []
+
+    def _resolve(self) -> None:
+        for sf in self.files:
+            for caller in sf.fns:
+                if caller.body:
+                    self._resolve_body(sf, caller)
+            for m in SERDE_FN_RE.finditer(sf.text):
+                owner, _, name = m.group(1).rpartition("::")
+                for fn in self.fns:
+                    in_scope = fn.crate in self.closure[sf.crate] and not fn.test_scope
+                    if in_scope and fn.name == name and (fn.owner or "") == owner.split("::")[-1]:
+                        note = f"serde attribute at `{sf.rel}:{sf.line_of(m.start())}`"
+                        self.attr_callers.setdefault(fn.key, []).append(note)
+        self._resolve_schedules()
+
+    def _resolve_body(self, sf: SourceFile, caller: Fn) -> None:
+        start, end = caller.body
+        visible = self._visible(caller)
+        for m in CALL_RE.finditer(sf.clean, start, end):
+            name = m.group(1)
+            before = sf.clean[max(start, m.start() - 120) : m.start()].rstrip()
+            if re.search(r"\bfn$", before):
+                continue
+            named = [f for f in visible if f.name == name]
+            if not named:
+                continue
+            if before.endswith("."):
+                methods = [f for f in named if f.owner]
+                if re.search(r"(?<![\w.])self\s*\.$", before):
+                    found = [f for f in methods if f.owner == caller.owner]
+                elif name in AMBIGUOUS_METHODS or len(methods) != 1:
+                    found = []
+                else:
+                    found = methods
+            elif before.endswith("::"):
+                segment = re.search(r"(\w+)\s*::$", before)
+                seg = segment.group(1) if segment else ""
+                if seg == "Self":
+                    seg = caller.owner or ""
+                if seg[:1].isupper():
+                    found = [f for f in named if f.owner == seg]
+                elif seg in self.by_name:
+                    found = [f for f in named if not f.owner and f.crate == seg and f.target == "lib"]
+                else:
+                    free = [f for f in named if not f.owner and f.crate == caller.crate]
+                    stem = [f for f in free if PurePosixPath(f.file).stem == seg]
+                    found = stem or self._nearest(caller, free)
+            else:
+                found = self._nearest(caller, [f for f in named if not f.owner])
+            for callee in found:
+                self._add(caller, callee)
+        for m in BIN_ENV_RE.finditer(sf.text, start, end):
+            for crate in self.crates:
+                for bin_name, path in crate.bins:
+                    if bin_name == m.group(1):
+                        for fn in self.fns:
+                            if fn.file == path and fn.qual == "main":
+                                self._add(caller, fn, f"spawns `{bin_name}`")
+
+    def _resolve_schedules(self) -> None:
+        registered = []
+        runners: dict[tuple[str, str], list[Fn]] = {}
+        for sf in self.files:
+            for m in RUN_SCHEDULE_RE.finditer(sf.clean):
+                fn = sf.fn_at(m.start())
+                if fn and not fn.test_scope:
+                    runners.setdefault((sf.crate, m.group(1)), []).append(fn)
+            for m in ADD_SYSTEMS_RE.finditer(sf.clean):
+                reg = sf.fn_at(m.start())
+                if not reg:
+                    continue
+                for name in re.findall(r"\w+", m.group(2)):
+                    system = self._nearest(
+                        reg, [f for f in self.fns if f.crate == sf.crate and f.name == name and not f.owner]
+                    )
+                    if system:
+                        registered.append((sf, m.group(1), reg, system[0], sf.line_of(m.start())))
+        for sf, schedule, reg, system, line in registered:
+            run_by = runners.get((sf.crate, schedule), [])
+            for fn in run_by or [reg]:
+                self._add(fn, system, f"schedule `{schedule}`")
+            runner = ", ".join(f.label for f in run_by) or "Bevy app runner"
+            self.systems.append((sf.crate, schedule, system, reg, line, runner))
+        self.systems.sort(key=lambda s: (s[0], s[1], s[2].qual))
+
+    def callers(self) -> dict[tuple, list[Fn]]:
+        out: dict[tuple, list[Fn]] = {fn.key: [] for fn in self.fns}
+        for caller_key, callees in self.edges.items():
+            for callee_key, _ in callees:
+                out[callee_key].append(self.by_key[caller_key])
+        return out
+
+    def reachable(self, root: Fn) -> set[tuple]:
+        seen, stack = set(), [root.key]
+        while stack:
+            key = stack.pop()
+            if key not in seen:
+                seen.add(key)
+                stack += [k for k, _ in self.edges[key]]
+        return seen
+
+
+def cell(text: str) -> str:
+    return text.replace("|", "\\|") if text else "-"
+
+
+def table(header: list[str], rows: list[list[str]]) -> list[str]:
+    out = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    out += ["| " + " | ".join(cell(c) for c in row) + " |" for row in rows]
+    return out + [""]
+
+
+def render(ws: Workspace) -> str:
+    out: list[str] = [
+        "# Elnath architecture map",
+        "",
+        "Generated by `tools/generate_architecture_map.py`. Do not edit by hand.",
+        "",
+        "```sh",
+        "python -I -B tools/generate_architecture_map.py          # regenerate",
+        "python -I -B tools/generate_architecture_map.py --check  # CI gate, exit 1 if stale",
+        "```",
+        "",
+        "How to read it:",
+        "",
+        "- Sources are scanned with regular expressions, not compiled. Calls are resolved by name.",
+        "- `Type::f(`, `self.f(`, `module::f(` and bare `f(` resolve to workspace functions visible"
+        " through the crate dependency graph.",
+        "- `x.f(` on any other receiver resolves only when exactly one visible workspace method is"
+        " named `f` and `f` is not one of: "
+        + ", ".join(f"`{n}`" for n in sorted(AMBIGUOUS_METHODS))
+        + ".",
+        "- Trait dispatch, closures passed by name, macros and generic calls with a turbofish are"
+        " not followed. A missing edge is not proof that a call does not exist.",
+        "",
+    ]
+
+    # 1. Workspace
+    out += ["## 1. Workspace", ""]
+    rows = []
+    for c in ws.crates:
+        kinds = sorted({f.target for f in c.files})
+        doc = next((f.doc for f in c.files if f.rel.endswith(("src/lib.rs", "src/main.rs")) and f.doc), "")
+        local = [d["name"] for d in c.deps if d["name"] in ws.by_name]
+        rows.append(
+            [
+                f"`{c.name}`",
+                f"`{c.dir}`",
+                "yes" if c.default_member else "no",
+                ", ".join(kinds),
+                ", ".join(f"`{d}`" for d in local),
+                doc,
+            ]
+        )
+    out += table(["Crate", "Path", "Default member", "Targets", "Workspace deps", "Crate doc"], rows)
+    out += ["```mermaid", "graph TD"]
+    for c in ws.crates:
+        local = [d["name"] for d in c.deps if d["name"] in ws.by_name]
+        out += [f"    {c.name} --> {d}" for d in local] or [f"    {c.name}"]
+    out += ["```", "", "### Direct dependency pins", ""]
+    rows = []
+    for c in ws.crates:
+        for d in c.deps:
+            if d["name"] in ws.by_name:
+                continue
+            rows.append(
+                [
+                    f"`{c.name}`",
+                    f"`{d['name']}`",
+                    f"`{d['version']}`",
+                    "on" if d["default_features"] else "off",
+                    ", ".join(f"`{f}`" for f in d["features"]),
+                ]
+            )
+    out += table(["Crate", "Dependency", "Version requirement", "Default features", "Features"], rows)
+
+    out += ["### Source files", ""]
+    rows = []
+    for f in ws.files:
+        rows.append(
+            [
+                f"`{f.rel}`",
+                f.crate,
+                f.target,
+                str(f.text.count("\n") + (not f.text.endswith("\n"))),
+                str(sum(not fn.is_test for fn in f.fns)),
+                str(sum(fn.is_test for fn in f.fns)),
+            ]
+        )
+    out += table(["File", "Crate", "Target", "Lines", "Functions", "Tests"], rows)
+
+    # 2. Entry points
+    out += ["## 2. Entry points", "", "### Binaries", ""]
+    mains: list[tuple[str, Fn]] = []
+    rows = []
+    for c in ws.crates:
+        for bin_name, path in c.bins:
+            for fn in ws.fns:
+                if fn.file == path and fn.qual == "main":
+                    mains.append((bin_name, fn))
+                    rows.append([f"`{bin_name}`", f"`{c.name}`", fn.where, f"`cargo run --locked -p {c.name}`"])
+    out += table(["Binary", "Crate", "`main`", "Run"], rows)
+
+    out += ["### Bevy systems", ""]
+    rows = [
+        [f"`{crate}`", f"`{schedule}`", f"{system.label} {system.where}", f"{reg.label} `{reg.file}:{line}`", runner]
+        for crate, schedule, system, reg, line, runner in ws.systems
+    ]
+    out += table(["Crate", "Schedule", "System", "Registered in", "Schedule run by"], rows)
+
+    out += ["### Library surface", ""]
+    for c in ws.crates:
+        lib = [f for f in c.files if f.target == "lib"]
+        if not lib:
+            continue
+        out += [f"#### `{c.name}`", ""]
+        for f in lib:
+            out += [f"- Re-export in `{f.rel}`: `pub use {r};`" for r in f.reexports]
+        types = [i for f in lib for i in f.items if i.vis == "pub"]
+        if types:
+            out.append(
+                "- Public items: "
+                + ", ".join(f"`{i.kind} {i.name}` (`{i.file}:{i.line}`)" for i in sorted(types, key=lambda i: i.name))
+            )
+        fns = [fn for f in lib for fn in f.fns if fn.vis == "pub" and not fn.test_scope]
+        if fns:
+            out.append(
+                "- Public functions: "
+                + ", ".join(f"`{fn.qual}` (`{fn.file}:{fn.line}`)" for fn in sorted(fns, key=lambda fn: fn.qual))
+            )
+        out.append("")
+
+    # 3. Call paths
+    out += ["## 3. Call paths", ""]
+    reached: set[tuple] = set()
+    for bin_name, main in mains:
+        out += [f"### `{bin_name}` from {main.label}", "", "```text"]
+        seen: set[tuple] = set()
+
+        def walk(fn: Fn, depth: int, via: str) -> None:
+            prefix = "  " * depth + (f"[{via.replace('`', '')}] " if via else "")
+            repeat = fn.key in seen
+            suffix = "  (expanded above)" if repeat and ws.edges[fn.key] else ""
+            out.append(f"{prefix}{fn.crate}::{fn.qual}  {fn.file}:{fn.line}{suffix}")
+            if repeat:
+                return
+            seen.add(fn.key)
+            for key, edge_via in ws.edges[fn.key]:
+                walk(ws.by_key[key], depth + 1, edge_via)
+
+        walk(main, 0, "")
+        reached |= seen
+        out += ["```", ""]
+
+    callers = ws.callers()
+    out += ["### Function index", ""]
+    rows = []
+    for fn in sorted((f for f in ws.fns if not f.test_scope), key=lambda f: (f.crate, f.file, f.line)):
+        prod = sorted({c.label for c in callers[fn.key] if not c.test_scope})
+        prod += sorted(ws.attr_callers.get(fn.key, []))
+        tests: dict[str, set[str]] = {}
+        for c in callers[fn.key]:
+            if c.test_scope:
+                tests.setdefault(c.file, set()).add(c.qual)
+        test_text = ", ".join(f"`{path}` ({len(names)})" for path, names in sorted(tests.items()))
+        rows.append([fn.label, fn.vis or "private", fn.where, ", ".join(prod), test_text])
+    out += table(["Function", "Visibility", "Defined", "Production callers", "Test callers (functions)"], rows)
+
+    out += ["### Public functions no binary reaches", ""]
+    orphans = [
+        fn
+        for fn in ws.fns
+        if fn.vis == "pub" and not fn.test_scope and fn.target == "lib" and fn.key not in reached
+        and fn.key not in ws.attr_callers
+    ]
+    if orphans:
+        for fn in sorted(orphans, key=lambda f: (f.crate, f.qual)):
+            tests = sorted({c.file for c in callers[fn.key] if c.test_scope})
+            note = "tests only: " + ", ".join(f"`{t}`" for t in tests) if tests else "no resolved caller"
+            out.append(f"- {fn.label} {fn.where} ({note})")
+    else:
+        out.append("None.")
+    out.append("")
+
+    # 4. State ownership
+    out += ["## 4. State ownership", "", "### ECS resources and components", ""]
+    structs = [i for f in ws.files for i in f.items if i.kind in ("struct", "enum")]
+    rows = []
+    for item in sorted(structs, key=lambda i: (i.crate, i.name)):
+        kinds = [k for k in ("Resource", "Component") if k in item.derives]
+        if not kinds:
+            continue
+        setup, readers, writers = set(), set(), set()
+        for f in ws.by_name[item.crate].files:
+            for m in RESOURCE_SETUP_RE.finditer(f.clean):
+                fn = f.fn_at(m.start())
+                if m.group(1) == item.name and fn:
+                    setup.add(fn.label)
+            for fn in f.fns:
+                for access, name in RESOURCE_PARAM_RE.findall(fn.signature):
+                    if name == item.name:
+                        (writers if access == "ResMut" else readers).add(fn.label)
+        rows.append(
+            [
+                f"`{item.crate}::{item.name}`",
+                ", ".join(kinds),
+                f"`{item.file}:{item.line}`",
+                ", ".join(sorted(setup)),
+                ", ".join(sorted(readers)),
+                ", ".join(sorted(writers)),
+            ]
+        )
+    out += table(["Type", "Kind", "Defined", "Inserted or initialised in", "Read by (`Res`)", "Written by (`ResMut`)"], rows)
+
+    out += ["### Types with mutating methods", ""]
+    rows = []
+    for item in sorted(structs, key=lambda i: (i.crate, i.name)):
+        mutators = sorted(
+            fn.name
+            for fn in ws.fns
+            if fn.crate == item.crate and fn.owner == item.name and "&mut self" in fn.signature and not fn.test_scope
+        )
+        if not mutators:
+            continue
+        holders = sorted(
+            f"`{other.crate}::{other.name}.{name}`"
+            for other in structs
+            for name, type_text in other.fields
+            if re.search(rf"\b{item.name}\b", type_text) and item.crate in ws.closure[other.crate]
+        )
+        rows.append(
+            [
+                f"`{item.crate}::{item.name}`",
+                f"`{item.file}:{item.line}`",
+                ", ".join(f"`{n}: {t}`" for n, t in item.fields),
+                ", ".join(f"`{m}`" for m in mutators),
+                ", ".join(holders),
+            ]
+        )
+    out += table(["Type", "Defined", "Fields", "`&mut self` methods", "Held in"], rows)
+
+    out += ["### Embedded content and I/O", ""]
+    rows = []
+    for f in ws.files:
+        if f.target == "test":
+            continue
+        for m in INCLUDE_RE.finditer(f.text):
+            parts: list[str] = []
+            for part in (PurePosixPath(f.rel).parent / m.group(1)).parts:
+                if part == ".." and parts:
+                    parts.pop()
+                else:
+                    parts.append(part)
+            rows.append(["embedded content", f"`{'/'.join(parts)}`", f"`{f.rel}:{f.line_of(m.start())}`", "compile time"])
+        for kind, pattern in IO_MARKERS:
+            for m in pattern.finditer(f.clean):
+                fn = f.fn_at(m.start())
+                if fn and fn.test_scope:
+                    continue
+                rows.append([kind, fn.label if fn else "-", f"`{f.rel}:{f.line_of(m.start())}`", "run time"])
+    out += table(["Kind", "Path or function", "Location", "When"], sorted(rows))
+
+    # 5. Tests
+    out += ["## 5. Tests", ""]
+    tests = [fn for fn in ws.fns if fn.is_test]
+    summary: dict[tuple[str, str], int] = {}
+    for fn in tests:
+        summary[(fn.crate, fn.file)] = summary.get((fn.crate, fn.file), 0) + 1
+    rows = [
+        [f"`{crate}`", f"`{path}`", "integration" if "/tests/" in path else "unit", str(count), f"`cargo test --locked -p {crate}`"]
+        for (crate, path), count in sorted(summary.items())
+    ]
+    out += table(["Crate", "File", "Kind", "Tests", "Run"], rows)
+    out += [f"Total test functions: {len(tests)}.", ""]
+    untested = [c.name for c in ws.crates if not any(fn.crate == c.name for fn in tests)]
+    out += ["Crates with no test functions: " + (", ".join(f"`{n}`" for n in untested) or "none") + ".", ""]
+    main_keys = {main.key: name for name, main in mains}
+    rows = []
+    for fn in sorted(tests, key=lambda f: (f.file, f.line)):
+        spawned = sorted(name for key, name in main_keys.items() if key in ws.reachable(fn))
+        direct = sorted({ws.by_key[k].qual for k, via in ws.edges[fn.key] if not via and not ws.by_key[k].test_scope})
+        rows.append(
+            [f"`{fn.name}`", fn.where, ", ".join(f"`{s}`" for s in spawned), ", ".join(f"`{d}`" for d in direct)]
+        )
+    out += table(["Test", "Location", "Binaries spawned", "Workspace functions called directly"], rows)
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def generate(root: Path = ROOT) -> str:
+    return render(Workspace(load_workspace(root)))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="exit 1 if the map on disk is stale")
+    parser.add_argument("--root", type=Path, default=ROOT, help="workspace root")
+    parser.add_argument("--output", type=Path, help=f"map path (default: <root>/{DEFAULT_OUTPUT})")
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    output = args.output or root / DEFAULT_OUTPUT
+    expected = generate(root)
+    if not args.check:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(expected, encoding="utf-8", newline="\n")
+        print(f"wrote {output}")
+        return 0
+    actual = output.read_text(encoding="utf-8").replace("\r\n", "\n") if output.is_file() else ""
+    if actual == expected:
+        print(f"{output} is current")
+        return 0
+    diff = list(
+        difflib.unified_diff(actual.splitlines(), expected.splitlines(), "on disk", "generated", lineterm="", n=1)
+    )
+    for line in diff[:MAX_DIFF_LINES]:
+        print(line, file=sys.stderr)
+    if len(diff) > MAX_DIFF_LINES:
+        print(f"... {len(diff) - MAX_DIFF_LINES} more diff lines", file=sys.stderr)
+    print(f"{output} is stale. Run: python -I -B tools/generate_architecture_map.py", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
