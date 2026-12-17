@@ -226,6 +226,20 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     assert_eq!(a.stamp, b.stamp);
     assert_ne!(a.digest().unwrap(), b.digest().unwrap());
 
+    // Cross the 24 m cell boundary repeatedly. Check actual replicated entities
+    // as well as the map, which would conceal duplicate identities.
+    for z in [23_900, 24_100].repeat(4) {
+        net.walk(1, &[[FAR_SOUTH[0], z]]);
+        for (slot, view) in net.settled().into_iter().enumerate() {
+            assert_eq!(view.poses, net.zone().visible_to(slot));
+            assert_eq!(net.bodies(slot), view.poses.len());
+            assert_eq!(
+                view.poses.contains_key(&Who::Actor(1 - slot as u16)),
+                z < 24_000
+            );
+        }
+    }
+
     // The potter disconnects. The seat and the pot stay, the zone keeps
     // running and the other client keeps receiving it.
     leave(&mut net.clients[0]);
@@ -245,6 +259,25 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     assert!(net.zone().connected(0));
     let [x, _, z] = net.me(0);
     assert!((x - REED_BED[0]).abs() <= 40 && (z - REED_BED[1]).abs() <= 40);
+
+    // Reclaim the occupied seat repeatedly while an input is still held.
+    for _ in 0..8 {
+        assert_eq!(submit(&mut net.clients[0], Gather, MAX_HOLD_TICKS), Some(1));
+        net.until("active hold", |net| {
+            net.owner(0).is_some_and(|s| s.remaining > 0)
+        });
+        leave(&mut net.clients[0]);
+        net.until("seat release", |net| !net.zone().connected(0));
+        net.join(0);
+        let [owner, other] = net.settled();
+        let state = owner.owner.unwrap();
+        assert_eq!((state.slot, state.seq, state.remaining), (0, 0, 0));
+        assert_eq!(state.inventory, pot);
+        assert_eq!(state.task, None);
+        assert_eq!(other.owner.unwrap().slot, 1);
+        assert_eq!(net.bodies(0), owner.poses.len());
+        assert_eq!(owner.poses, net.zone().visible_to(0));
+    }
 
     // The returned client catches the potter and gives the pot away.
     let resident = net.zone().sim().slot(ren).unwrap();

@@ -67,7 +67,8 @@ impl Terrain {
             && (self.bottom_m..=self.top_m).contains(&(y as f32 / 1000.0))
             && body.vertical_qmm.unsigned_abs() <= TERMINAL_QMM_PER_TICK as u32
             && !self.obstacles.embeds(body.position)
-            && (!body.grounded || (body.vertical_qmm == 0 && self.supports(body.position)))
+            && (!body.grounded || body.vertical_qmm == 0)
+            && self.valid_height(body)
     }
 
     /// Whether `at` lies on the terrain in X and Z. Check this before doing
@@ -78,17 +79,18 @@ impl Terrain {
         inside.contains(&x) && inside.contains(&z)
     }
 
-    /// Whether a body at `at` rests on the surface below it. A grounded body
-    /// skips gravity while idle and may jump, so a checkpoint cannot claim
-    /// support in mid-air. Call only with X and Z already inside the walls.
-    fn supports(&self, at: PositionMm) -> bool {
+    /// Only airborne bodies may be above the support band. Neither kind
+    /// may be below it. Call with X and Z already inside the walls.
+    fn valid_height(&self, body: Body) -> bool {
         // The sweep needs the same clearance from the walls as a spawn.
         let margin = (1000.0 * (RADIUS_M + 2.0 * SKIN_M)).ceil() as i32;
-        let [x, y, z] = at.0;
+        let [x, y, z] = body.position.0;
         let [x, z] = [x, z].map(|v| v.clamp(margin, self.width_mm - margin));
         self.surface_mm(PositionMm([x, y, z]))
             .is_some_and(|surface| {
-                (i64::from(y) - i64::from(surface)).abs() <= i64::from(SUPPORT_TOLERANCE_MM)
+                let height = i64::from(y) - i64::from(surface);
+                let tolerance = i64::from(SUPPORT_TOLERANCE_MM);
+                height >= -tolerance && (!body.grounded || height <= tolerance)
             })
     }
 

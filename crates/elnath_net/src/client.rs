@@ -90,7 +90,7 @@ pub fn leave(client: &mut App) {
 pub fn submit(client: &mut App, intent: RegionIntent, ticks: u16) -> Option<u32> {
     let world = client.world_mut();
     let link = world.resource::<Owner>().link?;
-    let seq = world.resource::<Owner>().seq + 1;
+    let seq = world.resource::<Owner>().seq.wrapping_add(1);
     world
         .get_mut::<MessageSender<Submit>>(link)?
         .send::<Ordered>(Submit { seq, intent, ticks });
@@ -133,5 +133,27 @@ impl ZoneView {
     /// two clients with the same area of interest agree.
     pub fn digest(&self) -> serde_json::Result<String> {
         elnath_core::digest(&Shared(&self.stamp, self.poses.iter().collect()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submission_sequence_wraps_on_the_same_link() {
+        let mut app = App::new();
+        let link = app
+            .world_mut()
+            .spawn(MessageSender::<Submit>::default())
+            .id();
+        app.insert_resource(Owner {
+            link: Some(link),
+            seq: u32::MAX - 1,
+            state: None,
+        });
+        for seq in [u32::MAX, 0, 1] {
+            assert_eq!(submit(&mut app, RegionIntent::Gather, 1), Some(seq));
+        }
     }
 }

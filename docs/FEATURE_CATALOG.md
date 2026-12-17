@@ -17,19 +17,27 @@ Stage names used here: **Stage 2** is generated regions (terrain, water, settlem
 
 ## Evidence run
 
-Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the commit that adds this text.
+Windows 11, 2026-12-18 JST, Cargo 1.100.1.
 
 | Command | Result |
 |---|---|
-| `cargo fmt --all -- --check` | exit 0 |
-| `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings` | exit 0 |
-| `cargo test --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net` | exit 0, 95 passed, 0 failed |
-| `python -I -B tools/generate_architecture_map.py --check` | exit 0 |
-| `python -I -B tools/test_architecture_map.py` | exit 0 |
+| `cargo fmt --check` and `cargo fmt --all -- --check` | Passed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Passed |
+| `cargo test --workspace` | All 131 named tests passed. Client 20, core 7, network 7, simulation 90, world generation 7. |
+| `python -I -B tools/generate_architecture_map.py --check` | Current |
+| `python -I -B tools/test_architecture_map.py` | 6 passed |
+| `cargo run --locked -p elnath_client -- --smoke <output_dir>` | Hidden Vulkan capture passed on an RTX 2080 Ti. At tick 211 the client had gathered twice at 60 Hz. All 17 rigs had gaze and animation, with 34 spring roots and 5,209 grass blades. |
 
-The 95 include the 5 tests in `crates/elnath_sim/tests/atlas.rs`. `elnath_client` was not rebuilt or retested for the Stage 9A change, which does not touch it. An earlier Windows client run on 2026-12-17 JST passed `cargo test -p elnath_client` (14 tests) and the hidden 1280x720 Vulkan plaza capture. The capture logged 17 animated rigs, 34 spring roots and a nonzero grass readback. No human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
+The hidden check decoded a nonblank 1280 by 720 PNG. Its SHA-256 was `5f612f8b38d9c0190767c4d18c99510af57fa837d7c9f2b7e932ec69aa6a421a`. No human playtest, Linux, macOS or minimum-toolchain run.
 
-Test files: `crates/elnath_sim/tests/crafting.rs` (6 tests), `expedition.rs` (16), `living.rs` (3), `region_sim.rs` (12), `worldgen_sim.rs` (1), `crates/elnath_worldgen/tests/regions.rs` (5), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/udp.rs` (1). Unit tests: `elnath_core` 6, `elnath_sim` 37, `elnath_worldgen` 1, `elnath_net` 1. These make up the 90 headless tests. The client was not rebuilt or retested for the commit that adds `elnath_net`.
+### Adversarial checks
+
+| Path | Evidence |
+|---|---|
+| `RegionIntent` decoding and `Simulation::step` | `malformed_moves_never_advance_a_partial_frame` checks non-finite JSON, fractions and 225 integer vectors. A bad second input leaves the first actor and world unchanged. |
+| Collision, work and gifts | `repeated_jumps_into_a_corner_do_not_tunnel_or_trap_the_player` checks clearance, restore and escape. `interrupted_work_and_first_contact_gifts_are_atomic` checks repeated cancellations and refused actions. An in-range gift can introduce the giver. `full_pack_crafts_once_without_duplicating_or_losing_other_slots` checks overflow and ingredient consumption. |
+| Save validation | `malformed_saves_are_rejected_at_both_boundaries` checks truncation, trailing garbage and incompatible versions. Checkpoint tests also reject resealed tasks with impossible inventory state and airborne bodies below the floor. |
+| Generation and replay | `extreme_region_coordinates_repeat_and_share_their_seam` checks signed coordinate limits. `generated_worlds_replay_across_mid_jump_and_mid_task_saves` compares digests each tick and final save bytes on seeds 0, 42 and 9999. `rapid_border_reversals_survive_eviction_and_second_boundaries` compares 120 consecutive crossings with and without eviction. Atlas remains library-only. |
 
 ## Player features: the flooded road (`elnath` binary)
 
@@ -140,12 +148,12 @@ Run `elnath_server` and `elnath_client --connect 127.0.0.1:5000` for one local L
 | Shared 3D village | `online::join` reads the server region ID. `sync_avatars` follows the assigned slot, dresses nearby players and residents, and removes departed bodies. | `network_scene_tracks_the_assigned_slot_and_removes_departed_peers` and connected hidden GPU smoke | **Live & Wired** on loopback. Remote players wear the public VRM. |
 | Headless 60 Hz zone server | `elnath_server` generates region (0, 0). `server(sim, key, listen)` builds a Bevy app with no window or renderer. `ZoneServer::step` is the only caller of `Simulation::step` in the crate and runs once per fixed tick. | `two_clients_converge_on_the_authoritative_zone_through_a_reconnect` (`crates/elnath_net/tests/convergence.rs`) | **Live & Wired** |
 | Two clients, seated by connect-token id | `links` seats each connected peer in the first free actor slot, keyed by its netcode client id | Same test: ids 1 and 2 get slots 0 and 1 | **Live & Wired**. The desktop times out after 10 seconds without a seat. |
-| Intents: move, jump, gather, craft, gift | `submit(client, intent, ticks)` sends `Submit`. The server applies the intent on each of the next `ticks` ticks (at most 600). A later submission replaces an earlier one. | Same test: one client jumps and walks while the other walks, gathers clay and reeds, fires a pot and gives it to the potter. The resident's gift count on the server is 1. | The desktop sends all seven actions through `online::send`. Hidden smoke exercises Gather. The client displays server poses without prediction or network interpolation. |
+| Intents: move, jump, gather, craft, gift | `submit(client, intent, ticks)` sends `Submit`. The server applies the intent on each of the next `ticks` ticks (at most 600). Only a newer sequence on the current link replaces a hold. `duplicate_and_stale_submissions_cannot_change_a_hold_or_undo_release` covers duplicates, stale input and rollover. | Same test: one client jumps and walks while the other walks, gathers clay and reeds, fires a pot and gives it to the potter. The resident's gift count on the server is 1. | The desktop sends all seven actions through `online::send`. Hidden smoke exercises Gather. The client displays server poses without prediction or network interpolation. |
 | Refused intents | `Simulation::check` validates one slot. A refused slot idles for that tick, loses its hold and gets `OwnerState.rejected` with the sequence number, tick and reason. Other slots are unaffected. | Same test: a gift from out of range is reported to its sender as `Outside interaction range`, moves nothing and leaves the other client's state clean | The desktop displays the server reason. Refusal tested in the library. |
-| Replicated poses with area-of-interest cells | Each resident and each seated actor is one replicated entity (`Who`, `Pose`) filed in the room of its 8 m cell. A client is subscribed to the 3×3 cells around its own body. | Same test: two cells apart, neither client holds the other's body, the far client holds no residents, and each client's poses equal `ZoneServer::visible_to` | **Live & Wired**. Filtering is on X and Z only. |
+| Replicated poses with area-of-interest cells | Each resident and each seated actor is one replicated entity (`Who`, `Pose`) filed in the room of its 8 m cell. A client is subscribed to the 3×3 cells around its own body. | Same test: two cells apart, neither client holds the other's body, the far client holds no residents, and each client's poses equal `ZoneServer::visible_to`. Eight crossings at 24 m also check the raw entity count | **Live & Wired**. Filtering is on X and Z only. |
 | Owner-only inventory and task | `OwnerState` (slot, inventory, task progress, last sequence, rejection) goes to the owning link on a reliable ordered channel when it changes | Same test: inventory `[Clay, Reed]`, then `[Pot]` with maker 0, then empty after the gift | **Live & Wired**. Desktop shows pack, levels, material and task progress. |
 | Authoritative tick and digest | One `ZoneStamp { tick, digest }` entity is sent to every client each tick. The digest is `Simulation::digest` (BLAKE3). | Same test: with the simulation paused, both clients hold the server's tick and digest. `replay` of `ZoneServer::frames` reproduces that digest. Two clients in one cell hold equal poses and equal `ZoneView::digest`. | The desktop uses the tick for lighting and the HUD. Digest verification is test-only. The digest is recomputed every tick from the whole state. Cost at scale is unmeasured. |
-| Disconnect and reconnect | A seat stays reserved for its client id. A dropped link removes the body and clears the held intent. Rejoining with the same id returns the same slot. | Same test: the potter leaves with a pot in the pack, the zone keeps ticking for the other client, and the potter rejoins to slot 0 with the same pot at the same position. No duplicate bodies remain on either client. | Same-ID reconnect is tested in the library. Each desktop launch claims a fresh ID. Seats are never freed. Nothing survives a server restart. |
+| Disconnect and reconnect | A seat stays reserved for its client id. A dropped link removes the body and clears the held intent. Rejoining with the same id returns the same slot. | Same test: the potter leaves with a pot in the pack, the zone keeps ticking for the other client, and the potter rejoins to slot 0 with the same pot at the same position. Eight further reconnects during gathering clear the old hold and preserve the pot. No duplicate bodies remain on either client. | Same-ID reconnect is tested in the library. Each desktop launch claims a fresh ID. Seats are never freed. Nothing survives a server restart. |
 | UDP transport | `server(sim, key, Some(addr))` listens on UDP. `join_udp` connects to the address in the token. | `a_client_joins_moves_and_converges_over_loopback_udp` (`crates/elnath_net/tests/udp.rs`): one client over 127.0.0.1 walks 1.5 m and matches the server's digest and the journal replay | **Live & Wired** on loopback. No test over a real network, with loss or with delay. |
 | In-process transport | `join_local` links a client app to a server app over a channel pair. The netcode handshake and encryption still run. | The convergence test uses it for both clients | Tests only |
 

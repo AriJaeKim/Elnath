@@ -520,3 +520,67 @@ fn a_checkpoint_mid_task_restores_inventory_skills_and_progress() {
     other.heights_mm[0] += 10;
     assert!(Simulation::restore(&WorldBundle::new(other).unwrap(), &bytes).is_err());
 }
+
+#[test]
+fn repeated_jumps_into_a_corner_do_not_tunnel_or_trap_the_player() {
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    let start = [15_500, 16_000];
+    walk(&mut sim, &[start]);
+    for tick in 0..240 {
+        let delta = if tick % 2 == 0 {
+            [-53, 0, -53]
+        } else {
+            [-30, 60, -30]
+        };
+        sim.step(&[Move(delta)]).unwrap();
+        assert!(
+            wall_gap(at(&sim)) >= i64::from(WALL_CONTACT_MM) - 20,
+            "tick {tick}: {:?}",
+            at(&sim)
+        );
+        if tick % 17 == 0 {
+            sim = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+        }
+    }
+    walk(&mut sim, &[start]);
+}
+
+#[test]
+fn interrupted_work_and_first_contact_gifts_are_atomic() {
+    let mut sim = Simulation::new(&hamlet(), 1).unwrap();
+    go_to_the_clay(&mut sim);
+    gather(&mut sim, CLAY_PIT);
+    gather(&mut sim, REED_BED);
+    let inventory = sim.inventory(0).unwrap().clone();
+    for _ in 0..64 {
+        sim.step(&[Gather]).unwrap();
+        sim.step(&[Craft(ItemKind::Pot)]).unwrap();
+        assert_eq!(sim.task(0), Some((Task::Craft(ItemKind::Pot), 1)));
+        let before = sim.digest().unwrap();
+        assert_eq!(
+            sim.step(&[Craft(ItemKind::Blade)]),
+            Err("No workshop for that within reach")
+        );
+        assert_eq!(sim.digest().unwrap(), before);
+    }
+    assert_eq!(sim.inventory(0), Some(&inventory));
+    let ren = potter();
+    catch(&mut sim, ren);
+    let slot = sim.slot(ren).unwrap();
+    assert!(!sim.residents()[slot].routine.people.contains_key(&0));
+    assert_eq!(
+        sim.step(&[Gift(ren, usize::MAX)]),
+        Err("No item in that slot")
+    );
+    for _ in 0..2 {
+        sim.step(&[Gift(ren, 0)]).unwrap();
+    }
+    let before = sim.digest().unwrap();
+    for _ in 0..128 {
+        assert_eq!(sim.step(&[Gift(ren, 0)]), Err("No item in that slot"));
+    }
+    assert_eq!(sim.digest().unwrap(), before);
+    assert_eq!(sim.residents()[slot].routine.people[&0].gifts, 2);
+    assert!(sim.inventory(0).unwrap().items().is_empty());
+}
