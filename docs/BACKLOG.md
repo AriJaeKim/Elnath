@@ -49,6 +49,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Fit the courier rig, shade it with a head-local face sweep, eye reflections, strand highlights and distance-scaled outlines. Render wind grass and HDR bloom in the region. Hidden Vulkan capture checks materials and blade counts. Human review of movement, grass contact and silhouettes in varied weather remains open.
   - [x] Route local PCM and solo resident replies through five VRM vowel weights. Animate blinks and mood on the public traveler. Check the warmer face sweep, hair ring, eyes and tinted outlines in hidden plaza and speaking portrait captures.
   - [ ] Review lip timing with varied speakers and inspect blinks, profile outlines and the face sweep in motion. Live microphone input, voiced NPC playback and networked speech remain open.
+  - [x] Add the K character editor, v1 JSON profiles, stable resident variation, separate jacket, scarf and headgear primitives, and per-instance spring and color controls. Check the hidden Vulkan scene and fixed-tick replay.
+  - [ ] Review layer seams, silhouette and spring response in motion across the slider range. Test a purpose-built matching overlay and named morphs on a second rig. Keep non-public assets outside Git.
   - Validate exported props with Khronos `glTF-Validator`.
 - [ ] **Flesh, muscle and cloth deformation ([NeDO](https://github.com/zhojyu/nedo))**
   - After the first skinned rig, compare ordinary skinning with soft-tissue contact at the palm and forearm during crate pickup, carrying and release. Test sleeve contact separately.

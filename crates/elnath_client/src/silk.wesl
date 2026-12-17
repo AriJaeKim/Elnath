@@ -7,6 +7,10 @@ import bevy_pbr::render::{
 
 struct Silk {
     color: vec4<f32>,
+    shade: vec4<f32>,
+    highlight: vec4<f32>,
+    torso: vec4<f32>,
+    limbs: vec2<f32>,
     kind: u32,
     vowels: vec4<f32>, // aa, ih, ou, ee
     expression: vec4<f32>, // oh, blink, happy, relaxed
@@ -25,6 +29,7 @@ const JEWEL: u32 = 5u;
 const LASH: u32 = 6u;
 const SCLERA: u32 = 7u;
 const LEATHER: u32 = 8u;
+const SKIN: u32 = 9u;
 
 struct Surface {
     @builtin(position) clip: vec4<f32>,
@@ -51,6 +56,23 @@ fn vertex(input: Vertex) -> Surface {
         if silk.kind == IRIS {
             rest.z -= blink * 0.009;
         }
+    }
+    // Deform the painted surface and its outline together in Aster bind space.
+    // Keep the portrait, hair and gaze untouched. Joint indices follow generate_traveler.py.
+    let joint = v.joint_indices.x;
+    if joint <= 3u {
+        let hip = 1.0 - smoothstep(0.83, 1.0, rest.y);
+        let waist = 1.0 - smoothstep(0.0, 0.16, abs(rest.y - 0.99));
+        let chest = 1.0 - smoothstep(0.0, 0.15, abs(rest.y - 1.18));
+        let shoulder = 1.0 - smoothstep(0.0, 0.1, abs(rest.y - 1.26));
+        rest.x *= 1.0 + dot(silk.torso.xyz, vec3<f32>(shoulder, hip, waist)) * 0.09;
+        rest.z *= 1.0 + chest * silk.torso.w * 0.13 + silk.limbs.y * (waist + hip) * 0.08;
+    } else if (joint >= 6u && joint <= 8u) || (joint >= 13u && joint <= 15u) {
+        rest.y += (rest.y - 1.26) * silk.limbs.x * 0.12;
+        rest.z *= 1.0 + silk.limbs.x * 0.12;
+    } else if (joint >= 9u && joint <= 10u) || (joint >= 16u && joint <= 17u) {
+        rest.x += (rest.x - sign(rest.x) * 0.083) * silk.limbs.x * 0.1;
+        rest.z *= 1.0 + silk.limbs.x * 0.1;
     }
     let p = (pose * vec4<f32>(rest, 1.0)).xyz;
     let n = normalize((pose * vec4<f32>(v.normal, 0.0)).xyz);
@@ -92,7 +114,7 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, half_vector: vec3<f32>, uv: vec2<f32>)
     let core = 1.0 - smoothstep(0.043-aa, 0.043+aa, distance_to_ring);
     let halo = 1.0 - smoothstep(0.06, 0.145, distance_to_ring);
     let shine = 0.76 * core + 0.24 * halo;
-    return vec3<f32>(0.97, 0.64, 1.28) * shine * band * (0.63 + 0.37 * grain);
+    return silk.highlight.rgb * shine * band * (0.63 + 0.37 * grain);
 }
 
 // Aster's smile is baked at (256,421) in the 512px portrait. Replace
@@ -139,9 +161,11 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     var shade = vec3<f32>(0.54, 0.48, 0.75);
     if silk.kind == FACE {
         key = face_light(uv, local * sun);
-        shade = vec3<f32>(1.00, 0.69, 0.75);
+        shade = silk.shade.rgb;
         base = portrait(base, uv) * vec3<f32>(1.02, 1.04, 1.10);
         accent = vec3<f32>(0.13, 0.027, 0.013) * (4.0 * key * (1.0-key));
+    } else if silk.kind == SKIN {
+        shade = silk.shade.rgb;
     } else if silk.kind == SCLERA {
         key = 1.0;
         base *= mix(vec3<f32>(1.08, 1.19, 1.46), vec3<f32>(0.69, 0.67, 0.92), smoothstep(0.68, 0.75, uv.y));
@@ -152,7 +176,7 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
         let gloss = smoothstep(0.93, 0.97, dot(n, halfway));
         accent = vec3<f32>(2.4, 2.1, 1.5) * gloss + 0.21 * base;
     } else if silk.kind == HAIR {
-        shade = vec3<f32>(0.44, 0.34, 0.67);
+        shade = silk.shade.rgb;
         base *= mix(vec3<f32>(1.0), vec3<f32>(1.9, 1.14, 1.65), smoothstep(0.61, 1.0, uv.y));
         accent = hair_ring(n, in.up, halfway, uv);
     } else if silk.kind == IRIS {
@@ -162,7 +186,7 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
         let reflection = 1.0 - smoothstep(0.074-soft, 0.074+soft, spot);
         let caustic = smoothstep(0.52, 0.81, uv.y) * (1.0 - smoothstep(0.37, 0.45, length(uv-0.5)));
         base *= mix(vec3<f32>(0.65, 0.61, 0.88), vec3<f32>(1.15, 1.29, 1.36), smoothstep(0.26, 0.69, uv.y));
-        accent = vec3<f32>(3.8, 4.1, 4.3) * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic;
+        accent = 4.0 * silk.highlight.rgb * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic;
         key = 1.0;
     }
     let edge = smoothstep(0.54, 0.93, 1.0 - saturate(dot(n, eye)));

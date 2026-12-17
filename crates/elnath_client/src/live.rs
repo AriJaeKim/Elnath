@@ -11,6 +11,9 @@ impl Plugin for RegionPlugin {
     fn build(&self, app: &mut App) {
         crate::expression::register(app);
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
+            .init_resource::<crate::customizer::Studio>()
+            .add_systems(Startup, crate::customizer::spawn)
+            .add_systems(Update, crate::customizer::edit)
             .init_resource::<Controls>()
             .init_resource::<hud::Feedback>()
             .add_systems(PreUpdate, sample.after(InputSystems))
@@ -736,6 +739,34 @@ mod tests {
         assert_eq!(sim(&app).actor(0), Some(player));
 
         assert_replay(&app);
+    }
+
+    #[test]
+    fn customization_does_not_change_journal_or_replay() {
+        let mut edited = client();
+        let mut baseline = client();
+        for key in [KeyCode::KeyK, KeyCode::KeyL, KeyCode::KeyI, KeyCode::KeyJ] {
+            press(&mut edited, key);
+            frame(&mut edited, 50);
+            frame(&mut baseline, 50);
+        }
+        assert!(lines(&mut edited).contains("CUSTOMIZER"));
+        assert_ne!(
+            edited
+                .world()
+                .resource::<crate::customizer::Studio>()
+                .profile,
+            elnath_core::CharacterProfile::default()
+        );
+        assert_eq!(
+            edited.world().resource::<RegionJournal>().changes,
+            baseline.world().resource::<RegionJournal>().changes
+        );
+        assert_eq!(
+            sim(&edited).digest().unwrap(),
+            sim(&baseline).digest().unwrap()
+        );
+        assert_replay(&edited);
     }
 
     fn assert_replay(app: &App) {

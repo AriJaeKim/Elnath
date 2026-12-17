@@ -1,7 +1,9 @@
 //! Native preview of the same region exported by the offline CLI.
 mod avatar;
 mod expression;
+mod customizer;
 mod fallback;
+mod fitting;
 mod garden;
 mod hud;
 mod live;
@@ -35,6 +37,8 @@ struct Options {
     save: Option<PathBuf>,
     avatar: Option<PathBuf>,
     voice: Option<PathBuf>,
+    profile: Option<PathBuf>,
+    overlay: Option<PathBuf>,
     connect: Option<std::net::SocketAddrV4>,
 }
 impl Options {
@@ -58,6 +62,16 @@ impl Options {
                 options.connect = Some(addr);
             } else if flag == "--voice-pcm" && options.voice.is_none() {
                 options.voice = Some(value);
+            } else if flag == "--profile"
+                && options.profile.is_none()
+                && value.extension()?.eq_ignore_ascii_case("json")
+            {
+                options.profile = Some(value);
+            } else if flag == "--overlay"
+                && options.overlay.is_none()
+                && value.extension()?.eq_ignore_ascii_case("vrm")
+            {
+                options.overlay = Some(value);
             } else if flag == "--avatar"
                 && options.avatar.is_none()
                 && value.extension()?.eq_ignore_ascii_case("vrm")
@@ -77,11 +91,13 @@ fn main() -> AppExit {
         save,
         avatar,
         voice,
+        profile,
+        overlay,
         connect,
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--connect 127.0.0.1:5000 | --save <path>] [--avatar <file.vrm>] [--voice-pcm <file.pcm>] [--smoke <output_dir>]"
+            "Usage: elnath_client [--connect 127.0.0.1:5000 | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--smoke <output_dir>]"
         );
         return AppExit::error();
     };
@@ -103,7 +119,20 @@ fn main() -> AppExit {
             elnath_net::enable_saves::<RegionJournal>(&mut app, path);
         }
     }
-    avatar::register(&mut app, avatar.as_deref());
+    let preview_profile = profile.is_some();
+    let profile = match customizer::load(profile.as_deref(), overlay.as_deref()) {
+        Ok(p) => p,
+        Err(reason) => {
+            eprintln!("{reason}");
+            return AppExit::error();
+        }
+    };
+    avatar::register(
+        &mut app,
+        avatar.as_deref(),
+        profile.local_overlay.as_deref(),
+    );
+    app.insert_resource(customizer::Studio::new(profile));
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
@@ -144,9 +173,10 @@ fn main() -> AppExit {
     }
     paint::register(&mut app);
     silk::register(&mut app);
+    fitting::register(&mut app);
     if let Some(dir) = output {
         app.insert_resource(WinitSettings::continuous())
-            .add_plugins(smoke::Smoke(dir));
+            .add_plugins(smoke::Smoke(dir, preview_profile));
     }
     app.add_plugins(live::RegionPlugin)
         .add_systems(Startup, ((setup, stream).chain(), hud::spawn))
@@ -368,6 +398,19 @@ mod tests {
         let options = parse(&["--avatar", "my hero.vrm", "--smoke", "output"]).unwrap();
         assert_eq!(options.avatar.unwrap(), PathBuf::from("my hero.vrm"));
         assert_eq!(options.output.unwrap(), PathBuf::from("output"));
+        assert!(
+            parse(&[
+                "--profile",
+                "look.json",
+                "--avatar",
+                "a.vrm",
+                "--overlay",
+                "coat.vrm"
+            ])
+            .is_some()
+        );
+        assert!(parse(&["--profile", "x.json", "--profile", "y.json"]).is_none());
+        assert!(parse(&["--profile", "bad.vrm"]).is_none());
         assert!(parse(&["--avatar", "bad.glb"]).is_none());
         assert!(parse(&["--avatar"]).is_none());
         assert!(parse(&["--avatar", "a.vrm", "--avatar", "b.vrm"]).is_none());
