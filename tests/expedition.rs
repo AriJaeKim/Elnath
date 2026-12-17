@@ -1,0 +1,309 @@
+use elnath::{
+    Actor::{self, *},
+    Command, Effect, Game, Inspection,
+    Intent::{self, *},
+    Journal, Outcome, Place, Receipt, Repair,
+};
+use std::{fs, path::PathBuf};
+
+#[derive(Default)]
+struct Run {
+    id: u64,
+}
+impl Run {
+    fn act(&mut self, g: &mut Game, a: Actor, action: Intent) -> Outcome {
+        self.id += 1;
+        g.submit(Command {
+            actor: a,
+            id: self.id,
+            action,
+        })
+    }
+    fn play(&mut self, g: &mut Game, a: Actor, actions: &[Intent]) {
+        for &action in actions {
+            self.act(g, a, action).unwrap();
+        }
+    }
+}
+
+#[test]
+fn ridge_repair_then_personal_inspection() {
+    let mut g = Game::new().unwrap();
+    let mut r = Run::default();
+    for intent in [Cross, Pickup, Deliver, Inspect, Check, File, Ridge, Ford] {
+        assert!(r.act(&mut g, A, intent).is_err());
+    }
+    r.play(&mut g, A, &[Join, Ridge, Pickup]);
+    assert!(r.act(&mut g, A, Deliver).is_err());
+    r.play(&mut g, A, &[Home, Deliver]);
+    let receipt = Receipt {
+        carrier: A,
+        maker: None,
+        tick: 10800,
+    };
+    assert_eq!(g.valley().repair, Repair::Open(receipt));
+    assert!(r.act(&mut g, B, Inspect).is_err());
+    r.play(&mut g, B, &[Cross, Inspect, Check]);
+    assert!(r.act(&mut g, B, File).is_err());
+    r.play(&mut g, B, &[Cross, File]);
+    assert_eq!(g.valley().player(B).inspection, Inspection::Filed);
+    assert_eq!(g.valley().player(A).inspection, Inspection::Unseen);
+    assert!(r.act(&mut g, B, File).is_err());
+    assert_eq!(r.act(&mut g, B, Deliver), Ok(Effect::Repaired(receipt)));
+    assert_eq!(g.valley().tick, 11400);
+}
+
+#[test]
+fn seal_handoff_and_ford_credit_both_characters() {
+    let mut g = Game::new().unwrap();
+    let mut r = Run::default();
+    r.play(&mut g, A, &[Join, Cache, Craft]);
+    assert!(r.act(&mut g, A, Cache).is_err());
+    assert!(r.act(&mut g, A, Offer).is_err());
+    r.play(&mut g, B, &[Join]);
+    r.play(&mut g, A, &[Offer]);
+    assert!(r.act(&mut g, A, Ford).is_err());
+    r.play(&mut g, B, &[Take]);
+    assert_eq!(g.valley().player(A).seal, None);
+    assert_eq!(g.valley().player(B).seal, Some(A));
+    r.play(&mut g, B, &[Ford]);
+    assert_eq!(g.phase(), 360);
+    assert!(r.act(&mut g, B, Wade).is_err());
+    r.play(&mut g, B, &[Wait(270), Wade, Pickup, Home, Deliver]);
+    assert_eq!(
+        g.valley().repair,
+        Repair::Open(Receipt {
+            carrier: B,
+            maker: Some(A),
+            tick: 8370
+        })
+    );
+    assert!(g.valley().memory(A).contains("stamp"));
+    assert!(g.valley().memory(B).contains("crate"));
+}
+
+#[test]
+fn entry_at_181_fails_then_ridge_earns_no_maker_credit() {
+    let mut g = Game::new().unwrap();
+    let mut r = Run::default();
+    r.play(&mut g, A, &[Join, Cache, Craft, Ford, Wait(271)]);
+    assert_eq!(g.phase(), 181);
+    assert_eq!(r.act(&mut g, A, Wade), Ok(Effect::SweptBack));
+    assert_eq!(g.valley().player(A).place, Place::Bank);
+    assert_eq!(g.valley().player(A).seal, Some(A));
+    r.play(&mut g, A, &[Home, Ridge, Pickup, Home, Deliver]);
+    assert!(matches!(
+        g.valley().repair,
+        Repair::Open(Receipt { maker: None, .. })
+    ));
+}
+
+#[test]
+fn simultaneous_claims_have_one_winner_and_only_their_trip_counts() {
+    let mut g = Game::new().unwrap();
+    let mut r = Run::default();
+    r.play(&mut g, A, &[Join, Cache, Craft, Ford, Wait(90), Wade]);
+    r.play(&mut g, B, &[Join, Ridge, Pickup]);
+    assert!(r.act(&mut g, A, Pickup).is_err());
+    r.play(&mut g, A, &[Home]);
+    assert!(r.act(&mut g, A, Deliver).is_err());
+    r.play(&mut g, B, &[Home, Deliver]);
+    assert!(matches!(
+        g.valley().repair,
+        Repair::Open(Receipt {
+            carrier: B,
+            maker: None,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn offer_expires_on_tick_900() {
+    let mut g = Game::new().unwrap();
+    let mut r = Run::default();
+    r.play(&mut g, B, &[Join]);
+    r.play(
+        &mut g,
+        A,
+        &[Join, Cache, Craft, Offer, Wait(450), Wait(449)],
+    );
+    assert_eq!(g.valley().player(A).offer_until, Some(900));
+    r.play(&mut g, A, &[Wait(1)]);
+    assert!(r.act(&mut g, B, Take).is_err());
+    assert_eq!(g.valley().player(A).seal, Some(A));
+}
+
+#[test]
+fn duplicates_are_actor_scoped_and_rejections_stay_rejected() {
+    let mut g = Game::new().unwrap();
+    let c = Command {
+        actor: A,
+        id: 1,
+        action: Ridge,
+    };
+    let no = g.submit(c);
+    assert!(no.is_err());
+    g.submit(Command {
+        actor: B,
+        action: Join,
+        ..c
+    })
+    .unwrap();
+    g.submit(Command {
+        id: 2,
+        action: Join,
+        ..c
+    })
+    .unwrap();
+    assert_eq!(g.submit(c), no);
+    let trip = Command { id: 3, ..c };
+    assert_eq!(g.submit(trip), g.submit(trip));
+    assert_eq!(g.valley().tick, 5400);
+    assert!(
+        g.submit(Command {
+            action: Pickup,
+            ..trip
+        })
+        .unwrap_err()
+        .contains("ID")
+    );
+}
+
+fn path(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+    fs::create_dir_all(&dir).unwrap();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    dir.join(format!("{name}-{stamp}.save"))
+}
+
+#[test]
+fn replay_across_pickup_and_lost_delivery_reply() {
+    let save = path("repair");
+    let mut first = Journal::open(&save).unwrap();
+    assert!(Journal::open(&save).is_err());
+    for cmd in [Join, Cache, Craft, Ford, Wait(90), Wade, Pickup] {
+        first.play(A, cmd).unwrap().unwrap();
+    }
+    drop(first);
+    let mut second = Journal::open(&save).unwrap();
+    assert_eq!(
+        second.game().valley().repair,
+        Repair::Carrying {
+            carrier: A,
+            maker: Some(A)
+        }
+    );
+    second.play(A, Home).unwrap().unwrap();
+    let receipt = second.play(A, Deliver).unwrap().unwrap();
+    let digest = second.digest().to_owned();
+    drop(second);
+    let mut third = Journal::open(&save).unwrap();
+    let delivery = Command {
+        actor: A,
+        id: 9,
+        action: Deliver,
+    };
+    assert_eq!(third.game().retry(delivery), Some(Ok(receipt)));
+    assert!(
+        third
+            .game()
+            .retry(Command {
+                action: Cross,
+                ..delivery
+            })
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(third.digest(), digest);
+    assert_eq!(third.play(A, Deliver).unwrap(), Ok(receipt));
+    assert!(third.game().valley().memory(A).contains("made the seal"));
+    third.play(B, Cross).unwrap().unwrap();
+    assert_eq!(
+        third.game().valley().player(B).inspection,
+        Inspection::Available
+    );
+}
+
+#[test]
+fn replay_fails_closed_on_modified_or_torn_records() {
+    let save = path("invalid");
+    let mut j = Journal::open(&save).unwrap();
+    j.play(A, Join).unwrap().unwrap();
+    drop(j);
+    let log = fs::read_to_string(&save).unwrap();
+    for broken in [
+        log.replace("Join", "Ridge"),
+        log.trim_end().to_string(),
+        String::new(),
+    ] {
+        fs::write(&save, &broken).unwrap();
+        assert!(Journal::open(&save).is_err());
+        assert_eq!(fs::read_to_string(&save).unwrap(), broken);
+    }
+}
+
+fn terminal(save: &std::path::Path, script: &str) -> String {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_elnath"))
+        .arg(save)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        script.replace(' ', "\n").replace('_', " ")
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn terminal_ridge_round_trip() {
+    let save = path("ridge");
+    let output = terminal(
+        &save,
+        "join ridge pickup home deliver cross inspect check cross file quit",
+    );
+    assert!(output.contains("Inspection filed"));
+    let restored = terminal(&save, "potter quit");
+    assert!(restored.contains("I remember you hauling"));
+    for transcript in [output, restored] {
+        assert!(
+            transcript
+                .trim_end()
+                .ends_with("f8223a28e02305a284c0b6a0dfb5d5e7099d217617225baf994f22e6f089bf23")
+        );
+    }
+}
+
+#[test]
+fn terminal_ford_handoff_then_recover_from_surge() {
+    let save = path("ford");
+    let output = terminal(
+        &save,
+        "join cache craft switch join switch offer switch take ford ebb wait_181 wade ebb wade pickup home deliver cross inspect check cross file quit",
+    );
+    assert!(output.contains("sweeps you back"));
+    assert!(output.contains("Inspection filed"));
+    let restored = terminal(&save, "potter quit");
+    assert!(restored.contains("Delivered by B"));
+    assert!(restored.contains("I remember your stamp"));
+    for transcript in [output, restored] {
+        assert!(
+            transcript
+                .trim_end()
+                .ends_with("403dc94b2e26b71880d8ecf11c3f8a62b00c035b9fc7cb6bd5f33056066457cb")
+        );
+    }
+}
