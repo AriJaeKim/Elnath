@@ -1,10 +1,37 @@
 //! Continuous region simulation. Actor slots and settlement order are stable across ticks.
 use crate::{
-    Goal, Intent, Npc, NpcId, PositionMm, Routine, TICKS_PER_SECOND, WorldBundle, digest,
+    Goal, Intent, LotId, NpcId, PositionMm, Routine, TICKS_PER_SECOND, WorldBundle, WorldClock,
+    digest,
     terrain::{Body, Terrain, validate_move},
 };
+use elnath_core::Resident as Profile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// Region checkpoints from before the world clock have no schema field and are rejected.
+pub const CHECKPOINT_SCHEMA: u32 = 2;
+const WALK_MM_PER_TICK: i64 = 75;
+const ARRIVAL_MM: i64 = 500;
+/// Residents work beside their bench and gather on the plot behind their home.
+const WORK_OFFSET_MM: [i32; 2] = [1_500, 0];
+const GATHER_OFFSET_MM: [i32; 2] = [0, 3_000];
+const EXPLORE_MM: i32 = 5_000;
+const EDGE_MARGIN_MM: i32 = 350;
+/// Standing places around the plaza centre, shared by resident slot modulo eight.
+const PLAZA_RING_MM: [[i32; 2]; 8] = [
+    [1_200, 0],
+    [849, 849],
+    [0, 1_200],
+    [-849, 849],
+    [-1_200, 0],
+    [-849, -849],
+    [0, -1_200],
+    [849, -849],
+];
+const AT_LOT_MM: i64 = 800;
+const AT_PLAZA_MM: i64 = 2_400;
+/// Plaza partners rotate after this many seconds.
+const CHAT_ROTATION_SECONDS: u64 = 5;
 
 /// One semantic action per connected actor per fixed tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,55 +51,96 @@ impl TryFrom<Intent> for RegionIntent {
     }
 }
 
+/// Home and workplace count as indoors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whereabouts {
+    Home,
+    Workplace,
+    Plaza,
+    Outdoors,
+}
+
+impl Whereabouts {
+    pub fn indoors(self) -> bool {
+        matches!(self, Self::Home | Self::Workplace)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Resident {
-    pub profile: Npc,
+    /// Name, traits, history, daily drive and lots from the region bundle.
+    pub profile: Profile,
     pub routine: Routine,
     home: PositionMm,
+    workplace: PositionMm,
     body: Body,
+}
+
+fn offset(from: PositionMm, [dx, dz]: [i32; 2]) -> [i32; 2] {
+    let [x, _, z] = from.0;
+    [x + dx, z + dz]
+}
+
+fn within(a: PositionMm, [x, z]: [i32; 2], reach_mm: i64) -> bool {
+    let (dx, dz) = (i64::from(a.0[0] - x), i64::from(a.0[2] - z));
+    dx * dx + dz * dz <= reach_mm * reach_mm
 }
 
 impl Resident {
     pub fn position(&self) -> PositionMm {
         self.body.position
     }
-
-    fn destination(&self, state: &[Body], plaza: PositionMm, width: i32) -> [i32; 2] {
-        let [x, _, z] = self.home.0;
-        let target = match self.routine.goal {
-            Goal::Work => [x + 1_500, z],
-            Goal::Gather => [x, z + 3_000],
-            Goal::Rest => [x, z],
-            Goal::Socialize => {
-                let [a, _, b] = self
-                    .routine
-                    .responding_to
-                    .map_or(plaza, |i| state[i].position)
-                    .0;
-                [a, b]
-            }
-            Goal::Explore => {
-                let visits = self.routine.completed[Goal::Explore as usize];
-                match visits % 4 {
-                    0 => [x - 5_000, z],
-                    1 => [x, z - 5_000],
-                    2 => [x + 5_000, z],
-                    _ => [x, z + 5_000],
-                }
-            }
-        };
-        target.map(|v| v.clamp(350, width - 350))
+    /// Base of the lot named by `profile.home`.
+    pub fn home(&self) -> PositionMm {
+        self.home
+    }
+    /// Base of the lot named by `profile.workplace`.
+    pub fn workplace(&self) -> PositionMm {
+        self.workplace
     }
 
-    fn steering(&self, actors: &[Body], plaza: PositionMm, width: i32) -> [i16; 3] {
+    fn work_spot(&self) -> [i32; 2] {
+        offset(self.workplace, WORK_OFFSET_MM)
+    }
+
+    fn destination(&self, slot: usize, state: &[Body], plaza: PositionMm, width: i32) -> [i32; 2] {
+        let target = match self.routine.goal {
+            Goal::Work => self.work_spot(),
+            Goal::Gather => offset(self.home, GATHER_OFFSET_MM),
+            Goal::Rest => offset(self.home, [0; 2]),
+            Goal::Socialize => match self.routine.responding_to {
+                Some(actor) => offset(state[actor].position, [0; 2]),
+                None => offset(plaza, PLAZA_RING_MM[slot % PLAZA_RING_MM.len()]),
+            },
+            Goal::Explore => {
+                let visits = self.routine.completed[Goal::Explore as usize];
+                offset(
+                    self.home,
+                    match visits % 4 {
+                        0 => [-EXPLORE_MM, 0],
+                        1 => [0, -EXPLORE_MM],
+                        2 => [EXPLORE_MM, 0],
+                        _ => [0, EXPLORE_MM],
+                    },
+                )
+            }
+        };
+        target.map(|v| v.clamp(EDGE_MARGIN_MM, width - EDGE_MARGIN_MM))
+    }
+
+    fn steering(&self, slot: usize, actors: &[Body], plaza: PositionMm, width: i32) -> [i16; 3] {
         let [x, _, z] = self.body.position.0;
-        let [tx, tz] = self.destination(actors, plaza, width);
+        let [tx, tz] = self.destination(slot, actors, plaza, width);
         let (dx, dz) = (i64::from(tx - x), i64::from(tz - z));
         let distance = (dx * dx + dz * dz).isqrt();
-        if distance <= 500 {
+        if distance <= ARRIVAL_MM {
             [0; 3]
         } else {
-            [(dx * 75 / distance) as i16, 0, (dz * 75 / distance) as i16]
+            [
+                (dx * WALK_MM_PER_TICK / distance) as i16,
+                0,
+                (dz * WALK_MM_PER_TICK / distance) as i16,
+            ]
         }
     }
 }
@@ -80,14 +148,17 @@ impl Resident {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
+    schema: u32,
     region_hash: String,
     tick: u64,
+    clock: WorldClock,
     actors: Vec<Body>,
     residents: Vec<Resident>,
 }
 
 pub struct Simulation {
     terrain: Terrain,
+    seed: u64,
     plaza: PositionMm,
     // Lookup only. Hash table iteration never orders decisions or serialization.
     slots: HashMap<NpcId, usize>,
@@ -101,31 +172,51 @@ impl Simulation {
         }
         let terrain = Terrain::new(&bundle.region)?;
         let settlement = &bundle.region.settlement;
-        let plaza = settlement.centre;
-        let spawn = terrain.spawn(plaza)?;
+        let seed = bundle.region.id.seed;
+        let clock = WorldClock::at(seed, 0);
+        let plaza = settlement
+            .plaza
+            .as_ref()
+            .map_or(settlement.centre, |paving| paving.centre);
+        let spawn = terrain.spawn(settlement.centre)?;
+        let mut lots = HashMap::<LotId, PositionMm>::new();
+        for building in &settlement.buildings {
+            if lots.insert(building.id, building.base).is_some() {
+                return Err("Duplicate lot");
+            }
+        }
         let mut slots = HashMap::new();
         let mut residents = Vec::new();
         for building in &settlement.buildings {
-            let profile = building.resident.npc.clone();
+            let profile = building.resident.clone();
             if slots.insert(profile.id, residents.len()).is_some() {
                 return Err("Duplicate resident");
             }
+            let (Some(&home), Some(&workplace)) =
+                (lots.get(&profile.home), lots.get(&profile.workplace))
+            else {
+                return Err("Resident home or workplace is not a settlement lot");
+            };
             let mut routine = Routine::default();
-            routine.decide(&profile, 0, false);
+            routine.decide(&profile, Some(profile.secondary_trait), &clock, 0, false);
             residents.push(Resident {
+                body: terrain.spawn(home)?,
                 profile,
                 routine,
-                home: building.base,
-                body: terrain.spawn(building.base)?,
+                home,
+                workplace,
             });
         }
         Ok(Self {
             terrain,
+            seed,
             plaza,
             slots,
             state: State {
+                schema: CHECKPOINT_SCHEMA,
                 region_hash: bundle.blake3.clone(),
                 tick: 0,
+                clock,
                 actors: vec![spawn; actors],
                 residents,
             },
@@ -135,11 +226,35 @@ impl Simulation {
     pub fn tick(&self) -> u64 {
         self.state.tick
     }
+    /// Day, time of day and weather at the current tick.
+    pub fn clock(&self) -> WorldClock {
+        self.state.clock
+    }
+    /// Where residents gather: the settlement plaza, or its centre without one.
+    pub fn plaza(&self) -> PositionMm {
+        self.plaza
+    }
     pub fn actor(&self, slot: usize) -> Option<PositionMm> {
         self.state.actors.get(slot).map(|b| b.position)
     }
     pub fn residents(&self) -> &[Resident] {
         &self.state.residents
+    }
+    pub fn slot(&self, id: NpcId) -> Option<usize> {
+        self.slots.get(&id).copied()
+    }
+    pub fn whereabouts(&self, slot: usize) -> Option<Whereabouts> {
+        let resident = self.state.residents.get(slot)?;
+        let at = resident.position();
+        Some(if within(at, offset(resident.home, [0; 2]), AT_LOT_MM) {
+            Whereabouts::Home
+        } else if within(at, resident.work_spot(), AT_LOT_MM) {
+            Whereabouts::Workplace
+        } else if within(at, offset(self.plaza, [0; 2]), AT_PLAZA_MM) {
+            Whereabouts::Plaza
+        } else {
+            Whereabouts::Outdoors
+        })
     }
     pub fn digest(&self) -> serde_json::Result<String> {
         digest(&self.state)
@@ -153,19 +268,29 @@ impl Simulation {
     pub fn restore(bundle: &WorldBundle, bytes: &[u8]) -> Result<Self, &'static str> {
         let (hash, state): (String, State) =
             serde_json::from_slice(bytes).map_err(|_| "Invalid checkpoint")?;
+        if state.schema != CHECKPOINT_SCHEMA {
+            return Err("Unsupported checkpoint schema");
+        }
         if state.region_hash != bundle.blake3 || digest(&state).ok() != Some(hash) {
             return Err("Checkpoint digest mismatch");
         }
         let mut sim = Self::new(bundle, state.actors.len())?;
-        if state.residents.len() != sim.slots.len()
+        let (actors, population) = (state.actors.len(), state.residents.len());
+        if state.clock != WorldClock::at(sim.seed, state.tick)
+            || population != sim.slots.len()
             || state
                 .residents
                 .iter()
                 .zip(&sim.state.residents)
-                .any(|(saved, initial)| {
+                .enumerate()
+                .any(|(slot, (saved, initial))| {
                     saved.profile != initial.profile
                         || saved.home != initial.home
-                        || !saved.routine.valid(state.actors.len(), state.tick)
+                        || saved.workplace != initial.workplace
+                        || saved.routine.neighbours.contains_key(&slot)
+                        || !saved
+                            .routine
+                            .valid(actors, population, state.tick, state.clock.day)
                         || !sim.terrain.valid(saved.body)
                 })
             || state.actors.iter().any(|&body| !sim.terrain.valid(body))
@@ -182,6 +307,7 @@ impl Simulation {
         use RegionIntent::*;
         let State {
             tick,
+            clock,
             actors,
             residents,
             ..
@@ -213,26 +339,169 @@ impl Simulation {
             let delta = match inputs.get(i).copied() {
                 Some(Move(delta)) => delta,
                 Some(action @ (Help(id) | Greet(id))) => {
-                    residents[self.slots[&id]]
-                        .routine
-                        .meet(i, matches!(action, Help(_)), *tick);
+                    residents[self.slots[&id]].routine.meet(
+                        i,
+                        matches!(action, Help(_)),
+                        *tick,
+                        clock,
+                    );
                     [0; 3]
                 }
                 None => [0; 3],
             };
             self.terrain.walk(actor, delta);
         }
-        for resident in residents {
-            let mut delta = resident.steering(actors, self.plaza, self.terrain.width_mm);
-            if next.is_multiple_of(u64::from(TICKS_PER_SECOND)) {
-                resident
-                    .routine
-                    .decide(&resident.profile, next, delta == [0; 3]);
-                delta = resident.steering(actors, self.plaza, self.terrain.width_mm);
+        let (plaza, width) = (self.plaza, self.terrain.width_mm);
+        let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));
+        if deciding {
+            *clock = WorldClock::at(self.seed, next);
+        }
+        // Residents who spent the last second standing together at the plaza.
+        let mut gathered = Vec::new();
+        for (slot, resident) in residents.iter_mut().enumerate() {
+            let mut delta = resident.steering(slot, actors, plaza, width);
+            if deciding {
+                let arrived = delta == [0; 3];
+                let routine = &mut resident.routine;
+                if arrived && routine.goal == Goal::Socialize && routine.responding_to.is_none() {
+                    gathered.push(slot);
+                }
+                let profile = &resident.profile;
+                routine.decide(profile, Some(profile.secondary_trait), clock, next, arrived);
+                delta = resident.steering(slot, actors, plaza, width);
             }
             self.terrain.walk(&mut resident.body, delta);
         }
+        // Linear in the crowd: each resident talks to the neighbour a rotating
+        // number of places ahead and to the one who chose them.
+        let crowd = gathered.len();
+        if crowd >= 2 {
+            let second = next / u64::from(TICKS_PER_SECOND);
+            let shift = 1 + (second / CHAT_ROTATION_SECONDS % (crowd as u64 - 1)) as usize;
+            for (i, &slot) in gathered.iter().enumerate() {
+                let ahead = gathered[(i + shift) % crowd];
+                let behind = gathered[(i + crowd - shift) % crowd];
+                let routine = &mut residents[slot].routine;
+                routine.chat(ahead, next, clock);
+                if behind != ahead {
+                    routine.chat(behind, next, clock);
+                }
+            }
+        }
         *tick = next;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Background, Bond, Building, BuildingKind, Memory, Motivation, Npc, Personality, Region,
+        RegionId, Settlement,
+    };
+
+    fn bundle() -> WorldBundle {
+        let id = RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        };
+        let lot = LotId {
+            region: id,
+            slot: 0,
+        };
+        let centre = PositionMm([4_000, 0, 4_000]);
+        WorldBundle::new(Region {
+            schema: 2,
+            generator: 2,
+            id,
+            side: 3,
+            spacing_mm: 4_000,
+            water_mm: vec![None; 9],
+            heights_mm: vec![0; 9],
+            biome_weights: vec![[255, 0, 0, 0]; 9],
+            scatter: Vec::new(),
+            settlement: Settlement {
+                centre,
+                plaza: None,
+                roads: Vec::new(),
+                buildings: vec![Building {
+                    id: lot,
+                    base: centre,
+                    kind: BuildingKind::Cottage,
+                    size_mm: [1_000; 3],
+                    layers: Vec::new(),
+                    resident: Profile {
+                        npc: Npc {
+                            id: NpcId::Resident(lot),
+                            personality: Personality::Patient,
+                            background: Background::HillFarmer,
+                            motivation: Motivation::FeedNeighbours,
+                            memories: vec![Memory::Settled(lot)],
+                        },
+                        name: "Aya Mori".to_string(),
+                        secondary_trait: Personality::Curious,
+                        history: "Tended an orchard above the valley.".to_string(),
+                        daily_drive: "Dry enough fruit for the thaw.".to_string(),
+                        home: lot,
+                        workplace: lot,
+                    },
+                }],
+            },
+        })
+        .unwrap()
+    }
+
+    fn forged(bundle: &WorldBundle, edit: impl FnOnce(&mut State)) -> Result<(), &'static str> {
+        let mut sim = Simulation::new(bundle, 1)?;
+        for _ in 0..45 {
+            sim.step(&[])?;
+        }
+        edit(&mut sim.state);
+        Simulation::restore(bundle, &sim.save().unwrap()).map(|_| ())
+    }
+
+    #[test]
+    fn restore_rejects_forged_clock_schema_lots_and_bonds() {
+        let bundle = bundle();
+        assert_eq!(forged(&bundle, |_| {}), Ok(()));
+        assert_eq!(
+            forged(&bundle, |state| state.schema = 1),
+            Err("Unsupported checkpoint schema")
+        );
+        let invalid = Err("Invalid checkpoint population");
+        assert_eq!(forged(&bundle, |state| state.clock.day = 9), invalid);
+        assert_eq!(
+            forged(&bundle, |state| state.clock.weather = crate::Weather::Storm),
+            invalid
+        );
+        assert_eq!(
+            forged(&bundle, |state| state.residents[0].workplace.0[0] += 1),
+            invalid
+        );
+        assert_eq!(
+            forged(&bundle, |state| state.residents[0].profile.name.push('!')),
+            invalid
+        );
+        for neighbour in [0, 1] {
+            assert_eq!(
+                forged(&bundle, |state| {
+                    let bonds = &mut state.residents[0].routine.neighbours;
+                    bonds.insert(neighbour, Bond::default());
+                }),
+                invalid
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_lots_are_rejected() {
+        let mut region = bundle().region;
+        region.settlement.buildings[0].resident.workplace.slot = 7;
+        assert_eq!(
+            Simulation::new(&WorldBundle::new(region).unwrap(), 0).err(),
+            Some("Resident home or workplace is not a settlement lot")
+        );
     }
 }

@@ -125,7 +125,7 @@ impl Terrain {
                 QueryFilter::default(),
             )
             .ok_or("No walkable surface at spawn")?;
-        let y = ((self.top_m - hit.time_of_impact) * 1000.0).round() as i32;
+        let y = ((self.top_m - hit.time_of_impact) * 1000.0).ceil() as i32;
         Ok(Body {
             position: PositionMm([at.0[0], y, at.0[2]]),
             vertical_mm: 0,
@@ -159,6 +159,9 @@ impl Terrain {
         body.grounded = motion.grounded && vertical <= 0 && supported;
         body.vertical_mm = if body.grounded { 0 } else { vertical };
         let end = start + motion.translation;
-        body.position = PositionMm(end.to_array().map(|m| (m * 1000.0).round() as i32));
+        // Round height up. A centre rounded down sits inside the controller's
+        // skin, and the next sweep from there returns no motion at all.
+        let [x, y, z] = end.to_array().map(|m| m * 1000.0);
+        body.position = PositionMm([x.round() as i32, y.ceil() as i32, z.round() as i32]);
     }
 }

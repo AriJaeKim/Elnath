@@ -16,6 +16,13 @@ fn board(game: &Game, actor: Actor) {
         actor.other(),
         partner.place
     );
+    let clock = v.clock();
+    println!(
+        "Day {}   {:?}   {:?}",
+        clock.day + 1,
+        clock.time,
+        clock.weather
+    );
     println!("Local offset (mm)   {:?}", p.offset.0);
     match v.repair {
         Repair::Seeking => println!("Bridge CLOSED  [0/2]   Depot crate unclaimed"),
@@ -176,7 +183,9 @@ fn main() -> io::Result<()> {
                 if game.valley().player(actor).place != Place::Town {
                     println!("Return to town to talk.");
                 } else if input.trim() == "potter" {
-                    println!("Potter   {}", game.valley().memory(actor));
+                    let v = game.valley();
+                    println!("Potter   {}", v.memory(actor));
+                    println!("The potter is {}.", v.potter_routine.goal.activity());
                 } else {
                     println!(
                         "Apprentice   Watch the posts. Start by phase 150 to leave room. The ridge stays dry."

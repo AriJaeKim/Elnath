@@ -276,8 +276,11 @@ fn terminal_ridge_round_trip() {
         "join ridge pickup home deliver cross inspect check cross file quit",
     );
     assert!(output.contains("Inspection filed"));
+    // The board opens on the shared world clock.
+    assert!(output.contains("Day 1   Dawn   "));
     let restored = terminal(&save, "potter quit");
     assert!(restored.contains("I remember you hauling"));
+    assert!(restored.contains("The potter is "));
     for transcript in [output, restored] {
         assert!(
             transcript
