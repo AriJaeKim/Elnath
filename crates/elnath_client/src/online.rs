@@ -2,7 +2,7 @@
 //! renderer gets complete snapshots only, never a second Simulation.
 use crate::{
     Player, Resident, Valley,
-    avatar::Wardrobe,
+    avatar::DressingRoom,
     fallback::Avatars,
     hud::Feedback,
     live::{Controls, InputState, Motion, REACH_SQ_MM, sample},
@@ -142,6 +142,7 @@ fn receive(
     mut snapshot: ResMut<Snapshot>,
     mut feedback: ResMut<Feedback>,
     mut exit: MessageWriter<AppExit>,
+    mut replies: MessageWriter<crate::expression::Reply>,
 ) {
     link.client.update();
     if let Some(next) = Snapshot::read(&mut link.client)
@@ -151,6 +152,15 @@ fn receive(
             && Some(rejected) != snapshot.owner.rejected.as_ref()
         {
             feedback.show(next.tick, &rejected.reason);
+        }
+        for &slot in &next.owner.met {
+            if !snapshot.owner.met.contains(&slot) {
+                replies.write(crate::expression::Reply {
+                    slot: usize::from(slot),
+                    line: crate::expression::GREETING,
+                    happy: false,
+                });
+            }
         }
         link.last_tick = Instant::now();
         *snapshot = next;
@@ -234,8 +244,7 @@ impl Cast {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Dressing<'w> {
     cast: Res<'w, Cast>,
-    wardrobe: Res<'w, Wardrobe>,
-    assets: Option<Res<'w, AssetServer>>,
+    wardrobe: DressingRoom<'w>,
 }
 
 impl Dressing<'_> {
@@ -245,7 +254,6 @@ impl Dressing<'_> {
             entity,
             self.cast.gaze,
             Some(style),
-            self.assets.as_deref(),
             &self.cast.avatars,
         );
     }

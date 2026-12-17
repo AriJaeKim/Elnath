@@ -3,10 +3,18 @@ use crate::silk::{self, Silk};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
+    render::{
+        Render, RenderApp, RenderSystems,
+        render_resource::{CachedPipelineState, PipelineCache},
+    },
 };
-use bevy_vrm1::prelude::{Initialized, LookAt, SpringRoot, VrmHandle};
+use bevy_vrm1::prelude::{EffectiveExpressionWeights, Initialized, LookAt, SpringRoot, VrmHandle};
 use std::{
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -14,9 +22,26 @@ pub struct Smoke(pub PathBuf);
 
 impl Plugin for Smoke {
     fn build(&self, app: &mut App) {
+        // A colorful background can pass PNG validation with a broken avatar shader.
+        let failed = Arc::new(AtomicBool::new(false));
+        let render_failed = failed.clone();
+        app.sub_app_mut(RenderApp).add_systems(
+            Render,
+            (move |cache: Res<PipelineCache>| {
+                render_failed.store(
+                    cache
+                        .pipelines()
+                        .any(|p| matches!(p.state, CachedPipelineState::Err(_))),
+                    Ordering::Relaxed,
+                );
+            })
+            .in_set(RenderSystems::Cleanup),
+        );
         app.insert_resource(Capture {
+            failed,
             path: self.0.join("elnath.png"),
             started: Instant::now(),
+            portrait: false,
         })
         .add_systems(
             PreUpdate,
@@ -24,7 +49,8 @@ impl Plugin for Smoke {
                 .after(bevy::input::InputSystems)
                 .before(crate::live::sample),
         )
-        .add_systems(Update, capture);
+        .add_systems(Update, capture)
+        .add_systems(Update, portrait.after(crate::follow));
     }
 }
 
@@ -53,8 +79,10 @@ fn gather(
 
 #[derive(Resource)]
 struct Capture {
+    failed: Arc<AtomicBool>,
     path: PathBuf,
     started: Instant,
+    portrait: bool,
 }
 
 type ActorFilter = Or<(With<crate::Player>, With<elnath_net::Who>)>;
@@ -70,7 +98,7 @@ struct AvatarStatus<'w, 's> {
     waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
     models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
     springs: Query<'w, 's, (), With<SpringRoot>>,
-    bundled: Query<'w, 's, (), With<silk::Aster>>,
+    bundled: Query<'w, 's, Option<&'static EffectiveExpressionWeights>, With<silk::Aster>>,
     grass: Res<'w, bevy_grass::GrassStats>,
     toon: Query<'w, 's, &'static MeshMaterial3d<Silk>>,
     materials: Res<'w, Assets<Silk>>,
@@ -182,6 +210,25 @@ fn capture(
             exit.write(AppExit::error());
             return;
         }
+        let valid = bundled
+            .iter()
+            .flatten()
+            .filter(|weights| {
+                crate::viseme::NAMES
+                    .into_iter()
+                    .chain(["blink", "happy", "relaxed"])
+                    .all(|name| weights.0.get(name).is_some_and(|w| (0.0..=1.).contains(w)))
+            })
+            .count();
+        info!(
+            "Resolved VRM expressions {valid}/{}",
+            bundled.iter().count()
+        );
+        if valid != bundled.iter().count() {
+            error!("Missing or invalid expression weights");
+            exit.write(AppExit::error());
+            return;
+        }
         let blades = grass.gpu.total_blades();
         let count = |kind| {
             toon.iter()
@@ -195,7 +242,12 @@ fn capture(
         };
         let parts = [silk::FACE, silk::HAIR, silk::IRIS, silk::HULL].map(count);
         info!("GPU grass blades {blades}, face maps / hair / eyes / outlines {parts:?}");
-        if blades == 0 || parts.iter().any(|&n| n < bundled.iter().count()) {
+        let rigs = bundled.iter().count();
+        // Each public fixture has 15 painted primitives and 9 outline hulls.
+        if blades == 0
+            || parts != [rigs, 2 * rigs, rigs, 9 * rigs]
+            || toon.iter().count() != 24 * rigs
+        {
             error!("Missing grass or fixture materials");
             exit.write(AppExit::error());
             return;
@@ -204,12 +256,64 @@ fn capture(
     }
 }
 
-fn save(event: On<ScreenshotCaptured>, capture: Res<Capture>, mut exit: MessageWriter<AppExit>) {
+// After the normal scene readback, exercise a short line on the public
+// traveler. Keep the close-up out of online sessions and local overrides.
+fn portrait(
+    mut commands: Commands,
+    capture: Res<Capture>,
+    player: Single<&Transform, With<crate::Player>>,
+    mut camera: Single<&mut Transform, (With<crate::Chase>, Without<crate::Player>)>,
+    faces: Query<&MeshMaterial3d<Silk>>,
+    materials: Res<Assets<Silk>>,
+    mut requested: Local<bool>,
+) {
+    if !capture.portrait {
+        return;
+    }
+    let focus = player.translation + Vec3::Y * 1.53;
+    **camera = Transform::from_translation(focus + player.rotation * Vec3::new(0.10, 0.02, 0.54))
+        .looking_at(focus, Vec3::Y);
+    if !*requested
+        && faces
+            .iter()
+            .filter_map(|h| materials.get(&h.0))
+            .any(|m| m.kind == silk::FACE && m.expression.z > 0.04 && m.vowels.x > 0.60)
+    {
+        *requested = true;
+        info!("Active mouth and smile reached the face material");
+        commands.spawn(Screenshot::primary_window()).observe(save);
+    }
+}
+
+fn save(
+    event: On<ScreenshotCaptured>,
+    mut capture: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+    mut roots: Query<(&ChildOf, &mut crate::expression::Performance), With<silk::Aster>>,
+    player: Query<(), With<crate::Player>>,
+    journal: Option<Res<crate::RegionJournal>>,
+) {
+    if capture.failed.load(Ordering::Relaxed) {
+        error!("GPU pipeline compilation failed");
+        exit.write(AppExit::error());
+        return;
+    }
     let result = write_png(event.image.clone(), &capture.path);
     match result {
         Ok(()) => {
             println!("Verified {}", capture.path.display());
-            exit.write(AppExit::Success);
+            if !capture.portrait
+                && journal.is_some()
+                && let Some((_, mut face)) =
+                    roots.iter_mut().find(|(p, _)| player.contains(p.parent()))
+            {
+                // Sustain the vowel through extraction and GPU readback.
+                face.say("Aaaaaah!", true);
+                capture.portrait = true;
+                capture.path.set_file_name("portrait.png");
+            } else {
+                exit.write(AppExit::Success);
+            }
         }
         Err(err) => {
             eprintln!("Screenshot failed: {err}");

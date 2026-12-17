@@ -135,7 +135,7 @@ Versions are the exact `=` pins in the crate manifests. Licences are the `licens
 | `ghx_proc_gen` | 0.10.0 | MIT OR Apache-2.0 | `elnath_worldgen` | Wave-function-collapse solver lays out the lot kinds under adjacency rules (`layout` in `settlement.rs`). |
 | `bevy_symbios_ground` | 0.8.0 | MIT | `elnath_client` | `default-features = false`. `HeightMapMeshBuilder` turns region heights into the terrain mesh (`setup`). |
 | `bevy_grass` | 0.20.6 | MIT | `elnath_client` | `GrassPlugin` and `GrassAssets::plant` use the region heights, biome weights and a dry-ground mask. The interpolated player carries `GrassInteractor`. No physics integration or journal writes. |
-| `bevy_vrm1` | 0.11.1 | MIT OR Apache-2.0 | `elnath_client` | `Wardrobe::dress` loads the MIT traveler and idle clip. After scene spawn, `silk::dress` binds the fixture textures and one skinned outline hull per eligible part before extraction. Local overrides retain MToon. Procedural meshes remain the missing-file fallback. |
+| `bevy_vrm1` | 0.11.1 | MIT OR Apache-2.0 | `elnath_client` | `DressingRoom::dress` loads the MIT traveler and idle clip. After scene spawn, `silk::dress` binds the fixture textures and one skinned outline hull per eligible part before extraction. Local overrides retain MToon. Procedural meshes remain the missing-file fallback. |
 
 Other direct dependencies:
 
@@ -180,7 +180,14 @@ Both entry points restrict the shared development key to IPv4 loopback. The serv
 
 The dependency trial resolved both grass and `bevy_flora` 0.48.0 on Bevy 0.20.1. Grass adds only one MIT package. The existing trees keep their hand-painted leaf cards and share ellipsoid normals per bough, so the client needs no second tree generator. The grass field requires compute shaders. Hidden smoke verifies nonzero GPU blade counts. It does not measure the depth of a footprint.
 
-The bundled shader reads the current skinned joint axes, including gaze, and the sun direction. Its projected outline is capped at 14 mm. Each vertex follows one joint. Presentation time drives staggered blinks and wind. The clip and springs move the shoulders, scarf ribbon and ponytail. Custom meshes may have other weights or UVs and bypass this path.
+The bundled shader reads the current skinned joint axes, including gaze, and the sun direction. A head-local two-channel sweep shapes the warm cheek and jaw boundary. A derivative-smoothed strand highlight, deeper iris and colored rim complement the paint. Tinted hulls target 1.2 to 1.85 pixels and cap extrusion at 14 mm. Each vertex follows one joint. Presentation time drives staggered blinks and wind. The clip and springs move the shoulders, scarf ribbon and ponytail. Custom meshes may have other weights or UVs and bypass this path.
+
+### Facial performance
+
+- `live::advance` emits `Reply` only after an accepted greeting, help or gift. The HUD and the addressed resident share the line. Online, `receive` detects new entries in the server's met list. Online help and gifts lack an equivalent confirmation in the snapshot.
+- `expression::animate` runs on presentation time. Each root has an independent blink interval, asymmetric eyelid curve and damped mood. `ExpressionOverrides` goes through the existing `bevy_vrm1` resolution pass. Aster supplies an empty morph table. `silk::paint_expression` reads `EffectiveExpressionWeights` after that pass and updates the painted mouth and eyelids. The public avatar file has no morph targets. The shader depends on its portrait UVs.
+- `voice::register` uses Bevy audio for bounded local PCM playback. `Voice::at` reads 25 ms around the sink position. `viseme::spectrum` uses Hann-windowed Goertzel bins and five pairs of formant bands. A shared exponential blend preserves a total weight at or below one. Short English lines use timed letters and vowel pairs. Both are approximations. The uLipSync reference informed the goal. No upstream source, new dependency or voice asset was imported.
+- No changes to intents, replay, saves, simulation ticks or network payloads. Synthetic vowel, playhead, blink and solo interaction tests exercise the controller. Hidden Vulkan smoke checks the expression table, pipeline errors, all 15 materials and nine outlines per bundled rig, and reads back a speaking portrait. The muted synthetic PCM run also exercised the audio sink. Human timing and speaker diversity remain untested.
 
 Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/0.5.0/bevy_human/) targets Bevy 0.20, but its default IPS feature links MPL-2.0. Disabling it still leaves external packs and a separate animation library for rigged recipes. No packs were imported or compiled.
 

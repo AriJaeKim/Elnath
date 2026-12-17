@@ -12,7 +12,7 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use bevy_vrm1::prelude::MToonMaterial;
+use bevy_vrm1::prelude::{EffectiveExpressionWeights, MToonMaterial, VrmSystemSets};
 
 const SHADER: Handle<Shader> = uuid_handle!("c163f53e-e73f-4e2a-b689-dc4d15419253");
 
@@ -27,7 +27,13 @@ pub fn register(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Silk>::default())
         // SpawnScene runs after Update. Replace the imported material before
         // first extraction, as the VRM outline pass caches entity IDs.
-        .add_systems(PostUpdate, dress.before(TransformSystems::Propagate));
+        .add_systems(PostUpdate, dress.before(TransformSystems::Propagate))
+        .add_systems(
+            PostUpdate,
+            paint_expression
+                .after(VrmSystemSets::Expressions)
+                .after(dress),
+        );
 }
 
 #[derive(Component)]
@@ -41,7 +47,9 @@ pub struct Silk {
     #[uniform(0)]
     pub kind: u32,
     #[uniform(0)]
-    blink_offset_s: f32,
+    pub vowels: Vec4,
+    #[uniform(0)]
+    pub expression: Vec4,
     #[texture(1)]
     #[sampler(2)]
     pub paint: Option<Handle<Image>>,
@@ -106,6 +114,12 @@ struct Part {
     material: &'static MeshMaterial3d<MToonMaterial>,
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct Fabrics<'w> {
+    sources: Res<'w, Assets<MToonMaterial>>,
+    materials: ResMut<'w, Assets<Silk>>,
+}
+
 fn dress(
     mut commands: Commands,
     parents: Query<&ChildOf>,
@@ -113,13 +127,16 @@ fn dress(
     residents: Query<&crate::Resident>,
     valley: Res<crate::Valley>,
     parts: Query<Part, Added<GltfMaterialName>>,
-    (sources, mut materials): (Res<Assets<MToonMaterial>>, ResMut<Assets<Silk>>),
+    fabrics: Fabrics,
 ) {
-    let mut hull = None;
+    let Fabrics {
+        sources,
+        mut materials,
+    } = fabrics;
     for part in &parts {
-        let Some(actor) = parents
+        let Some((root, actor)) = parents
             .iter_ancestors(part.entity)
-            .find_map(|e| roots.get(e).ok())
+            .find_map(|e| roots.get(e).ok().map(|actor| (e, actor)))
         else {
             continue;
         };
@@ -145,9 +162,8 @@ fn dress(
         let silk = materials.add(Silk {
             color: color.to_linear(),
             kind,
-            blink_offset_s: residents
-                .get(actor.parent())
-                .map_or(0., |r| (r.slot + 1) as f32 * 1.61),
+            vowels: Vec4::ZERO,
+            expression: Vec4::ZERO,
             paint: source.base_color_texture.clone(),
             sweep: source.shading_shift_texture.clone(),
         });
@@ -156,21 +172,67 @@ fn dress(
             .entity(part.entity)
             .remove::<MeshMaterial3d<MToonMaterial>>()
             .insert(MeshMaterial3d(silk));
+        if matches!(kind, FACE | IRIS | LASH | SCLERA) {
+            commands.entity(part.entity).insert(Portrait(root));
+        }
         if !matches!(name, "iris" | "ivory" | "gold" | "jade" | "ink" | "lash") {
-            let ink = hull.get_or_insert_with(|| {
-                materials.add(Silk {
-                    kind: HULL,
-                    ..default()
-                })
+            let tint = color.to_linear();
+            let ink = materials.add(Silk {
+                kind: HULL,
+                color: if kind == FACE {
+                    LinearRgba::rgb(0.14, 0.031, 0.05)
+                } else {
+                    LinearRgba::rgb(
+                        0.019 + 0.095 * tint.red,
+                        0.008 + 0.045 * tint.green,
+                        0.036 + 0.095 * tint.blue,
+                    )
+                },
+                ..default()
             });
             commands.spawn((
                 ChildOf(part.entity),
                 part.mesh.clone(),
                 part.skin.clone(),
-                MeshMaterial3d(ink.clone()),
+                MeshMaterial3d(ink),
                 DynamicSkinnedMeshBounds,
                 NotShadowCaster,
             ));
+        }
+    }
+}
+
+#[derive(Component)]
+struct Portrait(Entity);
+
+fn paint_expression(
+    parts: Query<(&Portrait, &MeshMaterial3d<Silk>)>,
+    roots: Query<&EffectiveExpressionWeights>,
+    mut materials: ResMut<Assets<Silk>>,
+) {
+    for (portrait, handle) in &parts {
+        let Ok(weights) = roots.get(portrait.0) else {
+            continue;
+        };
+        let get = |name: &str| weights.0.get(name).copied().unwrap_or_default();
+        let Some(part) = materials.get(&handle.0) else {
+            continue;
+        };
+        let (vowels, expression) = if part.kind == FACE {
+            (
+                Vec4::new(get("aa"), get("ih"), get("ou"), get("ee")),
+                Vec4::new(get("oh"), 0., get("happy"), get("relaxed")),
+            )
+        } else {
+            (
+                Vec4::ZERO,
+                Vec4::new(0., get("blink"), get("happy"), get("relaxed")),
+            )
+        };
+        if part.vowels != vowels || part.expression != expression {
+            let mut part = materials.get_mut(&handle.0).unwrap();
+            part.vowels = vowels;
+            part.expression = expression;
         }
     }
 }
