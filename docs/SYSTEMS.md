@@ -173,6 +173,14 @@ The dependency trial resolved both grass and `bevy_flora` 0.48.0 on Bevy 0.20.1.
 
 The bundled shader reads the current skinned joint axes, including gaze, and the sun direction. Its projected outline is capped at 14 mm. Each vertex follows one joint. Presentation time drives staggered blinks and wind. The clip and springs move the shoulders, scarf ribbon and ponytail. Custom meshes may have other weights or UVs and bypass this path.
 
+The [paint generator](../tools/generate_textures.py) seeds its brushes on each run. The traveler packs separate cloth and hair sheets. Silk reads the red channel of the hair shading shift texture as a specular mask. A zero MToon shift scale leaves the original ramp intact in other viewers. `python -B tools/test_textures.py` checks regenerated pixels, embedded images, material slots and contrast.
+
+### Soft tissue and cloth
+
+`Wardrobe::dress` attaches `secondary::Response` to the VRM child. In solo play `secondary::solo` reads the displacement after each `live::advance`. Online, `replicated` divides displacement by elapsed server ticks and resets after gaps over 12 ticks. Neither path writes actor transforms, commands or journal data. Vertical speed transitions approximate takeoff and landing. The controller integrates a damped spring at 60 Hz with a 35 mm displacement limit.
+
+`load` adds at most 0.65 m/s to the world-space external velocity used by `bevy_vrm1` for each joint. `restore` returns the authored gravity after the solve. The plugin retains joint limits, drag and collider handling. Only the bundled rotation-only rig gets `breathe` on the rest chest scale. Its scarf and ponytail use the existing spring chains. The jacket remains skinned. Contact deformation, penetration measurements and a separate cloth solver remain open. The hidden capture checks chest scales and material bindings. Replay, impulse, packet spacing and recovery have separate client tests.
+
 Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/0.5.0/bevy_human/) targets Bevy 0.20, but its default IPS feature links MPL-2.0. Disabling it still leaves external packs and a separate animation library for rigged recipes. No packs were imported or compiled.
 
 ## Open issues

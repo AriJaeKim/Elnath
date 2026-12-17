@@ -85,9 +85,9 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, half_vector: vec3<f32>, uv: vec2<f32>)
     let strand = normalize(tangent + n * (0.12 + 0.046 * grain));
     let t = dot(strand, half_vector);
     let lobe = pow(max(0.0, 1.0 - t * t), 65.0);
-    let band = smoothstep(0.15, 0.26, uv.y) * (1.0 - smoothstep(0.52, 0.66, uv.y));
+    let band = textureSample(sweep, field_sampler, uv).r;
     let shine = 0.36 * smoothstep(0.25, 0.4, lobe) + 0.64 * smoothstep(0.68, 0.81, lobe);
-    return vec3<f32>(0.63, 0.4, 0.84) * shine * band * (0.65 + 0.35 * grain);
+    return vec3<f32>(0.63, 0.4, 0.84) * (0.12 + 0.88 * shine) * band * (0.8 + 0.2 * grain);
 }
 
 @fragment

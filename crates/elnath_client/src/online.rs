@@ -244,8 +244,7 @@ pub(crate) fn sync_avatars(
     mut others: Query<(Entity, &Who, &mut Transform), Without<Player>>,
     valley: Res<Valley>,
     cast: Res<Cast>,
-    wardrobe: Res<Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    (wardrobe, assets): (Res<Wardrobe>, Option<Res<AssetServer>>),
 ) {
     place(&mut player, snapshot.me);
     let mut pending = snapshot.poses.clone();

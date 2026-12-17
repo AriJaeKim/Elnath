@@ -7,6 +7,7 @@ mod live;
 mod online;
 mod paint;
 mod scenery;
+mod secondary;
 mod silk;
 mod smoke;
 
@@ -110,6 +111,7 @@ fn main() -> AppExit {
     }
     paint::register(&mut app);
     silk::register(&mut app);
+    secondary::register(&mut app);
     if let Some(dir) = output {
         app.insert_resource(WinitSettings::continuous())
             .add_plugins(smoke::Smoke(dir));
@@ -156,8 +158,7 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<paint::Paint>>,
     grass: garden::GrassAssets,
-    wardrobe: Res<avatar::Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    (wardrobe, assets): (Res<avatar::Wardrobe>, Option<Res<AssetServer>>),
     snapshot: Option<Res<online::Snapshot>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
 ) {

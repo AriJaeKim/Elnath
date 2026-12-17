@@ -1,5 +1,5 @@
 """Original MIT Elnath paint sheets. Run with Python 3 and Pillow 12.2."""
-from math import cos, sin, pi, hypot
+from math import cos, sin, pi, hypot, exp, atan2
 from pathlib import Path
 from random import Random
 
@@ -145,53 +145,89 @@ def portrait():
             u = abs(x-256)
             left, right = (sweep(x-256, y, side) for side in (-1, 1))
             sdf.putpixel((x,y), (left, right, 0))
-            blush = max(0, 1-hypot((u-55)/27, (y-350)/25))
-            shade = max(0, (y-400)/112, (227-y)/236)
-            skin.putpixel((x,y), (255, round(236-92*blush-64*shade), round(220-61*blush-40*shade)))
+            # A broad warm wash under the fringe, a peach bounce at the jaw
+            # and a cooler, narrow occlusion layer below the eyes.
+            cheek = exp(-((u-53)/33)**2 - ((y-346)/23)**2)
+            lid = exp(-((u-37)/23)**2 - ((y-314)/10)**2)
+            jaw = exp(-((y-480)/55)**2)
+            fringe = max(0, min(1, (257+12*cos(x*.05)-y)/76))
+            warmth = .62*fringe + .55*jaw + cheek
+            skin.putpixel((x,y), (round(255-11*fringe-6*lid),
+                                  round(236-68*warmth-19*lid),
+                                  round(220-41*warmth-9*lid)))
     pen = ImageDraw.Draw(skin)
     for side in [-1, 1]:
         for offset in [46, 52, 58]:
             x = 256+side*offset
             pen.line((x, 354, x+4, 345), "#e87480", 2)
+        pen.line([(256+side*u,v) for u,v in [(26,317),(44,318),(57,312)]], "#d18a85", 2)
+        pen.ellipse((254+side*56,335,259+side*56,337), "#fff6df")
         pen.line([(256+side*u, v) for u, v in [(15,229),(34,222),(45,220),(54,225)]], "#4b2841", 5)
     pen.line([(242, 418), (249, 421), (256, 422), (264, 420), (270, 417)], "#873245", 3)
     pen.line([(249, 424), (262, 423)], "#ffa496", 2)
     pen.line([(255, 366), (258, 368)], "#d69283", 3)
     iris = Image.new("RGB", (256, 256), "#281339")
     pen = ImageDraw.Draw(iris)
-    for y in range(18, 238):
-        r = 108*(1-((y-128)/110)**2)**.5
-        pen.line((128-r,y,128+r,y), (36, min(244, y+13), min(240, y+75)))
-    for i in range(84):
-        a = i*pi/42
-        r = 65+19*sin(41*a)+9*cos(9*a)
-        pen.line((128+44*sin(a),112+44*cos(a),128+r*sin(a),112+r*cos(a)),
-                 "#39759e" if i%2 else "#60539a", 2)
+    # Dark limbal rim, radial fibers and a caustic around the pupil.
+    for y in range(256):
+        for x in range(256):
+            u, v = (x-128)/110, (y-128)/112
+            r = hypot(u, v)
+            if r > 1:
+                continue
+            a = atan2(v, u)
+            fiber = sin(47*a+3*r) * cos(26*a-r) + .45*sin(102*a)
+            light = (.5+.5*v) * min(1, (1-r)*8) * (.9+.1*fiber)
+            shadow = max(0, min(1, (y-85+19*u*u)/8))
+            light *= .32+.68*shadow
+            arc = exp(-((r-.65-.035*fiber)/.11)**2)*light
+            iris.putpixel((x,y), (round(36+58*arc), min(255,round(23+241*light+69*arc)),
+                                  min(255,round(63+199*light+87*arc))))
+    pen.ellipse((78, 26, 178, 173), "#46488b")
     pen.ellipse((82, 29, 174, 167), "#191639")
     pen.arc((49, 88, 207, 216), 23, 165, "#adfff3", 20)
     pen.ellipse((43, 39, 86, 79), "#aaf4ff")
-    pen.ellipse((168, 140, 204, 173), "#fffed9")
+    pen.ellipse((48, 42, 77, 68), "#ffffff")
+    pen.ellipse((168, 140, 199, 169), "#fffed9")
+    pen.ellipse((151, 174, 162, 185), "#ffffff")
     pen.polygon([(147,56),(156,76),(172,83),(156,90),(147,110),(140,90),(123,83),(140,76)], "white")
     return skin, sdf, iris
 
 
-def textile(hair):
+def strands():
+    hair = Image.new("RGB", (N,N))
+    mask = Image.new("RGB", (N,N))
+    for y in range(N):
+        for x in range(N):
+            # All waves repeat at the back seam. Vary lock width and taper
+            # the illuminated edge into fine strokes toward the tips.
+            t = x*2*pi/N
+            lock = 8*t + .62*sin(3*t+y*.009) + .43*sin(y*.014)
+            ridge = cos(lock)
+            fiber = cos(9*lock+.8*sin(23*t)) + .45*cos(17*lock)
+            shade = .94 if ridge > .14 else .81 if ridge > -.76 else .65
+            ink = max(0, (-ridge-.94)/.06)
+            value = shade + .047*fiber + .09*max(0, sin(lock))**12 - .16*ink
+            hair.putpixel((x,y), tint((244,240,255), value))
+            center = 186 + 19*cos(4*t) + 9*sin(lock)
+            width = 15 + 10*ridge + 3*fiber
+            spec = max(0, min(1, (width-abs(y-center))/3))
+            mask.putpixel((x,y), tint((255,255,255), (.12+.88*spec)*(1-ink)))
+    return hair, mask
+
+
+def textile(coat):
     pic = Image.new("RGB", (N,N))
     pen = ImageDraw.Draw(pic)
-    for x in range(N):
-        phase = x*2*pi/N
-        fold = cos(phase*(4 if hair else 8)+.52*sin(phase*3))
-        value = 1 if fold > .2 else .9 if fold > -.67 else .74
-        pen.line((x,0,x,N), tint((247,248,255), value))
-    for x in range(0, N, 32):
-        w = rng.randint(3, 9)
-        y = rng.randint(34, 288)
-        pen.polygon([(x, y), (x+w,y+23), (x-4,y+223)], rng.choice(["#d5cbed","#e4dffc","#f0efec"]))
-    if hair:
+    for y in range(N):
         for x in range(N):
-            y = 177 + 27*cos(x*pi/128)
-            pen.line((x,y,x,y+22+7*sin(x*.19)), "#fff9ff")
-    else:
+            phase = x*2*pi/N
+            fold = cos(8*phase+.52*sin(phase*3)+.75*sin(y*.015+phase*2))
+            value = 1 if fold > .2 else .9 if fold > -.67 else .74
+            # Alternating over-under threads kept close in value at distance.
+            weave = .018*cos(pi*(x if (x//4+y//4)%2 else y)/2)
+            pic.putpixel((x,y), tint((247,248,255), value+weave))
+    if coat:
         # Tonal jacquard chevrons and a staggered double seam on the jacket.
         for y in range(56, 399, 88):
             for x in range(-64, N, 64):
@@ -200,6 +236,9 @@ def textile(hair):
                 pen.line([(left,y+7),(left+32,y+41),(left+64,y+7)], "#f7f5ff", 2)
         for x in (71, 76, 432, 437):
             pen.line((x, 0, x, 409), "#89829f", 3)
+        for x in (81, 427):
+            for y in range(3, 405, 13):
+                pen.line((x,y,x,y+7), "#fff5d6", 2)
         for y in [411, 471]:
             pen.rectangle((0,y,N,y+8), "#695880")
             pen.rectangle((0,y+9,N,y+14), "#fff4ca")
@@ -219,12 +258,19 @@ def gloss():
     return pic
 
 
-if __name__ == "__main__":
-    OUT.mkdir(parents=True, exist_ok=True)
+def generate(out):
+    out.mkdir(parents=True, exist_ok=True)
+    rng.seed(42)
     skin, sdf, iris = portrait()
+    hair, mask = strands()
     for name, pic in [("meadow", ground(True)), ("plaster", ground(False)),
                       ("stone", masonry(False)), ("roof", masonry(True)),
                       ("timber", timber()), ("leaves", leaves()), ("water", water()),
                       ("face", skin), ("shift", sdf), ("iris", iris),
-                      ("hair", textile(True)), ("coat", textile(False)), ("gloss", gloss())]:
-        pic.save(OUT / f"{name}.png")
+                      ("hair", hair), ("ring", mask), ("cloth", textile(False)),
+                      ("coat", textile(True)), ("gloss", gloss())]:
+        pic.save(out / f"{name}.png")
+
+
+if __name__ == "__main__":
+    generate(OUT)

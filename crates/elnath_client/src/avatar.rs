@@ -43,10 +43,10 @@ pub struct Wardrobe {
 pub fn register(app: &mut App, custom: Option<&Path>) {
     let public = Model::register(app, "public", Path::new("assets/avatars/traveler.vrm"));
     let mut traveler = custom.and_then(|path| Model::register(app, "local", path));
-    if let Some(local) = &mut traveler {
-        if local.clip.is_none() {
-            local.clip = public.as_ref().and_then(|m| m.clip.clone());
-        }
+    if let Some(local) = &mut traveler
+        && local.clip.is_none()
+    {
+        local.clip = public.as_ref().and_then(|m| m.clip.clone());
     }
     app.insert_resource(Wardrobe { public, traveler });
 }
@@ -78,6 +78,7 @@ impl Wardrobe {
             VrmHandle(assets.load(model.path.clone())),
             LookAt::Target(target),
             Waiting,
+            crate::secondary::Response::default(),
         ));
         if slot.is_some() || self.traveler.is_none() {
             root.insert(crate::silk::Aster);

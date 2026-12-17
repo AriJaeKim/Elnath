@@ -17,7 +17,9 @@ Stage names used here: **Stage 2** is generated regions (terrain, water, settlem
 
 ## Evidence run
 
-Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the commit that adds this text.
+On 2026-12-18 JST, Windows 11, the painted traveler and secondary motion passed `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (120 tests including 24 client tests), `python -B tools/test_textures.py` (2 tests) and the architecture checks below. The hidden 1280?720 Vulkan plaza run on an RTX 2080 Ti verified 17 animated rigs, 17 bounded chest scales, 34 spring roots, 34 hair masks and both harvests. The snapshot check used a synthetic peer. Human motion and clipping review remain open.
+
+Earlier Stage 9A run on 2026-12-17 JST, Windows 11, cargo 1.100.1.
 
 | Command | Result |
 |---|---|
@@ -112,6 +114,8 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Nearby-resident card with name, job, traits, motivation, daily drive and last memory | `hud::refresh` | `plaza_visitor_is_greeted_then_helped_once_per_press`, hidden plaza capture | **Live & Wired** |
 | Region badge, position, controls and time/weather | `hud::spawn`, `hud::refresh`, `clock_label` | `clock_uses_region_weather_and_wraps_at_midnight`, hidden plaza capture | **Live & Wired**. Display follows the simulation clock from dawn. |
 | Residents follow routines, greet and accept help | `advance`, `interpolate`, `interaction`, `hud::refresh` | `plaza_visitor_is_greeted_then_helped_once_per_press` | **Live & Wired**. E greets, then helps. |
+| Warm face wash, shaded irises, strand highlights and woven clothing | `generate_textures.py` ? `generate_traveler.py` ? `silk::dress` and `silk.wesl` | `tools/test_textures.py` checks sheet regeneration, contrast and VRM embedding. Hidden Vulkan checks face and hair masks. | **Live & Wired** on the bundled rig. Close-up review pending. |
+| Scarf and ponytail lag during movement, breathing and landing recovery | `Wardrobe::dress` ? `secondary::solo` or `replicated` ? `breathe`, `load`, VRM spring solve, `restore` | `takeoff_landing_turn_and_rest`, `spring_solver_sees_wind_then_recovers_authored_gravity`, `secondary_motion_leaves_jump_and_walk_digest_unchanged`, snapshot test and hidden chest scale check | **Live & Wired**. Chest deformation covers the bundled rig only. No garment contact solver. |
 | Painted village, meadow, bough-shaded foliage, water and sky | `paint::register`, `scenery::spawn`, `garden::plant` | `shared_meshes_have_finite_unit_normals_and_complete_colors`, `water_uses_wet_elevation_and_skips_dry_cells`, hidden plaza capture | **Live & Wired**. Coast unreviewed. |
 | HDR bloom, wind grass and player contact | `setup`, `GrassAssets::plant`, `GrassInteractor` | `meadow_and_hdr_follow_the_playable_scene`, `grass_avoids_paving_houses_and_wet_corners`, Vulkan blade readback | **Live & Wired** for HDR and grass. Trampling is wired, footprint behavior unreviewed. |
 | Courier and residents with directional face shadows, hair sheen, eye reflections and distance-scaled outlines | `Wardrobe::dress`, `silk::dress`, `silk.wesl` | `cheek_maps_favor_opposite_lights_and_split_under_the_fringe`, hidden Vulkan capture checks animation, gaze, maps and hulls | **Live & Wired**. No human playtest. A second run using the bundled file as a local override kept the player on MToon and 16 residents on the custom shader. |
