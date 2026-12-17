@@ -3,7 +3,7 @@
 Scope: what a player or the world generator can do in this workspace today, who calls it, and what proves it.
 Code is named by function and tests by test name. `docs/ARCHITECTURE_MAP.md` holds the generated `file:line` for each.
 
-Stage names used here: **Stage 2** is generated regions (terrain, water, settlement, residents), the continuous 3D region simulation and the walkable desktop client. **Stage 3B** is the living simulation: world clock, weather, resident commutes, plaza gatherings, bonds and memories. **Stage 6A** is solid buildings, gathering, crafting with maker history, gifting and skills in the region simulation. **Stage 6B** brings these actions and their feedback to the desktop client.
+Stage names used here: **Stage 2** is generated regions (terrain, water, settlement, residents), the continuous 3D region simulation and the walkable desktop client. **Stage 3B** is the living simulation: world clock, weather, resident commutes, plaza gatherings, bonds and memories. **Stage 6A** is solid buildings, gathering, crafting with maker history, gifting and skills in the region simulation. **Stage 6B** brings these actions and their feedback to the desktop client. **Stage 9A** joins regions of one seed into one world in the simulation library: border crossing, dormant regions and a save without terrain.
 
 ## Status rules
 
@@ -23,11 +23,11 @@ Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the com
 |---|---|
 | `cargo fmt --all -- --check` | exit 0 |
 | `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings` | exit 0 |
-| `cargo test --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net` | exit 0, 90 passed, 0 failed |
+| `cargo test --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net` | exit 0, 95 passed, 0 failed |
 | `python -I -B tools/generate_architecture_map.py --check` | exit 0 |
 | `python -I -B tools/test_architecture_map.py` | exit 0 |
 
-A separate Windows client run on 2026-12-17 JST passed `cargo test -p elnath_client` (14 tests) and the hidden 1280x720 Vulkan plaza capture. The capture logged 17 animated rigs, 34 spring roots and a nonzero grass readback. No human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
+The 95 include the 5 tests in `crates/elnath_sim/tests/atlas.rs`. `elnath_client` was not rebuilt or retested for the Stage 9A change, which does not touch it. An earlier Windows client run on 2026-12-17 JST passed `cargo test -p elnath_client` (14 tests) and the hidden 1280x720 Vulkan plaza capture. The capture logged 17 animated rigs, 34 spring roots and a nonzero grass readback. No human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
 
 Test files: `crates/elnath_sim/tests/crafting.rs` (6 tests), `expedition.rs` (16), `living.rs` (3), `region_sim.rs` (12), `worldgen_sim.rs` (1), `crates/elnath_worldgen/tests/regions.rs` (5), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/udp.rs` (1). Unit tests: `elnath_core` 6, `elnath_sim` 37, `elnath_worldgen` 1, `elnath_net` 1. These make up the 90 headless tests. The client was not rebuilt or retested for the commit that adds `elnath_net`.
 
@@ -117,6 +117,20 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Courier and residents with directional face shadows, hair sheen, eye reflections and distance-scaled outlines | `Wardrobe::dress`, `silk::dress`, `silk.wesl` | `cheek_maps_favor_opposite_lights_and_split_under_the_fringe`, hidden Vulkan capture checks animation, gaze, maps and hulls | **Live & Wired**. No human playtest. A second run using the bundled file as a local override kept the player on MToon and 16 residents on the custom shader. |
 | Hidden smoke capture: `elnath_client --smoke DIR` | `smoke::Smoke` | Unit test `blank_frame_with_hud_fails`, verified Vulkan PNG readback | **Live & Wired** |
 
+## Multi-region world (`elnath_sim::Atlas`)
+
+Stage 9A. Regions of one seed joined into one world, in the simulation library only. No shipped binary builds an `Atlas`: the terminal, the desktop client and `elnath_net` each still run one `Simulation`, so every row is Tests only. All five tests are in `crates/elnath_sim/tests/atlas.rs` and use `elnath_worldgen::generate` on seed 8.
+
+| Feature | Entry | Evidence | Status |
+|---|---|---|---|
+| Regions generated on demand from one seed | `Atlas::new(seed, actors, source)` generates region `[0, 0]`. `Atlas::step` asks `source` for a neighbour the first time an actor walks into its border. | `an_actor_walks_over_the_border_onto_the_shared_seam`: the world holds `[0, 0]` only until the crossing, then `[0, 0]` and `[1, 0]` | Tests only. Generation runs inside the crossing tick. Its cost is unmeasured. |
+| Walking over a region border | `Atlas::step`, `Atlas::cross`: an actor within 400 mm (`BORDER_REACH_MM`) of an edge who moves outward is placed 400 mm inside the neighbour at the same position along the border, standing on its surface, with inventory, skills and task. `Atlas::world_position` gives one coordinate across regions. | Same test: both bundles hold equal heights on all 65 samples of the shared edge; the actor leaves `[0, 0]` and arrives in `[1, 0]` at local X 400 mm, at most 875 mm further east in world space and within 75 mm on Z, with the gathered item and skills; the slot left behind is empty; one step back west returns to `[0, 0]` | Tests only. The crossing is a hop of about 0.8 m, because a capsule stops 310 mm from the edge wall. A jump ends at the border: the actor arrives grounded. |
+| Refused crossing | A neighbour that fails to generate, returns another region, differs in size or has no room at the arrival point leaves the actor in place. `Atlas::step` returns one `Crossing` with the reason. A failed region is not generated again. | `a_region_that_cannot_be_generated_turns_the_actor_back`: `Region generation failed`, the actor stays in `[0, 0]`, the world keeps stepping, and a frame with an oversized move is rejected whole with the digest unchanged | Tests only |
+| Empty regions do not tick | `Atlas::step` steps only regions an actor stands in. `Atlas::status` reports `Dormant { since }`. | `an_actor_walks_over_the_border_onto_the_shared_seam` and `an_empty_region_sleeps_and_catches_up_when_someone_returns`: the region left behind stays at the tick the actor left while the occupied one advances 60 ticks per second. `two_actors_keep_two_regions_running_and_restore_alike`: with one actor in each of `[0, 0]` and `[1, 0]` both regions tick, and a restored copy reaches the same world and per-region digests after 2 s of further movement | Tests only |
+| Fast-forward on return | `Simulation::fast_forward(to)`, called from `Atlas::cross` on arrival: clock, weather and settlement events advance as in `step`, residents decide once per missed second through the same `decide` and `converse` functions `step` uses, with no physics. | `an_empty_region_sleeps_and_catches_up_when_someone_returns`: after 300 s away (more than one 240 s day) the region wakes at the world tick with the world clock, a later day, every resident with completed errands, and the same digest on a second run | Tests only. Coarse: each resident is treated as having arrived every second, so walking time and athletics practice are skipped, and a resident stands at its destination afterwards only if the time away covers the straight-line walk. A fast-forwarded region does not match one that ticked at 60 Hz. |
+| Dormant regions held as deltas | `Atlas::unload_dormant`, and automatically beyond 8 empty regions (`DORMANT_LOADED_MAX`): terrain and physics are dropped and `Simulation::delta` is kept. `Simulation::rebuild` regenerates the region from the seed on return. | Same test: a world whose empty region was reduced to its delta reaches the same digest as one that kept it in memory | Tests only |
+| Delta-only save | `Atlas::save`, `Atlas::restore(source, bytes)`, `Atlas::digest`: seed, tick, each actor's region, body, inventory, skills and task, and for each simulated region its bundle digest, last tick, residents' routines (memories, bonds, standing, hearsay), skills and bodies, and settlement events. | `a_save_holds_deltas_without_terrain_and_restores_the_same_world`: the save of two visited regions is 6,180 bytes against 233,577 bytes for the two bundles and contains no heights, water, biome weights, scatter or settlement; the restored world has the same digest and the same save bytes, and both worlds reach the same digest after the dormant region wakes; a changed digest, terrain that differs from the saved bundle digest and another seed's regions are refused | Tests only. No file I/O: the caller stores the bytes. A dormant region's delta is checked against its terrain only when an actor next enters it. |
+
 ## Multiplayer zone (`elnath_net`)
 
 Run `elnath_server` and `elnath_client --connect 127.0.0.1:5000` for one local Lightyear 0.31.0 zone. Solo stays the desktop default. The terminal still runs the flooded road.
@@ -139,7 +153,8 @@ Run `elnath_server` and `elnath_client --connect 127.0.0.1:5000` for one local L
 
 | Gap | Detail |
 |---|---|
-| Region persistence | The desktop journal records accepted intent changes in memory only. The terminal uses the separate flooded-road save file. |
+| Region persistence | The desktop journal records accepted intent changes in memory only. The terminal uses the separate flooded-road save file. `Atlas::save` returns bytes and nothing writes them to disk. |
+| The multi-region world is not playable | No binary builds an `Atlas`. The client renders one region and `elnath_net` serves one `Simulation`. Neighbouring terrain is not drawn, so a player could not see across a border. Every loaded region keeps a body for every actor slot: an actor who is elsewhere is parked at that region's spawn point and idles there. Regions never unload from a save, and one actor count is fixed for the whole world at `Atlas::new`. |
 | Weather is cosmetic outside resident choices | No rain on terrain, no effect on the tide or on player movement. |
 | No interiors or general pathfinding | Buildings are solid boxes. Residents route around them corner to corner and stand outside the walls. Characters do not collide with each other. |
 | Raw materials are not guaranteed near a settlement | Seed 8 has reeds, clay and ore within 40 m of its centre (`generated_residents_commute_shelter_and_replay_at_60_hz`). The client route test gathers all three in seed 42. Other seeds are unknown. |

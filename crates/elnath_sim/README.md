@@ -16,6 +16,16 @@ Residents who stand at the plaza together are paired each second. A pair becomes
 
 `save()` returns a local JSON checkpoint with a BLAKE3 digest. Pass the same bundle and those bytes to `Simulation::restore`. The checksum detects corruption. Only load trusted checkpoints. Checkpoints are schema 3, which counts 60 Hz ticks. Restore rejects other schemas, including the 30 Hz schema 2, a clock that does not match the tick, a profile or lot that differs from the bundle, and bonds or memories that name an unknown resident or a future day. The separate `Game` expedition adapter retains its local movement radius and route commands. Its content, journal and receipts still count 30 Hz ticks of up to 150 mm (`EXPEDITION_TICKS_PER_SECOND`, `EXPEDITION_MM_PER_TICK`), so existing saves replay to the same digests. It reconstructs the potter's routine and helper history from the version 1 journal. The flooded road shares the clock with seed 42; the `elnath` board prints day, time of day and weather, and `potter` prints the potter's current activity.
 
+## Several regions
+
+`Atlas::new(seed, actor_count, source)` joins regions of one seed into one world. `source` is any `Fn(RegionId) -> Result<WorldBundle, E>`, such as `elnath_worldgen::generate`. Every actor starts in region `[0, 0]`. Call `Atlas::step(&inputs)` once per 60 Hz tick with one intent per actor slot. A bad intent rejects the whole frame, as in `Simulation::step`.
+
+An actor within 400 mm of a region edge who moves outward arrives 400 mm inside the neighbour, on its surface, with inventory, skills and task. `step` returns one `Crossing` per attempt. A refused crossing carries the reason and leaves the actor in place. `whereabouts(slot)` gives the region and local position, `world_position(slot)` one coordinate across regions.
+
+Only regions with an actor in them step. An empty region keeps the tick it stopped at (`status`). When an actor returns it catches up in whole seconds: clock, weather and settlement events exactly, resident decisions once per second without walking. The result is deterministic but differs from 60 Hz stepping.
+
+`Atlas::save()` returns JSON with a BLAKE3 digest: the seed, the tick, each actor and one delta per simulated region. It holds no terrain. `Atlas::restore(source, &bytes)` regenerates terrain from `source` and refuses a region whose bundle digest differs from the saved one. Only load trusted saves.
+
 ## CPU benchmark
 
 ```sh

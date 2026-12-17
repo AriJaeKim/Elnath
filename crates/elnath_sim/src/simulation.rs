@@ -244,7 +244,99 @@ pub struct Simulation {
     spacing_mm: i32,
     // Lookup only. Hash table iteration never orders decisions or serialization.
     slots: HashMap<NpcId, usize>,
+    /// Where a new actor stands. An actor away in another region is parked here.
+    spawn: Body,
     state: State,
+}
+
+/// A resident's saved state without the profile and lots the seed regenerates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ResidentDelta {
+    routine: Routine,
+    skills: Skills,
+    body: Body,
+}
+
+/// Everything one region holds that its seed does not: its last simulated
+/// tick, each resident's routine, skills and body, and the settlement's
+/// events. No terrain, profile or lot is in here, only the digest of the
+/// bundle this state was simulated on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegionDelta {
+    region_hash: String,
+    pub tick: u64,
+    residents: Vec<ResidentDelta>,
+    events: LocalEvents,
+}
+
+/// One resident's once-a-second decision and the practice it earns. Returns
+/// whether the resident spent the last second standing at the plaza.
+fn decide(
+    resident: &mut Resident,
+    trade: Skill,
+    arrived: bool,
+    local: Option<LocalEvent>,
+    clock: &WorldClock,
+    next: u64,
+    events: &mut LocalEvents,
+) -> bool {
+    let routine = &mut resident.routine;
+    let gathered = arrived && routine.goal == Goal::Socialize && routine.responding_to.is_none();
+    let profile = &resident.profile;
+    let done = (routine.completed[Goal::Gather as usize], routine.goods_made);
+    let secondary = Some(profile.secondary_trait);
+    routine.decide_amid(local, profile, secondary, clock, next, arrived);
+    if routine.completed[Goal::Gather as usize] != done.0 {
+        resident.skills.practise(Skill::Foraging);
+        if local == Some(LocalEvent::SupplyShortage) {
+            events.relieve(1);
+            routine.remember(clock, Event::RelievedShortage);
+        }
+    }
+    if routine.goods_made != done.1 {
+        resident.skills.practise(trade);
+    }
+    gathered
+}
+
+/// One second of plaza talk among `gathered`. Linear in the crowd: each
+/// resident talks to the neighbour a rotating number of places ahead and to
+/// the one who chose them.
+fn converse(residents: &mut [Resident], gathered: &[usize], next: u64, clock: &WorldClock) {
+    let crowd = gathered.len();
+    if crowd < 2 {
+        return;
+    }
+    let second = next / u64::from(TICKS_PER_SECOND);
+    let shift = 1 + (second / CHAT_ROTATION_SECONDS % (crowd as u64 - 1)) as usize;
+    for (i, &slot) in gathered.iter().enumerate() {
+        let ahead = gathered[(i + shift) % crowd];
+        let behind = gathered[(i + crowd - shift) % crowd];
+        let routine = &mut residents[slot].routine;
+        routine.chat(ahead, next, clock);
+        if behind != ahead {
+            routine.chat(behind, next, clock);
+        }
+    }
+    // Each resident may tell each partner one thing. All of it is chosen
+    // before any of it is heard, so news travels one telling a second.
+    let mut told = Vec::new();
+    for (i, &slot) in gathered.iter().enumerate() {
+        let ahead = gathered[(i + shift) % crowd];
+        let behind = gathered[(i + crowd - shift) % crowd];
+        let routine = &residents[slot].routine;
+        let partners = [Some(ahead), (behind != ahead).then_some(behind)];
+        for partner in partners.into_iter().flatten() {
+            if let Some(news) = routine.tell(slot, partner, next, clock) {
+                told.push((partner, news));
+            }
+        }
+    }
+    for (listener, news) in told {
+        residents[listener].routine.hear(listener, news);
+    }
 }
 
 impl Simulation {
@@ -321,6 +413,7 @@ impl Simulation {
             side: i32::from(bundle.region.side),
             spacing_mm: bundle.region.spacing_mm as i32,
             slots,
+            spawn,
             state: State {
                 schema: CHECKPOINT_SCHEMA,
                 region_hash: bundle.blake3.clone(),
@@ -442,7 +535,12 @@ impl Simulation {
         if state.region_hash != bundle.blake3 || digest(&state).ok() != Some(hash) {
             return Err("Checkpoint digest mismatch");
         }
-        let mut sim = Self::new(bundle, state.actors.len())?;
+        Self::new(bundle, state.actors.len())?.adopt(state)
+    }
+
+    /// Replace a fresh simulation's state with a saved one that fits it.
+    fn adopt(mut self, state: State) -> Result<Self, &'static str> {
+        let sim = &mut self;
         let (actors, population) = (state.actors.len(), state.residents.len());
         let second = state.tick / u64::from(TICKS_PER_SECOND);
         if state.clock != WorldClock::at(sim.seed, state.tick)
@@ -480,7 +578,161 @@ impl Simulation {
             return Err("Invalid checkpoint population");
         }
         sim.state = state;
-        Ok(sim)
+        Ok(self)
+    }
+
+    pub(crate) fn width_mm(&self) -> i32 {
+        self.terrain.width_mm
+    }
+
+    /// What the seed cannot regenerate. Actors are saved by the atlas.
+    pub(crate) fn delta(&self) -> RegionDelta {
+        let residents = self.state.residents.iter().map(|resident| ResidentDelta {
+            routine: resident.routine.clone(),
+            skills: resident.skills,
+            body: resident.body,
+        });
+        RegionDelta {
+            region_hash: self.state.region_hash.clone(),
+            tick: self.state.tick,
+            residents: residents.collect(),
+            events: self.state.events.clone(),
+        }
+    }
+
+    /// Rebuild a region from its regenerated bundle and saved delta, with every
+    /// actor parked. Rejects whatever `restore` would reject.
+    pub(crate) fn rebuild(
+        bundle: &WorldBundle,
+        actors: usize,
+        delta: RegionDelta,
+    ) -> Result<Self, &'static str> {
+        let sim = Self::new(bundle, actors)?;
+        // A changed generator must not put saved residents on different ground.
+        if delta.region_hash != bundle.blake3 {
+            return Err("Region differs from the one saved");
+        }
+        if delta.residents.len() != sim.state.residents.len() {
+            return Err("Invalid checkpoint population");
+        }
+        let residents = sim.state.residents.iter().zip(delta.residents);
+        let residents = residents.map(|(initial, saved)| Resident {
+            routine: saved.routine,
+            skills: saved.skills,
+            body: saved.body,
+            ..initial.clone()
+        });
+        let state = State {
+            schema: CHECKPOINT_SCHEMA,
+            region_hash: delta.region_hash,
+            tick: delta.tick,
+            clock: WorldClock::at(sim.seed, delta.tick),
+            actors: sim.state.actors.clone(),
+            crafters: sim.state.crafters.clone(),
+            residents: residents.collect(),
+            events: delta.events,
+        };
+        sim.adopt(state)
+    }
+
+    /// The body an actor arriving at `[x, z]` would have: grounded on the
+    /// surface there and clear of every building.
+    pub(crate) fn entry(&self, [x, z]: [i32; 2]) -> Result<Body, &'static str> {
+        let body = self.terrain.spawn(PositionMm([x, 0, z]))?;
+        if !self.terrain.valid(body) {
+            return Err("No room to arrive there");
+        }
+        Ok(body)
+    }
+
+    /// Stand an arriving actor in this region with what they carry and know.
+    /// `body` comes from [`Self::entry`] or a save.
+    pub(crate) fn admit(
+        &mut self,
+        slot: usize,
+        body: Body,
+        crafter: Crafter,
+    ) -> Result<(), &'static str> {
+        let actors = self.state.actors.len();
+        if slot >= actors || !self.terrain.valid(body) || !crafter.valid(actors, self.state.tick) {
+            return Err("Invalid actor");
+        }
+        self.state.actors[slot] = body;
+        self.state.crafters[slot] = crafter;
+        Ok(())
+    }
+
+    /// Take an actor out of this region. Their slot parks at the spawn with
+    /// nothing in hand, and no resident keeps waiting on them.
+    pub(crate) fn depart(&mut self, slot: usize) -> (Body, Crafter) {
+        let body = std::mem::replace(&mut self.state.actors[slot], self.spawn);
+        let crafter = std::mem::take(&mut self.state.crafters[slot]);
+        for resident in &mut self.state.residents {
+            if resident.routine.responding_to == Some(slot) {
+                resident.routine.responding_to = None;
+            }
+        }
+        (body, crafter)
+    }
+
+    /// The saved body and crafter of an actor standing here.
+    pub(crate) fn occupant(&self, slot: usize) -> (Body, Crafter) {
+        (self.state.actors[slot], self.state.crafters[slot].clone())
+    }
+
+    /// Catch an empty region up to `to` without physics. The clock, weather and
+    /// settlement events advance exactly as in `step`. Residents decide once per
+    /// elapsed second as if each had reached where it was going, and plaza
+    /// company, bonds and hearsay follow from those decisions. Walking is not
+    /// simulated: afterwards a resident stands at their destination when the
+    /// elapsed time covers the walk, and otherwise where they were.
+    pub(crate) fn fast_forward(&mut self, to: u64) {
+        let rate = u64::from(TICKS_PER_SECOND);
+        let State {
+            tick,
+            clock,
+            actors,
+            residents,
+            events,
+            ..
+        } = &mut self.state;
+        let elapsed = to.saturating_sub(*tick);
+        if elapsed == 0 {
+            return;
+        }
+        let mut gathered = Vec::new();
+        for second in *tick / rate + 1..=to / rate {
+            let next = second * rate;
+            *clock = WorldClock::at(self.seed, next);
+            let goodwill = residents.iter().map(|r| r.routine.goodwill()).sum();
+            events.advance(clock, second, goodwill, residents.len());
+            let local = events.active();
+            gathered.clear();
+            for (slot, (resident, places)) in residents.iter_mut().zip(&self.places).enumerate() {
+                if decide(resident, places.trade, true, local, clock, next, events) {
+                    gathered.push(slot);
+                }
+            }
+            converse(residents, &gathered, next, clock);
+        }
+        let scene = Scene {
+            actors,
+            obstacles: &self.terrain.obstacles,
+            plaza: self.plaza,
+            width: self.terrain.width_mm,
+            stride_mm: 0,
+        };
+        let reach_mm = (u128::from(elapsed) * u128::from(WALK_MM_PER_SECOND) / u128::from(rate))
+            .min(i64::MAX as u128) as i64;
+        for (slot, (resident, places)) in residents.iter_mut().zip(&self.places).enumerate() {
+            let [x, z] = resident.destination(slot, places, &scene);
+            if within(resident.body.position, [x, z], reach_mm)
+                && let Ok(body) = self.terrain.spawn(PositionMm([x, 0, z]))
+            {
+                resident.body = body;
+            }
+        }
+        *tick = to;
     }
 
     /// Whether `step` would accept this intent from this actor slot at the
@@ -613,23 +865,8 @@ impl Simulation {
             let mut delta = resident.steering(slot, places, &scene);
             if deciding {
                 let arrived = delta == [0; 3];
-                let routine = &mut resident.routine;
-                if arrived && routine.goal == Goal::Socialize && routine.responding_to.is_none() {
+                if decide(resident, places.trade, arrived, local, clock, next, events) {
                     gathered.push(slot);
-                }
-                let profile = &resident.profile;
-                let done = (routine.completed[Goal::Gather as usize], routine.goods_made);
-                let secondary = Some(profile.secondary_trait);
-                routine.decide_amid(local, profile, secondary, clock, next, arrived);
-                if routine.completed[Goal::Gather as usize] != done.0 {
-                    resident.skills.practise(Skill::Foraging);
-                    if local == Some(LocalEvent::SupplyShortage) {
-                        events.relieve(1);
-                        routine.remember(clock, Event::RelievedShortage);
-                    }
-                }
-                if routine.goods_made != done.1 {
-                    resident.skills.practise(places.trade);
                 }
                 delta = resident.steering(slot, places, &scene);
             }
@@ -641,39 +878,7 @@ impl Simulation {
                     .travel(ground_covered(from, resident.body.position));
             }
         }
-        // Linear in the crowd: each resident talks to the neighbour a rotating
-        // number of places ahead and to the one who chose them.
-        let crowd = gathered.len();
-        if crowd >= 2 {
-            let second = next / u64::from(TICKS_PER_SECOND);
-            let shift = 1 + (second / CHAT_ROTATION_SECONDS % (crowd as u64 - 1)) as usize;
-            for (i, &slot) in gathered.iter().enumerate() {
-                let ahead = gathered[(i + shift) % crowd];
-                let behind = gathered[(i + crowd - shift) % crowd];
-                let routine = &mut residents[slot].routine;
-                routine.chat(ahead, next, clock);
-                if behind != ahead {
-                    routine.chat(behind, next, clock);
-                }
-            }
-            // Each resident may tell each partner one thing. All of it is chosen
-            // before any of it is heard, so news travels one telling a second.
-            let mut told = Vec::new();
-            for (i, &slot) in gathered.iter().enumerate() {
-                let ahead = gathered[(i + shift) % crowd];
-                let behind = gathered[(i + crowd - shift) % crowd];
-                let routine = &residents[slot].routine;
-                let partners = [Some(ahead), (behind != ahead).then_some(behind)];
-                for partner in partners.into_iter().flatten() {
-                    if let Some(news) = routine.tell(slot, partner, next, clock) {
-                        told.push((partner, news));
-                    }
-                }
-            }
-            for (listener, news) in told {
-                residents[listener].routine.hear(listener, news);
-            }
-        }
+        converse(residents, &gathered, next, clock);
         *tick = next;
         Ok(())
     }
