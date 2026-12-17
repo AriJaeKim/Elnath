@@ -65,6 +65,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Validate exported props with Khronos `glTF-Validator`.
 - [ ] **Flesh, muscle and cloth deformation ([NeDO](https://github.com/zhojyu/nedo))**
   - [x] Drive VRM scarf and hair springs from pose velocity, acceleration, vertical impacts and turns. Add breathing and compression on the bundled chest. Verify bounded recovery, restored joint settings and unchanged replay.
+  - [x] Blend VRM idle, walk and run from the player's and residents' motion. Bank into turns, tuck airborne and damp landings. Sample slopes under both shoes. Check solo gather, craft, greet and gift poses, replay equality and bundled humanoid bindings in the 12-shot suite.
+  - [ ] Measure foot drift and ankle clearance during starts, stops and turns on uneven terrain. Inspect connected gestures, a second standard VRM and extreme profile heights in motion. The lighting sweep freezes after gathering.
   - [ ] Review running, abrupt turns, jump landings and clipping on the moving rig. Compare ordinary skinning with soft-tissue contact at the palm and forearm during crate pickup, carrying and release. Test sleeve contact separately.
   - Check the upstream revision, weights and redistribution terms before a trial. Measure penetration, recovery after release, frame time and GPU memory on the same poses. Reject unstable motion or a changed replay digest. Keep ordinary skinning available.
   - Track Rust, WGSL and WebGPU implementations. See the [systems list](SYSTEMS.md#soft-tissue-and-cloth).

@@ -211,6 +211,14 @@ The bundled shader reads the current skinned joint axes, including gaze, and the
 
 The [paint generator](../tools/generate_textures.py) seeds its brushes on each run. The generator exports the original painted traveler and a layered variant with the same maps. The desktop uses the layered file with the shared idle clip. Both rigs pack separate cloth and hair sheets. Silk reads the red channel of the hair shading shift texture as a specular mask. A zero MToon shift scale leaves the original ramp intact in other viewers. `python -B tools/test_textures.py` checks regenerated pixels, embedded images, material slots and contrast.
 
+### Humanoid motion
+
+`Model::spawn` gives each VRM its own `secondary::Response`. Its `Gait` advances from the same fixed samples as the springs. Solo uses `Motion` after `advance`. Connected clients use elapsed snapshot ticks and discard history after a gap over 12 ticks. Horizontal speed drives a continuous phase and blends the walk into a run. Acceleration and signed turns feed decaying torso rotations. Clearance above `Valley::point` drives takeoff and landing with separate thresholds. Work comes from the solo task or owner snapshot. `react` reads accepted replies for the player and addressed resident. Connected gifts check the acknowledged sequence and rejection before issuing a reply.
+
+`locomotion::bind` reads humanoid entity links and model-relative rest transforms from the existing `bevy_vrm1` importer. Chest is optional. `restore_clip` restores sampled channels before Bevy animation to prevent accumulation on unkeyed joints. `pose` blends rotations after animation and before transform propagation. Only VRM bones change. Breathing retains chest scale ownership. Gaze, expressions and springs retain their existing passes. Actor positions, 60 Hz journals, saves and network messages are unchanged.
+
+The two-link leg solve uses each rig's rest lengths, the fitted height scale and heel, toe and lateral height samples. The pelvis moves to keep the lower foot in reach. The stance path offsets forward travel at steady speed. This assumes a standard upright VRM rest pose with feet at the origin plane. Sole thickness, very short limbs, discontinuous surfaces and collision geometry above the terrain need separate review. The ozz-animation sample remains a reference. No C++ bindings, dependency or new animation asset was added.
+
 ### Soft tissue and cloth
 
 `Model::spawn` attaches `secondary::Response` to the VRM child. In solo play `secondary::solo` reads the displacement after each `live::advance`. Online, `replicated` divides displacement by elapsed server ticks and resets after gaps over 12 ticks. Neither path writes actor transforms, commands or journal data. Vertical speed transitions approximate takeoff and landing. The controller integrates a damped spring at 60 Hz with a 35 mm displacement limit.

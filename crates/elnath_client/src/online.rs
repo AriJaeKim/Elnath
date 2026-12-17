@@ -134,7 +134,8 @@ pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
 pub fn register(app: &mut App) {
     // Flush arrivals and departures before VRMA queues bone initialization
     // in Update. A deferred despawn in the same schedule can invalidate it.
-    app.add_systems(PreUpdate, (receive, crate::stream).chain().before(sample))
+    app.add_systems(PreUpdate, crate::locomotion::react.after(receive))
+        .add_systems(PreUpdate, (receive, crate::stream).chain().before(sample))
         .add_systems(
             PreUpdate,
             (send, present, sync_avatars).chain().after(sample),
@@ -142,6 +143,7 @@ pub fn register(app: &mut App) {
 }
 
 fn receive(
+    valley: Res<Valley>,
     mut link: NonSendMut<Connection>,
     mut snapshot: ResMut<Snapshot>,
     mut feedback: ResMut<Feedback>,
@@ -159,6 +161,22 @@ fn receive(
             && Some(rejected) != snapshot.owner.rejected.as_ref()
         {
             feedback.show(next.tick, &rejected.reason);
+        }
+        if let RegionIntent::Gift(id, _) = link.sent
+            && next.owner.seq == link.seq
+            && snapshot.owner.seq != link.seq
+            && next
+                .owner
+                .rejected
+                .as_ref()
+                .is_none_or(|r| r.seq != link.seq)
+            && let Some(slot) = valley.houses.iter().position(|h| h.resident.id == id)
+        {
+            replies.write(crate::expression::Reply {
+                slot,
+                line: "Thank you!",
+                happy: true,
+            });
         }
         for &slot in &next.owner.met {
             if !snapshot.owner.met.contains(&slot) {

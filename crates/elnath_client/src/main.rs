@@ -7,6 +7,7 @@ mod fitting;
 mod garden;
 mod hud;
 mod live;
+mod locomotion;
 mod online;
 mod paint;
 mod qa;

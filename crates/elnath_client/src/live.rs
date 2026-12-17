@@ -23,8 +23,14 @@ impl Plugin for RegionPlugin {
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
         } else {
-            app.add_systems(FixedUpdate, (advance, crate::stream).chain())
-                .add_systems(Update, interpolate.before(follow));
+            app.add_systems(
+                FixedUpdate,
+                crate::locomotion::react
+                    .after(advance)
+                    .before(crate::secondary::solo),
+            )
+            .add_systems(FixedUpdate, (advance, crate::stream).chain())
+            .add_systems(Update, interpolate.before(follow));
         }
     }
 }
@@ -802,8 +808,16 @@ mod tests {
         assert_eq!(*tone, Tonemapping::TonyMcMapface);
     }
 
+    fn angle(app: &App, joint: Entity) -> f32 {
+        app.world()
+            .get::<Transform>(joint)
+            .unwrap()
+            .rotation
+            .angle_between(Quat::IDENTITY)
+    }
+
     #[test]
-    fn secondary_motion_leaves_jump_and_walk_digest_unchanged() {
+    fn locomotion_and_secondary_motion_leave_jump_and_walk_digest_unchanged() {
         use crate::secondary::{self, Response};
         let mut plain = client();
         let mut dressed = client();
@@ -813,13 +827,17 @@ mod tests {
             .query_filtered::<Entity, With<Player>>()
             .single(world)
             .unwrap();
-        let rig = world.spawn((ChildOf(player), Response::default())).id();
+        let [rig, _, arm, knee] = crate::locomotion::test_rig(world, player);
         for app in [&mut plain, &mut dressed] {
             press(app, KeyCode::Space);
             frame(app, 17);
             press(app, KeyCode::KeyW);
-            for _ in 0..60 {
+            for tick in 0..60 {
                 frame(app, 17);
+                if tick == 15 && app.world().get::<Response>(rig).is_some() {
+                    assert!(angle(app, knee) > 1.);
+                    assert!(angle(app, arm) > 0.6);
+                }
             }
         }
         assert!(
@@ -1038,10 +1056,20 @@ mod tests {
         use KeyCode::*;
         use elnath_core::{ItemKind::*, Skill};
         let mut app = client();
+        crate::secondary::register(&mut app);
         let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let [_, head, arm, _] = crate::locomotion::test_rig(world, player);
         world.query::<&mut Chase>().single_mut(world).unwrap().yaw = 0.;
         // Seed 42. Walk west along the plaza road for ore, then south to reeds.
-        hold(&mut app, KeyF, 6);
+        press(&mut app, KeyF);
+        frame(&mut app, 250);
+        assert!(angle(&app, arm) > 0.35);
+        hold(&mut app, KeyF, 5);
+        assert!(angle(&app, arm) < 0.01);
         assert!(lines(&mut app).contains("Gathered   +1 Clay"));
         assert_eq!(sim(&app).inventory(0).unwrap().items().len(), 1);
         hold(&mut app, KeyA, 28);
@@ -1059,7 +1087,10 @@ mod tests {
         hold(&mut app, KeyW, 11);
         hold(&mut app, KeyD, 9);
         hold(&mut app, KeyW, 2);
-        hold(&mut app, KeyC, 8);
+        press(&mut app, KeyC);
+        frame(&mut app, 250);
+        assert!(angle(&app, arm) > 0.35);
+        hold(&mut app, KeyC, 7);
         let text = lines(&mut app);
         assert!(
             text.contains("Crafted Pot Q30") && text.contains("Maker #0"),
@@ -1119,6 +1150,7 @@ mod tests {
         frame(&mut app, 100);
         let text = lines(&mut app);
         assert!(text.contains(&format!("Gifted Blade to {name}")), "{text}");
+        assert!(angle(&app, arm) > 0.1 && angle(&app, head) > 0.001);
         assert!(weights(&app, face).0["happy"] > 0.);
         frame(&mut app, 100);
         assert!(weights(&app, face).0["aa"] > 0.5);
@@ -1254,6 +1286,9 @@ mod tests {
         let (visitor, _) = app.world().resource::<RegionJournal>().nearest().unwrap();
         let slot = sim(&app).slot(visitor.profile.id).unwrap();
         let face = observe_face(&mut app, slot);
+        crate::secondary::register(&mut app);
+        let actor = app.world().get::<ChildOf>(face).unwrap().parent();
+        let [_, head, _, _] = crate::locomotion::test_rig(app.world_mut(), actor);
         let count = sim(&app).residents().len();
         let other = observe_face(&mut app, (slot + 1) % count);
         for (prompt, reputation, memory) in [
@@ -1270,6 +1305,7 @@ mod tests {
             assert!(weights(&app, face).0["relaxed"] > 0.);
             assert_eq!(weights(&app, other).0["relaxed"], 0.);
             if reputation == 0 {
+                assert!(angle(&app, head) > 0.001);
                 assert!(text.contains(GREETING));
                 frame(&mut app, 100);
                 assert!(weights(&app, face).0["ee"] > 0.5);

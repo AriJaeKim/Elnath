@@ -117,6 +117,7 @@ struct AvatarStatus<'w, 's> {
     bones: Query<'w, 's, &'static Transform>,
     waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
     models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
+    posed: Query<'w, 's, (), With<crate::locomotion::Skeleton>>,
     springs: Query<'w, 's, (), With<SpringRoot>>,
     bundled: Query<'w, 's, Option<&'static EffectiveExpressionWeights>, With<silk::Aster>>,
     grass: Res<'w, bevy_grass::GrassStats>,
@@ -147,6 +148,7 @@ fn capture(
         bones,
         waiting,
         models,
+        posed,
         springs,
         bundled,
         grass,
@@ -239,6 +241,12 @@ fn capture(
             exit.write(AppExit::error());
             return;
         }
+        if posed.iter().count() != ready {
+            error!("Missing VRM humanoid bindings");
+            exit.write(AppExit::error());
+            return;
+        }
+        info!("Locomotion bound on {ready} rigs");
         let valid = bundled
             .iter()
             .flatten()

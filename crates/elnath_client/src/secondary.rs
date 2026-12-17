@@ -3,11 +3,12 @@ use crate::{live, online::Snapshot, silk::Aster};
 use bevy::{app::AnimationSystems, prelude::*};
 use bevy_vrm1::prelude::{ChestBoneEntity, RestTransform, SpringJointProps, VrmSystemSets};
 
-const STEP_S: f32 = 1. / elnath_core::TICKS_PER_SECOND as f32;
+pub(crate) const STEP_S: f32 = 1. / elnath_core::TICKS_PER_SECOND as f32;
 const MAX_OFFSET_M: f32 = 0.035;
 const MAX_WIND_MPS: f32 = 0.65;
 
 pub fn register(app: &mut App) {
+    crate::locomotion::register(app);
     if app.world().contains_resource::<Snapshot>() {
         app.add_systems(Update, replicated);
     } else {
@@ -30,6 +31,7 @@ pub fn register(app: &mut App) {
 
 #[derive(Component, Default)]
 pub(crate) struct Response {
+    pub(crate) gait: crate::locomotion::Gait,
     last_packet: Option<(u64, Vec3)>,
     forward: Option<Vec3>,
     velocity: Vec3,
@@ -40,7 +42,18 @@ pub(crate) struct Response {
 impl Response {
     // One bounded step per pose tick. Signed yaw pulls trailing attachments
     // sideways. A change in vertical speed drives takeoff and impact once.
+    #[cfg(test)]
     fn step(&mut self, velocity: Vec3, forward: Vec3) {
+        self.sample(velocity, forward, 0., None);
+    }
+
+    fn sample(
+        &mut self,
+        velocity: Vec3,
+        forward: Vec3,
+        clearance_m: f32,
+        work: Option<elnath_sim::Task>,
+    ) {
         if !velocity.is_finite() || !forward.is_finite() || velocity.abs().max_element() > 25. {
             *self = Self::default();
             return;
@@ -51,6 +64,7 @@ impl Response {
         let dv = velocity - self.velocity;
         let takeoff = self.velocity.y < 1. && velocity.y > 2.;
         let landing = self.velocity.y < -1. && velocity.y > -0.8;
+        self.gait.advance(velocity, dv, yaw, clearance_m, work);
         self.velocity = velocity;
         // Integrating the acceleration over this tick gives delta-v.
         let kick = if landing {
@@ -84,12 +98,23 @@ impl Response {
     }
 }
 
-fn solo(poses: Query<(&live::Motion, &Transform)>, mut rigs: Query<(&ChildOf, &mut Response)>) {
+pub(crate) fn solo(
+    valley: Res<crate::Valley>,
+    journal: Res<live::RegionJournal>,
+    poses: Query<(&live::Motion, &Transform, Has<crate::Player>)>,
+    mut rigs: Query<(&ChildOf, &mut Response)>,
+) {
     for (actor, mut response) in &mut rigs {
-        if let Ok((pose, transform)) = poses.get(actor.parent()) {
-            response.step(
+        if let Ok((pose, transform, player)) = poses.get(actor.parent()) {
+            response.sample(
                 (pose.current - pose.previous) / STEP_S,
                 pose.facing.unwrap_or(transform.rotation) * Vec3::Z,
+                pose.current.y - valley.point(pose.current.xz()).y,
+                journal
+                    .sim()
+                    .task(0)
+                    .filter(|_| player)
+                    .map(|(task, _)| task),
             );
         }
     }
@@ -97,6 +122,7 @@ fn solo(poses: Query<(&live::Motion, &Transform)>, mut rigs: Query<(&ChildOf, &m
 
 fn replicated(
     snapshot: Res<Snapshot>,
+    valley: Res<crate::Valley>,
     poses: Query<(&Transform, Option<&elnath_net::Who>)>,
     mut rigs: Query<(&ChildOf, &mut Response)>,
 ) {
@@ -123,8 +149,19 @@ fn replicated(
             };
         } else if ticks > 0 {
             let velocity = (position - old) / (ticks as f32 * STEP_S);
-            for _ in 0..ticks {
-                response.step(velocity, pose.rotation * Vec3::Z);
+            let work = snapshot
+                .owner
+                .task
+                .filter(|_| who.is_none())
+                .map(|(task, _)| task);
+            for i in 1..=ticks {
+                let at = old.lerp(position, i as f32 / ticks as f32);
+                response.sample(
+                    velocity,
+                    pose.rotation * Vec3::Z,
+                    at.y - valley.point(at.xz()).y,
+                    work,
+                );
             }
         }
     }
