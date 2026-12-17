@@ -3,10 +3,10 @@
 Owned and prioritized in this repository, using Orbis (`proj-anime-mmo`) as the main entry point of work and engineering discipline. All external references follow [SPEC.md](../SPEC.md) license boundaries (permissive `MIT` / `Apache-2.0` / `CC0` for shipped code and assets; copyleft or non-commercial projects are study/R&D-only).
 
 ## Core Pillars
-1. **Continuously Growing Procedural 3D World:** Everything—terrain, biomes, settlements, structures, foliage, wildlife, and routes—is procedurally generated in a continuous 3D anime cel-shaded world (`Bevy` / `wgpu`).
-2. **Living, Breathing AI People:** No authored main storyline required; every NPC has an individual personality, personal background, persistent memory, and motivating reason to live and act in the world.
+1. **Continuously Growing Procedural 3D World:** Everything—terrain, biomes, settlements, structures, foliage, wildlife, and routes—is procedurally generated in a continuous 3D anime cel-shaded world (`Bevy` / `wgpu`). **Art Direction Target:** *Zenless Zone Zero* first, followed by other HoYoverse titles (*Genshin Impact*, *Honkai: Star Rail*) — crisp cel shadow cutoffs, SDF face shadows, angel-ring hair speculars, punchy colored rim lights, distance-scaled silhouette outlines, expressive animation/secondary motion, and bold graphic HUD styling.
+2. **Living, Breathing AI People:** No authored main storyline required; every NPC has an individual personality, personal background, persistent memory, and motivating reason to live and act in the world. **World & Progression Inspiration:** *Overgeared* (mastery through crafting/smithing, maker-history provenance, reputation and social standing earned through creation) + *Sword Art Online* (shared discovery, embodied VR/flat-screen presence, skill mastery through practice, living-world immersion).
 3. **Comprehensive OSS Reuse:** Adopt proven permissive open-source crates, pipelines, and game-feel/game-design references across every layer (worldgen, 3D geometry/foliage, VRM/rigging/cel-shading, physics/feel, NPC life-sim, networking, audio, headless QA) rather than hand-rolling solved problems.
-4. **Foundations First:** Lock the real OSS-backed architecture for mechanics, graphics, performance, and scalability from day 1 so every slice compounds toward the full game.
+4. **Foundations First:** Lock the real OSS-backed architecture for mechanics, graphics, performance, and scalability from day 1 so every slice compounds toward the full game. Run the authoritative fixed-tick simulation at **60 Hz** (with client-side frame interpolation for 60–144+ Hz flat-screen and 90–120 Hz VR rendering).
 
 ---
 
