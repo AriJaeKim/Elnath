@@ -107,7 +107,7 @@ cargo build --locked
 cargo check --locked -p elnath_client
 ```
 
-The default workspace members are CPU-only. The desktop preview is a separate target. The expedition still uses the fixed valley and authored dialogue. Generated regions are independent of that save. `elnath_net` holds a tested authoritative zone server and client library, but no binary uses it, so there is no multiplayer to play yet. Model-driven conversations and database recovery remain future work.
+The default workspace members are CPU-only. The desktop preview is a separate target. The expedition still uses the fixed valley and authored dialogue. Generated regions are independent of that save. Loopback multiplayer is playable via `elnath_server` and `elnath_client --connect`; model-driven conversations and database recovery remain future work.
 
 ## Design
 

@@ -182,7 +182,7 @@ impl Routine {
                 i < actors
                     && p.last_seen <= tick
                     && p.trust <= MAX_TRUST
-                    && p.reputation.abs() <= MAX_REPUTATION
+                    && (-MAX_REPUTATION..=MAX_REPUTATION).contains(&p.reputation)
                     && p.boundaries.valid(p.trust, day)
             })
             && self
@@ -193,7 +193,7 @@ impl Routine {
                 i < residents
                     && b.last_seen <= tick
                     && b.trust <= MAX_TRUST
-                    && b.reputation.abs() <= MAX_REPUTATION
+                    && (-MAX_REPUTATION..=MAX_REPUTATION).contains(&b.reputation)
                     && b.boundaries.valid(b.trust, day)
                     && b.boundaries.space_until == 0
             })

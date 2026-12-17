@@ -127,8 +127,12 @@ fn xz(at: PositionMm) -> [i32; 2] {
 }
 
 fn within(a: PositionMm, [x, z]: [i32; 2], reach_mm: i64) -> bool {
-    let (dx, dz) = (i64::from(a.0[0] - x), i64::from(a.0[2] - z));
-    dx * dx + dz * dz <= reach_mm * reach_mm
+    let (dx, dz) = (
+        i128::from(a.0[0]) - i128::from(x),
+        i128::from(a.0[2]) - i128::from(z),
+    );
+    let r = i128::from(reach_mm);
+    dx * dx + dz * dz <= r * r
 }
 
 impl Resident {
