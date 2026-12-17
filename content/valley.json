@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "rules": 1,
+  "revision": 1,
+  "seed": 42,
+  "ticks_per_second": 30,
+  "ridge_mm": 810000,
+  "ford_mm": 405000,
+  "water_mm": 27000,
+  "bridge_mm": 45000,
+  "period_ticks": 450,
+  "warning_tick": 270,
+  "surge_tick": 360
+}
