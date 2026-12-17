@@ -15,4 +15,5 @@ Thumbs.db
 *.vrm
 *.vrma
 !/assets/avatars/traveler.vrm
+!/assets/avatars/traveler-layered.vrm
 !/assets/avatars/traveler.vrma

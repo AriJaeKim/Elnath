@@ -58,7 +58,11 @@ The generator writes a JSON bundle to stdout. Pass an unsigned 64-bit seed and o
 
 The default solo desktop client runs seed 42 at (0, 0) at 60 simulation ticks per second. Walk with WASD, jump with Space, orbit with the left/right arrows and zoom with up/down. Within eight metres, the nearest resident’s card shows their profile, current goal, greetings and favours. Within two metres, press E to greet them. Press E again to help.
 
-Stand still and hold F to gather the material shown underfoot. Hold C within 1.5 m of a cottage wall for a pot (clay + reed) or a forge wall for a blade (ore + reed). Release and press again for another item. Walking or releasing early cancels progress. The pack shows counts and the newest quality per craft. Press G within 2 m to give the nearest resident your newest crafted item. The resident remembers its maker and gains trust.
+Stand still and hold F to gather. Within 1.5 m of a cottage, press R to cycle between a pot (clay + reed), herbal tonic (reed + clay) and wayfarer ration (two reeds). A forge makes blades (ore + reed). Hold C to make one item. Walking or releasing early cancels progress. Repeat one recipe to earn Masterwork at level 3 with a streak of 3, then Legendary at level 5 with a streak of 5.
+
+Press U to use the newest tonic or ration. A tonic halves gathering time for three harvests. A ration halves crafting time for three crafts. Finish each dose before taking another of that type.
+
+Check the nearest resident's order and minimum quality. Press G within 2 m to gift your newest craft. A matching gift fills the order once per resident per day, earns bonus trust, reputation and skill practice, and gives the resident a story to share at the plaza. Other gifts still leave your pack.
 
 In seed 42, try clay at the plaza, ore near X 48 Z 58 and reeds near X 64 Z 70. Return to X 72 Z 56 for a cottage or X 72 Z 60 for a forge.
 

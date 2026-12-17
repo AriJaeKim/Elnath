@@ -98,6 +98,9 @@ pub struct OwnerState {
     pub region: Option<RegionId>,
     pub inventory: Inventory,
     pub skills: Skills,
+    pub boosts: elnath_sim::Boosts,
+    /// Public orders in resident slot order. None once filled today.
+    pub commissions: Vec<Option<elnath_sim::Commission>>,
     pub material: ItemKind,
     /// Gather and craft durations in server ticks.
     pub work_ticks: [u16; 2],

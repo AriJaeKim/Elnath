@@ -279,6 +279,22 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         assert_eq!(net.bodies(0), owner.poses.len());
         assert_eq!(owner.poses, net.zone().visible_to(0));
     }
+    // The returned client can cook and consume a ration without changing
+    // the other seat's work rate or the pot's inventory slot.
+    for _ in 0..2 {
+        net.work(0, Gather, Task::Gather);
+    }
+    let ration = ItemKind::WayfarerRation;
+    net.work(0, Craft(ration), Task::Craft(ration));
+    assert_eq!(kinds(&net.owner(0).unwrap()), [ItemKind::Pot, ration]);
+    net.run(0, UseItem(1), 1);
+    let owner = net.owner(0).unwrap();
+    assert_eq!(owner.inventory, pot);
+    assert_eq!(owner.boosts.crafts, 3);
+    assert_eq!(owner.work_ticks[1], 60);
+    assert_eq!(net.owner(1).unwrap().work_ticks[1], 120);
+    assert_eq!(owner.commissions[0], net.zone().sim(0).unwrap().commission(0));
+    assert!(owner.commissions[0].is_some());
 
     // The returned client catches the potter and gives the pot away.
     let resident = net.zone().sim(0).unwrap().slot(ren).unwrap();

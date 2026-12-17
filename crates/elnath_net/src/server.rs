@@ -365,6 +365,10 @@ impl ZoneServer {
                     z: region[1],
                 }),
                 skills: *sim.skills(slot).unwrap(),
+                boosts: sim.boosts(slot).unwrap(),
+                commissions: (0..sim.residents().len())
+                    .map(|i| sim.commission(i))
+                    .collect(),
                 material: sim.material(at),
                 work_ticks: [Task::Gather, Task::Craft(ItemKind::Pot)]
                     .map(|task| sim.task_ticks(slot, task).unwrap()),

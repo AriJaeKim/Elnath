@@ -351,6 +351,7 @@ fn a_pot_is_gathered_crafted_and_gifted_with_its_maker_remembered() {
     let made = Item {
         kind: ItemKind::Pot,
         provenance: Some(CraftedProvenance {
+            streak: 1,
             maker_id: 0,
             tick_crafted: fired_at,
             quality: 30,
@@ -583,4 +584,93 @@ fn interrupted_work_and_first_contact_gifts_are_atomic() {
     assert_eq!(sim.digest().unwrap(), before);
     assert_eq!(sim.residents()[slot].routine.people[&0].gifts, 2);
     assert!(sim.inventory(0).unwrap().items().is_empty());
+}
+
+#[test]
+fn doses_spend_only_on_completion_and_replay_across_restores() {
+    use ItemKind::*;
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    go_to_the_clay(&mut sim);
+    gather(&mut sim, CLAY_PIT);
+    let before = sim.digest().unwrap();
+    assert_eq!(sim.step(&[UseItem(0)]), Err("Not a consumable"));
+    assert_eq!(sim.step(&[UseItem(1)]), Err("No item in that slot"));
+    assert_eq!(sim.digest().unwrap(), before);
+    gather(&mut sim, REED_BED);
+    hold(&mut sim, Craft(HerbalTonic), Task::Craft(HerbalTonic));
+    assert_eq!(sim.skills(0).unwrap().xp(Skill::Alchemy), 1);
+    sim.step(&[UseItem(0)]).unwrap();
+    assert!(sim.inventory(0).unwrap().items().is_empty());
+    sim.step(&[Gather]).unwrap();
+    sim.step(&[]).unwrap();
+    assert_eq!(sim.boosts(0).unwrap().gathers, 3);
+    for _ in 0..2 {
+        assert_eq!(sim.task_ticks(0, Task::Gather), Some(30));
+        hold(&mut sim, Gather, Task::Gather);
+    }
+    hold(&mut sim, Craft(WayfarerRation), Task::Craft(WayfarerRation));
+    assert_eq!(sim.skills(0).unwrap().xp(Skill::Cooking), 1);
+    sim.step(&[UseItem(0)]).unwrap();
+    let bytes = sim.save().unwrap();
+    let mut replay = Simulation::restore(&bundle, &bytes).unwrap();
+    for run in [&mut sim, &mut replay] {
+        assert_eq!(
+            run.boosts(0),
+            Some(Boosts {
+                gathers: 1,
+                crafts: 3
+            })
+        );
+        hold(run, Gather, Task::Gather);
+        assert_eq!(run.task_ticks(0, Task::Gather), Some(60));
+        for i in 0..3 {
+            if i > 0 {
+                hold(run, Gather, Task::Gather);
+            }
+            hold(run, Gather, Task::Gather);
+            assert_eq!(run.task_ticks(0, Task::Craft(WayfarerRation)), Some(60));
+            hold(run, Craft(WayfarerRation), Task::Craft(WayfarerRation));
+            if i == 0 {
+                let before = run.digest().unwrap();
+                assert_eq!(run.step(&[UseItem(0)]), Err("Finish the active dose first"));
+                assert_eq!(run.digest().unwrap(), before);
+            }
+        }
+        assert_eq!(run.boosts(0), Some(Boosts::default()));
+        assert_eq!(run.task_ticks(0, Task::Craft(Pot)), Some(120));
+    }
+    assert_eq!(sim.save().unwrap(), replay.save().unwrap());
+}
+
+#[test]
+fn atlas_preserves_cooking_streak_and_active_ration() {
+    let source = |_: RegionId| Ok::<_, ()>(hamlet());
+    let mut atlas = Atlas::new(3, 1, source).unwrap();
+    for _ in 0..120 {
+        atlas.step(&[Gather]).unwrap();
+    }
+    for _ in 0..120 {
+        atlas.step(&[Craft(ItemKind::WayfarerRation)]).unwrap();
+    }
+    atlas.step(&[UseItem(0)]).unwrap();
+    let mut restored = Atlas::restore(source, &atlas.save().unwrap()).unwrap();
+    for run in [&mut atlas, &mut restored] {
+        for _ in 0..120 {
+            run.step(&[Gather]).unwrap();
+        }
+        for _ in 0..60 {
+            run.step(&[Craft(ItemKind::WayfarerRation)]).unwrap();
+        }
+        let region = run.region([0, 0]).unwrap();
+        assert_eq!(region.boosts(0).unwrap().crafts, 2);
+        assert_eq!(
+            region.inventory(0).unwrap().items()[0]
+                .provenance
+                .unwrap()
+                .streak,
+            2
+        );
+    }
+    assert_eq!(atlas.save().unwrap(), restored.save().unwrap());
 }

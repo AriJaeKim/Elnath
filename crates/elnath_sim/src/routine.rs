@@ -3,7 +3,7 @@ use crate::social::{
     REPUTATION_PER_FAVOUR, TRUST_SECONDS,
 };
 use crate::{
-    Background, Item, LocalEvent, Memory, Motivation, Npc, Personality, TICKS_PER_SECOND,
+    Background, Item, ItemKind, LocalEvent, Memory, Motivation, Npc, Personality, TICKS_PER_SECOND,
     TimeOfDay, Weather, WorldClock,
 };
 use serde::{Deserialize, Serialize};
@@ -94,6 +94,22 @@ pub struct Bond {
     pub boundaries: Boundaries,
 }
 
+/// One shared order per resident per world day, independent of memory eviction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commission {
+    pub kind: ItemKind,
+    pub minimum_quality: u8,
+}
+
+impl Commission {
+    pub fn accepts(self, item: Item) -> bool {
+        self.kind == item.kind
+            && item
+                .provenance
+                .is_some_and(|stamp| stamp.quality >= self.minimum_quality)
+    }
+}
+
 /// Players are actor slots and neighbours are resident slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
@@ -113,6 +129,10 @@ pub enum Event {
     RelievedByPlayer(usize),
     /// Told a player who kept pressing greetings to leave them be for a day.
     AskedForSpace(usize),
+    FilledCommission {
+        from: usize,
+        item: Item,
+    },
 }
 
 impl Event {
@@ -123,6 +143,9 @@ impl Event {
             | Self::RelievedByPlayer(i)
             | Self::AskedForSpace(i) => i < actors,
             Self::Befriended(i) => i < residents,
+            Self::FilledCommission { from, item } => {
+                from < actors && item.provenance.is_some() && item.valid(actors, tick)
+            }
             Self::ReceivedGift { from, item } => from < actors && item.valid(actors, tick),
             Self::ShelteredFromStorm | Self::GatheredAtPlaza | Self::RelievedShortage => true,
         }
@@ -154,6 +177,8 @@ pub struct Routine {
     pub completed: [u32; 5],
     needs: [u16; 5],
     active_seconds: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    filled_day: Option<u64>,
 }
 
 impl Default for Routine {
@@ -170,13 +195,15 @@ impl Default for Routine {
             completed: [0; 5],
             needs: [0; 5],
             active_seconds: 0,
+            filled_day: None,
         }
     }
 }
 
 impl Routine {
     pub(crate) fn valid(&self, actors: usize, residents: usize, tick: u64, day: u64) -> bool {
-        self.active_seconds < ACTIVITY_SECONDS
+        self.filled_day.is_none_or(|filled| filled <= day)
+            && self.active_seconds < ACTIVITY_SECONDS
             && self.needs.iter().all(|&need| need <= NEED_CAP)
             && self.people.iter().all(|(&i, p)| {
                 i < actors
@@ -284,6 +311,38 @@ impl Routine {
         self.people.get_mut(&actor).unwrap().last_seen = tick;
         self.responding_to = Some(actor);
         self.select(Goal::Socialize);
+    }
+
+    pub(crate) fn commission(
+        &self,
+        role: Background,
+        day: u64,
+        local: Option<LocalEvent>,
+    ) -> Option<Commission> {
+        if self.filled_day == Some(day) {
+            return None;
+        }
+        let (kind, level) = match role {
+            Background::TravellingSmith => (ItemKind::Blade, 1),
+            Background::RiverPotter => (ItemKind::Pot, 2),
+            Background::HillFarmer if local == Some(LocalEvent::SupplyShortage) || day % 2 == 1 => {
+                (ItemKind::HerbalTonic, 0)
+            }
+            Background::HillFarmer => (ItemKind::WayfarerRation, 0),
+        };
+        Some(Commission {
+            kind,
+            minimum_quality: crate::quality(level),
+        })
+    }
+
+    /// Called after receive so the giver is known and ordinary gift credit is preserved.
+    pub(crate) fn fill(&mut self, from: usize, item: Item, clock: &WorldClock) {
+        self.filled_day = Some(clock.day);
+        let person = self.people.get_mut(&from).expect("gift received");
+        person.trust = (person.trust + 2).min(MAX_TRUST);
+        person.boundaries.confides = person.trust >= CONFIDE_TRUST;
+        self.remember(clock, Event::FilledCommission { from, item });
     }
 
     /// Accept a gift. The episode keeps the item and its maker history. A gift
@@ -681,6 +740,7 @@ mod tests {
         let blade = Item {
             kind: ItemKind::Blade,
             provenance: Some(CraftedProvenance {
+                streak: 0,
                 maker_id: 1,
                 tick_crafted: 30,
                 quality: quality(2),
@@ -833,6 +893,7 @@ mod tests {
         let pot = Item {
             kind: ItemKind::Pot,
             provenance: Some(CraftedProvenance {
+                streak: 0,
                 maker_id: 0,
                 tick_crafted: 30,
                 quality: quality(0),

@@ -19,15 +19,43 @@ pub enum Skill {
     Smithing,
     Pottery,
     Athletics,
+    Alchemy,
+    Cooking,
 }
 
 /// Practice counts per [`Skill`]. Levels are derived, never stored.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Skills {
-    xp: [u32; 4],
+    // Retain the four-value JSON representation (and digest) until a new
+    // discipline earns XP. The zone protocol always sends all six values.
+    #[serde(with = "practice")]
+    xp: [u32; 6],
     /// Ground covered since the last point of athletics practice.
     stride_mm: u32,
+}
+
+mod practice {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(xp: &[u32; 6], s: S) -> Result<S::Ok, S::Error> {
+        if s.is_human_readable() && xp[4..] == [0, 0] {
+            xp[..4].serialize(s)
+        } else {
+            xp.serialize(s)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u32; 6], D::Error> {
+        if !d.is_human_readable() {
+            return Deserialize::deserialize(d);
+        }
+        match *Vec::<u32>::deserialize(d)?.as_slice() {
+            [a, b, c, d] => Ok([a, b, c, d, 0, 0]),
+            [a, b, c, d, e, f] => Ok([a, b, c, d, e, f]),
+            _ => Err(D::Error::custom("Expected four or six skill values")),
+        }
+    }
 }
 
 impl Skills {
@@ -72,6 +100,8 @@ pub enum ItemKind {
     Ore,
     Pot,
     Blade,
+    HerbalTonic,
+    WayfarerRation,
 }
 
 /// Where an item is made, the skill it trains and the materials it consumes.
@@ -83,6 +113,17 @@ pub struct Recipe {
 }
 
 impl ItemKind {
+    pub const RECIPES: [Self; 4] = [
+        Self::Pot,
+        Self::Blade,
+        Self::HerbalTonic,
+        Self::WayfarerRation,
+    ];
+
+    pub fn consumable(self) -> bool {
+        matches!(self, Self::HerbalTonic | Self::WayfarerRation)
+    }
+
     /// None for raw materials.
     pub fn recipe(self) -> Option<Recipe> {
         match self {
@@ -95,6 +136,16 @@ impl ItemKind {
                 station: BuildingKind::Forge,
                 skill: Skill::Smithing,
                 inputs: [Self::Ore, Self::Reed],
+            }),
+            Self::HerbalTonic => Some(Recipe {
+                station: BuildingKind::Cottage,
+                skill: Skill::Alchemy,
+                inputs: [Self::Reed, Self::Clay],
+            }),
+            Self::WayfarerRation => Some(Recipe {
+                station: BuildingKind::Cottage,
+                skill: Skill::Cooking,
+                inputs: [Self::Reed, Self::Reed],
             }),
             Self::Reed | Self::Clay | Self::Ore => None,
         }
@@ -110,14 +161,53 @@ impl ItemKind {
     }
 }
 
+pub const MAX_STREAK: u8 = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QualityTier {
+    Standard,
+    Masterwork,
+    Legendary,
+}
+
 /// Who made an item, when and how well. `maker_id` is the maker's actor slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CraftedProvenance {
     pub maker_id: usize,
     pub tick_crafted: u64,
     pub quality: u8,
     pub skill_level: u8,
+    /// Consecutive completions of this recipe by this maker. Zero on old stamps.
+    #[serde(default)]
+    pub streak: u8,
+}
+
+impl CraftedProvenance {
+    pub fn tier(self) -> QualityTier {
+        match (self.skill_level, self.streak) {
+            (MAX_SKILL_LEVEL, MAX_STREAK) => QualityTier::Legendary,
+            (3.., 3..) => QualityTier::Masterwork,
+            _ => QualityTier::Standard,
+        }
+    }
+}
+
+// Omit legacy zero streaks only in JSON. Binary messages have fixed fields.
+impl Serialize for CraftedProvenance {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let include = !s.is_human_readable() || self.streak != 0;
+        let mut stamp = s.serialize_struct("CraftedProvenance", 4 + usize::from(include))?;
+        stamp.serialize_field("maker_id", &self.maker_id)?;
+        stamp.serialize_field("tick_crafted", &self.tick_crafted)?;
+        stamp.serialize_field("quality", &self.quality)?;
+        stamp.serialize_field("skill_level", &self.skill_level)?;
+        if include {
+            stamp.serialize_field("streak", &self.streak)?;
+        }
+        stamp.end()
+    }
 }
 
 /// Raw materials carry no provenance. Crafted items always do.
@@ -145,6 +235,7 @@ impl Item {
                     && made.maker_id < makers
                     && made.tick_crafted <= tick
                     && made.skill_level <= MAX_SKILL_LEVEL
+                    && made.streak <= MAX_STREAK
                     && made.quality == quality(made.skill_level)
             }
         }
@@ -199,6 +290,17 @@ impl Inventory {
         tick_crafted: u64,
         skill_level: u8,
     ) -> Result<Item, &'static str> {
+        self.craft_in_streak(kind, maker_id, tick_crafted, skill_level, 0)
+    }
+
+    pub fn craft_in_streak(
+        &mut self,
+        kind: ItemKind,
+        maker_id: usize,
+        tick_crafted: u64,
+        skill_level: u8,
+        streak: u8,
+    ) -> Result<Item, &'static str> {
         let recipe = kind.recipe().ok_or("Not a craftable item")?;
         let [a, b] = self.inputs(recipe.inputs).ok_or("Missing materials")?;
         self.items.remove(a.max(b));
@@ -211,6 +313,7 @@ impl Inventory {
                 tick_crafted,
                 quality: quality(skill_level),
                 skill_level,
+                streak: streak.min(MAX_STREAK),
             }),
         };
         self.items.push(item);
@@ -278,6 +381,7 @@ mod tests {
                 maker_id: 3,
                 tick_crafted: 90,
                 quality: 58,
+                streak: 0,
                 skill_level: 2
             })
         );
@@ -326,6 +430,18 @@ mod tests {
             Err("Missing materials")
         );
         assert_eq!(bag, after);
+    }
+
+    #[test]
+    fn legacy_skills_keep_their_checkpoint_bytes_until_new_practice() {
+        let old = r#"{"xp":[1,2,3,4],"stride_mm":12}"#;
+        let mut skills: Skills = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&skills).unwrap(), old);
+        assert_eq!(skills.xp(Skill::Athletics), 4);
+        assert_eq!(skills.xp(Skill::Cooking), 0);
+        skills.practise(Skill::Alchemy);
+        let bytes = serde_json::to_vec(&skills).unwrap();
+        assert_eq!(serde_json::from_slice::<Skills>(&bytes).unwrap(), skills);
     }
 
     #[test]

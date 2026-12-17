@@ -108,14 +108,16 @@ pub fn newest_craft(pack: &Inventory) -> Option<usize> {
 
 /// Pick a recipe by distance to the wall, not the building centre.
 /// Simulation::step still decides whether the station is in reach.
-pub fn workshop(valley: &Valley, at: PositionMm) -> Option<(ItemKind, i64)> {
+pub fn workshop(valley: &Valley, at: PositionMm, selection: usize) -> Option<(ItemKind, i64)> {
     valley
         .houses
         .iter()
         .filter_map(|house| {
-            let kind = [ItemKind::Pot, ItemKind::Blade]
+            let mut recipes = ItemKind::RECIPES
                 .into_iter()
-                .find(|kind| kind.recipe().unwrap().station == house.kind)?;
+                .filter(|kind| kind.recipe().unwrap().station == house.kind);
+            let count = recipes.clone().count();
+            let kind = recipes.nth(selection.checked_rem(count)?)?;
             let gap = |axis: usize| {
                 i64::from(
                     at.0[axis]
@@ -142,6 +144,8 @@ pub(crate) struct Controls {
     jump: bool,
     interact: bool,
     gift: bool,
+    use_item: bool,
+    pub selection: usize,
     work: Option<KeyCode>,
 }
 
@@ -162,6 +166,10 @@ pub(crate) fn sample(
     controls.jump |= keys.just_pressed(Space);
     controls.interact |= keys.just_pressed(KeyE);
     controls.gift |= keys.just_pressed(KeyG);
+    controls.use_item |= keys.just_pressed(KeyU);
+    if keys.just_pressed(KeyR) {
+        controls.selection = controls.selection.wrapping_add(1);
+    }
     // One product per hold. Releasing early drops the task on the next tick.
     controls.work = [KeyF, KeyC]
         .into_iter()
@@ -176,6 +184,10 @@ pub(crate) struct InputState<'a> {
     pub nearby: Option<(elnath_core::NpcId, RegionIntent)>,
 }
 
+pub fn newest_dose(pack: &Inventory) -> Option<usize> {
+    pack.items().iter().rposition(|item| item.kind.consumable())
+}
+
 impl Controls {
     pub fn end_work(&mut self) {
         self.work = None;
@@ -186,8 +198,13 @@ impl Controls {
         state: InputState,
         valley: &Valley,
     ) -> Result<RegionIntent, &'static str> {
+        if std::mem::take(&mut self.use_item) {
+            return newest_dose(state.pack)
+                .map(RegionIntent::UseItem)
+                .ok_or("Craft a tonic or ration first");
+        }
         if std::mem::take(&mut self.gift) {
-            let slot = newest_craft(state.pack).ok_or("Craft a pot or blade first")?;
+            let slot = newest_craft(state.pack).ok_or("Craft an item first")?;
             let (id, _) = state.nearby.ok_or("Move within 2 m of a resident")?;
             return Ok(RegionIntent::Gift(id, slot));
         }
@@ -205,7 +222,8 @@ impl Controls {
             match self.work {
                 Some(KeyCode::KeyF) => return Ok(RegionIntent::Gather),
                 Some(KeyCode::KeyC) => {
-                    let (kind, _) = workshop(valley, state.at).ok_or("Find a cottage or forge")?;
+                    let (kind, _) = workshop(valley, state.at, self.selection)
+                        .ok_or("Find a cottage or forge")?;
                     return Ok(RegionIntent::Craft(kind));
                 }
                 _ => {}
@@ -266,7 +284,9 @@ fn advance(
     };
     let result = controls.intent(input, &valley).and_then(|intent| {
         let gift = match intent {
-            RegionIntent::Gift(_, slot) => Some(journal.sim().inventory(0).unwrap().items()[slot]),
+            RegionIntent::Gift(_, slot) | RegionIntent::UseItem(slot) => {
+                Some(journal.sim().inventory(0).unwrap().items()[slot])
+            }
             _ => None,
         };
         if let Some(crossing) = journal.submit(intent)?
@@ -284,9 +304,18 @@ fn advance(
                 .expect("valid idle tick");
             feedback.show(journal.sim().tick(), reason);
         }
+        Ok((RegionIntent::UseItem(_), Some(item))) => {
+            feedback.show(journal.sim().tick(), format!("Used {:?}", item.kind));
+        }
         Ok((RegionIntent::Gift(id, _), Some(item))) => {
             let slot = journal.sim().slot(id).unwrap();
             let recipient = &journal.sim().residents()[slot];
+            let filled = recipient
+                .routine
+                .episodes
+                .iter()
+                .any(|e| e.event == elnath_sim::Event::FilledCommission { from: 0, item });
+            let suffix = if filled { " / Order filled +1 XP" } else { "" };
             let line = "Thank you!";
             replies.write(Reply {
                 slot,
@@ -296,7 +325,7 @@ fn advance(
             feedback.show(
                 journal.sim().tick(),
                 format!(
-                    "Gifted {:?} to {}   /   {line}",
+                    "Gifted {:?} to {}{suffix}   /   {line}",
                     item.kind, recipient.profile.name
                 ),
             );
@@ -496,6 +525,8 @@ mod tests {
             remaining: 0,
             inventory: default(),
             skills: default(),
+            boosts: default(),
+            commissions: vec![],
             material: ItemKind::Clay,
             work_ticks: [60, 120],
             met: vec![],
@@ -510,6 +541,7 @@ mod tests {
             poses: [(Who::Actor(1), me), (Who::Actor(0), other)].into(),
         })
         .init_resource::<hud::Feedback>()
+        .init_resource::<Controls>()
         .add_systems(PreUpdate, (crate::stream, sync_avatars).chain())
         .add_systems(Update, hud::refresh);
         frame(&mut app, 0);
@@ -802,7 +834,7 @@ mod tests {
         hold(&mut app, KeyC, 1);
         assert!(lines(&mut app).contains("No workshop"));
         hold(&mut app, KeyG, 1);
-        assert!(lines(&mut app).contains("Craft a pot or blade first"));
+        assert!(lines(&mut app).contains("Craft an item first"));
         for _ in 0..elnath_core::INVENTORY_SLOTS {
             hold(&mut app, KeyF, 4);
         }
@@ -814,6 +846,44 @@ mod tests {
             frame(&mut app, 250);
         }
         assert!(!lines(&mut app).contains("Inventory full"));
+        assert_replay(&app);
+    }
+
+    #[test]
+    fn cottage_recipe_keys_use_a_tonic_and_replay() {
+        use KeyCode::*;
+        let mut app = client();
+        let world = app.world_mut();
+        world.query::<&mut Chase>().single_mut(world).unwrap().yaw = 0.;
+        // Seed 42: pick up clay and reeds, then return to the cottage.
+        hold(&mut app, KeyF, 5);
+        hold(&mut app, KeyA, 14);
+        hold(&mut app, KeyS, 11);
+        hold(&mut app, KeyF, 5);
+        hold(&mut app, KeyW, 11);
+        hold(&mut app, KeyD, 9);
+        hold(&mut app, KeyW, 2);
+        hold(&mut app, KeyR, 1);
+        assert!(lines(&mut app).contains("Hold to craft HerbalTonic"));
+        hold(&mut app, KeyC, 8);
+        let text = lines(&mut app);
+        assert!(
+            text.contains("Tonic 01  Q30") && text.contains("Use HerbalTonic"),
+            "{text}"
+        );
+        hold(&mut app, KeyR, 1);
+        assert!(lines(&mut app).contains("WayfarerRation"));
+        hold(&mut app, KeyR, 1);
+        assert!(lines(&mut app).contains("Hold to craft Pot"));
+        press(&mut app, KeyU);
+        frame(&mut app, 1);
+        frame(&mut app, 100);
+        let text = lines(&mut app);
+        assert!(
+            text.contains("Used HerbalTonic") && text.contains("Gather x3"),
+            "{text}"
+        );
+        assert!(sim(&app).inventory(0).unwrap().items().is_empty());
         assert_replay(&app);
     }
 
@@ -893,6 +963,11 @@ mod tests {
         let name = resident.profile.name.clone();
         let slot = sim(&app).slot(resident.profile.id).unwrap();
         let face = observe_face(&mut app, slot);
+        let order = sim(&app).commission(slot).unwrap();
+        assert!(lines(&mut app).contains(&format!(
+            "Order   /   {:?}  Q{}+",
+            order.kind, order.minimum_quality
+        )));
         press(&mut app, KeyG);
         frame(&mut app, 1);
         frame(&mut app, 100);

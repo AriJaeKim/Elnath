@@ -498,7 +498,7 @@ def export(clip):
     header += b" "*(-len(header)%4)
     data.extend(bytes(-len(data)%4))
     raw = struct.pack("<4sIII4s", b"glTF", 2, 28+len(header)+len(data), len(header), b"JSON")
-    (OUT / ("traveler.vrma" if clip else "traveler.vrm")).write_bytes(
+    (OUT / ("traveler.vrma" if clip else "traveler-layered.vrm")).write_bytes(
         raw + header + struct.pack("<I4s", len(data), b"BIN\0") + data)
 
 

@@ -120,8 +120,7 @@ pub(crate) struct Fabrics<'w> {
 
 pub(crate) fn dress(
     mut commands: Commands,
-    parents: Query<&ChildOf>,
-    roots: Query<&ChildOf, With<Aster>>,
+    (parents, roots): (Query<&ChildOf>, Query<&ChildOf, With<Aster>>),
     residents: Query<&crate::Resident>,
     parts: Query<Part, Added<GltfMaterialName>>,
     fabrics: Fabrics,
