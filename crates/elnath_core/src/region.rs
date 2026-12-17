@@ -78,6 +78,36 @@ pub enum BuildingKind {
     Forge,
 }
 
+/// Additional identity data for generated residents. Keep the simulation's
+/// NPC record and its serialized fields common to both kinds of NPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resident {
+    #[serde(flatten)]
+    pub npc: Npc,
+    pub name: String,
+    pub secondary_trait: Personality,
+    pub history: String,
+    pub daily_drive: String,
+    pub home: LotId,
+    pub workplace: LotId,
+}
+
+impl std::ops::Deref for Resident {
+    type Target = Npc;
+
+    fn deref(&self) -> &Npc {
+        &self.npc
+    }
+}
+
+/// Axis-aligned grammar terminals, stacked bottom to top from the base.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildingLayer {
+    pub mesh: String,
+    pub height_mm: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Building {
@@ -85,15 +115,50 @@ pub struct Building {
     pub kind: BuildingKind,
     pub base: PositionMm,
     pub size_mm: [u32; 3],
-    pub resident: Npc,
+    pub layers: Vec<BuildingLayer>,
+    pub resident: Resident,
+}
+
+/// Axis-aligned rectangle on graded ground, centred at ground level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Paving {
+    pub centre: PositionMm,
+    pub size_xz_mm: [u32; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settlement {
     pub centre: PositionMm,
+    pub roads: Vec<Paving>,
+    /// None in wilderness regions without a viable site.
+    pub plaza: Option<Paving>,
     pub buildings: Vec<Building>,
 }
+
+/// Channel order matches Region::biome_weights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Biome {
+    Grass,
+    Dirt,
+    Rock,
+    Snow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScatterZone {
+    pub biome: Biome,
+    pub foliage: String,
+    pub prop: String,
+    /// Disjoint lists of grounded instance anchors.
+    pub foliage_sites: Vec<PositionMm>,
+    pub prop_sites: Vec<PositionMm>,
+}
+
+pub const REGION_SCHEMA: u32 = 2;
+pub const REGION_GENERATOR: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,8 +170,11 @@ pub struct Region {
     pub spacing_mm: u32,
     /// Row-major, increasing X first. The last samples overlap adjacent regions.
     pub heights_mm: Vec<i32>,
+    /// Absolute surface elevation at submerged samples, None on dry land.
+    pub water_mm: Vec<Option<i32>>,
     /// Grass, dirt, rock and snow, independently rounded to bytes.
     pub biome_weights: Vec<[u8; 4]>,
+    pub scatter: Vec<ScatterZone>,
     pub settlement: Settlement,
 }
 
@@ -130,11 +198,16 @@ impl WorldBundle {
     pub fn verify(&self) -> bool {
         let r = &self.region;
         let len = usize::from(r.side).pow(2);
-        r.schema == 1
-            && r.generator == 1
+        r.schema == REGION_SCHEMA
+            && r.generator == REGION_GENERATOR
             && r.side >= 2
             && r.spacing_mm > 0
             && r.heights_mm.len() == len
+            && r.water_mm.len() == len
+            && r.water_mm
+                .iter()
+                .zip(&r.heights_mm)
+                .all(|(surface, ground)| surface.is_none_or(|y| y > *ground))
             && r.biome_weights.len() == len
             && digest(r).is_ok_and(|hash| hash == self.blake3)
     }
