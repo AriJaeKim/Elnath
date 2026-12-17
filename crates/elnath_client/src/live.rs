@@ -538,6 +538,7 @@ mod tests {
         let mut server = net::server(
             Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
             net::LOOPBACK_KEY,
+            net::LOOPBACK_SEAT_KEY,
             None,
         );
         let mut client = net::client();
@@ -549,12 +550,12 @@ mod tests {
         net::join_local(
             &mut client,
             &mut server,
-            net::Authentication::Manual {
-                server_addr: "127.0.0.1:5000".parse().unwrap(),
-                client_id: 1,
-                private_key: net::LOOPBACK_KEY,
-                protocol_id: net::PROTOCOL_ID,
-            },
+            net::credentials(
+                "127.0.0.1:5000".parse().unwrap(),
+                net::LOOPBACK_KEY,
+                &net::loopback_token(Some(0), 1).unwrap(),
+            )
+            .unwrap(),
         )
         .unwrap();
         let snapshot = (0..600)
