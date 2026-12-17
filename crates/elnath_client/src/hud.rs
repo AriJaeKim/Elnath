@@ -402,6 +402,7 @@ pub fn refresh(
     valley: Res<Valley>,
     feedback: Res<Feedback>,
     controls: Res<Controls>,
+    studio: Option<Res<crate::customizer::Studio>>,
     mut fields: Query<(&Field, &mut Text, &mut Node)>,
 ) {
     let (player, pack, skills, material, task, tick, clock, event) = if let Some(s) = &snapshot {
@@ -522,6 +523,9 @@ pub fn refresh(
                 )
             }
             (Field::Order, None) => String::new(),
+            (Field::Use, _) if studio.as_ref().is_some_and(|s| s.open) => {
+                "Previous customizer row".into()
+            }
             (Field::Use, _) => match newest_dose(pack) {
                 Some(slot) => format!("Use {:?}", items[slot].kind),
                 None => "Use newest tonic or ration".into(),

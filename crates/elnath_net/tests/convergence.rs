@@ -293,7 +293,10 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     assert_eq!(owner.boosts.crafts, 3);
     assert_eq!(owner.work_ticks[1], 60);
     assert_eq!(net.owner(1).unwrap().work_ticks[1], 120);
-    assert_eq!(owner.commissions[0], net.zone().sim(0).unwrap().commission(0));
+    assert_eq!(
+        owner.commissions[0],
+        net.zone().sim(0).unwrap().commission(0)
+    );
     assert!(owner.commissions[0].is_some());
 
     // The returned client catches the potter and gives the pot away.

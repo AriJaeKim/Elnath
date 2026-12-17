@@ -1,7 +1,7 @@
 //! Native preview of the same region exported by the offline CLI.
 mod avatar;
-mod expression;
 mod customizer;
+mod expression;
 mod fallback;
 mod fitting;
 mod garden;
@@ -308,6 +308,12 @@ fn stream(
     }
     let bundle = elnath_worldgen::generate(id).expect("valid zone region");
     let mut region = bundle.region;
+    if let Some(snapshot) = snapshot.as_ref() {
+        // Rebuild collision data and discard pose history across world seams.
+        let prediction = elnath_net::Prediction::new(&region, &snapshot.owner)
+            .expect("valid zone collision terrain");
+        commands.insert_resource(online::Presentation::new(prediction));
+    }
     let side = usize::from(region.side);
     let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
     for (dst, mm) in ground.data_mut().iter_mut().zip(&region.heights_mm) {
@@ -381,6 +387,27 @@ mod tests {
     fn local_avatar_and_smoke_flags_compose() {
         let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
         assert!(parse(&[]).unwrap().connect.is_none());
+        for [mode, value] in [["--save", "solo.save"], ["--connect", "127.0.0.1:5000"]] {
+            let opts = parse(&[
+                mode,
+                value,
+                "--avatar",
+                "hero.vrm",
+                "--profile",
+                "hero.json",
+                "--smoke",
+                "out",
+                "--voice-pcm",
+                "voice.pcm",
+            ])
+            .unwrap();
+            assert!(
+                opts.avatar.is_some()
+                    && opts.profile.is_some()
+                    && opts.output.is_some()
+                    && opts.voice.is_some()
+            );
+        }
         assert_eq!(
             parse(&["--save", "my world.save"]).unwrap().save,
             Some("my world.save".into())

@@ -3353,6 +3353,7 @@ dependencies = [
  "elnath_sim",
  "elnath_worldgen",
  "lightyear",
+ "lightyear_link",
  "serde",
  "serde_json",
 ]

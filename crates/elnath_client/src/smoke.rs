@@ -285,10 +285,10 @@ fn capture(
         let parts = [silk::FACE, silk::HAIR, silk::IRIS, silk::HULL].map(count);
         info!("GPU grass blades {blades}, face maps / hair / eyes / outlines {parts:?}");
         let rigs = bundled.iter().count();
-        // Each public fixture has 15 painted primitives and 9 outline hulls.
+        // Each public fixture has 26 painted primitives and 15 outline hulls.
         if blades == 0
-            || parts != [rigs, 2 * rigs, rigs, 9 * rigs]
-            || toon.iter().count() != 24 * rigs
+            || parts != [rigs, 2 * rigs, rigs, 15 * rigs]
+            || toon.iter().count() != 41 * rigs
         {
             error!("Missing grass or fixture materials");
             exit.write(AppExit::error());

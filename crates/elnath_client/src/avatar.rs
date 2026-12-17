@@ -42,7 +42,12 @@ pub struct Wardrobe {
 }
 
 pub fn register(app: &mut App, custom: Option<&Path>, overlay: Option<&Path>) {
-    let public = Model::register(app, "public", Path::new("assets/avatars/traveler-layered.vrm")).map(|mut model| {
+    let public = Model::register(
+        app,
+        "public",
+        Path::new("assets/avatars/traveler-layered.vrm"),
+    )
+    .map(|mut model| {
         model.clip = Some(AssetPath::from("traveler.vrma").with_source("public"));
         model
     });

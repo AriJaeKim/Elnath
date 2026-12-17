@@ -224,6 +224,7 @@ mod tests {
             .init_resource::<Assets<Silk>>()
             .init_resource::<Studio>()
             .insert_resource(Valley {
+                id: crate::REGION,
                 ground: HeightMap::new(2, 2, 1.),
                 houses,
             })
@@ -267,6 +268,7 @@ mod tests {
             .init_resource::<Assets<Silk>>()
             .init_resource::<Studio>()
             .insert_resource(Valley {
+                id: crate::REGION,
                 ground: HeightMap::new(2, 2, 1.),
                 houses: vec![],
             })

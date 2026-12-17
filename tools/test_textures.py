@@ -19,7 +19,12 @@ class TravelerPaint(unittest.TestCase):
                     self.assertEqual((a.size, a.mode), (b.size, b.mode))
                     self.assertTrue(a.tobytes() == b.tobytes(), png.name)
 
-        raw = (paint.OUT.parent / "avatars/traveler.vrm").read_bytes()
+        for name in ("traveler.vrm", "traveler-layered.vrm"):
+            with self.subTest(rig=name):
+                self.check_rig(name)
+
+    def check_rig(self, rig):
+        raw = (paint.OUT.parent / "avatars" / rig).read_bytes()
         size, = struct.unpack_from("<I", raw, 12)
         doc = json.loads(raw[20:20+size])
         binary = raw[28+size:]
@@ -34,6 +39,12 @@ class TravelerPaint(unittest.TestCase):
             return images[doc["textures"][slot["index"]]["source"]]["name"]
 
         materials = {m["name"]: m for m in doc["materials"]}
+        if rig == "traveler-layered.vrm":
+            self.assertEqual({n.split(".")[0] for n in materials if "." in n},
+                             {"jacket", "scarf", "headgear"})
+            for name in ("scarf.rose", "headgear.rose"):
+                self.assertEqual(texture(materials[name]["pbrMetallicRoughness"]["baseColorTexture"]), "cloth")
+            materials["rose"] = materials["scarf.rose"]
         for name in ("hair", "lilac"):
             toon = materials[name]["extensions"]["VRMC_materials_mtoon"]
             self.assertEqual(texture(toon["shadingShiftTexture"]), "ring")

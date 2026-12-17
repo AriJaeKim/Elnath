@@ -25,7 +25,7 @@ pub fn load(file: Option<&Path>, overlay: Option<&Path>) -> Result<CharacterProf
 pub struct Studio {
     pub profile: CharacterProfile,
     original: CharacterProfile,
-    open: bool,
+    pub(crate) open: bool,
     row: usize,
     preset: u8,
     palette: u8,

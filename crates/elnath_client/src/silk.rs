@@ -120,8 +120,8 @@ pub(crate) struct Fabrics<'w> {
 
 pub(crate) fn dress(
     mut commands: Commands,
-    (parents, roots): (Query<&ChildOf>, Query<&ChildOf, With<Aster>>),
-    residents: Query<&crate::Resident>,
+    parents: Query<&ChildOf>,
+    roots: Query<(), With<Aster>>,
     parts: Query<Part, Added<GltfMaterialName>>,
     fabrics: Fabrics,
 ) {
@@ -130,9 +130,9 @@ pub(crate) fn dress(
         mut materials,
     } = fabrics;
     for part in &parts {
-        let Some((root, actor)) = parents
+        let Some(root) = parents
             .iter_ancestors(part.entity)
-            .find_map(|e| roots.get(e).ok().map(|actor| (e, actor)))
+            .find(|&e| roots.contains(e))
         else {
             continue;
         };

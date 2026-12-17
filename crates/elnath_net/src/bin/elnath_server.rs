@@ -38,6 +38,23 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
         })
 }
 
+fn log_metrics(zone: Res<ZoneServer>, mut previous: Local<u64>) {
+    let tick = zone.atlas().tick();
+    if tick.saturating_sub(*previous) >= 5 * u64::from(elnath_core::TICKS_PER_SECOND) {
+        *previous = tick;
+        let m = zone.metrics();
+        println!(
+            "tick={tick} clients={} tick_us p50={} p95={} max={} tx_B/s={} rx_B/s={}",
+            m.connected_clients,
+            m.p50_us,
+            m.p95_us,
+            m.max_us,
+            m.sent_bytes_per_second,
+            m.received_bytes_per_second
+        );
+    }
+}
+
 fn stop_on_fault(zone: Res<ZoneServer>, mut exit: MessageWriter<AppExit>) {
     if let Some(error) = zone.fault() {
         eprintln!("Zone stopped at tick {}: {error}", zone.atlas().tick());
@@ -72,7 +89,7 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     }
     Ok(app
         .add_plugins(ScheduleRunnerPlugin::run_loop(TICK))
-        .add_systems(Update, stop_on_fault)
+        .add_systems(Update, (stop_on_fault, log_metrics))
         .run())
 }
 

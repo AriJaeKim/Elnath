@@ -97,17 +97,21 @@ fn solo(poses: Query<(&live::Motion, &Transform)>, mut rigs: Query<(&ChildOf, &m
 
 fn replicated(
     snapshot: Res<Snapshot>,
-    poses: Query<&Transform>,
+    poses: Query<(&Transform, Option<&elnath_net::Who>)>,
     mut rigs: Query<(&ChildOf, &mut Response)>,
 ) {
     for (actor, mut response) in &mut rigs {
-        let Ok(pose) = poses.get(actor.parent()) else {
+        let Ok((pose, who)) = poses.get(actor.parent()) else {
             continue;
         };
-        let Some((tick, old)) = response
-            .last_packet
-            .replace((snapshot.tick, pose.translation))
-        else {
+        // Packet time must be paired with packet positions, even while the
+        // renderer is interpolating a remote rig or predicting our own.
+        let at = who
+            .and_then(|id| snapshot.poses.get(id))
+            .copied()
+            .unwrap_or(snapshot.me);
+        let position = live::Motion::feet(at);
+        let Some((tick, old)) = response.last_packet.replace((snapshot.tick, position)) else {
             continue;
         };
         let ticks = snapshot.tick.saturating_sub(tick);
@@ -118,7 +122,7 @@ fn replicated(
                 ..default()
             };
         } else if ticks > 0 {
-            let velocity = (pose.translation - old) / (ticks as f32 * STEP_S);
+            let velocity = (position - old) / (ticks as f32 * STEP_S);
             for _ in 0..ticks {
                 response.step(velocity, pose.rotation * Vec3::Z);
             }

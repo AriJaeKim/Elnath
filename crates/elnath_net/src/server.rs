@@ -42,9 +42,7 @@ struct Seat {
 
 impl Seat {
     fn accept_submission(&mut self, mut submit: Submit) {
-        // Compare serial numbers within half the u32 range, including MAX -> 0.
-        let advance = submit.seq.wrapping_sub(self.seq);
-        if advance == 0 || advance >= 1 << 31 {
+        if !crate::newer(submit.seq, self.seq) {
             return;
         }
         submit.ticks = submit.ticks.min(crate::MAX_HOLD_TICKS);
@@ -66,6 +64,7 @@ type Address = (RegionCoord, [i32; 2]);
 #[derive(Resource)]
 pub struct ZoneServer {
     atlas: Atlas,
+    pub(crate) meter: crate::metrics::Meter,
     seats: Vec<Seat>,
     residents: BTreeMap<RegionCoord, Vec<Entity>>,
     stamp: Entity,
@@ -90,6 +89,10 @@ impl ZoneServer {
         &self.atlas
     }
 
+    pub fn metrics(&self) -> crate::ServerMetrics {
+        self.meter
+            .snapshot(self.seats.iter().filter(|s| s.link.is_some()).count())
+    }
     /// Read only the simulation where this actor actually stands.
     pub fn sim(&self, slot: usize) -> Option<&Simulation> {
         self.atlas.region(self.atlas.whereabouts(slot)?.0)
@@ -230,7 +233,12 @@ impl ZoneServer {
     /// One 60 Hz frame from the held intents. A slot whose intent the
     /// simulation would refuse idles instead and loses the hold.
     fn step(&mut self) {
-        let tick = match self.atlas.tick().checked_add(1).ok_or("Simulation clock exhausted") {
+        let tick = match self
+            .atlas
+            .tick()
+            .checked_add(1)
+            .ok_or("Simulation clock exhausted")
+        {
             Ok(tick) => tick,
             Err(fault) => {
                 self.fault = Some(fault);
@@ -357,6 +365,7 @@ impl ZoneServer {
             let seat = &mut self.seats[slot];
             let state = OwnerState {
                 slot: slot as u16,
+                body: sim.actor_body(slot).unwrap(),
                 seq: seat.seq,
                 remaining: seat.hold.map_or(0, |hold| hold.ticks),
                 region: Some(RegionId {
@@ -434,9 +443,13 @@ fn links(world: &mut World) {
 fn tick(world: &mut World) {
     world.resource_scope(|world, mut zone: Mut<ZoneServer>| {
         if !zone.paused && zone.fault.is_none() {
+            let start = std::time::Instant::now();
             zone.step();
+            zone.publish(world);
+            zone.meter.record(start.elapsed());
+        } else {
+            zone.publish(world);
         }
-        zone.publish(world);
     });
 }
 
@@ -473,6 +486,7 @@ pub fn server(atlas: Atlas, key: Key, listen: Option<SocketAddr>) -> App {
     let seats = (0..atlas.actors()).map(|_| Seat::default()).collect();
     let mut zone = ZoneServer {
         atlas,
+        meter: Default::default(),
         seats,
         residents: BTreeMap::new(),
         stamp,
@@ -486,6 +500,7 @@ pub fn server(atlas: Atlas, key: Key, listen: Option<SocketAddr>) -> App {
         fault: None,
     };
     zone.publish(world);
+    crate::metrics::register(&mut app);
     app.insert_resource(zone)
         .add_systems(Update, links)
         .add_systems(FixedUpdate, tick);

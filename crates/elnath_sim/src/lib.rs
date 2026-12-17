@@ -29,6 +29,7 @@ pub use social::{
     Boundaries, CONFIDE_TRUST, GOSSIP_DAYS, HeardFrom, MAX_HEARSAY, MAX_HOPS, MAX_REPUTATION,
     MAX_TRUST, NOTEWORTHY_QUALITY, noteworthy,
 };
+pub use terrain::{Body, MovementTerrain};
 
 use bevy_app::{App, FixedUpdate};
 use bevy_ecs::prelude::{Mut, Res, ResMut, Resource};

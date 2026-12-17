@@ -13,7 +13,7 @@ impl Plugin for RegionPlugin {
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
             .init_resource::<crate::customizer::Studio>()
             .add_systems(Startup, crate::customizer::spawn)
-            .add_systems(Update, crate::customizer::edit)
+            .add_systems(Update, crate::customizer::edit.before(hud::refresh))
             .init_resource::<Controls>()
             .init_resource::<hud::Feedback>()
             .add_systems(PreUpdate, sample.after(InputSystems))
@@ -153,6 +153,7 @@ pub(crate) fn sample(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut camera: Single<&mut Chase>,
+    studio: Res<crate::customizer::Studio>,
     mut controls: ResMut<Controls>,
 ) {
     use KeyCode::*;
@@ -166,7 +167,8 @@ pub(crate) fn sample(
     controls.jump |= keys.just_pressed(Space);
     controls.interact |= keys.just_pressed(KeyE);
     controls.gift |= keys.just_pressed(KeyG);
-    controls.use_item |= keys.just_pressed(KeyU);
+    // U navigates the editor while open. K toggles it later in Update.
+    controls.use_item |= !studio.open && !keys.just_pressed(KeyK) && keys.just_pressed(KeyU);
     if keys.just_pressed(KeyR) {
         controls.selection = controls.selection.wrapping_add(1);
     }
@@ -511,15 +513,80 @@ mod tests {
     }
 
     #[test]
+    fn connected_input_moves_the_avatar_before_the_server_steps() {
+        use crate::online::{Snapshot, attach};
+        use elnath_net as net;
+        let mut server = net::server(
+            Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
+            net::LOOPBACK_KEY,
+            None,
+        );
+        let mut client = net::client();
+        for instance in [&mut client, &mut server] {
+            instance.insert_resource(TimeUpdateStrategy::ManualDuration(net::TICK));
+            instance.finish();
+            instance.cleanup();
+        }
+        net::join_local(
+            &mut client,
+            &mut server,
+            net::Authentication::Manual {
+                server_addr: "127.0.0.1:5000".parse().unwrap(),
+                client_id: 1,
+                private_key: net::LOOPBACK_KEY,
+                protocol_id: net::PROTOCOL_ID,
+            },
+        )
+        .unwrap();
+        let snapshot = (0..600)
+            .find_map(|_| {
+                client.update();
+                server.update();
+                Snapshot::read(&mut client)
+            })
+            .expect("local seat");
+        let start = snapshot.me;
+        let mut app = scene();
+        attach(&mut app, client, snapshot);
+        app.add_plugins(RegionPlugin);
+        frame(&mut app, 0);
+        press(&mut app, KeyCode::Space);
+        frame(&mut app, 7);
+        let world = app.world_mut();
+        let feet = world
+            .query_filtered::<&Transform, With<Player>>()
+            .single(world)
+            .unwrap()
+            .translation;
+        let rise = feet.y - Motion::feet(start).y;
+        assert!(rise > 0. && rise < 0.075, "fractional jump {rise}");
+        assert_eq!(world.resource::<Snapshot>().me, start);
+        assert_eq!(
+            server
+                .world()
+                .resource::<net::ZoneServer>()
+                .sim(0)
+                .unwrap()
+                .actor(0),
+            Some(start)
+        );
+    }
+
+    #[test]
     fn network_scene_tracks_the_assigned_slot_and_removes_departed_peers() {
-        use crate::online::{Snapshot, sync_avatars};
+        use crate::online::{Snapshot, present, sync_avatars};
         use crate::secondary::{self, Response};
         use elnath_net::{OwnerState, Who};
         let mut app = scene();
         let region = elnath_core::RegionId { seed: 8, ..REGION };
-        let me = PositionMm([64000, 12000, 64000]);
-        let other = PositionMm([65000, 12000, 64000]);
+        let bundle = elnath_worldgen::generate(region).unwrap();
+        let body = Simulation::new(&bundle, 2).unwrap().actor_body(1).unwrap();
+        let me = body.position;
+        // One metre east of the actual spawn, keeping height and depth fixed.
+        let [x, y, z] = me.0;
+        let other = PositionMm([x + 1000, y, z]);
         let owner = OwnerState {
+            body,
             slot: 1,
             region: Some(region),
             seq: 0,
@@ -543,7 +610,7 @@ mod tests {
         })
         .init_resource::<hud::Feedback>()
         .init_resource::<Controls>()
-        .add_systems(PreUpdate, (crate::stream, sync_avatars).chain())
+        .add_systems(PreUpdate, (crate::stream, present, sync_avatars).chain())
         .add_systems(Update, hud::refresh);
         frame(&mut app, 0);
         secondary::register(&mut app);
@@ -560,6 +627,31 @@ mod tests {
         assert_eq!(*who, Who::Actor(0));
         assert_eq!(at.translation, Motion::feet(other));
         let rig = world.spawn((ChildOf(entity), Response::default())).id();
+        world.resource_mut::<Snapshot>().tick += 3;
+        world
+            .resource_mut::<Snapshot>()
+            .poses
+            .insert(Who::Actor(0), me);
+        // Advance the render clock by the same three ticks as the snapshot.
+        frame(&mut app, 50);
+        // Stay on the first pose during the three-tick buffer, then sample
+        // halfway between the two authoritative points at 75 ms.
+        let position = |app: &App| app.world().get::<Transform>(entity).unwrap().translation;
+        assert_eq!(position(&app), Motion::feet(other));
+        frame(&mut app, 25);
+        let midpoint = Motion::feet(other).lerp(Motion::feet(me), 0.5);
+        assert!(
+            position(&app).distance(midpoint) < 0.002,
+            "observed {:?}, expected {midpoint:?}",
+            position(&app)
+        );
+        frame(&mut app, 64);
+        assert_eq!(position(&app), Motion::feet(me));
+
+        // Exercise a second pair of packets at the slower 12-tick cadence.
+        let mut snapshot = app.world_mut().resource_mut::<Snapshot>();
+        snapshot.tick += 12;
+        snapshot.poses.insert(Who::Actor(0), other);
         frame(&mut app, 16);
         let mut snapshot = app.world_mut().resource_mut::<Snapshot>();
         snapshot.tick += 12;
@@ -569,6 +661,9 @@ mod tests {
         assert!(wind.x > 0.2);
         frame(&mut app, 16);
         assert_eq!(app.world().get::<Response>(rig).unwrap().wind(), wind);
+        frame(&mut app, 250);
+        frame(&mut app, 250);
+
         assert_eq!(
             app.world().get::<Transform>(entity).unwrap().translation,
             Motion::feet(me)
@@ -918,6 +1013,13 @@ mod tests {
         assert!(lines(&mut app).contains("WayfarerRation"));
         hold(&mut app, KeyR, 1);
         assert!(lines(&mut app).contains("Hold to craft Pot"));
+        hold(&mut app, KeyK, 1);
+        let panel = lines(&mut app);
+        assert!(panel.contains("Previous customizer row") && !panel.contains("Use HerbalTonic"));
+        hold(&mut app, KeyU, 1);
+        assert_eq!(sim(&app).inventory(0).unwrap().items().len(), 1);
+        hold(&mut app, KeyK, 1);
+        assert!(lines(&mut app).contains("Use HerbalTonic"));
         press(&mut app, KeyU);
         frame(&mut app, 1);
         frame(&mut app, 100);

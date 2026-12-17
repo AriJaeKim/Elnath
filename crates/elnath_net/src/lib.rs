@@ -2,8 +2,12 @@
 //! `Atlas` and steps it at 60 Hz. Clients submit `RegionIntent`s and read
 //! back replicated poses, filtered by area-of-interest cell.
 mod client;
+mod metrics;
+mod movement;
 mod persistence;
 mod server;
+pub use metrics::ServerMetrics;
+pub use movement::{Prediction, RemotePoses};
 pub use persistence::{enable_saves, load_atlas};
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
@@ -23,7 +27,13 @@ pub use lightyear::prelude::{Authentication, PeerId};
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
 /// Netcode rejects peers built against another wire format.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0003;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0004;
+
+// Submission numbers wrap. Half the range is ambiguous and never newer.
+fn newer(seq: u32, previous: u32) -> bool {
+    matches!(seq.wrapping_sub(previous), 1..=0x7fff_ffff)
+}
+
 /// Public fixture for local development only. Never use for public servers.
 pub const LOOPBACK_KEY: Key = [0; 32];
 /// Side of one area-of-interest cell.
@@ -90,7 +100,9 @@ pub struct Rejection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerState {
     pub slot: u16,
-    /// Latest submission the server has received from this client.
+    /// Movement after this acknowledgement. Independent pose replication can lag.
+    pub body: elnath_sim::Body,
+    /// Last acknowledged submission (including a replacement or rejection).
     pub seq: u32,
     /// Ticks of that submission still to run.
     pub remaining: u16,

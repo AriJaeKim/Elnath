@@ -1,4 +1,5 @@
 """Original Elnath traveler and idle motion. Source and both GLBs are MIT (see LICENSE)."""
+from copy import deepcopy
 from collections import defaultdict
 from math import cos, sin, pi, hypot, exp
 from pathlib import Path
@@ -505,6 +506,8 @@ def export(clip):
 
 
 export(True)
+skeleton = nodes, origins, ids
 for layered in (False, True):
+    nodes, origins, ids = deepcopy(skeleton)
     parts.clear()
     export(False)
