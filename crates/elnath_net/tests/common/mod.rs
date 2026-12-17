@@ -1,4 +1,5 @@
-//! Shared by each test binary.
+//! Shared by each test binary. Not every binary uses every helper.
+#![allow(dead_code)]
 use bevy_app::App;
 use bevy_time::TimeUpdateStrategy;
 use elnath_net::*;
@@ -6,6 +7,7 @@ use elnath_sim::*;
 use std::net::SocketAddr;
 
 pub const KEY: Key = [7; 32];
+pub const SEATS: SeatKey = [9; 32];
 const COTTAGE: [i32; 2] = [12_000, 12_000];
 const FORGE: [i32; 2] = [22_000, 12_000];
 
@@ -91,12 +93,19 @@ pub fn manual(mut app: App) -> App {
     app
 }
 
-/// A dev connect token. A real deployment issues these from a login service.
+/// Netcode credentials carrying a seat token for `seat`, signed with `key`.
+/// A real deployment issues these from a login service.
+pub fn seat(key: &SeatKey, seat: Option<u16>, client_id: u64, port: u16) -> Authentication {
+    let token = SeatToken::issue(key, seat, client_id, unix_now(), 3_600).unwrap();
+    credentials(addr(port), KEY, &token).unwrap()
+}
+
+/// Client `n` claims seat `n - 1`, so ids 1 and 2 take slots 0 and 1.
 pub fn token(client_id: u64, port: u16) -> Authentication {
-    Authentication::Manual {
-        server_addr: SocketAddr::from(([127, 0, 0, 1], port)),
-        client_id,
-        private_key: KEY,
-        protocol_id: PROTOCOL_ID,
-    }
+    seat(&SEATS, Some(client_id as u16 - 1), client_id, port)
+}
+
+/// The server address the netcode token names.
+pub fn addr(port: u16) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], port))
 }

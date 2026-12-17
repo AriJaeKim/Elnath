@@ -1,18 +1,21 @@
 //! The authority. Nothing outside this module steps the zone's `Atlas`.
 use crate::{
-    Key, Ordered, OwnerState, PROTOCOL_ID, Pose, Rejection, Submit, TICK, Who, ZoneStamp, cell,
-    in_interest, protocol,
+    Key, Ordered, OwnerState, PROTOCOL_ID, Pose, Refusal, Rejection, SeatKey, SeatToken, Submit,
+    TICK, Who, ZoneStamp, cell, in_interest, protocol,
 };
 use bevy_app::{App, FixedUpdate, Update};
 use bevy_ecs::prelude::*;
 use elnath_core::{ItemKind, PositionMm, RegionId};
 use elnath_sim::{Atlas, RegionCoord, RegionIntent, Simulation, Task};
+use lightyear::netcode::USER_DATA_BYTES;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 
 const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
+/// Most recent refusals kept for `ZoneServer::refusals`.
+const REFUSAL_LOG_MAX: usize = 64;
 
 /// Every applied frame, run-length encoded as `(ticks, one intent per slot)`.
 pub type Frames = Vec<(u32, Vec<RegionIntent>)>;
@@ -27,9 +30,11 @@ pub fn replay(mut atlas: Atlas, frames: &Frames) -> Result<Atlas, &'static str> 
     Ok(atlas)
 }
 
-/// One actor slot. The first peer to take it keeps it across reconnects.
+/// One actor slot. A verified seat token names it, or an open token takes the
+/// first one no peer has held since startup.
 #[derive(Default)]
 struct Seat {
+    /// The last peer seated here, kept across disconnects.
     owner: Option<PeerId>,
     link: Option<Entity>,
     body: Option<Entity>,
@@ -51,7 +56,7 @@ impl Seat {
     }
 }
 
-/// On a link the server has looked at: its slot, or none when the zone is full.
+/// On a link the server has looked at: seated, or refused with no seat.
 #[derive(Component)]
 struct Seated;
 
@@ -76,6 +81,9 @@ pub struct ZoneServer {
     frames: Frames,
     paused: bool,
     fault: Option<&'static str>,
+    seat_key: SeatKey,
+    refusals: VecDeque<(PeerId, Refusal)>,
+    refused: u64,
 }
 
 impl AsRef<Atlas> for ZoneServer {
@@ -119,6 +127,14 @@ impl ZoneServer {
     /// Set when the simulation refused a frame. The zone stops stepping.
     pub fn fault(&self) -> Option<&'static str> {
         self.fault
+    }
+    /// The most recent links refused a seat, oldest first, at most 64.
+    pub fn refusals(&self) -> impl ExactSizeIterator<Item = &(PeerId, Refusal)> {
+        self.refusals.iter()
+    }
+    /// Links refused a seat since startup.
+    pub fn refused(&self) -> u64 {
+        self.refused
     }
     /// The bodies the area-of-interest rule sends to this slot's client.
     pub fn visible_to(&self, slot: usize) -> BTreeMap<Who, PositionMm> {
@@ -203,18 +219,61 @@ impl ZoneServer {
         world.entity_mut(link).insert(rooms);
     }
 
-    /// Give a newly connected link its owner's slot, or the first free one.
-    fn admit(&mut self, world: &mut World, link: Entity, peer: PeerId) {
+    /// Seat a newly connected link on the seat its verified token names. A
+    /// refused link is marked seen and gets nothing: no body, replication or
+    /// owner state. Neither path touches the atlas.
+    fn admit(
+        &mut self,
+        world: &mut World,
+        link: Entity,
+        peer: PeerId,
+        user_data: Option<&[u8; USER_DATA_BYTES]>,
+    ) {
         world.entity_mut(link).insert(Seated);
-        let Some(slot) = self
-            .slot(peer)
-            .or_else(|| self.seats.iter().position(|seat| seat.owner.is_none()))
-        else {
-            return;
+        if let Err(refusal) = self.seat(world, link, peer, user_data) {
+            if self.refusals.len() == REFUSAL_LOG_MAX {
+                self.refusals.pop_front();
+            }
+            self.refusals.push_back((peer, refusal));
+            self.refused += 1;
+        }
+    }
+
+    fn seat(
+        &mut self,
+        world: &mut World,
+        link: Entity,
+        peer: PeerId,
+        user_data: Option<&[u8; USER_DATA_BYTES]>,
+    ) -> Result<usize, Refusal> {
+        let PeerId::Netcode(client_id) = peer else {
+            return Err(Refusal::WrongClient);
         };
-        let Some((region, at)) = self.atlas.whereabouts(slot) else {
-            return;
+        let token = SeatToken::from_user_data(user_data.ok_or(Refusal::Missing)?)?;
+        token.verify(&self.seat_key, client_id, crate::unix_now())?;
+        let slot = match token.seat {
+            Some(seat) => usize::from(seat),
+            None => self
+                .slot(peer)
+                .or_else(|| self.seats.iter().position(|seat| seat.owner.is_none()))
+                .ok_or(Refusal::ZoneFull)?,
         };
+        if self
+            .seats
+            .get(slot)
+            .ok_or(Refusal::NoSuchSeat)?
+            .link
+            .is_some()
+        {
+            return Err(Refusal::SeatTaken);
+        }
+        let (region, at) = self.atlas.whereabouts(slot).ok_or(Refusal::NoSuchSeat)?;
+        // One seat per peer: release any other idle seat this peer held.
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            if i != slot && seat.owner == Some(peer) && seat.link.is_none() {
+                seat.owner = None;
+            }
+        }
         if self.seats[slot].body.is_none() {
             self.seats[slot].body = Some(self.spawn(world, Who::Actor(slot as u16), region, at));
         }
@@ -228,6 +287,7 @@ impl ZoneServer {
             view: Some((region, cell(at))),
             ..Default::default()
         };
+        Ok(slot)
     }
 
     /// One 60 Hz frame from the held intents. A slot whose intent the
@@ -417,14 +477,16 @@ fn links(world: &mut World) {
                 (seat.link, seat.hold, seat.sent, seat.view) = (None, None, None, None);
             }
         }
-        let mut joining = world
-            .query_filtered::<(Entity, &RemoteId), (With<ClientOf>, With<Connected>, Without<Seated>)>();
-        let joining: Vec<(Entity, PeerId)> = joining
+        let mut joining = world.query_filtered::<
+            (Entity, &RemoteId, Option<&TokenUserData>),
+            (With<ClientOf>, With<Connected>, Without<Seated>),
+        >();
+        let joining: Vec<(Entity, PeerId, Option<[u8; USER_DATA_BYTES]>)> = joining
             .iter(world)
-            .map(|(link, remote)| (link, remote.0))
+            .map(|(link, remote, data)| (link, remote.0, data.map(|d| d.0)))
             .collect();
-        for (link, peer) in joining {
-            zone.admit(world, link, peer);
+        for (link, peer, data) in joining {
+            zone.admit(world, link, peer, data.as_ref());
         }
         for seat in &mut zone.seats {
             let Some(mut inbox) = seat
@@ -453,10 +515,11 @@ fn tick(world: &mut World) {
     });
 }
 
-/// A headless zone server around `atlas`, one seat per actor slot. With an
-/// address it listens on UDP. Without one it takes in-process links only.
+/// A headless zone server around `atlas`, one seat per actor slot. `key` is the
+/// netcode key. `seat_key` verifies the `SeatToken` each link must carry. With
+/// an address it listens on UDP. Without one it takes in-process links only.
 /// Add a runner, or call `finish`, `cleanup` and then `update` by hand.
-pub fn server(atlas: Atlas, key: Key, listen: Option<SocketAddr>) -> App {
+pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAddr>) -> App {
     let mut app = App::new();
     app.add_plugins(bevy_state::app::StatesPlugin)
         .add_plugins(ServerPlugins {
@@ -498,6 +561,9 @@ pub fn server(atlas: Atlas, key: Key, listen: Option<SocketAddr>) -> App {
         frames: Frames::new(),
         paused: false,
         fault: None,
+        seat_key,
+        refusals: VecDeque::new(),
+        refused: 0,
     };
     zone.publish(world);
     crate::metrics::register(&mut app);

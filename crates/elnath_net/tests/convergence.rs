@@ -6,7 +6,7 @@ mod common;
 use RegionIntent::*;
 use bevy_app::{App, PreUpdate};
 use bevy_ecs::prelude::*;
-use common::{HOME, KEY, hamlet, manual, token};
+use common::{HOME, KEY, SEATS, hamlet, manual, token};
 use elnath_net::*;
 use elnath_sim::*;
 use lightyear::prelude::{ConnectionSystems, Link, LinkSystems};
@@ -267,7 +267,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         .id;
     let sim = hamlet(2);
     let mut net = Net {
-        server: manual(server(sim, KEY, None)),
+        server: manual(server(sim, KEY, SEATS, None)),
         clients: [manual(client()), manual(client())],
     };
     for client in &mut net.clients {
@@ -280,30 +280,52 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     }
     net.pump(SETTLE);
 
-    // A v3 token must never take a seat in a v4 zone.
+    // A v4 netcode token must never take a seat in a v5 zone, and a v5
+    // connection without a seat token is refused once it connects.
     net.server
         .world_mut()
         .resource_mut::<ZoneServer>()
         .pause(true);
-    let mut legacy = manual(client());
-    let mut auth = token(3, 4000);
-    let Authentication::Manual { protocol_id, .. } = &mut auth else {
-        unreachable!()
+    let manual_token = |protocol_id| Authentication::Manual {
+        server_addr: common::addr(4000),
+        client_id: 3,
+        private_key: KEY,
+        protocol_id,
     };
-    *protocol_id = 0x454C_4E41_5448_0003;
-    join_local(&mut legacy, &mut net.server, auth).unwrap();
+    let mut legacy = manual(client());
+    join_local(
+        &mut legacy,
+        &mut net.server,
+        manual_token(0x454C_4E41_5448_0004),
+    )
+    .unwrap();
     for _ in 0..60 {
         legacy.update();
         net.pump(1);
     }
     assert_eq!(net.zone().slot(PeerId::Netcode(3)), None);
     assert!(ZoneView::read(&mut legacy).owner.is_none());
+    assert_eq!(net.zone().refused(), 0);
+    let mut unsigned = manual(client());
+    join_local(&mut unsigned, &mut net.server, manual_token(PROTOCOL_ID)).unwrap();
+    for _ in 0..60 {
+        unsigned.update();
+        net.pump(1);
+    }
+    assert_eq!(net.zone().slot(PeerId::Netcode(3)), None);
+    assert!(ZoneView::read(&mut unsigned).owner.is_none());
+    assert_eq!(
+        net.zone().refusals().collect::<Vec<_>>(),
+        [&(PeerId::Netcode(3), Refusal::Missing)]
+    );
+    leave(&mut unsigned);
+    unsigned.update();
     net.server
         .world_mut()
         .resource_mut::<ZoneServer>()
         .pause(false);
 
-    // Each client is seated in join order and sees the other beside it.
+    // Each client is seated on the seat its token names and sees the other.
     net.join(0);
     net.join(1);
     net.pump(SETTLE);

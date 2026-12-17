@@ -3351,6 +3351,7 @@ dependencies = [
  "bevy_replicon",
  "bevy_state",
  "bevy_time",
+ "blake3",
  "elnath_core",
  "elnath_sim",
  "elnath_worldgen",
