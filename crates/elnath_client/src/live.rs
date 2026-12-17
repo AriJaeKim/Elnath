@@ -10,6 +10,8 @@ pub struct RegionPlugin;
 impl Plugin for RegionPlugin {
     fn build(&self, app: &mut App) {
         crate::expression::register(app);
+        crate::atmosphere::register(app);
+        crate::sound::controls(app);
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
             .init_resource::<crate::customizer::Studio>()
             .add_systems(Startup, crate::customizer::spawn)
@@ -280,6 +282,7 @@ pub(crate) fn advance(
     mut controls: ResMut<Controls>,
     mut feedback: ResMut<hud::Feedback>,
     mut replies: MessageWriter<Reply>,
+    mut sounds: MessageWriter<crate::sound::Cue>,
     valley: Res<Valley>,
     mut actors: Query<(&mut Motion, Option<&Resident>)>,
 ) {
@@ -324,6 +327,9 @@ pub(crate) fn advance(
                 .episodes
                 .iter()
                 .any(|e| e.event == elnath_sim::Event::FilledCommission { from: 0, item });
+            if filled {
+                sounds.write(crate::sound::Cue::Order);
+            }
             let suffix = if filled { " / Order filled +1 XP" } else { "" };
             let line = "Thank you!";
             replies.write(Reply {
@@ -363,6 +369,11 @@ pub(crate) fn advance(
             if journal.sim().task(0).is_none() =>
         {
             let item = journal.sim().inventory(0).unwrap().items().last().unwrap();
+            sounds.write(if item.provenance.is_some() {
+                crate::sound::Cue::Forge
+            } else {
+                crate::sound::Cue::Gather
+            });
             feedback.product(journal.sim().tick(), item);
         }
         _ => {}
@@ -422,6 +433,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<avatar::Wardrobe>()
             .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>()
             .init_resource::<Assets<bevy_grass::GrassStyle>>()
             .init_resource::<Assets<paint::Paint>>()
@@ -719,6 +731,12 @@ mod tests {
             .query_filtered::<Entity, With<RegionVisual>>()
             .iter(world)
             .collect();
+        let count = world
+            .query::<&crate::atmosphere::Particle>()
+            .iter(world)
+            .count();
+        assert!(count > 0);
+        assert!(world.query::<&PointLight>().iter(world).count() >= 2);
         assert!(!old.is_empty());
         press(&mut app, KeyCode::KeyD);
         for _ in 0..120 {
@@ -738,6 +756,14 @@ mod tests {
         assert!(lines(&mut app).contains("REGION  1 , 0    SEED 8"));
         let world = app.world_mut();
         assert!(old.iter().all(|&e| world.get_entity(e).is_err()));
+        assert_eq!(
+            world
+                .query::<&crate::atmosphere::Particle>()
+                .iter(world)
+                .count(),
+            count
+        );
+        assert!(world.query::<&PointLight>().iter(world).count() >= 2);
         assert_eq!(
             world.query::<&bevy_grass::GrassField>().iter(world).count(),
             1
@@ -854,6 +880,45 @@ mod tests {
             sim(&dressed).digest().unwrap()
         );
         assert_replay(&dressed);
+    }
+
+    #[test]
+    fn mute_and_stride_cues_leave_replay_unchanged() {
+        use crate::sound::{Cue, Mix};
+        let mut app = client();
+        let mut plain = client();
+        crate::secondary::register(&mut app);
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        crate::locomotion::test_rig(world, player);
+        frame(&mut app, 0);
+        assert!(lines(&mut app).contains("M Sound on"));
+        press(&mut app, KeyCode::KeyM);
+        for session in [&mut app, &mut plain] {
+            press(session, KeyCode::Space);
+            press(session, KeyCode::KeyW);
+        }
+        let mut sounds = Vec::new();
+        for _ in 0..100 {
+            frame(&mut plain, 17);
+            frame(&mut app, 17);
+            sounds.extend(app.world_mut().resource_mut::<Messages<Cue>>().drain());
+        }
+        assert!(app.world().resource::<Mix>().muted);
+        assert!(lines(&mut app).contains("M Muted"));
+        assert_eq!(sounds[0..2], [Cue::Jump, Cue::Land]);
+        assert!(sounds[2..].contains(&Cue::Step));
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::KeyM);
+        press(&mut app, KeyCode::KeyM);
+        frame(&mut app, 0);
+        assert!(!app.world().resource::<Mix>().muted);
+        assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
+        assert_replay(&app);
     }
 
     #[test]
@@ -1148,9 +1213,22 @@ mod tests {
 
     #[test]
     fn village_keys_gather_craft_gift_newest_and_replay() {
+        use crate::sound::Cue;
         use KeyCode::*;
         use elnath_core::{ItemKind::*, Skill};
+        #[derive(Resource, Default)]
+        struct Heard(Vec<Cue>);
         let mut app = client();
+        app.init_resource::<Heard>().add_systems(
+            Last,
+            |mut cues: MessageReader<Cue>, mut heard: ResMut<Heard>| {
+                heard.0.extend(
+                    cues.read()
+                        .copied()
+                        .filter(|cue| matches!(cue, Cue::Gather | Cue::Forge | Cue::Order)),
+                );
+            },
+        );
         crate::secondary::register(&mut app);
         let world = app.world_mut();
         let player = world
@@ -1261,6 +1339,19 @@ mod tests {
                 from: 0,
                 item: blade
             }));
+        let mut expected = vec![
+            Cue::Gather,
+            Cue::Gather,
+            Cue::Gather,
+            Cue::Gather,
+            Cue::Forge,
+            Cue::Forge,
+            Cue::Gather,
+        ];
+        if order.accepts(blade) {
+            expected.push(Cue::Order);
+        }
+        assert_eq!(app.world().resource::<Heard>().0, expected);
         // The same file can be resumed by either one-seat caller.
         let path = std::env::temp_dir().join(format!("elnath-gift-{}.save", std::process::id()));
         elnath_net::enable_saves::<RegionJournal>(&mut app, path.clone());

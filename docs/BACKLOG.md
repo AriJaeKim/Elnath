@@ -18,6 +18,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
 - Protocol 4 combines region coordinates, crafting state and movement acknowledgements. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse, online identity and wider network conditions remain open.
 
+### Atmosphere and sound
+
+- [x] Follow the desktop traveler with petals and pollen or rain. Replace effects on Atlas crossings. Fade plaza and forge lanterns at dusk and light painted surfaces and bundled characters.
+- [x] Generate local PCM for movement, completed work, commissions and weather. M toggles sound and updates the controls strip. Keep capture mode silent and verify replay separately.
+- [ ] Playtest foot contact and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
+
 ### Break Mechanics Round 2
 
 - [x] Restore a two-border trip with a filled order, both active boosts and Masterwork and Legendary pottery. Reject duplicate retained receipts and inconsistent completion markers.
