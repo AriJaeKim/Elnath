@@ -11,7 +11,7 @@ The VRM metadata links the standard VRM license page and identifies MIT as the a
 | traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `0d0524c1d7ef59f55e5e73dff376b65ca4aaf2af343d3812f3fe3fa19b761142` |
 | traveler.vrma | VRMA 1.0 looping idle pose | `bc9691792df2e71f5259c39d9bab76460a5b332bc13126f137bf0ae81e4c54af` |
 
-Aster wears a split courier jacket, high-tops, a utility belt and the original scarf colors. The generator rounds the face and hair profiles by subdivision. The eyes share the portrait scale with the head. The WESL shader assumes one rigid joint per vertex, translation-only inverse binds and a forward axis of +Z. The back ribbon and ponytail have separate springs. The jacket follows the skeleton without cloth simulation. The client animates blinking in the vertex shader. Other viewers get the idle clip and gaze bones without expression morphs.
+Aster wears a split courier jacket, high-tops, a utility belt and the original scarf colors. The generator rounds the face and hair profiles by subdivision. The eyes share the portrait scale with the head. The WESL shader assumes one rigid joint per vertex, translation-only inverse binds and a forward axis of +Z. The back ribbon and ponytail have separate springs. The jacket follows the skeleton without cloth simulation. The client uses resolved VRM weights to animate blinking in the vertex shader and draw vowel shapes over the painted smile in the fragment shader. Other viewers get the idle clip and gaze bones without expression morphs.
 
 The fixture has 23 joints, 15 materials and 59,072 triangles. The 3.2-second idle clip samples 15 rotation channels, with matching first and last keys.
 

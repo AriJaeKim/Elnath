@@ -47,6 +47,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Shade the Region v2 preview with stepped sunlight, tinted shadows, rim accents, haze, layered mountain skies and animated water. Share procedural canopy and meadow meshes. The hidden capture covers the plaza. Interactive camera and coastal review remain open.
   - [x] Paint the village, water, leaf cards and traveler. Display nearby profiles and the shared clock on angled HUD plates. Hidden Vulkan capture covers the plaza. Human motion review remains open.
   - [x] Fit the courier rig, shade it with a head-local face sweep, eye reflections, strand highlights and distance-scaled outlines. Render wind grass and HDR bloom in the region. Hidden Vulkan capture checks materials and blade counts. Human review of movement, grass contact and silhouettes in varied weather remains open.
+  - [x] Route local PCM and solo resident replies through five VRM vowel weights. Animate blinks and mood on the public traveler. Check the warmer face sweep, hair ring, eyes and tinted outlines in hidden plaza and speaking portrait captures.
+  - [ ] Review lip timing with varied speakers and inspect blinks, profile outlines and the face sweep in motion. Live microphone input, voiced NPC playback and networked speech remain open.
   - Validate exported props with Khronos `glTF-Validator`.
 - [ ] **Flesh, muscle and cloth deformation ([NeDO](https://github.com/zhojyu/nedo))**
   - After the first skinned rig, compare ordinary skinning with soft-tissue contact at the palm and forearm during crate pickup, carrying and release. Test sleeve contact separately.

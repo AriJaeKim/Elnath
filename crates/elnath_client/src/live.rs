@@ -1,4 +1,5 @@
 //! Only fixed ticks change the region. A render frame may contain zero or many.
+use crate::expression::{GREETING, Reply};
 use crate::{Chase, Resident, Valley, follow, hud, scenery};
 use bevy::{input::InputSystems, prelude::*};
 use elnath_core::{Inventory, ItemKind};
@@ -8,6 +9,7 @@ pub struct RegionPlugin;
 
 impl Plugin for RegionPlugin {
     fn build(&self, app: &mut App) {
+        crate::expression::register(app);
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
             .init_resource::<Controls>()
             .init_resource::<hud::Feedback>()
@@ -223,6 +225,7 @@ fn advance(
     mut journal: ResMut<RegionJournal>,
     mut controls: ResMut<Controls>,
     mut feedback: ResMut<hud::Feedback>,
+    mut replies: MessageWriter<Reply>,
     valley: Res<Valley>,
     mut actors: Query<(&mut Motion, Option<&Resident>)>,
 ) {
@@ -251,10 +254,40 @@ fn advance(
             feedback.show(journal.sim.tick(), reason);
         }
         Ok((RegionIntent::Gift(id, _), Some(item))) => {
-            let recipient = &journal.sim.residents()[journal.sim.slot(id).unwrap()];
+            let slot = journal.sim.slot(id).unwrap();
+            let recipient = &journal.sim.residents()[slot];
+            let line = "Thank you!";
+            replies.write(Reply {
+                slot,
+                line,
+                happy: true,
+            });
             feedback.show(
                 journal.sim.tick(),
-                format!("Gifted {:?} to {}", item.kind, recipient.profile.name),
+                format!(
+                    "Gifted {:?} to {}   /   {line}",
+                    item.kind, recipient.profile.name
+                ),
+            );
+        }
+        Ok((action @ (RegionIntent::Greet(id) | RegionIntent::Help(id)), _)) => {
+            let slot = journal.sim.slot(id).unwrap();
+            let line = if matches!(action, RegionIntent::Greet(_)) {
+                GREETING
+            } else {
+                "Much appreciated!"
+            };
+            replies.write(Reply {
+                slot,
+                line,
+                happy: false,
+            });
+            feedback.show(
+                journal.sim.tick(),
+                format!(
+                    "{}   /   {line}",
+                    journal.sim.residents()[slot].profile.name
+                ),
             );
         }
         Ok((RegionIntent::Gather | RegionIntent::Craft(_), _)) if journal.sim.task(0).is_none() => {
@@ -365,6 +398,29 @@ mod tests {
             .map(|t| t.0.as_str())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    // The headless scene uses fallback geometry. Observe the same VRM
+    // control components without starting a renderer.
+    fn observe_face(app: &mut App, slot: usize) -> Entity {
+        let world = app.world_mut();
+        let actor = world
+            .query::<(Entity, &Resident)>()
+            .iter(world)
+            .find(|(_, resident)| resident.slot == slot)
+            .unwrap()
+            .0;
+        let mut root = world.spawn(ChildOf(actor));
+        let id = root.id();
+        root.insert((
+            crate::expression::Performance::new(id),
+            bevy_vrm1::prelude::ExpressionOverrides::default(),
+        ));
+        id
+    }
+
+    fn weights(app: &App, face: Entity) -> &bevy_vrm1::prelude::ExpressionOverrides {
+        app.world().get(face).unwrap()
     }
 
     fn wait_for_visitor(app: &mut App) {
@@ -665,11 +721,15 @@ mod tests {
         assert!(d <= REACH_SQ_MM, "{d}");
         let name = resident.profile.name.clone();
         let slot = sim(&app).slot(resident.profile.id).unwrap();
+        let face = observe_face(&mut app, slot);
         press(&mut app, KeyG);
         frame(&mut app, 1);
         frame(&mut app, 100);
         let text = lines(&mut app);
         assert!(text.contains(&format!("Gifted Blade to {name}")), "{text}");
+        assert!(weights(&app, face).0["happy"] > 0.);
+        frame(&mut app, 100);
+        assert!(weights(&app, face).0["aa"] > 0.5);
         let items = sim(&app).inventory(0).unwrap().items();
         assert_eq!(
             items.iter().map(|i| i.kind).collect::<Vec<_>>(),
@@ -764,6 +824,11 @@ mod tests {
         let text = lines(&mut app);
         assert!(text.contains("[E] Greet"), "{text}");
         assert!(text.contains("Trust -- / Reputation --"));
+        let (visitor, _) = app.world().resource::<RegionJournal>().nearest().unwrap();
+        let slot = sim(&app).slot(visitor.profile.id).unwrap();
+        let face = observe_face(&mut app, slot);
+        let count = sim(&app).residents().len();
+        let other = observe_face(&mut app, (slot + 1) % count);
         for (prompt, reputation, memory) in [
             ("Greetings 1 / Favours 0", 0, "Met you"),
             ("Greetings 1 / Favours 1", 1, "Helped by you"),
@@ -775,6 +840,13 @@ mod tests {
             frame(&mut app, 100);
             let text = lines(&mut app);
             assert!(text.contains(prompt) && text.contains("[E] Help"), "{text}");
+            assert!(weights(&app, face).0["relaxed"] > 0.);
+            assert_eq!(weights(&app, other).0["relaxed"], 0.);
+            if reputation == 0 {
+                assert!(text.contains(GREETING));
+                frame(&mut app, 100);
+                assert!(weights(&app, face).0["ee"] > 0.5);
+            }
             assert!(
                 text.contains(&format!("Trust 0 / Reputation {reputation:+}")),
                 "{text}"

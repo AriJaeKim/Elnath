@@ -43,10 +43,10 @@ pub struct Wardrobe {
 pub fn register(app: &mut App, custom: Option<&Path>) {
     let public = Model::register(app, "public", Path::new("assets/avatars/traveler.vrm"));
     let mut traveler = custom.and_then(|path| Model::register(app, "local", path));
-    if let Some(local) = &mut traveler {
-        if local.clip.is_none() {
-            local.clip = public.as_ref().and_then(|m| m.clip.clone());
-        }
+    if let Some(local) = &mut traveler
+        && local.clip.is_none()
+    {
+        local.clip = public.as_ref().and_then(|m| m.clip.clone());
     }
     app.insert_resource(Wardrobe { public, traveler });
 }
@@ -54,22 +54,30 @@ pub fn register(app: &mut App, custom: Option<&Path>) {
 #[derive(Component)]
 pub struct Waiting;
 
-impl Wardrobe {
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct DressingRoom<'w> {
+    wardrobe: Res<'w, Wardrobe>,
+    assets: Option<Res<'w, AssetServer>>,
+}
+
+impl DressingRoom<'_> {
     pub fn dress(
         &self,
         commands: &mut Commands,
         actor: Entity,
         target: Entity,
         slot: Option<usize>,
-        assets: Option<&AssetServer>,
         fallback: &crate::fallback::Avatars,
     ) {
         let model = if slot.is_none() {
-            self.traveler.as_ref().or(self.public.as_ref())
+            self.wardrobe
+                .traveler
+                .as_ref()
+                .or(self.wardrobe.public.as_ref())
         } else {
-            self.public.as_ref()
+            self.wardrobe.public.as_ref()
         };
-        let (Some(model), Some(assets)) = (model, assets) else {
+        let (Some(model), Some(assets)) = (model, self.assets.as_deref()) else {
             fallback.dress(commands, actor, slot);
             return;
         };
@@ -79,8 +87,19 @@ impl Wardrobe {
             LookAt::Target(target),
             Waiting,
         ));
-        if slot.is_some() || self.traveler.is_none() {
-            root.insert(crate::silk::Aster);
+        if slot.is_some() || self.wardrobe.traveler.is_none() {
+            // The painted fixture has no glTF morphs. Supply the empty bind
+            // table so VRM resolves its weights for the Silk shader.
+            let performance = crate::expression::Performance::new(root.id());
+            root.insert((
+                crate::silk::Aster,
+                performance,
+                ExpressionOverrides::default(),
+                VrmExpressionWeights::default(),
+                EffectiveExpressionWeights::default(),
+                ExpressionMorphBinds::default(),
+                ExpressionSettings::default(),
+            ));
         }
         if let Some(clip) = &model.clip {
             let owner = root.id();

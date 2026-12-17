@@ -17,7 +17,11 @@ Stage names used here: **Stage 2** is generated regions (terrain, water, settlem
 
 ## Evidence run
 
-Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the commit that adds this text.
+Facial performance, 2026-12-18 JST on Windows 11. Both default and muted synthetic PCM hidden Vulkan runs on an RTX 2080 Ti decoded 1280?720 plaza and speaking portrait frames. Each reported 17 animated rigs with gaze and eight resolved weights apiece, 34 spring roots, 408 Silk meshes including 153 outlines, 17 face maps, 34 hair materials and 17 iris materials. The PCM playhead produced active vowels. The portrait uses a sustained text vowel. No human playtest or 1:1 visual parity claim.
+
+The rebuilt `cargo test --workspace` run passed all 120 tests (24 client). Test names matched this checkout. `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, the architecture map check and six generator tests passed.
+
+Earlier Stage 9A run on 2026-12-17 JST, Windows 11, cargo 1.100.1.
 
 | Command | Result |
 |---|---|
@@ -114,7 +118,9 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Residents follow routines, greet and accept help | `advance`, `interpolate`, `interaction`, `hud::refresh` | `plaza_visitor_is_greeted_then_helped_once_per_press` | **Live & Wired**. E greets, then helps. |
 | Painted village, meadow, bough-shaded foliage, water and sky | `paint::register`, `scenery::spawn`, `garden::plant` | `shared_meshes_have_finite_unit_normals_and_complete_colors`, `water_uses_wet_elevation_and_skips_dry_cells`, hidden plaza capture | **Live & Wired**. Coast unreviewed. |
 | HDR bloom, wind grass and player contact | `setup`, `GrassAssets::plant`, `GrassInteractor` | `meadow_and_hdr_follow_the_playable_scene`, `grass_avoids_paving_houses_and_wet_corners`, Vulkan blade readback | **Live & Wired** for HDR and grass. Trampling is wired, footprint behavior unreviewed. |
-| Courier and residents with directional face shadows, hair sheen, eye reflections and distance-scaled outlines | `Wardrobe::dress`, `silk::dress`, `silk.wesl` | `cheek_maps_favor_opposite_lights_and_split_under_the_fringe`, hidden Vulkan capture checks animation, gaze, maps and hulls | **Live & Wired**. No human playtest. A second run using the bundled file as a local override kept the player on MToon and 16 residents on the custom shader. |
+| Courier and residents with directional face shadows, hair sheen, eye reflections and distance-scaled outlines | `DressingRoom::dress`, `silk::dress`, `silk.wesl` | `cheek_maps_favor_opposite_lights_and_split_under_the_fringe`, hidden Vulkan capture checks animation, gaze, maps, colored hulls and pipeline errors | **Live & Wired** for the bundled rig. The earlier MToon override run predates this pass. No human playtest. |
+| Solo resident replies, blinks and facial reactions | `advance` ? `expression::animate` ? VRM expression pass ? `silk::paint_expression` | `plaza_visitor_is_greeted_then_helped_once_per_press`, `village_keys_gather_craft_gift_newest_and_replay`, `staggered_blinks_close_hold_and_reopen`, speaking portrait capture | **Live & Wired** for the bundled rig. Online greeting via `receive` is wired, untested. |
+| Local traveler's five vowel shapes from raw PCM | `--voice-pcm`, `voice::register`, `Voice::at`, `viseme::spectrum`, `expression::animate` | `voice_playhead_samples_the_playing_frame`, `spectral_vowels_and_invalid_frames`, `dialogue_transitions_and_release` | **Live & Wired** with synthetic PCM through a muted Bevy audio sink. Audible playback and real speech timing untested. |
 | Hidden smoke capture: `elnath_client --smoke DIR` | `smoke::Smoke` | Unit test `blank_frame_with_hud_fails`, verified Vulkan PNG readback | **Live & Wired** |
 
 ## Multi-region world (`elnath_sim::Atlas`)

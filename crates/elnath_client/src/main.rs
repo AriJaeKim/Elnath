@@ -1,5 +1,6 @@
 //! Native preview of the same region exported by the offline CLI.
 mod avatar;
+mod expression;
 mod fallback;
 mod garden;
 mod hud;
@@ -9,6 +10,8 @@ mod paint;
 mod scenery;
 mod silk;
 mod smoke;
+mod viseme;
+mod voice;
 
 use bevy::{
     core_pipeline::tonemapping::Tonemapping, post_process::bloom::Bloom, prelude::*,
@@ -30,6 +33,7 @@ const REGION: RegionId = RegionId {
 struct Options {
     output: Option<PathBuf>,
     avatar: Option<PathBuf>,
+    voice: Option<PathBuf>,
     connect: Option<std::net::SocketAddrV4>,
 }
 impl Options {
@@ -49,6 +53,8 @@ impl Options {
                     return None;
                 }
                 options.connect = Some(addr);
+            } else if flag == "--voice-pcm" && options.voice.is_none() {
+                options.voice = Some(value);
             } else if flag == "--avatar"
                 && options.avatar.is_none()
                 && value.extension()?.eq_ignore_ascii_case("vrm")
@@ -66,11 +72,12 @@ fn main() -> AppExit {
     let Some(Options {
         output,
         avatar,
+        voice,
         connect,
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--connect 127.0.0.1:5000] [--avatar <file.vrm>] [--smoke <output_dir>]"
+            "Usage: elnath_client [--connect 127.0.0.1:5000] [--avatar <file.vrm>] [--voice-pcm <file.pcm>] [--smoke <output_dir>]"
         );
         return AppExit::error();
     };
@@ -107,6 +114,12 @@ fn main() -> AppExit {
             eprintln!("Could not join {addr}: {reason}");
             return AppExit::error();
         }
+    }
+    if let Some(path) = voice
+        && let Err(reason) = voice::register(&mut app, &path, output.is_some())
+    {
+        eprintln!("Voice playback unavailable: {reason}");
+        return AppExit::error();
     }
     paint::register(&mut app);
     silk::register(&mut app);
@@ -156,8 +169,7 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<paint::Paint>>,
     grass: garden::GrassAssets,
-    wardrobe: Res<avatar::Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    wardrobe: avatar::DressingRoom,
     snapshot: Option<Res<online::Snapshot>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
 ) {
@@ -232,14 +244,7 @@ fn setup(
             start,
         ))
         .id();
-    wardrobe.dress(
-        &mut commands,
-        player,
-        camera,
-        None,
-        assets.as_deref(),
-        &avatars,
-    );
+    wardrobe.dress(&mut commands, player, camera, None, &avatars);
     let gaze = commands
         .spawn((ChildOf(player), Transform::from_xyz(0., 1.52, 0.)))
         .id();
@@ -260,7 +265,6 @@ fn setup(
                 id,
                 gaze,
                 Some(usize::from(resident.profile.home.slot)),
-                assets.as_deref(),
                 &avatars,
             );
         }
@@ -304,6 +308,11 @@ mod tests {
     fn local_avatar_and_smoke_flags_compose() {
         let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
         assert!(parse(&[]).unwrap().connect.is_none());
+        assert_eq!(
+            parse(&["--voice-pcm", "line.pcm"]).unwrap().voice.unwrap(),
+            PathBuf::from("line.pcm")
+        );
+        assert!(parse(&["--voice-pcm", "a", "--voice-pcm", "b"]).is_none());
         let remote = parse(&["--connect", "127.0.0.1:5000", "--smoke", "out"]).unwrap();
         assert_eq!(remote.connect.unwrap().port(), 5000);
         assert!(parse(&["--connect", "localhost"]).is_none());
