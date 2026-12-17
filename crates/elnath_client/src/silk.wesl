@@ -1,4 +1,6 @@
 import bevy_pbr::render::{
+    clustered_forward as clusters,
+    mesh_view_bindings::clustered_lights,
     forward_io::{Vertex, decompress_vertex},
     mesh_view_bindings::{view, lights, fog},
     skinning::skin_model,
@@ -209,5 +211,5 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     let color = base * mix(shade, vec3<f32>(1.25, 1.17, 1.13), key);
     let wash = mix(vec3<f32>(1.0), tint, 0.62);
     let specular = accent * mix(wash, vec3<f32>(1.0), select(0.0, 0.86, silk.kind == IRIS));
-    return vec4<f32>(color * wash + specular + rim * edge * strength, 1.0);
+    return vec4<f32>(color * wash + lantern(in.clip.xy, in.point, n) * (0.12 + color) + specular + rim * edge * strength, 1.0);
 }

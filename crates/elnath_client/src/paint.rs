@@ -43,6 +43,7 @@ pub fn register(app: &mut App) {
     // Bevy 0.20 links its view, light and shadow modules through WESL.
     let source = concat!(
         include_str!("forward.wesl"),
+        include_str!("lantern.wgsl"),
         "\n",
         include_str!("world.wgsl")
     );

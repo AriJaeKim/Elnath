@@ -1,7 +1,7 @@
 //! Optional local audition. Drive the player's face from the audio playhead.
 use crate::viseme::{self, FRAME, RATE_HZ, Weights};
 use bevy::{
-    audio::{AddAudioSource, ChannelCount, SampleRate, Source},
+    audio::{ChannelCount, SampleRate, Source},
     prelude::*,
 };
 use std::{
@@ -18,6 +18,13 @@ pub struct Voice {
 }
 
 impl Voice {
+    pub(crate) fn pcm(samples: Vec<f32>) -> Self {
+        Self {
+            samples: samples.into(),
+            index: 0,
+        }
+    }
+
     fn read(input: impl Read) -> io::Result<Self> {
         const MAX_BYTES: usize = RATE_HZ * 2 * 60;
         let mut bytes = Vec::new();
@@ -84,7 +91,6 @@ impl Source for Voice {
 
 pub fn register(app: &mut App, path: &Path, muted: bool) -> io::Result<()> {
     let voice = Voice::read(std::fs::File::open(path)?)?;
-    app.add_audio_source::<Voice>();
     let clip = app.world_mut().resource_mut::<Assets<Voice>>().add(voice);
     app.insert_resource(PendingVoice { clip, muted })
         .add_systems(Update, play.run_if(resource_exists::<PendingVoice>));
@@ -107,13 +113,14 @@ fn play(
     roots: Query<(Entity, &ChildOf, Has<crate::silk::Aster>), Ready>,
     player: Query<(), With<crate::Player>>,
     clip: Res<PendingVoice>,
+    mix: Res<crate::sound::Mix>,
 ) {
     if let Some((root, _, bundled)) = roots
         .iter()
         .find(|(_, parent, _)| player.contains(parent.parent()))
     {
         let mut settings = PlaybackSettings::REMOVE;
-        settings.muted = clip.muted;
+        settings.muted = clip.muted || mix.muted;
         // Leave authored VRMA expression tracks alone unless voice playback
         // was explicitly requested on a local override.
         let mut entity = commands.entity(root);

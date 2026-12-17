@@ -111,10 +111,26 @@ impl Gait {
     // During stance, travel back by exactly the distance the actor moves.
     // A cubic return matches that velocity at lift-off and touchdown. Shorter
     // ground contact at speed leaves a brief unsupported running phase.
+    fn contact_phase(&self) -> (f32, f32) {
+        let contact = 0.5 - 0.2 * self.weights().1;
+        (
+            (self.phase / TAU - 0.25 + contact * 0.5).rem_euclid(1.),
+            contact,
+        )
+    }
+
+    pub(crate) fn footfall(&self) -> (bool, bool, bool) {
+        (
+            self.flying,
+            self.contact_phase().0 >= 0.5,
+            self.speed > 0.35,
+        )
+    }
+
     fn foot_path(&self, side: usize) -> (f32, f32) {
-        let (walking, run) = self.weights();
-        let contact = 0.5 - 0.2 * run;
-        let t = (self.phase / TAU + side as f32 * 0.5 - 0.25 + contact * 0.5).rem_euclid(1.);
+        let (walking, _) = self.weights();
+        let (phase, contact) = self.contact_phase();
+        let t = (phase + side as f32 * 0.5).rem_euclid(1.);
         let swing = ((t - contact) / (1. - contact)).max(0.);
         let distance = self.stride_m() * (contact * 0.5 - t + smooth(swing));
         let amplitude = walking * (1. - self.air);

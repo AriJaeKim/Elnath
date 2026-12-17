@@ -360,20 +360,13 @@ impl RimLight {
 }
 
 pub fn lighting(
-    suite: Option<Res<crate::qa::Suite>>,
-    journal: Option<Res<crate::RegionJournal>>,
-    snapshot: Option<Res<crate::online::Snapshot>>,
+    sky: Res<crate::atmosphere::Sky>,
     (mut light, mut fog): (Single<&mut DirectionalLight>, Single<&mut DistanceFog>),
     mut ambient: ResMut<GlobalAmbientLight>,
     mut previous: Local<Option<(TimeOfDay, Weather)>>,
     mut rim: ResMut<RimLight>,
 ) {
-    let mut clock = snapshot
-        .as_ref()
-        .map_or_else(|| journal.unwrap().sim().clock(), |s| s.clock());
-    if let Some(suite) = suite {
-        (clock.time, clock.weather) = suite.lighting();
-    }
+    let clock = sky.0;
     let phase = (clock.time, clock.weather);
     if *previous == Some(phase) && !light.is_added() {
         return;

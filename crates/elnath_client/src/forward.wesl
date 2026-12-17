@@ -1,4 +1,6 @@
 import bevy_pbr::render::{
+    clustered_forward as clusters,
+    mesh_view_bindings::clustered_lights,
     forward_io::VertexOutput,
     mesh_view_bindings::{view, lights, globals, fog},
     shadows::fetch_directional_shadow,
@@ -43,5 +45,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else {
         color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv);
     }
-    return vec4<f32>(haze(color * mix(vec3<f32>(1.0), tint, 0.85), length(eye)), 1.0);
+    let lit = color * mix(vec3<f32>(1.0), tint, 0.85)
+        + lantern(in.position.xy, p, n) * (0.18 + color);
+    return vec4<f32>(haze(lit, length(eye)), 1.0);
 }

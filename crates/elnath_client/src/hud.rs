@@ -293,7 +293,8 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                     ..default()
                 },
                 BackgroundColor(INK),
-                Text::new("SPACE  Jump     E  Greet / help     K  Customize"),
+                crate::sound::AudioLabel,
+                Text::default(),
                 TextFont::from_font_size(15.),
                 TextColor(AQUA),
             ));
