@@ -121,8 +121,9 @@ Versions are the exact `=` pins in the crate manifests. Licences are the `licens
 | `bevy` | 0.20.1 | MIT OR Apache-2.0 | `elnath_client` | Full engine in the client only: window, renderer, assets, schedules. |
 | `bevy_ecs`, `bevy_app` | 0.20.1 | MIT OR Apache-2.0 | `elnath_sim`, `elnath_net` | Both take only these, `default-features = false` with `std`. They get ECS storage and `FixedUpdate` without a renderer or window. |
 | `bevy_state` | 0.20.1 | MIT OR Apache-2.0 | `elnath_net` | Lightyear's plugins need `StatesPlugin`, which `DefaultPlugins` would otherwise supply. |
-| `bevy_time` | 0.20.1 | MIT OR Apache-2.0 | `elnath_net` tests | `TimeUpdateStrategy::ManualDuration` advances each app one tick per update, so the tests do not read the wall clock. |
+| `bevy_time` | 0.20.1 | MIT OR Apache-2.0 | `elnath_net` | `Time<Real>` measures bandwidth intervals. In tests `TimeUpdateStrategy::ManualDuration` advances each app one tick per update, so the tests do not read the wall clock. |
 | `lightyear` | 0.31.0 | MIT OR Apache-2.0 | `elnath_net` | Adopted for M2. Features `std`, `client`, `server`, `replication`, `udp`, `netcode`, `crossbeam` only. Used for the netcode handshake and encryption, UDP and in-process links, reliable ordered messages, component replication and room-based visibility. Prediction, interpolation, input and web transport features are off. See the trial result below. |
+| `lightyear_link` | 0.31.0 | MIT OR Apache-2.0 | `elnath_net` | Already in the lockfile. The direct pin enables `test_utils`, which in this version exposes only read-only iterators on the incoming and outgoing queues. The meter neither drains nor copies payloads. |
 | `bevy_replicon` | 0.45.11 | MIT OR Apache-2.0 | `elnath_net` | Lightyear 0.31.0's replication backend (`lightyear_replication` and `lightyear_messages` depend on it). Pinned directly so the lockfile cannot move it. `elnath_net` calls no Replicon API itself. |
 | `bevy_rapier3d` | 0.37.0 | Apache-2.0 | `elnath_sim` | `default-features = false`, features `dim3` and `enhanced-determinism`. Two uses: `Collider::ball` bounds the flooded-road `move`, and `KinematicCharacterController::move_shape` sweeps capsules against a heightfield, four region walls and one cuboid per building in `Terrain::walk`. No Rapier plugin or physics step runs. |
 | `symbios-ground` | 0.4.2 | MIT | `elnath_worldgen` | `HeightMap`, `ThermalErosion` and `SplatMapper` produce eroded heights and biome weights (`crates/elnath_worldgen/src/terrain.rs`, `lib.rs`). |
@@ -164,6 +165,15 @@ Checked on 2026-12-17 JST with `cargo tree --locked -p elnath_net -e normal,buil
 The binaries reuse the M2 Lightyear and Replicon selection in the OSS adoption matrix. The server uses the existing generator at (0, 0) and Bevy schedule runner. No second transport or new registry dependency. Build the server separately to keep client render features out of the dependency graph. The trial counts above predate the generator dependency.
 
 Both entry points restrict the shared development key to IPv4 loopback. The server retains seat ownership but removes disconnected bodies. Desktop sessions generate fresh IDs. The owner message now carries the region ID, material, skill values, work durations and known resident slots. The protocol ID changed. Terminal saves and region replay formats are unchanged.
+
+### M2 movement and measurements
+
+The desktop keeps the Stage 8B Lightyear transport and ordered replacement holds. Protocol 3 pairs `OwnerState.seq` with the server body including support and vertical velocity. Rebuild both ends together. Pose replication can arrive separately. Save formats and journal frames are unchanged.
+
+- `online::send` passes successful submissions to `Prediction`. Only elapsed movement steps are replayed, bounded to 120 ticks. `MovementTerrain` uses the same static Rapier sweeps as the server without constructing a client simulation. The desktop interpolates fractional ticks, decays visual errors over 75 ms and snaps above 1 m. Only transforms use these estimates. The HUD and action checks read authoritative data.
+- `RemotePoses` uses a shared three-tick delay and up to 16 samples per visible identity. It interpolates positions, derives facing from travel, holds during underruns and discards departed tracks. The protocol carries no orientation. No NPC decisions run locally.
+- `metrics.rs` measures step plus publish with a monotonic clock. Recording uses a fixed 60-entry ring. The getter sorts a stack copy for nearest-rank p50, p95 and maximum. Link payload counts include handshake and retransmissions. Rates divide by actual elapsed time at intervals of at least one second. The server logs every 300 simulation ticks. This excludes socket and IP headers and does not verify successful delivery.
+- The movement and meter unit tests cover delayed acknowledgements, monotonic interpolation and rate normalization. `tests/udp.rs` drops a client datagram, delays server processing, verifies both link totals, follows a second player and checks disconnects. No WAN or load qualification.
 
 ## Preview art
 

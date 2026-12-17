@@ -30,7 +30,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(client: &mut App) -> Option<Self> {
+    pub(crate) fn read(client: &mut App) -> Option<Self> {
         let view = ZoneView::read(client);
         let me = view.me()?;
         let owner = view.owner?;
@@ -111,13 +111,7 @@ pub fn join(app: &mut App, addr: SocketAddrV4) -> Result<(), String> {
                 "Joined {addr}, seed {}, slot {}, tick {}",
                 snapshot.region.seed, snapshot.owner.slot, snapshot.tick
             );
-            app.insert_resource(snapshot).insert_non_send(Connection {
-                client,
-                last_tick: Instant::now(),
-                sent: IDLE,
-                sent_tick: 0,
-                seq: 0,
-            });
+            attach(app, client, snapshot);
             return Ok(());
         }
         if start.elapsed() > TIMEOUT {
@@ -127,11 +121,24 @@ pub fn join(app: &mut App, addr: SocketAddrV4) -> Result<(), String> {
     }
 }
 
+pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
+    app.insert_resource(snapshot).insert_non_send(Connection {
+        client,
+        last_tick: Instant::now(),
+        sent: IDLE,
+        sent_tick: 0,
+        seq: 0,
+    });
+}
+
 pub fn register(app: &mut App) {
     // Flush arrivals and departures before VRMA queues bone initialization
     // in Update. A deferred despawn in the same schedule can invalidate it.
-    app.add_systems(PreUpdate, (receive.before(sample), sync_avatars).chain())
-        .add_systems(Update, send);
+    app.add_systems(PreUpdate, receive.before(sample))
+        .add_systems(
+            PreUpdate,
+            (send, present, sync_avatars).chain().after(sample),
+        );
 }
 
 fn receive(
@@ -142,14 +149,19 @@ fn receive(
 ) {
     link.client.update();
     if let Some(next) = Snapshot::read(&mut link.client)
-        && next.tick > snapshot.tick
+        && next.tick >= snapshot.tick
+        && (next.tick > snapshot.tick
+            || next.owner != snapshot.owner
+            || next.poses != snapshot.poses)
     {
         if let Some(rejected) = &next.owner.rejected
             && Some(rejected) != snapshot.owner.rejected.as_ref()
         {
             feedback.show(next.tick, &rejected.reason);
         }
-        link.last_tick = Instant::now();
+        if next.tick > snapshot.tick {
+            link.last_tick = Instant::now();
+        }
         *snapshot = next;
     }
     if link.last_tick.elapsed() > TIMEOUT {
@@ -162,6 +174,7 @@ fn send(
     mut link: NonSendMut<Connection>,
     snapshot: Res<Snapshot>,
     mut controls: ResMut<Controls>,
+    mut presentation: ResMut<Presentation>,
     valley: Res<Valley>,
     mut feedback: ResMut<Feedback>,
 ) {
@@ -210,9 +223,25 @@ fn send(
         }
     }
     if let Some(seq) = net::submit(&mut link.client, intent, ticks) {
+        presentation.prediction.submitted(seq, intent, ticks);
         link.sent = intent;
         link.sent_tick = snapshot.tick;
         link.seq = seq;
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct Presentation {
+    prediction: net::Prediction,
+    remote: net::RemotePoses,
+}
+
+impl Presentation {
+    pub fn new(prediction: net::Prediction) -> Self {
+        Self {
+            prediction,
+            remote: default(),
+        }
     }
 }
 
@@ -237,22 +266,39 @@ fn place(transform: &mut Transform, position: PositionMm) {
     transform.translation = feet;
 }
 
+pub(crate) fn present(
+    mut presentation: ResMut<Presentation>,
+    snapshot: Res<Snapshot>,
+    time: Res<Time>,
+    mut player: Single<&mut Transform, With<Player>>,
+) {
+    let at = presentation.prediction.frame(time.delta(), &snapshot.owner);
+    place(&mut player, at);
+    presentation.remote.frame(
+        time.delta(),
+        snapshot.tick,
+        Who::Actor(snapshot.owner.slot),
+        &snapshot.poses,
+    );
+}
+
 pub(crate) fn sync_avatars(
     mut commands: Commands,
     snapshot: Res<Snapshot>,
-    mut player: Single<&mut Transform, With<Player>>,
+    presentation: Res<Presentation>,
     mut others: Query<(Entity, &Who, &mut Transform), Without<Player>>,
     valley: Res<Valley>,
     cast: Res<Cast>,
-    wardrobe: Res<Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    (wardrobe, assets): (Res<Wardrobe>, Option<Res<AssetServer>>),
 ) {
-    place(&mut player, snapshot.me);
     let mut pending = snapshot.poses.clone();
     pending.remove(&Who::Actor(snapshot.owner.slot));
     for (entity, who, mut transform) in &mut others {
         if let Some(position) = pending.remove(who) {
-            place(&mut transform, position);
+            place(
+                &mut transform,
+                presentation.remote.sample(*who).unwrap_or(position),
+            );
         } else {
             commands.entity(entity).despawn();
         }

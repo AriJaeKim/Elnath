@@ -156,8 +156,7 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<paint::Paint>>,
     grass: garden::GrassAssets,
-    wardrobe: Res<avatar::Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    (wardrobe, assets): (Res<avatar::Wardrobe>, Option<Res<AssetServer>>),
     snapshot: Option<Res<online::Snapshot>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
 ) {
@@ -167,6 +166,11 @@ fn setup(
         .is_none()
         .then(|| elnath_sim::Simulation::new(&bundle, 1).expect("valid region spawn"));
     let mut region = bundle.region;
+    if let Some(snapshot) = snapshot.as_ref() {
+        let prediction = elnath_net::Prediction::new(&region, &snapshot.owner)
+            .expect("valid zone collision terrain");
+        commands.insert_resource(online::Presentation::new(prediction));
+    }
     let side = usize::from(region.side);
     let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
     for (dst, mm) in ground.data_mut().iter_mut().zip(&region.heights_mm) {

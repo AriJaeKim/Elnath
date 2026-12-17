@@ -42,10 +42,30 @@ pub(crate) fn validate_move(delta: [i16; 3], limit_mm: u32) -> Result<(), &'stat
 
 /// Capsule centres are quantized after every sweep. No physics cache enters a save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Body {
+pub struct Body {
     pub position: PositionMm,
     vertical_qmm: i32,
     grounded: bool,
+}
+
+/// Static collision queries for presentation of one local body. No world clock,
+/// other actors, tasks or journal.
+pub struct MovementTerrain(Terrain);
+
+impl MovementTerrain {
+    pub fn new(region: &Region) -> Result<Self, &'static str> {
+        Terrain::new(region).map(Self)
+    }
+
+    pub fn predict(&self, mut body: Body, delta: [i16; 3]) -> Body {
+        let movement = if validate_move(delta, crate::MM_PER_TICK).is_ok() {
+            delta
+        } else {
+            [0; 3]
+        };
+        self.0.walk(&mut body, movement);
+        body
+    }
 }
 
 pub(crate) struct Terrain {

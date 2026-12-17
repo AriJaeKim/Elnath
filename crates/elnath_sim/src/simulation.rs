@@ -442,6 +442,10 @@ impl Simulation {
     pub fn plaza(&self) -> PositionMm {
         self.plaza
     }
+    /// Atomic movement checkpoint for the owning client, including jump velocity.
+    pub fn actor_body(&self, slot: usize) -> Option<Body> {
+        self.state.actors.get(slot).copied()
+    }
     pub fn actor(&self, slot: usize) -> Option<PositionMm> {
         self.state.actors.get(slot).map(|b| b.position)
     }

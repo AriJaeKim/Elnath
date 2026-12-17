@@ -383,14 +383,77 @@ mod tests {
     }
 
     #[test]
+    fn connected_input_moves_the_avatar_before_the_server_steps() {
+        use crate::online::{Snapshot, attach};
+        use elnath_net as net;
+        let bundle = elnath_worldgen::generate(REGION).unwrap();
+        let mut server = net::server(
+            Simulation::new(&bundle, 1).unwrap(),
+            net::LOOPBACK_KEY,
+            None,
+        );
+        server
+            .world_mut()
+            .resource_mut::<net::ZoneServer>()
+            .set_region(REGION);
+        let mut client = net::client();
+        for instance in [&mut client, &mut server] {
+            instance.insert_resource(TimeUpdateStrategy::ManualDuration(net::TICK));
+            instance.finish();
+            instance.cleanup();
+        }
+        net::join_local(
+            &mut client,
+            &mut server,
+            net::Authentication::Manual {
+                server_addr: "127.0.0.1:5000".parse().unwrap(),
+                client_id: 1,
+                private_key: net::LOOPBACK_KEY,
+                protocol_id: net::PROTOCOL_ID,
+            },
+        )
+        .unwrap();
+        let snapshot = (0..600)
+            .find_map(|_| {
+                client.update();
+                server.update();
+                Snapshot::read(&mut client)
+            })
+            .expect("local seat");
+        let start = snapshot.me;
+        let mut app = scene();
+        attach(&mut app, client, snapshot);
+        app.add_plugins(RegionPlugin);
+        frame(&mut app, 0);
+        press(&mut app, KeyCode::Space);
+        frame(&mut app, 7);
+        let world = app.world_mut();
+        let feet = world
+            .query_filtered::<&Transform, With<Player>>()
+            .single(world)
+            .unwrap()
+            .translation;
+        let rise = feet.y - Motion::feet(start).y;
+        assert!(rise > 0. && rise < 0.075, "fractional jump {rise}");
+        assert_eq!(world.resource::<Snapshot>().me, start);
+        assert_eq!(
+            server.world().resource::<net::ZoneServer>().sim().actor(0),
+            Some(start)
+        );
+    }
+
+    #[test]
     fn network_scene_tracks_the_assigned_slot_and_removes_departed_peers() {
-        use crate::online::{Snapshot, sync_avatars};
+        use crate::online::{Snapshot, present, sync_avatars};
         use elnath_net::{OwnerState, Who};
         let mut app = scene();
         let region = elnath_core::RegionId { seed: 8, ..REGION };
-        let me = PositionMm([64000, 12000, 64000]);
+        let bundle = elnath_worldgen::generate(region).unwrap();
+        let body = Simulation::new(&bundle, 2).unwrap().actor_body(1).unwrap();
+        let me = body.position;
         let other = PositionMm([65000, 12000, 64000]);
         let owner = OwnerState {
+            body,
             slot: 1,
             region: Some(region),
             seq: 0,
@@ -411,7 +474,7 @@ mod tests {
             poses: [(Who::Actor(1), me), (Who::Actor(0), other)].into(),
         })
         .init_resource::<hud::Feedback>()
-        .add_systems(PreUpdate, sync_avatars)
+        .add_systems(PreUpdate, (present, sync_avatars).chain())
         .add_systems(Update, hud::refresh);
         frame(&mut app, 0);
         assert!(lines(&mut app).contains("Player 2   /   1 nearby"));
@@ -426,11 +489,16 @@ mod tests {
         let (entity, who, at) = peers.single(world).unwrap();
         assert_eq!(*who, Who::Actor(0));
         assert_eq!(at.translation, Motion::feet(other));
+        world.resource_mut::<Snapshot>().tick += 3;
         world
             .resource_mut::<Snapshot>()
             .poses
             .insert(Who::Actor(0), me);
         frame(&mut app, 16);
+        let halfway = app.world().get::<Transform>(entity).unwrap().translation;
+        assert_ne!(halfway, Motion::feet(me));
+        assert_ne!(halfway, Motion::feet(other));
+        frame(&mut app, 64);
         assert_eq!(
             app.world().get::<Transform>(entity).unwrap().translation,
             Motion::feet(me)

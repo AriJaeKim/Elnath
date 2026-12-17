@@ -55,6 +55,7 @@ struct InCell([i32; 2]);
 
 #[derive(Resource)]
 pub struct ZoneServer {
+    pub(crate) meter: crate::metrics::Meter,
     sim: Simulation,
     region: Option<RegionId>,
     seats: Vec<Seat>,
@@ -75,6 +76,10 @@ impl ZoneServer {
         self.region = Some(id);
     }
 
+    pub fn metrics(&self) -> crate::ServerMetrics {
+        self.meter
+            .snapshot(self.seats.iter().filter(|s| s.link.is_some()).count())
+    }
     pub fn sim(&self) -> &Simulation {
         &self.sim
     }
@@ -269,6 +274,7 @@ impl ZoneServer {
             let seat = &mut self.seats[slot];
             let state = OwnerState {
                 slot: slot as u16,
+                body: self.sim.actor_body(slot).unwrap(),
                 seq: seat.seq,
                 remaining: seat.hold.map_or(0, |hold| hold.ticks),
                 region: self.region,
@@ -341,9 +347,13 @@ fn links(world: &mut World) {
 fn tick(world: &mut World) {
     world.resource_scope(|world, mut zone: Mut<ZoneServer>| {
         if !zone.paused && zone.fault.is_none() {
+            let start = std::time::Instant::now();
             zone.step();
+            zone.publish(world);
+            zone.meter.record(start.elapsed());
+        } else {
+            zone.publish(world);
         }
-        zone.publish(world);
     });
 }
 
@@ -382,6 +392,7 @@ pub fn server(sim: Simulation, key: Key, listen: Option<SocketAddr>) -> App {
         .map(|_| Seat::default())
         .collect();
     let mut zone = ZoneServer {
+        meter: Default::default(),
         sim,
         region: None,
         seats,
@@ -401,6 +412,7 @@ pub fn server(sim: Simulation, key: Key, listen: Option<SocketAddr>) -> App {
         zone.residents.push(body);
     }
     zone.publish(world);
+    crate::metrics::register(&mut app);
     app.insert_resource(zone)
         .add_systems(Update, links)
         .add_systems(FixedUpdate, tick);
