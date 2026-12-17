@@ -92,7 +92,7 @@ graph TD
 | `crates/elnath_client/src/qa.rs` | elnath_client | lib | 253 | 9 | 2 |
 | `crates/elnath_client/src/scenery.rs` | elnath_client | lib | 436 | 6 | 2 |
 | `crates/elnath_client/src/secondary.rs` | elnath_client | lib | 292 | 10 | 3 |
-| `crates/elnath_client/src/silk.rs` | elnath_client | lib | 264 | 7 | 1 |
+| `crates/elnath_client/src/silk.rs` | elnath_client | lib | 270 | 7 | 1 |
 | `crates/elnath_client/src/smoke.rs` | elnath_client | lib | 500 | 7 | 2 |
 | `crates/elnath_client/src/sound.rs` | elnath_client | lib | 318 | 8 | 3 |
 | `crates/elnath_client/src/viseme.rs` | elnath_client | lib | 179 | 4 | 2 |
