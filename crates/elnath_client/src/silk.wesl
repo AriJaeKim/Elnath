@@ -91,23 +91,44 @@ fn vertex(input: Vertex) -> Surface {
     return Surface(clip, p, n, v.uv, normalize(pose[0].xyz), normalize(pose[1].xyz));
 }
 
-fn face_light(uv: vec2<f32>, light: vec3<f32>) -> f32 {
+// Return diffuse coverage and a separate thin scattering band. Fill and
+// fringe occlusion should never tint an entire shadow with the edge color.
+fn face_light(uv: vec2<f32>, light: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     let masks = textureSample(sweep, field_sampler, uv).rg;
     let field = mix(masks.r, masks.g, smoothstep(-0.06, 0.06, light.x));
     // Project onto the head plane, fading to overhead fill at the pole.
     let horizontal = length(light.xz);
     let facing = light.z / max(horizontal, 0.001);
-    // Soften the chin as it rolls away from the sun. Keep a narrow
-    // penumbra under the painted fringe, even at grazing angles.
+    // Keep the painted split on the cheeks. Let the actual bridge,
+    // brow and lip normals cut into it, including under overhead light.
     let jaw = smoothstep(0.70, 0.94, uv.y);
-    let d = field - 0.47 + facing * 0.64 - jaw * 0.085 * saturate(light.y);
-    let edge = max(0.023 + 0.036 * jaw, 0.85 * fwidth(d));
+    let longitude = abs(uv.x-0.5);
+    let portrait = (1.0 - smoothstep(0.10, 0.17, longitude))
+        * smoothstep(0.38, 0.48, uv.y) * (1.0 - smoothstep(0.83, 0.88, uv.y));
+    // Keep overhead light from outlining every change of slope on the jaw.
+    let nose = (1.0 - smoothstep(0.012, 0.028, longitude))
+        * smoothstep(0.54, 0.63, uv.y) * (1.0 - smoothstep(0.74, 0.77, uv.y));
+    let relief = max(nose, 0.38 * (1.0 - smoothstep(0.64, 0.81, uv.y)));
+    let plane = dot(normal, light);
+    let turn = plane - light.z;
+    let d = field - 0.47 + facing * 0.64 - jaw * 0.065 * saturate(light.y)
+        + portrait * relief * clamp(0.19 * turn, -0.14, 0.14);
+    let edge = max(0.012 + 0.017 * jaw, 0.60 * fwidth(d));
     let ramp = smoothstep(-edge, edge, d);
-    let bounce = 0.12 + 0.20 * jaw;
+    let bounce = 0.10 + 0.18 * jaw;
     let cheek = mix(bounce, 1.0, ramp);
     let fringe = 1.0 - smoothstep(0.42, 0.55, uv.y);
-    return mix(smoothstep(-0.4, 0.4, light.y), cheek, smoothstep(0.0, 0.25, horizontal))
-        * (1.0 - 0.22 * fringe * saturate(light.y));
+    let side = smoothstep(0.0, 0.25, horizontal);
+    let sweep_key = mix(smoothstep(-0.4, 0.4, light.y), cheek, side);
+    let aa = max(0.075, 0.55 * fwidth(plane));
+    let shadow = 1.0 - smoothstep(0.08-aa, 0.08+aa, plane);
+    let underside = smoothstep(0.36, 0.72, -normal.y);
+    let cut = max(0.42 * relief * shadow, (0.16 + 0.70 * nose) * underside * saturate(light.y + 0.4));
+    let ridge = nose * smoothstep(0.32, 0.74, plane) * smoothstep(0.0, 0.35, normal.y);
+    let key = sweep_key * (1.0 - 0.22 * fringe * saturate(light.y)) * (1.0 - portrait * cut)
+        + 0.22 * ridge;
+    let band = 1.0 - smoothstep(0.0, edge + 0.042, abs(d));
+    return vec2<f32>(key, portrait * max(side * band, relief * shadow * (1.0-shadow) * 2.0));
 }
 
 fn hair_ring(n: vec3<f32>, up: vec3<f32>, half_vector: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
@@ -171,15 +192,17 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     var accent = vec3<f32>(0.0);
     var shade = vec3<f32>(0.54, 0.48, 0.75);
     if silk.kind == FACE {
-        key = face_light(uv, local * sun);
-        shade = silk.shade.rgb;
-        base = portrait(base, uv) * vec3<f32>(1.02, 1.04, 1.10);
-        accent = vec3<f32>(0.13, 0.027, 0.013) * (4.0 * key * (1.0-key));
+        let face = face_light(uv, local * sun, local * n);
+        key = face.x;
+        shade = silk.shade.rgb * vec3<f32>(0.96, 0.91, 1.04);
+        base = portrait(base, uv) * vec3<f32>(1.12, 1.04, 1.06);
+        accent = base * vec3<f32>(0.16, 0.036, 0.012) * face.y;
     } else if silk.kind == SKIN {
         shade = silk.shade.rgb;
     } else if silk.kind == SCLERA {
         key = 1.0;
-        base *= mix(vec3<f32>(1.08, 1.19, 1.46), vec3<f32>(0.69, 0.67, 0.92), smoothstep(0.68, 0.75, uv.y));
+        // Both eye sheets start at the upper lid (v = 0).
+        base *= mix(vec3<f32>(0.57, 0.54, 0.82), vec3<f32>(1.08, 1.19, 1.46), smoothstep(0.18, 0.34, uv.y));
     } else if silk.kind == LEATHER {
         let sheen = smoothstep(0.84, 0.9, dot(n, halfway));
         accent = vec3<f32>(0.075, 0.06, 0.115) * sheen;
@@ -198,7 +221,7 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
         let soft = clamp(fwidth(spot) * 0.5, 0.012, 0.09);
         let reflection = 1.0 - smoothstep(0.087-soft, 0.087+soft, spot);
         let caustic = smoothstep(0.52, 0.81, uv.y) * (1.0 - smoothstep(0.37, 0.45, length(uv-0.5)));
-        base *= mix(vec3<f32>(0.65, 0.61, 0.88), vec3<f32>(1.15, 1.29, 1.36), smoothstep(0.26, 0.69, uv.y));
+        base *= mix(vec3<f32>(0.53, 0.50, 0.78), vec3<f32>(1.15, 1.29, 1.36), smoothstep(0.21, 0.59, uv.y));
         accent = 4.0 * silk.highlight.rgb * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic;
         key = 1.0;
     }
@@ -209,7 +232,8 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     let strength = select(0.80, 0.12, silk.kind == FACE || silk.kind == IRIS || silk.kind == LASH);
     let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
     let color = base * mix(shade, vec3<f32>(1.25, 1.17, 1.13), key);
-    let wash = mix(vec3<f32>(1.0), tint, 0.62);
+    let portrait = silk.kind == FACE || silk.kind == IRIS || silk.kind == SCLERA;
+    let wash = mix(vec3<f32>(1.0), tint, select(0.62, 0.46, portrait));
     let specular = accent * mix(wash, vec3<f32>(1.0), select(0.0, 0.86, silk.kind == IRIS));
     return vec4<f32>(color * wash + lantern(in.clip.xy, in.point, n) * (0.12 + color) + specular + rim * edge * strength, 1.0);
 }
