@@ -58,6 +58,8 @@ pub enum RegionIntent {
     Craft(ItemKind),
     /// Give the item in this inventory slot to a resident within reach.
     Gift(NpcId, usize),
+    /// Consume a dose from this inventory slot once.
+    UseItem(usize),
 }
 
 impl TryFrom<Intent> for RegionIntent {
@@ -460,7 +462,20 @@ impl Simulation {
     pub fn slot(&self, id: NpcId) -> Option<usize> {
         self.slots.get(&id).copied()
     }
-    /// What this actor carries.
+    /// Remaining accelerated tasks for this actor.
+    pub fn boosts(&self, slot: usize) -> Option<crate::Boosts> {
+        self.state.crafters.get(slot).map(Crafter::boosts)
+    }
+
+    pub fn commission(&self, slot: usize) -> Option<crate::Commission> {
+        let r = self.state.residents.get(slot)?;
+        r.routine.commission(
+            r.profile.background,
+            self.state.clock.day,
+            self.local_event(),
+        )
+    }
+
     pub fn inventory(&self, slot: usize) -> Option<&Inventory> {
         self.state.crafters.get(slot).map(Crafter::inventory)
     }
@@ -765,6 +780,7 @@ impl Simulation {
                     return Err("Missing materials");
                 }
             }
+            UseItem(slot) => crafter.check_use(slot)?,
             Gift(id, slot) => {
                 self.reach(actor, id)?;
                 if slot >= crafter.inventory().items().len() {
@@ -828,11 +844,23 @@ impl Simulation {
                     );
                     [0; 3]
                 }
+                Some(UseItem(slot)) => {
+                    crafter.consume(slot);
+                    [0; 3]
+                }
                 Some(Gift(id, slot)) => {
                     if let Some(item) = crafter.give(slot) {
-                        let routine = &mut residents[self.slots[&id]].routine;
+                        let resident = &mut residents[self.slots[&id]];
+                        let routine = &mut resident.routine;
                         let local = events.active();
+                        // Slot order breaks ties. A second delivery is still a gift.
+                        let order =
+                            routine.commission(resident.profile.background, clock.day, local);
                         routine.receive(i, item, *tick, clock, local);
+                        if order.is_some_and(|request| request.accepts(item)) {
+                            routine.fill(i, item, clock);
+                            crafter.commission_xp(item.kind);
+                        }
                         if local == Some(LocalEvent::SupplyShortage) {
                             events.relieve(SHORTAGE_GIFT_RELIEF);
                         }
@@ -1105,6 +1133,20 @@ mod tests {
         let bundle = bundle();
         let invalid = Err("Invalid checkpoint population");
         assert_eq!(resealed(&bundle, |s| s["crafters"] = json!([])), invalid);
+        assert_eq!(
+            resealed(&bundle, |s| s["crafters"][0]["boosts"] =
+                json!({"gathers":4,"crafts":0})),
+            invalid
+        );
+        assert_eq!(
+            resealed(&bundle, |s| s["crafters"][0]["streak"] = json!(["Pot", 5])),
+            invalid
+        );
+        assert_eq!(
+            resealed(&bundle, |s| s["residents"][0]["routine"]["filled_day"] =
+                json!(1)),
+            invalid
+        );
         // Progress without a task, and a task already past its last tick.
         assert_eq!(
             resealed(&bundle, |s| s["crafters"][0]["progress"] = json!(1)),

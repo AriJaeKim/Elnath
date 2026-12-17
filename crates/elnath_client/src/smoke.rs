@@ -57,8 +57,20 @@ struct Capture {
     started: Instant,
 }
 
+type Actors<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Has<crate::Player>,
+        Option<&'static elnath_net::Who>,
+        &'static Children,
+    ),
+    Or<(With<crate::Player>, With<elnath_net::Who>)>,
+>;
+
 #[derive(bevy::ecs::system::SystemParam)]
 struct AvatarStatus<'w, 's> {
+    actors: Actors<'w, 's>,
     waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
     models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
     springs: Query<'w, 's, (), With<SpringRoot>>,
@@ -76,10 +88,6 @@ fn capture(
     avatars: AvatarStatus,
     journal: Option<Res<crate::RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
-    actors: Query<
-        (Has<crate::Player>, Option<&elnath_net::Who>, &Children),
-        Or<(With<crate::Player>, With<elnath_net::Who>)>,
-    >,
     mut frames: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -89,6 +97,7 @@ fn capture(
         return;
     }
     let AvatarStatus {
+        actors,
         waiting,
         models,
         springs,

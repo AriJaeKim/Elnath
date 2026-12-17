@@ -156,8 +156,7 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<paint::Paint>>,
     grass: garden::GrassAssets,
-    wardrobe: Res<avatar::Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    (wardrobe, assets): (Res<avatar::Wardrobe>, Option<Res<AssetServer>>),
     snapshot: Option<Res<online::Snapshot>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
 ) {

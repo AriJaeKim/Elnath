@@ -1,5 +1,5 @@
 //! What one actor carries, has practised and is in the middle of making.
-use crate::{Inventory, Item, ItemKind, PositionMm, Skill, Skills, TICKS_PER_SECOND};
+use crate::{Inventory, Item, ItemKind, MAX_STREAK, PositionMm, Skill, Skills, TICKS_PER_SECOND};
 use serde::{Deserialize, Serialize};
 
 /// Uninterrupted ticks to gather one raw material: one second.
@@ -15,6 +15,30 @@ pub enum Task {
     Craft(ItemKind),
 }
 
+/// Each dose speeds up three completed tasks. Interruptions spend no charge.
+const DOSE: u8 = 3;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Boosts {
+    pub gathers: u8,
+    pub crafts: u8,
+}
+
+impl Boosts {
+    fn empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn charges(&mut self, kind: ItemKind) -> Option<&mut u8> {
+        match kind {
+            ItemKind::HerbalTonic => Some(&mut self.gathers),
+            ItemKind::WayfarerRation => Some(&mut self.crafts),
+            _ => None,
+        }
+    }
+}
+
 /// Any other intent, or none, abandons the task and its progress.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +47,10 @@ pub struct Crafter {
     skills: Skills,
     task: Option<Task>,
     progress: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    streak: Option<(ItemKind, u8)>,
+    #[serde(default, skip_serializing_if = "Boosts::empty")]
+    boosts: Boosts,
 }
 
 impl Crafter {
@@ -37,13 +65,49 @@ impl Crafter {
         self.task.map(|task| (task, self.progress))
     }
 
+    pub fn boosts(&self) -> Boosts {
+        self.boosts
+    }
+
+    pub(crate) fn check_use(&self, slot: usize) -> Result<(), &'static str> {
+        let item = self
+            .inventory
+            .items()
+            .get(slot)
+            .ok_or("No item in that slot")?;
+        match self.boosts().charges(item.kind) {
+            None => Err("Not a consumable"),
+            Some(0) => Ok(()),
+            Some(_) => Err("Finish the active dose first"),
+        }
+    }
+
+    pub(crate) fn consume(&mut self, slot: usize) {
+        let item = self.inventory.take(slot).expect("validated slot");
+        *self
+            .boosts
+            .charges(item.kind)
+            .expect("validated consumable") = DOSE;
+    }
+
+    pub(crate) fn commission_xp(&mut self, kind: ItemKind) {
+        self.skills
+            .practise(kind.recipe().expect("commission recipe").skill);
+    }
+
     /// Ticks this actor needs for `task` from start to finish.
     pub fn duration(&self, task: Task) -> u16 {
         match task {
             Task::Gather => {
                 let fitness = u16::from(self.skills.level(Skill::Athletics));
-                GATHER_TICKS - GATHER_TICKS_PER_ATHLETICS_LEVEL * fitness
+                let ticks = GATHER_TICKS - GATHER_TICKS_PER_ATHLETICS_LEVEL * fitness;
+                if self.boosts.gathers > 0 {
+                    ticks / 2
+                } else {
+                    ticks
+                }
             }
+            Task::Craft(_) if self.boosts.crafts > 0 => CRAFT_TICKS / 2,
             Task::Craft(_) => CRAFT_TICKS,
         }
     }
@@ -69,6 +133,7 @@ impl Crafter {
         match task {
             Task::Gather => {
                 if self.inventory.add(Item::raw(ground)).is_ok() {
+                    self.boosts.gathers = self.boosts.gathers.saturating_sub(1);
                     self.skills.practise(Skill::Foraging);
                 }
             }
@@ -76,7 +141,18 @@ impl Crafter {
                 let Some(recipe) = kind.recipe() else { return };
                 // The item is stamped with the level it was made at.
                 let level = self.skills.level(recipe.skill);
-                if self.inventory.craft(kind, maker_id, tick, level).is_ok() {
+                // The crafter belongs to one actor even across atlas crossings.
+                let streak = match self.streak {
+                    Some((last, n)) if last == kind => (n + 1).min(MAX_STREAK),
+                    _ => 1,
+                };
+                if self
+                    .inventory
+                    .craft_in_streak(kind, maker_id, tick, level, streak)
+                    .is_ok()
+                {
+                    self.streak = Some((kind, streak));
+                    self.boosts.crafts = self.boosts.crafts.saturating_sub(1);
                     self.skills.practise(recipe.skill);
                 }
             }
@@ -94,6 +170,14 @@ impl Crafter {
     pub(crate) fn valid(&self, actors: usize, tick: u64) -> bool {
         self.inventory.valid(actors, tick)
             && self.skills.valid()
+            && self.boosts.gathers <= DOSE
+            && self.boosts.crafts <= DOSE
+            && self.streak.is_none_or(|(kind, n)| {
+                (1..=MAX_STREAK).contains(&n)
+                    && kind
+                        .recipe()
+                        .is_some_and(|recipe| self.skills.xp(recipe.skill) >= u32::from(n))
+            })
             && match self.task {
                 None => self.progress == 0,
                 Some(task) => (1..self.duration(task)).contains(&self.progress),
@@ -151,6 +235,40 @@ mod tests {
         assert_eq!(crafter.skills().level(Skill::Athletics), 1);
         assert_eq!(crafter.duration(Task::Gather), 54);
         assert_eq!(crafter.duration(Task::Craft(ItemKind::Pot)), 120);
+    }
+
+    #[test]
+    fn maker_streak_awards_tiers_and_switching_recipes_resets_it() {
+        use crate::{ItemKind::*, QualityTier::*};
+        let mut maker = Crafter::default();
+        let make = |maker: &mut Crafter, kind: ItemKind, tick| {
+            for raw in kind.recipe().unwrap().inputs {
+                maker.inventory.add(Item::raw(raw)).unwrap();
+            }
+            for _ in 0..CRAFT_TICKS {
+                maker.work(Task::Craft(kind), 1, tick, kind);
+            }
+            let item = maker.give(0).unwrap();
+            assert!(item.valid(2, tick));
+            let stamp = item.provenance.unwrap();
+            assert_eq!(stamp.maker_id, 1);
+            stamp
+        };
+        for n in 0..21 {
+            let stamp = make(&mut maker, Blade, n * 120);
+            assert_eq!(
+                stamp.tier(),
+                match n {
+                    0..=8 => Standard,
+                    9..=19 => Masterwork,
+                    _ => Legendary,
+                }
+            );
+        }
+        assert_eq!(make(&mut maker, Pot, 2600).streak, 1);
+        assert_eq!(make(&mut maker, Blade, 2800).tier(), Standard);
+        assert_eq!(make(&mut maker, Blade, 3000).streak, 2);
+        assert_eq!(make(&mut maker, Blade, 3200).tier(), Masterwork);
     }
 
     #[test]

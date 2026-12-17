@@ -273,6 +273,10 @@ impl ZoneServer {
                 remaining: seat.hold.map_or(0, |hold| hold.ticks),
                 region: self.region,
                 skills: *self.sim.skills(slot).unwrap(),
+                boosts: self.sim.boosts(slot).unwrap(),
+                commissions: (0..self.sim.residents().len())
+                    .map(|i| self.sim.commission(i))
+                    .collect(),
                 material: self.sim.material(at),
                 work_ticks: [Task::Gather, Task::Craft(ItemKind::Pot)]
                     .map(|task| self.sim.task_ticks(slot, task).unwrap()),

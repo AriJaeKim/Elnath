@@ -108,8 +108,7 @@ struct Part {
 
 fn dress(
     mut commands: Commands,
-    parents: Query<&ChildOf>,
-    roots: Query<&ChildOf, With<Aster>>,
+    (parents, roots): (Query<&ChildOf>, Query<&ChildOf, With<Aster>>),
     residents: Query<&crate::Resident>,
     valley: Res<crate::Valley>,
     parts: Query<Part, Added<GltfMaterialName>>,

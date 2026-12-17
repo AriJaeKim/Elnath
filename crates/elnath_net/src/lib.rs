@@ -21,7 +21,7 @@ pub use lightyear::prelude::{Authentication, PeerId};
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
 /// Netcode rejects peers built against another wire format.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0002;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0003;
 /// Public fixture for local development only. Never use for public servers.
 pub const LOOPBACK_KEY: Key = [0; 32];
 /// Side of one area-of-interest cell.
@@ -94,6 +94,9 @@ pub struct OwnerState {
     pub region: Option<RegionId>,
     pub inventory: Inventory,
     pub skills: Skills,
+    pub boosts: elnath_sim::Boosts,
+    /// Public orders in resident slot order. None once filled today.
+    pub commissions: Vec<Option<elnath_sim::Commission>>,
     pub material: ItemKind,
     /// Gather and craft durations in server ticks.
     pub work_ticks: [u16; 2],
