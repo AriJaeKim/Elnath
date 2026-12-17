@@ -134,12 +134,13 @@ fn tree(evergreen: bool) -> (Mesh, Mesh) {
                 let tint = Color::srgb_u8(r, g, b).to_linear().to_f32_array();
                 for [u, v] in [[0., 0.], [0., 1.], [1., 1.], [0., 0.], [1., 1.], [1., 0.]] {
                     let q = right * (2. * u - 1.) + up * (0.74 - 1.48 * v);
-                    crown
-                        .positions
-                        .push((center + (q + out * 0.21) * radius).to_array());
-                    crown
-                        .normals
-                        .push((out * 0.53 + Vec3::Y + q * 0.76).normalize().to_array());
+                    let point = center + (q + out * 0.21) * radius;
+                    // Transfer the gradient of a flattened ellipsoid at the bough
+                    // tip. All intersecting sprays sample the same light volume.
+                    let gradient = (point - tip) * Vec3::new(1., 1.6, 1.);
+                    let normal = (gradient + Vec3::Y * 0.94 + along * 0.22).normalize();
+                    crown.positions.push(point.to_array());
+                    crown.normals.push(normal.to_array());
                     crown.colors.push(tint);
                     uvs.push([u, v]);
                 }
@@ -244,6 +245,78 @@ pub fn pool(radius: f32) -> Mesh {
     pool.finish()
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct GrassAssets<'w> {
+    styles: ResMut<'w, Assets<bevy_grass::GrassStyle>>,
+    images: ResMut<'w, Assets<Image>>,
+}
+
+impl GrassAssets<'_> {
+    pub fn plant(mut self, commands: &mut Commands, valley: &Valley, region: &Region) {
+        use bevy_grass::{GrassField, GrassFieldOverrides, GrassStyle};
+        const CELL_M: f32 = 0.5;
+        let span = (region.side - 1) as f32 * valley.ground.scale();
+        let center = Vec2::splat(span * 0.5);
+        // Field samplers receive offsets from the center. Region samples
+        // start at the corner, exactly like the rendered height map.
+        let mut style = GrassStyle::CEL_FIELD;
+        style.blade.width = 0.047;
+        style.density = 39.;
+        let field = GrassField::new(Vec2::splat(span), style, &mut self.styles)
+            .with_ground_from_fn(&mut self.images, CELL_M, |p| valley.point(p + center).y)
+            .with_density_from_fn(&mut self.images, CELL_M, |p| {
+                density(valley, region, p + center)
+            });
+        commands.spawn((
+            field,
+            Transform::from_xyz(center.x, 0., center.y),
+            GrassFieldOverrides {
+                height_scale: 0.52,
+                wind_scale: 0.85,
+                ..default()
+            },
+        ));
+    }
+}
+
+fn paved(region: &Region, xz: Vec2, margin_m: f32) -> bool {
+    region
+        .settlement
+        .roads
+        .iter()
+        .chain(&region.settlement.plaza)
+        .any(|p| {
+            let delta = (xz - Vec3::from_array(p.centre.metres()).xz()).abs();
+            delta
+                .cmple(Vec2::from_array(
+                    p.size_xz_mm.map(|mm| mm as f32 / 2000. + margin_m),
+                ))
+                .all()
+        })
+}
+
+fn density(valley: &Valley, region: &Region, xz: Vec2) -> f32 {
+    if paved(region, xz, 0.48) || !valley.clear(xz) {
+        return 0.;
+    }
+    let cell = (xz / valley.ground.scale()).floor().as_uvec2();
+    let side = usize::from(region.side);
+    let i = cell.y as usize * side + cell.x as usize;
+    let corners = [i, i + 1, i + side, i + side + 1];
+    if corners.iter().any(|&k| region.water_mm[k].is_some()) {
+        return 0.;
+    }
+    let meadow = (xz - Vec3::from_array(region.settlement.centre.metres()).xz())
+        .abs()
+        .max_element();
+    let weight = corners
+        .map(|k| region.biome_weights[k][0] as f32)
+        .iter()
+        .sum::<f32>()
+        / (4. * 255.);
+    weight.max(((25. - meadow) / 5.).clamp(0., 1.) * 0.8)
+}
+
 pub fn plant(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -332,21 +405,7 @@ pub fn plant(
                 let offset =
                     along * (i as f32 - w.max(d) * 0.5) + across * sign * (w.min(d) * 0.5 + 0.73);
                 let xz = Vec3::from_array(road.centre.metres()).xz() + offset;
-                if !valley.clear(xz)
-                    || region
-                        .settlement
-                        .roads
-                        .iter()
-                        .chain(&region.settlement.plaza)
-                        .any(|p| {
-                            let delta = (xz - Vec3::from_array(p.centre.metres()).xz()).abs();
-                            delta
-                                .cmple(Vec2::from_array(
-                                    p.size_xz_mm.map(|mm| mm as f32 / 2000. + 0.6),
-                                ))
-                                .all()
-                        })
-                {
+                if !valley.clear(xz) || paved(region, xz, 0.6) {
                     continue;
                 }
                 let at = valley.point(xz);
@@ -398,6 +457,43 @@ mod tests {
             assert!(normals.iter().all(|&n| Vec3::from_array(n).is_normalized()));
             assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap().len(), count);
         }
+    }
+
+    #[test]
+    fn grass_avoids_paving_houses_and_wet_corners() {
+        let mut region = elnath_worldgen::generate(crate::REGION).unwrap().region;
+        let side = usize::from(region.side);
+        let valley = Valley {
+            houses: region.settlement.buildings.clone(),
+            ground: bevy_symbios_ground::HeightMap::new(
+                side,
+                side,
+                region.spacing_mm as f32 / 1000.,
+            ),
+        };
+        region.biome_weights.fill([255, 0, 0, 0]);
+        region.water_mm.fill(None);
+        for p in region
+            .settlement
+            .roads
+            .iter()
+            .chain(&region.settlement.plaza)
+        {
+            assert_eq!(
+                density(&valley, &region, Vec3::from_array(p.centre.metres()).xz()),
+                0.
+            );
+        }
+        for house in &valley.houses {
+            assert_eq!(
+                density(&valley, &region, Vec3::from_array(house.base.metres()).xz()),
+                0.
+            );
+        }
+        let verge = Vec2::splat(0.25);
+        assert_eq!(density(&valley, &region, verge), 1.);
+        region.water_mm[side + 1] = Some(7000);
+        assert_eq!(density(&valley, &region, verge), 0.);
     }
 
     #[test]

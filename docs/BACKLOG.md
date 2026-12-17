@@ -45,7 +45,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**
   - [x] Render the [original MIT avatar](../assets/avatars/README.md) and idle clip in the region preview using the built-in MToon outline pass, spring bones and look-at in `bevy_vrm1`. Hidden Vulkan smoke covers initialization and playback. Human motion review remains open.
   - [x] Shade the Region v2 preview with stepped sunlight, tinted shadows, rim accents, haze, layered mountain skies and animated water. Share procedural canopy and meadow meshes. The hidden capture covers the plaza. Interactive camera and coastal review remain open.
-  - [x] Paint the village, water, leaf cards and traveler. Display nearby profiles and the shared clock on angled HUD plates. Hidden Vulkan capture covers the plaza. Directional facial tuning, distance-scaled outlines and human motion review remain open.
+  - [x] Paint the village, water, leaf cards and traveler. Display nearby profiles and the shared clock on angled HUD plates. Hidden Vulkan capture covers the plaza. Human motion review remains open.
+  - [x] Fit the courier rig, shade it with a head-local face sweep, eye reflections, strand highlights and distance-scaled outlines. Render wind grass and HDR bloom in the region. Hidden Vulkan capture checks materials and blade counts. Human review of movement, grass contact and silhouettes in varied weather remains open.
   - Validate exported props with Khronos `glTF-Validator`.
 - [ ] **Flesh, muscle and cloth deformation ([NeDO](https://github.com/zhojyu/nedo))**
   - After the first skinned rig, compare ordinary skinning with soft-tissue contact at the palm and forearm during crate pickup, carrying and release. Test sleeve contact separately.
@@ -95,6 +96,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - **Gray-box-first discipline** — Build and verify mechanics on gray-boxes before swapping in 3D assets; perfect one vertical-slice zone before scaling procedural generation.
 
 ### 3D Assets, Characters & Rendering
+- [Anime Style](https://www.skills-hub.ai/skills/blender-skills-anime-style), [Lida eye modeling](https://github.com/Lida-V/3DCharaMakeSkills-Lida/blob/main/skills/lida-avatar-workflow/references/en/eye-modeling.md) and [Pro 3D Animator](https://github.com/matinsizen/ai-3d-animator-skill) informed the value bands, separate lids and irises, eased idle loop and multi-angle checks. No upstream assets or scripts are bundled.
+- [Human Motion Foundry](https://github.com/GorgeEngine/HumanMotionFoundry) is a research reference for motion matching and foot contacts. [Kimodo for Windows](https://github.com/TheLocalLab/kimodo.cpp-windows) exports motion, with separate checkpoint and text model terms. Neither supplies the traveler mesh or runs in the client.
 - `Sandflow-ai/sand3d` (Apache-2.0) — Procedural foliage/props 3D-as-code reference *(keep Dust 9B weights strictly offline R&D-only due to `CC-BY-NC-4.0`)*.
 - `azakhary/humanoit` (MIT) — Reference for character sculpting, NeDO cloth/soft-tissue sim, voice-to-face, and MCP authoring.
 - `EL4CTEO/blender-skills` (MIT) — Offline artist QA scripts (cel bands/inverted hulls, joint stress poses, ARKit/viseme/gaze shapekeys).

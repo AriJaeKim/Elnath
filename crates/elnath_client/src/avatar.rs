@@ -79,6 +79,9 @@ impl Wardrobe {
             LookAt::Target(target),
             Waiting,
         ));
+        if slot.is_some() || self.traveler.is_none() {
+            root.insert(crate::silk::Aster);
+        }
         if let Some(clip) = &model.clip {
             let owner = root.id();
             root.with_children(|p| {
@@ -99,48 +102,5 @@ impl Wardrobe {
                 commands.entity(event.event_target()).remove::<Waiting>();
             });
         }
-    }
-}
-
-// Only recolor the public fixture on generated residents. The player's private
-// materials and the cached source assets are never mutated.
-pub fn resident_colors(
-    parents: Query<&ChildOf>,
-    residents: Query<&crate::Resident>,
-    journal: Res<crate::RegionJournal>,
-    mut parts: Query<
-        (
-            Entity,
-            &bevy::gltf::GltfMaterialName,
-            &mut MeshMaterial3d<MToonMaterial>,
-        ),
-        Added<bevy::gltf::GltfMaterialName>,
-    >,
-    mut materials: ResMut<Assets<MToonMaterial>>,
-) {
-    for (entity, name, mut handle) in &mut parts {
-        let Some(resident) = parents
-            .iter_ancestors(entity)
-            .find_map(|e| residents.get(e).ok())
-        else {
-            continue;
-        };
-        let palette = match name.0.as_str() {
-            "teal" => [0xb33f58u32, 0x405cba, 0x9d4ca0, 0x487548],
-            "hair" => [0x542846, 0x903639, 0x303558, 0x8b542d],
-            "lilac" => [0x904967, 0xd16848, 0x646996, 0xdd9452],
-            _ => continue,
-        };
-        let Some(mut material) = materials.get(&handle.0).cloned() else {
-            continue;
-        };
-        let [_, r, g, b] = palette
-            [usize::from(journal.sim.residents()[resident.slot].profile.home.slot) % 4]
-            .to_be_bytes();
-        material.base_color = Color::srgb_u8(r, g, b);
-        let color = material.base_color.to_linear();
-        material.shade.color =
-            LinearRgba::rgb(color.red * 0.52, color.green * 0.42, color.blue * 0.65);
-        handle.0 = materials.add(material);
     }
 }

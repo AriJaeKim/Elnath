@@ -198,6 +198,7 @@ mod tests {
             .init_resource::<avatar::Wardrobe>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<bevy_grass::GrassStyle>>()
             .init_resource::<Assets<paint::Paint>>()
             .init_resource::<Assets<bevy_vrm1::prelude::MToonMaterial>>()
             .add_systems(Startup, (setup, hud::spawn));
@@ -233,6 +234,30 @@ mod tests {
             .map(|t| t.0.as_str())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn meadow_and_hdr_follow_the_playable_scene() {
+        use bevy::{
+            camera::Hdr, core_pipeline::tonemapping::Tonemapping, post_process::bloom::Bloom,
+        };
+        use bevy_grass::{GrassField, GrassInteractor};
+        let mut app = client();
+        let world = app.world_mut();
+        let field = world.query::<&GrassField>().single(world).unwrap();
+        assert!(field.density_map.is_some());
+        assert_eq!(field.size, Vec2::splat(128.));
+        let actor = world
+            .query_filtered::<&GrassInteractor, With<Player>>()
+            .single(world)
+            .unwrap();
+        assert!(actor.radius > 0. && actor.max_height.is_some());
+        let (bloom, tone) = world
+            .query_filtered::<(&Bloom, &Tonemapping), (With<Hdr>, With<Chase>)>()
+            .single(world)
+            .unwrap();
+        assert!(bloom.intensity > 0. && bloom.intensity < Bloom::NATURAL.intensity);
+        assert_eq!(*tone, Tonemapping::TonyMcMapface);
     }
 
     #[test]

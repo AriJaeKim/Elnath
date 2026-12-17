@@ -6,9 +6,13 @@ mod hud;
 mod live;
 mod paint;
 mod scenery;
+mod silk;
 mod smoke;
 
-use bevy::{prelude::*, render::RenderPlugin, winit::WinitSettings};
+use bevy::{
+    core_pipeline::tonemapping::Tonemapping, post_process::bloom::Bloom, prelude::*,
+    render::RenderPlugin, winit::WinitSettings,
+};
 use bevy_symbios_ground::HeightMap;
 use bevy_vrm1::prelude::{VrmPlugin, VrmaPlugin};
 use elnath_core::{Building, RegionId};
@@ -72,17 +76,24 @@ fn main() -> AppExit {
                 synchronous_pipeline_compilation: output.is_some(),
                 ..default()
             }),
+        bevy_grass::GrassPlugin {
+            settings: bevy_grass::GrassSettings {
+                readback_interval: if output.is_some() { 4 } else { 0 },
+                ..bevy_grass::GrassSettings::MEDIUM
+            },
+            ..default()
+        },
         VrmPlugin,
         VrmaPlugin,
     ));
     paint::register(&mut app);
+    silk::register(&mut app);
     if let Some(dir) = output {
         app.insert_resource(WinitSettings::continuous())
             .add_plugins(smoke::Smoke(dir));
     }
     app.add_plugins(live::RegionPlugin)
         .add_systems(Startup, (setup, hud::spawn))
-        .add_systems(Update, avatar::resident_colors)
         .run()
 }
 
@@ -122,6 +133,7 @@ fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<paint::Paint>>,
+    grass: garden::GrassAssets,
     wardrobe: Res<avatar::Wardrobe>,
     assets: Option<Res<AssetServer>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
@@ -139,6 +151,7 @@ fn setup(
         ground,
         houses: std::mem::take(&mut region.settlement.buildings),
     };
+    grass.plant(&mut commands, &valley, &region);
     scenery::spawn(
         &mut commands,
         &mut meshes,
@@ -151,6 +164,11 @@ fn setup(
     let camera = commands
         .spawn((
             Camera3d::default(),
+            Tonemapping::TonyMcMapface,
+            Bloom {
+                intensity: 0.095,
+                ..Bloom::NATURAL
+            },
             Projection::Perspective(PerspectiveProjection {
                 fov: 55_f32.to_radians(),
                 ..default()
@@ -173,6 +191,11 @@ fn setup(
     let player = commands
         .spawn((
             Player,
+            bevy_grass::GrassInteractor {
+                radius: 0.48,
+                max_height: Some(0.6),
+                ..default()
+            },
             Name::new("Traveler"),
             Visibility::default(),
             Transform::from_translation(start.current).with_rotation(Quat::from_rotation_y(0.34)),

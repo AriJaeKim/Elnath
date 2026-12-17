@@ -1,9 +1,10 @@
 //! Hidden-window GPU readback. A successful exit requires a decoded, nonblank PNG.
+use crate::silk::{self, Silk};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-use bevy_vrm1::prelude::{Initialized, LookAt, MToonMaterial, SpringRoot, VrmHandle};
+use bevy_vrm1::prelude::{Initialized, LookAt, SpringRoot, VrmHandle};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -32,8 +33,10 @@ struct AvatarStatus<'w, 's> {
     waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
     models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
     springs: Query<'w, 's, (), With<SpringRoot>>,
-    toon: Query<'w, 's, &'static MeshMaterial3d<MToonMaterial>>,
-    materials: Res<'w, Assets<MToonMaterial>>,
+    bundled: Query<'w, 's, (), With<silk::Aster>>,
+    grass: Res<'w, bevy_grass::GrassStats>,
+    toon: Query<'w, 's, &'static MeshMaterial3d<Silk>>,
+    materials: Res<'w, Assets<Silk>>,
     players: Query<'w, 's, &'static AnimationPlayer>,
     clips: Query<'w, 's, (), With<bevy_vrm1::prelude::Vrma>>,
 }
@@ -55,6 +58,8 @@ fn capture(
         waiting,
         models,
         springs,
+        bundled,
+        grass,
         toon,
         materials,
         players,
@@ -80,7 +85,7 @@ fn capture(
             .filter(|p| p.playing_animations().next().is_some())
             .count();
         info!(
-            "VRM initialized with gaze {ready}/{}, spring roots {}, MToon meshes {}, active animation players {playing}",
+            "VRM initialized with gaze {ready}/{}, spring roots {}, Silk meshes {}, active animation players {playing}",
             models.iter().count(),
             springs.iter().count(),
             toon.iter().count()
@@ -90,24 +95,23 @@ fn capture(
             exit.write(AppExit::error());
             return;
         }
-        // More than one model implies the bundled residents loaded too.
-        // The fallback and a lone local override have no such contract.
-        if ready > 1 {
-            let painted = toon
-                .iter()
-                .filter_map(|handle| materials.get(&handle.0))
-                .filter(|m| m.base_color_texture.is_some() && m.shade_multiply_texture.is_some());
-            let faces = painted
-                .clone()
-                .filter(|m| m.shading_shift_texture.is_some())
-                .count();
-            let highlights = painted.filter(|m| m.matcap_texture.is_some()).count();
-            info!("Painted face masks {faces}, hair highlights {highlights}");
-            if faces < ready - 1 || highlights < ready - 1 {
-                error!("Missing resident face or hair maps");
-                exit.write(AppExit::error());
-                return;
-            }
+        let blades = grass.gpu.total_blades();
+        let count = |kind| {
+            toon.iter()
+                .filter_map(|h| materials.get(&h.0))
+                .filter(|m| {
+                    m.kind == kind
+                        && (kind == silk::HULL || m.paint.is_some())
+                        && (kind != silk::FACE || m.sweep.is_some())
+                })
+                .count()
+        };
+        let parts = [silk::FACE, silk::HAIR, silk::IRIS, silk::HULL].map(count);
+        info!("GPU grass blades {blades}, face maps / hair / eyes / outlines {parts:?}");
+        if blades == 0 || parts.iter().any(|&n| n < bundled.iter().count()) {
+            error!("Missing grass or fixture materials");
+            exit.write(AppExit::error());
+            return;
         }
         commands.spawn(Screenshot::primary_window()).observe(save);
     }
