@@ -45,6 +45,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**
   - [x] Render the [original MIT avatar](../assets/avatars/README.md) and idle clip in the region preview using the built-in MToon outline pass, spring bones and look-at in `bevy_vrm1`. Hidden Vulkan smoke covers initialization and playback. Human motion review remains open.
   - [x] Shade the Region v2 preview with stepped sunlight, tinted shadows, rim accents, haze, layered mountain skies and animated water. Share procedural canopy and meadow meshes. The hidden capture covers the plaza. Interactive camera and coastal review remain open.
+  - [x] Paint the village, water, leaf cards and traveler. Display nearby profiles and the shared clock on angled HUD plates. Hidden Vulkan capture covers the plaza. Directional facial tuning, distance-scaled outlines and human motion review remain open.
   - Validate exported props with Khronos `glTF-Validator`.
 - [ ] **Flesh, muscle and cloth deformation ([NeDO](https://github.com/zhojyu/nedo))**
   - After the first skinned rig, compare ordinary skinning with soft-tissue contact at the palm and forearm during crate pickup, carrying and release. Test sleeve contact separately.

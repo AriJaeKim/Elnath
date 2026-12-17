@@ -56,9 +56,11 @@ fn sky(ray: vec3<f32>) -> vec3<f32> {
 }
 
 fn water(p: vec2<f32>, depth: f32, time: f32, shadow: f32) -> vec3<f32> {
-    let wave = wash(p * vec2<f32>(2.8,10.0) + vec2<f32>(time * 0.4,time * 0.8));
+    let tide = textureSample(sheet, brush, p * 0.37 + vec2<f32>(time * 0.045,-time * 0.065)).rgb;
+    let tilt = tide.rg * 2.0 - 1.0;
+    let wave = wash(p * vec2<f32>(2.8,10.0) + tilt + vec2<f32>(time * 0.4,time * 0.8));
     let swell = sin(p.x * 4.2 + p.y * 11.0 - time * 1.7 + 4.0 * wave);
-    let shoal = depth + 0.036 * swell;
+    let shoal = depth + 0.036 * swell + tilt.y * 0.053;
     var color = mix(vec3<f32>(0.09,0.88,0.77), vec3<f32>(0.006,0.31,0.66),
                     smoothstep(0.04,0.83,shoal));
     color *= mix(vec3<f32>(0.48,0.69,0.94), vec3<f32>(1.0),shadow);
@@ -66,31 +68,34 @@ fn water(p: vec2<f32>, depth: f32, time: f32, shadow: f32) -> vec3<f32> {
     let foam = max(1.0 - smoothstep(0.038,0.05,shoal),
                    (1.0 - smoothstep(0.009,0.017,abs(shoal - 0.117))) * step(0.35,wave));
     let glint = smoothstep(0.84,0.90,wave + 0.13 * swell);
-    return mix(color,vec3<f32>(0.87,1.05,1.1),max(foam,glint));
+    return mix(color,vec3<f32>(0.87,1.05,1.1),max(foam,max(glint * 0.57,tide.b * 0.78)));
 }
 
 fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
-       sun: vec3<f32>, shadow: f32) -> vec3<f32> {
-    var pigment = base;
+       sun: vec3<f32>, shadow: f32, card: vec2<f32>) -> vec3<f32> {
+    // Project vertical faces along their dominant axis, keeping a common
+    // scale across adjacent pieces. Roof rows follow the sloping eaves.
+    let wall = vec2<f32>(select(p.x,p.z,abs(n.x)>abs(n.z)), -p.y);
+    var uv = select(wall,p.xz,abs(n.y)>0.68) * 0.41;
+    if surface == LEAVES {
+        uv = card;
+    } else if surface == PAVERS {
+        uv *= 0.78;
+    } else if surface == ROOF && abs(n.y)>0.15 && abs(n.x)>0.1 {
+        uv = vec2<f32>(p.z * 0.35, -p.y * 0.59);
+    }
+    let stroke = textureSample(sheet,brush,uv);
+    if surface == LEAVES && stroke.a < 0.42 {
+        discard;
+    }
+    var pigment = base * stroke.rgb * 1.39;
     var diffuse = dot(n,sun);
     if surface == LEAVES {
-        let brush = p.xz + p.y * vec2<f32>(0.43,0.86);
-        let flecks = wash(brush * 7.0) + 0.45 * wash(brush * 19.0);
-        diffuse += (flecks - 0.68) * 0.95;
-        pigment *= 0.91 + 0.23 * step(0.82,flecks);
+        diffuse += (stroke.g - 0.46) * 0.56;
     } else if surface == MEADOW {
         let meadow = wash(p.xz * 0.32) + 0.26 * wash(p.xz * 5.0);
         pigment *= 0.83 + 0.24 * smoothstep(0.42,0.64,meadow);
         pigment += vec3<f32>(0.1,0.078,0.0) * step(0.83,meadow);
-    } else if surface == PAVERS || surface == ROOF {
-        var grid = p.xz * vec2<f32>(1.5,2.6);
-        if surface == ROOF {
-            grid = vec2<f32>(p.z * 3.4,p.y * 5.0);
-        }
-        grid.x += 0.5 * floor(grid.y);
-        let uv = abs(fract(grid) - 0.5);
-        let seam = smoothstep(0.464,0.49,max(uv.x,uv.y));
-        pigment *= (0.88 + 0.18 * hash(floor(grid))) * (1.0 - seam * 0.21);
     }
     let shade = pigment * vec3<f32>(0.44,0.49,0.78) + vec3<f32>(0.027,0.032,0.093);
     let mid = pigment * vec3<f32>(0.84,0.82,0.95) + vec3<f32>(0.018,0.02,0.052);

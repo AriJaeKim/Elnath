@@ -79,7 +79,7 @@ pub fn gable() -> Mesh {
     roof.finish()
 }
 
-fn tree(evergreen: bool) -> Mesh {
+fn tree(evergreen: bool) -> (Mesh, Mesh) {
     let mut brush = Brush::default();
     let bark = 0x67394a;
     let trunk = |t: f32| Vec3::new(0.26 * (t * 5.).sin(), t * 4.1 - 0.15, 0.18 * t * t);
@@ -94,14 +94,8 @@ fn tree(evergreen: bool) -> Mesh {
         );
     }
 
-    // Reuse a single icosphere template. Preserve smooth ellipsoid normals
-    // while scalloping each silhouette independently.
-    let puff = Sphere::new(1.).mesh().ico(1).unwrap();
-    let points = puff
-        .attribute(Mesh::ATTRIBUTE_POSITION)
-        .unwrap()
-        .as_float3()
-        .unwrap();
+    let mut crown = Brush::default();
+    let mut uvs = Vec::new();
     let palette: [u32; 3] = if evergreen {
         [0x197976, 0x36a277, 0x87c859]
     } else {
@@ -121,29 +115,43 @@ fn tree(evergreen: bool) -> Mesh {
             let a = j as f32 * 2.4 + angle;
             let offset = Vec3::new(a.sin(), 0., a.cos()) * if j == 0 { 0. } else { 0.68 };
             let center = tip + offset + Vec3::Y * if j == 0 { 0.54 } else { 0.21 * a.sin() };
-            let size = Vec3::new(0.84, 0.62, 0.78) * (1. + 0.19 * a.sin());
-            for k in puff.indices().unwrap().iter() {
-                let dir = Vec3::from_array(points[k]);
-                let ripple = 1. + 0.085 * (dir.dot(Vec3::new(13., 7., 11.)) + a).sin();
-                brush
-                    .positions
-                    .push((center + dir * size * ripple).to_array());
-                brush.normals.push((dir / size).normalize().to_array());
-                let [_, r, g, b] = palette[if dir.y < -0.24 {
-                    0
-                } else if dir.y > 0.56 {
+            // Cross three sprays per bough. Tilt the cards for overhead views
+            // and shade them as a crown rather than three flat planes.
+            for k in 0..3 {
+                let theta = a + k as f32 * TAU / 3.;
+                let out = Vec3::new(theta.sin(), 0., theta.cos());
+                let right = out.cross(Vec3::Y);
+                let up = Vec3::Y + out * 0.54;
+                let radius = 1.04 + 0.19 * theta.sin();
+                let [_, r, g, b] = palette[if j == 0 {
                     2
+                } else if k == 0 {
+                    0
                 } else {
                     1
                 }]
                 .to_be_bytes();
-                brush
-                    .colors
-                    .push(Color::srgb_u8(r, g, b).to_linear().to_f32_array());
+                let tint = Color::srgb_u8(r, g, b).to_linear().to_f32_array();
+                for [u, v] in [[0., 0.], [0., 1.], [1., 1.], [0., 0.], [1., 1.], [1., 0.]] {
+                    let q = right * (2. * u - 1.) + up * (0.74 - 1.48 * v);
+                    crown
+                        .positions
+                        .push((center + (q + out * 0.21) * radius).to_array());
+                    crown
+                        .normals
+                        .push((out * 0.53 + Vec3::Y + q * 0.76).normalize().to_array());
+                    crown.colors.push(tint);
+                    uvs.push([u, v]);
+                }
             }
         }
     }
-    brush.finish()
+    (
+        brush.finish(),
+        crown
+            .finish()
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs),
+    )
 }
 
 fn tuft(palette: [u32; 3]) -> Mesh {
@@ -250,24 +258,34 @@ pub fn plant(
             bevy::light::NotShadowCaster,
         ));
     }
-    let paint = materials.add(Paint::LEAVES);
-    let blossom = meshes.add(tree(false));
-    let fir = meshes.add(tree(true));
+    let paint = materials.add(Paint::MEADOW);
+    let leaves = materials.add(Paint::LEAVES);
+    let bark = materials.add(Paint::TIMBER);
+    let (trunk, blossom) = tree(false);
+    let (stem, fir) = tree(true);
+    let trunk = meshes.add(trunk);
+    let stem = meshes.add(stem);
+    let blossom = meshes.add(blossom);
+    let fir = meshes.add(fir);
     let grass = meshes.add(tuft([0x388354, 0x83b938, 0xbeda55]));
     let sage = meshes.add(tuft([0x297663, 0x5aa981, 0x9bce89]));
     let stone = meshes.add(Sphere::new(1.).mesh().ico(0).unwrap());
-    let rock = materials.add(Paint::solid(0x707997));
+    let rock = materials.add(Paint::PLASTER.tinted(0x707997));
     let mut log = Brush::default();
     log.tier(-Vec3::X, Vec3::X, 0.2, 0.17, 0x724440);
     let wood = meshes.add(log.finish());
     let mut place = |mesh: &Handle<Mesh>, at: Vec3, scale: Vec3, mat: &Handle<Paint>| {
-        commands.spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(mat.clone()),
-            Transform::from_translation(at)
-                .with_rotation(Quat::from_rotation_y(at.x + at.z * 0.72))
-                .with_scale(scale),
-        ));
+        let pose = Transform::from_translation(at)
+            .with_rotation(Quat::from_rotation_y(at.x + at.z * 0.72))
+            .with_scale(scale);
+        let mat = if mesh == &blossom || mesh == &fir {
+            let branch = if mesh == &fir { &stem } else { &trunk };
+            commands.spawn((Mesh3d(branch.clone()), MeshMaterial3d(bark.clone()), pose));
+            &leaves
+        } else {
+            mat
+        };
+        commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), pose));
     };
     for zone in &region.scatter {
         for (i, site) in zone.foliage_sites.iter().enumerate() {
@@ -288,7 +306,7 @@ pub fn plant(
         for site in &zone.prop_sites {
             let p = Vec3::from_array(site.metres());
             if zone.prop == "fallen_log" {
-                place(&wood, p + Vec3::Y * 0.15, Vec3::ONE, &paint);
+                place(&wood, p + Vec3::Y * 0.15, Vec3::ONE, &bark);
             } else {
                 let scale = match zone.biome {
                     Biome::Snow => Vec3::new(0.27, 1.05, 0.27),
@@ -351,9 +369,19 @@ mod tests {
     use super::*;
     #[test]
     fn shared_meshes_have_finite_unit_normals_and_complete_colors() {
+        let (trunk, blossom) = tree(false);
+        let (stem, fir) = tree(true);
+        for canopy in [&blossom, &fir] {
+            assert_eq!(
+                canopy.attribute(Mesh::ATTRIBUTE_UV_0).unwrap().len(),
+                canopy.count_vertices()
+            );
+        }
         for mesh in [
-            tree(false),
-            tree(true),
+            trunk,
+            blossom,
+            stem,
+            fir,
             gable(),
             flower_box(),
             tuft([0x629650; 3]),
