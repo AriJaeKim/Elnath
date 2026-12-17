@@ -58,11 +58,15 @@ The generator writes a JSON bundle to stdout. Pass an unsigned 64-bit seed and o
 
 The desktop client runs seed 42 at (0, 0) at 60 simulation ticks per second. Walk with WASD, jump with Space, orbit with the left/right arrows and zoom with up/down. Within eight metres, the nearest resident’s card shows their profile, current goal, greetings and favours. Within two metres, press E to greet them. Press E again to help.
 
+Stand still and hold F to gather the material shown underfoot. Hold C within 1.5 m of a cottage wall for a pot (clay + reed) or a forge wall for a blade (ore + reed). Release and press again for another item. Walking or releasing early cancels progress. The pack shows counts and the newest quality per craft. Press G within 2 m to give the nearest resident your newest crafted item. The resident remembers its maker and gains trust.
+
+In seed 42, try clay at the plaza, ore near X 48 Z 58 and reeds near X 64 Z 70. Return to X 72 Z 56 for a cottage or X 72 Z 60 for a forge.
+
 A day lasts four minutes. The sky, sunlight and fog follow the same clock and weather as the residents. Watch for gatherings at the plaza and trips home during storms. Buildings have no interiors. The region session ends on exit and leaves terminal saves untouched.
 
 Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
 
-The smoke command uses a hidden window and needs a graphics device and a desktop session. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
+The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
 
 | Package | Responsibilities and exact direct pins |
 |---|---|

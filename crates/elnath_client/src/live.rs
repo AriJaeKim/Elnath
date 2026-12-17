@@ -1,6 +1,7 @@
 //! Only fixed ticks change the region. A render frame may contain zero or many.
 use crate::{Chase, Resident, Valley, follow, hud, scenery};
 use bevy::{input::InputSystems, prelude::*};
+use elnath_core::{Inventory, ItemKind};
 use elnath_sim::{MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND};
 
 pub struct RegionPlugin;
@@ -9,6 +10,7 @@ impl Plugin for RegionPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
             .init_resource::<Controls>()
+            .init_resource::<hud::Feedback>()
             .add_systems(PreUpdate, sample.after(InputSystems))
             .add_systems(FixedUpdate, advance)
             .add_systems(Update, (interpolate, follow).chain())
@@ -32,12 +34,13 @@ impl RegionJournal {
         }
     }
 
-    fn submit(&mut self, intent: RegionIntent) {
+    fn submit(&mut self, intent: RegionIntent) -> Result<(), &'static str> {
         let tick = self.sim.tick();
-        self.sim.step(&[intent]).expect("valid local region intent");
+        self.sim.step(&[intent])?;
         if self.changes.last().map(|&(_, action)| action) != Some(intent) {
             self.changes.push((tick, intent));
         }
+        Ok(())
     }
 
     pub fn nearest(&self) -> Option<(&elnath_sim::Resident, i64)> {
@@ -60,6 +63,34 @@ impl RegionJournal {
 
 pub const REACH_SQ_MM: i64 = 2_000_i64.pow(2);
 
+pub fn newest_craft(pack: &Inventory) -> Option<usize> {
+    pack.items()
+        .iter()
+        .rposition(|item| item.provenance.is_some())
+}
+
+/// Pick a recipe by distance to the wall, not the building centre.
+/// Simulation::step still decides whether the station is in reach.
+pub fn workshop(valley: &Valley, at: PositionMm) -> Option<(ItemKind, i64)> {
+    valley
+        .houses
+        .iter()
+        .filter_map(|house| {
+            let kind = [ItemKind::Pot, ItemKind::Blade]
+                .into_iter()
+                .find(|kind| kind.recipe().unwrap().station == house.kind)?;
+            let gap = |axis: usize| {
+                i64::from(
+                    at.0[axis]
+                        .abs_diff(house.base.0[axis])
+                        .saturating_sub(house.size_mm[axis] / 2),
+                )
+            };
+            Some((kind, (gap(0).pow(2) + gap(2).pow(2)).isqrt()))
+        })
+        .min_by_key(|&(_, distance_mm)| distance_mm)
+}
+
 pub fn interaction(resident: &elnath_sim::Resident) -> RegionIntent {
     if resident.routine.people.contains_key(&0) {
         RegionIntent::Help(resident.profile.id)
@@ -69,13 +100,15 @@ pub fn interaction(resident: &elnath_sim::Resident) -> RegionIntent {
 }
 
 #[derive(Resource, Default)]
-struct Controls {
+pub(crate) struct Controls {
     direction: Vec2,
     jump: bool,
     interact: bool,
+    gift: bool,
+    work: Option<KeyCode>,
 }
 
-fn sample(
+pub(crate) fn sample(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut camera: Single<&mut Chase>,
@@ -91,24 +124,54 @@ fn sample(
     // Preserve rising edges across frames shorter than a tick.
     controls.jump |= keys.just_pressed(Space);
     controls.interact |= keys.just_pressed(KeyE);
+    controls.gift |= keys.just_pressed(KeyG);
+    // One product per hold. Releasing early drops the task on the next tick.
+    controls.work = [KeyF, KeyC]
+        .into_iter()
+        .find(|&key| keys.just_pressed(key))
+        .or(controls.work)
+        .filter(|key| keys.pressed(*key));
 }
 
 impl Controls {
-    fn intent(&mut self, journal: &RegionJournal, valley: &Valley) -> RegionIntent {
+    fn intent(
+        &mut self,
+        journal: &RegionJournal,
+        valley: &Valley,
+    ) -> Result<RegionIntent, &'static str> {
+        if std::mem::take(&mut self.gift) {
+            let slot = newest_craft(journal.sim.inventory(0).unwrap())
+                .ok_or("Craft a pot or blade first")?;
+            let (resident, _) = journal
+                .nearest()
+                .filter(|&(_, d)| d <= REACH_SQ_MM)
+                .ok_or("Move within 2 m of a resident")?;
+            return Ok(RegionIntent::Gift(resident.profile.id, slot));
+        }
         if std::mem::take(&mut self.interact)
             && let Some((resident, d)) = journal.nearest()
             && d <= REACH_SQ_MM
         {
-            return interaction(resident);
+            return Ok(interaction(resident));
         }
         // Jump spends this tick's entire 3D motion budget. Resume walking
         // next tick, even in midair. Truncate diagonal steps toward zero.
         if std::mem::take(&mut self.jump) {
-            return RegionIntent::Move([0, MM_PER_TICK as i16, 0]);
+            return Ok(RegionIntent::Move([0, MM_PER_TICK as i16, 0]));
+        }
+        if self.direction == Vec2::ZERO {
+            match self.work {
+                Some(KeyCode::KeyF) => return Ok(RegionIntent::Gather),
+                Some(KeyCode::KeyC) => {
+                    let (kind, _) = workshop(valley, journal.sim.actor(0).unwrap())
+                        .ok_or("Find a cottage or forge")?;
+                    return Ok(RegionIntent::Craft(kind));
+                }
+                _ => {}
+            }
         }
         let mut delta = (self.direction * MM_PER_TICK as f32).trunc();
-        // Keep the preview's wall sliding as an input constraint. The sim
-        // only collides with terrain and the outer boundary.
+        // Keep the preview's wall sliding as an input constraint.
         let start = Vec3::from_array(journal.sim.actor(0).unwrap().metres()).xz();
         if !valley.clear(start + Vec2::X * delta.x / 1000.) {
             delta.x = 0.;
@@ -116,7 +179,7 @@ impl Controls {
         if !valley.clear(start + delta / 1000.) {
             delta.y = 0.;
         }
-        RegionIntent::Move([delta.x as i16, 0, delta.y as i16])
+        Ok(RegionIntent::Move([delta.x as i16, 0, delta.y as i16]))
     }
 }
 
@@ -147,11 +210,42 @@ impl Motion {
 fn advance(
     mut journal: ResMut<RegionJournal>,
     mut controls: ResMut<Controls>,
+    mut feedback: ResMut<hud::Feedback>,
     valley: Res<Valley>,
     mut actors: Query<(&mut Motion, Option<&Resident>)>,
 ) {
-    let intent = controls.intent(&journal, &valley);
-    journal.submit(intent);
+    let result = controls.intent(&journal, &valley).and_then(|intent| {
+        let gift = match intent {
+            RegionIntent::Gift(_, slot) => Some(journal.sim.inventory(0).unwrap().items()[slot]),
+            _ => None,
+        };
+        journal.submit(intent)?;
+        Ok((intent, gift))
+    });
+    match result {
+        Err(reason) => {
+            // Rejection is atomic. Record an idle tick so time and replay keep moving.
+            journal
+                .submit(RegionIntent::Move([0; 3]))
+                .expect("valid idle tick");
+            feedback.show(journal.sim.tick(), reason);
+        }
+        Ok((RegionIntent::Gift(id, _), Some(item))) => {
+            let recipient = &journal.sim.residents()[journal.sim.slot(id).unwrap()];
+            feedback.show(
+                journal.sim.tick(),
+                format!("Gifted {:?} to {}", item.kind, recipient.profile.name),
+            );
+        }
+        Ok((RegionIntent::Gather | RegionIntent::Craft(_), _)) if journal.sim.task(0).is_none() => {
+            let item = journal.sim.inventory(0).unwrap().items().last().unwrap();
+            feedback.product(journal.sim.tick(), item);
+        }
+        _ => {}
+    }
+    if journal.sim.task(0).is_none() {
+        controls.work = None;
+    }
     let sim = &journal.sim;
     let player = sim.actor(0).unwrap();
     for (mut motion, resident) in &mut actors {
@@ -226,6 +320,17 @@ mod tests {
             .press(key);
     }
 
+    fn hold(app: &mut App, key: KeyCode, quarters: usize) {
+        press(app, key);
+        for _ in 0..quarters {
+            frame(app, 250);
+        }
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(key);
+        frame(app, 17);
+    }
+
     fn lines(app: &mut App) -> String {
         let world = app.world_mut();
         world
@@ -234,6 +339,21 @@ mod tests {
             .map(|t| t.0.as_str())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn wait_for_visitor(app: &mut App) {
+        for _ in 0..120 {
+            if app
+                .world()
+                .resource::<RegionJournal>()
+                .nearest()
+                .is_some_and(|(_, d)| d <= REACH_SQ_MM)
+            {
+                return;
+            }
+            frame(app, 250);
+        }
+        panic!("No visitor at the plaza: {}", lines(app));
     }
 
     #[test]
@@ -331,6 +451,10 @@ mod tests {
         frame(&mut app, 50);
         assert_eq!(sim(&app).actor(0), Some(player));
 
+        assert_replay(&app);
+    }
+
+    fn assert_replay(app: &App) {
         let bundle = elnath_worldgen::generate(REGION).unwrap();
         let mut replay = Simulation::new(&bundle, 1).unwrap();
         let journal = app.world().resource::<RegionJournal>();
@@ -344,6 +468,134 @@ mod tests {
             replay.step(&[*action]).unwrap();
         }
         assert_eq!(replay.digest().unwrap(), journal.sim.digest().unwrap());
+    }
+
+    #[test]
+    fn work_cancels_on_release_and_rejections_keep_time_and_replay() {
+        use KeyCode::*;
+        let mut app = client();
+        // A quarter second is just short of 15 rounded fixed timesteps.
+        frame(&mut app, 1);
+        press(&mut app, KeyF);
+        frame(&mut app, 250);
+        assert!(lines(&mut app).contains("Gathering Clay   25%"));
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyF);
+        frame(&mut app, 100);
+        assert!(sim(&app).task(0).is_none());
+        assert!(sim(&app).inventory(0).unwrap().items().is_empty());
+        hold(&mut app, KeyC, 1);
+        assert!(lines(&mut app).contains("No workshop"));
+        hold(&mut app, KeyG, 1);
+        assert!(lines(&mut app).contains("Craft a pot or blade first"));
+        for _ in 0..elnath_core::INVENTORY_SLOTS {
+            hold(&mut app, KeyF, 4);
+        }
+        let before = sim(&app).tick();
+        hold(&mut app, KeyF, 1);
+        assert!(sim(&app).tick() >= before + 15);
+        assert!(lines(&mut app).contains("Inventory full"));
+        for _ in 0..12 {
+            frame(&mut app, 250);
+        }
+        assert!(!lines(&mut app).contains("Inventory full"));
+        assert_replay(&app);
+    }
+
+    #[test]
+    fn village_keys_gather_craft_gift_newest_and_replay() {
+        use KeyCode::*;
+        use elnath_core::{ItemKind::*, Skill};
+        let mut app = client();
+        let world = app.world_mut();
+        world.query::<&mut Chase>().single_mut(world).unwrap().yaw = 0.;
+        // Seed 42. Walk west along the plaza road for ore, then south to reeds.
+        hold(&mut app, KeyF, 6);
+        assert!(lines(&mut app).contains("Gathered   +1 Clay"));
+        assert_eq!(sim(&app).inventory(0).unwrap().items().len(), 1);
+        hold(&mut app, KeyA, 28);
+        hold(&mut app, KeyF, 4);
+        let text = lines(&mut app);
+        assert!(text.contains("Gathered   +1 Ore"), "{text}");
+        hold(&mut app, KeyD, 14);
+        hold(&mut app, KeyS, 11);
+        hold(&mut app, KeyF, 4);
+        hold(&mut app, KeyF, 4);
+        let text = lines(&mut app);
+        assert!(text.contains("Reed 02   Clay 01   Ore 01"), "{text}");
+        assert_eq!(sim(&app).skills(0).unwrap().level(Skill::Foraging), 1);
+        // Return to the gap between a cottage and forge.
+        hold(&mut app, KeyW, 11);
+        hold(&mut app, KeyD, 9);
+        hold(&mut app, KeyW, 2);
+        hold(&mut app, KeyC, 8);
+        let text = lines(&mut app);
+        assert!(
+            text.contains("Crafted Pot Q30") && text.contains("Maker #0"),
+            "{text}"
+        );
+        hold(&mut app, KeyC, 1);
+        assert!(lines(&mut app).contains("Missing materials"));
+        hold(&mut app, KeyS, 4);
+        hold(&mut app, KeyC, 8);
+        let text = lines(&mut app);
+        assert!(
+            text.contains("Pot 01  Q30") && text.contains("Blade 01  Q30"),
+            "{text}"
+        );
+        for skill in [
+            Skill::Foraging,
+            Skill::Smithing,
+            Skill::Pottery,
+            Skill::Athletics,
+        ] {
+            let level = sim(&app).skills(0).unwrap().level(skill);
+            assert!(
+                text.lines()
+                    .any(|line| line.starts_with(&format!("{skill:?}"))
+                        && line.ends_with(&format!("{level:02}"))),
+                "{text}"
+            );
+        }
+        let blade = sim(&app).inventory(0).unwrap().items()[1];
+        assert_eq!(blade.kind, Blade);
+        let stamp = blade.provenance.unwrap();
+        assert_eq!(stamp.maker_id, 0);
+        assert!(text.contains(&format!(
+            "Crafted Blade Q30 / Maker #0 Lv0 / Tick {}",
+            stamp.tick_crafted
+        )));
+        // Leave a newer raw item behind the two crafts.
+        hold(&mut app, KeyF, 4);
+        hold(&mut app, KeyW, 2);
+        hold(&mut app, KeyD, 5);
+        hold(&mut app, KeyG, 1);
+        assert!(lines(&mut app).contains("Move within 2 m"));
+        assert_eq!(sim(&app).inventory(0).unwrap().items()[1], blade);
+        wait_for_visitor(&mut app);
+        let (resident, d) = app.world().resource::<RegionJournal>().nearest().unwrap();
+        assert!(d <= REACH_SQ_MM, "{d}");
+        let name = resident.profile.name.clone();
+        let slot = sim(&app).slot(resident.profile.id).unwrap();
+        press(&mut app, KeyG);
+        frame(&mut app, 1);
+        frame(&mut app, 100);
+        let text = lines(&mut app);
+        assert!(text.contains(&format!("Gifted Blade to {name}")), "{text}");
+        let items = sim(&app).inventory(0).unwrap().items();
+        assert_eq!(
+            items.iter().map(|i| i.kind).collect::<Vec<_>>(),
+            [Pot, Clay]
+        );
+        let routine = &sim(&app).residents()[slot].routine;
+        assert_eq!(routine.people[&0].gifts, 1);
+        assert!(routine.episodes.iter().any(|e| e.event
+            == elnath_sim::Event::ReceivedGift {
+                from: 0,
+                item: blade
+            }));
+        assert_replay(&app);
     }
 
     #[test]
@@ -374,17 +626,7 @@ mod tests {
                 .iter()
                 .all(|r| r.routine.people.is_empty())
         );
-        for _ in 0..120 {
-            if app
-                .world()
-                .resource::<RegionJournal>()
-                .nearest()
-                .is_some_and(|(_, d)| d <= REACH_SQ_MM)
-            {
-                break;
-            }
-            frame(&mut app, 250);
-        }
+        wait_for_visitor(&mut app);
         let text = lines(&mut app);
         assert!(text.contains("[E] Greet"), "{text}");
         for prompt in ["Greetings 1 / Favours 0", "Greetings 1 / Favours 1"] {

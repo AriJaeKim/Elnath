@@ -72,7 +72,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **Persistent NPCs & Local Model Integration**
   - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).
   - Stage 5A connects `elnath_client` to the 60 Hz generated-region simulation with interpolated movement, jumping, resident routines, greeting and help, relationship HUD and clock-driven lighting. The session journal stays in memory. Open work includes persistent region replay, checkpoint schema 4 integration in the client and dialogue.
-  - Stage 6A makes buildings solid in the region simulation and adds gathering, two crafting recipes with maker history, gifting with resident gift memories and trust, and four skills, all in checkpoint schema 4. Open work: client input and HUD for `Gather`, `Craft` and `Gift`, item uses beyond gifting, resident-made items, and material availability checks across seeds.
+  - Stage 6A makes buildings solid in the region simulation and adds gathering, two crafting recipes with maker history, gifting with resident gift memories and trust, and four skills, all in checkpoint schema 4.
+  - Stage 6B connects F, C and G to the region journal. The desktop HUD shows progress, inventory, latest quality by craft, four skill levels, maker stamps and gift feedback. A seed 42 keyboard test covers both recipes, gift memory and replay. Open work includes other item uses, resident-made items and material availability across seeds.
 - [ ] **Economy Simulation & Invariant Stress-Testing**
   - Interactive 30/90/365-day faucet/sink and inflation curve simulation using `marimo` + `plotly` before locking economy invariants.
 

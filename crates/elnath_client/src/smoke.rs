@@ -18,7 +18,23 @@ impl Plugin for Smoke {
             path: self.0.join("elnath.png"),
             started: Instant::now(),
         })
+        .add_systems(
+            PreUpdate,
+            gather
+                .after(bevy::input::InputSystems)
+                .before(crate::live::sample),
+        )
         .add_systems(Update, capture);
+    }
+}
+
+// Exercise the same held input as a player. The second harvest raises Foraging.
+fn gather(journal: Res<crate::RegionJournal>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    let count = journal.sim.inventory(0).unwrap().items().len();
+    if count == 0 || (count == 1 && journal.sim.tick() >= 105) {
+        keys.press(KeyCode::KeyF);
+    } else {
+        keys.release(KeyCode::KeyF);
     }
 }
 
@@ -73,6 +89,17 @@ fn capture(
     // Pipelines compile synchronously in smoke mode. Allow extraction, shadows
     // and the text atlas to reach the rendered frame before requesting readback.
     if *frames == 12 {
+        let sim = &journal.sim;
+        let items = sim.inventory(0).unwrap().items();
+        let ground = sim.material(sim.actor(0).unwrap());
+        if items.len() != 2
+            || items.iter().any(|item| item.kind != ground)
+            || sim.skills(0).unwrap().level(elnath_core::Skill::Foraging) != 1
+        {
+            error!("Expected two gathered materials and Foraging level 1");
+            exit.write(AppExit::error());
+            return;
+        }
         info!(
             "Live region tick {} at {} Hz, {:?}",
             journal.sim.tick(),

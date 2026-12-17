@@ -17,12 +17,12 @@ Dependency direction, from the crate manifests:
 ```text
 elnath_client → elnath_worldgen → elnath_core
 elnath_client → elnath_core
-elnath_client → elnath_sim (WorldClock only)
+elnath_client → elnath_sim (Simulation, RegionIntent, Task, WorldClock)
 elnath_sim    → elnath_core
 elnath_sim    → elnath_worldgen (dev-dependency, tests only)
 ```
 
-`elnath_sim` does not depend on `elnath_worldgen` in a normal build, and `elnath_worldgen` never depends on `elnath_sim`. The dev-dependency exists for `crates/elnath_sim/tests/worldgen_sim.rs`, which feeds a generated bundle to `Simulation`. The preview calls `WorldClock::at` with the region seed and a presentation tick starting at noon. It does not step `Simulation` or write a journal.
+`elnath_sim` does not depend on `elnath_worldgen` in a normal build, and `elnath_worldgen` never depends on `elnath_sim`. The dev-dependency exists for `crates/elnath_sim/tests/worldgen_sim.rs`, which feeds a generated bundle to `Simulation`. The client steps one generated region through an in-memory `RegionJournal`. Terminal saves remain separate.
 
 `Cargo.toml` `default-members` are the three headless crates. A bare `cargo build` or `cargo test` skips `elnath_client`.
 
@@ -44,7 +44,7 @@ elnath_sim    → elnath_worldgen (dev-dependency, tests only)
 | Region checkpoints | `Simulation::save` returns bytes; the caller stores them. `Simulation::restore` checks the digest, schema 4, the region hash, the clock against `WorldClock::at`, every bond and memory against the population, every need against `NEED_CAP`, and every body against the terrain: inside the walls, within terminal speed, outside every building, and resting on the surface with no vertical speed if it claims to be grounded. It also checks one crafter per actor, every inventory and gift memory against the actor count and the tick, and task progress against the task. Schema 3 (no inventories or skills, bodies allowed inside buildings) and older are rejected with no migration. It is not behind `Journal`. | `simulation.rs` |
 | Content | `content/valley.json` is compiled into the sim and validated by `ValleyMap::parse` at `Game::new`. | `lib.rs`, `crates/elnath_core/src/lib.rs` |
 | Generation | `generate(RegionId)` is the only entry that builds a bundle. Output is a `WorldBundle` carrying its own digest. Same ID gives the same bundle. | `crates/elnath_worldgen/src/lib.rs` |
-| Client | The client calls `generate` once at startup and only reads the result. Resident motion in the client (`visit`) is presentation and is not the simulation. | `crates/elnath_client/src/main.rs` |
+| Client | Startup generates the region once. `sample` buffers input, `advance` submits one accepted intent per fixed tick and `interpolate` displays the resulting poses. Rejected actions become idle ticks. `workshop` picks the nearest recipe by wall distance, and `newest_craft` skips raw items. The simulation validates both. | `crates/elnath_client/src/main.rs`, `live.rs` |
 | Terminal | `elnath` reads stdin and writes stdout. It holds no rules beyond confirmation prompts and fixed NPC lines. | `crates/elnath_sim/src/main.rs` |
 
 ### Living simulation constants
@@ -79,6 +79,8 @@ Reference decision, Stage 6A: building collision reuses the Rapier query world a
 Known defect fixed in this change: `Terrain::walk` rounded the capsule centre to the nearest millimetre. A centre rounded down sat inside the character controller's skin and every later sweep returned zero motion, so a walker on flat ground stopped for good. Height now rounds up. `walkers_cross_flat_ground_without_sticking` covers it.
 
 Known defect fixed in the review follow-up: a player response that ran out during a storm was counted as one more second of an outdoor visit before the storm rule applied. `Routine::decide` now ends the response first. `a_response_that_ends_in_a_storm_earns_no_credit_and_sends_the_resident_in` covers it.
+
+Stage 6B uses the existing Bevy UI and input stack. The HUD reads the simulation inventory, task duration, levels and resident trust. A toast reads the actual stamped product or the recipient of a successful gift. No presentation state enters the journal. The seed 42 client test drives all three actions and replays the accepted stream. The smoke test holds F twice through the same input sampler. No new library or art asset was needed.
 
 ## Open-source integration decisions
 

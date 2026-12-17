@@ -1,10 +1,36 @@
 use super::{
-    REGION, RegionJournal,
-    live::{REACH_SQ_MM, interaction},
+    REGION, RegionJournal, Valley,
+    live::{REACH_SQ_MM, interaction, newest_craft, workshop},
 };
 use bevy::prelude::*;
-use elnath_core::{Background, Memory, Motivation};
-use elnath_sim::{DAY_SECONDS, RegionIntent, WorldClock};
+use elnath_core::{
+    Background, INVENTORY_SLOTS, Item, ItemKind, Memory, Motivation, Skill, TICKS_PER_SECOND,
+};
+use elnath_sim::{DAY_SECONDS, RegionIntent, Task, WorldClock};
+
+#[derive(Resource, Default)]
+pub struct Feedback {
+    message: String,
+    until_tick: u64,
+}
+
+impl Feedback {
+    pub fn show(&mut self, tick: u64, message: impl Into<String>) {
+        self.message = message.into();
+        self.until_tick = tick + 3 * u64::from(TICKS_PER_SECOND);
+    }
+
+    pub fn product(&mut self, tick: u64, item: &Item) {
+        let message = match item.provenance {
+            None => format!("Gathered   +1 {:?}", item.kind),
+            Some(stamp) => format!(
+                "Crafted {:?} Q{} / Maker #{} Lv{} / Tick {}",
+                item.kind, stamp.quality, stamp.maker_id, stamp.skill_level, stamp.tick_crafted
+            ),
+        };
+        self.show(tick, message);
+    }
+}
 
 #[derive(Component)]
 pub enum Field {
@@ -15,11 +41,21 @@ pub enum Field {
     Story,
     Bond,
     Prompt,
+    Pack,
+    Materials,
+    Product(ItemKind),
+    Level(Skill),
+    Gather,
+    Craft,
+    Gift,
+    Toast,
 }
 
 const LIME: Color = Color::srgb_u8(215, 255, 57);
 const AQUA: Color = Color::srgb_u8(97, 246, 222);
 const INK: Color = Color::srgb_u8(16, 18, 31);
+// Mirrors the workshop reach for prompts only. Simulation::step validates C.
+const STATION_HINT_MM: i64 = 1_500;
 
 fn plate(
     images: &mut Assets<Image>,
@@ -60,7 +96,77 @@ fn line(text: impl Into<String>, size: f32, color: Color, x: i32, y: i32) -> imp
     )
 }
 
+fn panel(
+    width: i32,
+    height: i32,
+    bottom: i32,
+    right: Val,
+    left: Val,
+    accent: Color,
+) -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            width: px(width),
+            height: px(height),
+            right,
+            left,
+            bottom: px(bottom),
+            border: UiRect::left(px(5)),
+            border_radius: BorderRadius::new(px(0), px(14), px(0), px(0)),
+            ..default()
+        },
+        BackgroundColor(INK),
+        BorderColor::all(accent),
+    )
+}
+
 pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    commands
+        .spawn(panel(308, 161, 20, px(22), Val::Auto, LIME))
+        .with_children(|p| {
+            p.spawn((line("", 16., LIME, 13, 8), Field::Pack));
+            p.spawn((line("", 15., Color::WHITE, 13, 32), Field::Materials));
+            for (kind, x) in [(ItemKind::Pot, 13), (ItemKind::Blade, 151)] {
+                p.spawn((line("", 14., AQUA, x, 55), Field::Product(kind)));
+            }
+            p.spawn(line("SKILLS   //   LEVEL", 14., LIME, 13, 84));
+            for (skill, x, y) in [
+                (Skill::Foraging, 13, 108),
+                (Skill::Smithing, 151, 108),
+                (Skill::Pottery, 13, 130),
+                (Skill::Athletics, 151, 130),
+            ] {
+                p.spawn((line("", 15., Color::WHITE, x, y), Field::Level(skill)));
+            }
+        });
+    commands
+        .spawn(panel(342, 81, 99, Val::Auto, px(32), AQUA))
+        .with_children(|p| {
+            for (key, field, y) in [
+                ("F", Field::Gather, 8),
+                ("C", Field::Craft, 31),
+                ("G", Field::Gift, 54),
+            ] {
+                p.spawn(line(key, 15., LIME, 10, y));
+                p.spawn((line("", 14., Color::WHITE, 32, y), field));
+            }
+        });
+    commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(494),
+            bottom: px(24),
+            max_width: px(442),
+            padding: UiRect::axes(px(14), px(9)),
+            ..default()
+        },
+        BackgroundColor(LIME),
+        TextColor(INK),
+        TextFont::from_font_size(15.),
+        Text::default(),
+        Field::Toast,
+    ));
     let region = format!(
         "REGION  {} , {}    SEED {}",
         REGION.x, REGION.z, REGION.seed
@@ -152,11 +258,80 @@ fn clock_label(clock: WorldClock) -> String {
     )
 }
 
-pub fn refresh(journal: Res<RegionJournal>, mut fields: Query<(&Field, &mut Text)>) {
-    let pos = Vec3::from_array(journal.sim.actor(0).unwrap().metres());
+pub fn refresh(
+    journal: Res<RegionJournal>,
+    valley: Res<Valley>,
+    feedback: Res<Feedback>,
+    mut fields: Query<(&Field, &mut Text, &mut Node)>,
+) {
+    let sim = &journal.sim;
+    let player = sim.actor(0).unwrap();
+    let pos = Vec3::from_array(player.metres());
     let nearest = journal.nearest();
-    for (field, mut text) in &mut fields {
+    let pack = sim.inventory(0).unwrap();
+    let items = pack.items();
+    let count = |kind| items.iter().filter(|item| item.kind == kind).count();
+    for (field, mut text, mut node) in &mut fields {
         let value = match (field, nearest) {
+            (Field::Pack, _) => format!("PACK   {:02} / {INVENTORY_SLOTS}   ///", items.len()),
+            (Field::Materials, _) => format!(
+                "Reed {:02}   Clay {:02}   Ore {:02}",
+                count(ItemKind::Reed),
+                count(ItemKind::Clay),
+                count(ItemKind::Ore)
+            ),
+            (Field::Product(kind), _) => {
+                let latest = items
+                    .iter()
+                    .rev()
+                    .find(|item| item.kind == *kind)
+                    .and_then(|item| item.provenance);
+                let quality =
+                    latest.map_or_else(|| "Q--".into(), |stamp| format!("Q{}", stamp.quality));
+                format!("{kind:?} {:02}  {quality}", count(*kind))
+            }
+            (Field::Level(skill), _) => format!(
+                "{:<10} {:02}",
+                format!("{skill:?}"),
+                sim.skills(0).unwrap().level(*skill)
+            ),
+            (Field::Gather, _) => format!("Hold to gather {:?}", sim.material(player)),
+            (Field::Craft, _) => match workshop(&valley, player) {
+                Some((kind, distance_mm)) => {
+                    let recipe = kind.recipe().unwrap();
+                    let [a, b] = recipe.inputs;
+                    if distance_mm <= STATION_HINT_MM {
+                        format!("Hold to craft {kind:?} / {a:?} + {b:?}")
+                    } else {
+                        format!(
+                            "Craft {kind:?} / {:?} {:.1} m",
+                            recipe.station,
+                            distance_mm as f32 / 1000.
+                        )
+                    }
+                }
+                None => "Find a cottage or forge".into(),
+            },
+            (Field::Gift, _) => match newest_craft(pack) {
+                Some(slot) => format!("Gift {:?} / within 2 m", items[slot].kind),
+                None => "Gift newest craft / within 2 m".into(),
+            },
+            (Field::Toast, _) => {
+                if let Some((task, ticks)) = sim.task(0) {
+                    let action = match task {
+                        Task::Gather => format!("Gathering {:?}", sim.material(player)),
+                        Task::Craft(kind) => format!("Crafting {kind:?}"),
+                    };
+                    format!(
+                        "{action}   {}%",
+                        100 * ticks / sim.task_ticks(0, task).unwrap()
+                    )
+                } else if sim.tick() < feedback.until_tick {
+                    feedback.message.clone()
+                } else {
+                    String::new()
+                }
+            }
             (Field::Clock, _) => clock_label(journal.sim.clock()),
             (Field::Prompt, Some((resident, d))) if d <= REACH_SQ_MM => match interaction(resident)
             {
@@ -168,8 +343,8 @@ pub fn refresh(journal: Res<RegionJournal>, mut fields: Query<(&Field, &mut Text
             (Field::Bond, Some((resident, _))) => {
                 let bond = resident.routine.people.get(&0).cloned().unwrap_or_default();
                 format!(
-                    "Bond  Greetings {} / Favours {}",
-                    bond.greetings, bond.favours
+                    "Greetings {} / Favours {} / Trust {}",
+                    bond.greetings, bond.favours, bond.trust
                 )
             }
             (Field::Profile, Some((resident, _))) => {
@@ -211,6 +386,16 @@ pub fn refresh(journal: Res<RegionJournal>, mut fields: Query<(&Field, &mut Text
             (Field::Name, None) => "No one in reach".into(),
             (Field::Story, None) => "Walk within 8 m of a resident".into(),
         };
+        if matches!(field, Field::Toast) {
+            let display = if value.is_empty() {
+                Display::None
+            } else {
+                Display::Flex
+            };
+            if node.display != display {
+                node.display = display;
+            }
+        }
         if text.0 != value {
             text.0 = value;
         }
