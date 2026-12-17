@@ -1,6 +1,11 @@
 //! The flooded road. One command per turn, with travel simulated at 30 Hz.
 mod journal;
+mod routine;
+mod simulation;
+mod terrain;
 pub use journal::Journal;
+pub use routine::{DAY_SECONDS, Goal, Relationship, Routine};
+pub use simulation::{RegionIntent, Resident, Simulation};
 
 use bevy_app::{App, FixedUpdate};
 use bevy_ecs::prelude::{Mut, Res, ResMut, Resource};
@@ -62,6 +67,9 @@ pub struct Valley {
     pub tick: u64,
     pub repair: Repair,
     players: [Player; 2],
+    /// Reconstructed from the same command stream, outside the v1 hash format.
+    #[serde(skip)]
+    pub potter_routine: Routine,
     // Preserve the exact serialized state and replay digests of pre-release saves.
     #[serde(skip_serializing_if = "Option::is_none")]
     renewed_claim: Option<u64>,
@@ -139,6 +147,10 @@ fn step(mut v: ResMut<Valley>, map: Res<Map>, mut t: ResMut<Travel>) {
     }
     v.tick += 1;
     let now = v.tick;
+    if now.is_multiple_of(u64::from(TICKS_PER_SECOND)) {
+        let potter = v.potter();
+        v.potter_routine.decide(&potter, now, true);
+    }
     for p in &mut v.players {
         if p.offer_until.is_some_and(|end| end <= now) {
             p.offer_until = None;
@@ -247,10 +259,7 @@ impl Game {
         let preparing = seeking && p.enrolled && p.place == Town;
         match action {
             Move(delta) => {
-                let [x, y, z] = delta.map(i64::from);
-                if x * x + y * y + z * z > i64::from(MM_PER_TICK).pow(2) {
-                    return Err("Movement exceeds one tick");
-                }
+                terrain::validate_move(delta)?;
                 let next = PositionMm(std::array::from_fn(|i| p.offset.0[i] + i32::from(delta[i])));
                 // Keep free movement within reach of this fixture's current interaction.
                 // Only route commands can cross the water or change anchors.
@@ -376,6 +385,14 @@ impl Game {
                 };
                 let mut state = self.state();
                 state.repair = Repair::Open(receipt);
+                state
+                    .potter_routine
+                    .meet(carrier as usize, true, receipt.tick);
+                if let Some(helper) = maker.filter(|&actor| actor != carrier) {
+                    state
+                        .potter_routine
+                        .meet(helper as usize, true, receipt.tick);
+                }
                 for player in &mut state.players {
                     player.seal = None;
                     player.stamp = None;

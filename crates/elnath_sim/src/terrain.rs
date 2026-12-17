@@ -1,0 +1,164 @@
+use crate::{MM_PER_TICK, PositionMm, Region, TICKS_PER_SECOND};
+use bevy_rapier3d::rapier::{
+    control::{CharacterLength, KinematicCharacterController},
+    parry::{query::ShapeCastOptions, utils::Array2},
+    prelude::*,
+};
+use serde::{Deserialize, Serialize};
+
+const DT: f32 = 1.0 / TICKS_PER_SECOND as f32;
+const RADIUS_M: f32 = 0.3;
+const SKIN_M: f32 = 0.01;
+const GRAVITY_MM_PER_TICK_SQ: i32 = 11;
+const TERMINAL_MM_PER_TICK: i32 = 600;
+
+pub(crate) fn validate_move(delta: [i16; 3]) -> Result<(), &'static str> {
+    let [x, y, z] = delta.map(i64::from);
+    if x * x + y * y + z * z > i64::from(MM_PER_TICK).pow(2) {
+        Err("Movement exceeds one tick")
+    } else {
+        Ok(())
+    }
+}
+
+/// Capsule centres are quantized after every sweep. No physics cache enters a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Body {
+    pub position: PositionMm,
+    vertical_mm: i32,
+    grounded: bool,
+}
+
+pub(crate) struct Terrain {
+    world: PhysicsWorld,
+    controller: KinematicCharacterController,
+    capsule: SharedShape,
+    pub width_mm: i32,
+    top_m: f32,
+    bottom_m: f32,
+}
+
+impl Terrain {
+    pub fn valid(&self, body: Body) -> bool {
+        let [x, y, z] = body.position.0;
+        let inside = 300..=self.width_mm - 300;
+        inside.contains(&x)
+            && inside.contains(&z)
+            && (self.bottom_m..=self.top_m).contains(&(y as f32 / 1000.0))
+            && body.vertical_mm.unsigned_abs() <= TERMINAL_MM_PER_TICK as u32
+    }
+
+    pub fn new(region: &Region) -> Result<Self, &'static str> {
+        let side = usize::from(region.side);
+        let width = u64::from(region.side - 1) * u64::from(region.spacing_mm);
+        if !(2_000..=1_000_000).contains(&width)
+            || region
+                .heights_mm
+                .iter()
+                .any(|h| h.unsigned_abs() > 1_000_000)
+        {
+            return Err("Unsupported terrain dimensions");
+        }
+        let width_mm = width as i32;
+        let half = width_mm as f32 / 2000.0;
+        let top_m = *region.heights_mm.iter().max().unwrap() as f32 / 1000.0 + 10.0;
+        let bottom_m = *region.heights_mm.iter().min().unwrap() as f32 / 1000.0 - 1.0;
+        let mut world = PhysicsWorld::default();
+        world.integration_parameters.dt = DT;
+        // Rapier rows run along Z. Region samples have X varying fastest.
+        let heights = Array2::from_fn(side, side, |z, x| {
+            region.heights_mm[z * side + x] as f32 / 1000.0
+        });
+        world.insert_collider(
+            ColliderBuilder::heightfield(heights, Vector::new(2.0 * half, 1.0, 2.0 * half))
+                .translation(Vector::new(half, 0.0, half)),
+            None,
+        );
+        let mid = (top_m + bottom_m) / 2.0;
+        let height = (top_m - bottom_m) / 2.0;
+        for edge in [-1.0, half * 2.0 + 1.0] {
+            world.insert_collider(
+                ColliderBuilder::cuboid(1.0, height, half)
+                    .translation(Vector::new(edge, mid, half)),
+                None,
+            );
+            world.insert_collider(
+                ColliderBuilder::cuboid(half, height, 1.0)
+                    .translation(Vector::new(half, mid, edge)),
+                None,
+            );
+        }
+        // Build the static broad phase once. Every walker queries the same scene.
+        world.step();
+        Ok(Self {
+            world,
+            width_mm,
+            top_m,
+            bottom_m,
+            capsule: SharedShape::capsule_y(0.55, RADIUS_M),
+            controller: KinematicCharacterController {
+                offset: CharacterLength::Absolute(SKIN_M),
+                snap_to_ground: Some(CharacterLength::Absolute(0.12)),
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn spawn(&self, at: PositionMm) -> Result<Body, &'static str> {
+        let [x, _, z] = at.metres();
+        let margin = RADIUS_M + 2.0 * SKIN_M;
+        let inside = margin..=(self.width_mm as f32 / 1000.0 - margin);
+        if !inside.contains(&x) || !inside.contains(&z) {
+            return Err("Spawn outside terrain");
+        }
+        let (_, hit) = self
+            .world
+            .cast_shape(
+                &Pose::from_translation(Vector::new(x, self.top_m, z)),
+                -Vector::Y,
+                &*self.capsule,
+                ShapeCastOptions {
+                    max_time_of_impact: self.top_m - self.bottom_m,
+                    target_distance: SKIN_M,
+                    ..Default::default()
+                },
+                QueryFilter::default(),
+            )
+            .ok_or("No walkable surface at spawn")?;
+        let y = ((self.top_m - hit.time_of_impact) * 1000.0).round() as i32;
+        Ok(Body {
+            position: PositionMm([at.0[0], y, at.0[2]]),
+            vertical_mm: 0,
+            grounded: true,
+        })
+    }
+
+    pub fn walk(&self, body: &mut Body, [dx, dy, dz]: [i16; 3]) {
+        if body.grounded && [dx, dy, dz] == [0; 3] {
+            return;
+        }
+        // Positive Y initiates a jump only from support. Airborne input cannot fly.
+        let vertical = if body.grounded && dy > 0 {
+            i32::from(dy)
+        } else {
+            (body.vertical_mm - GRAVITY_MM_PER_TICK_SQ + i32::from(dy.min(0)))
+                .max(-TERMINAL_MM_PER_TICK)
+        };
+        let start = Vector::from_array(body.position.metres());
+        let motion = self.controller.move_shape(
+            DT,
+            &self.world.query_pipeline(),
+            &*self.capsule,
+            &Pose::from_translation(start),
+            Vector::new(dx as f32, vertical as f32, dz as f32) / 1000.0,
+            |_| {},
+        );
+        // Rapier predicts support up to 5 cm away. Don't put a falling body
+        // to sleep while its downward motion is still completely unobstructed.
+        let supported = (motion.translation.y * 1000.0 - vertical as f32).abs() > 0.5;
+        body.grounded = motion.grounded && vertical <= 0 && supported;
+        body.vertical_mm = if body.grounded { 0 } else { vertical };
+        let end = start + motion.translation;
+        body.position = PositionMm(end.to_array().map(|m| (m * 1000.0).round() as i32));
+    }
+}
