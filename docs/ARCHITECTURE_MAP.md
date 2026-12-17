@@ -78,7 +78,7 @@ graph TD
 | `crates/elnath_client/src/fallback.rs` | elnath_client | lib | 146 | 2 | 0 |
 | `crates/elnath_client/src/garden.rs` | elnath_client | lib | 529 | 15 | 3 |
 | `crates/elnath_client/src/hud.rs` | elnath_client | lib | 626 | 11 | 4 |
-| `crates/elnath_client/src/live.rs` | elnath_client | lib | 860 | 24 | 10 |
+| `crates/elnath_client/src/live.rs` | elnath_client | lib | 869 | 24 | 10 |
 | `crates/elnath_client/src/main.rs` | elnath_client | bin | 323 | 6 | 1 |
 | `crates/elnath_client/src/online.rs` | elnath_client | lib | 340 | 14 | 0 |
 | `crates/elnath_client/src/paint.rs` | elnath_client | lib | 183 | 9 | 0 |
@@ -974,7 +974,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:4
 | `elnath_sim::Terrain::new` | pub | `crates/elnath_sim/src/terrain.rs:139` | `elnath_sim::MovementTerrain::new`, `elnath_sim::Simulation::new` | - |
 | `elnath_sim::Terrain::spawn` | pub | `crates/elnath_sim/src/terrain.rs:240` | `elnath_sim::Simulation::entry`, `elnath_sim::Simulation::fast_forward`, `elnath_sim::Simulation::new` | `crates/elnath_sim/tests/expedition.rs` (1) |
 | `elnath_sim::Terrain::walk` | pub | `crates/elnath_sim/src/terrain.rs:255` | `elnath_sim::MovementTerrain::predict`, `elnath_sim::Simulation::step` | - |
-| `elnath_worldgen::position` | private | `crates/elnath_worldgen/src/lib.rs:15` | `elnath_worldgen::generate`, `elnath_worldgen::place` | - |
+| `elnath_worldgen::position` | private | `crates/elnath_worldgen/src/lib.rs:15` | `elnath_worldgen::generate`, `elnath_worldgen::place` | `crates/elnath_client/src/live.rs` (1) |
 | `elnath_worldgen::generate` | pub | `crates/elnath_worldgen/src/lib.rs:23` | `elnath_client::setup`, `elnath_net::main`, `elnath_worldgen::main` | `crates/elnath_client/src/garden.rs` (2), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (4), `crates/elnath_net/src/movement.rs` (1), `crates/elnath_worldgen/tests/regions.rs` (5) |
 | `elnath_worldgen::main` | private | `crates/elnath_worldgen/src/main.rs:4` | - | `crates/elnath_worldgen/tests/regions.rs` (1) |
 | `elnath_worldgen::seed_resident` | pub | `crates/elnath_worldgen/src/residents.rs:20` | `elnath_worldgen::place` | - |
@@ -1228,15 +1228,15 @@ Crates with no test functions: none.
 | `space_ends_on_the_first_allowed_day` | `crates/elnath_client/src/hud.rs:611` | - | `Routine::default`, `Simulation::entry`, `standing` |
 | `clock_uses_region_weather_and_wraps_at_midnight` | `crates/elnath_client/src/hud.rs:619` | - | `WorldClock::at_second`, `clock_label` |
 | `connected_input_moves_the_avatar_before_the_server_steps` | `crates/elnath_client/src/live.rs:386` | - | `Brush::finish`, `Motion::feet`, `Simulation::actor`, `Simulation::new`, `Snapshot::read`, `ZoneServer::set_region`, `ZoneServer::sim`, `attach`, `generate` |
-| `network_scene_tracks_the_assigned_slot_and_removes_departed_peers` | `crates/elnath_client/src/live.rs:446` | - | `Motion::feet`, `Simulation::actor_body`, `Simulation::new`, `generate` |
-| `meadow_and_hdr_follow_the_playable_scene` | `crates/elnath_client/src/live.rs:515` | - | - |
-| `fixed_ticks_buffer_jump_interpolate_every_root_and_replay` | `crates/elnath_client/src/live.rs:539` | - | `Motion::new`, `PositionMm::metres`, `Resident::position`, `Simulation::actor`, `Simulation::residents` |
-| `work_cancels_on_release_and_rejections_keep_time_and_replay` | `crates/elnath_client/src/live.rs:629` | - | `Inventory::items` |
-| `village_keys_gather_craft_gift_newest_and_replay` | `crates/elnath_client/src/live.rs:662` | - | `Inventory::items`, `Simulation::residents`, `Skills::level` |
-| `same_walk_at_60_and_144_frames_per_second` | `crates/elnath_client/src/live.rs:757` | - | - |
-| `storm_clearing_shows_the_live_shortage` | `crates/elnath_client/src/live.rs:774` | - | `RegionJournal::new`, `Simulation::local_event`, `Simulation::new`, `generate` |
-| `space_request_is_visible_until_help_is_accepted` | `crates/elnath_client/src/live.rs:793` | - | - |
-| `plaza_visitor_is_greeted_then_helped_once_per_press` | `crates/elnath_client/src/live.rs:821` | - | `Simulation::residents` |
+| `network_scene_tracks_the_assigned_slot_and_removes_departed_peers` | `crates/elnath_client/src/live.rs:446` | - | `Motion::feet`, `Simulation::actor_body`, `Simulation::new`, `generate`, `position` |
+| `meadow_and_hdr_follow_the_playable_scene` | `crates/elnath_client/src/live.rs:524` | - | - |
+| `fixed_ticks_buffer_jump_interpolate_every_root_and_replay` | `crates/elnath_client/src/live.rs:548` | - | `Motion::new`, `PositionMm::metres`, `Resident::position`, `Simulation::actor`, `Simulation::residents` |
+| `work_cancels_on_release_and_rejections_keep_time_and_replay` | `crates/elnath_client/src/live.rs:638` | - | `Inventory::items` |
+| `village_keys_gather_craft_gift_newest_and_replay` | `crates/elnath_client/src/live.rs:671` | - | `Inventory::items`, `Simulation::residents`, `Skills::level` |
+| `same_walk_at_60_and_144_frames_per_second` | `crates/elnath_client/src/live.rs:766` | - | - |
+| `storm_clearing_shows_the_live_shortage` | `crates/elnath_client/src/live.rs:783` | - | `RegionJournal::new`, `Simulation::local_event`, `Simulation::new`, `generate` |
+| `space_request_is_visible_until_help_is_accepted` | `crates/elnath_client/src/live.rs:802` | - | - |
+| `plaza_visitor_is_greeted_then_helped_once_per_press` | `crates/elnath_client/src/live.rs:830` | - | `Simulation::residents` |
 | `local_avatar_and_smoke_flags_compose` | `crates/elnath_client/src/main.rs:308` | - | `Options::parse` |
 | `phase_and_weather_change_sky_and_sunlight` | `crates/elnath_client/src/scenery.rs:357` | - | `WorldClock::at`, `palette` |
 | `cheek_maps_favor_opposite_lights_and_split_under_the_fringe` | `crates/elnath_client/src/silk.rs:181` | - | - |

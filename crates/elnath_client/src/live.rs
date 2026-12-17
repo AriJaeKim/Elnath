@@ -494,10 +494,19 @@ mod tests {
             .resource_mut::<Snapshot>()
             .poses
             .insert(Who::Actor(0), me);
-        frame(&mut app, 16);
-        let halfway = app.world().get::<Transform>(entity).unwrap().translation;
-        assert_ne!(halfway, Motion::feet(me));
-        assert_ne!(halfway, Motion::feet(other));
+        // Advance the render clock by the same three ticks as the snapshot.
+        frame(&mut app, 50);
+        // Stay on the first pose during the three-tick buffer, then sample
+        // halfway between the two authoritative points at 75 ms.
+        let position = |app: &App| app.world().get::<Transform>(entity).unwrap().translation;
+        assert_eq!(position(&app), Motion::feet(other));
+        frame(&mut app, 25);
+        let midpoint = Motion::feet(other).lerp(Motion::feet(me), 0.5);
+        assert!(
+            position(&app).distance(midpoint) < 0.002,
+            "observed {:?}, expected {midpoint:?}",
+            position(&app)
+        );
         frame(&mut app, 64);
         assert_eq!(
             app.world().get::<Transform>(entity).unwrap().translation,
