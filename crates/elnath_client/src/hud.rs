@@ -1,7 +1,9 @@
 use super::{
-    REGION, RegionJournal, Valley,
-    live::{REACH_SQ_MM, interaction, newest_craft, workshop},
+    RegionJournal, Valley,
+    live::{Controls, REACH_SQ_MM, interaction, newest_craft, newest_dose, workshop},
 };
+#[cfg(test)]
+use crate::REGION;
 use bevy::prelude::*;
 use elnath_core::{
     Background, INVENTORY_SLOTS, Item, ItemKind, Memory, Motivation, Skill, TICKS_PER_SECOND,
@@ -24,8 +26,14 @@ impl Feedback {
         let message = match item.provenance {
             None => format!("Gathered   +1 {:?}", item.kind),
             Some(stamp) => format!(
-                "Crafted {:?} Q{} / Maker #{} Lv{} / Tick {}",
-                item.kind, stamp.quality, stamp.maker_id, stamp.skill_level, stamp.tick_crafted
+                "Crafted {:?} Q{} / Maker #{} Lv{} / Tick {} / {:?} x{}",
+                item.kind,
+                stamp.quality,
+                stamp.maker_id,
+                stamp.skill_level,
+                stamp.tick_crafted,
+                stamp.tier(),
+                stamp.streak
             ),
         };
         self.show(tick, message);
@@ -34,6 +42,7 @@ impl Feedback {
 
 #[derive(Component)]
 pub enum Field {
+    Region,
     Position,
     Clock,
     Event,
@@ -50,12 +59,15 @@ pub enum Field {
     Gather,
     Craft,
     Gift,
+    Use,
+    Boost,
+    Order,
     Toast,
 }
 
-const LIME: Color = Color::srgb_u8(215, 255, 57);
-const AQUA: Color = Color::srgb_u8(97, 246, 222);
-const INK: Color = Color::srgb_u8(16, 18, 31);
+pub(crate) const LIME: Color = Color::srgb_u8(215, 255, 57);
+pub(crate) const AQUA: Color = Color::srgb_u8(97, 246, 222);
+pub(crate) const INK: Color = Color::srgb_u8(16, 18, 31);
 // Mirrors the workshop reach for prompts only. Simulation::step validates C.
 const STATION_HINT_MM: i64 = 1_500;
 
@@ -83,7 +95,13 @@ fn plate(
     )
 }
 
-fn line(text: impl Into<String>, size: f32, color: Color, x: i32, y: i32) -> impl Bundle {
+pub(crate) fn line(
+    text: impl Into<String>,
+    size: f32,
+    color: Color,
+    x: i32,
+    y: i32,
+) -> impl Bundle {
     (
         Node {
             position_type: PositionType::Absolute,
@@ -98,7 +116,7 @@ fn line(text: impl Into<String>, size: f32, color: Color, x: i32, y: i32) -> imp
     )
 }
 
-fn panel(
+pub(crate) fn panel(
     width: i32,
     height: i32,
     bottom: i32,
@@ -123,40 +141,46 @@ fn panel(
     )
 }
 
-pub fn spawn(
-    snapshot: Option<Res<crate::online::Snapshot>>,
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-) {
+pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands
-        .spawn(panel(308, 161, 20, px(22), Val::Auto, LIME))
+        .spawn(panel(308, 203, 20, px(22), Val::Auto, LIME))
         .with_children(|p| {
             p.spawn((line("", 16., LIME, 13, 8), Field::Pack));
             p.spawn((line("", 15., Color::WHITE, 13, 32), Field::Materials));
-            for (kind, x) in [(ItemKind::Pot, 13), (ItemKind::Blade, 151)] {
-                p.spawn((line("", 14., AQUA, x, 55), Field::Product(kind)));
+            for (kind, x, y) in [
+                (ItemKind::Pot, 13, 55),
+                (ItemKind::Blade, 151, 55),
+                (ItemKind::HerbalTonic, 13, 75),
+                (ItemKind::WayfarerRation, 151, 75),
+            ] {
+                p.spawn((line("", 14., AQUA, x, y), Field::Product(kind)));
             }
-            p.spawn(line("SKILLS   //   LEVEL", 14., LIME, 13, 84));
+            p.spawn(line("SKILLS   //   LEVEL", 14., LIME, 13, 104));
             for (skill, x, y) in [
                 (Skill::Foraging, 13, 108),
                 (Skill::Smithing, 151, 108),
                 (Skill::Pottery, 13, 130),
                 (Skill::Athletics, 151, 130),
+                (Skill::Alchemy, 13, 152),
+                (Skill::Cooking, 151, 152),
             ] {
-                p.spawn((line("", 15., Color::WHITE, x, y), Field::Level(skill)));
+                p.spawn((line("", 15., Color::WHITE, x, y + 20), Field::Level(skill)));
             }
         });
     commands
-        .spawn(panel(342, 81, 99, Val::Auto, px(32), AQUA))
+        .spawn(panel(368, 150, 113, Val::Auto, px(32), AQUA))
         .with_children(|p| {
             for (key, field, y) in [
                 ("F", Field::Gather, 8),
                 ("C", Field::Craft, 31),
                 ("G", Field::Gift, 54),
+                ("U", Field::Use, 77),
+                ("+", Field::Boost, 100),
             ] {
                 p.spawn(line(key, 15., LIME, 10, y));
                 p.spawn((line("", 14., Color::WHITE, 32, y), field));
             }
+            p.spawn(line("R     Cycle cottage recipes", 14., AQUA, 10, 123));
         });
     commands.spawn((
         Node {
@@ -173,8 +197,6 @@ pub fn spawn(
         Text::default(),
         Field::Toast,
     ));
-    let id = snapshot.as_ref().map_or(REGION, |s| s.region);
-    let region = format!("REGION  {} , {}    SEED {}", id.x, id.z, id.seed);
     commands
         .spawn(plate(
             &mut images,
@@ -185,7 +207,7 @@ pub fn spawn(
             Val::Auto,
         ))
         .with_children(|p| {
-            p.spawn(line(region, 14., AQUA, 18, 55));
+            p.spawn((line("", 14., AQUA, 18, 55), Field::Region));
             p.spawn((line("", 12., Color::WHITE, 18, 78), Field::Position));
         });
     commands
@@ -233,6 +255,7 @@ pub fn spawn(
             p.spawn((line("", 14., AQUA, 19, 74), Field::Profile));
             p.spawn((line("", 12.5, LIME, 19, 94), Field::Bond));
             p.spawn((line("", 13., Color::WHITE, 19, 116), Field::Story));
+            p.spawn((line("", 14., LIME, 19, 178), Field::Order));
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -270,7 +293,7 @@ pub fn spawn(
                     ..default()
                 },
                 BackgroundColor(INK),
-                Text::new("SPACE  Jump     E  Greet / help"),
+                Text::new("SPACE  Jump     E  Greet / help     K  Customize"),
                 TextFont::from_font_size(15.),
                 TextColor(AQUA),
             ));
@@ -334,6 +357,16 @@ fn memories(routine: &Routine, residents: &[elnath_sim::Resident]) -> String {
         Event::Befriended(slot) => format!("Befriended {}", name(slot)),
         Event::ShelteredFromStorm => "Sheltered from the storm".into(),
         Event::GatheredAtPlaza => "Joined the plaza gathering".into(),
+        Event::FilledCommission { from, item } => {
+            let stamp = item.provenance.expect("validated commission");
+            format!(
+                "{} delivered {:?} Q{} by #{}",
+                player(from),
+                item.kind,
+                stamp.quality,
+                stamp.maker_id
+            )
+        }
         Event::ReceivedGift { from, item } => {
             format!("Got a {:?} from {}", item.kind, player(from))
         }
@@ -368,6 +401,8 @@ pub fn refresh(
     snapshot: Option<Res<crate::online::Snapshot>>,
     valley: Res<Valley>,
     feedback: Res<Feedback>,
+    controls: Res<Controls>,
+    studio: Option<Res<crate::customizer::Studio>>,
     mut fields: Query<(&Field, &mut Text, &mut Node)>,
 ) {
     let (player, pack, skills, material, task, tick, clock, event) = if let Some(s) = &snapshot {
@@ -394,7 +429,7 @@ pub fn refresh(
             ),
         )
     } else {
-        let sim = &journal.as_ref().unwrap().sim;
+        let sim = journal.as_ref().unwrap().sim();
         let at = sim.actor(0).unwrap();
         let task = sim
             .task(0)
@@ -418,6 +453,10 @@ pub fn refresh(
             let (slot, d, action) = snapshot.as_ref()?.nearest(&valley)?;
             Some((&valley.houses[slot].resident, d, action))
         });
+    let boosts = match &snapshot {
+        Some(s) => s.owner.boosts,
+        None => journal.as_ref().unwrap().sim().boosts(0).unwrap(),
+    };
     let items = pack.items();
     let count = |kind| items.iter().filter(|item| item.kind == kind).count();
     for (field, mut text, mut node) in &mut fields {
@@ -437,13 +476,19 @@ pub fn refresh(
                     .and_then(|item| item.provenance);
                 let quality =
                     latest.map_or_else(|| "Q--".into(), |stamp| format!("Q{}", stamp.quality));
-                format!("{kind:?} {:02}  {quality}", count(*kind))
+                let label = match kind {
+                    ItemKind::HerbalTonic => "Tonic",
+                    ItemKind::WayfarerRation => "Ration",
+                    ItemKind::Blade => "Blade",
+                    _ => "Pot",
+                };
+                format!("{label} {:02}  {quality}", count(*kind))
             }
             (Field::Level(skill), _) => {
                 format!("{:<10} {:02}", format!("{skill:?}"), skills.level(*skill))
             }
             (Field::Gather, _) => format!("Hold to gather {:?}", material),
-            (Field::Craft, _) => match workshop(&valley, player) {
+            (Field::Craft, _) => match workshop(&valley, player, controls.selection) {
                 Some((kind, distance_mm)) => {
                     let recipe = kind.recipe().unwrap();
                     let [a, b] = recipe.inputs;
@@ -459,6 +504,36 @@ pub fn refresh(
                 }
                 None => "Find a cottage or forge".into(),
             },
+            (Field::Order, Some((npc, _, _))) => {
+                let order = if let Some(j) = &journal {
+                    j.sim().slot(npc.id).and_then(|i| j.sim().commission(i))
+                } else {
+                    let s = snapshot.as_ref().unwrap();
+                    s.nearest(&valley)
+                        .and_then(|(slot, _, _)| s.owner.commissions.get(slot).copied().flatten())
+                };
+                order.map_or_else(
+                    || "Order filled today".into(),
+                    |order| {
+                        format!(
+                            "Order   /   {:?}  Q{}+   [G]",
+                            order.kind, order.minimum_quality
+                        )
+                    },
+                )
+            }
+            (Field::Order, None) => String::new(),
+            (Field::Use, _) if studio.as_ref().is_some_and(|s| s.open) => {
+                "Previous customizer row".into()
+            }
+            (Field::Use, _) => match newest_dose(pack) {
+                Some(slot) => format!("Use {:?}", items[slot].kind),
+                None => "Use newest tonic or ration".into(),
+            },
+            (Field::Boost, _) => format!(
+                "Half time   /   Gather x{}   Craft x{}",
+                boosts.gathers, boosts.crafts
+            ),
             (Field::Gift, _) => match newest_craft(pack) {
                 Some(slot) => format!("Gift {:?} / within 2 m", items[slot].kind),
                 None => "Gift newest craft / within 2 m".into(),
@@ -488,7 +563,7 @@ pub fn refresh(
                 local.map_or_else(String::new, |(r, _)| standing(&r.routine, clock.day))
             }
             (Field::Memories, _) => local.map_or_else(String::new, |(r, _)| {
-                memories(&r.routine, journal.as_ref().unwrap().sim.residents())
+                memories(&r.routine, journal.as_ref().unwrap().sim().residents())
             }),
             (Field::Profile, Some((npc, _, _))) => {
                 let goal =
@@ -496,6 +571,10 @@ pub fn refresh(
                 format!("{goal}{:?}  /  {:?}", npc.personality, npc.secondary_trait)
             }
             (Field::Profile, None) => String::new(),
+            (Field::Region, _) => format!(
+                "REGION  {} , {}    SEED {}",
+                valley.id.x, valley.id.z, valley.id.seed
+            ),
             (Field::Position, _) => format!("X {:.1}  Y {:.1}  Z {:.1} m", pos.x, pos.y, pos.z),
             (Field::Name, Some((npc, d, _))) => {
                 let distance = (d as f32).sqrt() / 1000.;

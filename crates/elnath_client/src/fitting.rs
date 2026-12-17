@@ -1,0 +1,363 @@
+//! Apply a profile once on scene initialization and again on player edits.
+//! Never scale an actor, mutate an imported asset, or compound spring multipliers.
+use crate::{
+    Player, Resident, Valley,
+    customizer::Studio,
+    silk::{self, Silk},
+};
+use bevy::{gltf::GltfMaterialName, mesh::morph::MorphWeights, prelude::*};
+use bevy_vrm1::prelude::{Initialized, MToonMaterial, SpringJointProps, VrmHandle};
+use elnath_core::{AnimePalette, CharacterProfile, Proportions, Tint, WardrobeLayers};
+
+pub fn register(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        fit.after(silk::dress).before(TransformSystems::Propagate),
+    );
+}
+
+#[derive(Component)]
+pub struct Fitted(pub CharacterProfile);
+#[derive(Component)]
+struct RestSpring(SpringJointProps);
+
+#[derive(Component)]
+struct OriginalPaint(Handle<MToonMaterial>);
+
+fn linear([r, g, b]: Tint) -> LinearRgba {
+    Color::srgb_u8(r, g, b).to_linear()
+}
+
+fn multiply(a: LinearRgba, b: LinearRgba) -> LinearRgba {
+    LinearRgba::rgb(a.red * b.red, a.green * b.green, a.blue * b.blue)
+}
+
+fn colors(name: &str, p: AnimePalette) -> Option<(LinearRgba, LinearRgba, LinearRgba)> {
+    let (base, shade, accent) = match name {
+        "face" | "skin" => (p.skin, p.skin_shadow, p.skin),
+        "hair" => (p.hair, p.hair_shadow, p.hair_highlight),
+        "lilac" | "highlight" => (p.hair_highlight, p.hair_shadow, p.hair_highlight),
+        "iris" => (p.iris, p.iris, p.catchlight),
+        "catchlight" => (p.catchlight, p.catchlight, p.catchlight),
+        "teal" | "primary" => (p.primary, [194, 184, 225], p.secondary),
+        "rose" | "secondary" => (p.secondary, [194, 184, 225], p.primary),
+        _ => return None,
+    };
+    Some((linear(base), linear(shade), linear(accent)))
+}
+fn layer(name: &str, l: WardrobeLayers) -> Option<bool> {
+    match name {
+        "jacket" | "outerwear" => Some(l.jacket),
+        "scarf" | "accessories" => Some(l.scarf),
+        "headgear" => Some(l.headgear),
+        _ => None,
+    }
+}
+fn morph(name: &str, b: Proportions) -> Option<f32> {
+    Some(match name {
+        "shoulders" => b.shoulders,
+        "hips" => b.hips,
+        "waist" => b.waist,
+        "chest" => b.chest,
+        "limbs" => b.limbs,
+        "softness" => b.softness,
+        _ => return None,
+    })
+}
+
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+struct Piece {
+    entity: Entity,
+    name: Option<&'static GltfMaterialName>,
+    visibility: Option<&'static mut Visibility>,
+    silk: Option<&'static MeshMaterial3d<Silk>>,
+    toon: Option<&'static mut MeshMaterial3d<MToonMaterial>>,
+    spring: Option<&'static mut SpringJointProps>,
+    rest: Option<&'static RestSpring>,
+    original: Option<&'static OriginalPaint>,
+    morph: Option<&'static mut MorphWeights>,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct Materials<'w> {
+    silk: ResMut<'w, Assets<Silk>>,
+    toon: ResMut<'w, Assets<MToonMaterial>>,
+    meshes: Res<'w, Assets<Mesh>>,
+}
+
+type Models<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static ChildOf,
+        &'static mut Transform,
+        Ref<'static, Initialized>,
+        Option<&'static Fitted>,
+    ),
+    With<VrmHandle>,
+>;
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct Cast<'w, 's> {
+    valley: Res<'w, Valley>,
+    actors: Query<'w, 's, (Has<Player>, Option<&'static Resident>)>,
+}
+
+fn fit(
+    mut commands: Commands,
+    studio: Res<Studio>,
+    cast: Cast,
+    mut models: Models,
+    children: Query<&Children>,
+    mut pieces: Query<Piece>,
+    mut assets: Materials,
+) {
+    for (root, parent, mut transform, initialized, prior) in &mut models {
+        let Ok((player, resident)) = cast.actors.get(parent.parent()) else {
+            continue;
+        };
+        if !initialized.is_added() && prior.is_some_and(|old| !player || old.0 == studio.profile) {
+            continue;
+        }
+        let profile = if player {
+            studio.profile.clone()
+        } else if let Some(r) = resident {
+            let Some(house) = cast.valley.houses.get(r.slot) else {
+                continue;
+            };
+            CharacterProfile::for_home(house.resident.home)
+        } else {
+            CharacterProfile::default()
+        };
+        let body = profile.body;
+        transform.scale = Vec3::splat(body.height);
+        for entity in children.iter_descendants(root) {
+            let Ok(part) = pieces.get_mut(entity) else {
+                continue;
+            };
+            if let Some(mut props) = part.spring {
+                let rest = part.rest.map_or(*props, |r| r.0);
+                if part.rest.is_none() {
+                    commands.entity(part.entity).insert(RestSpring(rest));
+                }
+                props.stiffness = rest.stiffness * profile.springs.stiffness;
+                props.drag_force = (rest.drag_force * profile.springs.drag).clamp(0., 1.);
+            }
+            if let Some(mut weights) = part.morph
+                && let Some(names) = weights
+                    .first_mesh()
+                    .and_then(|h| assets.meshes.get(h))
+                    .and_then(|m| m.try_morph_target_names().ok().flatten())
+            {
+                for (name, w) in names.iter().zip(weights.weights_mut()) {
+                    if let Some(value) = morph(name, body) {
+                        *w = value;
+                    }
+                }
+            }
+            let name = part.name.map_or("", |n| n.0.as_str());
+            let (group, paint) = name.split_once('.').unwrap_or((name, name));
+            if let (Some(mut visibility), Some(show)) =
+                (part.visibility, layer(group, profile.layers))
+            {
+                *visibility = if show {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+            }
+            let palette = colors(paint, profile.palette);
+            if let Some(silk) = part.silk
+                && let Some(mut mat) = assets.silk.get_mut(&silk.0)
+            {
+                mat.torso = Vec4::new(body.shoulders, body.hips, body.waist, body.chest);
+                mat.limbs = Vec2::new(body.limbs, body.softness);
+                if let Some((base, shade, highlight)) = palette {
+                    mat.color = if paint == "skin" {
+                        multiply(base, linear([255, 214, 183]))
+                    } else {
+                        base
+                    };
+                    mat.shade = shade;
+                    mat.highlight = highlight;
+                }
+            }
+            if let (Some(mut handle), Some((base, shade, _))) = (part.toon, palette) {
+                // A local asset keeps its authored MToon colors until the
+                // corresponding profile channel changes. START restores it.
+                let source = part.original.map_or(&handle.0, |o| &o.0).clone();
+                if palette == colors(paint, AnimePalette::default()) {
+                    handle.0 = source;
+                } else if let Some(mut mat) = assets.toon.get(&source).cloned() {
+                    if part.original.is_none() {
+                        commands.entity(entity).insert(OriginalPaint(source));
+                    }
+                    mat.base_color = base.with_alpha(mat.base_color.alpha()).into();
+                    mat.shade.color = multiply(base, shade);
+                    handle.0 = assets.toon.add(mat);
+                }
+            }
+        }
+        commands.entity(root).insert(Fitted(profile));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_symbios_ground::HeightMap;
+
+    #[test]
+    fn resident_looks_survive_respawn_and_ignore_player_edits() {
+        let mut app = App::new();
+        let houses = elnath_worldgen::generate(crate::REGION)
+            .unwrap()
+            .region
+            .settlement
+            .buildings;
+        let expected: Vec<_> = houses
+            .iter()
+            .map(|h| CharacterProfile::for_home(h.resident.home))
+            .collect();
+        assert!(expected.len() > 1);
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<MToonMaterial>>()
+            .init_resource::<Assets<Silk>>()
+            .init_resource::<Studio>()
+            .insert_resource(Valley {
+                id: crate::REGION,
+                ground: HeightMap::new(2, 2, 1.),
+                houses,
+            })
+            .add_systems(Update, fit);
+        let spawn = |app: &mut App, slot| {
+            let actor = app.world_mut().spawn(Resident { slot }).id();
+            app.world_mut()
+                .spawn((
+                    ChildOf(actor),
+                    Transform::default(),
+                    VrmHandle(default()),
+                    Initialized,
+                ))
+                .id()
+        };
+        // A late initialization from a larger, departing village must
+        // not index a resident that no longer exists in this scene.
+        let stale = spawn(&mut app, expected.len());
+        let mut roots: Vec<_> = (0..expected.len())
+            .map(|slot| spawn(&mut app, slot))
+            .collect();
+        app.update();
+        assert!(app.world().get::<Fitted>(stale).is_none());
+        app.world_mut().despawn(stale);
+        app.world_mut().despawn(roots[0]);
+        roots[0] = spawn(&mut app, 0);
+        app.world_mut().resource_mut::<Studio>().profile = CharacterProfile::from_seed(9);
+        app.update();
+        let mut looks = std::collections::HashSet::new();
+        for (id, profile) in roots.into_iter().zip(expected) {
+            let actual = &app.world().get::<Fitted>(id).unwrap().0;
+            assert_eq!(actual, &profile);
+            assert!(looks.insert((
+                actual.palette.hair,
+                actual.palette.iris,
+                actual.palette.primary
+            )));
+        }
+    }
+
+    #[test]
+    fn fitting_is_per_instance_and_uses_authored_spring_values() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<MToonMaterial>>()
+            .init_resource::<Assets<Silk>>()
+            .init_resource::<Studio>()
+            .insert_resource(Valley {
+                id: crate::REGION,
+                ground: HeightMap::new(2, 2, 1.),
+                houses: vec![],
+            })
+            .add_systems(Update, fit);
+        let world = app.world_mut();
+        let player = world.spawn(Player).id();
+        let root = world
+            .spawn((
+                ChildOf(player),
+                Transform::default(),
+                VrmHandle(default()),
+                Initialized,
+            ))
+            .id();
+        let source = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(
+            Mesh::from(Cuboid::default())
+                .with_morph_target_names(vec!["chest".into(), "blink".into()]),
+        );
+        let part = world
+            .spawn((
+                ChildOf(root),
+                GltfMaterialName("jacket.primary".into()),
+                Visibility::Inherited,
+                MeshMaterial3d(source.clone()),
+                MorphWeights::new(vec![0., 0.7], Some(mesh)).unwrap(),
+                SpringJointProps {
+                    stiffness: 2.,
+                    drag_force: 0.6,
+                    ..default()
+                },
+            ))
+            .id();
+        let original = world
+            .resource::<Assets<MToonMaterial>>()
+            .get(&source)
+            .unwrap()
+            .base_color;
+        let p = &mut world.resource_mut::<Studio>().profile;
+        p.palette.primary = [47, 90, 210];
+        p.body.height = 1.1;
+        p.body.chest = 0.5;
+        p.layers.jacket = false;
+        p.springs.stiffness = 2.;
+        p.springs.drag = 2.;
+        app.update();
+        let world = app.world();
+        assert_eq!(
+            world.get::<Transform>(root).unwrap().scale,
+            Vec3::splat(1.1)
+        );
+        assert_eq!(world.get::<Visibility>(part), Some(&Visibility::Hidden));
+        assert_eq!(
+            world.get::<MorphWeights>(part).unwrap().weights(),
+            &[0.5, 0.7]
+        );
+        let props = world.get::<SpringJointProps>(part).unwrap();
+        assert_eq!((props.stiffness, props.drag_force), (4., 1.));
+        let materials = world.resource::<Assets<MToonMaterial>>();
+        assert_eq!(materials.get(&source).unwrap().base_color, original);
+        let instance = world.get::<MeshMaterial3d<MToonMaterial>>(part).unwrap();
+        let mat = materials.get(&instance.0).unwrap();
+        let base = linear([47, 90, 210]);
+        assert_eq!(mat.base_color.to_linear(), base);
+        assert_eq!(mat.shade.color, multiply(base, linear([194, 184, 225])));
+        app.world_mut().resource_mut::<Studio>().profile = default();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<MToonMaterial>>(part)
+                .unwrap()
+                .0,
+            source
+        );
+        let props = app.world().get::<SpringJointProps>(part).unwrap();
+        assert_eq!((props.stiffness, props.drag_force), (2., 0.6));
+        assert_eq!(
+            app.world().get::<Visibility>(part),
+            Some(&Visibility::Inherited)
+        );
+    }
+}

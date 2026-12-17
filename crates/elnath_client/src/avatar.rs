@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 struct Model {
+    file: PathBuf,
     path: AssetPath<'static>,
     clip: Option<AssetPath<'static>>,
 }
@@ -28,6 +29,7 @@ impl Model {
             .is_file()
             .then(|| AssetPath::from(file.with_extension("vrma")).with_source(source));
         Some(Self {
+            file: path.to_owned(),
             path: AssetPath::from(file).with_source(source),
             clip,
         })
@@ -38,51 +40,119 @@ impl Model {
 pub struct Wardrobe {
     public: Option<Model>,
     traveler: Option<Model>,
+    overlay: Option<Model>,
 }
 
-pub fn register(app: &mut App, custom: Option<&Path>) {
-    let public = Model::register(app, "public", Path::new("assets/avatars/traveler.vrm"));
+pub fn register(app: &mut App, custom: Option<&Path>, overlay: Option<&Path>) {
+    let public = Model::register(
+        app,
+        "public",
+        Path::new("assets/avatars/traveler-layered.vrm"),
+    )
+    .map(|mut model| {
+        model.clip = Some(AssetPath::from("traveler.vrma").with_source("public"));
+        model
+    });
     let mut traveler = custom.and_then(|path| Model::register(app, "local", path));
-    if let Some(local) = &mut traveler {
-        if local.clip.is_none() {
-            local.clip = public.as_ref().and_then(|m| m.clip.clone());
-        }
+    if let Some(local) = &mut traveler
+        && local.clip.is_none()
+    {
+        local.clip = public.as_ref().and_then(|m| m.clip.clone());
     }
-    app.insert_resource(Wardrobe { public, traveler });
+    let mut overlay = overlay.and_then(|p| Model::register(app, "overlay", p));
+    if let Some(layer) = &mut overlay {
+        layer.clip = traveler
+            .as_ref()
+            .or(public.as_ref())
+            .and_then(|m| m.clip.clone());
+    }
+    app.insert_resource(Wardrobe {
+        public,
+        traveler,
+        overlay,
+    });
 }
 
 #[derive(Component)]
 pub struct Waiting;
 
 impl Wardrobe {
+    pub fn player_path(&self) -> Option<&Path> {
+        self.traveler
+            .as_ref()
+            .or(self.public.as_ref())
+            .map(|model| model.file.as_path())
+    }
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct DressingRoom<'w> {
+    wardrobe: Res<'w, Wardrobe>,
+    assets: Option<Res<'w, AssetServer>>,
+}
+
+impl DressingRoom<'_> {
     pub fn dress(
         &self,
         commands: &mut Commands,
         actor: Entity,
         target: Entity,
         slot: Option<usize>,
-        assets: Option<&AssetServer>,
         fallback: &crate::fallback::Avatars,
     ) {
         let model = if slot.is_none() {
-            self.traveler.as_ref().or(self.public.as_ref())
+            self.wardrobe
+                .traveler
+                .as_ref()
+                .or(self.wardrobe.public.as_ref())
         } else {
-            self.public.as_ref()
+            self.wardrobe.public.as_ref()
         };
-        let (Some(model), Some(assets)) = (model, assets) else {
+        let (Some(model), Some(assets)) = (model, self.assets.as_deref()) else {
             fallback.dress(commands, actor, slot);
             return;
         };
+        let bundled = slot.is_some() || self.wardrobe.traveler.is_none();
+        model.spawn(commands, actor, target, assets, bundled);
+        if slot.is_none()
+            && let Some(layer) = &self.wardrobe.overlay
+        {
+            layer.spawn(commands, actor, target, assets, false);
+        }
+    }
+}
+
+impl Model {
+    fn spawn(
+        &self,
+        commands: &mut Commands,
+        actor: Entity,
+        target: Entity,
+        assets: &AssetServer,
+        bundled: bool,
+    ) {
         let mut root = commands.spawn((
             ChildOf(actor),
-            VrmHandle(assets.load(model.path.clone())),
+            VrmHandle(assets.load(self.path.clone())),
             LookAt::Target(target),
             Waiting,
+            crate::secondary::Response::default(),
         ));
-        if slot.is_some() || self.traveler.is_none() {
-            root.insert(crate::silk::Aster);
+        if bundled {
+            // The painted fixture has no glTF morphs. Supply the empty bind
+            // table so VRM resolves its weights for the Silk shader.
+            let performance = crate::expression::Performance::new(root.id());
+            root.insert((
+                crate::silk::Aster,
+                performance,
+                ExpressionOverrides::default(),
+                VrmExpressionWeights::default(),
+                EffectiveExpressionWeights::default(),
+                ExpressionMorphBinds::default(),
+                ExpressionSettings::default(),
+            ));
         }
-        if let Some(clip) = &model.clip {
+        if let Some(clip) = &self.clip {
             let owner = root.id();
             root.with_children(|p| {
                 p.spawn(VrmaHandle(assets.load(clip.clone()))).observe(

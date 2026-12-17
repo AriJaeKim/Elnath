@@ -390,3 +390,103 @@ fn two_actors_keep_two_regions_running_and_restore_alike() {
         );
     }
 }
+
+#[test]
+fn extreme_actor_count_is_rejected_before_allocation() {
+    assert!(Atlas::new(SEED, usize::MAX, generate).is_err());
+}
+
+#[test]
+fn rapid_border_reversals_survive_eviction_and_second_boundaries() {
+    let mut live = world();
+    assert_eq!(walk_out(&mut live, 1).outcome, Ok(()));
+    let mut restored = Atlas::restore(generate, &live.save().unwrap()).unwrap();
+    for step in 0..2 * SECOND {
+        let (dx, to) = if step % 2 == 0 {
+            (-STRIDE, HOME)
+        } else {
+            (STRIDE, EAST)
+        };
+        if step % 29 == 0 {
+            restored.unload_dormant();
+        }
+        for atlas in [&mut live, &mut restored] {
+            let crossings = atlas.step(&[Move([dx, 0, 0])]).unwrap();
+            assert_eq!(crossings.len(), 1);
+            assert_eq!((crossings[0].to, crossings[0].outcome), (to, Ok(())));
+            let region = atlas.region(to).unwrap();
+            assert_eq!(region.tick(), atlas.tick());
+            assert_eq!(region.clock(), atlas.clock());
+        }
+        assert_eq!(live.digest().unwrap(), restored.digest().unwrap());
+    }
+}
+
+#[test]
+fn generated_worlds_replay_across_mid_jump_and_mid_task_saves() {
+    for seed in [0, 42, 9999] {
+        let mut first = Atlas::new(seed, 2, generate).unwrap();
+        let mut second = Atlas::new(seed, 2, generate).unwrap();
+        for tick in 0..180 {
+            let dx = ((tick * 37 + seed % 81) % 81) as i16 - 40;
+            let inputs = [Move([dx, 60, -dx / 2]), Gather];
+            assert_eq!(first.step(&inputs).unwrap(), second.step(&inputs).unwrap());
+            if [1, 58, 59, 60, 119].contains(&tick) {
+                second = Atlas::restore(generate, &second.save().unwrap()).unwrap();
+            }
+            assert_eq!(
+                first.digest().unwrap(),
+                second.digest().unwrap(),
+                "seed {seed} tick {tick}"
+            );
+        }
+        assert_eq!(first.save().unwrap(), second.save().unwrap());
+    }
+}
+
+#[test]
+fn malformed_saves_are_rejected_at_both_boundaries() {
+    let mut atlas = world();
+    idle(&mut atlas, 1);
+    let bundle = generate(RegionId {
+        seed: SEED,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let region = atlas.region(HOME).unwrap();
+    for (save, is_atlas) in [
+        (atlas.save().unwrap(), true),
+        (region.save().unwrap(), false),
+    ] {
+        let reject = |bytes: &[u8]| {
+            if is_atlas {
+                assert!(Atlas::restore(generate, bytes).is_err());
+            } else {
+                assert!(Simulation::restore(&bundle, bytes).is_err());
+            }
+        };
+        for cut in [0, 1, 64, save.len() / 2, save.len() - 1] {
+            reject(&save[..cut]);
+        }
+        let mut bad = save.clone();
+        bad.push(b'!');
+        reject(&bad);
+        let mut value: serde_json::Value = serde_json::from_slice(&save).unwrap();
+        value[1]["schema"] = serde_json::json!(u32::MAX);
+        let bad = serde_json::to_vec(&value).unwrap();
+        let reason = if is_atlas {
+            Atlas::restore(generate, &bad).err()
+        } else {
+            Simulation::restore(&bundle, &bad).err()
+        };
+        assert_eq!(
+            reason,
+            Some(if is_atlas {
+                "Unsupported atlas schema"
+            } else {
+                "Unsupported checkpoint schema"
+            })
+        );
+    }
+}

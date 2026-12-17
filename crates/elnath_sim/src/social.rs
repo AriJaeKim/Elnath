@@ -61,7 +61,8 @@ pub fn noteworthy(event: Event) -> bool {
         Event::ReceivedGift { item, .. } => item
             .provenance
             .is_some_and(|made| made.quality >= NOTEWORTHY_QUALITY),
-        Event::HelpedByPlayer(_)
+        Event::FilledCommission { .. }
+        | Event::HelpedByPlayer(_)
         | Event::RelievedByPlayer(_)
         | Event::AskedForSpace(_)
         | Event::ShelteredFromStorm
@@ -78,6 +79,7 @@ pub(crate) fn esteem(event: Event, actor: usize) -> i32 {
             let made = item.provenance.is_some_and(|made| made.maker_id == actor);
             i32::from(from == actor) + i32::from(made)
         }
+        Event::FilledCommission { from, .. } if from == actor => 2,
         Event::HelpedByPlayer(by) if by == actor => 1,
         Event::RelievedByPlayer(by) if by == actor => 2,
         Event::AskedForSpace(of) if of == actor => -2,
@@ -233,6 +235,7 @@ mod tests {
         Item {
             kind: ItemKind::Pot,
             provenance: Some(CraftedProvenance {
+                streak: 0,
                 maker_id,
                 tick_crafted: 1,
                 quality,

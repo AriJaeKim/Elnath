@@ -384,6 +384,7 @@ fn a_storm_leaves_a_shortage_that_residents_and_gifts_relieve() {
     assert!(stormed);
     assert_eq!(sim.tick(), 3 * WEATHER_PERIOD_SECONDS * SECOND);
     assert_eq!(sim.local_event(), Some(LocalEvent::SupplyShortage));
+    assert_eq!(sim.commission(AYA).unwrap().kind, ItemKind::HerbalTonic);
     let wanted = SHORTAGE_PER_RESIDENT * sim.residents().len() as u16;
     assert_eq!(sim.shortage(), wanted);
 
@@ -434,4 +435,63 @@ fn a_storm_leaves_a_shortage_that_residents_and_gifts_relieve() {
     let ren = &sim.residents()[REN].routine;
     assert_eq!((ren.people[&0].trust, ren.people[&0].gifts), (4, 2));
     assert_eq!(sim.local_event(), None);
+}
+
+#[test]
+fn daily_commission_pays_once_and_the_maker_story_reaches_the_plaza() {
+    let bundle = settlement(fair(2));
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    let order = sim.commission(REN).unwrap();
+    assert_eq!((order.kind, order.minimum_quality), (ItemKind::Pot, 58));
+    assert_eq!(sim.commission(MIO).unwrap().kind, ItemKind::Blade);
+    assert_eq!(sim.commission(AYA).unwrap().kind, ItemKind::WayfarerRation);
+    let ordinary = fine_pot(&mut sim);
+    assert!(!order.accepts(ordinary));
+    catch(&mut sim, REN);
+    give(&mut sim, REN);
+    assert_eq!(sim.commission(REN), Some(order));
+    // Keep two qualifying pots to test duplicate deliveries.
+    for _ in 0..4 {
+        gather(&mut sim, CLAY_PIT);
+        gather(&mut sim, REED_BED);
+        hold(&mut sim, Craft(ItemKind::Pot), Task::Craft(ItemKind::Pot));
+    }
+    catch(&mut sim, REN);
+    let item = *sim.inventory(0).unwrap().items().last().unwrap();
+    let story = Event::FilledCommission { from: 0, item };
+    let before = sim.residents()[REN].routine.people[&0].clone();
+    give(&mut sim, REN);
+    let person = &sim.residents()[REN].routine.people[&0];
+    assert_eq!(person.trust, before.trust + 5);
+    assert_eq!(person.reputation, before.reputation + 4);
+    assert_eq!(sim.skills(0).unwrap().xp(Skill::Pottery), 8);
+    assert_eq!(sim.commission(REN), None);
+    let bytes = sim.save().unwrap();
+    let mut restored = Simulation::restore(&bundle, &bytes).unwrap();
+    for run in [&mut sim, &mut restored] {
+        give(run, REN);
+        assert_eq!(run.skills(0).unwrap().xp(Skill::Pottery), 8);
+        assert_eq!(
+            run.residents()[REN]
+                .routine
+                .episodes
+                .iter()
+                .filter(|e| matches!(e.event, Event::FilledCommission { .. }))
+                .count(),
+            1
+        );
+        while run.tick() < DAY_TICKS {
+            run.step(&[]).unwrap();
+        }
+        assert_eq!(run.commission(REN), Some(order));
+        assert_eq!(run.commission(AYA).unwrap().kind, ItemKind::HerbalTonic);
+        assert!(
+            run.residents()[MIO]
+                .routine
+                .heard
+                .iter()
+                .any(|h| h.witness == REN && h.episode.event == story)
+        );
+    }
+    assert_eq!(sim.digest().unwrap(), restored.digest().unwrap());
 }

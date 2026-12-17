@@ -51,6 +51,7 @@ Quitting keeps the crate with its carrier. Releasing it ends that trip and keeps
 cargo run --locked -p elnath_worldgen -- 42 -1 0
 cargo run --locked -p elnath_client
 cargo run --locked -p elnath_client -- --smoke target/smoke
+cargo run --locked -p elnath_client -- --qa-suite target/qa
 cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 ```
 
@@ -58,15 +59,47 @@ The generator writes a JSON bundle to stdout. Pass an unsigned 64-bit seed and o
 
 The default solo desktop client runs seed 42 at (0, 0) at 60 simulation ticks per second. Walk with WASD, jump with Space, orbit with the left/right arrows and zoom with up/down. Within eight metres, the nearest resident’s card shows their profile, current goal, greetings and favours. Within two metres, press E to greet them. Press E again to help.
 
-Stand still and hold F to gather the material shown underfoot. Hold C within 1.5 m of a cottage wall for a pot (clay + reed) or a forge wall for a blade (ore + reed). Release and press again for another item. Walking or releasing early cancels progress. The pack shows counts and the newest quality per craft. Press G within 2 m to give the nearest resident your newest crafted item. The resident remembers its maker and gains trust.
+Stand still and hold F to gather. Within 1.5 m of a cottage, press R to cycle between a pot (clay + reed), herbal tonic (reed + clay) and wayfarer ration (two reeds). A forge makes blades (ore + reed). Hold C to make one item. Walking or releasing early cancels progress. Repeat one recipe to earn Masterwork at level 3 with a streak of 3, then Legendary at level 5 with a streak of 5.
+
+Press U to use the newest tonic or ration. A tonic halves gathering time for three harvests. A ration halves crafting time for three crafts. Finish each dose before taking another of that type.
+
+Check the nearest resident's order and minimum quality. Press G within 2 m to gift your newest craft. A matching gift fills the order once per resident per day, earns bonus trust, reputation and skill practice, and gives the resident a story to share at the plaza. Other gifts still leave your pack.
 
 In seed 42, try clay at the plaza, ore near X 48 Z 58 and reeds near X 64 Z 70. Return to X 72 Z 56 for a cottage or X 72 Z 60 for a forge.
 
-A day lasts four minutes. The sky, sunlight and fog follow the same clock and weather as the residents. Watch for gatherings at the plaza and trips home during storms. Buildings have no interiors. The region session ends on exit and leaves terminal saves untouched.
+A day lasts four minutes. The sky, sunlight and fog follow the same clock and weather as the residents. Watch for gatherings at the plaza and trips home during storms. Buildings have no interiors. Keep walking outward at a border to enter the next region. The HUD shows the new coordinates. When the last actor leaves, the region sleeps until someone returns.
+
+Use `cargo run --locked -p elnath_client -- --save ../valley.save` to start or resume a solo world. For multiplayer, add `--save ../zone.save` to the server command only. Use one process per file and an existing parent directory. Saves contain the seed, actor state and region changes. They are separate from flooded-road journals. A one-seat world can move between solo and server. Existing saves supply the seed and seat count. Explicit server options must match. Checkpoints run on startup, every five simulation seconds and on exit (Ctrl+C for the server). A forced shutdown can lose changes since the last checkpoint.
 
 Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
 
-The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
+Solo residents mouth short English replies to successful greetings, help and gifts. Try E and G within two metres. For the traveler, pass `--voice-pcm <file.pcm>` to play one raw mono 16 kHz signed 16-bit little-endian clip (25 ms to 60 seconds, no WAV header). With an audio output device, mouth shapes follow the playback position. Smoke mode mutes playback. No microphone, speech synthesis, upload or voice replication is involved.
+
+The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes. With the default solo traveler it also checks all eight expression weights and saves a speaking close-up as `portrait.png` in the same directory.
+
+### Customize the traveler
+
+Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item. Use **U / I** to select a row and **J / L** to change it. The arrow keys still orbit and zoom. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
+
+Load a local file with `cargo run --locked -p elnath_client -- --profile look.json`. For a hidden capture of the editor, add `--smoke` and an output directory. An example version 1 file follows.
+
+```json
+{
+  "version": 1,
+  "body": { "height": 1.1, "shoulders": 0.5, "waist": 0.6, "chest": 0.7, "limbs": 0.8 },
+  "palette": { "hair": [145, 61, 65], "primary": [77, 93, 197] },
+  "layers": { "scarf": false },
+  "springs": { "stiffness": 1.3, "drag": 0.8 }
+}
+```
+
+Omitted fields use the original traveler defaults. Height clamps to 0.85-1.15, body weights to 0-1 and spring multipliers to 0.25-2. Palette values are three sRGB bytes. Unknown fields and versions fail to load. Use `--overlay` only for a trusted local garment outside Git. See [layer and morph conventions](assets/avatars/README.md#local-vrm-conventions). Profiles never carry file paths or change movement, body collisions or replay.
+
+Use `--qa-suite DIR` from the workspace root with a fresh output directory and a Vulkan desktop session. It hides the window and HUD, runs the two gathers on seed 42 and holds tick 180 for 12 PNGs. It pairs front, three-quarter, back-side and plaza views with Dawn/Breeze, Midday/Clear and Dusk/Rain lighting. Rain changes the palette and haze. No precipitation is drawn. The camera heights fit the bundled traveler. The suite keeps eyes open on the bundled rigs so a blink cannot hide the irises in every shot.
+
+A successful run writes `qa_report.json` last. It includes the canonical simulation digest, clock and weather, avatar path, scene counts and relative PNG paths with sampled luminance mean and variance. The lighting presets affect rendering only. Use the digest for replay comparisons. GPU pixels can vary. A previous report, missing requested avatar, blank image or failed readback fails the run. Use `--avatar` only with trusted local files and keep the directory private because it includes the path and pictures. The suite excludes `--smoke`, `--save` and `--connect`.
+
+On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture` to compare the hidden run with a CPU replay and check all 12 images. It prints the temporary output path.
 
 ### Join a local multiplayer village
 
@@ -79,7 +112,7 @@ cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000
 
 Players start together. Walk a few steps to see each other. The server steps at 60 Hz and supplies the region seed, nearby poses, pack, skills and task progress. Use the solo controls. The online HUD shows the assigned player number and nearby player count. Resident memories and event details are solo only. Other players use the bundled traveler. Custom avatars stay local.
 
-Both commands accept IPv4 loopback only. The development token key is public. Each desktop launch claims a fresh seat, reserved until the server exits. Restart the server to reset all seats and progress. A full or unavailable server times out after ten seconds. There is no persistence, prediction or network interpolation.
+Both commands accept IPv4 loopback only. The development token key is public. Each desktop launch claims a fresh seat, reserved until the server exits. Restarting releases all seats. With `--save`, returning players receive saved slots in join order. Peer identities are not persisted. A full or unavailable server times out after ten seconds. The desktop predicts only its own movement and blends corrections up to 1 m. Other players and residents render about three ticks behind the server. Use matching protocol 4 client and server builds. Every 300 simulation ticks the server logs connected seats, step and publish duration in microseconds (p50, p95 and maximum over 60 ticks) and encrypted link bytes per second in each direction, excluding IP and UDP headers.
 
 For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
 
@@ -88,8 +121,8 @@ For a hidden capture, add `--smoke target/online` to the player command. It gath
 | `elnath_core` | IDs, intents, receipts, NPC records, region schema and hashing. BLAKE3 1.8.9, Serde 1.0.230 and serde_json 1.0.157 |
 | `elnath_sim` | Headless CLI, fixed ticks and journal. bevy_app and bevy_ecs 0.20.1, bevy_rapier3d 0.37.0 with only `dim3` and `enhanced-determinism` (Rapier 0.36.1), shared Serde and serde_json |
 | `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
-| `elnath_net` | Headless `elnath_server` and shared zone client library. lightyear 0.31.0 without prediction, input or web features, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1 |
-| `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
+| `elnath_net` | Headless `elnath_server` and shared zone client library. lightyear 0.31.0 with Elnath movement prediction and interpolation, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1 |
+| `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification, shared Serde and serde_json for the QA report and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
 
 **Licenses.** The lockfile includes transitive Unicode-3.0, ISC, MIT-0 and Boost Software License 1.0 dependencies. [SPEC.md](SPEC.md) allows these four for transitive dependencies. No CI job checks licenses yet, so repeat the audit before distributing the client.
 

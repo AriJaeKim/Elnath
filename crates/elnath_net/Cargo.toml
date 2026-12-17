@@ -24,6 +24,6 @@ bevy_state = { version = "=0.20.1", default-features = false, features = ["std",
 lightyear = { version = "=0.31.0", default-features = false, features = ["std", "client", "server", "replication", "udp", "netcode", "crossbeam"] }
 # Lightyear's replication backend. Pinned here so a lockfile refresh cannot move it.
 bevy_replicon = { version = "=0.45.11", default-features = false, features = ["client", "server"] }
-
-[dev-dependencies]
+# In 0.31 this feature exposes just the two non-consuming payload iterators.
+lightyear_link = { version = "=0.31.0", default-features = false, features = ["test_utils"] }
 bevy_time = { version = "=0.20.1", default-features = false, features = ["std"] }

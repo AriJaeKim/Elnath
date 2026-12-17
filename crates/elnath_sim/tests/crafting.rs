@@ -25,6 +25,10 @@ fn hamlet() -> WorldBundle {
         x: 0,
         z: 0,
     };
+    village(id).unwrap()
+}
+
+fn village(id: RegionId) -> Result<WorldBundle, serde_json::Error> {
     let lot = |slot| LotId { region: id, slot };
     let resident = |slot: u8, name: &str, personality, background| elnath_core::Resident {
         npc: Npc {
@@ -84,7 +88,6 @@ fn hamlet() -> WorldBundle {
             ],
         },
     })
-    .unwrap()
 }
 
 fn potter() -> NpcId {
@@ -351,6 +354,7 @@ fn a_pot_is_gathered_crafted_and_gifted_with_its_maker_remembered() {
     let made = Item {
         kind: ItemKind::Pot,
         provenance: Some(CraftedProvenance {
+            streak: 1,
             maker_id: 0,
             tick_crafted: fired_at,
             quality: 30,
@@ -519,4 +523,278 @@ fn a_checkpoint_mid_task_restores_inventory_skills_and_progress() {
     let mut other = bundle.region.clone();
     other.heights_mm[0] += 10;
     assert!(Simulation::restore(&WorldBundle::new(other).unwrap(), &bytes).is_err());
+}
+
+#[test]
+fn repeated_jumps_into_a_corner_do_not_tunnel_or_trap_the_player() {
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    let start = [15_500, 16_000];
+    walk(&mut sim, &[start]);
+    for tick in 0..240 {
+        let delta = if tick % 2 == 0 {
+            [-53, 0, -53]
+        } else {
+            [-30, 60, -30]
+        };
+        sim.step(&[Move(delta)]).unwrap();
+        assert!(
+            wall_gap(at(&sim)) >= i64::from(WALL_CONTACT_MM) - 20,
+            "tick {tick}: {:?}",
+            at(&sim)
+        );
+        if tick % 17 == 0 {
+            sim = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+        }
+    }
+    walk(&mut sim, &[start]);
+}
+
+#[test]
+fn interrupted_work_and_first_contact_gifts_are_atomic() {
+    let mut sim = Simulation::new(&hamlet(), 1).unwrap();
+    go_to_the_clay(&mut sim);
+    gather(&mut sim, CLAY_PIT);
+    gather(&mut sim, REED_BED);
+    let inventory = sim.inventory(0).unwrap().clone();
+    for _ in 0..64 {
+        sim.step(&[Gather]).unwrap();
+        sim.step(&[Craft(ItemKind::Pot)]).unwrap();
+        assert_eq!(sim.task(0), Some((Task::Craft(ItemKind::Pot), 1)));
+        let before = sim.digest().unwrap();
+        assert_eq!(
+            sim.step(&[Craft(ItemKind::Blade)]),
+            Err("No workshop for that within reach")
+        );
+        assert_eq!(sim.digest().unwrap(), before);
+    }
+    assert_eq!(sim.inventory(0), Some(&inventory));
+    let ren = potter();
+    catch(&mut sim, ren);
+    let slot = sim.slot(ren).unwrap();
+    assert!(!sim.residents()[slot].routine.people.contains_key(&0));
+    assert_eq!(
+        sim.step(&[Gift(ren, usize::MAX)]),
+        Err("No item in that slot")
+    );
+    for _ in 0..2 {
+        sim.step(&[Gift(ren, 0)]).unwrap();
+    }
+    let before = sim.digest().unwrap();
+    for _ in 0..128 {
+        assert_eq!(sim.step(&[Gift(ren, 0)]), Err("No item in that slot"));
+    }
+    assert_eq!(sim.digest().unwrap(), before);
+    assert_eq!(sim.residents()[slot].routine.people[&0].gifts, 2);
+    assert!(sim.inventory(0).unwrap().items().is_empty());
+}
+
+#[test]
+fn doses_spend_only_on_completion_and_replay_across_restores() {
+    use ItemKind::*;
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    go_to_the_clay(&mut sim);
+    gather(&mut sim, CLAY_PIT);
+    let before = sim.digest().unwrap();
+    assert_eq!(sim.step(&[UseItem(0)]), Err("Not a consumable"));
+    assert_eq!(sim.step(&[UseItem(1)]), Err("No item in that slot"));
+    assert_eq!(sim.digest().unwrap(), before);
+    gather(&mut sim, REED_BED);
+    hold(&mut sim, Craft(HerbalTonic), Task::Craft(HerbalTonic));
+    assert_eq!(sim.skills(0).unwrap().xp(Skill::Alchemy), 1);
+    sim.step(&[UseItem(0)]).unwrap();
+    assert!(sim.inventory(0).unwrap().items().is_empty());
+    sim.step(&[Gather]).unwrap();
+    sim.step(&[]).unwrap();
+    assert_eq!(sim.boosts(0).unwrap().gathers, 3);
+    for _ in 0..2 {
+        assert_eq!(sim.task_ticks(0, Task::Gather), Some(30));
+        hold(&mut sim, Gather, Task::Gather);
+    }
+    hold(&mut sim, Craft(WayfarerRation), Task::Craft(WayfarerRation));
+    assert_eq!(sim.skills(0).unwrap().xp(Skill::Cooking), 1);
+    sim.step(&[UseItem(0)]).unwrap();
+    let bytes = sim.save().unwrap();
+    let mut replay = Simulation::restore(&bundle, &bytes).unwrap();
+    for run in [&mut sim, &mut replay] {
+        assert_eq!(
+            run.boosts(0),
+            Some(Boosts {
+                gathers: 1,
+                crafts: 3
+            })
+        );
+        hold(run, Gather, Task::Gather);
+        assert_eq!(run.task_ticks(0, Task::Gather), Some(60));
+        for i in 0..3 {
+            if i > 0 {
+                hold(run, Gather, Task::Gather);
+            }
+            hold(run, Gather, Task::Gather);
+            assert_eq!(run.task_ticks(0, Task::Craft(WayfarerRation)), Some(60));
+            hold(run, Craft(WayfarerRation), Task::Craft(WayfarerRation));
+            if i == 0 {
+                let before = run.digest().unwrap();
+                assert_eq!(run.step(&[UseItem(0)]), Err("Finish the active dose first"));
+                assert_eq!(run.digest().unwrap(), before);
+            }
+        }
+        assert_eq!(run.boosts(0), Some(Boosts::default()));
+        assert_eq!(run.task_ticks(0, Task::Craft(Pot)), Some(120));
+    }
+    assert_eq!(sim.save().unwrap(), replay.save().unwrap());
+}
+
+#[test]
+fn atlas_preserves_cooking_streak_and_active_ration() {
+    let source = |_: RegionId| Ok::<_, ()>(hamlet());
+    let mut atlas = Atlas::new(3, 1, source).unwrap();
+    for _ in 0..120 {
+        atlas.step(&[Gather]).unwrap();
+    }
+    for _ in 0..120 {
+        atlas.step(&[Craft(ItemKind::WayfarerRation)]).unwrap();
+    }
+    atlas.step(&[UseItem(0)]).unwrap();
+    let mut restored = Atlas::restore(source, &atlas.save().unwrap()).unwrap();
+    for run in [&mut atlas, &mut restored] {
+        for _ in 0..120 {
+            run.step(&[Gather]).unwrap();
+        }
+        for _ in 0..60 {
+            run.step(&[Craft(ItemKind::WayfarerRation)]).unwrap();
+        }
+        let region = run.region([0, 0]).unwrap();
+        assert_eq!(region.boosts(0).unwrap().crafts, 2);
+        assert_eq!(
+            region.inventory(0).unwrap().items()[0]
+                .provenance
+                .unwrap()
+                .streak,
+            2
+        );
+    }
+    assert_eq!(atlas.save().unwrap(), restored.save().unwrap());
+}
+
+#[test]
+fn legendary_delivery_and_both_doses_survive_two_dormant_borders() {
+    use ItemKind::*;
+    let mut atlas = Atlas::new(3, 1, village).unwrap();
+    let home = |a: &Atlas| a.region([0, 0]).unwrap().actor(0).unwrap();
+    let walk = |a: &mut Atlas, target| {
+        for _ in 0..600 {
+            let Some(input) = toward(a.region([0, 0]).unwrap(), target) else {
+                return;
+            };
+            a.step(&[input]).unwrap();
+        }
+        panic!("stuck at {:?} going to {target:?}", home(a));
+    };
+    let work = |a: &mut Atlas, task| {
+        let intent = match task {
+            Task::Gather => Gather,
+            Task::Craft(k) => Craft(k),
+        };
+        for _ in 0..a.region([0, 0]).unwrap().task_ticks(0, task).unwrap() {
+            a.step(&[intent]).unwrap();
+        }
+    };
+    let make = |a: &mut Atlas, kind: ItemKind| {
+        for raw in kind.recipe().unwrap().inputs {
+            walk(a, if raw == Clay { CLAY_PIT } else { REED_BED });
+            work(a, Task::Gather);
+        }
+        work(a, Task::Craft(kind));
+    };
+    let ren = potter();
+    let deliver = |a: &mut Atlas| {
+        for _ in 0..600 {
+            let sim = a.region([0, 0]).unwrap();
+            let [x, _, z] = sim.residents()[0].position().0;
+            if sim.check(0, Gift(ren, 0)).is_ok() {
+                a.step(&[Gift(ren, 0)]).unwrap();
+                return;
+            }
+            a.step(&[toward(sim, [x, z]).unwrap()]).unwrap();
+        }
+        panic!("unreachable potter");
+    };
+    walk(&mut atlas, [14_950, 15_450]);
+    // Clear early pots for pack space. The sixth delivery qualifies and
+    // awards one extra practice point. Later gifts cannot award it again.
+    for n in 1..=20 {
+        make(&mut atlas, Pot);
+        if n <= 8 {
+            deliver(&mut atlas);
+            let sim = atlas.region([0, 0]).unwrap();
+            assert_eq!(sim.commission(0).is_none(), n >= 6);
+            assert_eq!(
+                sim.skills(0).unwrap().xp(Skill::Pottery),
+                n + u32::from(n >= 6)
+            );
+            walk(&mut atlas, [14_950, 15_450]);
+        }
+    }
+    make(&mut atlas, HerbalTonic);
+    make(&mut atlas, WayfarerRation);
+    for _ in 0..2 {
+        atlas.step(&[UseItem(12)]).unwrap();
+    }
+    let pack = atlas.region([0, 0]).unwrap().inventory(0).unwrap().clone();
+    assert_eq!(
+        pack.items()[0].provenance.unwrap().tier(),
+        QualityTier::Masterwork
+    );
+    assert_eq!(
+        pack.items()[11].provenance.unwrap().tier(),
+        QualityTier::Legendary
+    );
+    walk(&mut atlas, [14_950, 15_450]);
+    for _ in 0..660 {
+        atlas.step(&[Move([0, 0, 75])]).unwrap();
+    }
+    assert_eq!(atlas.whereabouts(0).unwrap().0, [0, 2]);
+    let stopped = atlas.region([0, 0]).unwrap().tick();
+    for _ in 0..5 * SECOND {
+        atlas.step(&[]).unwrap();
+    }
+    assert_eq!(atlas.region([0, 0]).unwrap().tick(), stopped);
+    let bytes = atlas.save().unwrap();
+    let mut replay = Atlas::restore(village, &bytes).unwrap();
+    assert!(replay.region([0, 0]).is_none());
+    assert_eq!(replay.save().unwrap(), bytes);
+    for _ in 0..660 {
+        let input = [Move([0, 0, -75])];
+        let crossings = atlas.step(&input).unwrap();
+        let resumed = replay.step(&input).unwrap();
+        assert_eq!(crossings, resumed);
+        if !crossings.is_empty() {
+            assert_eq!(atlas.digest().unwrap(), replay.digest().unwrap());
+        }
+    }
+    let sim = replay.region([0, 0]).unwrap();
+    assert_eq!(sim.tick(), replay.tick());
+    assert_eq!(
+        sim.boosts(0),
+        Some(Boosts {
+            gathers: 3,
+            crafts: 3
+        })
+    );
+    assert_eq!(sim.inventory(0), Some(&pack));
+    assert_eq!(sim.commission(0), None);
+    let receipts: Vec<_> = sim.residents()[0]
+        .routine
+        .episodes
+        .iter()
+        .filter_map(|e| match e.event {
+            Event::FilledCommission { from: 0, item } => Some(item),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].provenance.unwrap().quality, 58);
+    assert_eq!(atlas.save().unwrap(), replay.save().unwrap());
 }

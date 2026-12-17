@@ -1,18 +1,32 @@
 //! Native preview of the same region exported by the offline CLI.
 mod avatar;
+mod customizer;
+mod expression;
 mod fallback;
+mod fitting;
 mod garden;
 mod hud;
 mod live;
+mod locomotion;
 mod online;
 mod paint;
+mod qa;
 mod scenery;
+mod secondary;
 mod silk;
 mod smoke;
+mod viseme;
+mod voice;
 
 use bevy::{
-    core_pipeline::tonemapping::Tonemapping, post_process::bloom::Bloom, prelude::*,
-    render::RenderPlugin, winit::WinitSettings,
+    core_pipeline::tonemapping::Tonemapping,
+    post_process::bloom::Bloom,
+    prelude::*,
+    render::{
+        RenderPlugin,
+        settings::{Backends, WgpuSettings},
+    },
+    winit::WinitSettings,
 };
 use bevy_symbios_ground::HeightMap;
 use bevy_vrm1::prelude::{VrmPlugin, VrmaPlugin};
@@ -29,7 +43,12 @@ const REGION: RegionId = RegionId {
 #[derive(Default)]
 struct Options {
     output: Option<PathBuf>,
+    save: Option<PathBuf>,
+    qa_suite: bool,
     avatar: Option<PathBuf>,
+    voice: Option<PathBuf>,
+    profile: Option<PathBuf>,
+    overlay: Option<PathBuf>,
     connect: Option<std::net::SocketAddrV4>,
 }
 impl Options {
@@ -41,7 +60,10 @@ impl Options {
             {
                 return None;
             }
-            if flag == "--smoke" && options.output.is_none() {
+            if flag == "--save" && options.save.is_none() {
+                options.save = Some(value);
+            } else if (flag == "--smoke" || flag == "--qa-suite") && options.output.is_none() {
+                options.qa_suite = flag == "--qa-suite";
                 options.output = Some(value);
             } else if flag == "--connect" && options.connect.is_none() {
                 let addr: std::net::SocketAddrV4 = value.to_str()?.parse().ok()?;
@@ -49,6 +71,18 @@ impl Options {
                     return None;
                 }
                 options.connect = Some(addr);
+            } else if flag == "--voice-pcm" && options.voice.is_none() {
+                options.voice = Some(value);
+            } else if flag == "--profile"
+                && options.profile.is_none()
+                && value.extension()?.eq_ignore_ascii_case("json")
+            {
+                options.profile = Some(value);
+            } else if flag == "--overlay"
+                && options.overlay.is_none()
+                && value.extension()?.eq_ignore_ascii_case("vrm")
+            {
+                options.overlay = Some(value);
             } else if flag == "--avatar"
                 && options.avatar.is_none()
                 && value.extension()?.eq_ignore_ascii_case("vrm")
@@ -58,24 +92,88 @@ impl Options {
                 return None;
             }
         }
-        Some(options)
+        let solo_only = options.save.is_some() || options.qa_suite;
+        (!(solo_only && options.connect.is_some() || options.qa_suite && options.save.is_some()))
+            .then_some(options)
     }
 }
 
 fn main() -> AppExit {
     let Some(Options {
         output,
+        save,
+        qa_suite,
         avatar,
+        voice,
+        profile,
+        overlay,
         connect,
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--connect 127.0.0.1:5000] [--avatar <file.vrm>] [--smoke <output_dir>]"
+            "Usage: elnath_client [--connect 127.0.0.1:5000 | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--smoke <output_dir> | --qa-suite <output_dir>]"
         );
         return AppExit::error();
     };
     let mut app = App::new();
-    avatar::register(&mut app, avatar.as_deref());
+    if connect.is_none() {
+        let atlas = match elnath_net::load_atlas(save.as_deref(), REGION.seed, 1) {
+            Ok(atlas) if atlas.actors() == 1 => atlas,
+            Ok(_) => {
+                eprintln!("Solo play requires a one-player atlas");
+                return AppExit::error();
+            }
+            Err(reason) => {
+                eprintln!("Could not load world: {reason}");
+                return AppExit::error();
+            }
+        };
+        app.insert_resource(RegionJournal::new(atlas));
+        if let Some(path) = save {
+            elnath_net::enable_saves::<RegionJournal>(&mut app, path);
+        }
+    }
+    let preview_profile = profile.is_some();
+    let profile = match customizer::load(profile.as_deref(), overlay.as_deref()) {
+        Ok(p) => p,
+        Err(reason) => {
+            eprintln!("{reason}");
+            return AppExit::error();
+        }
+    };
+    avatar::register(
+        &mut app,
+        avatar.as_deref(),
+        profile.local_overlay.as_deref(),
+    );
+    app.insert_resource(customizer::Studio::new(profile));
+    let mut settings = WgpuSettings::default();
+    if qa_suite {
+        settings.backends = Some(Backends::VULKAN);
+        if output.as_ref().unwrap().join("qa_report.json").exists() {
+            eprintln!("QA report already exists. Choose a fresh output directory.");
+            return AppExit::error();
+        }
+        let wardrobe = app.world().resource::<avatar::Wardrobe>();
+        let Some(path) = wardrobe
+            .player_path()
+            .filter(|path| avatar.as_deref().is_none_or(|a| a == *path))
+        else {
+            eprintln!("QA requires the requested avatar or the default traveler fixture");
+            return AppExit::error();
+        };
+        app.insert_resource(qa::Suite::new(path.to_owned()))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::ZERO,
+            ))
+            .add_systems(Update, qa::stage_shot.after(follow))
+            .add_systems(
+                PostUpdate,
+                qa::hold_eyes_open.before(bevy_vrm1::prelude::VrmSystemSets::Expressions),
+            );
+    } else {
+        app.add_systems(Startup, hud::spawn);
+    }
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
@@ -88,6 +186,7 @@ fn main() -> AppExit {
                 ..default()
             })
             .set(RenderPlugin {
+                render_creation: settings.into(),
                 synchronous_pipeline_compilation: output.is_some(),
                 ..default()
             }),
@@ -108,19 +207,28 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     }
+    if let Some(path) = voice
+        && let Err(reason) = voice::register(&mut app, &path, output.is_some())
+    {
+        eprintln!("Voice playback unavailable: {reason}");
+        return AppExit::error();
+    }
     paint::register(&mut app);
     silk::register(&mut app);
+    fitting::register(&mut app);
+    secondary::register(&mut app);
     if let Some(dir) = output {
         app.insert_resource(WinitSettings::continuous())
-            .add_plugins(smoke::Smoke(dir));
+            .add_plugins(smoke::Smoke(dir, preview_profile));
     }
     app.add_plugins(live::RegionPlugin)
-        .add_systems(Startup, (setup, hud::spawn))
+        .add_systems(Startup, (setup, stream).chain())
         .run()
 }
 
 #[derive(Resource)]
 struct Valley {
+    id: RegionId,
     ground: HeightMap,
     houses: Vec<Building>,
 }
@@ -151,41 +259,17 @@ struct Chase {
     distance: f32,
 }
 
+#[derive(Component)]
+struct RegionVisual;
+
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<paint::Paint>>,
-    grass: garden::GrassAssets,
-    wardrobe: Res<avatar::Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    wardrobe: avatar::DressingRoom,
     snapshot: Option<Res<online::Snapshot>>,
+    journal: Option<Res<RegionJournal>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
 ) {
-    let id = snapshot.as_ref().map_or(REGION, |s| s.region);
-    let bundle = elnath_worldgen::generate(id).expect("valid zone region");
-    let sim = snapshot
-        .is_none()
-        .then(|| elnath_sim::Simulation::new(&bundle, 1).expect("valid region spawn"));
-    let mut region = bundle.region;
-    let side = usize::from(region.side);
-    let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
-    for (dst, mm) in ground.data_mut().iter_mut().zip(&region.heights_mm) {
-        *dst = *mm as f32 / 1000.;
-    }
-    let centre = Vec3::from_array(region.settlement.centre.metres());
-    let valley = Valley {
-        ground,
-        houses: std::mem::take(&mut region.settlement.buildings),
-    };
-    grass.plant(&mut commands, &valley, &region);
-    scenery::spawn(
-        &mut commands,
-        &mut meshes,
-        &mut materials,
-        &valley,
-        centre,
-        &region,
-    );
     let avatars = fallback::Avatars::new(&mut meshes, &mut toon);
     let camera = commands
         .spawn((
@@ -216,7 +300,7 @@ fn setup(
     let start = Motion::new(
         snapshot
             .as_ref()
-            .map_or_else(|| sim.as_ref().unwrap().actor(0).unwrap(), |s| s.me),
+            .map_or_else(|| journal.unwrap().sim().actor(0).unwrap(), |s| s.me),
     );
     let player = commands
         .spawn((
@@ -232,22 +316,72 @@ fn setup(
             start,
         ))
         .id();
-    wardrobe.dress(
-        &mut commands,
-        player,
-        camera,
-        None,
-        assets.as_deref(),
-        &avatars,
-    );
+    wardrobe.dress(&mut commands, player, camera, None, &avatars);
     let gaze = commands
         .spawn((ChildOf(player), Transform::from_xyz(0., 1.52, 0.)))
         .id();
-    if let Some(sim) = sim {
+    commands.insert_resource(online::Cast::new(gaze, avatars));
+}
+
+// Runs before the next input tick, including when multiple ticks share a frame.
+// The camera, traveler, gaze target and HUD persist across region changes.
+fn stream(
+    mut commands: Commands,
+    (mut meshes, mut materials, grass): (
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<paint::Paint>>,
+        garden::GrassAssets,
+    ),
+    dressing: online::Dressing,
+    snapshot: Option<Res<online::Snapshot>>,
+    journal: Option<Res<RegionJournal>>,
+    current: Option<Res<Valley>>,
+    old: Query<Entity, With<RegionVisual>>,
+) {
+    let id = snapshot
+        .as_ref()
+        .map_or_else(|| journal.as_ref().unwrap().region(), |s| s.region);
+    if current.is_some_and(|v| v.id == id) {
+        return;
+    }
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+    let bundle = elnath_worldgen::generate(id).expect("valid zone region");
+    let mut region = bundle.region;
+    if let Some(snapshot) = snapshot.as_ref() {
+        // Rebuild collision data and discard pose history across world seams.
+        let prediction = elnath_net::Prediction::new(&region, &snapshot.owner)
+            .expect("valid zone collision terrain");
+        commands.insert_resource(online::Presentation::new(prediction));
+    }
+    let side = usize::from(region.side);
+    let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
+    for (dst, mm) in ground.data_mut().iter_mut().zip(&region.heights_mm) {
+        *dst = *mm as f32 / 1000.;
+    }
+    let centre = Vec3::from_array(region.settlement.centre.metres());
+    let valley = Valley {
+        id,
+        ground,
+        houses: std::mem::take(&mut region.settlement.buildings),
+    };
+    grass.plant(&mut commands, &valley, &region);
+    scenery::spawn(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &valley,
+        centre,
+        &region,
+    );
+    if let Some(journal) = journal {
+        let sim = journal.sim();
         for (slot, resident) in sim.residents().iter().enumerate() {
             let motion = Motion::new(resident.position());
             let id = commands
                 .spawn((
+                    RegionVisual,
                     Resident { slot },
                     Name::new(resident.profile.name.clone()),
                     Transform::from_translation(motion.current),
@@ -255,18 +389,8 @@ fn setup(
                     Visibility::default(),
                 ))
                 .id();
-            wardrobe.dress(
-                &mut commands,
-                id,
-                gaze,
-                Some(usize::from(resident.profile.home.slot)),
-                assets.as_deref(),
-                &avatars,
-            );
+            dressing.dress(&mut commands, id, usize::from(resident.profile.home.slot));
         }
-        commands.insert_resource(RegionJournal::new(sim));
-    } else {
-        commands.insert_resource(online::Cast::new(gaze, avatars));
     }
     commands.insert_resource(valley);
 }
@@ -301,9 +425,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn qa_requires_one_solo_output() {
+        let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
+        let options = parse(&["--qa-suite", "test dir", "--avatar", "local.vrm"]).unwrap();
+        assert!(options.qa_suite);
+        assert_eq!(options.output.unwrap(), PathBuf::from("test dir"));
+        assert_eq!(options.avatar.unwrap(), PathBuf::from("local.vrm"));
+        for args in [
+            &["--qa-suite"][..],
+            &["--qa-suite", ""],
+            &["--qa-suite", "out", "--save", "world"],
+            &["--qa-suite", "--avatar", "local.vrm"],
+            &["--qa-suite", "one", "--qa-suite", "two"],
+            &["--smoke", "one", "--qa-suite", "two"],
+            &["--qa-suite", "one", "--smoke", "two"],
+            &["--qa-suite", "one", "--connect", "127.0.0.1:5000"],
+            &["--connect", "127.0.0.1:5000", "--qa-suite", "one"],
+        ] {
+            assert!(parse(args).is_none(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn local_avatar_and_smoke_flags_compose() {
         let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
         assert!(parse(&[]).unwrap().connect.is_none());
+        for [mode, value] in [["--save", "solo.save"], ["--connect", "127.0.0.1:5000"]] {
+            let opts = parse(&[
+                mode,
+                value,
+                "--avatar",
+                "hero.vrm",
+                "--profile",
+                "hero.json",
+                "--smoke",
+                "out",
+                "--voice-pcm",
+                "voice.pcm",
+            ])
+            .unwrap();
+            assert!(
+                opts.avatar.is_some()
+                    && opts.profile.is_some()
+                    && opts.output.is_some()
+                    && opts.voice.is_some()
+            );
+        }
+        assert_eq!(
+            parse(&["--save", "my world.save"]).unwrap().save,
+            Some("my world.save".into())
+        );
+        assert!(parse(&["--save", "a", "--save", "b"]).is_none());
+        assert!(parse(&["--connect", "127.0.0.1:5000", "--save", "a"]).is_none());
+        assert_eq!(
+            parse(&["--voice-pcm", "line.pcm"]).unwrap().voice.unwrap(),
+            PathBuf::from("line.pcm")
+        );
+        assert!(parse(&["--voice-pcm", "a", "--voice-pcm", "b"]).is_none());
         let remote = parse(&["--connect", "127.0.0.1:5000", "--smoke", "out"]).unwrap();
         assert_eq!(remote.connect.unwrap().port(), 5000);
         assert!(parse(&["--connect", "localhost"]).is_none());
@@ -312,6 +490,19 @@ mod tests {
         let options = parse(&["--avatar", "my hero.vrm", "--smoke", "output"]).unwrap();
         assert_eq!(options.avatar.unwrap(), PathBuf::from("my hero.vrm"));
         assert_eq!(options.output.unwrap(), PathBuf::from("output"));
+        assert!(
+            parse(&[
+                "--profile",
+                "look.json",
+                "--avatar",
+                "a.vrm",
+                "--overlay",
+                "coat.vrm"
+            ])
+            .is_some()
+        );
+        assert!(parse(&["--profile", "x.json", "--profile", "y.json"]).is_none());
+        assert!(parse(&["--profile", "bad.vrm"]).is_none());
         assert!(parse(&["--avatar", "bad.glb"]).is_none());
         assert!(parse(&["--avatar"]).is_none());
         assert!(parse(&["--avatar", "a.vrm", "--avatar", "b.vrm"]).is_none());

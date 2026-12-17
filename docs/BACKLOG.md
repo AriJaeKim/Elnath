@@ -10,6 +10,21 @@ Owned and prioritized in this repository. All external references follow [SPEC.m
 
 ---
 
+## Integrated desktop and zone
+
+The playable desktop uses Atlas for solo play and connects to a loopback Atlas server. Both modes use the same controls. The terminal still runs the separate flooded-road fixture. See the [feature catalog](FEATURE_CATALOG.md) for caller and test evidence.
+
+- The renderer combines the layered traveler, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
+- While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
+- Protocol 4 combines region coordinates, crafting state and movement acknowledgements. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse, online identity and wider network conditions remain open.
+
+### Break Mechanics Round 2
+
+- [x] Restore a two-border trip with a filled order, both active boosts and Masterwork and Legendary pottery. Reject duplicate retained receipts and inconsistent completion markers.
+- [x] Exercise both connected clients across three protocol 4 crossings under packet loss and reordering. Verify same-ID reconnect with a dose and an open order, convergence, replay and telemetry. Reject a stale progress update within one hold.
+- [x] Exercise rapid K panel edits, speech, jump recovery, direction changes and spring response together in the CPU scene. Ignore an unavailable resident slot during fitting.
+- [ ] Check live speech timing and clothing through turns and landings with a human player. Measure WAN recovery separately from the deterministic link test.
+
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
 - [ ] **3D Desktop Client (`feat/valley-desktop`)** *(in progress)*
@@ -47,13 +62,24 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Shade the Region v2 preview with stepped sunlight, tinted shadows, rim accents, haze, layered mountain skies and animated water. Share procedural canopy and meadow meshes. The hidden capture covers the plaza. Interactive camera and coastal review remain open.
   - [x] Paint the village, water, leaf cards and traveler. Display nearby profiles and the shared clock on angled HUD plates. Hidden Vulkan capture covers the plaza. Human motion review remains open.
   - [x] Fit the courier rig, shade it with a head-local face sweep, eye reflections, strand highlights and distance-scaled outlines. Render wind grass and HDR bloom in the region. Hidden Vulkan capture checks materials and blade counts. Human review of movement, grass contact and silhouettes in varied weather remains open.
+  - [x] Route local PCM and solo resident replies through five VRM vowel weights. Animate blinks and mood on the public traveler. Check the warmer face sweep, hair ring, eyes and tinted outlines in hidden plaza and speaking portrait captures.
+  - [x] Compare all 12 `--qa-suite` stills on the layered traveler. Drive rim color from time and weather, soften the face sweep, separate upper-eye and hair highlights, and taper outlines toward plaza distance. Hold bundled eyes open for this sweep only.
+  - [ ] Review lip timing with varied speakers and inspect blinks, profile outlines and the face sweep in motion. Live microphone input, voiced NPC playback and networked speech remain open.
+  - [x] Add the K character editor, v1 JSON profiles, stable resident variation, separate jacket, scarf and headgear primitives, and per-instance spring and color controls. Check the hidden Vulkan scene and fixed-tick replay.
+  - [ ] Review layer seams, silhouette and spring response in motion across the slider range. Test a purpose-built matching overlay and named morphs on a second rig. Keep non-public assets outside Git.
+  - [x] Separate cloth from hair and paint the jaw, fringe, iris fibers, locks, highlight mask, weave and seams. Check the regenerated sheets against the bundled VRM and inspect material bindings in hidden Vulkan.
+  - [ ] Review the animated highlight, eyelid shadow, seam readability and aliasing at portrait and chase distances in multiple lighting conditions.
   - Validate exported props with Khronos `glTF-Validator`.
 - [ ] **Flesh, muscle and cloth deformation ([NeDO](https://github.com/zhojyu/nedo))**
-  - After the first skinned rig, compare ordinary skinning with soft-tissue contact at the palm and forearm during crate pickup, carrying and release. Test sleeve contact separately.
+  - [x] Drive VRM scarf and hair springs from pose velocity, acceleration, vertical impacts and turns. Add breathing and compression on the bundled chest. Verify bounded recovery, restored joint settings and unchanged replay.
+  - [x] Blend VRM idle, walk and run from the player's and residents' motion. Bank into turns, tuck airborne and damp landings. Sample slopes under both shoes. Check solo gather, craft, greet and gift poses, replay equality and bundled humanoid bindings in the 12-shot suite.
+  - [ ] Measure foot drift and ankle clearance during starts, stops and turns on uneven terrain. Inspect connected gestures, a second standard VRM and extreme profile heights in motion. The lighting sweep freezes after gathering.
+  - [ ] Review running, abrupt turns, jump landings and clipping on the moving rig. Compare ordinary skinning with soft-tissue contact at the palm and forearm during crate pickup, carrying and release. Test sleeve contact separately.
   - Check the upstream revision, weights and redistribution terms before a trial. Measure penetration, recovery after release, frame time and GPU memory on the same poses. Reject unstable motion or a changed replay digest. Keep ordinary skinning available.
   - Track Rust, WGSL and WebGPU implementations. See the [systems list](SYSTEMS.md#soft-tissue-and-cloth).
 - [ ] **Headless CLI Visual/Audio QA Harness (Argus Layer)**
-  - Deterministic fixed-seed input replay, windowless CLI screenshot/video/audio capture, and structured agent introspection (inspired by `Baylel-Games/susuki` and `CoplayDev/unity-mcp` inspection contracts: paginated hierarchy, filtered logs, async playtest job + state hash).
+  - [x] Hidden Vulkan visual pass via `elnath_client --qa-suite DIR`. Two gathers on seed 42, tick 180, four angles under three lighting presets, 12 checked PNGs and a JSON report with digest, clock, avatar and scene counts. The opt-in GPU test compares a separate CPU replay.
+  - [ ] Windowless operation without a desktop, video/audio capture and richer agent introspection (inspired by `Baylel-Games/susuki` and `CoplayDev/unity-mcp` inspection contracts: paginated hierarchy, filtered logs, async playtest job + state hash).
 - [ ] **Physics & Motion (`bevy_rapier3d 0.37.0`)**
   - 3D movement, collision, and hitboxes under a single physics owner.
   - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.
@@ -64,8 +90,11 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **One-Zone Multiplayer (`Lightyear 0.31.0` + `bevy_replicon 0.45.11`)**
   - Movement prediction, remote interpolation, AOI cells, and reconnect convergence on authoritative inventory and bridge state.
   - Landed (`crates/elnath_net`): headless 60 Hz zone server, two clients, AOI cells, owner-only inventory, reconnect to the same seat, digest and journal-replay convergence, loopback UDP.
+  - Tested eight extra same-ID reconnects during active holds and eight visibility boundary crossings. Duplicate and stale sequence numbers cannot replace a newer hold or undo a release. Seats remain reserved for the life of the server.
   - Stage 8B adds `elnath_server` and `elnath_client --connect` over local UDP. The desktop uses replicated poses, server-owned tasks and the existing VRM renderer. Solo remains the default.
-  - Open: prediction and interpolation, issued connect tokens, bridge state, tick-time and bandwidth measurement.
+  - [x] Predict only local movement in `--connect`, reconcile from ordered server checkpoints and interpolate other players and residents. Loopback checks cover delay, a dropped datagram and two players.
+  - [x] Report rolling step and publish p50, p95 and maximum in microseconds, link bytes per second and connected seats through `ZoneServer::metrics` and the server log.
+  - Open work includes issued connect tokens, bridge state, sustained WAN loss and load measurements, and human motion review at high refresh rates.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
   - Single-transaction commits for crate, bridge, receipt, and NPC memories; study `Formance Ledger` posting/reversal patterns for economy invariants.
 
@@ -74,11 +103,15 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Seeded heightfield, authored constraints, offline nav bake, typed JSON Content IR, and octahedral impostors for distant forests/foliage.
 - [ ] **Persistent NPCs & Local Model Integration**
   - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).
-  - Stage 5A connects `elnath_client` to the 60 Hz generated-region simulation with interpolated movement, jumping, resident routines, greeting and help, relationship HUD and clock-driven lighting. The session journal stays in memory. Open work includes persistent region replay, checkpoint schema 4 integration in the client and dialogue.
+  - Stage 5A connects `elnath_client` to the 60 Hz generated-region simulation with interpolated movement, jumping, resident routines, greeting and help, relationship HUD and clock-driven lighting. The session journal stays in memory. Stage 9B persists the resulting state. Persisting the input history and adding dialogue remain open.
   - Stage 6A makes buildings solid in the region simulation and adds gathering, two crafting recipes with maker history, gifting with resident gift memories and trust, and four skills, all in checkpoint schema 4.
-  - Stage 6B connects F, C and G to the region journal. The desktop HUD shows progress, inventory, latest quality by craft, four skill levels, maker stamps and gift feedback. A seed 42 keyboard test covers both recipes, gift memory and replay. Open work includes other item uses, resident-made items and material availability across seeds.
+  - Stage 6B connects F, C and G to the region journal. The desktop HUD shows progress, inventory, latest quality by craft, four skill levels, maker stamps and gift feedback. A seed 42 keyboard test covers both recipes, gift memory and replay. Open work includes resident-made items and material availability across seeds.
+  - [x] Crafting and commissions. Cottage recipe cycling, Cooking and Alchemy, three-use boosts, maker streaks, Masterwork and Legendary stamps, daily resident orders and plaza retellings run through the 60 Hz simulation. The desktop shows the nearest order and remaining boosts. Checkpoint and Atlas tests cover saved progress. Manual item selection and markets remain open.
   - Stage 7A adds directed standing, requests for space, plaza gossip and settlement events to the region simulation. Stage 7B shows the active event under the clock and the nearest resident's standing, latest firsthand memory and latest shared news. The desktop E key switches to help after meeting, so repeated greetings require a journal test.
-  - Stage 9A adds `elnath_sim::Atlas`: regions of one seed generated on demand, border crossing, empty regions that stop ticking and fast-forward at 1 Hz on return, and a save of deltas without terrain. Library and tests only. Not yet called by the terminal, the desktop client or `elnath_net`.
+  - Stage 9A adds `elnath_sim::Atlas`: regions of one seed generated on demand, border crossing, empty regions that stop ticking and fast-forward at 1 Hz on return, and a save of deltas without terrain.
+  - Stage 9B connects solo and server journals to Atlas. Both desktop modes swap scenery, residents and HUD coordinates on arrival. Server rooms separate regions and local cells. Optional `--save` checkpoints region deltas for solo and server. Tests cover crossing, return, replay, crafted inventory, gift memory and same-cell isolation across regions.
+  - Open work includes background generation, distant terrain, authenticated seat recovery and profiling the cost of world digests and checkpoints.
+  - Added deterministic checks for movement limits, corner collisions, interrupted tasks, full packs, first-contact gifts and malformed saves. Atlas replay matches across seeds 0, 42 and 9999, and across 120 border reversals with dormant eviction.
 - [ ] **Economy Simulation & Invariant Stress-Testing**
   - Interactive 30/90/365-day faucet/sink and inflation curve simulation using `marimo` + `plotly` before locking economy invariants.
 

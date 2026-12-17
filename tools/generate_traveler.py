@@ -1,4 +1,5 @@
 """Original Elnath traveler and idle motion. Source and both GLBs are MIT (see LICENSE)."""
+from copy import deepcopy
 from collections import defaultdict
 from math import cos, sin, pi, hypot, exp
 from pathlib import Path
@@ -53,7 +54,7 @@ palette = dict(ink="191629", hair="393153", lilac="9984e9", skin="ffd6b7", rose=
 parts = defaultdict(lambda: ([], [], [], [], []))
 
 
-def shape(joint, paint, rings, arm=0, n=16):
+def shape(joint, paint, rings, arm=0, n=16, layer=""):
     """Sweep ellipse sections from bottom to top, or shoulder to cuff."""
     # Two rounds of corner cutting round the profile without overshooting
     # tapered tips. Retain the exact ends to keep seams and hems registered.
@@ -63,7 +64,14 @@ def shape(joint, paint, rings, arm=0, n=16):
             middle = [tuple(a*(1-t) + b*t for a, b in zip(lo, hi))
                       for lo, hi in zip(rings, rings[1:]) for t in (.25, .75)]
             rings = [rings[0], *middle, rings[-1]]
-    points, normals, joints, indices, uvs = parts[paint]
+    # Preserve independently removable primitives even when they share paint.
+    if joint == "neck" and paint == "rose":
+        layer = "scarf"
+    elif joint == "chest" and not layer:
+        layer = "jacket"
+    elif joint == "ribbon" or joint == "head" and paint in ("jade", "gold", "rose", "boot"):
+        layer = "headgear"
+    points, normals, joints, indices, uvs = parts[layer if layered else "", paint]
     start = len(points)
     for i, (y, x, z, w, d) in enumerate(rings):
         lo, hi = rings[max(i-1, 0)], rings[min(i+1, len(rings)-1)]
@@ -195,7 +203,7 @@ def jacket():
               [(.638+.109*i, -.393-.04*i, -.253, .002,.002),
                (.808+.069*i,-.297-.071*i,-.238,.041,.014),
                (1.026,-.258-.039*i,-.186,.053,.022),
-               (1.281,-.103,-.121,.042,.032), (1.329,-.058,-.056,.016,.019)])
+               (1.281,-.103,-.121,.042,.032), (1.329,-.058,-.056,.016,.019)], layer="scarf")
     # Belt, hanging utility flap, bright asymmetric buckle and radio.
     robe("hips","ink",(.786,.106,.088),(.821,.171,.112),(.861,.175,.123),(.936,.135,.098))
     robe("hips","boot",(.889,.161,.122),(.949,.144,.109))
@@ -275,7 +283,7 @@ def eyes(side, sign):
         return 1.526 + .02*t - .027*arc(t)
 
     def strip(paint, bottom, top, depth, start=0, end=1):
-        points, normals, joints, indices, uvs = parts[paint]
+        points, normals, joints, indices, uvs = parts["", paint]
         for i in range(33):
             t = start + (end-start)*i/32
             x = sign*(.027+.111*t)
@@ -434,7 +442,7 @@ def export(clip):
         doc["animations"] = [dict(name="Breeze", channels=channels, samplers=samplers)]
     else:
         build_model()
-        meta = dict(name="Aster", authors=["Elnath contributors"], version="1.2",
+        meta = dict(name="Aster", authors=["Elnath contributors"], version="1.3" if layered else "1.2",
                     licenseUrl="https://vrm.dev/licenses/1.0/", otherLicenseUrl="https://spdx.org/licenses/MIT.html",
                     avatarPermission="everyone", commercialUsage="corporation", allowRedistribution=True,
                     modification="allowModificationRedistribution", creditNotation="required")
@@ -452,7 +460,7 @@ def export(clip):
         nodes.append(dict(name="Aster", mesh=0, skin=0))
         mats, primitives, images = [], [], []
         textures = {}
-        for name in ("face", "shift", "iris", "hair", "gloss", "coat"):
+        for name in ("face", "shift", "iris", "hair", "gloss", "coat", "ring", "cloth"):
             png = (OUT.parent / "textures" / (name + ".png")).read_bytes()
             data.extend(bytes(-len(data) % 4))
             images.append(dict(name=name, mimeType="image/png", bufferView=len(views)))
@@ -461,8 +469,8 @@ def export(clip):
             textures[name] = dict(index=len(textures))
         doc.update(images=images, textures=[dict(source=i) for i in range(len(images))])
         albedo = dict(face="face", iris="iris", hair="hair", lilac="hair",
-                      teal="coat", cream="hair", boot="hair", rose="hair", ink="hair")
-        for paint, (points, normals, joints, indices, uvs) in parts.items():
+                      teal="coat", cream="cloth", boot="cloth", rose="cloth", ink="cloth")
+        for (layer, paint), (points, normals, joints, indices, uvs) in parts.items():
             rgb = [(c/255)**2.2 for c in bytes.fromhex(palette[paint])]
             mtoon = dict(specVersion="1.0", shadeColorFactor=[v*.6 for v in rgb],
                          shadingToonyFactor=.95, outlineWidthMode="worldCoordinates",
@@ -476,10 +484,12 @@ def export(clip):
                 mtoon.update(shadingShiftTexture=dict(**textures["shift"], scale=.84),
                              shadingShiftFactor=-.39, shadeColorFactor=[.98, .69, .74])
             if paint in ("hair", "lilac"):
-                mtoon.update(matcapTexture=textures["gloss"], matcapFactor=[.27, .19, .35],
+                # Silk reads the mask, other viewers retain the original shade ramp.
+                mtoon.update(shadingShiftTexture=dict(**textures["ring"], scale=0),
+                             matcapTexture=textures["gloss"], matcapFactor=[.27, .19, .35],
                              rimLightingMixFactor=0., parametricRimColorFactor=[.14, .055, .15],
                              parametricRimFresnelPowerFactor=4.)
-            mats.append(dict(name=paint, extensions={toon: mtoon},
+            mats.append(dict(name=f"{layer}.{paint}" if layer else paint, extensions={toon: mtoon},
                              pbrMetallicRoughness=pbr))
             attrs = dict(POSITION=pack(points, "VEC3", bounds=True), NORMAL=pack(normals, "VEC3"),
                          TEXCOORD_0=pack(uvs, "VEC2"), JOINTS_0=pack(joints, "VEC4", "H"), WEIGHTS_0=pack([(1,0,0,0)]*len(points), "VEC4"))
@@ -491,9 +501,13 @@ def export(clip):
     header += b" "*(-len(header)%4)
     data.extend(bytes(-len(data)%4))
     raw = struct.pack("<4sIII4s", b"glTF", 2, 28+len(header)+len(data), len(header), b"JSON")
-    (OUT / ("traveler.vrma" if clip else "traveler.vrm")).write_bytes(
+    (OUT / ("traveler.vrma" if clip else "traveler-layered.vrm" if layered else "traveler.vrm")).write_bytes(
         raw + header + struct.pack("<I4s", len(data), b"BIN\0") + data)
 
 
 export(True)
-export(False)
+skeleton = nodes, origins, ids
+for layered in (False, True):
+    nodes, origins, ids = deepcopy(skeleton)
+    parts.clear()
+    export(False)
