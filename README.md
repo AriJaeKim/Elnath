@@ -50,20 +50,23 @@ Quitting keeps the crate with its carrier. Releasing it ends that trip and keeps
 ```sh
 cargo run --locked -p elnath_worldgen -- 42 -1 0
 cargo run --locked -p elnath_client
+cargo run --locked -p elnath_client -- --smoke target/smoke
 ```
 
 The generator writes a JSON bundle to stdout. Pass an unsigned 64-bit seed and optional signed region X and Z coordinates. Both coordinates default to zero. Each region covers 128 metres per side. Its 65 by 65 samples include shared borders. The BLAKE3 digest covers the compact JSON encoding of the typed `region` field, including generator and schema versions.
 
-The desktop preview generates seed 42 at (0, 0). Use A and D to orbit the settlement. Terrain colours follow the four biome weights. Buildings show the generated dimensions. The VRM loader is registered. No avatar assets are bundled.
+The desktop preview generates seed 42 at (0, 0). Walk with WASD, orbit with Q/E and zoom with the up/down arrows. Walk within eight metres of a resident to see their goal and latest memory. Display names come from lot numbers. The procedural characters use MToon shading and outlines. No VRM files are bundled.
+
+The smoke command uses a hidden window and needs a graphics device and a desktop session. It writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
 
 | Package | Responsibilities and exact direct pins |
 |---|---|
 | `elnath_core` | IDs, intents, receipts, NPC records, region schema and hashing. BLAKE3 1.8.9, Serde 1.0.230 and serde_json 1.0.157 |
 | `elnath_sim` | Headless CLI, fixed ticks and journal. bevy_app and bevy_ecs 0.20.1, bevy_rapier3d 0.37.0 with only `dim3` and `enhanced-determinism` (Rapier 0.36.1), shared Serde and serde_json |
 | `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
-| `elnath_client` | Bevy 0.20.1, bevy_vrm1 0.11.1, leafwing-input-manager 0.22.0 and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
+| `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
 
-**Desktop license review is open.** Leafwing 0.22.0 requires `dyn-eq` 0.1.4 (MPL-2.0) in this lockfile. No Leafwing feature disables it. This conflicts with the permissive-only policy in [SPEC.md](SPEC.md). The lockfile also includes Unicode-3.0, ISC and Boost Software License 1.0 dependencies outside the listed licenses. Resolve these before distributing the client.
+**Desktop license review is open.** The lockfile includes Unicode-3.0, ISC and Boost Software License 1.0 dependencies outside the licenses listed in [SPEC.md](SPEC.md). Resolve these before distributing the client.
 
 ## Saves and checks
 

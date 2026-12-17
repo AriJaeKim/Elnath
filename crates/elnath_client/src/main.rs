@@ -1,101 +1,310 @@
 //! Native preview of the same region exported by the offline CLI.
-use bevy::prelude::*;
-use bevy_symbios_ground::{HeightMap, HeightMapMeshBuilder};
-use bevy_vrm1::prelude::VrmPlugin;
-use elnath_core::{BuildingKind, RegionId};
-use leafwing_input_manager::prelude::*;
+mod avatar;
+mod hud;
+mod scenery;
+mod smoke;
 
-#[derive(Actionlike, PartialEq, Eq, Clone, Copy, Hash, Debug, Reflect)]
-enum ViewAction {
-    OrbitLeft,
-    OrbitRight,
+use bevy::{prelude::*, render::RenderPlugin, winit::WinitSettings};
+use bevy_symbios_ground::HeightMap;
+use bevy_vrm1::prelude::VrmPlugin;
+use elnath_core::{Building, Npc, RegionId};
+use std::path::PathBuf;
+
+const REGION: RegionId = RegionId {
+    seed: 42,
+    x: 0,
+    z: 0,
+};
+
+fn main() -> AppExit {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let output = match &args[..] {
+        [] => None,
+        [flag, dir] if flag == "--smoke" && !dir.is_empty() => Some(PathBuf::from(dir)),
+        _ => {
+            eprintln!("Usage: elnath_client [--smoke <output_dir>]");
+            return AppExit::error();
+        }
+    };
+    let mut app = App::new();
+    app.add_plugins((
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Elnath".into(),
+                    visible: output.is_none(),
+                    resolution: (1280, 720).into(),
+                    ..default()
+                }),
+                ..default()
+            })
+            .set(RenderPlugin {
+                synchronous_pipeline_compilation: output.is_some(),
+                ..default()
+            }),
+        VrmPlugin,
+    ));
+    if let Some(dir) = output {
+        app.insert_resource(WinitSettings::continuous())
+            .add_plugins(smoke::Smoke(dir));
+    }
+    app.add_systems(Startup, (setup, hud::spawn))
+        .add_systems(Update, (walk, visit, follow, hud::refresh).chain())
+        .run()
+}
+
+#[derive(Resource)]
+struct Valley {
+    ground: HeightMap,
+    houses: Vec<Building>,
+}
+
+impl Valley {
+    fn point(&self, xz: Vec2) -> Vec3 {
+        Vec3::new(xz.x, self.ground.get_height_at(xz.x, xz.y), xz.y)
+    }
+
+    fn clear(&self, xz: Vec2) -> bool {
+        self.houses.iter().all(|house| {
+            let offset = xz - Vec3::from_array(house.base.metres()).xz();
+            let half = Vec3::from_array(house.size_mm.map(|mm| mm as f32 / 2000.)).xz();
+            offset.abs().cmpgt(half + Vec2::splat(0.45)).any()
+        })
+    }
 }
 
 #[derive(Component)]
-struct Focus(Vec3);
-
-fn main() {
-    App::new()
-        .add_plugins((
-            DefaultPlugins,
-            VrmPlugin,
-            InputManagerPlugin::<ViewAction>::default(),
-        ))
-        .add_systems(Startup, setup)
-        .add_systems(Update, orbit)
-        .run();
+struct Player;
+#[derive(Component)]
+struct Resident {
+    npc: Npc,
+    home: Vec2,
+    phase: f32,
+}
+#[derive(Component)]
+struct Chase {
+    yaw: f32,
+    distance: f32,
 }
 
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
 ) {
-    let bundle = elnath_worldgen::generate(RegionId {
-        seed: 42,
-        x: 0,
-        z: 0,
-    })
-    .expect("built-in preview region must generate");
-    let region = bundle.region;
+    let region = elnath_worldgen::generate(REGION)
+        .expect("built-in preview region")
+        .region;
     let side = usize::from(region.side);
     let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
     for (dst, mm) in ground.data_mut().iter_mut().zip(region.heights_mm) {
         *dst = mm as f32 / 1000.;
     }
-    let mut terrain = HeightMapMeshBuilder::new().build(&ground);
-    let colors: Vec<[f32; 4]> = region
-        .biome_weights
-        .iter()
-        .map(|pixel| {
-            let [grass, dirt, rock, snow] = pixel.map(|v| f32::from(v) / 255.);
-            let color = grass * Vec3::new(0.22, 0.50, 0.12)
-                + dirt * Vec3::new(0.47, 0.31, 0.17)
-                + rock * Vec3::new(0.25, 0.28, 0.33)
-                + snow * Vec3::new(0.82, 0.92, 1.);
-            color.extend(1.).to_array()
-        })
-        .collect();
-    terrain.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    commands.spawn((
-        Mesh3d(meshes.add(terrain)),
-        MeshMaterial3d(materials.add(StandardMaterial::default())),
-    ));
-    for building in region.settlement.buildings {
-        let color = match building.kind {
-            BuildingKind::Cottage => Color::srgb(0.91, 0.72, 0.48),
-            BuildingKind::Forge => Color::srgb(0.65, 0.28, 0.22),
-        };
-        let size = Vec3::from_array(building.size_mm.map(|mm| mm as f32 / 1000.));
-        let base = Vec3::from_array(building.base.metres());
-        commands.spawn((
-            Mesh3d(meshes.add(Cuboid::from_size(size))),
-            MeshMaterial3d(materials.add(color)),
-            Transform::from_translation(base + Vec3::Y * size.y * 0.5),
-        ));
+    let centre = Vec3::from_array(region.settlement.centre.metres());
+    let valley = Valley {
+        ground,
+        houses: region.settlement.buildings,
+    };
+    scenery::spawn(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &valley,
+        centre,
+        &region.biome_weights,
+    );
+    let avatars = avatar::Avatars::new(&mut meshes, &mut toon);
+    for house in &valley.houses {
+        let base = Vec3::from_array(house.base.metres());
+        let half = Vec3::from_array(house.size_mm.map(|mm| mm as f32 / 2000.));
+        let home = base.xz() + Vec2::new(-1.4, half.z + 1.1);
+        let slot = usize::from(house.id.slot);
+        let id = commands
+            .spawn((
+                Resident {
+                    npc: house.resident.clone(),
+                    home,
+                    phase: slot as f32 * 1.8,
+                },
+                Name::new(avatar::name(slot)),
+                Transform::from_translation(valley.point(home)),
+                Visibility::default(),
+            ))
+            .id();
+        avatars.dress(&mut commands, id, Some(slot));
     }
-    commands.spawn((
-        DirectionalLight::default(),
-        Transform::from_xyz(3., 5., 2.).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    let focus = Vec3::from_array(region.settlement.centre.metres());
+    let start = valley.point(centre.xz() + Vec2::new(-4.7, 16.6));
+    let player = commands
+        .spawn((
+            Player,
+            Name::new("Traveler"),
+            Visibility::default(),
+            Transform::from_translation(start).with_rotation(Quat::from_rotation_y(0.72)),
+        ))
+        .id();
+    avatars.dress(&mut commands, player, None);
+    commands.insert_resource(valley);
     commands.spawn((
         Camera3d::default(),
-        Focus(focus),
-        Transform::from_translation(focus + Vec3::new(24., 28., 32.)).looking_at(focus, Vec3::Y),
-        InputMap::new([
-            (ViewAction::OrbitLeft, KeyCode::KeyA),
-            (ViewAction::OrbitRight, KeyCode::KeyD),
-        ]),
+        DistanceFog {
+            color: Color::srgb(0.77, 0.87, 1.),
+            falloff: FogFalloff::Linear {
+                start: 8.,
+                end: 68.,
+            },
+            ..default()
+        },
+        Chase {
+            yaw: -0.22,
+            distance: 7.2,
+        },
     ));
 }
 
-fn orbit(time: Res<Time>, camera: Single<(&ActionState<ViewAction>, &Focus, &mut Transform)>) {
-    let (actions, focus, mut transform) = camera.into_inner();
-    let direction = i8::from(actions.pressed(&ViewAction::OrbitRight))
-        - i8::from(actions.pressed(&ViewAction::OrbitLeft));
-    transform.rotate_around(
-        focus.0,
-        Quat::from_rotation_y(f32::from(direction) * time.delta_secs()),
-    );
+#[derive(Debug)]
+struct Actions {
+    movement: Vec2,
+    orbit: f32,
+    zoom: f32,
+}
+
+impl Actions {
+    fn read(keys: &ButtonInput<KeyCode>) -> Self {
+        use KeyCode::*;
+        let axis = |minus, plus| f32::from(keys.pressed(plus)) - f32::from(keys.pressed(minus));
+        Self {
+            movement: Vec2::new(axis(KeyA, KeyD), axis(KeyW, KeyS)).normalize_or_zero(),
+            orbit: axis(KeyE, KeyQ),
+            zoom: axis(ArrowUp, ArrowDown),
+        }
+    }
+}
+
+fn walk(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    valley: Res<Valley>,
+    mut camera: Single<&mut Chase>,
+    mut player: Single<&mut Transform, With<Player>>,
+) {
+    let actions = Actions::read(&keys);
+    let dt = time.delta_secs();
+    camera.yaw += actions.orbit * 1.8 * dt;
+    camera.distance = (camera.distance + actions.zoom * 6. * dt).clamp(3., 13.);
+    let delta = Vec2::from_angle(-camera.yaw).rotate(actions.movement) * (4.5 * dt);
+    if delta != Vec2::ZERO {
+        let limit = (valley.ground.width() - 1) as f32 * valley.ground.scale();
+        let mut target = player.translation.xz();
+        for step in [Vec2::X * delta.x, Vec2::Y * delta.y] {
+            let next = (target + step).clamp(Vec2::ONE, Vec2::splat(limit - 1.));
+            if valley.clear(next) {
+                target = next;
+            }
+        }
+        player.translation = valley.point(target);
+        player.rotation = Quat::from_rotation_y(delta.x.atan2(delta.y));
+    }
+}
+
+fn visit(
+    time: Res<Time>,
+    valley: Res<Valley>,
+    player: Single<&Transform, With<Player>>,
+    mut residents: Query<(&mut Resident, &mut Transform), Without<Player>>,
+) {
+    for (mut resident, mut pose) in &mut residents {
+        let offset = player.translation - pose.translation;
+        if offset.length_squared() < 25. {
+            pose.rotation = Quat::from_rotation_y(offset.x.atan2(offset.z));
+        } else {
+            resident.phase += time.delta_secs() * 0.65;
+            let t = resident.phase;
+            let next = resident.home + Vec2::X * t.sin() * 1.2;
+            let xz = pose.translation.xz().move_towards(next, time.delta_secs());
+            pose.translation = valley.point(xz);
+            pose.rotation = Quat::from_rotation_y(t.cos());
+        }
+    }
+}
+
+fn follow(
+    player: Single<&Transform, With<Player>>,
+    camera: Single<(&Chase, &mut Transform), Without<Player>>,
+    valley: Res<Valley>,
+) {
+    let (chase, mut camera) = camera.into_inner();
+    let rotation = Quat::from_rotation_y(chase.yaw);
+    let mut focus = player.translation + Vec3::Y * 1.95;
+    let back = rotation * Vec3::Z;
+    // Shorten the boom before it passes through a wall.
+    let mut distance = chase.distance;
+    for i in 1..=32 {
+        let d = chase.distance * i as f32 / 32.;
+        if !valley.clear((focus + back * d).xz()) {
+            distance = (d - 0.2).max(0.6);
+            break;
+        }
+    }
+    focus.y -= (7.2 - distance).clamp(0., 4.2) * 0.22;
+    let eye = focus + back * distance + Vec3::Y * (distance - 7.).max(0.) * 0.58;
+    let shoulder = rotation * Vec3::X * distance.min(7.2) * 0.09;
+    *camera = Transform::from_translation(eye).looking_at(focus + shoulder, Vec3::Y);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_spawns_on_clear_ground_with_a_nearby_resident() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<bevy_vrm1::prelude::MToonMaterial>>()
+            .add_systems(Startup, (setup, hud::spawn))
+            .add_systems(Update, hud::refresh);
+        app.update();
+        let world = app.world_mut();
+        let pos = world
+            .query_filtered::<&Transform, With<Player>>()
+            .single(world)
+            .unwrap()
+            .translation;
+        let residents = world
+            .query::<(&Resident, &Transform)>()
+            .iter(world)
+            .map(|(_, t)| t.translation)
+            .collect::<Vec<_>>();
+        let valley = world.resource::<Valley>();
+        assert_eq!(residents.len(), valley.houses.len());
+        assert!(residents.iter().any(|p| p.distance(pos) <= 8.));
+        for p in residents.into_iter().chain([pos]) {
+            assert!(valley.clear(p.xz()));
+            assert_eq!(valley.point(p.xz()), p);
+            assert!(p.xz().min_element() >= 0.);
+            assert!(
+                p.xz().max_element() <= (valley.ground.width() - 1) as f32 * valley.ground.scale()
+            );
+        }
+        assert!(
+            world
+                .query::<&Text>()
+                .iter(world)
+                .any(|line| line.0.contains("Settled on lot"))
+        );
+    }
+
+    #[test]
+    fn movement_is_normalized_and_opposites_cancel() {
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::KeyW);
+        keys.press(KeyCode::KeyD);
+        assert!((Actions::read(&keys).movement.length() - 1.).abs() < 1e-6);
+        keys.press(KeyCode::KeyA);
+        keys.press(KeyCode::KeyS);
+        keys.press(KeyCode::KeyE);
+        assert_eq!(Actions::read(&keys).movement, Vec2::ZERO);
+        assert_eq!(Actions::read(&keys).orbit, -1.);
+    }
 }
