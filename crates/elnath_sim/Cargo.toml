@@ -17,3 +17,6 @@ bevy_rapier3d = { version = "=0.37.0", default-features = false, features = ["di
 [[bin]]
 name = "elnath"
 path = "src/main.rs"
+
+[dev-dependencies]
+elnath_worldgen = { path = "../elnath_worldgen" }

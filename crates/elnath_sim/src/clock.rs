@@ -61,7 +61,11 @@ impl WorldClock {
     /// Every region of one world seed shares this clock. Each day opens with
     /// its own front, then drifts at most one severity step per period.
     pub fn at(seed: u64, tick: u64) -> Self {
-        let second = tick / u64::from(TICKS_PER_SECOND);
+        Self::at_second(seed, tick / u64::from(TICKS_PER_SECOND))
+    }
+
+    /// The same clock by whole simulation seconds, for callers with another tick rate.
+    pub fn at_second(seed: u64, second: u64) -> Self {
         let (day, second_of_day) = (second / DAY_SECONDS, second % DAY_SECONDS);
         let time = match second_of_day {
             0..MORNING_SECOND => TimeOfDay::Dawn,
@@ -118,10 +122,14 @@ mod tests {
         ] {
             assert_eq!(phase(second), expected, "second {second}");
         }
-        let late = WorldClock::at(7, 3 * DAY_TICKS + 29);
+        let late = WorldClock::at(7, 3 * DAY_TICKS + u64::from(TICKS_PER_SECOND) - 1);
         assert_eq!((late.day, late.second_of_day), (3, 0));
         // The last representable tick still has a phase.
-        assert_eq!(WorldClock::at(7, u64::MAX).time, Midday);
+        assert_eq!(WorldClock::at(7, u64::MAX).time, Dusk);
+        // Sixty ticks make one second, and whole seconds agree with ticks.
+        assert_eq!(WorldClock::at(7, 59).second_of_day, 0);
+        assert_eq!(WorldClock::at(7, 60).second_of_day, 1);
+        assert_eq!(WorldClock::at(7, 61 * 60), WorldClock::at_second(7, 61));
     }
 
     #[test]

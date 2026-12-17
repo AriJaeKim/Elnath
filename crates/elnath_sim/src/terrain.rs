@@ -1,4 +1,4 @@
-use crate::{MM_PER_TICK, PositionMm, Region, TICKS_PER_SECOND};
+use crate::{PositionMm, Region, TICKS_PER_SECOND};
 use bevy_rapier3d::rapier::{
     control::{CharacterLength, KinematicCharacterController},
     parry::{query::ShapeCastOptions, utils::Array2},
@@ -9,12 +9,21 @@ use serde::{Deserialize, Serialize};
 const DT: f32 = 1.0 / TICKS_PER_SECOND as f32;
 const RADIUS_M: f32 = 0.3;
 const SKIN_M: f32 = 0.01;
-const GRAVITY_MM_PER_TICK_SQ: i32 = 11;
-const TERMINAL_MM_PER_TICK: i32 = 600;
+/// Vertical speed is stored in quarter millimetres per tick, so gravity is
+/// an exact integer at 60 Hz and falls match the earlier 30 Hz tick in seconds.
+const QMM_PER_MM: i32 = 4;
+/// 2.75 mm per tick squared, or 9.9 m/s².
+const GRAVITY_QMM_PER_TICK_SQ: i32 = 11;
+/// 300 mm per tick, or 18 m/s.
+const TERMINAL_QMM_PER_TICK: i32 = 1_200;
+/// Downward input adds this much speed per millimetre requested. Half a
+/// millimetre per tick squared keeps a dive as strong per second as at 30 Hz.
+const DIVE_QMM_PER_MM: i32 = 2;
 
-pub(crate) fn validate_move(delta: [i16; 3]) -> Result<(), &'static str> {
+/// `limit_mm` is the caller's movement allowance for one of its own ticks.
+pub(crate) fn validate_move(delta: [i16; 3], limit_mm: u32) -> Result<(), &'static str> {
     let [x, y, z] = delta.map(i64::from);
-    if x * x + y * y + z * z > i64::from(MM_PER_TICK).pow(2) {
+    if x * x + y * y + z * z > i64::from(limit_mm).pow(2) {
         Err("Movement exceeds one tick")
     } else {
         Ok(())
@@ -25,7 +34,7 @@ pub(crate) fn validate_move(delta: [i16; 3]) -> Result<(), &'static str> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Body {
     pub position: PositionMm,
-    vertical_mm: i32,
+    vertical_qmm: i32,
     grounded: bool,
 }
 
@@ -45,7 +54,7 @@ impl Terrain {
         inside.contains(&x)
             && inside.contains(&z)
             && (self.bottom_m..=self.top_m).contains(&(y as f32 / 1000.0))
-            && body.vertical_mm.unsigned_abs() <= TERMINAL_MM_PER_TICK as u32
+            && body.vertical_qmm.unsigned_abs() <= TERMINAL_QMM_PER_TICK as u32
     }
 
     pub fn new(region: &Region) -> Result<Self, &'static str> {
@@ -128,7 +137,7 @@ impl Terrain {
         let y = ((self.top_m - hit.time_of_impact) * 1000.0).ceil() as i32;
         Ok(Body {
             position: PositionMm([at.0[0], y, at.0[2]]),
-            vertical_mm: 0,
+            vertical_qmm: 0,
             grounded: true,
         })
     }
@@ -138,26 +147,27 @@ impl Terrain {
             return;
         }
         // Positive Y initiates a jump only from support. Airborne input cannot fly.
-        let vertical = if body.grounded && dy > 0 {
-            i32::from(dy)
+        let vertical_qmm = if body.grounded && dy > 0 {
+            QMM_PER_MM * i32::from(dy)
         } else {
-            (body.vertical_mm - GRAVITY_MM_PER_TICK_SQ + i32::from(dy.min(0)))
-                .max(-TERMINAL_MM_PER_TICK)
+            (body.vertical_qmm - GRAVITY_QMM_PER_TICK_SQ + DIVE_QMM_PER_MM * i32::from(dy.min(0)))
+                .max(-TERMINAL_QMM_PER_TICK)
         };
+        let vertical = vertical_qmm as f32 / QMM_PER_MM as f32;
         let start = Vector::from_array(body.position.metres());
         let motion = self.controller.move_shape(
             DT,
             &self.world.query_pipeline(),
             &*self.capsule,
             &Pose::from_translation(start),
-            Vector::new(dx as f32, vertical as f32, dz as f32) / 1000.0,
+            Vector::new(dx as f32, vertical, dz as f32) / 1000.0,
             |_| {},
         );
         // Rapier predicts support up to 5 cm away. Don't put a falling body
         // to sleep while its downward motion is still completely unobstructed.
-        let supported = (motion.translation.y * 1000.0 - vertical as f32).abs() > 0.5;
-        body.grounded = motion.grounded && vertical <= 0 && supported;
-        body.vertical_mm = if body.grounded { 0 } else { vertical };
+        let supported = (motion.translation.y * 1000.0 - vertical).abs() > 0.5;
+        body.grounded = motion.grounded && vertical_qmm <= 0 && supported;
+        body.vertical_qmm = if body.grounded { 0 } else { vertical_qmm };
         let end = start + motion.translation;
         // Round height up. A centre rounded down sits inside the controller's
         // skin, and the next sweep from there returns no motion at all.

@@ -4,8 +4,15 @@ pub use region::*;
 
 use serde::{Deserialize, Serialize};
 
-pub const TICKS_PER_SECOND: u32 = 30;
-pub const MM_PER_TICK: u32 = 150;
+/// Authoritative fixed tick of the region simulation.
+pub const TICKS_PER_SECOND: u32 = 60;
+/// Fastest accepted movement in one region tick: 4.5 m/s.
+pub const MM_PER_TICK: u32 = 75;
+/// The flooded road counts 30 Hz ticks in its content, journals and receipts.
+/// Changing either value changes every recorded replay digest.
+pub const EXPEDITION_TICKS_PER_SECOND: u32 = 30;
+/// Fastest accepted movement in one expedition tick: 4.5 m/s.
+pub const EXPEDITION_MM_PER_TICK: u32 = 150;
 
 /// Hash the compact JSON encoding. Wire types use fixed field order and no unordered maps.
 pub fn digest(value: &impl Serialize) -> serde_json::Result<String> {
@@ -35,7 +42,7 @@ impl ValleyMap {
     pub fn parse(source: &str) -> Result<Self, &'static str> {
         let m: Self = serde_json::from_str(source).map_err(|_| "Invalid valley format")?;
         if (m.schema, m.rules, m.revision, m.seed, m.ticks_per_second)
-            != (1, 1, 1, 42, TICKS_PER_SECOND)
+            != (1, 1, 1, 42, EXPEDITION_TICKS_PER_SECOND)
             || !(0 < m.water_mm
                 && m.water_mm < m.ford_mm
                 && m.ford_mm < m.ridge_mm
@@ -45,7 +52,7 @@ impl ValleyMap {
                 && m.warning_tick < m.surge_tick
                 && m.surge_tick < m.period_ticks
                 && m.period_ticks <= 900)
-            || m.water_mm.div_ceil(MM_PER_TICK) > m.surge_tick
+            || m.water_mm.div_ceil(EXPEDITION_MM_PER_TICK) > m.surge_tick
         {
             return Err("Invalid valley revision, route or tide");
         }

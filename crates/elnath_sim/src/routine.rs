@@ -5,7 +5,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const RESPONSE_TICKS: u64 = 5 * TICKS_PER_SECOND as u64;
+/// A resident attends to a player for this long per level of familiarity.
+const RESPONSE_SECONDS: u64 = 5;
+const RESPONSE_TICKS: u64 = RESPONSE_SECONDS * TICKS_PER_SECOND as u64;
 const ACTIVITY_SECONDS: u8 = 5;
 /// Unmet needs stop growing here, so the hour and the weather keep their weight.
 const NEED_CAP: u16 = 12;
@@ -343,6 +345,8 @@ mod tests {
     use super::*;
     use crate::NpcId;
 
+    const SECOND: u64 = TICKS_PER_SECOND as u64;
+
     fn npc(personality: Personality) -> Npc {
         Npc {
             id: NpcId::Potter,
@@ -367,7 +371,13 @@ mod tests {
             supplies,
             ..Routine::default()
         };
-        routine.decide(&npc(personality), None, &clock(time, weather), 30, false);
+        routine.decide(
+            &npc(personality),
+            None,
+            &clock(time, weather),
+            SECOND,
+            false,
+        );
         routine.goal
     }
 
@@ -401,7 +411,7 @@ mod tests {
         };
         let outing = |weather| {
             let mut routine = Routine::default();
-            routine.decide(&smith, None, &clock(Morning, weather), 30, false);
+            routine.decide(&smith, None, &clock(Morning, weather), SECOND, false);
             routine.goal
         };
         assert_eq!(
@@ -424,15 +434,15 @@ mod tests {
         let mut routine = Routine::default();
         let fair = clock(TimeOfDay::Dawn, Weather::Clear);
         let storm = clock(TimeOfDay::Dawn, Weather::Storm);
-        routine.decide(&farmer, None, &fair, 30, false);
-        routine.decide(&farmer, None, &fair, 60, true);
+        routine.decide(&farmer, None, &fair, SECOND, false);
+        routine.decide(&farmer, None, &fair, 2 * SECOND, true);
         assert_eq!((routine.goal, routine.active_seconds), (Goal::Gather, 1));
-        routine.decide(&farmer, None, &storm, 90, true);
+        routine.decide(&farmer, None, &storm, 3 * SECOND, true);
         assert!(!routine.goal.outdoors());
         assert_eq!(routine.completed, [0; 5]);
         assert!(routine.episodes.is_empty());
         for second in 4..10 {
-            routine.decide(&farmer, None, &storm, second * 30, true);
+            routine.decide(&farmer, None, &storm, second * SECOND, true);
         }
         assert_eq!(
             routine.episodes,
@@ -454,12 +464,12 @@ mod tests {
             ..Routine::default()
         };
         let mut plain = stocked.clone();
-        plain.decide(&rover, None, &dusk, 30, false);
+        plain.decide(&rover, None, &dusk, SECOND, false);
         let mut wanderer = stocked;
         wanderer.needs[Goal::Explore as usize] = 4;
         let mut homebody = wanderer.clone();
-        wanderer.decide(&rover, Some(Personality::Curious), &dusk, 30, false);
-        homebody.decide(&rover, None, &dusk, 30, false);
+        wanderer.decide(&rover, Some(Personality::Curious), &dusk, SECOND, false);
+        homebody.decide(&rover, None, &dusk, SECOND, false);
         assert_eq!(
             (plain.goal, wanderer.goal, homebody.goal),
             (Goal::Work, Goal::Explore, Goal::Work)
@@ -469,14 +479,14 @@ mod tests {
         let mut lonely = Routine::default();
         let mut befriended = Routine::default();
         for second in 1..=u64::from(FRIEND_SECONDS) {
-            befriended.chat(3, second * 30, &dusk);
+            befriended.chat(3, second * SECOND, &dusk);
         }
         assert_eq!(befriended.friends(), 1);
         assert_eq!(befriended.episodes[0].event, Event::Befriended(3));
         lonely.needs[Goal::Socialize as usize] = 3;
         befriended.needs[Goal::Socialize as usize] = 3;
-        lonely.decide(&farmer, None, &dusk, 600, false);
-        befriended.decide(&farmer, None, &dusk, 600, false);
+        lonely.decide(&farmer, None, &dusk, 20 * SECOND, false);
+        befriended.decide(&farmer, None, &dusk, 20 * SECOND, false);
         assert_eq!(
             (lonely.goal, befriended.goal),
             (Goal::Gather, Goal::Socialize)

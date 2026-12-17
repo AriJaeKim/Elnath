@@ -1,4 +1,4 @@
-//! cargo run --release -p elnath_sim --example bench_sim -- --actors 32 --npcs 64 --ticks 300
+//! cargo run --release -p elnath_sim --example bench_sim -- --actors 32 --npcs 64 --ticks 600
 use elnath_sim::*;
 use std::{env, time::Instant};
 
@@ -109,7 +109,7 @@ fn main() -> Result<(), &'static str> {
     for t in 0..ticks {
         let before = Instant::now();
         for (i, input) in inputs.iter_mut().enumerate() {
-            let delta = [[120, 0, 0], [0, 0, 120], [-120, 0, 0], [0, 0, -120]][(i + t / 90) % 4];
+            let delta = [[60, 0, 0], [0, 0, 60], [-60, 0, 0], [0, 0, -60]][(i + t / 180) % 4];
             *input = RegionIntent::Move(delta);
         }
         sim.step(&inputs)?;
