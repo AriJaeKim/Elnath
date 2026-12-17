@@ -1,5 +1,6 @@
 """Rebuild the MIT sheets in isolation and verify the actual player payload."""
 import json
+from math import hypot
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
@@ -39,6 +40,9 @@ class TravelerPaint(unittest.TestCase):
             return images[doc["textures"][slot["index"]]["source"]]["name"]
 
         materials = {m["name"]: m for m in doc["materials"]}
+        face = next(p for p in doc["meshes"][0]["primitives"]
+                    if doc["materials"][p["material"]]["name"] == "face")
+        self.check_sculpt(doc, binary, face["attributes"])
         if rig == "traveler-layered.vrm":
             self.assertEqual({n.split(".")[0] for n in materials if "." in n},
                              {"jacket", "scarf", "headgear"})
@@ -50,6 +54,40 @@ class TravelerPaint(unittest.TestCase):
             self.assertEqual(texture(toon["shadingShiftTexture"]), "ring")
         for name, sheet in (("teal", "coat"), ("rose", "cloth"), ("iris", "iris"), ("face", "face")):
             self.assertEqual(texture(materials[name]["pbrMetallicRoughness"]["baseColorTexture"]), sheet)
+
+    def check_sculpt(self, doc, binary, attrs):
+        def vectors(name):
+            accessor = doc["accessors"][attrs[name]]
+            view = doc["bufferViews"][accessor["bufferView"]]
+            start = view["byteOffset"]
+            return struct.iter_unpack("<fff", binary[start:start+view["byteLength"]])
+
+        # Measure the exported surface in millimetres, including portrait scaling.
+        front = []
+        for point, normal in zip(vectors("POSITION"), vectors("NORMAL"), strict=True):
+            self.assertAlmostEqual(hypot(*normal), 1, places=5)
+            x, y, z = (v*1000 for v in point)
+            if z > 90:
+                front.append((x, y, z, normal[1]))
+
+        def sample(x, y):
+            return min(front, key=lambda p: hypot(p[0]-x, p[1]-y))
+
+        for side in (-1, 1):
+            socket = sample(side*46, 1517)[2]
+            self.assertGreater(sample(side*46, 1545)[2], socket+5)  # brow
+            self.assertGreater(sample(side*46, 1485)[2], socket+5)  # cheek
+        self.assertGreater(sample(0, 1486)[2], sample(0, 1476)[2]+10)
+        self.assertLess(sample(0, 1481)[3], -.80)  # underside
+        self.assertGreater(sample(0, 1494)[3], .30)  # bridge
+        # Both lips turn back toward the camera around the painted smile.
+        self.assertLess(sample(0, 1457)[3], -.50)
+        self.assertGreater(sample(0, 1460)[3], -.35)
+        self.assertGreater(sample(0, 1454)[3], -.45)
+        # The groove below the lower lip rolls into the round chin.
+        self.assertLess(sample(0, 1449)[3], -.55)
+        self.assertGreater(sample(0, 1443)[3], -.10)
+        self.assertLess(sample(0, 1433)[3], -.40)
 
     def test_painted_contrast(self):
         with Image.open(paint.OUT / "ring.png") as ring:

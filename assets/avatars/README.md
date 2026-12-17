@@ -8,8 +8,8 @@ The VRM metadata links the standard VRM license page and identifies MIT as the a
 
 | File | Content | SHA-256 |
 |---|---|---|
-| traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `2c875da54a1049264637fa5ca0b3200d861251fb61eb92c642e9e9fb9cb219bb` |
-| traveler-layered.vrm | Default desktop rig with removable jacket, scarf and headgear, using the same painted sheets | `15d96a6c1722f0a3a3a4afc20761c1cb1253ec1477cf069e30770a8ee7784699` |
+| traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `b9228eea5dcbaaed8ff6fbd1709dc6c4ee6ab277a8231526b15e8d44d772bfbc` |
+| traveler-layered.vrm | Default desktop rig with removable jacket, scarf and headgear, using the same painted sheets | `25b3ba5c51850225e545646615a3f62ced62fde6d1520817b3156d3d05e7d7db` |
 | traveler.vrma | VRMA 1.0 looping idle pose | `bc9691792df2e71f5259c39d9bab76460a5b332bc13126f137bf0ae81e4c54af` |
 
 Aster wears a split courier jacket, high-tops, a utility belt and the original scarf colors. The generator rounds the face and hair profiles by subdivision. The eyes share the portrait scale with the head. The WESL shader assumes one rigid joint per vertex, translation-only inverse binds and a forward axis of +Z. The back ribbon and ponytail have separate springs. The jacket follows the skeleton. The desktop client adds chest expansion and landing compression and feeds movement into the two spring chains. These effects live outside the clip. The client animates blinking in the vertex shader. Other viewers get the idle clip and gaze bones without expression morphs.

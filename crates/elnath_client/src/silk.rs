@@ -260,5 +260,11 @@ mod tests {
         let [r, g, _] = map[(322, 296)].0;
         assert!(g > r);
         assert_ne!(map[(199, 231)][0], map[(313, 231)][1]);
+        // At the nose the two sweeps must share a lit bridge and let
+        // the tip fall into shadow under either grazing light.
+        for channel in 0..2 {
+            assert!(map[(256, 302)][channel] > 188); // 0.5 in linear light
+            assert!(map[(256, 367)][channel] < 188);
+        }
     }
 }

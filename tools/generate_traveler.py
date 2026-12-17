@@ -1,7 +1,7 @@
 """Original Elnath traveler and idle motion. Source and both GLBs are MIT (see LICENSE)."""
 from copy import deepcopy
 from collections import defaultdict
-from math import cos, sin, pi, hypot, exp
+from math import ceil, cos, sin, pi, hypot, exp
 from pathlib import Path
 import json
 import struct
@@ -15,10 +15,11 @@ sides = [("left", 1), ("right", -1)]
 # Author face details in portrait space. Scale both vertices and pivots so
 # glance targets and spring motion share the same rest pose as the mesh.
 HEAD_SCALE = .59
+HEAD_WIDTH = .935
 
 
 def portrait_point(x, y, z):
-    return x*HEAD_SCALE*.935, 1.413+(y-1.364)*HEAD_SCALE, z*HEAD_SCALE
+    return x*HEAD_SCALE*HEAD_WIDTH, 1.413+(y-1.364)*HEAD_SCALE, z*HEAD_SCALE
 
 
 def bone(name, parent, x, y, z=0):
@@ -54,16 +55,78 @@ palette = dict(ink="191629", hair="393153", lilac="9984e9", skin="ffd6b7", rose=
 parts = defaultdict(lambda: ([], [], [], [], []))
 
 
+def face_grid(rings):
+    """Concentrate samples around the portrait while keeping continuous UVs."""
+    rows = []
+    for lo, hi in zip(rings, rings[1:]):
+        steps = ceil((hi[0]-lo[0])/.003) if 1.38 < hi[0] < 1.62 else 1
+        for i in range(steps):
+            rows.append(tuple(a+(b-a)*i/steps for a, b in zip(lo, hi)))
+    # Refine only the front longitudes. Keep the original rear seam.
+    columns = []
+    for j in range(-24, 24):
+        distance = abs(j+.5)
+        steps = 6 if distance < 2 else 3 if distance < 8 else 1
+        columns.extend(.5+(j+i/steps)/48 for i in range(steps))
+    return [*rows, rings[-1]], [*columns, 1.]
+
+
+def relief(x, y):
+    """Forward displacement in unscaled portrait space."""
+    def mound(cx, cy, w, h):
+        return exp(-((abs(x)-cx)/w)**2 - ((y-cy)/h)**2)
+
+    orbit = -.013*mound(.083, 1.54, .051, .032) + .007*mound(.076, 1.588, .055, .019)
+    cheek = .009*mound(.097, 1.486, .05, .035)
+    # Long, narrow dorsum. The shorter fall below the tip forms the underside.
+    bridge = .013*mound(0, 1.514, .022, .045)
+    tip = .021*mound(0, 1.486, .017, .010 if y < 1.486 else .024)
+    wings = .004*mound(.017, 1.481, .011, .009)
+    # Follow the smile at row 422 on the 512px face sheet.
+    mouth = 1.438 + .004*(x/.027)**2
+    lips = .006*mound(0, mouth+.005, .024, .005) + .005*mound(0, mouth-.006, .026, .005)
+    chin = .009*mound(0, 1.397, .048, .019) - .003*mound(0, 1.419, .033, .008)
+    return orbit + cheek + bridge + tip + wings + lips + chin
+
+
+def sculpt(point, normal, forward):
+    x, y, z = point
+    nx, ny, nz = normal
+    if forward > 0:
+        # For z' = z + relief(x,y), the inverse transpose subtracts the
+        # relief gradient times nz. Retain it at the orbit and centerline,
+        # blending back to the smooth head on the broad cheek planes.
+        h = .0005
+        dx = (relief(x+h, y)-relief(x-h, y))/(2*h)
+        dy = (relief(x, y+h)-relief(x, y-h))/(2*h)
+        center = exp(-(x/.044)**2)
+        socket = exp(-((abs(x)-.083)/.063)**2 - ((y-1.552)/.049)**2)
+        fade = min(1., forward/.5)
+        weight = fade*(.22 + .72*max(center, socket))
+        nx -= weight*nz*dx
+        ny -= weight*nz*dy
+        z += fade*relief(x, y)
+    nx /= HEAD_WIDTH
+    length = hypot(nx, ny, nz)
+    return (x, y, z), (nx/length, ny/length, nz/length)
+
+
 def shape(joint, paint, rings, arm=0, n=16, layer=""):
     """Sweep ellipse sections from bottom to top, or shoulder to cuff."""
     # Two rounds of corner cutting round the profile without overshooting
     # tapered tips. Retain the exact ends to keep seams and hems registered.
     if joint in ("head", "ponytail") and len(rings) >= 3 and paint not in ("gold", "jade", "lash"):
-        n = 48 if paint == "face" else 24
+        n = 24
         for _ in range(2):
             middle = [tuple(a*(1-t) + b*t for a, b in zip(lo, hi))
                       for lo, hi in zip(rings, rings[1:]) for t in (.25, .75)]
             rings = [rings[0], *middle, rings[-1]]
+    if paint == "face":
+        rings, longitudes = face_grid(rings)
+        n = len(longitudes)-1
+        columns = [(t, 2*pi*t-pi) for t in longitudes]
+    else:
+        columns = [(j/n, 2*pi*j/n-pi) for j in range(n+1)]
     # Preserve independently removable primitives even when they share paint.
     if joint == "neck" and paint == "rose":
         layer = "scarf"
@@ -77,8 +140,7 @@ def shape(joint, paint, rings, arm=0, n=16, layer=""):
         lo, hi = rings[max(i-1, 0)], rings[min(i+1, len(rings)-1)]
         # Duplicate the hidden seam so the final triangle never interpolates
         # across the entire painted sheet.
-        for j in range(n+1):
-            a = 2*pi*j/n - pi
+        for j, (longitude, a) in enumerate(columns):
             u, v = sin(a), cos(a)
             dx, dy, dz, dw, dd = [hi[k]-lo[k] for k in (1, 0, 2, 3, 4)]
             nx, nz = u*d, v*w
@@ -87,13 +149,7 @@ def shape(joint, paint, rings, arm=0, n=16, layer=""):
             p = x+w*u, y, z+d*v
             normal = nx/length, ny/length, nz/length
             if paint == "face":
-                # A sloping bridge and a tiny upturned tip on the front meridian.
-                falloff = max(0, 1 - (p[0]/.031)**2 - ((y-1.486)/.049)**2)
-                cheek = exp(-((abs(p[0])-.093)/.055)**2 - ((y-1.49)/.041)**2)
-                socket = exp(-((abs(p[0])-.083)/.047)**2 - ((y-1.54)/.031)**2)
-                lips = exp(-(p[0]/.045)**2 - ((y-1.439)/.014)**2)
-                relief = .018*falloff**2 + .005*cheek - .006*socket + .004*lips
-                p = p[0], y, p[2] + relief * max(0, v)
+                p, normal = sculpt(p, normal, v)
             if joint.endswith("Eye"):
                 # Wrap lids and corneas onto the cheeks instead of letting
                 # the outer corner stand proud in profile.
@@ -113,7 +169,7 @@ def shape(joint, paint, rings, arm=0, n=16, layer=""):
             if paint == "iris":
                 uvs.append((.5 + (p[0]-x)/.054, 1-height))
             else:
-                uvs.append((j/n, 1-height))
+                uvs.append((longitude, 1-height))
             if i and j < n:
                 step = n+1
                 l = start + (i-1)*step + j
@@ -287,7 +343,9 @@ def eyes(side, sign):
         for i in range(33):
             t = start + (end-start)*i/32
             x = sign*(.027+.111*t)
-            z = .034+.191*(1-(x/.207)**2)**.5 + depth
+            # Seat the ribbons in the recess. Leave clearance at the corners
+            # where the socket meets the bridge and the temple.
+            z = .034+.191*(1-(x/.207)**2)**.5 + depth - .007*arc(t)
             for j in range(2):
                 y = top(t) if j else bottom(t)
                 points.append(portrait_point(x, y, z))
@@ -299,11 +357,11 @@ def eyes(side, sign):
                 quad = [k,k+2,k+3, k,k+3,k+1]
                 indices.extend(quad if sign > 0 else reversed(quad))
     strip("ivory", lower, lid, .006)
-    strip("lash", lambda t: lid(t)-.002*arc(t), lambda t: lid(t)+.011*t+.003*arc(t), .022)
-    strip("lash", lambda t: 1.546+.103*(t-1), lambda t: 1.557+.04*(t-1), .022, 1, 1.17)
+    strip("lash", lambda t: lid(t)-.002*arc(t), lambda t: lid(t)+.011*t+.003*arc(t), .018)
+    strip("lash", lambda t: 1.546+.103*(t-1), lambda t: 1.557+.04*(t-1), .018, 1, 1.17)
     strip("lash", lower, lambda t: lower(t)+.003*t, .013, .55, 1)
     strip("lash", lambda t: lid(t)+.013, lambda t: lid(t)+.0145, .011, .21, .67)
-    oval(side+"Eye", "iris", sign*.085, 1.537, .216, .026, .027, .007)
+    oval(side+"Eye", "iris", sign*.085, 1.537, .209, .026, .027, .007)
 
 
 def flyaways():
