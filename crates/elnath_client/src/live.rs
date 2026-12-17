@@ -12,9 +12,14 @@ impl Plugin for RegionPlugin {
             .init_resource::<Controls>()
             .init_resource::<hud::Feedback>()
             .add_systems(PreUpdate, sample.after(InputSystems))
-            .add_systems(FixedUpdate, advance)
-            .add_systems(Update, (interpolate, follow).chain())
+            .add_systems(Update, follow)
             .add_systems(Update, (hud::refresh, scenery::lighting));
+        if app.world().contains_resource::<crate::online::Snapshot>() {
+            crate::online::register(app);
+        } else {
+            app.add_systems(FixedUpdate, advance)
+                .add_systems(Update, interpolate.before(follow));
+        }
     }
 }
 
@@ -44,21 +49,24 @@ impl RegionJournal {
     }
 
     pub fn nearest(&self) -> Option<(&elnath_sim::Resident, i64)> {
-        let player = self.sim.actor(0).unwrap().0;
+        let player = self.sim.actor(0).unwrap();
         self.sim
             .residents()
             .iter()
             .map(|resident| {
-                let distance_sq_mm = player
-                    .into_iter()
-                    .zip(resident.position().0)
-                    .map(|(a, b)| i64::from(a - b).pow(2))
-                    .sum::<i64>();
+                let distance_sq_mm = distance_sq(player, resident.position());
                 (resident, distance_sq_mm)
             })
             .min_by_key(|&(_, d)| d)
             .filter(|&(_, d)| d <= 8_000_i64.pow(2))
     }
+}
+
+pub fn distance_sq(a: PositionMm, b: PositionMm) -> i64 {
+    a.0.into_iter()
+        .zip(b.0)
+        .map(|(a, b)| i64::from(a - b).pow(2))
+        .sum()
 }
 
 pub const REACH_SQ_MM: i64 = 2_000_i64.pow(2);
@@ -133,26 +141,31 @@ pub(crate) fn sample(
         .filter(|key| keys.pressed(*key));
 }
 
+pub(crate) struct InputState<'a> {
+    pub at: PositionMm,
+    pub pack: &'a Inventory,
+    pub nearby: Option<(elnath_core::NpcId, RegionIntent)>,
+}
+
 impl Controls {
-    fn intent(
+    pub fn end_work(&mut self) {
+        self.work = None;
+    }
+
+    pub fn intent(
         &mut self,
-        journal: &RegionJournal,
+        state: InputState,
         valley: &Valley,
     ) -> Result<RegionIntent, &'static str> {
         if std::mem::take(&mut self.gift) {
-            let slot = newest_craft(journal.sim.inventory(0).unwrap())
-                .ok_or("Craft a pot or blade first")?;
-            let (resident, _) = journal
-                .nearest()
-                .filter(|&(_, d)| d <= REACH_SQ_MM)
-                .ok_or("Move within 2 m of a resident")?;
-            return Ok(RegionIntent::Gift(resident.profile.id, slot));
+            let slot = newest_craft(state.pack).ok_or("Craft a pot or blade first")?;
+            let (id, _) = state.nearby.ok_or("Move within 2 m of a resident")?;
+            return Ok(RegionIntent::Gift(id, slot));
         }
         if std::mem::take(&mut self.interact)
-            && let Some((resident, d)) = journal.nearest()
-            && d <= REACH_SQ_MM
+            && let Some((_, action)) = state.nearby
         {
-            return Ok(interaction(resident));
+            return Ok(action);
         }
         // Jump spends this tick's entire 3D motion budget. Resume walking
         // next tick, even in midair. Truncate diagonal steps toward zero.
@@ -163,8 +176,7 @@ impl Controls {
             match self.work {
                 Some(KeyCode::KeyF) => return Ok(RegionIntent::Gather),
                 Some(KeyCode::KeyC) => {
-                    let (kind, _) = workshop(valley, journal.sim.actor(0).unwrap())
-                        .ok_or("Find a cottage or forge")?;
+                    let (kind, _) = workshop(valley, state.at).ok_or("Find a cottage or forge")?;
                     return Ok(RegionIntent::Craft(kind));
                 }
                 _ => {}
@@ -172,7 +184,7 @@ impl Controls {
         }
         let mut delta = (self.direction * MM_PER_TICK as f32).trunc();
         // Keep the preview's wall sliding as an input constraint.
-        let start = Vec3::from_array(journal.sim.actor(0).unwrap().metres()).xz();
+        let start = Vec3::from_array(state.at.metres()).xz();
         if !valley.clear(start + Vec2::X * delta.x / 1000.) {
             delta.x = 0.;
         }
@@ -191,7 +203,7 @@ pub struct Motion {
 }
 
 impl Motion {
-    fn feet(position: PositionMm) -> Vec3 {
+    pub fn feet(position: PositionMm) -> Vec3 {
         // Rapier reports capsule centres. VRM roots sit at the feet.
         const HALF_HEIGHT_M: f32 = 0.55 + 0.30;
         Vec3::from_array(position.metres()) - Vec3::Y * HALF_HEIGHT_M
@@ -214,7 +226,15 @@ fn advance(
     valley: Res<Valley>,
     mut actors: Query<(&mut Motion, Option<&Resident>)>,
 ) {
-    let result = controls.intent(&journal, &valley).and_then(|intent| {
+    let input = InputState {
+        at: journal.sim.actor(0).unwrap(),
+        pack: journal.sim.inventory(0).unwrap(),
+        nearby: journal
+            .nearest()
+            .filter(|&(_, d)| d <= REACH_SQ_MM)
+            .map(|(r, _)| (r.profile.id, interaction(r))),
+    };
+    let result = controls.intent(input, &valley).and_then(|intent| {
         let gift = match intent {
             RegionIntent::Gift(_, slot) => Some(journal.sim.inventory(0).unwrap().items()[slot]),
             _ => None,
@@ -285,9 +305,9 @@ mod tests {
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use std::time::Duration;
 
-    fn client() -> App {
+    fn scene() -> App {
         let mut app = App::new();
-        app.add_plugins((TimePlugin, RegionPlugin))
+        app.add_plugins(TimePlugin)
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<avatar::Wardrobe>()
             .init_resource::<Assets<Mesh>>()
@@ -296,6 +316,12 @@ mod tests {
             .init_resource::<Assets<paint::Paint>>()
             .init_resource::<Assets<bevy_vrm1::prelude::MToonMaterial>>()
             .add_systems(Startup, (setup, hud::spawn));
+        app
+    }
+
+    fn client() -> App {
+        let mut app = scene();
+        app.add_plugins(RegionPlugin);
         frame(&mut app, 0);
         app
     }
@@ -354,6 +380,67 @@ mod tests {
             frame(app, 250);
         }
         panic!("No visitor at the plaza: {}", lines(app));
+    }
+
+    #[test]
+    fn network_scene_tracks_the_assigned_slot_and_removes_departed_peers() {
+        use crate::online::{Snapshot, sync_avatars};
+        use elnath_net::{OwnerState, Who};
+        let mut app = scene();
+        let region = elnath_core::RegionId { seed: 8, ..REGION };
+        let me = PositionMm([64000, 12000, 64000]);
+        let other = PositionMm([65000, 12000, 64000]);
+        let owner = OwnerState {
+            slot: 1,
+            region: Some(region),
+            seq: 0,
+            remaining: 0,
+            inventory: default(),
+            skills: default(),
+            material: ItemKind::Clay,
+            work_ticks: [60, 120],
+            met: vec![],
+            task: None,
+            rejected: None,
+        };
+        app.insert_resource(Snapshot {
+            region,
+            me,
+            owner,
+            tick: 50,
+            poses: [(Who::Actor(1), me), (Who::Actor(0), other)].into(),
+        })
+        .init_resource::<hud::Feedback>()
+        .add_systems(PreUpdate, sync_avatars)
+        .add_systems(Update, hud::refresh);
+        frame(&mut app, 0);
+        assert!(lines(&mut app).contains("Player 2   /   1 nearby"));
+        let world = app.world_mut();
+        assert!(!world.contains_resource::<RegionJournal>());
+        let player = world
+            .query_filtered::<&Transform, With<Player>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(player.translation, Motion::feet(me));
+        let mut peers = world.query::<(Entity, &Who, &Transform)>();
+        let (entity, who, at) = peers.single(world).unwrap();
+        assert_eq!(*who, Who::Actor(0));
+        assert_eq!(at.translation, Motion::feet(other));
+        world
+            .resource_mut::<Snapshot>()
+            .poses
+            .insert(Who::Actor(0), me);
+        frame(&mut app, 16);
+        assert_eq!(
+            app.world().get::<Transform>(entity).unwrap().translation,
+            Motion::feet(me)
+        );
+        app.world_mut()
+            .resource_mut::<Snapshot>()
+            .poses
+            .remove(&Who::Actor(0));
+        frame(&mut app, 16);
+        assert!(app.world().get_entity(entity).is_err());
     }
 
     #[test]

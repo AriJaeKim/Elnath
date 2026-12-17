@@ -111,7 +111,7 @@ fn dress(
     parents: Query<&ChildOf>,
     roots: Query<&ChildOf, With<Aster>>,
     residents: Query<&crate::Resident>,
-    journal: Res<crate::RegionJournal>,
+    valley: Res<crate::Valley>,
     parts: Query<Part, Added<GltfMaterialName>>,
     sources: Res<Assets<MToonMaterial>>,
     mut materials: ResMut<Assets<Silk>>,
@@ -131,12 +131,7 @@ fn dress(
         let color = residents
             .get(actor.parent())
             .ok()
-            .and_then(|r| {
-                palette(
-                    name,
-                    usize::from(journal.sim.residents()[r.slot].profile.home.slot),
-                )
-            })
+            .and_then(|r| palette(name, usize::from(valley.houses[r.slot].resident.home.slot)))
             .unwrap_or(source.base_color);
         let kind = match name {
             "face" => FACE,

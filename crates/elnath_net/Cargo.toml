@@ -6,7 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "elnath_server"
+path = "src/bin/elnath_server.rs"
+
 [dependencies]
+elnath_worldgen = { path = "../elnath_worldgen" }
 elnath_core.workspace = true
 elnath_sim = { path = "../elnath_sim" }
 serde.workspace = true

@@ -10,24 +10,26 @@ Call paths and line numbers are in `docs/ARCHITECTURE_MAP.md`. Feature status is
 | `elnath_core` | library | Wire types (`Command`, `Intent`, `Outcome`, `Actor`), `digest` (BLAKE3 over canonical JSON), `ValleyMap` and its validation, the region schema (`Region`, `Settlement`, `Building`, `Resident`, `Npc`), `WorldBundle`, and items, recipes, maker history, inventories and skills (`craft.rs`: `Item`, `ItemKind`, `CraftedProvenance`, `Inventory`, `Skills`) | Bevy, physics, file or network I/O, generation |
 | `elnath_sim` | library and binary `elnath` | Expedition rules (`Game`, `Valley`, `Player`), the fixed-tick schedule, the save journal, the terminal front end, the world clock and weather (`clock.rs`), resident decisions, bonds and memories (`routine.rs`), directed standing and hearsay (`social.rs`), settlement events (`events.rs`), the continuous region simulation and its checkpoints (`simulation.rs`), capsule movement on terrain and against buildings (`terrain.rs`), building footprints, standing places and routing (`obstacle.rs`), each actor's inventory, skills and task in progress (`craft.rs`) | Rendering, windowing, terrain generation |
 | `elnath_worldgen` | library and binary `elnath_worldgen` | Region generation: heights, erosion, water, biome weights, scatter, settlement grading, lots, roads, plaza and seeded residents | Game rules, rendering, save files |
-| `elnath_net` | library | One authoritative zone: the Lightyear protocol (`Who`, `Pose`, `ZoneStamp`, `Submit`, `OwnerState`), the headless server app that steps one `Simulation` (`server.rs`), seats, area-of-interest cells, the applied-frame journal and its replay, and the headless client app (`client.rs`) | Game rules, a second simulation on the client, rendering, windows, device input, save files |
+| `elnath_net` | library and binary `elnath_server` | One authoritative zone: the Lightyear protocol (`Who`, `Pose`, `ZoneStamp`, `Submit`, `OwnerState`), the headless server app that steps one `Simulation` (`server.rs`), seats, area-of-interest cells, the applied-frame journal and its replay, and the headless client app (`client.rs`) | Game rules, a second simulation on the client, rendering, windows, device input, save files |
 | `elnath_client` | binary | Desktop client: window, terrain mesh, scenery, avatars, HUD, walking and camera input, smoke capture | Game rules, generation logic, save files |
 
 Dependency direction, from the crate manifests:
 
 ```text
 elnath_client → elnath_worldgen → elnath_core
+elnath_client → elnath_net (connected mode)
 elnath_client → elnath_core
 elnath_client → elnath_sim (Simulation, RegionIntent, Task, WorldClock)
 elnath_sim    → elnath_core
 elnath_sim    → elnath_worldgen (dev-dependency, tests only)
 elnath_net    → elnath_sim (Simulation, RegionIntent, Task)
+elnath_net    → elnath_worldgen (dedicated server)
 elnath_net    → elnath_core
 ```
 
-`elnath_sim` does not depend on `elnath_worldgen` in a normal build, and `elnath_worldgen` never depends on `elnath_sim`. The dev-dependency exists for `crates/elnath_sim/tests/worldgen_sim.rs`, which feeds a generated bundle to `Simulation`. The client steps one generated region through an in-memory `RegionJournal`. Terminal saves remain separate.
+`elnath_sim` does not depend on `elnath_worldgen` in a normal build, and `elnath_worldgen` never depends on `elnath_sim`. The dev-dependency exists for `crates/elnath_sim/tests/worldgen_sim.rs`, which feeds a generated bundle to `Simulation`. The solo client steps one generated region through an in-memory `RegionJournal`. Terminal saves remain separate.
 
-`Cargo.toml` `default-members` are `elnath_core`, `elnath_sim` and `elnath_worldgen`. A bare `cargo build` or `cargo test` skips `elnath_client` and `elnath_net`. `elnath_net` is headless and runs in CI by name. Nothing depends on it yet.
+`Cargo.toml` `default-members` are `elnath_core`, `elnath_sim` and `elnath_worldgen`. A bare `cargo build` or `cargo test` skips `elnath_client` and `elnath_net`. `elnath_net` is headless and runs in CI by name. The desktop binary links its client API.
 
 ## Implementation boundaries
 
@@ -50,7 +52,8 @@ elnath_net    → elnath_core
 | Region checkpoints | `Simulation::save` returns bytes; the caller stores them. `Simulation::restore` checks the digest, schema 5, the region hash, the clock against `WorldClock::at`, every bond and memory against the population, every need against `NEED_CAP`, and every body against the terrain: inside the walls, within terminal speed, outside every building, and resting on the surface with no vertical speed if it claims to be grounded. It also checks one crafter per actor, every inventory and gift memory against the actor count and the tick, and task progress against the task. It checks trust, reputation and boundaries against their caps, hearsay against the population, the tick and `noteworthy`, and `LocalEvents` against the clock. Schema 4 (no standing, hearsay or events) and older are rejected with no migration. It is not behind `Journal`. | `simulation.rs` |
 | Content | `content/valley.json` is compiled into the sim and validated by `ValleyMap::parse` at `Game::new`. | `lib.rs`, `crates/elnath_core/src/lib.rs` |
 | Generation | `generate(RegionId)` is the only entry that builds a bundle. Output is a `WorldBundle` carrying its own digest. Same ID gives the same bundle. | `crates/elnath_worldgen/src/lib.rs` |
-| Client | Startup generates the region once. `sample` buffers input, `advance` submits one accepted intent per fixed tick and `interpolate` displays the resulting poses. Rejected actions become idle ticks. `workshop` picks the nearest recipe by wall distance, and `newest_craft` skips raw items. The simulation validates both. | `crates/elnath_client/src/main.rs`, `live.rs` |
+| Connected desktop | `online::join` waits for a seat, region ID, tick and pose before setup. `receive` updates a snapshot. `send` submits the same control intents to Lightyear. `sync_avatars` tracks the owner by slot and spawns or removes other VRMs by replicated identity. Only the server steps and journals the zone. | `crates/elnath_client/src/online.rs`, `crates/elnath_net/src/bin/elnath_server.rs` |
+| Solo client | Startup generates the region once. `sample` buffers input, `advance` submits one accepted intent per fixed tick and `interpolate` displays the resulting poses. Rejected actions become idle ticks. `workshop` picks the nearest recipe by wall distance, and `newest_craft` skips raw items. The simulation validates both. | `crates/elnath_client/src/main.rs`, `live.rs` |
 | Terminal | `elnath` reads stdin and writes stdout. It holds no rules beyond confirmation prompts and fixed NPC lines. | `crates/elnath_sim/src/main.rs` |
 
 ### Living simulation constants
@@ -146,6 +149,12 @@ Checked on 2026-12-17 JST with `cargo tree --locked -p elnath_net -e normal,buil
 | Other lock-only entries | `Cargo.lock` grew from 627 to 848 registry packages. Most of the 221 are inactive optional or wasm-only Lightyear dependencies (web transport, prediction, Avian, Steam). |
 | Advisories on the 221 new packages | OSV query on 2026-12-17 JST: one, RUSTSEC-2026-0543, `chrono 0.4.46` is unmaintained, all versions affected, no vulnerability reported. `lightyear_core 0.31.0` requires chrono and `elnath_net` links it. `.osv-scanner.toml` ignores it until 2027-03-01. |
 | Fallback protocol | Not needed and not written. |
+
+### Stage 8B local multiplayer
+
+The binaries reuse the M2 Lightyear and Replicon selection in the OSS adoption matrix. The server uses the existing generator at (0, 0) and Bevy schedule runner. No second transport or new registry dependency. Build the server separately to keep client render features out of the dependency graph. The trial counts above predate the generator dependency.
+
+Both entry points restrict the shared development key to IPv4 loopback. The server retains seat ownership but removes disconnected bodies. Desktop sessions generate fresh IDs. The owner message now carries the region ID, material, skill values, work durations and known resident slots. The protocol ID changed. Terminal saves and region replay formats are unchanged.
 
 ## Preview art
 

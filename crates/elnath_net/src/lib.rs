@@ -9,7 +9,7 @@ pub use server::{Frames, ZoneServer, replay, server};
 
 use bevy_app::App;
 use bevy_ecs::component::Component;
-use elnath_core::{Inventory, PositionMm, TICKS_PER_SECOND};
+use elnath_core::{Inventory, ItemKind, PositionMm, RegionId, Skills, TICKS_PER_SECOND};
 use elnath_sim::{RegionIntent, Task};
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,9 @@ pub use lightyear::prelude::{Authentication, PeerId};
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
 /// Netcode rejects peers built against another wire format.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0001;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0002;
+/// Public fixture for local development only. Never use for public servers.
+pub const LOOPBACK_KEY: Key = [0; 32];
 /// Side of one area-of-interest cell.
 pub const AOI_CELL_MM: i32 = 8_000;
 /// A client sees its own cell and this many cells around it.
@@ -88,7 +90,14 @@ pub struct OwnerState {
     pub seq: u32,
     /// Ticks of that submission still to run.
     pub remaining: u16,
+    /// Present on generated zones hosted by the dedicated server.
+    pub region: Option<RegionId>,
     pub inventory: Inventory,
+    pub skills: Skills,
+    pub material: ItemKind,
+    /// Gather and craft durations in server ticks.
+    pub work_ticks: [u16; 2],
+    pub met: Vec<u16>,
     pub task: Option<(Task, u16)>,
     pub rejected: Option<Rejection>,
 }

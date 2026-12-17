@@ -4,6 +4,7 @@ mod fallback;
 mod garden;
 mod hud;
 mod live;
+mod online;
 mod paint;
 mod scenery;
 mod silk;
@@ -29,6 +30,7 @@ const REGION: RegionId = RegionId {
 struct Options {
     output: Option<PathBuf>,
     avatar: Option<PathBuf>,
+    connect: Option<std::net::SocketAddrV4>,
 }
 impl Options {
     fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Self> {
@@ -41,6 +43,12 @@ impl Options {
             }
             if flag == "--smoke" && options.output.is_none() {
                 options.output = Some(value);
+            } else if flag == "--connect" && options.connect.is_none() {
+                let addr: std::net::SocketAddrV4 = value.to_str()?.parse().ok()?;
+                if !addr.ip().is_loopback() || addr.port() == 0 {
+                    return None;
+                }
+                options.connect = Some(addr);
             } else if flag == "--avatar"
                 && options.avatar.is_none()
                 && value.extension()?.eq_ignore_ascii_case("vrm")
@@ -55,8 +63,15 @@ impl Options {
 }
 
 fn main() -> AppExit {
-    let Some(Options { output, avatar }) = Options::parse(std::env::args_os().skip(1)) else {
-        eprintln!("Usage: elnath_client [--avatar <file.vrm>] [--smoke <output_dir>]");
+    let Some(Options {
+        output,
+        avatar,
+        connect,
+    }) = Options::parse(std::env::args_os().skip(1))
+    else {
+        eprintln!(
+            "Usage: elnath_client [--connect 127.0.0.1:5000] [--avatar <file.vrm>] [--smoke <output_dir>]"
+        );
         return AppExit::error();
     };
     let mut app = App::new();
@@ -86,6 +101,13 @@ fn main() -> AppExit {
         VrmPlugin,
         VrmaPlugin,
     ));
+    if let Some(addr) = connect {
+        app.insert_resource(WinitSettings::continuous());
+        if let Err(reason) = online::join(&mut app, addr) {
+            eprintln!("Could not join {addr}: {reason}");
+            return AppExit::error();
+        }
+    }
     paint::register(&mut app);
     silk::register(&mut app);
     if let Some(dir) = output {
@@ -136,10 +158,14 @@ fn setup(
     grass: garden::GrassAssets,
     wardrobe: Res<avatar::Wardrobe>,
     assets: Option<Res<AssetServer>>,
+    snapshot: Option<Res<online::Snapshot>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
 ) {
-    let bundle = elnath_worldgen::generate(REGION).expect("built-in preview region");
-    let sim = elnath_sim::Simulation::new(&bundle, 1).expect("valid region spawn");
+    let id = snapshot.as_ref().map_or(REGION, |s| s.region);
+    let bundle = elnath_worldgen::generate(id).expect("valid zone region");
+    let sim = snapshot
+        .is_none()
+        .then(|| elnath_sim::Simulation::new(&bundle, 1).expect("valid region spawn"));
     let mut region = bundle.region;
     let side = usize::from(region.side);
     let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
@@ -187,7 +213,11 @@ fn setup(
             },
         ))
         .id();
-    let start = Motion::new(sim.actor(0).unwrap());
+    let start = Motion::new(
+        snapshot
+            .as_ref()
+            .map_or_else(|| sim.as_ref().unwrap().actor(0).unwrap(), |s| s.me),
+    );
     let player = commands
         .spawn((
             Player,
@@ -213,27 +243,31 @@ fn setup(
     let gaze = commands
         .spawn((ChildOf(player), Transform::from_xyz(0., 1.52, 0.)))
         .id();
-    for (slot, resident) in sim.residents().iter().enumerate() {
-        let motion = Motion::new(resident.position());
-        let id = commands
-            .spawn((
-                Resident { slot },
-                Name::new(resident.profile.name.clone()),
-                Transform::from_translation(motion.current),
-                motion,
-                Visibility::default(),
-            ))
-            .id();
-        wardrobe.dress(
-            &mut commands,
-            id,
-            gaze,
-            Some(usize::from(resident.profile.home.slot)),
-            assets.as_deref(),
-            &avatars,
-        );
+    if let Some(sim) = sim {
+        for (slot, resident) in sim.residents().iter().enumerate() {
+            let motion = Motion::new(resident.position());
+            let id = commands
+                .spawn((
+                    Resident { slot },
+                    Name::new(resident.profile.name.clone()),
+                    Transform::from_translation(motion.current),
+                    motion,
+                    Visibility::default(),
+                ))
+                .id();
+            wardrobe.dress(
+                &mut commands,
+                id,
+                gaze,
+                Some(usize::from(resident.profile.home.slot)),
+                assets.as_deref(),
+                &avatars,
+            );
+        }
+        commands.insert_resource(RegionJournal::new(sim));
+    } else {
+        commands.insert_resource(online::Cast::new(gaze, avatars));
     }
-    commands.insert_resource(RegionJournal::new(sim));
     commands.insert_resource(valley);
 }
 
@@ -269,6 +303,12 @@ mod tests {
     #[test]
     fn local_avatar_and_smoke_flags_compose() {
         let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
+        assert!(parse(&[]).unwrap().connect.is_none());
+        let remote = parse(&["--connect", "127.0.0.1:5000", "--smoke", "out"]).unwrap();
+        assert_eq!(remote.connect.unwrap().port(), 5000);
+        assert!(parse(&["--connect", "localhost"]).is_none());
+        assert!(parse(&["--connect", "0.0.0.0:5000"]).is_none());
+        assert!(parse(&["--connect", "127.0.0.1:5000", "--connect", "127.0.0.1:5001"]).is_none());
         let options = parse(&["--avatar", "my hero.vrm", "--smoke", "output"]).unwrap();
         assert_eq!(options.avatar.unwrap(), PathBuf::from("my hero.vrm"));
         assert_eq!(options.output.unwrap(), PathBuf::from("output"));

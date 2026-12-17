@@ -56,7 +56,7 @@ cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 
 The generator writes a JSON bundle to stdout. Pass an unsigned 64-bit seed and optional signed region X and Z coordinates. Both coordinates default to zero. Each region covers 128 metres per side. Its 65 by 65 samples include shared borders. The BLAKE3 digest covers the compact JSON encoding of the typed `region` field, including generator and schema versions.
 
-The desktop client runs seed 42 at (0, 0) at 60 simulation ticks per second. Walk with WASD, jump with Space, orbit with the left/right arrows and zoom with up/down. Within eight metres, the nearest resident’s card shows their profile, current goal, greetings and favours. Within two metres, press E to greet them. Press E again to help.
+The default solo desktop client runs seed 42 at (0, 0) at 60 simulation ticks per second. Walk with WASD, jump with Space, orbit with the left/right arrows and zoom with up/down. Within eight metres, the nearest resident’s card shows their profile, current goal, greetings and favours. Within two metres, press E to greet them. Press E again to help.
 
 Stand still and hold F to gather the material shown underfoot. Hold C within 1.5 m of a cottage wall for a pot (clay + reed) or a forge wall for a blade (ore + reed). Release and press again for another item. Walking or releasing early cancels progress. The pack shows counts and the newest quality per craft. Press G within 2 m to give the nearest resident your newest crafted item. The resident remembers its maker and gains trust.
 
@@ -68,12 +68,27 @@ Run from the workspace root to load the [original MIT traveler](assets/avatars/R
 
 The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
 
+### Join a local multiplayer village
+
+Run the server and each player in separate terminals from the workspace root.
+
+```sh
+cargo run --locked -p elnath_net --bin elnath_server -- --bind 127.0.0.1:5000 --seed 8 --max-players 8
+cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000
+```
+
+Players start together. Walk a few steps to see each other. The server steps at 60 Hz and supplies the region seed, nearby poses, pack, skills and task progress. Use the solo controls. The online HUD shows the assigned player number and nearby player count. Resident memories and event details are solo only. Other players use the bundled traveler. Custom avatars stay local.
+
+Both commands accept IPv4 loopback only. The development token key is public. Each desktop launch claims a fresh seat, reserved until the server exits. Restart the server to reset all seats and progress. A full or unavailable server times out after ten seconds. There is no persistence, prediction or network interpolation.
+
+For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
+
 | Package | Responsibilities and exact direct pins |
 |---|---|
 | `elnath_core` | IDs, intents, receipts, NPC records, region schema and hashing. BLAKE3 1.8.9, Serde 1.0.230 and serde_json 1.0.157 |
 | `elnath_sim` | Headless CLI, fixed ticks and journal. bevy_app and bevy_ecs 0.20.1, bevy_rapier3d 0.37.0 with only `dim3` and `enhanced-determinism` (Rapier 0.36.1), shared Serde and serde_json |
 | `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
-| `elnath_net` | One authoritative zone server and client library, tests only. lightyear 0.31.0 without prediction, input or web features, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1 |
+| `elnath_net` | Headless `elnath_server` and shared zone client library. lightyear 0.31.0 without prediction, input or web features, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1 |
 | `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
 
 **Licenses.** The lockfile includes transitive Unicode-3.0, ISC, MIT-0 and Boost Software License 1.0 dependencies. [SPEC.md](SPEC.md) allows these four for transitive dependencies. No CI job checks licenses yet, so repeat the audit before distributing the client.

@@ -123,7 +123,11 @@ fn panel(
     )
 }
 
-pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+pub fn spawn(
+    snapshot: Option<Res<crate::online::Snapshot>>,
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+) {
     commands
         .spawn(panel(308, 161, 20, px(22), Val::Auto, LIME))
         .with_children(|p| {
@@ -169,10 +173,8 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         Text::default(),
         Field::Toast,
     ));
-    let region = format!(
-        "REGION  {} , {}    SEED {}",
-        REGION.x, REGION.z, REGION.seed
-    );
+    let id = snapshot.as_ref().map_or(REGION, |s| s.region);
+    let region = format!("REGION  {} , {}    SEED {}", id.x, id.z, id.seed);
     commands
         .spawn(plate(
             &mut images,
@@ -362,16 +364,60 @@ fn memories(routine: &Routine, residents: &[elnath_sim::Resident]) -> String {
 }
 
 pub fn refresh(
-    journal: Res<RegionJournal>,
+    journal: Option<Res<RegionJournal>>,
+    snapshot: Option<Res<crate::online::Snapshot>>,
     valley: Res<Valley>,
     feedback: Res<Feedback>,
     mut fields: Query<(&Field, &mut Text, &mut Node)>,
 ) {
-    let sim = &journal.sim;
-    let player = sim.actor(0).unwrap();
+    let (player, pack, skills, material, task, tick, clock, event) = if let Some(s) = &snapshot {
+        let owner = &s.owner;
+        let task = owner
+            .task
+            .map(|(t, elapsed)| (t, elapsed, owner.work_ticks[usize::from(t != Task::Gather)]));
+        let others = s
+            .poses
+            .keys()
+            .filter(|w| matches!(w, elnath_net::Who::Actor(slot) if *slot != owner.slot))
+            .count();
+        (
+            s.me,
+            &owner.inventory,
+            &owner.skills,
+            owner.material,
+            task,
+            s.tick,
+            s.clock(),
+            format!(
+                "ONLINE   /   Player {}   /   {others} nearby",
+                owner.slot + 1
+            ),
+        )
+    } else {
+        let sim = &journal.as_ref().unwrap().sim;
+        let at = sim.actor(0).unwrap();
+        let task = sim
+            .task(0)
+            .map(|(t, elapsed)| (t, elapsed, sim.task_ticks(0, t).unwrap()));
+        (
+            at,
+            sim.inventory(0).unwrap(),
+            sim.skills(0).unwrap(),
+            sim.material(at),
+            task,
+            sim.tick(),
+            sim.clock(),
+            event_label(sim.local_event(), sim.shortage()),
+        )
+    };
     let pos = Vec3::from_array(player.metres());
-    let nearest = journal.nearest();
-    let pack = sim.inventory(0).unwrap();
+    let local = journal.as_ref().and_then(|j| j.nearest());
+    let nearest = local
+        .map(|(r, d)| (&r.profile, d, interaction(r)))
+        .or_else(|| {
+            let (slot, d, action) = snapshot.as_ref()?.nearest(&valley)?;
+            Some((&valley.houses[slot].resident, d, action))
+        });
     let items = pack.items();
     let count = |kind| items.iter().filter(|item| item.kind == kind).count();
     for (field, mut text, mut node) in &mut fields {
@@ -393,12 +439,10 @@ pub fn refresh(
                     latest.map_or_else(|| "Q--".into(), |stamp| format!("Q{}", stamp.quality));
                 format!("{kind:?} {:02}  {quality}", count(*kind))
             }
-            (Field::Level(skill), _) => format!(
-                "{:<10} {:02}",
-                format!("{skill:?}"),
-                sim.skills(0).unwrap().level(*skill)
-            ),
-            (Field::Gather, _) => format!("Hold to gather {:?}", sim.material(player)),
+            (Field::Level(skill), _) => {
+                format!("{:<10} {:02}", format!("{skill:?}"), skills.level(*skill))
+            }
+            (Field::Gather, _) => format!("Hold to gather {:?}", material),
             (Field::Craft, _) => match workshop(&valley, player) {
                 Some((kind, distance_mm)) => {
                     let recipe = kind.recipe().unwrap();
@@ -420,43 +464,40 @@ pub fn refresh(
                 None => "Gift newest craft / within 2 m".into(),
             },
             (Field::Toast, _) => {
-                if let Some((task, ticks)) = sim.task(0) {
+                if let Some((task, ticks, total)) = task {
                     let action = match task {
-                        Task::Gather => format!("Gathering {:?}", sim.material(player)),
+                        Task::Gather => format!("Gathering {:?}", material),
                         Task::Craft(kind) => format!("Crafting {kind:?}"),
                     };
-                    format!(
-                        "{action}   {}%",
-                        100 * ticks / sim.task_ticks(0, task).unwrap()
-                    )
-                } else if sim.tick() < feedback.until_tick {
+                    format!("{action}   {}%", 100 * ticks / total)
+                } else if tick < feedback.until_tick {
                     feedback.message.clone()
                 } else {
                     String::new()
                 }
             }
-            (Field::Clock, _) => clock_label(sim.clock()),
-            (Field::Event, _) => event_label(sim.local_event(), sim.shortage()),
-            (Field::Prompt, Some((resident, d))) if d <= REACH_SQ_MM => match interaction(resident)
-            {
+            (Field::Clock, _) => clock_label(clock),
+            (Field::Event, _) => event.clone(),
+            (Field::Prompt, Some((_, d, action))) if d <= REACH_SQ_MM => match action {
                 RegionIntent::Greet(_) => "[E] Greet",
                 _ => "[E] Help",
             }
             .into(),
             (Field::Prompt, _) => String::new(),
-            (Field::Bond, Some((resident, _))) => standing(&resident.routine, sim.clock().day),
-            (Field::Memories, Some((resident, _))) => memories(&resident.routine, sim.residents()),
-            (Field::Profile, Some((resident, _))) => {
-                let npc = &resident.profile;
-                format!(
-                    "{:?}  /  {:?}  /  {:?}",
-                    resident.routine.goal, npc.personality, npc.secondary_trait
-                )
+            (Field::Bond, _) => {
+                local.map_or_else(String::new, |(r, _)| standing(&r.routine, clock.day))
             }
-            (Field::Profile | Field::Bond | Field::Memories, None) => String::new(),
+            (Field::Memories, _) => local.map_or_else(String::new, |(r, _)| {
+                memories(&r.routine, journal.as_ref().unwrap().sim.residents())
+            }),
+            (Field::Profile, Some((npc, _, _))) => {
+                let goal =
+                    local.map_or_else(String::new, |(r, _)| format!("{:?}  /  ", r.routine.goal));
+                format!("{goal}{:?}  /  {:?}", npc.personality, npc.secondary_trait)
+            }
+            (Field::Profile, None) => String::new(),
             (Field::Position, _) => format!("X {:.1}  Y {:.1}  Z {:.1} m", pos.x, pos.y, pos.z),
-            (Field::Name, Some((resident, d))) => {
-                let npc = &resident.profile;
+            (Field::Name, Some((npc, d, _))) => {
                 let distance = (d as f32).sqrt() / 1000.;
                 let job = match npc.background {
                     Background::HillFarmer => "Farmer",
@@ -465,8 +506,7 @@ pub fn refresh(
                 };
                 format!("{} / {job} / {distance:.1}m", npc.name)
             }
-            (Field::Story, Some((resident, _))) => {
-                let npc = &resident.profile;
+            (Field::Story, Some((npc, _, _))) => {
                 let goal = match npc.motivation {
                     Motivation::FeedNeighbours => "Feed the neighbours",
                     Motivation::TeachAnApprentice => "Teach an apprentice",

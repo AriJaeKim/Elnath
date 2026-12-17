@@ -5,8 +5,8 @@ use crate::{
 };
 use bevy_app::{App, FixedUpdate, Update};
 use bevy_ecs::prelude::*;
-use elnath_core::{PositionMm, WorldBundle};
-use elnath_sim::{RegionIntent, Simulation};
+use elnath_core::{ItemKind, PositionMm, RegionId, WorldBundle};
+use elnath_sim::{RegionIntent, Simulation, Task};
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -56,6 +56,7 @@ struct InCell([i32; 2]);
 #[derive(Resource)]
 pub struct ZoneServer {
     sim: Simulation,
+    region: Option<RegionId>,
     seats: Vec<Seat>,
     residents: Vec<Entity>,
     stamp: Entity,
@@ -69,6 +70,11 @@ pub struct ZoneServer {
 }
 
 impl ZoneServer {
+    /// Advertise the region used to build this simulation to desktop clients.
+    pub fn set_region(&mut self, id: RegionId) {
+        self.region = Some(id);
+    }
+
     pub fn sim(&self) -> &Simulation {
         &self.sim
     }
@@ -265,6 +271,19 @@ impl ZoneServer {
                 slot: slot as u16,
                 seq: seat.seq,
                 remaining: seat.hold.map_or(0, |hold| hold.ticks),
+                region: self.region,
+                skills: *self.sim.skills(slot).unwrap(),
+                material: self.sim.material(at),
+                work_ticks: [Task::Gather, Task::Craft(ItemKind::Pot)]
+                    .map(|task| self.sim.task_ticks(slot, task).unwrap()),
+                met: self
+                    .sim
+                    .residents()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.routine.people.contains_key(&slot))
+                    .map(|(i, _)| i as u16)
+                    .collect(),
                 inventory: self.sim.inventory(slot).cloned().unwrap_or_default(),
                 task: self.sim.task(slot),
                 rejected: seat.rejected.clone(),
@@ -288,6 +307,9 @@ fn links(world: &mut World) {
                 .link
                 .is_some_and(|link| world.get::<Connected>(link).is_none())
             {
+                if let Some(body) = seat.body.take() {
+                    world.despawn(body);
+                }
                 (seat.link, seat.hold, seat.sent, seat.view) = (None, None, None, None);
             }
         }
@@ -361,6 +383,7 @@ pub fn server(sim: Simulation, key: Key, listen: Option<SocketAddr>) -> App {
         .collect();
     let mut zone = ZoneServer {
         sim,
+        region: None,
         seats,
         residents: Vec::new(),
         stamp,

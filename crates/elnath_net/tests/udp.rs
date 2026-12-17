@@ -40,12 +40,28 @@ fn a_client_joins_moves_and_converges_over_loopback_udp() {
         unreachable!()
     };
     let mut server = manual(server(sim, KEY, Some(server_addr)));
+    server
+        .world_mut()
+        .resource_mut::<ZoneServer>()
+        .set_region(bundle.region.id);
     let mut client = manual(client());
     join_udp(&mut client, token(1, port)).unwrap();
     until(&mut server, &mut client, "a seat", |_, client| {
         ZoneView::read(client).me().is_some()
     });
-    let start = ZoneView::read(&mut client).me().unwrap().0;
+    let first = ZoneView::read(&mut client);
+    let owner = first.owner.as_ref().unwrap();
+    assert_eq!(owner.region, Some(bundle.region.id));
+    assert_eq!(
+        owner.material,
+        server
+            .world()
+            .resource::<ZoneServer>()
+            .sim()
+            .material(first.me().unwrap())
+    );
+    assert_eq!(owner.work_ticks, [60, 120]);
+    let start = first.me().unwrap().0;
 
     let seq = submit(&mut client, RegionIntent::Move([0, 0, 75]), 20).unwrap();
     until(&mut server, &mut client, "the walk", |_, client| {
@@ -70,4 +86,9 @@ fn a_client_joins_moves_and_converges_over_loopback_udp() {
     assert_eq!(zone.fault(), None);
     let replayed = replay(&bundle, 1, zone.frames()).unwrap();
     assert_eq!(replayed.digest().unwrap(), zone.sim().digest().unwrap());
+    leave(&mut client);
+    until(&mut server, &mut client, "departure", |server, _| {
+        let zone = server.world().resource::<ZoneServer>();
+        !zone.connected(0) && !zone.visible_to(0).contains_key(&Who::Actor(0))
+    });
 }

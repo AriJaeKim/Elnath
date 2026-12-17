@@ -29,7 +29,20 @@ impl Plugin for Smoke {
 }
 
 // Exercise the same held input as a player. The second harvest raises Foraging.
-fn gather(journal: Res<crate::RegionJournal>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+fn gather(
+    journal: Option<Res<crate::RegionJournal>>,
+    snapshot: Option<Res<crate::online::Snapshot>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+) {
+    if let Some(s) = snapshot {
+        if s.owner.inventory.items().is_empty() {
+            keys.press(KeyCode::KeyF);
+        } else {
+            keys.release(KeyCode::KeyF);
+        }
+        return;
+    }
+    let journal = journal.unwrap();
     let count = journal.sim.inventory(0).unwrap().items().len();
     if count == 0 || (count == 1 && journal.sim.tick() >= 105) {
         keys.press(KeyCode::KeyF);
@@ -61,7 +74,12 @@ fn capture(
     mut commands: Commands,
     capture: Res<Capture>,
     avatars: AvatarStatus,
-    journal: Res<crate::RegionJournal>,
+    journal: Option<Res<crate::RegionJournal>>,
+    snapshot: Option<Res<crate::online::Snapshot>>,
+    actors: Query<
+        (Has<crate::Player>, Option<&elnath_net::Who>, &Children),
+        Or<(With<crate::Player>, With<elnath_net::Who>)>,
+    >,
     mut frames: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -82,30 +100,66 @@ fn capture(
         clips,
     } = avatars;
     // Let the first commuters reach the plaza before framing the HUD.
-    if !waiting.is_empty() || journal.sim.tick() < 3 * u64::from(elnath_core::TICKS_PER_SECOND) {
+    if !waiting.is_empty() {
+        return;
+    }
+    if let Some(s) = &snapshot {
+        if s.owner.seq == 0 || s.owner.inventory.items().is_empty() {
+            return;
+        }
+        let mut ready = 0;
+        for (local, who, children) in &actors {
+            if (local || matches!(who, Some(elnath_net::Who::Actor(_))))
+                && children
+                    .iter()
+                    .any(|child| matches!(models.get(child), Ok((true, true))))
+            {
+                ready += 1;
+            }
+        }
+        let expected = s
+            .poses
+            .keys()
+            .filter(|who| matches!(who, elnath_net::Who::Actor(_)))
+            .count();
+        if ready != expected {
+            return;
+        }
+        if *frames == 11 {
+            println!(
+                "Online tick {}, slot {}, seq {}, gathered {:?}, {ready}/{expected} player VRMs ready",
+                s.tick,
+                s.owner.slot,
+                s.owner.seq,
+                s.owner.inventory.items()[0].kind
+            );
+        }
+    } else if journal.as_ref().unwrap().sim.tick() < 3 * u64::from(elnath_core::TICKS_PER_SECOND) {
         return;
     }
     *frames += 1;
     // Pipelines compile synchronously in smoke mode. Allow extraction, shadows
     // and the text atlas to reach the rendered frame before requesting readback.
     if *frames == 12 {
-        let sim = &journal.sim;
-        let items = sim.inventory(0).unwrap().items();
-        let ground = sim.material(sim.actor(0).unwrap());
-        if items.len() != 2
-            || items.iter().any(|item| item.kind != ground)
-            || sim.skills(0).unwrap().level(elnath_core::Skill::Foraging) != 1
-        {
-            error!("Expected two gathered materials and Foraging level 1");
-            exit.write(AppExit::error());
-            return;
+        if let Some(journal) = journal {
+            let sim = &journal.sim;
+            let items = sim.inventory(0).unwrap().items();
+            let ground = sim.material(sim.actor(0).unwrap());
+            if items.len() != 2
+                || items.iter().any(|item| item.kind != ground)
+                || sim.skills(0).unwrap().level(elnath_core::Skill::Foraging) != 1
+            {
+                error!("Expected two gathered materials and Foraging level 1");
+                exit.write(AppExit::error());
+                return;
+            }
+            info!(
+                "Live region tick {} at {} Hz, {:?}",
+                journal.sim.tick(),
+                elnath_core::TICKS_PER_SECOND,
+                journal.sim.clock()
+            );
         }
-        info!(
-            "Live region tick {} at {} Hz, {:?}",
-            journal.sim.tick(),
-            elnath_core::TICKS_PER_SECOND,
-            journal.sim.clock()
-        );
         let ready = models.iter().filter(|(init, gaze)| *init && *gaze).count();
         let playing = players
             .iter()
