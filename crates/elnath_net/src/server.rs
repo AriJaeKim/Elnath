@@ -40,6 +40,19 @@ struct Seat {
     view: Option<Address>,
 }
 
+impl Seat {
+    fn accept_submission(&mut self, mut submit: Submit) {
+        // Compare serial numbers within half the u32 range, including MAX -> 0.
+        let advance = submit.seq.wrapping_sub(self.seq);
+        if advance == 0 || advance >= 1 << 31 {
+            return;
+        }
+        submit.ticks = submit.ticks.min(crate::MAX_HOLD_TICKS);
+        self.seq = submit.seq;
+        self.hold = (submit.ticks > 0).then_some(submit);
+    }
+}
+
 /// On a link the server has looked at: its slot, or none when the zone is full.
 #[derive(Component)]
 struct Seated;
@@ -217,7 +230,13 @@ impl ZoneServer {
     /// One 60 Hz frame from the held intents. A slot whose intent the
     /// simulation would refuse idles instead and loses the hold.
     fn step(&mut self) {
-        let tick = self.atlas.tick().saturating_add(1);
+        let tick = match self.atlas.tick().checked_add(1).ok_or("Simulation clock exhausted") {
+            Ok(tick) => tick,
+            Err(fault) => {
+                self.fault = Some(fault);
+                return;
+            }
+        };
         let atlas = &self.atlas;
         let inputs: Vec<RegionIntent> = self
             .seats
@@ -401,10 +420,8 @@ fn links(world: &mut World) {
             else {
                 continue;
             };
-            for mut submit in inbox.receive() {
-                submit.ticks = submit.ticks.min(crate::MAX_HOLD_TICKS);
-                seat.seq = submit.seq;
-                seat.hold = (submit.ticks > 0).then_some(submit);
+            for submit in inbox.receive() {
+                seat.accept_submission(submit);
             }
         }
     });
@@ -469,4 +486,33 @@ pub fn server(atlas: Atlas, key: Key, listen: Option<SocketAddr>) -> App {
         .add_systems(Update, links)
         .add_systems(FixedUpdate, tick);
     app
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_and_stale_submissions_cannot_change_a_hold_or_undo_release() {
+        let mut seat = Seat::default();
+        let input = |seq, ticks| Submit {
+            seq,
+            ticks,
+            intent: RegionIntent::Gather,
+        };
+        seat.accept_submission(input(1, u16::MAX));
+        assert_eq!(seat.hold.unwrap().ticks, crate::MAX_HOLD_TICKS);
+        seat.accept_submission(input(2, 4));
+        seat.accept_submission(input(2, 40));
+        assert_eq!(seat.hold, Some(input(2, 4)));
+        seat.accept_submission(input(1, 0));
+        assert_eq!(seat.hold, Some(input(2, 4)));
+        seat.accept_submission(input(3, 0));
+        seat.accept_submission(input(2, 4));
+        assert_eq!((seat.seq, seat.hold), (3, None));
+        seat.seq = u32::MAX;
+        seat.accept_submission(input(0, 2));
+        seat.accept_submission(input(u32::MAX, 0));
+        assert_eq!(seat.hold, Some(input(0, 2)));
+    }
 }

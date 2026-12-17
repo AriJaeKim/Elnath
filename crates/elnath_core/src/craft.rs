@@ -304,6 +304,31 @@ mod tests {
     }
 
     #[test]
+    fn full_pack_crafts_once_without_duplicating_or_losing_other_slots() {
+        let mut bag = Inventory::default();
+        bag.add(Item::raw(ItemKind::Reed)).unwrap();
+        for _ in 1..INVENTORY_SLOTS {
+            bag.add(Item::raw(ItemKind::Ore)).unwrap();
+        }
+        let full = bag.clone();
+        for _ in 0..256 {
+            assert_eq!(bag.add(Item::raw(ItemKind::Reed)), Err("Inventory full"));
+            assert_eq!(bag.take(usize::MAX), None);
+        }
+        assert_eq!(bag, full);
+        let blade = bag.craft(ItemKind::Blade, 0, 1, u8::MAX).unwrap();
+        assert_eq!(bag.items().last(), Some(&blade));
+        assert_eq!(bag.items().len(), INVENTORY_SLOTS - 1);
+        assert!(bag.valid(1, 1));
+        let after = bag.clone();
+        assert_eq!(
+            bag.craft(ItemKind::Blade, 0, 1, 0),
+            Err("Missing materials")
+        );
+        assert_eq!(bag, after);
+    }
+
+    #[test]
     fn items_have_a_stable_wire_form() {
         let mut bag = Inventory::default();
         bag.add(Item::raw(ItemKind::Clay)).unwrap();

@@ -878,6 +878,18 @@ mod tests {
             routine.chat(1, tick, &dusk);
         }
         assert_eq!(routine.people[&0].trust, MAX_TRUST);
+        // Identical gifts on one day earn reputation once. Exercise both caps
+        // directly so the episode deduplication rule stays independent.
+        assert_eq!(routine.people[&0].reputation, 1);
+        let mut pressured = routine.clone();
+        for _ in 0..100 {
+            pressured.regard(Event::HelpedByPlayer(0));
+        }
+        assert_eq!(pressured.people[&0].reputation, MAX_REPUTATION);
+        for _ in 0..100 {
+            pressured.regard(Event::AskedForSpace(0));
+        }
+        assert_eq!(pressured.people[&0].reputation, -MAX_REPUTATION);
         assert!(routine.neighbours[&1].trust <= MAX_TRUST);
         assert!(routine.valid(1, 2, 300, 0));
         let forged = |edit: fn(&mut Routine)| {

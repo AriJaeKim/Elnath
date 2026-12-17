@@ -64,6 +64,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **One-Zone Multiplayer (`Lightyear 0.31.0` + `bevy_replicon 0.45.11`)**
   - Movement prediction, remote interpolation, AOI cells, and reconnect convergence on authoritative inventory and bridge state.
   - Landed (`crates/elnath_net`): headless 60 Hz zone server, two clients, AOI cells, owner-only inventory, reconnect to the same seat, digest and journal-replay convergence, loopback UDP.
+  - Tested eight extra same-ID reconnects during active holds and eight visibility boundary crossings. Duplicate and stale sequence numbers cannot replace a newer hold or undo a release. Seats remain reserved for the life of the server.
   - Stage 8B adds `elnath_server` and `elnath_client --connect` over local UDP. The desktop uses replicated poses, server-owned tasks and the existing VRM renderer. Solo remains the default.
   - Open: prediction and interpolation, issued connect tokens, bridge state, tick-time and bandwidth measurement.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
@@ -81,6 +82,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Stage 9A adds `elnath_sim::Atlas`: regions of one seed generated on demand, border crossing, empty regions that stop ticking and fast-forward at 1 Hz on return, and a save of deltas without terrain.
   - Stage 9B connects solo and server journals to Atlas. Both desktop modes swap scenery, residents and HUD coordinates on arrival. Server rooms separate regions and local cells. Optional `--save` checkpoints region deltas for solo and server. Tests cover crossing, return, replay, crafted inventory, gift memory and same-cell isolation across regions.
   - Open work includes background generation, distant terrain, authenticated seat recovery and profiling the cost of world digests and checkpoints.
+  - Added deterministic checks for movement limits, corner collisions, interrupted tasks, full packs, first-contact gifts and malformed saves. Atlas replay matches across seeds 0, 42 and 9999, and across 120 border reversals with dormant eviction.
+  - Stage 9A adds `elnath_sim::Atlas`: regions of one seed generated on demand, border crossing, empty regions that stop ticking and fast-forward at 1 Hz on return, and a save of deltas without terrain. Library and tests only. Not yet called by the terminal, the desktop client or `elnath_net`.
 - [ ] **Economy Simulation & Invariant Stress-Testing**
   - Interactive 30/90/365-day faucet/sink and inflation curve simulation using `marimo` + `plotly` before locking economy invariants.
 

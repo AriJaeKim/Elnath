@@ -96,7 +96,13 @@ impl Crafter {
             && self.skills.valid()
             && match self.task {
                 None => self.progress == 0,
-                Some(task) => (1..self.duration(task)).contains(&self.progress),
+                Some(task) => {
+                    (1..self.duration(task)).contains(&self.progress)
+                        && match task {
+                            Task::Gather => !self.inventory.is_full(),
+                            Task::Craft(kind) => self.inventory.can_craft(kind),
+                        }
+                }
             }
     }
 }

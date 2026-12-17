@@ -43,7 +43,8 @@ pub fn cell(at: PositionMm) -> [i32; 2] {
 
 /// Whether a viewer in cell `from` receives an entity in cell `to`.
 pub fn in_interest(from: [i32; 2], to: [i32; 2]) -> bool {
-    (from[0] - to[0]).abs() <= AOI_RADIUS_CELLS && (from[1] - to[1]).abs() <= AOI_RADIUS_CELLS
+    from[0].abs_diff(to[0]) <= AOI_RADIUS_CELLS as u32
+        && from[1].abs_diff(to[1]) <= AOI_RADIUS_CELLS as u32
 }
 
 /// Which body a replicated entity is: a player slot or a resident index.
@@ -70,7 +71,8 @@ pub struct ZoneStamp {
 /// replaces an earlier one, so releasing a key is a zero-tick submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submit {
-    /// Echoed in `OwnerState` so the sender knows which submission it reflects.
+    /// Starts at one on each link and wraps through zero. The server echoes
+    /// the newest accepted number in `OwnerState` and ignores old or repeated numbers.
     pub seq: u32,
     pub intent: RegionIntent,
     pub ticks: u16,
@@ -126,6 +128,12 @@ fn protocol(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extreme_cells_are_never_neighbours() {
+        assert!(!in_interest([i32::MIN, 0], [i32::MAX, 0]));
+        assert!(!in_interest([0, 0], [0, i32::MIN]));
+    }
 
     #[test]
     fn interest_is_the_cell_and_its_eight_neighbours() {

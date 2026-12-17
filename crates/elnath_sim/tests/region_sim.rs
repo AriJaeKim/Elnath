@@ -471,3 +471,42 @@ fn walkers_cross_flat_ground_without_sticking() {
     assert!(x > 31_600 && z < 5_000, "stopped at {x}, {z}");
     assert!((860..=861).contains(&y), "height {y}");
 }
+
+#[test]
+fn malformed_moves_never_advance_a_partial_frame() {
+    for value in [
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "1e999",
+        "0.5",
+        "32768",
+        "-32769",
+        "null",
+    ] {
+        let wire = format!(r#"{{"Move":[0,{value},0]}}"#);
+        assert!(
+            serde_json::from_str::<RegionIntent>(&wire).is_err(),
+            "{wire}"
+        );
+    }
+    let mut sim = Simulation::new(&valley(), 2).unwrap();
+    let before = sim.digest().unwrap();
+    for x in [i16::MIN, -76, -75, -1, 0, 1, 75, 76, i16::MAX] {
+        for y in [i16::MIN, -75, 0, 75, i16::MAX] {
+            for z in [i16::MIN, -53, 0, 53, i16::MAX] {
+                let delta = [x, y, z];
+                let length_sq: i64 = delta.into_iter().map(|v| i64::from(v).pow(2)).sum();
+                let legal = length_sq <= i64::from(MM_PER_TICK).pow(2);
+                assert_eq!(sim.check(1, Move(delta)).is_ok(), legal);
+                if !legal {
+                    assert_eq!(
+                        sim.step(&[Gather, Move(delta)]),
+                        Err("Movement exceeds one tick")
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(sim.digest().unwrap(), before);
+}

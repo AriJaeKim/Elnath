@@ -4,7 +4,8 @@
 //! what the seed cannot regenerate and no terrain.
 use crate::{
     Crafter, PositionMm, RegionId, RegionIntent, Simulation, WorldBundle, WorldClock, digest,
-    simulation::RegionDelta, terrain::Body,
+    simulation::{MAX_ACTORS, RegionDelta},
+    terrain::Body,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -91,6 +92,9 @@ impl Atlas {
         actors: usize,
         source: impl Fn(RegionId) -> Result<WorldBundle, E> + Send + Sync + 'static,
     ) -> Result<Self, &'static str> {
+        if actors > MAX_ACTORS {
+            return Err("Invalid region or population");
+        }
         let mut atlas = Self::empty(seed, 0, source);
         atlas.actors = vec![[0; 2]; actors];
         atlas.load([0; 2])?;
@@ -420,7 +424,7 @@ impl Atlas {
         let ordered = save.regions.windows(2).all(|pair| pair[0].0 < pair[1].0);
         let simulated =
             |(_, delta): &(RegionCoord, RegionDelta)| delta.tick > 0 && delta.tick <= save.tick;
-        if !ordered || !save.regions.iter().all(simulated) {
+        if save.actors.len() > MAX_ACTORS || !ordered || !save.regions.iter().all(simulated) {
             return Err("Invalid atlas regions");
         }
         let mut atlas = Self::empty(save.seed, save.tick, source);
