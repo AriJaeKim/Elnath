@@ -68,6 +68,24 @@ Run from the workspace root to load the [original MIT traveler](assets/avatars/R
 
 The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
 
+### Customize the traveler
+
+Press **K** to open or close the editor. Use **U / I** to select a row and **J / L** to change it. The arrow keys still orbit and zoom. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
+
+Load a local file with `cargo run --locked -p elnath_client -- --profile look.json`. For a hidden capture of the editor, add `--smoke` and an output directory. An example version 1 file follows.
+
+```json
+{
+  "version": 1,
+  "body": { "height": 1.1, "shoulders": 0.5, "waist": 0.6, "chest": 0.7, "limbs": 0.8 },
+  "palette": { "hair": [145, 61, 65], "primary": [77, 93, 197] },
+  "layers": { "scarf": false },
+  "springs": { "stiffness": 1.3, "drag": 0.8 }
+}
+```
+
+Omitted fields use the original traveler defaults. Height clamps to 0.85-1.15, body weights to 0-1 and spring multipliers to 0.25-2. Palette values are three sRGB bytes. Unknown fields and versions fail to load. Use `--overlay` only for a trusted local garment outside Git. See [layer and morph conventions](assets/avatars/README.md#local-vrm-conventions). Profiles never carry file paths or change movement, body collisions or replay.
+
 ### Join a local multiplayer village
 
 Run the server and each player in separate terminals from the workspace root.

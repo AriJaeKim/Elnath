@@ -10,13 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub struct Smoke(pub PathBuf);
+pub struct Smoke(pub PathBuf, pub bool);
 
 impl Plugin for Smoke {
     fn build(&self, app: &mut App) {
         app.insert_resource(Capture {
             path: self.0.join("elnath.png"),
             started: Instant::now(),
+            preview_profile: self.1,
         })
         .add_systems(
             PreUpdate,
@@ -33,7 +34,11 @@ fn gather(
     journal: Option<Res<crate::RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
+    capture: Res<Capture>,
 ) {
+    if capture.preview_profile && capture.is_added() {
+        keys.press(KeyCode::KeyK);
+    }
     if let Some(s) = snapshot {
         if s.owner.inventory.items().is_empty() {
             keys.press(KeyCode::KeyF);
@@ -55,10 +60,24 @@ fn gather(
 struct Capture {
     path: PathBuf,
     started: Instant,
+    preview_profile: bool,
 }
+
+type Actors<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Has<crate::Player>,
+        Option<&'static elnath_net::Who>,
+        &'static Children,
+    ),
+    Or<(With<crate::Player>, With<elnath_net::Who>)>,
+>;
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct AvatarStatus<'w, 's> {
+    fitted: Query<'w, 's, (&'static crate::fitting::Fitted, &'static Transform), With<VrmHandle>>,
+    actors: Actors<'w, 's>,
     waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
     models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
     springs: Query<'w, 's, (), With<SpringRoot>>,
@@ -76,10 +95,6 @@ fn capture(
     avatars: AvatarStatus,
     journal: Option<Res<crate::RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
-    actors: Query<
-        (Has<crate::Player>, Option<&elnath_net::Who>, &Children),
-        Or<(With<crate::Player>, With<elnath_net::Who>)>,
-    >,
     mut frames: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -89,6 +104,8 @@ fn capture(
         return;
     }
     let AvatarStatus {
+        fitted,
+        actors,
         waiting,
         models,
         springs,
@@ -176,6 +193,16 @@ fn capture(
             exit.write(AppExit::error());
             return;
         }
+        if fitted.iter().count() != ready
+            || fitted
+                .iter()
+                .any(|(fit, pose)| pose.scale != Vec3::splat(fit.0.body.height))
+        {
+            error!("Missing or mismatched avatar profile");
+            exit.write(AppExit::error());
+            return;
+        }
+        info!("Fitted {ready} avatar profiles");
         let blades = grass.gpu.total_blades();
         let count = |kind| {
             toon.iter()
@@ -231,7 +258,7 @@ fn has_scene(frame: &image::RgbImage) -> bool {
     }
     let mut colors = std::collections::HashSet::new();
     for y in (h / 4..3 * h / 4).step_by(4) {
-        for x in (w / 4..3 * w / 4).step_by(4) {
+        for x in (w / 4..7 * w / 10).step_by(4) {
             colors.insert(frame[(x, y)].0.map(|channel| channel >> 4));
         }
     }

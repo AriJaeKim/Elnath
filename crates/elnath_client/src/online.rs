@@ -2,7 +2,7 @@
 //! renderer gets complete snapshots only, never a second Simulation.
 use crate::{
     Player, Resident, Valley,
-    avatar::Wardrobe,
+    avatar::Dresser,
     fallback::Avatars,
     hud::Feedback,
     live::{Controls, InputState, Motion, REACH_SQ_MM, sample},
@@ -244,8 +244,7 @@ pub(crate) fn sync_avatars(
     mut others: Query<(Entity, &Who, &mut Transform), Without<Player>>,
     valley: Res<Valley>,
     cast: Res<Cast>,
-    wardrobe: Res<Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    wardrobe: Dresser,
 ) {
     place(&mut player, snapshot.me);
     let mut pending = snapshot.poses.clone();
@@ -282,13 +281,6 @@ pub(crate) fn sync_avatars(
             });
         }
         let entity = actor.id();
-        wardrobe.dress(
-            &mut commands,
-            entity,
-            cast.gaze,
-            Some(style),
-            assets.as_deref(),
-            &cast.avatars,
-        );
+        wardrobe.dress(&mut commands, entity, cast.gaze, Some(style), &cast.avatars);
     }
 }

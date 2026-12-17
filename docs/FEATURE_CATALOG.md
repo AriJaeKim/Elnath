@@ -17,7 +17,9 @@ Stage names used here: **Stage 2** is generated regions (terrain, water, settlem
 
 ## Evidence run
 
-Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the commit that adds this text.
+Character profiles, 2026-12-18 JST, Windows 11 and Cargo 1.100.1. Formatting and strict workspace Clippy passed. `cargo test --workspace --config profile.test.package.elnath_core.codegen-units=64` passed 123 tests, including 25 desktop and 8 core tests. The per-crate setting forced a fresh build after a shared target reused a six-test core binary. The hidden 1280x720 Vulkan capture exercised the editor with 17 fitted avatars and 34 spring roots. The local MToon run used the public file with all three optional groups hidden. A temporary head ornament extracted from that file brought the overlay run to 18 fitted avatars and 36 spring roots. No private asset, human playtest or connected GPU session was used.
+
+Earlier Stage 9A checks ran on 2026-12-17 JST with Windows 11 and Cargo 1.100.1.
 
 | Command | Result |
 |---|---|
@@ -114,7 +116,10 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Residents follow routines, greet and accept help | `advance`, `interpolate`, `interaction`, `hud::refresh` | `plaza_visitor_is_greeted_then_helped_once_per_press` | **Live & Wired**. E greets, then helps. |
 | Painted village, meadow, bough-shaded foliage, water and sky | `paint::register`, `scenery::spawn`, `garden::plant` | `shared_meshes_have_finite_unit_normals_and_complete_colors`, `water_uses_wet_elevation_and_skips_dry_cells`, hidden plaza capture | **Live & Wired**. Coast unreviewed. |
 | HDR bloom, wind grass and player contact | `setup`, `GrassAssets::plant`, `GrassInteractor` | `meadow_and_hdr_follow_the_playable_scene`, `grass_avoids_paving_houses_and_wet_corners`, Vulkan blade readback | **Live & Wired** for HDR and grass. Trampling is wired, footprint behavior unreviewed. |
-| Courier and residents with directional face shadows, hair sheen, eye reflections and distance-scaled outlines | `Wardrobe::dress`, `silk::dress`, `silk.wesl` | `cheek_maps_favor_opposite_lights_and_split_under_the_fringe`, hidden Vulkan capture checks animation, gaze, maps and hulls | **Live & Wired**. No human playtest. A second run using the bundled file as a local override kept the player on MToon and 16 residents on the custom shader. |
+| Customize the traveler with K or load a v1 JSON profile | `customizer::load`, `customizer::edit`, `fitting::fit`, `silk.wesl` | `validates_on_decode_and_edit`, `customization_does_not_change_journal_or_replay`, hidden Vulkan profile capture | **Live & Wired**. Session-only presets, palettes, body, spring controls and jacket, scarf and headgear toggles. The original rig has hair and ribbon springs. |
+| Stable resident looks | `setup` and `sync_avatars` spawn through `Dresser::dress`. `CharacterProfile::for_home` seeds `fitting::fit` | `resident_looks_survive_respawn_and_ignore_player_edits`, `seed_varies_profiles_and_json_never_carries_local_assets`, hidden Vulkan smoke checks fitted VRM count and scale | **Live & Wired** in solo. No player customization is replicated. |
+| External rig support | `--avatar`, `--overlay`, `Model::spawn`, `fitting::fit` | `overlay_must_be_outside_git`, `fitting_is_per_instance_and_uses_authored_spring_values` | **Live & Wired** for local loading and named layers. Synthetic ECS tests cover morphs and material isolation. A second rig and human fit review remain open. |
+| Courier and residents with directional face shadows, hair sheen, eye reflections and distance-scaled outlines | `Dresser::dress`, `silk::dress`, `silk.wesl` | `cheek_maps_favor_opposite_lights_and_split_under_the_fringe`, hidden Vulkan capture checks animation, gaze, maps and hulls | **Live & Wired**. No human playtest. A second run using the bundled file as a local override kept the player on MToon and 16 residents on the custom shader. |
 | Hidden smoke capture: `elnath_client --smoke DIR` | `smoke::Smoke` | Unit test `blank_frame_with_hud_fails`, verified Vulkan PNG readback | **Live & Wired** |
 
 ## Multi-region world (`elnath_sim::Atlas`)

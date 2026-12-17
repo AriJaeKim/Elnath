@@ -1,6 +1,8 @@
 //! Native preview of the same region exported by the offline CLI.
 mod avatar;
+mod customizer;
 mod fallback;
+mod fitting;
 mod garden;
 mod hud;
 mod live;
@@ -30,6 +32,8 @@ const REGION: RegionId = RegionId {
 struct Options {
     output: Option<PathBuf>,
     avatar: Option<PathBuf>,
+    profile: Option<PathBuf>,
+    overlay: Option<PathBuf>,
     connect: Option<std::net::SocketAddrV4>,
 }
 impl Options {
@@ -49,6 +53,16 @@ impl Options {
                     return None;
                 }
                 options.connect = Some(addr);
+            } else if flag == "--profile"
+                && options.profile.is_none()
+                && value.extension()?.eq_ignore_ascii_case("json")
+            {
+                options.profile = Some(value);
+            } else if flag == "--overlay"
+                && options.overlay.is_none()
+                && value.extension()?.eq_ignore_ascii_case("vrm")
+            {
+                options.overlay = Some(value);
             } else if flag == "--avatar"
                 && options.avatar.is_none()
                 && value.extension()?.eq_ignore_ascii_case("vrm")
@@ -66,16 +80,31 @@ fn main() -> AppExit {
     let Some(Options {
         output,
         avatar,
+        profile,
+        overlay,
         connect,
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--connect 127.0.0.1:5000] [--avatar <file.vrm>] [--smoke <output_dir>]"
+            "Usage: elnath_client [--connect 127.0.0.1:5000] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--smoke <output_dir>]"
         );
         return AppExit::error();
     };
     let mut app = App::new();
-    avatar::register(&mut app, avatar.as_deref());
+    let preview_profile = profile.is_some();
+    let profile = match customizer::load(profile.as_deref(), overlay.as_deref()) {
+        Ok(p) => p,
+        Err(reason) => {
+            eprintln!("{reason}");
+            return AppExit::error();
+        }
+    };
+    avatar::register(
+        &mut app,
+        avatar.as_deref(),
+        profile.local_overlay.as_deref(),
+    );
+    app.insert_resource(customizer::Studio::new(profile));
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
@@ -110,9 +139,10 @@ fn main() -> AppExit {
     }
     paint::register(&mut app);
     silk::register(&mut app);
+    fitting::register(&mut app);
     if let Some(dir) = output {
         app.insert_resource(WinitSettings::continuous())
-            .add_plugins(smoke::Smoke(dir));
+            .add_plugins(smoke::Smoke(dir, preview_profile));
     }
     app.add_plugins(live::RegionPlugin)
         .add_systems(Startup, (setup, hud::spawn))
@@ -156,8 +186,7 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<paint::Paint>>,
     grass: garden::GrassAssets,
-    wardrobe: Res<avatar::Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    wardrobe: avatar::Dresser,
     snapshot: Option<Res<online::Snapshot>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
 ) {
@@ -232,14 +261,7 @@ fn setup(
             start,
         ))
         .id();
-    wardrobe.dress(
-        &mut commands,
-        player,
-        camera,
-        None,
-        assets.as_deref(),
-        &avatars,
-    );
+    wardrobe.dress(&mut commands, player, camera, None, &avatars);
     let gaze = commands
         .spawn((ChildOf(player), Transform::from_xyz(0., 1.52, 0.)))
         .id();
@@ -260,7 +282,6 @@ fn setup(
                 id,
                 gaze,
                 Some(usize::from(resident.profile.home.slot)),
-                assets.as_deref(),
                 &avatars,
             );
         }
@@ -312,6 +333,19 @@ mod tests {
         let options = parse(&["--avatar", "my hero.vrm", "--smoke", "output"]).unwrap();
         assert_eq!(options.avatar.unwrap(), PathBuf::from("my hero.vrm"));
         assert_eq!(options.output.unwrap(), PathBuf::from("output"));
+        assert!(
+            parse(&[
+                "--profile",
+                "look.json",
+                "--avatar",
+                "a.vrm",
+                "--overlay",
+                "coat.vrm"
+            ])
+            .is_some()
+        );
+        assert!(parse(&["--profile", "x.json", "--profile", "y.json"]).is_none());
+        assert!(parse(&["--profile", "bad.vrm"]).is_none());
         assert!(parse(&["--avatar", "bad.glb"]).is_none());
         assert!(parse(&["--avatar"]).is_none());
         assert!(parse(&["--avatar", "a.vrm", "--avatar", "b.vrm"]).is_none());

@@ -53,9 +53,9 @@ pub enum Field {
     Toast,
 }
 
-const LIME: Color = Color::srgb_u8(215, 255, 57);
-const AQUA: Color = Color::srgb_u8(97, 246, 222);
-const INK: Color = Color::srgb_u8(16, 18, 31);
+pub(crate) const LIME: Color = Color::srgb_u8(215, 255, 57);
+pub(crate) const AQUA: Color = Color::srgb_u8(97, 246, 222);
+pub(crate) const INK: Color = Color::srgb_u8(16, 18, 31);
 // Mirrors the workshop reach for prompts only. Simulation::step validates C.
 const STATION_HINT_MM: i64 = 1_500;
 
@@ -83,7 +83,13 @@ fn plate(
     )
 }
 
-fn line(text: impl Into<String>, size: f32, color: Color, x: i32, y: i32) -> impl Bundle {
+pub(crate) fn line(
+    text: impl Into<String>,
+    size: f32,
+    color: Color,
+    x: i32,
+    y: i32,
+) -> impl Bundle {
     (
         Node {
             position_type: PositionType::Absolute,
@@ -98,7 +104,7 @@ fn line(text: impl Into<String>, size: f32, color: Color, x: i32, y: i32) -> imp
     )
 }
 
-fn panel(
+pub(crate) fn panel(
     width: i32,
     height: i32,
     bottom: i32,
@@ -270,7 +276,7 @@ pub fn spawn(
                     ..default()
                 },
                 BackgroundColor(INK),
-                Text::new("SPACE  Jump     E  Greet / help"),
+                Text::new("SPACE  Jump     E  Greet / help     K  Customize"),
                 TextFont::from_font_size(15.),
                 TextColor(AQUA),
             ));
