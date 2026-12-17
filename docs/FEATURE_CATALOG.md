@@ -67,16 +67,19 @@ Save limits, from `journal.rs:9-10`: 2048 commands and 512 KiB per save file. On
 | Settlement lots and residents | `settlement::place` (`crates/elnath_worldgen/src/settlement.rs:22`) | `generate` | `regions.rs:50` | **Live & Wired** |
 | Bundle digest | `WorldBundle::new` (`crates/elnath_core/src/region.rs:121`) | `generate` | `regions.rs:12` | **Live & Wired** |
 | Bundle digest verification | `WorldBundle::verify` (`region.rs:130`) | `regions.rs:12` only | Same test | Tests only. No binary verifies a bundle it reads. |
-| Desktop terrain preview, region seed 42 at 0,0 | `main` (`crates/elnath_client/src/main.rs:17`) → `setup` (`main.rs:29`) | `setup` → `generate` | `cargo check` exit 0. No tests. Never launched in this run. | Wired, untested |
-| Camera orbit, keys A and D | `orbit` (`main.rs:93`) | Bevy `Update` schedule | None | Wired, untested |
-| VRM avatars | `VrmPlugin` registered (`main.rs:21`) | none | No avatar asset is loaded anywhere in `crates/` | Not built beyond plugin registration |
+| Seed 42 village preview, Region v2 | `setup` | `scenery::spawn`, `garden::plant` | Hidden Vulkan smoke renders settlement layers, roads, plaza, terrain and planting. `water_uses_wet_elevation_and_skips_dry_cells` checks the surface mesh separately. | **Live & Wired** |
+| Resident profile within 8 m | `setup` | `visit`, `hud::refresh` | `preview_spawns_on_clear_ground_with_a_nearby_resident` checks the generated name, both traits, daily goal and memory. The hidden capture also shows motivation. | **Live & Wired** |
+| Walk, orbit and zoom | `Actions::read` | `walk`, `follow` | `movement_is_normalized_and_opposites_cancel` covers input only. No interactive playtest. | Wired, untested end to end |
+| VRM 1.0 avatars and VRMA idle | `avatar::register` | `Wardrobe::dress`, `resident_colors`, `smoke::capture` | Hidden Vulkan smoke at 1280x720 with the [original fixture](../assets/avatars/README.md). 17 initialized with gaze, 17 spring roots and 17 active animation players. | **Live & Wired** |
+
+Client evidence supplements the historical run above. Run `cargo test -p elnath_client` and `cargo run --locked -p elnath_client -- --smoke target/vrm-smoke` from the workspace root. The smoke requires a desktop and GPU. It does not test replay or save compatibility.
 
 ## Gaps
 
 | Gap | Detail |
 |---|---|
 | Generated regions are not playable | `elnath` uses the fixed `content/valley.json`. It never calls `elnath_worldgen`. |
-| Preview is fixed | `elnath_client` shows one hard-coded region. It reads no file, takes no arguments and shows no players or residents moving. |
+| Preview is fixed | `elnath_client` shows one hard-coded region. The player and residents move locally. No simulation or save is attached. |
 | No networking | One process, one terminal, two players by `switch`. `lightyear` and `bevy_replicon` from `SPEC.md` are not dependencies. |
 | No database | Saves are local journal files. PostgreSQL from `SPEC.md` is not wired. |
 | No audio, no combat | No code. |

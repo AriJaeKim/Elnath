@@ -3,6 +3,7 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
+use bevy_vrm1::prelude::{Initialized, LookAt, MToonMaterial, SpringRoot, VrmHandle};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -26,9 +27,20 @@ struct Capture {
     started: Instant,
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct AvatarStatus<'w, 's> {
+    waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
+    models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
+    springs: Query<'w, 's, (), With<SpringRoot>>,
+    toon: Query<'w, 's, (), With<MeshMaterial3d<MToonMaterial>>>,
+    players: Query<'w, 's, &'static AnimationPlayer>,
+    clips: Query<'w, 's, (), With<bevy_vrm1::prelude::Vrma>>,
+}
+
 fn capture(
     mut commands: Commands,
     capture: Res<Capture>,
+    avatars: AvatarStatus,
     mut frames: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -37,10 +49,37 @@ fn capture(
         exit.write(AppExit::error());
         return;
     }
+    let AvatarStatus {
+        waiting,
+        models,
+        springs,
+        toon,
+        players,
+        clips,
+    } = avatars;
+    if !waiting.is_empty() {
+        return;
+    }
     *frames += 1;
     // Pipelines compile synchronously in smoke mode. Allow extraction, shadows
     // and the text atlas to reach the rendered frame before requesting readback.
     if *frames == 12 {
+        let ready = models.iter().filter(|(init, gaze)| *init && *gaze).count();
+        let playing = players
+            .iter()
+            .filter(|p| p.playing_animations().next().is_some())
+            .count();
+        info!(
+            "VRM initialized with gaze {ready}/{}, spring roots {}, MToon meshes {}, active animation players {playing}",
+            models.iter().count(),
+            springs.iter().count(),
+            toon.iter().count()
+        );
+        if ready != models.iter().count() || playing < clips.iter().count() {
+            error!("Incomplete VRM initialization");
+            exit.write(AppExit::error());
+            return;
+        }
         commands.spawn(Screenshot::primary_window()).observe(save);
     }
 }
@@ -64,7 +103,7 @@ fn write_png(image: Image, path: &Path) -> Result<(), Box<dyn std::error::Error>
     std::fs::create_dir_all(path.parent().unwrap())?;
     frame.save(path)?;
     let decoded = image::open(path)?.into_rgb8();
-    if frame != decoded || !has_scene(&decoded) {
+    if frame.dimensions() != (1280, 720) || frame != decoded || !has_scene(&decoded) {
         return Err("empty, incomplete or corrupt scene".into());
     }
     Ok(())

@@ -51,11 +51,14 @@ Quitting keeps the crate with its carrier. Releasing it ends that trip and keeps
 cargo run --locked -p elnath_worldgen -- 42 -1 0
 cargo run --locked -p elnath_client
 cargo run --locked -p elnath_client -- --smoke target/smoke
+cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 ```
 
 The generator writes a JSON bundle to stdout. Pass an unsigned 64-bit seed and optional signed region X and Z coordinates. Both coordinates default to zero. Each region covers 128 metres per side. Its 65 by 65 samples include shared borders. The BLAKE3 digest covers the compact JSON encoding of the typed `region` field, including generator and schema versions.
 
-The desktop preview generates seed 42 at (0, 0). Walk with WASD, orbit with Q/E and zoom with the up/down arrows. Walk within eight metres of a resident to see their goal and latest memory. Display names come from lot numbers. The procedural characters use MToon shading and outlines. No VRM files are bundled.
+The desktop preview generates seed 42 at (0, 0). Walk with WASD, orbit with Q/E and zoom with the up/down arrows. Walk within eight metres of a resident to see their generated name, traits, motivation, daily goal and latest memory.
+
+Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
 
 The smoke command uses a hidden window and needs a graphics device and a desktop session. It writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
 

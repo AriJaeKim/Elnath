@@ -1,7 +1,7 @@
 use super::Valley;
 use bevy::{light::NotShadowCaster, mesh::VertexAttributeValues, prelude::*};
 use bevy_symbios_ground::HeightMapMeshBuilder;
-use elnath_core::BuildingKind;
+use elnath_core::{BuildingKind, Region};
 use std::f32::consts::{FRAC_PI_4, TAU};
 
 type Paint = Handle<StandardMaterial>;
@@ -20,10 +20,11 @@ pub fn spawn(
     materials: &mut Assets<StandardMaterial>,
     valley: &Valley,
     centre: Vec3,
-    weights: &[[u8; 4]],
+    region: &Region,
 ) {
     let mut terrain = HeightMapMeshBuilder::new().build(&valley.ground);
-    let colors: Vec<_> = weights
+    let colors: Vec<_> = region
+        .biome_weights
         .iter()
         .enumerate()
         .map(|(i, pixel)| {
@@ -35,14 +36,9 @@ pub fn spawn(
             let side = valley.ground.width();
             let p = Vec2::new((i % side) as f32, (i / side) as f32) * valley.ground.scale()
                 - centre.xz();
-            let lane = (p.abs() - Vec2::splat(5.)).abs();
-            let path = (1.8 - lane.min_element()).clamp(0., 1.)
-                * (19. - p.abs().max_element()).clamp(0., 1.);
-            // A tended green around the homes, fading back to the local biome.
             let meadow = (25. - p.abs().max_element()).clamp(0., 5.) / 5.;
             biome
-                .lerp(Vec3::new(0.17, 0.40, 0.07), meadow * 0.89)
-                .lerp(Vec3::new(0.62, 0.39, 0.19), path)
+                .lerp(Vec3::new(0.24, 0.48, 0.099), meadow * 0.85)
                 .extend(1.)
                 .to_array()
         })
@@ -56,6 +52,7 @@ pub fn spawn(
     let ball = meshes.add(Sphere::new(1.).mesh().ico(1).unwrap());
     sky(commands, meshes, materials, centre, &ball);
 
+    crate::garden::plant(commands, meshes, materials, valley, region);
     let mut paint = |rgb: u32| {
         let [_, r, g, b] = rgb.to_be_bytes();
         materials.add(StandardMaterial {
@@ -70,8 +67,42 @@ pub fn spawn(
     let tile = paint(0x35798e);
     let slate = paint(0x414364);
     let amber = paint(0xffb244);
-    let petals = [0xe5618c, 0xff99b0, 0xffc6d0].map(&mut paint);
-    let greens = [0x21665a, 0x368969, 0x71ac61].map(&mut paint);
+    let lane = paint(0xe7b97e);
+    let sandstone = paint(0xffd79a);
+    let thatch = paint(0xd47152);
+    let plane = meshes.add(Plane3d::default().mesh().size(1., 1.));
+    for (i, paving) in region
+        .settlement
+        .roads
+        .iter()
+        .chain(&region.settlement.plaza)
+        .enumerate()
+    {
+        let plaza = i == region.settlement.roads.len();
+        let [w, d] = paving.size_xz_mm.map(|mm| mm as f32 / 1000.);
+        let at = Vec3::from_array(paving.centre.metres()) + Vec3::Y * (0.012 + i as f32 * 0.002);
+        commands.spawn(piece(&plane, &lane, at, Vec3::new(w, 1., d)));
+        commands.spawn(piece(
+            &plane,
+            &sandstone,
+            at + Vec3::Y * 0.001,
+            Vec3::new(w - 0.32, 1., d - 0.32),
+        ));
+        if plaza {
+            commands.spawn((
+                Mesh3d(meshes.add(Circle::new(1.9))),
+                MeshMaterial3d(tile.clone()),
+                Transform::from_translation(at + Vec3::Y * 0.005)
+                    .with_rotation(Quat::from_rotation_x(-2. * FRAC_PI_4)),
+            ));
+            commands.spawn((
+                Mesh3d(meshes.add(Circle::new(1.76))),
+                MeshMaterial3d(sandstone.clone()),
+                Transform::from_translation(at + Vec3::Y * 0.009)
+                    .with_rotation(Quat::from_rotation_x(-2. * FRAC_PI_4)),
+            ));
+        }
+    }
     let cube = meshes.add(Cuboid::default());
     let roof = meshes.add(
         ConicalFrustum {
@@ -84,9 +115,49 @@ pub fn spawn(
     );
     for house in &valley.houses {
         let base = Vec3::from_array(house.base.metres());
-        let Vec3 { x: w, y: h, z: d } = Vec3::from_array(house.size_mm.map(|mm| mm as f32 / 1000.));
+        let Vec3 { x: w, y: _, z: d } = Vec3::from_array(house.size_mm.map(|mm| mm as f32 / 1000.));
         let forge = house.kind == BuildingKind::Forge;
         let tiles = if forge { &slate } else { &tile };
+        let mut h = 0.;
+        for layer in &house.layers {
+            let height = layer.height_mm as f32 / 1000.;
+            match layer.mesh.as_str() {
+                "thatched_gable" | "tile_roof" => {
+                    let mat = if layer.mesh == "tile_roof" {
+                        &tile
+                    } else {
+                        &thatch
+                    };
+                    commands.spawn((
+                        Mesh3d(roof.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        Transform::from_translation(base + Vec3::Y * (h + height / 2.))
+                            .with_rotation(Quat::from_rotation_y(FRAC_PI_4))
+                            .with_scale(Vec3::new(w + 1.18, height, d + 1.18)),
+                    ));
+                }
+                _ => {
+                    let mat = if layer.mesh == "smithy" {
+                        &brick
+                    } else {
+                        &plaster
+                    };
+                    commands.spawn(piece(
+                        &cube,
+                        mat,
+                        base + Vec3::Y * (h + height / 2.),
+                        Vec3::new(w, height, d),
+                    ));
+                    commands.spawn(piece(
+                        &cube,
+                        &wood,
+                        base + Vec3::Y * h,
+                        Vec3::new(w + 0.08, 0.15, d + 0.08),
+                    ));
+                    h += height;
+                }
+            }
+        }
         let mut block = |mat, x, y, z, width, height, depth| {
             commands.spawn(piece(
                 &cube,
@@ -95,15 +166,6 @@ pub fn spawn(
                 Vec3::new(width, height, depth),
             ));
         };
-        block(
-            if forge { &brick } else { &plaster },
-            0.,
-            h / 2.,
-            0.,
-            w,
-            h,
-            d,
-        );
         block(&slate, 0., -0.74, 0., w + 0.14, 2., d + 0.14);
         block(&wood, 0., h - 0.08, 0., w + 0.78, 0.23, d + 0.78);
         block(&wood, 0., 2.47, 0., w + 0.06, 0.16, d + 0.06);
@@ -148,85 +210,6 @@ pub fn spawn(
             block(&brick, w * 0.28, h + 0.74, -1., 0.85, 3.3, 0.85);
             block(&wood, w * 0.28, h + 2.4, -1., 1.1, 0.29, 1.1);
         }
-        commands.spawn((
-            Mesh3d(roof.clone()),
-            MeshMaterial3d(tiles.clone()),
-            Transform::from_translation(base + Vec3::Y * (h + 0.81))
-                .with_rotation(Quat::from_rotation_y(FRAC_PI_4))
-                .with_scale(Vec3::new(w + 1.18, 1.75, d + 1.18)),
-        ));
-    }
-
-    // Low blossoms border the paths, leaving the walking lanes open.
-    for i in 0..180 {
-        let angle = i as f32 * 2.4;
-        let offset = Vec2::from_angle(angle) * (11. + (i % 11) as f32);
-        let lane = (offset.abs() - Vec2::splat(5.)).abs();
-        let xz = centre.xz() + offset;
-        if lane.min_element() < 1.65 || !valley.clear(xz) {
-            continue;
-        }
-        let base = valley.point(xz);
-        for j in 0..3 {
-            let pos = base
-                + Vec3::new(
-                    0.22 * (j as f32 - 1.),
-                    0.03,
-                    0.13 * (angle + j as f32).sin(),
-                );
-            commands.spawn(piece(&ball, &greens[j], pos, Vec3::new(0.21, 0.14, 0.18)));
-            let bloom = if i % 2 == 0 { &amber } else { &petals[j] };
-            commands.spawn(piece(
-                &ball,
-                bloom,
-                pos + Vec3::Y * 0.14,
-                Vec3::splat(0.077),
-            ));
-        }
-    }
-
-    // A ring of flowering trees around the settlement, with evergreens beyond.
-    let width = (valley.ground.width() - 1) as f32 * valley.ground.scale();
-    for i in 0..82 {
-        let theta = i as f32 * 2.4;
-        let radius = 16.5 + (i % 4) as f32 + (i / 13) as f32 * 6.;
-        let offset = Vec2::from_angle(theta) * radius;
-        // Keep the southern approach clear for the traveler and chase camera.
-        if offset.x.abs() < 10. && (12.0..30.0).contains(&offset.y) {
-            continue;
-        }
-        let xz = centre.xz() + offset;
-        if xz.min_element() < 1. || xz.max_element() > width - 1. || !valley.clear(xz) {
-            continue;
-        }
-        let base = valley.point(xz);
-        let canopy = if i % 3 == 0 || i < 13 {
-            &petals
-        } else {
-            &greens
-        };
-        let height = 3.5 + (i % 5) as f32 * 0.54;
-        commands.spawn(piece(
-            &cube,
-            &wood,
-            base + Vec3::Y * height * 0.45,
-            Vec3::new(0.4, height, 0.42),
-        ));
-        for (j, offset) in [
-            Vec3::new(-0.85, 0., 0.),
-            Vec3::new(0.88, 0.42, 0.3),
-            Vec3::new(0., 1.38, 0.),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            commands.spawn(piece(
-                &ball,
-                &canopy[j],
-                base + Vec3::Y * height + offset,
-                Vec3::new(2., 1.38, 1.91),
-            ));
-        }
     }
 }
 
@@ -239,12 +222,12 @@ fn sky(
 ) {
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.84, 0.89, 1.),
-        brightness: 490.,
+        brightness: 820.,
         ..default()
     });
     commands.spawn((
         DirectionalLight {
-            illuminance: 12000.,
+            illuminance: 15500.,
             color: Color::srgb(1., 0.92, 0.82),
             shadow_maps_enabled: true,
             ..default()
@@ -258,8 +241,8 @@ fn sky(
         let colors: Vec<_> = points
             .iter()
             .map(|p| {
-                Vec3::new(0.72, 0.9, 1.)
-                    .lerp(Vec3::new(0.056, 0.37, 0.94), (p[1] * 2.7).clamp(0., 1.))
+                Vec3::new(1., 0.83, 0.74)
+                    .lerp(Vec3::new(0.05, 0.43, 0.96), (p[1] * 2.7).clamp(0., 1.))
                     .extend(1.)
                     .to_array()
             })
@@ -278,14 +261,14 @@ fn sky(
     ));
     for i in 0..15 {
         let offset = Vec2::from_angle(i as f32 * TAU / 15.) * 115.;
-        let p = centre + Vec3::new(offset.x, 14. + (i % 4) as f32 * 4., offset.y);
+        let p = centre + Vec3::new(offset.x, 23. + (i % 4) as f32 * 5., offset.y);
         for j in [-1., 0., 1.] {
             commands.spawn((
                 piece(
                     ball,
                     &sky,
                     p + Vec3::new(7. * j, 2. - j * j * 2., 0.),
-                    Vec3::new(9., 3., 7.),
+                    Vec3::new(11., 5.5 - j * j * 2.4, 8.),
                 ),
                 NotShadowCaster,
             ));

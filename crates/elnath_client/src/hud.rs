@@ -107,7 +107,10 @@ pub fn refresh(
                     }
                     None => "No memories yet".into(),
                 };
-                format!("Goal       {goal}\nMemory   {memory}")
+                format!(
+                    "{:?}  /  {:?}\n{goal}\n{}\n{memory}",
+                    npc.personality, npc.secondary_trait, npc.daily_drive
+                )
             }
             (Field::Name, None) => "No one in reach".into(),
             (Field::Story, None) => "Walk within 8 m of a resident".into(),

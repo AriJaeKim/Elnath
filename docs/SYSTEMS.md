@@ -10,7 +10,7 @@ Line numbers are for commit `898058a`. Call paths are in `docs/ARCHITECTURE_MAP.
 | `elnath_core` | library | Wire types (`Command`, `Intent`, `Outcome`, `Actor`), `digest` (BLAKE3 over canonical JSON, `crates/elnath_core/src/lib.rs:11`), `ValleyMap` and its validation (`lib.rs:35`), region schema and `WorldBundle` (`crates/elnath_core/src/region.rs`) | Bevy, physics, file or network I/O, generation |
 | `elnath_sim` | library and binary `elnath` | Expedition rules (`Game`, `Valley`, `Player`), the fixed-tick schedule, the save journal, the terminal front end | Rendering, windowing, terrain generation |
 | `elnath_worldgen` | library and binary `elnath_worldgen` | Region generation: heights, erosion, biome weights, settlement lots and residents | Game rules, rendering, save files |
-| `elnath_client` | binary | Desktop preview: window, terrain mesh, camera input | Game rules, generation logic, save files |
+| `elnath_client` | binary | Desktop preview, Region v2 scenery, VRM/VRMA presentation, HUD and camera input | Game rules, generation logic, save files |
 
 Dependency direction, from the crate manifests:
 
@@ -34,7 +34,7 @@ elnath_sim    → elnath_core
 | Saves | `Journal` is the only type that touches the save file. It appends one row per command, replays on open and compares a digest per row. Limits: 2048 commands, 512 KiB, one process per file. | `crates/elnath_sim/src/journal.rs:9`, `:34`, `:92` |
 | Content | `content/valley.json` is compiled into the sim and validated by `ValleyMap::parse` at `Game::new`. | `lib.rs:156`, `crates/elnath_core/src/lib.rs:35` |
 | Generation | `generate(RegionId)` is the only public entry. Output is a `WorldBundle` carrying its own digest. Same ID gives the same bundle. | `crates/elnath_worldgen/src/lib.rs:40` |
-| Preview | The client calls `generate` once at startup and only reads the result. | `crates/elnath_client/src/main.rs:29` |
+| Preview | The client calls `generate` once at startup. Local movement, gaze, spring bones and animation never reach the journal. | `crates/elnath_client/src/main.rs, setup` |
 | Terminal | `elnath` reads stdin and writes stdout. It holds no rules beyond confirmation prompts and fixed NPC lines. | `crates/elnath_sim/src/main.rs:143` |
 
 ## Open-source integration decisions
@@ -43,34 +43,38 @@ Versions are the exact `=` pins in the crate manifests. Licences are the `licens
 
 | Crate | Pin | Declared licence | Used by | Decision |
 |---|---|---|---|---|
-| `bevy` | 0.20.1 | MIT OR Apache-2.0 | `elnath_client` | Full engine in the client only: window, renderer, assets, schedules. |
+| `bevy` | 0.20.1 | MIT OR Apache-2.0 | `elnath_client` | Client window, renderer, assets, schedules and native ButtonInput. Shared Bevy meshes render planted verges, biome scatter and depth-clipped water without a new foliage dependency. `scenery::spawn` stacks building layers and reads generated paving. |
 | `bevy_ecs`, `bevy_app` | 0.20.1 | MIT OR Apache-2.0 | `elnath_sim` | The sim takes only these two, `default-features = false` with `std`. It gets ECS storage and `FixedUpdate` without a renderer or window. |
 | `bevy_rapier3d` | 0.37.0 | Apache-2.0 | `elnath_sim` | `default-features = false`, features `dim3` and `enhanced-determinism`. Current use is one shape query: `Collider::ball` bounds `move` (`lib.rs:165`, `:258`). No Rapier plugin or physics step runs. |
 | `symbios-ground` | 0.4.2 | MIT | `elnath_worldgen` | `HeightMap`, `ThermalErosion` and `SplatMapper` produce eroded heights and biome weights (`crates/elnath_worldgen/src/lib.rs:16`, `:33`, `:42`). |
 | `symbios-shape` | 0.5.0 | MIT | `elnath_worldgen` | Shape grammar `Interpreter` derives each settlement lot (`crates/elnath_worldgen/src/settlement.rs:60`, `:87`). |
 | `ghx_proc_gen` | 0.10.0 | MIT OR Apache-2.0 | `elnath_worldgen` | Wave-function-collapse solver lays out the lot grid under adjacency rules (`settlement.rs:52`, `:58`). |
-| `bevy_symbios_ground` | 0.8.0 | MIT | `elnath_client` | `default-features = false`. `HeightMapMeshBuilder` turns region heights into the terrain mesh (`crates/elnath_client/src/main.rs:46`). |
-| `bevy_vrm1` | 0.11.1 | MIT OR Apache-2.0 | `elnath_client` | `VrmPlugin` is registered (`main.rs:21`). No VRM asset is loaded. Integration stops at registration. |
+| `bevy_symbios_ground` | 0.8.0 | MIT | `elnath_client` | `default-features = false`. `HeightMapMeshBuilder` turns region heights into the terrain mesh (`crates/elnath_client/src/scenery.rs, spawn`). |
+| `bevy_vrm1` | 0.11.1 | MIT OR Apache-2.0 | `elnath_client` | `avatar::register` defines local asset roots. `Wardrobe::dress` attaches a VRM and child VRMA to each actor. `VrmPlugin` imports MToon outlines, bone gaze and springs. `VrmaPlugin` retargets the clip and `LoadedVrma` starts looping it. A missing file uses the public model or the procedural fallback. |
 
 Other direct dependencies:
 
 | Crate | Pin | Declared licence | Used by | Use |
 |---|---|---|---|---|
 | `noise` | 0.9.0 | Apache-2.0/MIT | `elnath_worldgen` | Perlin base terrain (`lib.rs:17`) |
-| `leafwing-input-manager` | 0.22.0 | MIT OR Apache-2.0 | `elnath_client` | Camera actions (`main.rs:22`, `:86`) |
 | `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `elnath_core` | `digest` |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | core, sim | Wire and save formats |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, worldgen | Wire and save formats |
 
 Named in `SPEC.md`, not in any manifest: `lightyear`, `bevy_replicon`, PostgreSQL, an audio crate.
 
+### Client verification
+
+On Windows, `cargo metadata --locked --format-version 1` resolved 608 registry packages reachable from `elnath_client` across targets. Their declared license expressions contained no MPL or mandatory copyleft. Both versions of `r-efi` offer MIT or Apache-2.0 alongside optional LGPL. The manifest and lockfile are unchanged. This check does not clear the distribution review below.
+
+The [MIT fixture](../assets/avatars/README.md) exercises the same asset server and runtime as a local override. The hidden Vulkan run waits for VRM initialization and requested VRMA playback before PNG readback. This verifies component binding and active animation players. Spring movement, gaze quality and production avatar compatibility still need visual playtesting.
+
 ## Open issues
 
 | Issue | Evidence | Owner action needed |
 |---|---|---|
-| MPL-2.0 crate in the client tree | `leafwing-input-manager 0.22.0` pulls `dyn-eq 0.1.4` (MPL-2.0). `README.md:66` records the review as open. | Decide before distributing the client. |
-| Other licences outside the SPEC list | `README.md:66` names Unicode-3.0, ISC and Boost Software License 1.0 in the lockfile. Not re-audited here. | Same review. |
-| No full licence audit | Only the direct dependencies above were read. The other lockfile packages were not checked. | Add a licence gate (for example `cargo-deny`) if wanted. |
+| Other licences outside the SPEC list | `README.md:66` names Unicode-3.0, ISC and Boost Software License 1.0 in the lockfile. Confirmed by the client metadata check. | Same review. |
+| No full licence audit | Declared licenses in the client closure were checked. Bundled third-party files and non-client packages still need review. | Add a licence gate (for example `cargo-deny`) if wanted. |
 | Advisories in `Cargo.lock` | OSV query on 2026-12-17 JST over 633 registry packages: `heapless 0.8.0` (RUSTSEC-2026-0574 to -0582, unsound, fixed in 0.9.4, reached from `elnath_sim` through `rapier3d 0.36.1` → `parry3d 0.31.1` → `rstar 0.13.1`); `paste 1.0.15` (RUSTSEC-2024-0436, unmaintained, through `bevy_vrm1`); `ttf-parser 0.25.1` (RUSTSEC-2026-0192, unmaintained). | The CI OSV job has no ignore list, so it is expected to fail until these are upgraded or an `osv-scanner.toml` with reviewed exceptions is added. |
 | Minimum toolchain untested | `rust-version` is 1.97.1. Local runs and CI use 1.100.1. | Add a 1.97.1 job if the minimum matters. |
 | Client outside CI | CI builds and tests the three headless crates only. `cargo check -p elnath_client` passed locally on Windows; nothing checks it on a runner. | Add a client check job if wanted (needs Linux system packages for windowing and audio). |

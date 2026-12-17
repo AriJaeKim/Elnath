@@ -1,153 +1,143 @@
-//! Original procedural stand-ins using the same MToon pass as imported VRMs.
-use bevy::{prelude::*, render::render_resource::Face};
-use bevy_vrm1::prelude::{MToonMaterial, MToonOutline, OutlineWidthMode, Shade};
+//! Select named local asset roots before Bevy initializes its asset server.
+use bevy::{
+    animation::RepeatAnimation,
+    asset::{AssetPath, io::AssetSourceBuilder},
+    prelude::*,
+};
+use bevy_vrm1::prelude::*;
+use std::path::{Path, PathBuf};
 
-// The current world schema identifies a resident by lot and has no display name.
-pub fn name(slot: usize) -> &'static str {
-    [
-        "Toma", "Ren", "Aya", "Niko", "Sora", "Mio", "Lin", "Hana", "Kiri",
-    ][slot % 9]
+#[derive(Clone)]
+struct Model {
+    path: AssetPath<'static>,
+    clip: Option<AssetPath<'static>>,
 }
 
-type Paint = Handle<MToonMaterial>;
-
-pub struct Avatars {
-    ball: Handle<Mesh>,
-    skirt: Handle<Mesh>,
-    skin: Paint,
-    ink: Paint,
-    gold: Paint,
-    linen: Paint,
-    coats: [Paint; 4],
-    hair: [Paint; 4],
+impl Model {
+    fn register(app: &mut App, source: &'static str, path: &Path) -> Option<Self> {
+        if !path.is_file() {
+            eprintln!("Avatar unavailable, using fallback");
+            return None;
+        }
+        let absolute = std::path::absolute(path).ok()?;
+        let folder = absolute.parent()?.to_str()?;
+        app.register_asset_source(source, AssetSourceBuilder::platform_default(folder, None));
+        let file = PathBuf::from(absolute.file_name()?);
+        let clip = path
+            .with_extension("vrma")
+            .is_file()
+            .then(|| AssetPath::from(file.with_extension("vrma")).with_source(source));
+        Some(Self {
+            path: AssetPath::from(file).with_source(source),
+            clip,
+        })
+    }
 }
 
-impl Avatars {
-    pub fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<MToonMaterial>) -> Self {
-        let mut paint = |rgb: u32| {
-            let [_, r, g, b] = rgb.to_be_bytes();
-            let base_color = Color::srgb_u8(r, g, b);
-            let c = base_color.to_linear();
-            materials.add(MToonMaterial {
-                base_color,
-                shade: Shade {
-                    color: LinearRgba::rgb(c.red * 0.55, c.green * 0.46, c.blue * 0.7),
-                    shading_shift_factor: -0.18,
-                    ..default()
-                },
-                outline: MToonOutline {
-                    mode: OutlineWidthMode::WorldCoordinates,
-                    width_factor: 0.006,
-                    color: LinearRgba::rgb(0.025, 0.014, 0.056),
-                    ..default()
-                },
-                cull_mode: Some(Face::Back),
-                ..default()
-            })
-        };
-        Self {
-            ball: meshes.add(Sphere::new(1.).mesh().uv(20, 14)),
-            skirt: meshes.add(ConicalFrustum {
-                radius_top: 0.55,
-                radius_bottom: 1.,
-                height: 1.,
-            }),
-            skin: paint(0xffd3ad),
-            ink: paint(0x272044),
-            gold: paint(0xffba43),
-            linen: paint(0xfff3dc),
-            coats: [0x305dc3, 0xcd4058, 0x148d87, 0x9450ae].map(&mut paint),
-            hair: [0xc7dbff, 0x552c4c, 0x90373d, 0x283052].map(paint),
+#[derive(Resource, Default)]
+pub struct Wardrobe {
+    public: Option<Model>,
+    traveler: Option<Model>,
+}
+
+pub fn register(app: &mut App, custom: Option<&Path>) {
+    let public = Model::register(app, "public", Path::new("assets/avatars/traveler.vrm"));
+    let mut traveler = custom.and_then(|path| Model::register(app, "local", path));
+    if let Some(local) = &mut traveler {
+        if local.clip.is_none() {
+            local.clip = public.as_ref().and_then(|m| m.clip.clone());
         }
     }
+    app.insert_resource(Wardrobe { public, traveler });
+}
 
-    pub fn dress(&self, commands: &mut Commands, root: Entity, slot: Option<usize>) {
-        let style = slot.map_or(0, |i| 1 + i % 3);
-        let hair = &self.hair[style];
-        let coat = &self.coats[style];
-        let scarf = if slot.is_none() {
-            &self.coats[1]
+#[derive(Component)]
+pub struct Waiting;
+
+impl Wardrobe {
+    pub fn dress(
+        &self,
+        commands: &mut Commands,
+        actor: Entity,
+        target: Entity,
+        slot: Option<usize>,
+        assets: Option<&AssetServer>,
+        fallback: &crate::fallback::Avatars,
+    ) {
+        let model = if slot.is_none() {
+            self.traveler.as_ref().or(self.public.as_ref())
         } else {
-            &self.gold
+            self.public.as_ref()
         };
-        // Local +Z faces forward, origin at the feet. All visuals belong to the actor.
-        let mut part = |mesh: &Handle<Mesh>, mat: &Paint, pos, scale, roll| {
-            commands.spawn((
-                ChildOf(root),
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(mat.clone()),
-                Transform::from_translation(pos)
-                    .with_scale(scale)
-                    .with_rotation(Quat::from_rotation_z(roll)),
-            ));
+        let (Some(model), Some(assets)) = (model, assets) else {
+            fallback.dress(commands, actor, slot);
+            return;
         };
-        let skirt_size = Vec3::new(0.34, 0.34, 0.28);
-        part(&self.skirt, coat, Vec3::Y * 0.77, skirt_size, 0.);
-        part(
-            &self.skirt,
-            &self.gold,
-            Vec3::Y * 0.6,
-            Vec3::new(0.34, 0.03, 0.28),
-            0.,
-        );
-        let mut oval = |mat: &Paint, pos: [f32; 3], size: [f32; 3], roll| {
-            part(&self.ball, mat, pos.into(), size.into(), roll);
-        };
-        oval(&self.linen, [0., 1.03, 0.], [0.225, 0.28, 0.16], 0.);
-        oval(&self.ink, [0., 0.92, 0.], [0.223, 0.07, 0.175], 0.);
-        oval(&self.gold, [0., 0.92, 0.17], [0.05, 0.05, 0.02], 0.);
-        oval(&self.skin, [0., 1.53, 0.04], [0.33, 0.32, 0.308], 0.);
-        oval(hair, [0., 1.61, -0.066], [0.366, 0.36, 0.347], 0.);
-        oval(scarf, [0., 1.24, 0.], [0.28, 0.11, 0.23], 0.);
-        oval(scarf, [-0.16, 1., -0.215], [0.08, 0.34, 0.04], -0.37);
-        oval(&self.ink, [0., 1.398, 0.319], [0.036, 0.009, 0.008], 0.);
-        for side in [-1.0_f32, 1.] {
-            let x = |v| side * v;
-            oval(&self.ink, [x(0.118), 0.39, 0.], [0.085, 0.32, 0.084], 0.);
-            oval(
-                &self.ink,
-                [x(0.118), 0.106, 0.04],
-                [0.105, 0.105, 0.155],
-                0.,
-            );
-            oval(&self.gold, [x(0.118), 0.23, 0.], [0.094, 0.035, 0.09], 0.);
-            oval(coat, [x(0.274), 1.013, 0.], [0.093, 0.248, 0.109], x(0.3));
-            oval(&self.skin, [x(0.351), 0.76, 0.], [0.061, 0.085, 0.069], 0.);
-            oval(
-                &self.ink,
-                [x(0.123), 1.512, 0.319],
-                [0.048, 0.076, 0.025],
-                0.,
-            );
-            oval(
-                &self.linen,
-                [x(0.111), 1.541, 0.342],
-                [0.015, 0.02, 0.01],
-                0.,
-            );
-            oval(hair, [x(0.301), 1.53, 0.11], [0.081, 0.26, 0.11], x(0.12));
-            oval(
-                hair,
-                [x(0.159), 1.762, 0.227],
-                [0.117, 0.205, 0.083],
-                x(0.67),
-            );
-            if style == 0 || style == 2 {
-                oval(
-                    hair,
-                    [x(0.377), 1.286, -0.222],
-                    [0.11, 0.391, 0.125],
-                    x(0.17),
+        let mut root = commands.spawn((
+            ChildOf(actor),
+            VrmHandle(assets.load(model.path.clone())),
+            LookAt::Target(target),
+            Waiting,
+        ));
+        if let Some(clip) = &model.clip {
+            let owner = root.id();
+            root.with_children(|p| {
+                p.spawn(VrmaHandle(assets.load(clip.clone()))).observe(
+                    move |event: On<LoadedVrma>, mut commands: Commands| {
+                        commands.trigger(PlayVrma {
+                            vrma: event.vrma,
+                            repeat: RepeatAnimation::Forever,
+                            transition_duration: default(),
+                            reset_spring_bones: false,
+                        });
+                        commands.entity(owner).remove::<Waiting>();
+                    },
                 );
-                oval(scarf, [x(0.334), 1.607, -0.2], [0.108, 0.085, 0.106], 0.);
-                oval(
-                    &self.gold,
-                    [x(0.375), 1.608, -0.12],
-                    [0.049, 0.049, 0.049],
-                    0.,
-                );
-            }
+            });
+        } else {
+            root.observe(|event: On<Insert<Initialized>>, mut commands: Commands| {
+                commands.entity(event.event_target()).remove::<Waiting>();
+            });
         }
-        oval(hair, [-0.02, 1.751, 0.267], [0.076, 0.18, 0.088], -0.29);
+    }
+}
+
+// Only recolor the public fixture on generated residents. The player's private
+// materials and the cached source assets are never mutated.
+pub fn resident_colors(
+    parents: Query<&ChildOf>,
+    residents: Query<&crate::Resident>,
+    mut parts: Query<
+        (
+            Entity,
+            &bevy::gltf::GltfMaterialName,
+            &mut MeshMaterial3d<MToonMaterial>,
+        ),
+        Added<bevy::gltf::GltfMaterialName>,
+    >,
+    mut materials: ResMut<Assets<MToonMaterial>>,
+) {
+    for (entity, name, mut handle) in &mut parts {
+        let Some(resident) = parents
+            .iter_ancestors(entity)
+            .find_map(|e| residents.get(e).ok())
+        else {
+            continue;
+        };
+        let palette = match name.0.as_str() {
+            "teal" => [0xb33f58u32, 0x405cba, 0x9d4ca0, 0x487548],
+            "hair" => [0x542846, 0x903639, 0x303558, 0x8b542d],
+            "lilac" => [0x904967, 0xd16848, 0x646996, 0xdd9452],
+            _ => continue,
+        };
+        let Some(mut material) = materials.get(&handle.0).cloned() else {
+            continue;
+        };
+        let [_, r, g, b] = palette[usize::from(resident.npc.home.slot) % 4].to_be_bytes();
+        material.base_color = Color::srgb_u8(r, g, b);
+        let color = material.base_color.to_linear();
+        material.shade.color =
+            LinearRgba::rgb(color.red * 0.52, color.green * 0.42, color.blue * 0.65);
+        handle.0 = materials.add(material);
     }
 }
