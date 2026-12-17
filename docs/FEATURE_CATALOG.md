@@ -22,14 +22,14 @@ Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the com
 | Command | Result |
 |---|---|
 | `cargo fmt --all -- --check` | exit 0 |
-| `cargo clippy --locked -p elnath_core -p elnath_sim --all-targets -- -D warnings` | exit 0 |
-| `cargo test --locked -p elnath_core -p elnath_sim` | exit 0, 39 passed, 0 failed |
-| `cargo test --locked -p elnath_worldgen` | exit 0, 6 passed, 0 failed |
+| `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen --all-targets -- -D warnings` | exit 0 |
+| `cargo test --locked -p elnath_core -p elnath_sim -p elnath_worldgen` | exit 0, 52 passed, 0 failed |
 | `python -I -B tools/generate_architecture_map.py --check` | exit 0 |
+| `python -I -B tools/test_architecture_map.py` | exit 0 |
 
-The headless results above predate the preview art pass. For that pass, Windows checks covered `cargo fmt --all -- --check`, `cargo test -p elnath_client` and a hidden 1280×720 Vulkan capture of the plaza. No human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
+`elnath_client` was not built or tested in this run. Its last Windows checks were for the preview art pass: `cargo test -p elnath_client` and a hidden 1280×720 Vulkan capture of the plaza. No human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
 
-Test files: `crates/elnath_sim/tests/expedition.rs` (16 tests), `crates/elnath_sim/tests/region_sim.rs` (12 tests), `crates/elnath_worldgen/tests/regions.rs` (5 tests). Unit tests: `elnath_core` 1, `elnath_sim` 10 (`clock.rs` 2, `routine.rs` 5, `simulation.rs` 2, `lib.rs` 1), `elnath_worldgen` 1, `elnath_client` 7.
+Test files: `crates/elnath_sim/tests/expedition.rs` (16 tests), `crates/elnath_sim/tests/region_sim.rs` (12 tests), `crates/elnath_sim/tests/worldgen_sim.rs` (1 test), `crates/elnath_worldgen/tests/regions.rs` (5 tests). Unit tests: `elnath_core` 1, `elnath_sim` 16 (`clock.rs` 2, `routine.rs` 7, `simulation.rs` 6, `lib.rs` 1), `elnath_worldgen` 1. The 52 counts these. `elnath_client` has 7 unit tests, not run here.
 
 ## Player features: the flooded road (`elnath` binary)
 
@@ -68,24 +68,25 @@ Save compatibility: the clock is computed from the tick and the potter's routine
 
 ## Living region simulation (`elnath_sim::Simulation`)
 
-Callers: `crates/elnath_sim/tests/region_sim.rs`, unit tests in `simulation.rs`, and `crates/elnath_sim/examples/bench_sim.rs`. No shipped binary constructs a `Simulation`: `elnath` runs the flooded road, and `elnath_client` only reads the pure clock. These `Simulation` paths remain **Tests only**.
+Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/worldgen_sim.rs`, unit tests in `simulation.rs`, and `crates/elnath_sim/examples/bench_sim.rs`. One `Simulation::step` is one 60 Hz tick. No shipped binary constructs a `Simulation`: `elnath` runs the flooded road, and `elnath_client` only reads the pure clock. These `Simulation` paths remain **Tests only**.
 
 | Feature | Entry | Evidence | Limits |
 |---|---|---|---|
 | Continuous 3D movement: walk, climb, jump, land, stop at region walls | `Simulation::step` → `Terrain::walk` (Rapier kinematic capsule) | `climb_jump_land_and_stop_at_walls`, `walkers_cross_flat_ground_without_sticking` | Characters pass through buildings and each other. |
-| Atomic frames, greet and help within 2 m | `Simulation::step` with `RegionIntent` | `invalid_frames_are_atomic_and_help_requires_proximity` | One bad action rejects the whole frame. |
-| World clock: day counter and Dawn, Morning, Midday, Dusk, Night | `WorldClock::at(seed, tick)`, read by `Simulation::clock` | `clock_advances_with_ticks_and_matches_the_pure_function`, `clock.rs` unit tests | A day is 240 s (7200 ticks): Dawn 0–60 s, Morning 60–105, Midday 105–150, Dusk 150–190, Night 190–240. |
+| Atomic frames, greet and help within 2 m | `Simulation::step` with `RegionIntent` | `invalid_frames_are_atomic_and_help_requires_proximity` | One bad action rejects the whole frame. A frame is one 60 Hz tick and a move is at most 75 mm (`MM_PER_TICK`). |
+| World clock: day counter and Dawn, Morning, Midday, Dusk, Night | `WorldClock::at(seed, tick)`, read by `Simulation::clock` | `clock_advances_with_ticks_and_matches_the_pure_function`, `clock.rs` unit tests | A day is 240 s (14,400 ticks at 60 Hz): Dawn 0–60 s, Morning 60–105, Midday 105–150, Dusk 150–190, Night 190–240. |
 | Weather: Clear, Breeze, Rain, Storm | `WorldClock::at`, seeded by `region.id.seed` | Same tests; `storms_send_every_resident_indoors` searches seeds for a storm | Changes every 30 s by at most one step. Weather has no effect on terrain, water or player movement. |
 | Time of day steers residents: gather at dawn, work in the morning and at midday, socialize at dusk, rest at night | `Routine::decide` | `residents_carry_their_profile_and_commute_between_home_work_and_plaza`, `routine.rs` unit tests | Morning and Midday score identically. Needs still compete, so a resident can do something else. |
-| Storm shelter | `Routine::decide`, `Simulation::whereabouts` | `storms_send_every_resident_indoors` | A resident answering a player's greeting or help stays out. "Indoors" means standing at the home or workplace lot; there are no interiors. |
+| Storm shelter | `Routine::decide`, `Simulation::whereabouts` | `storms_send_every_resident_indoors`, `a_response_that_ends_in_a_storm_earns_no_credit_and_sends_the_resident_in`, `generated_residents_commute_shelter_and_replay_at_60_hz` | A resident answering a player's greeting or help stays out until the response ends, then heads in on that same second. "Indoors" means standing at the home or workplace lot; there are no interiors. |
 | Resident profile from the bundle: name, traits, history, daily drive, home, workplace | `Simulation::new` keeps `elnath_core::Resident` as `Resident::profile` | `residents_carry_their_profile_and_commute_between_home_work_and_plaza` | History and daily drive are carried and checkpointed. Nothing reads them for decisions. The secondary trait adds a smaller score than the primary. |
 | Commute between home and workplace | `Resident::destination`, `Simulation::whereabouts` | Same test | Straight-line walking, no pathfinding. |
-| Plaza gatherings | `Simulation::plaza`, ring of 8 standing points | Same test; `neighbour_bonds_and_memories_survive_a_checkpoint` | Pairing is by resident order, not by distance. |
+| Plaza gatherings | `Simulation::plaza`, ring of 8 standing points | Same test; `neighbour_bonds_and_memories_survive_a_checkpoint`; `plazas_and_lots_outside_the_terrain_are_rejected` | Pairing is by resident order, not by distance. A bundle whose plaza centre or lot base is outside the terrain is refused. |
 | Bonds between residents | `Routine::chat` | `neighbour_bonds_and_memories_survive_a_checkpoint` | Friends after 10 s together. 16 bonds per resident; when full, the weakest is replaced. |
 | Relationships with players | `Greet`, `Help` → `Routine::meet` | `checkpoint_preserves_motion_goals_and_distinct_relationships`, `expedition_replays_potter_favours_once_per_delivery` | Keyed by actor slot. Slots must map to the same players after restore. |
 | Episodic memories with day, time and weather | `Routine::episodes` | `neighbour_bonds_and_memories_survive_a_checkpoint` | Events: met a player, helped by a player, befriended, sheltered from a storm, gathered at the plaza. Newest 32 kept. |
-| Checkpoint save and restore | `Simulation::save`, `Simulation::restore` | `checkpoint_preserves_motion_goals_and_distinct_relationships`, `neighbour_bonds_and_memories_survive_a_checkpoint`, `restore_rejects_forged_clock_schema_lots_and_bonds` | Schema 2. Checkpoints written before the clock existed are rejected. The digest detects corruption, not forgery. |
+| Checkpoint save and restore | `Simulation::save`, `Simulation::restore` | `checkpoint_preserves_motion_goals_and_distinct_relationships`, `neighbour_bonds_and_memories_survive_a_checkpoint`, `restore_rejects_forged_clock_schema_lots_and_bonds`, `checkpoints_from_the_30_hz_schema_are_rejected`, `restore_rejects_unsupported_grounded_bodies_and_needs_above_the_cap`; `generated_residents_commute_shelter_and_replay_at_60_hz` restores a checkpoint every 10 s | Schema 3. Schema 2 (30 Hz ticks) and older checkpoints are rejected, with no migration. Restore also rejects needs above 12 and a body that claims support more than 150 mm from the surface or with vertical speed. The digest detects corruption, not forgery. |
 | Personality, trade and purpose change choices | `Routine::decide` | `preferences_trade_and_purpose_each_change_the_choice`, `autonomous_resident_moves_and_completes_a_variety_of_goals` | |
+| Generated region driven for one day | `generate` → `Simulation::new` → 14,400 × `Simulation::step` | `generated_residents_commute_shelter_and_replay_at_60_hz` (seed 8, nine lots) | One seed. Residents only, no player actors. |
 | CPU benchmark | `examples/bench_sim.rs` | Compiled by clippy `--all-targets`. Not executed in this run. | |
 
 ## World features (`elnath_worldgen`, `elnath_client`)
@@ -111,7 +112,7 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, unit tests in `simulation.rs`,
 | Gap | Detail |
 |---|---|
 | The living simulation has no player-facing caller | `Simulation` runs only in tests and the benchmark. `elnath_client` animates residents itself and uses the shared clock but shows no commute or bond. `elnath` shows the clock and the potter only. |
-| Generated regions are not playable | `elnath` uses the fixed `content/valley.json`. `elnath_sim` does not depend on `elnath_worldgen`; tests pass hand-built bundles to `Simulation::new`. No test feeds a generated bundle into `Simulation`. |
+| Generated regions are not playable | `elnath` uses the fixed `content/valley.json`. `elnath_sim` depends on `elnath_worldgen` only as a dev-dependency. `worldgen_sim.rs` feeds one generated bundle into `Simulation`; the other tests pass hand-built bundles. No shipped binary does either. |
 | Region simulation has no journal | `Simulation` takes per-tick inputs and saves checkpoints. It is not behind `Journal`, so there is no intent replay for it yet. |
 | Weather is cosmetic outside resident choices | No rain on terrain, no effect on the tide or on player movement. |
 | No interiors, pathfinding or collision with buildings | Residents walk straight lines and stand on lot bases. |

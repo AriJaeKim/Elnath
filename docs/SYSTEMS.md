@@ -19,9 +19,10 @@ elnath_client → elnath_worldgen → elnath_core
 elnath_client → elnath_core
 elnath_client → elnath_sim (WorldClock only)
 elnath_sim    → elnath_core
+elnath_sim    → elnath_worldgen (dev-dependency, tests only)
 ```
 
-`elnath_sim` and `elnath_worldgen` do not depend on each other. The preview calls `WorldClock::at` with the region seed and a presentation tick starting at noon. It does not step `Simulation` or write a journal.
+`elnath_sim` does not depend on `elnath_worldgen` in a normal build, and `elnath_worldgen` never depends on `elnath_sim`. The dev-dependency exists for `crates/elnath_sim/tests/worldgen_sim.rs`, which feeds a generated bundle to `Simulation`. The preview calls `WorldClock::at` with the region seed and a presentation tick starting at noon. It does not step `Simulation` or write a journal.
 
 `Cargo.toml` `default-members` are the three headless crates. A bare `cargo build` or `cargo test` skips `elnath_client`.
 
@@ -32,13 +33,13 @@ elnath_sim    → elnath_core
 | Boundary | Rule in the code | Where |
 |---|---|---|
 | Commands | All flooded-road state changes go through `Game::submit` with a `Command` from `elnath_core`. `Game::apply` is private. | `crates/elnath_sim/src/lib.rs` |
-| Time | State advances only when `Game::advance` runs the `FixedUpdate` schedule (`step`), or when `Simulation::step` is called. One call is one 30 Hz tick. No wall clock is read. | `lib.rs`, `simulation.rs` |
+| Time | State advances only when `Game::advance` runs the `FixedUpdate` schedule (`step`), or when `Simulation::step` is called. One `Simulation::step` is one 60 Hz region tick (`TICKS_PER_SECOND`). One flooded-road tick is 30 Hz (`EXPEDITION_TICKS_PER_SECOND`), `Valley::clock` converts it to seconds for the shared clock and `region_tick` doubles it for the potter's routine. No wall clock is read. | `lib.rs`, `simulation.rs` |
 | World clock | `WorldClock::at(seed, tick)` is a pure function. Day, time of day and weather are never advanced incrementally, so two front ends at the same tick and seed agree. The flooded road uses seed 42. A region uses `region.id.seed`. | `clock.rs`, `Valley::clock`, `Simulation::clock` |
-| Resident decisions | `Routine::decide` is the only place a goal is chosen. It runs once per simulation second and reads needs, supplies, traits, memories, bonds and the clock. Both `Game` (the potter) and `Simulation` (every resident) call it. | `routine.rs` |
-| Resident identity | `Simulation` copies each `elnath_core::Resident` from the bundle and never edits it. `Simulation::restore` rejects a checkpoint whose profile, home or workplace differs from the bundle. | `simulation.rs` |
+| Resident decisions | `Routine::decide` is the only place a goal is chosen. It runs once per simulation second (every 60th region tick) and reads needs, supplies, traits, memories, bonds and the clock. Both `Game` (the potter) and `Simulation` (every resident) call it. | `routine.rs` |
+| Resident identity | `Simulation` copies each `elnath_core::Resident` from the bundle and never edits it. `Simulation::new` rejects a plaza centre or lot base outside the terrain before any offset is added to it. `Simulation::restore` rejects a checkpoint whose profile, home or workplace differs from the bundle. | `simulation.rs` |
 | ECS state | `Game` wraps a `bevy_app::App`. Resources `Map`, `Valley` and `Travel` hold flooded-road state. `Simulation` is a plain struct with no ECS world. | `lib.rs`, `simulation.rs` |
 | Saves | `Journal` is the only type that touches the flooded-road save file. It appends one row per command, replays on open and compares a digest per row. Limits: 2048 commands, 512 KiB, one process per file. The clock and the potter's routine are derived on replay and are not in the file. | `journal.rs` |
-| Region checkpoints | `Simulation::save` returns bytes; the caller stores them. `Simulation::restore` checks the digest, schema 2, the region hash, the clock against `WorldClock::at`, and every bond and memory against the population. It is not behind `Journal`. | `simulation.rs` |
+| Region checkpoints | `Simulation::save` returns bytes; the caller stores them. `Simulation::restore` checks the digest, schema 3, the region hash, the clock against `WorldClock::at`, every bond and memory against the population, every need against `NEED_CAP`, and every body against the terrain: inside the walls, within terminal speed, and resting on the surface with no vertical speed if it claims to be grounded. Schema 2 (30 Hz ticks) and older are rejected. It is not behind `Journal`. | `simulation.rs` |
 | Content | `content/valley.json` is compiled into the sim and validated by `ValleyMap::parse` at `Game::new`. | `lib.rs`, `crates/elnath_core/src/lib.rs` |
 | Generation | `generate(RegionId)` is the only entry that builds a bundle. Output is a `WorldBundle` carrying its own digest. Same ID gives the same bundle. | `crates/elnath_worldgen/src/lib.rs` |
 | Client | The client calls `generate` once at startup and only reads the result. Resident motion in the client (`visit`) is presentation and is not the simulation. | `crates/elnath_client/src/main.rs` |
@@ -48,22 +49,28 @@ elnath_sim    → elnath_core
 
 | Constant | Value | Where |
 |---|---|---|
-| Day length | 240 s, 7200 ticks | `DAY_SECONDS` |
+| Region tick rate | 60 Hz | `TICKS_PER_SECOND` |
+| Flooded-road tick rate | 30 Hz | `EXPEDITION_TICKS_PER_SECOND` |
+| Day length | 240 s, 14,400 region ticks | `DAY_SECONDS` |
 | Weather period | 30 s, severity moves at most one step | `WEATHER_PERIOD_SECONDS` |
-| Need cap | 12 per goal | `NEED_CAP` |
+| Need cap | 12 per goal, checked on restore | `NEED_CAP` |
 | Activity length | 5 s at the destination | `ACTIVITY_SECONDS` |
 | Friendship | 10 s together at the plaza | `FRIEND_SECONDS` |
 | Bonds per resident | 16 | `MAX_BONDS` |
 | Memories per resident | newest 32 | `MAX_EPISODES` |
-| Checkpoint schema | 2 | `CHECKPOINT_SCHEMA` |
+| Walking speed | 2,250 mm/s, strides of 37 or 38 mm per tick | `WALK_MM_PER_SECOND`, `stride_mm` |
+| Grounded tolerance on restore | 150 mm from the surface | `SUPPORT_TOLERANCE_MM` |
+| Checkpoint schema | 3 | `CHECKPOINT_SCHEMA` |
 
 Reference decision: the scoring is a hand-written utility table over five goals. This follows the NPC row of the `OSS_LANDSCAPE.md` adoption matrix (individual state, sparse relationships, event memories, utility decisions). GOAP, behaviour trees and model-driven decisions stay deferred. No dependency was added. Neighborly was not read for this change.
 
 Known defect fixed in this change: `Terrain::walk` rounded the capsule centre to the nearest millimetre. A centre rounded down sat inside the character controller's skin and every later sweep returned zero motion, so a walker on flat ground stopped for good. Height now rounds up. `walkers_cross_flat_ground_without_sticking` covers it.
 
+Known defect fixed in the review follow-up: a player response that ran out during a storm was counted as one more second of an outdoor visit before the storm rule applied. `Routine::decide` now ends the response first. `a_response_that_ends_in_a_storm_earns_no_credit_and_sends_the_resident_in` covers it.
+
 ## Open-source integration decisions
 
-Versions are the exact `=` pins in the crate manifests. Licences are the `license` field of each crate's manifest in the local cargo registry, read on 2026-12-17 JST. `SPEC.md` allows MIT, Apache-2.0, BSD, Zlib and PostgreSQL licences only.
+Versions are the exact `=` pins in the crate manifests. Licences are the `license` field of each crate's manifest in the local cargo registry, read on 2026-12-17 JST. `SPEC.md` allows MIT, Apache-2.0, BSD, Zlib and PostgreSQL licences for direct dependencies, and also BSL-1.0 (Boost), ISC, MIT-0 and Unicode-3.0 for transitive ones.
 
 | Crate | Pin | Declared licence | Used by | Decision |
 |---|---|---|---|---|
@@ -98,9 +105,8 @@ Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/
 
 | Issue | Evidence | Owner action needed |
 |---|---|---|
-| Licences outside the SPEC list | `README.md` names Unicode-3.0, ISC and Boost Software License 1.0 in the lockfile. Not re-audited here. | Decide before distributing the client. |
-| No full licence audit | Only the direct dependencies above were read. The other lockfile packages were not checked. | Add a licence gate (for example `cargo-deny`) if wanted. |
-| Advisories in `Cargo.lock` | OSV query made for the previous revision of this file (633 registry packages), not repeated in this change; `heapless 0.8.0`, `paste 1.0.15` and `ttf-parser 0.25.1` are still in the lockfile: `heapless 0.8.0` (RUSTSEC-2026-0574 to -0582, unsound, fixed in 0.9.4, reached from `elnath_sim` through `rapier3d 0.36.1` → `parry3d 0.31.1` → `rstar 0.13.1`); `paste 1.0.15` (RUSTSEC-2024-0436, unmaintained, through `bevy_vrm1`); `ttf-parser 0.25.1` (RUSTSEC-2026-0192, unmaintained). | The CI OSV job has no ignore list, so it is expected to fail until these are upgraded or an `osv-scanner.toml` with reviewed exceptions is added. |
+| No licence gate | `cargo metadata --locked` on 2026-12-17 JST: 626 registry packages, each with a `license` field. 30 have no MIT, Apache-2.0, BSD or Zlib option: Unicode-3.0 22, ISC 3, MIT-0 3, BSL-1.0 2. `SPEC.md` allows those four for transitive dependencies. Two packages list LGPL-2.1-or-later as one choice beside MIT OR Apache-2.0. Licence files and notices were not read. Nothing in CI repeats this. | Add a licence gate (for example `cargo-deny`) if wanted. |
+| Advisories in `Cargo.lock` | OSV query on 2026-12-17 JST for all 626 registry packages returned 11 advisories on 3 transitive packages: `heapless 0.8.0` (RUSTSEC-2026-0574 to -0582, unsound, fixed in 0.9.4, reached from `elnath_sim` through `rapier3d 0.36.1` → `parry3d 0.31.1` → `rstar 0.13.1`, which requires heapless 0.8); `paste 1.0.15` (RUSTSEC-2024-0436, unmaintained, through `bevy_vrm1`); `ttf-parser 0.25.1` (RUSTSEC-2026-0192, unmaintained, through `winit` → `sctk-adwaita`). `.osv-scanner.toml` ignores these 11 IDs until 2027-03-01. Whether `rstar` reaches the affected heapless APIs was not audited. | Recheck upstream before 2027-03-01. Upgrade and delete each entry when a fixed release exists. |
 | Minimum toolchain untested | `rust-version` is 1.97.1. Local runs and CI use 1.100.1. | Add a 1.97.1 job if the minimum matters. |
 | Client outside CI | CI builds and tests the three headless crates only. Nothing checks the client on a runner. Local Windows checks include a hidden Vulkan capture. | Add a client check job if wanted (needs Linux system packages for windowing and audio). |
 
@@ -112,9 +118,9 @@ Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/
 |---|---|
 | `rust` | `cargo fmt --all -- --check`; `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen --all-targets -- -D warnings`; `cargo test --locked` on the same three crates |
 | `architecture-map` | `python3 -I -B tools/generate_architecture_map.py --check`; `python3 -I -B tools/test_architecture_map.py` |
-| `osv` | `google/osv-scanner-action` v2.8.0 on `Cargo.lock` |
+| `osv` | `google/osv-scanner-action` v2.8.0 on `Cargo.lock` with `--config=.osv-scanner.toml` |
 
-Actions are pinned to commit SHAs. The workflow token is read-only. The workflow has not run on GitHub yet.
+Actions are pinned to commit SHAs. The workflow token is read-only. `.osv-scanner.toml` has not been run through `osv-scanner` locally; the scanner is not installed on the development host.
 
 ## Architecture map
 

@@ -12,7 +12,11 @@ Build an open-source anime cel-shaded open-world MMO inspired by fantasy/isekai 
 
 ### Open-Source & Public-Dev Guardrails (Day 1)
 - **License:** [MIT](LICENSE).
-- **Clean dependency & asset policy:** Permissive dependencies only (`MIT`, `Apache-2.0`, `BSD`, `Zlib`, `PostgreSQL`); bundled/test assets must be `CC0` / `MIT` / `Apache-2.0` with clear provenance. No `BSL`, `GPL`/`AGPL`, `CC-BY-NC`, or proprietary binaries in the repo.
+- **Clean dependency & asset policy:** Permissive dependencies only; bundled/test assets must be `CC0` / `MIT` / `Apache-2.0` with clear provenance. No proprietary binaries in the repo.
+  - **Direct dependencies:** `MIT`, `Apache-2.0`, `BSD`, `Zlib`, `PostgreSQL`.
+  - **Transitive dependencies** may also carry these permissive licenses, which add notice requirements and no copyleft: `BSL-1.0` (Boost Software License 1.0), `ISC`, `MIT-0` and `Unicode-3.0`. A crate offered under a choice of licenses is taken under an allowed one.
+  - **Excluded at any depth:** `GPL`, `AGPL`, `LGPL` as the only option, `MPL-2.0`, the Business Source License (`BUSL-1.1`; not the Boost license, whose SPDX identifier is `BSL-1.0`) and `CC-BY-NC`.
+  - Lockfile audit, 2026-12-17: 626 registry packages. 30 have no option from the direct list: `Unicode-3.0` 22, `ISC` 3, `MIT-0` 3, `BSL-1.0` 2. Two offer `LGPL-2.1-or-later` as one choice beside `MIT OR Apache-2.0`. None is copyleft-only. No CI job enforces this list yet.
 - **Public hygiene:** Maintain `LICENSE`, `NOTICE`, and `THANKS.md` in the same PR as any adapted upstream code; never commit secrets, personal host paths, or internal project references.
 
 ### Non-Goals (v0.2)

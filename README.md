@@ -69,7 +69,7 @@ The smoke command uses a hidden window and needs a graphics device and a desktop
 | `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
 | `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
 
-**Desktop license review is open.** The lockfile includes Unicode-3.0, ISC and Boost Software License 1.0 dependencies outside the licenses listed in [SPEC.md](SPEC.md). Resolve these before distributing the client.
+**Licenses.** The lockfile includes transitive Unicode-3.0, ISC, MIT-0 and Boost Software License 1.0 dependencies. [SPEC.md](SPEC.md) allows these four for transitive dependencies. No CI job checks licenses yet, so repeat the audit before distributing the client.
 
 ## Saves and checks
 

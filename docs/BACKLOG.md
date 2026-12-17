@@ -1,6 +1,6 @@
 # Elnath Backlog & Reference Tracker
 
-Owned and prioritized in this repository, using Orbis (`proj-anime-mmo`) as the main entry point of work and engineering discipline. All external references follow [SPEC.md](../SPEC.md) license boundaries (permissive `MIT` / `Apache-2.0` / `CC0` for shipped code and assets; copyleft or non-commercial projects are study/R&D-only).
+Owned and prioritized in this repository. All external references follow [SPEC.md](../SPEC.md) license boundaries (permissive `MIT` / `Apache-2.0` / `CC0` for shipped code and assets; copyleft or non-commercial projects are study/R&D-only).
 
 ## Core Pillars
 1. **Continuously Growing Procedural 3D World:** Everything—terrain, biomes, settlements, structures, foliage, wildlife, and routes—is procedurally generated in a continuous 3D anime cel-shaded world (`Bevy` / `wgpu`). **Art Direction Target:** *Zenless Zone Zero* first, followed by other HoYoverse titles (*Genshin Impact*, *Honkai: Star Rail*) — crisp cel shadow cutoffs, SDF face shadows, angel-ring hair speculars, punchy colored rim lights, distance-scaled silhouette outlines, expressive animation/secondary motion, and bold graphic HUD styling.

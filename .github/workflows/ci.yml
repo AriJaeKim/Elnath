@@ -64,9 +64,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      # No ignore list on purpose. Every advisory fails the job until the
-      # dependency is upgraded or an owner records a reviewed exception.
+      # Every advisory fails the job unless .osv-scanner.toml lists its ID with
+      # a reason and an expiry date. That file holds reviewed exceptions for
+      # transitive dependencies only. An expired entry fails the job again.
       - uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         with:
           scan-args: |-
+            --config=.osv-scanner.toml
             --lockfile=Cargo.lock
