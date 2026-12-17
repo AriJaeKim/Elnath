@@ -1,5 +1,6 @@
 //! The flooded road, one command per turn on its recorded 30 Hz tick, and
 //! the continuous region simulation on the authoritative 60 Hz tick.
+mod atlas;
 mod clock;
 mod craft;
 mod events;
@@ -9,6 +10,9 @@ mod routine;
 mod simulation;
 mod social;
 mod terrain;
+pub use atlas::{
+    ATLAS_SCHEMA, Atlas, BORDER_REACH_MM, Crossing, DORMANT_LOADED_MAX, RegionCoord, RegionStatus,
+};
 pub use clock::{DAY_SECONDS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
 pub use craft::{Crafter, Task};
 pub use events::{
