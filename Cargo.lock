@@ -3329,6 +3329,8 @@ dependencies = [
  "elnath_sim",
  "elnath_worldgen",
  "image",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

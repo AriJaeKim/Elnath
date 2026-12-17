@@ -60,6 +60,7 @@ elnath_net    → elnath_core
 | Atlas files | `load_atlas` restores with the same generator or creates a world for a missing path. `enable_saves` writes a synced sibling file then renames it on startup, every 300 simulation ticks and on exit. One writer per path. Server seats retain actor state by index, with peer ownership assigned anew after restart. Replay uses the initial atlas and the session's applied frames. | `crates/elnath_net/src/persistence.rs`, `bin/elnath_server.rs`, `crates/elnath_client/src/main.rs` |
 | Avatar appearance | `CharacterProfile` v1 holds body weights, sRGB tints, layers and spring multipliers. The client owns edits in `Studio`. The K panel takes U for row navigation while open, so no dose is consumed. `setup` and `sync_avatars` use `DressingRoom::dress`. After VRM initialization, `fitting::fit` reads the local player profile or derives a resident profile from the home lot. Only visual roots scale. No appearance data enters region generation, journals, save schemas or network messages. | `crates/elnath_core/src/character.rs`, `crates/elnath_client/src/customizer.rs`, `avatar.rs`, `fitting.rs` |
 | Wardrobe and motion | Reuse the MIT traveler generator, Silk and pinned VRM importer. Silk deforms the base and outlines together. Local rigs use named morphs and separate MToon instances. Springs scale from authored values and drag caps at 1. The optional external player layer has its own skeleton. The overlay path is skipped by Serde and rejected in JSON. No tissue solver, automatic garment fitting or fallback mesh customization. | [Rig conventions](../assets/avatars/README.md#local-vrm-conventions), `silk.wesl`, `tools/generate_traveler.py` |
+| Hidden visual QA | `--qa-suite DIR` uses Vulkan and the solo journal. `smoke::gather` supplies two holds, `qa::stage_shot` advances by one fixed step per frame after avatar loading and freezes time at tick 180. It sets the camera after `follow` and rotates the sun. `scenery::lighting` uses the preset on a copy of the clock. The journal, saves and network protocol have no capture state. | `crates/elnath_client/src/qa.rs`, `smoke.rs`, `scenery.rs` |
 | Connected desktop | `online::join` waits for a seat, region ID, tick and pose before setup. `receive` updates a snapshot. `send` submits the same control intents to Lightyear. `sync_avatars` tracks the owner by slot and spawns or removes other VRMs by replicated identity. Only the server steps and journals the zone. | `crates/elnath_client/src/online.rs`, `crates/elnath_net/src/bin/elnath_server.rs` |
 | Solo client | Startup creates or restores an atlas. `RegionJournal::sim` reads the region of actor 0. `sample` buffers input, `advance` submits one accepted intent per fixed tick and `interpolate` displays the resulting poses. Rejected actions become idle ticks. `workshop` uses wall distance and the R selection to choose a recipe, and `newest_craft` skips raw items. The simulation validates both. | `crates/elnath_client/src/main.rs`, `live.rs` |
 | Terminal | `elnath` reads stdin and writes stdout. It holds no rules beyond confirmation prompts and fixed NPC lines. | `crates/elnath_sim/src/main.rs` |
@@ -152,8 +153,8 @@ Other direct dependencies:
 | `noise` | 0.9.0 | Apache-2.0/MIT | `elnath_worldgen` | Base terrain noise |
 | `image` | 0.25.10 | MIT OR Apache-2.0 | `elnath_client` | Embedded paint and HUD PNGs, mip generation and smoke capture verification |
 | `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `elnath_core` | `digest` |
-| `serde` | 1.0.230 | MIT OR Apache-2.0 | core, sim | Wire and save formats |
-| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, worldgen | Wire and save formats |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | core, sim, client | Wire and save formats, QA report |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, worldgen, client | Wire and save formats, QA report |
 
 Named in `SPEC.md`, not in any manifest: PostgreSQL, an audio crate.
 
@@ -215,6 +216,12 @@ The [paint generator](../tools/generate_textures.py) seeds its brushes on each r
 `load` adds at most 0.65 m/s to the world-space external velocity used by `bevy_vrm1` for each joint. `restore` returns the authored gravity after the solve. The plugin retains joint limits, drag and collider handling. Only the bundled rotation-only rig gets `breathe` on the rest chest scale. Its scarf and ponytail use the existing spring chains. The jacket remains skinned. Contact deformation, penetration measurements and a separate cloth solver remain open. The hidden capture checks chest scales and material bindings. Replay, impulse, packet spacing and recovery have separate client tests.
 
 Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/0.5.0/bevy_human/) targets Bevy 0.20, but its default IPS feature links MPL-2.0. Disabling it still leaves external packs and a separate animation library for rigged recipes. No packs were imported or compiled.
+
+### Hidden capture evidence
+
+The Argus visual pass reuses Bevy screenshot readback, `image` and the workspace JSON pins. Susuki and unity-mcp remain design references. `smoke::save` waits for each verified 1280x720 PNG before changing shots. It samples every fourth pixel per axis in the central half, requiring at least 32 quantized colors, mean luma above 1 on a 0 to 255 scale and variance above 1. `qa_report.json` schema 1 records the actual world weather under `world_clock.weather` separately from each shot's lighting. Scene counts cover all loaded rigs, Silk mesh bindings and GPU blades at the first plaza view. Local overrides use their own materials.
+
+`hidden_suite_matches_solo_replay` checks the bundled avatar, 12 distinct decoded frames and an independent CPU digest. It needs a Vulkan desktop and runs separately from the CPU gates. Pixel checks cannot establish framing, motion quality or shader fidelity.
 
 ## Open issues
 

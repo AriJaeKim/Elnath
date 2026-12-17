@@ -19,6 +19,12 @@ Stage names used here: **Stage 2** is generated regions (terrain, water, settlem
 
 Integrated desktop and zone, Windows 11, 2026-12-18 JST. The Rust suite covers both front ends, the two-client Lightyear session, loopback UDP, nine Atlas integration tests and server file checkpoints.
 
+**M1 visual QA, 2026-12-18 JST.** Windows 11 hidden Vulkan runs of `elnath_client --qa-suite DIR` at 1280x720 returned the same seed 42 digest at tick 180. Each report listed 12 distinct PNGs. Independent decoding confirmed the sampled means and variances. The final two default runs on the same RTX 2080 Ti produced identical PNG and report hashes. Report SHA-256 `db6ecd94c88b3625b3a865b93be7bcd81d742202f7d89c419e37d3237f2bab1d`. The independent CPU replay matched `4d9f3c0e10b8c39628f9603d4820d23cbdbe18b65f743ad7315168a40ab3fdb6`. The bundled fixture showed 17 gaze rigs, 34 spring roots, 17 active animation players and 17 face, 34 hair, 17 eye and 153 outline mesh bindings. These checks cover the public fixture. Human motion review and display-free operation remain open.
+
+### Stage 9A
+
+Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the commit that adds this text.
+
 | Command | Result |
 |---|---|
 | `cargo fmt --check` | Passed |
@@ -123,6 +129,7 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Customize the traveler with K or load a v1 JSON profile | `customizer::load`, `customizer::edit`, `fitting::fit`, `silk.wesl` | `validates_on_decode_and_edit`, `customization_does_not_change_journal_or_replay`, hidden Vulkan profile capture | **Live & Wired**. Session-only presets, palettes, body, spring controls and jacket, scarf and headgear toggles. The original rig has hair and ribbon springs. |
 | Stable resident looks | `stream` and `sync_avatars` spawn through `DressingRoom::dress`. `CharacterProfile::for_home` seeds `fitting::fit` | `resident_looks_survive_respawn_and_ignore_player_edits`, `seed_varies_profiles_and_json_never_carries_local_assets`, hidden Vulkan smoke checks fitted VRM count and scale | **Live & Wired** in solo. No player customization is replicated. |
 | External rig support | `--avatar`, `--overlay`, `Model::spawn`, `fitting::fit` | `overlay_must_be_outside_git`, `fitting_is_per_instance_and_uses_authored_spring_values` | **Live & Wired** for local loading and named layers. Synthetic ECS tests cover morphs and material isolation. A second rig and human fit review remain open. |
+| Visual QA with `elnath_client --qa-suite DIR` | `smoke::gather`, `qa::stage_shot`, `scenery::lighting`, `smoke::capture`, `smoke::save` | Hidden GPU runs, `qa_requires_one_solo_output`, `report_requires_complete_matrix_and_preserves_world_clock`, `hidden_suite_matches_solo_replay` | **Live & Wired**. Four views under Dawn/Breeze, Midday/Clear and Dusk/Rain. JSON includes the actual clock and separate visual presets. Solo only. |
 | Hidden smoke capture: `elnath_client --smoke DIR` | `smoke::Smoke` | Unit test `blank_frame_with_hud_fails`, verified Vulkan PNG readback | **Live & Wired** |
 
 ## Mechanics regressions

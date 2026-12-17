@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 struct Model {
+    file: PathBuf,
     path: AssetPath<'static>,
     clip: Option<AssetPath<'static>>,
 }
@@ -28,6 +29,7 @@ impl Model {
             .is_file()
             .then(|| AssetPath::from(file.with_extension("vrma")).with_source(source));
         Some(Self {
+            file: path.to_owned(),
             path: AssetPath::from(file).with_source(source),
             clip,
         })
@@ -73,6 +75,15 @@ pub fn register(app: &mut App, custom: Option<&Path>, overlay: Option<&Path>) {
 
 #[derive(Component)]
 pub struct Waiting;
+
+impl Wardrobe {
+    pub fn player_path(&self) -> Option<&Path> {
+        self.traveler
+            .as_ref()
+            .or(self.public.as_ref())
+            .map(|model| model.file.as_path())
+    }
+}
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct DressingRoom<'w> {

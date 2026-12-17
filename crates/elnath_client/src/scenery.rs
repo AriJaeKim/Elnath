@@ -333,6 +333,7 @@ fn palette(clock: WorldClock) -> (Vec3, Vec3, f32) {
 }
 
 pub fn lighting(
+    suite: Option<Res<crate::qa::Suite>>,
     journal: Option<Res<crate::RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
     mut light: Single<&mut DirectionalLight>,
@@ -340,9 +341,12 @@ pub fn lighting(
     mut ambient: ResMut<GlobalAmbientLight>,
     mut previous: Local<Option<(TimeOfDay, Weather)>>,
 ) {
-    let clock = snapshot
+    let mut clock = snapshot
         .as_ref()
         .map_or_else(|| journal.unwrap().sim().clock(), |s| s.clock());
+    if let Some(suite) = suite {
+        (clock.time, clock.weather) = suite.lighting();
+    }
     let phase = (clock.time, clock.weather);
     if *previous == Some(phase) && !light.is_added() {
         return;
