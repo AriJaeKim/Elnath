@@ -483,6 +483,42 @@ impl Simulation {
         Ok(sim)
     }
 
+    /// Whether `step` would accept this intent from this actor slot at the
+    /// current tick. `step` applies the same rule to every slot, so a caller
+    /// with several independent submitters can drop one bad intent instead of
+    /// losing the frame.
+    pub fn check(&self, slot: usize, intent: RegionIntent) -> Result<(), &'static str> {
+        use RegionIntent::*;
+        let (Some(actor), Some(crafter)) =
+            (self.state.actors.get(slot), self.state.crafters.get(slot))
+        else {
+            return Err("Unknown actor");
+        };
+        match intent {
+            Move(delta) => validate_move(delta, MM_PER_TICK)?,
+            Help(id) | Greet(id) => self.reach(actor, id)?,
+            Gather if crafter.inventory().is_full() => return Err("Inventory full"),
+            Gather => {}
+            Craft(kind) => {
+                let recipe = kind.recipe().ok_or("Not a craftable item")?;
+                let obstacles = &self.terrain.obstacles;
+                if !obstacles.near(recipe.station, actor.position, STATION_REACH_MM) {
+                    return Err("No workshop for that within reach");
+                }
+                if !crafter.inventory().can_craft(kind) {
+                    return Err("Missing materials");
+                }
+            }
+            Gift(id, slot) => {
+                self.reach(actor, id)?;
+                if slot >= crafter.inventory().items().len() {
+                    return Err("No item in that slot");
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// One 60 Hz frame. Missing trailing slots idle. Validate the entire input
     /// against pre-tick positions before mutating anything, including memories.
     pub fn step(&mut self, inputs: &[RegionIntent]) -> Result<(), &'static str> {
@@ -495,30 +531,8 @@ impl Simulation {
         if inputs.len() > self.state.actors.len() {
             return Err("Unknown actor");
         }
-        for (i, input) in inputs.iter().enumerate() {
-            let (actor, crafter) = (&self.state.actors[i], &self.state.crafters[i]);
-            match *input {
-                Move(delta) => validate_move(delta, MM_PER_TICK)?,
-                Help(id) | Greet(id) => self.reach(actor, id)?,
-                Gather if crafter.inventory().is_full() => return Err("Inventory full"),
-                Gather => {}
-                Craft(kind) => {
-                    let recipe = kind.recipe().ok_or("Not a craftable item")?;
-                    let obstacles = &self.terrain.obstacles;
-                    if !obstacles.near(recipe.station, actor.position, STATION_REACH_MM) {
-                        return Err("No workshop for that within reach");
-                    }
-                    if !crafter.inventory().can_craft(kind) {
-                        return Err("Missing materials");
-                    }
-                }
-                Gift(id, slot) => {
-                    self.reach(actor, id)?;
-                    if slot >= crafter.inventory().items().len() {
-                        return Err("No item in that slot");
-                    }
-                }
-            }
+        for (slot, input) in inputs.iter().enumerate() {
+            self.check(slot, *input)?;
         }
         let grounds: Vec<(usize, ItemKind)> = inputs
             .iter()

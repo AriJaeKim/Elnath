@@ -9,6 +9,8 @@
 #
 # Reviewed 2026-12-17 against https://api.osv.dev for all 626 registry packages
 # in Cargo.lock. These 11 advisories on 3 packages were the only results.
+# The 221 packages added with elnath_net were queried the same day and returned
+# one more advisory, on chrono.
 
 # heapless 0.8.0: unsound APIs, fixed in 0.9.4.
 # Path: elnath_sim -> bevy_rapier3d 0.37.0 -> rapier3d 0.36.1 -> parry3d 0.31.1
@@ -77,3 +79,11 @@ reason = "paste 1.0.15 is unmaintained. No vulnerability is reported and no fixe
 id = "RUSTSEC-2026-0192"
 ignoreUntil = 2027-03-01T00:00:00Z
 reason = "ttf-parser 0.25.1 is unmaintained. No vulnerability is reported and no fixed version exists. Transitive through winit 0.30.13 -> sctk-adwaita -> ab_glyph in the desktop client only."
+
+# chrono 0.4.46: unmaintained, all versions affected, no known vulnerability.
+# Path: elnath_net -> lightyear 0.31.0 -> lightyear_core 0.31.0 -> chrono.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "chrono 0.4.46 is unmaintained. No vulnerability is reported and no fixed version exists. Transitive through lightyear_core 0.31.0, which requires it. Elnath does not call chrono itself."

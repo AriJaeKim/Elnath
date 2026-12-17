@@ -10,6 +10,7 @@ Call paths and line numbers are in `docs/ARCHITECTURE_MAP.md`. Feature status is
 | `elnath_core` | library | Wire types (`Command`, `Intent`, `Outcome`, `Actor`), `digest` (BLAKE3 over canonical JSON), `ValleyMap` and its validation, the region schema (`Region`, `Settlement`, `Building`, `Resident`, `Npc`), `WorldBundle`, and items, recipes, maker history, inventories and skills (`craft.rs`: `Item`, `ItemKind`, `CraftedProvenance`, `Inventory`, `Skills`) | Bevy, physics, file or network I/O, generation |
 | `elnath_sim` | library and binary `elnath` | Expedition rules (`Game`, `Valley`, `Player`), the fixed-tick schedule, the save journal, the terminal front end, the world clock and weather (`clock.rs`), resident decisions, bonds and memories (`routine.rs`), directed standing and hearsay (`social.rs`), settlement events (`events.rs`), the continuous region simulation and its checkpoints (`simulation.rs`), capsule movement on terrain and against buildings (`terrain.rs`), building footprints, standing places and routing (`obstacle.rs`), each actor's inventory, skills and task in progress (`craft.rs`) | Rendering, windowing, terrain generation |
 | `elnath_worldgen` | library and binary `elnath_worldgen` | Region generation: heights, erosion, water, biome weights, scatter, settlement grading, lots, roads, plaza and seeded residents | Game rules, rendering, save files |
+| `elnath_net` | library | One authoritative zone: the Lightyear protocol (`Who`, `Pose`, `ZoneStamp`, `Submit`, `OwnerState`), the headless server app that steps one `Simulation` (`server.rs`), seats, area-of-interest cells, the applied-frame journal and its replay, and the headless client app (`client.rs`) | Game rules, a second simulation on the client, rendering, windows, device input, save files |
 | `elnath_client` | binary | Desktop client: window, terrain mesh, scenery, avatars, HUD, walking and camera input, smoke capture | Game rules, generation logic, save files |
 
 Dependency direction, from the crate manifests:
@@ -20,11 +21,13 @@ elnath_client → elnath_core
 elnath_client → elnath_sim (Simulation, RegionIntent, Task, WorldClock)
 elnath_sim    → elnath_core
 elnath_sim    → elnath_worldgen (dev-dependency, tests only)
+elnath_net    → elnath_sim (Simulation, RegionIntent, Task)
+elnath_net    → elnath_core
 ```
 
 `elnath_sim` does not depend on `elnath_worldgen` in a normal build, and `elnath_worldgen` never depends on `elnath_sim`. The dev-dependency exists for `crates/elnath_sim/tests/worldgen_sim.rs`, which feeds a generated bundle to `Simulation`. The client steps one generated region through an in-memory `RegionJournal`. Terminal saves remain separate.
 
-`Cargo.toml` `default-members` are the three headless crates. A bare `cargo build` or `cargo test` skips `elnath_client`.
+`Cargo.toml` `default-members` are `elnath_core`, `elnath_sim` and `elnath_worldgen`. A bare `cargo build` or `cargo test` skips `elnath_client` and `elnath_net`. `elnath_net` is headless and runs in CI by name. Nothing depends on it yet.
 
 ## Implementation boundaries
 
@@ -41,6 +44,7 @@ elnath_sim    → elnath_worldgen (dev-dependency, tests only)
 | Resident identity | `Simulation` copies each `elnath_core::Resident` from the bundle and never edits it. `Simulation::new` rejects a plaza centre or lot base outside the terrain before any offset is added to it. `Simulation::restore` rejects a checkpoint whose profile, home or workplace differs from the bundle. | `simulation.rs` |
 | Buildings | `Terrain::new` is the only place building colliders are made: one static cuboid per `Building`, from 1 m below `base` to `base` + `size_mm` height. `Obstacles` holds the same footprints in integer millimetres. Standing places come from `Obstacles::clear_of` and routes from `Obstacles::waypoint`, so residents never aim inside a wall. The downward ground probe ignores a building unless the body overhangs its footprint. `Simulation::new` rejects a lot outside the terrain or a building wider than the terrain. | `terrain.rs`, `obstacle.rs`, `simulation.rs` |
 | Items and skills | `elnath_core` owns the data and its rules: recipes, quality from level, inventory capacity, validity of maker history. `Simulation::step` is the only place they change: `Gather`, `Craft` and `Gift` are validated with the rest of the frame before anything mutates, then `Crafter::work` advances one task per actor. A gift moves the item into `Routine::receive`, which is the only writer of gift memories and trust. `maker_id` is an actor slot, so it means the same player only while slots do. | `crates/elnath_core/src/craft.rs`, `crates/elnath_sim/src/craft.rs`, `simulation.rs`, `routine.rs` |
+| Zone authority | `ZoneServer` owns the only `Simulation` in a zone. `ZoneServer::step` is its only caller of `Simulation::step`, once per 60 Hz fixed tick, with one intent per seat. Clients hold no simulation: they send `Submit { seq, intent, ticks }` and read replicated components. Each slot is checked alone with `Simulation::check` first, so one client's refused intent idles that slot and cannot fail the frame for the others. Every applied frame is appended to `Frames` (run-length encoded) and `replay` rebuilds the same digest from it. Lightyear ticks, link state and real time never enter the simulation. | `crates/elnath_net/src/server.rs`, `client.rs`, `lib.rs` |
 | ECS state | `Game` wraps a `bevy_app::App`. Resources `Map`, `Valley` and `Travel` hold flooded-road state. `Simulation` is a plain struct with no ECS world. | `lib.rs`, `simulation.rs` |
 | Saves | `Journal` is the only type that touches the flooded-road save file. It appends one row per command, replays on open and compares a digest per row. Limits: 2048 commands, 512 KiB, one process per file. The clock and the potter's routine are derived on replay and are not in the file. | `journal.rs` |
 | Region checkpoints | `Simulation::save` returns bytes; the caller stores them. `Simulation::restore` checks the digest, schema 5, the region hash, the clock against `WorldClock::at`, every bond and memory against the population, every need against `NEED_CAP`, and every body against the terrain: inside the walls, within terminal speed, outside every building, and resting on the surface with no vertical speed if it claims to be grounded. It also checks one crafter per actor, every inventory and gift memory against the actor count and the tick, and task progress against the task. It checks trust, reputation and boundaries against their caps, hearsay against the population, the tick and `noteworthy`, and `LocalEvents` against the clock. Schema 4 (no standing, hearsay or events) and older are rejected with no migration. It is not behind `Journal`. | `simulation.rs` |
@@ -103,7 +107,11 @@ Versions are the exact `=` pins in the crate manifests. Licences are the `licens
 | Crate | Pin | Declared licence | Used by | Decision |
 |---|---|---|---|---|
 | `bevy` | 0.20.1 | MIT OR Apache-2.0 | `elnath_client` | Full engine in the client only: window, renderer, assets, schedules. |
-| `bevy_ecs`, `bevy_app` | 0.20.1 | MIT OR Apache-2.0 | `elnath_sim` | The sim takes only these two, `default-features = false` with `std`. It gets ECS storage and `FixedUpdate` without a renderer or window. |
+| `bevy_ecs`, `bevy_app` | 0.20.1 | MIT OR Apache-2.0 | `elnath_sim`, `elnath_net` | Both take only these, `default-features = false` with `std`. They get ECS storage and `FixedUpdate` without a renderer or window. |
+| `bevy_state` | 0.20.1 | MIT OR Apache-2.0 | `elnath_net` | Lightyear's plugins need `StatesPlugin`, which `DefaultPlugins` would otherwise supply. |
+| `bevy_time` | 0.20.1 | MIT OR Apache-2.0 | `elnath_net` tests | `TimeUpdateStrategy::ManualDuration` advances each app one tick per update, so the tests do not read the wall clock. |
+| `lightyear` | 0.31.0 | MIT OR Apache-2.0 | `elnath_net` | Adopted for M2. Features `std`, `client`, `server`, `replication`, `udp`, `netcode`, `crossbeam` only. Used for the netcode handshake and encryption, UDP and in-process links, reliable ordered messages, component replication and room-based visibility. Prediction, interpolation, input and web transport features are off. See the trial result below. |
+| `bevy_replicon` | 0.45.11 | MIT OR Apache-2.0 | `elnath_net` | Lightyear 0.31.0's replication backend (`lightyear_replication` and `lightyear_messages` depend on it). Pinned directly so the lockfile cannot move it. `elnath_net` calls no Replicon API itself. |
 | `bevy_rapier3d` | 0.37.0 | Apache-2.0 | `elnath_sim` | `default-features = false`, features `dim3` and `enhanced-determinism`. Two uses: `Collider::ball` bounds the flooded-road `move`, and `KinematicCharacterController::move_shape` sweeps capsules against a heightfield, four region walls and one cuboid per building in `Terrain::walk`. No Rapier plugin or physics step runs. |
 | `symbios-ground` | 0.4.2 | MIT | `elnath_worldgen` | `HeightMap`, `ThermalErosion` and `SplatMapper` produce eroded heights and biome weights (`crates/elnath_worldgen/src/terrain.rs`, `lib.rs`). |
 | `symbios-shape` | 0.5.0 | MIT | `elnath_worldgen` | Shape grammar `Interpreter` derives each building's volumes (`grammar` in `settlement.rs`). |
@@ -122,7 +130,22 @@ Other direct dependencies:
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | core, sim | Wire and save formats |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, worldgen | Wire and save formats |
 
-Named in `SPEC.md`, not in any manifest: `lightyear`, `bevy_replicon`, PostgreSQL, an audio crate.
+Named in `SPEC.md`, not in any manifest: PostgreSQL, an audio crate.
+
+### Lightyear trial result
+
+Checked on 2026-12-17 JST with `cargo tree --locked -p elnath_net -e normal,build` per target. `cargo-deny` is not installed, so licences are the declared `license` fields. Licence files were not read.
+
+| Question | Result |
+|---|---|
+| Bevy conflict | None. One `bevy_*` 0.20.1 family resolves for the whole workspace. |
+| Packages linked by `elnath_net` | 216 on x86_64 Linux, 217 on x86_64 Windows, 218 on aarch64 macOS. 86 more than `elnath_sim` alone on Linux. |
+| Copyleft in the linked set | None. No MPL, GPL, LGPL, AGPL, EPL or CDDL on any of the three targets. Across the three targets the 226 distinct packages declare: MIT and Apache-2.0 combinations 210, Zlib or a Zlib option 7, Unlicense OR MIT 2, BSD-2-Clause option 2, CC0-1.0 options 2 (`blake3`, `constant_time_eq`), BSD-3-Clause 1 (`subtle`), BSL-1.0 1 (`xxhash-rust`), (MIT OR Apache-2.0) AND Unicode-3.0 1. |
+| GPU or window crates in the linked set | None: no `wgpu`, `naga`, `winit`, `bevy_render`, `bevy_pbr`, `bevy_window`, `bevy_asset`, audio, X11 or Wayland crate. |
+| Copyleft in `Cargo.lock` only | `dyn-eq 0.1.4` is MPL-2.0. Cargo records it because Lightyear's optional `leafwing` input feature names `leafwing-input-manager`, which depends on it. `cargo tree --workspace --target all -e all -i dyn-eq` prints nothing: it is never downloaded for a build, compiled or linked. Enabling Lightyear's `leafwing` feature would link it and is not allowed under `SPEC.md`. |
+| Other lock-only entries | `Cargo.lock` grew from 627 to 848 registry packages. Most of the 221 are inactive optional or wasm-only Lightyear dependencies (web transport, prediction, Avian, Steam). |
+| Advisories on the 221 new packages | OSV query on 2026-12-17 JST: one, RUSTSEC-2026-0543, `chrono 0.4.46` is unmaintained, all versions affected, no vulnerability reported. `lightyear_core 0.31.0` requires chrono and `elnath_net` links it. `.osv-scanner.toml` ignores it until 2027-03-01. |
+| Fallback protocol | Not needed and not written. |
 
 ## Preview art
 
@@ -138,10 +161,11 @@ Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/
 
 | Issue | Evidence | Owner action needed |
 |---|---|---|
-| No licence gate | `cargo metadata --locked` on 2026-12-17 JST: 627 registry packages, each with a `license` field. 30 have no MIT, Apache-2.0, BSD or Zlib option: Unicode-3.0 22, ISC 3, MIT-0 3, BSL-1.0 2. `SPEC.md` allows those four for transitive dependencies. Two packages list LGPL-2.1-or-later as one choice beside MIT OR Apache-2.0. Licence files and notices were not read. Nothing in CI repeats this. | Add a licence gate (for example `cargo-deny`) if wanted. |
-| Advisories in `Cargo.lock` | OSV query on 2026-12-17 JST for all 626 registry packages returned 11 advisories on 3 transitive packages: `heapless 0.8.0` (RUSTSEC-2026-0574 to -0582, unsound, fixed in 0.9.4, reached from `elnath_sim` through `rapier3d 0.36.1` → `parry3d 0.31.1` → `rstar 0.13.1`, which requires heapless 0.8); `paste 1.0.15` (RUSTSEC-2024-0436, unmaintained, through `bevy_vrm1`); `ttf-parser 0.25.1` (RUSTSEC-2026-0192, unmaintained, through `winit` → `sctk-adwaita`). `.osv-scanner.toml` ignores these 11 IDs until 2027-03-01. Whether `rstar` reaches the affected heapless APIs was not audited. | Recheck upstream before 2027-03-01. Upgrade and delete each entry when a fixed release exists. |
+| No licence gate | `cargo metadata --locked` on 2026-12-17 JST: 848 registry packages, each with a `license` field. 34 have no MIT, Apache-2.0, BSD or Zlib option: Unicode-3.0 22, ISC 5, MIT-0 3, BSL-1.0 3, MPL-2.0 1. `SPEC.md` allows the first four for transitive dependencies. The MPL-2.0 package is `dyn-eq 0.1.4`, an inactive optional Lightyear dependency that no build links (see the Lightyear trial result). Two packages list LGPL-2.1-or-later as one choice beside MIT OR Apache-2.0. Licence files and notices were not read. Nothing in CI repeats this. | Add a licence gate (for example `cargo-deny`) if wanted. |
+| Advisories in `Cargo.lock` | OSV query on 2026-12-17 JST for the 626 registry packages before `elnath_net`, and a second query for the 221 it added, returned 12 advisories on 4 transitive packages: `chrono 0.4.46` (RUSTSEC-2026-0543, unmaintained, required by `lightyear_core 0.31.0`); `heapless 0.8.0` (RUSTSEC-2026-0574 to -0582, unsound, fixed in 0.9.4, reached from `elnath_sim` through `rapier3d 0.36.1` → `parry3d 0.31.1` → `rstar 0.13.1`, which requires heapless 0.8); `paste 1.0.15` (RUSTSEC-2024-0436, unmaintained, through `bevy_vrm1`); `ttf-parser 0.25.1` (RUSTSEC-2026-0192, unmaintained, through `winit` → `sctk-adwaita`). `.osv-scanner.toml` ignores these 12 IDs until 2027-03-01. Whether `rstar` reaches the affected heapless APIs was not audited. | Recheck upstream before 2027-03-01. Upgrade and delete each entry when a fixed release exists. |
 | Minimum toolchain untested | `rust-version` is 1.97.1. Local runs and CI use 1.100.1. | Add a 1.97.1 job if the minimum matters. |
-| Client outside CI | CI builds and tests the three headless crates only. Nothing checks the client on a runner. Local Windows checks include a hidden Vulkan capture. | Add a client check job if wanted (needs Linux system packages for windowing and audio). |
+| Connect tokens are for tests | `Authentication::Manual` lets a client mint its own token from the server's 32-byte key. Anyone with the key can claim any client id and its seat. | Issue tokens from a login service before any server leaves a developer machine. |
+| Client outside CI | CI builds and tests the four headless crates only. Nothing checks the client on a runner. Local Windows checks include a hidden Vulkan capture. | Add a client check job if wanted (needs Linux system packages for windowing and audio). |
 
 ## Gates
 
@@ -149,7 +173,7 @@ Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/
 
 | Job | Commands |
 |---|---|
-| `rust` | `cargo fmt --all -- --check`; `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen --all-targets -- -D warnings`; `cargo test --locked` on the same three crates |
+| `rust` | `cargo fmt --all -- --check`; `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings`; `cargo test --locked` on the same four crates |
 | `architecture-map` | `python3 -I -B tools/generate_architecture_map.py --check`; `python3 -I -B tools/test_architecture_map.py` |
 | `osv` | `google/osv-scanner-action` v2.8.0 on `Cargo.lock` with `--config=.osv-scanner.toml` |
 
