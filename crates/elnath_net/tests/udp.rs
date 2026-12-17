@@ -3,7 +3,7 @@ mod common;
 
 use bevy_app::{App, PostUpdate, PreUpdate};
 use bevy_ecs::prelude::*;
-use common::{HOME, KEY, hamlet, manual, token};
+use common::{HOME, KEY, SEATS, addr, hamlet, manual, token};
 use elnath_net::*;
 use elnath_sim::*;
 use lightyear::prelude::{ConnectionSystems, Link, LinkSystems};
@@ -63,11 +63,7 @@ fn a_client_joins_moves_and_converges_over_loopback_udp() {
         .port();
     let bundle = common::source(HOME).unwrap();
     let sim = hamlet(2);
-    let listen = token(1, port);
-    let Authentication::Manual { server_addr, .. } = listen else {
-        unreachable!()
-    };
-    let mut server = manual(server(sim, KEY, Some(server_addr)));
+    let mut server = manual(server(sim, KEY, SEATS, Some(addr(port))));
     let mut client = manual(client());
     client
         .init_resource::<Traffic>()
