@@ -19,7 +19,13 @@ fn board(game: &Game, actor: Actor) {
     match v.repair {
         Repair::Seeking => println!("Bridge CLOSED  [0/2]   Depot crate unclaimed"),
         Repair::Carrying { carrier, .. } => {
-            println!("Bridge CLOSED  [0/2]   {carrier:?} carries the crate")
+            println!(
+                "Bridge CLOSED  [0/2]   {carrier:?} carries the crate (claim {})",
+                v.claim()
+            );
+            if carrier == actor {
+                println!("Type release to see how to give up this claim.");
+            }
         }
         Repair::Open(r) => {
             println!(
@@ -54,8 +60,14 @@ fn board(game: &Game, actor: Actor) {
                 "home to turn back"
             }
         }
-        Place::Depot if v.repair == Repair::Seeking => {
+        Place::Depot if v.repair == Repair::Seeking && p.has_active_depot_trip() => {
             "pickup to claim the crate, or home to leave it"
+        }
+        Place::Depot if v.repair == Repair::Seeking => {
+            "home to start a new trip, or switch to the other player"
+        }
+        Place::Depot if v.carrier() == Some(actor.other()) => {
+            "switch to the carrier while you wait here, or home via the ridge"
         }
         Place::Depot => "home via the ridge",
         Place::FarSign => match p.inspection {
@@ -92,8 +104,11 @@ fn board(game: &Game, actor: Actor) {
     println!("Next   {hint}");
 }
 
-fn parse(s: &str) -> Option<Intent> {
+fn parse(s: &str, game: &Game) -> Option<Intent> {
     use Intent::*;
+    if let Some(id) = s.strip_prefix("release ") {
+        return Some(Release(id.parse().ok()?));
+    }
     Some(match s {
         "join" => Join,
         "cache" => Cache,
@@ -104,9 +119,9 @@ fn parse(s: &str) -> Option<Intent> {
         "ridge" => Ridge,
         "ford" => Ford,
         "wade" => Wade,
-        "pickup" => Pickup,
+        "pickup" => game.valley().pickup_intent(),
         "home" => Home,
-        "deliver" => Deliver,
+        "deliver" => game.valley().delivery_intent(),
         "cross" => Cross,
         "inspect" => Inspect,
         "check" => Check,
@@ -138,7 +153,7 @@ fn main() -> io::Result<()> {
             "quit" | "exit" => break,
             "help" => {
                 println!(
-                    "board  potter  apprentice  switch  quit\njoin  cache  craft  offer  take  cancel\nridge  ford  ebb  wait 1..450  wade  pickup  home\ndeliver  cross  inspect  check  file"
+                    "board  potter  apprentice  switch  quit\njoin  cache  craft  offer  take  cancel\nridge  ford  ebb  wait 1..450  wade  pickup  release  home\ndeliver  cross  inspect  check  file"
                 );
                 continue;
             }
@@ -160,7 +175,19 @@ fn main() -> io::Result<()> {
                 continue;
             }
             "ebb" => Intent::Wait(game.until_ebb()),
-            s => match parse(s) {
+            "release" => {
+                let v = game.valley();
+                if v.carrier() == Some(actor) {
+                    println!(
+                        "Give up this trip and send the crate back to the depot? A spent seal stays spent."
+                    );
+                    println!("Type release {} to confirm or keep playing.", v.claim());
+                } else {
+                    println!("Only the current carrier can release the crate.");
+                }
+                continue;
+            }
+            s => match parse(s, game) {
                 Some(i) => i,
                 None => {
                     println!("Unknown command. Type help.");
@@ -172,6 +199,7 @@ fn main() -> io::Result<()> {
             Ok(Effect::SweptBack) => {
                 println!("The river sweeps you back to the bank. Your seal is intact.")
             }
+            Ok(Effect::Released) => println!("Crate returned to the depot. Your trip has ended."),
             Ok(Effect::Repaired(_)) => {
                 println!("Potter   {}", session.game().valley().memory(actor))
             }

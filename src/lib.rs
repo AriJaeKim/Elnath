@@ -77,9 +77,13 @@ pub enum Intent {
     Ford,
     Wade,
     Wait(u32),
+    // The original unit variants always refer to claim 1, including on replay.
     Pickup,
+    PickupAt(u64),
+    Release(u64),
     Home,
     Deliver,
+    DeliverAt(u64),
     Cross,
     Inspect,
     Check,
@@ -105,6 +109,7 @@ pub struct Receipt {
 pub enum Effect {
     Progress,
     SweptBack,
+    Released,
     Repaired(Receipt),
     Filed,
 }
@@ -139,6 +144,15 @@ pub struct Player {
     pub inspection: Inspection,
     // Only the current trip may supply the maker on a claim.
     stamp: Option<Actor>,
+    // A release at the depot ends this trip. The other runner may still be waiting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    abandoned_claim: Option<u64>,
+}
+
+impl Player {
+    pub fn has_active_depot_trip(&self) -> bool {
+        self.enrolled && self.place == Place::Depot && self.abandoned_claim.is_none()
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -157,9 +171,28 @@ pub struct Valley {
     pub tick: u64,
     pub repair: Repair,
     players: [Player; 2],
+    // Preserve the exact serialized state and replay digests of pre-release saves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    renewed_claim: Option<u64>,
 }
 
 impl Valley {
+    pub fn carrier(&self) -> Option<Actor> {
+        match self.repair {
+            Repair::Carrying { carrier, .. } => Some(carrier),
+            _ => None,
+        }
+    }
+    pub fn claim(&self) -> u64 {
+        self.renewed_claim.unwrap_or(1)
+    }
+    pub fn pickup_intent(&self) -> Intent {
+        self.renewed_claim.map_or(Intent::Pickup, Intent::PickupAt)
+    }
+    pub fn delivery_intent(&self) -> Intent {
+        self.renewed_claim
+            .map_or(Intent::Deliver, Intent::DeliverAt)
+    }
     pub fn player(&self, a: Actor) -> &Player {
         &self.players[a as usize]
     }
@@ -284,6 +317,16 @@ impl Game {
         use Intent::*;
         use Place::*;
         let v = self.valley();
+        // Bind the operation to the claim seen when the command was created.
+        // Never rebind a delayed command to the current carrier's new trip.
+        let expected = match action {
+            Pickup | Deliver => Some(1),
+            PickupAt(id) | DeliverAt(id) | Release(id) => Some(id),
+            _ => None,
+        };
+        if expected.is_some_and(|id| id != v.claim()) {
+            return Err("That crate claim has expired. Check the board.");
+        }
         let p = *v.player(a);
         let other = *v.player(a.other());
         let seeking = v.repair == Repair::Seeking;
@@ -352,7 +395,7 @@ impl Game {
                 player.stamp = player.seal.take();
                 player.place = Depot;
             }
-            Pickup if seeking && p.place == Depot && p.enrolled => {
+            Pickup | PickupAt(_) if seeking && p.has_active_depot_trip() => {
                 let mut state = self.state();
                 state.repair = Repair::Carrying {
                     carrier: a,
@@ -361,6 +404,19 @@ impl Game {
                 for player in &mut state.players {
                     player.offer_until = None;
                 }
+            }
+            Release(id) => {
+                if v.carrier() != Some(a) {
+                    return Err("Only the current carrier can release the crate.");
+                }
+                let next = id.checked_add(1).ok_or("No more claims available")?;
+                let mut state = self.state();
+                state.repair = Repair::Seeking;
+                state.renewed_claim = Some(next);
+                let player = &mut state.players[a as usize];
+                player.stamp = None;
+                player.abandoned_claim = (player.place == Depot).then_some(id);
+                return Ok(Effect::Released);
             }
             Home if matches!(p.place, Depot | Bank) => {
                 let mm = if p.place == Depot {
@@ -372,8 +428,9 @@ impl Game {
                 let mut player = self.player_mut(a);
                 player.place = Town;
                 player.stamp = None;
+                player.abandoned_claim = None;
             }
-            Deliver => {
+            Deliver | DeliverAt(_) => {
                 if let Repair::Open(r) = v.repair {
                     return Ok(Effect::Repaired(r));
                 }
