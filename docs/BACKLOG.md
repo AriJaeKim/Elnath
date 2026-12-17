@@ -82,7 +82,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 ## Curated OSS & Technique Watchlist
 
 ### Core Stack & Engines
-- `bevyengine/bevy` (`v0.20.1`, MIT/Apache-2.0) — Primary client & headless ECS engine.
+- `bevyengine/bevy` (`v0.20.1`, MIT/Apache-2.0) — Primary client & headless ECS engine. Check [bevy.org/assets](https://bevy.org/assets/) before hand-rolling any Bevy 0.20 subsystem (animation, shaders, terrain, foliage, audio, UI, networking).
 - `not-elm/bevy_vrm1` (`v0.11.1`, MIT/Apache-2.0) — VRM 1.0, VRMA, MToon, outline pass, spring bones.
 - `cBournhonesque/lightyear` (`v0.31.0`, MIT/Apache-2.0) — UDP netcode, prediction, reconciliation, AOI.
 - `ponkoengine/ponko` (`v0.2.0`, MIT/Apache-2.0) — Watchlist newcomer for headless stepping & fast ECS benchmarks.
