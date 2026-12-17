@@ -17,6 +17,10 @@ Stage names used here: **Stage 2** is generated regions (terrain, water, settlem
 
 ## Evidence run
 
+**M1 visual QA, 2026-12-18 JST.** Windows 11 hidden Vulkan runs of `elnath_client --qa-suite DIR` at 1280x720 returned the same seed 42 digest at tick 180. Each report listed 12 distinct PNGs. Independent decoding confirmed the sampled means and variances. The final two default runs on the same RTX 2080 Ti produced identical PNG and report hashes. Report SHA-256 `db6ecd94c88b3625b3a865b93be7bcd81d742202f7d89c419e37d3237f2bab1d`. The independent CPU replay matched `4d9f3c0e10b8c39628f9603d4820d23cbdbe18b65f743ad7315168a40ab3fdb6`. The bundled fixture showed 17 gaze rigs, 34 spring roots, 17 active animation players and 17 face, 34 hair, 17 eye and 153 outline mesh bindings. These checks cover the public fixture. Human motion review and display-free operation remain open.
+
+### Stage 9A
+
 Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the commit that adds this text.
 
 | Command | Result |
@@ -115,6 +119,7 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Painted village, meadow, bough-shaded foliage, water and sky | `paint::register`, `scenery::spawn`, `garden::plant` | `shared_meshes_have_finite_unit_normals_and_complete_colors`, `water_uses_wet_elevation_and_skips_dry_cells`, hidden plaza capture | **Live & Wired**. Coast unreviewed. |
 | HDR bloom, wind grass and player contact | `setup`, `GrassAssets::plant`, `GrassInteractor` | `meadow_and_hdr_follow_the_playable_scene`, `grass_avoids_paving_houses_and_wet_corners`, Vulkan blade readback | **Live & Wired** for HDR and grass. Trampling is wired, footprint behavior unreviewed. |
 | Courier and residents with directional face shadows, hair sheen, eye reflections and distance-scaled outlines | `Wardrobe::dress`, `silk::dress`, `silk.wesl` | `cheek_maps_favor_opposite_lights_and_split_under_the_fringe`, hidden Vulkan capture checks animation, gaze, maps and hulls | **Live & Wired**. No human playtest. A second run using the bundled file as a local override kept the player on MToon and 16 residents on the custom shader. |
+| Visual QA with `elnath_client --qa-suite DIR` | `smoke::gather`, `qa::stage_shot`, `scenery::lighting`, `smoke::capture`, `smoke::save` | Hidden GPU runs, `qa_requires_one_solo_output`, `report_requires_complete_matrix_and_preserves_world_clock`, `hidden_suite_matches_solo_replay` | **Live & Wired**. Four views under Dawn/Breeze, Midday/Clear and Dusk/Rain. JSON includes the actual clock and separate visual presets. Solo only. |
 | Hidden smoke capture: `elnath_client --smoke DIR` | `smoke::Smoke` | Unit test `blank_frame_with_hud_fails`, verified Vulkan PNG readback | **Live & Wired** |
 
 ## Multi-region world (`elnath_sim::Atlas`)

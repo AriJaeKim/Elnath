@@ -6,13 +6,20 @@ mod hud;
 mod live;
 mod online;
 mod paint;
+mod qa;
 mod scenery;
 mod silk;
 mod smoke;
 
 use bevy::{
-    core_pipeline::tonemapping::Tonemapping, post_process::bloom::Bloom, prelude::*,
-    render::RenderPlugin, winit::WinitSettings,
+    core_pipeline::tonemapping::Tonemapping,
+    post_process::bloom::Bloom,
+    prelude::*,
+    render::{
+        RenderPlugin,
+        settings::{Backends, WgpuSettings},
+    },
+    winit::WinitSettings,
 };
 use bevy_symbios_ground::HeightMap;
 use bevy_vrm1::prelude::{VrmPlugin, VrmaPlugin};
@@ -29,6 +36,7 @@ const REGION: RegionId = RegionId {
 #[derive(Default)]
 struct Options {
     output: Option<PathBuf>,
+    qa_suite: bool,
     avatar: Option<PathBuf>,
     connect: Option<std::net::SocketAddrV4>,
 }
@@ -41,7 +49,8 @@ impl Options {
             {
                 return None;
             }
-            if flag == "--smoke" && options.output.is_none() {
+            if (flag == "--smoke" || flag == "--qa-suite") && options.output.is_none() {
+                options.qa_suite = flag == "--qa-suite";
                 options.output = Some(value);
             } else if flag == "--connect" && options.connect.is_none() {
                 let addr: std::net::SocketAddrV4 = value.to_str()?.parse().ok()?;
@@ -58,24 +67,48 @@ impl Options {
                 return None;
             }
         }
-        Some(options)
+        (!(options.qa_suite && options.connect.is_some())).then_some(options)
     }
 }
 
 fn main() -> AppExit {
     let Some(Options {
         output,
+        qa_suite,
         avatar,
         connect,
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--connect 127.0.0.1:5000] [--avatar <file.vrm>] [--smoke <output_dir>]"
+            "Usage: elnath_client [--connect 127.0.0.1:5000] [--avatar <file.vrm>] [--smoke <output_dir> | --qa-suite <output_dir>]"
         );
         return AppExit::error();
     };
     let mut app = App::new();
     avatar::register(&mut app, avatar.as_deref());
+    let mut settings = WgpuSettings::default();
+    if qa_suite {
+        settings.backends = Some(Backends::VULKAN);
+        if output.as_ref().unwrap().join("qa_report.json").exists() {
+            eprintln!("QA report already exists. Choose a fresh output directory.");
+            return AppExit::error();
+        }
+        let wardrobe = app.world().resource::<avatar::Wardrobe>();
+        let Some(path) = wardrobe
+            .player_path()
+            .filter(|path| avatar.as_deref().is_none_or(|a| a == *path))
+        else {
+            eprintln!("QA requires the requested avatar or the default traveler fixture");
+            return AppExit::error();
+        };
+        app.insert_resource(qa::Suite::new(path.to_owned()))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::ZERO,
+            ))
+            .add_systems(Update, qa::stage_shot.after(follow));
+    } else {
+        app.add_systems(Startup, hud::spawn);
+    }
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
@@ -88,6 +121,7 @@ fn main() -> AppExit {
                 ..default()
             })
             .set(RenderPlugin {
+                render_creation: settings.into(),
                 synchronous_pipeline_compilation: output.is_some(),
                 ..default()
             }),
@@ -115,7 +149,7 @@ fn main() -> AppExit {
             .add_plugins(smoke::Smoke(dir));
     }
     app.add_plugins(live::RegionPlugin)
-        .add_systems(Startup, (setup, hud::spawn))
+        .add_systems(Startup, setup)
         .run()
 }
 
@@ -156,8 +190,7 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<paint::Paint>>,
     grass: garden::GrassAssets,
-    wardrobe: Res<avatar::Wardrobe>,
-    assets: Option<Res<AssetServer>>,
+    (wardrobe, assets): (Res<avatar::Wardrobe>, Option<Res<AssetServer>>),
     snapshot: Option<Res<online::Snapshot>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
 ) {
@@ -299,6 +332,27 @@ fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qa_requires_one_solo_output() {
+        let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
+        let options = parse(&["--qa-suite", "test dir", "--avatar", "local.vrm"]).unwrap();
+        assert!(options.qa_suite);
+        assert_eq!(options.output.unwrap(), PathBuf::from("test dir"));
+        assert_eq!(options.avatar.unwrap(), PathBuf::from("local.vrm"));
+        for args in [
+            &["--qa-suite"][..],
+            &["--qa-suite", ""],
+            &["--qa-suite", "--avatar", "local.vrm"],
+            &["--qa-suite", "one", "--qa-suite", "two"],
+            &["--smoke", "one", "--qa-suite", "two"],
+            &["--qa-suite", "one", "--smoke", "two"],
+            &["--qa-suite", "one", "--connect", "127.0.0.1:5000"],
+            &["--connect", "127.0.0.1:5000", "--qa-suite", "one"],
+        ] {
+            assert!(parse(args).is_none(), "{args:?}");
+        }
+    }
 
     #[test]
     fn local_avatar_and_smoke_flags_compose() {

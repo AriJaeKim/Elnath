@@ -53,7 +53,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Check the upstream revision, weights and redistribution terms before a trial. Measure penetration, recovery after release, frame time and GPU memory on the same poses. Reject unstable motion or a changed replay digest. Keep ordinary skinning available.
   - Track Rust, WGSL and WebGPU implementations. See the [systems list](SYSTEMS.md#soft-tissue-and-cloth).
 - [ ] **Headless CLI Visual/Audio QA Harness (Argus Layer)**
-  - Deterministic fixed-seed input replay, windowless CLI screenshot/video/audio capture, and structured agent introspection (inspired by `Baylel-Games/susuki` and `CoplayDev/unity-mcp` inspection contracts: paginated hierarchy, filtered logs, async playtest job + state hash).
+  - [x] Hidden Vulkan visual pass via `elnath_client --qa-suite DIR`. Two gathers on seed 42, tick 180, four angles under three lighting presets, 12 checked PNGs and a JSON report with digest, clock, avatar and scene counts. The opt-in GPU test compares a separate CPU replay.
+  - [ ] Windowless operation without a desktop, video/audio capture and richer agent introspection (inspired by `Baylel-Games/susuki` and `CoplayDev/unity-mcp` inspection contracts: paginated hierarchy, filtered logs, async playtest job + state hash).
 - [ ] **Physics & Motion (`bevy_rapier3d 0.37.0`)**
   - 3D movement, collision, and hitboxes under a single physics owner.
   - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.

@@ -1,4 +1,5 @@
 //! Hidden-window GPU readback. A successful exit requires a decoded, nonblank PNG.
+use crate::qa::{self, Metrics, SceneStats, Suite};
 use crate::silk::{self, Silk};
 use bevy::{
     prelude::*,
@@ -15,7 +16,8 @@ pub struct Smoke(pub PathBuf);
 impl Plugin for Smoke {
     fn build(&self, app: &mut App) {
         app.insert_resource(Capture {
-            path: self.0.join("elnath.png"),
+            dir: self.0.clone(),
+            frames: 0,
             started: Instant::now(),
         })
         .add_systems(
@@ -30,6 +32,7 @@ impl Plugin for Smoke {
 
 // Exercise the same held input as a player. The second harvest raises Foraging.
 fn gather(
+    suite: Option<Res<Suite>>,
     journal: Option<Res<crate::RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -42,6 +45,9 @@ fn gather(
         }
         return;
     }
+    if suite.is_some() {
+        keys.reset_all();
+    }
     let journal = journal.unwrap();
     let count = journal.sim.inventory(0).unwrap().items().len();
     if count == 0 || (count == 1 && journal.sim.tick() >= 105) {
@@ -53,12 +59,25 @@ fn gather(
 
 #[derive(Resource)]
 struct Capture {
-    path: PathBuf,
+    dir: PathBuf,
+    frames: u32,
     started: Instant,
 }
 
+type ActorRoots<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Has<crate::Player>,
+        Option<&'static elnath_net::Who>,
+        &'static Children,
+    ),
+    Or<(With<crate::Player>, With<elnath_net::Who>)>,
+>;
+
 #[derive(bevy::ecs::system::SystemParam)]
 struct AvatarStatus<'w, 's> {
+    actors: ActorRoots<'w, 's>,
     waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
     models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
     springs: Query<'w, 's, (), With<SpringRoot>>,
@@ -72,15 +91,11 @@ struct AvatarStatus<'w, 's> {
 
 fn capture(
     mut commands: Commands,
-    capture: Res<Capture>,
+    mut capture: ResMut<Capture>,
+    suite: Option<ResMut<Suite>>,
     avatars: AvatarStatus,
     journal: Option<Res<crate::RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
-    actors: Query<
-        (Has<crate::Player>, Option<&elnath_net::Who>, &Children),
-        Or<(With<crate::Player>, With<elnath_net::Who>)>,
-    >,
-    mut frames: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if capture.started.elapsed() > Duration::from_secs(90) {
@@ -89,6 +104,7 @@ fn capture(
         return;
     }
     let AvatarStatus {
+        actors,
         waiting,
         models,
         springs,
@@ -125,7 +141,7 @@ fn capture(
         if ready != expected {
             return;
         }
-        if *frames == 11 {
+        if capture.frames == 11 {
             println!(
                 "Online tick {}, slot {}, seq {}, gathered {:?}, {ready}/{expected} player VRMs ready",
                 s.tick,
@@ -134,13 +150,20 @@ fn capture(
                 s.owner.inventory.items()[0].kind
             );
         }
-    } else if journal.as_ref().unwrap().sim.tick() < 3 * u64::from(elnath_core::TICKS_PER_SECOND) {
+    } else if journal.as_ref().unwrap().sim.tick() < qa::TICK {
         return;
     }
-    *frames += 1;
+    capture.frames += 1;
+    if suite.as_ref().is_some_and(|s| s.scene.is_some()) {
+        // Each readback advances the shot. Keep the camera still until it arrives.
+        if capture.frames == 4 {
+            commands.spawn(Screenshot::primary_window()).observe(save);
+        }
+        return;
+    }
     // Pipelines compile synchronously in smoke mode. Allow extraction, shadows
     // and the text atlas to reach the rendered frame before requesting readback.
-    if *frames == 12 {
+    if capture.frames == 12 {
         if let Some(journal) = journal {
             let sim = &journal.sim;
             let items = sim.inventory(0).unwrap().items();
@@ -194,48 +217,104 @@ fn capture(
             exit.write(AppExit::error());
             return;
         }
+        if let Some(mut suite) = suite {
+            if ready == 0 || playing == 0 {
+                error!("QA needs an initialized, animated VRM");
+                exit.write(AppExit::error());
+                return;
+            }
+            let [
+                face_materials,
+                hair_materials,
+                eye_materials,
+                outline_materials,
+            ] = parts;
+            suite.scene = Some(SceneStats {
+                gaze_rigs: ready,
+                spring_roots: springs.iter().count(),
+                active_animation_players: playing,
+                face_materials,
+                hair_materials,
+                eye_materials,
+                outline_materials,
+                gpu_grass_blades: blades,
+            });
+        }
         commands.spawn(Screenshot::primary_window()).observe(save);
     }
 }
 
-fn save(event: On<ScreenshotCaptured>, capture: Res<Capture>, mut exit: MessageWriter<AppExit>) {
-    let result = write_png(event.image.clone(), &capture.path);
+fn save(
+    event: On<ScreenshotCaptured>,
+    mut capture: ResMut<Capture>,
+    suite: Option<ResMut<Suite>>,
+    journal: Option<Res<crate::RegionJournal>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let path = capture.dir.join(
+        suite
+            .as_ref()
+            .map_or_else(|| "elnath.png".into(), |s| s.filename()),
+    );
+    let result = write_png(event.image.clone(), &path).and_then(|metrics| {
+        println!("Verified {}", path.display());
+        if let Some(mut suite) = suite {
+            if !suite.record(metrics) {
+                capture.frames = 0;
+                return Ok(false);
+            }
+            let json = suite.json(&journal.unwrap().sim)?;
+            std::fs::write(capture.dir.join("qa_report.json"), json)?;
+        }
+        Ok(true)
+    });
     match result {
-        Ok(()) => {
-            println!("Verified {}", capture.path.display());
-            exit.write(AppExit::Success);
-        }
+        Ok(false) => return,
+        Ok(true) => exit.write(AppExit::Success),
         Err(err) => {
-            eprintln!("Screenshot failed: {err}");
-            exit.write(AppExit::error());
+            eprintln!("Capture failed at {}: {err}", path.display());
+            exit.write(AppExit::error())
         }
-    }
+    };
 }
 
-fn write_png(image: Image, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn write_png(image: Image, path: &Path) -> Result<Metrics, Box<dyn std::error::Error>> {
     let frame = image.try_into_dynamic()?.into_rgb8();
     std::fs::create_dir_all(path.parent().unwrap())?;
     frame.save(path)?;
     let decoded = image::open(path)?.into_rgb8();
-    if frame.dimensions() != (1280, 720) || frame != decoded || !has_scene(&decoded) {
-        return Err("empty, incomplete or corrupt scene".into());
+    if frame.dimensions() != (1280, 720) || frame != decoded {
+        return Err("incomplete or corrupt scene".into());
     }
-    Ok(())
+    measure(&decoded).ok_or_else(|| "blank or low-contrast scene".into())
 }
 
-// Ignore HUD edges. A solid clear colour with overlaid text must fail too.
-fn has_scene(frame: &image::RgbImage) -> bool {
+// Sample the central half on both axes, ignoring HUD edges. Rec. 709 luma
+// weights on encoded RGB channels give a brightness range of 0..255.
+fn measure(frame: &image::RgbImage) -> Option<Metrics> {
     let (w, h) = frame.dimensions();
     if w < 320 || h < 180 {
-        return false;
+        return None;
     }
     let mut colors = std::collections::HashSet::new();
+    let (mut n, mut sum, mut squares) = (0., 0., 0.);
     for y in (h / 4..3 * h / 4).step_by(4) {
         for x in (w / 4..3 * w / 4).step_by(4) {
-            colors.insert(frame[(x, y)].0.map(|channel| channel >> 4));
+            let rgb = frame[(x, y)].0;
+            colors.insert(rgb.map(|channel| channel >> 4));
+            let [r, g, b] = rgb.map(f64::from);
+            let value = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            n += 1.;
+            sum += value;
+            squares += value * value;
         }
     }
-    colors.len() >= 32
+    let mean_luminance = sum / n;
+    let luminance_variance = squares / n - mean_luminance * mean_luminance;
+    (colors.len() >= 32 && mean_luminance > 1. && luminance_variance > 1.).then_some(Metrics {
+        mean_luminance,
+        luminance_variance,
+    })
 }
 
 #[cfg(test)]
@@ -248,6 +327,15 @@ mod tests {
         for x in 0..640 {
             blank[(x, 10)] = image::Rgb([x as u8, 128, 255]);
         }
-        assert!(!has_scene(&blank));
+        assert!(measure(&blank).is_none());
+        assert!(measure(&image::RgbImage::from_pixel(640, 360, image::Rgb([255; 3]))).is_none());
+    }
+
+    #[test]
+    fn varied_pixels_have_measurable_luminance() {
+        let frame = image::RgbImage::from_fn(512, 256, |x, y| image::Rgb([x as u8, y as u8, 128]));
+        let metrics = measure(&frame).unwrap();
+        assert!((metrics.mean_luminance - 126.1444).abs() < 0.001);
+        assert!(metrics.luminance_variance > 500.);
     }
 }

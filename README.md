@@ -51,6 +51,7 @@ Quitting keeps the crate with its carrier. Releasing it ends that trip and keeps
 cargo run --locked -p elnath_worldgen -- 42 -1 0
 cargo run --locked -p elnath_client
 cargo run --locked -p elnath_client -- --smoke target/smoke
+cargo run --locked -p elnath_client -- --qa-suite target/qa
 cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 ```
 
@@ -67,6 +68,12 @@ A day lasts four minutes. The sky, sunlight and fog follow the same clock and we
 Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
 
 The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
+
+Use `--qa-suite DIR` from the workspace root with a fresh output directory and a Vulkan desktop session. It hides the window and HUD, runs the two gathers on seed 42 and holds tick 180 for 12 PNGs. It pairs front, three-quarter, back-side and plaza views with Dawn/Breeze, Midday/Clear and Dusk/Rain lighting. Rain changes the palette and haze. No precipitation is drawn. The camera heights fit the bundled traveler.
+
+A successful run writes `qa_report.json` last. It includes the canonical simulation digest, clock and weather, avatar path, scene counts and relative PNG paths with sampled luminance mean and variance. The lighting presets affect rendering only. Use the digest for replay comparisons. GPU pixels can vary. A previous report, missing requested avatar, blank image or failed readback fails the run. Use `--avatar` only with trusted local files and keep the directory private because it includes the path and pictures. The suite excludes `--smoke` and `--connect`.
+
+On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture` to compare the hidden run with a CPU replay and check all 12 images. It prints the temporary output path.
 
 ### Join a local multiplayer village
 
@@ -89,7 +96,7 @@ For a hidden capture, add `--smoke target/online` to the player command. It gath
 | `elnath_sim` | Headless CLI, fixed ticks and journal. bevy_app and bevy_ecs 0.20.1, bevy_rapier3d 0.37.0 with only `dim3` and `enhanced-determinism` (Rapier 0.36.1), shared Serde and serde_json |
 | `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
 | `elnath_net` | Headless `elnath_server` and shared zone client library. lightyear 0.31.0 without prediction, input or web features, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1 |
-| `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
+| `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification, shared Serde and serde_json for the QA report and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
 
 **Licenses.** The lockfile includes transitive Unicode-3.0, ISC, MIT-0 and Boost Software License 1.0 dependencies. [SPEC.md](SPEC.md) allows these four for transitive dependencies. No CI job checks licenses yet, so repeat the audit before distributing the client.
 

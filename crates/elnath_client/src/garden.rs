@@ -46,7 +46,8 @@ impl Brush {
         let axis = Quat::from_rotation_arc(Vec3::Y, (b - a).normalize());
         let rim = |i: usize| {
             let theta = TAU * (i % 14) as f32 / 14.;
-            axis * Vec3::new(theta.sin(), 0., theta.cos()) * if i % 2 == 0 { 1. } else { 0.81 }
+            axis * Vec3::new(theta.sin(), 0., theta.cos())
+                * if i.is_multiple_of(2) { 1. } else { 0.81 }
         };
         for i in 0..14 {
             let (u, v) = (rim(i), rim(i + 1));

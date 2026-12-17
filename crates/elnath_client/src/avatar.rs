@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 struct Model {
+    file: PathBuf,
     path: AssetPath<'static>,
     clip: Option<AssetPath<'static>>,
 }
@@ -28,6 +29,7 @@ impl Model {
             .is_file()
             .then(|| AssetPath::from(file.with_extension("vrma")).with_source(source));
         Some(Self {
+            file: path.to_owned(),
             path: AssetPath::from(file).with_source(source),
             clip,
         })
@@ -43,10 +45,10 @@ pub struct Wardrobe {
 pub fn register(app: &mut App, custom: Option<&Path>) {
     let public = Model::register(app, "public", Path::new("assets/avatars/traveler.vrm"));
     let mut traveler = custom.and_then(|path| Model::register(app, "local", path));
-    if let Some(local) = &mut traveler {
-        if local.clip.is_none() {
-            local.clip = public.as_ref().and_then(|m| m.clip.clone());
-        }
+    if let Some(local) = &mut traveler
+        && local.clip.is_none()
+    {
+        local.clip = public.as_ref().and_then(|m| m.clip.clone());
     }
     app.insert_resource(Wardrobe { public, traveler });
 }
@@ -55,6 +57,13 @@ pub fn register(app: &mut App, custom: Option<&Path>) {
 pub struct Waiting;
 
 impl Wardrobe {
+    pub fn player_path(&self) -> Option<&Path> {
+        self.traveler
+            .as_ref()
+            .or(self.public.as_ref())
+            .map(|model| model.file.as_path())
+    }
+
     pub fn dress(
         &self,
         commands: &mut Commands,

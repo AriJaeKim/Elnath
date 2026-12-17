@@ -55,6 +55,7 @@ elnath_net    → elnath_core
 | Atlas saves | `Atlas::save` returns bytes; the caller stores them. The save is schema 1 (`ATLAS_SCHEMA`): seed, tick, actors and one `RegionDelta` per simulated region in coordinate order. It never holds a heightfield, water, biome weight, scatter site, building or resident profile. Each delta carries its bundle's BLAKE3 digest, and `Simulation::rebuild` refuses terrain with another digest, so a changed generator cannot put saved residents on different ground. `Atlas::restore` checks the save digest, the schema and region order, rebuilds each occupied region through the same checks as `Simulation::restore`, and requires it to be at the world tick. `Simulation::save` and checkpoint schema 5 are unchanged. | `atlas.rs`, `simulation.rs` |
 | Content | `content/valley.json` is compiled into the sim and validated by `ValleyMap::parse` at `Game::new`. | `lib.rs`, `crates/elnath_core/src/lib.rs` |
 | Generation | `generate(RegionId)` is the only entry that builds a bundle. Output is a `WorldBundle` carrying its own digest. Same ID gives the same bundle. | `crates/elnath_worldgen/src/lib.rs` |
+| Hidden visual QA | `--qa-suite DIR` uses Vulkan and the solo journal. `smoke::gather` supplies two holds, `qa::stage_shot` advances by one fixed step per frame after avatar loading and freezes time at tick 180. It sets the camera after `follow` and rotates the sun. `scenery::lighting` uses the preset on a copy of the clock. The journal, saves and network protocol have no capture state. | `crates/elnath_client/src/qa.rs`, `smoke.rs`, `scenery.rs` |
 | Connected desktop | `online::join` waits for a seat, region ID, tick and pose before setup. `receive` updates a snapshot. `send` submits the same control intents to Lightyear. `sync_avatars` tracks the owner by slot and spawns or removes other VRMs by replicated identity. Only the server steps and journals the zone. | `crates/elnath_client/src/online.rs`, `crates/elnath_net/src/bin/elnath_server.rs` |
 | Solo client | Startup generates the region once. `sample` buffers input, `advance` submits one accepted intent per fixed tick and `interpolate` displays the resulting poses. Rejected actions become idle ticks. `workshop` picks the nearest recipe by wall distance, and `newest_craft` skips raw items. The simulation validates both. | `crates/elnath_client/src/main.rs`, `live.rs` |
 | Terminal | `elnath` reads stdin and writes stdout. It holds no rules beyond confirmation prompts and fixed NPC lines. | `crates/elnath_sim/src/main.rs` |
@@ -139,8 +140,8 @@ Other direct dependencies:
 | `noise` | 0.9.0 | Apache-2.0/MIT | `elnath_worldgen` | Base terrain noise |
 | `image` | 0.25.10 | MIT OR Apache-2.0 | `elnath_client` | Embedded paint and HUD PNGs, mip generation and smoke capture verification |
 | `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `elnath_core` | `digest` |
-| `serde` | 1.0.230 | MIT OR Apache-2.0 | core, sim | Wire and save formats |
-| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, worldgen | Wire and save formats |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | core, sim, client | Wire and save formats, QA report |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, worldgen, client | Wire and save formats, QA report |
 
 Named in `SPEC.md`, not in any manifest: PostgreSQL, an audio crate.
 
@@ -174,6 +175,12 @@ The dependency trial resolved both grass and `bevy_flora` 0.48.0 on Bevy 0.20.1.
 The bundled shader reads the current skinned joint axes, including gaze, and the sun direction. Its projected outline is capped at 14 mm. Each vertex follows one joint. Presentation time drives staggered blinks and wind. The clip and springs move the shoulders, scarf ribbon and ponytail. Custom meshes may have other weights or UVs and bypass this path.
 
 Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/0.5.0/bevy_human/) targets Bevy 0.20, but its default IPS feature links MPL-2.0. Disabling it still leaves external packs and a separate animation library for rigged recipes. No packs were imported or compiled.
+
+### Hidden capture evidence
+
+The Argus visual pass reuses Bevy screenshot readback, `image` and the workspace JSON pins. Susuki and unity-mcp remain design references. `smoke::save` waits for each verified 1280x720 PNG before changing shots. It samples every fourth pixel per axis in the central half, requiring at least 32 quantized colors, mean luma above 1 on a 0 to 255 scale and variance above 1. `qa_report.json` schema 1 records the actual world weather under `world_clock.weather` separately from each shot's lighting. Scene counts cover all loaded rigs, Silk mesh bindings and GPU blades at the first plaza view. Local overrides use their own materials.
+
+`hidden_suite_matches_solo_replay` checks the bundled avatar, 12 distinct decoded frames and an independent CPU digest. It needs a Vulkan desktop and runs separately from the CPU gates. Pixel checks cannot establish framing, motion quality or shader fidelity.
 
 ## Open issues
 

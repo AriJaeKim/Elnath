@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 elnath_net = { path = "../elnath_net" }
 elnath_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 elnath_sim = { path = "../elnath_sim" }
 bevy = "=0.20.1"
 bevy_grass = "=0.20.6"

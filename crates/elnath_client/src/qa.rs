@@ -1,0 +1,216 @@
+//! Solo presentation overrides. No camera or preset enters the region journal.
+use crate::{Chase, Player, RegionJournal};
+use bevy::{prelude::*, time::TimeUpdateStrategy};
+use elnath_sim::{Simulation, TimeOfDay, Weather, WorldClock};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+pub const TICK: u64 = 3 * elnath_core::TICKS_PER_SECOND as u64;
+
+const LIGHTS: [(TimeOfDay, Weather, Vec3); 3] = [
+    (TimeOfDay::Dawn, Weather::Breeze, Vec3::new(-5., 3., 4.)),
+    (TimeOfDay::Midday, Weather::Clear, Vec3::new(1., 8., 4.)),
+    (TimeOfDay::Dusk, Weather::Rain, Vec3::new(6., 2., 1.)),
+];
+
+// Name, focus height in metres, eye offset in the traveler's local space (+Z forward).
+const VIEWS: [(&str, f32, Vec3); 4] = [
+    ("plaza", 0.8, Vec3::new(-2.67, 8.5, 7.54)),
+    ("front", 1.48, Vec3::new(0., 0.03, 0.68)),
+    ("three-quarter", 0.89, Vec3::new(1.48, 0.18, 1.65)),
+    ("back-side", 0.89, Vec3::new(-1.22, 0.18, -1.85)),
+];
+const SHOTS: usize = VIEWS.len() * LIGHTS.len();
+
+#[derive(Serialize)]
+pub struct SceneStats {
+    pub gaze_rigs: usize,
+    pub spring_roots: usize,
+    pub active_animation_players: usize,
+    pub face_materials: usize,
+    pub hair_materials: usize,
+    pub eye_materials: usize,
+    pub outline_materials: usize,
+    pub gpu_grass_blades: u64,
+}
+
+#[derive(Serialize)]
+pub struct Metrics {
+    pub mean_luminance: f64,
+    pub luminance_variance: f64,
+}
+
+#[derive(Serialize)]
+struct Shot {
+    path: String,
+    view: &'static str,
+    time: TimeOfDay,
+    weather: Weather,
+    #[serde(flatten)]
+    metrics: Metrics,
+}
+
+#[derive(Serialize)]
+struct Report<'a> {
+    schema_version: u32,
+    seed: u64,
+    replay_digest: String,
+    tick: u64,
+    world_clock: WorldClock,
+    avatar_path: &'a Path,
+    scene: &'a SceneStats,
+    shots: &'a [Shot],
+}
+
+#[derive(Resource)]
+pub struct Suite {
+    avatar_path: PathBuf,
+    pub scene: Option<SceneStats>,
+    shots: Vec<Shot>,
+}
+
+impl Suite {
+    pub fn new(avatar_path: PathBuf) -> Self {
+        Self {
+            avatar_path,
+            scene: None,
+            shots: Vec::with_capacity(SHOTS),
+        }
+    }
+
+    fn light(&self) -> (TimeOfDay, Weather, Vec3) {
+        // The final readback may arrive before Update on the exit frame.
+        LIGHTS[self.shots.len().min(SHOTS - 1) / VIEWS.len()]
+    }
+
+    pub fn lighting(&self) -> (TimeOfDay, Weather) {
+        let (time, weather, _) = self.light();
+        (time, weather)
+    }
+
+    fn view(&self) -> (&'static str, f32, Vec3) {
+        VIEWS[self.shots.len() % VIEWS.len()]
+    }
+
+    pub fn filename(&self) -> String {
+        let (time, weather) = self.lighting();
+        format!("elnath-qa-{time:?}-{weather:?}-{}.png", self.view().0)
+    }
+
+    pub fn record(&mut self, metrics: Metrics) -> bool {
+        let (time, weather) = self.lighting();
+        self.shots.push(Shot {
+            path: self.filename(),
+            view: self.view().0,
+            time,
+            weather,
+            metrics,
+        });
+        self.shots.len() == SHOTS
+    }
+
+    pub fn json(&self, sim: &Simulation) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        if sim.tick() != TICK || self.shots.len() != SHOTS {
+            return Err("incomplete QA sweep or unexpected replay tick".into());
+        }
+        Ok(serde_json::to_vec_pretty(&Report {
+            schema_version: 1,
+            seed: crate::REGION.seed,
+            replay_digest: sim.digest()?,
+            tick: sim.tick(),
+            world_clock: sim.clock(),
+            avatar_path: &self.avatar_path,
+            scene: self.scene.as_ref().ok_or("missing scene statistics")?,
+            shots: &self.shots,
+        })?)
+    }
+}
+
+type Sun = (With<DirectionalLight>, Without<Chase>, Without<Player>);
+
+pub fn stage_shot(
+    suite: Res<Suite>,
+    journal: Res<RegionJournal>,
+    (mut time, fixed): (ResMut<TimeUpdateStrategy>, Res<Time<Fixed>>),
+    waiting: Query<(), With<crate::avatar::Waiting>>,
+    player: Single<&Transform, With<Player>>,
+    mut camera: Single<&mut Transform, (With<Chase>, Without<Player>)>,
+    mut sun: Single<&mut Transform, Sun>,
+) {
+    // Do not count asynchronous VRM loading time toward the idle pose.
+    *time =
+        TimeUpdateStrategy::ManualDuration(if journal.sim.tick() >= TICK || !waiting.is_empty() {
+            std::time::Duration::ZERO
+        } else {
+            fixed.timestep()
+        });
+    let (_, height, offset) = suite.view();
+    let target = player.translation + Vec3::Y * height;
+    **camera =
+        Transform::from_translation(target + player.rotation * offset).looking_at(target, Vec3::Y);
+    **sun = Transform::from_translation(suite.light().2).looking_at(Vec3::ZERO, Vec3::Y);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn report_requires_complete_matrix_and_preserves_world_clock() {
+        let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        let mut suite = Suite::new("hero.vrm".into());
+        suite.scene = Some(SceneStats {
+            gaze_rigs: 1,
+            spring_roots: 2,
+            active_animation_players: 3,
+            face_materials: 4,
+            hair_materials: 5,
+            eye_materials: 6,
+            outline_materials: 7,
+            gpu_grass_blades: 8,
+        });
+        let mut paths = std::collections::HashSet::new();
+        for index in 0..12 {
+            assert!(paths.insert(suite.filename()));
+            assert_eq!(
+                suite.record(Metrics {
+                    mean_luminance: 100.,
+                    luminance_variance: 20.
+                }),
+                index == 11
+            );
+        }
+        assert!(suite.json(&sim).is_err());
+        for _ in 0..TICK {
+            sim.step(&[elnath_sim::RegionIntent::Move([0; 3])]).unwrap();
+        }
+        let report: serde_json::Value = serde_json::from_slice(&suite.json(&sim).unwrap()).unwrap();
+        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["seed"], 42);
+        assert_eq!(report["avatar_path"], "hero.vrm");
+        assert_eq!(report["replay_digest"], sim.digest().unwrap());
+        assert_eq!(report["tick"], 180);
+        assert_eq!(report["world_clock"], json!(sim.clock()));
+        assert_eq!(
+            report["scene"],
+            json!({
+                "gaze_rigs": 1, "spring_roots": 2, "active_animation_players": 3,
+                "face_materials": 4, "hair_materials": 5, "eye_materials": 6,
+                "outline_materials": 7, "gpu_grass_blades": 8,
+            })
+        );
+        let shots = report["shots"].as_array().unwrap();
+        assert_eq!(shots.len(), 12);
+        assert_eq!(
+            shots[11],
+            json!({
+                "path": "elnath-qa-Dusk-Rain-back-side.png", "view": "back-side",
+                "time": "Dusk", "weather": "Rain", "mean_luminance": 100., "luminance_variance": 20.,
+            })
+        );
+        suite.shots.pop();
+        assert!(suite.json(&sim).is_err());
+    }
+}
