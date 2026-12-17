@@ -2,18 +2,28 @@
 //! the continuous region simulation on the authoritative 60 Hz tick.
 mod clock;
 mod craft;
+mod events;
 mod journal;
 mod obstacle;
 mod routine;
 mod simulation;
+mod social;
 mod terrain;
 pub use clock::{DAY_SECONDS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
 pub use craft::{Crafter, Task};
+pub use events::{
+    GATHERING_MORALE, LocalEvent, LocalEvents, SHORTAGE_GIFT_RELIEF, SHORTAGE_PER_RESIDENT,
+    SHORTAGE_SECONDS, SHORTAGE_STORM_SECONDS,
+};
 pub use journal::Journal;
 pub use routine::{
     Bond, Episode, Event, FRIEND_SECONDS, Goal, MAX_BONDS, MAX_EPISODES, Relationship, Routine,
 };
 pub use simulation::{CHECKPOINT_SCHEMA, RegionIntent, Resident, Simulation, Whereabouts};
+pub use social::{
+    Boundaries, CONFIDE_TRUST, GOSSIP_DAYS, HeardFrom, MAX_HEARSAY, MAX_HOPS, MAX_REPUTATION,
+    MAX_TRUST, NOTEWORTHY_QUALITY, noteworthy,
+};
 
 use bevy_app::{App, FixedUpdate};
 use bevy_ecs::prelude::{Mut, Res, ResMut, Resource};

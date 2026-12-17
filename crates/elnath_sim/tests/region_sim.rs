@@ -416,10 +416,14 @@ fn neighbour_bonds_and_memories_survive_a_checkpoint() {
     }
     assert!(greeted);
     let residents = sim.residents();
-    // Bonds are mutual, second for second.
+    // Time together is mutual, second for second. Trust is each resident's own.
     for (slot, resident) in residents.iter().enumerate() {
         for (&other, bond) in &resident.routine.neighbours {
-            assert_eq!(residents[other].routine.neighbours[&slot], *bond);
+            let back = &residents[other].routine.neighbours[&slot];
+            assert_eq!(
+                (back.seconds, back.last_seen),
+                (bond.seconds, bond.last_seen)
+            );
         }
     }
     let ren = &residents[1].routine;

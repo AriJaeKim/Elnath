@@ -1,9 +1,10 @@
 //! Continuous region simulation. Actor slots and settlement order are stable across ticks.
 use crate::{
-    Biome, BuildingKind, Goal, Intent, Inventory, ItemKind, LotId, MM_PER_TICK, NpcId, PositionMm,
-    Region, Routine, Skill, Skills, TICKS_PER_SECOND, WorldBundle, WorldClock,
+    Biome, BuildingKind, Event, Goal, Intent, Inventory, ItemKind, LocalEvent, LotId, MM_PER_TICK,
+    NpcId, PositionMm, Region, Routine, Skill, Skills, TICKS_PER_SECOND, WorldBundle, WorldClock,
     craft::{Crafter, Task, ground_covered},
     digest,
+    events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
     obstacle::{CLEARANCE_MM, Obstacles},
     terrain::{Body, Terrain, validate_move},
 };
@@ -11,11 +12,12 @@ use elnath_core::Resident as Profile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Schema 4 adds each actor's inventory, skills and task, resident skills and
-/// gift memories, and assumes solid buildings. Schema 3 had none of them and let
-/// bodies stand inside houses. Schema 2 counted 30 Hz ticks. All earlier
-/// formats are rejected.
-pub const CHECKPOINT_SCHEMA: u32 = 4;
+/// Schema 5 adds directed trust, reputation and boundaries, hearsay and the
+/// settlement's event state. Schema 4 added each actor's inventory, skills and
+/// task, resident skills and gift memories, and assumed solid buildings. Schema 3
+/// had none of them and let bodies stand inside houses. Schema 2 counted 30 Hz
+/// ticks. All earlier formats are rejected.
+pub const CHECKPOINT_SCHEMA: u32 = 5;
 const WALK_MM_PER_SECOND: u64 = 2_250;
 const ARRIVAL_MM: i64 = 500;
 /// Residents work at a bench this far from the workplace's +X wall and gather
@@ -228,6 +230,7 @@ struct State {
     /// One per actor, in actor order.
     crafters: Vec<Crafter>,
     residents: Vec<Resident>,
+    events: LocalEvents,
 }
 
 pub struct Simulation {
@@ -326,6 +329,7 @@ impl Simulation {
                 actors: vec![spawn; actors],
                 crafters: vec![Crafter::default(); actors],
                 residents,
+                events: LocalEvents::default(),
             },
         })
     }
@@ -346,6 +350,15 @@ impl Simulation {
     }
     pub fn residents(&self) -> &[Resident] {
         &self.state.residents
+    }
+    /// The settlement event in force. It arises from the weather and the
+    /// residents' own state.
+    pub fn local_event(&self) -> Option<LocalEvent> {
+        self.state.events.active()
+    }
+    /// Supplies the settlement still wants. Zero without a shortage.
+    pub fn shortage(&self) -> u16 {
+        self.state.events.shortage()
     }
     pub fn slot(&self, id: NpcId) -> Option<usize> {
         self.slots.get(&id).copied()
@@ -431,7 +444,9 @@ impl Simulation {
         }
         let mut sim = Self::new(bundle, state.actors.len())?;
         let (actors, population) = (state.actors.len(), state.residents.len());
+        let second = state.tick / u64::from(TICKS_PER_SECOND);
         if state.clock != WorldClock::at(sim.seed, state.tick)
+            || !state.events.valid(&state.clock, second)
             || population != sim.slots.len()
             || state.crafters.len() != actors
             || state
@@ -448,6 +463,12 @@ impl Simulation {
                         || saved.home != initial.home
                         || saved.workplace != initial.workplace
                         || saved.routine.neighbours.contains_key(&slot)
+                        // Nobody hears their own story, or anything from themselves.
+                        || saved
+                            .routine
+                            .heard
+                            .iter()
+                            .any(|heard| heard.teller == slot || heard.witness == slot)
                         || !saved
                             .routine
                             .valid(actors, population, state.tick, state.clock.day)
@@ -512,6 +533,7 @@ impl Simulation {
             actors,
             crafters,
             residents,
+            events,
             ..
         } = &mut self.state;
         for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
@@ -539,7 +561,11 @@ impl Simulation {
                 Some(Gift(id, slot)) => {
                     if let Some(item) = crafter.give(slot) {
                         let routine = &mut residents[self.slots[&id]].routine;
-                        routine.receive(i, item, *tick, clock);
+                        let local = events.active();
+                        routine.receive(i, item, *tick, clock, local);
+                        if local == Some(LocalEvent::SupplyShortage) {
+                            events.relieve(SHORTAGE_GIFT_RELIEF);
+                        }
                     }
                     [0; 3]
                 }
@@ -561,7 +587,12 @@ impl Simulation {
         };
         if deciding {
             *clock = WorldClock::at(self.seed, next);
+            let goodwill = residents.iter().map(|r| r.routine.goodwill()).sum();
+            let second = next / u64::from(TICKS_PER_SECOND);
+            events.advance(clock, second, goodwill, residents.len());
         }
+        // Every resident decides this second under the same event.
+        let local = events.active();
         // Residents who spent the last second standing together at the plaza.
         let mut gathered = Vec::new();
         for (slot, (resident, places)) in residents.iter_mut().zip(&self.places).enumerate() {
@@ -574,9 +605,14 @@ impl Simulation {
                 }
                 let profile = &resident.profile;
                 let done = (routine.completed[Goal::Gather as usize], routine.goods_made);
-                routine.decide(profile, Some(profile.secondary_trait), clock, next, arrived);
+                let secondary = Some(profile.secondary_trait);
+                routine.decide_amid(local, profile, secondary, clock, next, arrived);
                 if routine.completed[Goal::Gather as usize] != done.0 {
                     resident.skills.practise(Skill::Foraging);
+                    if local == Some(LocalEvent::SupplyShortage) {
+                        events.relieve(1);
+                        routine.remember(clock, Event::RelievedShortage);
+                    }
                 }
                 if routine.goods_made != done.1 {
                     resident.skills.practise(places.trade);
@@ -606,6 +642,23 @@ impl Simulation {
                     routine.chat(behind, next, clock);
                 }
             }
+            // Each resident may tell each partner one thing. All of it is chosen
+            // before any of it is heard, so news travels one telling a second.
+            let mut told = Vec::new();
+            for (i, &slot) in gathered.iter().enumerate() {
+                let ahead = gathered[(i + shift) % crowd];
+                let behind = gathered[(i + crowd - shift) % crowd];
+                let routine = &residents[slot].routine;
+                let partners = [Some(ahead), (behind != ahead).then_some(behind)];
+                for partner in partners.into_iter().flatten() {
+                    if let Some(news) = routine.tell(slot, partner, next, clock) {
+                        told.push((partner, news));
+                    }
+                }
+            }
+            for (listener, news) in told {
+                residents[listener].routine.hear(listener, news);
+            }
         }
         *tick = next;
         Ok(())
@@ -622,11 +675,11 @@ mod tests {
     use serde_json::{Value, json};
 
     fn bundle() -> WorldBundle {
-        let id = RegionId {
-            seed: 42,
-            x: 0,
-            z: 0,
-        };
+        seeded(42)
+    }
+
+    fn seeded(seed: u64) -> WorldBundle {
+        let id = RegionId { seed, x: 0, z: 0 };
         let lot = LotId {
             region: id,
             slot: 0,
@@ -802,8 +855,8 @@ mod tests {
 
     #[test]
     fn checkpoints_from_older_schemas_are_rejected() {
-        assert_eq!(CHECKPOINT_SCHEMA, 4);
-        for schema in [2, 3, 5] {
+        assert_eq!(CHECKPOINT_SCHEMA, 5);
+        for schema in [2, 3, 4, 6] {
             assert_eq!(
                 forged(&bundle(), |state| state.schema = schema),
                 Err("Unsupported checkpoint schema")
@@ -814,6 +867,12 @@ mod tests {
         let mut state = serde_json::to_value(&sim.state).unwrap();
         state["schema"] = json!(3);
         state.as_object_mut().unwrap().remove("crafters");
+        let bytes = serde_json::to_vec(&("", &state)).unwrap();
+        assert!(Simulation::restore(&bundle(), &bytes).is_err());
+        // A schema 4 state has no settlement events, hearsay or boundaries.
+        let mut state = serde_json::to_value(&sim.state).unwrap();
+        state["schema"] = json!(4);
+        state.as_object_mut().unwrap().remove("events");
         let bytes = serde_json::to_vec(&("", &state)).unwrap();
         assert!(Simulation::restore(&bundle(), &bytes).is_err());
     }
@@ -861,6 +920,110 @@ mod tests {
             resealed(&bundle, |s| inside(&mut s["residents"][0]["body"])),
             invalid
         );
+    }
+
+    #[test]
+    fn a_shortage_sends_the_same_resident_gathering_more() {
+        use crate::{WEATHER_PERIOD_SECONDS, Weather};
+        let rate = u64::from(TICKS_PER_SECOND);
+        let weather = |seed, period: u64| {
+            WorldClock::at(seed, period * WEATHER_PERIOD_SECONDS * rate).weather
+        };
+        // One storm, on the first morning.
+        let seed = (0..10_000)
+            .find(|&seed| {
+                (0..6).all(|period| (weather(seed, period) == Weather::Storm) == (period == 2))
+            })
+            .unwrap();
+        let bundle = seeded(seed);
+        let mut short = Simulation::new(&bundle, 0).unwrap();
+        while short.local_event().is_none() {
+            assert_eq!(short.shortage(), 0);
+            short.step(&[]).unwrap();
+        }
+        // It begins the second the storm passes.
+        assert_eq!(short.tick(), 3 * WEATHER_PERIOD_SECONDS * rate);
+        assert_eq!(short.local_event(), Some(LocalEvent::SupplyShortage));
+        assert_eq!(short.shortage(), crate::SHORTAGE_PER_RESIDENT);
+        // The same settlement at the same instant, without the shortage.
+        let mut stocked = Simulation::restore(&bundle, &short.save().unwrap()).unwrap();
+        stocked.state.events = LocalEvents::default();
+        let mut stocked = Simulation::restore(&bundle, &stocked.save().unwrap()).unwrap();
+        let routine = |sim: &Simulation| sim.state.residents[0].routine.clone();
+        assert_eq!(routine(&short), routine(&stocked));
+        let gathers = |sim: &Simulation| routine(sim).completed[Goal::Gather as usize];
+        let before = gathers(&short);
+        let mut seconds = [0, 0];
+        while short.local_event().is_some() {
+            short.step(&[]).unwrap();
+            stocked.step(&[]).unwrap();
+            assert_eq!(stocked.local_event(), None);
+            if short.tick().is_multiple_of(rate) {
+                seconds[0] += u32::from(routine(&short).goal == Goal::Gather);
+                seconds[1] += u32::from(routine(&stocked).goal == Goal::Gather);
+            }
+        }
+        // The resident turned to gathering, met the need and remembers doing it.
+        assert!(seconds[0] > seconds[1], "{seconds:?}");
+        assert_eq!(
+            gathers(&short) - before,
+            u32::from(crate::SHORTAGE_PER_RESIDENT)
+        );
+        assert!(gathers(&short) > gathers(&stocked));
+        let relieved = |sim: &Simulation| {
+            routine(sim)
+                .episodes
+                .iter()
+                .any(|episode| episode.event == Event::RelievedShortage)
+        };
+        assert!(relieved(&short) && !relieved(&stocked));
+        assert_eq!(short.shortage(), 0);
+    }
+
+    #[test]
+    fn restore_rejects_forged_events_and_hearsay() {
+        let bundle = bundle();
+        let invalid = Err("Invalid checkpoint population");
+        let events = |edit: fn(&mut Value)| resealed(&bundle, |s| edit(&mut s["events"]));
+        // A shortage has an end, and a gathering needs a fair dusk without one.
+        assert_eq!(events(|e| e["shortage"] = json!(2)), invalid);
+        assert_eq!(events(|e| e["shortage_until"] = json!(9)), invalid);
+        assert_eq!(events(|e| e["storm_seconds"] = json!(1)), invalid);
+        assert_eq!(events(|e| e["gathering"] = json!(true)), invalid);
+        let shortage = |until: u64| {
+            forged(&bundle, |state| {
+                let mut events = serde_json::to_value(&state.events).unwrap();
+                events["shortage"] = json!(2);
+                events["shortage_until"] = json!(until);
+                state.events = serde_json::from_value(events).unwrap();
+            })
+        };
+        // Saved one second in: over already, running, and longer than any shortage lasts.
+        assert_eq!(shortage(1), invalid);
+        assert_eq!(shortage(2), Ok(()));
+        assert_eq!(shortage(1 + crate::SHORTAGE_SECONDS), Ok(()));
+        assert_eq!(shortage(2 + crate::SHORTAGE_SECONDS), invalid);
+        // The only resident has nobody to hear anything from.
+        for (teller, witness) in [(0, 0), (1, 1)] {
+            assert_eq!(
+                forged(&bundle, |state| {
+                    let clock = state.clock;
+                    state.residents[0].routine.heard.push(crate::HeardFrom {
+                        teller,
+                        witness,
+                        hops: 1,
+                        heard: 0,
+                        episode: crate::Episode {
+                            day: clock.day,
+                            time: clock.time,
+                            weather: clock.weather,
+                            event: Event::ShelteredFromStorm,
+                        },
+                    });
+                }),
+                invalid
+            );
+        }
     }
 
     #[test]
