@@ -244,9 +244,9 @@ impl Controls {
 
 #[derive(Component)]
 pub struct Motion {
-    previous: Vec3,
+    pub(crate) previous: Vec3,
     pub current: Vec3,
-    facing: Option<Quat>,
+    pub(crate) facing: Option<Quat>,
 }
 
 impl Motion {
@@ -266,7 +266,7 @@ impl Motion {
     }
 }
 
-fn advance(
+pub(crate) fn advance(
     mut journal: ResMut<RegionJournal>,
     mut controls: ResMut<Controls>,
     mut feedback: ResMut<hud::Feedback>,
@@ -513,6 +513,7 @@ mod tests {
     #[test]
     fn network_scene_tracks_the_assigned_slot_and_removes_departed_peers() {
         use crate::online::{Snapshot, sync_avatars};
+        use crate::secondary::{self, Response};
         use elnath_net::{OwnerState, Who};
         let mut app = scene();
         let region = elnath_core::RegionId { seed: 8, ..REGION };
@@ -545,6 +546,7 @@ mod tests {
         .add_systems(PreUpdate, (crate::stream, sync_avatars).chain())
         .add_systems(Update, hud::refresh);
         frame(&mut app, 0);
+        secondary::register(&mut app);
         assert!(lines(&mut app).contains("Player 2   /   1 nearby"));
         let world = app.world_mut();
         assert!(!world.contains_resource::<RegionJournal>());
@@ -557,11 +559,16 @@ mod tests {
         let (entity, who, at) = peers.single(world).unwrap();
         assert_eq!(*who, Who::Actor(0));
         assert_eq!(at.translation, Motion::feet(other));
-        world
-            .resource_mut::<Snapshot>()
-            .poses
-            .insert(Who::Actor(0), me);
+        let rig = world.spawn((ChildOf(entity), Response::default())).id();
         frame(&mut app, 16);
+        let mut snapshot = app.world_mut().resource_mut::<Snapshot>();
+        snapshot.tick += 12;
+        snapshot.poses.insert(Who::Actor(0), me);
+        frame(&mut app, 16);
+        let wind = app.world().get::<Response>(rig).unwrap().wind();
+        assert!(wind.x > 0.2);
+        frame(&mut app, 16);
+        assert_eq!(app.world().get::<Response>(rig).unwrap().wind(), wind);
         assert_eq!(
             app.world().get::<Transform>(entity).unwrap().translation,
             Motion::feet(me)
@@ -697,6 +704,42 @@ mod tests {
             .unwrap();
         assert!(bloom.intensity > 0. && bloom.intensity < Bloom::NATURAL.intensity);
         assert_eq!(*tone, Tonemapping::TonyMcMapface);
+    }
+
+    #[test]
+    fn secondary_motion_leaves_jump_and_walk_digest_unchanged() {
+        use crate::secondary::{self, Response};
+        let mut plain = client();
+        let mut dressed = client();
+        secondary::register(&mut dressed);
+        let world = dressed.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let rig = world.spawn((ChildOf(player), Response::default())).id();
+        for app in [&mut plain, &mut dressed] {
+            press(app, KeyCode::Space);
+            frame(app, 17);
+            press(app, KeyCode::KeyW);
+            for _ in 0..60 {
+                frame(app, 17);
+            }
+        }
+        assert!(
+            dressed
+                .world()
+                .get::<Response>(rig)
+                .unwrap()
+                .wind()
+                .length()
+                > 0.1
+        );
+        assert_eq!(
+            sim(&plain).digest().unwrap(),
+            sim(&dressed).digest().unwrap()
+        );
+        assert_replay(&dressed);
     }
 
     #[test]

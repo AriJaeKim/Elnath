@@ -106,6 +106,8 @@ type Actors<'w, 's> = Query<
 struct AvatarStatus<'w, 's> {
     fitted: Query<'w, 's, (&'static crate::fitting::Fitted, &'static Transform), With<VrmHandle>>,
     actors: Actors<'w, 's>,
+    chests: Query<'w, 's, &'static bevy_vrm1::prelude::ChestBoneEntity, With<silk::Aster>>,
+    bones: Query<'w, 's, &'static Transform>,
     waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
     models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
     springs: Query<'w, 's, (), With<SpringRoot>>,
@@ -134,6 +136,8 @@ fn capture(
     let AvatarStatus {
         fitted,
         actors,
+        chests,
+        bones,
         waiting,
         models,
         springs,
@@ -251,6 +255,22 @@ fn capture(
             return;
         }
         info!("Fitted {ready} avatar profiles");
+        // An individual rig may be crossing its neutral pose at readback.
+        let scales = chests
+            .iter()
+            .filter_map(|c| bones.get(c.0).ok())
+            .map(|bone| bone.scale);
+        let stable = scales
+            .clone()
+            .filter(|s| s.is_finite() && s.abs_diff_eq(Vec3::ONE, 0.04))
+            .count();
+        let breathing = scales.filter(|s| *s != Vec3::ONE).count();
+        info!("Secondary motion on {breathing} bundled chests, {stable} bounded");
+        if stable != bundled.iter().count() || (stable > 0 && breathing == 0) {
+            error!("Missing or unstable chest deformation");
+            exit.write(AppExit::error());
+            return;
+        }
         let blades = grass.gpu.total_blades();
         let count = |kind| {
             toon.iter()
@@ -258,7 +278,7 @@ fn capture(
                 .filter(|m| {
                     m.kind == kind
                         && (kind == silk::HULL || m.paint.is_some())
-                        && (kind != silk::FACE || m.sweep.is_some())
+                        && (!matches!(kind, silk::FACE | silk::HAIR) || m.sweep.is_some())
                 })
                 .count()
         };

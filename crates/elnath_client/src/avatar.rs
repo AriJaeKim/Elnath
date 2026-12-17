@@ -120,6 +120,7 @@ impl Model {
             VrmHandle(assets.load(self.path.clone())),
             LookAt::Target(target),
             Waiting,
+            crate::secondary::Response::default(),
         ));
         if bundled {
             // The painted fixture has no glTF morphs. Supply the empty bind

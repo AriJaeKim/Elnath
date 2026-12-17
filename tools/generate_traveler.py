@@ -70,7 +70,7 @@ def shape(joint, paint, rings, arm=0, n=16, layer=""):
         layer = "jacket"
     elif joint == "ribbon" or joint == "head" and paint in ("jade", "gold", "rose", "boot"):
         layer = "headgear"
-    points, normals, joints, indices, uvs = parts[layer, paint]
+    points, normals, joints, indices, uvs = parts[layer if layered else "", paint]
     start = len(points)
     for i, (y, x, z, w, d) in enumerate(rings):
         lo, hi = rings[max(i-1, 0)], rings[min(i+1, len(rings)-1)]
@@ -441,7 +441,7 @@ def export(clip):
         doc["animations"] = [dict(name="Breeze", channels=channels, samplers=samplers)]
     else:
         build_model()
-        meta = dict(name="Aster", authors=["Elnath contributors"], version="1.3",
+        meta = dict(name="Aster", authors=["Elnath contributors"], version="1.3" if layered else "1.2",
                     licenseUrl="https://vrm.dev/licenses/1.0/", otherLicenseUrl="https://spdx.org/licenses/MIT.html",
                     avatarPermission="everyone", commercialUsage="corporation", allowRedistribution=True,
                     modification="allowModificationRedistribution", creditNotation="required")
@@ -459,7 +459,7 @@ def export(clip):
         nodes.append(dict(name="Aster", mesh=0, skin=0))
         mats, primitives, images = [], [], []
         textures = {}
-        for name in ("face", "shift", "iris", "hair", "gloss", "coat"):
+        for name in ("face", "shift", "iris", "hair", "gloss", "coat", "ring", "cloth"):
             png = (OUT.parent / "textures" / (name + ".png")).read_bytes()
             data.extend(bytes(-len(data) % 4))
             images.append(dict(name=name, mimeType="image/png", bufferView=len(views)))
@@ -468,7 +468,7 @@ def export(clip):
             textures[name] = dict(index=len(textures))
         doc.update(images=images, textures=[dict(source=i) for i in range(len(images))])
         albedo = dict(face="face", iris="iris", hair="hair", lilac="hair",
-                      teal="coat", cream="hair", boot="hair", rose="hair", ink="hair")
+                      teal="coat", cream="cloth", boot="cloth", rose="cloth", ink="cloth")
         for (layer, paint), (points, normals, joints, indices, uvs) in parts.items():
             rgb = [(c/255)**2.2 for c in bytes.fromhex(palette[paint])]
             mtoon = dict(specVersion="1.0", shadeColorFactor=[v*.6 for v in rgb],
@@ -483,7 +483,9 @@ def export(clip):
                 mtoon.update(shadingShiftTexture=dict(**textures["shift"], scale=.84),
                              shadingShiftFactor=-.39, shadeColorFactor=[.98, .69, .74])
             if paint in ("hair", "lilac"):
-                mtoon.update(matcapTexture=textures["gloss"], matcapFactor=[.27, .19, .35],
+                # Silk reads the mask, other viewers retain the original shade ramp.
+                mtoon.update(shadingShiftTexture=dict(**textures["ring"], scale=0),
+                             matcapTexture=textures["gloss"], matcapFactor=[.27, .19, .35],
                              rimLightingMixFactor=0., parametricRimColorFactor=[.14, .055, .15],
                              parametricRimFresnelPowerFactor=4.)
             mats.append(dict(name=f"{layer}.{paint}" if layer else paint, extensions={toon: mtoon},
@@ -498,9 +500,11 @@ def export(clip):
     header += b" "*(-len(header)%4)
     data.extend(bytes(-len(data)%4))
     raw = struct.pack("<4sIII4s", b"glTF", 2, 28+len(header)+len(data), len(header), b"JSON")
-    (OUT / ("traveler.vrma" if clip else "traveler-layered.vrm")).write_bytes(
+    (OUT / ("traveler.vrma" if clip else "traveler-layered.vrm" if layered else "traveler.vrm")).write_bytes(
         raw + header + struct.pack("<I4s", len(data), b"BIN\0") + data)
 
 
 export(True)
-export(False)
+for layered in (False, True):
+    parts.clear()
+    export(False)

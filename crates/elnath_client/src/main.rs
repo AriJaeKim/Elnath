@@ -10,6 +10,7 @@ mod live;
 mod online;
 mod paint;
 mod scenery;
+mod secondary;
 mod silk;
 mod smoke;
 mod viseme;
@@ -174,6 +175,7 @@ fn main() -> AppExit {
     paint::register(&mut app);
     silk::register(&mut app);
     fitting::register(&mut app);
+    secondary::register(&mut app);
     if let Some(dir) = output {
         app.insert_resource(WinitSettings::continuous())
             .add_plugins(smoke::Smoke(dir, preview_profile));

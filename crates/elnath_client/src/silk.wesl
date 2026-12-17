@@ -110,11 +110,11 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, half_vector: vec3<f32>, uv: vec2<f32>)
     let t = dot(strand, half_vector);
     let distance_to_ring = abs(t);
     let aa = clamp(fwidth(t) * 0.55, 0.008, 0.08);
-    let band = smoothstep(0.15, 0.26, uv.y) * (1.0 - smoothstep(0.52, 0.66, uv.y));
+    let band = textureSample(sweep, field_sampler, uv).r;
     let core = 1.0 - smoothstep(0.043-aa, 0.043+aa, distance_to_ring);
     let halo = 1.0 - smoothstep(0.06, 0.145, distance_to_ring);
     let shine = 0.76 * core + 0.24 * halo;
-    return silk.highlight.rgb * shine * band * (0.63 + 0.37 * grain);
+    return silk.highlight.rgb * (0.12 + 0.88 * shine) * band * (0.63 + 0.37 * grain);
 }
 
 // Aster's smile is baked at (256,421) in the 512px portrait. Replace
