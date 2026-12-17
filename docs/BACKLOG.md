@@ -69,6 +69,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Seeded heightfield, authored constraints, offline nav bake, typed JSON Content IR, and octahedral impostors for distant forests/foliage.
 - [ ] **Persistent NPCs & Local Model Integration**
   - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).
+  - Partly built in `elnath_sim` (tests only, no player-facing caller): deterministic day, time-of-day and weather clock; weather- and time-aware utility decisions; home, workplace and plaza commutes; resident-to-resident bonds; dated memories; checkpoint schema 2. Open: drive `Simulation` from the desktop client, feed it generated bundles, put region intents behind the journal, dialogue.
 - [ ] **Economy Simulation & Invariant Stress-Testing**
   - Interactive 30/90/365-day faucet/sink and inflation curve simulation using `marimo` + `plotly` before locking economy invariants.
 

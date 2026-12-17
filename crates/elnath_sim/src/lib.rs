@@ -1,11 +1,15 @@
 //! The flooded road. One command per turn, with travel simulated at 30 Hz.
+mod clock;
 mod journal;
 mod routine;
 mod simulation;
 mod terrain;
+pub use clock::{DAY_SECONDS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
 pub use journal::Journal;
-pub use routine::{DAY_SECONDS, Goal, Relationship, Routine};
-pub use simulation::{RegionIntent, Resident, Simulation};
+pub use routine::{
+    Bond, Episode, Event, FRIEND_SECONDS, Goal, MAX_BONDS, MAX_EPISODES, Relationship, Routine,
+};
+pub use simulation::{CHECKPOINT_SCHEMA, RegionIntent, Resident, Simulation, Whereabouts};
 
 use bevy_app::{App, FixedUpdate};
 use bevy_ecs::prelude::{Mut, Res, ResMut, Resource};
@@ -15,6 +19,8 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 const OFFER_TICKS: u64 = 900;
+/// The flooded road shares the region clock under a fixed seed.
+const VALLEY_SEED: u64 = 42;
 const INTERACTION_RADIUS_M: f32 = 2.0;
 const CONTENT: &str = include_str!("../../../content/valley.json");
 
@@ -81,6 +87,10 @@ impl Valley {
             Repair::Carrying { carrier, .. } => Some(carrier),
             _ => None,
         }
+    }
+    /// Day, time of day and weather at this tick. Derived, so replay digests are unchanged.
+    pub fn clock(&self) -> WorldClock {
+        WorldClock::at(VALLEY_SEED, self.tick)
     }
     pub fn claim(&self) -> u64 {
         self.renewed_claim.unwrap_or(1)
@@ -149,7 +159,8 @@ fn step(mut v: ResMut<Valley>, map: Res<Map>, mut t: ResMut<Travel>) {
     let now = v.tick;
     if now.is_multiple_of(u64::from(TICKS_PER_SECOND)) {
         let potter = v.potter();
-        v.potter_routine.decide(&potter, now, true);
+        let clock = v.clock();
+        v.potter_routine.decide(&potter, None, &clock, now, true);
     }
     for p in &mut v.players {
         if p.offer_until.is_some_and(|end| end <= now) {
@@ -383,15 +394,16 @@ impl Game {
                     maker,
                     tick: v.tick,
                 };
+                let clock = v.clock();
                 let mut state = self.state();
                 state.repair = Repair::Open(receipt);
                 state
                     .potter_routine
-                    .meet(carrier as usize, true, receipt.tick);
+                    .meet(carrier as usize, true, receipt.tick, &clock);
                 if let Some(helper) = maker.filter(|&actor| actor != carrier) {
                     state
                         .potter_routine
-                        .meet(helper as usize, true, receipt.tick);
+                        .meet(helper as usize, true, receipt.tick, &clock);
                 }
                 for player in &mut state.players {
                     player.seal = None;

@@ -1,94 +1,125 @@
 # Elnath feature catalog
 
 Scope: what a player or the world generator can do in this workspace today, who calls it, and what proves it.
-Line numbers are for commit `898058a`. `docs/ARCHITECTURE_MAP.md` holds the generated call paths.
+Code is named by function and tests by test name. `docs/ARCHITECTURE_MAP.md` holds the generated `file:line` for each.
+
+Stage names used here: **Stage 2** is generated regions (terrain, water, settlement, residents), the continuous 3D region simulation and the walkable desktop client. **Stage 3B** is the living simulation: world clock, weather, resident commutes, plaza gatherings, bonds and memories.
 
 ## Status rules
 
 | Status | Meaning |
 |---|---|
 | **Live & Wired** | A shipped binary reaches the code, and a test that passed in the run below exercises that same path. |
+| Wired, not re-run | A shipped binary reaches the code and a test exists. That test was not run in the run below. |
 | Wired, untested | A shipped binary reaches the code. No test covers it. |
-| Tests only | Tests call it. No binary does. |
+| Tests only | Tests or an example call it. No shipped binary does. |
 | Not built | Named in `SPEC.md` or `README.md`. No code in `crates/`. |
 
 ## Evidence run
 
-Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, sources at `898058a`.
+Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the commit that adds this text.
 
 | Command | Result |
 |---|---|
 | `cargo fmt --all -- --check` | exit 0 |
-| `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen --all-targets -- -D warnings` | exit 0 |
-| `cargo test --locked -p elnath_core -p elnath_sim -p elnath_worldgen` | exit 0, 21 passed, 0 failed |
-| `cargo check --locked -p elnath_client` | exit 0 |
+| `cargo clippy --locked -p elnath_core -p elnath_sim --all-targets -- -D warnings` | exit 0 |
+| `cargo test --locked -p elnath_core -p elnath_sim` | exit 0, 39 passed, 0 failed |
+| `cargo test --locked -p elnath_worldgen` | exit 0, 6 passed, 0 failed |
+| `python -I -B tools/generate_architecture_map.py --check` | exit 0 |
 
-Not run: the desktop client was never launched. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
+Not run: `elnath_client` was not built, tested or launched, so no GPU run and no human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
 
-Test files: `crates/elnath_sim/tests/expedition.rs` (16 tests, called `expedition.rs` below), `crates/elnath_worldgen/tests/regions.rs` (3 tests, `regions.rs`), one unit test each in `crates/elnath_core/src/lib.rs:148` and `crates/elnath_sim/src/lib.rs:414`.
+Test files: `crates/elnath_sim/tests/expedition.rs` (16 tests), `crates/elnath_sim/tests/region_sim.rs` (12 tests), `crates/elnath_worldgen/tests/regions.rs` (5 tests). Unit tests: `elnath_core` 1, `elnath_sim` 10 (`clock.rs` 2, `routine.rs` 5, `simulation.rs` 2, `lib.rs` 1), `elnath_worldgen` 1, `elnath_client` 3.
 
 ## Player features: the flooded road (`elnath` binary)
 
 Every command below enters through one path:
 
-`main` (`crates/elnath_sim/src/main.rs:143`) → `parse` (`main.rs:108`) → `Journal::play` (`crates/elnath_sim/src/journal.rs:92`) → `Journal::evaluate` (`journal.rs:80`) → `Game::submit` (`crates/elnath_sim/src/lib.rs:221`) → `Game::apply` (`lib.rs:230`).
+`main` → `parse` → `Journal::play` → `Journal::evaluate` → `Game::submit` → `Game::apply`.
 
-The "Terminal test" column names tests that spawn the real `elnath` binary and type commands. The other tests call `Game::submit` or `Journal::play` directly.
+"Terminal" tests spawn the real `elnath` binary and type commands. The other tests call `Game::submit` or `Journal::play` directly.
 
 | Feature | Commands | Handler | Evidence | Status |
 |---|---|---|---|---|
-| Join the expedition, pack the cache | `join`, `cache` | `Game::apply` arms `Join`, `Cache` | Terminal test `expedition.rs:272` | **Live & Wired** |
-| Ridge route and bridge repair | `ridge`, `pickup`, `home`, `deliver` | `Game::apply` arms `Ridge`, `Pickup`, `Home`, `Deliver` | `expedition.rs:30`, terminal `:272` | **Live & Wired** |
-| Seal craft and handoff to the other player | `craft`, `offer`, `take` | `Game::apply` arms `Craft`, `Offer`, `Take` | `expedition.rs:57`, terminal `:291` | **Live & Wired** |
-| Offer expiry at 900 ticks | none (time passes) | `OFFER_TICKS` in `lib.rs`, checked in `step` (`lib.rs:132`) | `expedition.rs:122` | **Live & Wired** |
+| Join the expedition, pack the cache | `join`, `cache` | `Game::apply` arms `Join`, `Cache` | Terminal `terminal_ridge_round_trip` | **Live & Wired** |
+| Ridge route and bridge repair | `ridge`, `pickup`, `home`, `deliver` | `Game::apply` arms `Ridge`, `Pickup`, `Home`, `Deliver` | `ridge_repair_then_personal_inspection`, terminal `terminal_ridge_round_trip` | **Live & Wired** |
+| Seal craft and handoff to the other player | `craft`, `offer`, `take` | `Game::apply` arms `Craft`, `Offer`, `Take` | `seal_handoff_and_ford_credit_both_characters`, terminal `terminal_ford_handoff_then_recover_from_surge` | **Live & Wired** |
+| Offer expiry at 900 ticks | none (time passes) | `OFFER_TICKS`, checked in `step` | `offer_expires_on_tick_900` | **Live & Wired** |
 | Withdraw an offer | `cancel` | `Game::apply` arm `Cancel` | No test types or submits `cancel` | Wired, untested |
-| Ford crossing with tide, late entry and surge sweep-back | `ford`, `wade`, `ebb`, `wait N` | `Game::apply` arms `Ford`, `Wade`, `Wait`; `Game::until_ebb` (`lib.rs:184`); `Game::advance` (`lib.rs:196`) | `expedition.rs:86`, terminal `:291` | **Live & Wired** |
-| One crate, one carrier | `pickup` | `Valley::pickup_intent` (`lib.rs:80`), `Game::apply` arm `Pickup` | `expedition.rs:102` | **Live & Wired** |
-| Release the crate back to the depot | `release`, then `release ID` | Preview in `main.rs:188`; `Game::apply` arm `Release` | `expedition.rs:312`, `:341`, `:379`, terminal `:397` | **Live & Wired** |
-| Potter goal and one remembered delivery per player | `potter` | `Valley::potter` (`lib.rs:91`), `Valley::memory` (`lib.rs:108`) | `expedition.rs:449` (covers restart) | **Live & Wired** |
-| Apprentice hint | `apprentice` | Fixed line printed in `main.rs:175` | No test types `apprentice` | Wired, untested |
-| Far-bank inspection | `cross`, `inspect`, `check`, `file` | `Game::apply` arms `Cross`, `Inspect`, `Check`, `File` | `expedition.rs:30`, terminal `:272` | **Live & Wired** |
-| Bounded free movement | `move X Y Z` (mm) | `Game::apply` arm `Move`; Rapier `Collider::ball` (`lib.rs:165`), `contains_local_point` (`lib.rs:258`) | `expedition.rs:421`; wire format `crates/elnath_core/src/lib.rs:148` | **Live & Wired** through `Journal::play`. No terminal test types `move`. |
-| Status board | `board`, empty line | `board` (`main.rs:8`) | Printed every turn in terminal tests `:272`, `:291`, `:397` | **Live & Wired** |
-| Two players at one terminal | `switch` | `Actor::other` (`crates/elnath_core/src/lib.rs:65`), called at `main.rs:171` | Terminal `expedition.rs:291` | **Live & Wired** |
-| Autosave and resume | every turn; save path is argv 1, default `valley.save` | `Journal::open` (`journal.rs:34`), `Journal::play` (`journal.rs:92`) | `expedition.rs:184`, `:449` | **Live & Wired** |
-| Save tamper and torn-write rejection | on load | `Journal::open` replay digest check (`journal.rs:75`), size and line checks (`journal.rs:47`) | `expedition.rs:232` | **Live & Wired** |
-| Duplicate command replay | none from the terminal | `Game::retry` (`lib.rs:212`), `Game::submit` (`lib.rs:221`) | `expedition.rs:138`, `:184` | **Live & Wired** in code. The terminal cannot send a duplicate ID, because `Journal::play` assigns a fresh one each turn. Only tests produce duplicates. |
-| Valley content validation | at start | `ValleyMap::parse` (`crates/elnath_core/src/lib.rs:35`), called by `Game::new` (`lib.rs:156`) on embedded `content/valley.json` | Unit test `crates/elnath_sim/src/lib.rs:414` | **Live & Wired** |
+| Ford crossing with tide, late entry and surge sweep-back | `ford`, `wade`, `ebb`, `wait N` | `Game::apply` arms `Ford`, `Wade`, `Wait`; `Game::until_ebb`; `Game::advance` | `entry_at_181_fails_then_ridge_earns_no_maker_credit`, terminal `terminal_ford_handoff_then_recover_from_surge` | **Live & Wired** |
+| One crate, one carrier | `pickup` | `Valley::pickup_intent`, `Game::apply` arm `Pickup` | `simultaneous_claims_have_one_winner_and_only_their_trip_counts` | **Live & Wired** |
+| Release the crate back to the depot | `release`, then `release ID` | Preview in `main`; `Game::apply` arm `Release` | `release_ends_only_the_carriers_trip_and_keeps_their_seal_spent`, `same_carrier_on_new_trip_rejects_old_delivery_and_release_even_after_restart`, `repeated_releases_leave_both_players_a_way_back`, terminal `terminal_release_preview_is_read_only_and_waiting_ford_runner_keeps_the_stamp` | **Live & Wired** |
+| Potter goal, current activity and one remembered delivery per player | `potter` | `Valley::potter`, `Valley::memory`, `Routine::decide`, `Goal::activity` | `potter_changes_goal_and_remembers_one_delivery_after_restart`; terminal `terminal_ridge_round_trip` reads "The potter is " after a restart | **Live & Wired** |
+| Day, time of day and weather on the board | `board`, empty line | `Valley::clock` → `WorldClock::at(42, tick)`, printed by `board` | Terminal `terminal_ridge_round_trip` reads `Day 1   Dawn   `; `the_flooded_road_shares_the_world_clock` | **Live & Wired**. The weather word on the board is printed but no terminal test asserts which one. |
+| Weather and time of day change the potter's choice | none (time passes) | `step` → `Routine::decide` with the valley clock | Unit tests in `routine.rs` cover the scoring. No terminal test shows the potter's activity changing with weather. | Wired, untested at the terminal |
+| Apprentice hint | `apprentice` | Fixed line printed in `main` | No test types `apprentice` | Wired, untested |
+| Far-bank inspection | `cross`, `inspect`, `check`, `file` | `Game::apply` arms `Cross`, `Inspect`, `Check`, `File` | `ridge_repair_then_personal_inspection`, terminal `terminal_ridge_round_trip` | **Live & Wired** |
+| Bounded free movement | `move X Y Z` (mm) | `Game::apply` arm `Move`; `Collider::ball` with `contains_local_point` | `movement_is_bounded_actor_scoped_and_replayed`; wire format unit test in `elnath_core` | **Live & Wired** through `Journal::play`. No terminal test types `move`. |
+| Status board | `board`, empty line | `board` | Printed every turn in the three terminal tests | **Live & Wired** |
+| Two players at one terminal | `switch` | `Actor::other` | Terminal `terminal_ford_handoff_then_recover_from_surge` | **Live & Wired** |
+| Autosave and resume | every turn; save path is argv 1, default `valley.save` | `Journal::open`, `Journal::play` | `replay_across_pickup_and_lost_delivery_reply`, `potter_changes_goal_and_remembers_one_delivery_after_restart` | **Live & Wired** |
+| Save tamper and torn-write rejection | on load | `Journal::open` replay digest, size and line checks | `replay_fails_closed_on_modified_or_torn_records` | **Live & Wired** |
+| Duplicate command replay | none from the terminal | `Game::retry`, `Game::submit` | `duplicates_are_actor_scoped_and_rejections_stay_rejected`, `replay_across_pickup_and_lost_delivery_reply` | **Live & Wired** in code. The terminal cannot send a duplicate ID, because `Journal::play` assigns a fresh one each turn. Only tests produce duplicates. |
+| Valley content validation | at start | `ValleyMap::parse`, called by `Game::new` on embedded `content/valley.json` | Unit test in `crates/elnath_sim/src/lib.rs` | **Live & Wired** |
 
-Save limits, from `journal.rs:9-10`: 2048 commands and 512 KiB per save file. One process per save file (`try_lock`, `journal.rs:44`).
+Save limits: 2048 commands and 512 KiB per save file. One process per save file.
+
+Save compatibility: the clock is computed from the tick and the potter's routine is not serialized, so the journal format and replay digests are unchanged. `replay_across_pickup_and_lost_delivery_reply` still matches its recorded digest.
+
+## Living region simulation (`elnath_sim::Simulation`)
+
+Callers: `crates/elnath_sim/tests/region_sim.rs`, unit tests in `simulation.rs`, and `crates/elnath_sim/examples/bench_sim.rs`. No shipped binary constructs a `Simulation`: `elnath` runs the flooded road, and `elnath_client` does not depend on `elnath_sim`. Every row here is therefore **Tests only**.
+
+| Feature | Entry | Evidence | Limits |
+|---|---|---|---|
+| Continuous 3D movement: walk, climb, jump, land, stop at region walls | `Simulation::step` → `Terrain::walk` (Rapier kinematic capsule) | `climb_jump_land_and_stop_at_walls`, `walkers_cross_flat_ground_without_sticking` | Characters pass through buildings and each other. |
+| Atomic frames, greet and help within 2 m | `Simulation::step` with `RegionIntent` | `invalid_frames_are_atomic_and_help_requires_proximity` | One bad action rejects the whole frame. |
+| World clock: day counter and Dawn, Morning, Midday, Dusk, Night | `WorldClock::at(seed, tick)`, read by `Simulation::clock` | `clock_advances_with_ticks_and_matches_the_pure_function`, `clock.rs` unit tests | A day is 240 s (7200 ticks): Dawn 0–60 s, Morning 60–105, Midday 105–150, Dusk 150–190, Night 190–240. |
+| Weather: Clear, Breeze, Rain, Storm | `WorldClock::at`, seeded by `region.id.seed` | Same tests; `storms_send_every_resident_indoors` searches seeds for a storm | Changes every 30 s by at most one step. Weather has no effect on terrain, water or player movement. |
+| Time of day steers residents: gather at dawn, work in the morning and at midday, socialize at dusk, rest at night | `Routine::decide` | `residents_carry_their_profile_and_commute_between_home_work_and_plaza`, `routine.rs` unit tests | Morning and Midday score identically. Needs still compete, so a resident can do something else. |
+| Storm shelter | `Routine::decide`, `Simulation::whereabouts` | `storms_send_every_resident_indoors` | A resident answering a player's greeting or help stays out. "Indoors" means standing at the home or workplace lot; there are no interiors. |
+| Resident profile from the bundle: name, traits, history, daily drive, home, workplace | `Simulation::new` keeps `elnath_core::Resident` as `Resident::profile` | `residents_carry_their_profile_and_commute_between_home_work_and_plaza` | History and daily drive are carried and checkpointed. Nothing reads them for decisions. The secondary trait adds a smaller score than the primary. |
+| Commute between home and workplace | `Resident::destination`, `Simulation::whereabouts` | Same test | Straight-line walking, no pathfinding. |
+| Plaza gatherings | `Simulation::plaza`, ring of 8 standing points | Same test; `neighbour_bonds_and_memories_survive_a_checkpoint` | Pairing is by resident order, not by distance. |
+| Bonds between residents | `Routine::chat` | `neighbour_bonds_and_memories_survive_a_checkpoint` | Friends after 10 s together. 16 bonds per resident; when full, the weakest is replaced. |
+| Relationships with players | `Greet`, `Help` → `Routine::meet` | `checkpoint_preserves_motion_goals_and_distinct_relationships`, `expedition_replays_potter_favours_once_per_delivery` | Keyed by actor slot. Slots must map to the same players after restore. |
+| Episodic memories with day, time and weather | `Routine::episodes` | `neighbour_bonds_and_memories_survive_a_checkpoint` | Events: met a player, helped by a player, befriended, sheltered from a storm, gathered at the plaza. Newest 32 kept. |
+| Checkpoint save and restore | `Simulation::save`, `Simulation::restore` | `checkpoint_preserves_motion_goals_and_distinct_relationships`, `neighbour_bonds_and_memories_survive_a_checkpoint`, `restore_rejects_forged_clock_schema_lots_and_bonds` | Schema 2. Checkpoints written before the clock existed are rejected. The digest detects corruption, not forgery. |
+| Personality, trade and purpose change choices | `Routine::decide` | `preferences_trade_and_purpose_each_change_the_choice`, `autonomous_resident_moves_and_completes_a_variety_of_goals` | |
+| CPU benchmark | `examples/bench_sim.rs` | Compiled by clippy `--all-targets`. Not executed in this run. | |
 
 ## World features (`elnath_worldgen`, `elnath_client`)
 
-| Feature | Entry | Callers | Evidence | Status |
-|---|---|---|---|---|
-| Region bundle as JSON on stdout: `elnath_worldgen SEED [X Z]` | `main` (`crates/elnath_worldgen/src/main.rs:4`) | → `generate` (`crates/elnath_worldgen/src/lib.rs:40`) | `regions.rs:12` spawns the binary and compares it with the library | **Live & Wired** |
-| Terrain heights, erosion and biome weights | `elevation` (`lib.rs:16`), splat weights (`lib.rs:42`) | `generate` | `regions.rs:36` (adjacent regions match on both axes) | **Live & Wired** |
-| Settlement lots and residents | `settlement::place` (`crates/elnath_worldgen/src/settlement.rs:22`) | `generate` | `regions.rs:50` | **Live & Wired** |
-| Bundle digest | `WorldBundle::new` (`crates/elnath_core/src/region.rs:121`) | `generate` | `regions.rs:12` | **Live & Wired** |
-| Bundle digest verification | `WorldBundle::verify` (`region.rs:130`) | `regions.rs:12` only | Same test | Tests only. No binary verifies a bundle it reads. |
-| Seed 42 village preview, Region v2 | `setup` | `scenery::spawn`, `garden::plant` | Hidden Vulkan smoke renders settlement layers, roads, plaza, terrain and planting. `water_uses_wet_elevation_and_skips_dry_cells` checks the surface mesh separately. | **Live & Wired** |
-| Cel-shaded village and plaza water | `paint::register`, `setup` | `scenery::spawn`, `garden::plant`, `follow` | Hidden Vulkan capture at 1280?720 shows the plaza pool, three travelers, foliage, rooflines and distant ridges. `shared_meshes_have_finite_unit_normals_and_complete_colors` checks mesh data. The coast uses the same shader but is outside the starting view. | **Live & Wired** |
-| Resident profile within 8 m | `setup` | `visit`, `hud::refresh` | `preview_spawns_on_clear_ground_with_a_nearby_resident` checks the generated name, both traits, daily goal and memory. The hidden capture also shows motivation. | **Live & Wired** |
-| Walk, orbit and zoom | `Actions::read` | `walk`, `follow` | `movement_is_normalized_and_opposites_cancel` covers input only. No interactive playtest. | Wired, untested end to end |
-| VRM 1.0 avatars and VRMA idle | `avatar::register` | `Wardrobe::dress`, `resident_colors`, `smoke::capture` | Hidden Vulkan smoke at 1280x720 with the [original fixture](../assets/avatars/README.md). 17 initialized with gaze, 17 spring roots and 17 active animation players. | **Live & Wired** |
-
-Client evidence supplements the historical run above. Run `cargo test -p elnath_client` and `cargo run --locked -p elnath_client -- --smoke target/vrm-smoke` from the workspace root. The smoke requires a desktop and GPU. It does not test replay or save compatibility.
+| Feature | Entry | Evidence | Status |
+|---|---|---|---|
+| Region bundle as JSON on stdout: `elnath_worldgen SEED [X Z]` | `main` → `generate` | `cli_matches_library_and_tampering_changes_digest` spawns the binary | **Live & Wired** |
+| Terrain heights and biome weights that match across region borders | `elevation`, `generate` | `independent_regions_share_heights_and_biomes_on_both_axes`, `replay_after_neighbour_generation_keeps_the_same_digest` | **Live & Wired** |
+| Water and scatter zones on the final terrain | `generate` | `water_and_scatter_follow_the_final_terrain` | **Live & Wired** |
+| Graded settlement: lots, roads, plaza, building volumes | `settlement::grade`, `settlement::place` | `lots_are_grounded_populated_and_forbidden_neighbours_are_absent`, unit `rejects_flooded_and_steep_sites_before_grading` | **Live & Wired** |
+| One resident per lot with name, two traits, history, daily drive, home and workplace | `seed_resident` | `lots_are_grounded_populated_and_forbidden_neighbours_are_absent` | **Live & Wired** |
+| Bundle digest and verification | `WorldBundle::new`, `WorldBundle::verify` | `cli_matches_library_and_tampering_changes_digest`; `Simulation::new` and `Simulation::restore` call `verify` | Tests only. No shipped binary verifies a bundle it reads. |
+| Desktop client: walk seed 42 region 0,0 with WASD, orbit Q/E, zoom Up/Down, chase camera | `elnath_client` `main` → `setup`, `walk`, `follow` | Unit tests `preview_spawns_on_clear_ground_with_a_nearby_resident`, `movement_is_normalized_and_opposites_cancel` | Wired, not re-run |
+| Nearby-resident panel: name, job, goal, last memory | `hud::refresh` | `preview_spawns_on_clear_ground_with_a_nearby_resident` | Wired, not re-run |
+| Residents pace near home and face a player within 5 m | `visit` | None found | Wired, untested. This is client-side animation, not the simulation. |
+| Buildings, scenery, sky and avatars | `scenery::spawn`, `Avatars::dress` | None found | Wired, untested |
+| Hidden smoke capture: `elnath_client --smoke DIR` | `smoke::Smoke` | Unit test `blank_frame_with_hud_fails` | Wired, not re-run |
 
 ## Gaps
 
 | Gap | Detail |
 |---|---|
-| Generated regions are not playable | `elnath` uses the fixed `content/valley.json`. It never calls `elnath_worldgen`. |
-| Preview is fixed | `elnath_client` shows one hard-coded region. The player and residents move locally. No simulation or save is attached. |
-| No networking | One process, one terminal, two players by `switch`. `lightyear` and `bevy_replicon` from `SPEC.md` are not dependencies. |
-| No database | Saves are local journal files. PostgreSQL from `SPEC.md` is not wired. |
+| The living simulation has no player-facing caller | `Simulation` runs only in tests and the benchmark. `elnath_client` animates residents itself and shows no clock, weather, commute or bond. `elnath` shows the clock and the potter only. |
+| Generated regions are not playable | `elnath` uses the fixed `content/valley.json`. `elnath_sim` does not depend on `elnath_worldgen`; tests pass hand-built bundles to `Simulation::new`. No test feeds a generated bundle into `Simulation`. |
+| Region simulation has no journal | `Simulation` takes per-tick inputs and saves checkpoints. It is not behind `Journal`, so there is no intent replay for it yet. |
+| Weather is cosmetic outside resident choices | No rain on terrain, no effect on the tide or on player movement. |
+| No interiors, pathfinding or collision with buildings | Residents walk straight lines and stand on lot bases. |
+| No networking | One process. `lightyear` and `bevy_replicon` from `SPEC.md` are not dependencies. |
+| No database | Saves are local files. PostgreSQL from `SPEC.md` is not wired. |
 | No audio, no combat | No code. |
-| NPC lines are fixed text | Potter and apprentice lines are string literals. |
-| `cancel` and `apprentice` | Reachable from the terminal, covered by no test. |
-| `move` from the terminal | `parse` handles it; no terminal test types it. |
+| NPC lines are fixed text | Potter and apprentice lines are string literals. Resident history and daily drive are data only. |
+| `cancel`, `apprentice`, terminal `move` | Reachable from the terminal, typed by no test. |
 | Client outside CI | `.github/workflows/ci.yml` does not build or test `elnath_client`. |
-| Platforms | Only Windows was run locally. CI targets Ubuntu and has not run yet. |
+| Platforms | Only Windows was run locally. |
 
 ## Updating this file
 
