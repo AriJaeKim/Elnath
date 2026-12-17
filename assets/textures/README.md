@@ -12,4 +12,6 @@ python -I -B tools/generate_traveler.py
 
 The client embeds meadow, stone, plaster, timber, roof and leaf albedo as sRGB. Leaf alpha cuts out the crossed tree cards. Water stores linear X and Z normal components in red and green, and foam in blue. The region, clock, resident and controls plates sit behind live Bevy text.
 
-The traveler generator packs face, iris, coat and hair albedo, the cheek and nose signed-distance field (`shift`) and a view-space highlight (`gloss`) into the VRM. MToon adds the distance field to the light response to move the cel boundary. This is a single symmetric mask. The hair highlight follows view-space normals. Silhouette width is in world units.
+The traveler generator packs face, iris, coat and hair albedo, a two-channel signed-distance field (`shift`) and a matcap (`gloss`) into the VRM. Red and green encode the negative and positive X light sweeps in head space. The PNG stores sRGB values for linear sampling. The different brow thresholds follow the asymmetric fringe.
+
+The bundled model uses `silk.wesl` for face light, shifted strand highlights, iris parallax, corneal reflections and a distance-scaled hull. The file retains MToon parameters and the matcap for other viewers. Local overrides use the importer's MToon pass.

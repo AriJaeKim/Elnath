@@ -81,7 +81,8 @@ Versions are the exact `=` pins in the crate manifests. Licences are the `licens
 | `symbios-shape` | 0.5.0 | MIT | `elnath_worldgen` | Shape grammar `Interpreter` derives each building's volumes (`grammar` in `settlement.rs`). |
 | `ghx_proc_gen` | 0.10.0 | MIT OR Apache-2.0 | `elnath_worldgen` | Wave-function-collapse solver lays out the lot kinds under adjacency rules (`layout` in `settlement.rs`). |
 | `bevy_symbios_ground` | 0.8.0 | MIT | `elnath_client` | `default-features = false`. `HeightMapMeshBuilder` turns region heights into the terrain mesh (`setup`). |
-| `bevy_vrm1` | 0.11.1 | MIT OR Apache-2.0 | `elnath_client` | `Wardrobe::dress` loads the MIT traveler and idle clip. MToon reads the painted UVs, signed-distance shading shift, hair matcap and world-space outline. Procedural meshes remain the missing-file fallback. |
+| `bevy_grass` | 0.20.6 | MIT | `elnath_client` | `GrassPlugin` and `GrassAssets::plant` use the region heights, biome weights and a dry-ground mask. The interpolated player carries `GrassInteractor`. No physics integration or journal writes. |
+| `bevy_vrm1` | 0.11.1 | MIT OR Apache-2.0 | `elnath_client` | `Wardrobe::dress` loads the MIT traveler and idle clip. After scene spawn, `silk::dress` binds the fixture textures and one skinned outline hull per eligible part before extraction. Local overrides retain MToon. Procedural meshes remain the missing-file fallback. |
 
 Other direct dependencies:
 
@@ -97,7 +98,11 @@ Named in `SPEC.md`, not in any manifest: `lightyear`, `bevy_replicon`, PostgreSQ
 
 ## Preview art
 
-`paint::register` decodes the [original MIT sheets](../assets/textures/README.md) once. World-space projection keeps the scale constant across lots. The water normal and foam channels are linear. Crossed foliage cards use the same alpha cutoff for color and shadow depth. `hud::refresh` reads proximity and profiles from the preview and weather from the shared clock. Weather has no effect on scene lighting yet.
+`paint::register` decodes the [original MIT sheets](../assets/textures/README.md) once. World-space projection keeps the scale constant across lots. The water normal and foam channels are linear. Crossed foliage cards use the same alpha cutoff for color and shadow depth. `hud::refresh` reads proximity and profiles from the preview and weather from the shared clock. `scenery::lighting` drives the sun and fog tint. The chase camera uses HDR via `Bloom` and TonyMcMapface tonemapping.
+
+The dependency trial resolved both grass and `bevy_flora` 0.48.0 on Bevy 0.20.1. Grass adds only one MIT package. The existing trees keep their hand-painted leaf cards and share ellipsoid normals per bough, so the client needs no second tree generator. The grass field requires compute shaders. Hidden smoke verifies nonzero GPU blade counts. It does not measure the depth of a footprint.
+
+The bundled shader reads the current skinned joint axes, including gaze, and the sun direction. Its projected outline is capped at 14 mm. Each vertex follows one joint. Presentation time drives staggered blinks and wind. The clip and springs move the shoulders, scarf ribbon and ponytail. Custom meshes may have other weights or UVs and bypass this path.
 
 Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/0.5.0/bevy_human/) targets Bevy 0.20, but its default IPS feature links MPL-2.0. Disabling it still leaves external packs and a separate animation library for rigged recipes. No packs were imported or compiled.
 
@@ -105,7 +110,7 @@ Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/
 
 | Issue | Evidence | Owner action needed |
 |---|---|---|
-| No licence gate | `cargo metadata --locked` on 2026-12-17 JST: 626 registry packages, each with a `license` field. 30 have no MIT, Apache-2.0, BSD or Zlib option: Unicode-3.0 22, ISC 3, MIT-0 3, BSL-1.0 2. `SPEC.md` allows those four for transitive dependencies. Two packages list LGPL-2.1-or-later as one choice beside MIT OR Apache-2.0. Licence files and notices were not read. Nothing in CI repeats this. | Add a licence gate (for example `cargo-deny`) if wanted. |
+| No licence gate | `cargo metadata --locked` on 2026-12-17 JST: 627 registry packages, each with a `license` field. 30 have no MIT, Apache-2.0, BSD or Zlib option: Unicode-3.0 22, ISC 3, MIT-0 3, BSL-1.0 2. `SPEC.md` allows those four for transitive dependencies. Two packages list LGPL-2.1-or-later as one choice beside MIT OR Apache-2.0. Licence files and notices were not read. Nothing in CI repeats this. | Add a licence gate (for example `cargo-deny`) if wanted. |
 | Advisories in `Cargo.lock` | OSV query on 2026-12-17 JST for all 626 registry packages returned 11 advisories on 3 transitive packages: `heapless 0.8.0` (RUSTSEC-2026-0574 to -0582, unsound, fixed in 0.9.4, reached from `elnath_sim` through `rapier3d 0.36.1` → `parry3d 0.31.1` → `rstar 0.13.1`, which requires heapless 0.8); `paste 1.0.15` (RUSTSEC-2024-0436, unmaintained, through `bevy_vrm1`); `ttf-parser 0.25.1` (RUSTSEC-2026-0192, unmaintained, through `winit` → `sctk-adwaita`). `.osv-scanner.toml` ignores these 11 IDs until 2027-03-01. Whether `rstar` reaches the affected heapless APIs was not audited. | Recheck upstream before 2027-03-01. Upgrade and delete each entry when a fixed release exists. |
 | Minimum toolchain untested | `rust-version` is 1.97.1. Local runs and CI use 1.100.1. | Add a 1.97.1 job if the minimum matters. |
 | Client outside CI | CI builds and tests the three headless crates only. Nothing checks the client on a runner. Local Windows checks include a hidden Vulkan capture. | Add a client check job if wanted (needs Linux system packages for windowing and audio). |

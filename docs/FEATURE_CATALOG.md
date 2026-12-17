@@ -27,9 +27,9 @@ Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the com
 | `python -I -B tools/generate_architecture_map.py --check` | exit 0 |
 | `python -I -B tools/test_architecture_map.py` | exit 0 |
 
-`elnath_client` was not built or tested in this run. Its last Windows checks were for the preview art pass: `cargo test -p elnath_client` and a hidden 1280×720 Vulkan capture of the plaza. No human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
+A separate Windows client run on 2026-12-17 JST passed `cargo test -p elnath_client` (12 tests) and the hidden 1280x720 Vulkan plaza capture. The capture logged 17 animated rigs, 34 spring roots and a nonzero grass readback. No human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
 
-Test files: `crates/elnath_sim/tests/expedition.rs` (16 tests), `crates/elnath_sim/tests/region_sim.rs` (12 tests), `crates/elnath_sim/tests/worldgen_sim.rs` (1 test), `crates/elnath_worldgen/tests/regions.rs` (5 tests). Unit tests: `elnath_core` 1, `elnath_sim` 16 (`clock.rs` 2, `routine.rs` 7, `simulation.rs` 6, `lib.rs` 1), `elnath_worldgen` 1. The 52 counts these. `elnath_client` has 7 unit tests, not run here.
+Test files: `crates/elnath_sim/tests/expedition.rs` (16 tests), `crates/elnath_sim/tests/region_sim.rs` (12 tests), `crates/elnath_sim/tests/worldgen_sim.rs` (1 test), `crates/elnath_worldgen/tests/regions.rs` (5 tests). Unit tests: `elnath_core` 1, `elnath_sim` 16 (`clock.rs` 2, `routine.rs` 7, `simulation.rs` 6, `lib.rs` 1), `elnath_worldgen` 1. These make up the 52 headless tests.
 
 ## Player features: the flooded road (`elnath` binary)
 
@@ -103,8 +103,9 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/world
 | Nearby-resident card with name, job, traits, motivation, daily drive and last memory | `hud::refresh` | `preview_spawns_on_clear_ground_with_a_nearby_resident`, hidden plaza capture | **Live & Wired** |
 | Region badge, position, controls and time/weather | `hud::spawn`, `hud::refresh`, `clock_label` | `clock_uses_region_weather_and_wraps_at_midnight`, hidden plaza capture | **Live & Wired**. Display starts at noon and follows preview time. |
 | Residents pace near home and face a player within 5 m | `visit` | None found | Wired, untested. This is client-side animation, not the simulation. |
-| Painted village, meadow, alpha-cut foliage, water and sky | `paint::register`, `scenery::spawn`, `garden::plant` | `shared_meshes_have_finite_unit_normals_and_complete_colors`, `water_uses_wet_elevation_and_skips_dry_cells`, hidden plaza capture | **Live & Wired**. Coast unreviewed. |
-| Textured traveler and residents with face mask, hair highlights, outline and idle animation | `Wardrobe::dress`, `resident_colors` | Hidden Vulkan capture checks gaze, animation and MToon bindings | **Live & Wired**. Custom models and fallback visuals unreviewed. |
+| Painted village, meadow, bough-shaded foliage, water and sky | `paint::register`, `scenery::spawn`, `garden::plant` | `shared_meshes_have_finite_unit_normals_and_complete_colors`, `water_uses_wet_elevation_and_skips_dry_cells`, hidden plaza capture | **Live & Wired**. Coast unreviewed. |
+| HDR bloom, wind grass and player contact | `setup`, `GrassAssets::plant`, `GrassInteractor` | `meadow_and_hdr_follow_the_playable_scene`, `grass_avoids_paving_houses_and_wet_corners`, Vulkan blade readback | **Live & Wired** for HDR and grass. Trampling is wired, footprint behavior unreviewed. |
+| Courier and residents with directional face shadows, hair sheen, eye reflections and distance-scaled outlines | `Wardrobe::dress`, `silk::dress`, `silk.wesl` | `cheek_maps_favor_opposite_lights_and_split_under_the_fringe`, hidden Vulkan capture checks animation, gaze, maps and hulls | **Live & Wired**. No human playtest. A second run using the bundled file as a local override kept the player on MToon and 16 residents on the custom shader. |
 | Hidden smoke capture: `elnath_client --smoke DIR` | `smoke::Smoke` | Unit test `blank_frame_with_hud_fails`, verified Vulkan PNG readback | **Live & Wired** |
 
 ## Gaps

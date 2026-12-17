@@ -127,15 +127,24 @@ def water():
 
 
 def portrait():
-    # Face UVs use longitude and height. Encode a signed distance to the
-    # union of two cheek disks and a nose bridge for MToon's shading shift.
+    # Longitude increases toward +X. Each channel is the signed distance
+    # to a lit cheek and nose bridge for one side light. Offset the brow
+    # boundary under the long fringe. The importer samples in sRGB.
+    def sweep(x, y, side):
+        cheek = hypot(x - side*66, y - 296) - 66
+        bridge = hypot(x - side*5, y - 302) - 13
+        brow = hypot(x - side*57, y - 231) - (52 if side > 0 else 39)
+        linear = max(0, min(1, .5 - min(cheek, bridge, brow)/158))
+        srgb = 12.92*linear if linear <= .0031308 else 1.055*linear**(1/2.4) - .055
+        return round(srgb*255)
+
     skin = Image.new("RGB", (N, N))
-    sdf = Image.new("L", (N, N))
+    sdf = Image.new("RGB", (N, N))
     for y in range(N):
         for x in range(N):
             u = abs(x-256)
-            d = min(hypot(u-31, y-286)-56, hypot(u, y-262)-42)
-            sdf.putpixel((x,y), round(max(0, min(1, .5-d/112))**(1/2.2)*255))
+            left, right = (sweep(x-256, y, side) for side in (-1, 1))
+            sdf.putpixel((x,y), (left, right, 0))
             blush = max(0, 1-hypot((u-55)/27, (y-350)/25))
             shade = max(0, (y-400)/112, (227-y)/236)
             skin.putpixel((x,y), (255, round(236-92*blush-64*shade), round(220-61*blush-40*shade)))
@@ -144,15 +153,23 @@ def portrait():
         for offset in [46, 52, 58]:
             x = 256+side*offset
             pen.line((x, 354, x+4, 345), "#e87480", 2)
-        pen.line([(256+side*u, v) for u, v in [(18,222),(38,211),(53,215)]], "#612c47", 5)
+        pen.line([(256+side*u, v) for u, v in [(15,229),(34,222),(45,220),(54,225)]], "#4b2841", 5)
+    pen.line([(242, 418), (249, 421), (256, 422), (264, 420), (270, 417)], "#873245", 3)
+    pen.line([(249, 424), (262, 423)], "#ffa496", 2)
+    pen.line([(255, 366), (258, 368)], "#d69283", 3)
     iris = Image.new("RGB", (256, 256), "#281339")
     pen = ImageDraw.Draw(iris)
     for y in range(18, 238):
         r = 108*(1-((y-128)/110)**2)**.5
         pen.line((128-r,y,128+r,y), (36, min(244, y+13), min(240, y+75)))
-    pen.ellipse((72, 29, 184, 172), "#191639")
+    for i in range(84):
+        a = i*pi/42
+        r = 65+19*sin(41*a)+9*cos(9*a)
+        pen.line((128+44*sin(a),112+44*cos(a),128+r*sin(a),112+r*cos(a)),
+                 "#39759e" if i%2 else "#60539a", 2)
+    pen.ellipse((82, 29, 174, 167), "#191639")
     pen.arc((49, 88, 207, 216), 23, 165, "#adfff3", 20)
-    pen.ellipse((35, 35, 102, 96), "white")
+    pen.ellipse((43, 39, 86, 79), "#aaf4ff")
     pen.ellipse((168, 140, 204, 173), "#fffed9")
     pen.polygon([(147,56),(156,76),(172,83),(156,90),(147,110),(140,90),(123,83),(140,76)], "white")
     return skin, sdf, iris
@@ -175,6 +192,14 @@ def textile(hair):
             y = 177 + 27*cos(x*pi/128)
             pen.line((x,y,x,y+22+7*sin(x*.19)), "#fff9ff")
     else:
+        # Tonal jacquard chevrons and a staggered double seam on the jacket.
+        for y in range(56, 399, 88):
+            for x in range(-64, N, 64):
+                left = x+(y//88%2)*32
+                pen.line([(left,y),(left+32,y+34),(left+64,y)], "#c6c2d7", 4)
+                pen.line([(left,y+7),(left+32,y+41),(left+64,y+7)], "#f7f5ff", 2)
+        for x in (71, 76, 432, 437):
+            pen.line((x, 0, x, 409), "#89829f", 3)
         for y in [411, 471]:
             pen.rectangle((0,y,N,y+8), "#695880")
             pen.rectangle((0,y+9,N,y+14), "#fff4ca")

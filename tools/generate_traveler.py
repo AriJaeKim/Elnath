@@ -1,6 +1,6 @@
 """Original Elnath traveler and idle motion. Source and both GLBs are MIT (see LICENSE)."""
 from collections import defaultdict
-from math import cos, sin, pi, hypot
+from math import cos, sin, pi, hypot, exp
 from pathlib import Path
 import json
 import struct
@@ -9,6 +9,15 @@ OUT = Path(__file__).resolve().parents[1] / "assets/avatars"
 OUT.mkdir(parents=True, exist_ok=True)
 nodes, origins, ids = [], [], {}
 sides = [("left", 1), ("right", -1)]
+
+
+# Author face details in portrait space. Scale both vertices and pivots so
+# glance targets and spring motion share the same rest pose as the mesh.
+HEAD_SCALE = .59
+
+
+def portrait_point(x, y, z):
+    return x*HEAD_SCALE*.935, 1.413+(y-1.364)*HEAD_SCALE, z*HEAD_SCALE
 
 
 def bone(name, parent, x, y, z=0):
@@ -29,23 +38,31 @@ bone("chest", "spine", 0, 1.17)
 bone("neck", "chest", 0, 1.325)
 bone("head", "neck", 0, 1.41)
 for side, s in sides:
-    bone(side+"Eye", "head", s*.082, 1.535, .159)
+    bone(side+"Eye", "head", *portrait_point(s*.084, 1.539, .187))
     bone(side+"UpperArm", "chest", s*.165, 1.26)
     bone(side+"LowerArm", side+"UpperArm", s*.426, 1.26)
     bone(side+"Hand", side+"LowerArm", s*.658, 1.26)
-    bone(side+"UpperLeg", "hips", s*.092, .826)
-    bone(side+"LowerLeg", side+"UpperLeg", s*.092, .47)
-    bone(side+"Foot", side+"LowerLeg", s*.092, .096)
+    bone(side+"UpperLeg", "hips", s*.083, .826)
+    bone(side+"LowerLeg", side+"UpperLeg", s*.083, .47)
+    bone(side+"Foot", side+"LowerLeg", s*.083, .096)
 
 humanoid = dict(humanBones={k: dict(node=v) for k, v in ids.items()})
-palette = dict(ink="241d45", hair="524683", lilac="9689dc", skin="ffdbbf", rose="fa6376",
-               teal="118d91", gold="ffc250", cream="fff7de", jade="43e3d6", boot="472f53")
-palette.update(face="ffffff", iris="ffffff", ivory="fff7de")
+palette = dict(ink="191629", hair="393153", lilac="9984e9", skin="ffd6b7", rose="ff425b",
+               teal="058b91", gold="ffb423", cream="fff7e7", jade="39fff3", boot="37344a",
+               face="ffffff", iris="ffffff", ivory="fffafa", lash="211426", sole="d6d4ee")
 parts = defaultdict(lambda: ([], [], [], [], []))
 
 
 def shape(joint, paint, rings, arm=0, n=16):
     """Sweep ellipse sections from bottom to top, or shoulder to cuff."""
+    # Two rounds of corner cutting round the profile without overshooting
+    # tapered tips. Retain the exact ends to keep seams and hems registered.
+    if joint in ("head", "ponytail") and len(rings) >= 3 and paint not in ("gold", "jade", "lash"):
+        n = 48 if paint == "face" else 24
+        for _ in range(2):
+            middle = [tuple(a*(1-t) + b*t for a, b in zip(lo, hi))
+                      for lo, hi in zip(rings, rings[1:]) for t in (.25, .75)]
+            rings = [rings[0], *middle, rings[-1]]
     points, normals, joints, indices, uvs = parts[paint]
     start = len(points)
     for i, (y, x, z, w, d) in enumerate(rings):
@@ -61,15 +78,32 @@ def shape(joint, paint, rings, arm=0, n=16):
             length = hypot(nx, ny, nz)
             p = x+w*u, y, z+d*v
             normal = nx/length, ny/length, nz/length
+            if paint == "face":
+                # A sloping bridge and a tiny upturned tip on the front meridian.
+                falloff = max(0, 1 - (p[0]/.031)**2 - ((y-1.486)/.049)**2)
+                cheek = exp(-((abs(p[0])-.093)/.055)**2 - ((y-1.49)/.041)**2)
+                socket = exp(-((abs(p[0])-.083)/.047)**2 - ((y-1.54)/.031)**2)
+                lips = exp(-(p[0]/.045)**2 - ((y-1.439)/.014)**2)
+                relief = .018*falloff**2 + .005*cheek - .006*socket + .004*lips
+                p = p[0], y, p[2] + relief * max(0, v)
+            if joint.endswith("Eye"):
+                # Wrap lids and corneas onto the cheeks instead of letting
+                # the outer corner stand proud in profile.
+                across = p[0]
+                reach = .191 * (max(.1, 1-(across/.207)**2)**.5 - .914)
+                p = across, y + .093*(abs(across)-.084), p[2] + reach
             if arm:
                 p = arm*y, 1.26-arm*p[0], p[2]
                 normal = arm*normal[1], -arm*normal[0], normal[2]
-            points.append(p)
+            if joint in ("head", "ponytail") or joint.endswith("Eye"):
+                points.append(portrait_point(*p))
+            else:
+                points.append(p)
             normals.append(normal)
             joints.append((ids[joint], 0, 0, 0))
             height = (y-rings[0][0])/(rings[-1][0]-rings[0][0])
             if paint == "iris":
-                uvs.append((.5 + (p[0]-x)/.072, 1-height))
+                uvs.append((.5 + (p[0]-x)/.054, 1-height))
             else:
                 uvs.append((j/n, 1-height))
             if i and j < n:
@@ -88,51 +122,222 @@ def robe(joint, color, *sections):
     shape(joint, color, [(y, 0, 0, w, d) for y, w, d in sections], n=24)
 
 
+def band(joint, paint, x, z, y0, y1, w, d):
+    shape(joint, paint, [(y0, x, z, w, d), (y1, x, z, w, d)])
+
+
+def badge(joint, paint, x, y, z, w, h, d, tilt=0):
+    """Chamfered equipment panel with optional side rake."""
+    shape(joint, paint, [(y+t*h, x+t*tilt, z, w*k, d*k)
+                         for t, k in [(-1,.02), (-.91,.91), (-.75,1), (.75,1),
+                                      (.91,.91), (1,.02)]], n=8)
+
+
+def jacket():
+    # Fitted undersuit, high collar, split bomber with a folded cream lining.
+    robe("spine", "ink", (.837,.148,.102), (.919,.128,.092), (.995,.112,.079),
+         (1.057,.12,.084), (1.186,.155,.116), (1.248,.165,.098), (1.307,.071,.06))
+    robe("neck", "skin", (1.265,.058,.054), (1.41,.047,.047), (1.485,.063,.063))
+    robe("neck", "ink", (1.289,.084,.07), (1.354,.062,.062), (1.393,.065,.061))
+    robe("neck", "gold", (1.364,.066,.063), (1.374,.067,.063))
+    robe("neck", "rose", (1.256,.106,.079), (1.321,.131,.105), (1.355,.077,.072))
+    robe("chest", "cream", (1.061,.137,.09), (1.106,.151,.108), (1.183,.167,.124),
+         (1.242,.157,.104), (1.279,.088,.073))
+    robe("chest", "ink", (1.049,.138,.092), (1.079,.143,.1))
+    for s in (1, -1):
+        # Shoulder panels flare away from the fitted waist.
+        shape("chest", "teal", [(1.019, s*.128, -.008, .045,.085),
+              (1.057, s*.116, -.002, .072,.116), (1.146,s*.127,0,.052,.127),
+              (1.251,s*.121,-.003,.091,.117), (1.301,s*.104,-.014,.075,.1),
+              (1.326,s*.065,-.03,.041,.061)])
+        shape("chest", "boot", [(1.039,s*.089,.079,.011,.014),
+              (1.154,s*.089,.114,.022,.016), (1.222,s*.062,.109,.047,.021),
+              (1.283,s*.089,.081,.042,.033), (1.344,s*.135,.05,.01,.017)])
+        shape("chest", "gold", [(1.056,s*.08,.094,.004,.006),
+              (1.151,s*.068,.121,.005,.008), (1.223,s*.019,.129,.005,.006),
+              (1.289,s*.081,.112,.004,.006)])
+        badge("chest", "cream", s*.085, 1.231, .128, .009,.009,.005)
+        shape("chest", "ink", [(.84,s*.184,-.138,.006,.005),
+              (.93,s*.142,-.126,.045,.012), (1.205,s*.109,-.079,.065,.051)])
+    # Padded hood and raised collar with visible lining and offset zip.
+    oval("chest","teal",0,1.281,-.091,.183,.103,.096)
+    for sign in (-1, 1):
+        shape("chest", "teal", [(1.201,sign*.107,.092,.019,.007),
+              (1.27,sign*.129,.062,.047,.046),(1.347,sign*.144,.006,.038,.076),
+              (1.387,sign*.111,-.039,.021,.044)])
+        shape("chest", "cream", [(1.234,sign*.108,.107,.004,.007),
+              (1.307,sign*.123,.086,.008,.018),(1.381,sign*.109,-.014,.006,.032)])
+    for k in range(7):
+        y = 1.075+.015*k
+        badge("chest","sole",-.083+.002*k,y,.106+.003*k,.007,.003,.006)
+    badge("chest","ink",-.145,1.152,.125,.026,.043,.006,-.003)
+    for i in range(3):
+        badge("chest","gold" if i==0 else "cream",-.143,1.138+.015*i,.133,.017,.004,.004,.006)
+    # Back yoke and reflective chevrons, also visible in the chase camera.
+    badge("chest", "teal", 0, 1.171,-.09,.13,.151,.047)
+    for s in (1,-1):
+        badge("chest","cream",s*.044,1.206,-.14,.018,.04,.005,s*.04)
+        badge("chest","jade",s*.023,1.18,-.144,.012,.024,.005,s*.021)
+    badge("chest","ink",-.002,1.17,.13,.018,.079,.007,.045)
+    for i in range(3):
+        # Enamel pin bars on the left lapel.
+        badge("chest","jade" if i == 0 else "cream",.124,1.178-.014*i,.131,.018-.003*i,.004,.004,.006)
+    badge("chest","gold",.023,1.219,.139,.025,.028,.007,.006)
+    badge("chest","jade",.023,1.219,.146,.014,.017,.004,.004)
+    # Quilted, folded scarf.
+    shape("neck","rose",[(1.238,.036,.108,.01,.005),(1.278,.011,.084,.079,.039),
+          (1.312,-.009,.061,.109,.054),(1.34,-.027,.054,.082,.025)])
+    shape("neck","rose",[(1.255,-.031,.104,.004,.004),(1.297,.012,.102,.073,.031),
+          (1.332,.034,.073,.079,.037),(1.355,.04,.045,.045,.029)])
+    # Off-centre clasp and the two tails of the shoulder scarf.
+    for i in range(2):
+        shape("chest", "rose" if i == 0 else "boot",
+              [(.638+.109*i, -.393-.04*i, -.253, .002,.002),
+               (.808+.069*i,-.297-.071*i,-.238,.041,.014),
+               (1.026,-.258-.039*i,-.186,.053,.022),
+               (1.281,-.103,-.121,.042,.032), (1.329,-.058,-.056,.016,.019)])
+    # Belt, hanging utility flap, bright asymmetric buckle and radio.
+    robe("hips","ink",(.786,.106,.088),(.821,.171,.112),(.861,.175,.123),(.936,.135,.098))
+    robe("hips","boot",(.889,.161,.122),(.949,.144,.109))
+    badge("hips","gold",-.027,.922,.122,.047,.03,.008,.01)
+    badge("hips","ink",-.027,.922,.129,.033,.018,.006,.006)
+    badge("hips","jade",-.027,.922,.135,.021,.006,.003,.003)
+    badge("hips","ink",.14,.832,.081,.06,.084,.047,.01)
+    badge("hips","teal",.142,.856,.123,.053,.038,.009,.004)
+    badge("hips","gold",.139,.826,.138,.012,.02,.004)
+    for x in (-.118,-.092,.089):
+        badge("hips","cream",x,.924,.094,.008,.035,.007,.003)
+    for i in range(2):
+        shape("hips","gold" if i == 0 else "teal",
+              [(.567+.066*i,-.176-.03*i,.087,.015,.006),
+               (.618+.044*i,-.169-.031*i,.092,.017,.006),
+               (.87,-.129-.015*i,.112,.016,.008)])
+
+
+def limbs(side, s):
+    x = s*.083
+    thigh, leg, foot = side+"UpperLeg", side+"LowerLeg", side+"Foot"
+    # Curved fitted trouser legs follow the knee, calf and ankle in profile.
+    shape(thigh,"boot",[(.429,x,0,.045,.045),(.462,x,.012,.053,.059),
+          (.514,x,.007,.055,.061),(.647,x,-.003,.075,.079),
+          (.76,x,-.006,.089,.097),(.836,x,0,.089,.097),(.87,x,0,.072,.079)])
+    shape(leg,"ink",[(.095,x,0,.044,.055),(.184,x,0,.037,.046),
+          (.302,x,-.017,.056,.064),(.358,x,-.013,.057,.065),
+          (.422,x,.003,.047,.051),(.473,x,.011,.053,.057),(.498,x,.007,.045,.047)])
+    # Tailored side seams tuck into a strapped knee shield.
+    shape(thigh,"ink",[(.482,x+s*.027,.058,.006,.005),(.601,x+s*.043,.063,.011,.008),
+          (.702,x+s*.053,.073,.014,.009),(.816,x+s*.059,.071,.017,.011)])
+    band(thigh,"ink",x,0,.595,.631,.078,.084)
+    if s < 0:
+        band(thigh,"ink",x,0,.665,.69,.087,.094)
+        badge(thigh,"boot",x-.059,.645,.073,.034,.058,.026,.009)
+        badge(thigh,"gold",x-.059,.659,.098,.023,.007,.004)
+    band(thigh,"teal" if s == 1 else "cream",x,0,.601,.611,.079,.085)
+    badge(leg,"boot",x,.427,.059,.041,.06,.016)
+    badge(leg,"teal",x,.442,.076,.027,.008,.004)
+    # Sculpted high-tops, stepped outsole and twin diagonal straps.
+    for y, color, w, d in [(.027,"ink",.069,.137), (.048,"cream",.07,.138),
+                             (.064,"boot",.067,.133)]:
+        badge(foot,color,x,y,.044,w,.021,d)
+    shape(foot,"ink",[(.061,x,.046,.066,.129),(.093,x,.046,.064,.126),
+          (.124,x,.004,.056,.085),(.178,x,-.007,.057,.063),(.201,x,-.008,.062,.066)])
+    band(foot,"teal",x,-.007,.179,.206,.063,.069)
+    badge(foot,"gold",x,.178,.065,.021,.02,.008)
+    for i in range(2):
+        badge(foot,"cream",x,.113+.026*i,.115-.026*i,.038,.009,.008,s*.009)
+    def sleeve(joint, color, *profile):
+        shape(side+joint,color,[(a,0,z,w,w*.97) for a,w,z in profile],arm=s)
+    sleeve("UpperArm","teal",(.122,.032,0),(.151,.078,0),(.215,.085,0),
+           (.298,.071,0),(.344,.079,-.006),(.376,.061,.004),(.409,.075,0),(.446,.059,0))
+    sleeve("UpperArm","cream",(.235,.083,0),(.259,.082,0))
+    sleeve("UpperArm","ink",(.261,.081,0),(.273,.08,0))
+    sleeve("LowerArm","boot",(.393,.058,0),(.433,.071,0),(.461,.064,0),
+           (.484,.072,0),(.525,.049,0),(.592,.039,0),(.657,.033,0))
+    sleeve("LowerArm","gold" if s == 1 else "teal",(.486,.074,0),(.509,.062,0))
+    sleeve("LowerArm","ink",(.589,.048,0),(.645,.046,0))
+    sleeve("LowerArm","jade",(.604,.049,0),(.615,.049,0))
+    sleeve("Hand","ink",(.637,.03,0),(.686,.036,0),(.722,.031,0),(.733,.014,0))
+    for k in range(4):
+        z = (k-1.5)*.015
+        sleeve("Hand","ink",(.712,.009,z),(.751-.006*abs(k-1),.008,z+.003),(.764-.008*abs(k-1),.001,z))
+    sleeve("Hand","ink",(.67,.011,.023),(.696,.012,.041),(.726,.003,.044))
+
+
+def eyes(side, sign):
+    """Build the eyelid as curved ribbons over an almond-shaped sclera."""
+    def arc(t):
+        return (max(0, 4*t*(1-t)))**.79
+
+    def lid(t):
+        return 1.526 + .02*t + .026*arc(t)
+
+    def lower(t):
+        return 1.526 + .02*t - .027*arc(t)
+
+    def strip(paint, bottom, top, depth, start=0, end=1):
+        points, normals, joints, indices, uvs = parts[paint]
+        for i in range(33):
+            t = start + (end-start)*i/32
+            x = sign*(.027+.111*t)
+            z = .034+.191*(1-(x/.207)**2)**.5 + depth
+            for j in range(2):
+                y = top(t) if j else bottom(t)
+                points.append(portrait_point(x, y, z))
+                normals.append((0, 0, 1))
+                joints.append((ids["head"], 0, 0, 0))
+                uvs.append((t, 1-j))
+            if i:
+                k = len(points)-4
+                quad = [k,k+2,k+3, k,k+3,k+1]
+                indices.extend(quad if sign > 0 else reversed(quad))
+    strip("ivory", lower, lid, .006)
+    strip("lash", lambda t: lid(t)-.002*arc(t), lambda t: lid(t)+.011*t+.003*arc(t), .022)
+    strip("lash", lambda t: 1.546+.103*(t-1), lambda t: 1.557+.04*(t-1), .022, 1, 1.17)
+    strip("lash", lower, lambda t: lower(t)+.003*t, .013, .55, 1)
+    strip("lash", lambda t: lid(t)+.013, lambda t: lid(t)+.0145, .011, .21, .67)
+    oval(side+"Eye", "iris", sign*.085, 1.537, .216, .026, .027, .007)
+
+
+def flyaways():
+    # Tapered flyaways at the hairline and two hooked tufts above the crown.
+    for sign in (1,-1):
+        for k in range(3):
+            shape("head", "lilac" if k == 1 else "hair", [
+                (1.252+.061*k, (.159+.046*k)*sign, .19-.029*k, .001, .001),
+                (1.401+.027*k, (.204+.033*k)*sign, .162-.03*k, .011, .016),
+                (1.588, (.187+.029*k)*sign, .169-.021*k, .019,.022),
+                (1.72, .162*sign, .122, .014, .024)])
+        for k in range(3):
+            shape("head", "hair", [(1.348+k*.081, sign*(.308+.027*k), -.047,.001,.001),
+                  (1.387+k*.072, sign*.249, -.071, .029,.031),
+                  (1.534+k*.051, sign*.214, -.091, .048,.064),
+                  (1.723, sign*.142, -.121,.032,.04)])
+    shape("head","hair",[(1.804,.033,.009,.016,.01),(1.872,.08,-.038,.012,.009),
+          (1.887,.128,-.09,.006,.007),(1.89,.159,-.15,.001,.001)])
+
+
 def build_model():
-    bone("ribbon", "head", 0, 1.48, -.21)
-    bone("ribbonEnd", "ribbon", 0, 1.11, -.29)
-    robe("hips", "teal", (.54, .323, .23), (.65, .29, .21), (.91, .16, .119))
-    robe("hips", "cream", (.5, .329, .237), (.55, .326, .238))
-    robe("hips", "gold", (.565, .323, .233), (.585, .316, .23))
-    robe("spine", "cream", (.87, .17, .13), (1.03, .14, .113),
-         (1.2, .18, .131), (1.27, .185, .105), (1.32, .065, .06))
-    robe("spine", "boot", (.896, .175, .135), (.96, .161, .126))
-    oval("spine", "gold", 0, .93, .132, .039, .042, .012)
-    robe("chest", "teal", (1.115, .237, .164), (1.28, .21, .14), (1.35, .08, .07))
-    robe("chest", "gold", (1.106, .239, .166), (1.13, .24, .167))
-    oval("neck", "rose", 0, 1.33, 0, .193, .067, .161)
-    oval("chest", "gold", 0, 1.242, .152, .047, .061, .02)
-    oval("chest", "jade", 0, 1.242, .166, .029, .043, .014)
-    oval("head", "hair", 0, 1.56, -.056, .258, .264, .23)
-    shape("head", "face", [(1.36, 0, .082, .018, .012), (1.41, 0, .06, .134, .131),
-                           (1.505, 0, .032, .208, .192), (1.63, 0, .03, .216, .187),
-                           (1.733, 0, .02, .16, .145), (1.77, 0, 0, .041, .045)], n=32)
-    oval("head", "rose", 0, 1.444, .204, .019, .003, .004)
+    bone("ribbon", "head", *portrait_point(0, 1.48, -.21))
+    bone("ribbonEnd", "ribbon", 0, 1.11, -.21)
+    bone("ponytail", "head", *portrait_point(.206, 1.743, -.18))
+    bone("ponytailEnd", "ponytail", *portrait_point(.347, .844, -.387))
+    jacket()
+    flyaways()
+    oval("head", "hair", 0, 1.61, -.068, .241, .228, .214)
+    shape("head", "face", [(1.364, 0, .115, .021, .028), (1.38, 0, .092, .068, .078),
+                           (1.431, 0, .065, .144, .14), (1.487, 0, .04, .19, .185),
+                           (1.565, 0, .032, .211, .191), (1.66, 0, .021, .205, .179),
+                           (1.738, 0, .012, .145, .135), (1.783, 0, 0, .015, .025)])
     for side, s in sides:
-        leg, foot = side+"LowerLeg", side+"Foot"
-        x = s*.092
-        oval(side+"UpperLeg", "ink", x, .65, 0, .078, .233, .078)
-        oval(leg, "ink", x, .386, 0, .066, .163, .07)
-        oval(foot, "boot", x, .078, .046, .087, .078, .151)
-        oval(foot, "ink", x, .036, .046, .089, .035, .153)
-        for color, bottom, top in [("boot", .069, .335), ("gold", .303, .33)]:
-            shape(leg, color, [(bottom, x, 0, .076, .08), (top, x, 0, .087, .093)])
-        for joint, color, begin, end, w, d in [
-            ("UpperArm", "teal", .112, .44, .087, .073),
-            ("LowerArm", "cream", .413, .665, .074, .102),
-            ("LowerArm", "gold", .626, .655, .101, .104),
-            ("Hand", "skin", .636, .771, .055, .023),
-        ]:
-            shape(side+joint, color, [(begin, 0, 0, w, w), (end, 0, 0, d, d),
-                                      (end+.002, 0, 0, .001, .001)], arm=s)
-        eye = side+"Eye"
-        x = .088*s
-        oval("head", "ink", x, 1.538, .197, .058, .053, .019)
-        oval("head", "ivory", x, 1.531, .202, .055, .046, .019)
-        oval(eye, "iris", x, 1.535, .217, .036, .043, .01)
-        shape("head", "ink", [(1.55, .128*s, .2, .012, .005),
-                              (1.57, .132*s, .196, .019, .004),
-                              (1.583, .16*s, .19, .001, .001)])
+        limbs(side, s)
+        eyes(side, s)
+        # Crescent side locks sweep back into a pair of gold-set drops.
+        shape("head", "lilac", [(1.273, .181*s, .157, .002, .003),
+              (1.398, .221*s, .167, .024, .03), (1.58, .202*s, .174, .034, .04),
+              (1.746, .141*s, .105, .041, .049)])
+        oval("head", "gold", .239*s, 1.512, .184, .008, .054, .008)
+        shape("head", "jade", [(1.421, .239*s, .184, .001, .001),
+              (1.453, .239*s, .184, .022, .019), (1.489, .239*s, .184, .001, .001)])
         # Layered locks fan out behind the ears and taper into the scarf.
         for k in range(4):
             shape("head", "lilac" if k == 2 else "hair",
@@ -140,32 +345,47 @@ def build_model():
                    (1.41, s*(.215+.016*k), -.123+.04*k, .055, .066),
                    (1.62, s*(.163+.019*k), -.105+.042*k, .079, .089),
                    (1.79, s*.125, -.075, .046, .078)])
-        # Two pointed scarf tails and a folded tabard over the skirt.
-        shape("chest", "rose", [(.76, s*.345, -.17, .004, .007),
-                               (1.04, s*.231, -.145, .073, .028),
-                               (1.32, s*.10, -.1, .062, .03)])
-        shape("hips", "boot", [(.58, s*.212, .176, .005, .01),
-                              (.69, s*.16, .157, .075, .026),
-                              (.92, s*.10, .086, .05, .027)])
-        oval("hips", "gold", s*.175, .68, .186, .016, .024, .007)
         shape("head", "hair", [(1.21, s*.18, .141, .004, .004),
                                (1.46, s*.229, .1, .051, .081),
                                (1.67, s*.191, .091, .082, .103),
                                (1.78, s*.101, .06, .077, .076)])
         oval("head", "gold", s*.233, 1.586, .19, .033, .033, .022)
-        shape("head", "rose", [(1.67, s*.214, .04, .005, .009),
-                               (1.79, s*.26, .007, .073, .059),
-                               (1.895, s*.309, -.03, .005, .008)])
-        oval("head", "gold", s*.241, 1.741, .081, .025, .033, .026)
-    for i in range(-3, 4):
-        x = i*.059
-        shape("head", "hair" if i%3 else "lilac",
-              [(1.57+.022*(i%3), x-.035, .242-x*x, .002, .003),
-               (1.68, x, .185-x*x, .067, .064),
-               (1.76, x*.82, .126, .062, .075),
-               (1.819, x*.37, .013, .037, .051)])
-    shape("ribbon", "rose", [(1.11, 0, -.29, .006, .01), (1.22, 0, -.28, .074, .021),
-                             (1.49, 0, -.21, .051, .032)])
+        oval("head", "boot", s*.233, 1.586, .202, .026, .026, .014)
+        oval("head", "jade", s*.233, 1.586, .213, .017, .021, .008)
+        # Split silk hair ties.
+        for k in range(2):
+            shape("head", "rose" if k == 0 else "gold",
+                  [(1.686, s*.207, .019, .012, .014),
+                   (1.754, s*(.247+.015*k), -.005, .037-.011*k, .044),
+                   (1.839+.043*s-.061*k, s*(.28+.052*k), -.08, .002, .003)])
+    # Separate the sweeping fringe into thick primary locks, then add
+    # narrow contrasting wisps that follow each lock's outer contour.
+    for i, (x, end, tip) in enumerate([(-.18,-.215,1.459),(-.145,-.177,1.556),
+            (-.096,-.159,1.591),(-.049,-.092,1.581),(.002,-.033,1.526),
+            (.052,.113,1.602),(.107,.172,1.581),(.155,.207,1.472)]):
+        for streak in range(2 if i in (1,3,6) else 1):
+            w = .15 if streak else 1.
+            lift = .04 if streak else 0
+            shift = .016 if streak else 0
+            shape("head", "lilac" if streak or i == 2 else "hair",
+                  [(tip+shift,end+shift,.244-1.45*end*end,.001,.002),
+                   (1.628,(end+x)*.5+shift,.224-1.4*x*x+lift*.65,.037*w,.03*w),
+                   (1.697,x+.017+shift,.185-1.32*x*x+lift*1.5,.064*w,.06*w),
+                   (1.783,.65*x+.061,.094+lift*1.5,.061*w,.074*w),
+                   (1.818,.21*x+.064,-.017,.027*w,.044*w)])
+    # A swept cowlick and a long, loose side ponytail with lilac underlights.
+    shape("head","hair",[(1.784,.073,0,.017,.02),(1.861,.046,-.015,.016,.014),
+          (1.893,-.02,-.032,.011,.009),(1.901,-.108,-.049,.001,.002)])
+    for k in range(6):
+        a = k*2.4
+        shape("ponytail","lilac" if k in (2,5) else "hair",
+              [(.785+.082*k,.329+.13*cos(a),-.381+.105*sin(a),.002,.003),
+               (1.139+.06*k,.393+.076*cos(a),-.314+.086*sin(a),.051,.055),
+               (1.467,.369+.069*cos(a),-.298+.061*sin(a),.063,.066),
+               (1.678,.311+.047*cos(a),-.216+.049*sin(a),.078,.074),
+               (1.731,.21,-.185,.066,.059), (1.761,.16,-.155,.052,.047)])
+    shape("ribbon", "rose", [(1.11, 0, -.21, .006, .01), (1.22, 0, -.19, .046, .021),
+                             (1.49, 0, -.124, .041, .027)])
 
 
 def export(clip):
@@ -190,26 +410,42 @@ def export(clip):
     if clip:
         ext = "VRMC_vrm_animation"
         doc.update(extensionsUsed=[ext], extensions={ext: dict(specVersion="1.0", humanoid=humanoid)})
-        times = pack([(0,), (1.6,), (3.2,)], "SCALAR", bounds=True)
+        samples = 32
+        times = pack([(3.2*i/samples,) for i in range(samples+1)], "SCALAR", bounds=True)
         channels, samplers = [], []
-        for joint, angle, sway in [("leftUpperArm", -1.31, .04), ("rightUpperArm", 1.31, -.04),
-                                   ("head", -.042, .079), ("chest", .012, -.024)]:
-            rotations = [(0, 0, sin(a/2), cos(a/2)) for a in (angle, angle+sway, angle)]
+        # Relaxed contrapposto. The hand and head lag behind each breath.
+        # Rotation only, so the simulation keeps sole authority over travel.
+        pose = [
+            ("leftUpperArm", (0,0,1), -1.24,.03), ("rightUpperArm", (0,0,1), 1.34,-.025),
+            ("leftLowerArm", (0,-1,0), .40,.045), ("rightLowerArm", (0,1,0), .17,-.026),
+            ("leftHand", (0,0,1), -.22,.05), ("rightHand", (0,0,1), .105,-.036),
+            ("leftUpperLeg", (0,0,1), .105,0), ("rightUpperLeg", (0,0,1), -.026,0),
+            ("leftLowerLeg", (0,0,1), -.036,0), ("leftFoot", (0,1,0), .193,0),
+            ("rightFoot", (0,1,0), -.082,0), ("spine", (0,0,1), -.044,.014),
+            ("chest", (0,1,0), -.145,.045), ("neck", (1,0,0), .047,.027),
+            ("head", (0,1,0), .154,-.065),
+        ]
+        for joint, axis, angle, sway in pose:
+            phase = .65 if joint.endswith("Hand") or joint == "head" else 0.
+            angles = [angle+sway*sin(2*pi*(i%samples)/samples+phase) for i in range(samples+1)]
+            rotations = [tuple(c*sin(a/2) for c in axis) + (cos(a/2),) for a in angles]
             channels.append(dict(sampler=len(samplers), target=dict(node=ids[joint], path="rotation")))
             samplers.append(dict(input=times, output=pack(rotations, "VEC4")))
         doc["animations"] = [dict(name="Breeze", channels=channels, samplers=samplers)]
     else:
         build_model()
-        meta = dict(name="Aster", authors=["Elnath contributors"], version="1.1",
+        meta = dict(name="Aster", authors=["Elnath contributors"], version="1.2",
                     licenseUrl="https://vrm.dev/licenses/1.0/", otherLicenseUrl="https://spdx.org/licenses/MIT.html",
                     avatarPermission="everyone", commercialUsage="corporation", allowRedistribution=True,
                     modification="allowModificationRedistribution", creditNotation="required")
-        spring = dict(joints=[dict(node=ids[k], stiffness=1.8) for k in ("ribbon", "ribbonEnd")])
+        springs = [dict(joints=[dict(node=ids[k], stiffness=stiffness, dragForce=.53)
+                                for k in (root, root+"End")])
+                   for root, stiffness in [("ribbon", 1.8), ("ponytail", 3.1)]]
         toon = "VRMC_materials_mtoon"
         doc.update(extensionsUsed=["VRMC_vrm", "VRMC_springBone", toon],
                    extensions=dict(VRMC_vrm=dict(specVersion="1.0", humanoid=humanoid, meta=meta,
-                                                 lookAt=dict(type="bone", offsetFromHeadBone=[0, .125, .16])),
-                                   VRMC_springBone=dict(specVersion="1.0", springs=[spring])))
+                                                 lookAt=dict(type="bone", offsetFromHeadBone=[0, .11, .11])),
+                                   VRMC_springBone=dict(specVersion="1.0", springs=springs)))
         inverse = [(1,0,0,0, 0,1,0,0, 0,0,1,0, -x,-y,-z,1) for x,y,z in origins]
         doc["skins"] = [dict(joints=list(range(len(nodes))), inverseBindMatrices=pack(inverse, "MAT4"))]
         roots.append(len(nodes))
