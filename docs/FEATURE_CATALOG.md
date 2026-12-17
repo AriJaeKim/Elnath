@@ -27,9 +27,9 @@ Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the com
 | `cargo test --locked -p elnath_worldgen` | exit 0, 6 passed, 0 failed |
 | `python -I -B tools/generate_architecture_map.py --check` | exit 0 |
 
-Not run: `elnath_client` was not built, tested or launched, so no GPU run and no human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
+The headless results above predate the preview art pass. For that pass, Windows checks covered `cargo fmt --all -- --check`, `cargo test -p elnath_client` and a hidden 1280×720 Vulkan capture of the plaza. No human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
 
-Test files: `crates/elnath_sim/tests/expedition.rs` (16 tests), `crates/elnath_sim/tests/region_sim.rs` (12 tests), `crates/elnath_worldgen/tests/regions.rs` (5 tests). Unit tests: `elnath_core` 1, `elnath_sim` 10 (`clock.rs` 2, `routine.rs` 5, `simulation.rs` 2, `lib.rs` 1), `elnath_worldgen` 1, `elnath_client` 3.
+Test files: `crates/elnath_sim/tests/expedition.rs` (16 tests), `crates/elnath_sim/tests/region_sim.rs` (12 tests), `crates/elnath_worldgen/tests/regions.rs` (5 tests). Unit tests: `elnath_core` 1, `elnath_sim` 10 (`clock.rs` 2, `routine.rs` 5, `simulation.rs` 2, `lib.rs` 1), `elnath_worldgen` 1, `elnath_client` 7.
 
 ## Player features: the flooded road (`elnath` binary)
 
@@ -68,7 +68,7 @@ Save compatibility: the clock is computed from the tick and the potter's routine
 
 ## Living region simulation (`elnath_sim::Simulation`)
 
-Callers: `crates/elnath_sim/tests/region_sim.rs`, unit tests in `simulation.rs`, and `crates/elnath_sim/examples/bench_sim.rs`. No shipped binary constructs a `Simulation`: `elnath` runs the flooded road, and `elnath_client` does not depend on `elnath_sim`. Every row here is therefore **Tests only**.
+Callers: `crates/elnath_sim/tests/region_sim.rs`, unit tests in `simulation.rs`, and `crates/elnath_sim/examples/bench_sim.rs`. No shipped binary constructs a `Simulation`: `elnath` runs the flooded road, and `elnath_client` only reads the pure clock. These `Simulation` paths remain **Tests only**.
 
 | Feature | Entry | Evidence | Limits |
 |---|---|---|---|
@@ -98,17 +98,19 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, unit tests in `simulation.rs`,
 | Graded settlement: lots, roads, plaza, building volumes | `settlement::grade`, `settlement::place` | `lots_are_grounded_populated_and_forbidden_neighbours_are_absent`, unit `rejects_flooded_and_steep_sites_before_grading` | **Live & Wired** |
 | One resident per lot with name, two traits, history, daily drive, home and workplace | `seed_resident` | `lots_are_grounded_populated_and_forbidden_neighbours_are_absent` | **Live & Wired** |
 | Bundle digest and verification | `WorldBundle::new`, `WorldBundle::verify` | `cli_matches_library_and_tampering_changes_digest`; `Simulation::new` and `Simulation::restore` call `verify` | Tests only. No shipped binary verifies a bundle it reads. |
-| Desktop client: walk seed 42 region 0,0 with WASD, orbit Q/E, zoom Up/Down, chase camera | `elnath_client` `main` → `setup`, `walk`, `follow` | Unit tests `preview_spawns_on_clear_ground_with_a_nearby_resident`, `movement_is_normalized_and_opposites_cancel` | Wired, not re-run |
-| Nearby-resident panel: name, job, goal, last memory | `hud::refresh` | `preview_spawns_on_clear_ground_with_a_nearby_resident` | Wired, not re-run |
+| Desktop client: walk seed 42 region 0,0 with WASD, orbit Q/E, zoom Up/Down, chase camera | `elnath_client` `main` → `setup`, `walk`, `follow` | Unit tests `preview_spawns_on_clear_ground_with_a_nearby_resident`, `movement_is_normalized_and_opposites_cancel` | Wired. Movement math and spawn tested, interactive orbit and zoom untested. |
+| Nearby-resident card with name, job, traits, motivation, daily drive and last memory | `hud::refresh` | `preview_spawns_on_clear_ground_with_a_nearby_resident`, hidden plaza capture | **Live & Wired** |
+| Region badge, position, controls and time/weather | `hud::spawn`, `hud::refresh`, `clock_label` | `clock_uses_region_weather_and_wraps_at_midnight`, hidden plaza capture | **Live & Wired**. Display starts at noon and follows preview time. |
 | Residents pace near home and face a player within 5 m | `visit` | None found | Wired, untested. This is client-side animation, not the simulation. |
-| Buildings, scenery, sky and avatars | `scenery::spawn`, `Avatars::dress` | None found | Wired, untested |
-| Hidden smoke capture: `elnath_client --smoke DIR` | `smoke::Smoke` | Unit test `blank_frame_with_hud_fails` | Wired, not re-run |
+| Painted village, meadow, alpha-cut foliage, water and sky | `paint::register`, `scenery::spawn`, `garden::plant` | `shared_meshes_have_finite_unit_normals_and_complete_colors`, `water_uses_wet_elevation_and_skips_dry_cells`, hidden plaza capture | **Live & Wired**. Coast unreviewed. |
+| Textured traveler and residents with face mask, hair highlights, outline and idle animation | `Wardrobe::dress`, `resident_colors` | Hidden Vulkan capture checks gaze, animation and MToon bindings | **Live & Wired**. Custom models and fallback visuals unreviewed. |
+| Hidden smoke capture: `elnath_client --smoke DIR` | `smoke::Smoke` | Unit test `blank_frame_with_hud_fails`, verified Vulkan PNG readback | **Live & Wired** |
 
 ## Gaps
 
 | Gap | Detail |
 |---|---|
-| The living simulation has no player-facing caller | `Simulation` runs only in tests and the benchmark. `elnath_client` animates residents itself and shows no clock, weather, commute or bond. `elnath` shows the clock and the potter only. |
+| The living simulation has no player-facing caller | `Simulation` runs only in tests and the benchmark. `elnath_client` animates residents itself and uses the shared clock but shows no commute or bond. `elnath` shows the clock and the potter only. |
 | Generated regions are not playable | `elnath` uses the fixed `content/valley.json`. `elnath_sim` does not depend on `elnath_worldgen`; tests pass hand-built bundles to `Simulation::new`. No test feeds a generated bundle into `Simulation`. |
 | Region simulation has no journal | `Simulation` takes per-tick inputs and saves checkpoints. It is not behind `Journal`, so there is no intent replay for it yet. |
 | Weather is cosmetic outside resident choices | No rain on terrain, no effect on the tide or on player movement. |

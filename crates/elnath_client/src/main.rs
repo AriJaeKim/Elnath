@@ -165,7 +165,7 @@ fn setup(
             },
             Chase {
                 yaw: 0.39,
-                distance: 4.4,
+                distance: 4.0,
             },
         ))
         .id();
@@ -332,6 +332,8 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<avatar::Wardrobe>()
             .init_resource::<Assets<Mesh>>()
+            .init_resource::<Time>()
+            .init_resource::<Assets<Image>>()
             .init_resource::<Assets<paint::Paint>>()
             .init_resource::<Assets<bevy_vrm1::prelude::MToonMaterial>>()
             .add_systems(Startup, (setup, hud::spawn))
@@ -378,6 +380,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         for expected in [
+            "12:00".to_owned(),
             profile.name,
             format!(
                 "{:?}  /  {:?}",

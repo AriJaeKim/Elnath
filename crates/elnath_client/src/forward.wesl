@@ -11,6 +11,9 @@ struct Paint {
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> paint: Paint;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var sheet: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var brush: sampler;
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xyz;
@@ -29,11 +32,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let view_z = (view.view_from_world * in.world_position).z;
         shadow = fetch_directional_shadow(0u, in.world_position, n, view_z, in.position.xy);
     }
+    var uv = vec2<f32>(0.0);
+    @if(VERTEX_UVS_A)
+    uv = in.uv;
     var color = vec3<f32>(0.0);
     if paint.surface == WATER {
         color = water(p.xz, vertex.r, globals.time, shadow);
     } else {
-        color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow);
+        color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv);
     }
     return vec4<f32>(haze(color, length(eye)), 1.0);
 }

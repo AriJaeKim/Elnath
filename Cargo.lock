@@ -2604,6 +2604,7 @@ dependencies = [
  "bevy_symbios_ground",
  "bevy_vrm1",
  "elnath_core",
+ "elnath_sim",
  "elnath_worldgen",
  "image",
 ]

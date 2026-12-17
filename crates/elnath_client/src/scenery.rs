@@ -53,17 +53,17 @@ pub fn spawn(
     let sandstone = materials.add(Paint::PAVERS.tinted(0xf9d8a3));
     let thatch = materials.add(Paint::ROOF.tinted(0xd45743));
     let tile = materials.add(Paint::ROOF.tinted(0x247b93));
+    let plaster = materials.add(Paint::PLASTER.tinted(0xffe0b5));
+    let brick = materials.add(Paint::PAVERS.tinted(0xbf6a4d));
+    let lane = materials.add(Paint::PAVERS.tinted(0xe7b97e));
     let mut paint = |rgb| materials.add(Paint::solid(rgb));
     let leaf = paint(0x4d9660);
     let shutter = paint(0x248987);
     let trim = paint(0xffcf7d);
     let wood = paint(0x653446);
-    let plaster = paint(0xffe0b5);
-    let brick = paint(0xbf6a4d);
 
     let slate = paint(0x414364);
     let amber = paint(0xffc35d);
-    let lane = paint(0xe7b97e);
 
     let plane = meshes.add(Plane3d::default().mesh().size(1., 1.));
     for (i, paving) in region
@@ -104,7 +104,7 @@ pub fn spawn(
     }
     let cube = meshes.add(Cuboid::default());
     let flowers = meshes.add(crate::garden::flower_box());
-    let bloom = materials.add(Paint::LEAVES);
+    let bloom = materials.add(Paint::MEADOW);
     let roof = meshes.add(crate::garden::gable());
     for house in &valley.houses {
         let base = Vec3::from_array(house.base.metres());
