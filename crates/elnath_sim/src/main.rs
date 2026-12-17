@@ -1,4 +1,4 @@
-use elnath::{Actor, Effect, Game, Inspection, Intent, Journal, Place, Repair};
+use elnath_sim::{Actor, Effect, Game, Inspection, Intent, Journal, Place, Repair};
 use std::{
     env,
     io::{self, Write},
@@ -16,6 +16,7 @@ fn board(game: &Game, actor: Actor) {
         actor.other(),
         partner.place
     );
+    println!("Local offset (mm)   {:?}", p.offset.0);
     match v.repair {
         Repair::Seeking => println!("Bridge CLOSED  [0/2]   Depot crate unclaimed"),
         Repair::Carrying { carrier, .. } => {
@@ -106,6 +107,15 @@ fn board(game: &Game, actor: Actor) {
 
 fn parse(s: &str, game: &Game) -> Option<Intent> {
     use Intent::*;
+    if let Some(args) = s.strip_prefix("move ") {
+        let mut values = args.split_whitespace();
+        let delta = [
+            values.next()?.parse().ok()?,
+            values.next()?.parse().ok()?,
+            values.next()?.parse().ok()?,
+        ];
+        return values.next().is_none().then_some(Move(delta));
+    }
     if let Some(id) = s.strip_prefix("release ") {
         return Some(Release(id.parse().ok()?));
     }
@@ -153,7 +163,7 @@ fn main() -> io::Result<()> {
             "quit" | "exit" => break,
             "help" => {
                 println!(
-                    "board  potter  apprentice  switch  quit\njoin  cache  craft  offer  take  cancel\nridge  ford  ebb  wait 1..450  wade  pickup  release  home\ndeliver  cross  inspect  check  file"
+                    "board  potter  apprentice  switch  quit  move X Y Z (mm)\njoin  cache  craft  offer  take  cancel\nridge  ford  ebb  wait 1..450  wade  pickup  release  home\ndeliver  cross  inspect  check  file"
                 );
                 continue;
             }

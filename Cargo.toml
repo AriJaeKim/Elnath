@@ -1,13 +1,21 @@
-[package]
-name = "elnath"
+[workspace]
+resolver = "3"
+members = [
+    "crates/elnath_core",
+    "crates/elnath_sim",
+    "crates/elnath_worldgen",
+    "crates/elnath_client",
+]
+default-members = ["crates/elnath_core", "crates/elnath_sim", "crates/elnath_worldgen"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.97.1"
 license = "MIT"
 publish = false
 
-[dependencies]
-bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std"] }
-blake3 = "=1.8.9"
+[workspace.dependencies]
+elnath_core = { path = "crates/elnath_core" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"

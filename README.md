@@ -8,13 +8,15 @@ A flood has cut off the far bank. Take the long ridge trail or craft a seal and 
 
 ## Play in a terminal
 
-Use Rust 1.95 or newer with Cargo. From the repository root, run
+Use Rust 1.97.1 or newer with Cargo. From the repository root, run
 
 ```sh
-cargo run --locked
+cargo run --locked -p elnath_sim
 ```
 
 This is an offline prototype. Travel runs at 30 simulated ticks per second and skips ahead between decisions. Type one command per line. The board suggests the next move. Use `help` to see all commands, `potter` or `apprentice` to talk in town, and `quit` to leave.
+
+For a single movement tick, type `move 90 0 -120`. The three numbers are X, Y and Z displacements in millimetres. Y points up. Each step is limited to 150 mm. Rapier keeps the player within two metres of the current interaction point. Route commands still handle long trips and reset the local position on arrival.
 
 **Solo ridge route**
 
@@ -33,7 +35,7 @@ file
 
 **Ford route with two players at one keyboard**
 
-Start a separate valley with `cargo run --locked -- ford.save`. Have A type `join`, `cache`, `craft`, then `switch`. B types `join` and switches back. A types `offer` then `switch`. B can now `take` the seal, approach the `ford`, wait for `ebb` and `wade`. Continue from `pickup` above. Switch back to A and ask the potter who made the seal.
+Start a separate valley with `cargo run --locked -p elnath_sim -- ford.save`. Have A type `join`, `cache`, `craft`, then `switch`. B types `join` and switches back. A types `offer` then `switch`. B can now `take` the seal, approach the `ford`, wait for `ebb` and `wade`. Continue from `pickup` above. Switch back to A and ask the potter who made the seal.
 
 Try `wait 181` between `ebb` and `wade`. The surge catches you one step short. Keep the seal and retry, or go `home` and take the ridge.
 
@@ -43,6 +45,26 @@ Only the carrier can give up the crate. Type `release` to preview the change, th
 
 Quitting keeps the crate with its carrier. Releasing it ends that trip and keeps any used seal spent. The potter credits only the final delivery and the maker of a seal used on that trip.
 
+## Generate and preview a region
+
+```sh
+cargo run --locked -p elnath_worldgen -- 42 -1 0
+cargo run --locked -p elnath_client
+```
+
+The generator writes a JSON bundle to stdout. Pass an unsigned 64-bit seed and optional signed region X and Z coordinates. Both coordinates default to zero. Each region covers 128 metres per side. Its 65 by 65 samples include shared borders. The BLAKE3 digest covers the compact JSON encoding of the typed `region` field, including generator and schema versions.
+
+The desktop preview generates seed 42 at (0, 0). Use A and D to orbit the settlement. Terrain colours follow the four biome weights. Buildings show the generated dimensions. The VRM loader is registered. No avatar assets are bundled.
+
+| Package | Responsibilities and exact direct pins |
+|---|---|
+| `elnath_core` | IDs, intents, receipts, NPC records, region schema and hashing. BLAKE3 1.8.9, Serde 1.0.230 and serde_json 1.0.157 |
+| `elnath_sim` | Headless CLI, fixed ticks and journal. bevy_app and bevy_ecs 0.20.1, bevy_rapier3d 0.37.0 with only `dim3` and `enhanced-determinism` (Rapier 0.36.1), shared Serde and serde_json |
+| `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
+| `elnath_client` | Bevy 0.20.1, bevy_vrm1 0.11.1, leafwing-input-manager 0.22.0 and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
+
+**Desktop license review is open.** Leafwing 0.22.0 requires `dyn-eq` 0.1.4 (MPL-2.0) in this lockfile. No Leafwing feature disables it. This conflicts with the permissive-only policy in [SPEC.md](SPEC.md). The lockfile also includes Unicode-3.0, ISC and Boost Software License 1.0 dependencies outside the listed licenses. Resolve these before distributing the client.
+
 ## Saves and checks
 
 Every turn appends to `valley.save` by default. Run the same command again to resume as A. Type `switch` for B. Each file holds one expedition and up to 2,048 commands. Use a new filename for a fresh world.
@@ -50,13 +72,14 @@ Every turn appends to `valley.save` by default. Run the same command again to re
 The local journal replays the ordered commands and checks a BLAKE3 digest of each command, result and valley state. It rejects incomplete records and incompatible content. Keep a backup of saves you care about. It cannot detect removal of a complete suffix or protect against deliberate editing.
 
 ```sh
-cargo fmt --all --check
+cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
+cargo check --locked -p elnath_client
 ```
 
-The simulation uses CPU-only Bevy ECS and one fixed valley. Dialogue is authored. A graphical client, online multiplayer, model-driven conversations and database recovery remain future work.
+The default workspace members are CPU-only. The desktop preview is a separate target. The expedition still uses the fixed valley and authored dialogue. Generated regions are independent of that save. Multiplayer, model-driven conversations and database recovery remain future work.
 
 ## Design
 

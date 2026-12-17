@@ -1,0 +1,19 @@
+[package]
+name = "elnath_sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+elnath_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std"] }
+bevy_app = { version = "=0.20.1", default-features = false, features = ["std"] }
+bevy_rapier3d = { version = "=0.37.0", default-features = false, features = ["dim3", "enhanced-determinism"] }
+
+[[bin]]
+name = "elnath"
+path = "src/main.rs"

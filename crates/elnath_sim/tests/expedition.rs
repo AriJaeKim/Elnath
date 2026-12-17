@@ -1,4 +1,4 @@
-use elnath::{
+use elnath_sim::{
     Actor::{self, *},
     Command, Effect, Game, Inspection,
     Intent::{self, *},
@@ -415,4 +415,58 @@ fn terminal_release_preview_is_read_only_and_waiting_ford_runner_keeps_the_stamp
     let restored = terminal(&save, "switch potter quit");
     assert!(restored.contains("You made the seal and brought me the crate"));
     assert_eq!(finish.lines().last(), restored.lines().last());
+}
+
+#[test]
+fn movement_is_bounded_actor_scoped_and_replayed() {
+    use elnath_sim::PositionMm;
+    let save = path("move");
+    let mut j = Journal::open(&save).unwrap();
+    for bad in [[150, 1, 0], [i16::MIN; 3]] {
+        assert!(j.play(A, Move(bad)).unwrap().is_err());
+    }
+    j.play(A, Move([90, -120, 0])).unwrap().unwrap();
+    for _ in 0..13 {
+        j.play(A, Move([0, 0, 150])).unwrap().unwrap();
+    }
+    assert!(j.play(A, Move([0, 0, 150])).unwrap().is_err());
+    let digest = j.digest().to_owned();
+    drop(j);
+    let mut j = Journal::open(&save).unwrap();
+    assert_eq!(j.digest(), digest);
+    assert_eq!(j.game().valley().tick, 14);
+    assert_eq!(
+        j.game().valley().player(A).offset,
+        PositionMm([90, -120, 1950])
+    );
+    assert_eq!(j.game().valley().player(B).offset, PositionMm::default());
+    j.play(A, Join).unwrap().unwrap();
+    j.play(A, Ridge).unwrap().unwrap();
+    assert_eq!(j.game().valley().player(A).offset, PositionMm::default());
+}
+
+#[test]
+fn potter_changes_goal_and_remembers_one_delivery_after_restart() {
+    use elnath_sim::{Memory, Motivation};
+    let save = path("potter");
+    let mut j = Journal::open(&save).unwrap();
+    let before = j.game().valley().potter();
+    assert_eq!(before.motivation, Motivation::RestoreCrossing);
+    assert!(before.memories.is_empty());
+    for cmd in [Join, Ridge, Pickup, Home, Deliver, Deliver] {
+        j.play(A, cmd).unwrap().unwrap();
+    }
+    drop(j);
+    let j = Journal::open(&save).unwrap();
+    let after = j.game().valley().potter();
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.motivation, Motivation::KeepCrossingSafe);
+    assert_eq!(
+        after.memories,
+        [Memory::WitnessedDelivery(Receipt {
+            carrier: A,
+            maker: None,
+            tick: 10800
+        })]
+    );
 }

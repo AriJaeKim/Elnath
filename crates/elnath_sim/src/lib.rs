@@ -2,140 +2,26 @@
 mod journal;
 pub use journal::Journal;
 
-use bevy_ecs::prelude::*;
-use serde::{Deserialize, Serialize};
+use bevy_app::{App, FixedUpdate};
+use bevy_ecs::prelude::{Mut, Res, ResMut, Resource};
+use bevy_rapier3d::{math::Vect, prelude::Collider};
+pub use elnath_core::*;
+use serde::Serialize;
 use std::collections::BTreeMap;
 
-const MM_PER_TICK: u32 = 150;
 const OFFER_TICKS: u64 = 900;
-const CONTENT: &str = include_str!("../content/valley.json");
+const INTERACTION_RADIUS_M: f32 = 2.0;
+const CONTENT: &str = include_str!("../../../content/valley.json");
 
-#[derive(Debug, Serialize, Deserialize, Resource)]
-#[serde(deny_unknown_fields)]
-struct Map {
-    schema: u32,
-    rules: u32,
-    revision: u32,
-    seed: u32,
-    ticks_per_second: u32,
-    ridge_mm: u32,
-    ford_mm: u32,
-    water_mm: u32,
-    bridge_mm: u32,
-    period_ticks: u32,
-    warning_tick: u32,
-    surge_tick: u32,
-}
-
-impl Map {
-    fn parse(source: &str) -> Result<Self, &'static str> {
-        let m: Self = serde_json::from_str(source).map_err(|_| "Invalid valley format")?;
-        if (m.schema, m.rules, m.revision, m.seed, m.ticks_per_second) != (1, 1, 1, 42, 30)
-            || !(0 < m.water_mm
-                && m.water_mm < m.ford_mm
-                && m.ford_mm < m.ridge_mm
-                && m.ridge_mm <= 900_000)
-            || !(0 < m.bridge_mm && m.bridge_mm < m.ford_mm)
-            || !(0 < m.warning_tick
-                && m.warning_tick < m.surge_tick
-                && m.surge_tick < m.period_ticks
-                && m.period_ticks <= 900)
-            || m.water_mm.div_ceil(MM_PER_TICK) > m.surge_tick
-        {
-            return Err("Invalid valley revision, route or tide");
-        }
-        Ok(m)
-    }
-    fn approach_mm(&self) -> u32 {
-        (self.ford_mm - self.water_mm) / 2
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, PartialOrd, Ord)]
-pub enum Actor {
-    A,
-    B,
-}
-impl Actor {
-    pub fn other(self) -> Self {
-        match self {
-            Self::A => Self::B,
-            Self::B => Self::A,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Intent {
-    Join,
-    Cache,
-    Craft,
-    Offer,
-    Take,
-    Cancel,
-    Ridge,
-    Ford,
-    Wade,
-    Wait(u32),
-    // The original unit variants always refer to claim 1, including on replay.
-    Pickup,
-    PickupAt(u64),
-    Release(u64),
-    Home,
-    Deliver,
-    DeliverAt(u64),
-    Cross,
-    Inspect,
-    Check,
-    File,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Command {
-    pub actor: Actor,
-    pub id: u64,
-    pub action: Intent,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct Receipt {
-    pub carrier: Actor,
-    pub maker: Option<Actor>,
-    pub tick: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum Effect {
-    Progress,
-    SweptBack,
-    Released,
-    Repaired(Receipt),
-    Filed,
-}
-pub type Outcome = Result<Effect, &'static str>;
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum Place {
-    #[default]
-    Town,
-    Bank,
-    Depot,
-    FarSign,
-}
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum Inspection {
-    #[default]
-    Unseen,
-    Available,
-    Accepted,
-    Checked,
-    Filed,
-}
+#[derive(Resource)]
+struct Map(ValleyMap);
 
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 pub struct Player {
     pub place: Place,
+    /// Millimetres relative to the current interaction anchor. Omit legacy origins.
+    #[serde(skip_serializing_if = "PositionMm::is_origin")]
+    pub offset: PositionMm,
     pub enrolled: bool,
     pub claimed: bool,
     pub ingredients: bool,
@@ -150,6 +36,11 @@ pub struct Player {
 }
 
 impl Player {
+    fn arrive(&mut self, place: Place) {
+        self.place = place;
+        self.offset = PositionMm::default();
+    }
+
     pub fn has_active_depot_trip(&self) -> bool {
         self.enrolled && self.place == Place::Depot && self.abandoned_claim.is_none()
     }
@@ -196,9 +87,26 @@ impl Valley {
     pub fn player(&self, a: Actor) -> &Player {
         &self.players[a as usize]
     }
+    /// Rebuild the witnessed event from the durable receipt, never a second event log.
+    pub fn potter(&self) -> Npc {
+        Npc {
+            id: NpcId::Potter,
+            personality: Personality::Patient,
+            background: Background::RiverPotter,
+            motivation: if matches!(self.repair, Repair::Open(_)) {
+                Motivation::KeepCrossingSafe
+            } else {
+                Motivation::RestoreCrossing
+            },
+            memories: match self.repair {
+                Repair::Open(r) => vec![Memory::WitnessedDelivery(r)],
+                _ => vec![],
+            },
+        }
+    }
     // The receipt is the potter's single witnessed event. A solo maker has both roles.
     pub fn memory(&self, a: Actor) -> &'static str {
-        if let Repair::Open(r) = self.repair {
+        if let Some(Memory::WitnessedDelivery(r)) = self.potter().memories.first() {
             match (r.carrier == a, r.maker == Some(a)) {
                 (true, true) => {
                     "I remember your stamp. You made the seal and brought me the crate."
@@ -222,8 +130,8 @@ struct Travel {
     swept: bool,
 }
 fn step(mut v: ResMut<Valley>, map: Res<Map>, mut t: ResMut<Travel>) {
-    let phase = (v.tick % u64::from(map.period_ticks)) as u32;
-    if t.water && phase >= map.surge_tick {
+    let phase = (v.tick % u64::from(map.0.period_ticks)) as u32;
+    if t.water && phase >= map.0.surge_tick {
         t.swept = true;
         t.remaining_mm = 0;
     } else {
@@ -239,32 +147,33 @@ fn step(mut v: ResMut<Valley>, map: Res<Map>, mut t: ResMut<Travel>) {
 }
 
 pub struct Game {
-    world: World,
-    schedule: Schedule,
+    app: App,
+    interaction_zone: Collider,
     replies: BTreeMap<(Actor, u64), (Intent, Outcome)>,
 }
 
 impl Game {
     pub fn new() -> Result<Self, &'static str> {
-        let mut world = World::new();
-        world.insert_resource(Map::parse(CONTENT)?);
-        world.init_resource::<Valley>();
-        let mut schedule = Schedule::default();
-        schedule.add_systems(step);
+        // Advance the fixed schedule explicitly so replay never reads a wall clock.
+        let mut app = App::empty();
+        app.insert_resource(Map(ValleyMap::parse(CONTENT)?))
+            .init_resource::<Valley>()
+            .init_schedule(FixedUpdate)
+            .add_systems(FixedUpdate, step);
         Ok(Self {
-            world,
-            schedule,
+            app,
+            interaction_zone: Collider::ball(INTERACTION_RADIUS_M),
             replies: BTreeMap::new(),
         })
     }
     pub fn valley(&self) -> &Valley {
-        self.world.resource()
+        self.app.world().resource()
     }
-    fn map(&self) -> &Map {
-        self.world.resource()
+    fn map(&self) -> &ValleyMap {
+        &self.app.world().resource::<Map>().0
     }
     fn state(&mut self) -> Mut<'_, Valley> {
-        self.world.resource_mut()
+        self.app.world_mut().resource_mut()
     }
     fn player_mut(&mut self, a: Actor) -> Mut<'_, Player> {
         self.state().map_unchanged(|v| &mut v.players[a as usize])
@@ -285,15 +194,20 @@ impl Game {
         }
     }
     fn advance(&mut self, mm: u32, water: bool) -> bool {
-        self.world.insert_resource(Travel {
+        self.app.world_mut().insert_resource(Travel {
             remaining_mm: mm,
             water,
             swept: false,
         });
-        while self.world.resource::<Travel>().remaining_mm > 0 {
-            self.schedule.run(&mut self.world);
+        while self.app.world().resource::<Travel>().remaining_mm > 0 {
+            self.app.world_mut().run_schedule(FixedUpdate);
         }
-        !self.world.remove_resource::<Travel>().unwrap().swept
+        !self
+            .app
+            .world_mut()
+            .remove_resource::<Travel>()
+            .unwrap()
+            .swept
     }
     pub fn retry(&self, c: Command) -> Option<Outcome> {
         self.replies.get(&(c.actor, c.id)).map(|&(intent, reply)| {
@@ -332,6 +246,21 @@ impl Game {
         let seeking = v.repair == Repair::Seeking;
         let preparing = seeking && p.enrolled && p.place == Town;
         match action {
+            Move(delta) => {
+                let [x, y, z] = delta.map(i64::from);
+                if x * x + y * y + z * z > i64::from(MM_PER_TICK).pow(2) {
+                    return Err("Movement exceeds one tick");
+                }
+                let next = PositionMm(std::array::from_fn(|i| p.offset.0[i] + i32::from(delta[i])));
+                // Keep free movement within reach of this fixture's current interaction.
+                // Only route commands can cross the water or change anchors.
+                let point = Vect::from_array(next.metres());
+                if !self.interaction_zone.contains_local_point(point) {
+                    return Err("Outside interaction range");
+                }
+                self.player_mut(a).offset = next;
+                self.advance(MM_PER_TICK, false);
+            }
             Join if seeking && p.place == Town && !p.enrolled => self.player_mut(a).enrolled = true,
             Cache if preparing && !p.claimed => {
                 let mut player = self.player_mut(a);
@@ -379,7 +308,7 @@ impl Game {
                     (self.map().approach_mm(), Bank)
                 };
                 self.advance(mm, false);
-                self.player_mut(a).place = to;
+                self.player_mut(a).arrive(to);
             }
             Wade if seeking && p.place == Bank && p.seal.is_some() => {
                 let map = self.map();
@@ -393,7 +322,7 @@ impl Game {
                 self.advance(exit, false);
                 let mut player = self.player_mut(a);
                 player.stamp = player.seal.take();
-                player.place = Depot;
+                player.arrive(Depot);
             }
             Pickup | PickupAt(_) if seeking && p.has_active_depot_trip() => {
                 let mut state = self.state();
@@ -426,7 +355,7 @@ impl Game {
                 };
                 self.advance(mm, false);
                 let mut player = self.player_mut(a);
-                player.place = Town;
+                player.arrive(Town);
                 player.stamp = None;
                 player.abandoned_claim = None;
             }
@@ -457,7 +386,7 @@ impl Game {
             Cross if matches!(v.repair, Repair::Open(_)) && matches!(p.place, Town | FarSign) => {
                 self.advance(self.map().bridge_mm, false);
                 let mut player = self.player_mut(a);
-                player.place = if p.place == Town { FarSign } else { Town };
+                player.arrive(if p.place == Town { FarSign } else { Town });
                 if player.inspection == Inspection::Unseen {
                     player.inspection = Inspection::Available;
                 }
@@ -489,7 +418,7 @@ mod tests {
             CONTENT.replace("360", "450"),
             CONTENT.replace("27000", "60000"),
         ] {
-            assert!(Map::parse(&source).is_err());
+            assert!(ValleyMap::parse(&source).is_err());
         }
     }
 }
