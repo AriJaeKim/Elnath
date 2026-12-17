@@ -10,6 +10,8 @@ const REPLAY_TICKS: u64 = 60 * SECOND;
 const SHELTER_GRACE_SECONDS: u32 = 15;
 /// A checkpoint is saved and restored this often during a run.
 const CHECKPOINT_SECONDS: u64 = 10;
+/// A capsule touches a wall with its centre 310 mm away. Contact may sink 20 mm.
+const WALL_CONTACT_MM: i32 = 290;
 /// Nine lots with a plaza. The first day opens fair and storms from dusk into the night.
 const ID: RegionId = RegionId {
     seed: 8,
@@ -66,6 +68,14 @@ fn run(bundle: &WorldBundle, ticks: u64) -> Run {
                 TimeOfDay::Dawn | TimeOfDay::Dusk => {}
             }
             let (at, home) = (resident.position().0, resident.home().0);
+            // Generated houses are solid. Nobody is ever inside one.
+            for building in &bundle.region.settlement.buildings {
+                let [sx, _, sz] = building.size_mm.map(|size| size as i32 / 2);
+                let [bx, _, bz] = building.base.0;
+                let inside = (at[0] - bx).abs() < sx + WALL_CONTACT_MM
+                    && (at[2] - bz).abs() < sz + WALL_CONTACT_MM;
+                assert!(!inside, "slot {slot} in {:?} at {at:?}", building.id);
+            }
             let (dx, dz) = (i64::from(at[0] - home[0]), i64::from(at[2] - home[2]));
             day.farthest_from_home_mm = day.farthest_from_home_mm.max((dx * dx + dz * dz).isqrt());
             if storm_seconds > 0 {
@@ -146,6 +156,31 @@ fn generated_residents_commute_shelter_and_replay_at_60_hz() {
             "{who} {:?}",
             routine.episodes
         );
+    }
+
+    // Every recipe's raw materials lie within a short walk of this settlement.
+    let region = &bundle.region;
+    let [cx, _, cz] = region.settlement.centre.0;
+    let side = i32::from(region.side);
+    let mut nearest_mm = [i64::MAX; 3];
+    for (x, z) in (0..side).flat_map(|z| (0..side).map(move |x| (x, z))) {
+        let at = [x, z].map(|sample| sample * region.spacing_mm as i32);
+        let (dx, dz) = (i64::from(at[0] - cx), i64::from(at[1] - cz));
+        let kind = sim.material(PositionMm([at[0], 0, at[1]]));
+        let nearest = &mut nearest_mm[kind as usize];
+        *nearest = (*nearest).min((dx * dx + dz * dz).isqrt());
+    }
+    let [reed, clay, ore] = nearest_mm;
+    assert!(
+        reed <= 40_000 && clay <= 40_000 && ore <= 40_000,
+        "{nearest_mm:?}"
+    );
+    // Residents practised their trade, foraging and walking over the day.
+    for resident in sim.residents() {
+        let skills = resident.skills();
+        let trade = skills.xp(Skill::Pottery) + skills.xp(Skill::Smithing);
+        assert_eq!(trade, resident.routine.goods_made);
+        assert!(skills.xp(Skill::Foraging) > 0 && skills.xp(Skill::Athletics) > 0);
     }
 
     // A second world generated and simulated from scratch reaches the same state.

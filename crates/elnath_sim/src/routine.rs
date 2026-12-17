@@ -1,5 +1,5 @@
 use crate::{
-    Background, Memory, Motivation, Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather,
+    Background, Item, Memory, Motivation, Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather,
     WorldClock,
 };
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ pub const MAX_BONDS: usize = 16;
 pub const MAX_EPISODES: usize = 32;
 /// Seconds shared at the plaza before two residents count as friends.
 pub const FRIEND_SECONDS: u32 = 10;
+/// A crafted gift earns one more point of trust per this much quality.
+const QUALITY_PER_TRUST: u8 = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Goal {
@@ -58,6 +60,9 @@ pub struct Relationship {
     pub favours: u32,
     pub greetings: u32,
     pub last_seen: u64,
+    pub gifts: u32,
+    /// Earned by gifts, more for better work. Counts as favours for attention.
+    pub trust: u32,
 }
 
 /// What one resident knows of another, keyed by resident slot.
@@ -76,6 +81,11 @@ pub enum Event {
     Befriended(usize),
     ShelteredFromStorm,
     GatheredAtPlaza,
+    /// The gift itself, with its maker history, and the player who gave it.
+    ReceivedGift {
+        from: usize,
+        item: Item,
+    },
 }
 
 /// One remembered moment, stamped by the world clock.
@@ -142,6 +152,9 @@ impl Routine {
                     && match e.event {
                         Event::MetPlayer(i) | Event::HelpedByPlayer(i) => i < actors,
                         Event::Befriended(i) => i < residents,
+                        Event::ReceivedGift { from, item } => {
+                            from < actors && item.valid(actors, tick)
+                        }
                         Event::ShelteredFromStorm | Event::GatheredAtPlaza => true,
                     }
             })
@@ -192,6 +205,23 @@ impl Routine {
         self.select(Goal::Socialize);
     }
 
+    /// Accept a gift. The episode keeps the item and its maker history.
+    pub(crate) fn receive(&mut self, actor: usize, item: Item, tick: u64, clock: &WorldClock) {
+        if !self.people.contains_key(&actor) {
+            self.remember(clock, Event::MetPlayer(actor));
+        }
+        let person = self.people.entry(actor).or_default();
+        person.last_seen = tick;
+        person.gifts = person.gifts.saturating_add(1);
+        let earned = item
+            .provenance
+            .map_or(1, |made| 1 + u32::from(made.quality / QUALITY_PER_TRUST));
+        person.trust = person.trust.saturating_add(earned);
+        self.remember(clock, Event::ReceivedGift { from: actor, item });
+        self.responding_to = Some(actor);
+        self.select(Goal::Socialize);
+    }
+
     /// One second in the company of another resident.
     pub(crate) fn chat(&mut self, neighbour: usize, tick: u64, clock: &WorldClock) {
         if self.neighbours.len() == MAX_BONDS && !self.neighbours.contains_key(&neighbour) {
@@ -238,10 +268,12 @@ impl Routine {
         let attended = self.responding_to;
         if let Some(actor) = attended {
             let person = &self.people[&actor];
-            // A familiar helper gets more of this resident's time, even in a storm.
-            // The response ends before the storm check, so it shelters no errand after.
+            // A familiar helper or giver gets more of this resident's time, even in
+            // a storm. The response ends before the storm check, so it shelters no
+            // errand after.
+            let familiarity = person.favours.saturating_add(person.trust).min(2);
             if tick.saturating_sub(person.last_seen)
-                >= RESPONSE_TICKS * (1 + u64::from(person.favours.min(2)))
+                >= RESPONSE_TICKS * (1 + u64::from(familiarity))
             {
                 self.responding_to = None;
             }
@@ -502,6 +534,53 @@ mod tests {
             routine.episodes.iter().map(|e| e.event).collect::<Vec<_>>(),
             [Event::MetPlayer(0)]
         );
+    }
+
+    #[test]
+    fn a_gift_is_remembered_with_its_maker_and_earns_trust() {
+        use crate::{CraftedProvenance, ItemKind, quality};
+        let farmer = npc(Personality::Patient);
+        let dusk = clock(TimeOfDay::Dusk, Weather::Clear);
+        let blade = Item {
+            kind: ItemKind::Blade,
+            provenance: Some(CraftedProvenance {
+                maker_id: 1,
+                tick_crafted: 30,
+                quality: quality(2),
+                skill_level: 2,
+            }),
+        };
+        let mut routine = Routine::default();
+        routine.receive(0, Item::raw(ItemKind::Reed), 60, &dusk);
+        assert_eq!((routine.people[&0].gifts, routine.people[&0].trust), (1, 1));
+        routine.receive(0, blade, 120, &dusk);
+        // Quality 58 is worth two more points than a raw reed.
+        assert_eq!((routine.people[&0].gifts, routine.people[&0].trust), (2, 4));
+        assert_eq!(routine.people[&0].favours, 0);
+        assert_eq!(
+            routine.episodes.iter().map(|e| e.event).collect::<Vec<_>>(),
+            [
+                Event::MetPlayer(0),
+                Event::ReceivedGift {
+                    from: 0,
+                    item: Item::raw(ItemKind::Reed)
+                },
+                Event::ReceivedGift {
+                    from: 0,
+                    item: blade
+                },
+            ]
+        );
+        assert!(routine.valid(2, 1, 120, 0));
+        // The maker must be a known actor and the item must already exist.
+        assert!(!routine.valid(1, 1, 120, 0));
+        assert!(!routine.valid(2, 1, 20, 0));
+        // Trust holds attention as long as favours do: three response spans, not one.
+        for second in 3..=2 + 3 * RESPONSE_SECONDS {
+            assert_eq!(routine.responding_to, Some(0), "second {second}");
+            routine.decide(&farmer, None, &dusk, second * SECOND, true);
+        }
+        assert_eq!(routine.responding_to, None);
     }
 
     #[test]
