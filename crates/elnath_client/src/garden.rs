@@ -1,5 +1,5 @@
 //! Shared, vertex-painted meshes for grounded scatter and flowering street trees.
-use super::Valley;
+use super::{Valley, paint::Paint};
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 use elnath_core::{Biome, Region};
 use std::f32::consts::TAU;
@@ -7,29 +7,41 @@ use std::f32::consts::TAU;
 #[derive(Default)]
 struct Brush {
     positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
 }
 
 impl Brush {
     fn triangle(&mut self, points: [Vec3; 3], rgb: u32) {
         let [_, r, g, b] = rgb.to_be_bytes();
-        self.positions.extend(points.map(|p| p.to_array()));
+        self.face(points);
+
         self.colors
             .extend([Color::srgb_u8(r, g, b).to_linear().to_f32_array(); 3]);
     }
 
+    fn face(&mut self, [a, b, c]: [Vec3; 3]) {
+        self.positions.extend([a, b, c].map(|p| p.to_array()));
+        let normal = (b - a).cross(c - a).normalize();
+        self.normals.extend([normal.to_array(); 3]);
+    }
+
+    fn surface(&mut self, points: [Vec3; 3], depths: [f32; 3]) {
+        self.face(points);
+        self.colors.extend(depths.map(|depth| [depth, 0., 0., 1.]));
+    }
+
     fn finish(self) -> Mesh {
-        let mut mesh = Mesh::new(
+        Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors);
-        mesh.compute_flat_normals();
-        mesh
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
     }
 
-    // Tapered branch or scalloped tier of leaves. The end rings are perpendicular to the stem.
+    // Tapered branch or petal. The end rings are perpendicular to the stem.
     fn tier(&mut self, a: Vec3, b: Vec3, lo: f32, hi: f32, rgb: u32) {
         let axis = Quat::from_rotation_arc(Vec3::Y, (b - a).normalize());
         let rim = |i: usize| {
@@ -46,54 +58,88 @@ impl Brush {
     }
 }
 
-fn tree(fir: bool) -> Mesh {
-    let mut brush = Brush::default();
-    let bark = 0x65394c;
-    brush.tier(Vec3::NEG_Y * 0.1, Vec3::Y * 3.7, 0.24, 0.065, bark);
-    if fir {
-        for (i, color) in [0x165552, 0x22816a, 0x64b177, 0xc9eac7]
-            .into_iter()
-            .enumerate()
-        {
-            let base = Vec3::Y * (1. + i as f32 * 0.91);
-            brush.tier(
-                base,
-                base + Vec3::Y * 2.1,
-                1.78 - i as f32 * 0.32,
-                0.,
-                color,
-            );
+// A low, swept eave and a folded ridge. The same profile scales to each lot.
+pub fn gable() -> Mesh {
+    let mut roof = Brush::default();
+    for sign in [-1., 1.] {
+        let profile = [(0., 1.), (0.31, 0.24), (0.5, 0.), (0.5, -0.11)];
+        for pair in profile.windows(2) {
+            let edge = |(x, y)| Vec3::new(sign * x, y, 0.);
+            let a = edge(pair[0]);
+            let b = edge(pair[1]);
+            let z = Vec3::Z * 0.5 * sign;
+            let color = if b.y < 0. { 0x784d69 } else { 0xffffff };
+            roof.triangle([a - z, a + z, b - z], color);
+            roof.triangle([b - z, a + z, b + z], color);
+            for end in [-z, z] {
+                roof.triangle([end - Vec3::Y * 0.11, a + end, b + end], 0xffdfba);
+            }
         }
+    }
+    roof.finish()
+}
+
+fn tree(evergreen: bool) -> Mesh {
+    let mut brush = Brush::default();
+    let bark = 0x67394a;
+    let trunk = |t: f32| Vec3::new(0.26 * (t * 5.).sin(), t * 4.1 - 0.15, 0.18 * t * t);
+    for i in 0..8 {
+        let t = i as f32 / 8.;
+        brush.tier(
+            trunk(t),
+            trunk(t + 0.125),
+            0.27 - t * 0.19,
+            0.25 - t * 0.19,
+            bark,
+        );
+    }
+
+    // Reuse a single icosphere template. Preserve smooth ellipsoid normals
+    // while scalloping each silhouette independently.
+    let puff = Sphere::new(1.).mesh().ico(1).unwrap();
+    let points = puff
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .unwrap()
+        .as_float3()
+        .unwrap();
+    let palette: [u32; 3] = if evergreen {
+        [0x197976, 0x36a277, 0x87c859]
     } else {
-        for i in 0..8 {
-            let a = i as f32 * 2.4;
-            let stem = Vec3::Y * (1.85 + i as f32 * 0.26);
-            let tip =
-                stem + Vec3::Y * 1.13 + Vec3::new(a.cos(), 0., a.sin()) * (1.68 - i as f32 * 0.19);
-            brush.tier(stem, tip, 0.112, 0.043, bark);
-            let mid = tip + Vec3::Y * 0.34;
-            // Uneven clusters break up the silhouette of the blossom canopy.
-            for j in 0..13 {
-                let theta = j as f32 * 2.4 + a;
-                let r = (j as f32 / 13.).sqrt();
-                let center = mid + Vec3::new(theta.sin() * r, 0.56 - r * r, theta.cos() * r);
-                let size = 0.45 + 0.15 * theta.sin().abs();
-                let color = if j < 5 {
-                    0xffc9cf
-                } else if j < 10 {
-                    0xff8bac
+        [0xe95289, 0xff8baa, 0xffccd4]
+    };
+    for i in 0..10 {
+        let angle = i as f32 * 2.4;
+        let along = Vec3::new(angle.cos(), 0., angle.sin());
+        let t = i as f32 / 10.;
+        let root = trunk(0.39 + t * 0.55);
+        let reach = if evergreen { 1.3 } else { 1.68 };
+        let elbow = root + along * reach * (1. - t) * 0.72 + Vec3::Y * 0.41;
+        let tip = root + along * reach * (1. - t) + Vec3::Y * (1.15 + t * 0.4);
+        brush.tier(root, elbow, 0.13, 0.085, bark);
+        brush.tier(elbow, tip, 0.09, 0.045, bark);
+        for j in 0..6 {
+            let a = j as f32 * 2.4 + angle;
+            let offset = Vec3::new(a.sin(), 0., a.cos()) * if j == 0 { 0. } else { 0.68 };
+            let center = tip + offset + Vec3::Y * if j == 0 { 0.54 } else { 0.21 * a.sin() };
+            let size = Vec3::new(0.84, 0.62, 0.78) * (1. + 0.19 * a.sin());
+            for k in puff.indices().unwrap().iter() {
+                let dir = Vec3::from_array(points[k]);
+                let ripple = 1. + 0.085 * (dir.dot(Vec3::new(13., 7., 11.)) + a).sin();
+                brush
+                    .positions
+                    .push((center + dir * size * ripple).to_array());
+                brush.normals.push((dir / size).normalize().to_array());
+                let [_, r, g, b] = palette[if dir.y < -0.24 {
+                    0
+                } else if dir.y > 0.56 {
+                    2
                 } else {
-                    0xf47299
-                };
-                brush.tier(center - Vec3::Y * 0.34, center, 0.035, size, 0xd65c83);
-                brush.tier(center, center + Vec3::Y * 0.29, size, size * 0.76, color);
-                brush.tier(
-                    center + Vec3::Y * 0.29,
-                    center + Vec3::Y * 0.43,
-                    size * 0.76,
-                    0.,
-                    0xffc8cd,
-                );
+                    1
+                }]
+                .to_be_bytes();
+                brush
+                    .colors
+                    .push(Color::srgb_u8(r, g, b).to_linear().to_f32_array());
             }
         }
     }
@@ -108,7 +154,11 @@ fn tuft(palette: [u32; 3]) -> Mesh {
         let foot = lean * (i as f32 / 80.) - Vec3::Y * 0.053;
         let edge = lean.cross(Vec3::Y) * 0.054;
         let tip = foot + lean * 0.21 + Vec3::Y * (0.18 + 0.041 * (i % 7) as f32);
-        brush.triangle([foot - edge, foot + edge, tip], palette[i % 3]);
+        let knee = foot.lerp(tip, 0.57) - lean * 0.062;
+        let (a, b) = (knee - edge * 0.61, knee + edge * 0.61);
+        brush.triangle([foot - edge, foot + edge, a], palette[i % 3]);
+        brush.triangle([a, foot + edge, b], palette[i % 3]);
+        brush.triangle([a, b, tip], palette[2]);
         if i % 7 == 0 {
             for j in 0..5 {
                 let t = j as f32 * TAU / 5.;
@@ -125,6 +175,23 @@ fn tuft(palette: [u32; 3]) -> Mesh {
         }
     }
     brush.finish()
+}
+
+pub fn flower_box() -> Mesh {
+    let mut box_mesh = Brush::default();
+    for i in 0..15 {
+        let x = i as f32 * 0.075 - 0.53;
+        let foot = Vec3::X * x;
+        let tip = foot + Vec3::new(0.02, 0.21 + 0.07 * (14. * x).cos(), 0.08);
+        box_mesh.triangle(
+            [foot - Vec3::X * 0.09, foot + Vec3::X * 0.09, tip],
+            0x398058,
+        );
+        let color = [0xff4571, 0xffedbb, 0xff82ac][i % 3];
+        box_mesh.tier(tip - Vec3::Y * 0.065, tip, 0.03, 0.084, color);
+        box_mesh.tier(tip, tip + Vec3::Y * 0.076, 0.084, 0., color);
+    }
+    box_mesh.finish()
 }
 
 fn water(region: &Region) -> Option<Mesh> {
@@ -147,58 +214,53 @@ fn water(region: &Region) -> Option<Mesh> {
                     (k / side) as f32 * step,
                 )
             });
-            let color = if corners.iter().any(|&k| region.water_mm[k].is_none()) {
-                0x70e4d6
-            } else {
-                0x2aa9c2
-            };
-            brush.triangle([a, b, c], color);
-            brush.triangle([a, c, d], color);
-            if (x * 7 + z * 11) % 5 == 0 {
-                let p = (a + c) * 0.5 + Vec3::Y * 0.012;
-                brush.triangle(
-                    [p - Vec3::X * 0.6, p + Vec3::Z * 0.085, p + Vec3::X * 0.6],
-                    0xd9fffa,
-                );
-            }
+            // Match HeightMapMeshBuilder's diagonal, including signed depths
+            // on the dry side so the interpolated zero follows the actual bank.
+            let [da, db, dc, dd] = corners.map(|k| (level - region.heights_mm[k]) as f32 / 1000.);
+            brush.surface([a, b, d], [da, db, dd]);
+            brush.surface([d, b, c], [dd, db, dc]);
         }
     }
     (!brush.positions.is_empty()).then(|| brush.finish())
 }
 
+pub fn pool(radius: f32) -> Mesh {
+    let mut pool = Brush::default();
+    let rim = |i: usize| {
+        let angle = TAU * (i % 80) as f32 / 80.;
+        Vec3::new(angle.sin(), 0., angle.cos()) * radius
+    };
+    for i in 0..80 {
+        pool.surface([Vec3::ZERO, rim(i), rim(i + 1)], [0.83, 0., 0.]);
+    }
+    pool.finish()
+}
+
 pub fn plant(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut Assets<Paint>,
     valley: &Valley,
     region: &Region,
 ) {
     if let Some(surface) = water(region) {
         commands.spawn((
             Mesh3d(meshes.add(surface)),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                perceptual_roughness: 0.21,
-                reflectance: 0.68,
-                ..default()
-            })),
+            MeshMaterial3d(materials.add(Paint::WATER)),
+            bevy::light::NotShadowCaster,
         ));
     }
-    let paint = materials.add(StandardMaterial {
-        double_sided: true,
-        cull_mode: None,
-        perceptual_roughness: 1.,
-        ..default()
-    });
+    let paint = materials.add(Paint::LEAVES);
     let blossom = meshes.add(tree(false));
     let fir = meshes.add(tree(true));
     let grass = meshes.add(tuft([0x388354, 0x83b938, 0xbeda55]));
     let sage = meshes.add(tuft([0x297663, 0x5aa981, 0x9bce89]));
     let stone = meshes.add(Sphere::new(1.).mesh().ico(0).unwrap());
-    let rock = materials.add(Color::srgb_u8(111, 119, 147));
+    let rock = materials.add(Paint::solid(0x707997));
     let mut log = Brush::default();
     log.tier(-Vec3::X, Vec3::X, 0.2, 0.17, 0x724440);
     let wood = meshes.add(log.finish());
-    let mut place = |mesh: &Handle<Mesh>, at: Vec3, scale: Vec3, mat: &Handle<StandardMaterial>| {
+    let mut place = |mesh: &Handle<Mesh>, at: Vec3, scale: Vec3, mat: &Handle<Paint>| {
         commands.spawn((
             Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),
@@ -210,7 +272,7 @@ pub fn plant(
     for zone in &region.scatter {
         for (i, site) in zone.foliage_sites.iter().enumerate() {
             let (mesh, scale) = match zone.biome {
-                Biome::Snow => (&fir, 1.),
+                Biome::Snow => (&fir, 0.73),
                 Biome::Rock => (&sage, 0.45),
                 Biome::Dirt => (&sage, 0.84),
                 Biome::Grass if i % 5 == 0 => (&blossom, 1.1),
@@ -239,6 +301,7 @@ pub fn plant(
     }
     // The generator deliberately excludes the village apron from scatter.
     // Plant the verge only outside every walking lane and doorway.
+    let plaza = Vec3::from_array(region.settlement.centre.metres()).xz();
     for road in &region.settlement.roads {
         let [w, d] = road.size_xz_mm.map(|n| n as f32 / 1000.);
         let (along, across) = if w > d {
@@ -270,8 +333,13 @@ pub fn plant(
                 }
                 let at = valley.point(xz);
                 place(&grass, at, Vec3::splat(0.79), &paint);
-                if i % 12 == 2 {
-                    place(&blossom, at, Vec3::splat(0.84), &paint);
+                if i % 12 == 2 && xz.distance(plaza) > 5. {
+                    place(
+                        if sign > 0. { &blossom } else { &fir },
+                        at,
+                        Vec3::splat(0.73),
+                        &paint,
+                    );
                 }
             }
         }
@@ -282,13 +350,45 @@ pub fn plant(
 mod tests {
     use super::*;
     #[test]
+    fn shared_meshes_have_finite_unit_normals_and_complete_colors() {
+        for mesh in [
+            tree(false),
+            tree(true),
+            gable(),
+            flower_box(),
+            tuft([0x629650; 3]),
+            pool(1.76),
+        ] {
+            let count = mesh.count_vertices();
+            assert!(count > 0 && count % 3 == 0);
+            let normals = mesh
+                .attribute(Mesh::ATTRIBUTE_NORMAL)
+                .unwrap()
+                .as_float3()
+                .unwrap();
+            assert_eq!(normals.len(), count);
+            assert!(normals.iter().all(|&n| Vec3::from_array(n).is_normalized()));
+            assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap().len(), count);
+        }
+    }
+
+    #[test]
     fn water_uses_wet_elevation_and_skips_dry_cells() {
         let mut region = elnath_worldgen::generate(crate::REGION).unwrap().region;
         region.water_mm.fill(None);
         assert!(water(&region).is_none());
+        region.heights_mm.fill(8623);
+        region.heights_mm[0] = 7123;
         region.water_mm[0] = Some(8123);
         let mesh = water(&region).unwrap();
-        assert_eq!(mesh.count_vertices(), 9);
+        assert_eq!(mesh.count_vertices(), 6);
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing depth")
+        };
+        assert_eq!(colors[0][0], 1.);
+        assert!(colors[1..].iter().all(|v| v[0] == -0.5));
         let positions = mesh
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .unwrap()

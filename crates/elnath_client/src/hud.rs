@@ -20,13 +20,20 @@ fn panel(left: Val, right: Val, top: Val, bottom: Val) -> impl Bundle {
             right,
             top,
             bottom,
-            padding: UiRect::axes(px(19), px(13)),
+            padding: UiRect::axes(px(15), px(10)),
             flex_direction: FlexDirection::Column,
-            row_gap: px(5),
-            border_radius: BorderRadius::all(px(12)),
+            row_gap: px(3),
+            width: px(if bottom == Val::Auto && right == Val::Auto {
+                262
+            } else {
+                330
+            }),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(9)),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.048, 0.074, 0.164, 0.91)),
+        BorderColor::all(Color::srgba(1., 0.85, 0.56, 0.65)),
+        BackgroundColor(Color::srgba(0.038, 0.105, 0.205, 0.76)),
     )
 }
 
@@ -49,23 +56,31 @@ pub fn spawn(mut commands: Commands) {
     commands
         .spawn(panel(px(24), Val::Auto, px(24), Val::Auto))
         .with_children(|p| {
-            p.spawn(line("E L N A T H", 23., GOLD));
-            p.spawn(line(seed, 16., Color::WHITE));
-            p.spawn((line("", 15., MINT), Field::Position));
+            p.spawn(line("E L N A T H", 20., GOLD));
+            p.spawn(line(seed, 13., Color::WHITE));
+            p.spawn((line("", 13., MINT), Field::Position));
         });
     commands
         .spawn(panel(Val::Auto, px(24), px(24), Val::Auto))
         .with_children(|p| {
             p.spawn(line("N E A R B Y", 13., MINT));
-            p.spawn((line("", 21., GOLD), Field::Name));
-            p.spawn((line("", 16., Color::WHITE), Field::Story));
+            p.spawn((line("", 15., GOLD), Field::Name));
+            p.spawn((
+                line("", 13., Color::WHITE),
+                Field::Story,
+                Node {
+                    width: percent(100),
+                    flex_shrink: 0.,
+                    ..default()
+                },
+            ));
         });
     commands
         .spawn(panel(px(24), Val::Auto, Val::Auto, px(24)))
         .with_children(|p| {
             p.spawn(line(
-                "WASD   Walk       Q / E   Orbit       Up / Down   Zoom",
-                16.,
+                "WASD Walk   Q/E Orbit   Up/Down Zoom",
+                13.,
                 Color::WHITE,
             ));
         });
@@ -91,7 +106,7 @@ pub fn refresh(
                     Background::TravellingSmith => "Smith",
                     Background::RiverPotter => "Potter",
                 };
-                format!("{name}   /   {job}   /   {distance:.1} m")
+                format!("{name}  /  {job}  /  {distance:.1} m")
             }
             (Field::Story, Some((_, npc, _))) => {
                 let goal = match npc.motivation {

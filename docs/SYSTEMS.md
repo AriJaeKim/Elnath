@@ -43,7 +43,7 @@ Versions are the exact `=` pins in the crate manifests. Licences are the `licens
 
 | Crate | Pin | Declared licence | Used by | Decision |
 |---|---|---|---|---|
-| `bevy` | 0.20.1 | MIT OR Apache-2.0 | `elnath_client` | Client window, renderer, assets, schedules and native ButtonInput. Shared Bevy meshes render planted verges, biome scatter and depth-clipped water without a new foliage dependency. `scenery::spawn` stacks building layers and reads generated paving. |
+| `bevy` | 0.20.1 | MIT OR Apache-2.0 | `elnath_client` | Client window, renderer, assets, schedules and native ButtonInput. `paint::register` embeds the client?s `world.wgsl` and `forward.wesl` adapter. Bevy supplies the view, time, forward vertex stage and shadow atlas. `scenery::spawn` draws generated paving, building layers, a sky dome and a walkable ornamental pool. `garden::plant` reuses shared canopy and blade meshes and interpolates signed coastal depths on the terrain triangulation. No extra foliage or shader dependency. |
 | `bevy_ecs`, `bevy_app` | 0.20.1 | MIT OR Apache-2.0 | `elnath_sim` | The sim takes only these two, `default-features = false` with `std`. It gets ECS storage and `FixedUpdate` without a renderer or window. |
 | `bevy_rapier3d` | 0.37.0 | Apache-2.0 | `elnath_sim` | `default-features = false`, features `dim3` and `enhanced-determinism`. Current use is one shape query: `Collider::ball` bounds `move` (`lib.rs:165`, `:258`). No Rapier plugin or physics step runs. |
 | `symbios-ground` | 0.4.2 | MIT | `elnath_worldgen` | `HeightMap`, `ThermalErosion` and `SplatMapper` produce eroded heights and biome weights (`crates/elnath_worldgen/src/lib.rs:16`, `:33`, `:42`). |
@@ -62,6 +62,8 @@ Other direct dependencies:
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, worldgen | Wire and save formats |
 
 Named in `SPEC.md`, not in any manifest: `lightyear`, `bevy_replicon`, PostgreSQL, an audio crate.
+
+The distant ridges are sky art. They have no collision. The pool uses a radial color profile and leaves the plaza walkable. Only coastal water samples the generated height field. Both surfaces animate from render time. The opening view places one resident at the plaza for the local preview. These choices do not alter the region, simulation or journal.
 
 ### Client verification
 

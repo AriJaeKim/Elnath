@@ -3,6 +3,7 @@ mod avatar;
 mod fallback;
 mod garden;
 mod hud;
+mod paint;
 mod scenery;
 mod smoke;
 
@@ -72,6 +73,7 @@ fn main() -> AppExit {
         VrmPlugin,
         VrmaPlugin,
     ));
+    paint::register(&mut app);
     if let Some(dir) = output {
         app.insert_resource(WinitSettings::continuous())
             .add_plugins(smoke::Smoke(dir));
@@ -119,7 +121,7 @@ struct Chase {
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<paint::Paint>>,
     wardrobe: Res<avatar::Wardrobe>,
     assets: Option<Res<AssetServer>>,
     mut toon: ResMut<Assets<bevy_vrm1::prelude::MToonMaterial>>,
@@ -149,6 +151,10 @@ fn setup(
     let camera = commands
         .spawn((
             Camera3d::default(),
+            Projection::Perspective(PerspectiveProjection {
+                fov: 55_f32.to_radians(),
+                ..default()
+            }),
             DistanceFog {
                 color: Color::srgb(0.77, 0.87, 1.),
                 falloff: FogFalloff::Linear {
@@ -158,18 +164,18 @@ fn setup(
                 ..default()
             },
             Chase {
-                yaw: -0.19,
-                distance: 4.6,
+                yaw: 0.39,
+                distance: 4.4,
             },
         ))
         .id();
-    let start = valley.point(centre.xz() + Vec2::new(-0.6, 0.5));
+    let start = valley.point(centre.xz() + Vec2::new(-1.89, 0.46));
     let player = commands
         .spawn((
             Player,
             Name::new("Traveler"),
             Visibility::default(),
-            Transform::from_translation(start).with_rotation(Quat::from_rotation_y(0.02)),
+            Transform::from_translation(start).with_rotation(Quat::from_rotation_y(0.34)),
         ))
         .id();
     wardrobe.dress(
@@ -183,10 +189,24 @@ fn setup(
     let gaze = commands
         .spawn((ChildOf(player), Transform::from_xyz(0., 1.52, 0.)))
         .id();
+    let meeting = centre.xz() + Vec2::new(2.35, -1.2);
+    let host = valley
+        .houses
+        .iter()
+        .min_by_key(|house| {
+            let delta = Vec3::from_array(house.base.metres()).xz() - meeting;
+            delta.length_squared() as u32
+        })
+        .map(|house| house.id.slot);
     for house in &valley.houses {
         let base = Vec3::from_array(house.base.metres());
         let half = Vec3::from_array(house.size_mm.map(|mm| mm as f32 / 2000.));
-        let home = base.xz() + Vec2::new(-1.4, half.z + 1.1);
+        // The nearest host greets the traveler at the plaza.
+        let home = if Some(house.id.slot) == host {
+            meeting
+        } else {
+            base.xz() + Vec2::new(-1.4, half.z + 1.1)
+        };
         let slot = usize::from(house.id.slot);
         let id = commands
             .spawn((
@@ -297,8 +317,9 @@ fn follow(
         }
     }
     focus.y -= (7.2 - distance).clamp(0., 4.2) * 0.22;
-    let eye = focus + back * distance + Vec3::Y * (distance - 7.).max(0.) * 0.58;
-    let shoulder = rotation * Vec3::X * distance.min(7.2) * 0.09;
+    let rise = 0.113 * distance + (distance - 7.).max(0.) * 0.37;
+    let eye = focus + back * distance + Vec3::Y * rise;
+    let shoulder = rotation * Vec3::X * distance.min(7.2) * 0.21;
     *camera = Transform::from_translation(eye).looking_at(focus + shoulder, Vec3::Y);
 }
 
@@ -311,7 +332,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<avatar::Wardrobe>()
             .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<paint::Paint>>()
             .init_resource::<Assets<bevy_vrm1::prelude::MToonMaterial>>()
             .add_systems(Startup, (setup, hud::spawn))
             .add_systems(Update, hud::refresh);

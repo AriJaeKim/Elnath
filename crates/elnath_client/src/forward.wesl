@@ -1,0 +1,39 @@
+import bevy_pbr::render::{
+    forward_io::VertexOutput,
+    mesh_view_bindings::{view, lights, globals},
+    shadows::fetch_directional_shadow,
+    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
+};
+
+struct Paint {
+    color: vec4<f32>,
+    surface: u32,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> paint: Paint;
+
+@fragment
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let p = in.world_position.xyz;
+    let eye = view.world_position - p;
+    let v = normalize(eye);
+    if paint.surface == SKY {
+        return vec4<f32>(sky(-v), 1.0);
+    }
+    var vertex = vec4<f32>(1.0);
+    @if(VERTEX_COLORS)
+    vertex = in.color;
+    let n = normalize(in.world_normal);
+    let sun = lights.directional_lights[0].direction_to_light;
+    var shadow = 1.0;
+    if (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+        let view_z = (view.view_from_world * in.world_position).z;
+        shadow = fetch_directional_shadow(0u, in.world_position, n, view_z, in.position.xy);
+    }
+    var color = vec3<f32>(0.0);
+    if paint.surface == WATER {
+        color = water(p.xz, vertex.r, globals.time, shadow);
+    } else {
+        color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow);
+    }
+    return vec4<f32>(haze(color, length(eye)), 1.0);
+}
