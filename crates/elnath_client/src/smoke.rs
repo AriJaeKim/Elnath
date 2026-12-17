@@ -1,0 +1,253 @@
+//! Hidden-window GPU readback. A successful exit requires a decoded, nonblank PNG.
+use crate::silk::{self, Silk};
+use bevy::{
+    prelude::*,
+    render::view::screenshot::{Screenshot, ScreenshotCaptured},
+};
+use bevy_vrm1::prelude::{Initialized, LookAt, SpringRoot, VrmHandle};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+pub struct Smoke(pub PathBuf);
+
+impl Plugin for Smoke {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(Capture {
+            path: self.0.join("elnath.png"),
+            started: Instant::now(),
+        })
+        .add_systems(
+            PreUpdate,
+            gather
+                .after(bevy::input::InputSystems)
+                .before(crate::live::sample),
+        )
+        .add_systems(Update, capture);
+    }
+}
+
+// Exercise the same held input as a player. The second harvest raises Foraging.
+fn gather(
+    journal: Option<Res<crate::RegionJournal>>,
+    snapshot: Option<Res<crate::online::Snapshot>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+) {
+    if let Some(s) = snapshot {
+        if s.owner.inventory.items().is_empty() {
+            keys.press(KeyCode::KeyF);
+        } else {
+            keys.release(KeyCode::KeyF);
+        }
+        return;
+    }
+    let journal = journal.unwrap();
+    let count = journal.sim.inventory(0).unwrap().items().len();
+    if count == 0 || (count == 1 && journal.sim.tick() >= 105) {
+        keys.press(KeyCode::KeyF);
+    } else {
+        keys.release(KeyCode::KeyF);
+    }
+}
+
+#[derive(Resource)]
+struct Capture {
+    path: PathBuf,
+    started: Instant,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct AvatarStatus<'w, 's> {
+    waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
+    models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
+    springs: Query<'w, 's, (), With<SpringRoot>>,
+    bundled: Query<'w, 's, (), With<silk::Aster>>,
+    grass: Res<'w, bevy_grass::GrassStats>,
+    toon: Query<'w, 's, &'static MeshMaterial3d<Silk>>,
+    materials: Res<'w, Assets<Silk>>,
+    players: Query<'w, 's, &'static AnimationPlayer>,
+    clips: Query<'w, 's, (), With<bevy_vrm1::prelude::Vrma>>,
+}
+
+fn capture(
+    mut commands: Commands,
+    capture: Res<Capture>,
+    avatars: AvatarStatus,
+    journal: Option<Res<crate::RegionJournal>>,
+    snapshot: Option<Res<crate::online::Snapshot>>,
+    actors: Query<
+        (Has<crate::Player>, Option<&elnath_net::Who>, &Children),
+        Or<(With<crate::Player>, With<elnath_net::Who>)>,
+    >,
+    mut frames: Local<u32>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if capture.started.elapsed() > Duration::from_secs(90) {
+        error!("GPU screenshot timed out");
+        exit.write(AppExit::error());
+        return;
+    }
+    let AvatarStatus {
+        waiting,
+        models,
+        springs,
+        bundled,
+        grass,
+        toon,
+        materials,
+        players,
+        clips,
+    } = avatars;
+    // Let the first commuters reach the plaza before framing the HUD.
+    if !waiting.is_empty() {
+        return;
+    }
+    if let Some(s) = &snapshot {
+        if s.owner.seq == 0 || s.owner.inventory.items().is_empty() {
+            return;
+        }
+        let mut ready = 0;
+        for (local, who, children) in &actors {
+            if (local || matches!(who, Some(elnath_net::Who::Actor(_))))
+                && children
+                    .iter()
+                    .any(|child| matches!(models.get(child), Ok((true, true))))
+            {
+                ready += 1;
+            }
+        }
+        let expected = s
+            .poses
+            .keys()
+            .filter(|who| matches!(who, elnath_net::Who::Actor(_)))
+            .count();
+        if ready != expected {
+            return;
+        }
+        if *frames == 11 {
+            println!(
+                "Online tick {}, slot {}, seq {}, gathered {:?}, {ready}/{expected} player VRMs ready",
+                s.tick,
+                s.owner.slot,
+                s.owner.seq,
+                s.owner.inventory.items()[0].kind
+            );
+        }
+    } else if journal.as_ref().unwrap().sim.tick() < 3 * u64::from(elnath_core::TICKS_PER_SECOND) {
+        return;
+    }
+    *frames += 1;
+    // Pipelines compile synchronously in smoke mode. Allow extraction, shadows
+    // and the text atlas to reach the rendered frame before requesting readback.
+    if *frames == 12 {
+        if let Some(journal) = journal {
+            let sim = &journal.sim;
+            let items = sim.inventory(0).unwrap().items();
+            let ground = sim.material(sim.actor(0).unwrap());
+            if items.len() != 2
+                || items.iter().any(|item| item.kind != ground)
+                || sim.skills(0).unwrap().level(elnath_core::Skill::Foraging) != 1
+            {
+                error!("Expected two gathered materials and Foraging level 1");
+                exit.write(AppExit::error());
+                return;
+            }
+            info!(
+                "Live region tick {} at {} Hz, {:?}",
+                journal.sim.tick(),
+                elnath_core::TICKS_PER_SECOND,
+                journal.sim.clock()
+            );
+        }
+        let ready = models.iter().filter(|(init, gaze)| *init && *gaze).count();
+        let playing = players
+            .iter()
+            .filter(|p| p.playing_animations().next().is_some())
+            .count();
+        info!(
+            "VRM initialized with gaze {ready}/{}, spring roots {}, Silk meshes {}, active animation players {playing}",
+            models.iter().count(),
+            springs.iter().count(),
+            toon.iter().count()
+        );
+        if ready != models.iter().count() || playing < clips.iter().count() {
+            error!("Incomplete VRM initialization");
+            exit.write(AppExit::error());
+            return;
+        }
+        let blades = grass.gpu.total_blades();
+        let count = |kind| {
+            toon.iter()
+                .filter_map(|h| materials.get(&h.0))
+                .filter(|m| {
+                    m.kind == kind
+                        && (kind == silk::HULL || m.paint.is_some())
+                        && (kind != silk::FACE || m.sweep.is_some())
+                })
+                .count()
+        };
+        let parts = [silk::FACE, silk::HAIR, silk::IRIS, silk::HULL].map(count);
+        info!("GPU grass blades {blades}, face maps / hair / eyes / outlines {parts:?}");
+        if blades == 0 || parts.iter().any(|&n| n < bundled.iter().count()) {
+            error!("Missing grass or fixture materials");
+            exit.write(AppExit::error());
+            return;
+        }
+        commands.spawn(Screenshot::primary_window()).observe(save);
+    }
+}
+
+fn save(event: On<ScreenshotCaptured>, capture: Res<Capture>, mut exit: MessageWriter<AppExit>) {
+    let result = write_png(event.image.clone(), &capture.path);
+    match result {
+        Ok(()) => {
+            println!("Verified {}", capture.path.display());
+            exit.write(AppExit::Success);
+        }
+        Err(err) => {
+            eprintln!("Screenshot failed: {err}");
+            exit.write(AppExit::error());
+        }
+    }
+}
+
+fn write_png(image: Image, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let frame = image.try_into_dynamic()?.into_rgb8();
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    frame.save(path)?;
+    let decoded = image::open(path)?.into_rgb8();
+    if frame.dimensions() != (1280, 720) || frame != decoded || !has_scene(&decoded) {
+        return Err("empty, incomplete or corrupt scene".into());
+    }
+    Ok(())
+}
+
+// Ignore HUD edges. A solid clear colour with overlaid text must fail too.
+fn has_scene(frame: &image::RgbImage) -> bool {
+    let (w, h) = frame.dimensions();
+    if w < 320 || h < 180 {
+        return false;
+    }
+    let mut colors = std::collections::HashSet::new();
+    for y in (h / 4..3 * h / 4).step_by(4) {
+        for x in (w / 4..3 * w / 4).step_by(4) {
+            colors.insert(frame[(x, y)].0.map(|channel| channel >> 4));
+        }
+    }
+    colors.len() >= 32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_frame_with_hud_fails() {
+        let mut blank = image::RgbImage::new(640, 360);
+        for x in 0..640 {
+            blank[(x, 10)] = image::Rgb([x as u8, 128, 255]);
+        }
+        assert!(!has_scene(&blank));
+    }
+}

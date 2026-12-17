@@ -1,0 +1,294 @@
+//! Run the existing headless Lightyear client on the window thread. The
+//! renderer gets complete snapshots only, never a second Simulation.
+use crate::{
+    Player, Resident, Valley,
+    avatar::Wardrobe,
+    fallback::Avatars,
+    hud::Feedback,
+    live::{Controls, InputState, Motion, REACH_SQ_MM, sample},
+};
+use bevy::prelude::*;
+use elnath_core::{PositionMm, RegionId, TICKS_PER_SECOND};
+use elnath_net::{self as net, OwnerState, Who, ZoneView};
+use elnath_sim::{RegionIntent, WorldClock};
+use std::{
+    collections::BTreeMap,
+    net::SocketAddrV4,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
+
+#[derive(Resource)]
+pub struct Snapshot {
+    pub region: RegionId,
+    pub tick: u64,
+    pub me: PositionMm,
+    pub owner: OwnerState,
+    pub poses: BTreeMap<Who, PositionMm>,
+}
+
+impl Snapshot {
+    fn read(client: &mut App) -> Option<Self> {
+        let view = ZoneView::read(client);
+        let me = view.me()?;
+        let owner = view.owner?;
+        Some(Self {
+            region: owner.region?,
+            tick: view.stamp?.tick,
+            me,
+            owner,
+            poses: view.poses,
+        })
+    }
+
+    pub fn clock(&self) -> WorldClock {
+        WorldClock::at(self.region.seed, self.tick)
+    }
+
+    pub fn nearest(&self, valley: &Valley) -> Option<(usize, i64, RegionIntent)> {
+        self.poses
+            .iter()
+            .filter_map(|(who, pos)| {
+                let Who::Resident(slot) = *who else {
+                    return None;
+                };
+                let id = valley.houses.get(usize::from(slot))?.resident.id;
+                let d = crate::live::distance_sq(self.me, *pos);
+                let action = if self.owner.met.contains(&slot) {
+                    RegionIntent::Help(id)
+                } else {
+                    RegionIntent::Greet(id)
+                };
+                (d <= 8_000_i64.pow(2)).then_some((usize::from(slot), d, action))
+            })
+            .min_by_key(|(_, d, _)| *d)
+    }
+}
+
+struct Connection {
+    client: App,
+    last_tick: Instant,
+    sent: RegionIntent,
+    sent_tick: u64,
+    seq: u32,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        net::leave(&mut self.client);
+        self.client.update();
+    }
+}
+
+pub fn join(app: &mut App, addr: SocketAddrV4) -> Result<(), String> {
+    let mut client = net::client();
+    client.finish();
+    client.cleanup();
+    let id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos() as u64
+        ^ (u64::from(std::process::id()) << 32);
+    net::join_udp(
+        &mut client,
+        net::Authentication::Manual {
+            server_addr: addr.into(),
+            client_id: id,
+            private_key: net::LOOPBACK_KEY,
+            protocol_id: net::PROTOCOL_ID,
+        },
+    )?;
+    let start = Instant::now();
+    loop {
+        client.update();
+        if let Some(snapshot) = Snapshot::read(&mut client) {
+            println!(
+                "Joined {addr}, seed {}, slot {}, tick {}",
+                snapshot.region.seed, snapshot.owner.slot, snapshot.tick
+            );
+            app.insert_resource(snapshot).insert_non_send(Connection {
+                client,
+                last_tick: Instant::now(),
+                sent: IDLE,
+                sent_tick: 0,
+                seq: 0,
+            });
+            return Ok(());
+        }
+        if start.elapsed() > TIMEOUT {
+            return Err("no seat received within 10 s (server unavailable or full)".into());
+        }
+        std::thread::sleep(net::TICK);
+    }
+}
+
+pub fn register(app: &mut App) {
+    // Flush arrivals and departures before VRMA queues bone initialization
+    // in Update. A deferred despawn in the same schedule can invalidate it.
+    app.add_systems(PreUpdate, (receive.before(sample), sync_avatars).chain())
+        .add_systems(Update, send);
+}
+
+fn receive(
+    mut link: NonSendMut<Connection>,
+    mut snapshot: ResMut<Snapshot>,
+    mut feedback: ResMut<Feedback>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    link.client.update();
+    if let Some(next) = Snapshot::read(&mut link.client)
+        && next.tick > snapshot.tick
+    {
+        if let Some(rejected) = &next.owner.rejected
+            && Some(rejected) != snapshot.owner.rejected.as_ref()
+        {
+            feedback.show(next.tick, &rejected.reason);
+        }
+        link.last_tick = Instant::now();
+        *snapshot = next;
+    }
+    if link.last_tick.elapsed() > TIMEOUT {
+        error!("Lost the zone server");
+        exit.write(AppExit::error());
+    }
+}
+
+fn send(
+    mut link: NonSendMut<Connection>,
+    snapshot: Res<Snapshot>,
+    mut controls: ResMut<Controls>,
+    valley: Res<Valley>,
+    mut feedback: ResMut<Feedback>,
+) {
+    if link.seq != snapshot.owner.seq
+        && !matches!(
+            link.sent,
+            RegionIntent::Move([_, 0, _]) | RegionIntent::Gather | RegionIntent::Craft(_)
+        )
+    {
+        return;
+    }
+    let nearby = snapshot
+        .nearest(&valley)
+        .filter(|(_, d, _)| *d <= REACH_SQ_MM)
+        .map(|(slot, _, action)| (valley.houses[slot].resident.id, action));
+    let input = InputState {
+        at: snapshot.me,
+        pack: &snapshot.owner.inventory,
+        nearby,
+    };
+    let intent = controls.intent(input, &valley).unwrap_or_else(|reason| {
+        feedback.show(snapshot.tick, reason);
+        controls.end_work();
+        IDLE
+    });
+    // Movement expires after a short silence. One-shot actions must reach
+    // the server's fixed tick before another submission replaces them.
+    let ticks = match intent {
+        IDLE => 0,
+        RegionIntent::Move([_, 0, _]) => (TICKS_PER_SECOND / 4) as u16,
+        RegionIntent::Gather => snapshot.owner.work_ticks[0],
+        RegionIntent::Craft(_) => snapshot.owner.work_ticks[1],
+        _ => 1,
+    };
+    if link.sent == intent {
+        match intent {
+            IDLE => return,
+            RegionIntent::Gather | RegionIntent::Craft(_) => {
+                if snapshot.owner.seq == link.seq && snapshot.owner.remaining == 0 {
+                    controls.end_work();
+                }
+                return;
+            }
+            RegionIntent::Move([_, 0, _]) if snapshot.tick >= link.sent_tick + 2 => {}
+            _ => return,
+        }
+    }
+    if let Some(seq) = net::submit(&mut link.client, intent, ticks) {
+        link.sent = intent;
+        link.sent_tick = snapshot.tick;
+        link.seq = seq;
+    }
+}
+
+#[derive(Resource)]
+pub struct Cast {
+    gaze: Entity,
+    avatars: Avatars,
+}
+
+impl Cast {
+    pub fn new(gaze: Entity, avatars: Avatars) -> Self {
+        Self { gaze, avatars }
+    }
+}
+
+fn place(transform: &mut Transform, position: PositionMm) {
+    let feet = Motion::feet(position);
+    let travel = feet - transform.translation;
+    if travel.xz() != Vec2::ZERO {
+        transform.rotation = Quat::from_rotation_y(travel.x.atan2(travel.z));
+    }
+    transform.translation = feet;
+}
+
+pub(crate) fn sync_avatars(
+    mut commands: Commands,
+    snapshot: Res<Snapshot>,
+    mut player: Single<&mut Transform, With<Player>>,
+    mut others: Query<(Entity, &Who, &mut Transform), Without<Player>>,
+    valley: Res<Valley>,
+    cast: Res<Cast>,
+    wardrobe: Res<Wardrobe>,
+    assets: Option<Res<AssetServer>>,
+) {
+    place(&mut player, snapshot.me);
+    let mut pending = snapshot.poses.clone();
+    pending.remove(&Who::Actor(snapshot.owner.slot));
+    for (entity, who, mut transform) in &mut others {
+        if let Some(position) = pending.remove(who) {
+            place(&mut transform, position);
+        } else {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (who, position) in pending {
+        let (name, style) = match who {
+            Who::Actor(slot) => (format!("Player {}", slot + 1), usize::from(slot)),
+            Who::Resident(slot) => {
+                let Some(house) = valley.houses.get(usize::from(slot)) else {
+                    continue;
+                };
+                (
+                    house.resident.name.clone(),
+                    usize::from(house.resident.home.slot),
+                )
+            }
+        };
+        let mut actor = commands.spawn((
+            who,
+            Name::new(name),
+            Visibility::default(),
+            Transform::from_translation(Motion::feet(position)),
+        ));
+        if let Who::Resident(slot) = who {
+            actor.insert(Resident {
+                slot: usize::from(slot),
+            });
+        }
+        let entity = actor.id();
+        wardrobe.dress(
+            &mut commands,
+            entity,
+            cast.gaze,
+            Some(style),
+            assets.as_deref(),
+            &cast.avatars,
+        );
+    }
+}

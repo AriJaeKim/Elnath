@@ -1,0 +1,392 @@
+//! Several generated regions of one seed as a single world: walking over a
+//! border, an empty region catching up on return, and a save without terrain.
+use RegionIntent::*;
+use elnath_sim::*;
+use elnath_worldgen::generate;
+
+const SECOND: u64 = TICKS_PER_SECOND as u64;
+const STRIDE: i16 = MM_PER_TICK as i16;
+/// Nine lots with a plaza in region `[0, 0]`.
+const SEED: u64 = 8;
+const HOME: RegionCoord = [0, 0];
+const EAST: RegionCoord = [1, 0];
+/// Longer than one 240 s day, so the empty region misses a whole day and night.
+const AWAY_SECONDS: u64 = 300;
+/// A straight walk from the centre to an edge takes about fifteen seconds.
+const WALK_LIMIT_TICKS: u64 = 120 * SECOND;
+/// Ticks without progress before stepping aside, and ticks spent stepping aside.
+const STUCK_TICKS: u32 = 20;
+const DETOUR_TICKS: u32 = 90;
+
+fn world() -> Atlas {
+    Atlas::new(SEED, 1, generate).unwrap()
+}
+
+fn idle(atlas: &mut Atlas, ticks: u64) {
+    for _ in 0..ticks {
+        assert_eq!(atlas.step(&[Move([0; 3])]), Ok(Vec::new()));
+    }
+}
+
+/// Walk actor 0 along X until a border crossing is attempted, stepping aside
+/// along Z around whatever is in the way. Also returns the world position one
+/// tick before the crossing.
+fn walk_out_from(atlas: &mut Atlas, direction: i16) -> (Crossing, [i64; 3]) {
+    let (mut stuck, mut detour, mut side) = (0, 0, STRIDE);
+    for _ in 0..WALK_LIMIT_TICKS {
+        let before = atlas.world_position(0).unwrap();
+        let delta = if detour > 0 {
+            detour -= 1;
+            [0, 0, side]
+        } else {
+            [direction * STRIDE, 0, 0]
+        };
+        if let Some(crossing) = atlas.step(&[Move(delta)]).unwrap().pop() {
+            return (crossing, before);
+        }
+        let after = atlas.world_position(0).unwrap();
+        stuck = if after[0] == before[0] && detour == 0 {
+            stuck + 1
+        } else {
+            0
+        };
+        if stuck == STUCK_TICKS {
+            (stuck, detour, side) = (0, DETOUR_TICKS, -side);
+        }
+    }
+    panic!("no border reached from {:?}", atlas.whereabouts(0));
+}
+
+fn walk_out(atlas: &mut Atlas, direction: i16) -> Crossing {
+    walk_out_from(atlas, direction).0
+}
+
+/// Gather at the spawn, walk east into the next region and stay there.
+fn journey(unload: bool) -> Atlas {
+    let mut atlas = world();
+    let hold = atlas.region(HOME).unwrap().task_ticks(0, Task::Gather);
+    for _ in 0..hold.unwrap() {
+        atlas.step(&[Gather]).unwrap();
+    }
+    assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
+    if unload {
+        atlas.unload_dormant();
+        assert!(atlas.region(HOME).is_none());
+    }
+    idle(&mut atlas, AWAY_SECONDS * SECOND);
+    atlas
+}
+
+fn completed(region: &Simulation) -> u32 {
+    let residents = region.residents().iter();
+    residents.flat_map(|r| r.routine.completed).sum()
+}
+
+#[test]
+fn an_actor_walks_over_the_border_onto_the_shared_seam() {
+    // Both regions sample the same heights along the border they share.
+    let (west, east) = (
+        generate(RegionId {
+            seed: SEED,
+            x: 0,
+            z: 0,
+        })
+        .unwrap()
+        .region,
+        generate(RegionId {
+            seed: SEED,
+            x: 1,
+            z: 0,
+        })
+        .unwrap()
+        .region,
+    );
+    let side = usize::from(west.side);
+    for row in 0..side {
+        let (last, first) = (row * side + side - 1, row * side);
+        assert_eq!(west.heights_mm[last], east.heights_mm[first], "row {row}");
+    }
+    let width = (side as i32 - 1) * west.spacing_mm as i32;
+
+    let mut atlas = world();
+    assert_eq!(atlas.visited().collect::<Vec<_>>(), [HOME]);
+    let hold = atlas.region(HOME).unwrap().task_ticks(0, Task::Gather);
+    for _ in 0..hold.unwrap() {
+        atlas.step(&[Gather]).unwrap();
+    }
+    let carried = atlas.region(HOME).unwrap().inventory(0).unwrap().clone();
+    assert_eq!(carried.items().len(), 1);
+
+    let (crossing, left) = walk_out_from(&mut atlas, 1);
+    assert_eq!(
+        crossing,
+        Crossing {
+            actor: 0,
+            from: HOME,
+            to: EAST,
+            outcome: Ok(())
+        }
+    );
+
+    // The actor arrives just inside the neighbour, level with where they left
+    // and at most one stride plus the two border margins further east.
+    let (region, arrived) = atlas.whereabouts(0).unwrap();
+    assert_eq!(region, EAST);
+    assert_eq!(arrived.0[0], BORDER_REACH_MM);
+    let now = atlas.world_position(0).unwrap();
+    assert_eq!(now[0], i64::from(width + BORDER_REACH_MM));
+    let hop = i64::from(2 * BORDER_REACH_MM) + i64::from(STRIDE);
+    assert!(
+        now[0] > left[0] && now[0] - left[0] <= hop,
+        "{left:?} to {now:?}"
+    );
+    assert!((now[2] - left[2]).abs() <= i64::from(STRIDE));
+
+    // What they carry and know came with them, and the region they left kept nothing.
+    let east = atlas.region(EAST).unwrap();
+    assert_eq!(east.inventory(0), Some(&carried));
+    let skills = *east.skills(0).unwrap();
+    // Gathered once at the spawn, then walked some 64 m to the border.
+    assert_eq!(skills.xp(Skill::Foraging), 1);
+    assert!(skills.xp(Skill::Athletics) > 0);
+    assert_eq!(east.tick(), atlas.tick());
+    assert_eq!(east.clock(), atlas.clock());
+    let home = atlas.region(HOME).unwrap();
+    assert!(home.inventory(0).unwrap().items().is_empty());
+    let left_at = atlas.tick();
+    assert_eq!(atlas.status(EAST), Some(RegionStatus::Active));
+    assert_eq!(
+        atlas.status(HOME),
+        Some(RegionStatus::Dormant { since: left_at })
+    );
+    assert_eq!(atlas.visited().collect::<Vec<_>>(), [HOME, EAST]);
+
+    // They stand on the neighbour's ground, and only the occupied region runs.
+    idle(&mut atlas, SECOND);
+    assert_eq!(atlas.whereabouts(0), Some((EAST, arrived)));
+    assert_eq!(atlas.region(HOME).unwrap().tick(), left_at);
+    assert_eq!(atlas.region(EAST).unwrap().tick(), left_at + SECOND);
+
+    // Turning back at the border crosses it again.
+    let back = atlas.step(&[Move([-STRIDE, 0, 0])]).unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(
+        (back[0].from, back[0].to, back[0].outcome),
+        (EAST, HOME, Ok(()))
+    );
+    let (region, returned) = atlas.whereabouts(0).unwrap();
+    assert_eq!((region, returned.0[0]), (HOME, width - BORDER_REACH_MM));
+    assert_eq!(atlas.region(HOME).unwrap().inventory(0), Some(&carried));
+    let home = atlas.region(HOME).unwrap();
+    assert_eq!(home.skills(0).unwrap().xp(Skill::Foraging), 1);
+    assert!(home.skills(0).unwrap().xp(Skill::Athletics) >= skills.xp(Skill::Athletics));
+}
+
+#[test]
+fn an_empty_region_sleeps_and_catches_up_when_someone_returns() {
+    let mut atlas = journey(false);
+    let RegionStatus::Dormant { since } = atlas.status(HOME).unwrap() else {
+        panic!("the region left behind is still running");
+    };
+    let asleep = atlas.region(HOME).unwrap();
+    // Nothing in the empty region moved while the actor was away.
+    assert_eq!(asleep.tick(), since);
+    assert!(atlas.tick() - since >= AWAY_SECONDS * SECOND);
+    let (done_before, day_before) = (completed(asleep), asleep.clock().day);
+
+    let back = walk_out(&mut atlas, -1);
+    assert_eq!((back.from, back.to, back.outcome), (EAST, HOME, Ok(())));
+    let awake = atlas.region(HOME).unwrap();
+    assert_eq!(atlas.status(HOME), Some(RegionStatus::Active));
+    assert_eq!(awake.tick(), atlas.tick());
+    assert_eq!(awake.clock(), atlas.clock());
+    assert_eq!(awake.clock(), WorldClock::at(SEED, atlas.tick()));
+    assert!(awake.clock().day > day_before);
+    // Residents kept their routines through the missed day.
+    assert!(completed(awake) > done_before);
+    for (slot, resident) in awake.residents().iter().enumerate() {
+        let done: u32 = resident.routine.completed.iter().sum();
+        assert!(done > 0, "slot {slot} did nothing while away");
+    }
+    assert_eq!(
+        atlas.status(EAST),
+        Some(RegionStatus::Dormant {
+            since: atlas.tick()
+        })
+    );
+
+    // The woken region runs on at 60 Hz, and a rerun lands on the same state.
+    idle(&mut atlas, 5 * SECOND);
+    let mut again = journey(false);
+    walk_out(&mut again, -1);
+    idle(&mut again, 5 * SECOND);
+    assert_eq!(atlas.digest().unwrap(), again.digest().unwrap());
+
+    // Dropping the empty region's terrain and rebuilding it from the seed and
+    // its delta gives the same world as keeping it in memory.
+    let mut rebuilt = journey(true);
+    assert_eq!(rebuilt.dormant_loaded(), 0);
+    walk_out(&mut rebuilt, -1);
+    idle(&mut rebuilt, 5 * SECOND);
+    assert_eq!(atlas.digest().unwrap(), rebuilt.digest().unwrap());
+}
+
+#[test]
+fn a_save_holds_deltas_without_terrain_and_restores_the_same_world() {
+    let mut atlas = journey(false);
+    let saved = atlas.save().unwrap();
+    let text = std::str::from_utf8(&saved).unwrap();
+    for terrain in [
+        "heights_mm",
+        "water_mm",
+        "biome_weights",
+        "scatter",
+        "settlement",
+    ] {
+        assert!(!text.contains(terrain), "{terrain} in the save");
+    }
+    // Both visited regions are in the save, and it is a fraction of their terrain.
+    let raw: usize = [HOME, EAST]
+        .iter()
+        .map(|&[x, z]| {
+            let bundle = generate(RegionId { seed: SEED, x, z }).unwrap();
+            serde_json::to_vec(&bundle).unwrap().len()
+        })
+        .sum();
+    println!(
+        "delta save: {} bytes, two raw regions: {raw} bytes",
+        saved.len()
+    );
+    assert!(saved.len() * 4 < raw, "{} of {raw} bytes", saved.len());
+
+    let mut restored = Atlas::restore(generate, &saved).unwrap();
+    assert_eq!(restored.digest().unwrap(), atlas.digest().unwrap());
+    assert_eq!(restored.save().unwrap(), saved);
+    assert_eq!(restored.tick(), atlas.tick());
+    assert_eq!(restored.whereabouts(0), atlas.whereabouts(0));
+    assert_eq!(restored.status(HOME), atlas.status(HOME));
+    let (kept, back) = (atlas.region(EAST).unwrap(), restored.region(EAST).unwrap());
+    assert_eq!(back.inventory(0), kept.inventory(0));
+    assert_eq!(back.skills(0), kept.skills(0));
+    assert_eq!(back.digest().unwrap(), kept.digest().unwrap());
+    // The dormant region is rebuilt from the seed only when somebody returns.
+    assert!(restored.region(HOME).is_none());
+
+    // Both worlds continue alike, through the dormant region waking up.
+    for world in [&mut atlas, &mut restored] {
+        idle(world, 2 * SECOND);
+        assert_eq!(walk_out(world, -1).outcome, Ok(()));
+        idle(world, 2 * SECOND);
+    }
+    assert_eq!(restored.digest().unwrap(), atlas.digest().unwrap());
+    assert_eq!(
+        restored.region(HOME).unwrap().digest().unwrap(),
+        atlas.region(HOME).unwrap().digest().unwrap()
+    );
+
+    // Terrain from a changed generator is refused, never silently swapped in.
+    let altered = |id: RegionId| -> Result<WorldBundle, Box<dyn std::error::Error>> {
+        let mut region = generate(id)?.region;
+        region.heights_mm[0] += 1;
+        Ok(WorldBundle::new(region)?)
+    };
+    assert_eq!(
+        Atlas::restore(altered, &saved).err(),
+        Some("Region differs from the one saved")
+    );
+    // A damaged save or another seed's terrain is refused.
+    let tampered = text.replacen("\"tick\":", "\"tick\":1", 1);
+    assert_eq!(
+        Atlas::restore(generate, tampered.as_bytes()).err(),
+        Some("Atlas digest mismatch")
+    );
+    let elsewhere = |id: RegionId| {
+        generate(RegionId {
+            seed: id.seed + 1,
+            ..id
+        })
+    };
+    assert_eq!(
+        Atlas::restore(elsewhere, &saved).err(),
+        Some("Region source returned another region")
+    );
+}
+
+#[test]
+fn a_region_that_cannot_be_generated_turns_the_actor_back() {
+    let mut atlas = Atlas::new(SEED, 1, |id: RegionId| {
+        if id.x == 0 {
+            generate(id)
+        } else {
+            Err("the map ends here".into())
+        }
+    })
+    .unwrap();
+    let refused = walk_out(&mut atlas, 1);
+    assert_eq!(
+        (refused.from, refused.to, refused.outcome),
+        (HOME, EAST, Err("Region generation failed"))
+    );
+    assert_eq!(atlas.whereabouts(0).unwrap().0, HOME);
+    assert_eq!(atlas.status(HOME), Some(RegionStatus::Active));
+    assert_eq!(atlas.status(EAST), None);
+    // The world keeps running, and the bad intent of one frame changes nothing.
+    let digest = atlas.digest().unwrap();
+    assert_eq!(
+        atlas.step(&[Move([STRIDE, STRIDE, 0])]),
+        Err("Movement exceeds one tick")
+    );
+    assert_eq!(atlas.digest().unwrap(), digest);
+    idle(&mut atlas, SECOND);
+}
+
+#[test]
+fn two_actors_keep_two_regions_running_and_restore_alike() {
+    let mut atlas = Atlas::new(SEED, 2, generate).unwrap();
+    let east = [Move([STRIDE, 0, 0]), Move([0; 3])];
+    let crossing = (0..WALK_LIMIT_TICKS)
+        .find_map(|_| atlas.step(&east).unwrap().pop())
+        .unwrap();
+    assert_eq!((crossing.actor, crossing.to), (0, EAST));
+    // Each region runs for the actor standing in it, on the one world tick.
+    for _ in 0..3 * SECOND {
+        assert_eq!(atlas.step(&[Move([0; 3]), Gather]).map(|c| c.len()), Ok(0));
+    }
+    assert_eq!(atlas.status(HOME), Some(RegionStatus::Active));
+    assert_eq!(atlas.status(EAST), Some(RegionStatus::Active));
+    assert_eq!(atlas.region(HOME).unwrap().tick(), atlas.tick());
+    assert_eq!(atlas.region(EAST).unwrap().tick(), atlas.tick());
+    assert_eq!(atlas.whereabouts(1).unwrap().0, HOME);
+    // An intent is checked in the region its actor stands in, and what it
+    // earns stays with that actor.
+    let home = atlas.region(HOME).unwrap();
+    assert_eq!(home.inventory(1).unwrap().items().len(), 3);
+    assert!(home.inventory(0).unwrap().items().is_empty());
+    assert!(
+        atlas
+            .region(EAST)
+            .unwrap()
+            .inventory(1)
+            .unwrap()
+            .items()
+            .is_empty()
+    );
+
+    // The slot each region keeps for the absent actor restores to the same state.
+    let mut restored = Atlas::restore(generate, &atlas.save().unwrap()).unwrap();
+    for world in [&mut atlas, &mut restored] {
+        for _ in 0..2 * SECOND {
+            world
+                .step(&[Move([0, 0, STRIDE]), Move([-STRIDE, 0, 0])])
+                .unwrap();
+        }
+    }
+    assert_eq!(restored.digest().unwrap(), atlas.digest().unwrap());
+    for region in [HOME, EAST] {
+        assert_eq!(
+            restored.region(region).unwrap().digest().unwrap(),
+            atlas.region(region).unwrap().digest().unwrap(),
+            "{region:?}"
+        );
+    }
+}

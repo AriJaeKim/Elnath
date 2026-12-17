@@ -1,0 +1,984 @@
+use crate::social::{
+    Boundaries, CONFIDE_TRUST, HeardFrom, MAX_REPUTATION, MAX_TRUST, PATIENCE_GREETINGS,
+    REPUTATION_PER_FAVOUR, TRUST_SECONDS,
+};
+use crate::{
+    Background, Item, LocalEvent, Memory, Motivation, Npc, Personality, TICKS_PER_SECOND,
+    TimeOfDay, Weather, WorldClock,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// A resident attends to a player for this long per level of familiarity.
+const RESPONSE_SECONDS: u64 = 5;
+const RESPONSE_TICKS: u64 = RESPONSE_SECONDS * TICKS_PER_SECOND as u64;
+const ACTIVITY_SECONDS: u8 = 5;
+/// Unmet needs stop growing here, so the hour and the weather keep their weight.
+const NEED_CAP: u16 = 12;
+/// Each resident keeps this many neighbour bonds. The weakest gives way to a newcomer.
+pub const MAX_BONDS: usize = 16;
+/// Each resident keeps this many episodes. The oldest is forgotten first.
+pub const MAX_EPISODES: usize = 32;
+/// Seconds shared at the plaza before two residents count as friends.
+pub const FRIEND_SECONDS: u32 = 10;
+/// A crafted gift earns one more point of trust per this much quality.
+const QUALITY_PER_TRUST: u8 = 25;
+/// Extra trust for a gift that meets a shortage.
+const SHORTAGE_GIFT_TRUST: u32 = 2;
+/// Extra trust for crafted work brought to a dusk gathering.
+const GATHERING_GIFT_TRUST: u32 = 1;
+/// What a shortage adds to gathering and a dusk gathering to the plaza.
+const SHORTAGE_GATHER_SCORE: i32 = 24;
+const GATHERING_SOCIAL_SCORE: i32 = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Goal {
+    Work,
+    Gather,
+    Socialize,
+    Explore,
+    Rest,
+}
+
+const GOALS: [Goal; 5] = [
+    Goal::Work,
+    Goal::Gather,
+    Goal::Socialize,
+    Goal::Explore,
+    Goal::Rest,
+];
+
+impl Goal {
+    /// Work happens at the workplace and rest at home. Everything else is in the open.
+    pub fn outdoors(self) -> bool {
+        matches!(self, Self::Gather | Self::Socialize | Self::Explore)
+    }
+
+    pub fn activity(self) -> &'static str {
+        match self {
+            Self::Work => "working",
+            Self::Gather => "gathering materials",
+            Self::Socialize => "out talking with neighbours",
+            Self::Explore => "walking the valley",
+            Self::Rest => "resting at home",
+        }
+    }
+}
+
+/// What one resident knows of one player, keyed by actor slot.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relationship {
+    pub favours: u32,
+    pub greetings: u32,
+    pub last_seen: u64,
+    pub gifts: u32,
+    /// Earned by gifts, more for better work. Counts as favours for attention.
+    pub trust: u32,
+    /// What this resident has seen and heard of the player, good or bad.
+    pub reputation: i32,
+    pub boundaries: Boundaries,
+    /// Greetings pressed on a resident already attending, since the last favour or gift.
+    pub pestered: u32,
+}
+
+/// What one resident knows of another, keyed by resident slot.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bond {
+    /// Seconds spent together at the plaza.
+    pub seconds: u32,
+    pub last_seen: u64,
+    /// This resident's own trust in the neighbour. The neighbour's may differ.
+    pub trust: u32,
+    /// What this resident has heard of the neighbour from others.
+    pub reputation: i32,
+    pub boundaries: Boundaries,
+}
+
+/// Players are actor slots and neighbours are resident slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    MetPlayer(usize),
+    HelpedByPlayer(usize),
+    Befriended(usize),
+    ShelteredFromStorm,
+    GatheredAtPlaza,
+    /// The gift itself, with its maker history, and the player who gave it.
+    ReceivedGift {
+        from: usize,
+        item: Item,
+    },
+    /// Brought supplies in during a shortage.
+    RelievedShortage,
+    /// A player's gift met part of a shortage.
+    RelievedByPlayer(usize),
+    /// Told a player who kept pressing greetings to leave them be for a day.
+    AskedForSpace(usize),
+}
+
+impl Event {
+    pub(crate) fn valid(self, actors: usize, residents: usize, tick: u64) -> bool {
+        match self {
+            Self::MetPlayer(i)
+            | Self::HelpedByPlayer(i)
+            | Self::RelievedByPlayer(i)
+            | Self::AskedForSpace(i) => i < actors,
+            Self::Befriended(i) => i < residents,
+            Self::ReceivedGift { from, item } => from < actors && item.valid(actors, tick),
+            Self::ShelteredFromStorm | Self::GatheredAtPlaza | Self::RelievedShortage => true,
+        }
+    }
+}
+
+/// One remembered moment, stamped by the world clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Episode {
+    pub day: u64,
+    pub time: TimeOfDay,
+    pub weather: Weather,
+    pub event: Event,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Routine {
+    pub goal: Goal,
+    pub people: BTreeMap<usize, Relationship>,
+    pub neighbours: BTreeMap<usize, Bond>,
+    /// Oldest first. Each event is recorded at most once per day.
+    pub episodes: Vec<Episode>,
+    /// What neighbours have told this resident, oldest first, each with its teller.
+    pub heard: Vec<HeardFrom>,
+    pub responding_to: Option<usize>,
+    /// Material carried home from gathering or supplied by a helper.
+    pub supplies: u16,
+    pub goods_made: u32,
+    pub completed: [u32; 5],
+    needs: [u16; 5],
+    active_seconds: u8,
+}
+
+impl Default for Routine {
+    fn default() -> Self {
+        Self {
+            goal: Goal::Work,
+            people: BTreeMap::new(),
+            neighbours: BTreeMap::new(),
+            episodes: Vec::new(),
+            heard: Vec::new(),
+            responding_to: None,
+            supplies: 0,
+            goods_made: 0,
+            completed: [0; 5],
+            needs: [0; 5],
+            active_seconds: 0,
+        }
+    }
+}
+
+impl Routine {
+    pub(crate) fn valid(&self, actors: usize, residents: usize, tick: u64, day: u64) -> bool {
+        self.active_seconds < ACTIVITY_SECONDS
+            && self.needs.iter().all(|&need| need <= NEED_CAP)
+            && self.people.iter().all(|(&i, p)| {
+                i < actors
+                    && p.last_seen <= tick
+                    && p.trust <= MAX_TRUST
+                    && (-MAX_REPUTATION..=MAX_REPUTATION).contains(&p.reputation)
+                    && p.boundaries.valid(p.trust, day)
+            })
+            && self
+                .responding_to
+                .is_none_or(|i| self.people.contains_key(&i))
+            && self.neighbours.len() <= MAX_BONDS
+            && self.neighbours.iter().all(|(&i, b)| {
+                i < residents
+                    && b.last_seen <= tick
+                    && b.trust <= MAX_TRUST
+                    && (-MAX_REPUTATION..=MAX_REPUTATION).contains(&b.reputation)
+                    && b.boundaries.valid(b.trust, day)
+                    && b.boundaries.space_until == 0
+            })
+            && self.episodes.len() <= MAX_EPISODES
+            && self
+                .episodes
+                .iter()
+                .all(|e| e.day <= day && e.event.valid(actors, residents, tick))
+            && self.hearsay_valid(actors, residents, tick, day)
+    }
+
+    /// Neighbours with at least [`FRIEND_SECONDS`] of shared plaza time.
+    pub fn friends(&self) -> usize {
+        self.neighbours
+            .values()
+            .filter(|b| b.seconds >= FRIEND_SECONDS)
+            .count()
+    }
+
+    /// Record an event once per day and let it colour what this resident
+    /// thinks of the players involved.
+    pub(crate) fn remember(&mut self, clock: &WorldClock, event: Event) {
+        if self
+            .episodes
+            .iter()
+            .any(|e| e.event == event && e.day == clock.day)
+        {
+            return;
+        }
+        self.regard(event);
+        if self.episodes.len() == MAX_EPISODES {
+            self.episodes.remove(0);
+        }
+        self.episodes.push(Episode {
+            day: clock.day,
+            time: clock.time,
+            weather: clock.weather,
+            event,
+        });
+    }
+
+    /// A first meeting. What neighbours said of the player is already believed.
+    fn acquaint(&mut self, actor: usize, clock: &WorldClock) {
+        if !self.people.contains_key(&actor) {
+            let reputation = self.preceded(actor);
+            self.people.insert(
+                actor,
+                Relationship {
+                    reputation,
+                    ..Relationship::default()
+                },
+            );
+            self.remember(clock, Event::MetPlayer(actor));
+        }
+    }
+
+    pub(crate) fn meet(&mut self, actor: usize, helped: bool, tick: u64, clock: &WorldClock) {
+        self.acquaint(actor, clock);
+        let attending = self.responding_to == Some(actor);
+        let person = self.people.get_mut(&actor).unwrap();
+        if helped {
+            person.favours = person.favours.saturating_add(1);
+            person.pestered = 0;
+            person.boundaries.space_until = 0;
+            self.supplies = self.supplies.saturating_add(1);
+            self.needs[Goal::Gather as usize] = 0;
+            self.remember(clock, Event::HelpedByPlayer(actor));
+        } else {
+            person.greetings = person.greetings.saturating_add(1);
+            if person.boundaries.space_until > clock.day {
+                // Asked for space: the greeting is noticed and not answered.
+                return;
+            }
+            if attending {
+                person.pestered = person.pestered.saturating_add(1);
+            }
+            if person.pestered >= PATIENCE_GREETINGS {
+                person.pestered = 0;
+                person.boundaries = Boundaries {
+                    confides: false,
+                    space_until: clock.day + 1,
+                };
+                self.responding_to = None;
+                self.remember(clock, Event::AskedForSpace(actor));
+                return;
+            }
+        }
+        self.people.get_mut(&actor).unwrap().last_seen = tick;
+        self.responding_to = Some(actor);
+        self.select(Goal::Socialize);
+    }
+
+    /// Accept a gift. The episode keeps the item and its maker history. A gift
+    /// earns more in a shortage, and crafted work more at a dusk gathering.
+    pub(crate) fn receive(
+        &mut self,
+        actor: usize,
+        item: Item,
+        tick: u64,
+        clock: &WorldClock,
+        local: Option<LocalEvent>,
+    ) {
+        self.acquaint(actor, clock);
+        let mut earned = item
+            .provenance
+            .map_or(1, |made| 1 + u32::from(made.quality / QUALITY_PER_TRUST));
+        match local {
+            Some(LocalEvent::SupplyShortage) => {
+                earned += SHORTAGE_GIFT_TRUST;
+                if item.provenance.is_none() {
+                    // Raw material goes straight into the stores.
+                    self.supplies = self.supplies.saturating_add(1);
+                    self.needs[Goal::Gather as usize] = 0;
+                }
+            }
+            Some(LocalEvent::DuskGathering) if item.provenance.is_some() => {
+                earned += GATHERING_GIFT_TRUST;
+            }
+            _ => {}
+        }
+        let person = self.people.get_mut(&actor).unwrap();
+        person.last_seen = tick;
+        person.gifts = person.gifts.saturating_add(1);
+        person.trust = person.trust.saturating_add(earned).min(MAX_TRUST);
+        person.pestered = 0;
+        // A gift mends a strained welcome and, with enough trust, opens confidences.
+        person.boundaries = Boundaries {
+            confides: person.trust >= CONFIDE_TRUST,
+            space_until: 0,
+        };
+        self.remember(clock, Event::ReceivedGift { from: actor, item });
+        if local == Some(LocalEvent::SupplyShortage) {
+            self.remember(clock, Event::RelievedByPlayer(actor));
+        }
+        self.responding_to = Some(actor);
+        self.select(Goal::Socialize);
+    }
+
+    /// One second in the company of another resident.
+    pub(crate) fn chat(&mut self, neighbour: usize, tick: u64, clock: &WorldClock) {
+        if self.neighbours.len() == MAX_BONDS && !self.neighbours.contains_key(&neighbour) {
+            let weakest = self
+                .neighbours
+                .iter()
+                .min_by_key(|(_, b)| (b.seconds, b.last_seen))
+                .map(|(&slot, _)| slot);
+            if let Some(slot) = weakest {
+                self.neighbours.remove(&slot);
+            }
+        }
+        let bond = self.neighbours.entry(neighbour).or_default();
+        bond.seconds = bond.seconds.saturating_add(1);
+        bond.last_seen = tick;
+        if bond.seconds.is_multiple_of(TRUST_SECONDS) {
+            bond.trust = (bond.trust + 1).min(MAX_TRUST);
+            bond.boundaries.confides |= bond.trust >= CONFIDE_TRUST;
+        }
+        if bond.seconds == FRIEND_SECONDS {
+            self.remember(clock, Event::Befriended(neighbour));
+        }
+    }
+
+    fn select(&mut self, goal: Goal) {
+        if self.goal != goal {
+            self.goal = goal;
+            self.active_seconds = 0;
+        }
+    }
+
+    /// Age unmet needs, rewarding actual time spent at the destination. Generated
+    /// residents pass their secondary trait. The valley potter has none.
+    pub(crate) fn decide(
+        &mut self,
+        npc: &Npc,
+        secondary: Option<Personality>,
+        clock: &WorldClock,
+        tick: u64,
+        arrived: bool,
+    ) {
+        self.decide_amid(None, npc, secondary, clock, tick, arrived);
+    }
+
+    /// [`Self::decide`] under the settlement's current event, if any.
+    pub(crate) fn decide_amid(
+        &mut self,
+        local: Option<LocalEvent>,
+        npc: &Npc,
+        secondary: Option<Personality>,
+        clock: &WorldClock,
+        tick: u64,
+        arrived: bool,
+    ) {
+        use Goal::*;
+        let storm = clock.weather == Weather::Storm;
+        for need in &mut self.needs {
+            *need = (*need + 1).min(NEED_CAP);
+        }
+        // Whoever held this resident's attention during the second just spent.
+        let attended = self.responding_to;
+        if let Some(actor) = attended {
+            let person = &self.people[&actor];
+            // A familiar helper or giver gets more of this resident's time, even in
+            // a storm. The response ends before the storm check, so it shelters no
+            // errand after.
+            // Good repute counts too, whether seen or heard.
+            let repute = (person.reputation.max(0) / REPUTATION_PER_FAVOUR) as u32;
+            let familiarity = person
+                .favours
+                .saturating_add(person.trust)
+                .saturating_add(repute)
+                .min(2);
+            if tick.saturating_sub(person.last_seen)
+                >= RESPONSE_TICKS * (1 + u64::from(familiarity))
+            {
+                self.responding_to = None;
+            }
+        }
+        if storm && self.goal.outdoors() && self.responding_to.is_none() {
+            // Abandon the errand without credit and reconsider below.
+            self.active_seconds = 0;
+        } else if arrived && tick > 0 {
+            if storm && !self.goal.outdoors() {
+                self.remember(clock, Event::ShelteredFromStorm);
+            }
+            self.active_seconds += 1;
+            if self.active_seconds == ACTIVITY_SECONDS {
+                let i = self.goal as usize;
+                self.completed[i] = self.completed[i].saturating_add(1);
+                match self.goal {
+                    Gather => self.supplies = self.supplies.saturating_add(1),
+                    Work if self.supplies > 0 => {
+                        self.supplies -= 1;
+                        self.goods_made = self.goods_made.saturating_add(1);
+                    }
+                    Socialize if attended.is_none() => {
+                        self.remember(clock, Event::GatheredAtPlaza);
+                    }
+                    _ => {}
+                }
+                self.needs[i] = 0;
+                self.active_seconds = 0;
+            }
+        }
+
+        if self.responding_to.is_some() {
+            return;
+        }
+
+        let mut scores = self.needs.map(i32::from);
+        if self.supplies == 0 {
+            scores[Gather as usize] += 8;
+        } else {
+            scores[Work as usize] += 8;
+        }
+        let preference = |trait_: Personality| match trait_ {
+            Personality::Patient => Work,
+            Personality::Curious => Explore,
+            Personality::Cautious => Rest,
+            Personality::Sociable => Socialize,
+        };
+        scores[preference(npc.personality) as usize] += 9;
+        if let Some(trait_) = secondary {
+            scores[preference(trait_) as usize] += 4;
+        }
+        let trade = match npc.background {
+            Background::RiverPotter => Gather,
+            Background::HillFarmer => Work,
+            Background::TravellingSmith => Explore,
+        };
+        scores[trade as usize] += 6;
+        let purpose = match npc.motivation {
+            Motivation::RestoreCrossing => Work,
+            Motivation::KeepCrossingSafe => Explore,
+            Motivation::FeedNeighbours => Gather,
+            Motivation::TeachAnApprentice => Socialize,
+        };
+        scores[purpose as usize] += 8;
+        for memory in &npc.memories {
+            let goal = match memory {
+                Memory::Settled(_) => Socialize,
+                Memory::WitnessedDelivery(_) => Explore,
+            };
+            scores[goal as usize] += 3;
+        }
+        match clock.time {
+            TimeOfDay::Dawn => scores[Gather as usize] += 8,
+            TimeOfDay::Morning | TimeOfDay::Midday => scores[Work as usize] += 14,
+            // Friends make the evening plaza worth the walk.
+            TimeOfDay::Dusk => scores[Socialize as usize] += 12 + 2 * self.friends().min(3) as i32,
+            TimeOfDay::Night => scores[Rest as usize] += 24,
+        }
+        match clock.weather {
+            Weather::Clear => {}
+            Weather::Breeze => scores[Explore as usize] += 3,
+            Weather::Rain => {
+                scores[Gather as usize] -= 6;
+                scores[Explore as usize] -= 6;
+                scores[Socialize as usize] -= 4;
+                scores[Work as usize] += 4;
+                scores[Rest as usize] += 4;
+            }
+            Weather::Storm => scores[Rest as usize] += 12,
+        }
+        match local {
+            Some(LocalEvent::SupplyShortage) => scores[Gather as usize] += SHORTAGE_GATHER_SCORE,
+            Some(LocalEvent::DuskGathering) => scores[Socialize as usize] += GATHERING_SOCIAL_SCORE,
+            None => {}
+        }
+        // Finish a short activity before reconsidering; no perpetual travel lock.
+        // In a storm, whoever is under a roof or heading for one stays the course.
+        if self.active_seconds == 0 && !(storm && !self.goal.outdoors()) {
+            self.select(
+                GOALS
+                    .into_iter()
+                    .filter(|goal| !(storm && goal.outdoors()))
+                    .max_by_key(|g| scores[*g as usize])
+                    .unwrap(),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CraftedProvenance, ItemKind, NpcId, quality};
+
+    const SECOND: u64 = TICKS_PER_SECOND as u64;
+
+    fn npc(personality: Personality) -> Npc {
+        Npc {
+            id: NpcId::Potter,
+            personality,
+            background: Background::HillFarmer,
+            motivation: Motivation::FeedNeighbours,
+            memories: Vec::new(),
+        }
+    }
+
+    fn clock(time: TimeOfDay, weather: Weather) -> WorldClock {
+        WorldClock {
+            day: 0,
+            second_of_day: 0,
+            time,
+            weather,
+        }
+    }
+
+    fn choice(personality: Personality, time: TimeOfDay, weather: Weather, supplies: u16) -> Goal {
+        let mut routine = Routine {
+            supplies,
+            ..Routine::default()
+        };
+        routine.decide(
+            &npc(personality),
+            None,
+            &clock(time, weather),
+            SECOND,
+            false,
+        );
+        routine.goal
+    }
+
+    #[test]
+    fn time_of_day_sets_the_daily_rhythm() {
+        use Personality::Patient;
+        use TimeOfDay::*;
+        use Weather::Clear;
+        assert_eq!(choice(Patient, Dawn, Clear, 0), Goal::Gather);
+        assert_eq!(choice(Patient, Morning, Clear, 1), Goal::Work);
+        assert_eq!(choice(Patient, Midday, Clear, 1), Goal::Work);
+        assert_eq!(
+            choice(Personality::Sociable, Dusk, Clear, 0),
+            Goal::Socialize
+        );
+        assert_eq!(choice(Patient, Night, Clear, 1), Goal::Rest);
+    }
+
+    #[test]
+    fn rain_moves_work_indoors_and_storms_forbid_outdoor_goals() {
+        use Personality::*;
+        use TimeOfDay::*;
+        use Weather::*;
+        // Without supplies a farmer gathers at dawn, except in the rain.
+        assert_eq!(choice(Patient, Dawn, Clear, 0), Goal::Gather);
+        assert_eq!(choice(Patient, Dawn, Rain, 0), Goal::Work);
+        // A breeze tips a curious smith from foraging to the hills.
+        let smith = Npc {
+            background: Background::TravellingSmith,
+            ..npc(Curious)
+        };
+        let outing = |weather| {
+            let mut routine = Routine::default();
+            routine.decide(&smith, None, &clock(Morning, weather), SECOND, false);
+            routine.goal
+        };
+        assert_eq!(
+            (outing(Clear), outing(Breeze)),
+            (Goal::Gather, Goal::Explore)
+        );
+        for personality in [Patient, Curious, Cautious, Sociable] {
+            for time in [Dawn, Morning, Midday, Dusk, Night] {
+                for supplies in [0, 1] {
+                    let goal = choice(personality, time, Storm, supplies);
+                    assert!(!goal.outdoors(), "{personality:?} {time:?} chose {goal:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn storm_interrupts_an_outdoor_activity_and_is_remembered_once_a_day() {
+        let farmer = npc(Personality::Patient);
+        let mut routine = Routine::default();
+        let fair = clock(TimeOfDay::Dawn, Weather::Clear);
+        let storm = clock(TimeOfDay::Dawn, Weather::Storm);
+        routine.decide(&farmer, None, &fair, SECOND, false);
+        routine.decide(&farmer, None, &fair, 2 * SECOND, true);
+        assert_eq!((routine.goal, routine.active_seconds), (Goal::Gather, 1));
+        routine.decide(&farmer, None, &storm, 3 * SECOND, true);
+        assert!(!routine.goal.outdoors());
+        assert_eq!(routine.completed, [0; 5]);
+        assert!(routine.episodes.is_empty());
+        for second in 4..10 {
+            routine.decide(&farmer, None, &storm, second * SECOND, true);
+        }
+        assert_eq!(
+            routine.episodes,
+            [Episode {
+                day: 0,
+                time: TimeOfDay::Dawn,
+                weather: Weather::Storm,
+                event: Event::ShelteredFromStorm
+            }]
+        );
+    }
+
+    #[test]
+    fn a_response_that_ends_in_a_storm_earns_no_credit_and_sends_the_resident_in() {
+        let farmer = npc(Personality::Patient);
+        let fair = clock(TimeOfDay::Dusk, Weather::Clear);
+        let storm = clock(TimeOfDay::Dusk, Weather::Storm);
+        let mut routine = Routine::default();
+        routine.meet(0, false, 0, &fair);
+        // Standing with the player through the storm for the whole response.
+        for second in 1..RESPONSE_SECONDS {
+            routine.decide(&farmer, None, &storm, second * SECOND, true);
+            assert_eq!(
+                (routine.goal, routine.responding_to),
+                (Goal::Socialize, Some(0))
+            );
+        }
+        assert_eq!(routine.active_seconds, ACTIVITY_SECONDS - 1);
+        // The response ends on this second. The storm rule applies to it at once:
+        // the fifth second outdoors is not credited as a finished visit.
+        routine.decide(&farmer, None, &storm, RESPONSE_TICKS, true);
+        assert_eq!(routine.responding_to, None);
+        assert!(!routine.goal.outdoors(), "{:?}", routine.goal);
+        assert_eq!(routine.completed, [0; 5]);
+        assert_eq!(routine.active_seconds, 0);
+        assert_eq!(
+            routine.episodes.iter().map(|e| e.event).collect::<Vec<_>>(),
+            [Event::MetPlayer(0)]
+        );
+
+        // In fair weather the same second completes the visit, and time spent
+        // with a player is not remembered as a plaza gathering.
+        let mut routine = Routine::default();
+        routine.meet(0, false, 0, &fair);
+        for second in 1..=RESPONSE_SECONDS {
+            routine.decide(&farmer, None, &fair, second * SECOND, true);
+        }
+        assert_eq!(routine.responding_to, None);
+        assert_eq!(routine.completed[Goal::Socialize as usize], 1);
+        assert_eq!(
+            routine.episodes.iter().map(|e| e.event).collect::<Vec<_>>(),
+            [Event::MetPlayer(0)]
+        );
+    }
+
+    #[test]
+    fn a_gift_is_remembered_with_its_maker_and_earns_trust() {
+        let farmer = npc(Personality::Patient);
+        let dusk = clock(TimeOfDay::Dusk, Weather::Clear);
+        let blade = Item {
+            kind: ItemKind::Blade,
+            provenance: Some(CraftedProvenance {
+                maker_id: 1,
+                tick_crafted: 30,
+                quality: quality(2),
+                skill_level: 2,
+            }),
+        };
+        let mut routine = Routine::default();
+        routine.receive(0, Item::raw(ItemKind::Reed), 60, &dusk, None);
+        assert_eq!((routine.people[&0].gifts, routine.people[&0].trust), (1, 1));
+        routine.receive(0, blade, 120, &dusk, None);
+        // Quality 58 is worth two more points than a raw reed.
+        assert_eq!((routine.people[&0].gifts, routine.people[&0].trust), (2, 4));
+        assert_eq!(routine.people[&0].favours, 0);
+        assert_eq!(
+            routine.episodes.iter().map(|e| e.event).collect::<Vec<_>>(),
+            [
+                Event::MetPlayer(0),
+                Event::ReceivedGift {
+                    from: 0,
+                    item: Item::raw(ItemKind::Reed)
+                },
+                Event::ReceivedGift {
+                    from: 0,
+                    item: blade
+                },
+            ]
+        );
+        assert!(routine.valid(2, 1, 120, 0));
+        // The maker must be a known actor and the item must already exist.
+        assert!(!routine.valid(1, 1, 120, 0));
+        assert!(!routine.valid(2, 1, 20, 0));
+        // Trust holds attention as long as favours do: three response spans, not one.
+        for second in 3..=2 + 3 * RESPONSE_SECONDS {
+            assert_eq!(routine.responding_to, Some(0), "second {second}");
+            routine.decide(&farmer, None, &dusk, second * SECOND, true);
+        }
+        assert_eq!(routine.responding_to, None);
+    }
+
+    #[test]
+    fn needs_above_the_cap_are_invalid() {
+        let mut routine = Routine {
+            needs: [NEED_CAP; 5],
+            ..Routine::default()
+        };
+        assert!(routine.valid(0, 0, 0, 0));
+        routine.needs[Goal::Rest as usize] = NEED_CAP + 1;
+        assert!(!routine.valid(0, 0, 0, 0));
+        // Unchecked, the next decision would overflow this counter.
+        routine.needs[Goal::Rest as usize] = u16::MAX;
+        assert!(!routine.valid(0, 0, 0, 0));
+    }
+
+    #[test]
+    fn secondary_trait_and_friends_change_the_choice() {
+        let dusk = clock(TimeOfDay::Dusk, Weather::Clear);
+        let rover = npc(Personality::Curious);
+        let stocked = Routine {
+            supplies: 1,
+            ..Routine::default()
+        };
+        let mut plain = stocked.clone();
+        plain.decide(&rover, None, &dusk, SECOND, false);
+        let mut wanderer = stocked;
+        wanderer.needs[Goal::Explore as usize] = 4;
+        let mut homebody = wanderer.clone();
+        wanderer.decide(&rover, Some(Personality::Curious), &dusk, SECOND, false);
+        homebody.decide(&rover, None, &dusk, SECOND, false);
+        assert_eq!(
+            (plain.goal, wanderer.goal, homebody.goal),
+            (Goal::Work, Goal::Explore, Goal::Work)
+        );
+
+        let farmer = npc(Personality::Patient);
+        let mut lonely = Routine::default();
+        let mut befriended = Routine::default();
+        for second in 1..=u64::from(FRIEND_SECONDS) {
+            befriended.chat(3, second * SECOND, &dusk);
+        }
+        assert_eq!(befriended.friends(), 1);
+        assert_eq!(befriended.episodes[0].event, Event::Befriended(3));
+        lonely.needs[Goal::Socialize as usize] = 3;
+        befriended.needs[Goal::Socialize as usize] = 3;
+        lonely.decide(&farmer, None, &dusk, 20 * SECOND, false);
+        befriended.decide(&farmer, None, &dusk, 20 * SECOND, false);
+        assert_eq!(
+            (lonely.goal, befriended.goal),
+            (Goal::Gather, Goal::Socialize)
+        );
+    }
+
+    #[test]
+    fn bonds_and_episodes_are_bounded() {
+        let dusk = clock(TimeOfDay::Dusk, Weather::Clear);
+        let mut routine = Routine::default();
+        for second in 0..u64::from(FRIEND_SECONDS) {
+            routine.chat(0, second, &dusk);
+        }
+        for neighbour in 1..=2 * MAX_BONDS {
+            routine.chat(neighbour, 100 + neighbour as u64, &dusk);
+        }
+        assert_eq!(routine.neighbours.len(), MAX_BONDS);
+        assert_eq!(routine.neighbours[&0].seconds, FRIEND_SECONDS);
+        for day in 0..2 * MAX_EPISODES as u64 {
+            routine.remember(&WorldClock { day, ..dusk }, Event::GatheredAtPlaza);
+            routine.remember(&WorldClock { day, ..dusk }, Event::GatheredAtPlaza);
+        }
+        assert_eq!(routine.episodes.len(), MAX_EPISODES);
+        assert_eq!(routine.episodes[0].day, MAX_EPISODES as u64);
+        assert!(routine.valid(0, 2 * MAX_BONDS + 1, 1_000, 2 * MAX_EPISODES as u64));
+        assert!(!routine.valid(0, 2 * MAX_BONDS, 1_000, 2 * MAX_EPISODES as u64));
+        assert!(!routine.valid(0, 2 * MAX_BONDS + 1, 1_000, 3));
+    }
+
+    fn amid(local: Option<LocalEvent>, time: TimeOfDay, weather: Weather, supplies: u16) -> Goal {
+        let mut routine = Routine {
+            supplies,
+            ..Routine::default()
+        };
+        let farmer = npc(Personality::Patient);
+        routine.decide_amid(local, &farmer, None, &clock(time, weather), SECOND, false);
+        routine.goal
+    }
+
+    #[test]
+    fn settlement_events_shift_the_same_resident_to_another_goal() {
+        use LocalEvent::*;
+        use TimeOfDay::*;
+        use Weather::*;
+        // A stocked farmer works through dawn, and gathers when stores run short.
+        assert_eq!(amid(None, Dawn, Clear, 1), Goal::Work);
+        assert_eq!(amid(Some(SupplyShortage), Dawn, Clear, 1), Goal::Gather);
+        assert_eq!(amid(Some(SupplyShortage), Dawn, Rain, 1), Goal::Gather);
+        // The need is felt at night too, and never sends anyone into a storm.
+        assert_eq!(amid(None, Night, Clear, 1), Goal::Rest);
+        assert_eq!(amid(Some(SupplyShortage), Night, Clear, 1), Goal::Gather);
+        assert!(!amid(Some(SupplyShortage), Dawn, Storm, 1).outdoors());
+        // A dusk gathering draws out a farmer who would have gone foraging.
+        assert_eq!(amid(None, Dusk, Clear, 0), Goal::Gather);
+        assert_eq!(amid(Some(DuskGathering), Dusk, Clear, 0), Goal::Socialize);
+        // Neither event changes a choice it has no stake in.
+        assert_eq!(amid(Some(DuskGathering), Dawn, Clear, 1), Goal::Work);
+    }
+
+    #[test]
+    fn gifts_that_answer_an_event_earn_more() {
+        use LocalEvent::*;
+        let dusk = clock(TimeOfDay::Dusk, Weather::Clear);
+        let reed = Item::raw(ItemKind::Reed);
+        let pot = Item {
+            kind: ItemKind::Pot,
+            provenance: Some(CraftedProvenance {
+                maker_id: 0,
+                tick_crafted: 30,
+                quality: quality(0),
+                skill_level: 0,
+            }),
+        };
+        let given = |item, local| {
+            let mut routine = Routine::default();
+            routine.needs[Goal::Gather as usize] = 5;
+            routine.receive(0, item, 60, &dusk, local);
+            assert!(routine.valid(1, 1, 60, 0));
+            let person = routine.people[&0].clone();
+            let relieved = routine
+                .episodes
+                .iter()
+                .any(|e| e.event == Event::RelievedByPlayer(0));
+            let need = routine.needs[Goal::Gather as usize];
+            (
+                person.trust,
+                person.reputation,
+                routine.supplies,
+                need,
+                relieved,
+            )
+        };
+        // Trust, reputation, supplies, the need to gather, and the memory of relief.
+        assert_eq!(given(reed, None), (1, 1, 0, 5, false));
+        assert_eq!(given(pot, None), (2, 2, 0, 5, false));
+        // Anything helps in a shortage. Raw material is put straight to use.
+        assert_eq!(given(reed, Some(SupplyShortage)), (3, 3, 1, 0, true));
+        assert_eq!(given(pot, Some(SupplyShortage)), (4, 4, 0, 5, true));
+        // A gathering admires crafted work and has no use for a loose reed.
+        assert_eq!(given(reed, Some(DuskGathering)), (1, 1, 0, 5, false));
+        assert_eq!(given(pot, Some(DuskGathering)), (3, 2, 0, 5, false));
+    }
+
+    #[test]
+    fn standing_is_bounded_and_checked_on_restore() {
+        let dusk = clock(TimeOfDay::Dusk, Weather::Clear);
+        let mut routine = Routine::default();
+        for tick in 0..300 {
+            routine.receive(0, Item::raw(ItemKind::Reed), tick, &dusk, None);
+            routine.chat(1, tick, &dusk);
+        }
+        assert_eq!(routine.people[&0].trust, MAX_TRUST);
+        assert!(routine.neighbours[&1].trust <= MAX_TRUST);
+        assert!(routine.valid(1, 2, 300, 0));
+        let forged = |edit: fn(&mut Routine)| {
+            let mut copy = routine.clone();
+            edit(&mut copy);
+            copy.valid(1, 2, 300, 0)
+        };
+        assert!(!forged(
+            |r| r.people.get_mut(&0).unwrap().trust = MAX_TRUST + 1
+        ));
+        assert!(!forged(
+            |r| r.people.get_mut(&0).unwrap().reputation = MAX_REPUTATION + 1
+        ));
+        assert!(!forged(
+            |r| r.people.get_mut(&0).unwrap().reputation = -MAX_REPUTATION - 1
+        ));
+        // Space is asked for one day at a time.
+        assert!(forged(|r| r
+            .people
+            .get_mut(&0)
+            .unwrap()
+            .boundaries
+            .space_until = 1));
+        assert!(!forged(|r| r
+            .people
+            .get_mut(&0)
+            .unwrap()
+            .boundaries
+            .space_until = 2));
+        // Nobody confides without trust, and residents ask no space of each other.
+        assert!(!forged(|r| {
+            let person = r.people.get_mut(&0).unwrap();
+            (person.trust, person.boundaries.confides) = (CONFIDE_TRUST - 1, true);
+        }));
+        assert!(!forged(
+            |r| r.neighbours.get_mut(&1).unwrap().trust = MAX_TRUST + 1
+        ));
+        assert!(!forged(
+            |r| r.neighbours.get_mut(&1).unwrap().reputation = -MAX_REPUTATION - 1
+        ));
+        assert!(!forged(|r| r
+            .neighbours
+            .get_mut(&1)
+            .unwrap()
+            .boundaries
+            .space_until = 1));
+        // Hearsay names residents who exist, a telling that happened, and news worth telling.
+        let news = HeardFrom {
+            teller: 1,
+            witness: 1,
+            hops: 1,
+            heard: 300,
+            episode: Episode {
+                day: 0,
+                time: TimeOfDay::Dusk,
+                weather: Weather::Clear,
+                event: Event::ShelteredFromStorm,
+            },
+        };
+        let heard = |news: HeardFrom| {
+            let mut copy = routine.clone();
+            copy.heard.push(news);
+            copy.valid(1, 2, 300, 0)
+        };
+        assert!(heard(news));
+        assert!(!heard(HeardFrom { teller: 2, ..news }));
+        assert!(!heard(HeardFrom { witness: 2, ..news }));
+        assert!(!heard(HeardFrom { hops: 0, ..news }));
+        assert!(!heard(HeardFrom { hops: 2, ..news }));
+        assert!(!heard(HeardFrom {
+            hops: crate::MAX_HOPS + 1,
+            teller: 0,
+            ..news
+        }));
+        assert!(heard(HeardFrom {
+            hops: 2,
+            teller: 0,
+            ..news
+        }));
+        assert!(!heard(HeardFrom { heard: 301, ..news }));
+        let about = |event| {
+            heard(HeardFrom {
+                episode: Episode {
+                    event,
+                    ..news.episode
+                },
+                ..news
+            })
+        };
+        assert!(about(Event::RelievedByPlayer(0)));
+        assert!(!about(Event::RelievedByPlayer(1)));
+        assert!(!about(Event::GatheredAtPlaza));
+        assert!(!heard(HeardFrom {
+            episode: Episode {
+                day: 1,
+                ..news.episode
+            },
+            ..news
+        }));
+        let mut full = routine.clone();
+        full.heard = vec![news; crate::MAX_HEARSAY + 1];
+        assert!(!full.valid(1, 2, 300, 0));
+    }
+}

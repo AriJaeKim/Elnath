@@ -1,0 +1,444 @@
+//! One growing world of regions on a single seed. A region is generated the
+//! first time an actor walks into it, simulated at 60 Hz only while an actor
+//! stands in it, and caught up in whole seconds when one returns. A save holds
+//! what the seed cannot regenerate and no terrain.
+use crate::{
+    Crafter, PositionMm, RegionId, RegionIntent, Simulation, WorldBundle, WorldClock, digest,
+    simulation::RegionDelta, terrain::Body,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const ATLAS_SCHEMA: u32 = 1;
+/// An actor this close to a region edge who keeps moving outward crosses it and
+/// arrives this far inside the neighbour. A capsule stops 310 mm from the wall,
+/// so the crossing is a step of twice this distance in world space.
+pub const BORDER_REACH_MM: i32 = 400;
+/// Empty regions kept in memory so that stepping back over a border costs no
+/// generation. The longest-empty one beyond this is reduced to its delta.
+pub const DORMANT_LOADED_MAX: usize = 8;
+
+/// Region column and row, `[x, z]`, as in [`RegionId`].
+pub type RegionCoord = [i32; 2];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionStatus {
+    /// An actor stands here. The region steps every tick.
+    Active,
+    /// Nobody is here. The region stopped at tick `since`.
+    Dormant { since: u64 },
+}
+
+/// One actor's attempt to cross a border this tick. A refused actor stays put.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Crossing {
+    pub actor: usize,
+    pub from: RegionCoord,
+    pub to: RegionCoord,
+    pub outcome: Result<(), &'static str>,
+}
+
+enum Slot {
+    /// Active while `occupants` is above zero, otherwise dormant at the simulation's own tick.
+    Loaded {
+        sim: Box<Simulation>,
+        occupants: usize,
+    },
+    /// Dormant, reduced to its delta. Checked against the regenerated region on return.
+    Stored(RegionDelta),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActorSave {
+    region: RegionCoord,
+    body: Body,
+    crafter: Crafter,
+}
+
+/// The whole world as deltas. Regions are in coordinate order. A region that
+/// was never simulated is left out, since the seed alone rebuilds it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Save {
+    schema: u32,
+    seed: u64,
+    tick: u64,
+    actors: Vec<ActorSave>,
+    regions: Vec<(RegionCoord, RegionDelta)>,
+}
+
+type Source = Box<dyn Fn(RegionId) -> Option<WorldBundle> + Send + Sync>;
+
+pub struct Atlas {
+    seed: u64,
+    tick: u64,
+    source: Source,
+    regions: BTreeMap<RegionCoord, Slot>,
+    /// The region each actor stands in, by actor slot. Every region keeps a
+    /// slot for every actor, so residents and maker stamps name the same
+    /// player everywhere.
+    actors: Vec<RegionCoord>,
+    /// Regions that failed to generate or to match their delta. Not retried.
+    barred: BTreeMap<RegionCoord, &'static str>,
+}
+
+impl Atlas {
+    /// A new world with every actor at the settlement centre of region `[0, 0]`.
+    /// `source` generates any region of the seed, as `elnath_worldgen::generate` does.
+    pub fn new<E>(
+        seed: u64,
+        actors: usize,
+        source: impl Fn(RegionId) -> Result<WorldBundle, E> + Send + Sync + 'static,
+    ) -> Result<Self, &'static str> {
+        let mut atlas = Self::empty(seed, 0, source);
+        atlas.actors = vec![[0; 2]; actors];
+        atlas.load([0; 2])?;
+        atlas.occupy([0; 2], actors);
+        Ok(atlas)
+    }
+
+    fn empty<E>(
+        seed: u64,
+        tick: u64,
+        source: impl Fn(RegionId) -> Result<WorldBundle, E> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            seed,
+            tick,
+            source: Box::new(move |id| source(id).ok()),
+            regions: BTreeMap::new(),
+            actors: Vec::new(),
+            barred: BTreeMap::new(),
+        }
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+    /// The world tick. Every active region is at this tick.
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+    /// Every region shares this clock and weather.
+    pub fn clock(&self) -> WorldClock {
+        WorldClock::at(self.seed, self.tick)
+    }
+    pub fn actors(&self) -> usize {
+        self.actors.len()
+    }
+    /// The region an actor stands in and their position within it.
+    pub fn whereabouts(&self, actor: usize) -> Option<(RegionCoord, PositionMm)> {
+        let at = *self.actors.get(actor)?;
+        Some((at, self.region(at)?.actor(actor)?))
+    }
+    /// An actor's position in world millimetres. Regions tile along X and Z.
+    pub fn world_position(&self, actor: usize) -> Option<[i64; 3]> {
+        let (at, position) = self.whereabouts(actor)?;
+        let width = i64::from(self.region(at)?.width_mm());
+        let [x, y, z] = position.0.map(i64::from);
+        Some([
+            i64::from(at[0]) * width + x,
+            y,
+            i64::from(at[1]) * width + z,
+        ])
+    }
+    /// A region held in memory. A dormant one shows the tick it stopped at.
+    /// Actor slots of players standing elsewhere are parked at its spawn.
+    pub fn region(&self, at: RegionCoord) -> Option<&Simulation> {
+        match self.regions.get(&at)? {
+            Slot::Loaded { sim, .. } => Some(sim),
+            Slot::Stored(_) => None,
+        }
+    }
+    pub fn status(&self, at: RegionCoord) -> Option<RegionStatus> {
+        Some(match self.regions.get(&at)? {
+            Slot::Loaded { occupants: 1.., .. } => RegionStatus::Active,
+            Slot::Loaded { sim, .. } => RegionStatus::Dormant { since: sim.tick() },
+            Slot::Stored(delta) => RegionStatus::Dormant { since: delta.tick },
+        })
+    }
+    /// Every region generated so far, in coordinate order.
+    pub fn visited(&self) -> impl Iterator<Item = RegionCoord> + '_ {
+        self.regions.keys().copied()
+    }
+    /// Dormant regions currently held in memory.
+    pub fn dormant_loaded(&self) -> usize {
+        let dormant = |slot: &Slot| matches!(slot, Slot::Loaded { occupants: 0, .. });
+        self.regions.values().filter(|slot| dormant(slot)).count()
+    }
+
+    fn generate(&self, [x, z]: RegionCoord) -> Result<WorldBundle, &'static str> {
+        let id = RegionId {
+            seed: self.seed,
+            x,
+            z,
+        };
+        let bundle = (self.source)(id).ok_or("Region generation failed")?;
+        if bundle.region.id != id {
+            return Err("Region source returned another region");
+        }
+        Ok(bundle)
+    }
+
+    /// Bring a region into memory at the tick it last stopped, or at tick 0 if new.
+    fn load(&mut self, at: RegionCoord) -> Result<(), &'static str> {
+        if let Some(reason) = self.barred.get(&at) {
+            return Err(reason);
+        }
+        let actors = self.actors.len();
+        let built = match self.regions.get(&at) {
+            Some(Slot::Loaded { .. }) => return Ok(()),
+            Some(Slot::Stored(delta)) => self
+                .generate(at)
+                .and_then(|bundle| Simulation::rebuild(&bundle, actors, delta.clone())),
+            None => self
+                .generate(at)
+                .and_then(|bundle| Simulation::new(&bundle, actors)),
+        };
+        match built {
+            Ok(sim) => {
+                let (sim, occupants) = (Box::new(sim), 0);
+                self.regions.insert(at, Slot::Loaded { sim, occupants });
+                Ok(())
+            }
+            Err(reason) => {
+                self.barred.insert(at, reason);
+                Err(reason)
+            }
+        }
+    }
+
+    fn sim_mut(&mut self, at: RegionCoord) -> Option<&mut Simulation> {
+        match self.regions.get_mut(&at)? {
+            Slot::Loaded { sim, .. } => Some(sim),
+            Slot::Stored(_) => None,
+        }
+    }
+
+    fn occupy(&mut self, at: RegionCoord, arrivals: usize) {
+        if let Some(Slot::Loaded { occupants, .. }) = self.regions.get_mut(&at) {
+            *occupants += arrivals;
+        }
+    }
+
+    fn vacate(&mut self, at: RegionCoord) {
+        if let Some(Slot::Loaded { occupants, .. }) = self.regions.get_mut(&at) {
+            *occupants -= 1;
+        }
+    }
+
+    /// One 60 Hz frame of the world, with one intent per actor slot. Missing
+    /// trailing slots idle. The whole frame is checked before any region
+    /// moves. Only occupied regions step. An actor who walks into a border
+    /// then crosses it, and the regions left empty go dormant.
+    pub fn step(&mut self, inputs: &[RegionIntent]) -> Result<Vec<Crossing>, &'static str> {
+        let next = self
+            .tick
+            .checked_add(1)
+            .ok_or("Simulation clock exhausted")?;
+        if inputs.len() > self.actors.len() {
+            return Err("Unknown actor");
+        }
+        for (actor, (input, at)) in inputs.iter().zip(&self.actors).enumerate() {
+            let region = self.region(*at).ok_or("Actor outside the world")?;
+            region.check(actor, *input)?;
+        }
+        let mut frame = Vec::with_capacity(inputs.len());
+        for (at, slot) in &mut self.regions {
+            let Slot::Loaded {
+                sim,
+                occupants: 1..,
+            } = slot
+            else {
+                continue;
+            };
+            frame.clear();
+            let here = inputs.iter().zip(&self.actors);
+            frame.extend(here.map(|(input, region)| {
+                if region == at {
+                    *input
+                } else {
+                    RegionIntent::Move([0; 3])
+                }
+            }));
+            sim.step(&frame)?;
+        }
+        self.tick = next;
+        let mut crossings = Vec::new();
+        for (actor, input) in inputs.iter().enumerate() {
+            let RegionIntent::Move([dx, _, dz]) = *input else {
+                continue;
+            };
+            let from = self.actors[actor];
+            let Some((_, position)) = self.whereabouts(actor) else {
+                continue;
+            };
+            let width = self.region(from).map_or(0, Simulation::width_mm);
+            let [x, _, z] = position.0;
+            // Per axis: which neighbour, if any, and where the actor arrives in it.
+            let axis = |delta: i16, at: i32| {
+                if delta > 0 && at >= width - BORDER_REACH_MM {
+                    (1, BORDER_REACH_MM)
+                } else if delta < 0 && at <= BORDER_REACH_MM {
+                    (-1, width - BORDER_REACH_MM)
+                } else {
+                    (0, at)
+                }
+            };
+            let ((step_x, entry_x), (step_z, entry_z)) = (axis(dx, x), axis(dz, z));
+            if (step_x, step_z) == (0, 0) {
+                continue;
+            }
+            let (Some(to_x), Some(to_z)) =
+                (from[0].checked_add(step_x), from[1].checked_add(step_z))
+            else {
+                continue;
+            };
+            let to = [to_x, to_z];
+            let outcome = self.cross(actor, from, to, [entry_x, entry_z], width);
+            crossings.push(Crossing {
+                actor,
+                from,
+                to,
+                outcome,
+            });
+        }
+        self.trim(DORMANT_LOADED_MAX);
+        Ok(crossings)
+    }
+
+    fn cross(
+        &mut self,
+        actor: usize,
+        from: RegionCoord,
+        to: RegionCoord,
+        entry: [i32; 2],
+        width: i32,
+    ) -> Result<(), &'static str> {
+        self.load(to)?;
+        let tick = self.tick;
+        let (_, crafter) = self
+            .region(from)
+            .ok_or("Actor outside the world")?
+            .occupant(actor);
+        let arrival = self.sim_mut(to).ok_or("Region not loaded")?;
+        if arrival.width_mm() != width {
+            return Err("Neighbouring regions differ in size");
+        }
+        let body = arrival.entry(entry)?;
+        // A dormant region catches up only when somebody actually arrives.
+        arrival.fast_forward(tick);
+        arrival.admit(actor, body, crafter)?;
+        if let Some(left) = self.sim_mut(from) {
+            left.depart(actor);
+        }
+        self.vacate(from);
+        self.occupy(to, 1);
+        self.actors[actor] = to;
+        Ok(())
+    }
+
+    /// Keep at most `keep` dormant regions in memory. The longest-empty goes
+    /// first. This changes memory use only, never a save or a digest.
+    fn trim(&mut self, keep: usize) {
+        let mut dormant: Vec<(u64, RegionCoord)> = self
+            .regions
+            .iter()
+            .filter_map(|(at, slot)| match slot {
+                Slot::Loaded { sim, occupants: 0 } => Some((sim.tick(), *at)),
+                _ => None,
+            })
+            .collect();
+        dormant.sort_unstable();
+        let excess = dormant.len().saturating_sub(keep);
+        for (_, at) in dormant.into_iter().take(excess) {
+            if let Some(Slot::Loaded { sim, .. }) = self.regions.get(&at) {
+                let delta = sim.delta();
+                self.regions.insert(at, Slot::Stored(delta));
+            }
+        }
+    }
+
+    /// Reduce every dormant region to its delta, dropping its terrain and physics.
+    pub fn unload_dormant(&mut self) {
+        self.trim(0);
+    }
+
+    fn snapshot(&self) -> Save {
+        let actors = self.actors.iter().enumerate().filter_map(|(actor, &at)| {
+            let (body, crafter) = self.region(at)?.occupant(actor);
+            Some(ActorSave {
+                region: at,
+                body,
+                crafter,
+            })
+        });
+        let regions = self.regions.iter().map(|(&at, slot)| match slot {
+            Slot::Loaded { sim, .. } => (at, sim.delta()),
+            Slot::Stored(delta) => (at, delta.clone()),
+        });
+        Save {
+            schema: ATLAS_SCHEMA,
+            seed: self.seed,
+            tick: self.tick,
+            actors: actors.collect(),
+            regions: regions.filter(|(_, delta)| delta.tick > 0).collect(),
+        }
+    }
+
+    /// Hash of the save's content. It does not depend on which dormant
+    /// regions happen to be in memory.
+    pub fn digest(&self) -> serde_json::Result<String> {
+        digest(&self.snapshot())
+    }
+
+    /// The world as deltas: the seed, the tick, each actor's region, body,
+    /// inventory and skills, and for each simulated region its last tick, its
+    /// residents' routines, memories, standing and skills, and its events.
+    /// There is no heightfield, water, biome, building or resident profile in it.
+    pub fn save(&self) -> serde_json::Result<Vec<u8>> {
+        let save = self.snapshot();
+        serde_json::to_vec(&(digest(&save)?, &save))
+    }
+
+    /// Rebuild a world from `source` and a save. Occupied regions are
+    /// regenerated and checked now. A dormant region is regenerated and checked
+    /// when an actor next walks into it, and bars the crossing if it does not fit.
+    pub fn restore<E>(
+        source: impl Fn(RegionId) -> Result<WorldBundle, E> + Send + Sync + 'static,
+        bytes: &[u8],
+    ) -> Result<Self, &'static str> {
+        let (hash, save): (String, Save) =
+            serde_json::from_slice(bytes).map_err(|_| "Invalid atlas save")?;
+        if save.schema != ATLAS_SCHEMA {
+            return Err("Unsupported atlas schema");
+        }
+        if digest(&save).ok() != Some(hash) {
+            return Err("Atlas digest mismatch");
+        }
+        let ordered = save.regions.windows(2).all(|pair| pair[0].0 < pair[1].0);
+        let simulated =
+            |(_, delta): &(RegionCoord, RegionDelta)| delta.tick > 0 && delta.tick <= save.tick;
+        if !ordered || !save.regions.iter().all(simulated) {
+            return Err("Invalid atlas regions");
+        }
+        let mut atlas = Self::empty(save.seed, save.tick, source);
+        atlas.actors = save.actors.iter().map(|actor| actor.region).collect();
+        for (at, delta) in save.regions {
+            atlas.regions.insert(at, Slot::Stored(delta));
+        }
+        for (actor, saved) in save.actors.into_iter().enumerate() {
+            let at = saved.region;
+            atlas.load(at)?;
+            let region = atlas.sim_mut(at).ok_or("Region not loaded")?;
+            // An occupied region never stops, so it is at the world tick.
+            if region.tick() != save.tick {
+                return Err("Occupied region behind the world clock");
+            }
+            region.admit(actor, saved.body, saved.crafter)?;
+            atlas.occupy(at, 1);
+        }
+        Ok(atlas)
+    }
+}

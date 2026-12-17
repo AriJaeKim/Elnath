@@ -10,3 +10,9 @@
 .idea/
 .DS_Store
 Thumbs.db
+
+# Private local avatar overrides. Only ship the original public fixture.
+*.vrm
+*.vrma
+!/assets/avatars/traveler.vrm
+!/assets/avatars/traveler.vrma

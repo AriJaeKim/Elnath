@@ -1,0 +1,137 @@
+//! One authoritative zone over Lightyear netcode. The server owns the only
+//! `Simulation` and steps it at 60 Hz. Clients submit `RegionIntent`s and read
+//! back replicated poses, filtered by area-of-interest cell.
+mod client;
+mod server;
+
+pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
+pub use server::{Frames, ZoneServer, replay, server};
+
+use bevy_app::App;
+use bevy_ecs::component::Component;
+use elnath_core::{Inventory, ItemKind, PositionMm, RegionId, Skills, TICKS_PER_SECOND};
+use elnath_sim::{RegionIntent, Task};
+use lightyear::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+pub use lightyear::netcode::Key;
+pub use lightyear::prelude::{Authentication, PeerId};
+
+/// One authoritative simulation tick. Both sides run Lightyear on this step.
+pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
+/// Netcode rejects peers built against another wire format.
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0002;
+/// Public fixture for local development only. Never use for public servers.
+pub const LOOPBACK_KEY: Key = [0; 32];
+/// Side of one area-of-interest cell.
+pub const AOI_CELL_MM: i32 = 8_000;
+/// A client sees its own cell and this many cells around it.
+pub const AOI_RADIUS_CELLS: i32 = 1;
+/// Longest hold one submission may ask for. A silent client stops after it.
+pub const MAX_HOLD_TICKS: u16 = 10 * TICKS_PER_SECOND as u16;
+
+/// The cell a position falls in.
+pub fn cell(at: PositionMm) -> [i32; 2] {
+    [
+        at.0[0].div_euclid(AOI_CELL_MM),
+        at.0[2].div_euclid(AOI_CELL_MM),
+    ]
+}
+
+/// Whether a viewer in cell `from` receives an entity in cell `to`.
+pub fn in_interest(from: [i32; 2], to: [i32; 2]) -> bool {
+    (from[0] - to[0]).abs() <= AOI_RADIUS_CELLS && (from[1] - to[1]).abs() <= AOI_RADIUS_CELLS
+}
+
+/// Which body a replicated entity is: a player slot or a resident index.
+#[derive(
+    Component, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum Who {
+    Actor(u16),
+    Resident(u16),
+}
+
+/// Authoritative position after the stamped tick.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pose(pub PositionMm);
+
+/// The server's tick and the BLAKE3 digest of its whole simulation after that tick.
+#[derive(Component, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZoneStamp {
+    pub tick: u64,
+    pub digest: String,
+}
+
+/// Apply `intent` on each of the next `ticks` server ticks. A later submission
+/// replaces an earlier one, so releasing a key is a zero-tick submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Submit {
+    /// Echoed in `OwnerState` so the sender knows which submission it reflects.
+    pub seq: u32,
+    pub intent: RegionIntent,
+    pub ticks: u16,
+}
+
+/// Why the server dropped a submission, and on which tick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rejection {
+    pub seq: u32,
+    pub tick: u64,
+    pub reason: String,
+}
+
+/// State only the owning client receives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerState {
+    pub slot: u16,
+    /// Latest submission the server has received from this client.
+    pub seq: u32,
+    /// Ticks of that submission still to run.
+    pub remaining: u16,
+    /// Present on generated zones hosted by the dedicated server.
+    pub region: Option<RegionId>,
+    pub inventory: Inventory,
+    pub skills: Skills,
+    pub material: ItemKind,
+    /// Gather and craft durations in server ticks.
+    pub work_ticks: [u16; 2],
+    pub met: Vec<u16>,
+    pub task: Option<(Task, u16)>,
+    pub rejected: Option<Rejection>,
+}
+
+/// Intents and owner state: reliable and ordered.
+struct Ordered;
+
+/// Registered identically on both sides. Lightyear hashes the order.
+fn protocol(app: &mut App) {
+    app.component::<Who>().replicate();
+    app.component::<Pose>().replicate();
+    app.component::<ZoneStamp>().replicate();
+    app.add_channel::<Ordered>(ChannelSettings {
+        mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
+        ..Default::default()
+    })
+    .add_direction(NetworkDirection::Bidirectional);
+    app.register_message::<Submit>()
+        .add_direction(NetworkDirection::ClientToServer);
+    app.register_message::<OwnerState>()
+        .add_direction(NetworkDirection::ServerToClient);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interest_is_the_cell_and_its_eight_neighbours() {
+        assert_eq!(cell(PositionMm([7_999, 900, 8_000])), [0, 1]);
+        // Cells west and north of the origin floor, not truncate.
+        assert_eq!(cell(PositionMm([-1, 0, -8_001])), [-1, -2]);
+        assert!(in_interest([1, 1], [2, 0]));
+        assert!(!in_interest([1, 1], [3, 1]));
+        assert!(!in_interest([1, 1], [1, -1]));
+    }
+}

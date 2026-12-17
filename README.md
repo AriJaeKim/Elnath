@@ -8,13 +8,15 @@ A flood has cut off the far bank. Take the long ridge trail or craft a seal and 
 
 ## Play in a terminal
 
-Use Rust 1.95 or newer with Cargo. From the repository root, run
+Use Rust 1.97.1 or newer with Cargo. From the repository root, run
 
 ```sh
-cargo run --locked
+cargo run --locked -p elnath_sim
 ```
 
 This is an offline prototype. Travel runs at 30 simulated ticks per second and skips ahead between decisions. Type one command per line. The board suggests the next move. Use `help` to see all commands, `potter` or `apprentice` to talk in town, and `quit` to leave.
+
+For a single movement tick, type `move 90 0 -120`. The three numbers are X, Y and Z displacements in millimetres. Y points up. Each step is limited to 150 mm. Rapier keeps the player within two metres of the current interaction point. Route commands still handle long trips and reset the local position on arrival.
 
 **Solo ridge route**
 
@@ -33,9 +35,63 @@ file
 
 **Ford route with two players at one keyboard**
 
-Start a separate valley with `cargo run --locked -- ford.save`. Have A type `join`, `cache`, `craft`, then `switch`. B types `join` and switches back. A types `offer` then `switch`. B can now `take` the seal, approach the `ford`, wait for `ebb` and `wade`. Continue from `pickup` above. Switch back to A and ask the potter who made the seal.
+Start a separate valley with `cargo run --locked -p elnath_sim -- ford.save`. Have A type `join`, `cache`, `craft`, then `switch`. B types `join` and switches back. A types `offer` then `switch`. B can now `take` the seal, approach the `ford`, wait for `ebb` and `wade`. Continue from `pickup` above. Switch back to A and ask the potter who made the seal.
 
 Try `wait 181` between `ebb` and `wade`. The surge catches you one step short. Keep the seal and retry, or go `home` and take the ridge.
+
+**Let another player finish**
+
+Only the carrier can give up the crate. Type `release` to preview the change, then enter the numbered command shown on the board (for example, `release 1`). The crate returns to the depot. A partner waiting there can pick it up immediately. If you give it up at the depot, go home before making a new trip.
+
+Quitting keeps the crate with its carrier. Releasing it ends that trip and keeps any used seal spent. The potter credits only the final delivery and the maker of a seal used on that trip.
+
+## Generate and preview a region
+
+```sh
+cargo run --locked -p elnath_worldgen -- 42 -1 0
+cargo run --locked -p elnath_client
+cargo run --locked -p elnath_client -- --smoke target/smoke
+cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
+```
+
+The generator writes a JSON bundle to stdout. Pass an unsigned 64-bit seed and optional signed region X and Z coordinates. Both coordinates default to zero. Each region covers 128 metres per side. Its 65 by 65 samples include shared borders. The BLAKE3 digest covers the compact JSON encoding of the typed `region` field, including generator and schema versions.
+
+The default solo desktop client runs seed 42 at (0, 0) at 60 simulation ticks per second. Walk with WASD, jump with Space, orbit with the left/right arrows and zoom with up/down. Within eight metres, the nearest resident’s card shows their profile, current goal, greetings and favours. Within two metres, press E to greet them. Press E again to help.
+
+Stand still and hold F to gather the material shown underfoot. Hold C within 1.5 m of a cottage wall for a pot (clay + reed) or a forge wall for a blade (ore + reed). Release and press again for another item. Walking or releasing early cancels progress. The pack shows counts and the newest quality per craft. Press G within 2 m to give the nearest resident your newest crafted item. The resident remembers its maker and gains trust.
+
+In seed 42, try clay at the plaza, ore near X 48 Z 58 and reeds near X 64 Z 70. Return to X 72 Z 56 for a cottage or X 72 Z 60 for a forge.
+
+A day lasts four minutes. The sky, sunlight and fog follow the same clock and weather as the residents. Watch for gatherings at the plaza and trips home during storms. Buildings have no interiors. The region session ends on exit and leaves terminal saves untouched.
+
+Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
+
+The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
+
+### Join a local multiplayer village
+
+Run the server and each player in separate terminals from the workspace root.
+
+```sh
+cargo run --locked -p elnath_net --bin elnath_server -- --bind 127.0.0.1:5000 --seed 8 --max-players 8
+cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000
+```
+
+Players start together. Walk a few steps to see each other. The server steps at 60 Hz and supplies the region seed, nearby poses, pack, skills and task progress. Use the solo controls. The online HUD shows the assigned player number and nearby player count. Resident memories and event details are solo only. Other players use the bundled traveler. Custom avatars stay local.
+
+Both commands accept IPv4 loopback only. The development token key is public. Each desktop launch claims a fresh seat, reserved until the server exits. Restart the server to reset all seats and progress. A full or unavailable server times out after ten seconds. There is no persistence, prediction or network interpolation.
+
+For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
+
+| Package | Responsibilities and exact direct pins |
+|---|---|
+| `elnath_core` | IDs, intents, receipts, NPC records, region schema and hashing. BLAKE3 1.8.9, Serde 1.0.230 and serde_json 1.0.157 |
+| `elnath_sim` | Headless CLI, fixed ticks and journal. bevy_app and bevy_ecs 0.20.1, bevy_rapier3d 0.37.0 with only `dim3` and `enhanced-determinism` (Rapier 0.36.1), shared Serde and serde_json |
+| `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
+| `elnath_net` | Headless `elnath_server` and shared zone client library. lightyear 0.31.0 without prediction, input or web features, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1 |
+| `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
+
+**Licenses.** The lockfile includes transitive Unicode-3.0, ISC, MIT-0 and Boost Software License 1.0 dependencies. [SPEC.md](SPEC.md) allows these four for transitive dependencies. No CI job checks licenses yet, so repeat the audit before distributing the client.
 
 ## Saves and checks
 
@@ -44,13 +100,14 @@ Every turn appends to `valley.save` by default. Run the same command again to re
 The local journal replays the ordered commands and checks a BLAKE3 digest of each command, result and valley state. It rejects incomplete records and incompatible content. Keep a backup of saves you care about. It cannot detect removal of a complete suffix or protect against deliberate editing.
 
 ```sh
-cargo fmt --all --check
+cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
+cargo check --locked -p elnath_client
 ```
 
-The simulation uses CPU-only Bevy ECS and one fixed valley. Dialogue is authored. A graphical client, online multiplayer, model-driven conversations and database recovery remain future work.
+The default workspace members are CPU-only. The desktop preview is a separate target. The expedition still uses the fixed valley and authored dialogue. Generated regions are independent of that save. Loopback multiplayer is playable via `elnath_server` and `elnath_client --connect`; model-driven conversations and database recovery remain future work.
 
 ## Design
 
