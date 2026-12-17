@@ -1,0 +1,97 @@
+//! Shared by each test binary.
+use bevy_app::App;
+use bevy_time::TimeUpdateStrategy;
+use elnath_net::*;
+use elnath_sim::*;
+use std::net::SocketAddr;
+
+pub const KEY: Key = [7; 32];
+const COTTAGE: [i32; 2] = [12_000, 12_000];
+const FORGE: [i32; 2] = [22_000, 12_000];
+
+/// The `elnath_sim` crafting fixture: a cottage and a forge on flat ground 32 m
+/// wide, reeds from 12 m to 20 m, clay west of that and ore east of it.
+pub fn hamlet() -> WorldBundle {
+    let id = RegionId {
+        seed: 3,
+        x: 0,
+        z: 0,
+    };
+    let lot = |slot| LotId { region: id, slot };
+    let resident = |slot: u8, name: &str, personality, background| elnath_core::Resident {
+        npc: Npc {
+            id: NpcId::Resident(lot(slot)),
+            personality,
+            background,
+            motivation: Motivation::TeachAnApprentice,
+            memories: vec![Memory::Settled(lot(slot))],
+        },
+        name: name.to_string(),
+        secondary_trait: Personality::Curious,
+        history: format!("{name} came over the pass."),
+        daily_drive: format!("{name} keeps the kiln warm."),
+        home: lot(slot),
+        workplace: lot(slot),
+    };
+    let building = |slot: u8, kind, [x, z]: [i32; 2], [hx, hz]: [i32; 2], resident| Building {
+        id: lot(slot),
+        base: PositionMm([x, 0, z]),
+        kind,
+        size_mm: [2 * hx as u32, 3_000, 2 * hz as u32],
+        layers: Vec::new(),
+        resident,
+    };
+    let (grass, dirt, rock) = ([255, 0, 0, 0], [0, 255, 0, 0], [0, 0, 255, 0]);
+    let row = [grass, dirt, grass, rock, rock];
+    WorldBundle::new(Region {
+        schema: 2,
+        generator: 2,
+        id,
+        side: 5,
+        spacing_mm: 8_000,
+        water_mm: vec![None; 25],
+        heights_mm: vec![0; 25],
+        biome_weights: (0..5).flat_map(|_| row).collect(),
+        scatter: Vec::new(),
+        settlement: Settlement {
+            centre: PositionMm([COTTAGE[0], 0, COTTAGE[1]]),
+            plaza: None,
+            roads: Vec::new(),
+            buildings: vec![
+                building(
+                    0,
+                    BuildingKind::Cottage,
+                    COTTAGE,
+                    [2_500, 3_000],
+                    resident(0, "Ren", Personality::Patient, Background::RiverPotter),
+                ),
+                building(
+                    1,
+                    BuildingKind::Forge,
+                    FORGE,
+                    [3_000, 3_000],
+                    resident(1, "Mio", Personality::Sociable, Background::TravellingSmith),
+                ),
+            ],
+        },
+    })
+    .unwrap()
+}
+
+/// Advance by exactly one tick per `update`, whatever the wall clock says.
+pub fn manual(mut app: App) -> App {
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+    app.finish();
+    app.cleanup();
+    app
+}
+
+/// A dev connect token. A real deployment issues these from a login service.
+pub fn token(client_id: u64, port: u16) -> Authentication {
+    Authentication::Manual {
+        server_addr: SocketAddr::from(([127, 0, 0, 1], port)),
+        client_id,
+        private_key: KEY,
+        protocol_id: PROTOCOL_ID,
+    }
+}

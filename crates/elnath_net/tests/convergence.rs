@@ -1,0 +1,306 @@
+//! Two clients and one authoritative zone server in one process, joined by
+//! channel pairs under real netcode handshakes. One test per binary: Lightyear
+//! apps do not share a process across test threads.
+mod common;
+
+use RegionIntent::*;
+use bevy_app::App;
+use common::{KEY, hamlet, manual, token};
+use elnath_net::*;
+use elnath_sim::*;
+
+/// South of the cottage wall: clay underfoot, the cottage within reach.
+const CLAY_PIT: [i32; 2] = [11_000, 15_450];
+/// One and a half metres east of the clay: reeds, the cottage still within reach.
+const REED_BED: [i32; 2] = [12_500, 15_450];
+/// Open ground two cells south of the cottage, outside its area of interest.
+const FAR_SOUTH: [i32; 2] = [14_950, 26_000];
+/// Frames for anything already sent to arrive.
+const SETTLE: usize = 12;
+
+/// The server and both clients. Each frame advances every app by one tick of
+/// manual time, so nothing here depends on the wall clock.
+struct Net {
+    server: App,
+    clients: [App; 2],
+}
+
+impl Net {
+    fn pump(&mut self, frames: usize) {
+        for _ in 0..frames {
+            for client in &mut self.clients {
+                client.update();
+            }
+            self.server.update();
+        }
+    }
+
+    fn zone(&self) -> &ZoneServer {
+        self.server.world().resource::<ZoneServer>()
+    }
+
+    fn view(&mut self, who: usize) -> ZoneView {
+        ZoneView::read(&mut self.clients[who])
+    }
+
+    fn owner(&mut self, who: usize) -> Option<OwnerState> {
+        self.view(who).owner
+    }
+
+    /// Pump until `done`, or fail after ten seconds of frames.
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Net) -> bool) {
+        for _ in 0..10 * TICKS_PER_SECOND {
+            if done(self) {
+                return;
+            }
+            self.pump(1);
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn join(&mut self, who: usize) {
+        join_local(
+            &mut self.clients[who],
+            &mut self.server,
+            token(who as u64 + 1, 4000),
+        )
+        .unwrap();
+        self.until("a seat", |net| {
+            let view = net.view(who);
+            view.me().is_some() && view.stamp.is_some()
+        });
+    }
+
+    /// Submit and pump until the server has run the whole hold.
+    fn run(&mut self, who: usize, intent: RegionIntent, ticks: u16) -> u32 {
+        let seq = submit(&mut self.clients[who], intent, ticks).unwrap();
+        self.until("a submission to finish", |net| {
+            net.owner(who)
+                .is_some_and(|owner| owner.seq == seq && owner.remaining == 0)
+        });
+        self.pump(SETTLE);
+        seq
+    }
+
+    fn me(&mut self, who: usize) -> [i32; 3] {
+        self.view(who).me().expect("own body replicated").0
+    }
+
+    /// Walk in straight segments from replicated positions alone.
+    fn walk(&mut self, who: usize, route: &[[i32; 2]]) {
+        for &[x, z] in route {
+            for _ in 0..40 {
+                let [px, _, pz] = self.me(who);
+                let (dx, dz) = (i64::from(x - px), i64::from(z - pz));
+                let distance = (dx * dx + dz * dz).isqrt() + 1;
+                if distance <= 40 {
+                    break;
+                }
+                let stride = distance.min(i64::from(MM_PER_TICK));
+                let step = [
+                    (dx * stride / distance) as i16,
+                    0,
+                    (dz * stride / distance) as i16,
+                ];
+                let ticks = (distance / i64::from(MM_PER_TICK)).clamp(1, 120) as u16;
+                self.run(who, Move(step), ticks);
+            }
+            let [px, _, pz] = self.me(who);
+            assert!(
+                (px - x).abs() <= 40 && (pz - z).abs() <= 40,
+                "client {who} stuck at {:?} on the way to {:?}",
+                [px, pz],
+                [x, z]
+            );
+        }
+    }
+
+    /// Hold a task intent for exactly as long as the task takes.
+    fn work(&mut self, who: usize, intent: RegionIntent, task: Task) {
+        let ticks = self.zone().sim().task_ticks(who, task).unwrap();
+        self.run(who, intent, ticks);
+    }
+
+    /// Stop the simulation, let the wire drain and hand back what everyone holds.
+    fn settled(&mut self) -> [ZoneView; 2] {
+        self.server
+            .world_mut()
+            .resource_mut::<ZoneServer>()
+            .pause(true);
+        self.pump(4 * SETTLE);
+        let views = [self.view(0), self.view(1)];
+        self.server
+            .world_mut()
+            .resource_mut::<ZoneServer>()
+            .pause(false);
+        views
+    }
+
+    /// Replicated bodies a client holds, counting duplicates.
+    fn bodies(&mut self, who: usize) -> usize {
+        let world = self.clients[who].world_mut();
+        world.query::<&Who>().iter(world).count()
+    }
+}
+
+fn kinds(owner: &OwnerState) -> Vec<ItemKind> {
+    owner
+        .inventory
+        .items()
+        .iter()
+        .map(|item| item.kind)
+        .collect()
+}
+
+#[test]
+fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
+    let bundle = hamlet();
+    let ren = bundle.region.settlement.buildings[0].resident.id;
+    let sim = Simulation::new(&bundle, 2).unwrap();
+    let mut net = Net {
+        server: manual(server(sim, KEY, None)),
+        clients: [manual(client()), manual(client())],
+    };
+    net.pump(SETTLE);
+
+    // Each client is seated in join order and sees the other beside it.
+    net.join(0);
+    net.join(1);
+    net.pump(SETTLE);
+    assert_eq!(net.owner(0).unwrap().slot, 0);
+    assert_eq!(net.owner(1).unwrap().slot, 1);
+    assert_eq!(net.zone().slot(PeerId::Netcode(1)), Some(0));
+    assert_eq!(net.zone().slot(PeerId::Netcode(2)), Some(1));
+    let [a, b] = net.settled();
+    assert!(a.poses.contains_key(&Who::Actor(1)), "{a:?}");
+    assert!(b.poses.contains_key(&Who::Actor(0)), "{b:?}");
+
+    // A jump by one client is seen in the air by the other.
+    let ground = a.poses[&Who::Actor(1)].0[1];
+    submit(&mut net.clients[1], Move([0, 75, 0]), 1).unwrap();
+    let seen = |net: &mut Net| net.view(0).poses[&Who::Actor(1)].0[1];
+    net.until("the other client to see the jump", |net| {
+        seen(net) > ground + 500
+    });
+    // The capsule comes to rest within a few millimetres of where it stood.
+    net.until("the landing", |net| seen(net) <= ground + 5);
+
+    // A refused intent is reported to its sender alone and moves nothing.
+    let before = net.me(1);
+    let refused = net.run(1, Gift(ren, 0), 30);
+    let rejected = net.owner(1).unwrap().rejected.expect("rejection reported");
+    assert_eq!(rejected.seq, refused);
+    assert_eq!(rejected.reason, "Outside interaction range");
+    assert_eq!(net.me(1), before);
+    assert_eq!(net.owner(0).unwrap().rejected, None);
+
+    // Both move at once: one leaves for the far south while the other walks to
+    // the clay, gathers twice and fires a pot beside the cottage.
+    let leaving = submit(&mut net.clients[1], Move([0, 0, 75]), 187).unwrap();
+    net.walk(0, &[[14_950, 15_450], CLAY_PIT]);
+    net.work(0, Gather, Task::Gather);
+    net.walk(0, &[REED_BED]);
+    net.work(0, Gather, Task::Gather);
+    assert_eq!(
+        kinds(&net.owner(0).unwrap()),
+        [ItemKind::Clay, ItemKind::Reed]
+    );
+    net.work(0, Craft(ItemKind::Pot), Task::Craft(ItemKind::Pot));
+    let pot = net.owner(0).unwrap().inventory;
+    assert_eq!(kinds(&net.owner(0).unwrap()), [ItemKind::Pot]);
+    assert_eq!(pot.items()[0].provenance.unwrap().maker_id, 0);
+    net.until("the walk south", |net| {
+        net.owner(1)
+            .is_some_and(|owner| owner.seq == leaving && owner.remaining == 0)
+    });
+    net.walk(1, &[FAR_SOUTH]);
+
+    // Two cells apart, neither client is sent the other, and the far client is
+    // sent no residents. Each holds exactly what the server's rule allows.
+    let [a, b] = net.settled();
+    assert!(!a.poses.contains_key(&Who::Actor(1)), "{a:?}");
+    assert!(a.poses.contains_key(&Who::Resident(0)), "{a:?}");
+    assert_eq!(b.poses.keys().collect::<Vec<_>>(), [&Who::Actor(1)]);
+    assert_eq!(a.poses, net.zone().visible_to(0));
+    assert_eq!(b.poses, net.zone().visible_to(1));
+    assert_eq!(a.stamp, b.stamp);
+    assert_ne!(a.digest().unwrap(), b.digest().unwrap());
+
+    // The potter disconnects. The seat and the pot stay, the zone keeps
+    // running and the other client keeps receiving it.
+    leave(&mut net.clients[0]);
+    net.until("the server to notice", |net| !net.zone().connected(0));
+    assert_eq!(net.zone().slot(PeerId::Netcode(1)), Some(0));
+    let tick = net.view(1).stamp.unwrap().tick;
+    net.pump(TICKS_PER_SECOND as usize);
+    assert!(net.view(1).stamp.unwrap().tick >= tick + u64::from(TICKS_PER_SECOND) - 5);
+    assert!(net.zone().connected(1));
+
+    // The same id gets the same seat back, pot and position included.
+    net.join(0);
+    net.pump(SETTLE);
+    let back = net.owner(0).unwrap();
+    assert_eq!((back.slot, &back.inventory), (0, &pot));
+    assert_eq!(net.zone().slot(PeerId::Netcode(1)), Some(0));
+    assert!(net.zone().connected(0));
+    let [x, _, z] = net.me(0);
+    assert!((x - REED_BED[0]).abs() <= 40 && (z - REED_BED[1]).abs() <= 40);
+
+    // The returned client catches the potter and gives the pot away.
+    let resident = net.zone().sim().slot(ren).unwrap();
+    for _ in 0..200 {
+        let [px, _, pz] = net.me(0);
+        let [x, _, z] = net.view(0).poses[&Who::Resident(resident as u16)].0;
+        let (dx, dz) = (i64::from(x - px), i64::from(z - pz));
+        if (dx * dx + dz * dz).isqrt() <= 1_200 {
+            break;
+        }
+        let distance = (dx * dx + dz * dz).isqrt() + 1;
+        let step = [(dx * 75 / distance) as i16, 0, (dz * 75 / distance) as i16];
+        net.run(0, Move(step), 10);
+    }
+    net.run(0, Gift(ren, 0), 1);
+    let owner = net.owner(0).unwrap();
+    assert_eq!(owner.rejected, None);
+    assert!(owner.inventory.items().is_empty());
+    let routine = &net.zone().sim().residents()[resident].routine;
+    assert_eq!(routine.people[&0].gifts, 1);
+    assert!(!routine.people.contains_key(&1));
+
+    // The far client walks back into the same cell as the potter.
+    let [x, _, z] = net.me(0);
+    let inward =
+        |at: i32| at + 800 * (at.div_euclid(AOI_CELL_MM) * AOI_CELL_MM + 4_000 - at).signum();
+    net.walk(1, &[[14_950, 16_500], [inward(x), inward(z).max(16_000)]]);
+
+    // Convergence. With the simulation stopped, both clients hold the server's
+    // tick and BLAKE3 digest, the same bodies at the same positions, and a
+    // replay of the server's journal reproduces that digest.
+    let [a, b] = net.settled();
+    let zone = net.zone();
+    assert_eq!(zone.fault(), None);
+    let stamp = ZoneStamp {
+        tick: zone.sim().tick(),
+        digest: zone.sim().digest().unwrap(),
+    };
+    assert_eq!(a.stamp.as_ref(), Some(&stamp));
+    assert_eq!(b.stamp.as_ref(), Some(&stamp));
+    let replayed = replay(&bundle, 2, zone.frames()).unwrap();
+    assert_eq!(replayed.tick(), stamp.tick);
+    assert_eq!(replayed.digest().unwrap(), stamp.digest);
+    assert_eq!(a.poses, zone.visible_to(0));
+    assert_eq!(b.poses, zone.visible_to(1));
+    assert_eq!(a.poses, b.poses);
+    assert_eq!(a.poses.len(), 4, "{a:?}");
+    assert_eq!(a.digest().unwrap(), b.digest().unwrap());
+    for (who, at) in &a.poses {
+        let truth = match *who {
+            Who::Actor(slot) => zone.sim().actor(slot as usize).unwrap(),
+            Who::Resident(slot) => zone.sim().residents()[slot as usize].position(),
+        };
+        assert_eq!(*at, truth, "{who:?}");
+    }
+    // The reconnect left no stale copies behind.
+    assert_eq!(net.bodies(0), 4);
+    assert_eq!(net.bodies(1), 4);
+}

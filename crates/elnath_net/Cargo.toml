@@ -1,0 +1,29 @@
+[package]
+name = "elnath_net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "elnath_server"
+path = "src/bin/elnath_server.rs"
+
+[dependencies]
+elnath_worldgen = { path = "../elnath_worldgen" }
+elnath_core.workspace = true
+elnath_sim = { path = "../elnath_sim" }
+serde.workspace = true
+serde_json.workspace = true
+bevy_app = { version = "=0.20.1", default-features = false, features = ["std"] }
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std"] }
+bevy_state = { version = "=0.20.1", default-features = false, features = ["std", "bevy_app"] }
+# No prediction, interpolation, input or web transport features: those pull in
+# rendering-adjacent and wasm-only crates this headless crate must not link.
+lightyear = { version = "=0.31.0", default-features = false, features = ["std", "client", "server", "replication", "udp", "netcode", "crossbeam"] }
+# Lightyear's replication backend. Pinned here so a lockfile refresh cannot move it.
+bevy_replicon = { version = "=0.45.11", default-features = false, features = ["client", "server"] }
+
+[dev-dependencies]
+bevy_time = { version = "=0.20.1", default-features = false, features = ["std"] }

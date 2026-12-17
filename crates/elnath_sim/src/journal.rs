@@ -48,9 +48,7 @@ impl Journal {
             return Err(invalid("Oversized or incomplete expedition journal"));
         }
         let game = Game::new().map_err(invalid)?;
-        let digest = blake3::hash(&serde_json::to_vec(game.map())?)
-            .to_hex()
-            .to_string();
+        let digest = elnath_core::digest(game.map())?;
         let header = format!("elnath/1 {digest}");
         if created {
             writeln!(file, "{header}")?;
@@ -81,8 +79,7 @@ impl Journal {
     }
     fn evaluate(&mut self, command: Command) -> io::Result<Outcome> {
         let reply = self.game.submit(command);
-        let bytes = serde_json::to_vec(&(&self.digest, command, reply, self.game.valley()))?;
-        self.digest = blake3::hash(&bytes).to_hex().to_string();
+        self.digest = elnath_core::digest(&(&self.digest, command, reply, self.game.valley()))?;
         self.next += 1;
         Ok(reply)
     }
