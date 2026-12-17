@@ -1,4 +1,5 @@
-//! The flooded road. One command per turn, with travel simulated at 30 Hz.
+//! The flooded road, one command per turn on its recorded 30 Hz tick, and
+//! the continuous region simulation on the authoritative 60 Hz tick.
 mod clock;
 mod journal;
 mod routine;
@@ -18,6 +19,7 @@ pub use elnath_core::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+/// Thirty seconds of expedition ticks.
 const OFFER_TICKS: u64 = 900;
 /// The flooded road shares the region clock under a fixed seed.
 const VALLEY_SEED: u64 = 42;
@@ -90,7 +92,10 @@ impl Valley {
     }
     /// Day, time of day and weather at this tick. Derived, so replay digests are unchanged.
     pub fn clock(&self) -> WorldClock {
-        WorldClock::at(VALLEY_SEED, self.tick)
+        WorldClock::at_second(
+            VALLEY_SEED,
+            self.tick / u64::from(EXPEDITION_TICKS_PER_SECOND),
+        )
     }
     pub fn claim(&self) -> u64 {
         self.renewed_claim.unwrap_or(1)
@@ -139,6 +144,11 @@ impl Valley {
     }
 }
 
+/// The potter's routine counts region ticks. Expedition ticks are twice as long.
+fn region_tick(expedition_tick: u64) -> u64 {
+    expedition_tick.saturating_mul(u64::from(TICKS_PER_SECOND / EXPEDITION_TICKS_PER_SECOND))
+}
+
 // One active movement in this local, turn-based adapter. Each occupied water
 // tick checks the flood before moving, including the final step to safety.
 #[derive(Resource)]
@@ -153,14 +163,15 @@ fn step(mut v: ResMut<Valley>, map: Res<Map>, mut t: ResMut<Travel>) {
         t.swept = true;
         t.remaining_mm = 0;
     } else {
-        t.remaining_mm = t.remaining_mm.saturating_sub(MM_PER_TICK);
+        t.remaining_mm = t.remaining_mm.saturating_sub(EXPEDITION_MM_PER_TICK);
     }
     v.tick += 1;
     let now = v.tick;
-    if now.is_multiple_of(u64::from(TICKS_PER_SECOND)) {
+    if now.is_multiple_of(u64::from(EXPEDITION_TICKS_PER_SECOND)) {
         let potter = v.potter();
         let clock = v.clock();
-        v.potter_routine.decide(&potter, None, &clock, now, true);
+        v.potter_routine
+            .decide(&potter, None, &clock, region_tick(now), true);
     }
     for p in &mut v.players {
         if p.offer_until.is_some_and(|end| end <= now) {
@@ -270,7 +281,7 @@ impl Game {
         let preparing = seeking && p.enrolled && p.place == Town;
         match action {
             Move(delta) => {
-                terrain::validate_move(delta)?;
+                terrain::validate_move(delta, EXPEDITION_MM_PER_TICK)?;
                 let next = PositionMm(std::array::from_fn(|i| p.offset.0[i] + i32::from(delta[i])));
                 // Keep free movement within reach of this fixture's current interaction.
                 // Only route commands can cross the water or change anchors.
@@ -279,7 +290,7 @@ impl Game {
                     return Err("Outside interaction range");
                 }
                 self.player_mut(a).offset = next;
-                self.advance(MM_PER_TICK, false);
+                self.advance(EXPEDITION_MM_PER_TICK, false);
             }
             Join if seeking && p.place == Town && !p.enrolled => self.player_mut(a).enrolled = true,
             Cache if preparing && !p.claimed => {
@@ -315,7 +326,7 @@ impl Game {
             Cancel if p.offer_until.is_some() => self.player_mut(a).offer_until = None,
             Cancel if other.offer_until.is_some() => self.player_mut(a.other()).offer_until = None,
             Wait(n) if n > 0 && n <= self.map().period_ticks => {
-                self.advance(n * MM_PER_TICK, false);
+                self.advance(n * EXPEDITION_MM_PER_TICK, false);
             }
             Ridge | Ford if preparing && p.offer_until.is_none() => {
                 if action == Ford && p.seal.is_none() {
@@ -397,13 +408,14 @@ impl Game {
                 let clock = v.clock();
                 let mut state = self.state();
                 state.repair = Repair::Open(receipt);
+                let met = region_tick(receipt.tick);
                 state
                     .potter_routine
-                    .meet(carrier as usize, true, receipt.tick, &clock);
+                    .meet(carrier as usize, true, met, &clock);
                 if let Some(helper) = maker.filter(|&actor| actor != carrier) {
                     state
                         .potter_routine
-                        .meet(helper as usize, true, receipt.tick, &clock);
+                        .meet(helper as usize, true, met, &clock);
                 }
                 for player in &mut state.players {
                     player.seal = None;

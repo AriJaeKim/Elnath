@@ -57,8 +57,8 @@ fn valley() -> WorldBundle {
 fn climb_jump_land_and_stop_at_walls() {
     let mut sim = Simulation::new(&valley(), 1).unwrap();
     let start = sim.actor(0).unwrap().0;
-    for _ in 0..40 {
-        sim.step(&[Move([150, 0, 0])]).unwrap();
+    for _ in 0..80 {
+        sim.step(&[Move([75, 0, 0])]).unwrap();
     }
     let [x, y, _] = sim.actor(0).unwrap().0;
     assert!((7_600..=7_700).contains(&x), "wall at {x}");
@@ -66,14 +66,20 @@ fn climb_jump_land_and_stop_at_walls() {
         (300..=410).contains(&(y - start[1])),
         "slope from {start:?} to {y}"
     );
-    sim.step(&[Move([0, 150, 0])]).unwrap();
+    // A full-strength jump leaves the ground at 4.5 m/s and peaks about a metre up.
+    sim.step(&[Move([0, 75, 0])]).unwrap();
+    sim.step(&[]).unwrap();
     assert!(sim.actor(0).unwrap().0[1] > y + 100);
-    for _ in 0..36 {
+    let mut apex = y;
+    for _ in 0..72 {
         sim.step(&[]).unwrap();
+        apex = apex.max(sim.actor(0).unwrap().0[1]);
     }
+    assert!((950..=1_150).contains(&(apex - y)), "apex {}", apex - y);
     assert!((sim.actor(0).unwrap().0[1] - y).abs() < 10);
-    for _ in 0..40 {
-        sim.step(&[Move([0, 0, -150])]).unwrap();
+    assert!(sim.step(&[Move([76, 0, 0])]).is_err());
+    for _ in 0..80 {
+        sim.step(&[Move([0, 0, -75])]).unwrap();
     }
     let end = sim.actor(0).unwrap().0;
     assert!((300..=400).contains(&end[2]), "{end:?}");
@@ -88,14 +94,14 @@ fn invalid_frames_are_atomic_and_help_requires_proximity() {
             .is_err()
     );
     assert_eq!(sim.digest().unwrap(), before);
-    for _ in 0..20 {
-        sim.step(&[Move([150, 0, 0])]).unwrap();
+    for _ in 0..40 {
+        sim.step(&[Move([75, 0, 0])]).unwrap();
     }
     assert_eq!(
         sim.step(&[Help(NpcId::Potter)]),
         Err("Outside interaction range")
     );
-    assert_eq!(sim.tick(), 20);
+    assert_eq!(sim.tick(), 40);
 }
 
 #[test]
@@ -105,7 +111,7 @@ fn checkpoint_preserves_motion_goals_and_distinct_relationships() {
     assert_eq!(sim.residents()[0].routine.goal, Goal::Explore);
     sim.step(&[Greet(NpcId::Potter), Help(NpcId::Potter)])
         .unwrap();
-    sim.step(&[Move([0, 150, 0])]).unwrap();
+    sim.step(&[Move([0, 75, 0])]).unwrap();
     let bytes = sim.save().unwrap();
     let mut restored = Simulation::restore(&bundle, &bytes).unwrap();
     let routine = &restored.residents()[0].routine;
@@ -150,11 +156,13 @@ fn preferences_trade_and_purpose_each_change_the_choice() {
 fn autonomous_resident_moves_and_completes_a_variety_of_goals() {
     let mut sim = Simulation::new(&valley(), 0).unwrap();
     let start = sim.residents()[0].position();
-    for _ in 0..30 {
+    for _ in 0..SECOND {
         sim.step(&[]).unwrap();
     }
-    assert!(sim.residents()[0].position().0[0] < start.0[0] - 1_000);
-    for _ in 30..DAY_SECONDS * u64::from(TICKS_PER_SECOND) {
+    // One second at walking pace is 2.25 m, less the capsule's first contact.
+    let walked = start.0[0] - sim.residents()[0].position().0[0];
+    assert!((2_000..=2_250).contains(&walked), "walked {walked}");
+    for _ in SECOND..DAY_TICKS {
         sim.step(&[]).unwrap();
     }
     let routine = &sim.residents()[0].routine;
@@ -451,8 +459,8 @@ fn the_flooded_road_shares_the_world_clock() {
 #[test]
 fn walkers_cross_flat_ground_without_sticking() {
     let mut sim = Simulation::new(&village(1), 1).unwrap();
-    for _ in 0..240 {
-        sim.step(&[Move([75, 0, -75])]).unwrap();
+    for _ in 0..480 {
+        sim.step(&[Move([38, 0, -38])]).unwrap();
     }
     // Eighteen metres each way from the plaza reaches the east wall.
     let [x, y, z] = sim.actor(0).unwrap().0;

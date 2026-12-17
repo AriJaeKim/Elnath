@@ -1,16 +1,17 @@
 //! Continuous region simulation. Actor slots and settlement order are stable across ticks.
 use crate::{
-    Goal, Intent, LotId, NpcId, PositionMm, Routine, TICKS_PER_SECOND, WorldBundle, WorldClock,
-    digest,
+    Goal, Intent, LotId, MM_PER_TICK, NpcId, PositionMm, Routine, TICKS_PER_SECOND, WorldBundle,
+    WorldClock, digest,
     terrain::{Body, Terrain, validate_move},
 };
 use elnath_core::Resident as Profile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Region checkpoints from before the world clock have no schema field and are rejected.
-pub const CHECKPOINT_SCHEMA: u32 = 2;
-const WALK_MM_PER_TICK: i64 = 75;
+/// Schema 3 counts 60 Hz ticks and stores vertical speed in quarter millimetres.
+/// Schema 2 counted 30 Hz ticks. It and the unversioned format before it are rejected.
+pub const CHECKPOINT_SCHEMA: u32 = 3;
+const WALK_MM_PER_SECOND: u64 = 2_250;
 const ARRIVAL_MM: i64 = 500;
 /// Residents work beside their bench and gather on the plot behind their home.
 const WORK_OFFSET_MM: [i32; 2] = [1_500, 0];
@@ -128,7 +129,14 @@ impl Resident {
         target.map(|v| v.clamp(EDGE_MARGIN_MM, width - EDGE_MARGIN_MM))
     }
 
-    fn steering(&self, slot: usize, actors: &[Body], plaza: PositionMm, width: i32) -> [i16; 3] {
+    fn steering(
+        &self,
+        slot: usize,
+        actors: &[Body],
+        plaza: PositionMm,
+        width: i32,
+        stride_mm: i64,
+    ) -> [i16; 3] {
         let [x, _, z] = self.body.position.0;
         let [tx, tz] = self.destination(slot, actors, plaza, width);
         let (dx, dz) = (i64::from(tx - x), i64::from(tz - z));
@@ -137,12 +145,22 @@ impl Resident {
             [0; 3]
         } else {
             [
-                (dx * WALK_MM_PER_TICK / distance) as i16,
+                (dx * stride_mm / distance) as i16,
                 0,
-                (dz * WALK_MM_PER_TICK / distance) as i16,
+                (dz * stride_mm / distance) as i16,
             ]
         }
     }
+}
+
+/// Walking distance for the tick that ends at `next`. The walking speed is
+/// not a whole number of millimetres per 60 Hz tick, so strides alternate and
+/// add up to exactly [`WALK_MM_PER_SECOND`] over every second.
+fn stride_mm(next: u64) -> i64 {
+    let rate = u64::from(TICKS_PER_SECOND);
+    let phase = next % rate;
+    let covered = |ticks: u64| ticks * WALK_MM_PER_SECOND / rate;
+    (covered(phase + 1) - covered(phase)) as i64
 }
 
 #[derive(Serialize, Deserialize)]
@@ -301,7 +319,7 @@ impl Simulation {
         Ok(sim)
     }
 
-    /// One 30 Hz frame. Missing trailing slots idle. Validate the entire input
+    /// One 60 Hz frame. Missing trailing slots idle. Validate the entire input
     /// against pre-tick positions before mutating anything, including memories.
     pub fn step(&mut self, inputs: &[RegionIntent]) -> Result<(), &'static str> {
         use RegionIntent::*;
@@ -318,7 +336,7 @@ impl Simulation {
         }
         for (actor, input) in actors.iter().zip(inputs) {
             match *input {
-                Move(delta) => validate_move(delta)?,
+                Move(delta) => validate_move(delta, MM_PER_TICK)?,
                 Help(id) | Greet(id) => {
                     let slot = *self.slots.get(&id).ok_or("Unknown resident")?;
                     let target = residents[slot].position().0;
@@ -353,13 +371,14 @@ impl Simulation {
         }
         let (plaza, width) = (self.plaza, self.terrain.width_mm);
         let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));
+        let stride = stride_mm(next);
         if deciding {
             *clock = WorldClock::at(self.seed, next);
         }
         // Residents who spent the last second standing together at the plaza.
         let mut gathered = Vec::new();
         for (slot, resident) in residents.iter_mut().enumerate() {
-            let mut delta = resident.steering(slot, actors, plaza, width);
+            let mut delta = resident.steering(slot, actors, plaza, width, stride);
             if deciding {
                 let arrived = delta == [0; 3];
                 let routine = &mut resident.routine;
@@ -368,7 +387,7 @@ impl Simulation {
                 }
                 let profile = &resident.profile;
                 routine.decide(profile, Some(profile.secondary_trait), clock, next, arrived);
-                delta = resident.steering(slot, actors, plaza, width);
+                delta = resident.steering(slot, actors, plaza, width, stride);
             }
             self.terrain.walk(&mut resident.body, delta);
         }
@@ -455,7 +474,7 @@ mod tests {
 
     fn forged(bundle: &WorldBundle, edit: impl FnOnce(&mut State)) -> Result<(), &'static str> {
         let mut sim = Simulation::new(bundle, 1)?;
-        for _ in 0..45 {
+        for _ in 0..TICKS_PER_SECOND * 3 / 2 {
             sim.step(&[])?;
         }
         edit(&mut sim.state);
@@ -493,6 +512,25 @@ mod tests {
                 invalid
             );
         }
+    }
+
+    #[test]
+    fn residents_walk_the_same_distance_every_second() {
+        let rate = u64::from(TICKS_PER_SECOND);
+        for start in [0, 1, 59, 60, u64::MAX - rate] {
+            let strides: Vec<i64> = (start..start + rate).map(stride_mm).collect();
+            assert_eq!(strides.iter().sum::<i64>(), WALK_MM_PER_SECOND as i64);
+            assert!(strides.iter().all(|s| (37..=38).contains(s)), "{strides:?}");
+        }
+    }
+
+    #[test]
+    fn checkpoints_from_the_30_hz_schema_are_rejected() {
+        assert_eq!(CHECKPOINT_SCHEMA, 3);
+        assert_eq!(
+            forged(&bundle(), |state| state.schema = 2),
+            Err("Unsupported checkpoint schema")
+        );
     }
 
     #[test]

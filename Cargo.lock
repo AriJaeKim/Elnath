@@ -2625,6 +2625,7 @@ dependencies = [
  "bevy_ecs",
  "bevy_rapier3d",
  "elnath_core",
+ "elnath_worldgen",
  "serde",
  "serde_json",
 ]
