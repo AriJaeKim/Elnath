@@ -1,0 +1,12 @@
+/target/
+.env
+.env.*
+*.pem
+*.key
+*.save
+*.save.*
+*.journal
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
