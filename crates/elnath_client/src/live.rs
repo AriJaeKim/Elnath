@@ -616,6 +616,53 @@ mod tests {
     }
 
     #[test]
+    fn storm_clearing_shows_the_live_shortage() {
+        use elnath_sim::{LocalEvent, WEATHER_PERIOD_SECONDS};
+        let mut app = client();
+        // Seed 99 starts in a storm that clears at the first weather change.
+        let bundle =
+            elnath_worldgen::generate(elnath_core::RegionId { seed: 99, ..REGION }).unwrap();
+        let mut journal = RegionJournal::new(Simulation::new(&bundle, 1).unwrap());
+        for _ in 0..WEATHER_PERIOD_SECONDS * u64::from(TICKS_PER_SECOND) {
+            journal.submit(RegionIntent::Move([0; 3])).unwrap();
+        }
+        assert_eq!(journal.sim.local_event(), Some(LocalEvent::SupplyShortage));
+        let wanted = journal.sim.shortage();
+        assert!(!lines(&mut app).contains("SUPPLY SHORTAGE"));
+        app.insert_resource(journal);
+        frame(&mut app, 0);
+        assert!(lines(&mut app).contains(&format!("SUPPLY SHORTAGE   //   {wanted} needed")));
+    }
+
+    #[test]
+    fn space_request_is_visible_until_help_is_accepted() {
+        let mut app = client();
+        wait_for_visitor(&mut app);
+        // E normally switches to Help. Submit repeated greetings to exercise
+        // the simulation's refusal and then the player's normal recovery path.
+        {
+            let mut journal = app.world_mut().resource_mut::<RegionJournal>();
+            let id = journal.nearest().unwrap().0.profile.id;
+            for _ in 0..4 {
+                journal.submit(RegionIntent::Greet(id)).unwrap();
+            }
+        }
+        frame(&mut app, 0);
+        let text = lines(&mut app);
+        assert!(text.contains("Reputation -2 / Needs space"), "{text}");
+        assert!(text.contains("Asked you for space") && text.contains("[E] Help"));
+        press(&mut app, KeyCode::KeyE);
+        frame(&mut app, 17);
+        let text = lines(&mut app);
+        assert!(
+            text.contains("Open to talk") && text.contains("Helped by you"),
+            "{text}"
+        );
+        assert!(!text.contains("Asked you for space"));
+        assert_replay(&app);
+    }
+
+    #[test]
     fn plaza_visitor_is_greeted_then_helped_once_per_press() {
         let mut app = client();
         press(&mut app, KeyCode::KeyE);
@@ -629,7 +676,11 @@ mod tests {
         wait_for_visitor(&mut app);
         let text = lines(&mut app);
         assert!(text.contains("[E] Greet"), "{text}");
-        for prompt in ["Greetings 1 / Favours 0", "Greetings 1 / Favours 1"] {
+        assert!(text.contains("Trust -- / Reputation --"));
+        for (prompt, reputation, memory) in [
+            ("Greetings 1 / Favours 0", 0, "Met you"),
+            ("Greetings 1 / Favours 1", 1, "Helped by you"),
+        ] {
             app.world_mut()
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .release(KeyCode::KeyE);
@@ -637,6 +688,14 @@ mod tests {
             frame(&mut app, 100);
             let text = lines(&mut app);
             assert!(text.contains(prompt) && text.contains("[E] Help"), "{text}");
+            assert!(
+                text.contains(&format!("Trust 0 / Reputation {reputation:+}")),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("Firsthand   /   {memory}")),
+                "{text}"
+            );
             assert!(text.contains("Socialize") && text.contains("Settled on lot"));
             let (resident, _) = app.world().resource::<RegionJournal>().nearest().unwrap();
             assert!(text.contains(&resident.profile.name));
