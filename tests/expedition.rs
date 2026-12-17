@@ -307,3 +307,112 @@ fn terminal_ford_handoff_then_recover_from_surge() {
         );
     }
 }
+
+#[test]
+fn release_ends_only_the_carriers_trip_and_keeps_their_seal_spent() {
+    let mut g = Game::new().unwrap();
+    let mut r = Run::default();
+    r.play(&mut g, A, &[Join, Cache, Craft, Ford, Wait(90), Wade]);
+    r.play(&mut g, B, &[Join, Ridge]);
+    let delayed_pickup = g.valley().pickup_intent();
+    r.play(&mut g, A, &[Pickup]);
+    assert!(r.act(&mut g, B, Release(1)).is_err());
+    assert!(r.act(&mut g, A, Release(2)).is_err());
+    assert_eq!(g.valley().carrier(), Some(A));
+    assert_eq!(r.act(&mut g, A, Release(1)), Ok(Effect::Released));
+    assert_eq!(g.valley().claim(), 2);
+    assert_eq!(g.valley().player(A).seal, None);
+    assert!(r.act(&mut g, A, PickupAt(2)).is_err());
+    assert!(r.act(&mut g, B, delayed_pickup).is_err());
+    r.play(&mut g, B, &[PickupAt(2), Home, DeliverAt(2)]);
+    assert!(matches!(
+        g.valley().repair,
+        Repair::Open(Receipt {
+            carrier: B,
+            maker: None,
+            ..
+        })
+    ));
+    assert!(!g.valley().memory(A).contains("stamp"));
+    assert!(r.act(&mut g, B, Release(2)).is_err());
+}
+
+#[test]
+fn same_carrier_on_new_trip_rejects_old_delivery_and_release_even_after_restart() {
+    let save = path("reclaim");
+    let mut j = Journal::open(&save).unwrap();
+    for intent in [
+        Join,
+        Ridge,
+        Pickup,
+        Home,
+        Release(1),
+        Ridge,
+        PickupAt(2),
+        Home,
+    ] {
+        j.play(A, intent).unwrap().unwrap();
+    }
+    let digest = j.digest().to_owned();
+    drop(j);
+    let mut j = Journal::open(&save).unwrap();
+    assert_eq!(j.digest(), digest);
+    let original = Command {
+        actor: A,
+        id: 5,
+        action: Release(1),
+    };
+    assert_eq!(j.game().retry(original), Some(Ok(Effect::Released)));
+    assert!(j.play(A, Release(1)).unwrap().is_err());
+    assert!(j.play(A, Deliver).unwrap().is_err());
+    assert_eq!(j.game().valley().carrier(), Some(A));
+    assert_eq!(j.game().valley().claim(), 2);
+    let receipt = j.play(A, DeliverAt(2)).unwrap().unwrap();
+    assert!(matches!(
+        receipt,
+        Effect::Repaired(Receipt { carrier: A, .. })
+    ));
+    assert_eq!(j.play(A, DeliverAt(2)).unwrap(), Ok(receipt));
+}
+
+#[test]
+fn repeated_releases_leave_both_players_a_way_back() {
+    let mut g = Game::new().unwrap();
+    let mut r = Run::default();
+    r.play(&mut g, A, &[Join, Ridge]);
+    r.play(&mut g, B, &[Join, Ridge, Pickup, Release(1)]);
+    r.play(&mut g, A, &[PickupAt(2), Release(2)]);
+    for a in [A, B] {
+        assert!(r.act(&mut g, a, PickupAt(3)).is_err());
+        r.play(&mut g, a, &[Home]);
+    }
+    r.play(&mut g, B, &[Ridge, PickupAt(3), Home, DeliverAt(3)]);
+    assert!(matches!(
+        g.valley().repair,
+        Repair::Open(Receipt { carrier: B, .. })
+    ));
+}
+
+#[test]
+fn terminal_release_preview_is_read_only_and_waiting_ford_runner_keeps_the_stamp() {
+    let save = path("waiting");
+    let before = terminal(
+        &save,
+        "join ridge switch join cache craft ford ebb wade switch pickup quit",
+    );
+    let preview = terminal(&save, "release quit");
+    assert!(preview.contains("Type release 1 to confirm"));
+    assert_eq!(before.lines().last(), preview.lines().last());
+    let confirmed = terminal(&save, "release_1 quit");
+    assert!(confirmed.contains("Crate returned to the depot"));
+    let finish = terminal(
+        &save,
+        "switch pickup home deliver cross inspect check cross file quit",
+    );
+    assert!(finish.contains("Delivered by B"));
+    assert!(finish.contains("Seal made by B"));
+    assert!(finish.contains("Inspection filed"));
+    let restored = terminal(&save, "switch potter quit");
+    assert!(restored.contains("You made the seal and brought me the crate"));
+    assert_eq!(finish.lines().last(), restored.lines().last());
+}

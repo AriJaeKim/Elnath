@@ -37,6 +37,12 @@ Start a separate valley with `cargo run --locked -- ford.save`. Have A type `joi
 
 Try `wait 181` between `ebb` and `wade`. The surge catches you one step short. Keep the seal and retry, or go `home` and take the ridge.
 
+**Let another player finish**
+
+Only the carrier can give up the crate. Type `release` to preview the change, then enter the numbered command shown on the board (for example, `release 1`). The crate returns to the depot. A partner waiting there can pick it up immediately. If you give it up at the depot, go home before making a new trip.
+
+Quitting keeps the crate with its carrier. Releasing it ends that trip and keeps any used seal spent. The potter credits only the final delivery and the maker of a seal used on that trip.
+
 ## Saves and checks
 
 Every turn appends to `valley.save` by default. Run the same command again to resume as A. Type `switch` for B. Each file holds one expedition and up to 2,048 commands. Use a new filename for a fresh world.
