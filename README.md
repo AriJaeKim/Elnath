@@ -73,6 +73,7 @@ The smoke command uses a hidden window and needs a graphics device and a desktop
 | `elnath_core` | IDs, intents, receipts, NPC records, region schema and hashing. BLAKE3 1.8.9, Serde 1.0.230 and serde_json 1.0.157 |
 | `elnath_sim` | Headless CLI, fixed ticks and journal. bevy_app and bevy_ecs 0.20.1, bevy_rapier3d 0.37.0 with only `dim3` and `enhanced-determinism` (Rapier 0.36.1), shared Serde and serde_json |
 | `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
+| `elnath_net` | One authoritative zone server and client library, tests only. lightyear 0.31.0 without prediction, input or web features, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1 |
 | `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
 
 **Licenses.** The lockfile includes transitive Unicode-3.0, ISC, MIT-0 and Boost Software License 1.0 dependencies. [SPEC.md](SPEC.md) allows these four for transitive dependencies. No CI job checks licenses yet, so repeat the audit before distributing the client.
@@ -91,7 +92,7 @@ cargo build --locked
 cargo check --locked -p elnath_client
 ```
 
-The default workspace members are CPU-only. The desktop preview is a separate target. The expedition still uses the fixed valley and authored dialogue. Generated regions are independent of that save. Multiplayer, model-driven conversations and database recovery remain future work.
+The default workspace members are CPU-only. The desktop preview is a separate target. The expedition still uses the fixed valley and authored dialogue. Generated regions are independent of that save. `elnath_net` holds a tested authoritative zone server and client library, but no binary uses it, so there is no multiplayer to play yet. Model-driven conversations and database recovery remain future work.
 
 ## Design
 

@@ -22,14 +22,14 @@ Run on 2026-12-17 JST, Windows 11, cargo 1.100.1, on the working tree of the com
 | Command | Result |
 |---|---|
 | `cargo fmt --all -- --check` | exit 0 |
-| `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen --all-targets -- -D warnings` | exit 0 |
-| `cargo test --locked -p elnath_core -p elnath_sim -p elnath_worldgen` | exit 0, 52 passed, 0 failed |
+| `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings` | exit 0 |
+| `cargo test --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net` | exit 0, 90 passed, 0 failed |
 | `python -I -B tools/generate_architecture_map.py --check` | exit 0 |
 | `python -I -B tools/test_architecture_map.py` | exit 0 |
 
 A separate Windows client run on 2026-12-17 JST passed `cargo test -p elnath_client` (14 tests) and the hidden 1280x720 Vulkan plaza capture. The capture logged 17 animated rigs, 34 spring roots and a nonzero grass readback. No human playtest. Nothing was run on Linux or macOS. The pinned minimum toolchain 1.97.1 was not tested.
 
-Test files: `crates/elnath_sim/tests/expedition.rs` (16 tests), `crates/elnath_sim/tests/region_sim.rs` (12 tests), `crates/elnath_sim/tests/worldgen_sim.rs` (1 test), `crates/elnath_worldgen/tests/regions.rs` (5 tests). Unit tests: `elnath_core` 1, `elnath_sim` 16 (`clock.rs` 2, `routine.rs` 7, `simulation.rs` 6, `lib.rs` 1), `elnath_worldgen` 1. These make up the 52 headless tests.
+Test files: `crates/elnath_sim/tests/crafting.rs` (6 tests), `expedition.rs` (16), `living.rs` (3), `region_sim.rs` (12), `worldgen_sim.rs` (1), `crates/elnath_worldgen/tests/regions.rs` (5), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/udp.rs` (1). Unit tests: `elnath_core` 6, `elnath_sim` 37, `elnath_worldgen` 1, `elnath_net` 1. These make up the 90 headless tests. The client was not rebuilt or retested for the commit that adds `elnath_net`.
 
 ## Player features: the flooded road (`elnath` binary)
 
@@ -117,6 +117,23 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Courier and residents with directional face shadows, hair sheen, eye reflections and distance-scaled outlines | `Wardrobe::dress`, `silk::dress`, `silk.wesl` | `cheek_maps_favor_opposite_lights_and_split_under_the_fringe`, hidden Vulkan capture checks animation, gaze, maps and hulls | **Live & Wired**. No human playtest. A second run using the bundled file as a local override kept the player on MToon and 16 residents on the custom shader. |
 | Hidden smoke capture: `elnath_client --smoke DIR` | `smoke::Smoke` | Unit test `blank_frame_with_hud_fails`, verified Vulkan PNG readback | **Live & Wired** |
 
+## Multiplayer zone (`elnath_net`)
+
+One authoritative zone over Lightyear 0.31.0 netcode. No shipped binary starts a server or joins one, so every row is Tests only. The desktop client and the terminal still run their own local simulation.
+
+| Feature | Entry | Evidence | Status |
+|---|---|---|---|
+| Headless 60 Hz zone server | `server(sim, key, listen)` builds a Bevy app with no window or renderer. `ZoneServer::step` is the only caller of `Simulation::step` in the crate and runs once per fixed tick. | `two_clients_converge_on_the_authoritative_zone_through_a_reconnect` (`crates/elnath_net/tests/convergence.rs`) | Tests only |
+| Two clients, seated by connect-token id | `links` seats each connected peer in the first free actor slot, keyed by its netcode client id | Same test: ids 1 and 2 get slots 0 and 1 | Tests only. A peer that joins a full zone stays connected, gets no seat and is told nothing. |
+| Intents: move, jump, gather, craft, gift | `submit(client, intent, ticks)` sends `Submit`. The server applies the intent on each of the next `ticks` ticks (at most 600). A later submission replaces an earlier one. | Same test: one client jumps and walks while the other walks, gathers clay and reeds, fires a pot and gives it to the potter. The resident's gift count on the server is 1. | Tests only. No client prediction or interpolation: a client sees its own move one server tick later on loopback. |
+| Refused intents | `Simulation::check` validates one slot. A refused slot idles for that tick, loses its hold and gets `OwnerState.rejected` with the sequence number, tick and reason. Other slots are unaffected. | Same test: a gift from out of range is reported to its sender as `Outside interaction range`, moves nothing and leaves the other client's state clean | Tests only |
+| Replicated poses with area-of-interest cells | Each resident and each seated actor is one replicated entity (`Who`, `Pose`) filed in the room of its 8 m cell. A client is subscribed to the 3×3 cells around its own body. | Same test: two cells apart, neither client holds the other's body, the far client holds no residents, and each client's poses equal `ZoneServer::visible_to` | Tests only. Filtering is on X and Z only. |
+| Owner-only inventory and task | `OwnerState` (slot, inventory, task progress, last sequence, rejection) goes to the owning link on a reliable ordered channel when it changes | Same test: inventory `[Clay, Reed]`, then `[Pot]` with maker 0, then empty after the gift | Tests only |
+| Authoritative tick and digest | One `ZoneStamp { tick, digest }` entity is sent to every client each tick. The digest is `Simulation::digest` (BLAKE3). | Same test: with the simulation paused, both clients hold the server's tick and digest. `replay` of `ZoneServer::frames` reproduces that digest. Two clients in one cell hold equal poses and equal `ZoneView::digest`. | Tests only. The digest is recomputed every tick from the whole state. Cost at scale is unmeasured. |
+| Disconnect and reconnect | A seat stays reserved for its client id. A dropped link clears the held intent. Rejoining with the same id returns the same slot. | Same test: the potter leaves with a pot in the pack, the zone keeps ticking for the other client, and the potter rejoins to slot 0 with the same pot at the same position. No duplicate bodies remain on either client. | Tests only. Seats are never freed. Nothing survives a server restart. |
+| UDP transport | `server(sim, key, Some(addr))` listens on UDP. `join_udp` connects to the address in the token. | `a_client_joins_moves_and_converges_over_loopback_udp` (`crates/elnath_net/tests/udp.rs`): one client over 127.0.0.1 walks 1.5 m and matches the server's digest and the journal replay | Tests only. Loopback only. No test over a real network, with loss or with delay. |
+| In-process transport | `join_local` links a client app to a server app over a channel pair. The netcode handshake and encryption still run. | The convergence test uses it for both clients | Tests only |
+
 ## Gaps
 
 | Gap | Detail |
@@ -125,7 +142,7 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Weather is cosmetic outside resident choices | No rain on terrain, no effect on the tide or on player movement. |
 | No interiors or general pathfinding | Buildings are solid boxes. Residents route around them corner to corner and stand outside the walls. Characters do not collide with each other. |
 | Raw materials are not guaranteed near a settlement | Seed 8 has reeds, clay and ore within 40 m of its centre (`generated_residents_commute_shelter_and_replay_at_60_hz`). The client route test gathers all three in seed 42. Other seeds are unknown. |
-| No networking | One process. `lightyear` and `bevy_replicon` from `SPEC.md` are not dependencies. |
+| Multiplayer is not playable | `elnath_net` has a server and a client library and no binary. `elnath_client` does not link it. No prediction, interpolation, accounts, persistence or server restart recovery. Connect tokens are built by the client from the server's own key, which is acceptable for tests only. |
 | No database | Saves are local files. PostgreSQL from `SPEC.md` is not wired. |
 | No audio, no combat | No code. |
 | NPC lines are fixed text | Potter and apprentice lines are string literals. Resident history and daily drive are data only. |

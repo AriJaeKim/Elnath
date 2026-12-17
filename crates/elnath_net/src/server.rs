@@ -1,0 +1,385 @@
+//! The authority. Nothing outside this module steps the zone's `Simulation`.
+use crate::{
+    Key, Ordered, OwnerState, PROTOCOL_ID, Pose, Rejection, Submit, TICK, Who, ZoneStamp, cell,
+    in_interest, protocol,
+};
+use bevy_app::{App, FixedUpdate, Update};
+use bevy_ecs::prelude::*;
+use elnath_core::{PositionMm, WorldBundle};
+use elnath_sim::{RegionIntent, Simulation};
+use lightyear::prelude::server::*;
+use lightyear::prelude::*;
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+
+const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
+
+/// Every applied frame, run-length encoded as `(ticks, one intent per slot)`.
+pub type Frames = Vec<(u32, Vec<RegionIntent>)>;
+
+/// Step a fresh simulation through recorded frames.
+pub fn replay(
+    bundle: &WorldBundle,
+    actors: usize,
+    frames: &Frames,
+) -> Result<Simulation, &'static str> {
+    let mut sim = Simulation::new(bundle, actors)?;
+    for (ticks, inputs) in frames {
+        for _ in 0..*ticks {
+            sim.step(inputs)?;
+        }
+    }
+    Ok(sim)
+}
+
+/// One actor slot. The first peer to take it keeps it across reconnects.
+#[derive(Default)]
+struct Seat {
+    owner: Option<PeerId>,
+    link: Option<Entity>,
+    body: Option<Entity>,
+    hold: Option<Submit>,
+    seq: u32,
+    rejected: Option<Rejection>,
+    sent: Option<OwnerState>,
+    view: Option<[i32; 2]>,
+}
+
+/// On a link the server has looked at: its slot, or none when the zone is full.
+#[derive(Component)]
+struct Seated;
+
+/// The cell a replicated body was last filed under. Server only.
+#[derive(Component)]
+struct InCell([i32; 2]);
+
+#[derive(Resource)]
+pub struct ZoneServer {
+    sim: Simulation,
+    seats: Vec<Seat>,
+    residents: Vec<Entity>,
+    stamp: Entity,
+    stamped: Option<u64>,
+    endpoint: Entity,
+    everyone: RoomId,
+    rooms: HashMap<[i32; 2], RoomId>,
+    frames: Frames,
+    paused: bool,
+    fault: Option<&'static str>,
+}
+
+impl ZoneServer {
+    pub fn sim(&self) -> &Simulation {
+        &self.sim
+    }
+    /// The netcode server entity. In-process links attach to it.
+    pub fn endpoint(&self) -> Entity {
+        self.endpoint
+    }
+    /// The slot a peer holds, connected or not.
+    pub fn slot(&self, peer: PeerId) -> Option<usize> {
+        self.seats.iter().position(|seat| seat.owner == Some(peer))
+    }
+    pub fn connected(&self, slot: usize) -> bool {
+        self.seats.get(slot).is_some_and(|seat| seat.link.is_some())
+    }
+    pub fn frames(&self) -> &Frames {
+        &self.frames
+    }
+    /// Stop or resume stepping. Links, replication and owner state keep flowing.
+    pub fn pause(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+    /// Set when the simulation refused a frame. The zone stops stepping.
+    pub fn fault(&self) -> Option<&'static str> {
+        self.fault
+    }
+    /// The bodies the area-of-interest rule sends to this slot's client.
+    pub fn visible_to(&self, slot: usize) -> BTreeMap<Who, PositionMm> {
+        let Some(from) = self.sim.actor(slot).map(cell) else {
+            return BTreeMap::new();
+        };
+        let actors = self
+            .seats
+            .iter()
+            .enumerate()
+            .filter(|(_, seat)| seat.body.is_some())
+            .filter_map(|(i, _)| Some((Who::Actor(i as u16), self.sim.actor(i)?)));
+        let residents = self
+            .sim
+            .residents()
+            .iter()
+            .enumerate()
+            .map(|(i, resident)| (Who::Resident(i as u16), resident.position()));
+        actors
+            .chain(residents)
+            .filter(|(_, at)| in_interest(from, cell(*at)))
+            .collect()
+    }
+
+    fn room(&mut self, world: &mut World, cell: [i32; 2]) -> RoomId {
+        *self
+            .rooms
+            .entry(cell)
+            .or_insert_with(|| world.resource_mut::<RoomAllocator>().allocate())
+    }
+
+    fn spawn(&mut self, world: &mut World, who: Who, at: PositionMm) -> Entity {
+        let room = self.room(world, cell(at));
+        world
+            .spawn((
+                who,
+                Pose(at),
+                InCell(cell(at)),
+                Rooms::single(room),
+                Replicate::to_clients(NetworkTarget::All),
+            ))
+            .id()
+    }
+
+    /// Write a body's pose, and refile it when it crosses a cell boundary.
+    fn place(&mut self, world: &mut World, body: Entity, at: PositionMm) {
+        if let Some(mut pose) = world.get_mut::<Pose>(body)
+            && pose.0 != at
+        {
+            pose.0 = at;
+        }
+        let now = cell(at);
+        if world.get::<InCell>(body).is_none_or(|was| was.0 != now) {
+            let room = self.room(world, now);
+            world
+                .entity_mut(body)
+                .insert((InCell(now), Rooms::single(room)));
+        }
+    }
+
+    /// Subscribe a link to the cells around its body.
+    fn watch(&mut self, world: &mut World, link: Entity, from: [i32; 2]) {
+        let reach = crate::AOI_RADIUS_CELLS;
+        let mut rooms = Rooms::single(self.everyone);
+        for x in -reach..=reach {
+            for z in -reach..=reach {
+                rooms.add_room(self.room(world, [from[0] + x, from[1] + z]));
+            }
+        }
+        world.entity_mut(link).insert(rooms);
+    }
+
+    /// Give a newly connected link its owner's slot, or the first free one.
+    fn admit(&mut self, world: &mut World, link: Entity, peer: PeerId) {
+        world.entity_mut(link).insert(Seated);
+        let Some(slot) = self
+            .slot(peer)
+            .or_else(|| self.seats.iter().position(|seat| seat.owner.is_none()))
+        else {
+            return;
+        };
+        let Some(at) = self.sim.actor(slot) else {
+            return;
+        };
+        if self.seats[slot].body.is_none() {
+            self.seats[slot].body = Some(self.spawn(world, Who::Actor(slot as u16), at));
+        }
+        world.entity_mut(link).insert(ReplicationSender);
+        self.watch(world, link, cell(at));
+        let seat = &mut self.seats[slot];
+        *seat = Seat {
+            owner: Some(peer),
+            link: Some(link),
+            body: seat.body,
+            view: Some(cell(at)),
+            ..Default::default()
+        };
+    }
+
+    /// One 60 Hz frame from the held intents. A slot whose intent the
+    /// simulation would refuse idles instead and loses the hold.
+    fn step(&mut self) {
+        let tick = self.sim.tick() + 1;
+        let sim = &self.sim;
+        let inputs: Vec<RegionIntent> = self
+            .seats
+            .iter_mut()
+            .enumerate()
+            .map(|(slot, seat)| {
+                let Some(mut hold) = seat.hold.take() else {
+                    return IDLE;
+                };
+                if let Err(reason) = sim.check(slot, hold.intent) {
+                    seat.rejected = Some(Rejection {
+                        seq: hold.seq,
+                        tick,
+                        reason: reason.to_string(),
+                    });
+                    return IDLE;
+                }
+                hold.ticks -= 1;
+                seat.hold = (hold.ticks > 0).then_some(hold);
+                hold.intent
+            })
+            .collect();
+        if let Err(fault) = self.sim.step(&inputs) {
+            self.fault = Some(fault);
+            return;
+        }
+        match self.frames.last_mut() {
+            Some((ticks, last)) if *last == inputs && *ticks < u32::MAX => *ticks += 1,
+            _ => self.frames.push((1, inputs)),
+        }
+    }
+
+    /// Copy the simulation into the replicated world and the owner channel.
+    fn publish(&mut self, world: &mut World) {
+        let tick = self.sim.tick();
+        if self.stamped != Some(tick) {
+            match self.sim.digest() {
+                Ok(digest) => {
+                    world
+                        .entity_mut(self.stamp)
+                        .insert(ZoneStamp { tick, digest });
+                    self.stamped = Some(tick);
+                }
+                Err(_) => self.fault = Some("Simulation state would not encode"),
+            }
+        }
+        for i in 0..self.residents.len() {
+            let at = self.sim.residents()[i].position();
+            self.place(world, self.residents[i], at);
+        }
+        for slot in 0..self.seats.len() {
+            let Some(at) = self.sim.actor(slot) else {
+                continue;
+            };
+            if let Some(body) = self.seats[slot].body {
+                self.place(world, body, at);
+            }
+            let Some(link) = self.seats[slot].link else {
+                continue;
+            };
+            if self.seats[slot].view != Some(cell(at)) {
+                self.watch(world, link, cell(at));
+                self.seats[slot].view = Some(cell(at));
+            }
+            let seat = &mut self.seats[slot];
+            let state = OwnerState {
+                slot: slot as u16,
+                seq: seat.seq,
+                remaining: seat.hold.map_or(0, |hold| hold.ticks),
+                inventory: self.sim.inventory(slot).cloned().unwrap_or_default(),
+                task: self.sim.task(slot),
+                rejected: seat.rejected.clone(),
+            };
+            if seat.sent.as_ref() != Some(&state)
+                && let Some(mut sender) = world.get_mut::<MessageSender<OwnerState>>(link)
+            {
+                sender.send::<Ordered>(state.clone());
+                seat.sent = Some(state);
+            }
+        }
+    }
+}
+
+/// Every frame: free the seats of dead links, seat new ones and take the
+/// latest submission from each. Lightyear clears unread messages each frame.
+fn links(world: &mut World) {
+    world.resource_scope(|world, mut zone: Mut<ZoneServer>| {
+        for seat in &mut zone.seats {
+            if seat
+                .link
+                .is_some_and(|link| world.get::<Connected>(link).is_none())
+            {
+                (seat.link, seat.hold, seat.sent, seat.view) = (None, None, None, None);
+            }
+        }
+        let mut joining = world
+            .query_filtered::<(Entity, &RemoteId), (With<ClientOf>, With<Connected>, Without<Seated>)>();
+        let joining: Vec<(Entity, PeerId)> = joining
+            .iter(world)
+            .map(|(link, remote)| (link, remote.0))
+            .collect();
+        for (link, peer) in joining {
+            zone.admit(world, link, peer);
+        }
+        for seat in &mut zone.seats {
+            let Some(mut inbox) = seat
+                .link
+                .and_then(|link| world.get_mut::<MessageReceiver<Submit>>(link))
+            else {
+                continue;
+            };
+            for mut submit in inbox.receive() {
+                submit.ticks = submit.ticks.min(crate::MAX_HOLD_TICKS);
+                seat.seq = submit.seq;
+                seat.hold = (submit.ticks > 0).then_some(submit);
+            }
+        }
+    });
+}
+
+fn tick(world: &mut World) {
+    world.resource_scope(|world, mut zone: Mut<ZoneServer>| {
+        if !zone.paused && zone.fault.is_none() {
+            zone.step();
+        }
+        zone.publish(world);
+    });
+}
+
+/// A headless zone server around `sim`, one seat per actor slot. With an
+/// address it listens on UDP. Without one it takes in-process links only.
+/// Add a runner, or call `finish`, `cleanup` and then `update` by hand.
+pub fn server(sim: Simulation, key: Key, listen: Option<SocketAddr>) -> App {
+    let mut app = App::new();
+    app.add_plugins(bevy_state::app::StatesPlugin)
+        .add_plugins(ServerPlugins {
+            tick_duration: TICK,
+        })
+        .add_plugins(RoomPlugin);
+    protocol(&mut app);
+    let world = app.world_mut();
+    let everyone = world.resource_mut::<RoomAllocator>().allocate();
+    let mut config = NetcodeConfig::default()
+        .with_protocol_id(PROTOCOL_ID)
+        .with_key(key);
+    config.server_addr_check = listen.is_some();
+    let endpoint = world.spawn(NetcodeServer::new(config)).id();
+    if let Some(addr) = listen {
+        world
+            .entity_mut(endpoint)
+            .insert((ServerUdpIo, LocalAddr(addr)));
+    }
+    world.trigger(Start { entity: endpoint });
+    let stamp = world
+        .spawn((
+            Rooms::single(everyone),
+            Replicate::to_clients(NetworkTarget::All),
+        ))
+        .id();
+    let seats = (0..)
+        .map_while(|slot| sim.actor(slot))
+        .map(|_| Seat::default())
+        .collect();
+    let mut zone = ZoneServer {
+        sim,
+        seats,
+        residents: Vec::new(),
+        stamp,
+        stamped: None,
+        endpoint,
+        everyone,
+        rooms: HashMap::new(),
+        frames: Frames::new(),
+        paused: false,
+        fault: None,
+    };
+    for i in 0..zone.sim.residents().len() {
+        let at = zone.sim.residents()[i].position();
+        let body = zone.spawn(world, Who::Resident(i as u16), at);
+        zone.residents.push(body);
+    }
+    zone.publish(world);
+    app.insert_resource(zone)
+        .add_systems(Update, links)
+        .add_systems(FixedUpdate, tick);
+    app
+}

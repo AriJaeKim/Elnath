@@ -63,6 +63,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 ### M2 — Authoritative Multiplayer & Durable World
 - [ ] **One-Zone Multiplayer (`Lightyear 0.31.0` + `bevy_replicon 0.45.11`)**
   - Movement prediction, remote interpolation, AOI cells, and reconnect convergence on authoritative inventory and bridge state.
+  - Landed, tests only (`crates/elnath_net`): headless 60 Hz zone server, two clients, AOI cells, owner-only inventory, reconnect to the same seat, digest and journal-replay convergence, loopback UDP.
+  - Open: a server binary, the desktop client as a network client, prediction and interpolation, issued connect tokens, bridge state, tick-time and bandwidth measurement.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
   - Single-transaction commits for crate, bridge, receipt, and NPC memories; study `Formance Ledger` posting/reversal patterns for economy invariants.
 

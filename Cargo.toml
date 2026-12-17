@@ -4,6 +4,7 @@ members = [
     "crates/elnath_core",
     "crates/elnath_sim",
     "crates/elnath_worldgen",
+    "crates/elnath_net",
     "crates/elnath_client",
 ]
 default-members = ["crates/elnath_core", "crates/elnath_sim", "crates/elnath_worldgen"]
