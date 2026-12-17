@@ -42,6 +42,7 @@ fn capture(
     mut commands: Commands,
     capture: Res<Capture>,
     avatars: AvatarStatus,
+    journal: Res<crate::RegionJournal>,
     mut frames: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -59,13 +60,20 @@ fn capture(
         players,
         clips,
     } = avatars;
-    if !waiting.is_empty() {
+    // Let the first commuters reach the plaza before framing the HUD.
+    if !waiting.is_empty() || journal.sim.tick() < 3 * u64::from(elnath_core::TICKS_PER_SECOND) {
         return;
     }
     *frames += 1;
     // Pipelines compile synchronously in smoke mode. Allow extraction, shadows
     // and the text atlas to reach the rendered frame before requesting readback.
     if *frames == 12 {
+        info!(
+            "Live region tick {} at {} Hz, {:?}",
+            journal.sim.tick(),
+            elnath_core::TICKS_PER_SECOND,
+            journal.sim.clock()
+        );
         let ready = models.iter().filter(|(init, gaze)| *init && *gaze).count();
         let playing = players
             .iter()

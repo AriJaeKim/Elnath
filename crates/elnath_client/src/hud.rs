@@ -1,6 +1,10 @@
-use super::{Player, REGION, Resident};
+use super::{
+    REGION, RegionJournal,
+    live::{REACH_SQ_MM, interaction},
+};
 use bevy::prelude::*;
 use elnath_core::{Background, Memory, Motivation};
+use elnath_sim::{DAY_SECONDS, RegionIntent, WorldClock};
 
 #[derive(Component)]
 pub enum Field {
@@ -9,6 +13,8 @@ pub enum Field {
     Profile,
     Name,
     Story,
+    Bond,
+    Prompt,
 }
 
 const LIME: Color = Color::srgb_u8(215, 255, 57);
@@ -82,7 +88,7 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             Val::Auto,
         ))
         .with_children(|p| {
-            p.spawn((line("", 15., Color::WHITE, 68, 9), Field::Clock));
+            p.spawn((line("", 12., Color::WHITE, 63, 11), Field::Clock));
         });
     commands
         .spawn(plate(
@@ -95,9 +101,11 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         ))
         .with_children(|p| {
             p.spawn(line("NEARBY", 17., INK, 52, 5));
+            p.spawn((line("", 14., LIME, 217, 12), Field::Prompt));
             p.spawn((line("", 18., LIME, 19, 35), Field::Name));
-            p.spawn((line("", 14., AQUA, 19, 76), Field::Profile));
-            p.spawn((line("", 14., Color::WHITE, 19, 100), Field::Story));
+            p.spawn((line("", 14., AQUA, 19, 74), Field::Profile));
+            p.spawn((line("", 13., LIME, 19, 94), Field::Bond));
+            p.spawn((line("", 13., Color::WHITE, 19, 116), Field::Story));
         });
     commands
         .spawn(plate(
@@ -109,9 +117,22 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             px(20),
         ))
         .with_children(|p| {
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(12),
+                    top: px(-28),
+                    padding: UiRect::axes(px(12), px(3)),
+                    ..default()
+                },
+                BackgroundColor(INK),
+                Text::new("SPACE  Jump     E  Greet / help"),
+                TextFont::from_font_size(15.),
+                TextColor(AQUA),
+            ));
             for (key, action, x, label) in [
                 ("WASD", "WALK", 39, 99),
-                ("Q/E", "ORBIT", 172, 221),
+                ("< >", "ORBIT", 175, 221),
                 ("UP/DOWN", "ZOOM", 310, 393),
             ] {
                 p.spawn(line(key, 15., INK, x, 13));
@@ -120,53 +141,58 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         });
 }
 
-// Read the same pure world clock as the simulation. The region preview
-// starts at midday and has no journal, so elapsed time is display-only.
-fn clock_label(elapsed: std::time::Duration) -> String {
-    use elnath_sim::{DAY_SECONDS, WorldClock};
-    let seconds = DAY_SECONDS / 2 + elapsed.as_secs();
-    let clock = WorldClock::at(
-        REGION.seed,
-        seconds * u64::from(elnath_core::TICKS_PER_SECOND),
-    );
+fn clock_label(clock: WorldClock) -> String {
     let minutes = u64::from(clock.second_of_day) * 1440 / DAY_SECONDS;
     format!(
-        "{:02}:{:02} / {:?}",
+        "{:02}:{:02}  {:?} / {:?}",
         minutes / 60,
         minutes % 60,
+        clock.time,
         clock.weather
     )
 }
 
-pub fn refresh(
-    time: Res<Time>,
-    player: Single<&Transform, With<Player>>,
-    residents: Query<(&Name, &Resident, &Transform)>,
-    mut fields: Query<(&Field, &mut Text)>,
-) {
-    let pos = player.translation;
-    let nearest = residents
-        .iter()
-        .map(|(name, resident, t)| (name, &resident.npc, t.translation.distance(pos)))
-        .min_by(|a, b| a.2.total_cmp(&b.2))
-        .filter(|v| v.2 <= 8.);
+pub fn refresh(journal: Res<RegionJournal>, mut fields: Query<(&Field, &mut Text)>) {
+    let pos = Vec3::from_array(journal.sim.actor(0).unwrap().metres());
+    let nearest = journal.nearest();
     for (field, mut text) in &mut fields {
         let value = match (field, nearest) {
-            (Field::Clock, _) => clock_label(time.elapsed()),
-            (Field::Profile, Some((_, npc, _))) => {
-                format!("{:?}  /  {:?}", npc.personality, npc.secondary_trait)
+            (Field::Clock, _) => clock_label(journal.sim.clock()),
+            (Field::Prompt, Some((resident, d))) if d <= REACH_SQ_MM => match interaction(resident)
+            {
+                RegionIntent::Greet(_) => "[E] Greet",
+                _ => "[E] Help",
             }
-            (Field::Profile, None) => String::new(),
+            .into(),
+            (Field::Prompt, _) => String::new(),
+            (Field::Bond, Some((resident, _))) => {
+                let bond = resident.routine.people.get(&0).cloned().unwrap_or_default();
+                format!(
+                    "Bond  Greetings {} / Favours {}",
+                    bond.greetings, bond.favours
+                )
+            }
+            (Field::Profile, Some((resident, _))) => {
+                let npc = &resident.profile;
+                format!(
+                    "{:?}  /  {:?}  /  {:?}",
+                    resident.routine.goal, npc.personality, npc.secondary_trait
+                )
+            }
+            (Field::Profile | Field::Bond, None) => String::new(),
             (Field::Position, _) => format!("X {:.1}  Y {:.1}  Z {:.1} m", pos.x, pos.y, pos.z),
-            (Field::Name, Some((name, npc, distance))) => {
+            (Field::Name, Some((resident, d))) => {
+                let npc = &resident.profile;
+                let distance = (d as f32).sqrt() / 1000.;
                 let job = match npc.background {
                     Background::HillFarmer => "Farmer",
                     Background::TravellingSmith => "Smith",
                     Background::RiverPotter => "Potter",
                 };
-                format!("{name} / {job} / {distance:.1}m")
+                format!("{} / {job} / {distance:.1}m", npc.name)
             }
-            (Field::Story, Some((_, npc, _))) => {
+            (Field::Story, Some((resident, _))) => {
+                let npc = &resident.profile;
                 let goal = match npc.motivation {
                     Motivation::FeedNeighbours => "Feed the neighbours",
                     Motivation::TeachAnApprentice => "Teach an apprentice",
@@ -194,16 +220,13 @@ pub fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn clock_uses_region_weather_and_wraps_at_midnight() {
-        let midnight = elnath_sim::DAY_SECONDS / 2;
-        let tick = elnath_sim::DAY_SECONDS * u64::from(elnath_core::TICKS_PER_SECOND);
-        let weather = elnath_sim::WorldClock::at(REGION.seed, tick).weather;
+        let clock = WorldClock::at_second(REGION.seed, DAY_SECONDS);
         assert_eq!(
-            clock_label(Duration::from_secs(midnight)),
-            format!("00:00 / {weather:?}")
+            clock_label(clock),
+            format!("00:00  Dawn / {:?}", clock.weather)
         );
     }
 }

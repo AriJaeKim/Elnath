@@ -1,6 +1,6 @@
 import bevy_pbr::render::{
     forward_io::VertexOutput,
-    mesh_view_bindings::{view, lights, globals},
+    mesh_view_bindings::{view, lights, globals, fog},
     shadows::fetch_directional_shadow,
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
 };
@@ -19,8 +19,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xyz;
     let eye = view.world_position - p;
     let v = normalize(eye);
+    // Neutral at clear midday. Keep shadow detail in the blue hour.
+    let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
     if paint.surface == SKY {
-        return vec4<f32>(sky(-v), 1.0);
+        return vec4<f32>(sky(-v) * tint, 1.0);
     }
     var vertex = vec4<f32>(1.0);
     @if(VERTEX_COLORS)
@@ -41,5 +43,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else {
         color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv);
     }
-    return vec4<f32>(haze(color, length(eye)), 1.0);
+    return vec4<f32>(haze(color * mix(vec3<f32>(1.0), tint, 0.85), length(eye)), 1.0);
 }

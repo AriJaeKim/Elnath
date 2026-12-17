@@ -56,11 +56,13 @@ cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 
 The generator writes a JSON bundle to stdout. Pass an unsigned 64-bit seed and optional signed region X and Z coordinates. Both coordinates default to zero. Each region covers 128 metres per side. Its 65 by 65 samples include shared borders. The BLAKE3 digest covers the compact JSON encoding of the typed `region` field, including generator and schema versions.
 
-The desktop preview generates seed 42 at (0, 0). Walk with WASD, orbit with Q/E and zoom with the up/down arrows. Walk within eight metres of a resident to see their generated name, traits, motivation, daily goal and latest memory.
+The desktop client runs seed 42 at (0, 0) at 60 simulation ticks per second. Walk with WASD, jump with Space, orbit with the left/right arrows and zoom with up/down. Within eight metres, the nearest resident’s card shows their profile, current goal, greetings and favours. Within two metres, press E to greet them. Press E again to help.
+
+A day lasts four minutes. The sky, sunlight and fog follow the same clock and weather as the residents. Watch for gatherings at the plaza and trips home during storms. Buildings have no interiors. The region session ends on exit and leaves terminal saves untouched.
 
 Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
 
-The smoke command uses a hidden window and needs a graphics device and a desktop session. It writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
+The smoke command uses a hidden window and needs a graphics device and a desktop session. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes.
 
 | Package | Responsibilities and exact direct pins |
 |---|---|

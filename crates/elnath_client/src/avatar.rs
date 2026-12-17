@@ -107,6 +107,7 @@ impl Wardrobe {
 pub fn resident_colors(
     parents: Query<&ChildOf>,
     residents: Query<&crate::Resident>,
+    journal: Res<crate::RegionJournal>,
     mut parts: Query<
         (
             Entity,
@@ -133,7 +134,9 @@ pub fn resident_colors(
         let Some(mut material) = materials.get(&handle.0).cloned() else {
             continue;
         };
-        let [_, r, g, b] = palette[usize::from(resident.npc.home.slot) % 4].to_be_bytes();
+        let [_, r, g, b] = palette
+            [usize::from(journal.sim.residents()[resident.slot].profile.home.slot) % 4]
+            .to_be_bytes();
         material.base_color = Color::srgb_u8(r, g, b);
         let color = material.base_color.to_linear();
         material.shade.color =

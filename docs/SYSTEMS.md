@@ -17,11 +17,11 @@ Dependency direction, from the crate manifests:
 ```text
 elnath_client → elnath_worldgen → elnath_core
 elnath_client → elnath_core
-elnath_client → elnath_sim (WorldClock only)
+elnath_client → elnath_sim (Simulation, RegionIntent, WorldClock)
 elnath_sim    → elnath_core
 ```
 
-`elnath_sim` and `elnath_worldgen` do not depend on each other. The preview calls `WorldClock::at` with the region seed and a presentation tick starting at noon. It does not step `Simulation` or write a journal.
+`elnath_sim` and `elnath_worldgen` do not depend on each other. The desktop client passes the generated bundle to `Simulation::new` before moving the buildings into scenery. The simulation owns movement, relationships, weather and time.
 
 `Cargo.toml` `default-members` are the three headless crates. A bare `cargo build` or `cargo test` skips `elnath_client`.
 
@@ -32,30 +32,31 @@ elnath_sim    → elnath_core
 | Boundary | Rule in the code | Where |
 |---|---|---|
 | Commands | All flooded-road state changes go through `Game::submit` with a `Command` from `elnath_core`. `Game::apply` is private. | `crates/elnath_sim/src/lib.rs` |
-| Time | State advances only when `Game::advance` runs the `FixedUpdate` schedule (`step`), or when `Simulation::step` is called. One call is one 30 Hz tick. No wall clock is read. | `lib.rs`, `simulation.rs` |
+| Time | State advances only when `Game::advance` runs the `FixedUpdate` schedule (`step`), or when `Simulation::step` is called. The flooded road uses 30 Hz. Each region step advances one 60 Hz tick. No wall clock is read. | `lib.rs`, `simulation.rs` |
 | World clock | `WorldClock::at(seed, tick)` is a pure function. Day, time of day and weather are never advanced incrementally, so two front ends at the same tick and seed agree. The flooded road uses seed 42. A region uses `region.id.seed`. | `clock.rs`, `Valley::clock`, `Simulation::clock` |
 | Resident decisions | `Routine::decide` is the only place a goal is chosen. It runs once per simulation second and reads needs, supplies, traits, memories, bonds and the clock. Both `Game` (the potter) and `Simulation` (every resident) call it. | `routine.rs` |
 | Resident identity | `Simulation` copies each `elnath_core::Resident` from the bundle and never edits it. `Simulation::restore` rejects a checkpoint whose profile, home or workplace differs from the bundle. | `simulation.rs` |
 | ECS state | `Game` wraps a `bevy_app::App`. Resources `Map`, `Valley` and `Travel` hold flooded-road state. `Simulation` is a plain struct with no ECS world. | `lib.rs`, `simulation.rs` |
 | Saves | `Journal` is the only type that touches the flooded-road save file. It appends one row per command, replays on open and compares a digest per row. Limits: 2048 commands, 512 KiB, one process per file. The clock and the potter's routine are derived on replay and are not in the file. | `journal.rs` |
-| Region checkpoints | `Simulation::save` returns bytes; the caller stores them. `Simulation::restore` checks the digest, schema 2, the region hash, the clock against `WorldClock::at`, and every bond and memory against the population. It is not behind `Journal`. | `simulation.rs` |
+| Region checkpoints | `Simulation::save` returns bytes; the caller stores them. `Simulation::restore` checks the digest, schema 3, the region hash, the clock against `WorldClock::at`, and every bond and memory against the population. It is not behind `Journal`. | `simulation.rs` |
 | Content | `content/valley.json` is compiled into the sim and validated by `ValleyMap::parse` at `Game::new`. | `lib.rs`, `crates/elnath_core/src/lib.rs` |
 | Generation | `generate(RegionId)` is the only entry that builds a bundle. Output is a `WorldBundle` carrying its own digest. Same ID gives the same bundle. | `crates/elnath_worldgen/src/lib.rs` |
-| Client | The client calls `generate` once at startup and only reads the result. Resident motion in the client (`visit`) is presentation and is not the simulation. | `crates/elnath_client/src/main.rs` |
+| Client | Bevy accumulates time at 60 Hz. `sample` buffers jump and interaction edges. `advance` submits one intent through `RegionJournal` per fixed tick and snapshots capsule positions. `interpolate` uses the remaining fraction before `follow` moves the camera. Facing follows horizontal displacement. | `crates/elnath_client/src/main.rs`, `live.rs` |
+| Region session | The in-memory journal stores the first tick of each run of identical inputs. The replay test compares digests from the same bundle. No region file or terminal save conversion. Building clearance filters player input only. Residents follow straight routes through lot geometry. | `crates/elnath_client/src/live.rs` |
 | Terminal | `elnath` reads stdin and writes stdout. It holds no rules beyond confirmation prompts and fixed NPC lines. | `crates/elnath_sim/src/main.rs` |
 
 ### Living simulation constants
 
 | Constant | Value | Where |
 |---|---|---|
-| Day length | 240 s, 7200 ticks | `DAY_SECONDS` |
+| Day length | 240 s, 14400 region ticks | `DAY_SECONDS` |
 | Weather period | 30 s, severity moves at most one step | `WEATHER_PERIOD_SECONDS` |
 | Need cap | 12 per goal | `NEED_CAP` |
 | Activity length | 5 s at the destination | `ACTIVITY_SECONDS` |
 | Friendship | 10 s together at the plaza | `FRIEND_SECONDS` |
 | Bonds per resident | 16 | `MAX_BONDS` |
 | Memories per resident | newest 32 | `MAX_EPISODES` |
-| Checkpoint schema | 2 | `CHECKPOINT_SCHEMA` |
+| Checkpoint schema | 3 | `CHECKPOINT_SCHEMA` |
 
 Reference decision: the scoring is a hand-written utility table over five goals. This follows the NPC row of the `OSS_LANDSCAPE.md` adoption matrix (individual state, sparse relationships, event memories, utility decisions). GOAP, behaviour trees and model-driven decisions stay deferred. No dependency was added. Neighborly was not read for this change.
 
@@ -90,7 +91,9 @@ Named in `SPEC.md`, not in any manifest: `lightyear`, `bevy_replicon`, PostgreSQ
 
 ## Preview art
 
-`paint::register` decodes the [original MIT sheets](../assets/textures/README.md) once. World-space projection keeps the scale constant across lots. The water normal and foam channels are linear. Crossed foliage cards use the same alpha cutoff for color and shadow depth. `hud::refresh` reads proximity and profiles from the preview and weather from the shared clock. Weather has no effect on scene lighting yet.
+`paint::register` decodes the [original MIT sheets](../assets/textures/README.md) once. World-space projection keeps the scale constant across lots. The water normal and foam channels are linear. Crossed foliage cards use the same alpha cutoff for color and shadow depth. `hud::refresh` reads the simulation clock and the closest resident within 8 m. E greets a new contact or helps a known one within 2 m. The bond shows the resident’s recorded greetings and favours for actor 0. `scenery::lighting` updates the directional light, ambient light and fog on phase or weather changes. The painted sky and terrain read the same fog uniform in `forward.wesl`.
+
+The simulation and client row in the OSS adoption matrix favours one authority. Stage 5A reuses Bevy fixed schedules, the existing Rapier controller and the VRM hierarchy. No new dependency. `fixed_ticks_buffer_jump_interpolate_every_root_and_replay` checks motion and replay. `plaza_visitor_is_greeted_then_helped_once_per_press` checks interaction. `phase_and_weather_change_sky_and_sunlight` covers all 20 lighting combinations.
 
 Retain the existing VRM pipeline. [bevy_human 0.5.0](https://docs.rs/bevy_human/0.5.0/bevy_human/) targets Bevy 0.20, but its default IPS feature links MPL-2.0. Disabling it still leaves external packs and a separate animation library for rigged recipes. No packs were imported or compiled.
 
