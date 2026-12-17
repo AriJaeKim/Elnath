@@ -8,6 +8,8 @@ const DAY_TICKS: u64 = DAY_SECONDS * SECOND;
 const REPLAY_TICKS: u64 = 60 * SECOND;
 /// The longest storm walk home in this settlement takes about a second.
 const SHELTER_GRACE_SECONDS: u32 = 15;
+/// A checkpoint is saved and restored this often during a run.
+const CHECKPOINT_SECONDS: u64 = 10;
 /// Nine lots with a plaza. The first day opens fair and storms from dusk into the night.
 const ID: RegionId = RegionId {
     seed: 8,
@@ -43,6 +45,12 @@ fn run(bundle: &WorldBundle, ticks: u64) -> Run {
         }
         if !sim.tick().is_multiple_of(SECOND) {
             continue;
+        }
+        // Every checkpoint taken on generated slopes restores to the same state.
+        if sim.tick().is_multiple_of(CHECKPOINT_SECONDS * SECOND) {
+            let restored = Simulation::restore(bundle, &sim.save().unwrap());
+            let restored = restored.unwrap_or_else(|e| panic!("tick {}: {e}", sim.tick()));
+            assert_eq!(restored.digest().unwrap(), sim.digest().unwrap());
         }
         let clock = sim.clock();
         storm_seconds = if clock.weather == Weather::Storm {

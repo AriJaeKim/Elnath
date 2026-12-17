@@ -196,9 +196,16 @@ impl Simulation {
             .plaza
             .as_ref()
             .map_or(settlement.centre, |paving| paving.centre);
+        // Steering and whereabouts add offsets to the plaza and to lot bases.
+        if !terrain.contains(plaza) {
+            return Err("Plaza outside terrain");
+        }
         let spawn = terrain.spawn(settlement.centre)?;
         let mut lots = HashMap::<LotId, PositionMm>::new();
         for building in &settlement.buildings {
+            if !terrain.contains(building.base) {
+                return Err("Lot outside terrain");
+            }
             if lots.insert(building.id, building.base).is_some() {
                 return Err("Duplicate lot");
             }
@@ -416,9 +423,10 @@ impl Simulation {
 mod tests {
     use super::*;
     use crate::{
-        Background, Bond, Building, BuildingKind, Memory, Motivation, Npc, Personality, Region,
-        RegionId, Settlement,
+        Background, Bond, Building, BuildingKind, Memory, Motivation, Npc, Paving, Personality,
+        Region, RegionId, Settlement,
     };
+    use serde_json::{Value, json};
 
     fn bundle() -> WorldBundle {
         let id = RegionId {
@@ -511,6 +519,81 @@ mod tests {
                 }),
                 invalid
             );
+        }
+    }
+
+    /// Edit a fresh checkpoint as JSON, reseal its digest and restore it.
+    fn resealed(bundle: &WorldBundle, edit: impl FnOnce(&mut Value)) -> Result<(), &'static str> {
+        let sim = Simulation::new(bundle, 1)?;
+        let mut state = serde_json::to_value(&sim.state).unwrap();
+        edit(&mut state);
+        let state: State = serde_json::from_value(state).unwrap();
+        let bytes = serde_json::to_vec(&(digest(&state).unwrap(), &state)).unwrap();
+        Simulation::restore(bundle, &bytes).map(|_| ())
+    }
+
+    #[test]
+    fn restore_rejects_unsupported_grounded_bodies_and_needs_above_the_cap() {
+        let bundle = bundle();
+        let invalid = Err("Invalid checkpoint population");
+        assert_eq!(resealed(&bundle, |_| {}), Ok(()));
+        let lift = |body: &mut Value, grounded: bool| {
+            let y = body["position"][1].as_i64().unwrap();
+            body["position"][1] = json!(y + 1_000);
+            body["grounded"] = json!(grounded);
+        };
+        // A body one metre up is falling. It cannot claim support there.
+        assert_eq!(
+            resealed(&bundle, |s| lift(&mut s["actors"][0], false)),
+            Ok(())
+        );
+        assert_eq!(
+            resealed(&bundle, |s| lift(&mut s["actors"][0], true)),
+            invalid
+        );
+        assert_eq!(
+            resealed(&bundle, |s| lift(&mut s["residents"][0]["body"], true)),
+            invalid
+        );
+        // A supported body has no vertical speed.
+        assert_eq!(
+            resealed(&bundle, |s| s["actors"][0]["vertical_qmm"] = json!(-11)),
+            invalid
+        );
+        let needs = |value: u16| {
+            resealed(&bundle, |s| {
+                s["residents"][0]["routine"]["needs"][0] = json!(value)
+            })
+        };
+        assert_eq!(needs(12), Ok(()));
+        assert_eq!(needs(13), invalid);
+        assert_eq!(needs(u16::MAX), invalid);
+    }
+
+    #[test]
+    fn plazas_and_lots_outside_the_terrain_are_rejected() {
+        let build = |plaza: Option<[i32; 3]>, base: [i32; 3]| {
+            let mut region = bundle().region;
+            region.settlement.plaza = plaza.map(|centre| Paving {
+                centre: PositionMm(centre),
+                size_xz_mm: [2_000; 2],
+            });
+            region.settlement.buildings[0].base = PositionMm(base);
+            Simulation::new(&WorldBundle::new(region).unwrap(), 0).map(|_| ())
+        };
+        let home = [4_000, 0, 4_000];
+        // The terrain is 8 m wide.
+        assert_eq!(build(Some([8_000, 0, 0]), home), Ok(()));
+        for centre in [
+            [8_001, 0, 4_000],
+            [4_000, 0, -1],
+            [i32::MAX, 0, 4_000],
+            [4_000, 0, i32::MIN],
+        ] {
+            assert_eq!(build(Some(centre), home), Err("Plaza outside terrain"));
+        }
+        for base in [[i32::MAX, 0, 4_000], [4_000, 0, i32::MIN]] {
+            assert_eq!(build(None, base), Err("Lot outside terrain"));
         }
     }
 

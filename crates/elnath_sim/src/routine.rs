@@ -123,6 +123,7 @@ impl Default for Routine {
 impl Routine {
     pub(crate) fn valid(&self, actors: usize, residents: usize, tick: u64, day: u64) -> bool {
         self.active_seconds < ACTIVITY_SECONDS
+            && self.needs.iter().all(|&need| need <= NEED_CAP)
             && self
                 .people
                 .iter()
@@ -233,6 +234,18 @@ impl Routine {
         for need in &mut self.needs {
             *need = (*need + 1).min(NEED_CAP);
         }
+        // Whoever held this resident's attention during the second just spent.
+        let attended = self.responding_to;
+        if let Some(actor) = attended {
+            let person = &self.people[&actor];
+            // A familiar helper gets more of this resident's time, even in a storm.
+            // The response ends before the storm check, so it shelters no errand after.
+            if tick.saturating_sub(person.last_seen)
+                >= RESPONSE_TICKS * (1 + u64::from(person.favours.min(2)))
+            {
+                self.responding_to = None;
+            }
+        }
         if storm && self.goal.outdoors() && self.responding_to.is_none() {
             // Abandon the errand without credit and reconsider below.
             self.active_seconds = 0;
@@ -250,7 +263,7 @@ impl Routine {
                         self.supplies -= 1;
                         self.goods_made = self.goods_made.saturating_add(1);
                     }
-                    Socialize if self.responding_to.is_none() => {
+                    Socialize if attended.is_none() => {
                         self.remember(clock, Event::GatheredAtPlaza);
                     }
                     _ => {}
@@ -260,15 +273,8 @@ impl Routine {
             }
         }
 
-        if let Some(actor) = self.responding_to {
-            let person = &self.people[&actor];
-            // A familiar helper gets more of this resident's time, even in a storm.
-            if tick.saturating_sub(person.last_seen)
-                < RESPONSE_TICKS * (1 + u64::from(person.favours.min(2)))
-            {
-                return;
-            }
-            self.responding_to = None;
+        if self.responding_to.is_some() {
+            return;
         }
 
         let mut scores = self.needs.map(i32::from);
@@ -453,6 +459,63 @@ mod tests {
                 event: Event::ShelteredFromStorm
             }]
         );
+    }
+
+    #[test]
+    fn a_response_that_ends_in_a_storm_earns_no_credit_and_sends_the_resident_in() {
+        let farmer = npc(Personality::Patient);
+        let fair = clock(TimeOfDay::Dusk, Weather::Clear);
+        let storm = clock(TimeOfDay::Dusk, Weather::Storm);
+        let mut routine = Routine::default();
+        routine.meet(0, false, 0, &fair);
+        // Standing with the player through the storm for the whole response.
+        for second in 1..RESPONSE_SECONDS {
+            routine.decide(&farmer, None, &storm, second * SECOND, true);
+            assert_eq!(
+                (routine.goal, routine.responding_to),
+                (Goal::Socialize, Some(0))
+            );
+        }
+        assert_eq!(routine.active_seconds, ACTIVITY_SECONDS - 1);
+        // The response ends on this second. The storm rule applies to it at once:
+        // the fifth second outdoors is not credited as a finished visit.
+        routine.decide(&farmer, None, &storm, RESPONSE_TICKS, true);
+        assert_eq!(routine.responding_to, None);
+        assert!(!routine.goal.outdoors(), "{:?}", routine.goal);
+        assert_eq!(routine.completed, [0; 5]);
+        assert_eq!(routine.active_seconds, 0);
+        assert_eq!(
+            routine.episodes.iter().map(|e| e.event).collect::<Vec<_>>(),
+            [Event::MetPlayer(0)]
+        );
+
+        // In fair weather the same second completes the visit, and time spent
+        // with a player is not remembered as a plaza gathering.
+        let mut routine = Routine::default();
+        routine.meet(0, false, 0, &fair);
+        for second in 1..=RESPONSE_SECONDS {
+            routine.decide(&farmer, None, &fair, second * SECOND, true);
+        }
+        assert_eq!(routine.responding_to, None);
+        assert_eq!(routine.completed[Goal::Socialize as usize], 1);
+        assert_eq!(
+            routine.episodes.iter().map(|e| e.event).collect::<Vec<_>>(),
+            [Event::MetPlayer(0)]
+        );
+    }
+
+    #[test]
+    fn needs_above_the_cap_are_invalid() {
+        let mut routine = Routine {
+            needs: [NEED_CAP; 5],
+            ..Routine::default()
+        };
+        assert!(routine.valid(0, 0, 0, 0));
+        routine.needs[Goal::Rest as usize] = NEED_CAP + 1;
+        assert!(!routine.valid(0, 0, 0, 0));
+        // Unchecked, the next decision would overflow this counter.
+        routine.needs[Goal::Rest as usize] = u16::MAX;
+        assert!(!routine.valid(0, 0, 0, 0));
     }
 
     #[test]

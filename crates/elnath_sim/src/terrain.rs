@@ -19,6 +19,9 @@ const TERMINAL_QMM_PER_TICK: i32 = 1_200;
 /// Downward input adds this much speed per millimetre requested. Half a
 /// millimetre per tick squared keeps a dive as strong per second as at 30 Hz.
 const DIVE_QMM_PER_MM: i32 = 2;
+/// A checkpointed body that claims support must rest this close to the surface
+/// below it. The controller snaps to ground within 120 mm.
+const SUPPORT_TOLERANCE_MM: i32 = 150;
 
 /// `limit_mm` is the caller's movement allowance for one of its own ticks.
 pub(crate) fn validate_move(delta: [i16; 3], limit_mm: u32) -> Result<(), &'static str> {
@@ -55,6 +58,46 @@ impl Terrain {
             && inside.contains(&z)
             && (self.bottom_m..=self.top_m).contains(&(y as f32 / 1000.0))
             && body.vertical_qmm.unsigned_abs() <= TERMINAL_QMM_PER_TICK as u32
+            && (!body.grounded || (body.vertical_qmm == 0 && self.supports(body.position)))
+    }
+
+    /// Whether `at` lies on the terrain in X and Z. Check this before doing
+    /// offset arithmetic on a position that came from a bundle.
+    pub fn contains(&self, at: PositionMm) -> bool {
+        let [x, _, z] = at.0;
+        let inside = 0..=self.width_mm;
+        inside.contains(&x) && inside.contains(&z)
+    }
+
+    /// Whether a body at `at` rests on the surface below it. A grounded body
+    /// skips gravity while idle and may jump, so a checkpoint cannot claim
+    /// support in mid-air. Call only with X and Z already inside the walls.
+    fn supports(&self, at: PositionMm) -> bool {
+        // The sweep needs the same clearance from the walls as a spawn.
+        let margin = (1000.0 * (RADIUS_M + 2.0 * SKIN_M)).ceil() as i32;
+        let [x, y, z] = at.0;
+        let [x, z] = [x, z].map(|v| v.clamp(margin, self.width_mm - margin));
+        self.surface_mm(PositionMm([x, y, z]))
+            .is_some_and(|surface| {
+                (i64::from(y) - i64::from(surface)).abs() <= i64::from(SUPPORT_TOLERANCE_MM)
+            })
+    }
+
+    /// Height of a resting capsule centre on the highest surface at `at`.
+    fn surface_mm(&self, at: PositionMm) -> Option<i32> {
+        let [x, _, z] = at.metres();
+        let (_, hit) = self.world.cast_shape(
+            &Pose::from_translation(Vector::new(x, self.top_m, z)),
+            -Vector::Y,
+            &*self.capsule,
+            ShapeCastOptions {
+                max_time_of_impact: self.top_m - self.bottom_m,
+                target_distance: SKIN_M,
+                ..Default::default()
+            },
+            QueryFilter::default(),
+        )?;
+        Some(((self.top_m - hit.time_of_impact) * 1000.0).ceil() as i32)
     }
 
     pub fn new(region: &Region) -> Result<Self, &'static str> {
@@ -120,21 +163,7 @@ impl Terrain {
         if !inside.contains(&x) || !inside.contains(&z) {
             return Err("Spawn outside terrain");
         }
-        let (_, hit) = self
-            .world
-            .cast_shape(
-                &Pose::from_translation(Vector::new(x, self.top_m, z)),
-                -Vector::Y,
-                &*self.capsule,
-                ShapeCastOptions {
-                    max_time_of_impact: self.top_m - self.bottom_m,
-                    target_distance: SKIN_M,
-                    ..Default::default()
-                },
-                QueryFilter::default(),
-            )
-            .ok_or("No walkable surface at spawn")?;
-        let y = ((self.top_m - hit.time_of_impact) * 1000.0).ceil() as i32;
+        let y = self.surface_mm(at).ok_or("No walkable surface at spawn")?;
         Ok(Body {
             position: PositionMm([at.0[0], y, at.0[2]]),
             vertical_qmm: 0,

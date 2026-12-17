@@ -28,9 +28,9 @@ The current checkout at `79984b6` already contains more functionality than parts
 
 Three foundations need particular attention.
 
-1. **60 Hz conversion.** The backlog specifies 60 Hz, while the [current constants](C:/Users/rockw/Documents/GitHub/anime-mmo/crates/elnath_core/src/lib.rs:7), [valley content](C:/Users/rockw/Documents/GitHub/anime-mmo/content/valley.json) and parts of the specification still use 30 Hz.
+1. **60 Hz conversion.** The backlog specifies 60 Hz, while the [current constants](../crates/elnath_core/src/lib.rs), [valley content](../content/valley.json) and parts of the specification still use 30 Hz.
 2. **Unified authority.** The expedition `Game`, regional `Simulation` and desktop preview currently have separate movement paths. Integrate them behind one authoritative command and state interface.
-3. **Continuous persistence.** The [current journal](C:/Users/rockw/Documents/GitHub/anime-mmo/crates/elnath_sim/src/journal.rs:9) permits 2,048 commands. Recording one command every 60 Hz tick would exhaust that limit in approximately 34 seconds. Continuous play needs compact input records, snapshots and bounded replay segments.
+3. **Continuous persistence.** The [current journal](../crates/elnath_sim/src/journal.rs) permits 2,048 commands. Recording one command every 60 Hz tick would exhaust that limit in approximately 34 seconds. Continuous play needs compact input records, snapshots and bounded replay segments.
 
 ### 60 Hz migration checklist
 
@@ -337,7 +337,7 @@ Every resident should be individually addressable and have a reason to act.
 | M3 | S | ☐ Represent injuries, recovery, changing occupations and relocation. |
 | M3 | S | ☐ Preserve individual continuity through region unloading, migration and world revisions. |
 
-The existing [resident routine implementation](C:/Users/rockw/Documents/GitHub/anime-mmo/crates/elnath_sim/src/routine.rs) already provides a useful foundation through five needs, personality, motivation, daily phases and remembered favors.
+The existing [resident routine implementation](../crates/elnath_sim/src/routine.rs) already provides a useful foundation through five needs, personality, motivation, daily phases and remembered favors.
 
 ## 4.2 Decision architecture
 

@@ -1,0 +1,79 @@
+# Reviewed exceptions for the OSV scan of Cargo.lock (.github/workflows/ci.yml, job `osv`).
+#
+# Rules for this file:
+# - One entry per advisory ID. No package-wide or wildcard ignores.
+# - Every entry is a transitive dependency that Elnath cannot upgrade without
+#   an upstream release. A direct dependency is upgraded instead of listed here.
+# - Every entry expires. When CI fails on an expired entry, recheck the upstream
+#   crate, then remove the entry or renew it with a new date and reason.
+#
+# Reviewed 2026-12-17 against https://api.osv.dev for all 626 registry packages
+# in Cargo.lock. These 11 advisories on 3 packages were the only results.
+
+# heapless 0.8.0: unsound APIs, fixed in 0.9.4.
+# Path: elnath_sim -> bevy_rapier3d 0.37.0 -> rapier3d 0.36.1 -> parry3d 0.31.1
+# -> rstar 0.13.1 -> heapless 0.8.0. rstar 0.13.1 requires heapless 0.8, so the
+# fix needs an rstar release and a parry3d/rapier3d update. Elnath does not call
+# heapless itself. Whether rstar reaches the affected APIs was not audited.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0574"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "heapless 0.8.0, FindMutView::pop use after free. Transitive through rapier3d 0.36.1 -> parry3d 0.31.1 -> rstar 0.13.1. Fixed in heapless 0.9.4, which rstar 0.13.1 does not accept."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0575"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "heapless 0.8.0, Spsc::peek memory ordering. Transitive through rapier3d 0.36.1 -> parry3d 0.31.1 -> rstar 0.13.1. Fixed in heapless 0.9.4, which rstar 0.13.1 does not accept."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0576"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "heapless 0.8.0, IndexMap::truncate inconsistent state. Transitive through rapier3d 0.36.1 -> parry3d 0.31.1 -> rstar 0.13.1. Fixed in heapless 0.9.4, which rstar 0.13.1 does not accept."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0577"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "heapless 0.8.0, panicking Drop can cause undefined behaviour. Transitive through rapier3d 0.36.1 -> parry3d 0.31.1 -> rstar 0.13.1. Fixed in heapless 0.9.4, which rstar 0.13.1 does not accept."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0578"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "heapless 0.8.0, SortedLinkedList::zeroize inconsistent state. Transitive through rapier3d 0.36.1 -> parry3d 0.31.1 -> rstar 0.13.1. Fixed in heapless 0.9.4, which rstar 0.13.1 does not accept."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0579"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "heapless 0.8.0, Deque TryFrom when the deque ends up full. Transitive through rapier3d 0.36.1 -> parry3d 0.31.1 -> rstar 0.13.1. Fixed in heapless 0.9.4, which rstar 0.13.1 does not accept."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0580"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "heapless 0.8.0, Treiber stack race condition. Transitive through rapier3d 0.36.1 -> parry3d 0.31.1 -> rstar 0.13.1. Fixed in heapless 0.9.4, which rstar 0.13.1 does not accept."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0581"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "heapless 0.8.0, Deque::make_contiguous broken invariants. Transitive through rapier3d 0.36.1 -> parry3d 0.31.1 -> rstar 0.13.1. Fixed in heapless 0.9.4, which rstar 0.13.1 does not accept."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0582"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "heapless 0.8.0, IndexMap::insert at u16::MAX elements. Transitive through rapier3d 0.36.1 -> parry3d 0.31.1 -> rstar 0.13.1. Fixed in heapless 0.9.4, which rstar 0.13.1 does not accept."
+
+# paste 1.0.15: unmaintained, no known vulnerability and no fixed version.
+# Path: elnath_client -> bevy_vrm1 0.11.1 -> paste. Build-time procedural macro.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "paste 1.0.15 is unmaintained. No vulnerability is reported and no fixed version exists. Build-time proc macro, transitive through bevy_vrm1 0.11.1 in the desktop client only."
+
+# ttf-parser 0.25.1: unmaintained, no known vulnerability and no fixed version.
+# Path: elnath_client -> bevy -> bevy_winit -> winit 0.30.13 -> sctk-adwaita
+# -> ab_glyph -> owned_ttf_parser -> ttf-parser (Wayland window decorations).
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+ignoreUntil = 2027-03-01T00:00:00Z
+reason = "ttf-parser 0.25.1 is unmaintained. No vulnerability is reported and no fixed version exists. Transitive through winit 0.30.13 -> sctk-adwaita -> ab_glyph in the desktop client only."
