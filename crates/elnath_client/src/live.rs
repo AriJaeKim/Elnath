@@ -14,6 +14,7 @@ impl Plugin for RegionPlugin {
             .init_resource::<crate::customizer::Studio>()
             .add_systems(Startup, crate::customizer::spawn)
             .add_systems(Update, crate::customizer::edit.before(hud::refresh))
+            .init_resource::<scenery::RimLight>()
             .init_resource::<Controls>()
             .init_resource::<hud::Feedback>()
             .add_systems(PreUpdate, sample.after(InputSystems))

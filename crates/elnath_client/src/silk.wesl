@@ -9,6 +9,8 @@ struct Silk {
     color: vec4<f32>,
     shade: vec4<f32>,
     highlight: vec4<f32>,
+    rim_fill: vec3<f32>,
+    rim_key: vec3<f32>,
     torso: vec4<f32>,
     limbs: vec2<f32>,
     kind: u32,
@@ -78,9 +80,10 @@ fn vertex(input: Vertex) -> Surface {
     let n = normalize((pose * vec4<f32>(v.normal, 0.0)).xyz);
     var clip = position_world_to_clip(p);
     if silk.kind == HULL {
-        // A finer line near the camera. Cap world extrusion on distant props.
-        let pixels = mix(1.2, 1.85, smoothstep(0.6, 5.0, clip.w));
-        let width = min(2.0 * pixels * clip.w / (view.viewport.w * view.clip_from_view[1].y), 0.014);
+        // Taper to a single pixel at plaza distance. Limit the world-space
+        // shell so distant fingers and hair tips cannot grow into blobs.
+        let pixels = mix(1.55, 1.05, smoothstep(0.65, 9.0, clip.w));
+        let width = min(2.0 * pixels * clip.w / (view.viewport.w * view.clip_from_view[1].y), 0.022);
         clip = position_world_to_clip(p + n * width);
     }
     return Surface(clip, p, n, v.uv, normalize(pose[0].xyz), normalize(pose[1].xyz));
@@ -96,9 +99,13 @@ fn face_light(uv: vec2<f32>, light: vec3<f32>) -> f32 {
     // penumbra under the painted fringe, even at grazing angles.
     let jaw = smoothstep(0.70, 0.94, uv.y);
     let d = field - 0.47 + facing * 0.64 - jaw * 0.085 * saturate(light.y);
-    let edge = max(0.014 + 0.014 * jaw, 0.72 * fwidth(d));
-    return mix(smoothstep(-0.4, 0.4, light.y), smoothstep(-edge, edge, d),
-               smoothstep(0.0, 0.25, horizontal));
+    let edge = max(0.023 + 0.036 * jaw, 0.85 * fwidth(d));
+    let ramp = smoothstep(-edge, edge, d);
+    let bounce = 0.12 + 0.20 * jaw;
+    let cheek = mix(bounce, 1.0, ramp);
+    let fringe = 1.0 - smoothstep(0.42, 0.55, uv.y);
+    return mix(smoothstep(-0.4, 0.4, light.y), cheek, smoothstep(0.0, 0.25, horizontal))
+        * (1.0 - 0.22 * fringe * saturate(light.y));
 }
 
 fn hair_ring(n: vec3<f32>, up: vec3<f32>, half_vector: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
@@ -111,10 +118,12 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, half_vector: vec3<f32>, uv: vec2<f32>)
     let distance_to_ring = abs(t);
     let aa = clamp(fwidth(t) * 0.55, 0.008, 0.08);
     let band = textureSample(sweep, field_sampler, uv).r;
-    let core = 1.0 - smoothstep(0.043-aa, 0.043+aa, distance_to_ring);
-    let halo = 1.0 - smoothstep(0.06, 0.145, distance_to_ring);
-    let shine = 0.76 * core + 0.24 * halo;
-    return silk.highlight.rgb * (0.12 + 0.88 * shine) * band * (0.63 + 0.37 * grain);
+    let core = 1.0 - smoothstep(0.032-aa, 0.032+aa, distance_to_ring);
+    let halo = 1.0 - smoothstep(0.045, 0.12, distance_to_ring);
+    // Keep the painted crest visible when the moving lobe slips off it.
+    let crest = smoothstep(0.10, 0.72, band);
+    let shine = 0.38 * crest + (1.32 * core + 0.19 * halo) * (0.12 + band);
+    return silk.highlight.rgb * shine * (0.73 + 0.27 * grain);
 }
 
 // Aster's smile is baked at (256,421) in the 512px portrait. Replace
@@ -181,18 +190,24 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
         accent = hair_ring(n, in.up, halfway, uv);
     } else if silk.kind == IRIS {
         let glint = local * halfway;
-        let spot = distance(in.uv, vec2<f32>(0.5) + vec2<f32>(glint.x, -glint.y) * 0.39);
+        // Keep the corneal reflection below the upper lash and off the pupil.
+        let center = vec2<f32>(0.50 + 0.26 * glint.x, 0.34 - 0.10 * glint.y);
+        let spot = length((in.uv - center) * vec2<f32>(0.88, 1.12));
         let soft = clamp(fwidth(spot) * 0.5, 0.012, 0.09);
-        let reflection = 1.0 - smoothstep(0.074-soft, 0.074+soft, spot);
+        let reflection = 1.0 - smoothstep(0.087-soft, 0.087+soft, spot);
         let caustic = smoothstep(0.52, 0.81, uv.y) * (1.0 - smoothstep(0.37, 0.45, length(uv-0.5)));
         base *= mix(vec3<f32>(0.65, 0.61, 0.88), vec3<f32>(1.15, 1.29, 1.36), smoothstep(0.26, 0.69, uv.y));
         accent = 4.0 * silk.highlight.rgb * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic;
         key = 1.0;
     }
-    let edge = smoothstep(0.54, 0.93, 1.0 - saturate(dot(n, eye)));
-    let rim = mix(vec3<f32>(0.14, 0.31, 0.79), vec3<f32>(1.28, 0.56, 0.24), key);
-    let strength = select(0.60, 0.18, silk.kind == FACE || silk.kind == IRIS || silk.kind == LASH);
+    let grazing = 1.0 - saturate(dot(n, eye));
+    let aa = min(0.16, 0.5 * fwidth(grazing));
+    let edge = smoothstep(0.57-aa, 0.84+aa, grazing);
+    let rim = mix(silk.rim_fill, silk.rim_key, smoothstep(-0.32, 0.38, dot(n, sun)));
+    let strength = select(0.80, 0.12, silk.kind == FACE || silk.kind == IRIS || silk.kind == LASH);
     let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
-    let color = base * mix(shade, vec3<f32>(1.25, 1.17, 1.13), key) + accent + rim * edge * strength;
-    return vec4<f32>(color * mix(vec3<f32>(1.0), tint, 0.62), 1.0);
+    let color = base * mix(shade, vec3<f32>(1.25, 1.17, 1.13), key);
+    let wash = mix(vec3<f32>(1.0), tint, 0.62);
+    let specular = accent * mix(wash, vec3<f32>(1.0), select(0.0, 0.86, silk.kind == IRIS));
+    return vec4<f32>(color * wash + specular + rim * edge * strength, 1.0);
 }

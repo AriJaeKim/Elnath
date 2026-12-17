@@ -49,6 +49,10 @@ pub struct Silk {
     #[uniform(0)]
     pub highlight: LinearRgba,
     #[uniform(0)]
+    pub rim_fill: Vec3,
+    #[uniform(0)]
+    pub rim_key: Vec3,
+    #[uniform(0)]
     pub torso: Vec4,
     #[uniform(0)]
     pub limbs: Vec2,
@@ -124,11 +128,20 @@ pub(crate) fn dress(
     roots: Query<(), With<Aster>>,
     parts: Query<Part, Added<GltfMaterialName>>,
     fabrics: Fabrics,
+    rim: Res<crate::scenery::RimLight>,
 ) {
     let Fabrics {
         sources,
         mut materials,
     } = fabrics;
+    // Update existing outfits only at phase changes. Streamed rigs inherit
+    // the current pair on creation, even when the clock hasn't changed.
+    if rim.is_changed() {
+        for (_, material) in materials.iter_mut() {
+            material.rim_fill = rim.fill;
+            material.rim_key = rim.key;
+        }
+    }
     for part in &parts {
         let Some(root) = parents
             .iter_ancestors(part.entity)
@@ -154,6 +167,8 @@ pub(crate) fn dress(
         let silk = materials.add(Silk {
             color: source.base_color.to_linear(),
             kind,
+            rim_fill: rim.fill,
+            rim_key: rim.key,
             vowels: Vec4::ZERO,
             expression: Vec4::ZERO,
             paint: source.base_color_texture.clone(),

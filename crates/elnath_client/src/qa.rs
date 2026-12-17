@@ -126,6 +126,18 @@ impl Suite {
     }
 }
 
+// Blink timers are staggered by entity ID. A frozen tick can otherwise hide
+// the irises for every angle in a sweep. Leave speech and gaze intact.
+pub fn hold_eyes_open(
+    mut faces: Query<&mut bevy_vrm1::prelude::ExpressionOverrides, With<crate::silk::Aster>>,
+) {
+    for mut face in &mut faces {
+        if let Some(blink) = face.0.get_mut("blink") {
+            *blink = 0.;
+        }
+    }
+}
+
 type Sun = (With<DirectionalLight>, Without<Chase>, Without<Player>);
 
 pub fn stage_shot(
@@ -156,6 +168,30 @@ pub fn stage_shot(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn qa_opens_bundled_eyes_without_changing_speech_or_external_rigs() {
+        use bevy_vrm1::prelude::ExpressionOverrides;
+        let mut world = World::new();
+        let blinking = || {
+            let mut face = ExpressionOverrides::default();
+            face.0.insert("blink".into(), 1.);
+            face.0.insert("aa".into(), 0.5);
+            face
+        };
+        let traveler = world.spawn((crate::silk::Aster, blinking())).id();
+        let external = world.spawn(blinking()).id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(hold_eyes_open);
+        schedule.run(&mut world);
+        let weights = &world.get::<ExpressionOverrides>(traveler).unwrap().0;
+        assert_eq!(weights["blink"], 0.);
+        assert_eq!(weights["aa"], 0.5);
+        assert_eq!(
+            world.get::<ExpressionOverrides>(external).unwrap().0["blink"],
+            1.
+        );
+    }
 
     #[test]
     fn report_requires_complete_matrix_and_preserves_world_clock() {

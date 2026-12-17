@@ -165,7 +165,11 @@ fn main() -> AppExit {
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::ZERO,
             ))
-            .add_systems(Update, qa::stage_shot.after(follow));
+            .add_systems(Update, qa::stage_shot.after(follow))
+            .add_systems(
+                PostUpdate,
+                qa::hold_eyes_open.before(bevy_vrm1::prelude::VrmSystemSets::Expressions),
+            );
     } else {
         app.add_systems(Startup, hud::spawn);
     }

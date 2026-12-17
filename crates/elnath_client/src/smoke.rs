@@ -308,6 +308,15 @@ fn capture(
             return;
         }
         if let Some(mut suite) = suite {
+            if bundled
+                .iter()
+                .flatten()
+                .any(|weights| weights.0["blink"] != 0.)
+            {
+                error!("QA pose must expose the irises");
+                exit.write(AppExit::error());
+                return;
+            }
             if ready == 0 || playing == 0 {
                 error!("QA needs an initialized, animated VRM");
                 exit.write(AppExit::error());
