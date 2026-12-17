@@ -2,6 +2,7 @@ use super::{Valley, paint::Paint};
 use bevy::{light::NotShadowCaster, prelude::*};
 use bevy_symbios_ground::HeightMapMeshBuilder;
 use elnath_core::{BuildingKind, Region};
+use elnath_sim::{TimeOfDay, Weather, WorldClock};
 use std::f32::consts::FRAC_PI_4;
 
 fn piece(mesh: &Handle<Mesh>, mat: &Handle<Paint>, at: Vec3, size: Vec3) -> impl Bundle {
@@ -286,4 +287,96 @@ fn sky(
         piece(&dome, &materials.add(Paint::SKY), centre, Vec3::ONE),
         NotShadowCaster,
     ));
+}
+
+// Linear RGB. The custom world shader also reads the camera fog colour,
+// so the painted sky and terrain share the VRMs' changing light.
+fn palette(clock: WorldClock) -> (Vec3, Vec3, f32) {
+    let (haze, sun, lux) = match clock.time {
+        TimeOfDay::Dawn => (
+            Vec3::new(0.78, 0.58, 0.74),
+            Vec3::new(1., 0.73, 0.58),
+            11500.,
+        ),
+        TimeOfDay::Morning => (
+            Vec3::new(0.62, 0.78, 0.95),
+            Vec3::new(1., 0.86, 0.72),
+            14000.,
+        ),
+        TimeOfDay::Midday => (Vec3::new(0.54, 0.79, 1.), Vec3::new(1., 0.9, 0.82), 15500.),
+        TimeOfDay::Dusk => (Vec3::new(0.68, 0.32, 0.42), Vec3::new(1., 0.49, 0.3), 8400.),
+        TimeOfDay::Night => (
+            Vec3::new(0.055, 0.085, 0.23),
+            Vec3::new(0.45, 0.58, 1.),
+            3200.,
+        ),
+    };
+    let cloud = match clock.weather {
+        Weather::Clear => 0.,
+        Weather::Breeze => 0.12,
+        Weather::Rain => 0.55,
+        Weather::Storm => 0.85,
+    };
+    let overcast = Vec3::new(0.28, 0.35, 0.49) * haze.max_element();
+    (
+        haze.lerp(overcast, cloud),
+        sun.lerp(Vec3::new(0.62, 0.76, 1.), cloud),
+        lux * (1. - 0.6 * cloud),
+    )
+}
+
+pub fn lighting(
+    journal: Res<crate::RegionJournal>,
+    mut light: Single<&mut DirectionalLight>,
+    mut fog: Single<&mut DistanceFog>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut previous: Local<Option<(TimeOfDay, Weather)>>,
+) {
+    let clock = journal.sim.clock();
+    let phase = (clock.time, clock.weather);
+    if *previous == Some(phase) {
+        return;
+    }
+    *previous = Some(phase);
+    let (haze, sun, lux) = palette(clock);
+    fog.color = Color::linear_rgb(haze.x, haze.y, haze.z);
+    light.color = Color::linear_rgb(sun.x, sun.y, sun.z);
+    light.illuminance = lux;
+    ambient.color = fog.color;
+    ambient.brightness = 820.;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_and_weather_change_sky_and_sunlight() {
+        let mut seen = Vec::new();
+        for time in [
+            TimeOfDay::Dawn,
+            TimeOfDay::Morning,
+            TimeOfDay::Midday,
+            TimeOfDay::Dusk,
+            TimeOfDay::Night,
+        ] {
+            let mut last = f32::INFINITY;
+            for weather in [
+                Weather::Clear,
+                Weather::Breeze,
+                Weather::Rain,
+                Weather::Storm,
+            ] {
+                let (sky, sun, lux) = palette(WorldClock {
+                    time,
+                    weather,
+                    ..WorldClock::at(42, 0)
+                });
+                assert!(sun.is_finite() && lux > 0. && lux < last);
+                assert!(!seen.contains(&sky));
+                seen.push(sky);
+                last = lux;
+            }
+        }
+    }
 }

@@ -22,7 +22,7 @@ fn wash(p: vec2<f32>) -> f32 {
 
 fn haze(color: vec3<f32>, distance_m: f32) -> vec3<f32> {
     let mist = 1.0 - exp(-0.00044 * pow(max(distance_m - 6.0, 0.0), 2.0));
-    return mix(color, vec3<f32>(0.54, 0.79, 1.0), mist * 0.94);
+    return mix(color, fog.base_color.rgb, mist * 0.94);
 }
 
 fn sky(ray: vec3<f32>) -> vec3<f32> {
