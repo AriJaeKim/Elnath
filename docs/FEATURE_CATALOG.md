@@ -27,11 +27,15 @@ Integrated desktop and zone, Windows 11, 2026-12-18 JST. The Rust suite covers b
 |---|---|
 | `cargo fmt --check` | Passed |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Passed |
-| `cargo test --workspace` | 163 passed, 0 failed, 1 ignored with one Cargo build job |
+| `cargo test --workspace` | 173 passed, 0 failed, 1 ignored with one Cargo build job |
 | `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture` | 1 passed separately on Vulkan |
 | `python -I -B tools/generate_architecture_map.py --check` | Current |
 | `python -I -B tools/test_architecture_map.py` | 6 passed |
 | `python -B tools/test_textures.py` | 2 passed, including the embedded maps in both public rigs |
+
+Round 2 also passed the 12-shot hidden Vulkan suite with the layered traveler and the same tick 180 digest as the CPU replay. Report SHA-256 `12f288b1799778e1b2492830be6bfdf64f4103f310d860d8774f3ef062c836de`.
+
+Round 2 loaded one public solo save in the dedicated server and then in solo again. The hidden desktop saved at tick 245, the server checkpointed at 545 and the returning desktop saved at 678. The actor records matched at all three ticks, including both harvested items. The terminal uses a separate expedition journal.
 
 The revised build also passed the hidden Vulkan solo plaza and speaking portrait smoke check. Earlier integrated captures exercised solo to server to solo checkpoints and loopback gathering. In those earlier runs the restored client used a JSON profile and muted synthetic PCM. The connected client used the public traveler as a local MToon override with a profile. Solo verified 17 fitted rigs, 34 spring roots and 697 Silk meshes. The captures checked startup and loading. Bevy tests checked border transitions. No human playtest, WAN, Linux, macOS or minimum-toolchain run.
 
@@ -138,6 +142,9 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Path | Evidence |
 |---|---|
 | `RegionIntent` decoding and `Simulation::step` | `malformed_moves_never_advance_a_partial_frame` checks non-finite JSON, fractions and 225 integer vectors. A bad second input leaves the first actor and world unchanged. |
+| Cross-region crafting | `legendary_delivery_and_both_doses_survive_two_dormant_borders` makes 20 pots, fills one order in eight deliveries, consumes a tonic and ration and crosses two borders each way. The loaded and restored paths agree at both return crossings and end with identical save bytes, 12 stamped pots and three charges of each boost. |
+| Commission receipts | `commission_receipts_cannot_reopen_or_duplicate_a_daily_order` rejects a missing completion marker and duplicate receipts while accepting an evicted history. |
+| Desktop presentation | `rapid_edits_during_speech_turns_and_landings_keep_the_rig_finite` drives 240 variable frames with K, profile edits, reversals, jumps, dialogue vowels and a removed arm bone. It checks transforms, knee rotation continuity, spring response, face weights and replay. `resident_looks_survive_respawn_and_ignore_player_edits` includes a stale resident slot. CPU scene with a test rig. |
 | Collision, work and gifts | `repeated_jumps_into_a_corner_do_not_tunnel_or_trap_the_player` checks clearance, restore and escape. `interrupted_work_and_first_contact_gifts_are_atomic` checks repeated cancellations and refused actions. An in-range gift can introduce the giver. `full_pack_crafts_once_without_duplicating_or_losing_other_slots` checks overflow and ingredient consumption. |
 | Save validation | `malformed_saves_are_rejected_at_both_boundaries` checks truncation, trailing garbage and incompatible versions. Checkpoint tests also reject resealed tasks with impossible inventory state and airborne bodies below the floor. |
 | Generation and replay | `extreme_region_coordinates_repeat_and_share_their_seam` checks signed coordinate limits. `generated_worlds_replay_across_mid_jump_and_mid_task_saves` compares digests each tick and final save bytes on seeds 0, 42 and 9999. `rapid_border_reversals_survive_eviction_and_second_boundaries` compares 120 consecutive crossings with and without eviction. |
@@ -182,6 +189,7 @@ Run `elnath_server` and `elnath_client --connect 127.0.0.1:5000` for one local L
 | Authoritative tick and digest | One `ZoneStamp { tick, digest }` entity is sent to every client each tick. The digest is `Atlas::digest` (BLAKE3). | Same test: with the simulation paused, both clients hold the server's tick and digest. `replay` of `ZoneServer::frames` reproduces that digest. Two clients in one cell hold equal poses and equal `ZoneView::digest`. | The desktop uses the tick for lighting and the HUD. Digest verification is test-only. The digest is recomputed every tick from the whole state. Cost at scale is unmeasured. |
 | Disconnect and reconnect | A seat stays reserved for its client id. A dropped link removes the body and clears the held intent. Rejoining with the same id returns the same slot. | The convergence test checks that the player leaves with a pot in the pack, the zone keeps ticking for the other client, and the player rejoins to slot 0 with the same pot at the same position. No duplicate bodies remain on either client. | Same-ID reconnect is tested in the library. Each desktop launch claims a fresh ID. A restart releases seat ownership. Saved actor state is assigned by join order. |
 | UDP transport | `server(atlas, key, Some(addr))` listens on UDP. `join_udp` connects to the address in the token. | `a_client_joins_moves_and_converges_over_loopback_udp` (`crates/elnath_net/tests/udp.rs`): one client over 127.0.0.1 walks 1.5 m and matches the server's digest and the journal replay | **Live & Wired** on loopback. Tests inject a dropped datagram and a three-frame server delay. No WAN run. |
+| Loss and reordering | `join_local`, `Prediction::frame`, `ZoneServer::metrics` | `two_clients_converge_on_the_authoritative_zone_through_a_reconnect` rejects a v3 token, restores a buffed seat with an open order, then drops and reorders encrypted server packets across three crossings. Both views converge on server poses and digests. The test checks the 60-sample timing window, percentile order, traffic growth and nonzero rates. `older_progress_on_the_same_hold_cannot_restart_motion` injects an older owner checkpoint directly. | Protocol 4. Deterministic in-process faults with a clean recovery interval. No WAN performance claim. |
 | In-process transport | `join_local` links a client app to a server app over a channel pair. The netcode handshake and encryption still run. | The convergence test uses it for both clients | Tests only |
 
 ## Gaps

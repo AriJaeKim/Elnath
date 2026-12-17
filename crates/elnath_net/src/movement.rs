@@ -81,7 +81,10 @@ impl Prediction {
     fn reconcile(&mut self, owner: &OwnerState) {
         let last_acked_seq = owner.seq;
         let checkpoint = (last_acked_seq, owner.body, owner.remaining);
+        // A hold can only count down. Equal remaining ticks still allow
+        // new vertical motion after a one-tick jump has been acknowledged.
         if self.anchor == checkpoint
+            || (last_acked_seq == self.anchor.0 && owner.remaining > self.anchor.2)
             || (last_acked_seq != self.anchor.0 && !crate::newer(last_acked_seq, self.anchor.0))
         {
             return;
@@ -215,8 +218,7 @@ mod tests {
     use elnath_core::{ItemKind, RegionId};
     use elnath_sim::Simulation;
 
-    #[test]
-    fn delayed_ack_replays_only_newer_steps_and_blends_small_errors() {
+    fn fixture() -> (elnath_core::WorldBundle, OwnerState) {
         let bundle = elnath_worldgen::generate(RegionId {
             seed: 8,
             x: 0,
@@ -224,7 +226,7 @@ mod tests {
         })
         .unwrap();
         let sim = Simulation::new(&bundle, 1).unwrap();
-        let mut owner = OwnerState {
+        let owner = OwnerState {
             boosts: Default::default(),
             commissions: vec![],
             body: sim.actor_body(0).unwrap(),
@@ -240,6 +242,30 @@ mod tests {
             task: None,
             rejected: None,
         };
+        (bundle, owner)
+    }
+
+    #[test]
+    fn older_progress_on_the_same_hold_cannot_restart_motion() {
+        let (bundle, mut owner) = fixture();
+        let mut prediction = Prediction::new(&bundle.region, &owner).unwrap();
+        prediction.submitted(1, RegionIntent::Move([75, 0, 0]), 20);
+        owner.seq = 1;
+        let mut stale = owner.clone();
+        stale.remaining = 19;
+        owner.body.position.0[0] += 1400;
+        prediction.frame(TICK, &owner);
+        assert_eq!(
+            prediction.frame(Duration::ZERO, &stale),
+            owner.body.position
+        );
+        assert_eq!(prediction.body, owner.body);
+    }
+
+    #[test]
+    fn delayed_ack_replays_only_newer_steps_and_blends_small_errors() {
+        let (bundle, mut owner) = fixture();
+        let sim = Simulation::new(&bundle, 1).unwrap();
         let mut prediction = Prediction::new(&bundle.region, &owner).unwrap();
         let start = owner.body.position;
         let jump = [0, 75, 0];

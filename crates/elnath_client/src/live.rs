@@ -931,6 +931,101 @@ mod tests {
     }
 
     #[test]
+    fn rapid_edits_during_speech_turns_and_landings_keep_the_rig_finite() {
+        use crate::{customizer::Studio, expression::Performance, fitting, secondary};
+        use KeyCode::*;
+        use bevy_vrm1::prelude::{ExpressionOverrides, Initialized, SpringJointProps, VrmHandle};
+        let mut app = client();
+        app.init_resource::<Assets<crate::silk::Silk>>();
+        secondary::register(&mut app);
+        fitting::register(&mut app);
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let [rig, _, arm, knee] = crate::locomotion::test_rig(world, player);
+        world.entity_mut(rig).insert((
+            VrmHandle(default()),
+            Initialized,
+            Performance::new(rig),
+            ExpressionOverrides::default(),
+        ));
+        let spring = world
+            .spawn((
+                ChildOf(rig),
+                SpringJointProps {
+                    stiffness: 2.,
+                    drag_force: 0.6,
+                    ..default()
+                },
+            ))
+            .id();
+        let mut edits = 0;
+        let mut voiced = 0;
+        let mut impulses = 0;
+        let mut airborne = false;
+        let mut landings = 0;
+        let mut previous = Quat::IDENTITY;
+        for i in 0..240 {
+            let before = app.world().resource::<Studio>().profile.clone();
+            if i % 40 == 0 {
+                app.world_mut()
+                    .get_mut::<Performance>(rig)
+                    .unwrap()
+                    .say(GREETING, true);
+            }
+            if i == 120 {
+                // The previous clip pose still references this bone.
+                app.world_mut().despawn(arm);
+            }
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release_all();
+            if matches!(i % 30, 0 | 27) {
+                keys.press(KeyK);
+            }
+            if i % 2 == 0 {
+                keys.press(KeyI);
+            }
+            keys.press(if i % 3 == 0 { KeyJ } else { KeyL });
+            keys.press(if i % 20 < 10 { KeyA } else { KeyD });
+            if i % 60 == 0 {
+                keys.press(Space);
+            }
+            frame(&mut app, [7, 17, 9, 34][i % 4]);
+            let world = app.world_mut();
+            let profile = &world.resource::<Studio>().profile;
+            assert_eq!(&world.get::<fitting::Fitted>(rig).unwrap().0, profile);
+            edits += usize::from(*profile != before);
+            let props = world.get::<SpringJointProps>(spring).unwrap();
+            assert_eq!(props.stiffness, 2. * profile.springs.stiffness);
+            assert!((0.0..=1.0).contains(&props.drag_force));
+            let wind = world.get::<secondary::Response>(rig).unwrap().wind();
+            assert!(wind.length() <= 0.651);
+            impulses += usize::from(wind.length() > 0.1);
+            for transform in world.query::<&Transform>().iter(world) {
+                assert!(transform.translation.is_finite() && transform.scale.is_finite());
+                assert!(transform.rotation.is_normalized());
+            }
+            let rotation = world.get::<Transform>(knee).unwrap().rotation;
+            assert!(rotation.angle_between(previous) < std::f32::consts::FRAC_PI_2);
+            previous = rotation;
+            let face = &weights(&app, rig).0;
+            assert!(face.values().all(|v| (0.0..=1.0).contains(v)));
+            voiced += usize::from(crate::viseme::NAMES.iter().any(|&name| face[name] > 0.1));
+            let feet = Motion::feet(sim(&app).actor(0).unwrap());
+            let flying = feet.y - app.world().resource::<Valley>().point(feet.xz()).y > 0.25;
+            landings += usize::from(airborne && !flying);
+            airborne = flying;
+        }
+        assert!(
+            edits > 100 && voiced > 50 && impulses > 50 && landings >= 3,
+            "{edits} edits, {voiced} voiced, {impulses} impulses, {landings} landings"
+        );
+        assert_replay(&app);
+    }
+
+    #[test]
     fn customization_does_not_change_journal_or_replay() {
         let mut edited = client();
         let mut baseline = client();

@@ -18,6 +18,13 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
 - Protocol 4 combines region coordinates, crafting state and movement acknowledgements. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse, online identity and wider network conditions remain open.
 
+### Break Mechanics Round 2
+
+- [x] Restore a two-border trip with a filled order, both active boosts and Masterwork and Legendary pottery. Reject duplicate retained receipts and inconsistent completion markers.
+- [x] Exercise both connected clients across three protocol 4 crossings under packet loss and reordering. Verify same-ID reconnect with a dose and an open order, convergence, replay and telemetry. Reject a stale progress update within one hold.
+- [x] Exercise rapid K panel edits, speech, jump recovery, direction changes and spring response together in the CPU scene. Ignore an unavailable resident slot during fitting.
+- [ ] Check live speech timing and clothing through turns and landings with a human player. Measure WAN recovery separately from the deterministic link test.
+
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
 - [ ] **3D Desktop Client (`feat/valley-desktop`)** *(in progress)*

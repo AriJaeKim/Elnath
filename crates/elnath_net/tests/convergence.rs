@@ -4,10 +4,13 @@
 mod common;
 
 use RegionIntent::*;
-use bevy_app::App;
+use bevy_app::{App, PreUpdate};
+use bevy_ecs::prelude::*;
 use common::{HOME, KEY, hamlet, manual, token};
 use elnath_net::*;
 use elnath_sim::*;
+use lightyear::prelude::{ConnectionSystems, Link, LinkSystems};
+use lightyear_link::RecvPayload;
 
 /// South of the cottage wall: clay underfoot, the cottage within reach.
 const CLAY_PIT: [i32; 2] = [11_000, 15_450];
@@ -17,6 +20,40 @@ const REED_BED: [i32; 2] = [12_500, 15_450];
 const FAR_SOUTH: [i32; 2] = [14_950, 26_000];
 /// Frames for anything already sent to arrive.
 const SETTLE: usize = 12;
+
+/// Impair encrypted packets before netcode sees them. Release a delayed
+/// packet only behind a newer one, with a clean tail for reliable retries.
+#[derive(Resource, Default)]
+struct Faults {
+    enabled: bool,
+    seen: usize,
+    dropped: usize,
+    reordered: usize,
+    held: Option<RecvPayload>,
+}
+
+fn impair(mut links: Query<&mut Link>, mut faults: ResMut<Faults>) {
+    if !faults.enabled {
+        return;
+    }
+    for mut link in &mut links {
+        let packets: Vec<_> = link.recv.drain().collect();
+        for packet in packets {
+            faults.seen += 1;
+            if let Some(older) = faults.held.take() {
+                link.recv.push_raw(packet);
+                link.recv.push_raw(older);
+                faults.reordered += 1;
+            } else if faults.seen.is_multiple_of(13) {
+                faults.dropped += 1;
+            } else if faults.seen.is_multiple_of(7) {
+                faults.held = Some(packet);
+            } else {
+                link.recv.push_raw(packet);
+            }
+        }
+    }
+}
 
 /// The server and both clients. Each frame advances every app by one tick of
 /// manual time, so nothing here depends on the wall clock.
@@ -121,6 +158,77 @@ impl Net {
         self.run(who, intent, ticks);
     }
 
+    fn cross_under_loss(&mut self, who: usize, dz: i16, destination: RegionId) {
+        let before = self.owner(who).unwrap();
+        let mut region = before.region.unwrap();
+        let mut prediction =
+            Prediction::new(&common::source(region).unwrap().region, &before).unwrap();
+        let metrics = self.zone().metrics();
+        let client = &mut self.clients[who];
+        client.insert_resource(Faults {
+            enabled: true,
+            ..Default::default()
+        });
+        let walk = Move([0, 0, dz]);
+        let seq = submit(client, walk, 416).unwrap();
+        prediction.submitted(seq, walk, 416);
+        for frame in 0..600 {
+            self.pump(1);
+            if frame == 360 {
+                let mut faults = self.clients[who].world_mut().resource_mut::<Faults>();
+                faults.enabled = false;
+                if faults.held.take().is_some() {
+                    faults.dropped += 1;
+                }
+                assert!(faults.dropped > 10 && faults.reordered > 10);
+            }
+            let owner = self.owner(who).unwrap();
+            if owner.region != Some(region) {
+                region = owner.region.unwrap();
+                assert_eq!(region, destination);
+                // Match the desktop's terrain replacement at the seam.
+                prediction =
+                    Prediction::new(&common::source(region).unwrap().region, &owner).unwrap();
+            }
+            prediction.frame(TICK, &owner);
+            if owner.seq == seq && owner.remaining == 0 {
+                break;
+            }
+        }
+        let views = self.settled();
+        let owner = views[who].owner.as_ref().unwrap();
+        assert_eq!(
+            (owner.seq, owner.remaining, owner.region),
+            (seq, 0, Some(destination))
+        );
+        assert_eq!(owner.boosts, before.boosts);
+        assert_eq!(owner.inventory, before.inventory);
+        let zone = self.zone();
+        assert_eq!(zone.fault(), None);
+        assert_eq!(owner.body, zone.sim(who).unwrap().actor_body(who).unwrap());
+        for _ in 0..60 {
+            prediction.frame(TICK, owner);
+        }
+        assert_eq!(prediction.frame(TICK, owner), owner.body.position);
+        for (slot, view) in views.iter().enumerate() {
+            assert_eq!(view.poses, zone.visible_to(slot));
+            assert_eq!(
+                view.stamp.as_ref().unwrap().digest,
+                zone.atlas().digest().unwrap()
+            );
+        }
+        let after = zone.metrics();
+        assert_eq!((after.connected_clients, after.samples), (2, 60));
+        assert!(after.p50_us <= after.p95_us && after.p95_us <= after.max_us);
+        assert!(
+            after.total_sent_bytes > metrics.total_sent_bytes && after.sent_bytes_per_second > 0
+        );
+        assert!(
+            after.total_received_bytes > metrics.total_received_bytes
+                && after.received_bytes_per_second > 0
+        );
+    }
+
     /// Stop the simulation, let the wire drain and hand back what everyone holds.
     fn settled(&mut self) -> [ZoneView; 2] {
         self.server
@@ -162,7 +270,38 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         server: manual(server(sim, KEY, None)),
         clients: [manual(client()), manual(client())],
     };
+    for client in &mut net.clients {
+        client.init_resource::<Faults>().add_systems(
+            PreUpdate,
+            impair
+                .after(LinkSystems::Receive)
+                .before(ConnectionSystems::Receive),
+        );
+    }
     net.pump(SETTLE);
+
+    // A v3 token must never take a seat in a v4 zone.
+    net.server
+        .world_mut()
+        .resource_mut::<ZoneServer>()
+        .pause(true);
+    let mut legacy = manual(client());
+    let mut auth = token(3, 4000);
+    let Authentication::Manual { protocol_id, .. } = &mut auth else {
+        unreachable!()
+    };
+    *protocol_id = 0x454C_4E41_5448_0003;
+    join_local(&mut legacy, &mut net.server, auth).unwrap();
+    for _ in 0..60 {
+        legacy.update();
+        net.pump(1);
+    }
+    assert_eq!(net.zone().slot(PeerId::Netcode(3)), None);
+    assert!(ZoneView::read(&mut legacy).owner.is_none());
+    net.server
+        .world_mut()
+        .resource_mut::<ZoneServer>()
+        .pause(false);
 
     // Each client is seated in join order and sees the other beside it.
     net.join(0);
@@ -299,6 +438,16 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     );
     assert!(owner.commissions[0].is_some());
 
+    // Rejoin while buffed with an undelivered crafted item and an open order.
+    leave(&mut net.clients[0]);
+    net.until("buffed disconnect", |net| !net.zone().connected(0));
+    net.join(0);
+    let back = net.owner(0).unwrap();
+    assert_eq!(back.inventory, pot);
+    assert_eq!(back.boosts, owner.boosts);
+    assert_eq!(back.commissions, owner.commissions);
+    assert_eq!(back.work_ticks, owner.work_ticks);
+
     // The returned client catches the potter and gives the pot away.
     let resident = net.zone().sim(0).unwrap().slot(ren).unwrap();
     for _ in 0..200 {
@@ -363,7 +512,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     for who in [0, 1] {
         net.walk(who, &[[14_950, 16_500], FAR_SOUTH]);
     }
-    net.run(1, Move([0, 0, 75]), 416);
+    net.cross_under_loss(1, 75, south);
     let [a, b] = net.settled();
     assert_eq!(a.owner.unwrap().region, Some(HOME));
     assert_eq!(b.owner.unwrap().region, Some(south));
@@ -373,7 +522,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         assert_eq!(poses.len(), net.bodies(slot));
         assert!(!poses.contains_key(&Who::Actor((1 - slot) as u16)));
     }
-    net.run(0, Move([0, 0, 75]), 416);
+    net.cross_under_loss(0, 75, south);
     let stopped = net.zone().atlas().region([0, 0]).unwrap().tick();
     net.pump(2 * TICKS_PER_SECOND as usize);
     assert_eq!(
@@ -384,7 +533,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     let restored = Atlas::restore(common::source, &saved).unwrap();
     assert_eq!(restored.save().unwrap(), saved);
     assert!(restored.region([0, 0]).is_none());
-    net.run(0, Move([0, 0, -75]), 416);
+    net.cross_under_loss(0, -75, HOME);
     let [a, b] = net.settled();
     let zone = net.zone();
     assert_eq!(a.owner.unwrap().region, Some(HOME));

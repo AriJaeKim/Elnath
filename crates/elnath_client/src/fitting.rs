@@ -124,7 +124,10 @@ fn fit(
         let profile = if player {
             studio.profile.clone()
         } else if let Some(r) = resident {
-            CharacterProfile::for_home(cast.valley.houses[r.slot].resident.home)
+            let Some(house) = cast.valley.houses.get(r.slot) else {
+                continue;
+            };
+            CharacterProfile::for_home(house.resident.home)
         } else {
             CharacterProfile::default()
         };
@@ -240,10 +243,15 @@ mod tests {
                 ))
                 .id()
         };
+        // A late initialization from a larger, departing village must
+        // not index a resident that no longer exists in this scene.
+        let stale = spawn(&mut app, expected.len());
         let mut roots: Vec<_> = (0..expected.len())
             .map(|slot| spawn(&mut app, slot))
             .collect();
         app.update();
+        assert!(app.world().get::<Fitted>(stale).is_none());
+        app.world_mut().despawn(stale);
         app.world_mut().despawn(roots[0]);
         roots[0] = spawn(&mut app, 0);
         app.world_mut().resource_mut::<Studio>().profile = CharacterProfile::from_seed(9);

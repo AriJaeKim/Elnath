@@ -203,6 +203,7 @@ impl Default for Routine {
 impl Routine {
     pub(crate) fn valid(&self, actors: usize, residents: usize, tick: u64, day: u64) -> bool {
         self.filled_day.is_none_or(|filled| filled <= day)
+            && self.valid_receipts()
             && self.active_seconds < ACTIVITY_SECONDS
             && self.needs.iter().all(|&need| need <= NEED_CAP)
             && self.people.iter().all(|(&i, p)| {
@@ -230,6 +231,21 @@ impl Routine {
                 .iter()
                 .all(|e| e.day <= day && e.event.valid(actors, residents, tick))
             && self.hearsay_valid(actors, residents, tick, day)
+    }
+
+    // Receipts are appended in day order and evicted oldest first. A full
+    // history can lose every receipt, but never just the newest one.
+    fn valid_receipts(&self) -> bool {
+        let mut last = None;
+        for episode in &self.episodes {
+            if matches!(episode.event, Event::FilledCommission { .. }) {
+                if last.is_some_and(|day| day >= episode.day) {
+                    return false;
+                }
+                last = Some(episode.day);
+            }
+        }
+        last.is_none() || last == self.filled_day
     }
 
     /// Neighbours with at least [`FRIEND_SECONDS`] of shared plaza time.
@@ -731,6 +747,35 @@ mod tests {
             routine.episodes.iter().map(|e| e.event).collect::<Vec<_>>(),
             [Event::MetPlayer(0)]
         );
+    }
+
+    #[test]
+    fn commission_receipts_cannot_reopen_or_duplicate_a_daily_order() {
+        let mut routine = Routine::default();
+        let day = clock(TimeOfDay::Dusk, Weather::Clear);
+        let pot = Item {
+            kind: ItemKind::Pot,
+            provenance: Some(CraftedProvenance {
+                streak: 5,
+                maker_id: 0,
+                tick_crafted: 30,
+                quality: quality(2),
+                skill_level: 2,
+            }),
+        };
+        routine.receive(0, pot, 60, &day, None);
+        routine.fill(0, pot, &day);
+        assert!(routine.valid(1, 1, 60, 0));
+        let receipt = *routine.episodes.last().unwrap();
+        routine.filled_day = None;
+        assert!(!routine.valid(1, 1, 60, 0));
+        routine.filled_day = Some(0);
+        routine.episodes.push(receipt);
+        assert!(!routine.valid(1, 1, 60, 0));
+        // The bounded history can evict the receipt without reopening the order.
+        routine.episodes.clear();
+        assert!(routine.valid(1, 1, 60, 0));
+        assert_eq!(routine.commission(Background::RiverPotter, 0, None), None);
     }
 
     #[test]
