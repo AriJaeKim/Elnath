@@ -94,6 +94,8 @@ Known defect fixed in the review follow-up: a player response that ran out durin
 
 Stage 6B uses the existing Bevy UI and input stack. The HUD reads the simulation inventory, task duration, levels and resident trust. A toast reads the actual stamped product or the recipient of a successful gift. No presentation state enters the journal. The seed 42 client test drives all three actions and replays the accepted stream. The smoke test holds F twice through the same input sampler. No new library or art asset was needed.
 
+Stage 7B reuses Bevy UI and the existing profile and clock plates, following the Content and UI row of the adoption matrix. No new dependency or asset. `hud::refresh` reads `Simulation::local_event` and `shortage` directly. Within 8 m, it reads the nearest resident's relationship with actor 0. A space request lasts while the current day is below `space_until`. Help and gifts remain available under the simulation rules. The card shows the last episode separately from the last confidence because only the latter records an exact tick. `Routine::confidences(0)` controls disclosure. The client resolves teller and witness slots against the same simulation. No additional journal entries or save changes.
+
 ## Open-source integration decisions
 
 Versions are the exact `=` pins in the crate manifests. Licences are the `license` field of each crate's manifest in the local cargo registry, read on 2026-12-17 JST. `SPEC.md` allows MIT, Apache-2.0, BSD, Zlib and PostgreSQL licences for direct dependencies, and also BSL-1.0 (Boost), ISC, MIT-0 and Unicode-3.0 for transitive ones.

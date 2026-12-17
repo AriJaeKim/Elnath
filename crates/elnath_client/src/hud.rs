@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use elnath_core::{
     Background, INVENTORY_SLOTS, Item, ItemKind, Memory, Motivation, Skill, TICKS_PER_SECOND,
 };
-use elnath_sim::{DAY_SECONDS, RegionIntent, Task, WorldClock};
+use elnath_sim::{DAY_SECONDS, Event, LocalEvent, RegionIntent, Routine, Task, WorldClock};
 
 #[derive(Resource, Default)]
 pub struct Feedback {
@@ -36,10 +36,12 @@ impl Feedback {
 pub enum Field {
     Position,
     Clock,
+    Event,
     Profile,
     Name,
     Story,
     Bond,
+    Memories,
     Prompt,
     Pack,
     Materials,
@@ -195,6 +197,23 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         ))
         .with_children(|p| {
             p.spawn((line("", 12., Color::WHITE, 63, 11), Field::Clock));
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(0),
+                    top: px(41),
+                    padding: UiRect::axes(px(12), px(6)),
+                    border: UiRect::left(px(6)),
+                    ..default()
+                },
+                BorderColor::all(INK),
+                BackgroundColor(LIME),
+                TextColor(INK),
+                TextFont::from_font_size(15.),
+                TextLayout::no_wrap(),
+                Text::default(),
+                Field::Event,
+            ));
         });
     commands
         .spawn(plate(
@@ -210,8 +229,25 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             p.spawn((line("", 14., LIME, 217, 12), Field::Prompt));
             p.spawn((line("", 18., LIME, 19, 35), Field::Name));
             p.spawn((line("", 14., AQUA, 19, 74), Field::Profile));
-            p.spawn((line("", 13., LIME, 19, 94), Field::Bond));
+            p.spawn((line("", 12.5, LIME, 19, 94), Field::Bond));
             p.spawn((line("", 13., Color::WHITE, 19, 116), Field::Story));
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: px(206),
+                    left: px(2),
+                    right: px(0),
+                    padding: UiRect::axes(px(12), px(8)),
+                    border: UiRect::left(px(5)),
+                    ..default()
+                },
+                BorderColor::all(AQUA),
+                BackgroundColor(INK),
+                TextColor(Color::WHITE),
+                TextFont::from_font_size(14.),
+                Text::default(),
+                Field::Memories,
+            ));
         });
     commands
         .spawn(plate(
@@ -256,6 +292,73 @@ fn clock_label(clock: WorldClock) -> String {
         clock.time,
         clock.weather
     )
+}
+
+fn event_label(event: Option<LocalEvent>, shortage: u16) -> String {
+    match event {
+        Some(LocalEvent::SupplyShortage) => format!("!  SUPPLY SHORTAGE   //   {shortage} needed"),
+        Some(LocalEvent::DuskGathering) => "DUSK GATHERING   //   Plaza".into(),
+        None => String::new(),
+    }
+}
+
+fn standing(routine: &Routine, day: u64) -> String {
+    let Some(person) = routine.people.get(&0) else {
+        return "Trust -- / Reputation -- / Unmet".into();
+    };
+    let status = if day < person.boundaries.space_until {
+        "Needs space"
+    } else {
+        "Open to talk"
+    };
+    format!(
+        "Trust {} / Reputation {:+} / {status}",
+        person.trust, person.reputation
+    )
+}
+
+fn memories(routine: &Routine, residents: &[elnath_sim::Resident]) -> String {
+    let name = |slot: usize| residents[slot].profile.name.as_str();
+    let player = |slot| {
+        if slot == 0 {
+            "you".into()
+        } else {
+            format!("player #{slot}")
+        }
+    };
+    let describe = |event| match event {
+        Event::MetPlayer(by) => format!("Met {}", player(by)),
+        Event::HelpedByPlayer(by) => format!("Helped by {}", player(by)),
+        Event::Befriended(slot) => format!("Befriended {}", name(slot)),
+        Event::ShelteredFromStorm => "Sheltered from the storm".into(),
+        Event::GatheredAtPlaza => "Joined the plaza gathering".into(),
+        Event::ReceivedGift { from, item } => {
+            format!("Got a {:?} from {}", item.kind, player(from))
+        }
+        Event::RelievedShortage => "Brought in supplies".into(),
+        Event::RelievedByPlayer(by) => format!("Got supplies from {}", player(by)),
+        Event::AskedForSpace(of) => format!("Asked {} for space", player(of)),
+    };
+    // Episodes have no tick. Show the latest of each kind without guessing their order.
+    let mut lines = Vec::new();
+    if let Some(person) = routine.people.get(&0) {
+        lines.push(format!(
+            "Greetings {} / Favours {} / Gifts {}",
+            person.greetings, person.favours, person.gifts
+        ));
+    }
+    if let Some(episode) = routine.episodes.last() {
+        lines.push(format!("Firsthand   /   {}", describe(episode.event)));
+    }
+    if let Some(news) = routine.confidences(0).last() {
+        lines.push(format!("Heard from {}", name(news.teller)));
+        lines.push(format!(
+            "{}   /   {}",
+            name(news.witness),
+            describe(news.episode.event)
+        ));
+    }
+    lines.join("\n")
 }
 
 pub fn refresh(
@@ -332,7 +435,8 @@ pub fn refresh(
                     String::new()
                 }
             }
-            (Field::Clock, _) => clock_label(journal.sim.clock()),
+            (Field::Clock, _) => clock_label(sim.clock()),
+            (Field::Event, _) => event_label(sim.local_event(), sim.shortage()),
             (Field::Prompt, Some((resident, d))) if d <= REACH_SQ_MM => match interaction(resident)
             {
                 RegionIntent::Greet(_) => "[E] Greet",
@@ -340,13 +444,8 @@ pub fn refresh(
             }
             .into(),
             (Field::Prompt, _) => String::new(),
-            (Field::Bond, Some((resident, _))) => {
-                let bond = resident.routine.people.get(&0).cloned().unwrap_or_default();
-                format!(
-                    "Greetings {} / Favours {} / Trust {}",
-                    bond.greetings, bond.favours, bond.trust
-                )
-            }
+            (Field::Bond, Some((resident, _))) => standing(&resident.routine, sim.clock().day),
+            (Field::Memories, Some((resident, _))) => memories(&resident.routine, sim.residents()),
             (Field::Profile, Some((resident, _))) => {
                 let npc = &resident.profile;
                 format!(
@@ -354,7 +453,7 @@ pub fn refresh(
                     resident.routine.goal, npc.personality, npc.secondary_trait
                 )
             }
-            (Field::Profile | Field::Bond, None) => String::new(),
+            (Field::Profile | Field::Bond | Field::Memories, None) => String::new(),
             (Field::Position, _) => format!("X {:.1}  Y {:.1}  Z {:.1} m", pos.x, pos.y, pos.z),
             (Field::Name, Some((resident, d))) => {
                 let npc = &resident.profile;
@@ -386,7 +485,7 @@ pub fn refresh(
             (Field::Name, None) => "No one in reach".into(),
             (Field::Story, None) => "Walk within 8 m of a resident".into(),
         };
-        if matches!(field, Field::Toast) {
+        if matches!(field, Field::Toast | Field::Event | Field::Memories) {
             let display = if value.is_empty() {
                 Display::None
             } else {
@@ -405,6 +504,76 @@ pub fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use elnath_sim::{Episode, HeardFrom, Simulation};
+
+    #[test]
+    fn badge_tracks_shortage_gathering_and_quiet() {
+        assert_eq!(
+            event_label(Some(LocalEvent::SupplyShortage), 17),
+            "!  SUPPLY SHORTAGE   //   17 needed"
+        );
+        assert_eq!(
+            event_label(Some(LocalEvent::DuskGathering), 0),
+            "DUSK GATHERING   //   Plaza"
+        );
+        assert!(event_label(None, 0).is_empty());
+    }
+
+    #[test]
+    fn only_latest_shared_news_names_both_teller_and_witness() {
+        let bundle = elnath_worldgen::generate(REGION).unwrap();
+        let sim = Simulation::new(&bundle, 1).unwrap();
+        let residents = sim.residents();
+        let mut routine = Routine::default();
+        let clock = sim.clock();
+        let episode = Episode {
+            day: clock.day,
+            time: clock.time,
+            weather: clock.weather,
+            event: Event::ShelteredFromStorm,
+        };
+        let news = HeardFrom {
+            teller: 1,
+            witness: 2,
+            heard: 60,
+            hops: 2,
+            episode,
+        };
+        routine.heard.push(news);
+        routine.heard.push(HeardFrom {
+            heard: 120,
+            episode: Episode {
+                event: Event::RelievedShortage,
+                ..episode
+            },
+            ..news
+        });
+        routine.people.entry(1).or_default().boundaries.confides = true;
+        assert!(memories(&routine, residents).is_empty());
+        let player = routine.people.entry(0).or_default();
+        player.trust = elnath_sim::CONFIDE_TRUST;
+        player.boundaries.confides = true;
+        routine.episodes.push(Episode {
+            event: Event::MetPlayer(0),
+            ..episode
+        });
+        let text = memories(&routine, residents);
+        assert!(text.contains("Firsthand   /   Met you"));
+        assert!(text.contains(&format!("Heard from {}", residents[1].profile.name)));
+        assert!(text.contains(&format!(
+            "{}   /   Brought in supplies",
+            residents[2].profile.name
+        )));
+        assert!(!text.contains("storm"));
+    }
+
+    #[test]
+    fn space_ends_on_the_first_allowed_day() {
+        let mut routine = Routine::default();
+        routine.people.entry(0).or_default().boundaries.space_until = 4;
+        assert!(standing(&routine, 3).contains("Needs space"));
+        assert!(standing(&routine, 4).contains("Open to talk"));
+    }
 
     #[test]
     fn clock_uses_region_weather_and_wraps_at_midnight() {
