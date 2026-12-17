@@ -18,6 +18,7 @@ use std::collections::HashMap;
 /// had none of them and let bodies stand inside houses. Schema 2 counted 30 Hz
 /// ticks. All earlier formats are rejected.
 pub const CHECKPOINT_SCHEMA: u32 = 5;
+pub(crate) const MAX_ACTORS: usize = 1_000_000;
 const WALK_MM_PER_SECOND: u64 = 2_250;
 const ARRIVAL_MM: i64 = 500;
 /// Residents work at a bench this far from the workplace's +X wall and gather
@@ -58,6 +59,8 @@ pub enum RegionIntent {
     Craft(ItemKind),
     /// Give the item in this inventory slot to a resident within reach.
     Gift(NpcId, usize),
+    /// Consume a dose from this inventory slot once.
+    UseItem(usize),
 }
 
 impl TryFrom<Intent> for RegionIntent {
@@ -345,7 +348,7 @@ fn converse(residents: &mut [Resident], gathered: &[usize], next: u64, clock: &W
 
 impl Simulation {
     pub fn new(bundle: &WorldBundle, actors: usize) -> Result<Self, &'static str> {
-        if !bundle.verify() || actors > 1_000_000 {
+        if !bundle.verify() || actors > MAX_ACTORS {
             return Err("Invalid region or population");
         }
         let terrain = Terrain::new(&bundle.region)?;
@@ -434,6 +437,12 @@ impl Simulation {
     pub fn tick(&self) -> u64 {
         self.state.tick
     }
+    /// The tick a successful frame would commit. Rejections use the same tick.
+    pub fn next_tick(&self) -> Result<u64, &'static str> {
+        self.tick()
+            .checked_add(1)
+            .ok_or("Simulation clock exhausted")
+    }
     /// Day, time of day and weather at the current tick.
     pub fn clock(&self) -> WorldClock {
         self.state.clock
@@ -441,6 +450,10 @@ impl Simulation {
     /// Where residents gather: the settlement plaza, or its centre without one.
     pub fn plaza(&self) -> PositionMm {
         self.plaza
+    }
+    /// Atomic movement checkpoint for the owning client, including jump velocity.
+    pub fn actor_body(&self, slot: usize) -> Option<Body> {
+        self.state.actors.get(slot).copied()
     }
     pub fn actor(&self, slot: usize) -> Option<PositionMm> {
         self.state.actors.get(slot).map(|b| b.position)
@@ -460,7 +473,20 @@ impl Simulation {
     pub fn slot(&self, id: NpcId) -> Option<usize> {
         self.slots.get(&id).copied()
     }
-    /// What this actor carries.
+    /// Remaining accelerated tasks for this actor.
+    pub fn boosts(&self, slot: usize) -> Option<crate::Boosts> {
+        self.state.crafters.get(slot).map(Crafter::boosts)
+    }
+
+    pub fn commission(&self, slot: usize) -> Option<crate::Commission> {
+        let r = self.state.residents.get(slot)?;
+        r.routine.commission(
+            r.profile.background,
+            self.state.clock.day,
+            self.local_event(),
+        )
+    }
+
     pub fn inventory(&self, slot: usize) -> Option<&Inventory> {
         self.state.crafters.get(slot).map(Crafter::inventory)
     }
@@ -478,8 +504,10 @@ impl Simulation {
     }
     /// The raw material `RegionIntent::Gather` yields at `at`.
     pub fn material(&self, at: PositionMm) -> ItemKind {
-        let sample =
-            |v: i32| ((v + self.spacing_mm / 2) / self.spacing_mm).clamp(0, self.side - 1) as usize;
+        let sample = |v: i32| {
+            ((v.saturating_add(self.spacing_mm / 2)) / self.spacing_mm).clamp(0, self.side - 1)
+                as usize
+        };
         let [x, _, z] = at.0;
         self.materials[sample(z) * self.side as usize + sample(x)]
     }
@@ -765,6 +793,7 @@ impl Simulation {
                     return Err("Missing materials");
                 }
             }
+            UseItem(slot) => crafter.check_use(slot)?,
             Gift(id, slot) => {
                 self.reach(actor, id)?;
                 if slot >= crafter.inventory().items().len() {
@@ -779,11 +808,7 @@ impl Simulation {
     /// against pre-tick positions before mutating anything, including memories.
     pub fn step(&mut self, inputs: &[RegionIntent]) -> Result<(), &'static str> {
         use RegionIntent::*;
-        let next = self
-            .state
-            .tick
-            .checked_add(1)
-            .ok_or("Simulation clock exhausted")?;
+        let next = self.next_tick()?;
         if inputs.len() > self.state.actors.len() {
             return Err("Unknown actor");
         }
@@ -828,11 +853,23 @@ impl Simulation {
                     );
                     [0; 3]
                 }
+                Some(UseItem(slot)) => {
+                    crafter.consume(slot);
+                    [0; 3]
+                }
                 Some(Gift(id, slot)) => {
                     if let Some(item) = crafter.give(slot) {
-                        let routine = &mut residents[self.slots[&id]].routine;
+                        let resident = &mut residents[self.slots[&id]];
+                        let routine = &mut resident.routine;
                         let local = events.active();
+                        // Slot order breaks ties. A second delivery is still a gift.
+                        let order =
+                            routine.commission(resident.profile.background, clock.day, local);
                         routine.receive(i, item, *tick, clock, local);
+                        if order.is_some_and(|request| request.accepts(item)) {
+                            routine.fill(i, item, clock);
+                            crafter.commission_xp(item.kind);
+                        }
                         if local == Some(LocalEvent::SupplyShortage) {
                             events.relieve(SHORTAGE_GIFT_RELIEF);
                         }
@@ -1024,6 +1061,15 @@ mod tests {
             resealed(&bundle, |s| lift(&mut s["residents"][0]["body"], true)),
             invalid
         );
+        // Switching the grounded bit off must not allow a body below the floor.
+        assert_eq!(
+            resealed(&bundle, |s| {
+                let body = &mut s["actors"][0];
+                body["position"][1] = json!(-500);
+                body["grounded"] = json!(false);
+            }),
+            invalid
+        );
         // A supported body has no vertical speed.
         assert_eq!(
             resealed(&bundle, |s| s["actors"][0]["vertical_qmm"] = json!(-11)),
@@ -1101,10 +1147,83 @@ mod tests {
     }
 
     #[test]
+    fn dormant_catch_up_never_rewinds_and_handles_the_last_second() {
+        let mut sim = Simulation::new(&bundle(), 0).unwrap();
+        let rate = u64::from(TICKS_PER_SECOND);
+        let last_second = u64::MAX / rate * rate;
+        sim.state.tick = last_second - 1;
+        sim.state.clock = WorldClock::at(sim.seed, sim.tick());
+        sim.fast_forward(u64::MAX);
+        assert_eq!(sim.clock(), WorldClock::at(sim.seed, u64::MAX));
+        assert_eq!(sim.tick(), u64::MAX);
+        let digest = sim.digest().unwrap();
+        sim.fast_forward(0);
+        sim.fast_forward(u64::MAX);
+        assert_eq!(sim.next_tick(), Err("Simulation clock exhausted"));
+        assert_eq!(sim.step(&[]), Err("Simulation clock exhausted"));
+        assert_eq!(digest, sim.digest().unwrap());
+    }
+
+    #[test]
+    fn extreme_material_queries_clamp_to_the_nearest_sample() {
+        let mut region = bundle().region;
+        region.biome_weights[2] = [0, 255, 0, 0];
+        region.biome_weights[6] = [0, 0, 255, 0];
+        let sim = Simulation::new(&WorldBundle::new(region).unwrap(), 1).unwrap();
+        assert_eq!(
+            sim.material(PositionMm([i32::MAX, 0, i32::MIN])),
+            ItemKind::Clay
+        );
+        assert_eq!(
+            sim.material(PositionMm([i32::MIN, 0, i32::MAX])),
+            ItemKind::Ore
+        );
+    }
+
+    #[test]
+    fn impossible_tasks_cannot_resume_from_a_checkpoint() {
+        assert_eq!(
+            resealed(&bundle(), |s| {
+                let crafter = &mut s["crafters"][0];
+                crafter["task"] = json!("Gather");
+                crafter["progress"] = json!(1);
+                crafter["inventory"]["items"] = json!(vec![
+                    crate::Item::raw(ItemKind::Clay);
+                    crate::INVENTORY_SLOTS
+                ]);
+            }),
+            Err("Invalid checkpoint population")
+        );
+        for kind in ["Reed", "Pot"] {
+            assert_eq!(
+                resealed(&bundle(), |s| {
+                    s["crafters"][0]["task"] = json!({"Craft": kind});
+                    s["crafters"][0]["progress"] = json!(1);
+                }),
+                Err("Invalid checkpoint population")
+            );
+        }
+    }
+
+    #[test]
     fn restore_rejects_forged_inventories_skills_tasks_and_bodies_in_walls() {
         let bundle = bundle();
         let invalid = Err("Invalid checkpoint population");
         assert_eq!(resealed(&bundle, |s| s["crafters"] = json!([])), invalid);
+        assert_eq!(
+            resealed(&bundle, |s| s["crafters"][0]["boosts"] =
+                json!({"gathers":4,"crafts":0})),
+            invalid
+        );
+        assert_eq!(
+            resealed(&bundle, |s| s["crafters"][0]["streak"] = json!(["Pot", 5])),
+            invalid
+        );
+        assert_eq!(
+            resealed(&bundle, |s| s["residents"][0]["routine"]["filled_day"] =
+                json!(1)),
+            invalid
+        );
         // Progress without a task, and a task already past its last tick.
         assert_eq!(
             resealed(&bundle, |s| s["crafters"][0]["progress"] = json!(1)),

@@ -46,7 +46,8 @@ impl Brush {
         let axis = Quat::from_rotation_arc(Vec3::Y, (b - a).normalize());
         let rim = |i: usize| {
             let theta = TAU * (i % 14) as f32 / 14.;
-            axis * Vec3::new(theta.sin(), 0., theta.cos()) * if i % 2 == 0 { 1. } else { 0.81 }
+            axis * Vec3::new(theta.sin(), 0., theta.cos())
+                * if i.is_multiple_of(2) { 1. } else { 0.81 }
         };
         for i in 0..14 {
             let (u, v) = (rim(i), rim(i + 1));
@@ -268,6 +269,7 @@ impl GrassAssets<'_> {
                 density(valley, region, p + center)
             });
         commands.spawn((
+            crate::RegionVisual,
             field,
             Transform::from_xyz(center.x, 0., center.y),
             GrassFieldOverrides {
@@ -326,6 +328,7 @@ pub fn plant(
 ) {
     if let Some(surface) = water(region) {
         commands.spawn((
+            crate::RegionVisual,
             Mesh3d(meshes.add(surface)),
             MeshMaterial3d(materials.add(Paint::WATER)),
             bevy::light::NotShadowCaster,
@@ -353,12 +356,22 @@ pub fn plant(
             .with_scale(scale);
         let mat = if mesh == &blossom || mesh == &fir {
             let branch = if mesh == &fir { &stem } else { &trunk };
-            commands.spawn((Mesh3d(branch.clone()), MeshMaterial3d(bark.clone()), pose));
+            commands.spawn((
+                crate::RegionVisual,
+                Mesh3d(branch.clone()),
+                MeshMaterial3d(bark.clone()),
+                pose,
+            ));
             &leaves
         } else {
             mat
         };
-        commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), pose));
+        commands.spawn((
+            crate::RegionVisual,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(mat.clone()),
+            pose,
+        ));
     };
     for zone in &region.scatter {
         for (i, site) in zone.foliage_sites.iter().enumerate() {
@@ -464,6 +477,7 @@ mod tests {
         let mut region = elnath_worldgen::generate(crate::REGION).unwrap().region;
         let side = usize::from(region.side);
         let valley = Valley {
+            id: region.id,
             houses: region.settlement.buildings.clone(),
             ground: bevy_symbios_ground::HeightMap::new(
                 side,

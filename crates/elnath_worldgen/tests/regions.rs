@@ -204,3 +204,21 @@ fn lots_are_grounded_populated_and_forbidden_neighbours_are_absent() {
         }
     }
 }
+
+#[test]
+fn extreme_region_coordinates_repeat_and_share_their_seam() {
+    for (seed, x, z) in [(0, i32::MIN, i32::MAX), (9999, i32::MAX - 1, i32::MIN)] {
+        let id = RegionId { seed, x, z };
+        let west = generate(id).unwrap();
+        let east = generate(RegionId { x: x + 1, ..id }).unwrap();
+        assert_eq!(west.blake3, generate(id).unwrap().blake3);
+        assert!(west.verify() && east.verify());
+        let side = usize::from(west.region.side);
+        for row in 0..side {
+            assert_eq!(
+                west.region.heights_mm[(row + 1) * side - 1],
+                east.region.heights_mm[row * side]
+            );
+        }
+    }
+}

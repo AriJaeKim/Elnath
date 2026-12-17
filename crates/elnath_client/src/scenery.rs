@@ -7,6 +7,7 @@ use std::f32::consts::FRAC_PI_4;
 
 fn piece(mesh: &Handle<Mesh>, mat: &Handle<Paint>, at: Vec3, size: Vec3) -> impl Bundle {
     (
+        crate::RegionVisual,
         Mesh3d(mesh.clone()),
         MeshMaterial3d(mat.clone()),
         Transform::from_translation(at).with_scale(size),
@@ -44,6 +45,7 @@ pub fn spawn(
         .collect();
     terrain.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     commands.spawn((
+        crate::RegionVisual,
         Mesh3d(meshes.add(terrain)),
         MeshMaterial3d(materials.add(Paint::MEADOW)),
     ));
@@ -89,6 +91,7 @@ pub fn spawn(
             let pool = at + Vec3::Y * 0.008;
             for (radius, mat, lift) in [(1.9, &tile, 0.), (1.82, &amber, 0.003)] {
                 commands.spawn((
+                    crate::RegionVisual,
                     Mesh3d(meshes.add(Circle::new(radius).mesh().resolution(80))),
                     MeshMaterial3d(mat.clone()),
                     Transform::from_translation(pool + Vec3::Y * lift)
@@ -96,6 +99,7 @@ pub fn spawn(
                 ));
             }
             commands.spawn((
+                crate::RegionVisual,
                 Mesh3d(meshes.add(crate::garden::pool(1.76))),
                 MeshMaterial3d(materials.add(Paint::WATER)),
                 Transform::from_translation(pool + Vec3::Y * 0.006),
@@ -123,6 +127,7 @@ pub fn spawn(
                         &thatch
                     };
                     commands.spawn((
+                        crate::RegionVisual,
                         Mesh3d(roof.clone()),
                         MeshMaterial3d(mat.clone()),
                         Transform::from_translation(base + Vec3::Y * h).with_scale(Vec3::new(
@@ -165,6 +170,7 @@ pub fn spawn(
             // Cross braces beneath the long eave.
             let post = base + Vec3::new(sign * (w * 0.5 - 0.45), h - 0.38, d * 0.5 + 0.038);
             commands.spawn((
+                crate::RegionVisual,
                 Mesh3d(cube.clone()),
                 MeshMaterial3d(wood.clone()),
                 Transform::from_translation(post)
@@ -273,6 +279,7 @@ fn sky(
         ..default()
     });
     commands.spawn((
+        crate::RegionVisual,
         DirectionalLight {
             illuminance: 15500.,
             color: Color::srgb(1., 0.92, 0.82),
@@ -325,22 +332,54 @@ fn palette(clock: WorldClock) -> (Vec3, Vec3, f32) {
     )
 }
 
+// Linear HDR colors for the shadow and sun sides of the skinned silhouette.
+#[derive(Resource, Default, Clone, Copy, PartialEq)]
+pub struct RimLight {
+    pub fill: Vec3,
+    pub key: Vec3,
+}
+
+impl RimLight {
+    fn at(clock: WorldClock) -> Self {
+        let (fill, key) = match clock.time {
+            TimeOfDay::Dawn => ([1.12, 0.34, 0.23], [1.85, 0.92, 0.31]),
+            TimeOfDay::Morning => ([0.31, 0.58, 1.03], [1.51, 1.12, 0.65]),
+            TimeOfDay::Midday => ([0.11, 0.51, 1.14], [0.32, 1.35, 1.78]),
+            TimeOfDay::Dusk => ([0.32, 0.12, 1.18], [1.68, 0.18, 0.86]),
+            TimeOfDay::Night => ([0.16, 0.14, 0.61], [0.42, 0.63, 1.28]),
+        };
+        let gain = match clock.weather {
+            Weather::Rain | Weather::Storm => 1.18,
+            Weather::Clear | Weather::Breeze => 1.,
+        };
+        Self {
+            fill: Vec3::from(fill) * gain,
+            key: Vec3::from(key) * gain,
+        }
+    }
+}
+
 pub fn lighting(
+    suite: Option<Res<crate::qa::Suite>>,
     journal: Option<Res<crate::RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
-    mut light: Single<&mut DirectionalLight>,
-    mut fog: Single<&mut DistanceFog>,
+    (mut light, mut fog): (Single<&mut DirectionalLight>, Single<&mut DistanceFog>),
     mut ambient: ResMut<GlobalAmbientLight>,
     mut previous: Local<Option<(TimeOfDay, Weather)>>,
+    mut rim: ResMut<RimLight>,
 ) {
-    let clock = snapshot
+    let mut clock = snapshot
         .as_ref()
-        .map_or_else(|| journal.unwrap().sim.clock(), |s| s.clock());
+        .map_or_else(|| journal.unwrap().sim().clock(), |s| s.clock());
+    if let Some(suite) = suite {
+        (clock.time, clock.weather) = suite.lighting();
+    }
     let phase = (clock.time, clock.weather);
-    if *previous == Some(phase) {
+    if *previous == Some(phase) && !light.is_added() {
         return;
     }
     *previous = Some(phase);
+    rim.set_if_neq(RimLight::at(clock));
     let (haze, sun, lux) = palette(clock);
     fog.color = Color::linear_rgb(haze.x, haze.y, haze.z);
     light.color = Color::linear_rgb(sun.x, sun.y, sun.z);
@@ -352,6 +391,25 @@ pub fn lighting(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rim_separates_sun_and_shadow_in_each_qa_preset() {
+        let at = |time, weather| {
+            RimLight::at(WorldClock {
+                time,
+                weather,
+                ..WorldClock::at(42, 0)
+            })
+        };
+        let dawn = at(TimeOfDay::Dawn, Weather::Breeze);
+        let noon = at(TimeOfDay::Midday, Weather::Clear);
+        let dusk = at(TimeOfDay::Dusk, Weather::Rain);
+        assert!(dawn.key.x > dawn.key.y && dawn.key.y > dawn.key.z);
+        assert!(noon.key.z > noon.key.y && noon.key.y > noon.key.x);
+        assert!(dusk.key.x > dusk.key.z && dusk.key.z > dusk.key.y);
+        assert!(dusk.fill.z > dusk.fill.x && dusk.fill.x > dusk.fill.y);
+        assert!(dusk.key.x > at(TimeOfDay::Dusk, Weather::Clear).key.x);
+    }
 
     #[test]
     fn phase_and_weather_change_sky_and_sunlight() {

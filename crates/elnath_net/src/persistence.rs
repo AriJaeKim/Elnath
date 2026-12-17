@@ -1,0 +1,62 @@
+//! Shared file boundary for the solo journal and the authoritative server.
+use bevy_app::{App, AppExit, Last};
+use bevy_ecs::prelude::*;
+use elnath_core::TICKS_PER_SECOND;
+use elnath_sim::Atlas;
+use elnath_worldgen::generate;
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+const CHECKPOINT_TICKS: u64 = 5 * TICKS_PER_SECOND as u64;
+
+/// Only a missing file starts a new world. A malformed save must survive intact.
+pub fn load_atlas(
+    path: Option<&Path>,
+    seed: u64,
+    actors: usize,
+) -> Result<Atlas, Box<dyn std::error::Error>> {
+    if let Some(path) = path {
+        match fs::read(path) {
+            Ok(bytes) => return Ok(Atlas::restore(generate, &bytes)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(Atlas::new(seed, actors, generate)?)
+}
+
+fn write(path: &Path, atlas: &Atlas) -> io::Result<()> {
+    let bytes = atlas.save()?;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&tmp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(tmp, path)
+}
+
+/// Checkpoint after fixed ticks and on exit, including the server's Ctrl+C.
+/// File I/O never supplies a simulation input.
+pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
+    let mut last = None;
+    app.add_systems(
+        Last,
+        move |authority: Res<T>, mut exits: ResMut<Messages<AppExit>>| {
+            let atlas: &Atlas = (*authority).as_ref();
+            if exits.is_empty()
+                && last.is_some_and(|tick| atlas.tick().saturating_sub(tick) < CHECKPOINT_TICKS)
+            {
+                return;
+            }
+            if let Err(error) = write(&path, atlas) {
+                eprintln!("Could not save {}: {error}", path.display());
+                exits.write(AppExit::error());
+            }
+            last = Some(atlas.tick());
+        },
+    );
+}

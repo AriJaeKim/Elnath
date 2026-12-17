@@ -1,5 +1,9 @@
 # Elnath project rules
 
+## Character & Model Fidelity (Paramount)
+
+3D character models are the foundation of how users and AI interact with Elnath. Keep refining models, texturing, shaders, human anatomy, flesh and physics emulation, and motion until they reach 1:1 parity with flagship anime games (ZZZ / HoYoverse). Keep characters highly customizable. Support modular, private, local mature/adult layers while keeping the public MIT repository strictly SFW.
+
 ## Required references
 
 Before planning, changing or reviewing gameplay, tools or architecture, read all three project indexes.

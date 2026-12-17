@@ -3,7 +3,7 @@ use crate::social::{
     REPUTATION_PER_FAVOUR, TRUST_SECONDS,
 };
 use crate::{
-    Background, Item, LocalEvent, Memory, Motivation, Npc, Personality, TICKS_PER_SECOND,
+    Background, Item, ItemKind, LocalEvent, Memory, Motivation, Npc, Personality, TICKS_PER_SECOND,
     TimeOfDay, Weather, WorldClock,
 };
 use serde::{Deserialize, Serialize};
@@ -94,6 +94,22 @@ pub struct Bond {
     pub boundaries: Boundaries,
 }
 
+/// One shared order per resident per world day, independent of memory eviction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commission {
+    pub kind: ItemKind,
+    pub minimum_quality: u8,
+}
+
+impl Commission {
+    pub fn accepts(self, item: Item) -> bool {
+        self.kind == item.kind
+            && item
+                .provenance
+                .is_some_and(|stamp| stamp.quality >= self.minimum_quality)
+    }
+}
+
 /// Players are actor slots and neighbours are resident slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
@@ -113,6 +129,10 @@ pub enum Event {
     RelievedByPlayer(usize),
     /// Told a player who kept pressing greetings to leave them be for a day.
     AskedForSpace(usize),
+    FilledCommission {
+        from: usize,
+        item: Item,
+    },
 }
 
 impl Event {
@@ -123,6 +143,9 @@ impl Event {
             | Self::RelievedByPlayer(i)
             | Self::AskedForSpace(i) => i < actors,
             Self::Befriended(i) => i < residents,
+            Self::FilledCommission { from, item } => {
+                from < actors && item.provenance.is_some() && item.valid(actors, tick)
+            }
             Self::ReceivedGift { from, item } => from < actors && item.valid(actors, tick),
             Self::ShelteredFromStorm | Self::GatheredAtPlaza | Self::RelievedShortage => true,
         }
@@ -154,6 +177,8 @@ pub struct Routine {
     pub completed: [u32; 5],
     needs: [u16; 5],
     active_seconds: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    filled_day: Option<u64>,
 }
 
 impl Default for Routine {
@@ -170,13 +195,16 @@ impl Default for Routine {
             completed: [0; 5],
             needs: [0; 5],
             active_seconds: 0,
+            filled_day: None,
         }
     }
 }
 
 impl Routine {
     pub(crate) fn valid(&self, actors: usize, residents: usize, tick: u64, day: u64) -> bool {
-        self.active_seconds < ACTIVITY_SECONDS
+        self.filled_day.is_none_or(|filled| filled <= day)
+            && self.valid_receipts()
+            && self.active_seconds < ACTIVITY_SECONDS
             && self.needs.iter().all(|&need| need <= NEED_CAP)
             && self.people.iter().all(|(&i, p)| {
                 i < actors
@@ -203,6 +231,21 @@ impl Routine {
                 .iter()
                 .all(|e| e.day <= day && e.event.valid(actors, residents, tick))
             && self.hearsay_valid(actors, residents, tick, day)
+    }
+
+    // Receipts are appended in day order and evicted oldest first. A full
+    // history can lose every receipt, but never just the newest one.
+    fn valid_receipts(&self) -> bool {
+        let mut last = None;
+        for episode in &self.episodes {
+            if matches!(episode.event, Event::FilledCommission { .. }) {
+                if last.is_some_and(|day| day >= episode.day) {
+                    return false;
+                }
+                last = Some(episode.day);
+            }
+        }
+        last.is_none() || last == self.filled_day
     }
 
     /// Neighbours with at least [`FRIEND_SECONDS`] of shared plaza time.
@@ -284,6 +327,38 @@ impl Routine {
         self.people.get_mut(&actor).unwrap().last_seen = tick;
         self.responding_to = Some(actor);
         self.select(Goal::Socialize);
+    }
+
+    pub(crate) fn commission(
+        &self,
+        role: Background,
+        day: u64,
+        local: Option<LocalEvent>,
+    ) -> Option<Commission> {
+        if self.filled_day == Some(day) {
+            return None;
+        }
+        let (kind, level) = match role {
+            Background::TravellingSmith => (ItemKind::Blade, 1),
+            Background::RiverPotter => (ItemKind::Pot, 2),
+            Background::HillFarmer if local == Some(LocalEvent::SupplyShortage) || day % 2 == 1 => {
+                (ItemKind::HerbalTonic, 0)
+            }
+            Background::HillFarmer => (ItemKind::WayfarerRation, 0),
+        };
+        Some(Commission {
+            kind,
+            minimum_quality: crate::quality(level),
+        })
+    }
+
+    /// Called after receive so the giver is known and ordinary gift credit is preserved.
+    pub(crate) fn fill(&mut self, from: usize, item: Item, clock: &WorldClock) {
+        self.filled_day = Some(clock.day);
+        let person = self.people.get_mut(&from).expect("gift received");
+        person.trust = (person.trust + 2).min(MAX_TRUST);
+        person.boundaries.confides = person.trust >= CONFIDE_TRUST;
+        self.remember(clock, Event::FilledCommission { from, item });
     }
 
     /// Accept a gift. The episode keeps the item and its maker history. A gift
@@ -675,12 +750,42 @@ mod tests {
     }
 
     #[test]
+    fn commission_receipts_cannot_reopen_or_duplicate_a_daily_order() {
+        let mut routine = Routine::default();
+        let day = clock(TimeOfDay::Dusk, Weather::Clear);
+        let pot = Item {
+            kind: ItemKind::Pot,
+            provenance: Some(CraftedProvenance {
+                streak: 5,
+                maker_id: 0,
+                tick_crafted: 30,
+                quality: quality(2),
+                skill_level: 2,
+            }),
+        };
+        routine.receive(0, pot, 60, &day, None);
+        routine.fill(0, pot, &day);
+        assert!(routine.valid(1, 1, 60, 0));
+        let receipt = *routine.episodes.last().unwrap();
+        routine.filled_day = None;
+        assert!(!routine.valid(1, 1, 60, 0));
+        routine.filled_day = Some(0);
+        routine.episodes.push(receipt);
+        assert!(!routine.valid(1, 1, 60, 0));
+        // The bounded history can evict the receipt without reopening the order.
+        routine.episodes.clear();
+        assert!(routine.valid(1, 1, 60, 0));
+        assert_eq!(routine.commission(Background::RiverPotter, 0, None), None);
+    }
+
+    #[test]
     fn a_gift_is_remembered_with_its_maker_and_earns_trust() {
         let farmer = npc(Personality::Patient);
         let dusk = clock(TimeOfDay::Dusk, Weather::Clear);
         let blade = Item {
             kind: ItemKind::Blade,
             provenance: Some(CraftedProvenance {
+                streak: 0,
                 maker_id: 1,
                 tick_crafted: 30,
                 quality: quality(2),
@@ -833,6 +938,7 @@ mod tests {
         let pot = Item {
             kind: ItemKind::Pot,
             provenance: Some(CraftedProvenance {
+                streak: 0,
                 maker_id: 0,
                 tick_crafted: 30,
                 quality: quality(0),
@@ -878,6 +984,18 @@ mod tests {
             routine.chat(1, tick, &dusk);
         }
         assert_eq!(routine.people[&0].trust, MAX_TRUST);
+        // Identical gifts on one day earn reputation once. Exercise both caps
+        // directly so the episode deduplication rule stays independent.
+        assert_eq!(routine.people[&0].reputation, 1);
+        let mut pressured = routine.clone();
+        for _ in 0..100 {
+            pressured.regard(Event::HelpedByPlayer(0));
+        }
+        assert_eq!(pressured.people[&0].reputation, MAX_REPUTATION);
+        for _ in 0..100 {
+            pressured.regard(Event::AskedForSpace(0));
+        }
+        assert_eq!(pressured.people[&0].reputation, -MAX_REPUTATION);
         assert!(routine.neighbours[&1].trust <= MAX_TRUST);
         assert!(routine.valid(1, 2, 300, 0));
         let forged = |edit: fn(&mut Routine)| {

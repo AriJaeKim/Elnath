@@ -6,6 +6,10 @@
 *.save
 *.save.*
 *.journal
+qa_report.json
+elnath-qa-*.png
+elnath.png
+portrait.png
 .vscode/
 .idea/
 .DS_Store
@@ -15,4 +19,5 @@ Thumbs.db
 *.vrm
 *.vrma
 !/assets/avatars/traveler.vrm
+!/assets/avatars/traveler-layered.vrm
 !/assets/avatars/traveler.vrma

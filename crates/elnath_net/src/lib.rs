@@ -1,8 +1,14 @@
 //! One authoritative zone over Lightyear netcode. The server owns the only
-//! `Simulation` and steps it at 60 Hz. Clients submit `RegionIntent`s and read
+//! `Atlas` and steps it at 60 Hz. Clients submit `RegionIntent`s and read
 //! back replicated poses, filtered by area-of-interest cell.
 mod client;
+mod metrics;
+mod movement;
+mod persistence;
 mod server;
+pub use metrics::ServerMetrics;
+pub use movement::{Prediction, RemotePoses};
+pub use persistence::{enable_saves, load_atlas};
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
 pub use server::{Frames, ZoneServer, replay, server};
@@ -21,7 +27,13 @@ pub use lightyear::prelude::{Authentication, PeerId};
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
 /// Netcode rejects peers built against another wire format.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0002;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0004;
+
+// Submission numbers wrap. Half the range is ambiguous and never newer.
+fn newer(seq: u32, previous: u32) -> bool {
+    matches!(seq.wrapping_sub(previous), 1..=0x7fff_ffff)
+}
+
 /// Public fixture for local development only. Never use for public servers.
 pub const LOOPBACK_KEY: Key = [0; 32];
 /// Side of one area-of-interest cell.
@@ -41,7 +53,8 @@ pub fn cell(at: PositionMm) -> [i32; 2] {
 
 /// Whether a viewer in cell `from` receives an entity in cell `to`.
 pub fn in_interest(from: [i32; 2], to: [i32; 2]) -> bool {
-    (from[0] - to[0]).abs() <= AOI_RADIUS_CELLS && (from[1] - to[1]).abs() <= AOI_RADIUS_CELLS
+    from[0].abs_diff(to[0]) <= AOI_RADIUS_CELLS as u32
+        && from[1].abs_diff(to[1]) <= AOI_RADIUS_CELLS as u32
 }
 
 /// Which body a replicated entity is: a player slot or a resident index.
@@ -53,9 +66,9 @@ pub enum Who {
     Resident(u16),
 }
 
-/// Authoritative position after the stamped tick.
+/// Local position and region after the stamped tick.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pose(pub PositionMm);
+pub struct Pose(pub PositionMm, pub elnath_sim::RegionCoord);
 
 /// The server's tick and the BLAKE3 digest of its whole simulation after that tick.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +81,8 @@ pub struct ZoneStamp {
 /// replaces an earlier one, so releasing a key is a zero-tick submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submit {
-    /// Echoed in `OwnerState` so the sender knows which submission it reflects.
+    /// Starts at one on each link and wraps through zero. The server echoes
+    /// the newest accepted number in `OwnerState` and ignores old or repeated numbers.
     pub seq: u32,
     pub intent: RegionIntent,
     pub ticks: u16,
@@ -86,7 +100,9 @@ pub struct Rejection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerState {
     pub slot: u16,
-    /// Latest submission the server has received from this client.
+    /// Movement after this acknowledgement. Independent pose replication can lag.
+    pub body: elnath_sim::Body,
+    /// Last acknowledged submission (including a replacement or rejection).
     pub seq: u32,
     /// Ticks of that submission still to run.
     pub remaining: u16,
@@ -94,6 +110,9 @@ pub struct OwnerState {
     pub region: Option<RegionId>,
     pub inventory: Inventory,
     pub skills: Skills,
+    pub boosts: elnath_sim::Boosts,
+    /// Public orders in resident slot order. None once filled today.
+    pub commissions: Vec<Option<elnath_sim::Commission>>,
     pub material: ItemKind,
     /// Gather and craft durations in server ticks.
     pub work_ticks: [u16; 2],
@@ -124,6 +143,12 @@ fn protocol(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extreme_cells_are_never_neighbours() {
+        assert!(!in_interest([i32::MIN, 0], [i32::MAX, 0]));
+        assert!(!in_interest([0, 0], [0, i32::MIN]));
+    }
 
     #[test]
     fn interest_is_the_cell_and_its_eight_neighbours() {
