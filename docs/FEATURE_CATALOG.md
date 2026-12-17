@@ -21,14 +21,16 @@ Integrated desktop and zone, Windows 11, 2026-12-18 JST. The Rust suite covers b
 
 **Layered traveler visual QA, 2026-12-18 JST.** On Windows 11 with an RTX 2080 Ti, the baseline and revised hidden Vulkan runs each produced 12 distinct 1280x720 PNGs. Independent PNG decoding reproduced the luminance means and variances in both reports. Both matched the independent seed 42 CPU replay at tick 180 (`4d9f3c0e10b8c39628f9603d4820d23cbdbe18b65f743ad7315168a40ab3fdb6`). The revised report (SHA-256 `806d4c6b1f0c6404e0b9dd8b3c78f6ec53c4869ea75053667c508e04c6516147`) counted 17 gaze rigs, 34 spring roots, 17 active animation players, 17 face, 34 hair, 17 eye and 255 outline bindings. The stills show distinct gold, cyan and magenta crown edges and visible catchlights. Motion and human playtesting remain open.
 
+**Atmosphere and audio, 2026-12-18 JST.** Hidden Vulkan rendered 12 distinct 1280x720 frames with the bundled traveler. The independent CPU replay matched the tick 180 digest above. Report SHA-256 `c12f70bfe6e48d2416bc3afb4ca9dee880f693f589c0f2cb6700bcf388d7a31e`. The separate smoke run verified plaza and portrait images, including the muted HUD. At zero volume, `mixer_routes_and_mutes_live_sinks` attached two looping sinks and a one-shot, then muted all three and suppressed a new cue. No human playtest or listening test.
+
 ### Integrated checks
 
 | Command | Result |
 |---|---|
 | `cargo fmt --check` | Passed |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Passed |
-| `cargo test --workspace` | 173 passed, 0 failed, 1 ignored with one Cargo build job |
-| `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture` | 1 passed separately on Vulkan |
+| `cargo test --workspace` | 177 passed, 0 failed, 2 ignored with one Cargo build job |
+| `cargo test --locked -p elnath_client --no-fail-fast -- --ignored --nocapture` | 2 passed separately with Vulkan and a local audio output |
 | `python -I -B tools/generate_architecture_map.py --check` | Current |
 | `python -I -B tools/test_architecture_map.py` | 6 passed |
 | `python -B tools/test_textures.py` | 2 passed, including the embedded maps in both public rigs |
@@ -120,6 +122,9 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Hold F to gather, hold C at a cottage or forge to craft, press G to gift the newest craft within 2 m | `sample` → `Controls::intent` → `RegionJournal::submit` → `Atlas::step` → `Simulation::step` | `village_keys_gather_craft_gift_newest_and_replay`, `work_cancels_on_release_and_rejections_keep_time_and_replay` | **Live & Wired**. One product per hold. Rejected actions consume an idle tick. |
 | Material and product counts, newest quality per type, six skill levels, progress, stamp and gift toasts | `hud::spawn`, `hud::refresh`, `Feedback` | Same two client tests and hidden Vulkan capture of two gathers | **Live & Wired**. No slot browser or manual gift selection. |
 | Nearby-resident card with name, job, traits, motivation, daily drive and last memory | `hud::refresh` | `plaza_visitor_is_greeted_then_helped_once_per_press`, hidden plaza capture | **Live & Wired** |
+| Pollen, petals, wind-slanted rain and warm dusk lanterns | `stream` → `atmosphere::spawn`, `read_sky`, `animate`, `illuminate`, Paint and Silk | `weather_reuses_pool_and_fades_lights`, `solo_border_replaces_the_scene_snaps_motion_and_replays`, hidden Vulkan matrix | **Live & Wired**. Visual only. No roof occlusion or wet surfaces. |
+| Local PCM, weather loops, footsteps, jump and landing, gather and forge cues, M mute and HUD state | `sound::prepare`, `movement`, `live::advance`, `toggle`, `playback` | `pcm_is_repeatable_finite_and_has_headroom`, `mute_and_stride_cues_leave_replay_unchanged`, `village_keys_gather_craft_gift_newest_and_replay`, `missing_output_drops_cues_and_bounds_pending_players` | **Live & Wired** for local cue generation and controls. Audible balance awaits a listening test. |
+| Commission chord and connected work feedback | `live::advance`, `online::receive` → `sound::confirmed_work` | Order waveform and mixer checks. Connected owner XP and inventory changes can coalesce. | Wired, untested end to end with a completed multiplayer order. |
 | Region badge, position, controls and time/weather | `hud::spawn`, `hud::refresh`, `clock_label` | `clock_uses_region_weather_and_wraps_at_midnight`, hidden plaza capture | **Live & Wired**. Display follows the simulation clock from dawn. |
 | Residents follow routines, greet and accept help | `advance`, `interpolate`, `interaction`, `hud::refresh` | `plaza_visitor_is_greeted_then_helped_once_per_press` | **Live & Wired**. E greets, then helps. |
 | Warm face wash, shaded irises, strand highlights and woven clothing | `generate_textures.py` → `generate_traveler.py` → `silk::dress` and `silk.wesl` | `tools/test_textures.py` checks sheet regeneration, contrast and VRM embedding. Hidden Vulkan checks face and hair masks. | **Live & Wired** on the bundled rig. Reviewed in three static lighting presets. |
@@ -197,12 +202,12 @@ Run `elnath_server` and `elnath_client --connect 127.0.0.1:5000` for one local L
 | Gap | Detail |
 |---|---|
 | Region limits | One visible region. Generation and file writes are synchronous. Unclaimed and disconnected actor slots still occupy their regions. The atlas has a fixed actor count, with a parked body for absent slots in other loaded regions. The file preserves state and omits session input history, peer IDs and link state. |
-| Weather is cosmetic outside resident choices | No rain on terrain, no effect on the tide or on player movement. |
+| Weather is cosmetic outside resident choices | Rain streaks do not affect terrain, tides or player movement. |
 | No interiors or general pathfinding | Buildings are solid boxes. Residents route around them corner to corner and stand outside the walls. Characters do not collide with each other. |
 | Raw materials are not guaranteed near a settlement | Seed 8 has reeds, clay and ore within 40 m of its centre (`generated_residents_commute_shelter_and_replay_at_60_hz`). The client route test gathers all three in seed 42. Other seeds are unknown. |
 | Local multiplayer only | The binaries restrict connections to IPv4 loopback. Online resident relationship details and local event badges are omitted. No authenticated account recovery. Connect tokens are built by the client from the server's own key, which is for local development only. |
 | No database | Saves are local files. PostgreSQL from `SPEC.md` is not wired. |
-| Limited audio and no combat | Local PCM playback can drive facial animation. No network voice or combat system. |
+| Limited audio and no combat | Procedural effects and optional voice playback are local. Voice can drive facial animation. No network voice or combat system. |
 | NPC lines are fixed text | Potter and apprentice lines are string literals. Resident history and daily drive are data only. |
 | `cancel`, `apprentice`, terminal `move` | Reachable from the terminal, typed by no test. |
 | Client outside CI | `.github/workflows/ci.yml` does not build or test `elnath_client`. |

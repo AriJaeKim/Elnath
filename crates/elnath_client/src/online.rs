@@ -149,6 +149,7 @@ fn receive(
     mut feedback: ResMut<Feedback>,
     mut exit: MessageWriter<AppExit>,
     mut replies: MessageWriter<crate::expression::Reply>,
+    mut sounds: MessageWriter<crate::sound::Cue>,
 ) {
     link.client.update();
     if let Some(next) = Snapshot::read(&mut link.client)
@@ -157,6 +158,7 @@ fn receive(
             || next.owner != snapshot.owner
             || next.poses != snapshot.poses)
     {
+        crate::sound::confirmed_work(&snapshot.owner, &next.owner, &mut sounds);
         if let Some(rejected) = &next.owner.rejected
             && Some(rejected) != snapshot.owner.rejected.as_ref()
         {

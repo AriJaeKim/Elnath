@@ -160,7 +160,7 @@ Other direct dependencies:
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | core, sim, client | Wire and save formats, QA report |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, worldgen, client | Wire and save formats, QA report |
 
-Named in `SPEC.md`, not in any manifest: PostgreSQL, an audio crate.
+PostgreSQL remains outside the manifests. Bevy already supplies `bevy_audio` through its default features.
 
 ### Lightyear trial result
 
@@ -205,6 +205,15 @@ The dependency trial resolved both grass and `bevy_flora` 0.48.0 on Bevy 0.20.1.
 The bundled shader reads the current skinned joint axes, including gaze, and the sun direction. A head-local two-channel sweep shapes the warm cheek and jaw boundary. The painted hair crest remains visible as the narrow moving highlight crosses the locks. The upper iris reflection receives less fog tint. Tinted hulls taper from 1.55 pixels near the portrait camera to 1.05 pixels at plaza distance, capped at 22 mm. Each vertex follows one joint. Presentation time drives staggered blinks and wind. The clip and springs move the shoulders, scarf ribbon and ponytail. Custom meshes may have other weights or UVs and bypass this path.
 
 `scenery::lighting` derives `RimLight` from the solo or replicated clock, or the QA preset. `silk::dress` updates existing materials on a palette change and assigns the current colors to new rigs. The shader blends shadow and sun colors independently of the fog wash. Dawn uses peach and gold, midday uses sky blue and cyan, and dusk uses indigo and magenta. Rain and storms raise rim intensity by 18%.
+
+### Local weather and audio
+
+- `atmosphere::read_sky` reads the solo journal or connected snapshot once per frame. The QA preset overrides only this presentation copy. Sun, fog, motes, rain, lamps and ambience share it.
+- `stream` replaces 560 pooled flecks, two plaza lanterns and one lamp per forge with the other `RegionVisual` entities. Clear and Breeze use 86 flecks. World-space wrapping follows the traveler and fades the edges and near-camera particles. Rain and Storm use wind-slanted streaks. No roof collision, wetness simulation or additional physics.
+- Lamp intensity and paper emission fade over two seconds. Frozen QA views sample the target level directly. `lantern.wgsl` reads Bevy's clustered point lights in both Paint and Silk. External avatar shaders keep their own lighting.
+- `sound::prepare` synthesizes eight original mono 16 kHz float PCM clips in memory. Two looping Bevy players crossfade with the weather. Without an output sink, one-shots are discarded. M changes only the session mix and HUD, including the optional voice sink. Hidden captures skip the procedural bank.
+- `Gait::footfall` shares foot contact phase with posing. Solo feedback follows accepted work and filled orders. Connected feedback uses owner practice and inventory changes, so multiple completions between snapshots can coalesce. The server receives no sound or render state.
+- The OSS shortlist recommends built-in Bevy playback for simple cues. Reuse the existing `Voice` decoder, Bevy meshes and clustered lighting. No extra mixer, particle plugin, samples or lockfile changes.
 
 ### Facial performance
 

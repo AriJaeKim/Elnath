@@ -1,4 +1,5 @@
 //! Native preview of the same region exported by the offline CLI.
+mod atmosphere;
 mod avatar;
 mod customizer;
 mod expression;
@@ -15,6 +16,7 @@ mod scenery;
 mod secondary;
 mod silk;
 mod smoke;
+mod sound;
 mod viseme;
 mod voice;
 
@@ -207,6 +209,7 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     }
+    sound::register(&mut app, output.is_some());
     if let Some(path) = voice
         && let Err(reason) = voice::register(&mut app, &path, output.is_some())
     {
@@ -323,15 +326,18 @@ fn setup(
     commands.insert_resource(online::Cast::new(gaze, avatars));
 }
 
+type RegionAssets<'w> = (
+    ResMut<'w, Assets<Mesh>>,
+    ResMut<'w, Assets<paint::Paint>>,
+    garden::GrassAssets<'w>,
+    ResMut<'w, Assets<StandardMaterial>>,
+);
+
 // Runs before the next input tick, including when multiple ticks share a frame.
 // The camera, traveler, gaze target and HUD persist across region changes.
 fn stream(
     mut commands: Commands,
-    (mut meshes, mut materials, grass): (
-        ResMut<Assets<Mesh>>,
-        ResMut<Assets<paint::Paint>>,
-        garden::GrassAssets,
-    ),
+    (mut meshes, mut materials, grass, mut standard): RegionAssets,
     dressing: online::Dressing,
     snapshot: Option<Res<online::Snapshot>>,
     journal: Option<Res<RegionJournal>>,
@@ -366,6 +372,7 @@ fn stream(
         ground,
         houses: std::mem::take(&mut region.settlement.buildings),
     };
+    atmosphere::spawn(&mut commands, &mut meshes, &mut standard, &valley, centre);
     grass.plant(&mut commands, &valley, &region);
     scenery::spawn(
         &mut commands,

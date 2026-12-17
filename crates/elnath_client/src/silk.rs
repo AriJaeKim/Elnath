@@ -21,7 +21,10 @@ pub fn register(app: &mut App) {
         .resource_mut::<Assets<Shader>>()
         .insert(
             SHADER.id(),
-            Shader::from_wesl(include_str!("silk.wesl"), "elnath_silk.wesl"),
+            Shader::from_wesl(
+                concat!(include_str!("silk.wesl"), include_str!("lantern.wgsl")),
+                "elnath_silk.wesl",
+            ),
         )
         .unwrap();
     app.add_plugins(MaterialPlugin::<Silk>::default())
