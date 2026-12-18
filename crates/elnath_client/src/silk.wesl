@@ -106,10 +106,13 @@ fn vertex(input: Vertex) -> Surface {
         let pixels = mix(1.55, 1.05, smoothstep(0.65, 9.0, clip.w));
         var width = min(2.0 * pixels * clip.w / (view.viewport.w * view.clip_from_view[1].y), 0.022);
         if silk.custom != 0u {
-            // Half ink at 0.45 mm, approaching the distance cap for heavy strokes.
-            width *= silk.outline_width_m / (silk.outline_width_m + 0.00045);
             @if(VERTEX_COLORS) {
-                width *= saturate(v.color.a);
+                // A masked 0.55 mm stroke gets the full silhouette budget.
+                // Only the authored alpha tapers it at the jaw and digits.
+                width *= saturate(silk.outline_width_m / 0.00055) * saturate(v.color.a);
+            }
+            @else {
+                width *= silk.outline_width_m / (silk.outline_width_m + 0.00045);
             }
         }
         clip = position_world_to_clip(p + n * width);
@@ -133,12 +136,14 @@ fn face_light(uv: vec2<f32>, light: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     // Neither the nose coordinates nor the fringe mask below are portable.
     if silk.custom != 0u {
         let jaw = smoothstep(0.32, 0.84, -normal.y) * saturate(light.y + 0.32);
-        let d = field - 0.47 + facing * 0.64 - 0.065 * jaw;
+        // At full front, split at 0.42 so the nose pocket (~0.38) stays dark.
+        // Keep the backlight sweep and let the jaw soften coverage only.
+        let d = field - 0.47 + facing * select(0.64, 0.05, facing > 0.0);
         let edge = max(0.015, 0.60 * fwidth(d));
         let side = smoothstep(0.0, 0.25, horizontal);
         let key = mix(custom_face_light(light, normal),
             mix(0.18, 1.0, smoothstep(-edge, edge, d)) * (1.0 - 0.30 * jaw), side);
-        return vec2<f32>(key, side * (1.0 - smoothstep(0.0, edge + 0.042, abs(d))));
+        return vec2<f32>(key, side * (1.0 - jaw) * (1.0 - smoothstep(0.0, edge + 0.042, abs(d))));
     }
     // Keep the painted split on the cheeks. Let the actual bridge,
     // brow and lip normals cut into it, including under overhead light.

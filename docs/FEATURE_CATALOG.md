@@ -17,6 +17,8 @@ Stage names used here: **Stage 2** is generated regions (terrain, water, settlem
 
 ## Evidence run
 
+**Custom face, outlines and foot contact, 2026-12-18 JST.** Two external rigs with RG face maps and masked 0.55 mm outlines passed hidden Vulkan smoke and 12 QA views each. Dawn and Midday front views showed the nose shadow and cheek split with a thin jaw contour. The taller rig showed a shading seam on the neck. Both smoke runs measured 0.000954 mm absolute sole clearance on each foot with the 0.45 opacity contact material. These are static checks. Motion still needs human review.
+
 **Custom Silk and foot contact, 2026-12-18 JST.** Two hidden Vulkan runs on an RTX 2080 Ti loaded the layered traveler via `--avatar`. The first used its RG face texture. A temporary variant omitted that texture and added `COLOR_0.a` masks and 0.55 mm widths to the face, skin and boots. Both rendered 26 surfaces and 13 hulls at 1280×720. Propagated sole planes were within 0.001 mm of the plaza in both runs. This checks static rig placement and shader execution. External rig fitting and human motion review remain open.
 
 **Resident dialogue, 2026-12-18 JST.** With test debug symbols and incremental compilation disabled, `cargo test --workspace` passed 191 tests and ignored the two hardware checks. A CPU scene drove E in both locales. The HUD and VRM vowel weights differed, while both 60 Hz simulations had the same digest and each atlas matched its journal replay. The G test checked the quality reply and happy expression. No new GPU capture or human timing check.

@@ -232,7 +232,7 @@ impl FromWorld for ContactShadow {
             world
                 .resource_mut::<Assets<StandardMaterial>>()
                 .add(StandardMaterial {
-                    base_color: Color::srgba(0.12, 0.075, 0.17, 0.34),
+                    base_color: Color::srgba(0.12, 0.075, 0.17, 0.45),
                     alpha_mode: AlphaMode::Blend,
                     unlit: true,
                     ..default()
