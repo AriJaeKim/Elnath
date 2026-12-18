@@ -1,5 +1,6 @@
 //! Directed standing, plaza gossip and settlement events in the region simulation.
 use RegionIntent::*;
+use elnath_core::Dialogue;
 use elnath_sim::*;
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
@@ -302,6 +303,7 @@ fn directed_standing_hearsay_and_events_survive_a_checkpoint() {
     assert_eq!(routine.people[&0].boundaries, asked);
     assert_eq!(routine.people[&0].reputation, -2);
     assert_eq!(routine.responding_to, None);
+    assert_eq!(sim.reply(0, Greet(mio)), None);
     // Further greetings are counted and not answered.
     sim.step(&[Greet(mio)]).unwrap();
     let routine = &sim.residents()[MIO].routine;
@@ -450,6 +452,10 @@ fn daily_commission_pays_once_and_the_maker_story_reaches_the_plaza() {
     catch(&mut sim, REN);
     give(&mut sim, REN);
     assert_eq!(sim.commission(REN), Some(order));
+    assert!(matches!(
+        sim.residents()[REN].gift_reply(0, ordinary),
+        Dialogue::Gift { .. }
+    ));
     // Keep two qualifying pots to test duplicate deliveries.
     for _ in 0..4 {
         gather(&mut sim, CLAY_PIT);
@@ -466,6 +472,12 @@ fn daily_commission_pays_once_and_the_maker_story_reaches_the_plaza() {
     assert_eq!(person.reputation, before.reputation + 4);
     assert_eq!(sim.skills(0).unwrap().xp(Skill::Pottery), 8);
     assert_eq!(sim.commission(REN), None);
+    assert_eq!(
+        sim.residents()[REN].gift_reply(0, item),
+        Dialogue::OrderFilled {
+            quality: item.provenance.unwrap().quality
+        }
+    );
     let bytes = sim.save().unwrap();
     let mut restored = Simulation::restore(&bundle, &bytes).unwrap();
     for run in [&mut sim, &mut restored] {
@@ -494,4 +506,47 @@ fn daily_commission_pays_once_and_the_maker_story_reaches_the_plaza() {
         );
     }
     assert_eq!(sim.digest().unwrap(), restored.digest().unwrap());
+}
+
+#[test]
+fn dialogue_only_repeats_plaza_news_to_a_confidant() {
+    let bundle = settlement(fair(2));
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    fine_pot(&mut sim);
+    let pot = fine_pot(&mut sim);
+    catch(&mut sim, REN);
+    give(&mut sim, REN);
+    while sim.tick() < 120 * SECOND {
+        sim.step(&[]).unwrap();
+    }
+    catch(&mut sim, MIO);
+    let mio = id(&sim, MIO);
+    assert!(!sim.residents()[MIO].routine.heard.is_empty());
+    sim.step(&[Greet(mio)]).unwrap();
+    assert_eq!(
+        sim.reply(0, Greet(mio)),
+        Some(Dialogue::Greeting(Personality::Sociable))
+    );
+    sim.step(&[Help(mio)]).unwrap();
+    assert!(matches!(
+        sim.reply(0, Help(mio)),
+        Some(Dialogue::Offer {
+            kind: ItemKind::Blade,
+            ..
+        })
+    ));
+    give(&mut sim, MIO);
+    sim.step(&[Greet(mio)]).unwrap();
+    assert_eq!(sim.reply(0, Greet(mio)), Some(Dialogue::Trusted));
+    sim.step(&[Help(mio)]).unwrap();
+    let digest = sim.digest().unwrap();
+    assert_eq!(
+        sim.reply(0, Help(mio)),
+        Some(Dialogue::NewsCraft {
+            witness: "Ren",
+            maker: 0,
+            quality: pot.provenance.unwrap().quality
+        })
+    );
+    assert_eq!(sim.digest().unwrap(), digest);
 }

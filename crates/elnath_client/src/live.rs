@@ -1,5 +1,5 @@
 //! Only fixed ticks change the region. A render frame may contain zero or many.
-use crate::expression::{GREETING, Reply};
+use crate::dialogue::{Conversation, Speech};
 use crate::{Chase, Resident, Valley, follow, hud, scenery};
 use bevy::{input::InputSystems, prelude::*};
 use elnath_core::{Inventory, ItemKind};
@@ -19,6 +19,7 @@ impl Plugin for RegionPlugin {
             .init_resource::<scenery::RimLight>()
             .init_resource::<Controls>()
             .init_resource::<hud::Feedback>()
+            .init_resource::<Speech>()
             .add_systems(PreUpdate, sample.after(InputSystems))
             .add_systems(Update, follow)
             .add_systems(Update, (hud::refresh, scenery::lighting));
@@ -280,8 +281,7 @@ impl Motion {
 pub(crate) fn advance(
     mut journal: ResMut<RegionJournal>,
     mut controls: ResMut<Controls>,
-    mut feedback: ResMut<hud::Feedback>,
-    mut replies: MessageWriter<Reply>,
+    mut conversation: Conversation,
     mut sounds: MessageWriter<crate::sound::Cue>,
     valley: Res<Valley>,
     mut actors: Query<(&mut Motion, Option<&Resident>)>,
@@ -304,7 +304,7 @@ pub(crate) fn advance(
         if let Some(crossing) = journal.submit(intent)?
             && let Err(reason) = crossing.outcome
         {
-            feedback.show(journal.atlas.tick(), reason);
+            conversation.feedback.show(journal.atlas.tick(), reason);
         }
         Ok((intent, gift))
     });
@@ -314,56 +314,39 @@ pub(crate) fn advance(
             journal
                 .submit(RegionIntent::Move([0; 3]))
                 .expect("valid idle tick");
-            feedback.show(journal.sim().tick(), reason);
+            conversation.feedback.show(journal.sim().tick(), reason);
         }
         Ok((RegionIntent::UseItem(_), Some(item))) => {
-            feedback.show(journal.sim().tick(), format!("Used {:?}", item.kind));
+            conversation
+                .feedback
+                .show(journal.sim().tick(), format!("Used {:?}", item.kind));
         }
         Ok((RegionIntent::Gift(id, _), Some(item))) => {
             let slot = journal.sim().slot(id).unwrap();
             let recipient = &journal.sim().residents()[slot];
-            let filled = recipient
-                .routine
-                .episodes
-                .iter()
-                .any(|e| e.event == elnath_sim::Event::FilledCommission { from: 0, item });
+            let reply = recipient.gift_reply(0, item);
+            let filled = matches!(reply, elnath_core::Dialogue::OrderFilled { .. });
             if filled {
                 sounds.write(crate::sound::Cue::Order);
             }
             let suffix = if filled { " / Order filled +1 XP" } else { "" };
-            let line = "Thank you!";
-            replies.write(Reply {
-                slot,
-                line,
-                happy: true,
-            });
-            feedback.show(
-                journal.sim().tick(),
-                format!(
-                    "Gifted {:?} to {}{suffix}   /   {line}",
-                    item.kind, recipient.profile.name
-                ),
+            let label = format!(
+                "Gifted {:?} to {}{suffix}",
+                item.kind, recipient.profile.name
             );
+            conversation.present_reply(journal.sim().tick(), slot, &label, reply);
         }
         Ok((action @ (RegionIntent::Greet(id) | RegionIntent::Help(id)), _)) => {
-            let slot = journal.sim().slot(id).unwrap();
-            let line = if matches!(action, RegionIntent::Greet(_)) {
-                GREETING
-            } else {
-                "Much appreciated!"
-            };
-            replies.write(Reply {
-                slot,
-                line,
-                happy: false,
-            });
-            feedback.show(
-                journal.sim().tick(),
-                format!(
-                    "{}   /   {line}",
-                    journal.sim().residents()[slot].profile.name
-                ),
-            );
+            let sim = journal.sim();
+            if let Some(reply) = sim.reply(0, action) {
+                let slot = sim.slot(id).unwrap();
+                conversation.present_reply(
+                    sim.tick(),
+                    slot,
+                    &sim.residents()[slot].profile.name,
+                    reply,
+                );
+            }
         }
         Ok((RegionIntent::Gather | RegionIntent::Craft(_), _))
             if journal.sim().task(0).is_none() =>
@@ -374,7 +357,7 @@ pub(crate) fn advance(
             } else {
                 crate::sound::Cue::Gather
             });
-            feedback.product(journal.sim().tick(), item);
+            conversation.feedback.product(journal.sim().tick(), item);
         }
         _ => {}
     }
@@ -1038,7 +1021,7 @@ mod tests {
                 app.world_mut()
                     .get_mut::<Performance>(rig)
                     .unwrap()
-                    .say(GREETING, true);
+                    .say("Hello, traveler!", true);
             }
             if i == 120 {
                 // The previous clip pose still references this bone.
@@ -1323,6 +1306,7 @@ mod tests {
         frame(&mut app, 100);
         let text = lines(&mut app);
         assert!(text.contains(&format!("Gifted Blade to {name}")), "{text}");
+        assert!(text.contains("Thank you! Quality"), "{text}");
         assert!(angle(&app, arm) > 0.1 && angle(&app, head) > 0.001);
         assert!(weights(&app, face).0["happy"] > 0.);
         frame(&mut app, 100);
@@ -1455,6 +1439,47 @@ mod tests {
     }
 
     #[test]
+    fn localized_speech_changes_hud_and_visemes_but_not_replay() {
+        let play = |locale| {
+            let mut app = client();
+            app.insert_resource(Speech::new(locale));
+            wait_for_visitor(&mut app);
+            let journal = app.world().resource::<RegionJournal>();
+            let id = journal.nearest().unwrap().0.profile.id;
+            let slot = sim(&app).slot(id).unwrap();
+            let face = observe_face(&mut app, slot);
+            press(&mut app, KeyCode::KeyE);
+            frame(&mut app, 100);
+            let line = app
+                .world()
+                .resource::<Speech>()
+                .resolve(sim(&app).reply(0, RegionIntent::Greet(id)).unwrap());
+            assert!(lines(&mut app).contains(&line));
+            let mut mouth = Vec::new();
+            for _ in 0..10 {
+                frame(&mut app, 100);
+                mouth.push(crate::viseme::NAMES.map(|name| weights(&app, face).0[name]));
+            }
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::KeyE);
+            press(&mut app, KeyCode::KeyE);
+            frame(&mut app, 100);
+            let reply = sim(&app).reply(0, RegionIntent::Help(id)).unwrap();
+            assert!(matches!(reply, elnath_core::Dialogue::Offer { .. }));
+            let offer = app.world().resource::<Speech>().resolve(reply);
+            assert!(lines(&mut app).contains(&offer));
+            assert_replay(&app);
+            (line, mouth, sim(&app).digest().unwrap())
+        };
+        let en = play("en-US");
+        let ja = play("ja-JP");
+        assert_ne!(en.0, ja.0);
+        assert_ne!(en.1, ja.1);
+        assert_eq!(en.2, ja.2);
+    }
+
+    #[test]
     fn plaza_visitor_is_greeted_then_helped_once_per_press() {
         let mut app = client();
         press(&mut app, KeyCode::KeyE);
@@ -1492,7 +1517,7 @@ mod tests {
             assert_eq!(weights(&app, other).0["relaxed"], 0.);
             if reputation == 0 {
                 assert!(angle(&app, head) > 0.001);
-                assert!(text.contains(GREETING));
+                assert!(text.contains("Hello"));
                 frame(&mut app, 100);
                 assert!(weights(&app, face).0["ee"] > 0.5);
             }

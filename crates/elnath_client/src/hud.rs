@@ -22,6 +22,12 @@ impl Feedback {
         self.until_tick = tick + 3 * u64::from(TICKS_PER_SECOND);
     }
 
+    pub fn speech(&mut self, tick: u64, speaker: &str, line: &str) {
+        self.show(tick, format!("{speaker}   /   {line}"));
+        let speech_ticks = (crate::viseme::duration(line) * TICKS_PER_SECOND as f32).ceil() as u64;
+        self.until_tick = self.until_tick.max(tick + speech_ticks);
+    }
+
     pub fn product(&mut self, tick: u64, item: &Item) {
         let message = match item.provenance {
             None => format!("Gathered   +1 {:?}", item.kind),

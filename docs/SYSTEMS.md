@@ -154,6 +154,8 @@ Other direct dependencies:
 
 | Crate | Pin | Declared licence | Used by | Use |
 |---|---|---|---|---|
+| `fluent-bundle` | 0.16.0 | MIT OR Apache-2.0 | `elnath_client` | Embedded speech patterns, typed arguments and plural rules |
+| `unic-langid` | 0.9.6 | MIT OR Apache-2.0 | `elnath_client` | Parse and normalize locale tags |
 | `noise` | 0.9.0 | Apache-2.0/MIT | `elnath_worldgen` | Base terrain noise |
 | `image` | 0.25.10 | MIT OR Apache-2.0 | `elnath_client` | Embedded paint and HUD PNGs, mip generation and smoke capture verification |
 | `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `elnath_core` | `digest` |
@@ -161,6 +163,12 @@ Other direct dependencies:
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, worldgen, client | Wire and save formats, QA report |
 
 PostgreSQL remains outside the manifests. Bevy already supplies `bevy_audio` through its default features.
+
+### Resident dialogue
+
+- `elnath_core::Dialogue` carries typed alternatives and parameters without serialization. After acceptance, `Simulation::reply` checks standing and reads only `Routine::confidences(actor)` for news. Help prefers permitted news, then a daily offer, then the favour count. Gift replies use the item's stamp and the commission episode.
+- `Options::parse` accepts `--locale`. `Speech` embeds both FTL files and selects English for malformed or unsupported tags. Fluent owns word order, item labels and plural forms. `every_key_formats_in_every_locale` checks parsing, duplicate IDs, missing keys, variable resolution and count branches. All nine added packages offer MIT or Apache-2.0, with Apache-2.0 selected for `self_cell`.
+- `Conversation::present_reply` gives one resolved line to `Feedback::speech` and `expression::Reply`. The existing HUD toast lasts at least the estimated speech duration. Neither strings nor locale enter the journal, wire protocol, checkpoints or quest logic. The Japanese sample uses romaji for the Latin font and approximate vowel driver.
 
 ### Lightyear trial result
 
@@ -219,9 +227,9 @@ The bundled shader reads the current skinned joint axes, including gaze, and the
 
 - `generate_traveler.py` refines the portrait grid on both public rigs. It displaces the sockets, brows, cheeks, bridge, nose tip, lips and chin along +Z. Relief gradients adjust the exported normals most strongly near the centerline and sockets. Eye ribbons and irises sit deeper with the same gaze pivots. The resulting face has 9,393 vertices per rig. Crowd frame cost has not been profiled.
 - `silk::dress` reuses the bundled MToon shift texture. `silk.wesl::face_light` combines its two distance fields with the head-local sun and sculpted normals. A narrow warm edge follows the shadow. The upper lid darkens both eye sheets at low V. This is an artistic scattering approximation. No new shader bindings, packages or external art. The lip relief stays fixed as the painted mouth moves.
-- `live::advance` emits `Reply` only after an accepted greeting, help or gift. The HUD and the addressed resident share the line. Online, `receive` detects new entries in the server's met list. Online help and gifts lack an equivalent confirmation in the snapshot.
+- `live::advance` emits `Reply` only after an accepted greeting, help or gift. The HUD and the addressed resident share the line. Online, `receive` uses the replicated met list and acknowledged, unrejected gifts. It has no private standing or hearsay and emits no help line.
 - `expression::animate` runs on presentation time. Each root has an independent blink interval, asymmetric eyelid curve and damped mood. `ExpressionOverrides` goes through the existing `bevy_vrm1` resolution pass. Aster supplies an empty morph table. `silk::paint_expression` reads `EffectiveExpressionWeights` after that pass and updates the painted mouth and eyelids. The public avatar file has no morph targets. The shader depends on its portrait UVs.
-- `voice::register` uses Bevy audio for bounded local PCM playback. `Voice::at` reads 25 ms around the sink position. `viseme::spectrum` uses Hann-windowed Goertzel bins and five pairs of formant bands. A shared exponential blend preserves a total weight at or below one. Short English lines use timed letters and vowel pairs. Both are approximations. The uLipSync reference informed the goal. No upstream source, new dependency or voice asset was imported.
+- `voice::register` uses Bevy audio for bounded local PCM playback. `Voice::at` reads 25 ms around the sink position. `viseme::spectrum` uses Hann-windowed Goertzel bins and five pairs of formant bands. A shared exponential blend preserves a total weight at or below one. Latin-script replies use timed letters and vowel pairs. Both are approximations. The uLipSync reference informed the goal. No upstream source, new dependency or voice asset was imported.
 - No changes to intents, replay, saves, simulation ticks or network payloads. Synthetic vowel, playhead, blink and solo interaction tests exercise the controller. Hidden Vulkan smoke checks the expression table, pipeline errors, all 26 painted primitives and 15 outlines per bundled rig, and reads back a speaking portrait. The earlier isolated PCM smoke exercised the audio sink. Human timing and speaker diversity remain untested.
 
 The [paint generator](../tools/generate_textures.py) seeds its brushes on each run. The generator exports the original painted traveler and a layered variant with the same maps. The desktop uses the layered file with the shared idle clip. Both rigs pack separate cloth and hair sheets. Silk reads the red channel of the hair shading shift texture as a specular mask. A zero MToon shift scale leaves the original ramp intact in other viewers. `python -B tools/test_textures.py` checks regenerated pixels, embedded images, material slots and contrast.

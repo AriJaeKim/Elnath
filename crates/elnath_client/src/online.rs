@@ -146,9 +146,8 @@ fn receive(
     valley: Res<Valley>,
     mut link: NonSendMut<Connection>,
     mut snapshot: ResMut<Snapshot>,
-    mut feedback: ResMut<Feedback>,
+    mut conversation: crate::dialogue::Conversation,
     mut exit: MessageWriter<AppExit>,
-    mut replies: MessageWriter<crate::expression::Reply>,
     mut sounds: MessageWriter<crate::sound::Cue>,
 ) {
     link.client.update();
@@ -162,7 +161,7 @@ fn receive(
         if let Some(rejected) = &next.owner.rejected
             && Some(rejected) != snapshot.owner.rejected.as_ref()
         {
-            feedback.show(next.tick, &rejected.reason);
+            conversation.feedback.show(next.tick, &rejected.reason);
         }
         if let RegionIntent::Gift(id, _) = link.sent
             && next.owner.seq == link.seq
@@ -174,19 +173,27 @@ fn receive(
                 .is_none_or(|r| r.seq != link.seq)
             && let Some(slot) = valley.houses.iter().position(|h| h.resident.id == id)
         {
-            replies.write(crate::expression::Reply {
+            conversation.present_reply(
+                next.tick,
                 slot,
-                line: "Thank you!",
-                happy: true,
-            });
-        }
-        for &slot in &next.owner.met {
-            if !snapshot.owner.met.contains(&slot) {
-                replies.write(crate::expression::Reply {
-                    slot: usize::from(slot),
-                    line: crate::expression::GREETING,
-                    happy: false,
-                });
+                &valley.houses[slot].resident.name,
+                elnath_core::Dialogue::Thanks,
+            );
+        } else if next.region == snapshot.region {
+            // A first gift also adds the resident to met. Keep its thank-you.
+            for &slot in &next.owner.met {
+                let index = usize::from(slot);
+                if !snapshot.owner.met.contains(&slot)
+                    && let Some(house) = valley.houses.get(index)
+                {
+                    let npc = &house.resident;
+                    conversation.present_reply(
+                        next.tick,
+                        index,
+                        &npc.name,
+                        elnath_core::Dialogue::Greeting(npc.personality),
+                    );
+                }
             }
         }
         if next.tick > snapshot.tick {

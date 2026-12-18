@@ -75,7 +75,9 @@ Run from the workspace root to load the [original MIT traveler](assets/avatars/R
 
 Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. Wind crossfades to rain as the weather changes. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
 
-Solo residents mouth short English replies to successful greetings, help and gifts. Try E and G within two metres. For the traveler, pass `--voice-pcm <file.pcm>` to play one raw mono 16 kHz signed 16-bit little-endian clip (25 ms to 60 seconds, no WAV header). With an audio output device, mouth shapes follow the playback position. Smoke mode mutes playback. No microphone, speech synthesis, upload or voice replication is involved.
+Within two metres, press E to greet a resident and E again to help. A resident may ask for a commission or pass along plaza news once they trust you. G gives your newest craft. The HUD and the resident's mouth use the same reply. Pass `--locale ja-JP` for the romanized Japanese sample. Other HUD labels stay in English. Missing or unsupported locales use `en-US`.
+
+For the traveler, pass `--voice-pcm <file.pcm>` to play one raw mono 16 kHz signed 16-bit little-endian clip (25 ms to 60 seconds, no WAV header). With an audio output device, mouth shapes follow the playback position. Smoke mode mutes playback. No microphone, speech synthesis, upload or voice replication is involved.
 
 The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes. With the default solo traveler it also checks all eight expression weights and saves a speaking close-up as `portrait.png` in the same directory.
 
