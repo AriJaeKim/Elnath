@@ -115,7 +115,12 @@ impl DressingRoom<'_> {
         let bundled = slot.is_some() || self.wardrobe.traveler.is_none();
         let root = model.spawn(commands, actor, target, assets, bundled);
         if !bundled {
-            commands.entity(root).insert(crate::silk::CustomAvatar);
+            // The importer supplies the custom rig's expression settings and morph binds.
+            commands.entity(root).insert((
+                crate::silk::CustomAvatar,
+                crate::expression::Performance::new(root),
+                ExpressionOverrides::default(),
+            ));
         }
         if slot.is_none()
             && let Some(layer) = &self.wardrobe.overlay

@@ -22,7 +22,9 @@ The generator separates the jacket body, scarf and head ornaments by material pr
 
 ### Local VRM conventions
 
-Silk shades opaque skinned MToon parts on `--avatar`. It matches the final material name case-insensitively and ignores Blender number suffixes such as `.001`. Use `face` or `porcelain` for the face, `skin`, `bodyskin` or `concha` for skin, and `hair` or `lilac` for hair. Eyes (`iris`, `tide`, `steel`, `ivory`, `sclera`), `lash`, `brow`, `ink`, `gold` and `jade` skip the hull. Boots (`boot`, `leather`), `sole` and other garments get outlines. Unrecognized names use cloth shading. Cutouts and transparent materials keep MToon.
+Silk shades opaque skinned MToon parts on `--avatar`. It matches the final material name case-insensitively and ignores Blender number suffixes such as `.001`. Use `face` or `porcelain` for the face, `skin`, `bodyskin` or `concha` for skin, and `hair` or `lilac` for hair. Eyes (`iris`, `tide`, `steel`, `ivory`, `sclera`) use a top-to-bottom eye sheet with the upper lid at v=0. Silk samples the original UVs and adds a moving reflection to the iris. Use `Carbon`, `cloth`, `fabric` or garment names such as `shirt`, `shorts` and `jacket.primary` for the cloth ramp. Unknown names use generic cel shading.
+
+Enable MToon world-coordinate outlines with a positive width to opt into Silk's distance-scaled hull. Silk uses its own pixel width. Eyes, `catchlight`, `lip`, `rose`, `ice`, `lash`, `brow`, `ink`, `gold` and `jade` always skip the hull. Cutouts and transparent materials keep MToon.
 
 Use lowercase material names for palette and layer controls. Prefix an optional primitive with `jacket.`, `scarf.` or `headgear.`, for example `jacket.primary`. The aliases `outerwear` and `accessories` map to jacket and scarf. Unprefixed body materials remain visible. The client recognizes `skin`, `face`, `hair`, `highlight`, `iris`, `catchlight`, `primary` and `secondary`. Local MToon materials keep their authored colors at the default palette. A changed channel sets the per-instance color and shade while preserving alpha and textures.
 

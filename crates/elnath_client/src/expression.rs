@@ -68,6 +68,7 @@ impl Performance {
         dt_s: f32,
         audio: Option<viseme::Weights>,
         weights: &mut ExpressionOverrides,
+        custom: bool,
     ) {
         let target = if self.line.is_empty() {
             audio.unwrap_or_default()
@@ -83,8 +84,12 @@ impl Performance {
             self.mood = 0.;
             self.line.clear();
         }
-        let mut set = |name: &str, value| {
-            if let Some(slot) = weights.0.get_mut(name) {
+        let mut set = |name: &str, value: f32| {
+            // A zero override masks a VRMA track. Release idle channels after
+            // a blink or voice clip without touching unrelated expressions.
+            if custom && value < 0.001 && !(audio.is_some() && viseme::NAMES.contains(&name)) {
+                weights.0.remove(name);
+            } else if let Some(slot) = weights.0.get_mut(name) {
                 *slot = value;
             } else {
                 weights.0.insert(name.to_owned(), value);
@@ -107,6 +112,7 @@ type FaceRig = (
     &'static ChildOf,
     &'static mut Performance,
     &'static mut ExpressionOverrides,
+    Has<crate::silk::CustomAvatar>,
     Option<(&'static AudioPlayer<Voice>, &'static AudioSink)>,
 );
 
@@ -118,7 +124,7 @@ fn animate(
     voices: Option<Res<Assets<Voice>>>,
 ) {
     for cue in cues.read() {
-        for (actor, mut face, _, _) in &mut roots {
+        for (actor, mut face, _, _, _) in &mut roots {
             if residents
                 .get(actor.parent())
                 .is_ok_and(|r| r.slot == cue.slot)
@@ -127,7 +133,7 @@ fn animate(
             }
         }
     }
-    for (_, mut face, mut weights, playing) in &mut roots {
+    for (_, mut face, mut weights, custom, playing) in &mut roots {
         let audio = playing
             .and_then(|(clip, sink)| Some(voices.as_ref()?.get(&clip.0)?.at(sink.position())));
         if let Some(frame) = audio
@@ -135,7 +141,7 @@ fn animate(
         {
             info_once!("PCM playhead produced active VRM vowel weights");
         }
-        face.advance(time.delta_secs(), audio, &mut weights);
+        face.advance(time.delta_secs(), audio, &mut weights, custom);
     }
 }
 
@@ -150,14 +156,31 @@ mod tests {
         let line = "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         face.say(line, false);
         for _ in 0..36 {
-            face.advance(0.1, None, &mut weights);
+            face.advance(0.1, None, &mut weights, false);
         }
         assert!(weights.0["aa"] > 0.8);
         for _ in 0..30 {
-            face.advance(0.1, None, &mut weights);
+            face.advance(0.1, None, &mut weights, false);
         }
         assert!(face.line.is_empty());
         assert!(weights.0["aa"] < 0.001);
+    }
+
+    #[test]
+    fn custom_blink_and_voice_release_authored_tracks() {
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        weights.0.insert("custom".into(), 0.);
+        face.blink_s = 0.;
+        face.advance(0.08, Some([1., 0., 0., 0., 0.]), &mut weights, true);
+        assert_eq!(weights.0["blink"], 1.);
+        assert!(weights.0["aa"] > 0.8);
+        assert_eq!(weights.0["oh"], 0.);
+        for _ in 0..8 {
+            face.advance(0.1, None, &mut weights, true);
+        }
+        assert_eq!(weights.0.len(), 1);
+        assert_eq!(weights.0["custom"], 0.);
     }
 
     #[test]

@@ -53,8 +53,36 @@ impl Plugin for Smoke {
                 .before(crate::live::sample),
         )
         .add_systems(Update, capture)
+        .add_systems(
+            Update,
+            frame_custom_avatar
+                .after(crate::follow)
+                .run_if(resource_exists::<crate::RegionJournal>)
+                .run_if(not(resource_exists::<Suite>))
+                .run_if(any_with_component::<silk::CustomAvatar>),
+        )
+        .add_systems(
+            PostUpdate,
+            qa::hold_eyes_open::<silk::CustomAvatar>
+                .before(bevy_vrm1::prelude::VrmSystemSets::Expressions)
+                .run_if(resource_exists::<crate::RegionJournal>)
+                .run_if(not(resource_exists::<Suite>)),
+        )
         .add_systems(Update, portrait.after(crate::follow));
     }
+}
+
+// Only the hidden solo comparison moves the rendered traveler. The journal
+// still gathers at spawn. Stand beyond the 1.9 m pool on the plaza paving.
+fn frame_custom_avatar(
+    player: Single<(&crate::Motion, &mut Transform), With<crate::Player>>,
+    mut camera: Single<&mut Transform, (With<crate::Chase>, Without<crate::Player>)>,
+) {
+    let (motion, mut player) = player.into_inner();
+    player.translation = motion.current + Vec3::new(0., 0.025, 2.7);
+    let focus = player.translation + Vec3::Y * 0.86;
+    **camera = Transform::from_translation(focus + player.rotation * Vec3::new(0., 0.12, 2.34))
+        .looking_at(focus, Vec3::Y);
 }
 
 // Exercise the same held input as a player. The second harvest raises Foraging.
@@ -109,6 +137,12 @@ type Actors<'w, 's> = Query<
     Or<(With<crate::Player>, With<elnath_net::Who>)>,
 >;
 
+type CustomFace = (
+    Has<crate::expression::Performance>,
+    Option<&'static bevy_vrm1::prelude::ExpressionSettings>,
+    Option<&'static EffectiveExpressionWeights>,
+);
+
 #[derive(bevy::ecs::system::SystemParam)]
 struct AvatarStatus<'w, 's> {
     fitted: Query<'w, 's, (&'static crate::fitting::Fitted, &'static Transform), With<VrmHandle>>,
@@ -120,6 +154,7 @@ struct AvatarStatus<'w, 's> {
     posed: Query<'w, 's, (), With<crate::locomotion::Skeleton>>,
     springs: Query<'w, 's, (), With<SpringRoot>>,
     bundled: Query<'w, 's, Option<&'static EffectiveExpressionWeights>, With<silk::Aster>>,
+    custom_faces: Query<'w, 's, CustomFace, With<silk::CustomAvatar>>,
     grass: Res<'w, bevy_grass::GrassStats>,
     toon: Query<'w, 's, &'static MeshMaterial3d<Silk>>,
     materials: Res<'w, Assets<Silk>>,
@@ -151,6 +186,7 @@ fn capture(
         posed,
         springs,
         bundled,
+        custom_faces,
         grass,
         toon,
         materials,
@@ -247,7 +283,7 @@ fn capture(
             return;
         }
         info!("Locomotion bound on {ready} rigs");
-        let valid = bundled
+        let mut valid = bundled
             .iter()
             .flatten()
             .filter(|weights| {
@@ -257,11 +293,26 @@ fn capture(
                     .all(|name| weights.0.get(name).is_some_and(|w| (0.0..=1.).contains(w)))
             })
             .count();
-        info!(
-            "Resolved VRM expressions {valid}/{}",
-            bundled.iter().count()
-        );
-        if valid != bundled.iter().count() {
+        let mut expected = bundled.iter().count();
+        for (performance, settings, weights) in &custom_faces {
+            // Expressions are optional in VRM. Check every declared channel.
+            if settings.is_none() && performance {
+                info!("Custom VRM has no expression table");
+                continue;
+            }
+            expected += 1;
+            if performance
+                && let (Some(settings), Some(weights)) = (settings, weights)
+                && settings
+                    .0
+                    .keys()
+                    .all(|name| weights.0.get(name).is_some_and(|w| (0.0..=1.).contains(w)))
+            {
+                valid += 1;
+            }
+        }
+        info!("Resolved VRM expressions {valid}/{expected}");
+        if valid != expected {
             error!("Missing or invalid expression weights");
             exit.write(AppExit::error());
             return;

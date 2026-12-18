@@ -12,7 +12,9 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use bevy_vrm1::prelude::{EffectiveExpressionWeights, MToonMaterial, VrmSystemSets};
+use bevy_vrm1::prelude::{
+    EffectiveExpressionWeights, MToonMaterial, OutlineWidthMode, VrmSystemSets,
+};
 
 const SHADER: Handle<Shader> = uuid_handle!("c163f53e-e73f-4e2a-b689-dc4d15419253");
 
@@ -89,6 +91,7 @@ const LASH: u32 = 6;
 const SCLERA: u32 = 7;
 const LEATHER: u32 = 8;
 const SKIN: u32 = 9;
+const CLOTH: u32 = 10;
 
 impl From<&Silk> for bool {
     fn from(silk: &Silk) -> bool {
@@ -120,6 +123,7 @@ impl Material for Silk {
 pub(crate) struct Part {
     entity: Entity,
     name: Option<&'static GltfMaterialName>,
+    head_copy: Has<bevy_vrm1::prelude::VrmHeadOnly>,
     morph: Option<&'static MeshMorphWeights>,
     mesh: &'static Mesh3d,
     skin: &'static SkinnedMesh,
@@ -154,7 +158,19 @@ fn custom_surface(name: &str) -> (u32, bool) {
     let paint = tokens
         .find(|s| !s.is_empty() && !s.bytes().all(|b| b.is_ascii_digit()))
         .unwrap_or("");
-    surface(&paint.to_ascii_lowercase())
+    let paint = paint.to_ascii_lowercase();
+    match paint.as_str() {
+        "ice" | "lip" | "rose" | "catchlight" => (0, false),
+        "carbon" | "cloth" | "fabric" | "garment" | "jacket" | "shirt" | "shorts" | "pants"
+        | "skirt" | "dress" | "scarf" | "primary" | "secondary" => (CLOTH, true),
+        _ => surface(&paint),
+    }
+}
+
+fn custom_outline(source: &MToonMaterial) -> bool {
+    source.outline.mode == OutlineWidthMode::WorldCoordinates
+        && source.outline.width_factor.is_finite()
+        && source.outline.width_factor > 0.0
 }
 
 pub(crate) fn custom_colors(
@@ -211,7 +227,24 @@ pub(crate) fn dress(
         if custom && source.alpha_mode != AlphaMode::Opaque {
             continue;
         }
-        let name = part.name.map_or("", |n| n.0.as_str());
+        // bevy_vrm1 splits mixed head/body primitives for first-person views.
+        // The head sibling shares its MToon handle but loses GltfMaterialName.
+        let mut name = part.name;
+        if custom && part.head_copy && name.is_none() {
+            let parent = parents.get(part.entity).unwrap().parent();
+            name = parts.iter().find_map(|sibling| {
+                (sibling.material.0 == part.material.0
+                    && parents
+                        .get(sibling.entity)
+                        .is_ok_and(|p| p.parent() == parent))
+                .then_some(sibling.name)
+                .flatten()
+            });
+            if let Some(name) = name {
+                commands.entity(part.entity).insert(name.clone());
+            }
+        }
+        let name = name.map_or("", |n| n.0.as_str());
         let (kind, outline) = if custom {
             custom_surface(name)
         } else {
@@ -247,7 +280,7 @@ pub(crate) fn dress(
         if !custom && matches!(kind, FACE | IRIS | LASH | SCLERA) {
             commands.entity(part.entity).insert(Portrait(root));
         }
-        if outline {
+        if outline && (!custom || custom_outline(source)) {
             let tint = source.base_color.to_linear();
             let ink = materials.add(Silk {
                 kind: HULL,
@@ -330,13 +363,30 @@ mod tests {
             ("Boot Leather", LEATHER, true),
             ("Gold Jade.001", JEWEL, false),
             ("Sole", JEWEL, true),
-            ("Carbon jacket.primary.002", 0, true),
+            ("Carbon jacket.primary.002 cloth Shirt shorts", CLOTH, true),
+            ("lip.001 Rose ice.002 catchlight", 0, false),
+            ("unknown", 0, true),
         ] {
             for name in names.split_whitespace() {
                 assert_eq!(custom_surface(name), (kind, outline), "{name}");
             }
         }
         assert_eq!(custom_surface(""), (0, true));
+    }
+
+    #[test]
+    fn custom_hulls_require_enabled_positive_width() {
+        let mut source = MToonMaterial::default();
+        source.outline.width_factor = 0.00055;
+        assert!(!custom_outline(&source));
+        source.outline.mode = OutlineWidthMode::WorldCoordinates;
+        assert!(custom_outline(&source));
+        for width in [0., -0.01, f32::NAN, f32::INFINITY] {
+            source.outline.width_factor = width;
+            assert!(!custom_outline(&source));
+        }
+        assert_eq!(surface("rose"), (0, true));
+        assert_eq!(surface("carbon"), (0, true));
     }
 
     #[test]

@@ -309,6 +309,8 @@ mod tests {
             ..default()
         };
         source.shade.color = shade;
+        source.outline.mode = bevy_vrm1::prelude::OutlineWidthMode::WorldCoordinates;
+        source.outline.width_factor = 0.00055;
         let base = source.base_color.to_linear();
         let handle = world.resource_mut::<Assets<MToonMaterial>>().add(source);
         let part = world
@@ -317,12 +319,22 @@ mod tests {
                 GltfMaterialName("face".into()),
                 Mesh3d::default(),
                 SkinnedMesh::default(),
-                MeshMaterial3d(handle),
+                MeshMaterial3d(handle.clone()),
                 MeshMorphWeights::Reference(root),
+            ))
+            .id();
+        let head = world
+            .spawn((
+                ChildOf(root),
+                bevy_vrm1::prelude::VrmHeadOnly,
+                Mesh3d::default(),
+                SkinnedMesh::default(),
+                MeshMaterial3d(handle),
             ))
             .id();
         app.update();
         let world = app.world();
+        assert_eq!(world.get::<GltfMaterialName>(head).unwrap().0, "face");
         assert!(
             !world
                 .entity(part)
@@ -340,6 +352,7 @@ mod tests {
         assert_eq!(material(world, hull).0, silk::HULL);
         let original = (silk::FACE, base, shade, Vec4::ZERO);
         assert_eq!(material(world, part), original);
+        assert_eq!(material(world, head), original);
         let profile = &mut app.world_mut().resource_mut::<Studio>().profile;
         profile.palette.skin = [171, 103, 84];
         profile.body.chest = 0.6;
