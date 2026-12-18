@@ -3,6 +3,7 @@
 mod atlas;
 mod clock;
 mod craft;
+mod dialogue;
 mod events;
 mod journal;
 mod obstacle;

@@ -69,11 +69,12 @@ pub fn damp(current: &mut Weights, target: Weights, dt_s: f32) {
     }
 }
 
-// English dialogue approximation. Pauses and closed lips matter as much
+// Latin-script dialogue approximation. Pauses and closed lips matter as much
 // as the vowels. Read directly from the short HUD string without allocation.
-pub fn syllable(text: &str, mut time_s: f32) -> Weights {
+fn sounds(text: &str) -> impl Iterator<Item = (Option<usize>, f32)> + '_ {
     let mut chars = text.chars().map(|c| c.to_ascii_lowercase()).peekable();
-    while let Some(c) = chars.next() {
+    std::iter::from_fn(move || {
+        let c = chars.next()?;
         let shape = match (c, chars.peek().copied()) {
             ('o', Some('o' | 'u')) => {
                 chars.next();
@@ -97,6 +98,16 @@ pub fn syllable(text: &str, mut time_s: f32) -> Weights {
         } else {
             0.055
         };
+        Some((shape, duration_s))
+    })
+}
+
+pub fn duration(text: &str) -> f32 {
+    sounds(text).map(|(_, seconds)| seconds).sum()
+}
+
+pub fn syllable(text: &str, mut time_s: f32) -> Weights {
+    for (shape, duration_s) in sounds(text) {
         if time_s < duration_s {
             let mut target = SILENT;
             if let Some(i) = shape {

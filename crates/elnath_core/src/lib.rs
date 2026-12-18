@@ -1,6 +1,8 @@
 //! Wire and content types shared by the renderer, offline tools and simulation.
 mod character;
 mod craft;
+mod dialogue;
+pub use dialogue::Dialogue;
 mod region;
 pub use character::*;
 pub use craft::*;
