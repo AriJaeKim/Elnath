@@ -293,11 +293,19 @@ fn capture(
             return;
         }
         let blades = grass.gpu.total_blades();
+        let local = toon
+            .iter()
+            .filter_map(|h| materials.get(&h.0))
+            .filter(|m| m.custom != 0);
+        let hulls = local.clone().filter(|m| m.kind == silk::HULL).count();
+        let custom = local.count();
+        info!("Custom Silk surfaces {}, outlines {hulls}", custom - hulls);
         let count = |kind| {
             toon.iter()
                 .filter_map(|h| materials.get(&h.0))
                 .filter(|m| {
-                    m.kind == kind
+                    m.custom == 0
+                        && m.kind == kind
                         && (kind == silk::HULL || m.paint.is_some())
                         && (!matches!(kind, silk::FACE | silk::HAIR) || m.sweep.is_some())
                 })
@@ -309,7 +317,7 @@ fn capture(
         // Each public fixture has 26 painted primitives and 15 outline hulls.
         if blades == 0
             || parts != [rigs, 2 * rigs, rigs, 15 * rigs]
-            || toon.iter().count() != 41 * rigs
+            || toon.iter().count() != 41 * rigs + custom
         {
             error!("Missing grass or fixture materials");
             exit.write(AppExit::error());

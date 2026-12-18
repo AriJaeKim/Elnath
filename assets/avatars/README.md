@@ -22,7 +22,9 @@ The generator separates the jacket body, scarf and head ornaments by material pr
 
 ### Local VRM conventions
 
-Use lowercase material names. Prefix an optional primitive with `jacket.`, `scarf.` or `headgear.`, for example `jacket.primary`. The aliases `outerwear` and `accessories` map to jacket and scarf. Unprefixed body materials remain visible. The client recognizes `skin`, `face`, `hair`, `highlight`, `iris`, `catchlight`, `primary` and `secondary`. Local MToon materials keep their authored colors at the default palette. A changed channel sets the per-instance color and shade while preserving alpha and textures.
+Silk shades opaque skinned MToon parts on `--avatar`. It matches the final material name case-insensitively and ignores Blender number suffixes such as `.001`. Use `face` or `porcelain` for the face, `skin`, `bodyskin` or `concha` for skin, and `hair` or `lilac` for hair. Eyes (`iris`, `tide`, `steel`, `ivory`, `sclera`), `lash`, `brow`, `ink`, `gold` and `jade` skip the hull. Boots (`boot`, `leather`), `sole` and other garments get outlines. Unrecognized names use cloth shading. Cutouts and transparent materials keep MToon.
+
+Use lowercase material names for palette and layer controls. Prefix an optional primitive with `jacket.`, `scarf.` or `headgear.`, for example `jacket.primary`. The aliases `outerwear` and `accessories` map to jacket and scarf. Unprefixed body materials remain visible. The client recognizes `skin`, `face`, `hair`, `highlight`, `iris`, `catchlight`, `primary` and `secondary`. Local MToon materials keep their authored colors at the default palette. A changed channel sets the per-instance color and shade while preserving alpha and textures.
 
 Name optional glTF morph targets `shoulders`, `hips`, `waist`, `chest`, `limbs` or `softness`. The editor leaves expression targets alone. Aster uses the same weights in its bind-space shader. Spring multipliers act on the rig's existing VRM spring joints. Aster has ribbon and ponytail chains only.
 

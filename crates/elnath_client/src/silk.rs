@@ -4,7 +4,7 @@ use bevy::{
     camera::visibility::DynamicSkinnedMeshBounds,
     gltf::GltfMaterialName,
     light::NotShadowCaster,
-    mesh::{MeshVertexBufferLayoutRef, skinning::SkinnedMesh},
+    mesh::{MeshVertexBufferLayoutRef, morph::MeshMorphWeights, skinning::SkinnedMesh},
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
     render::render_resource::{
@@ -42,6 +42,10 @@ pub fn register(app: &mut App) {
 #[derive(Component)]
 pub struct Aster;
 
+/// Player override only. Overlays keep their own MToon material pass.
+#[derive(Component)]
+pub struct CustomAvatar;
+
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone, Default)]
 #[bind_group_data(bool)]
 pub struct Silk {
@@ -61,6 +65,8 @@ pub struct Silk {
     pub limbs: Vec2,
     #[uniform(0)]
     pub kind: u32,
+    #[uniform(0)]
+    pub custom: u32,
     #[uniform(0)]
     pub vowels: Vec4,
     #[uniform(0)]
@@ -113,7 +119,8 @@ impl Material for Silk {
 #[derive(bevy::ecs::query::QueryData)]
 pub(crate) struct Part {
     entity: Entity,
-    name: &'static GltfMaterialName,
+    name: Option<&'static GltfMaterialName>,
+    morph: Option<&'static MeshMorphWeights>,
     mesh: &'static Mesh3d,
     skin: &'static SkinnedMesh,
     material: &'static MeshMaterial3d<MToonMaterial>,
@@ -125,11 +132,56 @@ pub(crate) struct Fabrics<'w> {
     materials: ResMut<'w, Assets<Silk>>,
 }
 
+fn surface(name: &str) -> (u32, bool) {
+    let kind = match name {
+        "face" | "porcelain" => FACE,
+        "skin" | "bodyskin" | "concha" => SKIN,
+        "hair" | "lilac" => HAIR,
+        "iris" | "tide" | "steel" => IRIS,
+        "gold" | "jade" | "sole" => JEWEL,
+        "lash" | "brow" => LASH,
+        "ivory" | "sclera" => SCLERA,
+        "ink" | "boot" | "leather" => LEATHER,
+        _ => 0,
+    };
+    let outline = !matches!(kind, IRIS | LASH | SCLERA) && !matches!(name, "gold" | "jade" | "ink");
+    (kind, outline)
+}
+
+fn custom_surface(name: &str) -> (u32, bool) {
+    // Blender appends numeric suffixes to duplicated material names.
+    let mut tokens = name.rsplit('.');
+    let paint = tokens
+        .find(|s| !s.is_empty() && !s.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or("");
+    surface(&paint.to_ascii_lowercase())
+}
+
+pub(crate) fn custom_colors(
+    source: &MToonMaterial,
+    kind: u32,
+) -> (LinearRgba, LinearRgba, LinearRgba) {
+    let shade = source.shade.color;
+    let shade = if shade == LinearRgba::WHITE || shade == LinearRgba::BLACK {
+        LinearRgba::rgb(0.54, 0.48, 0.75)
+    } else {
+        shade
+    };
+    let highlight = match kind {
+        HAIR => LinearRgba::rgb(0.17, 0.13, 0.21),
+        IRIS => LinearRgba::WHITE,
+        _ => LinearRgba::BLACK,
+    };
+    (source.base_color.to_linear(), shade, highlight)
+}
+
+type Outfits<'w, 's> = Query<'w, 's, Has<CustomAvatar>, Or<(With<Aster>, With<CustomAvatar>)>>;
+
 pub(crate) fn dress(
     mut commands: Commands,
     parents: Query<&ChildOf>,
-    roots: Query<(), With<Aster>>,
-    parts: Query<Part, Added<GltfMaterialName>>,
+    roots: Outfits,
+    parts: Query<Part, Added<MeshMaterial3d<MToonMaterial>>>,
     fabrics: Fabrics,
     rim: Res<crate::scenery::RimLight>,
 ) {
@@ -146,29 +198,38 @@ pub(crate) fn dress(
         }
     }
     for part in &parts {
-        let Some(root) = parents
+        let Some((root, custom)) = parents
             .iter_ancestors(part.entity)
-            .find(|&e| roots.contains(e))
+            .find_map(|e| roots.get(e).ok().map(|custom| (e, custom)))
         else {
             continue;
         };
         let Some(source) = sources.get(&part.material.0) else {
             continue;
         };
-        let name = part.name.0.rsplit('.').next().unwrap();
-        let kind = match name {
-            "face" => FACE,
-            "skin" => SKIN,
-            "hair" | "lilac" => HAIR,
-            "iris" => IRIS,
-            "gold" | "jade" | "sole" => JEWEL,
-            "lash" => LASH,
-            "ivory" => SCLERA,
-            "ink" | "boot" => LEATHER,
-            _ => 0,
+        // Silk is opaque. Preserve alpha cutouts and blended layers in MToon.
+        if custom && source.alpha_mode != AlphaMode::Opaque {
+            continue;
+        }
+        let name = part.name.map_or("", |n| n.0.as_str());
+        let (kind, outline) = if custom {
+            custom_surface(name)
+        } else {
+            surface(name.rsplit('.').next().unwrap())
+        };
+        let (color, shade, highlight) = if custom {
+            commands
+                .entity(part.entity)
+                .insert(crate::fitting::OriginalPaint(part.material.0.clone()));
+            custom_colors(source, kind)
+        } else {
+            (source.base_color.to_linear(), default(), default())
         };
         let silk = materials.add(Silk {
-            color: source.base_color.to_linear(),
+            color,
+            shade,
+            highlight,
+            custom: custom.into(),
             kind,
             rim_fill: rim.fill,
             rim_key: rim.key,
@@ -183,13 +244,14 @@ pub(crate) fn dress(
             .entity(part.entity)
             .remove::<MeshMaterial3d<MToonMaterial>>()
             .insert(MeshMaterial3d(silk));
-        if matches!(kind, FACE | IRIS | LASH | SCLERA) {
+        if !custom && matches!(kind, FACE | IRIS | LASH | SCLERA) {
             commands.entity(part.entity).insert(Portrait(root));
         }
-        if !matches!(name, "iris" | "ivory" | "gold" | "jade" | "ink" | "lash") {
+        if outline {
             let tint = source.base_color.to_linear();
             let ink = materials.add(Silk {
                 kind: HULL,
+                custom: custom.into(),
                 color: if kind == FACE {
                     LinearRgba::rgb(0.14, 0.031, 0.05)
                 } else {
@@ -201,7 +263,7 @@ pub(crate) fn dress(
                 },
                 ..default()
             });
-            commands.spawn((
+            let mut hull = commands.spawn((
                 ChildOf(part.entity),
                 part.mesh.clone(),
                 part.skin.clone(),
@@ -209,6 +271,9 @@ pub(crate) fn dress(
                 DynamicSkinnedMeshBounds,
                 NotShadowCaster,
             ));
+            if let Some(weights) = part.morph {
+                hull.insert(weights.clone());
+            }
         }
     }
 }
@@ -250,6 +315,30 @@ fn paint_expression(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_materials_match_aliases_and_blender_suffixes() {
+        for (names, kind, outline) in [
+            ("Face PORCELAIN", FACE, true),
+            ("skin.001 BodySkin concha", SKIN, true),
+            ("Hair lilac", HAIR, true),
+            ("Iris Tide Steel", IRIS, false),
+            ("Lash.001 Brow", LASH, false),
+            ("ivory SCLERA", SCLERA, false),
+            ("ink", LEATHER, false),
+            ("Boot Leather", LEATHER, true),
+            ("Gold Jade.001", JEWEL, false),
+            ("Sole", JEWEL, true),
+            ("Carbon jacket.primary.002", 0, true),
+        ] {
+            for name in names.split_whitespace() {
+                assert_eq!(custom_surface(name), (kind, outline), "{name}");
+            }
+        }
+        assert_eq!(custom_surface(""), (0, true));
+    }
+
     #[test]
     fn cheek_maps_favor_opposite_lights_and_split_under_the_fringe() {
         let map = image::load_from_memory(include_bytes!("../../../assets/textures/shift.png"))
