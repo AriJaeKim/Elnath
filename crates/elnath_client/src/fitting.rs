@@ -22,7 +22,7 @@ pub struct Fitted(pub CharacterProfile);
 struct RestSpring(SpringJointProps);
 
 #[derive(Component)]
-struct OriginalPaint(Handle<MToonMaterial>);
+pub(crate) struct OriginalPaint(pub Handle<MToonMaterial>);
 
 fn linear([r, g, b]: Tint) -> LinearRgba {
     Color::srgb_u8(r, g, b).to_linear()
@@ -172,6 +172,15 @@ fn fit(
             if let Some(silk) = part.silk
                 && let Some(mut mat) = assets.silk.get_mut(&silk.0)
             {
+                if mat.custom != 0 {
+                    // Imported morphs already fit this rig. Never apply Aster joint offsets.
+                    if let Some(source) = part.original.and_then(|o| assets.toon.get(&o.0)) {
+                        (mat.color, mat.shade, mat.highlight) = palette
+                            .filter(|_| palette != colors(paint, AnimePalette::default()))
+                            .unwrap_or_else(|| silk::custom_colors(source, mat.kind));
+                    }
+                    continue;
+                }
                 mat.torso = Vec4::new(body.shoulders, body.hips, body.waist, body.chest);
                 mat.limbs = Vec2::new(body.limbs, body.softness);
                 if let Some((base, shade, highlight)) = palette {
@@ -266,6 +275,94 @@ mod tests {
                 actual.palette.primary
             )));
         }
+    }
+
+    #[test]
+    fn custom_silk_keeps_authored_paint_and_morphs_on_reset() {
+        use bevy::mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh};
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<MToonMaterial>>()
+            .init_resource::<Assets<Silk>>()
+            .init_resource::<Studio>()
+            .init_resource::<crate::scenery::RimLight>()
+            .insert_resource(Valley {
+                id: crate::REGION,
+                ground: HeightMap::new(2, 2, 1.),
+                houses: vec![],
+            })
+            .add_systems(Update, (silk::dress, fit).chain());
+        let world = app.world_mut();
+        let player = world.spawn(Player).id();
+        let root = world
+            .spawn((
+                ChildOf(player),
+                VrmHandle(default()),
+                Initialized,
+                silk::CustomAvatar,
+                Transform::default(),
+            ))
+            .id();
+        let shade = LinearRgba::rgb(0.86, 0.74, 0.77);
+        let mut source = MToonMaterial {
+            base_color: Color::srgb(0.8, 0.6, 0.4),
+            ..default()
+        };
+        source.shade.color = shade;
+        source.outline.mode = bevy_vrm1::prelude::OutlineWidthMode::WorldCoordinates;
+        source.outline.width_factor = 0.00055;
+        let base = source.base_color.to_linear();
+        let handle = world.resource_mut::<Assets<MToonMaterial>>().add(source);
+        let part = world
+            .spawn((
+                ChildOf(root),
+                GltfMaterialName("face".into()),
+                Mesh3d::default(),
+                SkinnedMesh::default(),
+                MeshMaterial3d(handle.clone()),
+                MeshMorphWeights::Reference(root),
+            ))
+            .id();
+        let head = world
+            .spawn((
+                ChildOf(root),
+                bevy_vrm1::prelude::VrmHeadOnly,
+                Mesh3d::default(),
+                SkinnedMesh::default(),
+                MeshMaterial3d(handle),
+            ))
+            .id();
+        app.update();
+        let world = app.world();
+        assert_eq!(world.get::<GltfMaterialName>(head).unwrap().0, "face");
+        assert!(
+            !world
+                .entity(part)
+                .contains::<MeshMaterial3d<MToonMaterial>>()
+        );
+        let hull = world.get::<Children>(part).unwrap()[0];
+        assert!(
+            matches!(world.get::<MeshMorphWeights>(hull), Some(MeshMorphWeights::Reference(e)) if *e == root)
+        );
+        let material = |world: &World, e| {
+            let handle = world.get::<MeshMaterial3d<Silk>>(e).unwrap();
+            let m = world.resource::<Assets<Silk>>().get(&handle.0).unwrap();
+            (m.kind, m.color, m.shade, m.torso)
+        };
+        assert_eq!(material(world, hull).0, silk::HULL);
+        let original = (silk::FACE, base, shade, Vec4::ZERO);
+        assert_eq!(material(world, part), original);
+        assert_eq!(material(world, head), original);
+        let profile = &mut app.world_mut().resource_mut::<Studio>().profile;
+        profile.palette.skin = [171, 103, 84];
+        profile.body.chest = 0.6;
+        app.update();
+        assert_eq!(material(app.world(), part).1, linear([171, 103, 84]));
+        assert_eq!(material(app.world(), part).3, Vec4::ZERO);
+        app.world_mut().resource_mut::<Studio>().profile = default();
+        app.update();
+        assert_eq!(material(app.world(), part), original);
+        assert_eq!(app.world().get::<Children>(part).unwrap().len(), 1);
     }
 
     #[test]
