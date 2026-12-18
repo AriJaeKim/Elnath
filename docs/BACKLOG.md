@@ -90,8 +90,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **Physics & Motion (`bevy_rapier3d 0.37.0`)**
   - 3D movement, collision, and hitboxes under a single physics owner.
   - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.
-- [ ] **Localization & Dialogue (`Fluent Rust` trial)**
-  - Resolve validated dialogue keys and typed counts in the client; keep rendered prose out of quest conditions.
+- [x] **Localization & Dialogue (`Fluent Rust` trial)**
+  - Solo E and G resolve personality, standing, commission, craft and shared news keys through embedded `en-US` and romanized `ja-JP` bundles. The HUD and VRM vowels share a line. Replay and quest logic consume no text.
+  - [ ] Native Japanese glyphs and pronunciation, remaining HUD labels, connected help and private news, and a human timing check.
 
 ### M2 — Authoritative Multiplayer & Durable World
 - [ ] **One-Zone Multiplayer (`Lightyear 0.31.0` + `bevy_replicon 0.45.11`)**
@@ -111,7 +112,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Seeded heightfield, authored constraints, offline nav bake, typed JSON Content IR, and octahedral impostors for distant forests/foliage.
 - [ ] **Persistent NPCs & Local Model Integration**
   - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).
-  - Stage 5A connects `elnath_client` to the 60 Hz generated-region simulation with interpolated movement, jumping, resident routines, greeting and help, relationship HUD and clock-driven lighting. The session journal stays in memory. Stage 9B persists the resulting state. Persisting the input history and adding dialogue remain open.
+  - Stage 5A connects `elnath_client` to the 60 Hz generated-region simulation with interpolated movement, jumping, resident routines, greeting and help, relationship HUD and clock-driven lighting. The session journal stays in memory. Stage 9B persists the resulting state. The client now supplies authored replies. Persisting input history and model-driven choices remain open.
   - Stage 6A makes buildings solid in the region simulation and adds gathering, two crafting recipes with maker history, gifting with resident gift memories and trust, and four skills, all in checkpoint schema 4.
   - Stage 6B connects F, C and G to the region journal. The desktop HUD shows progress, inventory, latest quality by craft, four skill levels, maker stamps and gift feedback. A seed 42 keyboard test covers both recipes, gift memory and replay. Open work includes resident-made items and material availability across seeds.
   - [x] Crafting and commissions. Cottage recipe cycling, Cooking and Alchemy, three-use boosts, maker streaks, Masterwork and Legendary stamps, daily resident orders and plaza retellings run through the 60 Hz simulation. The desktop shows the nearest order and remaining boosts. Checkpoint and Atlas tests cover saved progress. Manual item selection and markets remain open.
@@ -141,8 +142,15 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - `CoplayDev/unity-mcp` (MIT) — Study-only MCP inspection contracts (depth-limited hierarchy, filtered console, async playtest + state hash).
 - `google/osv-scanner` (Apache-2.0) + `ossf/scorecard` / `CodeQL` — Automated CI dependency & SAST scanning.
 - **Gray-box-first discipline** — Build and verify mechanics on gray-boxes before swapping in 3D assets; perfect one vertical-slice zone before scaling procedural generation.
+- [anomalyco/baku](https://github.com/anomalyco/baku/blob/main/LICENSE) (GPL-3.0-or-later) is a development-only reference for headless Blender automation. Keep it external. No linking, vendoring or redistribution.
 
 ### 3D Assets, Characters & Rendering
+- [TencentARC/Pixal3D](https://github.com/TencentARC/Pixal3D) (MIT) for image-to-mesh experiments. Check silhouette and topology against original turnarounds.
+- Compare [VAST-AI-Research/SkinTokens](https://github.com/VAST-AI-Research/SkinTokens) (MIT) and [localai-org/skin-tokens.cpp](https://github.com/localai-org/skin-tokens.cpp) (Apache-2.0) on the same rigging fixture. Inspect shoulders, elbows and weight continuity.
+- [donmccurdy/glTF-Transform](https://github.com/donmccurdy/glTF-Transform) (MIT) for glTF inspection. Require VRM extension, skin and expression round trips before optimization.
+- [jpcy/xatlas](https://github.com/jpcy/xatlas) (MIT) for UV packing and [RodZill4/material-maker](https://github.com/RodZill4/material-maker) (MIT) for tileable materials. Compare seams and mipmaps.
+- [Return7-T/nano-live2d-studio](https://github.com/Return7-T/nano-live2d-studio) (MIT) for layered portrait and face tracking references.
+- [hkchengrex/MMAudio](https://github.com/hkchengrex/MMAudio) (MIT code) for offline video-to-audio timing studies. These watchlist licenses describe repository code only. Check models, third-party code, assets and outputs separately before use.
 - [Anime Style](https://www.skills-hub.ai/skills/blender-skills-anime-style), [Lida eye modeling](https://github.com/Lida-V/3DCharaMakeSkills-Lida/blob/main/skills/lida-avatar-workflow/references/en/eye-modeling.md) and [Pro 3D Animator](https://github.com/matinsizen/ai-3d-animator-skill) informed the value bands, separate lids and irises, eased idle loop and multi-angle checks. No upstream assets or scripts are bundled.
 - [Human Motion Foundry](https://github.com/GorgeEngine/HumanMotionFoundry) is a research reference for motion matching and foot contacts. [Kimodo for Windows](https://github.com/TheLocalLab/kimodo.cpp-windows) exports motion, with separate checkpoint and text model terms. Neither supplies the traveler mesh or runs in the client.
 - `Sandflow-ai/sand3d` (Apache-2.0) — Procedural foliage/props 3D-as-code reference *(keep Dust 9B weights strictly offline R&D-only due to `CC-BY-NC-4.0`)*.

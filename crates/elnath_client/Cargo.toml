@@ -18,3 +18,5 @@ bevy_vrm1 = "=0.11.1"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 bevy_symbios_ground = { version = "=0.8.0", default-features = false }
 elnath_worldgen = { path = "../elnath_worldgen" }
+fluent-bundle = "=0.16.0"
+unic-langid = "=0.9.6"

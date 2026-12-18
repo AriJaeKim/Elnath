@@ -2,6 +2,7 @@
 mod atmosphere;
 mod avatar;
 mod customizer;
+mod dialogue;
 mod expression;
 mod fallback;
 mod fitting;
@@ -44,6 +45,7 @@ const REGION: RegionId = RegionId {
 
 #[derive(Default)]
 struct Options {
+    locale: Option<String>,
     output: Option<PathBuf>,
     save: Option<PathBuf>,
     qa_suite: bool,
@@ -63,7 +65,9 @@ impl Options {
             {
                 return None;
             }
-            if flag == "--save" && options.save.is_none() {
+            if flag == "--locale" && options.locale.is_none() {
+                options.locale = Some(value.to_string_lossy().into_owned());
+            } else if flag == "--save" && options.save.is_none() {
                 options.save = Some(value);
             } else if (flag == "--smoke" || flag == "--qa-suite") && options.output.is_none() {
                 options.qa_suite = flag == "--qa-suite";
@@ -107,6 +111,7 @@ impl Options {
 
 fn main() -> AppExit {
     let Some(Options {
+        locale,
         output,
         save,
         qa_suite,
@@ -119,11 +124,14 @@ fn main() -> AppExit {
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--smoke <output_dir> | --qa-suite <output_dir>]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--smoke <output_dir> | --qa-suite <output_dir>]"
         );
         return AppExit::error();
     };
     let mut app = App::new();
+    if let Some(tag) = locale {
+        app.insert_resource(dialogue::Speech::new(&tag));
+    }
     if connect.is_none() {
         let atlas = match elnath_net::load_atlas(save.as_deref(), REGION.seed, 1) {
             Ok(atlas) if atlas.actors() == 1 => atlas,

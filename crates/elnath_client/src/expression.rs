@@ -3,21 +3,20 @@ use crate::{Resident, viseme, voice::Voice};
 use bevy::prelude::*;
 use bevy_vrm1::prelude::*;
 
-#[derive(Message, Clone, Copy)]
+#[derive(Message, Clone)]
 pub struct Reply {
     pub slot: usize,
-    pub line: &'static str,
+    pub line: String,
     pub happy: bool,
 }
-
-pub const GREETING: &str = "Hello, traveler!";
 
 #[derive(Component)]
 pub struct Performance {
     seed: u32,
     blink_s: f32,
     speech_s: f32,
-    line: &'static str,
+    duration_s: f32,
+    line: String,
     happy: bool,
     mood: f32,
     mouth: viseme::Weights,
@@ -29,7 +28,8 @@ impl Performance {
             seed: (root.to_bits() as u32).wrapping_mul(0x9e3779b9),
             blink_s: 0.,
             speech_s: 0.,
-            line: "",
+            duration_s: 0.,
+            line: String::new(),
             happy: false,
             mood: 0.,
             mouth: [0.; 5],
@@ -38,9 +38,10 @@ impl Performance {
         face
     }
 
-    pub fn say(&mut self, line: &'static str, happy: bool) {
+    pub fn say(&mut self, line: &str, happy: bool) {
         self.speech_s = 0.;
-        self.line = line;
+        line.clone_into(&mut self.line);
+        self.duration_s = viseme::duration(line);
         self.happy = happy;
     }
 
@@ -71,16 +72,16 @@ impl Performance {
         let target = if self.line.is_empty() {
             audio.unwrap_or_default()
         } else {
-            viseme::syllable(self.line, self.speech_s + dt_s * 0.5)
+            viseme::syllable(&self.line, self.speech_s + dt_s * 0.5)
         };
         viseme::damp(&mut self.mouth, target, dt_s);
-        let active = !self.line.is_empty() && self.speech_s < 1.45;
+        let active = !self.line.is_empty() && self.speech_s < self.duration_s;
         self.speech_s += dt_s;
         let goal = if active { 0.32 } else { 0. };
         self.mood += (goal - self.mood) * (1. - (-dt_s / 0.23).exp());
         if self.mood < 0.001 && !active {
             self.mood = 0.;
-            self.line = "";
+            self.line.clear();
         }
         let mut set = |name: &str, value| {
             if let Some(slot) = weights.0.get_mut(name) {
@@ -122,7 +123,7 @@ fn animate(
                 .get(actor.parent())
                 .is_ok_and(|r| r.slot == cue.slot)
             {
-                face.say(cue.line, cue.happy);
+                face.say(&cue.line, cue.happy);
             }
         }
     }
@@ -141,6 +142,23 @@ fn animate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_reply_keeps_its_final_vowel_and_then_releases() {
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        let line = "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        face.say(line, false);
+        for _ in 0..36 {
+            face.advance(0.1, None, &mut weights);
+        }
+        assert!(weights.0["aa"] > 0.8);
+        for _ in 0..30 {
+            face.advance(0.1, None, &mut weights);
+        }
+        assert!(face.line.is_empty());
+        assert!(weights.0["aa"] < 0.001);
+    }
 
     #[test]
     fn staggered_blinks_close_hold_and_reopen() {
