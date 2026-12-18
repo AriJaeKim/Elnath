@@ -1,5 +1,6 @@
 use crate::{
     PositionMm, Region, TICKS_PER_SECOND,
+    hitbox::{CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM},
     obstacle::{Footprint, Obstacles},
 };
 use bevy_rapier3d::rapier::{
@@ -10,8 +11,17 @@ use bevy_rapier3d::rapier::{
 use serde::{Deserialize, Serialize};
 
 const DT: f32 = 1.0 / TICKS_PER_SECOND as f32;
-const RADIUS_M: f32 = 0.3;
+/// The movement capsule is the hitbox capsule.
+const RADIUS_M: f32 = CAPSULE_RADIUS_MM as f32 / 1000.0;
+const HALF_SEGMENT_M: f32 = CAPSULE_HALF_SEGMENT_MM as f32 / 1000.0;
 const SKIN_M: f32 = 0.01;
+/// A sweep that falls this far short of its request on one axis was blocked
+/// on that axis. A tenth of a millimetre, well below the quantum.
+const BLOCKED_M: f32 = 0.000_1;
+/// Quantized centres keep at least this much clearance beyond the skin.
+const QUANTUM_MARGIN_MM: f32 = 0.5;
+/// A body whose capsule, this much thinner, overlaps a wall is inside it.
+const CORE_INSET_M: f32 = 0.02;
 /// Vertical speed is stored in quarter millimetres per tick, so gravity is
 /// an exact integer at 60 Hz and falls match the earlier 30 Hz tick in seconds.
 const QMM_PER_MM: i32 = 4;
@@ -72,6 +82,8 @@ pub(crate) struct Terrain {
     world: PhysicsWorld,
     controller: KinematicCharacterController,
     capsule: SharedShape,
+    /// The capsule less `CORE_INSET_M`. A sweep may never end with it inside a wall.
+    core: SharedShape,
     pub width_mm: i32,
     pub obstacles: Obstacles,
     top_m: f32,
@@ -230,7 +242,8 @@ impl Terrain {
             obstacles: Obstacles(footprints),
             top_m,
             bottom_m,
-            capsule: SharedShape::capsule_y(0.55, RADIUS_M),
+            capsule: SharedShape::capsule_y(HALF_SEGMENT_M, RADIUS_M),
+            core: SharedShape::capsule_y(HALF_SEGMENT_M, RADIUS_M - CORE_INSET_M),
             controller: KinematicCharacterController {
                 offset: CharacterLength::Absolute(SKIN_M),
                 snap_to_ground: Some(CharacterLength::Absolute(0.12)),
@@ -254,6 +267,64 @@ impl Terrain {
         })
     }
 
+    /// Whether the straight segment between two points crosses no terrain,
+    /// region wall or building. Points inside a solid are never in sight.
+    /// Read-only: the static scene is the one every walker sweeps against.
+    pub fn sight_line_clear(&self, from: PositionMm, to: PositionMm) -> bool {
+        let [from, to] = [from, to].map(|at| Vector::from_array(at.metres()));
+        !self.ray_blocked(from, to, QueryFilter::default())
+    }
+
+    /// Whether the segment between two points touches a solid that `filter` keeps.
+    fn ray_blocked(&self, from: Vector, to: Vector, filter: QueryFilter) -> bool {
+        let span = to - from;
+        let length = span.length();
+        if !length.is_finite() {
+            return true;
+        }
+        if length < SKIN_M {
+            return self.world.intersect_point(from, filter).next().is_some();
+        }
+        let ray = Ray::new(from, span / length);
+        self.world.cast_ray(&ray, length, true, filter).is_some()
+    }
+
+    /// One controller sweep from `start`. A degenerate sweep must never turn
+    /// into a teleport, since casting a NaN to an integer gives zero, so a
+    /// non-finite result counts as fully blocked. Neither may it carry the
+    /// capsule centre across a building or region wall: with the capsule
+    /// exactly on the plane of a wall's end face, the shape cast can miss the
+    /// face it already touches. A ray along the centre's path has no such
+    /// case, so a sweep whose path crosses a wall is refused.
+    fn sweep(&self, start: Vector, wanted: Vector) -> (Vector, bool) {
+        let motion = self.controller.move_shape(
+            DT,
+            &self.world.query_pipeline(),
+            &*self.capsule,
+            &Pose::from_translation(start),
+            wanted,
+            |_| {},
+        );
+        let walls =
+            |_: ColliderHandle, collider: &Collider| collider.shape().as_heightfield().is_none();
+        let filter = QueryFilter::default().predicate(&walls);
+        let translation = motion.translation;
+        if !translation.is_finite()
+            || self.ray_blocked(start, start + translation, filter)
+            || (self.world)
+                .intersect_shape(
+                    Pose::from_translation(start + translation),
+                    &*self.core,
+                    filter,
+                )
+                .next()
+                .is_some()
+        {
+            return (Vector::ZERO, motion.grounded);
+        }
+        (translation, motion.grounded)
+    }
+
     pub fn walk(&self, body: &mut Body, [dx, dy, dz]: [i16; 3]) {
         if body.grounded && [dx, dy, dz] == [0; 3] {
             return;
@@ -267,23 +338,274 @@ impl Terrain {
         };
         let vertical = vertical_qmm as f32 / QMM_PER_MM as f32;
         let start = Vector::from_array(body.position.metres());
-        let motion = self.controller.move_shape(
-            DT,
-            &self.world.query_pipeline(),
-            &*self.capsule,
-            &Pose::from_translation(start),
-            Vector::new(dx as f32, vertical, dz as f32) / 1000.0,
-            |_| {},
-        );
+        let wanted = Vector::new(dx as f32, vertical, dz as f32) / 1000.0;
+        let (mut translation, mut grounded) = self.sweep(start, wanted);
+        // Rapier 0.36.1 can drop the rest of a grounded slide: after a wall
+        // hit, the flat ground's tangent decomposition leaves a float-sized
+        // downward residue that `handle_slopes` reads as slipping, and the
+        // remaining horizontal motion is discarded. Sweep what is left once
+        // more, horizontally, from where the first sweep stopped. The total
+        // never exceeds the requested horizontal length.
+        let flat = |v: Vector| Vector::new(v.x, 0.0, v.z);
+        let left = flat(wanted - translation);
+        if body.grounded && grounded && left.length() > BLOCKED_M {
+            let (more, still) = self.sweep(start + translation, left);
+            if flat(translation + more).length() <= flat(wanted).length() + BLOCKED_M {
+                translation += more;
+                grounded = still;
+            }
+        }
         // Rapier predicts support up to 5 cm away. Don't put a falling body
         // to sleep while its downward motion is still completely unobstructed.
-        let supported = (motion.translation.y * 1000.0 - vertical).abs() > 0.5;
-        body.grounded = motion.grounded && vertical_qmm <= 0 && supported;
+        let supported = (translation.y * 1000.0 - vertical).abs() > 0.5;
+        body.grounded = grounded && vertical_qmm <= 0 && supported;
         body.vertical_qmm = if body.grounded { 0 } else { vertical_qmm };
-        let end = start + motion.translation;
-        // Round height up. A centre rounded down sits inside the controller's
-        // skin, and the next sweep from there returns no motion at all.
-        let [x, y, z] = end.to_array().map(|m| m * 1000.0);
-        body.position = PositionMm([x.round() as i32, y.ceil() as i32, z.round() as i32]);
+        let end = start + translation;
+        // Quantize out of the controller's skin. A centre rounded into it
+        // makes the next sweep report contact at distance zero, and the
+        // controller spends its iterations there without moving. Height
+        // rounds up, and X and Z round away from whatever cut the requested
+        // motion short, each with half a millimetre to spare so a body left
+        // exactly on the skin never rounds back onto it.
+        let blocked = wanted - translation;
+        let away = |m: f32, blocked: f32| match blocked {
+            b if b > BLOCKED_M => (m * 1000.0 - QUANTUM_MARGIN_MM).floor(),
+            b if b < -BLOCKED_M => (m * 1000.0 + QUANTUM_MARGIN_MM).ceil(),
+            _ => (m * 1000.0).round(),
+        };
+        body.position = PositionMm([
+            away(end.x, blocked.x) as i32,
+            (end.y * 1000.0 + QUANTUM_MARGIN_MM).ceil() as i32,
+            away(end.z, blocked.z) as i32,
+        ]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Background, Building, BuildingKind, LotId, Memory, Motivation, Npc, NpcId, Personality,
+        RegionId, Settlement,
+    };
+    use elnath_core::Resident as Profile;
+
+    /// A body centre closer than this to a wall, below the roof, is inside it.
+    const EMBEDDED_MM: i64 = 290;
+    /// Thin wall, 200 mm thick: X 7_900 to 8_100, Z 13_000 to 19_000.
+    const THIN: ([i32; 2], [u32; 2]) = ([8_000, 16_000], [200, 6_000]);
+    /// Two touching boxes with a concave corner at X 22_000, Z 12_000 that
+    /// opens toward +X and +Z.
+    const BLOCK: ([i32; 2], [u32; 2]) = ([20_000, 12_000], [4_000, 4_000]);
+    const STEP: ([i32; 2], [u32; 2]) = ([23_000, 11_000], [2_000, 2_000]);
+    const CORNER: [i32; 2] = [22_000, 12_000];
+
+    /// 32 m square. `ridge_mm` raises the middle column of samples at X 16 m.
+    fn region(ridge_mm: i32, lots: &[([i32; 2], [u32; 2])]) -> Region {
+        let id = RegionId {
+            seed: 1,
+            x: 0,
+            z: 0,
+        };
+        let buildings = lots.iter().enumerate().map(|(slot, &([x, z], [w, d]))| {
+            let lot = LotId {
+                region: id,
+                slot: slot as u8,
+            };
+            Building {
+                id: lot,
+                base: PositionMm([x, 0, z]),
+                kind: BuildingKind::Cottage,
+                size_mm: [w, 3_000, d],
+                layers: Vec::new(),
+                resident: Profile {
+                    npc: Npc {
+                        id: NpcId::Resident(lot),
+                        personality: Personality::Patient,
+                        background: Background::HillFarmer,
+                        motivation: Motivation::FeedNeighbours,
+                        memories: vec![Memory::Settled(lot)],
+                    },
+                    name: format!("Lot {slot}"),
+                    secondary_trait: Personality::Curious,
+                    history: String::new(),
+                    daily_drive: String::new(),
+                    home: lot,
+                    workplace: lot,
+                },
+            }
+        });
+        Region {
+            schema: 2,
+            generator: 2,
+            id,
+            side: 5,
+            spacing_mm: 8_000,
+            water_mm: vec![None; 25],
+            heights_mm: (0..25)
+                .map(|i| if i % 5 == 2 { ridge_mm } else { 0 })
+                .collect(),
+            biome_weights: vec![[255, 0, 0, 0]; 25],
+            scatter: Vec::new(),
+            settlement: Settlement {
+                centre: PositionMm([4_000, 0, 4_000]),
+                plaza: None,
+                roads: Vec::new(),
+                buildings: buildings.collect(),
+            },
+        }
+    }
+
+    fn walls(terrain: &Terrain, body: Body) -> i64 {
+        let [x, _, z] = body.position.0;
+        let gaps = terrain.obstacles.0.iter().map(|f| f.distance([x, z]));
+        gaps.min().unwrap_or(i64::MAX)
+    }
+
+    /// One sweep, checked like a restored body: inside the region, outside
+    /// every wall, resting on or above the ground.
+    fn sweep(terrain: &Terrain, body: &mut Body, delta: [i16; 3], context: &str) {
+        terrain.walk(body, delta);
+        assert!(terrain.valid(*body), "{context}: invalid {body:?}");
+        assert!(walls(terrain, *body) >= EMBEDDED_MM, "{context}: {body:?}");
+    }
+
+    fn scaled([x, z]: [i32; 2], speed: i32) -> [i16; 3] {
+        // Normalize in micrometres so the step length is within a millimetre of `speed`.
+        let length = ((i64::from(x).pow(2) + i64::from(z).pow(2)) * 1_000_000).isqrt();
+        let along = |v: i32| (i64::from(v) * i64::from(speed) * 1_000 / length.max(1)) as i16;
+        [along(x), 0, along(z)]
+    }
+
+    #[test]
+    fn sweeps_never_tunnel_through_a_thin_wall_far_above_the_speed_cap() {
+        let terrain = Terrain::new(&region(0, &[THIN])).unwrap();
+        let face = THIN.0[0] - THIN.1[0] as i32 / 2;
+        // Up to 40 times the 75 mm accepted per tick, square on and oblique.
+        for speed in [75, 300, 1_200, 3_000] {
+            for direction in [[1, 0], [2, 1], [3, -1], [1, 1]] {
+                let mut body = terrain.spawn(PositionMm([5_000, 0, 16_000])).unwrap();
+                for tick in 0..240 {
+                    let context = format!("speed {speed} {direction:?} tick {tick}");
+                    sweep(&terrain, &mut body, scaled(direction, speed), &context);
+                    let [x, _, z] = body.position.0;
+                    // Still on the near side while the wall spans this Z.
+                    if (13_000..=19_000).contains(&z) {
+                        assert!(x <= face - EMBEDDED_MM as i32, "{context}: {body:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oblique_charges_into_a_concave_corner_never_wedge_or_embed() {
+        let terrain = Terrain::new(&region(0, &[BLOCK, STEP])).unwrap();
+        let start = PositionMm([25_500, 0, 15_500]);
+        for speed in [53, 75, 300, 1_200] {
+            for direction in [[-1, -1], [-2, -1], [-1, -2], [-4, -1], [-1, -4], [-5, -3]] {
+                let mut body = terrain.spawn(start).unwrap();
+                for tick in 0..180 {
+                    // Hop every 40 ticks: landing on a corner must not trap the body.
+                    let mut delta = scaled(direction, speed);
+                    if tick % 40 == 39 {
+                        delta[1] = 75;
+                    }
+                    let context = format!("speed {speed} {direction:?} tick {tick}");
+                    sweep(&terrain, &mut body, delta, &context);
+                }
+                if direction == [-1, -1] {
+                    let [x, _, z] = body.position.0;
+                    let reach = |v: i32, corner: i32| (corner + 290..=corner + 340).contains(&v);
+                    assert!(
+                        reach(x, CORNER[0]) && reach(z, CORNER[1]),
+                        "speed {speed}: {body:?}"
+                    );
+                }
+                // Walking straight back out covers nearly the full distance.
+                let pressed = body.position.0;
+                let back = scaled([-direction[0], -direction[1]], 75);
+                for tick in 0..60 {
+                    let context = format!("retreat {speed} {direction:?} tick {tick}");
+                    sweep(&terrain, &mut body, back, &context);
+                }
+                let [x, _, z] = body.position.0;
+                let moved =
+                    (i64::from(x - pressed[0]).pow(2) + i64::from(z - pressed[2]).pow(2)).isqrt();
+                assert!(
+                    moved >= 60 * 70,
+                    "wedged after {speed} {direction:?}: {moved}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn oblique_walks_slide_along_walls_with_their_tangential_speed() {
+        let terrain = Terrain::new(&region(0, &[BLOCK])).unwrap();
+        let face = BLOCK.0[0] + BLOCK.1[0] as i32 / 2;
+        // Into the +X face, 30°, 45° and 60° off the wall normal.
+        for (normal, tangent) in [(65_i16, 37_i16), (53, 53), (37, 65)] {
+            let mut body = terrain.spawn(PositionMm([face + 400, 0, 10_500])).unwrap();
+            for _ in 0..10 {
+                terrain.walk(&mut body, [-normal, 0, tangent]);
+            }
+            let before = body.position.0;
+            for tick in 0..30 {
+                let context = format!("slide {normal}/{tangent} tick {tick}");
+                let z0 = body.position.0[2];
+                sweep(&terrain, &mut body, [-normal, 0, tangent], &context);
+                // No tick stalls against the wall.
+                let step = body.position.0[2] - z0;
+                assert!(step >= i32::from(tangent) - 1, "{context}: {step} mm");
+            }
+            let [x, _, z] = body.position.0;
+            assert!((face + 290..=face + 340).contains(&x), "{body:?}");
+            let progress = i64::from(z - before[2]);
+            let wanted = 30 * i64::from(tangent);
+            assert!(
+                progress * 100 >= wanted * 99,
+                "{normal}/{tangent}: {progress} of {wanted}"
+            );
+        }
+    }
+
+    #[test]
+    fn sight_lines_stop_at_buildings_and_hill_crests() {
+        let flat = Terrain::new(&region(0, &[BLOCK, THIN])).unwrap();
+        let eye = |x, z| flat.spawn(PositionMm([x, 0, z])).unwrap().position;
+        // Across the block, and across the thin wall.
+        assert!(!flat.sight_line_clear(eye(16_000, 12_000), eye(24_000, 12_000)));
+        assert!(!flat.sight_line_clear(eye(6_000, 16_000), eye(10_000, 16_000)));
+        // Along the block's south face, diagonally past it, and over its roof.
+        assert!(flat.sight_line_clear(eye(16_000, 14_500), eye(24_000, 14_500)));
+        assert!(flat.sight_line_clear(eye(16_000, 16_000), eye(23_000, 14_600)));
+        let above = |x, z| PositionMm([x, 3_400, z]);
+        assert!(flat.sight_line_clear(above(16_000, 12_000), above(24_000, 12_000)));
+        // Grazing the corner is blocked, missing it by a few centimetres is not.
+        assert!(!flat.sight_line_clear(eye(16_000, 13_990), eye(24_000, 14_010)));
+        assert!(flat.sight_line_clear(eye(16_000, 14_040), eye(24_000, 14_040)));
+        // A point inside a wall sees nothing, not even itself.
+        let inside = PositionMm([20_000, 850, 12_000]);
+        assert!(!flat.sight_line_clear(inside, inside));
+        assert!(!flat.sight_line_clear(inside, eye(24_000, 12_000)));
+        assert!(flat.sight_line_clear(eye(4_000, 4_000), eye(4_000, 4_000)));
+        // Symmetric, and the result never depends on the call order.
+        for (a, b) in [
+            ((16_000, 12_000), (24_000, 12_000)),
+            ((16_000, 16_000), (23_000, 14_600)),
+        ] {
+            let (a, b) = (eye(a.0, a.1), eye(b.0, b.1));
+            assert_eq!(flat.sight_line_clear(a, b), flat.sight_line_clear(b, a));
+        }
+
+        let hill = Terrain::new(&region(3_000, &[])).unwrap();
+        let eye = |x, z| hill.spawn(PositionMm([x, 0, z])).unwrap().position;
+        assert!(!hill.sight_line_clear(eye(8_000, 4_000), eye(24_000, 4_000)));
+        // The same pair seen from the crest, and two walkers on one flank.
+        assert!(hill.sight_line_clear(eye(16_000, 4_000), eye(24_000, 4_000)));
+        assert!(hill.sight_line_clear(eye(9_000, 4_000), eye(9_000, 28_000)));
+        let high = |x| PositionMm([x, 5_000, 4_000]);
+        assert!(hill.sight_line_clear(high(8_000), high(24_000)));
     }
 }

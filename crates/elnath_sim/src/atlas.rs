@@ -3,8 +3,8 @@
 //! stands in it, and caught up in whole seconds when one returns. A save holds
 //! what the seed cannot regenerate and no terrain.
 use crate::{
-    Actor, BridgeState, Command, Crafter, ExpeditionPack, Outcome, PositionMm, RegionId,
-    RegionIntent, Simulation, WorldBundle, WorldClock, digest,
+    Actor, BridgeState, Command, Crafter, ExpeditionPack, Hit, Outcome, PositionMm, RegionId,
+    RegionIntent, Simulation, Swing, Target, WorldBundle, WorldClock, digest,
     expedition::{Expedition, Log},
     simulation::{MAX_ACTORS, RegionDelta},
     terrain::Body,
@@ -204,6 +204,38 @@ impl Atlas {
     pub fn dormant_loaded(&self) -> usize {
         let dormant = |slot: &Slot| matches!(slot, Slot::Loaded { occupants: 0, .. });
         self.regions.values().filter(|slot| dormant(slot)).count()
+    }
+
+    /// Whether `target` stands in `actor`'s region, in view of `actor`.
+    /// `None` for an unknown slot or an actor standing in another region.
+    pub fn has_line_of_sight(&self, actor: usize, target: Target) -> Option<bool> {
+        let (at, from) = self.whereabouts(actor)?;
+        if let Target::Actor(other) = target
+            && *self.actors.get(other)? != at
+        {
+            return None;
+        }
+        let region = self.region(at)?;
+        let to = region.target_position(target)?;
+        Some(region.has_line_of_sight(from, to))
+    }
+
+    /// Every capsule `actor`'s swing touches in their own region and can be
+    /// seen from their capsule centre, nearest first. The actor and slots
+    /// parked for players in other regions are left out.
+    pub fn query_actors_in_arc(
+        &self,
+        actor: usize,
+        swing: &Swing,
+    ) -> Result<Vec<Hit>, &'static str> {
+        let (at, origin) = self.whereabouts(actor).ok_or("Unknown actor")?;
+        let region = self.region(at).ok_or("Actor outside the world")?;
+        let mut hits = region.query_actors_in_arc(origin, swing, Some(Target::Actor(actor)))?;
+        hits.retain(|hit| match hit.target {
+            Target::Actor(other) => self.actors[other] == at,
+            Target::Resident(_) => true,
+        });
+        Ok(hits)
     }
 
     fn generate(&self, [x, z]: RegionCoord) -> Result<WorldBundle, &'static str> {
