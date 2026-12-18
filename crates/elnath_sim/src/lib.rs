@@ -4,6 +4,7 @@ mod atlas;
 mod clock;
 mod craft;
 mod events;
+mod hitbox;
 mod journal;
 mod obstacle;
 mod routine;
@@ -18,6 +19,11 @@ pub use craft::{Boosts, Crafter, Task};
 pub use events::{
     GATHERING_MORALE, LocalEvent, LocalEvents, SHORTAGE_GIFT_RELIEF, SHORTAGE_PER_RESIDENT,
     SHORTAGE_SECONDS, SHORTAGE_STORM_SECONDS,
+};
+pub use hitbox::{
+    CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM, FULL_CIRCLE_COS_PERMILLE, HALF_CIRCLE_COS_PERMILLE,
+    Hit, MAX_SWING_REACH_MM, MAX_SWING_RISE_MM, NARROW_SWING_COS_PERMILLE, Swing, Target,
+    WIDE_SWING_COS_PERMILLE,
 };
 pub use journal::Journal;
 pub use routine::{
