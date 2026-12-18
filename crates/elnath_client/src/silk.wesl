@@ -4,6 +4,8 @@ import bevy_pbr::render::{
     forward_io::{Vertex, decompress_vertex},
     mesh_view_bindings::{view, lights, fog},
     skinning::skin_model,
+    mesh_bindings::mesh,
+    morph::{layer_count, weight_at, morph_position, morph_normal},
     view_transformations::position_world_to_clip,
 };
 
@@ -16,6 +18,9 @@ struct Silk {
     torso: vec4<f32>,
     limbs: vec2<f32>,
     kind: u32,
+    custom: u32,
+    has_sweep: u32,
+    outline_width_m: f32,
     vowels: vec4<f32>, // aa, ih, ou, ee
     expression: vec4<f32>, // oh, blink, happy, relaxed
 }
@@ -34,6 +39,7 @@ const LASH: u32 = 6u;
 const SCLERA: u32 = 7u;
 const LEATHER: u32 = 8u;
 const SKIN: u32 = 9u;
+const CLOTH: u32 = 10u;
 
 struct Surface {
     @builtin(position) clip: vec4<f32>,
@@ -46,12 +52,25 @@ struct Surface {
 
 @vertex
 fn vertex(input: Vertex) -> Surface {
-    let v = decompress_vertex(input, input.instance_index);
+    var v = decompress_vertex(input, input.instance_index);
+    // Follow Bevy's skinned mesh path for both the surface and its hull.
+    @if(MORPH_TARGETS) {
+        let descriptor = mesh[input.instance_index].morph_descriptor_index;
+        let index = v.index - mesh[input.instance_index].first_vertex_index;
+        let count = layer_count(descriptor);
+        for (var i = 0u; i < count; i++) {
+            let weight = weight_at(i, descriptor);
+            if weight != 0.0 {
+                v.position += weight * morph_position(index, i, descriptor);
+                v.normal += weight * morph_normal(index, i, descriptor);
+            }
+        }
+    }
     // The fixture uses rigid weights and translation-only inverse binds.
     // Face vertices follow the head, irises their individual gaze bones.
     let pose = skin_model(v.joint_indices, v.joint_weights, input.instance_index);
     var rest = v.position;
-    if silk.kind == LASH || silk.kind == SCLERA || silk.kind == IRIS {
+    if silk.custom == 0u && (silk.kind == LASH || silk.kind == SCLERA || silk.kind == IRIS) {
         // Pose in bind space, before the head and eye rotations diverge.
         let blink = saturate(silk.expression.y + dot(silk.expression.zw, vec2<f32>(0.26, 0.18)));
         let arc = (abs(rest.x) - 0.046) / 0.031;
@@ -85,10 +104,24 @@ fn vertex(input: Vertex) -> Surface {
         // Taper to a single pixel at plaza distance. Limit the world-space
         // shell so distant fingers and hair tips cannot grow into blobs.
         let pixels = mix(1.55, 1.05, smoothstep(0.65, 9.0, clip.w));
-        let width = min(2.0 * pixels * clip.w / (view.viewport.w * view.clip_from_view[1].y), 0.022);
+        var width = min(2.0 * pixels * clip.w / (view.viewport.w * view.clip_from_view[1].y), 0.022);
+        if silk.custom != 0u {
+            @if(VERTEX_COLORS) {
+                // A masked 0.55 mm stroke gets the full silhouette budget.
+                // Only the authored alpha tapers it at the jaw and digits.
+                width *= saturate(silk.outline_width_m / 0.00055) * saturate(v.color.a);
+            }
+            @else {
+                width *= silk.outline_width_m / (silk.outline_width_m + 0.00045);
+            }
+        }
         clip = position_world_to_clip(p + n * width);
     }
-    return Surface(clip, p, n, v.uv, normalize(pose[0].xyz), normalize(pose[1].xyz));
+    @if(VERTEX_UVS_A)
+    let uv = v.uv;
+    @else
+    let uv = vec2<f32>(0.5);
+    return Surface(clip, p, n, uv, normalize(pose[0].xyz), normalize(pose[1].xyz));
 }
 
 // Return diffuse coverage and a separate thin scattering band. Fill and
@@ -99,6 +132,19 @@ fn face_light(uv: vec2<f32>, light: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     // Project onto the head plane, fading to overhead fill at the pole.
     let horizontal = length(light.xz);
     let facing = light.z / max(horizontal, 0.001);
+    // Imported faces paint the split directly in their own UV layout.
+    // Neither the nose coordinates nor the fringe mask below are portable.
+    if silk.custom != 0u {
+        let jaw = smoothstep(0.32, 0.84, -normal.y) * saturate(light.y + 0.32);
+        // At full front, split at 0.42 so the nose pocket (~0.38) stays dark.
+        // Keep the backlight sweep and let the jaw soften coverage only.
+        let d = field - 0.47 + facing * select(0.64, 0.05, facing > 0.0);
+        let edge = max(0.015, 0.60 * fwidth(d));
+        let side = smoothstep(0.0, 0.25, horizontal);
+        let key = mix(custom_face_light(light, normal),
+            mix(0.18, 1.0, smoothstep(-edge, edge, d)) * (1.0 - 0.30 * jaw), side);
+        return vec2<f32>(key, side * (1.0 - jaw) * (1.0 - smoothstep(0.0, edge + 0.042, abs(d))));
+    }
     // Keep the painted split on the cheeks. Let the actual bridge,
     // brow and lip normals cut into it, including under overhead light.
     let jaw = smoothstep(0.70, 0.94, uv.y);
@@ -129,6 +175,18 @@ fn face_light(uv: vec2<f32>, light: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
         + 0.22 * ridge;
     let band = 1.0 - smoothstep(0.0, edge + 0.042, abs(d));
     return vec2<f32>(key, portrait * max(side * band, relief * shadow * (1.0-shadow) * 2.0));
+}
+
+// Without a painted distance field, light the head plane first. Limit
+// sculpted relief so a single triangle cannot put a cheek in shadow.
+fn custom_face_light(light: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let plane = 0.72 * light.z + 0.28 * light.y;
+    let relief = clamp(dot(normal, light) - plane, -0.45, 0.45);
+    let key = smoothstep(-0.38, 0.36, plane + 0.26 * relief);
+    let jaw = smoothstep(0.32, 0.84, -normal.y) * saturate(light.y + 0.32);
+    // Preserve a small underside cut even when frontal light saturates the ramp.
+    let underside = smoothstep(0.12, 0.48, -normal.y) * saturate(light.y);
+    return mix(0.42, 1.0, key) * (1.0 - 0.30 * jaw - 0.12 * underside);
 }
 
 fn hair_ring(n: vec3<f32>, up: vec3<f32>, half_vector: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
@@ -183,7 +241,7 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     let gaze = local * eye;
     let halfway = normalize(eye + sun);
     var uv = in.uv;
-    if silk.kind == IRIS {
+    if silk.custom == 0u && silk.kind == IRIS {
         let depth = max(0.0, 1.0 - 4.0 * dot(uv - 0.5, uv - 0.5));
         uv += depth * vec2<f32>(gaze.x, -gaze.y) * 0.075 / max(gaze.z, 0.5);
     }
@@ -191,15 +249,39 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     var key = smoothstep(0.05, 0.13, dot(n, sun));
     var accent = vec3<f32>(0.0);
     var shade = vec3<f32>(0.54, 0.48, 0.75);
-    if silk.kind == FACE {
+    if silk.custom != 0u {
+        shade = silk.shade.rgb;
+    }
+    if silk.kind == FACE && silk.has_sweep != 0u {
         let face = face_light(uv, local * sun, local * n);
         key = face.x;
-        shade = silk.shade.rgb * vec3<f32>(0.96, 0.91, 1.04);
-        base = portrait(base, uv) * vec3<f32>(1.12, 1.04, 1.06);
+        if silk.custom == 0u {
+            shade = silk.shade.rgb * vec3<f32>(0.96, 0.91, 1.04);
+            base = portrait(base, uv) * vec3<f32>(1.12, 1.04, 1.06);
+        }
         accent = base * vec3<f32>(0.16, 0.036, 0.012) * face.y;
+    } else if silk.kind == FACE {
+        key = custom_face_light(local * sun, local * n);
+    } else if silk.custom != 0u && (silk.kind == IRIS || silk.kind == SCLERA) {
+        // Keep authored eye paint at its original UVs. The lid is at v=0.
+        key = 0.86 + 0.14 * smoothstep(-0.45, 0.48, dot(n, sun));
+        base *= mix(0.81, 1.0, smoothstep(0.08, 0.43, uv.y));
+        if silk.kind == IRIS {
+            let center = vec2<f32>(0.36, 0.32) + vec2<f32>(0.12, -0.08) * gaze.xy;
+            let spot = length(uv - center);
+            let soft = clamp(0.55 * fwidth(spot), 0.012, 0.12);
+            accent = silk.highlight.rgb * 1.9 * (1.0 - smoothstep(0.075-soft, 0.075+soft, spot));
+        }
+    } else if silk.kind == CLOTH {
+        let diffuse = dot(n, sun);
+        let hem = smoothstep(-0.46, -0.30, diffuse);
+        key = 0.24 * hem + 0.76 * smoothstep(0.12, 0.24, diffuse);
+        shade *= vec3<f32>(0.78, 0.78, 0.86);
+        let sheen = smoothstep(0.74, 0.96, dot(n, halfway));
+        accent = (0.12 * base + vec3<f32>(0.012, 0.011, 0.016)) * sheen * key;
     } else if silk.kind == SKIN {
         shade = silk.shade.rgb;
-    } else if silk.kind == SCLERA {
+    } else if silk.kind == SCLERA && silk.custom == 0u {
         key = 1.0;
         // Both eye sheets start at the upper lid (v = 0).
         base *= mix(vec3<f32>(0.57, 0.54, 0.82), vec3<f32>(1.08, 1.19, 1.46), smoothstep(0.18, 0.34, uv.y));
@@ -213,7 +295,7 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
         shade = silk.shade.rgb;
         base *= mix(vec3<f32>(1.0), vec3<f32>(1.9, 1.14, 1.65), smoothstep(0.61, 1.0, uv.y));
         accent = hair_ring(n, in.up, halfway, uv);
-    } else if silk.kind == IRIS {
+    } else if silk.kind == IRIS && silk.custom == 0u {
         let glint = local * halfway;
         // Keep the corneal reflection below the upper lash and off the pupil.
         let center = vec2<f32>(0.50 + 0.26 * glint.x, 0.34 - 0.10 * glint.y);

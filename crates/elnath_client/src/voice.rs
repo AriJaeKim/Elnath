@@ -106,38 +106,25 @@ struct PendingVoice {
 type Ready = (
     With<bevy_vrm1::prelude::Initialized>,
     Without<crate::avatar::Waiting>,
+    With<crate::expression::Performance>,
 );
 
 fn play(
     mut commands: Commands,
-    roots: Query<(Entity, &ChildOf, Has<crate::silk::Aster>), Ready>,
+    roots: Query<(Entity, &ChildOf), Ready>,
     player: Query<(), With<crate::Player>>,
     clip: Res<PendingVoice>,
     mix: Res<crate::sound::Mix>,
 ) {
-    if let Some((root, _, bundled)) = roots
+    if let Some((root, _)) = roots
         .iter()
-        .find(|(_, parent, _)| player.contains(parent.parent()))
+        .find(|(_, parent)| player.contains(parent.parent()))
     {
         let mut settings = PlaybackSettings::REMOVE;
         settings.muted = clip.muted || mix.muted;
-        // Leave authored VRMA expression tracks alone unless voice playback
-        // was explicitly requested on a local override.
-        let mut entity = commands.entity(root);
-        if !bundled {
-            use crate::expression::Performance;
-            use bevy_vrm1::prelude::ExpressionOverrides;
-            entity
-                .insert((Performance::new(root), ExpressionOverrides::default()))
-                .observe(
-                    |event: On<Remove<AudioPlayer<Voice>>>, mut commands: Commands| {
-                        commands
-                            .entity(event.event_target())
-                            .try_remove::<(Performance, ExpressionOverrides)>();
-                    },
-                );
-        }
-        entity.insert((AudioPlayer(clip.clip.clone()), settings));
+        commands
+            .entity(root)
+            .insert((AudioPlayer(clip.clip.clone()), settings));
         commands.remove_resource::<PendingVoice>();
     }
 }

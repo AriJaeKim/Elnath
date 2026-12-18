@@ -22,7 +22,13 @@ The generator separates the jacket body, scarf and head ornaments by material pr
 
 ### Local VRM conventions
 
-Use lowercase material names. Prefix an optional primitive with `jacket.`, `scarf.` or `headgear.`, for example `jacket.primary`. The aliases `outerwear` and `accessories` map to jacket and scarf. Unprefixed body materials remain visible. The client recognizes `skin`, `face`, `hair`, `highlight`, `iris`, `catchlight`, `primary` and `secondary`. Local MToon materials keep their authored colors at the default palette. A changed channel sets the per-instance color and shade while preserving alpha and textures.
+Silk shades opaque skinned MToon parts on `--avatar`. It matches the final material name case-insensitively and ignores Blender number suffixes such as `.001`. Use `face` or `porcelain` for the face, `skin`, `bodyskin` or `concha` for skin, and `hair` or `lilac` for hair. Eyes (`iris`, `tide`, `steel`, `ivory`, `sclera`) use a top-to-bottom eye sheet with the upper lid at v=0. Silk samples the original UVs and adds a moving reflection to the iris. Use `Carbon`, `cloth`, `fabric` or garment names such as `shirt`, `shorts` and `jacket.primary` for the cloth ramp. Unknown names use generic cel shading.
+
+For a face shadow map, set the face material's MToon `shadingShiftTexture` on UV0. Paint paired distance fields in red (light from head-local -X) and green (+X). Brighter values catch light earlier. Place the nose, brow and jaw transitions in the map using your face UVs. Omit the texture for a smooth head-local ramp with sculpted relief.
+
+Enable MToon world-coordinate outlines with a positive width to opt into Silk's distance-scaled hull. With vertex colors, width scales linearly to the maximum stroke at 0.55 mm. `COLOR_0.a` then scales that stroke per vertex from zero to full width. Without vertex colors, 0.45 mm gives half the maximum stroke. Use lower alpha on fingertips, toes or the jaw. Eyes, `catchlight`, `lip`, `rose`, `ice`, `lash`, `brow`, `ink`, `gold` and `jade` always skip the hull. Cutouts and transparent materials keep MToon.
+
+Use lowercase material names for palette and layer controls. Prefix an optional primitive with `jacket.`, `scarf.` or `headgear.`, for example `jacket.primary`. The aliases `outerwear` and `accessories` map to jacket and scarf. Unprefixed body materials remain visible. The client recognizes `skin`, `face`, `hair`, `highlight`, `iris`, `catchlight`, `primary` and `secondary`. Local MToon materials keep their authored colors at the default palette. A changed channel sets the per-instance color and shade while preserving alpha and textures.
 
 Name optional glTF morph targets `shoulders`, `hips`, `waist`, `chest`, `limbs` or `softness`. The editor leaves expression targets alone. Aster uses the same weights in its bind-space shader. Spring multipliers act on the rig's existing VRM spring joints. Aster has ribbon and ponytail chains only.
 

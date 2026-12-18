@@ -113,7 +113,15 @@ impl DressingRoom<'_> {
             return;
         };
         let bundled = slot.is_some() || self.wardrobe.traveler.is_none();
-        model.spawn(commands, actor, target, assets, bundled);
+        let root = model.spawn(commands, actor, target, assets, bundled);
+        if !bundled {
+            // The importer supplies the custom rig's expression settings and morph binds.
+            commands.entity(root).insert((
+                crate::silk::CustomAvatar,
+                crate::expression::Performance::new(root),
+                ExpressionOverrides::default(),
+            ));
+        }
         if slot.is_none()
             && let Some(layer) = &self.wardrobe.overlay
         {
@@ -130,7 +138,7 @@ impl Model {
         target: Entity,
         assets: &AssetServer,
         bundled: bool,
-    ) {
+    ) -> Entity {
         let mut root = commands.spawn((
             ChildOf(actor),
             VrmHandle(assets.load(self.path.clone())),
@@ -172,5 +180,6 @@ impl Model {
                 commands.entity(event.event_target()).remove::<Waiting>();
             });
         }
+        root.id()
     }
 }

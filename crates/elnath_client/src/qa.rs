@@ -128,8 +128,8 @@ impl Suite {
 
 // Blink timers are staggered by entity ID. A frozen tick can otherwise hide
 // the irises for every angle in a sweep. Leave speech and gaze intact.
-pub fn hold_eyes_open(
-    mut faces: Query<&mut bevy_vrm1::prelude::ExpressionOverrides, With<crate::silk::Aster>>,
+pub fn hold_eyes_open<T: Component>(
+    mut faces: Query<&mut bevy_vrm1::prelude::ExpressionOverrides, With<T>>,
 ) {
     for mut face in &mut faces {
         if let Some(blink) = face.0.get_mut("blink") {
@@ -182,7 +182,7 @@ mod tests {
         let traveler = world.spawn((crate::silk::Aster, blinking())).id();
         let external = world.spawn(blinking()).id();
         let mut schedule = Schedule::default();
-        schedule.add_systems(hold_eyes_open);
+        schedule.add_systems(hold_eyes_open::<crate::silk::Aster>);
         schedule.run(&mut world);
         let weights = &world.get::<ExpressionOverrides>(traveler).unwrap().0;
         assert_eq!(weights["blink"], 0.);
