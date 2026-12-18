@@ -54,6 +54,7 @@ struct Options {
     profile: Option<PathBuf>,
     overlay: Option<PathBuf>,
     connect: Option<std::net::SocketAddrV4>,
+    token: Option<elnath_net::SeatToken>,
 }
 impl Options {
     fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Self> {
@@ -77,6 +78,8 @@ impl Options {
                     return None;
                 }
                 options.connect = Some(addr);
+            } else if flag == "--token" && options.token.is_none() {
+                options.token = Some(elnath_net::SeatToken::from_hex(value.to_str()?).ok()?);
             } else if flag == "--voice-pcm" && options.voice.is_none() {
                 options.voice = Some(value);
             } else if flag == "--profile"
@@ -99,8 +102,10 @@ impl Options {
             }
         }
         let solo_only = options.save.is_some() || options.qa_suite;
-        (!(solo_only && options.connect.is_some() || options.qa_suite && options.save.is_some()))
-            .then_some(options)
+        (!(solo_only && options.connect.is_some()
+            || options.qa_suite && options.save.is_some()
+            || options.token.is_some() && options.connect.is_none()))
+        .then_some(options)
     }
 }
 
@@ -115,10 +120,11 @@ fn main() -> AppExit {
         profile,
         overlay,
         connect,
+        token,
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--smoke <output_dir> | --qa-suite <output_dir>]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--smoke <output_dir> | --qa-suite <output_dir>]"
         );
         return AppExit::error();
     };
@@ -212,7 +218,7 @@ fn main() -> AppExit {
     ));
     if let Some(addr) = connect {
         app.insert_resource(WinitSettings::continuous());
-        if let Err(reason) = online::join(&mut app, addr) {
+        if let Err(reason) = online::join(&mut app, addr, token) {
             eprintln!("Could not join {addr}: {reason}");
             return AppExit::error();
         }
@@ -502,6 +508,39 @@ mod tests {
         assert!(parse(&["--connect", "localhost"]).is_none());
         assert!(parse(&["--connect", "0.0.0.0:5000"]).is_none());
         assert!(parse(&["--connect", "127.0.0.1:5000", "--connect", "127.0.0.1:5001"]).is_none());
+        let token = elnath_net::loopback_token(Some(1), 9).unwrap();
+        let hex = token.to_hex();
+        let issued = parse(&["--connect", "127.0.0.1:5000", "--token", &hex]).unwrap();
+        assert_eq!(issued.token, Some(token));
+        assert_eq!(
+            parse(&["--token", &hex, "--connect", "127.0.0.1:5000"])
+                .unwrap()
+                .token,
+            Some(token)
+        );
+        assert!(
+            parse(&["--connect", "127.0.0.1:5000"])
+                .unwrap()
+                .token
+                .is_none()
+        );
+        for args in [
+            &["--token", &hex][..],
+            &["--save", "a", "--token", &hex],
+            &["--connect", "127.0.0.1:5000", "--token", &hex[2..]],
+            &["--connect", "127.0.0.1:5000", "--token", "zz"],
+            &["--connect", "127.0.0.1:5000", "--token"],
+            &[
+                "--connect",
+                "127.0.0.1:5000",
+                "--token",
+                &hex,
+                "--token",
+                &hex,
+            ],
+        ] {
+            assert!(parse(args).is_none(), "{args:?}");
+        }
         let options = parse(&["--avatar", "my hero.vrm", "--smoke", "output"]).unwrap();
         assert_eq!(options.avatar.unwrap(), PathBuf::from("my hero.vrm"));
         assert_eq!(options.output.unwrap(), PathBuf::from("output"));

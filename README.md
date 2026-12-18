@@ -118,7 +118,17 @@ cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000
 
 Players start together. Walk a few steps to see each other. The server steps at 60 Hz and supplies the region seed, nearby poses, pack, skills and task progress. Use the solo controls. The online HUD shows the assigned player number and nearby player count. Resident memories and event details are solo only. Other players use the bundled traveler. Custom avatars stay local.
 
-Both commands accept IPv4 loopback only. The development token key is public. Each desktop launch claims a fresh seat, reserved until the server exits. Restarting releases all seats. With `--save`, returning players receive saved slots in join order. Peer identities are not persisted. A full or unavailable server times out after ten seconds. The desktop predicts only its own movement and blends corrections up to 1 m. Other players and residents render about three ticks behind the server. Use matching protocol 4 client and server builds. Every 300 simulation ticks the server logs connected seats, step and publish duration in microseconds (p50, p95 and maximum over 60 ticks) and encrypted link bytes per second in each direction, excluding IP and UDP headers.
+Both commands accept IPv4 loopback only. The development netcode key is public. Without `--token`, each desktop launch signs an open seat claim with the public loopback seat key, takes the first seat no player has held since the server started and prints a `--token` for that seat. Pass that token after a server restart to return to the same seat. With `--save`, the token restores your saved position, pack and skills whatever order players rejoin in. Launches without a token after a restart take seats in join order. A full or unavailable server, or one that refuses the token, times out after ten seconds. The server log prints the reason. The desktop predicts only its own movement and blends corrections up to 1 m. Other players and residents render about three ticks behind the server. Use matching protocol 5 client and server builds. Every 300 simulation ticks the server logs connected seats, step and publish duration in microseconds (p50, p95 and maximum over 60 ticks) and encrypted link bytes per second in each direction, excluding IP and UDP headers.
+
+To issue seats from a private key, write 64 hex digits to a file outside the checkout and pass it to the server. Tokens last 24 hours unless `--ttl-secs` says otherwise. Development tokens are refused by a server with a key file.
+
+```sh
+cargo run --locked -p elnath_net --bin elnath_server -- --issue 0 --client-id 1001 --seat-key-file ../seat.key
+cargo run --locked -p elnath_net --bin elnath_server -- --seat-key-file ../seat.key --save ../zone.save
+cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000 --token <hex>
+```
+
+A token is a bearer credential for its seat until it expires. There is no revocation, and the netcode key is still the public development key.
 
 For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
 
@@ -127,7 +137,7 @@ For a hidden capture, add `--smoke target/online` to the player command. It gath
 | `elnath_core` | IDs, intents, receipts, NPC records, region schema and hashing. BLAKE3 1.8.9, Serde 1.0.230 and serde_json 1.0.157 |
 | `elnath_sim` | Headless CLI, fixed ticks and journal. bevy_app and bevy_ecs 0.20.1, bevy_rapier3d 0.37.0 with only `dim3` and `enhanced-determinism` (Rapier 0.36.1), shared Serde and serde_json |
 | `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
-| `elnath_net` | Headless `elnath_server` and shared zone client library. lightyear 0.31.0 with Elnath movement prediction and interpolation, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1 |
+| `elnath_net` | Headless `elnath_server` and shared zone client library. lightyear 0.31.0 with Elnath movement prediction and interpolation, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1, BLAKE3 1.8.9 for seat token MACs |
 | `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification, shared Serde and serde_json for the QA report and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
 
 **Licenses.** The lockfile includes transitive Unicode-3.0, ISC, MIT-0 and Boost Software License 1.0 dependencies. [SPEC.md](SPEC.md) allows these four for transitive dependencies. No CI job checks licenses yet, so repeat the audit before distributing the client.

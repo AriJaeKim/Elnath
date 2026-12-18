@@ -16,7 +16,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - The renderer combines the layered traveler, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
-- Protocol 4 combines region coordinates, crafting state and movement acknowledgements. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse, online identity and wider network conditions remain open.
+- Protocol 5 adds issued seat tokens to the protocol 4 region coordinates, crafting state and movement acknowledgements. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse beyond seat tokens, account identity and wider network conditions remain open.
 
 ### Atmosphere and sound
 
@@ -102,7 +102,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Stage 8B adds `elnath_server` and `elnath_client --connect` over local UDP. The desktop uses replicated poses, server-owned tasks and the existing VRM renderer. Solo remains the default.
   - [x] Predict only local movement in `--connect`, reconcile from ordered server checkpoints and interpolate other players and residents. Loopback checks cover delay, a dropped datagram and two players.
   - [x] Report rolling step and publish p50, p95 and maximum in microseconds, link bytes per second and connected seats through `ZoneServer::metrics` and the server log.
-  - Open work includes issued connect tokens, bridge state, sustained WAN loss and load measurements, and human motion review at high refresh rates.
+  - [x] Issue BLAKE3-keyed seat tokens bound to seat, client id, issue and expiry time and protocol. `elnath_server --issue` prints them and `elnath_client --connect --token` presents them. The zone seats only verified tokens and recovers each player's saved seat after a `--save` restart, whatever the join order. Tests refuse edited, expired, future, other-key, other-client, missing, occupied and full-zone claims without changing the atlas.
+  - Open work includes a login service with a private netcode key, token revocation, bridge state, sustained WAN loss and load measurements, and human motion review at high refresh rates.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
   - Single-transaction commits for crate, bridge, receipt, and NPC memories; study `Formance Ledger` posting/reversal patterns for economy invariants.
 
@@ -118,7 +119,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Stage 7A adds directed standing, requests for space, plaza gossip and settlement events to the region simulation. Stage 7B shows the active event under the clock and the nearest resident's standing, latest firsthand memory and latest shared news. The desktop E key switches to help after meeting, so repeated greetings require a journal test.
   - Stage 9A adds `elnath_sim::Atlas`: regions of one seed generated on demand, border crossing, empty regions that stop ticking and fast-forward at 1 Hz on return, and a save of deltas without terrain.
   - Stage 9B connects solo and server journals to Atlas. Both desktop modes swap scenery, residents and HUD coordinates on arrival. Server rooms separate regions and local cells. Optional `--save` checkpoints region deltas for solo and server. Tests cover crossing, return, replay, crafted inventory, gift memory and same-cell isolation across regions.
-  - Open work includes background generation, distant terrain, authenticated seat recovery and profiling the cost of world digests and checkpoints.
+  - Open work includes background generation, distant terrain and profiling the cost of world digests and checkpoints. Seat tokens now recover saved seats across server restarts.
   - Added deterministic checks for movement limits, corner collisions, interrupted tasks, full packs, first-contact gifts and malformed saves. Atlas replay matches across seeds 0, 42 and 9999, and across 120 border reversals with dormant eviction.
 - [ ] **Economy Simulation & Invariant Stress-Testing**
   - Interactive 30/90/365-day faucet/sink and inflation curve simulation using `marimo` + `plotly` before locking economy invariants.

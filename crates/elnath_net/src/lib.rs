@@ -6,12 +6,17 @@ mod metrics;
 mod movement;
 mod persistence;
 mod server;
+mod token;
 pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};
 pub use persistence::{enable_saves, load_atlas};
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
 pub use server::{Frames, ZoneServer, replay, server};
+pub use token::{
+    DEFAULT_TOKEN_TTL_SECS, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY, Refusal, SEAT_TOKEN_BYTES, SeatKey,
+    SeatToken, credentials, loopback_token, parse_seat_key, unix_now,
+};
 
 use bevy_app::App;
 use bevy_ecs::component::Component;
@@ -26,8 +31,9 @@ pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
-/// Netcode rejects peers built against another wire format.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0004;
+/// Netcode rejects peers built against another wire format. Version 5 requires
+/// a `SeatToken` in the connect token's user data.
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0005;
 
 // Submission numbers wrap. Half the range is ambiguous and never newer.
 fn newer(seq: u32, previous: u32) -> bool {

@@ -85,37 +85,54 @@ impl Drop for Connection {
     }
 }
 
-pub fn join(app: &mut App, addr: SocketAddrV4) -> Result<(), String> {
+pub fn join(
+    app: &mut App,
+    addr: SocketAddrV4,
+    token: Option<net::SeatToken>,
+) -> Result<(), String> {
     let mut client = net::client();
     client.finish();
     client.cleanup();
-    let id = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos() as u64
-        ^ (u64::from(std::process::id()) << 32);
+    // Without an issued token, sign an open claim with the public loopback
+    // seat key. Only a server running on that development key accepts it.
+    let (token, dev) = match token {
+        Some(token) => (token, false),
+        None => {
+            let id = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos() as u64
+                ^ (u64::from(std::process::id()) << 32);
+            (net::loopback_token(None, id)?, true)
+        }
+    };
     net::join_udp(
         &mut client,
-        net::Authentication::Manual {
-            server_addr: addr.into(),
-            client_id: id,
-            private_key: net::LOOPBACK_KEY,
-            protocol_id: net::PROTOCOL_ID,
-        },
+        net::credentials(addr.into(), net::LOOPBACK_KEY, &token)?,
     )?;
     let start = Instant::now();
     loop {
         client.update();
         if let Some(snapshot) = Snapshot::read(&mut client) {
+            let slot = snapshot.owner.slot;
             println!(
-                "Joined {addr}, seed {}, slot {}, tick {}",
-                snapshot.region.seed, snapshot.owner.slot, snapshot.tick
+                "Joined {addr}, seed {}, slot {slot}, tick {}",
+                snapshot.region.seed, snapshot.tick
             );
+            if dev && let Ok(rejoin) = net::loopback_token(Some(slot), token.client_id) {
+                println!(
+                    "Rejoin slot {slot} after a server restart with --token {}",
+                    rejoin.to_hex()
+                );
+            }
             attach(app, client, snapshot);
             return Ok(());
         }
         if start.elapsed() > TIMEOUT {
-            return Err("no seat received within 10 s (server unavailable or full)".into());
+            return Err(
+                "no seat received within 10 s (server unavailable or full, or it refused the seat token; see the server log)"
+                    .into(),
+            );
         }
         std::thread::sleep(net::TICK);
     }
