@@ -70,6 +70,10 @@ pub struct Silk {
     #[uniform(0)]
     pub custom: u32,
     #[uniform(0)]
+    pub has_sweep: u32,
+    #[uniform(0)]
+    pub outline_width_m: f32,
+    #[uniform(0)]
     pub vowels: Vec4,
     #[uniform(0)]
     pub expression: Vec4,
@@ -269,6 +273,7 @@ pub(crate) fn dress(
             vowels: Vec4::ZERO,
             expression: Vec4::ZERO,
             paint: source.base_color_texture.clone(),
+            has_sweep: source.shading_shift_texture.is_some().into(),
             sweep: source.shading_shift_texture.clone(),
             ..default()
         });
@@ -285,6 +290,7 @@ pub(crate) fn dress(
             let ink = materials.add(Silk {
                 kind: HULL,
                 custom: custom.into(),
+                outline_width_m: source.outline.width_factor,
                 color: if kind == FACE {
                     LinearRgba::rgb(0.14, 0.031, 0.05)
                 } else {
@@ -349,6 +355,50 @@ fn paint_expression(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_faces_forward_optional_sweep_and_material_width_to_silk() {
+        let mut app = App::new();
+        app.init_resource::<Assets<MToonMaterial>>()
+            .init_resource::<Assets<Silk>>()
+            .init_resource::<crate::scenery::RimLight>()
+            .add_systems(Update, dress);
+        let cases = [(Some(Handle::<Image>::default()), 0.00035), (None, 0.0008)];
+        let parts = cases.clone().map(|(texture, width)| {
+            let world = app.world_mut();
+            let root = world.spawn(CustomAvatar).id();
+            let mut source = MToonMaterial {
+                shading_shift_texture: texture,
+                ..default()
+            };
+            source.outline.mode = OutlineWidthMode::WorldCoordinates;
+            source.outline.width_factor = width;
+            let handle = world.resource_mut::<Assets<MToonMaterial>>().add(source);
+            world
+                .spawn((
+                    ChildOf(root),
+                    GltfMaterialName("face".into()),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(handle),
+                ))
+                .id()
+        });
+        app.update();
+        let world = app.world();
+        let silk = |e| {
+            let handle = world.get::<MeshMaterial3d<Silk>>(e).unwrap();
+            world.resource::<Assets<Silk>>().get(&handle.0).unwrap()
+        };
+        for (part, (texture, width)) in parts.into_iter().zip(cases) {
+            assert_eq!(silk(part).kind, FACE);
+            assert_eq!(silk(part).has_sweep, u32::from(texture.is_some()));
+            assert_eq!(silk(part).sweep, texture);
+            let hull = world.get::<Children>(part).unwrap()[0];
+            assert_eq!(silk(hull).kind, HULL);
+            assert_eq!(silk(hull).outline_width_m, width);
+        }
+    }
 
     #[test]
     fn custom_materials_match_aliases_and_blender_suffixes() {

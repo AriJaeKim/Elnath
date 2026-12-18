@@ -5,6 +5,36 @@ use elnath_core::{BuildingKind, Region};
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
 use std::f32::consts::FRAC_PI_4;
 
+// Built alongside the rendered planes on every region change. Keep these
+// presentation offsets out of the terrain used by simulation and jumping.
+#[derive(Resource, Default)]
+pub(crate) struct Paving {
+    slabs: Vec<(Rect, f32)>,
+    pool: Vec<(Circle, Vec3)>,
+}
+
+impl Paving {
+    pub(crate) fn slab(&mut self, centre: Vec3, size: Vec2) {
+        self.slabs
+            .push((Rect::from_center_size(centre.xz(), size), centre.y));
+    }
+
+    pub(crate) fn height(&self, xz: Vec2, terrain: f32) -> f32 {
+        let mut top = terrain;
+        for (rect, y) in &self.slabs {
+            if rect.contains(xz) {
+                top = top.max(*y);
+            }
+        }
+        for (disk, at) in &self.pool {
+            if at.xz().distance_squared(xz) <= disk.radius * disk.radius {
+                top = top.max(at.y);
+            }
+        }
+        top
+    }
+}
+
 fn piece(mesh: &Handle<Mesh>, mat: &Handle<Paint>, at: Vec3, size: Vec3) -> impl Bundle {
     (
         crate::RegionVisual,
@@ -69,6 +99,7 @@ pub fn spawn(
     let amber = paint(0xffc35d);
 
     let plane = meshes.add(Plane3d::default().mesh().size(1., 1.));
+    let mut surfaces = Paving::default();
     for (i, paving) in region
         .settlement
         .roads
@@ -79,34 +110,50 @@ pub fn spawn(
         let plaza = i == region.settlement.roads.len();
         let [w, d] = paving.size_xz_mm.map(|mm| mm as f32 / 1000.);
         let at = Vec3::from_array(paving.centre.metres()) + Vec3::Y * (0.012 + i as f32 * 0.002);
-        commands.spawn(piece(&plane, &lane, at, Vec3::new(w, 1., d)));
-        commands.spawn(piece(
-            &plane,
-            &sandstone,
-            at + Vec3::Y * 0.001,
-            Vec3::new(w - 0.32, 1., d - 0.32),
-        ));
+        for (material, centre, size) in [
+            (&lane, at, Vec2::new(w, d)),
+            (
+                &sandstone,
+                at + Vec3::Y * 0.001,
+                Vec2::new(w - 0.32, d - 0.32),
+            ),
+        ] {
+            surfaces.slab(centre, size);
+            commands.spawn(piece(
+                &plane,
+                material,
+                centre,
+                Vec3::new(size.x, 1., size.y),
+            ));
+        }
         if plaza {
             // A shallow tiled pool sits flush with the walkable plaza.
             let pool = at + Vec3::Y * 0.008;
             for (radius, mat, lift) in [(1.9, &tile, 0.), (1.82, &amber, 0.003)] {
+                let centre = pool + Vec3::Y * lift;
+                let disk = Circle::new(radius);
+                surfaces.pool.push((disk, centre));
                 commands.spawn((
                     crate::RegionVisual,
-                    Mesh3d(meshes.add(Circle::new(radius).mesh().resolution(80))),
+                    Mesh3d(meshes.add(disk.mesh().resolution(80))),
                     MeshMaterial3d(mat.clone()),
-                    Transform::from_translation(pool + Vec3::Y * lift)
+                    Transform::from_translation(centre)
                         .with_rotation(Quat::from_rotation_x(-2. * FRAC_PI_4)),
                 ));
             }
+            let water = pool + Vec3::Y * 0.006;
+            let disk = Circle::new(1.76);
+            surfaces.pool.push((disk, water));
             commands.spawn((
                 crate::RegionVisual,
-                Mesh3d(meshes.add(crate::garden::pool(1.76))),
+                Mesh3d(meshes.add(crate::garden::pool(disk.radius))),
                 MeshMaterial3d(materials.add(Paint::WATER)),
-                Transform::from_translation(pool + Vec3::Y * 0.006),
+                Transform::from_translation(water),
                 NotShadowCaster,
             ));
         }
     }
+    commands.insert_resource(surfaces);
     let cube = meshes.add(Cuboid::default());
     let flowers = meshes.add(crate::garden::flower_box());
     let bloom = materials.add(Paint::MEADOW);
@@ -384,6 +431,22 @@ pub fn lighting(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn top_surface_includes_inset_border_overlap_and_pool() {
+        let mut paving = Paving::default();
+        paving.slab(Vec3::Y * 0.019, Vec2::splat(7.68));
+        paving.slab(Vec3::Y * 0.018, Vec2::splat(8.));
+        paving.slab(Vec3::Y * 0.012, Vec2::new(10., 2.));
+        paving.pool.push((Circle::new(1.9), Vec3::Y * 0.026));
+        let at = |x| paving.height(Vec2::new(x, 0.), 0.);
+        assert_eq!(at(0.), 0.026);
+        assert_eq!(at(2.7), 0.019);
+        assert_eq!(at(3.92), 0.018);
+        assert_eq!(at(4.5), 0.012);
+        assert_eq!(at(5.1), 0.);
+        assert_eq!(paving.height(Vec2::ZERO, 0.1), 0.1);
+    }
 
     #[test]
     fn rim_separates_sun_and_shadow_in_each_qa_preset() {

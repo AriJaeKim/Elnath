@@ -5,7 +5,12 @@ use crate::{
     expression::Reply,
     secondary::{Response, STEP_S},
 };
-use bevy::{app::AnimationSystems, prelude::*};
+use bevy::{
+    app::AnimationSystems,
+    light::NotShadowCaster,
+    mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
+    prelude::*,
+};
 use bevy_vrm1::prelude::*;
 use elnath_sim::Task;
 use std::f32::consts::{PI, TAU};
@@ -14,8 +19,10 @@ const RUN_MPS: f32 = elnath_sim::MM_PER_TICK as f32 * 0.001 / STEP_S;
 const WALK_MPS: f32 = 1.55;
 
 pub fn register(app: &mut App) {
+    if app.world().contains_resource::<Assets<Mesh>>() {
+        app.add_systems(Update, bind);
+    }
     app.init_resource::<ClipPose>()
-        .add_systems(Update, bind)
         .add_systems(PostUpdate, restore_clip.before(AnimationSystems))
         .add_systems(
             PostUpdate,
@@ -166,6 +173,8 @@ struct Side {
     thigh: Joint,
     shin: Joint,
     foot: Joint,
+    sole_y: f32,
+    shadow: Option<Entity>,
     arm: Joint,
     elbow: Joint,
 }
@@ -179,12 +188,116 @@ pub(crate) struct Skeleton {
     sides: [Side; 2],
 }
 
+impl Skeleton {
+    // Measure after transform propagation, independently of the IK target.
+    pub(crate) fn sole_positions(&self, globals: &Query<&GlobalTransform>) -> Option<[Vec3; 2]> {
+        let position = |side: Side| {
+            let foot = side.foot;
+            let mut sole = foot.model.translation;
+            sole.y = side.sole_y;
+            let local = foot.model.compute_affine().inverse().transform_point3(sole);
+            Some(globals.get(foot.entity).ok()?.transform_point(local))
+        };
+        Some([position(self.sides[0])?, position(self.sides[1])?])
+    }
+}
+
 type Unbound = (With<Response>, With<Initialized>, Without<Skeleton>);
+
+// One feathered oval shared by all feet. No per-frame material edits or
+// additional shadow-map casters. Local units follow the fitted VRM scale.
+struct ContactShadow(Handle<Mesh>, Handle<StandardMaterial>);
+
+impl FromWorld for ContactShadow {
+    fn from_world(world: &mut World) -> Self {
+        let mut mesh = Plane3d::default()
+            .mesh()
+            .size(2., 2.)
+            .subdivisions(15)
+            .build();
+        let colors: Vec<_> = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap()
+            .iter()
+            .map(|&p| {
+                let falloff = (1. - Vec3::from(p).length_squared()).max(0.);
+                [1., 1., 1., falloff * falloff]
+            })
+            .collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        Self(
+            world.resource_mut::<Assets<Mesh>>().add(mesh),
+            world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color: Color::srgba(0.12, 0.075, 0.17, 0.34),
+                    alpha_mode: AlphaMode::Blend,
+                    unlit: true,
+                    ..default()
+                }),
+        )
+    }
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct Footwear<'w, 's> {
+    meshes: Res<'w, Assets<Mesh>>,
+    binds: Option<Res<'w, Assets<SkinnedMeshInverseBindposes>>>,
+    parts: Query<'w, 's, (&'static Mesh3d, &'static SkinnedMesh)>,
+    children: Query<'w, 's, &'static Children>,
+}
+
+impl Footwear<'_, '_> {
+    // Bevy already computed per-joint bounds at import. Recover the bottom
+    // in rig space once, including shoes and optional separately weighted toes.
+    fn sole(&self, root: Entity, foot: Joint, toes: Option<Joint>) -> f32 {
+        let mut bottom = f32::INFINITY;
+        for entity in self.children.iter_descendants(root) {
+            let Ok((mesh, skin)) = self.parts.get(entity) else {
+                continue;
+            };
+            let Some(bounds) = self.meshes.get(mesh).and_then(Mesh::skinned_mesh_bounds) else {
+                continue;
+            };
+            let Some(binds) = self
+                .binds
+                .as_ref()
+                .and_then(|b| b.get(&skin.inverse_bindposes))
+            else {
+                continue;
+            };
+            for (index, bounds) in bounds.iter() {
+                let i = index.0 as usize;
+                let (Some(&id), Some(bind)) = (skin.joints.get(i), binds.get(i)) else {
+                    continue;
+                };
+                let Some(joint) = [Some(foot), toes]
+                    .into_iter()
+                    .flatten()
+                    .find(|j| j.entity == id)
+                else {
+                    continue;
+                };
+                let model = joint.model.to_matrix() * *bind;
+                let y = model.transform_point3(bounds.center).y
+                    - model.row(1).truncate().abs().dot(bounds.half_size);
+                if y.is_finite() && y <= foot.model.translation.y {
+                    bottom = bottom.min(y);
+                }
+            }
+        }
+        if bottom.is_finite() { bottom } else { 0. }
+    }
+}
 
 fn bind(
     mut commands: Commands,
     roots: Query<EntityRef, Unbound>,
     bones: Query<(&RestTransform, &RestGlobalTransform)>,
+    footwear: Footwear,
+    shadow: Local<ContactShadow>,
 ) {
     for root in &roots {
         let Some(prefix) = root.get::<RestWorldTransform>() else {
@@ -218,6 +331,8 @@ fn bind(
                         thigh: bone!(LeftUpperLegBoneEntity),
                         shin: bone!(LeftLowerLegBoneEntity),
                         foot: bone!(LeftFootBoneEntity),
+                        sole_y: 0.,
+                        shadow: None,
                         arm: bone!(LeftUpperArmBoneEntity),
                         elbow: bone!(LeftLowerArmBoneEntity),
                     },
@@ -225,13 +340,35 @@ fn bind(
                         thigh: bone!(RightUpperLegBoneEntity),
                         shin: bone!(RightLowerLegBoneEntity),
                         foot: bone!(RightFootBoneEntity),
+                        sole_y: 0.,
+                        shadow: None,
                         arm: bone!(RightUpperArmBoneEntity),
                         elbow: bone!(RightLowerArmBoneEntity),
                     },
                 ],
             })
         };
-        if let Some(rig) = skeleton() {
+        if let Some(mut rig) = skeleton() {
+            if root.contains::<crate::silk::Aster>() || root.contains::<crate::silk::CustomAvatar>()
+            {
+                let toes = [
+                    root.get::<LeftToesBoneEntity>().and_then(|t| joint(t.0)),
+                    root.get::<RightToesBoneEntity>().and_then(|t| joint(t.0)),
+                ];
+                for (side, toe) in rig.sides.iter_mut().zip(toes) {
+                    side.sole_y = footwear.sole(root.id(), side.foot, toe);
+                    side.shadow = Some(
+                        commands
+                            .spawn((
+                                ChildOf(root.id()),
+                                Mesh3d(shadow.0.clone()),
+                                MeshMaterial3d(shadow.1.clone()),
+                                NotShadowCaster,
+                            ))
+                            .id(),
+                    );
+                }
+            }
             commands.entity(root.id()).insert(rig);
         }
     }
@@ -298,6 +435,7 @@ impl Step {
 
 fn pose(
     valley: Option<Res<Valley>>,
+    paving: Option<Res<crate::scenery::Paving>>,
     rigs: Query<(Entity, &ChildOf, &Response, &Skeleton)>,
     mut bones: Query<&mut Transform>,
     mut saved: ResMut<ClipPose>,
@@ -313,7 +451,11 @@ fn pose(
         let scale = root.scale.y.max(0.01);
         let ground = |local: Vec3| {
             let at = actor.translation + actor.rotation * (local * scale);
-            ((valley.point(at.xz()).y - actor.translation.y) / scale).clamp(-0.22, 0.22)
+            let terrain = valley.point(at.xz()).y;
+            let y = paving
+                .as_ref()
+                .map_or(terrain, |p| p.height(at.xz(), terrain));
+            ((y - actor.translation.y) / scale).clamp(-0.22, 0.22)
         };
         let gait = &response.gait;
         let (walking, run) = gait.weights();
@@ -323,33 +465,41 @@ fn pose(
         let twist = -0.105 * cos * stride;
         let steps = [0, 1].map(|i| {
             let side = rig.sides[i];
-            let upper = side
-                .thigh
-                .model
-                .translation
-                .distance(side.shin.model.translation);
-            let lower = side
-                .shin
-                .model
-                .translation
-                .distance(side.foot.model.translation);
+            // Solve in the sagittal plane. A pre-bent knee has different
+            // rest pitches and less vertical reach than a straight leg.
+            let thigh = side.thigh.model.translation;
+            let knee = side.shin.model.translation;
+            let foot = side.foot.model.translation;
+            let upper = (knee - thigh).yz().length();
+            let lower = (foot - knee).yz().length();
             let (travel, swing) = gait.foot_path(i);
             let reach = (upper + lower) * 0.6;
-            let forward = (travel / scale).clamp(-reach, reach);
-            let ankle = side.foot.model.translation + Vec3::new(sway, 0., forward);
-            let heel = ground(ankle - Vec3::Z * 0.08);
-            let toe = ground(ankle + Vec3::Z * 0.16);
+            let advance = (travel / scale).clamp(-reach, reach);
+            let yaw = turn(Vec3::Y, twist);
+            let ankle = rig.hips.model.translation
+                + Vec3::X * sway
+                + yaw * (foot + Vec3::Z * advance - rig.hips.model.translation);
+            let heel = ground(ankle - yaw * Vec3::Z * 0.08);
+            let toe = ground(ankle + yaw * Vec3::Z * 0.16);
             let slope = ((heel - toe) / 0.24).atan().clamp(-0.5, 0.5);
-            let cross = Vec3::X * 0.065;
+            let cross = yaw * Vec3::X * 0.065;
             let roll = ((ground(ankle + cross) - ground(ankle - cross)) / 0.13)
                 .atan()
                 .clamp(-0.45, 0.45);
-            let rise = ground(ankle).max((2. * heel + toe) / 3.) + swing * (0.09 + 0.13 * run);
+            let floor = ground(ankle).max((2. * heel + toe) / 3.);
+            let lift = swing * (0.09 + 0.13 * run);
+            if let Some(mut shadow) = side.shadow.and_then(|id| bones.get_mut(id).ok()) {
+                let centre = ankle + yaw * Vec3::Z * 0.04;
+                let strength = (1. - gait.air) * (1. - swing);
+                shadow.translation = Vec3::new(centre.x, ground(centre) + 0.0006 / scale, centre.z);
+                shadow.rotation = yaw * pitch(slope) * turn(Vec3::Z, roll);
+                shadow.scale = Vec3::new(0.115 * strength, 1., 0.205 * strength);
+            }
             Step {
                 upper,
                 lower,
-                forward,
-                rise,
+                forward: foot.z - thigh.z + advance,
+                rise: floor - side.sole_y + lift + upper + lower - (thigh.y - foot.y),
                 slope,
                 roll,
                 swing,
@@ -410,6 +560,10 @@ fn pose(
             let side = rig.sides[i];
             let sign = if i == 0 { 1. } else { -1. };
             let [hip, knee, ankle] = step.angles(pelvis);
+            let rest_pitch = |v: Vec3| (-v.z).atan2(-v.y);
+            let upper = rest_pitch(side.shin.model.translation - side.thigh.model.translation);
+            let lower = rest_pitch(side.foot.model.translation - side.shin.model.translation);
+            let (hip, knee, ankle) = (hip - upper, knee + upper - lower, ankle + lower);
             let flight = |angle, target| angle + (target - angle) * gait.air;
             apply(side.thigh, pitch(flight(hip, -0.68 - sign * 0.28)), 1.);
             apply(side.shin, pitch(flight(knee, 1.18 + sign * 0.1)), 1.);
@@ -465,6 +619,8 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
             thigh: joint(0.83),
             shin: joint(0.47),
             foot: joint(0.1),
+            sole_y: 0.,
+            shadow: None,
             arm: joint(1.26),
             elbow: joint(1.26),
         }),
@@ -488,6 +644,55 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitted_soles_and_shadows_meet_the_paving() {
+        let mut app = App::new();
+        let mut paving = crate::scenery::Paving::default();
+        let top = 0.019;
+        paving.slab(Vec3::new(1., top, 1.), Vec2::splat(2.));
+        app.insert_resource(paving)
+            .insert_resource(Valley {
+                id: crate::REGION,
+                ground: crate::HeightMap::new(3, 3, 1.),
+                houses: vec![],
+            })
+            .init_resource::<ClipPose>()
+            .add_systems(Update, pose);
+        let world = app.world_mut();
+        let actor = world.spawn(Transform::from_xyz(1., 0.004, 1.)).id();
+        let [root, ..] = test_rig(world, actor);
+        let shadows = [0, 1].map(|_| world.spawn(Transform::default()).id());
+        let mut rig = world.get_mut::<Skeleton>(root).unwrap();
+        for (i, side) in rig.sides.iter_mut().enumerate() {
+            side.sole_y = [0.006, -0.003][i];
+            side.shin.model.translation.z = 0.035;
+            side.shadow = Some(shadows[i]);
+        }
+        for scale in [0.88, 1., 1.12] {
+            app.world_mut().get_mut::<Transform>(root).unwrap().scale = Vec3::splat(scale);
+            app.update();
+            let world = app.world();
+            let rig = world.get::<Skeleton>(root).unwrap();
+            let pose = |joint: Joint| *world.get::<Transform>(joint.entity).unwrap();
+            for side in rig.sides {
+                let hip = pose(side.thigh).rotation;
+                let knee = hip * pose(side.shin).rotation;
+                let thigh = side.thigh.model.translation;
+                let shin = side.shin.model.translation;
+                let foot = side.foot.model.translation;
+                let ankle = thigh + pose(rig.hips).translation - rig.hips.rest.translation
+                    + hip * (shin - thigh)
+                    + knee * (foot - shin);
+                let sole =
+                    ankle + knee * pose(side.foot).rotation * Vec3::Y * (side.sole_y - foot.y);
+                assert!((0.004 + scale * sole.y - top).abs() <= 0.002);
+                let shadow = world.get::<Transform>(side.shadow.unwrap()).unwrap();
+                assert!((0.004 + scale * shadow.translation.y - top).abs() < 0.001);
+                assert!(shadow.scale.x > 0.);
+            }
+        }
+    }
 
     #[test]
     fn stride_phase_survives_speed_changes_and_wraps() {

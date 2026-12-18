@@ -19,6 +19,8 @@ struct Silk {
     limbs: vec2<f32>,
     kind: u32,
     custom: u32,
+    has_sweep: u32,
+    outline_width_m: f32,
     vowels: vec4<f32>, // aa, ih, ou, ee
     expression: vec4<f32>, // oh, blink, happy, relaxed
 }
@@ -102,7 +104,14 @@ fn vertex(input: Vertex) -> Surface {
         // Taper to a single pixel at plaza distance. Limit the world-space
         // shell so distant fingers and hair tips cannot grow into blobs.
         let pixels = mix(1.55, 1.05, smoothstep(0.65, 9.0, clip.w));
-        let width = min(2.0 * pixels * clip.w / (view.viewport.w * view.clip_from_view[1].y), 0.022);
+        var width = min(2.0 * pixels * clip.w / (view.viewport.w * view.clip_from_view[1].y), 0.022);
+        if silk.custom != 0u {
+            // Half ink at 0.45 mm, approaching the distance cap for heavy strokes.
+            width *= silk.outline_width_m / (silk.outline_width_m + 0.00045);
+            @if(VERTEX_COLORS) {
+                width *= saturate(v.color.a);
+            }
+        }
         clip = position_world_to_clip(p + n * width);
     }
     @if(VERTEX_UVS_A)
@@ -120,6 +129,17 @@ fn face_light(uv: vec2<f32>, light: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     // Project onto the head plane, fading to overhead fill at the pole.
     let horizontal = length(light.xz);
     let facing = light.z / max(horizontal, 0.001);
+    // Imported faces paint the split directly in their own UV layout.
+    // Neither the nose coordinates nor the fringe mask below are portable.
+    if silk.custom != 0u {
+        let jaw = smoothstep(0.32, 0.84, -normal.y) * saturate(light.y + 0.32);
+        let d = field - 0.47 + facing * 0.64 - 0.065 * jaw;
+        let edge = max(0.015, 0.60 * fwidth(d));
+        let side = smoothstep(0.0, 0.25, horizontal);
+        let key = mix(custom_face_light(light, normal),
+            mix(0.18, 1.0, smoothstep(-edge, edge, d)) * (1.0 - 0.30 * jaw), side);
+        return vec2<f32>(key, side * (1.0 - smoothstep(0.0, edge + 0.042, abs(d))));
+    }
     // Keep the painted split on the cheeks. Let the actual bridge,
     // brow and lip normals cut into it, including under overhead light.
     let jaw = smoothstep(0.70, 0.94, uv.y);
@@ -157,9 +177,11 @@ fn face_light(uv: vec2<f32>, light: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
 fn custom_face_light(light: vec3<f32>, normal: vec3<f32>) -> f32 {
     let plane = 0.72 * light.z + 0.28 * light.y;
     let relief = clamp(dot(normal, light) - plane, -0.45, 0.45);
-    let key = smoothstep(-0.38, 0.36, plane + 0.18 * relief);
+    let key = smoothstep(-0.38, 0.36, plane + 0.26 * relief);
     let jaw = smoothstep(0.32, 0.84, -normal.y) * saturate(light.y + 0.32);
-    return mix(0.42, 1.0, key) * (1.0 - 0.30 * jaw);
+    // Preserve a small underside cut even when frontal light saturates the ramp.
+    let underside = smoothstep(0.12, 0.48, -normal.y) * saturate(light.y);
+    return mix(0.42, 1.0, key) * (1.0 - 0.30 * jaw - 0.12 * underside);
 }
 
 fn hair_ring(n: vec3<f32>, up: vec3<f32>, half_vector: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
@@ -223,14 +245,15 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     var accent = vec3<f32>(0.0);
     var shade = vec3<f32>(0.54, 0.48, 0.75);
     if silk.custom != 0u {
-        // Imported UVs do not encode Aster's cheek fields, eyelids or painted mouth.
         shade = silk.shade.rgb;
     }
-    if silk.kind == FACE && silk.custom == 0u {
+    if silk.kind == FACE && silk.has_sweep != 0u {
         let face = face_light(uv, local * sun, local * n);
         key = face.x;
-        shade = silk.shade.rgb * vec3<f32>(0.96, 0.91, 1.04);
-        base = portrait(base, uv) * vec3<f32>(1.12, 1.04, 1.06);
+        if silk.custom == 0u {
+            shade = silk.shade.rgb * vec3<f32>(0.96, 0.91, 1.04);
+            base = portrait(base, uv) * vec3<f32>(1.12, 1.04, 1.06);
+        }
         accent = base * vec3<f32>(0.16, 0.036, 0.012) * face.y;
     } else if silk.kind == FACE {
         key = custom_face_light(local * sun, local * n);

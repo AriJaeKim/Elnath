@@ -23,6 +23,15 @@ pub struct Smoke(pub PathBuf, pub bool);
 
 impl Plugin for Smoke {
     fn build(&self, app: &mut App) {
+        // Readback checks physical pixels. Keep the hidden window at the
+        // requested size even on a high-DPI desktop.
+        let world = app.world_mut();
+        for mut window in world
+            .query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>()
+            .iter_mut(world)
+        {
+            window.resolution.set_scale_factor_override(Some(1.));
+        }
         // A colorful background can pass PNG validation with a broken avatar shader.
         let failed = Arc::new(AtomicBool::new(false));
         let render_failed = failed.clone();
@@ -79,7 +88,7 @@ fn frame_custom_avatar(
     mut camera: Single<&mut Transform, (With<crate::Chase>, Without<crate::Player>)>,
 ) {
     let (motion, mut player) = player.into_inner();
-    player.translation = motion.current + Vec3::new(0., 0.025, 2.7);
+    player.translation = motion.current + Vec3::Z * 2.7;
     let focus = player.translation + Vec3::Y * 0.86;
     **camera = Transform::from_translation(focus + player.rotation * Vec3::new(0., 0.12, 2.34))
         .looking_at(focus, Vec3::Y);
@@ -151,7 +160,17 @@ struct AvatarStatus<'w, 's> {
     bones: Query<'w, 's, &'static Transform>,
     waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
     models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
-    posed: Query<'w, 's, (), With<crate::locomotion::Skeleton>>,
+    posed: Query<
+        'w,
+        's,
+        (
+            &'static crate::locomotion::Skeleton,
+            Has<silk::CustomAvatar>,
+        ),
+    >,
+    globals: Query<'w, 's, &'static GlobalTransform>,
+    paving: Res<'w, crate::scenery::Paving>,
+    valley: Res<'w, crate::Valley>,
     springs: Query<'w, 's, (), With<SpringRoot>>,
     bundled: Query<'w, 's, Option<&'static EffectiveExpressionWeights>, With<silk::Aster>>,
     custom_faces: Query<'w, 's, CustomFace, With<silk::CustomAvatar>>,
@@ -184,6 +203,9 @@ fn capture(
         waiting,
         models,
         posed,
+        globals,
+        paving,
+        valley,
         springs,
         bundled,
         custom_faces,
@@ -283,6 +305,15 @@ fn capture(
             return;
         }
         info!("Locomotion bound on {ready} rigs");
+        if snapshot.is_none() && suite.is_none() {
+            for (rig, custom) in &posed {
+                if custom && let Some(feet) = rig.sole_positions(&globals) {
+                    let gap_mm =
+                        feet.map(|p| (p.y - paving.height(p.xz(), valley.point(p.xz()).y)) * 1000.);
+                    info!("Custom sole clearance (mm) {gap_mm:?}");
+                }
+            }
+        }
         let mut valid = bundled
             .iter()
             .flatten()
