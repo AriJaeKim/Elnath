@@ -229,6 +229,64 @@ fn portrait(base: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     return mix(base, mouth, region * stroke_blend);
 }
 
+// Recover the directions of increasing U and V from the deformed surface.
+// The determinant carries the mirror sign. Collapsed UVs give zero motion.
+fn iris_axis(axis: vec3<f32>, n: vec3<f32>, orientation: f32) -> vec3<f32> {
+    let tangent = axis - n * dot(n, axis);
+    return tangent * (orientation / max(length(tangent), 1e-10));
+}
+
+fn iris_frame(point: vec3<f32>, uv: vec2<f32>, n: vec3<f32>) -> mat3x2<f32> {
+    let dx = dpdx(point);
+    let dy = dpdy(point);
+    let a = dpdx(uv);
+    let b = dpdy(uv);
+    let orientation = sign(a.x * b.y - a.y * b.x);
+    let u = iris_axis(dx * b.y - dy * a.y, n, orientation);
+    let v = iris_axis(dy * a.x - dx * b.x, n, orientation);
+    return transpose(mat2x3<f32>(u, v));
+}
+
+// Weytant_V's HDMF convention. Follow the ray into the disc, opposite
+// the direction to the viewer. Limit its length smoothly at grazing angles.
+fn recessed_uv(uv: vec2<f32>, view_uv: vec2<f32>, facing: f32, green: f32) -> vec2<f32> {
+    let depth_scale = 0.16;
+    let max_offset = 0.5;
+    let boost = mix(1.0, inverseSqrt(facing * facing + 0.25), 0.6);
+    let ray = -view_uv * depth_scale * boost;
+    let bounded = ray * inverseSqrt(1.0 + dot(ray, ray) / (max_offset * max_offset));
+    // Anchor protection at the unshifted rim, even if the second sample
+    // lands in a much deeper patch. White is the flat corneal surface.
+    let depth = 1.0 - green;
+    let protected_ray = bounded * smoothstep(0.0, 0.20, depth);
+    // Signed distance to the painted surface at ray depths 0, 1/2 and 1.
+    // Interpolate the first crossing. Keep both samples in uniform control flow.
+    let mid = saturate(uv + 0.5 * protected_ray);
+    let end_uv = saturate(uv + protected_ray);
+    let middle = 0.5 - textureSample(sweep, field_sampler, mid).g;
+    let last = -textureSample(sweep, field_sampler, end_uv).g;
+    let second = middle > 0.0;
+    let before = select(depth, middle, second);
+    let after = select(middle, last, second);
+    let fraction = before / max(before - after, 1e-6);
+    let hit = select(0.0, 0.5, second) + 0.5 * fraction;
+    return saturate(uv + hit * protected_ray);
+}
+
+fn corneal_highlights(uv: vec2<f32>, motion: vec2<f32>, light: f32) -> f32 {
+    let top = length((uv - vec2<f32>(0.36, 0.32) - motion) * vec2<f32>(0.9, 1.1));
+    let aa = clamp(0.55 * fwidth(top), 0.012, 0.10);
+    let radius = 0.075 * mix(0.35, 1.0, light);
+    let reflection = 1.0 - smoothstep(radius - aa, radius + aa, top);
+    // The transmitted caustic travels against the key. Leave a soft
+    // luminous center when the broader pool of light falls into shadow.
+    let lower = length((uv - vec2<f32>(0.60, 0.73) + 0.65 * motion) * vec2<f32>(0.65, 1.2));
+    let blur = clamp(0.55 * fwidth(lower), 0.008, 0.08);
+    let core = 1.0 - smoothstep(0.0, 0.048 + blur, lower);
+    let pool = 1.0 - smoothstep(0.025 - blur, 0.082 + blur, lower);
+    return (0.75 + 1.15 * light) * reflection + 0.38 * core + 0.54 * light * pool;
+}
+
 @fragment
 fn fragment(in: Surface) -> @location(0) vec4<f32> {
     if silk.kind == HULL {
@@ -241,9 +299,22 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     let gaze = local * eye;
     let halfway = normalize(eye + sun);
     var uv = in.uv;
+    var iris_light = 0.0;
+    var cornea = 0.0;
     if silk.custom == 0u && silk.kind == IRIS {
         let depth = max(0.0, 1.0 - 4.0 * dot(uv - 0.5, uv - 0.5));
         uv += depth * vec2<f32>(gaze.x, -gaze.y) * 0.075 / max(gaze.z, 0.5);
+    } else if silk.kind == IRIS && silk.has_sweep != 0u {
+        let frame = iris_frame(in.point, in.uv, n);
+        let hdmf = textureSample(sweep, field_sampler, in.uv);
+        uv = recessed_uv(in.uv, frame * eye, dot(n, eye), hdmf.g);
+        let light = smoothstep(-0.45, 0.48, dot(n, sun));
+        let lobe = textureSample(sweep, field_sampler, uv).r;
+        let nh = saturate(dot(n, halfway));
+        iris_light = 0.2 * lobe * smoothstep(0.4, 0.8, nh) * smoothstep(0.15, 1.0, light);
+        let drift = frame * (0.04 * sun + 0.02 * eye);
+        let motion = drift * min(1.0, 0.05 / max(length(drift), 1e-6));
+        cornea = 0.30 * hdmf.b + corneal_highlights(in.uv, motion, light);
     }
     var base = silk.color.rgb * textureSample(paint, brush, uv).rgb;
     var key = smoothstep(0.05, 0.13, dot(n, sun));
@@ -263,10 +334,12 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     } else if silk.kind == FACE {
         key = custom_face_light(local * sun, local * n);
     } else if silk.custom != 0u && (silk.kind == IRIS || silk.kind == SCLERA) {
-        // Keep authored eye paint at its original UVs. The lid is at v=0.
+        // The upper lid stays on the surface even when the iris recedes.
         key = 0.86 + 0.14 * smoothstep(-0.45, 0.48, dot(n, sun));
-        base *= mix(0.81, 1.0, smoothstep(0.08, 0.43, uv.y));
-        if silk.kind == IRIS {
+        base *= mix(0.81, 1.0, smoothstep(0.08, 0.43, in.uv.y));
+        if silk.kind == IRIS && silk.has_sweep != 0u {
+            accent = iris_light * (0.12 + base) + silk.highlight.rgb * cornea;
+        } else if silk.kind == IRIS {
             let center = vec2<f32>(0.36, 0.32) + vec2<f32>(0.12, -0.08) * gaze.xy;
             let spot = length(uv - center);
             let soft = clamp(0.55 * fwidth(spot), 0.012, 0.12);
