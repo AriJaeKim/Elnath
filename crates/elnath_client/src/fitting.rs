@@ -282,6 +282,7 @@ mod tests {
         use bevy::mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh};
         let mut app = App::new();
         app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
             .init_resource::<Assets<MToonMaterial>>()
             .init_resource::<Assets<Silk>>()
             .init_resource::<Studio>()

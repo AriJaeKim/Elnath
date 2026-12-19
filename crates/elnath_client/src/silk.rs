@@ -138,6 +138,20 @@ pub(crate) struct Part {
 pub(crate) struct Fabrics<'w> {
     sources: Res<'w, Assets<MToonMaterial>>,
     materials: ResMut<'w, Assets<Silk>>,
+    images: ResMut<'w, Assets<Image>>,
+}
+
+// glTF doesn't classify MToon extension textures as data. Reinterpret the
+// original bytes before filtering, leaving shared color textures untouched.
+fn linear_hdmf(images: &mut Assets<Image>, handle: &Handle<Image>) -> Option<Handle<Image>> {
+    let image = images.get(handle)?;
+    let format = image.texture_descriptor.format;
+    if !format.is_srgb() {
+        return Some(handle.clone());
+    }
+    let mut linear = image.clone();
+    linear.texture_descriptor.format = format.remove_srgb_suffix();
+    Some(images.add(linear))
 }
 
 fn surface(name: &str) -> (u32, bool) {
@@ -208,7 +222,10 @@ pub(crate) fn dress(
     let Fabrics {
         sources,
         mut materials,
+        mut images,
     } = fabrics;
+    // Split primitives and both eyes can share one imported sheet.
+    let mut eye_maps = std::collections::HashMap::new();
     // Update existing outfits only at phase changes. Streamed rigs inherit
     // the current pair on creation, even when the clock hasn't changed.
     if rim.is_changed() {
@@ -262,6 +279,16 @@ pub(crate) fn dress(
         } else {
             (source.base_color.to_linear(), default(), default())
         };
+        let sweep = if custom && kind == IRIS {
+            source.shading_shift_texture.as_ref().and_then(|handle| {
+                eye_maps
+                    .entry(handle.id())
+                    .or_insert_with(|| linear_hdmf(&mut images, handle))
+                    .clone()
+            })
+        } else {
+            source.shading_shift_texture.clone()
+        };
         let silk = materials.add(Silk {
             color,
             shade,
@@ -273,8 +300,8 @@ pub(crate) fn dress(
             vowels: Vec4::ZERO,
             expression: Vec4::ZERO,
             paint: source.base_color_texture.clone(),
-            has_sweep: source.shading_shift_texture.is_some().into(),
-            sweep: source.shading_shift_texture.clone(),
+            has_sweep: sweep.is_some().into(),
+            sweep,
             ..default()
         });
         // Removing MToon also opts this part out of its world-space outline pass.
@@ -356,13 +383,90 @@ fn paint_expression(
 mod tests {
     use super::*;
 
-    #[test]
-    fn custom_faces_forward_optional_sweep_and_material_width_to_silk() {
+    fn dressing_app() -> App {
         let mut app = App::new();
         app.init_resource::<Assets<MToonMaterial>>()
+            .init_resource::<Assets<Image>>()
             .init_resource::<Assets<Silk>>()
             .init_resource::<crate::scenery::RimLight>()
             .add_systems(Update, dress);
+        app
+    }
+
+    #[test]
+    fn custom_irises_share_linear_hdmf_without_changing_paint_or_aster() {
+        use bevy::render::render_resource::TextureFormat;
+        let mut app = dressing_app();
+        let world = app.world_mut();
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let paint = images.add(Image::default());
+        let mut packed = Image::default();
+        packed.texture_descriptor.format = TextureFormat::Rgba8UnormSrgb;
+        packed.data = Some(vec![42, 128, 230, 255]);
+        let map = images.add(packed);
+        let custom = world.spawn(CustomAvatar).id();
+        let aster = world.spawn(Aster).id();
+        let [left, right, plain, bundled] = [
+            (custom, "Eye.IRIS.001", Some(map.clone())),
+            (custom, "iris", Some(map.clone())),
+            (custom, "iris", None),
+            (aster, "iris", Some(map.clone())),
+        ]
+        .map(|(root, name, sweep)| {
+            let handle = world
+                .resource_mut::<Assets<MToonMaterial>>()
+                .add(MToonMaterial {
+                    base_color_texture: Some(paint.clone()),
+                    shading_shift_texture: sweep,
+                    ..default()
+                });
+            world
+                .spawn((
+                    ChildOf(root),
+                    GltfMaterialName(name.into()),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(handle),
+                ))
+                .id()
+        });
+        app.update();
+        let world = app.world();
+        let silk = |entity| {
+            let handle = world.get::<MeshMaterial3d<Silk>>(entity).unwrap();
+            let part = world.resource::<Assets<Silk>>().get(&handle.0).unwrap();
+            assert_eq!(part.kind, IRIS);
+            assert_eq!(part.paint.as_ref(), Some(&paint));
+            part
+        };
+        assert_eq!((silk(left).custom, silk(left).has_sweep), (1, 1));
+        assert_eq!(silk(left).sweep, silk(right).sweep);
+        let images = world.resource::<Assets<Image>>();
+        let data = images.get(silk(left).sweep.as_ref().unwrap()).unwrap();
+        let original = images.get(&map).unwrap();
+        assert_eq!(data.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(data.data, original.data);
+        assert!(original.texture_descriptor.format.is_srgb());
+        assert_eq!((silk(plain).custom, silk(plain).has_sweep), (1, 0));
+        assert!(silk(plain).sweep.is_none());
+        assert_eq!(silk(bundled).custom, 0);
+        assert_eq!(silk(bundled).sweep.as_ref(), Some(&map));
+        assert!(world.get::<Portrait>(bundled).is_some());
+    }
+
+    #[test]
+    fn linear_hdmf_reuses_data_images_and_skips_missing_maps() {
+        let mut images = Assets::<Image>::default();
+        let mut image = Image::default();
+        image.texture_descriptor.format = bevy::render::render_resource::TextureFormat::Rgba8Unorm;
+        let handle = images.add(image);
+        assert_eq!(linear_hdmf(&mut images, &handle), Some(handle));
+        assert_eq!(linear_hdmf(&mut images, &Handle::default()), None);
+    }
+
+    #[test]
+    fn custom_faces_forward_optional_sweep_and_material_width_to_silk() {
+        let mut app = dressing_app();
         let cases = [(Some(Handle::<Image>::default()), 0.00035), (None, 0.0008)];
         let parts = cases.clone().map(|(texture, width)| {
             let world = app.world_mut();
