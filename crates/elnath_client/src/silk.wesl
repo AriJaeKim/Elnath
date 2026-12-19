@@ -251,22 +251,32 @@ fn iris_frame(point: vec3<f32>, uv: vec2<f32>, n: vec3<f32>) -> mat3x2<f32> {
 // the direction to the viewer. Limit its length smoothly at grazing angles.
 fn recessed_uv(uv: vec2<f32>, view_uv: vec2<f32>, facing: f32, green: f32) -> vec2<f32> {
     let depth_scale = 0.16;
-    let max_offset = 0.18;
-    let ray = -view_uv * depth_scale / max(facing, 0.4);
+    let max_offset = 0.5;
+    let boost = mix(1.0, inverseSqrt(facing * facing + 0.25), 0.6);
+    let ray = -view_uv * depth_scale * boost;
     let bounded = ray * inverseSqrt(1.0 + dot(ray, ray) / (max_offset * max_offset));
     // Anchor protection at the unshifted rim, even if the second sample
     // lands in a much deeper patch. White is the flat corneal surface.
     let depth = 1.0 - green;
-    let protected_ray = bounded * smoothstep(0.0, 0.10, depth);
-    let mid = saturate(uv + 0.5 * depth * protected_ray);
-    let mid_depth = 1.0 - textureSample(sweep, field_sampler, mid).g;
-    return saturate(uv + mid_depth * protected_ray);
+    let protected_ray = bounded * smoothstep(0.0, 0.20, depth);
+    // Signed distance to the painted surface at ray depths 0, 1/2 and 1.
+    // Interpolate the first crossing. Keep both samples in uniform control flow.
+    let mid = saturate(uv + 0.5 * protected_ray);
+    let end_uv = saturate(uv + protected_ray);
+    let middle = 0.5 - textureSample(sweep, field_sampler, mid).g;
+    let last = -textureSample(sweep, field_sampler, end_uv).g;
+    let second = middle > 0.0;
+    let before = select(depth, middle, second);
+    let after = select(middle, last, second);
+    let fraction = before / max(before - after, 1e-6);
+    let hit = select(0.0, 0.5, second) + 0.5 * fraction;
+    return saturate(uv + hit * protected_ray);
 }
 
 fn corneal_highlights(uv: vec2<f32>, motion: vec2<f32>, light: f32) -> f32 {
     let top = length((uv - vec2<f32>(0.36, 0.32) - motion) * vec2<f32>(0.9, 1.1));
     let aa = clamp(0.55 * fwidth(top), 0.012, 0.10);
-    let radius = mix(0.044, 0.075, light);
+    let radius = 0.075 * mix(0.35, 1.0, light);
     let reflection = 1.0 - smoothstep(radius - aa, radius + aa, top);
     // The transmitted caustic travels against the key. Leave a soft
     // luminous center when the broader pool of light falls into shadow.
@@ -301,9 +311,10 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
         let light = smoothstep(-0.45, 0.48, dot(n, sun));
         let lobe = textureSample(sweep, field_sampler, uv).r;
         let nh = saturate(dot(n, halfway));
-        iris_light = lobe * light * nh * nh * nh;
-        let motion = frame * (0.08 * sun + 0.045 * eye);
-        cornea = 0.35 * hdmf.b + corneal_highlights(in.uv, motion, light);
+        iris_light = 0.2 * lobe * smoothstep(0.4, 0.8, nh) * smoothstep(0.15, 1.0, light);
+        let drift = frame * (0.04 * sun + 0.02 * eye);
+        let motion = drift * min(1.0, 0.05 / max(length(drift), 1e-6));
+        cornea = 0.30 * hdmf.b + corneal_highlights(in.uv, motion, light);
     }
     var base = silk.color.rgb * textureSample(paint, brush, uv).rgb;
     var key = smoothstep(0.05, 0.13, dot(n, sun));
