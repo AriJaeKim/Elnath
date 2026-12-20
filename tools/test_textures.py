@@ -1,17 +1,29 @@
 """Rebuild the MIT sheets in isolation and verify the actual player payload."""
+from hashlib import sha256
+import importlib.util
 import json
 from math import hypot
 from pathlib import Path
+import re
+from shutil import copyfile
 import struct
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 from PIL import Image
-import generate_textures as paint
+
+# Isolated Python omits the script directory from the module search path.
+TOOLS = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("generate_textures", TOOLS / "generate_textures.py")
+paint = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(paint)
+AVATARS = paint.OUT.parent / "avatars"
 
 
 def read_rig(rig):
-    raw = (paint.OUT.parent / "avatars" / rig).read_bytes()
+    raw = (AVATARS / rig).read_bytes()
     size, = struct.unpack_from("<I", raw, 12)
     return json.loads(raw[20:20+size]), raw[28+size:]
 
@@ -29,6 +41,27 @@ class TravelerPaint(unittest.TestCase):
         for name in ("traveler.vrm", "traveler-layered.vrm"):
             with self.subTest(rig=name):
                 self.check_rig(name)
+
+    def test_traveler_rebuild_matches_files_and_documented_hashes(self):
+        readme = (AVATARS / "README.md").read_text(encoding="utf-8")
+        with TemporaryDirectory() as folder:
+            # Mirror the generator's relative layout without touching the checkout.
+            root = Path(folder)
+            script = root / "tools/generate_traveler.py"
+            script.parent.mkdir()
+            copyfile(TOOLS / script.name, script)
+            sheets = root / "assets/textures"
+            sheets.mkdir(parents=True)
+            for png in paint.OUT.glob("*.png"):
+                copyfile(png, sheets / png.name)
+            subprocess.run([sys.executable, "-I", "-B", str(script)], cwd=root, check=True)
+
+            for name in ("traveler.vrm", "traveler-layered.vrm", "traveler.vrma"):
+                with self.subTest(artifact=name):
+                    digest = sha256((root / "assets/avatars" / name).read_bytes()).hexdigest()
+                    self.assertEqual(digest, sha256((AVATARS / name).read_bytes()).hexdigest())
+                    row = rf"^\| {re.escape(name)} \| [^|\n]+ \| `([0-9a-f]{{64}})` \|$"
+                    self.assertEqual(re.findall(row, readme, re.MULTILINE), [digest])
 
     def test_finger_chains_and_skin(self):
         for name in ("traveler.vrm", "traveler-layered.vrm"):

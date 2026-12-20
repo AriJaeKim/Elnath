@@ -30,9 +30,9 @@ The generator separates the jacket body, scarf and head ornaments by material pr
 
 ### Hand poses
 
-Each glove adds five optional three-joint chains under the hand. The thumb uses metacarpal, proximal and distal roles. Each other finger uses proximal, intermediate and distal roles. The original 23 joint indices and idle VRMA are unchanged. Run `python -B tools/test_textures.py` to check the exported chains, weights and inverse binds.
+Each glove adds five optional three-joint chains under the hand. The thumb uses metacarpal, proximal and distal roles. Each other finger uses proximal, intermediate and distal roles. The original 23 joint indices and idle VRMA are unchanged. Run `python -B tools/test_textures.py` to check the exported chains, weights and inverse binds and compare all three rebuilt files against the hashes above.
 
-The [client layer](../../crates/elnath_client/src/hand_pose.rs) adapts the digit order and contact frames of Pinch, CarryBar and OfferRing from [Kevin Ngo?s Handcraft catalog](https://github.com/kevintngo/handcraft/blob/af2c578e6489afe88bf5dcc092a5da5cac11be68/library/catalog.json) at `af2c578e6489afe88bf5dcc092a5da5cac11be68` ([MIT notice](../../NOTICE)). Elnath authors the angles and retimes them for pickup, a short hold and social gestures. The VRMs contain no Handcraft meshes or clips. External rigs can omit any finger roles. Available wrist tracks still play.
+The [client layer](../../crates/elnath_client/src/hand_pose.rs) adapts the digit order and contact frames of Pinch, CarryBar and OfferRing from [Kevin Ngo’s Handcraft catalog](https://github.com/kevintngo/handcraft/blob/af2c578e6489afe88bf5dcc092a5da5cac11be68/library/catalog.json) at `af2c578e6489afe88bf5dcc092a5da5cac11be68` ([MIT notice](../../NOTICE)). Elnath authors the angles and retimes them for pickup, a short hold and social gestures. The VRMs contain no Handcraft meshes or clips. External rigs can omit any finger roles. Available wrist tracks still play.
 
 ### Local VRM conventions
 

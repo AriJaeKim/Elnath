@@ -65,8 +65,8 @@ impl Pose {
         let link = (slot - 1) % 3;
         let curl = self.curl[digit];
         if digit == 4 {
-            // Oppose the thumb from the +Z edge toward the palm.
-            turn(Vec3::Y, sign * curl * [0.27, 0.34, 0.22][link])
+            // Keep the thumb pad on the +Z side of the curled index.
+            turn(Vec3::Y, sign * curl * [0.11, 0.14, 0.09][link])
                 * turn(Vec3::Z, -sign * curl * [0.32, 0.26, 0.2][link])
         } else {
             turn(Vec3::Z, -sign * curl * [0.68, 0.94, 0.52][link])
@@ -200,6 +200,140 @@ impl Hands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The common wrist transform cancels. Use millimeters so
+    // ray/triangle determinants remain well above the absolute epsilon.
+    fn edge_hits(edges: &[[f32; 3]], surface: &[[f32; 3]]) -> usize {
+        use bevy::math::Affine3A;
+        use bevy::picking::mesh_picking::ray_cast::{Backfaces, ray_mesh_intersection};
+
+        let mut hits = 0;
+        for tri in edges.as_chunks::<3>().0 {
+            for i in 0..3 {
+                let origin = Vec3::from(tri[i]);
+                let edge = Vec3::from(tri[(i + 1) % 3]) - origin;
+                let ray = Ray3d::new(origin, Dir3::new(edge).unwrap());
+                let hit = ray_mesh_intersection::<u32>(
+                    ray,
+                    &Affine3A::IDENTITY,
+                    surface,
+                    None,
+                    None,
+                    None,
+                    Backfaces::Include,
+                );
+                if hit.is_some_and(|hit| hit.distance <= edge.length()) {
+                    hits += 1;
+                }
+            }
+        }
+        hits
+    }
+
+    // Rigid weights and bind-space sizing match silk.wesl. Each joint
+    // rotates around its bind pivot, then inherits its parent's motion.
+    fn deform(
+        vertices: &[(Vec3, usize)],
+        binds: [Mat4; 3],
+        pose: Pose,
+        first_slot: usize,
+        sign: f32,
+        limbs: f32,
+    ) -> Vec<[f32; 3]> {
+        let mut parent = Mat4::IDENTITY;
+        let transforms: [Mat4; 3] = std::array::from_fn(|i| {
+            let rotation = Mat4::from_quat(pose.joint_delta(first_slot + i, sign));
+            parent = parent * binds[i].inverse() * rotation * binds[i];
+            parent
+        });
+        vertices
+            .iter()
+            .map(|&(mut p, link)| {
+                p.y += (p.y - 1.26) * limbs * 0.12;
+                p.z *= 1. + limbs * 0.12;
+                (transforms[link].transform_point3(p) * 1000.).to_array()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bundled_pinches_clear_both_sides_of_each_glove() {
+        use bevy::gltf::gltf;
+        use std::path::Path;
+
+        for rig in ["traveler.vrm", "traveler-layered.vrm"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/avatars")
+                .join(rig);
+            let model = gltf::Gltf::open(path).unwrap();
+            let data = model.blob.as_deref().unwrap();
+            let skin = model.skins().next().unwrap();
+            let binds: Vec<_> = skin
+                .reader(|_| Some(data))
+                .read_inverse_bind_matrices()
+                .unwrap()
+                .map(|m| Mat4::from_cols_array_2d(&m))
+                .collect();
+            let glove = model
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .find(|p| p.material().name() == Some("ink"))
+                .unwrap();
+            let reader = glove.reader(|_| Some(data));
+            let vertices: Vec<_> = reader
+                .read_positions()
+                .unwrap()
+                .zip(reader.read_joints(0).unwrap().into_u16())
+                .map(|(p, j)| (Vec3::from(p), usize::from(j[0])))
+                .collect();
+            let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
+
+            for (side, sign) in [("left", 1.), ("right", -1.)] {
+                let chain = |roles: [&str; 3]| {
+                    roles.map(|role| {
+                        let name = format!("{side}{role}");
+                        skin.joints().position(|n| n.name() == Some(&name)).unwrap()
+                    })
+                };
+                let index = chain(["IndexProximal", "IndexIntermediate", "IndexDistal"]);
+                let thumb = chain(["ThumbMetacarpal", "ThumbProximal", "ThumbDistal"]);
+                let triangles = |links: [usize; 3]| {
+                    let mut out = Vec::new();
+                    for tri in indices.as_chunks::<3>().0 {
+                        if links.contains(&vertices[tri[0] as usize].1) {
+                            for &id in tri {
+                                let (p, joint) = vertices[id as usize];
+                                out.push((p, links.iter().position(|&j| j == joint).unwrap()));
+                            }
+                        }
+                    }
+                    assert_eq!(out.len(), 96 * 3);
+                    out
+                };
+                let index_tri = triangles(index);
+                let thumb_tri = triangles(thumb);
+                let pinch = Pose::sample(PICKUP_GRIP, 0.5);
+                for step in 0..=10 {
+                    let closure = step as f32 / 10.;
+                    let pose = Pose {
+                        curl: pinch.curl.map(|x| x * closure),
+                        ..pinch
+                    };
+                    for limbs in [0., 0.5, 1.] {
+                        let a = deform(&index_tri, index.map(|j| binds[j]), pose, 1, sign, limbs);
+                        let b = deform(&thumb_tri, thumb.map(|j| binds[j]), pose, 13, sign, limbs);
+                        assert_eq!(
+                            (edge_hits(&a, &b), edge_hits(&b, &a)),
+                            (0, 0),
+                            "{rig} {side}, closure {closure}, limbs {limbs}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn clip_landmarks_and_mirrored_joint_limits() {
