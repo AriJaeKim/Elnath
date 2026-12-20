@@ -48,6 +48,7 @@ struct Report<'a> {
 pub(crate) struct Run {
     path: PathBuf,
     avatar_sha256: String,
+    expected: Option<[usize; 3]>,
     dir: PathBuf,
     samples: Vec<Sample>,
     shots: std::collections::BTreeMap<u64, String>,
@@ -75,9 +76,10 @@ fn sha256(path: &Path) -> std::io::Result<String> {
 }
 
 impl Run {
-    pub fn new(path: &Path, output: &Path) -> Result<Self, Error> {
-        if option_env!("ELNATH_BUILD_SHA").is_none() {
-            return Err("Build SHA unavailable".into());
+    pub fn new(path: &Path, output: &Path, expected: Option<[usize; 3]>) -> Result<Self, Error> {
+        if option_env!("ELNATH_BUILD_SHA").is_none() || option_env!("ELNATH_BUILD_DIRTY").is_none()
+        {
+            return Err("Build provenance unavailable".into());
         }
         let avatar_sha256 = sha256(path)?;
         let dir = if output.exists() {
@@ -102,6 +104,7 @@ impl Run {
         Ok(Self {
             path: path.to_owned(),
             avatar_sha256,
+            expected,
             dir,
             samples: Vec::with_capacity(SAMPLES as usize),
             shots: default(),
@@ -117,10 +120,12 @@ impl Run {
     ) -> Result<(), Error> {
         let metadata = serde_json::json!({
             "schema_version":1, "build_sha":option_env!("ELNATH_BUILD_SHA"),
+            "build_dirty":option_env!("ELNATH_BUILD_DIRTY")==Some("true"),
+            "expected_inventory":self.expected,
             "avatar_sha256":self.avatar_sha256, "secondary":"stock", "seed":crate::REGION.seed,
             "backend":format!("{:?}",adapter.backend),"adapter":adapter.name,"driver":adapter.driver,"driver_info":adapter.driver_info,
             "clock":"manual", "render_hz":elnath_core::TICKS_PER_SECOND, "warmup_ticks":WARMUP,
-            "dropped_frames":failure.is_none().then(|| journal.sim().tick().saturating_sub(WARMUP + self.samples.len() as u64)),
+            "skipped_ticks":failure.is_none().then(|| journal.sim().tick().saturating_sub(WARMUP + self.samples.len() as u64)),
             "inventory": inventory, "failure":failure, "png_sha256":self.shots,
             "atlas_digest":journal.as_ref().digest()?, "tick":journal.sim().tick(),
             "uncovered":["regional deformation","contacts","cloth","30/120 Hz","visual-only maneuvers"]
@@ -205,14 +210,19 @@ fn record(
             .player
             .single()
             .map_err(|_| "Missing initialized player")?;
-        if !inventory.valid() || inventory.chains == 0 {
-            run.report(
-                inventory,
-                adapter,
-                journal,
-                Some("invalid or absent spring binding"),
-            )?;
-            return Err("Invalid or absent spring binding".into());
+        let failure = if !inventory.valid() || inventory.chains == 0 {
+            Some("invalid or absent spring binding")
+        } else if run
+            .expected
+            .is_some_and(|expected| inventory.counts() != expected)
+        {
+            Some("spring inventory mismatch")
+        } else {
+            None
+        };
+        if let Some(reason) = failure {
+            run.report(inventory, adapter, journal, Some(reason))?;
+            return Err(reason.into());
         }
         *clock = TimeUpdateStrategy::ManualDuration(if tick < WARMUP + SAMPLES {
             fixed.timestep()

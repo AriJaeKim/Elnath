@@ -36,6 +36,10 @@ pub(crate) struct Diagnostics {
 }
 
 impl Inventory {
+    pub fn counts(&self) -> [usize; 3] {
+        [self.chains, self.colliders, self.collider_groups]
+    }
+
     pub fn valid(&self) -> bool {
         self.diagnostics == Diagnostics::default()
     }
@@ -55,16 +59,27 @@ impl Instance<'_> {
         entity
     }
 
-    // The path includes every intervening bone even when a spring skips joints.
-    fn path(&self, head: usize, mut tail: usize) -> Option<Vec<usize>> {
-        let mut path = vec![tail];
-        while tail != head {
-            if path.len() >= self.nodes.len() {
+    // Include the starting bone. Validate all the way to the root, even when
+    // the requested head is reached before a cycle closes.
+    fn ancestry(&self, start: usize) -> Option<Vec<usize>> {
+        let mut visited = HashSet::new();
+        let mut path = Vec::new();
+        let mut current = Some(start);
+        while let Some(node) = current {
+            if !visited.insert(node) {
                 return None;
             }
-            tail = (*self.parents.get(tail)?)?;
-            path.push(tail);
+            path.push(node);
+            current = *self.parents.get(node)?;
         }
+        Some(path)
+    }
+
+    // The path includes every intervening bone even when a spring skips joints.
+    fn path(&self, head: usize, tail: usize) -> Option<Vec<usize>> {
+        let mut path = self.ancestry(tail)?;
+        let end = path.iter().position(|&node| node == head)?;
+        path.truncate(end + 1);
         Some(path)
     }
 }
@@ -199,8 +214,8 @@ impl Inventory {
                     .is_none_or(|&head| instance.path(c, head).is_none())
                 {
                     errors.illegal_centers += 1;
-                } else if path.first() != Some(&c) {
-                    centers.push(c);
+                } else {
+                    centers.push((c, path.first() == Some(&c)));
                 }
                 instance.resolve(c, errors)
             });
@@ -231,7 +246,18 @@ impl Inventory {
             self.paths.push(path);
             self.joints.push(joints);
         }
-        errors.illegal_centers += centers.iter().filter(|c| occupied.contains(*c)).count();
+        // Defer until every chain contributes its skipped bones too. Only the
+        // spring's own first joint may coincide with its center.
+        for (center, is_head) in centers {
+            if instance.ancestry(center).is_none_or(|nodes| {
+                nodes
+                    .iter()
+                    .skip(usize::from(is_head))
+                    .any(|n| occupied.contains(n))
+            }) {
+                errors.illegal_centers += 1;
+            }
+        }
         if !self.valid() {
             self.joints.clear();
         }
@@ -261,7 +287,7 @@ mod tests {
 
     fn inspect_fixture(raw: &Value) -> Inventory {
         let mut world = World::new();
-        let nodes: Vec<_> = (0..5).map(|_| world.spawn_empty().id()).collect();
+        let nodes: Vec<_> = (0..8).map(|_| world.spawn_empty().id()).collect();
         let mut root = SpringRoot::default();
         root.joints.0 = vec![nodes[1], nodes[3]];
         root.center_node.0 = Some(nodes[0]);
@@ -279,12 +305,46 @@ mod tests {
         inventory.validate(
             Some(raw),
             &Instance {
-                parents: vec![None, Some(0), Some(1), Some(2), Some(0)],
+                parents: vec![
+                    None,
+                    Some(0),
+                    Some(1),
+                    Some(2),
+                    Some(0),
+                    Some(2),
+                    Some(5),
+                    Some(6),
+                ],
                 roots: [(nodes[1], &root)].into(),
                 nodes: nodes.into_iter().map(Some).collect(),
             },
         );
         inventory
+    }
+
+    #[test]
+    fn center_below_another_chain_is_illegal_even_when_it_is_the_head() {
+        for center in [5, 6] {
+            let mut raw = source();
+            // 5 and 6 descend from node 2, skipped by the 1 -> 3 chain.
+            let other = json!({"center":center,"joints":[{"node":6},{"node":7}]});
+            raw["springs"].as_array_mut().unwrap().insert(0, other);
+            let errors = inspect_fixture(&raw).diagnostics;
+            assert_eq!(errors.invalid_paths, 0);
+            assert_eq!(errors.duplicate_paths, 0);
+            assert_eq!(errors.illegal_centers, 1);
+        }
+    }
+
+    #[test]
+    fn cyclic_ancestry_rejects_even_a_reachable_head() {
+        let instance = Instance {
+            parents: vec![None, Some(2), Some(1), Some(2)],
+            ..default()
+        };
+        assert!(instance.path(1, 3).is_none());
+        assert!(instance.path(0, 3).is_none());
+        assert!(instance.path(2, 2).is_none());
     }
 
     #[test]
@@ -321,7 +381,7 @@ mod tests {
     fn reject_bad_values_and_indices_without_partial_binding() {
         for (pointer, value) in [
             ("/specVersion", json!("1.1")),
-            ("/springs/0/joints/0/node", json!(5)),
+            ("/springs/0/joints/0/node", json!(8)),
             ("/springs/0/joints/1/node", json!(4)),
             ("/springs/0/center", json!(2)),
             ("/colliders/0/node", json!(17)),

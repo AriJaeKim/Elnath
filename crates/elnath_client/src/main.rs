@@ -51,6 +51,7 @@ struct Options {
     save: Option<PathBuf>,
     qa_suite: bool,
     motion_qa: bool,
+    expect_inventory: Option<[usize; 3]>,
     avatar: Option<PathBuf>,
     voice: Option<PathBuf>,
     profile: Option<PathBuf>,
@@ -72,6 +73,16 @@ impl Options {
                 options.locale = Some(value.to_string_lossy().into_owned());
             } else if flag == "--save" && options.save.is_none() {
                 options.save = Some(value);
+            } else if flag == "--expect-inventory" && options.expect_inventory.is_none() {
+                let mut fields = value.to_str()?.split(':');
+                let mut counts = [0; 3];
+                for count in &mut counts {
+                    *count = fields.next()?.parse().ok()?;
+                }
+                if fields.next().is_some() {
+                    return None;
+                }
+                options.expect_inventory = Some(counts);
             } else if flag == "--secondary"
                 && secondary.is_none()
                 && value == std::path::Path::new("stock")
@@ -115,6 +126,7 @@ impl Options {
         let qa = options.qa_suite || options.motion_qa;
         let solo_only = options.save.is_some() || qa;
         (!(solo_only && options.connect.is_some()
+            || options.expect_inventory.is_some() && !options.motion_qa
             || qa && options.save.is_some()
             || options.token.is_some() && options.connect.is_none()))
         .then_some(options)
@@ -128,6 +140,7 @@ fn main() -> AppExit {
         save,
         qa_suite,
         motion_qa,
+        expect_inventory,
         avatar,
         voice,
         profile,
@@ -137,7 +150,7 @@ fn main() -> AppExit {
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--secondary stock] [--smoke <output_dir> | --qa-suite <output_dir> | --motion-qa <output_dir>]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--secondary stock] [--smoke <output_dir> | --qa-suite <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS]]"
         );
         return AppExit::error();
     };
@@ -196,7 +209,7 @@ fn main() -> AppExit {
             std::time::Duration::ZERO,
         ));
         if motion_qa {
-            match motion_qa::Run::new(&path, output.as_ref().unwrap()) {
+            match motion_qa::Run::new(&path, output.as_ref().unwrap(), expect_inventory) {
                 Ok(run) => {
                     app.insert_resource(run);
                 }

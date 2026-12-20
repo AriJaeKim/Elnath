@@ -12,7 +12,10 @@ fn client() -> Command {
 #[test]
 fn motion_capture_rejects_git_outputs_substitution_and_mixed_modes() {
     for (args, expected) in [
-        (&["--motion-qa", "target/forbidden"][..], "outside Git"),
+        (
+            &["--motion-qa", env!("CARGO_MANIFEST_DIR")][..],
+            "outside Git",
+        ),
         (
             &["--motion-qa", "out", "--avatar", "absent.vrm"],
             "requires the requested avatar",
@@ -29,6 +32,18 @@ fn motion_capture_rejects_git_outputs_substitution_and_mixed_modes() {
         &["--motion-qa", "out", "--connect", "127.0.0.1:5000"][..],
         &["--motion-qa", "out", "--save", "test.save"],
         &["--motion-qa", "out", "--smoke", "out"],
+        &["--expect-inventory", "2:0:0"],
+        &["--motion-qa", "out", "--expect-inventory", "2:0"],
+        &["--motion-qa", "out", "--expect-inventory", "2:0:0:1"],
+        &["--motion-qa", "out", "--expect-inventory", "2:-1:0"],
+        &[
+            "--motion-qa",
+            "out",
+            "--expect-inventory",
+            "2:0:0",
+            "--expect-inventory",
+            "2:0:0",
+        ],
         &["--secondary", "xpbd"],
         &["--secondary", "stock", "--secondary", "stock"],
     ] {
@@ -95,6 +110,13 @@ fn hidden_stock_matches_each_solo_tick() {
         serde_json::from_slice(&fs::read(out.join("motion_report.json")).unwrap()).unwrap();
     assert_eq!(report["backend"], "Vulkan");
     assert_eq!(report["secondary"], "stock");
+    assert_eq!(report["skipped_ticks"], 0);
+    assert!(report.get("dropped_frames").is_none());
+    assert!(report["expected_inventory"].is_null());
+    assert_eq!(
+        report["build_dirty"],
+        option_env!("ELNATH_BUILD_DIRTY") == Some("true")
+    );
     assert_eq!(
         report["build_sha"].as_str(),
         option_env!("ELNATH_BUILD_SHA")
@@ -131,6 +153,27 @@ fn hidden_stock_matches_each_solo_tick() {
         }
     }
     assert_eq!(report["atlas_digest"], atlas.digest().unwrap());
+}
+
+#[test]
+#[ignore = "requires Vulkan and a desktop session"]
+fn wrong_inventory_rejects_a_valid_avatar_before_capture() {
+    let out = fresh_dir();
+    assert!(
+        !client()
+            .args(["--expect-inventory", "2:0:1", "--motion-qa"])
+            .arg(&out)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let report: Value =
+        serde_json::from_slice(&fs::read(out.join("motion_report.json")).unwrap()).unwrap();
+    assert_eq!(report["expected_inventory"], serde_json::json!([2, 0, 1]));
+    assert_eq!(report["inventory"]["collider_groups"], 0);
+    assert_eq!(report["failure"], "spring inventory mismatch");
+    assert_eq!(report["samples"], serde_json::json!([]));
+    assert_eq!(report["tick"], 0);
 }
 
 #[test]
