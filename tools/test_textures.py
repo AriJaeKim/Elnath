@@ -10,6 +10,12 @@ from PIL import Image
 import generate_textures as paint
 
 
+def read_rig(rig):
+    raw = (paint.OUT.parent / "avatars" / rig).read_bytes()
+    size, = struct.unpack_from("<I", raw, 12)
+    return json.loads(raw[20:20+size]), raw[28+size:]
+
+
 class TravelerPaint(unittest.TestCase):
     def test_rebuild_matches_checked_in_pixels_and_embedded_maps(self):
         with TemporaryDirectory() as folder:
@@ -24,11 +30,52 @@ class TravelerPaint(unittest.TestCase):
             with self.subTest(rig=name):
                 self.check_rig(name)
 
+    def test_finger_chains_and_skin(self):
+        for name in ("traveler.vrm", "traveler-layered.vrm"):
+            with self.subTest(rig=name):
+                doc, binary = read_rig(name)
+                skin = doc["skins"][0]
+                roles = doc["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]
+
+                def read(index, fmt):
+                    accessor = doc["accessors"][index]
+                    view = doc["bufferViews"][accessor["bufferView"]]
+                    start = view["byteOffset"]
+                    return struct.iter_unpack(fmt, binary[start:start+view["byteLength"]])
+
+                binds = list(read(skin["inverseBindMatrices"], "<16f"))
+                self.assertEqual(len(binds), len(skin["joints"]))
+                weighted = set()
+                for part in doc["meshes"][0]["primitives"]:
+                    attrs = part["attributes"]
+                    for joints, weights in zip(read(attrs["JOINTS_0"], "<4H"),
+                                               read(attrs["WEIGHTS_0"], "<4f"), strict=True):
+                        self.assertEqual(weights, (1, 0, 0, 0))
+                        weighted.add(skin["joints"][joints[0]])
+
+                fingers = set()
+                for side in ("left", "right"):
+                    for digit in ("Index", "Middle", "Ring", "Little", "Thumb"):
+                        links = ("Metacarpal", "Proximal") if digit == "Thumb" else ("Proximal", "Intermediate")
+                        parent = roles[side+"Hand"]["node"]
+                        for link in (*links, "Distal"):
+                            role = side+digit+link
+                            node = roles[role]["node"]
+                            self.assertIn(node, doc["nodes"][parent]["children"])
+                            self.assertIn(node, weighted, role)
+                            fingers.add(node)
+                            # Translation-only inverse binds must cancel the local offset.
+                            base = binds[skin["joints"].index(parent)]
+                            bind = binds[skin["joints"].index(node)]
+                            for axis, offset in enumerate(doc["nodes"][node]["translation"]):
+                                self.assertAlmostEqual(base[12+axis]-bind[12+axis], offset, places=6)
+                            parent = node
+                # Silk applies the glove sizing mask to these appended slots.
+                self.assertEqual(fingers, set(skin["joints"][23:53]))
+                self.assertEqual(len(fingers), 30)
+
     def check_rig(self, rig):
-        raw = (paint.OUT.parent / "avatars" / rig).read_bytes()
-        size, = struct.unpack_from("<I", raw, 12)
-        doc = json.loads(raw[20:20+size])
-        binary = raw[28+size:]
+        doc, binary = read_rig(rig)
         images = doc["images"]
         for image in images:
             view = doc["bufferViews"][image["bufferView"]]
