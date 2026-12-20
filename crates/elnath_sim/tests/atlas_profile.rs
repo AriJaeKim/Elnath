@@ -58,6 +58,7 @@ fn fixture(seed: u64, count: usize) -> Atlas {
 }
 
 #[test]
+#[ignore = "opt-in wall-clock profile of up to 64 regions"]
 fn profile_atlas() {
     println!("regions operation bytes p50_us p95_us max_us");
     for count in [1, 9, 25, 64] {
@@ -189,6 +190,47 @@ fn reversals_reencode_only_the_two_crossed_regions() {
             }
         }
     }
+}
+
+#[test]
+fn refused_return_reuses_cached_region_json() {
+    let home = [0, 0];
+    let east = [1, 0];
+    let mut atlas = Atlas::new(42, 1, |id| {
+        let mut region = village(id)?.region;
+        // Leave through clear ground, then return beside the forge. Its east
+        // wall is 285 mm from the landing, outside roof support (280 mm)
+        // but too close for a grounded capsule (290 mm).
+        region.settlement.centre = PositionMm([31_550, 0, 6_000]);
+        region.settlement.buildings[1].base = PositionMm([28_315, 0, 12_000]);
+        WorldBundle::new(region)
+    })
+    .unwrap();
+    let outward = atlas.step(&[Move([STRIDE, 0, 0])]).unwrap();
+    assert_eq!(outward[0].outcome, Ok(()));
+    let since = atlas.tick();
+    for _ in 0..80 {
+        assert!(atlas.step(&[SOUTH]).unwrap().is_empty());
+    }
+    atlas.unload_dormant();
+    assert!(atlas.region(home).is_none());
+    check(&atlas, work(2, 2));
+
+    let crossings = atlas.step(&[Move([-STRIDE, 0, 0])]).unwrap();
+    assert_eq!(
+        crossings,
+        [Crossing {
+            actor: 0,
+            from: east,
+            to: home,
+            outcome: Err("No room to arrive there"),
+        }]
+    );
+    assert_eq!(atlas.whereabouts(0).unwrap().0, east);
+    assert_eq!(atlas.region(home).unwrap().tick(), since);
+    assert_eq!(atlas.status(home), Some(RegionStatus::Dormant { since }));
+    check(&atlas, work(2, 1));
+    assert_eq!(atlas.digest().unwrap(), atlas.digest_uncached().unwrap());
 }
 
 #[test]
