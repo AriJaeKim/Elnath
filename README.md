@@ -53,6 +53,7 @@ cargo run --locked -p elnath_worldgen -- --nav 42 -1 0
 cargo run --locked -p elnath_client
 cargo run --locked -p elnath_client -- --smoke target/smoke
 cargo run --locked -p elnath_client -- --qa-suite target/qa
+cargo run --locked -p elnath_client -- --qa-holdout target/holdout
 cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 ```
 
@@ -113,9 +114,11 @@ Use `--qa-suite DIR` from the workspace root with a fresh output directory and a
 
 A successful run writes `qa_report.json` last. It includes the canonical simulation digest, clock and weather, avatar path, scene counts and relative PNG paths with sampled luminance mean and variance. The lighting presets affect rendering only. Use the digest for replay comparisons. GPU pixels can vary. A previous report, missing requested avatar, blank image or failed readback fails the run. Use `--avatar` only with trusted local files and keep the directory private because it includes the path and pictures. The suite excludes `--smoke`, `--save` and `--connect`.
 
+Use `--qa-holdout DIR` in a separate fresh directory for a hidden Vulkan turntable. It isolates the traveler on black at tick 180 under Midday/Clear. Use only the four `tune` views (±30° and ±60°) for adjustments. Reserve the two `holdout` views (±45°) for validation. Each section in `qa_report.json` lists PNGs, frame errors, mirrored comparisons and its own verdict. A failed visual check writes the full report and exits with an error. Missing or unreadable captures cannot produce a complete report. The crown detector assumes the bundled traveler's dark hair and warm skin. Review other palettes manually.
+
 With a local audio device, run `cargo test --locked -p elnath_client --bin elnath_client mixer_routes_and_mutes_live_sinks -- --ignored` to check the two looping sinks, commission chord and mute at zero volume.
 
-On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture` to compare the hidden run with a CPU replay and check all 12 images. It prints the temporary output path.
+On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture --test-threads=1` to check the 12 scene images and six isolated views against independent CPU replays. Each test prints its temporary output path.
 
 ### Join a local multiplayer village
 

@@ -64,6 +64,7 @@ struct Report<'a> {
 
 #[derive(Resource)]
 pub struct Suite {
+    pub sweep: Option<crate::holdout::Sweep>,
     avatar_path: PathBuf,
     pub scene: Option<SceneStats>,
     shots: Vec<Shot>,
@@ -72,6 +73,7 @@ pub struct Suite {
 impl Suite {
     pub fn new(avatar_path: PathBuf) -> Self {
         Self {
+            sweep: None,
             avatar_path,
             scene: None,
             shots: Vec::with_capacity(SHOTS),
@@ -79,6 +81,9 @@ impl Suite {
     }
 
     fn light(&self) -> (TimeOfDay, Weather, Vec3) {
+        if self.sweep.is_some() {
+            return LIGHTS[1];
+        }
         // The final readback may arrive before Update on the exit frame.
         LIGHTS[self.shots.len().min(SHOTS - 1) / VIEWS.len()]
     }
@@ -89,10 +94,16 @@ impl Suite {
     }
 
     fn view(&self) -> (&'static str, f32, Vec3) {
+        if let Some(sweep) = &self.sweep {
+            return ("holdout", 0.9, sweep.offset());
+        }
         VIEWS[self.shots.len() % VIEWS.len()]
     }
 
     pub fn filename(&self) -> String {
+        if let Some(sweep) = &self.sweep {
+            return sweep.filename();
+        }
         let (time, weather) = self.lighting();
         format!("elnath-qa-{time:?}-{weather:?}-{}.png", self.view().0)
     }

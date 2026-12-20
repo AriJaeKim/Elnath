@@ -413,7 +413,7 @@ fn capture(
         info!("GPU grass blades {blades}, face maps / hair / eyes / outlines {parts:?}");
         let rigs = bundled.iter().count();
         // Each public fixture has 26 painted primitives and 15 outline hulls.
-        if blades == 0
+        if (blades == 0 && !suite.as_ref().is_some_and(|s| s.sweep.is_some()))
             || parts != [rigs, 2 * rigs, rigs, 15 * rigs]
             || toon.iter().count() != 41 * rigs + custom
         {
@@ -493,7 +493,7 @@ fn save(
     mut roots: Query<(&ChildOf, &mut crate::expression::Performance), With<silk::Aster>>,
     player: Query<(), With<crate::Player>>,
     journal: Option<Res<crate::RegionJournal>>,
-    suite: Option<ResMut<Suite>>,
+    mut suite: Option<ResMut<Suite>>,
 ) {
     if capture.failed.load(Ordering::Relaxed) {
         error!("GPU pipeline compilation failed");
@@ -506,8 +506,24 @@ fn save(
         None => "elnath.png".into(),
     });
     let is_suite = suite.is_some();
-    let result = write_png(event.image.clone(), &path).and_then(|metrics| {
+    let result = write_png(event.image.clone(), &path).and_then(|frame| {
         println!("Verified {}", path.display());
+        if let Some(sweep) = suite.as_mut().and_then(|s| s.sweep.as_mut()) {
+            if !sweep.record(frame) {
+                capture.frames = 0;
+                return Ok(false);
+            }
+            let report = sweep.report(journal.as_ref().unwrap().sim())?;
+            std::fs::write(
+                capture.dir.join("qa_report.json"),
+                serde_json::to_vec_pretty(&report)?,
+            )?;
+            if !report.passed() {
+                return Err("visual checks failed; see qa_report.json".into());
+            }
+            return Ok(true);
+        }
+        let metrics = measure(&frame).ok_or("blank or low-contrast scene")?;
         if let Some(mut suite) = suite {
             if !suite.record(metrics) {
                 capture.frames = 0;
@@ -540,7 +556,7 @@ fn save(
     };
 }
 
-pub(crate) fn write_png(image: Image, path: &Path) -> Result<Metrics, Box<dyn std::error::Error>> {
+pub(crate) fn write_png(image: Image, path: &Path) -> Result<image::RgbImage, Box<dyn std::error::Error>> {
     let frame = image.try_into_dynamic()?.into_rgb8();
     std::fs::create_dir_all(path.parent().unwrap())?;
     frame.save(path)?;
@@ -548,7 +564,7 @@ pub(crate) fn write_png(image: Image, path: &Path) -> Result<Metrics, Box<dyn st
     if frame.dimensions() != (1280, 720) || frame != decoded {
         return Err("incomplete or corrupt scene".into());
     }
-    measure(&decoded).ok_or_else(|| "blank or low-contrast scene".into())
+    Ok(decoded)
 }
 
 // Sample the central half on both axes, ignoring HUD edges. Rec. 709 luma

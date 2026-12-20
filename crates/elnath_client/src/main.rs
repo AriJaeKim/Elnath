@@ -7,6 +7,7 @@ mod expression;
 mod fallback;
 mod fitting;
 mod garden;
+mod holdout;
 mod hud;
 mod live;
 mod locomotion;
@@ -51,6 +52,7 @@ struct Options {
     save: Option<PathBuf>,
     qa_suite: bool,
     motion_qa: bool,
+    holdout: bool,
     secondary: Option<secondary::Mode>,
     expect_inventory: Option<[usize; 3]>,
     avatar: Option<PathBuf>,
@@ -90,10 +92,14 @@ impl Options {
                     "xpbd" => secondary::Mode::Xpbd,
                     _ => return None,
                 });
-            } else if (flag == "--smoke" || flag == "--qa-suite" || flag == "--motion-qa")
+            } else if (flag == "--smoke"
+                || flag == "--qa-suite"
+                || flag == "--qa-holdout"
+                || flag == "--motion-qa")
                 && options.output.is_none()
             {
-                options.qa_suite = flag == "--qa-suite";
+                options.holdout = flag == "--qa-holdout";
+                options.qa_suite = flag == "--qa-suite" || flag == "--qa-holdout";
                 options.motion_qa = flag == "--motion-qa";
                 options.output = Some(value);
             } else if flag == "--connect" && options.connect.is_none() {
@@ -145,6 +151,7 @@ fn main() -> AppExit {
         save,
         qa_suite,
         motion_qa,
+        holdout,
         secondary,
         expect_inventory,
         avatar,
@@ -157,7 +164,7 @@ fn main() -> AppExit {
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--smoke <output_dir> | --qa-suite <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS]]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS]]"
         );
         return AppExit::error();
     };
@@ -237,7 +244,13 @@ fn main() -> AppExit {
                 }
             }
         } else {
-            app.insert_resource(qa::Suite::new(path))
+            let mut suite = qa::Suite::new(path);
+            if holdout {
+                suite.sweep = Some(holdout::Sweep::default());
+                app.add_systems(Startup, holdout::backdrop.after(stream))
+                    .add_systems(Update, holdout::isolate);
+            }
+            app.insert_resource(suite)
                 .add_systems(Update, qa::stage_shot.after(follow))
                 .add_systems(
                     PostUpdate,
@@ -511,7 +524,12 @@ mod tests {
         assert!(options.qa_suite);
         assert_eq!(options.output.unwrap(), PathBuf::from("test dir"));
         assert_eq!(options.avatar.unwrap(), PathBuf::from("local.vrm"));
+        let sweep = parse(&["--qa-holdout", "out"]).unwrap();
+        assert!(sweep.qa_suite && sweep.holdout);
         for args in [
+            &["--qa-holdout", "out", "--save", "world"][..],
+            &["--qa-holdout", "out", "--connect", "127.0.0.1:5000"],
+            &["--qa-suite", "one", "--qa-holdout", "two"],
             &["--qa-suite"][..],
             &["--qa-suite", ""],
             &["--qa-suite", "out", "--save", "world"],

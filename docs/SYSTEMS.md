@@ -363,6 +363,14 @@ The Argus visual pass reuses Bevy screenshot readback, `image` and the workspace
 
 `hidden_suite_matches_solo_replay` checks the bundled avatar, 12 distinct decoded frames and an independent CPU digest. It needs a Vulkan desktop and runs separately from the CPU gates. Pixel checks cannot establish framing, motion quality or shader fidelity.
 
+`--qa-holdout DIR` reuses that frozen solo scene, camera staging, PNG round trip and JSON writer. Only this mode puts player meshes and the sun on a separate Bevy render layer, clears to black and disables grass and bloom. No new dependencies or reference assets enter the build. `holdout::Sweep` retains the six decoded RGB frames until the last readback. It rejects repeated pixels on the later shot, records relative names without avatar paths and writes separate tune and holdout sections before returning a visual failure. Missing frames or the wrong tick prevent a complete report.
+
+- Foreground has at least one encoded RGB channel above 12. Require 2% frame coverage, half the frame height, 5% of frame width and a clear border. Flag a second eight-connected island at 16 pixels or 0.2% of the silhouette, whichever is larger.
+- Paired area, median occupied width and height must each retain at least 75% of the larger value at ±30° and ±60°, and 80% at withheld ±45°. Width uses the upper median of foreground counts across nonempty rows so a trailing ribbon cannot dominate the comparison. Raw bounds still detect clipping. Both splits require a horizontally mirrored Dice score of at least 55% (twice the intersection divided by the sum of the two areas). Neither split fits thresholds to the other.
+- For the bundled dark hair under Midday/Clear, skip thin tufts until a row in the top tenth spans at least 10% of silhouette height in foreground pixels. Sample the central 60% of each row over the next 5% of height. Require 32 samples. A connected warm patch must reach both 12 pixels and 5% of samples to flag exposure. The encoded RGB cutoffs in `holdout::crown` exclude pale glints and saturated trim. Similar hair and skin colors, hats and unusual proportions need manual review.
+
+The six `holdout.rs` tests use synthetic pixels on CPU. The opt-in `hidden_holdout_matches_solo_replay` checks the real Vulkan caller, six distinct decoded PNGs and a separate CPU replay. Neither check measures mesh topology or replaces a human playtest.
+
 ## Open issues
 
 | Issue | Evidence | Owner action needed |
