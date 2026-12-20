@@ -10,7 +10,7 @@ Call paths and line numbers are in `docs/ARCHITECTURE_MAP.md`. Feature status is
 | `elnath_core` | library | Presentation-only `CharacterProfile`, wire types (`Command`, `Intent`, `Outcome`, `Actor`), `digest` (BLAKE3 over canonical JSON), `ValleyMap` and its validation, the region schema (`Region`, `Settlement`, `Building`, `Resident`, `Npc`), `WorldBundle`, offline Content IR v1 and validation, goals and commission templates (`content.rs`), and items, recipes, maker history, inventories and skills (`craft.rs`: `Item`, `ItemKind`, `CraftedProvenance`, `Inventory`, `Skills`) | Bevy, physics, file or network I/O, generation |
 | `elnath_sim` | library and binary `elnath` | Expedition rules (`Game`, `Valley`, `Player`), the fixed-tick schedule, the save journal, the terminal front end, the world clock and weather (`clock.rs`), offline NPC logs and fallback counts (`decisions.rs`), resident decisions, bonds and memories (`routine.rs`), directed standing and hearsay (`social.rs`), settlement events (`events.rs`), the continuous region simulation and its checkpoints (`simulation.rs`), the multi-region world, its dormant regions and its delta save (`atlas.rs`), capsule movement on terrain and against buildings (`terrain.rs`), read-only hitbox swings and sight lines on the same scene (`hitbox.rs`, `Terrain::sight_line_clear`), read-only Argus inspection and bounded playtests (`inspect.rs`), building footprints, standing places and routing (`obstacle.rs`), each actor's inventory, skills and task in progress (`craft.rs`) | Rendering, windowing, terrain generation |
 | `elnath_worldgen` | library and binary `elnath_worldgen` | Region generation, heights, erosion, water, biome weights, scatter, settlement grading, lots, roads, plaza, seeded residents and offline navigation grids | Game rules, rendering, save files |
-| `elnath_net` | library and binaries `elnath_server` and `elnath_cli` | Offline Argus plan and report I/O. One authoritative zone: the Lightyear protocol (`Who`, `Pose`, `ZoneStamp`, `Submit`, `OwnerState`), the headless server app that steps one `Atlas` (`server.rs`), seats, issued seat tokens and their verification (`token.rs`), area-of-interest cells, the applied-frame journal and its replay, the headless client app (`client.rs`), movement prediction, remote interpolation, tick and link measurements, and shared atlas file I/O (`persistence.rs`) | Game rules, a second simulation on the client, rendering, windows, device input |
+| `elnath_net` | library and binaries `elnath_server` and `elnath_cli` | Offline Argus plan and report I/O. One authoritative zone: the Lightyear protocol (`Who`, `Pose`, `ZoneStamp`, `Submit`, `OwnerState`), the headless server app that steps one `Atlas` (`server.rs`), seats, issued seat tokens and their verification (`token.rs`), area-of-interest cells, the applied-frame journal and its replay, the headless client app (`client.rs`), movement prediction, remote interpolation, tick and link measurements, shared Atlas file I/O (`persistence.rs`) and the test-only [repair transaction fixture](#repair-transactions) | Game rules, a second simulation on the client, rendering, windows, device input |
 | `elnath_client` | binary | Desktop client: window, terrain mesh, scenery, avatars, HUD, walking and camera input, smoke capture | Game rules, generation logic, file encoding |
 
 Dependency direction, from the crate manifests:
@@ -209,11 +209,19 @@ Other direct dependencies:
 | `unic-langid` | 0.9.6 | MIT OR Apache-2.0 | `elnath_client` | Parse and normalize locale tags |
 | `noise` | 0.9.0 | Apache-2.0/MIT | `elnath_worldgen` | Base terrain noise |
 | `image` | 0.25.10 | MIT OR Apache-2.0 | `elnath_client` | Embedded paint and HUD PNGs, mip generation and smoke capture verification |
-| `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `elnath_core`, `elnath_net` | `digest`. `elnath_net` uses keyed mode as the seat token MAC. Same pin, no new package. |
-| `serde` | 1.0.230 | MIT OR Apache-2.0 | core, sim, client | Wire and save formats, QA report |
-| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, worldgen, client | Wire and save formats, QA report |
+| `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `elnath_core`, `elnath_net` | `digest` covers saves and transaction history. `elnath_net` uses keyed mode as the seat token MAC. Same pin, no new package. |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | core, sim, net, client | Wire and save formats, transaction history, QA report |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, net, worldgen, client | Wire and save formats, transaction history, QA report |
 
 PostgreSQL remains outside the manifests. Bevy already supplies `bevy_audio` through its default features.
+
+### Repair transactions
+
+`elnath_net::tx_store` stores accepted results. `Game::submit` owns delivery rules and the receipt tick. The [fixture](FEATURE_CATALOG.md#transactional-repair-fixture) uses one world per file and one stable crate ID per bridge, independent of claim generation. An exact retry compares the command, crate and receipt before checking consumption. The receipt identifies each distinct contributor for one credit and one Potter memory. Following the [Formance Ledger reference](../OSS_LANDSCAPE.md#adoption-matrix), the repair fund offsets those credits. A reversal appends opposite legs once per original transaction and leaves the repair intact.
+
+`FileTransactionalStore` locks a stable sibling `.lock` file, reloads the ordered changes and postings, verifies the canonical BLAKE3 checksum and rebuilds the projections. Keep the lock file in place and use one path for all handles. Every write replaces the entire file via the same synced temporary file helper as Atlas. The 16 MiB cap bounds this synchronous test fixture. Malformed or oversized files fail closed. A failed write gets no success reply. Retry the identical request after an uncertain outcome.
+
+The [PostgreSQL 18.7 DDL](../crates/elnath_net/sql/0001_transactional_persistence.sql) specifies the transaction and reversal contract. Only static SQL checks run. The live driver and zone adapter remain future work. Terminal journals, Atlas checkpoints, region replay and protocol 5 are unchanged.
 
 ### Resident dialogue
 

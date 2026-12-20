@@ -1,4 +1,6 @@
 //! Shared file boundary for the solo journal and the authoritative server.
+pub mod tx_store;
+
 use bevy_app::{App, AppExit, Last};
 use bevy_ecs::prelude::*;
 use elnath_core::TICKS_PER_SECOND;
@@ -8,6 +10,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const CHECKPOINT_TICKS: u64 = 5 * TICKS_PER_SECOND as u64;
@@ -28,22 +31,36 @@ pub fn load_atlas(
     Ok(Atlas::new(seed, actors, generate)?)
 }
 
-fn write(path: &Path, atlas: &Atlas) -> io::Result<()> {
-    let bytes = atlas.save()?;
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let mut file = fs::File::create_new(&tmp)?;
-    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+/// The rename is the commit point. Never unlink the destination first, even
+/// on Windows. A sharing violation must leave the previous save in place.
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (tmp, mut file) = loop {
+        let mut tmp = path.as_os_str().to_owned();
+        let suffix = NEXT.fetch_add(1, Ordering::Relaxed);
+        tmp.push(format!(".{}.{suffix}.tmp", std::process::id()));
+        match fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    let result = written.and_then(|()| fs::rename(&tmp, path));
-    // Only clean up after our own create_new succeeded. A collision
-    // belongs to another attempt and must survive untouched.
-    if result.is_err()
-        && let Err(error) = fs::remove_file(&tmp)
-    {
-        eprintln!("Could not remove failed checkpoint {tmp:?}: {error}");
+    if let Err(error) = written.and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(tmp);
+        return Err(error);
     }
-    result
+    #[cfg(unix)]
+    {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        fs::File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn write(path: &Path, atlas: &Atlas) -> io::Result<()> {
+    replace(path, &atlas.save()?)
 }
 
 #[derive(Resource)]
@@ -99,26 +116,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failed_replace_cleans_only_the_temp_file_it_created() {
-        let path = std::env::temp_dir().join(format!("elnath-replace-{}", std::process::id()));
-        let atlas = load_atlas(None, 8, 1).unwrap();
-        // A directory at the destination makes the final rename fail.
+    fn failed_replace_cleans_its_temporary_file_and_allows_retry() {
+        let dir = std::env::temp_dir().join(format!("elnath-replace-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("save");
         fs::create_dir(&path).unwrap();
-        assert!(write(&path, &atlas).is_err());
+        assert!(replace(&path, b"cannot replace directory").is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir(&path).unwrap();
-        write(&path, &atlas).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), atlas.save().unwrap());
-        fs::remove_file(&path).unwrap();
-
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut existing = fs::File::create_new(&tmp).unwrap();
-        existing.write_all(b"occupied").unwrap();
-        drop(existing);
-        assert_eq!(
-            write(&path, &atlas).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(fs::read(&tmp).unwrap(), b"occupied");
-        fs::remove_file(tmp).unwrap();
+        replace(&path, b"first").unwrap();
+        replace(&path, b"next").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"next");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }
