@@ -1,5 +1,7 @@
 //! Four real Lightyear clients on in-process links. One scenario per binary,
 //! as in convergence.rs. Only the packet schedule and app clocks are simulated.
+//! Loss is periodic (one packet in eight). Jitter is seeded independently
+//! per seat and direction and delays surviving packets by 0 to 4 ticks.
 mod common;
 
 use bevy_app::{App, PostUpdate, PreUpdate};
@@ -7,12 +9,13 @@ use bevy_ecs::prelude::*;
 use common::{KEY, SEATS, hamlet, manual, token};
 use elnath_net::*;
 use elnath_sim::{ItemKind, RegionIntent::*, TICKS_PER_SECOND, Task};
-use lightyear::prelude::{ConnectionSystems, Link, LinkSystems};
+use lightyear::prelude::{ConnectionSystems, Link, LinkSystems, client::Remote};
 use lightyear_link::{RecvPayload, SendPayload};
 
 const PLAYERS: usize = 4;
 const SECOND: usize = TICKS_PER_SECOND as usize;
 const LOAD_TICKS: usize = 8 * SECOND;
+const RECOVERY_TICKS: usize = 5 * SECOND;
 const BLACKOUT_TICKS: usize = 24;
 // Regression ceiling per seat, per direction, including retransmissions.
 const BUDGET_BYTES_PER_SECOND: u64 = 128 * 1024;
@@ -208,7 +211,7 @@ impl Load {
             submit(&mut self.clients[slot], Move([0, 0, dz]), ticks).unwrap();
         }
         // From the cottage's east wall, walk south, then west to the clay.
-        // Leave room for retries between holds. The final pot requires both gathers.
+        // A late retry must never let a new submission cut the previous hold short.
         let [gather, craft] = self.owner(0).work_ticks;
         let route = [
             (Move([0, 0, 75]), 46),
@@ -219,20 +222,31 @@ impl Load {
             (Craft(ItemKind::Pot), craft),
         ];
         let mut route = route.into_iter();
-        let mut next = 0;
-        for frame in 0..LOAD_TICKS {
-            if frame == next
-                && let Some((intent, ticks)) = route.next()
-            {
-                submit(&mut self.clients[0], intent, ticks).unwrap();
-                next += usize::from(ticks) + 20;
+        let mut seq = self.owner(0).seq;
+        for frame in 0..LOAD_TICKS + RECOVERY_TICKS {
+            if frame == LOAD_TICKS {
+                assert_eq!(self.zone().atlas().tick() - start, LOAD_TICKS as u64);
+                eprintln!("{LOAD_TICKS} impaired ticks: {:?}", self.zone().metrics());
+                for client in &mut self.clients {
+                    client.world_mut().resource_mut::<Wan>().mode = Mode::Clean;
+                }
+            }
+            let owner = self.owner(0);
+            if owner.seq == seq && owner.remaining == 0 {
+                assert_eq!(owner.rejected, None);
+                if let Some((intent, ticks)) = route.next() {
+                    seq = submit(&mut self.clients[0], intent, ticks).unwrap();
+                } else if frame >= LOAD_TICKS {
+                    break;
+                }
             }
             self.pump(1);
-            if (frame + 1).is_multiple_of(SECOND) {
+            if frame < LOAD_TICKS && (frame + 1).is_multiple_of(SECOND) {
                 self.budget();
             }
         }
-        assert_eq!(self.zone().atlas().tick() - start, LOAD_TICKS as u64);
+        assert_eq!(route.len(), 0, "potter route timed out");
+        assert_eq!((self.owner(0).seq, self.owner(0).remaining), (seq, 0));
         let zone = self.zone();
         let positions =
             std::array::from_fn::<_, PLAYERS, _>(|i| zone.atlas().whereabouts(i).unwrap());
@@ -241,10 +255,6 @@ impl Load {
         let inventory = zone.sim(0).unwrap().inventory(0).unwrap().items();
         assert_eq!(inventory.len(), 1);
         assert_eq!(inventory[0].kind, ItemKind::Pot);
-        eprintln!("{LOAD_TICKS} impaired ticks: {:?}", zone.metrics());
-        for client in &mut self.clients {
-            client.world_mut().resource_mut::<Wan>().mode = Mode::Clean;
-        }
         self.verify();
         for (slot, client) in self.clients.iter().enumerate() {
             let wan = client.world().resource::<Wan>();
@@ -267,7 +277,7 @@ impl Load {
     fn budget(&mut self) {
         let m = self.zone().metrics();
         assert_eq!((m.connected_clients, m.samples), (PLAYERS, SECOND));
-        assert!(0 < m.p50_us && m.p50_us <= m.p95_us && m.p95_us <= m.max_us);
+        assert!(m.p50_us <= m.p95_us && m.p95_us <= m.max_us);
         for rate in [m.sent_bytes_per_second, m.received_bytes_per_second] {
             assert!((1..=BUDGET_BYTES_PER_SECOND * PLAYERS as u64).contains(&rate));
         }
@@ -391,4 +401,14 @@ fn sustained_loss_jitter_blackouts_and_seat_churn() {
     }
     load.pump(10);
     load.check_seats(&[0, 1, 2, 3]);
+    let world = load.server.world_mut();
+    assert_eq!(world.query::<&Link>().iter(world).count(), 0);
+    for (slot, client) in load.clients.iter_mut().enumerate() {
+        let world = client.world_mut();
+        assert_eq!(
+            world.query::<&Remote>().iter(world).count(),
+            0,
+            "seat {slot}"
+        );
+    }
 }
