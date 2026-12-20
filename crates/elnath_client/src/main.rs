@@ -62,6 +62,7 @@ struct Options {
     overlay: Option<PathBuf>,
     connect: Option<std::net::SocketAddrV4>,
     token: Option<elnath_net::SeatToken>,
+    connect_token: Option<elnath_net::ConnectToken>,
 }
 impl Options {
     fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Self> {
@@ -108,6 +109,8 @@ impl Options {
                     return None;
                 }
                 options.connect = Some(addr);
+            } else if flag == "--connect-token-file" && options.connect_token.is_none() {
+                options.connect_token = Some(elnath_net::load_connect_token_file(&value).ok()?);
             } else if flag == "--token" && options.token.is_none() {
                 options.token = Some(elnath_net::SeatToken::from_hex(value.to_str()?).ok()?);
             } else if flag == "--voice-pcm" && options.voice.is_none() {
@@ -132,6 +135,12 @@ impl Options {
             } else {
                 return None;
             }
+        }
+        if let Some(token) = &options.connect_token {
+            if options.connect.is_some() || options.token.is_some() {
+                return None;
+            }
+            options.connect = Some(elnath_net::loopback_connect_addr(token)?);
         }
         let qa = options.qa_suite || options.motion_qa;
         let solo_only = options.save.is_some() || qa;
@@ -161,10 +170,11 @@ fn main() -> AppExit {
         overlay,
         connect,
         token,
+        connect_token,
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS]]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --connect-token-file <path> | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS]]"
         );
         return AppExit::error();
     };
@@ -294,7 +304,7 @@ fn main() -> AppExit {
     ));
     if let Some(addr) = connect {
         app.insert_resource(WinitSettings::continuous());
-        if let Err(reason) = online::join(&mut app, addr, token) {
+        if let Err(reason) = online::join(&mut app, addr, token, connect_token) {
             eprintln!("Could not join {addr}: {reason}");
             return AppExit::error();
         }
@@ -521,6 +531,53 @@ fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connect_token_cli_accepts_only_a_standalone_loopback_token_file() {
+        let file = std::env::temp_dir().join(format!("elnath-connect-{}.hex", std::process::id()));
+        let path = file.to_str().unwrap();
+        let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
+        let flag = "--connect-token-file";
+        let issuer = elnath_net::LoginIssuer::new([7; 32], [9; 32]);
+        let issue = |addr: &str| {
+            issuer
+                .issue_connect_token(
+                    addr.parse().unwrap(),
+                    Some(1),
+                    42,
+                    elnath_net::unix_now(),
+                    60,
+                    30,
+                )
+                .unwrap()
+        };
+        let issued = issue("127.0.0.1:5555");
+        std::fs::write(&file, format!("{}\n", issued.connect_token_hex)).unwrap();
+        let options = parse(&[flag, path]).unwrap();
+        assert_eq!(options.connect.unwrap().port(), 5555);
+        assert!(options.connect_token.is_some() && options.token.is_none());
+        for args in [
+            &[flag][..],
+            &[flag, path, flag, path],
+            &[flag, path, "--save", "w"],
+            &["--token", &issued.seat_token.to_hex(), flag, path],
+            &[flag, path, "--connect", "127.0.0.1:5000"],
+            &["--qa-suite", "out", flag, path],
+        ] {
+            assert!(parse(args).is_none());
+        }
+        for bad in [
+            "bad hex".to_owned(),
+            format!("{}   ", issued.connect_token_hex),
+            issue("192.0.2.1:5555").connect_token_hex,
+            issue("127.0.0.1:0").connect_token_hex,
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(parse(&[flag, path]).is_none());
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(parse(&[flag, path]).is_none());
+    }
 
     #[test]
     fn qa_requires_one_solo_output() {

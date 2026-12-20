@@ -2,11 +2,16 @@
 //! `Atlas` and steps it at 60 Hz. Clients submit `RegionIntent`s and read
 //! back replicated poses, filtered by area-of-interest cell.
 mod client;
+mod login;
 mod metrics;
 mod movement;
 mod persistence;
 mod server;
 mod token;
+pub use login::{
+    IssuedConnectToken, LoginIssuer, decode_connect_token_hex, encode_connect_token_hex,
+    load_connect_token_file, load_netcode_key_file, loopback_connect_addr, parse_netcode_key,
+};
 pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};
 pub use persistence::{enable_saves, load_atlas, tx_store};
@@ -15,8 +20,8 @@ pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
 pub use server::{Frames, ZoneServer, replay, server};
 pub use token::{
     DEFAULT_TOKEN_TTL_SECS, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY, MAX_ACCEPTED_SEAT_KEYS,
-    MAX_REVOCATION_ENTRIES, Refusal, RevocationList, SEAT_TOKEN_BYTES, SeatKey, SeatKeyRing,
-    SeatToken, credentials, loopback_token, parse_seat_key, unix_now,
+    MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, Refusal, RevocationList, SEAT_TOKEN_BYTES,
+    SeatKey, SeatKeyRing, SeatToken, credentials, loopback_token, parse_seat_key, unix_now,
 };
 
 use bevy_app::App;
@@ -27,7 +32,7 @@ use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-pub use lightyear::netcode::Key;
+pub use lightyear::netcode::{ConnectToken, Key};
 pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
