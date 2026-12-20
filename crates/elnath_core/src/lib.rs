@@ -11,8 +11,8 @@ pub use character::*;
 pub use craft::*;
 pub use region::*;
 pub use serde;
-pub use xr::*;
 use serde::{Deserialize, Serialize};
+pub use xr::*;
 
 /// Authoritative fixed tick of the region simulation.
 pub const TICKS_PER_SECOND: u32 = 60;

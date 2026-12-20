@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 pub const XR_BRIDGE_SCHEMA_VERSION: u32 = 1;
 pub const MAX_XR_PACKET_BYTES: usize = 4096;
+/// Maximum absolute position on each local tracking axis.
+pub const MAX_POSE_POSITION_METERS: f32 = 10_000.0;
 const NORM_SQUARED_TOLERANCE: f32 = 1e-5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -17,12 +19,21 @@ pub struct XrPose {
 
 impl XrPose {
     pub fn validate(&self) -> Result<(), &'static str> {
-        let norm_squared = self.orientation.iter().map(|v| v * v).sum::<f32>();
-        if !self.position.iter().all(|v| v.is_finite())
-            || !norm_squared.is_finite()
-            || (norm_squared - 1.0).abs() > NORM_SQUARED_TOLERANCE
+        if self
+            .position
+            .iter()
+            .chain(&self.orientation)
+            .any(|v| !v.is_finite() || v.is_subnormal())
+            || self
+                .position
+                .iter()
+                .any(|v| v.abs() > MAX_POSE_POSITION_METERS)
         {
             return Err("Invalid XR pose");
+        }
+        let norm_squared = self.orientation.iter().map(|v| v * v).sum::<f32>();
+        if (norm_squared - 1.0).abs() > NORM_SQUARED_TOLERANCE {
+            return Err("Invalid XR orientation");
         }
         Ok(())
     }
@@ -58,7 +69,7 @@ impl XrPoseFrame {
         .into_iter()
         .flatten()
         {
-            if !(0.0..=1.0).contains(&value) {
+            if value.is_subnormal() || !(0.0..=1.0).contains(&value) {
                 return Err("Invalid XR controller scalar");
             }
         }
@@ -97,6 +108,7 @@ pub enum XrTurn {
 pub enum XrAction {
     /// World-space displacement in millimetres for one fixed region tick.
     Move([i16; 3]),
+    /// Snap the local view without submitting a simulation tick.
     Turn(XrTurn),
     Jump,
     Gather,
@@ -261,8 +273,44 @@ mod tests {
         }
         for key in ["intent", "pose"] {
             let mut value = json!(packet());
-            value[key]["schema_version"] = json!(2);
+            for version in [0, 2] {
+                value[key]["schema_version"] = json!(version);
+                assert!(XrPacket::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+            }
+            value[key].as_object_mut().unwrap().remove("schema_version");
             assert!(XrPacket::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+        }
+    }
+
+    fn rejected_in_both_directions(p: XrPacket) {
+        assert!(p.to_json().is_err());
+        // Encode directly to exercise the decoder independently.
+        assert!(XrPacket::from_json(&serde_json::to_vec(&p).unwrap()).is_err());
+    }
+
+    #[test]
+    fn xr_rejects_subnormal_tracking_in_both_directions() {
+        let tiny = f32::from_bits(1);
+        let mut p = packet();
+        p.pose.as_mut().unwrap().left_hand.position[2] = -tiny;
+        rejected_in_both_directions(p);
+        let mut p = packet();
+        p.pose.as_mut().unwrap().hmd.orientation = [tiny, 0.0, 0.0, 1.0];
+        rejected_in_both_directions(p);
+        let mut p = packet();
+        p.pose.as_mut().unwrap().right_trigger = Some(tiny);
+        rejected_in_both_directions(p);
+    }
+
+    #[test]
+    fn xr_bounds_each_tracking_axis_in_metres() {
+        let mut p = packet();
+        let limit = MAX_POSE_POSITION_METERS;
+        p.pose.as_mut().unwrap().hmd.position = [-limit, limit, 0.0];
+        assert_eq!(XrPacket::from_json(&p.to_json().unwrap()).unwrap(), p);
+        for value in [limit + 1.0, -limit - 1.0, 3.4e38] {
+            p.pose.as_mut().unwrap().right_hand.position[1] = value;
+            rejected_in_both_directions(p);
         }
     }
 
@@ -284,8 +332,7 @@ mod tests {
         for bad in [[0.0; 4], [0.0, 0.0, 0.0, 1.01]] {
             let mut p = packet();
             p.pose.as_mut().unwrap().hmd.orientation = bad;
-            assert!(p.to_json().is_err());
-            assert!(XrPacket::from_json(&serde_json::to_vec(&p).unwrap()).is_err());
+            rejected_in_both_directions(p);
         }
     }
 

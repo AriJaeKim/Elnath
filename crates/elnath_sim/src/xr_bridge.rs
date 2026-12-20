@@ -9,7 +9,7 @@ use crate::{
 pub struct XrIntentBridge {
     last_sequence: Vec<Option<u64>>,
     latest_pose: Option<XrPoseFrame>,
-    turn: Option<(usize, XrTurn)>,
+    pending_turns: Vec<Option<XrTurn>>,
 }
 
 impl XrIntentBridge {
@@ -21,7 +21,7 @@ impl XrIntentBridge {
         Ok(Self {
             last_sequence: vec![None; actors],
             latest_pose: None,
-            turn: None,
+            pending_turns: vec![None; actors],
         })
     }
 
@@ -30,22 +30,24 @@ impl XrIntentBridge {
         self.latest_pose.as_ref()
     }
 
-    /// Snap turn for the most recently accepted packet, for the view only.
-    pub fn turn(&self) -> Option<(usize, XrTurn)> {
-        self.turn
+    /// Consume this actor's latest pending snap turn once. Only another turn
+    /// from the same actor can replace it before the view reads it.
+    pub fn take_turn(&mut self, actor: usize) -> Option<XrTurn> {
+        self.pending_turns.get_mut(actor)?.take()
     }
 
     /// Submit one actor's input to the caller's existing fixed-tick path.
     /// A multi-actor caller collects inputs by slot before stepping the world.
-    /// Pose-only packets never invoke submit. A rejection leaves the sequence
-    /// and presentation state unchanged, allowing a corrected retry.
+    /// Pose-only packets and turns return Ok(None) without invoking submit.
+    /// Turns still consume a sequence. Accepting u64::MAX intentionally locks
+    /// that actor's sequence until a new session creates a fresh bridge.
+    /// A rejection leaves sequence and presentation state unchanged.
     pub fn accept<T>(
         &mut self,
         packet: XrPacket,
         submit: impl FnOnce(usize, RegionIntent) -> Result<T, &'static str>,
     ) -> Result<Option<T>, &'static str> {
         packet.validate()?;
-        let mut turn = None;
         let result = if let Some(intent) = packet.intent {
             let actor = intent.actor_id as usize;
             let last = self
@@ -58,32 +60,39 @@ impl XrIntentBridge {
             let input = match intent.action {
                 XrAction::Move(delta) => {
                     validate_move(delta, MM_PER_TICK)?;
-                    RegionIntent::Move(delta)
+                    Some(RegionIntent::Move(delta))
                 }
                 XrAction::Turn(direction) => {
-                    // Region actors have no authoritative facing. Turning in
-                    // place spends the same idle tick as a desktop camera turn.
-                    turn = Some((actor, direction));
-                    RegionIntent::Move([0; 3])
+                    self.pending_turns[actor] = Some(direction);
+                    None
                 }
-                XrAction::Jump => RegionIntent::Move([0, MM_PER_TICK as i16, 0]),
-                XrAction::Gather => RegionIntent::Gather,
-                XrAction::Craft(kind) => RegionIntent::Craft(kind),
-                XrAction::Greet(id) => RegionIntent::Greet(id.into()),
-                XrAction::Help(id) => RegionIntent::Help(id.into()),
-                XrAction::Gift(id, slot) => RegionIntent::Gift(id.into(), slot.into()),
-                XrAction::UseItem(slot) => RegionIntent::UseItem(slot.into()),
+                XrAction::Jump => Some(RegionIntent::Move([0, MM_PER_TICK as i16, 0])),
+                XrAction::Gather => Some(RegionIntent::Gather),
+                XrAction::Craft(kind) => Some(RegionIntent::Craft(kind)),
+                XrAction::Greet(id) => Some(RegionIntent::Greet(id.into())),
+                XrAction::Help(id) => Some(RegionIntent::Help(id.into())),
+                XrAction::Gift(id, slot) => Some(RegionIntent::Gift(id.into(), slot.into())),
+                XrAction::UseItem(slot) => Some(RegionIntent::UseItem(slot.into())),
             };
-            let result = submit(actor, input)?;
+            let result = input.map(|input| submit(actor, input)).transpose()?;
             *last = Some(intent.sequence);
-            Some(result)
+            result
         } else {
             None
         };
         if let Some(pose) = packet.pose {
             self.latest_pose = Some(pose);
         }
-        self.turn = turn;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xr_rejects_too_many_actors() {
+        assert!(XrIntentBridge::new(MAX_ACTORS + 1).is_err());
     }
 }

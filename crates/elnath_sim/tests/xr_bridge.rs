@@ -60,16 +60,11 @@ fn sequences_are_actor_scoped_and_rejections_are_atomic() {
     let mut world = Atlas::new(42, 2, elnath_worldgen::generate).unwrap();
     let mut first = packet(1, 7, X::Turn(XrTurn::Left));
     first.pose = Some(pose(1, false));
-    bridge
-        .accept(first, |actor, input| {
-            assert_eq!((actor, input), (1, R::Move([0; 3])));
-            world.step(&[R::Move([0; 3]), input])
-        })
-        .unwrap();
-    assert_eq!(bridge.turn(), Some((1, XrTurn::Left)));
+    assert_eq!(bridge.accept(first, unexpected), Ok(None));
     let before = world.save().unwrap();
     for mut rejected in [
         packet(1, 7, X::Gather),
+        packet(1, 7, X::Turn(XrTurn::Right)),
         packet(1, 5, X::Jump),
         packet(1, 6, X::Jump),
         packet(2, 8, X::Gather),
@@ -78,7 +73,6 @@ fn sequences_are_actor_scoped_and_rejections_are_atomic() {
         rejected.pose = Some(pose(2, true));
         assert!(bridge.accept(rejected, unexpected).is_err());
         assert_eq!(bridge.latest_pose(), first.pose.as_ref());
-        assert_eq!(bridge.turn(), Some((1, XrTurn::Left)));
     }
     let mut invalid = packet(1, 8, X::Gather);
     invalid.pose = Some(pose(3, true));
@@ -93,13 +87,76 @@ fn sequences_are_actor_scoped_and_rejections_are_atomic() {
     );
     assert_eq!(before, world.save().unwrap());
     assert_eq!(bridge.latest_pose(), first.pose.as_ref());
-    assert_eq!(bridge.turn(), Some((1, XrTurn::Left)));
+    assert_eq!(bridge.take_turn(1), Some(XrTurn::Left));
     for (actor, seq) in [(0, 0), (1, 8), (0, u64::MAX)] {
         let result = bridge.accept(packet(actor, seq, X::Gather), |i, input| Ok((i, input)));
         assert_eq!(result, Ok(Some((actor as usize, R::Gather))));
     }
-    assert!(bridge.accept(packet(0, 0, X::Jump), unexpected).is_err());
-    assert_eq!(bridge.turn(), None);
+    // u64::MAX intentionally locks just this actor until the session resets.
+    for seq in [0, u64::MAX - 1, u64::MAX] {
+        assert!(bridge.accept(packet(0, seq, X::Jump), unexpected).is_err());
+    }
+    assert_eq!(
+        bridge.accept(packet(1, 9, X::Gather), |_, input| Ok(input)),
+        Ok(Some(R::Gather))
+    );
+    let mut fresh = XrIntentBridge::new(2).unwrap();
+    assert_eq!(
+        fresh.accept(packet(0, 0, X::Gather), |_, input| Ok(input)),
+        Ok(Some(R::Gather))
+    );
+}
+
+#[test]
+fn snap_turns_are_view_only_and_consumed_once_per_actor() {
+    let mut bridge = XrIntentBridge::new(2).unwrap();
+    let left = packet(1, 0, X::Turn(XrTurn::Left));
+    assert_eq!(bridge.accept(left, unexpected), Ok(None));
+    let tracking = XrPacket {
+        pose: Some(pose(1, true)),
+        intent: None,
+    };
+    assert_eq!(bridge.accept(tracking, unexpected), Ok(None));
+    assert_eq!(bridge.latest_pose(), tracking.pose.as_ref());
+    assert_eq!(
+        bridge.accept(packet(0, 0, X::Gather), |_, input| Ok(input)),
+        Ok(Some(R::Gather))
+    );
+    let right = packet(0, 1, X::Turn(XrTurn::Right));
+    assert_eq!(bridge.accept(right, unexpected), Ok(None));
+    assert_eq!(
+        bridge.accept(packet(1, 1, X::Gather), |_, input| Ok(input)),
+        Ok(Some(R::Gather))
+    );
+    assert_eq!(bridge.take_turn(2), None);
+    assert_eq!(bridge.take_turn(1), Some(XrTurn::Left));
+    assert_eq!(bridge.take_turn(1), None);
+    assert_eq!(bridge.take_turn(0), Some(XrTurn::Right));
+    assert_eq!(bridge.take_turn(0), None);
+}
+
+#[test]
+fn invalid_pose_with_valid_json_intent_allows_same_sequence_retry() {
+    let mut bridge = XrIntentBridge::new(1).unwrap();
+    let mut p = packet(0, 7, X::Gather);
+    p.pose = Some(pose(1, false));
+    let mut invalid = p;
+    invalid.pose.as_mut().unwrap().hmd.orientation = [0.0; 4];
+    let bytes = serde_json::to_vec(&invalid).unwrap();
+    assert!(XrPacket::from_json(&bytes).is_err());
+    // Even a caller bypassing from_json must not consume sequence 7.
+    assert!(
+        bridge
+            .accept(serde_json::from_slice(&bytes).unwrap(), unexpected)
+            .is_err()
+    );
+    assert_eq!(bridge.latest_pose(), None);
+    let corrected = XrPacket::from_json(&p.to_json().unwrap()).unwrap();
+    assert_eq!(
+        bridge.accept(corrected, |_, input| Ok(input)),
+        Ok(Some(R::Gather))
+    );
+    assert_eq!(bridge.latest_pose(), p.pose.as_ref());
 }
 
 #[test]
@@ -198,8 +255,14 @@ fn xr_matches_direct_greeting_gathering_crafting_use_and_jump() {
         (X::UseItem(0), R::UseItem(0), 1),
         (X::Jump, R::Move([0, MM_PER_TICK as i16, 0]), 1),
     ] {
-        for _ in 0..ticks {
-            let mut p = packet(0, direct.tick(), action);
+        for tick in 0..ticks {
+            // Turning mid-task must neither advance the clock nor release the hold.
+            if tick == 1 && matches!(action, X::Gather | X::Craft(_)) {
+                let turn = packet(0, 2 * direct.tick(), X::Turn(XrTurn::Right));
+                assert_eq!(bridge.accept(turn, unexpected), Ok(None));
+                assert_same_world(&direct, &xr);
+            }
+            let mut p = packet(0, 2 * direct.tick() + 1, action);
             p.pose = Some(pose(direct.tick(), false));
             let decoded = XrPacket::from_json(&p.to_json().unwrap()).unwrap();
             bridge
@@ -214,7 +277,7 @@ fn xr_matches_direct_greeting_gathering_crafting_use_and_jump() {
     }
     assert_eq!(xr.region([0, 0]).unwrap().boosts(0).unwrap().crafts, 3);
     assert!(xr.world_position(0).unwrap()[1] > 0);
-    let gift = packet(0, xr.tick(), X::Gift(target, 2));
+    let gift = packet(0, 2 * xr.tick(), X::Gift(target, 2));
     assert_eq!(
         bridge.accept(gift, |_, input| Ok(input)),
         Ok(Some(R::Gift(id, 2)))
