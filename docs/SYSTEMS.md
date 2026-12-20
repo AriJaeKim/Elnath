@@ -309,11 +309,21 @@ The Argus visual pass reuses Bevy screenshot readback, `image` and the workspace
 
 | Issue | Evidence | Owner action needed |
 |---|---|---|
-| No licence gate | `cargo metadata --locked` on 2026-12-17 JST: 848 registry packages, each with a `license` field. 34 have no MIT, Apache-2.0, BSD or Zlib option: Unicode-3.0 22, ISC 5, MIT-0 3, BSL-1.0 3, MPL-2.0 1. `SPEC.md` allows the first four for transitive dependencies. The MPL-2.0 package is `dyn-eq 0.1.4`, an inactive optional Lightyear dependency that no build links (see the Lightyear trial result). Two packages list LGPL-2.1-or-later as one choice beside MIT OR Apache-2.0. Licence files and notices were not read. Nothing in CI repeats this. | Add a licence gate (for example `cargo-deny`) if wanted. |
+| Distribution notices | The audit checks declared licenses and manifest records. It cannot establish authorship or verify upstream notices. | Review license texts and package applicable notices before distribution. |
 | Advisories in `Cargo.lock` | OSV query on 2026-12-17 JST for the 626 registry packages before `elnath_net`, and a second query for the 221 it added, returned 12 advisories on 4 transitive packages: `chrono 0.4.46` (RUSTSEC-2026-0543, unmaintained, required by `lightyear_core 0.31.0`); `heapless 0.8.0` (RUSTSEC-2026-0574 to -0582, unsound, fixed in 0.9.4, reached from `elnath_sim` through `rapier3d 0.36.1` → `parry3d 0.31.1` → `rstar 0.13.1`, which requires heapless 0.8); `paste 1.0.15` (RUSTSEC-2024-0436, unmaintained, through `bevy_vrm1`); `ttf-parser 0.25.1` (RUSTSEC-2026-0192, unmaintained, through `winit` → `sctk-adwaita`). `.osv-scanner.toml` ignores these 12 IDs until 2027-03-01. Whether `rstar` reaches the affected heapless APIs was not audited. | Recheck upstream before 2027-03-01. Upgrade and delete each entry when a fixed release exists. |
 | Minimum toolchain untested | `rust-version` is 1.97.1. Local runs and CI use 1.100.1. | Add a 1.97.1 job if the minimum matters. |
 | Netcode key is public | Seat tokens decide seats, but both binaries use the public `LOOPBACK_KEY` for netcode, so clients mint their own netcode connect tokens and anyone who can read the connect packet can replay its seat token for that client id until expiry. There is no revocation list. | Issue netcode connect tokens with a private key from a login service, and keep seat keys out of the repository, before any server leaves a developer machine. |
 | Client outside CI | CI builds and tests the four headless crates only. Nothing checks the client on a runner. Local Windows checks include a hidden Vulkan capture. | Add a client check job if wanted (needs Linux system packages for windowing and audio). |
+
+## License and asset provenance
+
+`tools/audit_provenance.py` uses the Python standard library, Git's tracked file list and `cargo metadata --locked --format-version 1 --offline`. It checks all workspace and third-party packages, including desktop dependencies, without compiling. A saved metadata fixture may supply just `packages`. Real metadata supplies the workspace members and resolved dependency edges for the direct dependency rule.
+
+- `DIRECT_LICENSES` covers the workspace and dependencies of any workspace member. It permits MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause and Zlib. PostgreSQL is absent from this graph.
+- `TRANSITIVE_LICENSES` adds Unicode-3.0, ISC, MIT-0 and BSL-1.0 (Boost) per [SPEC.md](../SPEC.md). Each AND term must pass. One approved OR branch suffices. Cargo's legacy slash means OR. WITH is checked as a pair. Missing declarations and unreviewed `license_file` entries fail. No current package uses a license file.
+- The 862 packages have 38 distinct declarations. Unicode-3.0 covers the ICU, Yoke and ZeroVec families and related helpers (22 standalone declarations), plus `unicode-ident` in an AND expression. ISC covers `inotify`, `inotify-sys`, `libloading`, `rustls-webpki` and `untrusted`, and is required by `ring`, `aws-lc-rs` and `aws-lc-sys`. The three `encase` packages use MIT-0. `clipboard-win`, `error-code` and `xxhash-rust` use Boost. The LLVM exception appears as a choice in `blake3`, `linux-raw-sys`, `rustix`, `wasi`, `wasip2` and `wit-bindgen`. Select Apache-2.0 for `self_cell` and MIT for both `r-efi` versions.
+- MPL-2.0 stays excluded. Cargo metadata includes the optional chain from `lightyear 0.31.0` through `lightyear_inputs_leafwing 0.31.0` and `leafwing-input-manager 0.22.0` to `dyn-eq 0.1.4`. The audit reports the last package as inactive only for this exact crates.io chain with no other parents and Lightyear's `leafwing` feature off. See the [Lightyear trial](#lightyear-trial-result). A changed chain needs review.
+- `ASSET_LICENSES` permits only MIT, Apache-2.0 and CC0-1.0. The path keys in [the manifest](../assets/PROVENANCE.json) must match every tracked file under `assets/` except the manifest, plus VRM, VRMA, GLB, glTF, PNG, WAV, OGG, MP3, TTF, OTF, Blend and FBX files elsewhere. Hashes cover working files, normalizing CRLF to LF for Markdown and Fluent. Duplicate keys, unknown fields, missing sources and hash drift fail. Private untracked overrides stay outside the audit.
 
 ## Gates
 
@@ -321,7 +331,8 @@ The Argus visual pass reuses Bevy screenshot readback, `image` and the workspace
 
 | Job | Commands |
 |---|---|
-| `rust` | `cargo fmt --all -- --check`; `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings`; `cargo test --locked` on the same four crates |
+| `rust` | `cargo fetch --locked`, `python -I -B tools/audit_provenance.py`, `cargo fmt --all -- --check`, `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings`, `cargo test --locked` on the same four crates |
+| `python` | `python -I -B -m unittest discover -s tools -p test_provenance_audit.py` |
 | `architecture-map` | `python3 -I -B tools/generate_architecture_map.py --check` and isolated `unittest` discovery for each `tools/test_*.py` except `test_textures.py`, which requires Pillow |
 | `osv` | `google/osv-scanner-action` v2.8.0 on `Cargo.lock` with `--config=.osv-scanner.toml` |
 

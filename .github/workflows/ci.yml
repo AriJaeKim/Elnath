@@ -33,14 +33,29 @@ jobs:
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
           rustup default "$RUST_TOOLCHAIN"
           cargo --version
+      # Metadata includes all targets and the desktop client. No build is needed.
+      - name: Populate the offline Cargo cache
+        run: cargo fetch --locked
+      - name: Audit crate licenses and asset provenance
+        run: python -I -B tools/audit_provenance.py
       - name: cargo fmt
         run: cargo fmt --all -- --check
-      # elnath_client is excluded: it needs GPU, windowing and audio system
-      # libraries, and its licence review is open (README.md).
+      # Building elnath_client needs GPU, windowing and audio system libraries.
       - name: cargo clippy
         run: cargo clippy --locked $HEADLESS_CRATES --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --locked $HEADLESS_CRATES
+
+  python:
+    name: provenance audit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Test license and asset checks
+        run: python -I -B -m unittest discover -s tools -p test_provenance_audit.py
 
   architecture-map:
     name: architecture map is current
