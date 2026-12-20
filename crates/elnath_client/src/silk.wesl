@@ -401,11 +401,11 @@ fn corneal_highlights(uv: vec2<f32>, motion: vec2<f32>, light: f32) -> f32 {
 
 @if(!PREPASS_PIPELINE)
 @fragment
-fn fragment(in: Surface) -> @location(0) vec4<f32> {
+fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     if silk.kind == HULL {
         return silk.color;
     }
-    let n = normalize(in.normal);
+    let n = normalize(select(in.normal, -in.normal, silk.kind == CLOTH && !front));
     let eye = normalize(view.world_position - in.point);
     let sun = lights.directional_lights[0].direction_to_light;
     let local = transpose(mat3x3<f32>(in.right, in.up, cross(in.right, in.up)));

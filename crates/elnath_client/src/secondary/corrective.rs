@@ -12,6 +12,10 @@ pub(super) const ELBOW: usize = 4;
 pub(super) const HAND: usize = 5;
 pub(super) const SIDE: usize = 6;
 
+// Neutral is standing straight, feet aligned, elbows extended and arms
+// hanging down. In the VRM T-pose both shoulders are already raised 90°.
+const ARM_DOWN_ROLL_RAD: f32 = std::f32::consts::FRAC_PI_2;
+
 pub(super) struct Rig([(Entity, Quat); 12]);
 
 impl Rig {
@@ -88,7 +92,7 @@ pub(super) fn targets(anchors: &[Anchor], load: [f32; 2]) -> [Vec3; 9] {
         let ankle = rbf(swing(q(SHIN), q(FOOT)).x / 0.8);
         let sign = if side == 0 { 1. } else { -1. };
         let arm = swing(anchors[0].pose.rotation, q(ARM));
-        let lift = rbf(1. - (-sign * arm.z / std::f32::consts::FRAC_PI_2).clamp(0., 1.));
+        let lift = rbf(1. - (-sign * arm.z / ARM_DOWN_ROLL_RAD).clamp(0., 1.));
         let forearm = swing(q(ARM), q(ELBOW));
         let curl = rbf((-sign * forearm.y + 0.25 * forearm.x.abs()) / 2.);
         let tension = load[side] * (0.7 * knee + 0.3 * ankle);
@@ -109,6 +113,36 @@ pub(super) fn targets(anchors: &[Anchor], load: [f32; 2]) -> [Vec3; 9] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bilateral_rest_and_return_from_flex_clear_all_channels() {
+        let mut a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
+        for flex in [false, true, false] {
+            for (side, sign) in [1., -1.].into_iter().enumerate() {
+                let limb = &mut a[9 + side * SIDE..][..SIDE];
+                let (thigh, shin, foot, arm, curl) = if flex {
+                    (-1.2, 0.6, 1., -0.35, -1.3)
+                } else {
+                    (0., 0., 0., -90_f32.to_radians(), 0.)
+                };
+                limb[THIGH].pose.rotation = Quat::from_rotation_x(thigh);
+                limb[SHIN].pose.rotation = Quat::from_rotation_x(shin);
+                limb[FOOT].pose.rotation = Quat::from_rotation_x(foot);
+                limb[ARM].pose.rotation = Quat::from_rotation_z(sign * arm);
+                limb[ELBOW].pose.rotation =
+                    limb[ARM].pose.rotation * Quat::from_rotation_y(sign * curl);
+                limb[HAND].pose.rotation = limb[ELBOW].pose.rotation;
+            }
+            for (i, d) in targets(&a, [1., 1.]).into_iter().enumerate() {
+                if flex {
+                    assert!(d.length() > 0.0001, "inactive channel {i}");
+                } else {
+                    assert!(d.length() < 1e-7, "residual in channel {i}: {d:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn elbow_and_stance_support_do_not_depend_on_quaternion_sign() {
         let mut a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();

@@ -35,7 +35,7 @@ def compare(on, off):
         if 660 <= tick < 780:
             require(a["gpu_gap_mm"] >= 0, f"controlled probe penetration at {tick}")
         if tick in (680, 720, 760):
-            depth = a["gpu_gap_mm"] - b["gpu_gap_mm"]
+            depth = a["gpu_inward_mm"] - b["gpu_inward_mm"]
             opposite = 1000 * math.dist(a["gpu"][1][:3], b["gpu"][1][:3])
             require(depth >= 7 and opposite < 2, f"indentation or opposite patch at {tick}")
             result[tick] = dict(indent_mm=depth, opposite_mm=opposite)

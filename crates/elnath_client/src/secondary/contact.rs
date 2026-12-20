@@ -5,7 +5,7 @@ use bevy_vrm1::prelude::ColliderShape;
 const MAX_INITIAL_OVERLAP_M: f32 = 1e-5;
 const SWEEP_EPS_M: f32 = 1e-6;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub(super) struct Shape {
     a: Vec3,
     b: Vec3,
@@ -866,7 +866,7 @@ pub(super) struct Stats {
     pub residual_mm: f32,
     pub over_limit: bool,
     pub unverified_sweeps: u32,
-    pub controlled: Option<(Vec3, Vec3, f32)>,
+    pub controlled: Option<Shape>,
     #[serde(skip)]
     pub body: Option<Body>,
 }
@@ -921,8 +921,9 @@ impl Surface {
             let axis = a[0].pose.rotation * Vec3::Y * (half * scale);
             let depth = (0.03 * crate::motion_qa::hold(frame, start, start + 40) - 0.02) * scale;
             let p = base[0] + n * (radius + CLEARANCE - depth);
-            self.stats.controlled = Some((p, n, radius));
-            (kind, Shape::segment(p - axis, p + axis, radius))
+            let shape = Shape::segment(p - axis, p + axis, radius);
+            self.stats.controlled = Some(shape);
+            (kind, shape)
         });
         let (mut prev, mut old, mut old_tool) = self.previous.unwrap_or((points, body, None));
         if self.previous.is_some() {
@@ -1061,7 +1062,8 @@ mod surface_tests {
             anchors[0].pose.scale = Vec3::splat(scale);
             let mut trial = Surface::default();
             trial.step(&mut cages, &anchors, &sites, body, 720, false);
-            let (center, _, radius) = trial.stats.controlled.unwrap();
+            let Shape { a, b, radius, .. } = trial.stats.controlled.unwrap();
+            let center = (a + b) * 0.5;
             assert!((radius - 0.031 * scale).abs() < 1e-7);
             assert!((center.z - radius - CLEARANCE + 0.01 * scale).abs() < 1e-7);
         }

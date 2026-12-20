@@ -69,7 +69,8 @@ class Secondary(unittest.TestCase):
 
         def capture(enabled):
             traces = {str(i): dict(anchors=[], rotations=[], flex_mm=[], gpu=[[], [0., 0., 0.]],
-                                   gpu_gap_mm=1. if enabled else -9.) for i in range(121, 1321)}
+                                   gpu_gap_mm=1. if enabled else -7.,
+                                   gpu_inward_mm=9. if enabled else -1.) for i in range(121, 1321)}
             return dict(failure=None, secondary="xpbd", regional_contacts=enabled, seed=42,
                         build_sha="test", avatar_sha256="fixture", build_dirty=False, render_hz=60,
                         samples=[dict(tick=i, replay_digest=str(i)) for i in range(121, 1321)],
@@ -78,6 +79,10 @@ class Secondary(unittest.TestCase):
 
         on, off = capture(True), capture(False)
         self.assertEqual(compare(on, off)[680]["indent_mm"], 10.)
+        off["regional"]["traces"]["680"]["gpu_inward_mm"] = 3.
+        with self.assertRaisesRegex(ValueError, "indentation"):
+            compare(on, off)
+        off = capture(False)
         off["regional"]["manifest_sha256"] = "changed-travel"
         with self.assertRaisesRegex(ValueError, "manifest mismatch"):
             compare(on, off)

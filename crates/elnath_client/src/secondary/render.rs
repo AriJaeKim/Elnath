@@ -167,7 +167,7 @@ pub(crate) struct Metrics {
     traces: BTreeMap<u64, Trace>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Default, serde::Serialize)]
 struct Trace {
     reset: Option<&'static str>,
     anchors: Vec<[f32; 3]>,
@@ -180,6 +180,7 @@ struct Trace {
     flex_mm: [Vec3; 9],
     patch_mm: [Vec3; 9],
     gpu_gap_mm: Option<f32>,
+    gpu_inward_mm: Option<f32>,
     body_gpu_gap_mm: Option<f32>,
     gpu: Option<Vec<[f32; 9]>>,
     #[serde(skip)]
@@ -882,6 +883,7 @@ impl Metrics {
                 flex_mm: skin.flex.map(|v| v * 1000.),
                 patch_mm: skin.surface.offsets.map(|v| v * 1000.),
                 gpu_gap_mm: None,
+                gpu_inward_mm: None,
                 body_gpu_gap_mm: None,
                 expected,
                 gpu: None,
@@ -911,7 +913,7 @@ impl Metrics {
         if self
             .traces
             .values()
-            .filter(|t| t.gpu_gap_mm.is_some())
+            .filter(|t| t.gpu_gap_mm.is_some() && t.gpu_inward_mm.is_some())
             .count()
             != 120
         {
@@ -978,16 +980,21 @@ fn readback(event: On<ReadbackComplete>, mut m: ResMut<Metrics>) {
         }
         // Subtract the two actual GPU positions here. Shader optimizers can
         // otherwise simplify (p + delta) - p to the input delta.
-        let d = Vec3::new(p[0], p[1], p[2]) - Vec3::new(p[6], p[7], p[8]);
-        if i == 0
-            && let Some((center, n, r)) = m.traces[&frame].contacts.controlled
-        {
-            let gap = ((center - Vec3::new(p[0], p[1], p[2])).dot(n) - r) * 1000.;
-            m.traces.get_mut(&frame).unwrap().gpu_gap_mm = Some(gap);
-            m.controlled_gpu_gap_mm = Some(m.controlled_gpu_gap_mm.map_or(gap, |old| old.min(gap)));
-        }
+        let point = Vec3::new(p[0], p[1], p[2]);
+        let d = point - Vec3::new(p[6], p[7], p[8]);
         let forward = Quat::from_array(m.traces[&frame].rotations[i]) * Vec3::Z;
         let distance = forward.dot(d) * 1000.;
+        if i == 0
+            && let Some(tool) = m.traces[&frame].contacts.controlled
+        {
+            // Clearance follows the closest point on the finite tool. Only
+            // indentation is projected onto the animated chest axis.
+            let gap = tool.gap(point, 0.) * 1000.;
+            let trace = m.traces.get_mut(&frame).unwrap();
+            trace.gpu_gap_mm = Some(gap);
+            trace.gpu_inward_mm = Some(-distance);
+            m.controlled_gpu_gap_mm = Some(m.controlled_gpu_gap_mm.map_or(gap, |old| old.min(gap)));
+        }
         match frame {
             816 => m.gpu_forward_mm[i] = distance,
             876 => m.gpu_reverse_mm[i] = distance,
@@ -1029,6 +1036,57 @@ mod tests {
     use crate::customizer::Studio;
     use bevy::{gltf::GltfMaterialName, mesh::skinning::SkinnedMesh};
     use bevy_vrm1::prelude::{MToonMaterial, OutlineWidthMode, VrmHandle};
+
+    fn tool_readback(tool: contact::Shape, point: Vec3) -> (f32, f32) {
+        let mut world = World::new();
+        world.init_resource::<Metrics>();
+        let entity = world.spawn_empty().observe(readback).id();
+        world.resource_mut::<Metrics>().traces.insert(
+            680,
+            Trace {
+                rotations: vec![Quat::IDENTITY.to_array(); 9],
+                contacts: contact::Stats {
+                    controlled: Some(tool),
+                    ..default()
+                },
+                expected: vec![[0., 0., -0.007]; 9],
+                ..default()
+            },
+        );
+        let before = point + 0.007 * Vec3::Z;
+        let mut data = Vec::new();
+        for _ in 0..9 {
+            data.extend(680_u32.to_ne_bytes());
+            for v in [point, Vec3::Z, before] {
+                data.extend(v.to_array().into_iter().flat_map(f32::to_ne_bytes));
+            }
+        }
+        world.trigger(ReadbackComplete { entity, data });
+        let metrics = world.resource::<Metrics>();
+        assert_eq!(metrics.failure, None);
+        let trace = &metrics.traces[&680];
+        assert_eq!(metrics.controlled_gpu_gap_mm, trace.gpu_gap_mm);
+        (trace.gpu_gap_mm.unwrap(), trace.gpu_inward_mm.unwrap())
+    }
+
+    #[test]
+    fn off_axis_sphere_clearance_is_independent_of_inward_travel() {
+        let tool = contact::Shape::segment(Vec3::ZERO, Vec3::ZERO, 0.045);
+        let (gap, inward) = tool_readback(tool, Vec3::new(0.030, 0., -0.040));
+        assert!((gap - 5.).abs() < 1e-4);
+        assert!((inward - 7.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn capsule_clearance_clamps_to_both_end_caps() {
+        let axis = Vec3::Y * 0.050;
+        let tool = contact::Shape::segment(-axis, axis, 0.045);
+        for (y, expected) in [(-0.080, 5.), (0., -5.), (0.080, 5.)] {
+            let (gap, inward) = tool_readback(tool, Vec3::new(0., y, -0.040));
+            assert!((gap - expected).abs() < 1e-4);
+            assert!((inward - 7.).abs() < 1e-4);
+        }
+    }
 
     fn scene() -> (App, Entity, Entity, Entity) {
         let mut app = App::new();
