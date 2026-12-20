@@ -63,6 +63,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 ## Next Milestones
 
 ### M1 — Stylized Anime Presence, Character Pipeline & Headless QA
+- [x] Add [offline layer contact lint](SYSTEMS.md#layer-contact-lint) for separate meshes. Mocked CLI tests pass. A run with an external Sculta binary and fitted assets remains open.
 - [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**
   - [x] Render the [original MIT avatar](../assets/avatars/README.md) and idle clip in the region preview with Silk outlines and `bevy_vrm1` spring bones and look-at. Hidden Vulkan smoke covers initialization and playback. Human motion review remains open.
   - [x] Route opaque skinned `--avatar` MToon parts through Silk and skinned ink hulls. Respect outline exclusions, world width and vertex alpha. Shade eyes, garments and faces with optional cheek fields. Drive blinks through imported VRM bindings. Ground stance feet and their contact shadows on rendered paving. Hidden Vulkan smoke covers the traveler with and without face maps. Review the new shading and foot placement on external rigs.
