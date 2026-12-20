@@ -221,6 +221,8 @@ fn a_bought_pot_is_a_gift_even_when_it_meets_the_order_quality() {
         listing,
     }])
     .unwrap();
+    assert!(!sim.residents()[0].routine.has_met(0));
+    assert!(sim.reply(0, Greet(potter())).is_none());
     catch(&mut sim, potter());
     let xp = sim.skills(0).unwrap().xp(Skill::Pottery);
     assert_eq!(sim.commission(0), Some(order));
@@ -228,6 +230,7 @@ fn a_bought_pot_is_a_gift_even_when_it_meets_the_order_quality() {
     assert_eq!(sim.commission(0), Some(order));
     assert_eq!(sim.skills(0).unwrap().xp(Skill::Pottery), xp);
     let routine = &sim.residents()[0].routine;
+    assert!(routine.has_met(0));
     assert_eq!(routine.people[&0].gifts, 1);
     assert!(
         routine

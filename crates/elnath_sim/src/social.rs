@@ -97,7 +97,7 @@ pub(crate) fn clamp_reputation(value: i32) -> i32 {
 
 impl Routine {
     /// Revise what this resident thinks of every player the event involves.
-    /// Players they have not met are judged at the first meeting.
+    /// Hearsay sets initial standing at the first meeting or purchase.
     pub(crate) fn regard(&mut self, event: Event) {
         for (&actor, person) in &mut self.people {
             person.reputation = clamp_reputation(person.reputation + esteem(event, actor));

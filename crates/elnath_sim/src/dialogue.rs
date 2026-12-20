@@ -11,7 +11,7 @@ impl Simulation {
         let slot = self.slot(id)?;
         let resident = &self.residents()[slot];
         let routine = &resident.routine;
-        let person = routine.people.get(&actor)?;
+        let person = routine.people.get(&actor).filter(|person| person.met())?;
         if person.boundaries.space_until > self.clock().day {
             return None;
         }

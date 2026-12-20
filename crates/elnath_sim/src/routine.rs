@@ -47,6 +47,13 @@ pub struct Relationship {
     pub pestered: u32,
 }
 
+impl Relationship {
+    /// A stall purchase can establish reputation before any direct contact.
+    pub fn met(&self) -> bool {
+        self.greetings > 0 || self.favours > 0 || self.gifts > 0
+    }
+}
+
 /// What one resident knows of another, keyed by resident slot.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bond {
@@ -68,11 +75,15 @@ pub struct Commission {
 }
 
 impl Commission {
+    fn actor_quality(item: Item) -> Option<u8> {
+        item.provenance
+            .filter(|stamp| matches!(stamp.maker_id, Maker::Actor(_)))
+            .map(|stamp| stamp.quality)
+    }
+
     pub fn accepts(self, item: Item) -> bool {
         self.kind == item.kind
-            && item.provenance.is_some_and(|stamp| {
-                matches!(stamp.maker_id, Maker::Actor(_)) && stamp.quality >= self.minimum_quality
-            })
+            && Self::actor_quality(item).is_some_and(|quality| quality >= self.minimum_quality)
     }
 }
 /// Players are actor slots and neighbours are resident slots.
@@ -114,7 +125,9 @@ impl Event {
             | Self::AskedForSpace(i) => i < actors,
             Self::Befriended(i) => i < residents,
             Self::FilledCommission { from, item } => {
-                from < actors && item.provenance.is_some() && item.valid(actors, tick)
+                from < actors
+                    && Commission::actor_quality(item).is_some()
+                    && item.valid(actors, tick)
             }
             Self::SoldAtMarket {
                 buyer,
@@ -188,6 +201,10 @@ pub(crate) struct DecisionTime<'a> {
 }
 
 impl Routine {
+    pub fn has_met(&self, actor: usize) -> bool {
+        self.people.get(&actor).is_some_and(Relationship::met)
+    }
+
     pub(crate) fn valid(&self, actors: usize, residents: usize, tick: u64, day: u64) -> bool {
         self.filled_day.is_none_or(|filled| filled <= day)
             && self.valid_receipts()
@@ -200,9 +217,7 @@ impl Routine {
                     && (-MAX_REPUTATION..=MAX_REPUTATION).contains(&p.reputation)
                     && p.boundaries.valid(p.trust, day)
             })
-            && self
-                .responding_to
-                .is_none_or(|i| self.people.contains_key(&i))
+            && self.responding_to.is_none_or(|i| self.has_met(i))
             && self.neighbours.len() <= MAX_BONDS
             && self.neighbours.iter().all(|(&i, b)| {
                 i < residents
@@ -281,8 +296,7 @@ impl Routine {
 
     fn acquaint(&mut self, actor: usize, clock: &WorldClock) {
         self.establish_standing(actor);
-        let person = &self.people[&actor];
-        if person.greetings == 0 && person.favours == 0 && person.gifts == 0 {
+        if !self.has_met(actor) {
             self.remember(clock, Event::MetPlayer(actor));
         }
     }
@@ -761,6 +775,19 @@ mod tests {
             routine.episodes.iter().map(|e| e.event).collect::<Vec<_>>(),
             [Event::MetPlayer(0)]
         );
+    }
+
+    #[test]
+    fn first_contact_requires_a_greeting_favour_or_gift() {
+        let mut person = Relationship {
+            reputation: 1,
+            ..Relationship::default()
+        };
+        assert!(!person.met());
+        for (greetings, favours, gifts) in [(1, 0, 0), (0, 1, 0), (0, 0, 1), (u32::MAX, 1, 0)] {
+            (person.greetings, person.favours, person.gifts) = (greetings, favours, gifts);
+            assert!(person.met());
+        }
     }
 
     #[test]

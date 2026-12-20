@@ -78,6 +78,7 @@ fn seated_purchase_converges_with_both_maker_types_in_owner_state() {
         let digest = zone.atlas().digest().unwrap();
         if view.stamp.is_some_and(|s| s.digest == digest) {
             assert_eq!(zone.fault(), None);
+            assert!(owner.met.is_empty(), "a stall purchase is not a meeting");
             assert_eq!(&owner.inventory, zone.sim(0).unwrap().inventory(0).unwrap());
             let items = owner.inventory.items();
             assert_eq!(items[0].provenance.unwrap().maker_id, Maker::Actor(0));

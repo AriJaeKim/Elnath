@@ -1623,6 +1623,56 @@ mod tests {
     }
 
     #[test]
+    fn resealed_commission_receipts_require_actor_work_in_memories_and_hearsay() {
+        let bundle = elnath_worldgen::generate(RegionId {
+            seed: 8,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        let tick = crate::DAY_SECONDS * u64::from(TICKS_PER_SECOND);
+        sim.fast_forward(tick);
+        let listing = ListingId::of(sim.market()[0]).unwrap();
+        let piece = sim.state.market.take(listing).unwrap();
+        let mut actor_piece = piece;
+        actor_piece.provenance.as_mut().unwrap().maker_id = crate::Maker::Actor(0);
+
+        // Keep an authentic resident gift in every save. Only change the maker
+        // on the commission receipt, and reseal the digest on each attempt.
+        let check = |sim: &Simulation| Simulation::restore(&bundle, &sim.save().unwrap()).err();
+        let invalid = Some("Invalid checkpoint population");
+        let clock = sim.state.clock;
+        let witness = &mut sim.state.residents[0].routine;
+        witness.receive(0, piece, tick, &clock, None);
+        witness.fill(0, actor_piece, &clock);
+        let receipt = *witness.episodes.last().unwrap();
+        let forged = crate::Episode {
+            event: Event::FilledCommission {
+                from: 0,
+                item: piece,
+            },
+            ..receipt
+        };
+        assert_eq!(check(&sim), None);
+        *sim.state.residents[0].routine.episodes.last_mut().unwrap() = forged;
+        assert_eq!(check(&sim), invalid);
+
+        *sim.state.residents[0].routine.episodes.last_mut().unwrap() = receipt;
+        let listener = &mut sim.state.residents[1].routine;
+        listener.heard = vec![crate::HeardFrom {
+            teller: 0,
+            witness: 0,
+            hops: 1,
+            heard: tick,
+            episode: receipt,
+        }];
+        assert_eq!(check(&sim), None);
+        sim.state.residents[1].routine.heard[0].episode = forged;
+        assert_eq!(check(&sim), invalid);
+    }
+
+    #[test]
     fn restore_rejects_forged_events_and_hearsay() {
         let bundle = bundle();
         let invalid = Err("Invalid checkpoint population");

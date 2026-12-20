@@ -345,7 +345,9 @@ fn standing(routine: &Routine, day: u64) -> String {
     let Some(person) = routine.people.get(&0) else {
         return "Trust -- / Reputation -- / Unmet".into();
     };
-    let status = if day < person.boundaries.space_until {
+    let status = if !person.met() {
+        "Unmet"
+    } else if day < person.boundaries.space_until {
         "Needs space"
     } else {
         "Open to talk"
@@ -754,7 +756,12 @@ mod tests {
     #[test]
     fn space_ends_on_the_first_allowed_day() {
         let mut routine = Routine::default();
-        routine.people.entry(0).or_default().boundaries.space_until = 4;
+        let person = routine.people.entry(0).or_default();
+        person.reputation = 1;
+        assert_eq!(standing(&routine, 3), "Trust 0 / Reputation +1 / Unmet");
+        let person = routine.people.get_mut(&0).unwrap();
+        person.greetings = 1;
+        person.boundaries.space_until = 4;
         assert!(standing(&routine, 3).contains("Needs space"));
         assert!(standing(&routine, 4).contains("Open to talk"));
     }

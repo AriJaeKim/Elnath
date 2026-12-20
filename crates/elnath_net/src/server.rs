@@ -455,7 +455,7 @@ impl ZoneServer {
                     .residents()
                     .iter()
                     .enumerate()
-                    .filter(|(_, r)| r.routine.people.contains_key(&slot))
+                    .filter(|(_, r)| r.routine.has_met(slot))
                     .map(|(i, _)| i as u16)
                     .collect(),
                 expedition: self.atlas.expedition_pack(slot),

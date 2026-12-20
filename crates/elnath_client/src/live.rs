@@ -141,7 +141,7 @@ pub fn workshop(valley: &Valley, at: PositionMm, selection: usize) -> Option<(It
 }
 
 pub fn interaction(resident: &elnath_sim::Resident) -> RegionIntent {
-    if resident.routine.people.contains_key(&0) {
+    if resident.routine.has_met(0) {
         RegionIntent::Help(resident.profile.id)
     } else {
         RegionIntent::Greet(resident.profile.id)
