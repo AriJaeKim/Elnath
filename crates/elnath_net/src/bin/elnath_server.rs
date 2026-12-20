@@ -9,7 +9,7 @@ use elnath_net::{
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--seat-key-file <path>]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]";
+const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--revoke <client-id>:<through-unix-seconds>]... [--seat-key-file <path>]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]";
 
 /// Print one signed seat token and exit instead of serving.
 #[derive(Debug, PartialEq)]
@@ -27,6 +27,7 @@ struct Options {
     save: Option<PathBuf>,
     seat_key: Option<PathBuf>,
     issue: Option<Issue>,
+    revocations: Vec<(u64, u64)>,
 }
 
 fn path(value: String) -> Option<PathBuf> {
@@ -37,9 +38,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
     let (mut bind, mut seed, mut players) = (None, None, None);
     let (mut save, mut seat_key) = (None, None);
     let (mut issue, mut client_id, mut ttl) = (None, None, None);
+    let mut revocations = Vec::new();
     while let Some(flag) = args.next() {
         let value = args.next()?;
         match flag.as_str() {
+            "--revoke" => {
+                let (id, through) = value.split_once(':')?;
+                revocations.push((id.parse().ok()?, through.parse().ok()?));
+            }
             "--save" if save.is_none() => save = Some(path(value)?),
             "--seat-key-file" if seat_key.is_none() => seat_key = Some(path(value)?),
             "--bind" if bind.is_none() => bind = Some(value.parse().ok()?),
@@ -59,7 +65,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
     let issue = match issue {
         Some(seat) => {
             // Issuing serves nothing, so serving options would be ignored.
-            if bind.is_some() || seed.is_some() || players.is_some() || save.is_some() {
+            if bind.is_some()
+                || seed.is_some()
+                || players.is_some()
+                || save.is_some()
+                || !revocations.is_empty()
+            {
                 return None;
             }
             Some(Issue {
@@ -80,6 +91,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
             players,
             seat_key,
             issue,
+            revocations,
         })
 }
 
@@ -136,6 +148,7 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         save,
         seat_key,
         issue,
+        revocations,
     } = parse(std::env::args().skip(1)).ok_or(USAGE)?;
     let seats = read_seat_key(seat_key.as_deref())?;
     if let Some(Issue {
@@ -166,6 +179,9 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         }
     );
     let mut app = server(atlas, LOOPBACK_KEY, seats, Some(bind.into()));
+    for (id, through) in revocations {
+        ZoneServer::revoke_through(app.world_mut(), id, through);
+    }
     if let Some(path) = save {
         app.add_plugins(bevy_app::TerminalCtrlCHandlerPlugin);
         elnath_net::enable_saves::<ZoneServer>(&mut app, path);
@@ -207,6 +223,27 @@ mod tests {
             "--seed 0 --seed 3",
             "--seat-key-file",
             "--seat-key-file a --seat-key-file b",
+        ] {
+            assert!(options(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn revoke_is_repeatable_and_only_for_serving() {
+        assert_eq!(
+            options("--revoke 42:0 --save world --revoke 9:100")
+                .unwrap()
+                .revocations,
+            [(42, 0), (9, 100)]
+        );
+        for bad in [
+            "--revoke",
+            "--revoke 1",
+            "--revoke :1",
+            "--revoke 1:-1",
+            "--revoke 1:2:3",
+            "--revoke 1:18446744073709551616",
+            "--revoke 1:2 --issue 0 --client-id 1",
         ] {
             assert!(options(bad).is_none(), "{bad}");
         }

@@ -3,7 +3,7 @@ use crate::{
     Key, Ordered, OwnerState, PROTOCOL_ID, Pose, Refusal, Rejection, SeatKey, SeatToken, Submit,
     TICK, Who, ZoneStamp, cell, in_interest, protocol,
 };
-use bevy_app::{App, FixedUpdate, Update};
+use bevy_app::{App, FixedUpdate, PostUpdate, PreUpdate, Update};
 use bevy_ecs::prelude::*;
 use elnath_core::{ItemKind, PositionMm, RegionId};
 use elnath_sim::{Atlas, RegionCoord, RegionIntent, Simulation, Task};
@@ -37,6 +37,7 @@ struct Seat {
     /// The last peer seated here, kept across disconnects.
     owner: Option<PeerId>,
     link: Option<Entity>,
+    issued_at: u64,
     body: Option<Entity>,
     hold: Option<Submit>,
     seq: u32,
@@ -46,6 +47,16 @@ struct Seat {
 }
 
 impl Seat {
+    fn vacate(&mut self, world: &mut World) {
+        if let Some(body) = self.body {
+            world.despawn(body);
+        }
+        *self = Self {
+            owner: self.owner,
+            ..Default::default()
+        };
+    }
+
     fn accept_submission(&mut self, mut submit: Submit) {
         if !crate::newer(submit.seq, self.seq) {
             return;
@@ -59,6 +70,23 @@ impl Seat {
 /// On a link the server has looked at: seated, or refused with no seat.
 #[derive(Component)]
 struct Seated;
+
+// Lightyear 0.31's Bevy server exposes no single-peer disconnect. Silence
+// this link until netcode times it out, including reliable retransmissions.
+#[derive(Component)]
+struct Revoked;
+
+fn discard_inbound(mut links: Query<&mut Link, With<Revoked>>) {
+    for mut link in &mut links {
+        link.recv.drain();
+    }
+}
+
+fn discard_outbound(mut links: Query<&mut Link, With<Revoked>>) {
+    for mut link in &mut links {
+        link.send.drain();
+    }
+}
 
 /// The cell a replicated body was last filed under. Server only.
 #[derive(Component)]
@@ -82,6 +110,7 @@ pub struct ZoneServer {
     paused: bool,
     fault: Option<&'static str>,
     seat_key: SeatKey,
+    revoked_through: BTreeMap<u64, u64>,
     refusals: VecDeque<(PeerId, Refusal)>,
     refused: u64,
 }
@@ -93,6 +122,31 @@ impl AsRef<Atlas> for ZoneServer {
 }
 
 impl ZoneServer {
+    /// Revoke every open or bound token for this client issued through the
+    /// given Unix second, inclusive. Returns true if a live seat was evicted.
+    /// Reapply these per-process cutoffs at startup, before the first update.
+    pub fn revoke_through(world: &mut World, client_id: u64, issued_at: u64) -> bool {
+        world.resource_scope(|world, mut zone: Mut<Self>| {
+            let cutoff = zone.revoked_through.entry(client_id).or_default();
+            *cutoff = (*cutoff).max(issued_at);
+            let through = *cutoff;
+            let Some(slot) = zone.slot(PeerId::Netcode(client_id)) else {
+                return false;
+            };
+            let seat = &mut zone.seats[slot];
+            let Some(link) = seat.link.filter(|_| seat.issued_at <= through) else {
+                return false;
+            };
+            if let Ok(mut entity) = world.get_entity_mut(link) {
+                entity
+                    .remove::<(ReplicationSender, Rooms)>()
+                    .insert(Revoked);
+            }
+            seat.vacate(world);
+            true
+        })
+    }
+
     pub fn atlas(&self) -> &Atlas {
         &self.atlas
     }
@@ -231,6 +285,9 @@ impl ZoneServer {
     ) {
         world.entity_mut(link).insert(Seated);
         if let Err(refusal) = self.seat(world, link, peer, user_data) {
+            if refusal == Refusal::Revoked {
+                world.entity_mut(link).insert(Revoked);
+            }
             if self.refusals.len() == REFUSAL_LOG_MAX {
                 self.refusals.pop_front();
             }
@@ -251,6 +308,13 @@ impl ZoneServer {
         };
         let token = SeatToken::from_user_data(user_data.ok_or(Refusal::Missing)?)?;
         token.verify(&self.seat_key, client_id, crate::unix_now())?;
+        if self
+            .revoked_through
+            .get(&client_id)
+            .is_some_and(|&cutoff| token.issued_at <= cutoff)
+        {
+            return Err(Refusal::Revoked);
+        }
         let slot = match token.seat {
             Some(seat) => usize::from(seat),
             None => self
@@ -283,6 +347,7 @@ impl ZoneServer {
         *seat = Seat {
             owner: Some(peer),
             link: Some(link),
+            issued_at: token.issued_at,
             body: seat.body,
             view: Some((region, cell(at))),
             ..Default::default()
@@ -471,10 +536,7 @@ fn links(world: &mut World) {
                 .link
                 .is_some_and(|link| world.get::<Connected>(link).is_none())
             {
-                if let Some(body) = seat.body.take() {
-                    world.despawn(body);
-                }
-                (seat.link, seat.hold, seat.sent, seat.view) = (None, None, None, None);
+                seat.vacate(world);
             }
         }
         let mut joining = world.query_filtered::<
@@ -562,12 +624,26 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         paused: false,
         fault: None,
         seat_key,
+        revoked_through: BTreeMap::new(),
         refusals: VecDeque::new(),
         refused: 0,
     };
     zone.publish(world);
-    crate::metrics::register(&mut app);
     app.insert_resource(zone)
+        .add_systems(
+            PreUpdate,
+            (crate::metrics::inbound, discard_inbound)
+                .chain()
+                .after(LinkSystems::Receive)
+                .before(ConnectionSystems::Receive),
+        )
+        .add_systems(
+            PostUpdate,
+            (discard_outbound, crate::metrics::outbound)
+                .chain()
+                .after(ConnectionSystems::Send)
+                .before(LinkSystems::Send),
+        )
         .add_systems(Update, links)
         .add_systems(FixedUpdate, tick);
     app

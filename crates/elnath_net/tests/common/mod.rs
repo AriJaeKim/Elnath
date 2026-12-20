@@ -1,5 +1,6 @@
 //! Shared by each test binary. Not every binary uses every helper.
 #![allow(dead_code)]
+pub mod pair;
 use bevy_app::App;
 use bevy_time::TimeUpdateStrategy;
 use elnath_net::*;

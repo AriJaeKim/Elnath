@@ -128,7 +128,9 @@ cargo run --locked -p elnath_net --bin elnath_server -- --seat-key-file ../seat.
 cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000 --token <hex>
 ```
 
-A token is a bearer credential for its seat until it expires. There is no revocation, and the netcode key is still the public development key.
+To revoke all open and seat-bound tokens for client 1001 issued through Unix second 1800000000 inclusive, add `--revoke 1001:1800000000` to the **serving** command. Repeat for other clients. The largest cutoff per client wins. Reapply the flags on every restart. The atlas save contains no revocation policy. Issue a replacement in a strictly later second for the same client and seat.
+
+A running host can call `ZoneServer::revoke_through(app.world_mut(), 1001, 1800000000)`. This releases the active seat immediately if its token is covered and preserves the actor and pack. Allow the old link to time out before reconnecting with the same id (three seconds with the supplied client). Netcode still uses a public development key. Keep the server on loopback.
 
 For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
 

@@ -92,8 +92,14 @@ fn only_verified_tokens_take_their_named_seats_and_refusals_change_nothing() {
         server: manual(server(hamlet(2), KEY, SEATS, None)),
         clients: Vec::new(),
     };
-    zone.pump(SETTLE);
     let now = unix_now();
+    // Startup policy applies to open claims too, before any peer owns a seat.
+    assert!(!ZoneServer::revoke_through(
+        zone.server.world_mut(),
+        29,
+        now
+    ));
+    zone.pump(SETTLE);
     let genuine = issue(&SEATS, Some(1), 20, now);
 
     // With stepping paused, refused links leave the atlas byte for byte alone.
@@ -116,6 +122,7 @@ fn only_verified_tokens_take_their_named_seats_and_refusals_change_nothing() {
         .map(Authentication::Token)
         .unwrap();
     let cases = [
+        (signed(&issue(&SEATS, None, 29, now - 1)), Refusal::Revoked),
         (signed(&retargeted), Refusal::Forged),
         (signed(&extended), Refusal::Forged),
         (
@@ -139,7 +146,7 @@ fn only_verified_tokens_take_their_named_seats_and_refusals_change_nothing() {
     for (auth, expected) in cases {
         assert_eq!(zone.refuse(auth), expected);
     }
-    assert_eq!(zone.zone().refused(), 7);
+    assert_eq!(zone.zone().refused(), 8);
     let zs = zone.zone();
     assert_eq!(zs.atlas().save().unwrap(), saved);
     assert_eq!(zs.frames(), &frames);
@@ -150,7 +157,7 @@ fn only_verified_tokens_take_their_named_seats_and_refusals_change_nothing() {
             .keys()
             .all(|who| !matches!(who, Who::Actor(_)))
     );
-    for id in 20..=28 {
+    for id in 20..=29 {
         assert_eq!(zs.slot(PeerId::Netcode(id)), None);
     }
     zone.server

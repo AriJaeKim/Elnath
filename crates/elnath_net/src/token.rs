@@ -48,6 +48,8 @@ pub enum Refusal {
     WrongClient,
     NotYetValid,
     Expired,
+    /// This client's issue time is at or below the zone's cutoff.
+    Revoked,
     /// The named seat does not exist in this zone.
     NoSuchSeat,
     /// Another connected link holds the named seat.
@@ -66,6 +68,7 @@ impl std::fmt::Display for Refusal {
             Self::WrongClient => "seat token issued to another client id",
             Self::NotYetValid => "seat token issued in the future",
             Self::Expired => "seat token expired",
+            Self::Revoked => "seat token revoked",
             Self::NoSuchSeat => "no such seat in this zone",
             Self::SeatTaken => "seat held by another connected client",
             Self::ZoneFull => "no unclaimed seat",

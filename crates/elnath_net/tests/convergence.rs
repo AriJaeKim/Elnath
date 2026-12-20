@@ -4,22 +4,13 @@
 mod common;
 
 use RegionIntent::*;
-use bevy_app::{App, PreUpdate};
+use bevy_app::PreUpdate;
 use bevy_ecs::prelude::*;
-use common::{HOME, KEY, SEATS, hamlet, manual, token};
+use common::{HOME, KEY, SEATS, hamlet, manual, pair::*};
 use elnath_net::*;
 use elnath_sim::*;
 use lightyear::prelude::{ConnectionSystems, Link, LinkSystems};
 use lightyear_link::RecvPayload;
-
-/// South of the cottage wall: clay underfoot, the cottage within reach.
-const CLAY_PIT: [i32; 2] = [11_000, 15_450];
-/// One and a half metres east of the clay: reeds, the cottage still within reach.
-const REED_BED: [i32; 2] = [12_500, 15_450];
-/// Open ground two cells south of the cottage, outside its area of interest.
-const FAR_SOUTH: [i32; 2] = [14_950, 26_000];
-/// Frames for anything already sent to arrive.
-const SETTLE: usize = 12;
 
 /// Impair encrypted packets before netcode sees them. Release a delayed
 /// packet only behind a newer one, with a clean tail for reliable retries.
@@ -55,109 +46,7 @@ fn impair(mut links: Query<&mut Link>, mut faults: ResMut<Faults>) {
     }
 }
 
-/// The server and both clients. Each frame advances every app by one tick of
-/// manual time, so nothing here depends on the wall clock.
-struct Net {
-    server: App,
-    clients: [App; 2],
-}
-
 impl Net {
-    fn pump(&mut self, frames: usize) {
-        for _ in 0..frames {
-            for client in &mut self.clients {
-                client.update();
-            }
-            self.server.update();
-        }
-    }
-
-    fn zone(&self) -> &ZoneServer {
-        self.server.world().resource::<ZoneServer>()
-    }
-
-    fn view(&mut self, who: usize) -> ZoneView {
-        ZoneView::read(&mut self.clients[who])
-    }
-
-    fn owner(&mut self, who: usize) -> Option<OwnerState> {
-        self.view(who).owner
-    }
-
-    /// Pump until `done`, or fail after ten seconds of frames.
-    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Net) -> bool) {
-        for _ in 0..10 * TICKS_PER_SECOND {
-            if done(self) {
-                return;
-            }
-            self.pump(1);
-        }
-        panic!("timed out waiting for {what}");
-    }
-
-    fn join(&mut self, who: usize) {
-        join_local(
-            &mut self.clients[who],
-            &mut self.server,
-            token(who as u64 + 1, 4000),
-        )
-        .unwrap();
-        self.until("a seat", |net| {
-            let view = net.view(who);
-            view.me().is_some() && view.stamp.is_some()
-        });
-    }
-
-    /// Submit and pump until the server has run the whole hold.
-    fn run(&mut self, who: usize, intent: RegionIntent, ticks: u16) -> u32 {
-        let seq = submit(&mut self.clients[who], intent, ticks).unwrap();
-        self.until("a submission to finish", |net| {
-            net.owner(who)
-                .is_some_and(|owner| owner.seq == seq && owner.remaining == 0)
-        });
-        self.pump(SETTLE);
-        seq
-    }
-
-    fn me(&mut self, who: usize) -> [i32; 3] {
-        self.view(who).me().expect("own body replicated").0
-    }
-
-    /// Walk in straight segments from replicated positions alone.
-    fn walk(&mut self, who: usize, route: &[[i32; 2]]) {
-        for &[x, z] in route {
-            for _ in 0..40 {
-                let [px, _, pz] = self.me(who);
-                let (dx, dz) = (i64::from(x - px), i64::from(z - pz));
-                let distance = (dx * dx + dz * dz).isqrt() + 1;
-                if distance <= 40 {
-                    break;
-                }
-                let stride = distance.min(i64::from(MM_PER_TICK));
-                let step = [
-                    (dx * stride / distance) as i16,
-                    0,
-                    (dz * stride / distance) as i16,
-                ];
-                let ticks = (distance / i64::from(MM_PER_TICK)).clamp(1, 120) as u16;
-                self.run(who, Move(step), ticks);
-            }
-            let [px, _, pz] = self.me(who);
-            assert!(
-                (px - x).abs() <= 40 && (pz - z).abs() <= 40,
-                "client {who} stuck at {:?} on the way to {:?}",
-                [px, pz],
-                [x, z]
-            );
-        }
-    }
-
-    /// Hold a task intent for exactly as long as the task takes.
-    fn work(&mut self, who: usize, intent: RegionIntent, task: Task) {
-        let ticks = self.zone().sim(who).unwrap().task_ticks(who, task).unwrap();
-        self.run(who, intent, ticks);
-    }
-
     fn cross_under_loss(&mut self, who: usize, dz: i16, destination: RegionId) {
         let before = self.owner(who).unwrap();
         let mut region = before.region.unwrap();
@@ -227,27 +116,6 @@ impl Net {
             after.total_received_bytes > metrics.total_received_bytes
                 && after.received_bytes_per_second > 0
         );
-    }
-
-    /// Stop the simulation, let the wire drain and hand back what everyone holds.
-    fn settled(&mut self) -> [ZoneView; 2] {
-        self.server
-            .world_mut()
-            .resource_mut::<ZoneServer>()
-            .pause(true);
-        self.pump(4 * SETTLE);
-        let views = [self.view(0), self.view(1)];
-        self.server
-            .world_mut()
-            .resource_mut::<ZoneServer>()
-            .pause(false);
-        views
-    }
-
-    /// Replicated bodies a client holds, counting duplicates.
-    fn bodies(&mut self, who: usize) -> usize {
-        let world = self.clients[who].world_mut();
-        world.query::<&Who>().iter(world).count()
     }
 }
 
@@ -472,17 +340,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
 
     // The returned client catches the potter and gives the pot away.
     let resident = net.zone().sim(0).unwrap().slot(ren).unwrap();
-    for _ in 0..200 {
-        let [px, _, pz] = net.me(0);
-        let [x, _, z] = net.view(0).poses[&Who::Resident(resident as u16)].0;
-        let (dx, dz) = (i64::from(x - px), i64::from(z - pz));
-        if (dx * dx + dz * dz).isqrt() <= 1_200 {
-            break;
-        }
-        let distance = (dx * dx + dz * dz).isqrt() + 1;
-        let step = [(dx * 75 / distance) as i16, 0, (dz * 75 / distance) as i16];
-        net.run(0, Move(step), 10);
-    }
+    net.approach_resident(resident);
     net.run(0, Gift(ren, 0), 1);
     let owner = net.owner(0).unwrap();
     assert_eq!(owner.rejected, None);

@@ -2,11 +2,9 @@
 //! Counts include retransmissions and handshake traffic, exclude IP/UDP headers
 //! and cannot distinguish a socket send failure after handoff.
 use crate::ZoneServer;
-use bevy_app::{App, PostUpdate, PreUpdate};
 use bevy_ecs::prelude::*;
 use bevy_time::{Real, Time};
-use lightyear::prelude::ConnectionSystems;
-use lightyear_link::{Link, LinkSystems};
+use lightyear_link::Link;
 use std::time::Duration;
 
 const WINDOW: usize = elnath_core::TICKS_PER_SECOND as usize;
@@ -80,34 +78,19 @@ impl Meter {
     }
 }
 
-fn inbound(mut zone: ResMut<ZoneServer>, links: Query<&Link>) {
+pub(crate) fn inbound(mut zone: ResMut<ZoneServer>, links: Query<&Link>) {
     for link in &links {
         zone.meter.metrics.total_received_bytes +=
             link.recv.iter().map(|p| p.len() as u64).sum::<u64>();
     }
 }
 
-fn outbound(mut zone: ResMut<ZoneServer>, links: Query<&Link>, time: Res<Time<Real>>) {
+pub(crate) fn outbound(mut zone: ResMut<ZoneServer>, links: Query<&Link>, time: Res<Time<Real>>) {
     for link in &links {
         zone.meter.metrics.total_sent_bytes +=
             link.send.iter().map(|p| p.len() as u64).sum::<u64>();
     }
     zone.meter.finish_frame(time.delta());
-}
-
-pub(crate) fn register(app: &mut App) {
-    app.add_systems(
-        PreUpdate,
-        inbound
-            .after(LinkSystems::Receive)
-            .before(ConnectionSystems::Receive),
-    )
-    .add_systems(
-        PostUpdate,
-        outbound
-            .after(ConnectionSystems::Send)
-            .before(LinkSystems::Send),
-    );
 }
 
 #[cfg(test)]
