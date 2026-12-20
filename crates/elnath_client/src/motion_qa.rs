@@ -2,7 +2,11 @@
 use crate::{
     Chase, RegionJournal,
     avatar::{PlayerRig, Waiting},
-    secondary::{Response, bind::Inventory},
+    secondary::{
+        Mode, Response,
+        bind::Inventory,
+        spring::{Managed, Owned, Stats},
+    },
     smoke::{Capture, write_png},
 };
 use bevy::{
@@ -13,7 +17,7 @@ use bevy::{
     },
     time::TimeUpdateStrategy,
 };
-use bevy_vrm1::prelude::Initialized;
+use bevy_vrm1::prelude::{Initialized, SpringRoot};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -33,6 +37,7 @@ struct Sample {
     time_s: f64,
     replay_digest: String,
     wind_mps: [f32; 3],
+    solver: Option<Stats>,
     // World positions after the plugin's last propagation, including terminal tails.
     joints_m: Vec<Vec<[f32; 3]>>,
 }
@@ -46,6 +51,7 @@ struct Report<'a> {
 
 #[derive(Resource)]
 pub(crate) struct Run {
+    mode: Mode,
     path: PathBuf,
     avatar_sha256: String,
     expected: Option<[usize; 3]>,
@@ -76,7 +82,12 @@ fn sha256(path: &Path) -> std::io::Result<String> {
 }
 
 impl Run {
-    pub fn new(path: &Path, output: &Path, expected: Option<[usize; 3]>) -> Result<Self, Error> {
+    pub fn new(
+        path: &Path,
+        output: &Path,
+        expected: Option<[usize; 3]>,
+        mode: Mode,
+    ) -> Result<Self, Error> {
         if option_env!("ELNATH_BUILD_SHA").is_none() || option_env!("ELNATH_BUILD_DIRTY").is_none()
         {
             return Err("Build provenance unavailable".into());
@@ -102,6 +113,7 @@ impl Run {
             return Err("Motion QA requires a fresh directory".into());
         }
         Ok(Self {
+            mode,
             path: path.to_owned(),
             avatar_sha256,
             expected,
@@ -122,13 +134,13 @@ impl Run {
             "schema_version":1, "build_sha":option_env!("ELNATH_BUILD_SHA"),
             "build_dirty":option_env!("ELNATH_BUILD_DIRTY")==Some("true"),
             "expected_inventory":self.expected,
-            "avatar_sha256":self.avatar_sha256, "secondary":"stock", "seed":crate::REGION.seed,
+            "avatar_sha256":self.avatar_sha256, "secondary":self.mode, "seed":crate::REGION.seed,
             "backend":format!("{:?}",adapter.backend),"adapter":adapter.name,"driver":adapter.driver,"driver_info":adapter.driver_info,
             "clock":"manual", "render_hz":elnath_core::TICKS_PER_SECOND, "warmup_ticks":WARMUP,
             "skipped_ticks":failure.is_none().then(|| journal.sim().tick().saturating_sub(WARMUP + self.samples.len() as u64)),
             "inventory": inventory, "failure":failure, "png_sha256":self.shots,
             "atlas_digest":journal.as_ref().digest()?, "tick":journal.sim().tick(),
-            "uncovered":["regional deformation","contacts","cloth","30/120 Hz","visual-only maneuvers"]
+            "uncovered":["regional deformation","surface contacts","cloth","30/120 Hz","visual-only maneuvers"]
         });
         let report = Report {
             metadata,
@@ -174,8 +186,16 @@ fn drive(
     keys.press(key);
 }
 
-type PlayerSprings<'w, 's> =
-    Query<'w, 's, (&'static Inventory, &'static Response), (With<PlayerRig>, With<Initialized>)>;
+type PlayerSprings<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Inventory,
+        &'static Response,
+        Option<&'static Owned>,
+    ),
+    (With<PlayerRig>, With<Initialized>),
+>;
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct Scene<'w, 's> {
@@ -184,7 +204,10 @@ struct Scene<'w, 's> {
     journal: Res<'w, RegionJournal>,
     waiting: Query<'w, 's, (), With<Waiting>>,
     player: PlayerSprings<'w, 's>,
+    stock: Query<'w, 's, (), With<SpringRoot>>,
+    managed: Query<'w, 's, (), With<Managed>>,
     globals: Query<'w, 's, &'static GlobalTransform>,
+    props: Query<'w, 's, &'static bevy_vrm1::prelude::SpringJointProps>,
 }
 
 fn record(
@@ -206,7 +229,7 @@ fn record(
         if tick == 0 && !scene.waiting.is_empty() {
             return Ok(false);
         }
-        let (inventory, response) = scene
+        let (inventory, response, owned) = scene
             .player
             .single()
             .map_err(|_| "Missing initialized player")?;
@@ -217,6 +240,18 @@ fn record(
             .is_some_and(|expected| inventory.counts() != expected)
         {
             Some("spring inventory mismatch")
+        } else if (run.mode == Mode::Xpbd) != owned.is_some()
+            || owned.is_some_and(|rig| !rig.matches(inventory))
+            || inventory.joints.iter().any(|chain| {
+                scene.stock.contains(chain[0]) == owned.is_some()
+                    || chain
+                        .iter()
+                        .any(|&e| scene.managed.contains(e) != owned.is_some())
+            })
+        {
+            Some("spring ownership mismatch")
+        } else if owned.is_some_and(|rig| rig.stats.invalid) {
+            Some("invalid spring pose")
         } else {
             None
         };
@@ -237,7 +272,23 @@ fn record(
             if id != run.samples.len() as u64 {
                 return Err("Missing motion sample".into());
             }
-            let wind = response.wind();
+            let solver = if let Some(rig) = owned {
+                let stats = rig
+                    .measure(&scene.globals, &scene.props)
+                    .ok_or("Missing solved joint")?;
+                if stats.max_length_error_mm > 0.5 {
+                    error!("Tail length error {} mm", stats.max_length_error_mm);
+                    return Err("Spring length tolerance exceeded".into());
+                }
+                Some(stats)
+            } else {
+                None
+            };
+            let wind = if owned.is_some() {
+                Vec3::ZERO
+            } else {
+                response.wind()
+            };
             if !wind.is_finite() {
                 return Err("Nonfinite stock wind".into());
             }
@@ -262,6 +313,7 @@ fn record(
                 time_s: id as f64 / f64::from(elnath_core::TICKS_PER_SECOND),
                 replay_digest: journal.sim().digest()?,
                 wind_mps: wind.to_array(),
+                solver,
                 joints_m,
             });
             if SHOTS.contains(&id) {

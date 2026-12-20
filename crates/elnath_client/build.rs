@@ -15,12 +15,8 @@ fn git(args: &[&str]) -> Option<String> {
 fn main() {
     // Explicit Git triggers disable Cargo's default package scan. Watch the
     // workspace inputs as well so edits and restores refresh the dirty flag.
-    println!("cargo:rerun-if-changed=build.rs");
-    if let Some(entries) = git(&["-C", "../..", "ls-tree", "--name-only", "HEAD"]) {
-        for path in entries.lines() {
-            println!("cargo:rerun-if-changed=../../{path}");
-        }
-    }
+    // Include untracked top-level additions absent from HEAD's tree.
+    println!("cargo:rerun-if-changed=../..");
     for name in ["HEAD".to_owned(), "index".to_owned()]
         .into_iter()
         .chain(git(&["symbolic-ref", "-q", "HEAD"]))

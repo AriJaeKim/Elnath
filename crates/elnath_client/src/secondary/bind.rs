@@ -11,6 +11,7 @@ pub(crate) struct Inventory {
     colliders: usize,
     collider_groups: usize,
     stock_roots: usize,
+    owned_roots: usize,
     pub diagnostics: Diagnostics,
     // Source order is the stable trace key, never entity IDs or display names.
     paths: Vec<Vec<usize>>,
@@ -36,6 +37,10 @@ pub(crate) struct Diagnostics {
 }
 
 impl Inventory {
+    pub(super) fn transfer(&mut self) {
+        self.owned_roots = std::mem::take(&mut self.stock_roots);
+    }
+
     pub fn counts(&self) -> [usize; 3] {
         [self.chains, self.colliders, self.collider_groups]
     }
@@ -129,7 +134,11 @@ pub(crate) fn inspect(
     if !inventory.valid() {
         warn!("Rejected spring binding: {:?}", inventory.diagnostics);
     }
-    commands.entity(owner).insert(inventory);
+    // A replacement scene gets a new clock and never inherits old tail history.
+    commands
+        .entity(owner)
+        .remove::<super::spring::Owned>()
+        .insert(inventory);
 }
 
 impl Inventory {

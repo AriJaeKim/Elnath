@@ -44,7 +44,7 @@ fn motion_capture_rejects_git_outputs_substitution_and_mixed_modes() {
             "--expect-inventory",
             "2:0:0",
         ],
-        &["--secondary", "xpbd"],
+        &["--secondary", "unknown"],
         &["--secondary", "stock", "--secondary", "stock"],
     ] {
         let output = client().args(args).output().unwrap();
@@ -176,32 +176,38 @@ fn wrong_inventory_rejects_a_valid_avatar_before_capture() {
     assert_eq!(report["tick"], 0);
 }
 
-#[test]
-#[ignore = "requires Vulkan and a desktop session"]
-fn importer_skips_a_missing_group_but_motion_qa_rejects_it() {
-    let dir = fresh_dir();
-    fs::create_dir(&dir).unwrap();
+fn modified_traveler(dir: &Path, edit: impl FnOnce(&mut Value)) -> std::path::PathBuf {
+    fs::create_dir(dir).unwrap();
     // Change only the JSON chunk of the public GLB. Keep the original BIN chunk.
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/avatars/traveler-layered.vrm");
     let mut glb = fs::read(path).unwrap();
     let end = 20 + u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
     let mut doc: Value = serde_json::from_slice(&glb[20..end]).unwrap();
-    let spring = &mut doc["extensions"]["VRMC_springBone"];
-    spring["colliders"] = serde_json::json!([
-        {"node":0,"shape":{"sphere":{}}},
-        {"node":0,"shape":{"capsule":{}}}
-    ]);
-    spring["colliderGroups"] = serde_json::json!([{"colliders":[1,0]}]);
-    spring["springs"][0]["colliderGroups"] = serde_json::json!([0, 1]);
+    edit(&mut doc["extensions"]["VRMC_springBone"]);
     let mut json = serde_json::to_vec(&doc).unwrap();
     json.resize(json.len().next_multiple_of(4), b' ');
     glb[12..16].copy_from_slice(&(json.len() as u32).to_le_bytes());
     glb.splice(20..end, json);
     let size = glb.len() as u32;
     glb[8..12].copy_from_slice(&size.to_le_bytes());
-    let avatar = dir.join("missing-group.vrm");
+    let avatar = dir.join("test.vrm");
     fs::write(&avatar, glb).unwrap();
+    avatar
+}
+
+#[test]
+#[ignore = "requires Vulkan and a desktop session"]
+fn importer_skips_a_missing_group_but_motion_qa_rejects_it() {
+    let dir = fresh_dir();
+    let avatar = modified_traveler(&dir, |spring| {
+        spring["colliders"] = serde_json::json!([
+            {"node":0,"shape":{"sphere":{}}},
+            {"node":0,"shape":{"capsule":{}}}
+        ]);
+        spring["colliderGroups"] = serde_json::json!([{"colliders":[1,0]}]);
+        spring["springs"][0]["colliderGroups"] = serde_json::json!([0, 1]);
+    });
     let out = dir.join("capture");
     assert!(
         !client()
@@ -221,4 +227,71 @@ fn importer_skips_a_missing_group_but_motion_qa_rejects_it() {
     assert_eq!(inventory["diagnostics"]["invalid_groups"], 1);
     assert_eq!(inventory["diagnostics"]["stock_mismatches"], 0);
     assert_eq!(report["samples"], serde_json::json!([]));
+}
+
+#[test]
+#[ignore = "requires Vulkan and a desktop session"]
+fn capsule_moves_the_presented_ribbon_without_changing_replay() {
+    let dir = fresh_dir();
+    println!("Capsule evidence in {}", dir.display());
+    let avatar = modified_traveler(&dir, |spring| {
+        // In head space the ribbon ends at (0,-0.30,-0.21).
+        spring["colliders"] = serde_json::json!([{"node":4,"shape":{"capsule":{
+            "offset":[-0.015,-0.30,-0.34],"tail":[-0.015,-0.30,-0.09],"radius":0.085
+        }}}]);
+        spring["colliderGroups"] = serde_json::json!([{"colliders":[0]}]);
+        spring["springs"][0]["colliderGroups"] = serde_json::json!([0]);
+    });
+    let capture = |mode: &str| -> Value {
+        let out = dir.join(mode);
+        assert!(
+            client()
+                .args([
+                    "--secondary",
+                    mode,
+                    "--expect-inventory",
+                    "2:1:1",
+                    "--avatar"
+                ])
+                .arg(&avatar)
+                .arg("--motion-qa")
+                .arg(&out)
+                .status()
+                .unwrap()
+                .success()
+        );
+        serde_json::from_slice(&fs::read(out.join("motion_report.json")).unwrap()).unwrap()
+    };
+    let stock = capture("stock");
+    let solved = capture("xpbd");
+    assert_eq!(solved["secondary"], "xpbd");
+    assert_eq!(stock["inventory"]["stock_roots"], 2);
+    assert_eq!(solved["inventory"]["stock_roots"], 0);
+    assert_eq!(solved["inventory"]["owned_roots"], 2);
+    assert_eq!(solved["atlas_digest"], stock["atlas_digest"]);
+    let mut pushes = 0;
+    let mut peak_idle_m = 0f64;
+    for i in 0..1200 {
+        let (a, b) = (&stock["samples"][i], &solved["samples"][i]);
+        assert_eq!(a["replay_digest"], b["replay_digest"]);
+        assert_eq!(b["solver"]["invalid"], false);
+        assert!(b["solver"]["max_length_error_mm"].as_f64().unwrap() <= 0.5);
+        pushes += b["solver"]["capsule_pushes"].as_u64().unwrap();
+        if i < 120 {
+            let tail = |s: &Value| {
+                serde_json::from_value::<[f64; 3]>(s["joints_m"][0][1].clone()).unwrap()
+            };
+            let distance = tail(a)
+                .into_iter()
+                .zip(tail(b))
+                .map(|(x, y)| (x - y).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            peak_idle_m = peak_idle_m.max(distance);
+        }
+    }
+    assert!(
+        pushes > 0 && peak_idle_m > 0.01,
+        "{pushes} pushes, {peak_idle_m} m"
+    );
 }

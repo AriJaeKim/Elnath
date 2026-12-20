@@ -1,5 +1,8 @@
 //! Cosmetic response on the VRM child. Actor poses are read-only in both modes.
 pub(crate) mod bind;
+mod clock;
+mod contact;
+pub(crate) mod spring;
 use crate::{live, online::Snapshot, silk::Aster};
 use bevy::{app::AnimationSystems, prelude::*};
 use bevy_vrm1::prelude::{ChestBoneEntity, RestTransform, SpringJointProps, VrmSystemSets};
@@ -8,8 +11,19 @@ pub(crate) const STEP_S: f32 = 1. / elnath_core::TICKS_PER_SECOND as f32;
 const MAX_OFFSET_M: f32 = 0.035;
 const MAX_WIND_MPS: f32 = 0.65;
 
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Mode {
+    #[default]
+    Stock,
+    Xpbd,
+}
+
 pub fn register(app: &mut App) {
     crate::locomotion::register(app);
+    if app.world().get_resource::<Mode>() == Some(&Mode::Xpbd) {
+        spring::register(app);
+    }
     if app.world().contains_resource::<Snapshot>() {
         app.add_systems(Update, replicated);
     } else {
@@ -191,7 +205,7 @@ struct Gravity(Vec<(Entity, Vec3, f32)>);
 fn load(
     parents: Query<&ChildOf>,
     rigs: Query<&Response>,
-    mut joints: Query<(Entity, &mut SpringJointProps)>,
+    mut joints: Query<(Entity, &mut SpringJointProps), Without<spring::Managed>>,
     mut saved: ResMut<Gravity>,
 ) {
     for (joint, mut props) in &mut joints {

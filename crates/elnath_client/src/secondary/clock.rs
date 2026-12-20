@@ -1,0 +1,220 @@
+//! Presentation timestamps only. Two anchor samples per authored VRM step.
+use bevy::prelude::*;
+
+const STEP_S: f64 = 1. / 120.;
+const MAX_STEPS: usize = 4;
+const CUTOFF_HZ: f32 = 12.;
+const TELEPORT_M: f32 = 1.;
+
+#[derive(Default)]
+pub(super) struct Clock {
+    time: Option<f64>,
+    packet: Option<u64>,
+    debt_s: f64,
+    half_step: bool,
+    source: Vec<Transform>,
+    pub anchors: Vec<Anchor>,
+}
+
+#[derive(Default)]
+pub(super) struct Anchor {
+    pub pose: Transform,
+    pub velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub acceleration: Vec3,
+    pub angular_acceleration: Vec3,
+}
+
+#[derive(Default)]
+pub(super) struct Batch {
+    pub reset: Option<&'static str>,
+    pub steps: usize,
+    pub spring_fractions: Vec<f32>,
+    pub display: f32,
+}
+
+// Remove shear before extracting a rotation. Keep fitted axis lengths separate.
+pub(super) fn basis(global: GlobalTransform) -> Option<Transform> {
+    let m = global.affine().matrix3;
+    let x = Vec3::from(m.x_axis).try_normalize()?;
+    let z = x.cross(m.y_axis.into()).try_normalize()?;
+    let y = z.cross(x);
+    let pose = Transform {
+        translation: global.translation(),
+        rotation: Quat::from_mat3(&Mat3::from_cols(x, y, z)).normalize(),
+        scale: Vec3::new(m.x_axis.length(), m.y_axis.length(), m.z_axis.length()),
+    };
+    valid(&pose).then_some(pose)
+}
+
+pub(super) fn valid(t: &Transform) -> bool {
+    t.translation.is_finite()
+        && t.rotation.is_normalized()
+        && t.scale.is_finite()
+        && t.scale.abs().min_element() > 1e-8
+}
+
+pub(super) fn interpolate(a: Transform, b: Transform, t: f32) -> Transform {
+    Transform {
+        translation: a.translation.lerp(b.translation, t),
+        rotation: a.rotation.slerp(b.rotation, t).normalize(),
+        scale: a.scale.lerp(b.scale, t),
+    }
+}
+
+impl Clock {
+    pub fn advance(
+        &mut self,
+        now: f64,
+        packet: Option<u64>,
+        source: Vec<Transform>,
+    ) -> Option<Batch> {
+        if !now.is_finite() || !source.iter().all(valid) {
+            *self = default();
+            return None;
+        }
+        let dt = now - self.time.unwrap_or(now);
+        let reset = if self.time.is_none() || self.source.len() != source.len() {
+            Some("seed")
+        } else if dt < 0. || packet.zip(self.packet).is_some_and(|(t, p)| t < p) {
+            Some("seek")
+        } else if packet
+            .zip(self.packet)
+            .is_some_and(|(t, p)| t.saturating_sub(p) > 12)
+        {
+            Some("packet_gap")
+        } else if dt == 0. {
+            return Some(Batch {
+                display: self.display(),
+                ..default()
+            });
+        } else if self
+            .source
+            .iter()
+            .zip(&source)
+            .any(|(a, b)| a.translation.distance(b.translation) > TELEPORT_M)
+        {
+            Some("teleport")
+        } else if (self.debt_s + dt + 1e-9) / STEP_S >= (MAX_STEPS + 1) as f64 {
+            Some("debt")
+        } else {
+            None
+        };
+        self.time = Some(now);
+        self.packet = packet;
+        let mut batch = Batch { reset, ..default() };
+        if reset.is_some() {
+            self.debt_s = 0.;
+            self.half_step = false;
+            self.anchors = source
+                .iter()
+                .map(|&pose| Anchor { pose, ..default() })
+                .collect();
+        } else {
+            self.debt_s += dt;
+            let alpha = 1. - (-std::f32::consts::TAU * CUTOFF_HZ * STEP_S as f32).exp();
+            while self.debt_s + 1e-9 >= STEP_S && batch.steps < MAX_STEPS {
+                self.debt_s = (self.debt_s - STEP_S).max(0.);
+                let fraction = (1. - self.debt_s / dt).clamp(0., 1.) as f32;
+                for ((a, &from), &to) in self.anchors.iter_mut().zip(&self.source).zip(&source) {
+                    let pose = interpolate(from, to, fraction);
+                    let v = (pose.translation - a.pose.translation) / STEP_S as f32;
+                    let mut delta = pose.rotation * a.pose.rotation.inverse();
+                    if delta.w < 0. {
+                        delta = -delta;
+                    }
+                    let w = delta.to_scaled_axis() / STEP_S as f32;
+                    a.acceleration = a.acceleration.lerp((v - a.velocity) / STEP_S as f32, alpha);
+                    a.angular_acceleration = a
+                        .angular_acceleration
+                        .lerp((w - a.angular_velocity) / STEP_S as f32, alpha);
+                    a.velocity = v;
+                    a.angular_velocity = w;
+                    a.pose = pose;
+                }
+                batch.steps += 1;
+                self.half_step = !self.half_step;
+                if !self.half_step {
+                    batch.spring_fractions.push(fraction);
+                }
+            }
+        }
+        self.source = source;
+        batch.display = self.display();
+        Some(batch)
+    }
+
+    fn display(&self) -> f32 {
+        (f32::from(self.half_step) + (self.debt_s / STEP_S) as f32) * 0.5
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pose(x: f32) -> Vec<Transform> {
+        vec![Transform::from_xyz(x, 0., 0.).with_rotation(Quat::from_rotation_y(x))]
+    }
+
+    #[test]
+    fn timestamped_translation_and_shortest_arc_survive_pause() {
+        let mut clock = Clock::default();
+        clock.advance(0., None, pose(0.)).unwrap();
+        assert_eq!(clock.anchors[0].velocity, Vec3::ZERO);
+        let mut target = pose(0.02);
+        target[0].rotation = -target[0].rotation;
+        let batch = clock.advance(2. * STEP_S, None, target).unwrap();
+        assert_eq!(batch.steps, 2);
+        assert_eq!(batch.spring_fractions, [1.]);
+        let a = &clock.anchors[0];
+        assert!((a.velocity.x - 1.2).abs() < 1e-4);
+        assert!((a.angular_velocity.y - 1.2).abs() < 1e-4);
+        assert!(a.acceleration.x > 0. && a.angular_acceleration.y > 0.);
+        assert_eq!(
+            clock.advance(2. * STEP_S, None, pose(0.4)).unwrap().steps,
+            0
+        );
+        assert_eq!(clock.anchors[0].pose.translation.x, 0.02);
+    }
+
+    #[test]
+    fn authored_step_count_is_independent_of_present_rate() {
+        for hz in [30, 60, 120] {
+            let mut c = Clock::default();
+            let mut ticks = 0;
+            let mut springs = 0;
+            for frame in 0..=hz {
+                let t = frame as f64 / hz as f64;
+                let b = c.advance(t, None, pose(t as f32)).unwrap();
+                ticks += b.steps;
+                springs += b.spring_fractions.len();
+            }
+            assert_eq!((ticks, springs), (120, 60));
+            assert!((c.anchors[0].velocity.x - 1.).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn discontinuities_clear_derivatives_and_bound_work() {
+        let mut c = Clock::default();
+        c.advance(0., Some(0), pose(0.)).unwrap();
+        assert_eq!(
+            c.advance(4. * STEP_S, Some(12), pose(0.1)).unwrap().steps,
+            4
+        );
+        for (t, tick, x, reason) in [
+            (5., 13, 2., "teleport"),
+            (6., 26, 2., "packet_gap"),
+            (12., 27, 2., "debt"),
+            (10., 27, 2., "seek"),
+        ] {
+            assert_eq!(
+                c.advance(t * STEP_S, Some(tick), pose(x)).unwrap().reset,
+                Some(reason)
+            );
+            assert_eq!(c.anchors[0].velocity, Vec3::ZERO);
+        }
+        assert!(c.advance(1., None, pose(f32::NAN)).is_none());
+        assert_eq!(c.advance(2., None, pose(1.)).unwrap().reset, Some("seed"));
+    }
+}
