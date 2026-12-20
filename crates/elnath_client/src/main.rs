@@ -10,6 +10,7 @@ mod garden;
 mod hud;
 mod live;
 mod locomotion;
+mod motion_qa;
 mod online;
 mod paint;
 mod qa;
@@ -49,6 +50,7 @@ struct Options {
     output: Option<PathBuf>,
     save: Option<PathBuf>,
     qa_suite: bool,
+    motion_qa: bool,
     avatar: Option<PathBuf>,
     voice: Option<PathBuf>,
     profile: Option<PathBuf>,
@@ -59,6 +61,7 @@ struct Options {
 impl Options {
     fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Self> {
         let mut options = Self::default();
+        let mut secondary = None;
         while let Some(flag) = args.next() {
             let value = PathBuf::from(args.next()?);
             if value.as_os_str().is_empty() || value.as_os_str().to_string_lossy().starts_with("--")
@@ -69,8 +72,16 @@ impl Options {
                 options.locale = Some(value.to_string_lossy().into_owned());
             } else if flag == "--save" && options.save.is_none() {
                 options.save = Some(value);
-            } else if (flag == "--smoke" || flag == "--qa-suite") && options.output.is_none() {
+            } else if flag == "--secondary"
+                && secondary.is_none()
+                && value == std::path::Path::new("stock")
+            {
+                secondary = Some(value);
+            } else if (flag == "--smoke" || flag == "--qa-suite" || flag == "--motion-qa")
+                && options.output.is_none()
+            {
                 options.qa_suite = flag == "--qa-suite";
+                options.motion_qa = flag == "--motion-qa";
                 options.output = Some(value);
             } else if flag == "--connect" && options.connect.is_none() {
                 let addr: std::net::SocketAddrV4 = value.to_str()?.parse().ok()?;
@@ -101,9 +112,10 @@ impl Options {
                 return None;
             }
         }
-        let solo_only = options.save.is_some() || options.qa_suite;
+        let qa = options.qa_suite || options.motion_qa;
+        let solo_only = options.save.is_some() || qa;
         (!(solo_only && options.connect.is_some()
-            || options.qa_suite && options.save.is_some()
+            || qa && options.save.is_some()
             || options.token.is_some() && options.connect.is_none()))
         .then_some(options)
     }
@@ -115,6 +127,7 @@ fn main() -> AppExit {
         output,
         save,
         qa_suite,
+        motion_qa,
         avatar,
         voice,
         profile,
@@ -124,7 +137,7 @@ fn main() -> AppExit {
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--smoke <output_dir> | --qa-suite <output_dir>]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--secondary stock] [--smoke <output_dir> | --qa-suite <output_dir> | --motion-qa <output_dir>]"
         );
         return AppExit::error();
     };
@@ -164,7 +177,7 @@ fn main() -> AppExit {
     );
     app.insert_resource(customizer::Studio::new(profile));
     let mut settings = WgpuSettings::default();
-    if qa_suite {
+    if qa_suite || motion_qa {
         settings.backends = Some(Backends::VULKAN);
         if output.as_ref().unwrap().join("qa_report.json").exists() {
             eprintln!("QA report already exists. Choose a fresh output directory.");
@@ -178,16 +191,29 @@ fn main() -> AppExit {
             eprintln!("QA requires the requested avatar or the default traveler fixture");
             return AppExit::error();
         };
-        app.insert_resource(qa::Suite::new(path.to_owned()))
-            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-                std::time::Duration::ZERO,
-            ))
-            .add_systems(Update, qa::stage_shot.after(follow))
-            .add_systems(
-                PostUpdate,
-                qa::hold_eyes_open::<silk::Aster>
-                    .before(bevy_vrm1::prelude::VrmSystemSets::Expressions),
-            );
+        let path = path.to_owned();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::ZERO,
+        ));
+        if motion_qa {
+            match motion_qa::Run::new(&path, output.as_ref().unwrap()) {
+                Ok(run) => {
+                    app.insert_resource(run);
+                }
+                Err(err) => {
+                    eprintln!("Cannot start motion QA: {err}");
+                    return AppExit::error();
+                }
+            }
+        } else {
+            app.insert_resource(qa::Suite::new(path))
+                .add_systems(Update, qa::stage_shot.after(follow))
+                .add_systems(
+                    PostUpdate,
+                    qa::hold_eyes_open::<silk::Aster>
+                        .before(bevy_vrm1::prelude::VrmSystemSets::Expressions),
+                );
+        }
     } else {
         app.add_systems(Startup, hud::spawn);
     }

@@ -54,8 +54,12 @@ impl Plugin for Smoke {
             started: Instant::now(),
             portrait: false,
             preview_profile: self.1,
-        })
-        .add_systems(
+        });
+        if app.world().contains_resource::<crate::motion_qa::Run>() {
+            crate::motion_qa::register(app);
+            return;
+        }
+        app.add_systems(
             PreUpdate,
             gather
                 .after(bevy::input::InputSystems)
@@ -126,13 +130,25 @@ fn gather(
 }
 
 #[derive(Resource)]
-struct Capture {
+pub(crate) struct Capture {
     failed: Arc<AtomicBool>,
     dir: PathBuf,
     frames: u32,
     started: Instant,
     portrait: bool,
     preview_profile: bool,
+}
+
+impl Capture {
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if self.failed.load(Ordering::Relaxed) {
+            Err("GPU pipeline compilation failed")
+        } else if self.started.elapsed() > Duration::from_secs(300) {
+            Err("Motion QA timed out")
+        } else {
+            Ok(())
+        }
+    }
 }
 
 type Actors<'w, 's> = Query<
@@ -524,7 +540,7 @@ fn save(
     };
 }
 
-fn write_png(image: Image, path: &Path) -> Result<Metrics, Box<dyn std::error::Error>> {
+pub(crate) fn write_png(image: Image, path: &Path) -> Result<Metrics, Box<dyn std::error::Error>> {
     let frame = image.try_into_dynamic()?.into_rgb8();
     std::fs::create_dir_all(path.parent().unwrap())?;
     frame.save(path)?;
