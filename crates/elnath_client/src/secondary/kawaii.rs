@@ -6,6 +6,7 @@ use bevy::prelude::*;
 const CONE_RAD: f32 = 65_f32.to_radians();
 const WIND_MPS2: Vec3 = Vec3::new(0.75, -1.2, 0.35);
 const DRAG_FLOOR: f32 = 0.08;
+const CHEST_DEADBAND_M: f32 = 0.02;
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -32,32 +33,52 @@ impl Limits {
             + WIND_MPS2 * (dt * dt * self.chest.scale.y)
     }
 
-    pub fn project(self, head: Vec3, rest: Vec3, hit: f32, point: &mut Vec3) {
-        let length = rest.length();
-        let axis = rest / length;
-        let dir = (*point - head).try_normalize().unwrap_or(axis);
-        if dir.dot(axis) < CONE_RAD.cos() {
-            *point = head + length * (axis * CONE_RAD.cos() + tangent(axis, dir) * CONE_RAD.sin());
+    // Update once per fixed step. Interpolated displays reuse that decision.
+    pub fn chest_side(self, head: Vec3, previous: Option<f32>) -> f32 {
+        let depth = (head - self.chest.translation).dot(self.chest.rotation * Vec3::Z);
+        if depth.abs() <= CHEST_DEADBAND_M * self.chest.scale.y
+            && let Some(side) = previous
+        {
+            return side;
         }
+        if depth < 0. { -1. } else { 1. }
+    }
+
+    pub fn project(self, head: Vec3, rest: Vec3, hit: f32, side: Option<f32>, point: &mut Vec3) {
+        let Some(axis) = rest.try_normalize() else {
+            return;
+        };
+        let length = rest.length();
+        let dir = (*point - head).try_normalize().unwrap_or(axis);
+        let mut offset = if dir.dot(axis) < CONE_RAD.cos() {
+            length * (axis * CONE_RAD.cos() + tangent(axis, dir) * CONE_RAD.sin())
+        } else {
+            length * dir
+        };
         let chest = self.chest;
-        let local = chest.rotation.inverse() * (*point - chest.translation);
+        let local = chest.rotation.inverse() * (head + offset - chest.translation);
         let scale = chest.scale.y;
-        if local.x.abs() < 0.16 * scale && (-0.21 * scale..0.055 * scale).contains(&local.y) {
-            let forward = chest.rotation * Vec3::Z;
-            let side = if (head - chest.translation).dot(forward) < 0. {
-                -forward
-            } else {
-                forward
-            };
+        if let Some(side) = side
+            && local.x.abs() < 0.16 * scale
+            && (-0.21 * scale..0.055 * scale).contains(&local.y)
+        {
+            let normal = chest.rotation * Vec3::Z * side;
             plane(
-                head,
+                axis,
                 length,
-                side,
-                0.075 * scale + hit - (head - chest.translation).dot(side),
-                point,
+                normal,
+                0.075 * scale + hit - (head - chest.translation).dot(normal),
+                &mut offset,
             );
         }
-        plane(head, length, Vec3::Y, self.floor_y + hit - head.y, point);
+        plane(
+            axis,
+            length,
+            Vec3::Y,
+            self.floor_y + hit - head.y,
+            &mut offset,
+        );
+        *point = head + offset;
     }
 }
 
@@ -69,15 +90,31 @@ fn tangent(normal: Vec3, dir: Vec3) -> Vec3 {
         .unwrap_or_else(|| normal.any_orthonormal_vector())
 }
 
-// Intersect the plane with the length sphere. If the plane is unreachable,
-// retain length and take the closest available point.
-fn plane(head: Vec3, length: f32, normal: Vec3, distance: f32, point: &mut Vec3) {
-    let offset = *point - head;
-    if normal.dot(offset) < distance {
-        let h = distance.clamp(-length, length);
-        *point =
-            head + normal * h + tangent(normal, offset) * (length * length - h * h).max(0.).sqrt();
+// The length sphere cuts the plane in a circle. On that circle the cone
+// bounds the component along the projected rest axis. Keep the nearest
+// feasible azimuth, or maximize alignment when the constraints conflict.
+fn plane(axis: Vec3, length: f32, normal: Vec3, distance: f32, offset: &mut Vec3) {
+    if normal.dot(*offset) >= distance {
+        return;
     }
+    let h = distance.clamp(-length, length);
+    let center = normal * h;
+    let radius = (length * length - h * h).max(0.).sqrt();
+    let mut radial = tangent(normal, *offset) * radius;
+    let required = length * CONE_RAD.cos() - axis.dot(center);
+    if radial.dot(axis) < required {
+        let in_plane = normal.cross(axis).cross(normal);
+        if let Some(along) = in_plane.try_normalize() {
+            let x = (required / in_plane.length()).clamp(-radius, radius);
+            let across = normal.cross(along);
+            let y = (radius * radius - x * x)
+                .max(0.)
+                .sqrt()
+                .copysign(across.dot(radial));
+            radial = along * x + across * y;
+        }
+    }
+    *offset = center + radial;
 }
 
 #[cfg(test)]
@@ -96,23 +133,50 @@ mod tests {
     fn cone_handles_an_antiparallel_tail() {
         let head = Vec3::Y * 2.;
         let mut p = head - Vec3::X;
-        limits().project(head, Vec3::X, 0., &mut p);
+        limits().project(head, Vec3::X, 0., None, &mut p);
         assert!((p.distance(head) - 1.).abs() < 1e-6);
         assert!((p - head).angle_between(Vec3::X) <= CONE_RAD + 1e-6);
+    }
+
+    #[test]
+    fn zero_span_is_a_noop() {
+        let mut point = Vec3::X;
+        limits().project(Vec3::ZERO, Vec3::ZERO, 0., None, &mut point);
+        assert_eq!(point, Vec3::X);
+    }
+
+    #[test]
+    fn chest_side_survives_nods_inside_the_deadband() {
+        let l = limits();
+        let mut side = None;
+        for (z, expected) in [
+            (0.03, 1.),
+            (-0.015, 1.),
+            (0., 1.),
+            (-0.021, -1.),
+            (0.019, -1.),
+            (0.021, 1.),
+        ] {
+            let head = Vec3::new(0., 1.3, z);
+            side = Some(l.chest_side(head, side));
+            let mut p = Vec3::new(0., 1.1, 0.);
+            l.project(head, p - head, 0., side, &mut p);
+            assert!(expected * p.z >= 0.07499);
+        }
     }
 
     #[test]
     fn floor_and_chest_planes_keep_span_and_side() {
         let head = Vec3::new(1., 0.1, 0.);
         let mut p = head - Vec3::Y * 0.2;
-        limits().project(head, Vec3::NEG_Y * 0.2, 0.01, &mut p);
+        limits().project(head, Vec3::NEG_Y * 0.2, 0.01, None, &mut p);
         assert!((p.y - 0.01).abs() < 1e-6 && (p.distance(head) - 0.2).abs() < 1e-6);
         for side in [-1., 1.] {
             let head = Vec3::new(0., 1.3, 0.1 * side);
             let mut p = Vec3::new(0., 1.1, 0.);
             let rest = p - head;
             let l = limits();
-            l.project(head, rest, 0.01, &mut p);
+            l.project(head, rest, 0.01, Some(side), &mut p);
             assert!(p.z * side >= 0.08499);
             let mut n = Vec3::ZERO;
             for _ in 0..4 {

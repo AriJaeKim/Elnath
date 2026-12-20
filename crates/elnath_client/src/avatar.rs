@@ -208,6 +208,14 @@ fn normalize_skins(
 ) {
     for (part, handle) in &parts {
         if parents.iter_ancestors(part).any(|e| avatars.contains(e))
+            && let Some(mesh) = meshes.get(&handle.0)
+            && let Ok(VertexAttributeValues::Float32x4(rows)) =
+                mesh.try_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+            && rows.iter().any(|row| {
+                let mut normalized = *row;
+                normalize_weights(&mut normalized);
+                normalized != *row
+            })
             && let Some(mut mesh) = meshes.get_mut(&handle.0)
             && let Ok(VertexAttributeValues::Float32x4(rows)) =
                 mesh.try_attribute_mut(Mesh::ATTRIBUTE_JOINT_WEIGHT)
@@ -240,6 +248,48 @@ fn normalize_weights(row: &mut [f32; 4]) {
 #[cfg(test)]
 mod skin_tests {
     use super::*;
+
+    #[test]
+    fn skinned_avatar_normalizes_once_without_dirtying_a_shared_mesh() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .add_systems(Update, normalize_skins);
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_WEIGHT,
+            vec![[0.25_f32, 0.25, 0., 0.], [0.; 4]],
+        );
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        let root = app.world_mut().spawn(VrmHandle(default())).id();
+        let spawn = |world: &mut World| {
+            world.spawn((
+                ChildOf(root),
+                Mesh3d(handle.clone()),
+                SkinnedMesh {
+                    inverse_bindposes: default(),
+                    joints: vec![root],
+                },
+            ));
+        };
+        spawn(app.world_mut());
+        app.update();
+        let meshes = app.world().resource_ref::<Assets<Mesh>>();
+        let Some(VertexAttributeValues::Float32x4(rows)) = meshes
+            .get(&handle)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+        else {
+            panic!("missing joint weights")
+        };
+        assert_eq!(rows, &[[0.5, 0.5, 0., 0.], [1., 0., 0., 0.]]);
+        let changed = meshes.last_changed();
+        spawn(app.world_mut());
+        app.update();
+        assert_eq!(
+            app.world().resource_ref::<Assets<Mesh>>().last_changed(),
+            changed
+        );
+    }
 
     #[test]
     fn retained_weights_preserve_ratios_above_and_below_one() {

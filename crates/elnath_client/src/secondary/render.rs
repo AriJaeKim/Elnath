@@ -766,10 +766,10 @@ impl Skin {
                 data[1 + i * 4 + j] = c.u[4 + j].extend(0.);
             }
         }
+        if let (Some(c), Some(a)) = (&mut self.garment, real_pose.as_ref()) {
+            c.prepare_display(a, metrics.is_some());
+        }
         if let Some(m) = metrics {
-            if let (Some(c), Some(a)) = (&mut self.garment, real_pose.as_ref()) {
-                c.measure(a);
-            }
             if (121..=1320).contains(&frame) && !m.traces.contains_key(&frame) {
                 m.record(frame, self, batch.reset);
             }
