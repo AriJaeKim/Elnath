@@ -126,6 +126,61 @@ impl Shape {
         true
     }
 
+    fn relative(self, point: Vec3, hit: f32) -> Self {
+        Self {
+            a: self.a - point,
+            b: self.b - point,
+            radius: self.radius + hit,
+            ..self
+        }
+    }
+
+    // Search earlier intervals first, with the moving tail at the origin.
+    // A separating endpoint does not rule out a later hit on the shaft.
+    fn rotating_contact(
+        self,
+        end: Self,
+        final_shape: Self,
+        depth: u8,
+        budget: &mut usize,
+    ) -> Option<(Vec3, f32)> {
+        const EPS_M: f32 = 1e-6;
+        *budget = budget.checked_sub(1)?;
+        let u = self.closest_fraction(Vec3::ZERO);
+        let center = self.a.lerp(self.b, u);
+        let gap = center.length() - self.radius;
+        if let Some(n) = (-center).try_normalize() {
+            let correction = final_shape.a.lerp(final_shape.b, u).dot(n) + final_shape.radius;
+            if gap <= EPS_M && correction > EPS_M {
+                return Some((n, correction));
+            }
+            // Both endpoints stay behind this plane throughout the interval.
+            if gap >= -EPS_M && end.a.dot(n).max(end.b.dot(n)) + end.radius <= EPS_M {
+                return None;
+            }
+        }
+        // For each fixed segment fraction, squared clearance |c|²-r²
+        // interpolates linearly minus t(1-t)(|dc|²-dr²). Bound |dc| by
+        // the faster endpoint and use each end's minimum clearance.
+        let start_sq = center.length_squared() - self.radius * self.radius;
+        let end_sq = end.closest(Vec3::ZERO).length_squared() - end.radius * end.radius;
+        let travel_sq = self
+            .a
+            .distance_squared(end.a)
+            .max(self.b.distance_squared(end.b));
+        if depth == 0 || (start_sq >= 0. && end_sq >= 0. && start_sq + end_sq >= travel_sq) {
+            return None;
+        }
+        let mid = Self {
+            a: self.a.lerp(end.a, 0.5),
+            b: self.b.lerp(end.b, 0.5),
+            radius: (self.radius + end.radius) * 0.5,
+            ..self
+        };
+        self.rotating_contact(mid, final_shape, depth - 1, budget)
+            .or_else(|| mid.rotating_contact(end, final_shape, depth - 1, budget))
+    }
+
     // Conservative advancement with a relative speed bound over the step.
     // Each segment point's relative displacement is a convex combination
     // of the two endpoint displacements, including during rotation.
@@ -138,6 +193,24 @@ impl Shape {
         let gap = old.gap(from, hit);
         if travel < 1e-7 || gap > travel || gap < -1e-5 {
             return false;
+        }
+        if self.capsule && (self.b - self.a).distance_squared(old.b - old.a) > 1e-12 {
+            let start = old.relative(from, hit);
+            let mut pushed = false;
+            // Changing the tail's path can expose a later contact at another
+            // fraction. Recheck the corrected sweep before length projection.
+            for _ in 0..4 {
+                let end = self.relative(*to, hit);
+                let mut budget = 128;
+                let Some((normal, correction)) = start.rotating_contact(end, end, 22, &mut budget)
+                else {
+                    break;
+                };
+                *prior = normal;
+                *to += normal * correction;
+                pushed = true;
+            }
+            return pushed;
         }
         let mut t = 0.;
         for _ in 0..16 {
@@ -338,6 +411,33 @@ mod tests {
         let mut end = tail;
         assert!(!new.sweep(old, tail, &mut end, 0., &mut Vec3::default()));
         assert_eq!(end, tail);
+    }
+
+    #[test]
+    fn separating_endpoint_does_not_hide_a_rotating_shaft_crossing() {
+        let old = Shape {
+            a: Vec3::ZERO,
+            b: Vec3::Y * 0.5,
+            radius: 0.05,
+            capsule: true,
+        };
+        let new = Shape {
+            a: Vec3::new(-0.15, -0.5, 0.),
+            b: Vec3::new(0.25, -0.2, 0.),
+            ..old
+        };
+        let tail = Vec3::X * 0.05;
+        let mut end = tail;
+        assert!(new.sweep(old, tail, &mut end, 0., &mut Vec3::default()));
+        for step in 0..=100 {
+            let t = step as f32 / 100.;
+            let shape = Shape {
+                a: old.a.lerp(new.a, t),
+                b: old.b.lerp(new.b, t),
+                ..old
+            };
+            assert!(shape.gap(tail.lerp(end, t), 0.) >= -1e-5, "crossing at {t}");
+        }
     }
 
     #[test]

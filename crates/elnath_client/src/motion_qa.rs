@@ -22,6 +22,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -58,6 +59,7 @@ pub(crate) struct Run {
     dir: PathBuf,
     samples: Vec<Sample>,
     shots: std::collections::BTreeMap<u64, String>,
+    readback_failed: bool,
 }
 
 type Error = Box<dyn std::error::Error>;
@@ -112,6 +114,15 @@ impl Run {
         if fs::read_dir(&dir)?.next().is_some() {
             return Err("Motion QA requires a fresh directory".into());
         }
+        // Leave a durable failure record even if the renderer aborts before
+        // Last runs. Only a fully flushed report replaces this marker.
+        let marker = serde_json::json!({
+            "schema_version":1, "build_sha":option_env!("ELNATH_BUILD_SHA"),
+            "build_dirty":option_env!("ELNATH_BUILD_DIRTY")==Some("true"),
+            "avatar_sha256":avatar_sha256, "secondary":mode, "expected_inventory":expected,
+            "failure":"motion capture interrupted", "samples":[]
+        });
+        write_report(&dir.join("motion_report.json"), &marker)?;
         Ok(Self {
             mode,
             path: path.to_owned(),
@@ -120,16 +131,23 @@ impl Run {
             dir,
             samples: Vec::with_capacity(SAMPLES as usize),
             shots: default(),
+            readback_failed: false,
         })
     }
 
-    fn report(
-        &self,
-        inventory: &Inventory,
-        adapter: &RenderAdapterInfo,
-        journal: &RegionJournal,
-        failure: Option<&str>,
-    ) -> Result<(), Error> {
+    fn report(&self, scene: &Scene, failure: Option<&str>) -> Result<(), Error> {
+        let inventory = scene
+            .player
+            .single()
+            .ok()
+            .map(|(inventory, _, _)| inventory);
+        let adapter = &*scene.adapter;
+        let journal = &*scene.journal;
+        let digest = match journal.as_ref().digest() {
+            Ok(digest) => Some(digest),
+            Err(_) if failure.is_some() => None,
+            Err(err) => return Err(err.into()),
+        };
         let metadata = serde_json::json!({
             "schema_version":1, "build_sha":option_env!("ELNATH_BUILD_SHA"),
             "build_dirty":option_env!("ELNATH_BUILD_DIRTY")==Some("true"),
@@ -139,19 +157,26 @@ impl Run {
             "clock":"manual", "render_hz":elnath_core::TICKS_PER_SECOND, "warmup_ticks":WARMUP,
             "skipped_ticks":failure.is_none().then(|| journal.sim().tick().saturating_sub(WARMUP + self.samples.len() as u64)),
             "inventory": inventory, "failure":failure, "png_sha256":self.shots,
-            "atlas_digest":journal.as_ref().digest()?, "tick":journal.sim().tick(),
+            "atlas_digest":digest, "tick":journal.sim().tick(),
             "uncovered":["regional deformation","surface contacts","cloth","30/120 Hz","visual-only maneuvers"]
         });
         let report = Report {
             metadata,
             samples: &self.samples,
         };
-        let file = fs::File::create_new(self.dir.join("motion_report.json"))?;
-        let mut writer = std::io::BufWriter::new(file);
-        serde_json::to_writer(&mut writer, &report)?;
-        std::io::Write::flush(&mut writer)?;
+        let temp = self.dir.join("motion_report.tmp");
+        write_report(&temp, &report)?;
+        fs::rename(temp, self.dir.join("motion_report.json"))?;
         Ok(())
     }
+}
+
+fn write_report(path: &Path, report: &impl Serialize) -> Result<(), Error> {
+    let mut writer = std::io::BufWriter::new(fs::File::create_new(path)?);
+    serde_json::to_writer(&mut writer, report)?;
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    Ok(())
 }
 
 pub(crate) fn register(app: &mut App) {
@@ -220,6 +245,9 @@ fn record(
 ) {
     let result = (|| -> Result<bool, Error> {
         scene.capture.check()?;
+        if run.readback_failed {
+            return Err("Motion readback failed".into());
+        }
         let adapter = &*scene.adapter;
         if format!("{:?}", adapter.backend) != "Vulkan" {
             return Err("Expected Vulkan".into());
@@ -256,7 +284,6 @@ fn record(
             None
         };
         if let Some(reason) = failure {
-            run.report(inventory, adapter, journal, Some(reason))?;
             return Err(reason.into());
         }
         *clock = TimeUpdateStrategy::ManualDuration(if tick < WARMUP + SAMPLES {
@@ -276,10 +303,6 @@ fn record(
                 let stats = rig
                     .measure(&scene.globals, &scene.props)
                     .ok_or("Missing solved joint")?;
-                if stats.max_length_error_mm > 0.5 {
-                    error!("Tail length error {} mm", stats.max_length_error_mm);
-                    return Err("Spring length tolerance exceeded".into());
-                }
                 Some(stats)
             } else {
                 None
@@ -307,6 +330,7 @@ fn record(
                 }
                 joints_m.push(positions);
             }
+            let length_error = solver.as_ref().map(|stats| stats.max_length_error_mm);
             run.samples.push(Sample {
                 tick,
                 sample_id: id,
@@ -316,11 +340,12 @@ fn record(
                 solver,
                 joints_m,
             });
+            if let Some(mm) = length_error.filter(|&mm| mm > 0.5) {
+                return Err(format!("Spring length tolerance exceeded: {mm} mm").into());
+            }
             if SHOTS.contains(&id) {
                 commands.spawn(Screenshot::primary_window()).observe(
-                    move |event: On<ScreenshotCaptured>,
-                          mut run: ResMut<Run>,
-                          mut exit: MessageWriter<AppExit>| {
+                    move |event: On<ScreenshotCaptured>, mut run: ResMut<Run>| {
                         let path = run.dir.join(format!("motion-{id}.png"));
                         match write_png(event.image.clone(), &path).and_then(|_| Ok(sha256(&path)?))
                         {
@@ -329,7 +354,7 @@ fn record(
                             }
                             Err(err) => {
                                 error!("Motion readback failed: {err}");
-                                exit.write(AppExit::error());
+                                run.readback_failed = true;
                             }
                         }
                     },
@@ -342,15 +367,21 @@ fn record(
         if tick != WARMUP + SAMPLES || sha256(&run.path)? != run.avatar_sha256 {
             return Err("Tick overflow or changed avatar".into());
         }
-        run.report(inventory, adapter, journal, None)?;
         Ok(true)
     })();
-    match result {
-        Ok(false) => return,
-        Ok(true) => exit.write(AppExit::Success),
-        Err(err) => {
-            error!("Motion QA failed: {err}");
-            exit.write(AppExit::error())
-        }
-    };
+    if matches!(result, Ok(false)) {
+        return;
+    }
+    let failure = result.err().map(|err| err.to_string());
+    if let Some(reason) = &failure {
+        error!("Motion QA failed: {reason}");
+    }
+    if let Err(err) = run.report(&scene, failure.as_deref()) {
+        error!("Motion report failed: {err}");
+        exit.write(AppExit::error());
+    } else if failure.is_some() {
+        exit.write(AppExit::error());
+    } else {
+        exit.write(AppExit::Success);
+    }
 }

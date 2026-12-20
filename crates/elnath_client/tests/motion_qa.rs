@@ -96,10 +96,24 @@ fn fresh_dir() -> std::path::PathBuf {
 #[test]
 #[ignore = "requires Vulkan and a desktop session"]
 fn hidden_stock_matches_each_solo_tick() {
+    check_bundled("stock");
+}
+
+#[test]
+#[ignore = "requires Vulkan and a desktop session"]
+fn hidden_xpbd_preserves_breathing_aster_lengths_and_replay() {
+    check_bundled("xpbd");
+}
+
+fn check_bundled(mode: &str) {
     let out = fresh_dir();
-    println!("Motion evidence in {}", out.display());
+    println!("Motion {mode} evidence in {}", out.display());
+    let mut command = client();
+    if mode == "xpbd" {
+        command.args(["--secondary", mode]);
+    }
     assert!(
-        client()
+        command
             .arg("--motion-qa")
             .arg(&out)
             .status()
@@ -109,7 +123,8 @@ fn hidden_stock_matches_each_solo_tick() {
     let report: Value =
         serde_json::from_slice(&fs::read(out.join("motion_report.json")).unwrap()).unwrap();
     assert_eq!(report["backend"], "Vulkan");
-    assert_eq!(report["secondary"], "stock");
+    assert_eq!(report["secondary"], mode);
+    assert!(report["failure"].is_null());
     assert_eq!(report["skipped_ticks"], 0);
     assert!(report.get("dropped_frames").is_none());
     assert!(report["expected_inventory"].is_null());
@@ -125,7 +140,11 @@ fn hidden_stock_matches_each_solo_tick() {
     assert!(report.get("avatar_path").is_none());
     let inventory = &report["inventory"];
     assert_eq!(inventory["paths"], serde_json::json!([[19, 20], [21, 22]]));
-    assert_eq!(inventory["stock_roots"], 2);
+    assert_eq!(
+        inventory["stock_roots"],
+        if mode == "stock" { 2 } else { 0 }
+    );
+    assert_eq!(inventory["owned_roots"], if mode == "xpbd" { 2 } else { 0 });
     assert_eq!(inventory["colliders"], 0);
     assert!(
         inventory["diagnostics"]
@@ -143,6 +162,10 @@ fn hidden_stock_matches_each_solo_tick() {
         atlas.step(&[intent(tick)]).unwrap();
         if tick >= 120 {
             let sample = &samples[(tick - 120) as usize];
+            if mode == "xpbd" {
+                assert_eq!(sample["solver"]["invalid"], false);
+                assert!(sample["solver"]["max_length_error_mm"].as_f64().unwrap() <= 0.5);
+            }
             assert_eq!(sample["tick"], tick + 1);
             assert_eq!(
                 sample["replay_digest"],
@@ -153,6 +176,28 @@ fn hidden_stock_matches_each_solo_tick() {
         }
     }
     assert_eq!(report["atlas_digest"], atlas.digest().unwrap());
+}
+
+#[test]
+#[ignore = "requires Vulkan and a desktop session"]
+fn failed_readback_flushes_partial_motion_report() {
+    let out = fresh_dir();
+    let mut child = client().arg("--motion-qa").arg(&out).spawn().unwrap();
+    let report = out.join("motion_report.json");
+    // Once QA reserves the empty directory, block the first PNG write.
+    while !report.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "missing startup report"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    fs::create_dir(out.join("motion-0.png")).unwrap();
+    assert!(!child.wait().unwrap().success());
+    let data: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(data["failure"], "Motion readback failed");
+    assert!(!data["samples"].as_array().unwrap().is_empty());
+    assert_eq!(data["inventory"]["chains"], 2);
 }
 
 #[test]

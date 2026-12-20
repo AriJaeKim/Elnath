@@ -1,4 +1,4 @@
-//! Whole-instance ownership. Only the opt-in player's animation rotations are written.
+//! Whole-instance ownership. Restore the player's animation channels before each clip sample.
 use super::{
     bind::Inventory,
     clock::{self, Clock},
@@ -47,12 +47,13 @@ pub(crate) struct Owned {
     pub stats: Stats,
 }
 
-// Parents precede children. The graph includes all skipped transforms, but
-// only a pair head has rotation state and receives a write.
+// Parents precede children. Skipped transforms are read-only. Only a joint
+// at the end of a span can need compensation for inherited stretch.
 struct Node {
     entity: Entity,
     parent: Option<usize>,
     pair: Option<Pair>,
+    saved_translation: Option<Vec3>,
 }
 
 struct Chain {
@@ -84,7 +85,7 @@ struct History {
 }
 
 pub(super) fn register(app: &mut App) {
-    app.add_systems(PreUpdate, restore_rotations)
+    app.add_systems(PreUpdate, restore_animation)
         .add_systems(
             PostUpdate,
             takeover
@@ -144,6 +145,7 @@ impl Layout {
                 entity,
                 parent,
                 pair: None,
+                saved_translation: None,
             });
             parent = Some(index);
         }
@@ -283,11 +285,9 @@ fn give_back(mut world: DeferredWorld, context: HookContext) {
         // Explicit removal must not trigger takeover again on the next frame.
         inventory.bypass_change_detection().release();
     }
-    for node in rig.nodes {
-        if let Some(rotation) = node.pair.and_then(|p| p.saved)
-            && let Some(mut t) = world.get_mut::<Transform>(node.entity)
-        {
-            t.rotation = rotation;
+    for mut node in rig.nodes {
+        if let Some(t) = world.get_mut::<Transform>(node.entity) {
+            node.restore(t);
         }
     }
     let mut commands = world.commands();
@@ -301,13 +301,22 @@ fn give_back(mut world: DeferredWorld, context: HookContext) {
     }
 }
 
-fn restore_rotations(mut rigs: Query<&mut Owned>, mut bones: Query<&mut Transform>) {
+impl Node {
+    fn restore(&mut self, mut t: Mut<Transform>) {
+        if let Some(rotation) = self.pair.as_mut().and_then(|p| p.saved.take()) {
+            t.rotation = rotation;
+        }
+        if let Some(translation) = self.saved_translation.take() {
+            t.translation = translation;
+        }
+    }
+}
+
+fn restore_animation(mut rigs: Query<&mut Owned>, mut bones: Query<&mut Transform>) {
     for mut rig in &mut rigs {
         for node in &mut rig.nodes {
-            if let Some(rotation) = node.pair.as_mut().and_then(|p| p.saved.take())
-                && let Ok(mut t) = bones.get_mut(node.entity)
-            {
-                t.rotation = rotation;
+            if let Ok(t) = bones.get_mut(node.entity) {
+                node.restore(t);
             }
         }
     }
@@ -507,9 +516,13 @@ impl Owned {
             }
         }
         let output = self.evaluate(&source, bones, Some(batch.display), false)?;
-        // Commit only after every pair has a finite result. Leave translations,
-        // scales, skipped nodes and terminal joints to their existing owners.
-        for (node, local) in self.nodes.iter_mut().zip(output) {
+        // Commit only after every pair has a finite result.
+        for ((node, local), input) in self.nodes.iter_mut().zip(output).zip(&source) {
+            if local.translation != input.translation {
+                let mut bone = bones.get_mut(node.entity).ok()?.0;
+                node.saved_translation = Some(bone.translation);
+                bone.translation = local.translation;
+            }
             if let Some(pair) = &mut node.pair {
                 let mut bone = bones.get_mut(node.entity).ok()?.0;
                 pair.saved = Some(bone.rotation);
@@ -535,21 +548,28 @@ impl Owned {
         for chain in &mut self.chains {
             chain.sample(&globals, &mut self.stats, display.is_some());
         }
+        // Measure the fitted spans before rotating any ancestor. Under
+        // nonuniform scale a solved parent can stretch the next rest vector.
+        for (i, node) in self.nodes.iter_mut().enumerate() {
+            if let Some(pair) = &mut node.pair {
+                let end = globals[*pair.path.last()?].translation();
+                pair.length_m = end.distance(globals[i].translation());
+                if !pair.length_m.is_finite() || pair.length_m < 1e-7 {
+                    return None;
+                }
+            }
+        }
         let mut output = source.to_vec();
         for (i, node) in self.nodes.iter_mut().enumerate() {
             let parent = node.parent.map(|p| globals[p]).unwrap_or_default();
-            let base = parent.mul_transform(source[i]);
+            let base = parent.mul_transform(output[i]);
             if let Some(pair) = &mut node.pair {
                 let end = pair
                     .path
                     .iter()
                     .fold(base, |t, &j| t.mul_transform(source[j]));
                 let head = base.translation();
-                let rest = end.translation() - head;
-                pair.length_m = rest.length();
-                if !pair.length_m.is_finite() || pair.length_m < 1e-7 {
-                    return None;
-                }
+                let rest = (end.translation() - head).try_normalize()? * pair.length_m;
                 let chain = &self.chains[pair.chain];
                 let props = bones.get(node.entity).ok()?.2?;
                 let (scale, approx) = contact::scale(base);
@@ -564,10 +584,10 @@ impl Owned {
                 let delta = if let Some(t) = display {
                     // Reproject interpolated poses without modifying fixed-step history.
                     let rotation = pair.previous.slerp(pair.current, t);
-                    let mut point = head
-                        + parent
-                            .affine()
-                            .transform_vector3(rotation * inverse.transform_vector3(rest));
+                    let aimed = parent
+                        .affine()
+                        .transform_vector3(rotation * inverse.transform_vector3(rest));
+                    let mut point = head + aimed.try_normalize()? * pair.length_m;
                     let mut changed = false;
                     for _ in 0..PASSES {
                         let mut contact = false;
@@ -610,6 +630,26 @@ impl Owned {
                 output[i].rotation = (delta * source[i].rotation).normalize();
                 if !clock::valid(&output[i]) {
                     return None;
+                }
+                // A local rotation under a nonuniform parent sweeps an ellipsoid.
+                // Keep the solved direction and move only the endpoint back onto
+                // the fitted world sphere, before evaluating any downstream pair.
+                if contact::scale(parent).1 {
+                    let (&tail, skipped) = pair.path.split_last()?;
+                    let tail_parent = skipped
+                        .iter()
+                        .fold(parent.mul_transform(output[i]), |t, &j| {
+                            t.mul_transform(output[j])
+                        });
+                    let span = tail_parent.transform_point(output[tail].translation) - head;
+                    let correction = span.try_normalize()? * pair.length_m - span;
+                    if correction.length_squared() > 1e-12 {
+                        output[tail].translation +=
+                            tail_parent.affine().inverse().transform_vector3(correction);
+                        if !clock::valid(&output[tail]) {
+                            return None;
+                        }
+                    }
                 }
             }
             globals[i] = parent.mul_transform(output[i]);
@@ -839,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn parent_first_uses_skipped_bone_and_only_writes_pair_rotations() {
+    fn uniform_scale_uses_skipped_bone_and_only_writes_pair_rotations() {
         let (mut app, owner, [head, skip, middle, tail]) = rig();
         step(&mut app);
         step(&mut app);
@@ -863,6 +903,34 @@ mod tests {
         assert_eq!(tf(middle).translation, Vec3::Y * 0.6);
         let displayed = tf(head) * tf(skip) * tf(middle) * tf(tail);
         assert!((displayed.translation - end).length() < 1e-5);
+    }
+
+    #[test]
+    fn inherited_stretch_keeps_both_spans_and_restores_the_animated_offsets() {
+        let (mut app, owner, [head, skip, middle, tail]) = rig();
+        let parent = GlobalTransform::from_scale(Vec3::new(1.1, 1., 0.9));
+        *app.world_mut().get_mut::<GlobalTransform>(owner).unwrap() = parent;
+        for _ in 0..8 {
+            step(&mut app);
+            let tf = |e| *app.world().get::<Transform>(e).unwrap();
+            let a = parent.mul_transform(tf(head));
+            let b = a.mul_transform(tf(skip)).mul_transform(tf(middle));
+            let c = b.mul_transform(tf(tail));
+            assert!((a.translation().distance(b.translation()) - 1.).abs() < 1e-5);
+            assert!((b.translation().distance(c.translation()) - 1.).abs() < 1e-5);
+            assert_eq!(tf(skip).translation, Vec3::Y * 0.4);
+        }
+        let world = app.world_mut();
+        assert_ne!(
+            world.get::<Transform>(middle).unwrap().translation,
+            Vec3::Y * 0.6
+        );
+        world.entity_mut(owner).remove::<Owned>();
+        assert_eq!(
+            world.get::<Transform>(middle).unwrap().translation,
+            Vec3::Y * 0.6
+        );
+        assert_eq!(world.get::<Transform>(tail).unwrap().translation, Vec3::Y);
     }
 
     #[test]
