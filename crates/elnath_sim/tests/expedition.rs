@@ -269,6 +269,37 @@ fn terminal(save: &std::path::Path, script: &str) -> String {
 }
 
 #[test]
+fn terminal_and_journal_resume_each_others_commits() {
+    let save = std::env::temp_dir().join(format!("elnath-handoff-{}.save", std::process::id()));
+    assert!(!save.exists());
+    let first = terminal(&save, "join ridge pickup quit");
+    let mut journal = Journal::open(&save).unwrap();
+    assert!(first.trim_end().ends_with(journal.digest()));
+    journal.play(A, Home).unwrap().unwrap();
+    let repaired = journal.play(A, Deliver).unwrap().unwrap();
+    drop(journal);
+
+    let last = terminal(&save, "cross inspect check cross file quit");
+    assert!(last.contains("Inspection filed"));
+    let journal = Journal::open(&save).unwrap();
+    assert!(last.trim_end().ends_with(journal.digest()));
+    assert_eq!(
+        journal.game().retry(Command {
+            actor: A,
+            id: 5,
+            action: Deliver
+        }),
+        Some(Ok(repaired))
+    );
+    assert_eq!(
+        journal.game().valley().player(A).inspection,
+        Inspection::Filed
+    );
+    drop(journal);
+    fs::remove_file(save).unwrap();
+}
+
+#[test]
 fn terminal_ridge_round_trip() {
     let save = path("ridge");
     let output = terminal(

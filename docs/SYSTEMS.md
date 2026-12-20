@@ -351,6 +351,13 @@ The Argus visual pass reuses Bevy screenshot readback, `image` and the workspace
 - MPL-2.0 stays excluded. Cargo metadata includes the optional chain from `lightyear 0.31.0` through `lightyear_inputs_leafwing 0.31.0` and `leafwing-input-manager 0.22.0` to `dyn-eq 0.1.4`. The audit reports the last package as inactive only for this exact crates.io chain with no other parents and Lightyear's `leafwing` feature off. See the [Lightyear trial](#lightyear-trial-result). A changed chain needs review.
 - `ASSET_LICENSES` permits only MIT, Apache-2.0 and CC0-1.0. The path keys in [the manifest](../assets/PROVENANCE.json) must match every tracked file under `assets/` except the manifest, plus tracked media/font/mesh files elsewhere. Non-ignored untracked files under `assets/` fail the audit; gitignored private overrides stay outside the audit. Hashes cover working files, normalizing CRLF to LF for Markdown and Fluent (case-insensitive suffix). Duplicate keys, unknown fields, missing/uncontained generators and hash drift fail.
 
+## M0 replay verification
+
+- `crates/elnath_sim/tests/race.rs` uses a standard-library breadth-first queue for `two_actor_commit_crash_and_retry`. Each actor issues one operation. The state records client phases, ordered commits, outcomes and a digest including the reconstructed potter routine. A crash loses all pending replies. Replaying commands through `Game::submit` reconstructs the receipt cache before `Game::retry` and resubmission. Five fixtures × 25 states cover both orders and repeated crash cycles. `shortest_counterexample_for_mutating_retry` fixes the action order and failure text.
+- `Cache` and `Craft` use per-actor supplies. Only the crate is exclusive. The explorer models an atomic commit and tests neither torn writes nor database transactions. The terminal assigns sequential IDs in `Journal::play`. `terminal_and_journal_resume_each_others_commits` in `tests/expedition.rs` checks actual file replay.
+- `crates/elnath_net/tests/seeded_replay.rs` uses a fixed-width seeded generator and the shared hamlet source. `seeded_journals_match_full_and_checkpoint_replays` feeds `Frames` to `replay` from fresh and restored Atlas instances. Seeds 0, 42, 1337 and 9999 cover 16 restores. `one_seat_solo_server_solo_preserves_digest` in `tests/persistence.rs` checks `load_atlas` and `enable_saves` with generated terrain. Desktop rendering and terminal-to-Atlas conversion are outside these checks.
+- The Stateright and Proptest entries in `OSS_LANDSCAPE.md` guide the test cases. These bounded tests need no new crate or second simulation.
+
 ## Gates
 
 `.github/workflows/ci.yml` runs on every push and pull request:
