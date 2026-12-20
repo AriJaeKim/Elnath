@@ -280,7 +280,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     }
     net.pump(SETTLE);
 
-    // A v4 netcode token must never take a seat in a v5 zone, and a v5
+    // Neither v4 nor v5 can take a seat in a v6 zone, and a v6
     // connection without a seat token is refused once it connects.
     net.server
         .world_mut()
@@ -292,20 +292,17 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         private_key: KEY,
         protocol_id,
     };
-    let mut legacy = manual(client());
-    join_local(
-        &mut legacy,
-        &mut net.server,
-        manual_token(0x454C_4E41_5448_0004),
-    )
-    .unwrap();
-    for _ in 0..60 {
-        legacy.update();
-        net.pump(1);
+    for version in [0x454C_4E41_5448_0004, 0x454C_4E41_5448_0005] {
+        let mut legacy = manual(client());
+        join_local(&mut legacy, &mut net.server, manual_token(version)).unwrap();
+        for _ in 0..60 {
+            legacy.update();
+            net.pump(1);
+        }
+        assert_eq!(net.zone().slot(PeerId::Netcode(3)), None);
+        assert!(ZoneView::read(&mut legacy).owner.is_none());
+        assert_eq!(net.zone().refused(), 0);
     }
-    assert_eq!(net.zone().slot(PeerId::Netcode(3)), None);
-    assert!(ZoneView::read(&mut legacy).owner.is_none());
-    assert_eq!(net.zone().refused(), 0);
     let mut unsigned = manual(client());
     join_local(&mut unsigned, &mut net.server, manual_token(PROTOCOL_ID)).unwrap();
     for _ in 0..60 {

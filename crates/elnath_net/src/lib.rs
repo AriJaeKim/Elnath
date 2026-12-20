@@ -31,9 +31,9 @@ pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
-/// Netcode rejects peers built against another wire format. Version 5 requires
-/// a `SeatToken` in the connect token's user data.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0005;
+/// Version 6 adds expedition intents, the public bridge and private packs.
+/// The seat token layout is unchanged, but tokens bind to this protocol.
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0006;
 
 // Submission numbers wrap. Half the range is ambiguous and never newer.
 fn newer(seq: u32, previous: u32) -> bool {

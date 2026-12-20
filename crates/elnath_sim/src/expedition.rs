@@ -49,7 +49,10 @@ pub(crate) struct Log {
     digest: String,
 }
 
+const COMMANDS_PER_SEAT: u64 = MAX_COMMANDS / 2;
+
 pub(crate) struct Expedition {
+    turns: [u64; 2],
     game: Game,
     log: Log,
 }
@@ -60,6 +63,7 @@ impl Expedition {
         let digest = digest(game.map()).map_err(|_| "Invalid valley map")?;
         Ok(Self {
             game,
+            turns: [0; 2],
             log: Log {
                 commands: Vec::new(),
                 digest,
@@ -104,7 +108,15 @@ impl Expedition {
         if self.revision() as u64 >= MAX_COMMANDS {
             return Err("Expedition journal full");
         }
+        if self.turns[command.actor as usize] >= COMMANDS_PER_SEAT {
+            return Err("Expedition journal full for this seat");
+        }
+        self.record(command)
+    }
+
+    fn record(&mut self, command: Command) -> Outcome {
         let reply = self.game.submit(command);
+        self.turns[command.actor as usize] += 1;
         self.log.digest = self
             .game
             .turn_digest(&self.log.digest, command, reply)
@@ -123,7 +135,9 @@ impl Expedition {
             }
             // Rejections are durable too. A retry after restart cannot turn a
             // lost race into a successful claim.
-            let _ = self.submit(command);
+            // Pre-limit logs may already exceed one seat's allowance. Replay
+            // them exactly, then enforce both limits on new operations.
+            let _ = self.record(command);
         }
         if self.log.digest != log.digest {
             return Err("Expedition replay mismatch");
@@ -184,6 +198,45 @@ mod tests {
         for slot in 0..2 {
             assert_eq!(valley.potter_routine.people[&slot].favours, 1);
         }
+    }
+
+    #[test]
+    fn one_seat_cannot_spend_its_partners_turns_even_after_restart() {
+        let mut road = Expedition::new().unwrap();
+        let join = Command {
+            actor: A,
+            id: 0,
+            action: Join,
+        };
+        road.submit(join).unwrap();
+        for id in 1..COMMANDS_PER_SEAT {
+            assert!(road.submit(Command { id, ..join }).is_err());
+        }
+        assert_eq!(road.revision() as u64, COMMANDS_PER_SEAT);
+        let mut restored = Expedition::new().unwrap();
+        restored.restore(road.snapshot().unwrap(), 2).unwrap();
+        // Cached results are readable even at the limit.
+        assert_eq!(restored.submit(join), Ok(Effect::Progress));
+        let next = Command {
+            id: COMMANDS_PER_SEAT,
+            action: Cache,
+            ..join
+        };
+        assert_eq!(
+            restored.submit(next),
+            Err("Expedition journal full for this seat")
+        );
+        assert_eq!(restored.revision() as u64, COMMANDS_PER_SEAT);
+        restored.submit(Command { actor: B, ..join }).unwrap();
+        assert_eq!(restored.revision() as u64, COMMANDS_PER_SEAT + 1);
+
+        // Older saves did not split the limit. Keep those turns and replies.
+        road.record(next).unwrap();
+        let mut legacy = Expedition::new().unwrap();
+        legacy.restore(road.snapshot().unwrap(), 2).unwrap();
+        assert!(legacy.pack(A).ingredients);
+        assert_eq!(legacy.submit(next), Ok(Effect::Progress));
+        legacy.submit(Command { actor: B, ..join }).unwrap();
     }
 
     #[test]

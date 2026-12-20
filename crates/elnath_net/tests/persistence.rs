@@ -33,6 +33,13 @@ fn server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files() {
         resumed.save().unwrap(),
         app.world().resource::<ZoneServer>().atlas().save().unwrap()
     );
+    // A failed turn requests an error exit before Last. It must not
+    // overwrite the last good checkpoint, even when the path is writable.
+    app.world_mut().write_message(AppExit::error());
+    app.update();
+    assert!(app.world().resource::<ZoneServer>().atlas().tick() > resumed.tick());
+    assert_eq!(fs::read(&path).unwrap(), resumed.save().unwrap());
+
     fs::write(&path, b"damaged").unwrap();
     assert!(load_atlas(Some(&path), 42, 1).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"damaged");

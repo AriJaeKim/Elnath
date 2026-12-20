@@ -33,10 +33,17 @@ fn write(path: &Path, atlas: &Atlas) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let mut file = fs::File::create_new(&tmp)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
+    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
     drop(file);
-    fs::rename(tmp, path)
+    let result = written.and_then(|()| fs::rename(&tmp, path));
+    // Only clean up after our own create_new succeeded. A collision
+    // belongs to another attempt and must survive untouched.
+    if result.is_err()
+        && let Err(error) = fs::remove_file(&tmp)
+    {
+        eprintln!("Could not remove failed checkpoint {tmp:?}: {error}");
+    }
+    result
 }
 
 #[derive(Resource)]
@@ -58,6 +65,11 @@ pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
     app.add_systems(
         Last,
         move |authority: Res<T>, mut exits: ResMut<Messages<AppExit>>| {
+            // A failed turn checkpoint already requested an error exit.
+            // Never retry that unacknowledged state in the exit schedule.
+            if exits.get_cursor().read(&exits).any(AppExit::is_error) {
+                return;
+            }
             let atlas: &Atlas = (*authority).as_ref();
             if exits.is_empty()
                 && last.is_some_and(|tick| atlas.tick().saturating_sub(tick) < CHECKPOINT_TICKS)
@@ -71,4 +83,33 @@ pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
             last = Some(atlas.tick());
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_replace_cleans_only_the_temp_file_it_created() {
+        let path = std::env::temp_dir().join(format!("elnath-replace-{}", std::process::id()));
+        let atlas = load_atlas(None, 8, 1).unwrap();
+        // A directory at the destination makes the final rename fail.
+        fs::create_dir(&path).unwrap();
+        assert!(write(&path, &atlas).is_err());
+        fs::remove_dir(&path).unwrap();
+        write(&path, &atlas).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), atlas.save().unwrap());
+        fs::remove_file(&path).unwrap();
+
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let mut existing = fs::File::create_new(&tmp).unwrap();
+        existing.write_all(b"occupied").unwrap();
+        drop(existing);
+        assert_eq!(
+            write(&path, &atlas).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&tmp).unwrap(), b"occupied");
+        fs::remove_file(tmp).unwrap();
+    }
 }

@@ -2,7 +2,7 @@
 //! late observer and process restart. Only the clients submit gameplay.
 mod common;
 
-use common::{SEATS, Udp};
+use common::{KEY, SEATS, Udp, addr, manual};
 use elnath_net::*;
 use elnath_sim::{
     Actor::*,
@@ -10,6 +10,7 @@ use elnath_sim::{
     Intent::{self, *},
     RegionIntent, Repair,
 };
+use lightyear::netcode::ConnectToken;
 
 const SEED: u64 = 8;
 const PLAYERS: usize = 3;
@@ -92,7 +93,7 @@ impl Udp {
 #[test]
 fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
     assert_eq!(SEAT_TOKEN_BYTES, 66);
-    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_0005);
+    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_0006);
     let path = std::env::temp_dir().join(format!(
         "elnath-bridge-{}-{}.save",
         std::process::id(),
@@ -101,6 +102,25 @@ fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
     assert!(!path.exists());
     let fresh = || load_atlas(None, SEED, PLAYERS).unwrap();
     let mut u = Udp::start(fresh(), Some(path.clone()));
+    // The inner seat token is valid for this zone. Only the outer netcode
+    // version differs, so the handshake must stop before seat admission.
+    let seat = SeatToken::issue(&SEATS, Some(0), 40, unix_now(), 3600).unwrap();
+    let legacy = ConnectToken::build(addr(u.port), 0x454C_4E41_5448_0005, seat.client_id, KEY)
+        .user_data(seat.user_data())
+        .generate()
+        .unwrap();
+    let mut old = manual(client());
+    join_udp(&mut old, Authentication::Token(legacy)).unwrap();
+    let start = u.zone().atlas().tick();
+    u.until("protocol 5 handshake window", |u| {
+        old.update();
+        u.zone().atlas().tick() >= start + 60
+    });
+    assert_eq!(u.zone().slot(PeerId::Netcode(seat.client_id)), None);
+    assert_eq!(u.zone().refused(), 0);
+    let view = ZoneView::read(&mut old);
+    assert!(view.owner.is_none() && view.stamp.is_none() && view.poses.is_empty());
+    drop(old);
     let a = u.connect(0);
     let b = u.connect(1);
     u.converge(&[(a, 0), (b, 1)]);

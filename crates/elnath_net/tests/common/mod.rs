@@ -122,7 +122,7 @@ fn free_port() -> u16 {
 
 pub struct Udp {
     pub server: App,
-    port: u16,
+    pub port: u16,
     pub clients: Vec<App>,
 }
 
