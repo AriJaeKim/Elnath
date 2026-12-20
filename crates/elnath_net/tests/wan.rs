@@ -57,7 +57,7 @@ impl<T: Clone> Pipe<T> {
 
     fn check(&self) {
         assert!(self.frame > 1_200 && self.seen > 200);
-        assert!((6..=14).contains(&(100 * self.dropped / self.seen)));
+        assert!((6 * self.seen..=14 * self.seen).contains(&(100 * self.dropped)));
         assert!(self.duplicated > 10 && self.reordered > 10);
     }
 }
@@ -185,7 +185,8 @@ fn sustained_wan_revoke_reissue_and_replay() {
     let before = net.zone().atlas().save().unwrap();
     let position = net.zone().atlas().whereabouts(0).unwrap();
     let revoked_at = net.zone().atlas().tick();
-    let frames = net.zone().frames().len();
+    let runs = net.zone().frames().len();
+    let gather_ticks = net.zone().frames().last().unwrap().0;
     assert_eq!(net.zone().frames().last().unwrap().1[0], Gather);
     assert!(ZoneServer::revoke_through(net.server.world_mut(), 1, 100));
     assert!(!ZoneServer::revoke_through(net.server.world_mut(), 1, 99));
@@ -198,8 +199,10 @@ fn sustained_wan_revoke_reissue_and_replay() {
     assert!(net.view(0).stamp.is_none_or(|s| s.tick <= revoked_at));
     assert!(net.view(1).stamp.unwrap().tick > revoked_at);
     net.pump(150);
+    // A leaked tick can extend the final Gather run without adding a run.
+    assert_eq!(net.zone().frames()[runs - 1].0, gather_ticks);
     assert!(
-        net.zone().frames()[frames..]
+        net.zone().frames()[runs..]
             .iter()
             .all(|(_, inputs)| inputs[0] == Move([0; 3]))
     );

@@ -44,6 +44,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
         match flag.as_str() {
             "--revoke" => {
                 let (id, through) = value.split_once(':')?;
+                if ![id, through]
+                    .into_iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    return None;
+                }
                 revocations.push((id.parse().ok()?, through.parse().ok()?));
             }
             "--save" if save.is_none() => save = Some(path(value)?),
@@ -240,6 +246,11 @@ mod tests {
             "--revoke",
             "--revoke 1",
             "--revoke :1",
+            "--revoke 1:",
+            "--revoke +1:2",
+            "--revoke 1:+2",
+            "--revoke +1:+2",
+            "--revoke 1:２",
             "--revoke 1:-1",
             "--revoke 1:2:3",
             "--revoke 1:18446744073709551616",

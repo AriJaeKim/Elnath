@@ -105,7 +105,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Predict only local movement in `--connect`, reconcile from ordered server checkpoints and interpolate other players and residents. Loopback checks cover delay, a dropped datagram and two players.
   - [x] Report rolling step and publish p50, p95 and maximum in microseconds, link bytes per second and connected seats through `ZoneServer::metrics` and the server log.
   - [x] Issue BLAKE3-keyed seat tokens bound to seat, client id, issue and expiry time and protocol. `elnath_server --issue` prints them and `elnath_client --connect --token` presents them. The zone seats only verified tokens and recovers each player's saved seat after a `--save` restart, whatever the join order. Tests refuse edited, expired, future, other-key, other-client, missing, occupied and full-zone claims without changing the atlas.
-  - [x] Revoke open and bound tokens through an inclusive per-client issue second with `elnath_server --revoke` or `ZoneServer::revoke_through`. Eviction stops the hold and preserves the saved actor. Repeat startup flags after restart.
+  - [x] **Live & Wired** — `elnath_server --revoke` applies inclusive per-client issue cutoffs to open and bound tokens at startup. Repeat flags after restart.
+  - [x] **Library API (tests only)** — During a live session, `ZoneServer::revoke_through` stops the hold, silences the link and preserves the saved actor.
+  - [ ] Add an operator control for revocation during a live session.
   - [x] Exercise two clients under sustained seeded loss, jitter, duplication and reordering in both directions. `tests/wan.rs` checks border travel, crafting, one commission receipt, revoked reconnect, reissue, metrics, client convergence and Atlas replay.
   - Open work includes a login service with a private netcode key, durable revocation policy, bridge state, real WAN and load measurements, and human motion review at high refresh rates.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**

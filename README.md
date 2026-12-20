@@ -128,9 +128,13 @@ cargo run --locked -p elnath_net --bin elnath_server -- --seat-key-file ../seat.
 cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000 --token <hex>
 ```
 
-To revoke all open and seat-bound tokens for client 1001 issued through Unix second 1800000000 inclusive, add `--revoke 1001:1800000000` to the **serving** command. Repeat for other clients. The largest cutoff per client wins. Reapply the flags on every restart. The atlas save contains no revocation policy. Issue a replacement in a strictly later second for the same client and seat.
+To revoke all open and seat-bound tokens for client 1001 issued through Unix second 1800000000 inclusive, add `--revoke 1001:1800000000` to the **serving** command. Use ASCII digits for both fields. Repeat for other clients. The largest cutoff per client wins. Reapply the flags on every restart. The atlas save contains no revocation policy.
 
-A running host can call `ZoneServer::revoke_through(app.world_mut(), 1001, 1800000000)`. This releases the active seat immediately if its token is covered and preserves the actor and pack. Allow the old link to time out before reconnecting with the same id (three seconds with the supplied client). Netcode still uses a public development key. Keep the server on loopback.
+Use the token's issue second as the cutoff if known. Otherwise use the zone's current Unix time plus 60 seconds to cover the allowed issuer clock lead. Wait until after the cutoff second to issue a replacement for the same client and seat.
+
+The server CLI applies revocations only at startup. An embedded host can call `ZoneServer::revoke_through(app.world_mut(), 1001, 1800000000)` during a session to release a covered seat immediately and preserve the actor and pack. Only tests currently exercise live eviction.
+
+Reusing the same client ID requires the old link to time out. The roughly three-second timeout applies only to connect tokens built by `credentials`. With the public loopback key, a hostile link can disable its timeout and hold the ID until restart even while silenced. To recover sooner, issue a seat-bound token for the vacated seat under a new client ID. Keep the server on loopback until a login service issues connect tokens with a private netcode key.
 
 For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
 
