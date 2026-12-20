@@ -306,7 +306,8 @@ def parse_source(crate: str, target: str, rel: str, text: str) -> SourceFile:
                 line=line,
                 vis=(m.group(1) or "").strip(),
                 is_test="#[test]" in attrs_above(lines, line),
-                test_scope=target == "test"
+                # Unit tests in src/.../tests/ inherit cfg(test) from the parent module.
+                test_scope=target == "test" or "/tests/" in rel.partition("/src/")[2]
                 or any(a < name_at < b for a, b in test_spans),
                 signature=" ".join(clean[m.start() : k].split()),
                 body=body,
@@ -783,12 +784,13 @@ def render(ws: Workspace) -> str:
     # 5. Tests
     out += ["## 5. Tests", ""]
     tests = [fn for fn in ws.fns if fn.is_test]
-    summary: dict[tuple[str, str], int] = {}
+    summary: dict[tuple[str, str, str], int] = {}
     for fn in tests:
-        summary[(fn.crate, fn.file)] = summary.get((fn.crate, fn.file), 0) + 1
+        key = fn.crate, fn.file, fn.target
+        summary[key] = summary.get(key, 0) + 1
     rows = [
-        [f"`{crate}`", f"`{path}`", "integration" if "/tests/" in path else "unit", str(count), f"`cargo test --locked -p {crate}`"]
-        for (crate, path), count in sorted(summary.items())
+        [f"`{crate}`", f"`{path}`", "integration" if target == "test" else "unit", str(count), f"`cargo test --locked -p {crate}`"]
+        for (crate, path, target), count in sorted(summary.items())
     ]
     out += table(["Crate", "File", "Kind", "Tests", "Run"], rows)
     out += [f"Total test functions: {len(tests)}.", ""]
