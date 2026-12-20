@@ -207,10 +207,6 @@ fn main() -> AppExit {
     let mut settings = WgpuSettings::default();
     if qa_suite || motion_qa {
         settings.backends = Some(Backends::VULKAN);
-        if output.as_ref().unwrap().join("qa_report.json").exists() {
-            eprintln!("QA report already exists. Choose a fresh output directory.");
-            return AppExit::error();
-        }
         let wardrobe = app.world().resource::<avatar::Wardrobe>();
         let Some(path) = wardrobe
             .player_path()
@@ -260,6 +256,15 @@ fn main() -> AppExit {
         }
     } else {
         app.add_systems(Startup, hud::spawn);
+    }
+    if let Some(dir) = &output {
+        let world = app.world();
+        let portrait =
+            connect.is_none() && world.resource::<avatar::Wardrobe>().uses_bundled_player();
+        if let Err(err) = smoke::check_output(dir, world.get_resource::<qa::Suite>(), portrait) {
+            eprintln!("Cannot start capture: {err}. Choose a fresh output directory.");
+            return AppExit::error();
+        }
     }
     app.add_plugins((
         DefaultPlugins

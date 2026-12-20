@@ -100,12 +100,24 @@ impl Suite {
         VIEWS[self.shots.len() % VIEWS.len()]
     }
 
+    pub fn planned_pngs(&self) -> Vec<String> {
+        if self.sweep.is_some() {
+            return crate::holdout::planned_pngs();
+        }
+        LIGHTS
+            .into_iter()
+            .flat_map(|(time, weather, _)| {
+                VIEWS.map(|(view, _, _)| scene_filename(time, weather, view))
+            })
+            .collect()
+    }
+
     pub fn filename(&self) -> String {
         if let Some(sweep) = &self.sweep {
             return sweep.filename();
         }
         let (time, weather) = self.lighting();
-        format!("elnath-qa-{time:?}-{weather:?}-{}.png", self.view().0)
+        scene_filename(time, weather, self.view().0)
     }
 
     pub fn record(&mut self, metrics: Metrics) -> bool {
@@ -135,6 +147,10 @@ impl Suite {
             shots: &self.shots,
         })?)
     }
+}
+
+fn scene_filename(time: TimeOfDay, weather: Weather, view: &str) -> String {
+    format!("elnath-qa-{time:?}-{weather:?}-{view}.png")
 }
 
 // Blink timers are staggered by entity ID. A frozen tick can otherwise hide

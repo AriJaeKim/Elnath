@@ -11,6 +11,8 @@ use bevy::{
 };
 use bevy_vrm1::prelude::{EffectiveExpressionWeights, Initialized, LookAt, SpringRoot, VrmHandle};
 use std::{
+    fs::File,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -20,6 +22,42 @@ use std::{
 };
 
 pub struct Smoke(pub PathBuf, pub bool);
+
+const SCENE: &str = "elnath.png";
+const PORTRAIT: &str = "portrait.png";
+const REPORT: &str = "qa_report.json";
+
+// Check the entire plan before initializing the renderer. Exclusive creation
+// below also protects against another writer arriving after this check.
+pub fn check_output(dir: &Path, suite: Option<&Suite>, portrait: bool) -> io::Result<()> {
+    let names = match suite {
+        Some(suite) => {
+            let mut names = suite.planned_pngs();
+            names.push(REPORT.into());
+            names
+        }
+        None if portrait => vec![SCENE.into(), PORTRAIT.into()],
+        None => vec![SCENE.into()],
+    };
+    for name in names {
+        let path = dir.join(name);
+        match path.symlink_metadata() {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{} already exists", path.display()),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_report(path: &Path, json: &[u8]) -> io::Result<()> {
+    File::create_new(path)?.write_all(json)
+}
 
 impl Plugin for Smoke {
     fn build(&self, app: &mut App) {
@@ -502,35 +540,37 @@ fn save(
     }
     let path = capture.dir.join(match &suite {
         Some(s) => s.filename(),
-        None if capture.portrait => "portrait.png".into(),
-        None => "elnath.png".into(),
+        None if capture.portrait => PORTRAIT.into(),
+        None => SCENE.into(),
     });
     let is_suite = suite.is_some();
+    let mut destination = path.as_path();
+    let report_path = capture.dir.join(REPORT);
     let result = write_png(event.image.clone(), &path).and_then(|frame| {
-        println!("Verified {}", path.display());
         if let Some(sweep) = suite.as_mut().and_then(|s| s.sweep.as_mut()) {
+            println!("Captured {}", path.display());
             if !sweep.record(frame) {
                 capture.frames = 0;
                 return Ok(false);
             }
+            destination = &report_path;
             let report = sweep.report(journal.as_ref().unwrap().sim())?;
-            std::fs::write(
-                capture.dir.join("qa_report.json"),
-                serde_json::to_vec_pretty(&report)?,
-            )?;
+            write_report(&report_path, &serde_json::to_vec_pretty(&report)?)?;
             if !report.passed() {
-                return Err("visual checks failed; see qa_report.json".into());
+                return Err(report.failure_summary().into());
             }
             return Ok(true);
         }
         let metrics = measure(&frame).ok_or("blank or low-contrast scene")?;
+        println!("Verified {}", path.display());
         if let Some(mut suite) = suite {
             if !suite.record(metrics) {
                 capture.frames = 0;
                 return Ok(false);
             }
+            destination = &report_path;
             let json = suite.json(journal.as_ref().unwrap().sim())?;
-            std::fs::write(capture.dir.join("qa_report.json"), json)?;
+            write_report(&report_path, &json)?;
         }
         Ok(true)
     });
@@ -550,16 +590,21 @@ fn save(
             exit.write(AppExit::Success)
         }
         Err(err) => {
-            eprintln!("Capture failed at {}: {err}", path.display());
+            eprintln!("Capture failed at {}: {err}", destination.display());
             exit.write(AppExit::error())
         }
     };
 }
 
-pub(crate) fn write_png(image: Image, path: &Path) -> Result<image::RgbImage, Box<dyn std::error::Error>> {
+pub(crate) fn write_png(
+    image: Image,
+    path: &Path,
+) -> Result<image::RgbImage, Box<dyn std::error::Error>> {
     let frame = image.try_into_dynamic()?.into_rgb8();
     std::fs::create_dir_all(path.parent().unwrap())?;
-    frame.save(path)?;
+    let mut file = File::create_new(path)?;
+    frame.write_to(&mut file, image::ImageFormat::Png)?;
+    drop(file);
     let decoded = image::open(path)?.into_rgb8();
     if frame.dimensions() != (1280, 720) || frame != decoded {
         return Err("incomplete or corrupt scene".into());
@@ -601,6 +646,56 @@ fn measure(frame: &image::RgbImage) -> Option<Metrics> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_captures_and_late_collisions_preserve_existing_files() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("elnath-outputs-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut suite = Suite::new("hero.vrm".into());
+        suite.sweep = Some(crate::holdout::Sweep::default());
+        check_output(&dir, Some(&suite), false).unwrap();
+        let png = dir.join("tune-yaw-60.png");
+        std::fs::write(&png, b"prior").unwrap();
+        let report = dir.join(REPORT);
+        assert!(!report.exists());
+        let err = check_output(&dir, Some(&suite), false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(err.to_string().contains("tune-yaw-60.png"));
+        let err = write_png(Image::default(), &png).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&png).unwrap(), b"prior");
+        std::fs::remove_file(png).unwrap();
+
+        suite.sweep = None;
+        let last = dir.join("elnath-qa-Dusk-Rain-back-side.png");
+        std::fs::write(&last, b"prior").unwrap();
+        assert!(check_output(&dir, Some(&suite), false).is_err());
+        std::fs::remove_file(last).unwrap();
+        check_output(&dir, Some(&suite), false).unwrap();
+        write_report(&report, b"prior").unwrap();
+        assert!(check_output(&dir, Some(&suite), false).is_err());
+        assert_eq!(
+            write_report(&report, b"new").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&report).unwrap(), b"prior");
+        std::fs::remove_file(report).unwrap();
+
+        let portrait = dir.join(PORTRAIT);
+        std::fs::write(&portrait, b"prior").unwrap();
+        assert!(check_output(&dir, None, true).is_err());
+        check_output(&dir, None, false).unwrap();
+        std::fs::remove_file(portrait).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn blank_frame_with_hud_fails() {

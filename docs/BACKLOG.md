@@ -105,6 +105,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Track Rust, WGSL and WebGPU implementations. See the [systems list](SYSTEMS.md#soft-tissue-and-cloth).
 - [ ] **Headless CLI Visual/Audio QA Harness (Argus Layer)**
   - [x] Hidden Vulkan visual pass via `elnath_client --qa-suite DIR`. Two gathers on seed 42, tick 180, four angles under three lighting presets, 12 checked PNGs and a JSON report with digest, clock, avatar and scene counts. The opt-in GPU test compares a separate CPU replay.
+  - [x] **Live & Wired**. `elnath_client --qa-holdout DIR` checks isolated silhouettes and crown exposure at tick 180. Each run captures tune (±30°, ±60°) and holdout (±45°) together and reports separate verdicts. The hidden Vulkan test checks six distinct PNGs and an independent CPU replay. Rear and profile views and human review remain open.
   - [ ] Windowless operation without a desktop, video/audio capture and richer agent introspection (inspired by `Baylel-Games/susuki` and `CoplayDev/unity-mcp` inspection contracts: paginated hierarchy, filtered logs, async playtest job + state hash).
 - [ ] **Physics & Motion (`bevy_rapier3d 0.37.0`)**
   - 3D movement, collision, and hitboxes under a single physics owner.

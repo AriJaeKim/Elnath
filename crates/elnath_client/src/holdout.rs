@@ -127,6 +127,10 @@ impl Sweep {
     }
 }
 
+pub fn planned_pngs() -> Vec<String> {
+    TUNE.into_iter().chain(HOLDOUT).map(filename).collect()
+}
+
 fn filename(yaw: i32) -> String {
     let split = if TUNE.contains(&yaw) {
         "tune"
@@ -150,6 +154,29 @@ pub struct Report {
 impl Report {
     pub fn passed(&self) -> bool {
         self.tune.passed && self.holdout.passed
+    }
+
+    pub fn failure_summary(&self) -> String {
+        let mut reasons = Vec::new();
+        for (name, split) in [("tune", &self.tune), ("holdout", &self.holdout)] {
+            for shot in &split.shots {
+                if !shot.errors.is_empty() {
+                    reasons.push(format!(
+                        "{name} yaw {:+}: {}",
+                        shot.yaw_deg,
+                        shot.errors.join(", ")
+                    ));
+                }
+            }
+            for pair in split.pairs.iter().filter(|p| !p.passed) {
+                reasons.push(format!(
+                    "{name} +/-{}: area {}%, median width {}%, height {}% (min {}%), mirror Dice {}% (min {}%)",
+                    pair.abs_yaw_deg, pair.area_ratio_pct, pair.median_width_ratio_pct, pair.height_ratio_pct,
+                    split.min_ratio_pct, pair.mirror_dice_pct, split.min_mirror_dice_pct,
+                ));
+            }
+        }
+        reasons.join("; ")
     }
 }
 
@@ -246,7 +273,7 @@ fn analyze(frame: &RgbImage, yaw_deg: i32) -> Shot {
     let (w, h) = frame.dimensions();
     let mut mask = Vec::with_capacity((w * h) as usize);
     let (mut left, mut right, mut top, mut bottom) = (w, 0, h, 0);
-    let mut area_px = 0;
+    let mut area_px = 0u32;
     let mut row_widths = vec![0; h as usize];
     for (x, y, pixel) in frame.enumerate_pixels() {
         let visible = foreground(pixel);
@@ -268,7 +295,7 @@ fn analyze(frame: &RgbImage, yaw_deg: i32) -> Shot {
     row_widths.sort_unstable();
     let median_width_px = row_widths.get(row_widths.len() / 2).copied().unwrap_or(0);
     let mut errors = Vec::new();
-    if area_px < w * h / 50 || height_px < h / 2 || width_px < w / 20 || area_px == 0 {
+    if area_px < w * h / 50 || height_px < h / 2 || width_px < w / 20 {
         errors.push("blank or undersized");
     }
     if left == 0 || top == 0 || right == w || bottom == h {
@@ -281,7 +308,7 @@ fn analyze(frame: &RgbImage, yaw_deg: i32) -> Shot {
         errors.push("exposed scalp");
     }
     let [_, second_island_px] = islands(&mut mask, w.max(1) as usize);
-    if second_island_px >= 16.max(area_px / 500) {
+    if second_island_px >= 16.max(area_px.div_ceil(500)) {
         errors.push("detached silhouette");
     }
     Shot {
@@ -343,8 +370,9 @@ mod tests {
     const SKIN: Rgb<u8> = Rgb([238, 183, 151]);
 
     fn fixture(index: usize, width: u32) -> RgbImage {
+        let left = 160 - width / 2;
         RgbImage::from_fn(320, 240, |x, y| {
-            if (20..220).contains(&y) && (160 - width / 2..160 + width / 2).contains(&x) {
+            if (20..220).contains(&y) && (left..left + width).contains(&x) {
                 if (48..68).contains(&y) {
                     SKIN
                 } else {
@@ -396,6 +424,47 @@ mod tests {
         assert!(!duplicate.passed());
         assert_eq!(json!(duplicate.tune), value["tune"]);
         assert_eq!(duplicate.holdout.shots[1].errors, ["duplicate pixels"]);
+        assert_eq!(
+            duplicate.failure_summary(),
+            "holdout yaw +45: duplicate pixels"
+        );
+    }
+
+    #[test]
+    fn complete_sweep_rejects_the_wrong_tick() {
+        let mut sim = replay();
+        let sweep = Sweep {
+            frames: (0..COUNT).map(|i| fixture(i, 100)).collect(),
+        };
+        sim.step(&[elnath_sim::RegionIntent::Move([0; 3])]).unwrap();
+        assert!(sweep.report(&sim).is_err());
+    }
+
+    #[test]
+    fn split_ratios_accept_the_exact_floor_and_reject_one_point_less() {
+        let sim = replay();
+        let mut sweep = Sweep {
+            frames: (0..COUNT).map(|i| fixture(i, 100)).collect(),
+        };
+        for (index, floor, name) in [(0, 75, "tune"), (4, 80, "holdout")] {
+            sweep.frames[index] = fixture(index, floor);
+            let report = sweep.report(&sim).unwrap();
+            assert!(report.passed());
+            assert_eq!(
+                json!(report)[name]["pairs"][0]["median_width_ratio_pct"],
+                floor
+            );
+            sweep.frames[index] = fixture(index, floor - 1);
+            let report = sweep.report(&sim).unwrap();
+            assert!(!report.passed());
+            assert!(report.failure_summary().starts_with(&format!("{name} +/-")));
+            assert!(
+                report
+                    .failure_summary()
+                    .contains(&format!("median width {}%", floor - 1))
+            );
+            sweep.frames[index] = fixture(index, 100);
+        }
     }
 
     #[test]
@@ -448,6 +517,39 @@ mod tests {
         assert_eq!(result.pairs[0].area_ratio_pct, 100);
         assert!(result.pairs[0].mirror_dice_pct < MIN_MIRROR_DICE_PCT);
         assert!(!result.passed);
+    }
+
+    #[test]
+    fn island_cutoff_rounds_up_at_two_per_thousand() {
+        // Keep total foreground fixed at 50,499. The exact cutoff is 100.998 pixels.
+        let mut image = fixture(0, 252);
+        for x in 10..20 {
+            for y in 100..110 {
+                image[(x, y)] = SKIN;
+            }
+        }
+        image[(34, 219)] = Rgb([0; 3]);
+        let below = analyze(&image, 30);
+        assert_eq!((below.area_px, below.second_island_px), (50_499, 100));
+        assert!(below.errors.is_empty());
+        image[(35, 219)] = Rgb([0; 3]);
+        image[(20, 109)] = SKIN;
+        let above = analyze(&image, 30);
+        assert_eq!((above.area_px, above.second_island_px), (50_499, 101));
+        assert_eq!(above.errors, ["detached silhouette"]);
+    }
+
+    #[test]
+    fn narrow_top_without_a_crown_fails_even_on_a_connected_body() {
+        let mut image = fixture(0, 60);
+        for y in 20..40 {
+            for x in 130..190 {
+                if x != 160 {
+                    image[(x, y)] = Rgb([0; 3]);
+                }
+            }
+        }
+        assert_eq!(analyze(&image, 45).errors, ["missing crown"]);
     }
 
     #[test]
