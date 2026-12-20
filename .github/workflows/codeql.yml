@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: codeql-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
     name: CodeQL (${{ matrix.language }})
@@ -42,6 +46,7 @@ jobs:
       - name: Install Rust for rust-analyzer
         if: matrix.language == 'rust'
         env:
+          # Keep in sync with RUST_TOOLCHAIN in .github/workflows/ci.yml.
           RUST_TOOLCHAIN: "1.100.1"
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rust-src

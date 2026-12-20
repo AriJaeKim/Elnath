@@ -12,8 +12,10 @@ permissions:
 
 jobs:
   scorecard:
-    # Publishing signs public results with OIDC. Skip if visibility changes.
-    if: github.event.repository.visibility == 'public' && github.ref_name == github.event.repository.default_branch
+    # Publishing signs public results with OIDC. Schedule events run on the
+    # default branch without a repository payload; push/branch_protection_rule
+    # guard visibility and default branch directly.
+    if: github.event_name == 'schedule' || (github.event.repository.visibility == 'public' && github.ref_name == github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
