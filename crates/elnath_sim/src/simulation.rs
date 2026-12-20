@@ -524,6 +524,10 @@ impl Simulation {
     pub fn bench(&self, slot: usize) -> Option<[i32; 2]> {
         self.places.get(slot).map(|places| places.bench)
     }
+    /// The resident's gathering destination in local X/Z millimetres.
+    pub fn plot(&self, slot: usize) -> Option<[i32; 2]> {
+        self.places.get(slot).map(|places| places.plot)
+    }
     pub fn whereabouts(&self, slot: usize) -> Option<Whereabouts> {
         let resident = self.state.residents.get(slot)?;
         let places = &self.places[slot];
