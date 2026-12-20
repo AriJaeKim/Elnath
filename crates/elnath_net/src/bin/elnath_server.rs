@@ -9,7 +9,7 @@ use elnath_net::{
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--seat-key-file <path>]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]";
+const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--seat-key-file <path> [--previous-seat-key-file <path>]] [--revoke-client <id>:<not-before-unix-secs>]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]";
 
 /// Print one signed seat token and exit instead of serving.
 #[derive(Debug, PartialEq)]
@@ -26,6 +26,8 @@ struct Options {
     players: Option<usize>,
     save: Option<PathBuf>,
     seat_key: Option<PathBuf>,
+    previous_seat_key: Option<PathBuf>,
+    revoke_client: Option<(u64, u64)>,
     issue: Option<Issue>,
 }
 
@@ -36,12 +38,20 @@ fn path(value: String) -> Option<PathBuf> {
 fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
     let (mut bind, mut seed, mut players) = (None, None, None);
     let (mut save, mut seat_key) = (None, None);
+    let (mut previous_seat_key, mut revoke_client) = (None, None);
     let (mut issue, mut client_id, mut ttl) = (None, None, None);
     while let Some(flag) = args.next() {
         let value = args.next()?;
         match flag.as_str() {
             "--save" if save.is_none() => save = Some(path(value)?),
             "--seat-key-file" if seat_key.is_none() => seat_key = Some(path(value)?),
+            "--previous-seat-key-file" if previous_seat_key.is_none() => {
+                previous_seat_key = Some(path(value)?)
+            }
+            "--revoke-client" if revoke_client.is_none() => {
+                let (id, cutoff) = value.split_once(':')?;
+                revoke_client = Some((id.parse().ok()?, cutoff.parse().ok()?));
+            }
             "--bind" if bind.is_none() => bind = Some(value.parse().ok()?),
             "--seed" if seed.is_none() => seed = Some(value.parse().ok()?),
             "--max-players" if players.is_none() => players = Some(value.parse().ok()?),
@@ -56,10 +66,20 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
             _ => return None,
         }
     }
+    // Never implicitly trust the public fixture alongside a previous private key.
+    if previous_seat_key.is_some() && seat_key.is_none() {
+        return None;
+    }
     let issue = match issue {
         Some(seat) => {
             // Issuing serves nothing, so serving options would be ignored.
-            if bind.is_some() || seed.is_some() || players.is_some() || save.is_some() {
+            if bind.is_some()
+                || seed.is_some()
+                || players.is_some()
+                || save.is_some()
+                || previous_seat_key.is_some()
+                || revoke_client.is_some()
+            {
                 return None;
             }
             Some(Issue {
@@ -79,6 +99,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
             save,
             players,
             seat_key,
+            previous_seat_key,
+            revoke_client,
             issue,
         })
 }
@@ -90,6 +112,30 @@ fn read_seat_key(path: Option<&Path>) -> Result<SeatKey, Box<dyn std::error::Err
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("Could not read seat key {}: {e}", path.display()))?;
     Ok(parse_seat_key(&text)?)
+}
+
+fn serving_app(
+    atlas: elnath_sim::Atlas,
+    primary: SeatKey,
+    options: &Options,
+) -> Result<bevy_app::App, Box<dyn std::error::Error>> {
+    let initial = match options.previous_seat_key.as_deref() {
+        Some(path) => read_seat_key(Some(path))?,
+        None => primary,
+    };
+    let mut app = server(atlas, LOOPBACK_KEY, initial, Some(options.bind.into()));
+    // Configure admission before the first update can process any links.
+    if options.previous_seat_key.is_some() {
+        app.world_mut()
+            .resource_mut::<ZoneServer>()
+            .rotate_seat_key(primary, true);
+    }
+    if let Some((id, cutoff)) = options.revoke_client {
+        app.world_mut()
+            .resource_mut::<ZoneServer>()
+            .revoke_client(id, cutoff)?;
+    }
+    Ok(app)
 }
 
 fn log_metrics(zone: Res<ZoneServer>, mut previous: Local<u64>) {
@@ -129,26 +175,24 @@ fn stop_on_fault(zone: Res<ZoneServer>, mut exit: MessageWriter<AppExit>) {
 }
 
 fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
-    let Options {
-        bind,
-        seed,
-        players,
-        save,
-        seat_key,
-        issue,
-    } = parse(std::env::args().skip(1)).ok_or(USAGE)?;
-    let seats = read_seat_key(seat_key.as_deref())?;
+    let options = parse(std::env::args().skip(1)).ok_or(USAGE)?;
+    let seats = read_seat_key(options.seat_key.as_deref())?;
+    let (bind, seed, players) = (options.bind, options.seed, options.players);
     if let Some(Issue {
         seat,
         client_id,
         ttl_secs,
-    }) = issue
+    }) = options.issue
     {
         let token = SeatToken::issue(&seats, seat, client_id, unix_now(), ttl_secs)?;
         println!("{}", token.to_hex());
         return Ok(AppExit::Success);
     }
-    let atlas = elnath_net::load_atlas(save.as_deref(), seed.unwrap_or(8), players.unwrap_or(8))?;
+    let atlas = elnath_net::load_atlas(
+        options.save.as_deref(),
+        seed.unwrap_or(8),
+        players.unwrap_or(8),
+    )?;
     if !(1..=256).contains(&atlas.actors())
         || players.is_some_and(|n| n != atlas.actors())
         || seed.is_some_and(|s| s != atlas.seed())
@@ -159,14 +203,14 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         "Elnath UDP {bind}, seed {}, {} seats, 60 Hz, seat tokens: {}",
         atlas.seed(),
         atlas.actors(),
-        if seat_key.is_some() {
+        if options.seat_key.is_some() {
             "private key file"
         } else {
             "public loopback key"
         }
     );
-    let mut app = server(atlas, LOOPBACK_KEY, seats, Some(bind.into()));
-    if let Some(path) = save {
+    let mut app = serving_app(atlas, seats, &options)?;
+    if let Some(path) = options.save {
         app.add_plugins(bevy_app::TerminalCtrlCHandlerPlugin);
         elnath_net::enable_saves::<ZoneServer>(&mut app, path);
     }
@@ -175,6 +219,10 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         .add_systems(Update, (stop_on_fault, log_metrics, log_refusals))
         .run())
 }
+
+#[cfg(test)]
+#[path = "../../tests/common/mod.rs"]
+mod common;
 
 #[cfg(test)]
 mod tests {
@@ -243,6 +291,74 @@ mod tests {
             "--ttl-secs 60",
         ] {
             assert!(options(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn admission_options_are_serve_only_and_require_explicit_keys_and_cutoffs() {
+        let parsed =
+            options("--seat-key-file current --previous-seat-key-file old --revoke-client 42:123")
+                .unwrap();
+        assert_eq!(parsed.previous_seat_key, Some("old".into()));
+        assert_eq!(parsed.revoke_client, Some((42, 123)));
+        for bad in [
+            "--previous-seat-key-file old",
+            "--seat-key-file current --previous-seat-key-file old --previous-seat-key-file older",
+            "--issue 0 --client-id 1 --seat-key-file current --previous-seat-key-file old",
+            "--issue 0 --client-id 1 --revoke-client 1:123",
+            "--revoke-client 1",
+            "--revoke-client 1:-1",
+            "--revoke-client 1:2 --revoke-client 2:3",
+        ] {
+            assert!(options(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn serving_options_apply_before_the_first_udp_handshake() {
+        use common::udp::{Udp, free_port};
+        use elnath_net::{PeerId, Refusal};
+
+        let port = free_port();
+        let now = unix_now();
+        let path = std::env::temp_dir().join(format!("elnath-previous-{}.key", std::process::id()));
+        let args = parse(
+            [
+                "--bind".into(),
+                format!("127.0.0.1:{port}"),
+                "--seat-key-file".into(),
+                "current".into(),
+                "--previous-seat-key-file".into(),
+                path.to_str().unwrap().into(),
+                "--revoke-client".into(),
+                format!("42:{now}"),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        std::fs::write(&path, "ab".repeat(32)).unwrap();
+        let primary = [7; 32];
+        let app = serving_app(common::hamlet(2), primary, &args);
+        std::fs::remove_file(path).unwrap();
+        let mut udp = Udp::from_app(app.unwrap(), port, LOOPBACK_KEY);
+        let token = |key, seat, id| {
+            SeatToken::issue(&key, Some(seat), id, now - 1, 3600)
+                .unwrap()
+                .to_hex()
+        };
+        udp.join(&token([0xab; 32], 0, 42));
+        udp.until("client cutoff", |net| net.zone().refused() == 1);
+        assert_eq!(
+            udp.zone().refusals().last(),
+            Some(&(PeerId::Netcode(42), Refusal::Revoked))
+        );
+        for (key, seat, id) in [([0xab; 32], 0, 43), (primary, 1, 44)] {
+            let who = udp.join(&token(key, seat, id));
+            udp.until("seat", |net| net.seated(who).is_some());
+            assert_eq!(
+                udp.zone().slot(PeerId::Netcode(id)),
+                Some(usize::from(seat))
+            );
         }
     }
 

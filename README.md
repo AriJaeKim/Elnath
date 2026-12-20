@@ -172,7 +172,9 @@ cargo run --locked -p elnath_net --bin elnath_server -- --seat-key-file ../seat.
 cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000 --token <hex>
 ```
 
-A token is a bearer credential for its seat until it expires. There is no revocation, and the netcode key is still the public development key.
+During rotation, serve with `--seat-key-file ../new.key --previous-seat-key-file ../seat.key` to accept tokens from both keys. Issue replacements with the new key. Omit the previous file on the next start to retire it. To reject tokens for one client issued before a cutoff, add `--revoke-client 1001:<unix-seconds>`. Tokens issued at the cutoff remain eligible.
+
+These settings apply to new connections and must be supplied again after restart. Tokens are bearer credentials and the netcode key is still public. Keep the server on loopback.
 
 For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
 

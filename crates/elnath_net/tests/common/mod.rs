@@ -1,13 +1,13 @@
 //! Shared by each test binary. Not every binary uses every helper.
 #![allow(dead_code)]
+pub mod udp;
 use bevy_app::App;
 use bevy_time::TimeUpdateStrategy;
 use elnath_net::*;
 use elnath_sim::*;
-use std::{
-    net::{SocketAddr, UdpSocket},
-    time::Duration,
-};
+use std::net::SocketAddr;
+#[allow(unused_imports)]
+pub use udp::Udp;
 
 pub const KEY: Key = [7; 32];
 pub const SEATS: SeatKey = [9; 32];
@@ -111,73 +111,4 @@ pub fn token(client_id: u64, port: u16) -> Authentication {
 /// The server address the netcode token names.
 pub fn addr(port: u16) -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], port))
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .and_then(|socket| socket.local_addr())
-        .unwrap()
-        .port()
-}
-
-pub struct Udp {
-    pub server: App,
-    pub port: u16,
-    pub clients: Vec<App>,
-}
-
-impl Udp {
-    pub fn start(atlas: Atlas, save: Option<std::path::PathBuf>) -> Self {
-        let port = free_port();
-        let mut server = server(atlas, KEY, SEATS, Some(addr(port)));
-        if let Some(path) = save {
-            enable_saves::<ZoneServer>(&mut server, path);
-        }
-        Self {
-            server: manual(server),
-            port,
-            clients: Vec::new(),
-        }
-    }
-
-    pub fn zone(&self) -> &ZoneServer {
-        self.server.world().resource::<ZoneServer>()
-    }
-
-    /// Datagrams cross the kernel, so each frame waits a moment for delivery.
-    pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Udp) -> bool) {
-        for _ in 0..600 {
-            if done(self) {
-                return;
-            }
-            for client in &mut self.clients {
-                client.update();
-            }
-            self.server.update();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        panic!("timed out waiting for {what}");
-    }
-
-    /// Connect with a token pasted as `--token` hex, as the desktop does.
-    pub fn join(&mut self, hex: &str) -> usize {
-        let token = SeatToken::from_hex(hex).unwrap();
-        let mut client = manual(client());
-        join_udp(
-            &mut client,
-            credentials(addr(self.port), KEY, &token).unwrap(),
-        )
-        .unwrap();
-        self.clients.push(client);
-        self.clients.len() - 1
-    }
-
-    pub fn seated(&mut self, who: usize) -> Option<(u16, PositionMm)> {
-        let view = ZoneView::read(&mut self.clients[who]);
-        Some((view.owner.as_ref()?.slot, view.me()?))
-    }
-
-    pub fn actor(&self, slot: usize) -> PositionMm {
-        self.zone().sim(slot).unwrap().actor(slot).unwrap()
-    }
 }

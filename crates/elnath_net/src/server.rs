@@ -1,7 +1,7 @@
 //! The authority. Nothing outside this module steps the zone's `Atlas`.
 use crate::{
-    Key, Ordered, OwnerState, PROTOCOL_ID, Pose, Refusal, Rejection, SeatKey, SeatToken, Submit,
-    TICK, Who, ZoneStamp, cell, in_interest, protocol,
+    Key, Ordered, OwnerState, PROTOCOL_ID, Pose, Refusal, Rejection, RevocationList, SeatKey,
+    SeatKeyRing, SeatToken, Submit, TICK, Who, ZoneStamp, cell, in_interest, protocol,
 };
 use bevy_app::{App, FixedUpdate, Update};
 use bevy_ecs::prelude::*;
@@ -96,7 +96,8 @@ pub struct ZoneServer {
     frames: Frames,
     paused: bool,
     fault: Option<&'static str>,
-    seat_key: SeatKey,
+    seat_keys: SeatKeyRing,
+    revocations: RevocationList,
     refusals: VecDeque<(PeerId, Refusal)>,
     refused: u64,
 }
@@ -143,6 +144,31 @@ impl ZoneServer {
     pub fn fault(&self) -> Option<&'static str> {
         self.fault
     }
+    /// Admission changes affect future connections only, including reconnects.
+    pub fn revoke_token(&mut self, token: &SeatToken) -> Result<(), &'static str> {
+        self.revocations.revoke_exact(token)
+    }
+
+    pub fn revoke_client(&mut self, client_id: u64, not_before: u64) -> Result<(), &'static str> {
+        self.revocations.set_client_cutoff(client_id, not_before)
+    }
+
+    pub fn revoke_seat(&mut self, seat: u16, not_before: u64) -> Result<(), &'static str> {
+        self.revocations.set_seat_cutoff(seat, not_before)
+    }
+
+    pub fn prune_expired_revocations(&mut self) {
+        self.revocations.prune_expired(crate::unix_now());
+    }
+
+    pub fn rotate_seat_key(&mut self, new_primary: SeatKey, retain_previous: bool) {
+        self.seat_keys.rotate(new_primary, retain_previous);
+    }
+
+    pub fn retire_previous_seat_keys(&mut self) {
+        self.seat_keys.retire_previous();
+    }
+
     /// The most recent links refused a seat, oldest first, at most 64.
     pub fn refusals(&self) -> impl ExactSizeIterator<Item = &(PeerId, Refusal)> {
         self.refusals.iter()
@@ -265,7 +291,8 @@ impl ZoneServer {
             return Err(Refusal::WrongClient);
         };
         let token = SeatToken::from_user_data(user_data.ok_or(Refusal::Missing)?)?;
-        token.verify(&self.seat_key, client_id, crate::unix_now())?;
+        SeatKeyRing::verify(&self.seat_keys, &token, client_id, crate::unix_now())?;
+        self.revocations.check_token(&token)?;
         let slot = match token.seat {
             Some(seat) => usize::from(seat),
             None => self
@@ -273,6 +300,9 @@ impl ZoneServer {
                 .or_else(|| self.seats.iter().position(|seat| seat.owner.is_none()))
                 .ok_or(Refusal::ZoneFull)?,
         };
+        if token.seat.is_none() {
+            self.revocations.check_seat(slot as u16, token.issued_at)?;
+        }
         if self
             .seats
             .get(slot)
@@ -581,7 +611,8 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         frames: Frames::new(),
         paused: false,
         fault: None,
-        seat_key,
+        seat_keys: SeatKeyRing::new(seat_key),
+        revocations: RevocationList::default(),
         refusals: VecDeque::new(),
         refused: 0,
     };

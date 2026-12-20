@@ -4,11 +4,9 @@
 mod common;
 
 use bevy_app::AppExit;
-use bevy_ecs::prelude::With;
 use common::{SEATS, Udp};
 use elnath_net::*;
 use elnath_sim::{Atlas, RegionIntent};
-use lightyear::prelude::{Connected, server::ClientOf};
 
 const SEED: u64 = 8;
 const SEATS_IN_ZONE: usize = 2;
@@ -85,15 +83,7 @@ fn issued_tokens_recover_their_exact_seats_after_a_saved_restart_over_udp() {
     );
     assert!(!second.zone().connected(0));
     assert!(ZoneView::read(&mut second.clients[e]).owner.is_none());
-    leave(&mut second.clients[e]);
-    second.until("the forged link to close", |udp| {
-        let world = udp.server.world_mut();
-        world
-            .query_filtered::<(), (With<ClientOf>, With<Connected>)>()
-            .iter(world)
-            .count()
-            == 0
-    });
+    second.leave_last_link(e);
 
     let r = second.join(&ren);
     second.until("Ren back on seat 1", |udp| udp.seated(r).is_some());
