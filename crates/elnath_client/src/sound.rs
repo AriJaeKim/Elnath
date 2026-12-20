@@ -105,7 +105,8 @@ pub(crate) struct Mix {
 pub(crate) struct AudioLabel;
 
 pub fn controls(app: &mut App) {
-    app.init_resource::<Mix>()
+    app.init_resource::<crate::dialogue::Speech>()
+        .init_resource::<Mix>()
         .add_message::<Cue>()
         .add_systems(PreUpdate, toggle.after(bevy::input::InputSystems))
         .add_systems(PostUpdate, movement);
@@ -137,6 +138,7 @@ fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>) {
 }
 
 fn toggle(
+    speech: Res<crate::dialogue::Speech>,
     keys: Res<ButtonInput<KeyCode>>,
     mut mix: ResMut<Mix>,
     mut labels: Query<&mut Text, With<AudioLabel>>,
@@ -144,12 +146,9 @@ fn toggle(
     if !mix.capture && keys.just_pressed(KeyCode::KeyM) {
         mix.muted = !mix.muted;
     }
-    if mix.is_changed() {
+    if mix.is_changed() || speech.is_changed() {
         for mut label in &mut labels {
-            label.0 = format!(
-                "SPACE Jump  E Greet/help  K Customize  M {}",
-                if mix.muted { "Muted" } else { "Sound on" }
-            );
+            label.0 = speech.label(if mix.muted { "audio-off" } else { "audio-on" });
         }
     }
 }

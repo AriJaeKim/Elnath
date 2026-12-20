@@ -130,6 +130,44 @@ pub struct OwnerState {
     pub met: Vec<u16>,
     pub task: Option<(Task, u16)>,
     pub rejected: Option<Rejection>,
+    /// Only for a completed Help with this sequence. Protocol 5 Lightyear
+    /// messages are individually framed. The old postcard reader consumes
+    /// just the original prefix, and an old sender omits this trailer.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_help"
+    )]
+    pub help: Option<HelpReply>,
+}
+
+// Fail closed on absent or unreadable optional presentation data. Errors
+// decoding any field in the authoritative prefix still reject the message.
+fn read_help<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<HelpReply>, D::Error> {
+    Ok(Option::deserialize(d).unwrap_or(None))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelpReply {
+    pub resident: u16,
+    pub line: HelpLine,
+}
+
+/// Only the selected reply leaves the server. Witness slots refer to this
+/// region's generated profiles, never to an arbitrary name sent over the link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HelpLine {
+    Favours(u32),
+    Offer(elnath_sim::Commission),
+    NewsCraft {
+        witness: u16,
+        maker: usize,
+        quality: u8,
+    },
+    NewsHelp(u16),
+    NewsStorm(u16),
+    NewsSupplies(u16),
+    NewsSpace(u16),
 }
 
 /// Intents and owner state: reliable and ordered.

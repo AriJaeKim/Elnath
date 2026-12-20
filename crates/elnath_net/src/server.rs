@@ -13,6 +13,45 @@ use lightyear::prelude::*;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 
+fn help_line(
+    sim: &Simulation,
+    actor: usize,
+    resident: usize,
+    action: RegionIntent,
+) -> Option<crate::HelpLine> {
+    use crate::HelpLine;
+    use elnath_core::Dialogue;
+    let witness = || {
+        let news = sim
+            .residents()
+            .get(resident)?
+            .routine
+            .confidences(actor)
+            .last()?;
+        u16::try_from(news.witness).ok()
+    };
+    Some(match sim.reply(actor, action)? {
+        Dialogue::Offer {
+            kind,
+            minimum_quality,
+        } => HelpLine::Offer(elnath_sim::Commission {
+            kind,
+            minimum_quality,
+        }),
+        Dialogue::Help { favours } => HelpLine::Favours(favours),
+        Dialogue::NewsCraft { maker, quality, .. } => HelpLine::NewsCraft {
+            witness: witness()?,
+            maker,
+            quality,
+        },
+        Dialogue::NewsHelp { .. } => HelpLine::NewsHelp(witness()?),
+        Dialogue::NewsStorm { .. } => HelpLine::NewsStorm(witness()?),
+        Dialogue::NewsSupplies { .. } => HelpLine::NewsSupplies(witness()?),
+        Dialogue::NewsSpace { .. } => HelpLine::NewsSpace(witness()?),
+        _ => return None,
+    })
+}
+
 const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
 /// Most recent refusals kept for `ZoneServer::refusals`.
 const REFUSAL_LOG_MAX: usize = 64;
@@ -42,6 +81,7 @@ struct Seat {
     seq: u32,
     rejected: Option<Rejection>,
     sent: Option<OwnerState>,
+    help: Option<crate::HelpReply>,
     view: Option<Address>,
 }
 
@@ -67,6 +107,7 @@ impl Seat {
             },
         );
         self.seq = submit.seq;
+        self.help = None;
         self.hold = (submit.ticks > 0).then_some(submit);
     }
 }
@@ -360,6 +401,7 @@ impl ZoneServer {
                     return IDLE;
                 };
                 if let Err(reason) = atlas.check(slot, hold.intent) {
+                    seat.help = None;
                     seat.reject(tick, reason);
                     return IDLE;
                 }
@@ -382,6 +424,18 @@ impl ZoneServer {
         for crossing in crossings {
             if let Err(reason) = crossing.outcome {
                 self.seats[crossing.actor].reject(tick, reason);
+            }
+        }
+        for (actor, &action) in inputs.iter().enumerate() {
+            if let RegionIntent::Help(id) = action {
+                self.seats[actor].help = self.sim(actor).and_then(|sim| {
+                    let resident = sim.slot(id)?;
+                    let line = help_line(sim, actor, resident, action)?;
+                    Some(crate::HelpReply {
+                        resident: resident.try_into().ok()?,
+                        line,
+                    })
+                });
             }
         }
         match self.frames.last_mut() {
@@ -492,6 +546,7 @@ impl ZoneServer {
                 inventory: sim.inventory(slot).cloned().unwrap_or_default(),
                 task: sim.task(slot),
                 rejected: seat.rejected.clone(),
+                help: seat.help,
             };
             if seat.sent.as_ref() != Some(&state)
                 && let Some(mut sender) = world.get_mut::<MessageSender<OwnerState>>(link)

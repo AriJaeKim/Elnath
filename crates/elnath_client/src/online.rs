@@ -3,8 +3,8 @@
 use crate::{
     Player, Resident, Valley,
     avatar::DressingRoom,
+    dialogue::Conversation,
     fallback::Avatars,
-    hud::Feedback,
     live::{Controls, InputState, Motion, REACH_SQ_MM, sample},
 };
 use bevy::prelude::*;
@@ -20,7 +20,7 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct Snapshot {
     pub region: RegionId,
     pub tick: u64,
@@ -162,11 +162,77 @@ pub fn register(app: &mut App) {
         );
 }
 
+fn help_dialogue(valley: &Valley, line: net::HelpLine) -> Option<elnath_core::Dialogue<'_>> {
+    use elnath_core::Dialogue;
+    use net::HelpLine;
+    let name = |slot: u16| Some(valley.houses.get(usize::from(slot))?.resident.name.as_str());
+    Some(match line {
+        HelpLine::Favours(favours) => Dialogue::Help { favours },
+        HelpLine::Offer(order) => Dialogue::Offer {
+            kind: order.kind,
+            minimum_quality: order.minimum_quality,
+        },
+        HelpLine::NewsCraft {
+            witness,
+            maker,
+            quality,
+        } => Dialogue::NewsCraft {
+            witness: name(witness)?,
+            maker,
+            quality,
+        },
+        HelpLine::NewsHelp(slot) => Dialogue::NewsHelp {
+            witness: name(slot)?,
+        },
+        HelpLine::NewsStorm(slot) => Dialogue::NewsStorm {
+            witness: name(slot)?,
+        },
+        HelpLine::NewsSupplies(slot) => Dialogue::NewsSupplies {
+            witness: name(slot)?,
+        },
+        HelpLine::NewsSpace(slot) => Dialogue::NewsSpace {
+            witness: name(slot)?,
+        },
+    })
+}
+
+pub(crate) fn present_help(
+    valley: &Valley,
+    old: &Snapshot,
+    next: &Snapshot,
+    conversation: &mut Conversation,
+) -> bool {
+    let Some(help) = next.owner.help else {
+        return false;
+    };
+    if next.region != valley.id
+        || next.region != old.region
+        || old.owner.slot != next.owner.slot
+        || (next.owner.seq == old.owner.seq && old.owner.help == Some(help))
+        || next
+            .owner
+            .rejected
+            .as_ref()
+            .is_some_and(|r| r.seq == next.owner.seq)
+    {
+        return false;
+    }
+    let slot = usize::from(help.resident);
+    let Some(house) = valley.houses.get(slot) else {
+        return false;
+    };
+    let Some(dialogue) = help_dialogue(valley, help.line) else {
+        return false;
+    };
+    conversation.present_reply(next.tick, slot, &house.resident.name, dialogue);
+    true
+}
+
 fn receive(
     valley: Res<Valley>,
     mut link: NonSendMut<Connection>,
     mut snapshot: ResMut<Snapshot>,
-    mut conversation: crate::dialogue::Conversation,
+    mut conversation: Conversation,
     mut exit: MessageWriter<AppExit>,
     mut sounds: MessageWriter<crate::sound::Cue>,
 ) {
@@ -178,10 +244,17 @@ fn receive(
             || next.poses != snapshot.poses)
     {
         crate::sound::confirmed_work(&snapshot.owner, &next.owner, &mut sounds);
+        if next.owner.inventory.items().len() > snapshot.owner.inventory.items().len()
+            && let Some(item) = next.owner.inventory.items().last()
+        {
+            conversation
+                .feedback
+                .product(next.tick, item, &conversation.speech);
+        }
         if let Some(rejected) = &next.owner.rejected
             && Some(rejected) != snapshot.owner.rejected.as_ref()
         {
-            conversation.feedback.show(next.tick, &rejected.reason);
+            conversation.rejection(next.tick, &rejected.reason);
         }
         if let RegionIntent::Gift(id, _) = link.sent
             && next.owner.seq == link.seq
@@ -199,7 +272,9 @@ fn receive(
                 &valley.houses[slot].resident.name,
                 elnath_core::Dialogue::Thanks,
             );
-        } else if next.region == snapshot.region {
+        } else if !present_help(&valley, &snapshot, &next, &mut conversation)
+            && next.region == snapshot.region
+        {
             // A first gift also adds the resident to met. Keep its thank-you.
             for &slot in &next.owner.met {
                 let index = usize::from(slot);
@@ -233,9 +308,9 @@ fn send(
     mut controls: ResMut<Controls>,
     mut presentation: ResMut<Presentation>,
     valley: Res<Valley>,
-    mut feedback: ResMut<Feedback>,
+    mut conversation: Conversation,
 ) {
-    if link.seq != snapshot.owner.seq
+    if (link.seq != snapshot.owner.seq || snapshot.owner.remaining != 0)
         && !matches!(
             link.sent,
             RegionIntent::Move([_, 0, _]) | RegionIntent::Gather | RegionIntent::Craft(_)
@@ -253,7 +328,7 @@ fn send(
         nearby,
     };
     let intent = controls.intent(input, &valley).unwrap_or_else(|reason| {
-        feedback.show(snapshot.tick, reason);
+        conversation.rejection(snapshot.tick, reason);
         controls.end_work();
         IDLE
     });

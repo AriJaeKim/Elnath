@@ -3,6 +3,7 @@ use crate::{expression::Reply, hud::Feedback};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use elnath_core::{Dialogue, ItemKind, Personality};
 use fluent_bundle::{FluentArgs, FluentResource, concurrent::FluentBundle};
+use std::collections::HashMap;
 use unic_langid::LanguageIdentifier;
 
 const LOCALES: [(&str, &str); 2] = [
@@ -11,7 +12,20 @@ const LOCALES: [(&str, &str); 2] = [
 ];
 
 #[derive(Resource)]
-pub struct Speech(FluentBundle<FluentResource>);
+pub struct Speech {
+    bundle: FluentBundle<FluentResource>,
+    literals: HashMap<&'static str, &'static str>,
+}
+
+macro_rules! tr {
+    ($speech:expr, $key:expr, $($name:ident = $value:expr),+ $(,)?) => {{
+        let key = $key;
+        let mut args = fluent_bundle::FluentArgs::new();
+        $(args.set(stringify!($name), $value);)+
+        $speech.format(key, &args)
+    }};
+}
+pub(crate) use tr;
 
 impl Default for Speech {
     fn default() -> Self {
@@ -35,17 +49,49 @@ impl Speech {
         bundle
             .add_resource(resource)
             .expect("duplicate dialogue key");
-        Self(bundle)
+        // Existing diagnostics and generated drives are English in the
+        // simulation. Index their single-line literals only for display.
+        let literals = LOCALES[0]
+            .1
+            .lines()
+            .filter_map(|line| {
+                let (id, value) = line.split_once(" = ")?;
+                (id.starts_with("reason-") || id.starts_with("drive-")).then_some((value, id))
+            })
+            .collect();
+        Self { bundle, literals }
     }
 
-    fn format(&self, key: &str, args: &FluentArgs) -> String {
+    pub fn literal(&self, source: &str) -> String {
+        self.literals
+            .get(source)
+            .map_or_else(|| source.to_owned(), |key| self.label(key))
+    }
+
+    pub fn label(&self, key: &str) -> String {
+        self.format(key, &FluentArgs::new())
+    }
+
+    pub fn item(&self, kind: ItemKind) -> String {
+        self.label(match kind {
+            ItemKind::Reed => "item-reed",
+            ItemKind::Clay => "item-clay",
+            ItemKind::Ore => "item-ore",
+            ItemKind::Blade => "item-blade",
+            ItemKind::Pot => "item-pot",
+            ItemKind::HerbalTonic => "item-tonic",
+            ItemKind::WayfarerRation => "item-ration",
+        })
+    }
+
+    pub fn format(&self, key: &str, args: &FluentArgs) -> String {
         let pattern = self
-            .0
+            .bundle
             .get_message(key)
             .and_then(|m| m.value())
             .unwrap_or_else(|| panic!("missing dialogue: {key}"));
         let mut errors = vec![];
-        let line = self.0.format_pattern(pattern, Some(args), &mut errors);
+        let line = self.bundle.format_pattern(pattern, Some(args), &mut errors);
         assert!(errors.is_empty(), "{key}: {errors:?}");
         line.into_owned()
     }
@@ -124,11 +170,15 @@ impl Speech {
 #[derive(SystemParam)]
 pub struct Conversation<'w> {
     pub feedback: ResMut<'w, Feedback>,
-    speech: Res<'w, Speech>,
+    pub speech: Res<'w, Speech>,
     replies: MessageWriter<'w, Reply>,
 }
 
 impl Conversation<'_> {
+    pub fn rejection(&mut self, tick: u64, reason: &str) {
+        self.feedback.show(tick, self.speech.literal(reason));
+    }
+
     pub fn present_reply(&mut self, tick: u64, slot: usize, speaker: &str, dialogue: Dialogue) {
         let line = self.speech.resolve(dialogue);
         self.feedback.speech(tick, speaker, &line);
@@ -149,11 +199,50 @@ mod tests {
     use Dialogue::*;
 
     #[test]
+    fn bundles_match_and_every_message_renders() {
+        use std::collections::BTreeSet;
+        let keys = |source: &'static str| {
+            source
+                .lines()
+                .filter(|line| line.starts_with(char::is_alphabetic))
+                .map(|line| line.split_once('=').unwrap().0.trim())
+                .collect::<BTreeSet<_>>()
+        };
+        let english = keys(LOCALES[0].1);
+        let mut args = FluentArgs::new();
+        // Supply the English variables, including those in referenced patterns.
+        for tail in LOCALES[0].1.split('$').skip(1) {
+            let name = tail
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .next()
+                .unwrap();
+            args.set(name, 2);
+        }
+        for (tag, source) in LOCALES {
+            assert!(source.is_ascii());
+            assert_eq!(keys(source), english);
+            let speech = Speech::new(tag);
+            for id in &english {
+                let value = speech.format(id, &args);
+                assert!(!value.trim().is_empty() && value.is_ascii(), "{tag} {id}");
+            }
+            for (&literal, &id) in &speech.literals {
+                assert_eq!(speech.literal(literal), speech.label(id));
+                assert_eq!(speech.literal(literal) == literal, tag == "en-US");
+            }
+            assert_eq!(speech.literal("Custom drive"), "Custom drive");
+        }
+        for tag in ["bad!", "fr-FR", "ja", ""] {
+            assert_eq!(Speech::new(tag).label("nearby"), "NEARBY");
+        }
+    }
+
+    #[test]
     fn every_key_formats_in_every_locale() {
         let witness = "Ren";
         for (tag, _) in LOCALES {
             let speech = Speech::new(tag);
-            assert_eq!(speech.0.locales[0].to_string(), tag);
+            assert_eq!(speech.bundle.locales[0].to_string(), tag);
             for line in [
                 Greeting(Personality::Patient),
                 Greeting(Personality::Curious),
@@ -189,6 +278,7 @@ mod tests {
                 ItemKind::HerbalTonic,
                 ItemKind::WayfarerRation,
             ] {
+                assert!(!speech.item(kind).is_empty());
                 assert!(
                     speech
                         .resolve(Offer {

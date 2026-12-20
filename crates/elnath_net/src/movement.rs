@@ -242,8 +242,65 @@ mod tests {
             met: vec![],
             task: None,
             rejected: None,
+            help: None,
         };
         (bundle, owner)
+    }
+
+    #[test]
+    fn protocol_five_owner_prefix_works_in_both_directions() {
+        use crate::{HelpLine, HelpReply, Rejection};
+        use bevy_replicon::postcard::{from_bytes, take_from_bytes, to_slice};
+        use elnath_core::{Inventory, Skills};
+        use elnath_sim::{Body, Boosts, Commission, Task};
+        // Original field order, independent of the extended struct.
+        type Legacy = (
+            u16,
+            Body,
+            u32,
+            u16,
+            Option<RegionId>,
+            Inventory,
+            Skills,
+            Boosts,
+            Vec<Option<Commission>>,
+            ItemKind,
+            [u16; 2],
+            Vec<u16>,
+            Option<(Task, u16)>,
+            Option<Rejection>,
+        );
+        let (_, mut owner) = fixture();
+        let mut bytes = [0; 1024];
+        let prefix = to_slice(&owner, &mut bytes).unwrap().to_vec();
+        assert_eq!(from_bytes::<OwnerState>(&prefix).unwrap(), owner);
+        assert!(from_bytes::<OwnerState>(&prefix[..prefix.len() - 1]).is_err());
+        let mut legacy_bytes = [0; 1024];
+        for line in [
+            HelpLine::Favours(3),
+            HelpLine::NewsCraft {
+                witness: 2,
+                maker: 1,
+                quality: 44,
+            },
+            HelpLine::NewsHelp(0),
+            HelpLine::NewsStorm(2),
+            HelpLine::NewsSpace(1),
+            HelpLine::NewsSupplies(0),
+        ] {
+            owner.help = Some(HelpReply { resident: 1, line });
+            let extended = to_slice(&owner, &mut bytes).unwrap();
+            assert!(extended.starts_with(&prefix));
+            let (old, tail) = take_from_bytes::<Legacy>(extended).unwrap();
+            assert_eq!(
+                to_slice(&old, &mut legacy_bytes).unwrap(),
+                prefix.as_slice()
+            );
+            assert!(!tail.is_empty());
+            let truncated = from_bytes::<OwnerState>(&extended[..extended.len() - 1]).unwrap();
+            assert_eq!(truncated.help, None);
+            assert_eq!(from_bytes::<OwnerState>(extended).unwrap(), owner);
+        }
     }
 
     #[test]

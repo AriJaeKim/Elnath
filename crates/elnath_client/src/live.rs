@@ -1,5 +1,5 @@
 //! Only fixed ticks change the region. A render frame may contain zero or many.
-use crate::dialogue::{Conversation, Speech};
+use crate::dialogue::{Conversation, Speech, tr};
 use crate::{Chase, Resident, Valley, follow, hud, scenery};
 use bevy::{input::InputSystems, prelude::*};
 use elnath_core::{Inventory, ItemKind};
@@ -304,7 +304,7 @@ pub(crate) fn advance(
         if let Some(crossing) = journal.submit(intent)?
             && let Err(reason) = crossing.outcome
         {
-            conversation.feedback.show(journal.atlas.tick(), reason);
+            conversation.rejection(journal.atlas.tick(), reason);
         }
         Ok((intent, gift))
     });
@@ -314,12 +314,17 @@ pub(crate) fn advance(
             journal
                 .submit(RegionIntent::Move([0; 3]))
                 .expect("valid idle tick");
-            conversation.feedback.show(journal.sim().tick(), reason);
+            conversation.rejection(journal.sim().tick(), reason);
         }
         Ok((RegionIntent::UseItem(_), Some(item))) => {
-            conversation
-                .feedback
-                .show(journal.sim().tick(), format!("Used {:?}", item.kind));
+            conversation.feedback.show(
+                journal.sim().tick(),
+                tr!(
+                    conversation.speech,
+                    "used",
+                    item = conversation.speech.item(item.kind)
+                ),
+            );
         }
         Ok((RegionIntent::Gift(id, _), Some(item))) => {
             let slot = journal.sim().slot(id).unwrap();
@@ -329,10 +334,11 @@ pub(crate) fn advance(
             if filled {
                 sounds.write(crate::sound::Cue::Order);
             }
-            let suffix = if filled { " / Order filled +1 XP" } else { "" };
-            let label = format!(
-                "Gifted {:?} to {}{suffix}",
-                item.kind, recipient.profile.name
+            let label = tr!(
+                conversation.speech,
+                if filled { "gifted-order" } else { "gifted" },
+                item = conversation.speech.item(item.kind),
+                name = recipient.profile.name.as_str()
             );
             conversation.present_reply(journal.sim().tick(), slot, &label, reply);
         }
@@ -357,7 +363,9 @@ pub(crate) fn advance(
             } else {
                 crate::sound::Cue::Gather
             });
-            conversation.feedback.product(journal.sim().tick(), item);
+            conversation
+                .feedback
+                .product(journal.sim().tick(), item, &conversation.speech);
         }
         _ => {}
     }
@@ -414,6 +422,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(TimePlugin)
             .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Speech>()
             .init_resource::<avatar::Wardrobe>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
@@ -575,12 +584,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn network_scene_tracks_the_assigned_slot_and_removes_departed_peers() {
-        use crate::online::{Snapshot, present, sync_avatars};
-        use crate::secondary::{self, Response};
+    fn network_snapshot() -> crate::online::Snapshot {
         use elnath_net::{OwnerState, Who};
-        let mut app = scene();
         let region = elnath_core::RegionId { seed: 8, ..REGION };
         let bundle = elnath_worldgen::generate(region).unwrap();
         let body = Simulation::new(&bundle, 2).unwrap().actor_body(1).unwrap();
@@ -604,8 +609,9 @@ mod tests {
             met: vec![],
             task: None,
             rejected: None,
+            help: None,
         };
-        app.insert_resource(Snapshot {
+        crate::online::Snapshot {
             bridge: elnath_sim::BridgeState {
                 repair: elnath_sim::Repair::Seeking,
                 claim: 1,
@@ -616,11 +622,136 @@ mod tests {
             owner,
             tick: 50,
             poses: [(Who::Actor(1), me), (Who::Actor(0), other)].into(),
-        })
-        .init_resource::<hud::Feedback>()
-        .init_resource::<Controls>()
-        .add_systems(PreUpdate, (crate::stream, present, sync_avatars).chain())
-        .add_systems(Update, hud::refresh);
+        }
+    }
+
+    #[test]
+    fn connected_help_and_news_share_the_hud_and_addressed_face_once() {
+        use crate::online::{Snapshot, present_help, sync_avatars};
+        use bevy::ecs::system::RunSystemOnce;
+        use elnath_core::Dialogue;
+        use elnath_net::{HelpLine::*, HelpReply, Who};
+        for locale in ["en-US", "ja-JP"] {
+            let mut app = scene();
+            let mut snapshot = network_snapshot();
+            snapshot.poses.insert(Who::Resident(0), snapshot.me);
+            app.insert_resource(snapshot)
+                .insert_resource(Speech::new(locale))
+                .init_resource::<hud::Feedback>()
+                .init_resource::<Controls>()
+                .add_systems(PreUpdate, (crate::stream, sync_avatars).chain())
+                .add_systems(Update, hud::refresh);
+            crate::expression::register(&mut app);
+            frame(&mut app, 0);
+            if locale == "ja-JP" {
+                assert!(lines(&mut app).contains("ONRAIN   /   Pureiyaa 2"));
+            }
+            let face = observe_face(&mut app, 0);
+            let name = app.world().resource::<Valley>().houses[1]
+                .resident
+                .name
+                .clone();
+            let witness = name.as_str();
+            let order = elnath_sim::Commission {
+                kind: ItemKind::Pot,
+                minimum_quality: 58,
+            };
+            let play = |app: &mut App, help: HelpReply, seq: u32| {
+                app.world_mut()
+                    .run_system_once(
+                        move |valley: Res<Valley>,
+                              mut old: ResMut<Snapshot>,
+                              mut conversation: Conversation| {
+                            let mut next = old.clone();
+                            next.owner.seq = seq;
+                            next.owner.help = Some(help);
+                            let spoken = present_help(&valley, &old, &next, &mut conversation);
+                            old.owner = next.owner;
+                            spoken
+                        },
+                    )
+                    .unwrap()
+            };
+            for (index, (line, dialogue)) in [
+                (Favours(2), Dialogue::Help { favours: 2 }),
+                (
+                    Offer(order),
+                    Dialogue::Offer {
+                        kind: order.kind,
+                        minimum_quality: 58,
+                    },
+                ),
+                (
+                    NewsCraft {
+                        witness: 1,
+                        maker: 3,
+                        quality: 44,
+                    },
+                    Dialogue::NewsCraft {
+                        witness,
+                        maker: 3,
+                        quality: 44,
+                    },
+                ),
+                (NewsHelp(1), Dialogue::NewsHelp { witness }),
+                (NewsStorm(1), Dialogue::NewsStorm { witness }),
+                (NewsSupplies(1), Dialogue::NewsSupplies { witness }),
+                (NewsSpace(1), Dialogue::NewsSpace { witness }),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let help = HelpReply { resident: 0, line };
+                let seq = index as u32 + 1;
+                assert!(play(&mut app, help, seq));
+                assert!(!play(&mut app, help, seq));
+                let expected = app.world().resource::<Speech>().resolve(dialogue);
+                let mut vowel = false;
+                for _ in 0..6 {
+                    frame(&mut app, 50);
+                    vowel |= crate::viseme::NAMES
+                        .iter()
+                        .any(|&key| weights(&app, face).0[key] > 0.01);
+                }
+                assert!(
+                    vowel && lines(&mut app).contains(&expected),
+                    "{locale} {expected}"
+                );
+            }
+            assert!(!play(
+                &mut app,
+                HelpReply {
+                    resident: 0,
+                    line: NewsStorm(u16::MAX)
+                },
+                9
+            ));
+            assert!(!play(
+                &mut app,
+                HelpReply {
+                    resident: u16::MAX,
+                    line: Favours(1)
+                },
+                10
+            ));
+            assert!(!app.world().contains_resource::<RegionJournal>());
+        }
+    }
+
+    #[test]
+    fn network_scene_tracks_the_assigned_slot_and_removes_departed_peers() {
+        use crate::online::{Snapshot, present, sync_avatars};
+        use crate::secondary::{self, Response};
+        use elnath_net::Who;
+        let mut app = scene();
+        let snapshot = network_snapshot();
+        let me = snapshot.me;
+        let other = snapshot.poses[&Who::Actor(0)];
+        app.insert_resource(snapshot)
+            .init_resource::<hud::Feedback>()
+            .init_resource::<Controls>()
+            .add_systems(PreUpdate, (crate::stream, present, sync_avatars).chain())
+            .add_systems(Update, hud::refresh);
         frame(&mut app, 0);
         secondary::register(&mut app);
         assert!(lines(&mut app).contains("Player 2   /   1 nearby"));
@@ -1558,8 +1689,21 @@ mod tests {
     #[test]
     fn localized_speech_changes_hud_and_visemes_but_not_replay() {
         let play = |locale| {
-            let mut app = client();
-            app.insert_resource(Speech::new(locale));
+            let mut app = scene();
+            app.insert_resource(RegionJournal::new(
+                Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
+            ))
+            .insert_resource(Speech::new(locale))
+            .add_plugins(RegionPlugin);
+            frame(&mut app, 0);
+            let text = lines(&mut app);
+            if locale == "ja-JP" {
+                for word in [
+                    "KABAN", "CHIIKI", "GINOU", "Saishuu", "Tsubo", "ARUKU", "Oto ari",
+                ] {
+                    assert!(text.contains(word), "{word}: {text}");
+                }
+            }
             wait_for_visitor(&mut app);
             let journal = app.world().resource::<RegionJournal>();
             let id = journal.nearest().unwrap().0.profile.id;
