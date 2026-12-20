@@ -2,12 +2,16 @@
 use super::{SILENT, Weights};
 use serde_json::Value;
 use std::io::{self, Read};
+use std::time::Duration;
 
 const MAX_BYTES: usize = 1 << 20;
 const MAX_CUES: usize = 8192;
 const FADE_S: f64 = 0.035;
 
-pub struct CueTrack(Vec<Cue>);
+pub struct CueTrack {
+    pub duration: Duration,
+    cues: Vec<Cue>,
+}
 
 struct Cue {
     start: f64,
@@ -78,15 +82,24 @@ impl CueTrack {
             }
             previous_end = end;
         }
-        Ok(Self(track))
+        Ok(Self {
+            duration: Duration::try_from_secs_f64(duration)
+                .map_err(|_| invalid("duration out of range"))?,
+            cues: track,
+        })
+    }
+
+    // Gaps before the final cue are authored silence. After it, let PCM drive.
+    pub fn has_remaining(&self, time_s: f64) -> bool {
+        self.cues.last().is_some_and(|cue| time_s < cue.end)
     }
 
     pub fn at(&self, time_s: f64) -> Weights {
         if !time_s.is_finite() {
             return SILENT;
         }
-        let i = self.0.partition_point(|cue| cue.end <= time_s);
-        let Some(cue) = self.0.get(i).filter(|cue| cue.start <= time_s) else {
+        let i = self.cues.partition_point(|cue| cue.end <= time_s);
+        let Some(cue) = self.cues.get(i).filter(|cue| cue.start <= time_s) else {
             return SILENT;
         };
         // Limit each ramp to half the cue so even short cues reach their pose.
@@ -95,12 +108,12 @@ impl CueTrack {
         let (distance, neighbor) = if time_s - cue.start < fade {
             (
                 time_s - cue.start,
-                self.0[..i].last().filter(|p| p.end == cue.start),
+                self.cues[..i].last().filter(|p| p.end == cue.start),
             )
         } else if cue.end - time_s < fade {
             (
                 cue.end - time_s,
-                self.0.get(i + 1).filter(|n| n.start == cue.end),
+                self.cues.get(i + 1).filter(|n| n.start == cue.end),
             )
         } else {
             return cue.pose;

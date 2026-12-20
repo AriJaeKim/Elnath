@@ -27,6 +27,31 @@ def document(**fields):
     }, ensure_ascii=False).encode()
 
 
+class BinaryResolution(unittest.TestCase):
+    def test_bare_binary_skips_working_directory(self):
+        # Exercise the real platform resolver with inert, executable files.
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            cwd = Path.cwd()
+            trusted = cwd / "tools"
+            trusted.mkdir()
+            name = "rhubarb.exe" if os.name == "nt" else "rhubarb"
+            for folder in (cwd, trusted):
+                (folder / name).touch(mode=0o755)
+            previous = os.environ.get("PATH")
+            try:
+                os.environ["PATH"] = os.pathsep.join(["", ".", str(cwd), "tools/..", ""])
+                self.assertIsNone(gen.resolve_binary("rhubarb"))
+                os.environ["PATH"] += os.pathsep + str(trusted)
+                self.assertIsNone(gen.resolve_binary(""))
+                self.assertTrue(Path(gen.resolve_binary("rhubarb")).samefile(trusted / name))
+                self.assertTrue(Path(gen.resolve_binary(str(cwd / name))).samefile(cwd / name))
+            finally:
+                if previous is None:
+                    del os.environ["PATH"]
+                else:
+                    os.environ["PATH"] = previous
+
+
 class LipSyncCues(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -39,7 +64,7 @@ class LipSyncCues(unittest.TestCase):
         self.out = self.root / "line.json"
         self.binary = self.root / "external tool.exe"
         self.binary.touch()
-        self.which = self.enterContext(patch.object(gen.shutil, "which", return_value=str(self.binary)))
+        self.which = self.enterContext(patch.object(gen, "resolve_binary", return_value=str(self.binary)))
         self.run = self.enterContext(patch.object(gen.subprocess, "run", side_effect=self.emit))
         self.data = document()
         self.code = 0
@@ -95,6 +120,21 @@ class LipSyncCues(unittest.TestCase):
             self.audio.write_bytes(data)
             self.assertEqual(self.invoke()[0], 1)
         self.run.assert_not_called()
+
+    def test_missing_output_parent_stops_before_launch(self):
+        for parent in [self.root / "missing", self.audio]:
+            self.out = parent / "line.json"
+            code, message = self.invoke()
+            self.assertEqual(code, 1)
+            self.assertIn("output directory", message)
+        self.run.assert_not_called()
+
+    def test_nonfinite_numbers_rejected_even_in_extra_fields(self):
+        for token in [b"1e400", b"-1e400", b"NaN", b"Infinity", b"-Infinity"]:
+            self.data = document(extra="token").replace(b'"token"', token)
+            with self.subTest(token=token):
+                self.assertEqual(self.invoke()[0], 1)
+                self.assertFalse(self.out.exists())
 
     def test_reject_batch_shims_and_audio_alias(self):
         self.which.return_value = str(self.root / "rhubarb.CMD")
