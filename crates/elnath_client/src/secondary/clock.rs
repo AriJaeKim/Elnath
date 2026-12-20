@@ -3,6 +3,7 @@ use bevy::prelude::*;
 
 const STEP_S: f64 = 1. / 120.;
 const MAX_STEPS: usize = 4;
+pub(super) const MAX_PACKET_GAP_TICKS: u64 = 12;
 const CUTOFF_HZ: f32 = 12.;
 const TELEPORT_M: f32 = 1.;
 
@@ -80,7 +81,7 @@ impl Clock {
             Some("seek")
         } else if packet
             .zip(self.packet)
-            .is_some_and(|(t, p)| t.saturating_sub(p) > 12)
+            .is_some_and(|(t, p)| t.saturating_sub(p) > MAX_PACKET_GAP_TICKS)
         {
             Some("packet_gap")
         } else if dt == 0. {
@@ -95,8 +96,6 @@ impl Clock {
             .any(|(a, b)| a.translation.distance(b.translation) > TELEPORT_M)
         {
             Some("teleport")
-        } else if (self.debt_s + dt + 1e-9) / STEP_S >= (MAX_STEPS + 1) as f64 {
-            Some("debt")
         } else {
             None
         };
@@ -111,27 +110,31 @@ impl Clock {
                 .map(|&pose| Anchor { pose, ..default() })
                 .collect();
         } else {
-            self.debt_s += dt;
+            let elapsed = self.debt_s + dt;
+            self.debt_s = elapsed.min(MAX_STEPS as f64 * STEP_S);
+            // The first derivative spans any time dropped on a hitch.
+            let mut sample_s = (STEP_S + (elapsed - self.debt_s)) as f32;
             let alpha = 1. - (-std::f32::consts::TAU * CUTOFF_HZ * STEP_S as f32).exp();
             while self.debt_s + 1e-9 >= STEP_S && batch.steps < MAX_STEPS {
                 self.debt_s = (self.debt_s - STEP_S).max(0.);
                 let fraction = (1. - self.debt_s / dt).clamp(0., 1.) as f32;
                 for ((a, &from), &to) in self.anchors.iter_mut().zip(&self.source).zip(&source) {
                     let pose = interpolate(from, to, fraction);
-                    let v = (pose.translation - a.pose.translation) / STEP_S as f32;
+                    let v = (pose.translation - a.pose.translation) / sample_s;
                     let mut delta = pose.rotation * a.pose.rotation.inverse();
                     if delta.w < 0. {
                         delta = -delta;
                     }
-                    let w = delta.to_scaled_axis() / STEP_S as f32;
-                    a.acceleration = a.acceleration.lerp((v - a.velocity) / STEP_S as f32, alpha);
+                    let w = delta.to_scaled_axis() / sample_s;
+                    a.acceleration = a.acceleration.lerp((v - a.velocity) / sample_s, alpha);
                     a.angular_acceleration = a
                         .angular_acceleration
-                        .lerp((w - a.angular_velocity) / STEP_S as f32, alpha);
+                        .lerp((w - a.angular_velocity) / sample_s, alpha);
                     a.velocity = v;
                     a.angular_velocity = w;
                     a.pose = pose;
                 }
+                sample_s = STEP_S as f32;
                 batch.steps += 1;
                 self.half_step = !self.half_step;
                 if !self.half_step {
@@ -195,6 +198,22 @@ mod tests {
     }
 
     #[test]
+    fn hitch_caps_steps_without_losing_history_or_carrying_debt() {
+        let mut c = Clock::default();
+        c.advance(0., None, pose(0.)).unwrap();
+        c.advance(0.025, None, pose(0.025)).unwrap();
+        let b = c.advance(0.067, None, pose(0.067)).unwrap();
+        assert_eq!(b.reset, None);
+        assert_eq!((b.steps, b.spring_fractions.len()), (MAX_STEPS, 2));
+        assert!((b.display - 0.5).abs() < 1e-6);
+        assert!((c.anchors[0].velocity.x - 1.).abs() < 1e-4);
+        assert_eq!(
+            c.advance(0.067 + STEP_S, None, pose(0.075)).unwrap().steps,
+            1
+        );
+    }
+
+    #[test]
     fn discontinuities_clear_derivatives_and_bound_work() {
         let mut c = Clock::default();
         c.advance(0., Some(0), pose(0.)).unwrap();
@@ -205,8 +224,7 @@ mod tests {
         for (t, tick, x, reason) in [
             (5., 13, 2., "teleport"),
             (6., 26, 2., "packet_gap"),
-            (12., 27, 2., "debt"),
-            (10., 27, 2., "seek"),
+            (5., 27, 2., "seek"),
         ] {
             assert_eq!(
                 c.advance(t * STEP_S, Some(tick), pose(x)).unwrap().reset,

@@ -82,7 +82,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **Flesh, muscle and cloth deformation ([NeDO](https://github.com/zhojyu/nedo))**
   - [x] Drive VRM ribbon and ponytail springs from pose velocity, acceleration, vertical impacts and turns. Add breathing and compression on the bundled chest. Verify bounded recovery, restored joint settings and unchanged replay.
   - [x] Validate VRMC_springBone 1.0 against each initialized rig and record a hidden Vulkan stock baseline with independent solo replay. In `traveler-layered.vrm`, joints 19→20 drive the ribbon and 21→22 drive the ponytail. The scarf follows chest and neck skinning.
-  - [x] Compare opt-in `--secondary xpbd` with stock. Exercise skipped joints, center space, sphere and capsule contacts, clock resets, fitted lengths and replay.
+  - [x] Compare opt-in `--secondary xpbd` with stock. Exercise skipped joints, center space, sphere and rotating capsule contacts, inherited shear, frame hitches, clock resets, stock handoff, fitted lengths and replay.
   - [ ] Review residual overlap on interacting colliders, benchmark before changing defaults and keep explicit scarf cloth mapping separate.
   - [x] Blend VRM idle, walk and run from the player's and residents' motion. Bank into turns, tuck airborne and damp landings. Sample slopes under both shoes. Check solo gather, craft, greet and gift poses, replay equality and bundled humanoid bindings in the 12-shot suite.
   - [ ] Measure foot drift and ankle clearance during starts, stops and turns on uneven terrain. Inspect connected gestures, a second standard VRM and extreme profile heights in motion. The lighting sweep freezes after gathering.

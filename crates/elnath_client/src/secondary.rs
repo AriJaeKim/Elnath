@@ -157,7 +157,7 @@ fn replicated(
         };
         let ticks = snapshot.tick.saturating_sub(tick);
         // Reset on a long network gap. A duplicate packet has no new velocity.
-        if ticks > 12 {
+        if ticks > clock::MAX_PACKET_GAP_TICKS {
             *response = Response {
                 last_packet: response.last_packet,
                 ..default()

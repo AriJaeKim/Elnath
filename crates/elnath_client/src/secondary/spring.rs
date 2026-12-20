@@ -5,7 +5,10 @@ use super::{
     contact::{self, Shape},
 };
 use crate::{avatar::PlayerRig, online::Snapshot};
-use bevy::prelude::*;
+use bevy::{
+    ecs::{lifecycle::HookContext, world::DeferredWorld},
+    prelude::*,
+};
 use bevy_vrm1::prelude::*;
 use std::collections::HashMap;
 
@@ -34,6 +37,7 @@ pub(crate) struct Stats {
 }
 
 #[derive(Component, Default)]
+#[component(on_remove = give_back)]
 pub(crate) struct Owned {
     nodes: Vec<Node>,
     chains: Vec<Chain>,
@@ -270,6 +274,31 @@ fn claim(world: &mut World, owner: Entity) {
         .bypass_change_detection()
         .transfer();
     world.entity_mut(owner).insert(rig);
+}
+
+fn give_back(mut world: DeferredWorld, context: HookContext) {
+    let owner = context.entity;
+    let rig = std::mem::take(&mut *world.get_mut::<Owned>(owner).unwrap());
+    if let Some(mut inventory) = world.get_mut::<Inventory>(owner) {
+        // Explicit removal must not trigger takeover again on the next frame.
+        inventory.bypass_change_detection().release();
+    }
+    for node in rig.nodes {
+        if let Some(rotation) = node.pair.and_then(|p| p.saved)
+            && let Some(mut t) = world.get_mut::<Transform>(node.entity)
+        {
+            t.rotation = rotation;
+        }
+    }
+    let mut commands = world.commands();
+    for chain in rig.chains {
+        for &joint in chain.root.joints.iter() {
+            commands.entity(joint).try_remove::<Managed>();
+        }
+        // A scene reload can already have replaced the root or despawned it.
+        let head = chain.root.joints[0];
+        commands.entity(head).try_insert_if_new(chain.root);
+    }
 }
 
 fn restore_rotations(mut rigs: Query<&mut Owned>, mut bones: Query<&mut Transform>) {
@@ -671,6 +700,105 @@ mod tests {
             .resource_mut::<Time>()
             .advance_by(Duration::from_secs_f64(1. / 60.));
         app.update();
+    }
+
+    #[test]
+    fn removing_ownership_returns_roots_markers_and_animation_to_stock() {
+        let (mut app, owner, joints) = rig();
+        let original = app.world().get::<SpringRoot>(joints[0]).unwrap().clone();
+        for _ in 0..3 {
+            step(&mut app);
+        }
+        let world = app.world_mut();
+        assert_ne!(
+            world.get::<Transform>(joints[0]).unwrap().rotation,
+            Quat::IDENTITY
+        );
+        world.entity_mut(owner).remove::<Owned>();
+        world.flush();
+        assert_eq!(world.get::<SpringRoot>(joints[0]), Some(&original));
+        for joint in joints {
+            assert!(world.get::<Managed>(joint).is_none());
+            assert_eq!(
+                world.get::<Transform>(joint).unwrap().rotation,
+                Quat::IDENTITY
+            );
+        }
+        step(&mut app);
+        assert!(app.world().get::<Owned>(owner).is_none());
+    }
+
+    #[test]
+    fn reinitialization_revalidates_restored_roots_and_seeds_new_history() {
+        use bevy::gltf::{Gltf, gltf};
+
+        let (mut app, owner, joints) = rig();
+        app.init_resource::<Assets<Gltf>>();
+        step(&mut app);
+        step(&mut app);
+        let world = app.world_mut();
+        assert!(world.get::<SpringRoot>(joints[0]).is_none());
+        for (i, joint) in joints.into_iter().enumerate() {
+            world.entity_mut(joint).insert(VrmNodeIndex(i));
+        }
+        let source = gltf::Gltf::from_slice(
+            br#"{
+            "asset":{"version":"2.0"}, "nodes":[{},{},{},{}],
+            "extensions":{"VRMC_springBone":{"specVersion":"1.0",
+                "springs":[{"joints":[{"node":0},{"node":2},{"node":3}]}]}}
+        }"#,
+        )
+        .unwrap();
+        let handle = world.resource_mut::<Assets<Gltf>>().add(Gltf {
+            source: Some(source),
+            scenes: default(),
+            named_scenes: default(),
+            meshes: default(),
+            named_meshes: default(),
+            materials: default(),
+            named_materials: default(),
+            nodes: default(),
+            named_nodes: default(),
+            skins: default(),
+            named_skins: default(),
+            animations: default(),
+            named_animations: default(),
+            default_scene: None,
+        });
+        world
+            .entity_mut(owner)
+            .insert(VrmHandle(handle))
+            .observe(super::super::bind::inspect);
+        world.flush();
+        world.entity_mut(owner).insert(Initialized);
+        world.flush();
+        assert!(world.get::<Inventory>(owner).unwrap().valid());
+        assert!(world.get::<SpringRoot>(joints[0]).is_some());
+        step(&mut app);
+        let world = app.world();
+        assert_eq!(world.get::<Owned>(owner).unwrap().stats.reset, Some("seed"));
+        assert!(world.get::<SpringRoot>(joints[0]).is_none());
+        assert!(world.get::<Managed>(joints[0]).is_some());
+    }
+
+    #[test]
+    fn reinitialization_keeps_a_new_importer_root_on_failed_rebind() {
+        let (mut app, owner, joints) = rig();
+        app.init_resource::<Assets<bevy::gltf::Gltf>>();
+        step(&mut app);
+        let world = app.world_mut();
+        world.entity_mut(joints[0]).insert(SpringRoot::default());
+        world.entity_mut(owner).observe(super::super::bind::inspect);
+        world.flush();
+        world.entity_mut(owner).insert(Initialized);
+        world.flush();
+        assert!(!world.get::<Inventory>(owner).unwrap().valid());
+        assert!(world.get::<Owned>(owner).is_none());
+        assert_eq!(
+            world.get::<SpringRoot>(joints[0]),
+            Some(&SpringRoot::default())
+        );
+        assert!(joints.iter().all(|&e| world.get::<Managed>(e).is_none()));
     }
 
     #[test]

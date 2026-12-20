@@ -12,10 +12,16 @@ pub(super) struct Shape {
 
 pub(super) fn scale(t: GlobalTransform) -> (f32, bool) {
     let m = t.affine().matrix3;
-    let sizes = Vec3::new(m.x_axis.length(), m.y_axis.length(), m.z_axis.length());
+    // The largest absolute row sum of MᵀM bounds its largest eigenvalue.
+    // This stays tight for orthogonal axes and includes inherited shear.
+    let (x, y, z) = (m.x_axis, m.y_axis, m.z_axis);
+    let sizes = Vec3::new(x.length_squared(), y.length_squared(), z.length_squared());
+    let (xy, xz, yz) = (x.dot(y).abs(), x.dot(z).abs(), y.dot(z).abs());
+    let off_diagonal = Vec3::new(xy + xz, xy + yz, xz + yz);
     (
-        sizes.max_element(),
-        sizes.max_element() - sizes.min_element() > 1e-5,
+        (sizes + off_diagonal).max_element().sqrt(),
+        sizes.max_element().sqrt() - sizes.min_element().sqrt() > 1e-5
+            || off_diagonal.max_element() > sizes.max_element() * 1e-5,
     )
 }
 
@@ -33,14 +39,18 @@ impl Shape {
         }
     }
 
-    fn closest(self, point: Vec3) -> Vec3 {
+    fn closest_fraction(self, point: Vec3) -> f32 {
         let axis = self.b - self.a;
         let len2 = axis.length_squared();
         if len2 <= 1e-14 {
-            self.a
+            0.
         } else {
-            self.a + axis * ((point - self.a).dot(axis) / len2).clamp(0., 1.)
+            ((point - self.a).dot(axis) / len2).clamp(0., 1.)
         }
+    }
+
+    fn closest(self, point: Vec3) -> Vec3 {
+        self.a.lerp(self.b, self.closest_fraction(point))
     }
 
     pub fn gap(self, point: Vec3, hit: f32) -> f32 {
@@ -117,10 +127,13 @@ impl Shape {
     }
 
     // Conservative advancement with a relative speed bound over the step.
-    // Transport the first contact plane to the collider's final position.
+    // Each segment point's relative displacement is a convex combination
+    // of the two endpoint displacements, including during rotation.
     pub fn sweep(self, old: Self, from: Vec3, to: &mut Vec3, hit: f32, prior: &mut Vec3) -> bool {
-        let travel = (*to - from).length()
-            + self.a.distance(old.a).max(self.b.distance(old.b))
+        let motion = *to - from;
+        let travel = motion
+            .distance(self.a - old.a)
+            .max(motion.distance(self.b - old.b))
             + (self.radius - old.radius).abs();
         let gap = old.gap(from, hit);
         if travel < 1e-7 || gap > travel || gap < -1e-5 {
@@ -135,14 +148,17 @@ impl Shape {
                 ..self
             };
             let p = from.lerp(*to, t);
-            let closest = shape.closest(p);
+            let fraction = shape.closest_fraction(p);
+            let closest = shape.a.lerp(shape.b, fraction);
             let distance = p.distance(closest) - shape.radius - hit;
             if distance <= 1e-6 {
                 let Some(normal) = (p - closest).try_normalize() else {
                     return false;
                 };
-                let support = self.a.dot(normal).max(self.b.dot(normal)) + self.radius + hit;
-                let correction = support - to.dot(normal);
+                // Only carry the contacting segment point forward. The far
+                // end can swing across this normal while contact separates.
+                let witness = self.a.lerp(self.b, fraction);
+                let correction = (witness - *to).dot(normal) + self.radius + hit;
                 if correction <= 0. {
                     return false;
                 }
@@ -294,6 +310,34 @@ mod tests {
         let prior = n;
         sphere.push(&mut p, 0., &mut n, Vec3::Y);
         assert_eq!(p, Vec3::Y + prior * 0.25);
+    }
+
+    #[test]
+    fn inherited_shear_bounds_the_longest_stretch() {
+        let t = GlobalTransform::from_scale(Vec3::new(2., 1., 1.)).mul_transform(
+            Transform::from_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
+        );
+        let (radius, nonuniform) = scale(t);
+        assert!(nonuniform && radius >= 2.);
+    }
+
+    #[test]
+    fn separating_rotating_capsule_leaves_stationary_tail_alone() {
+        let old = Shape {
+            a: Vec3::ZERO,
+            b: Vec3::Y,
+            radius: 0.1,
+            capsule: true,
+        };
+        let new = Shape {
+            a: Vec3::new(-0.3, 0.1, 0.),
+            b: Vec3::new(0.3, 0.9, 0.),
+            ..old
+        };
+        let tail = Vec3::X * 0.1;
+        let mut end = tail;
+        assert!(!new.sweep(old, tail, &mut end, 0., &mut Vec3::default()));
+        assert_eq!(end, tail);
     }
 
     #[test]

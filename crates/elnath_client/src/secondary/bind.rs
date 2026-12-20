@@ -41,6 +41,10 @@ impl Inventory {
         self.owned_roots = std::mem::take(&mut self.stock_roots);
     }
 
+    pub(super) fn release(&mut self) {
+        self.stock_roots = std::mem::take(&mut self.owned_roots);
+    }
+
     pub fn counts(&self) -> [usize; 3] {
         [self.chains, self.colliders, self.collider_groups]
     }
@@ -89,8 +93,16 @@ impl Instance<'_> {
     }
 }
 
-pub(crate) fn inspect(
-    event: On<Insert<Initialized>>,
+pub(crate) fn inspect(event: On<Insert<Initialized>>, mut commands: Commands) {
+    let owner = event.event_target();
+    // Flush the ownership hook before enumerating this instance's stock
+    // roots, even if Initialized was reinserted on the same skeleton.
+    commands.entity(owner).remove::<super::spring::Owned>();
+    commands.run_system_cached_with(inspect_stock, owner);
+}
+
+fn inspect_stock(
+    In(owner): In<Entity>,
     mut commands: Commands,
     handles: Query<&VrmHandle>,
     assets: Res<Assets<Gltf>>,
@@ -98,7 +110,6 @@ pub(crate) fn inspect(
     nodes: Query<(&VrmNodeIndex, &ChildOf)>,
     roots: Query<&SpringRoot>,
 ) {
-    let owner = event.event_target();
     let mut inventory = Inventory::default();
     if let Some(source) = handles
         .get(owner)
@@ -134,11 +145,7 @@ pub(crate) fn inspect(
     if !inventory.valid() {
         warn!("Rejected spring binding: {:?}", inventory.diagnostics);
     }
-    // A replacement scene gets a new clock and never inherits old tail history.
-    commands
-        .entity(owner)
-        .remove::<super::spring::Owned>()
-        .insert(inventory);
+    commands.entity(owner).try_insert(inventory);
 }
 
 impl Inventory {
