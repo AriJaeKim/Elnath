@@ -2,6 +2,9 @@
 use bevy::prelude::*;
 use bevy_vrm1::prelude::ColliderShape;
 
+const MAX_INITIAL_OVERLAP_M: f32 = 1e-5;
+const SWEEP_EPS_M: f32 = 1e-6;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shape {
     a: Vec3,
@@ -135,41 +138,74 @@ impl Shape {
         }
     }
 
-    // Search earlier intervals first, with the moving tail at the origin.
-    // A separating endpoint does not rule out a later hit on the shaft.
-    fn rotating_contact(
-        self,
-        end: Self,
-        final_shape: Self,
-        depth: u8,
-        budget: &mut usize,
-    ) -> Option<(Vec3, f32)> {
-        const EPS_M: f32 = 1e-6;
-        *budget = budget.checked_sub(1)?;
-        let u = self.closest_fraction(Vec3::ZERO);
-        let center = self.a.lerp(self.b, u);
-        let gap = center.length() - self.radius;
-        if let Some(n) = (-center).try_normalize() {
-            let correction = final_shape.a.lerp(final_shape.b, u).dot(n) + final_shape.radius;
-            if gap <= EPS_M && correction > EPS_M {
-                return Some((n, correction));
-            }
-            // Both endpoints stay behind this plane throughout the interval.
-            if gap >= -EPS_M && end.a.dot(n).max(end.b.dot(n)) + end.radius <= EPS_M {
-                return None;
-            }
+    // A sweep places the endpoint on a contact plane. Normalizing the
+    // displacement can take it straight back through that plane. In that
+    // case choose the closest point on the plane's circle on the length
+    // sphere. A radial hit has no preferred tangent, so clear the shaft.
+    pub fn project_sweep(self, head: Vec3, rest: Vec3, point: Vec3, normal: Vec3) -> Vec3 {
+        let length = rest.length();
+        let offset = point - head;
+        let projected = offset.try_normalize().map_or(rest, |v| v * length);
+        let distance = normal.dot(offset);
+        if normal.dot(projected) >= distance {
+            return head + projected;
+        }
+        if distance >= length {
+            return head + normal * length;
+        }
+        let side = normal.cross(offset);
+        let tangent = if side.length_squared() > 1e-12 * length * length {
+            side.normalize().cross(normal)
+        } else {
+            normal
+                .cross(self.b - self.a)
+                .try_normalize()
+                .unwrap_or_else(|| normal.any_orthonormal_vector())
+        };
+        let radius = (length * length - distance * distance).max(0.).sqrt();
+        head + normal * distance + tangent * radius
+    }
+
+    // Work in the moving tail's frame. Certify every subinterval, including
+    // those after a separating endpoint. Unresolved intervals are unsafe.
+    fn path_clear(self, end: Self, depth: u8, budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let start_center = self.closest(Vec3::ZERO);
+        let end_center = end.closest(Vec3::ZERO);
+        let start_gap = start_center.length() - self.radius;
+        let end_gap = end_center.length() - end.radius;
+        if start_gap < -SWEEP_EPS_M || end_gap < -SWEEP_EPS_M {
+            return false;
+        }
+        // A common separating plane at both ends covers all interpolated
+        // segment fractions, since the endpoints and radius move linearly.
+        if let Some(n) = (-start_center).try_normalize()
+            && end.support(n) <= SWEEP_EPS_M
+        {
+            return true;
+        }
+        if let Some(n) = (-end_center).try_normalize()
+            && self.support(n) <= SWEEP_EPS_M
+        {
+            return true;
         }
         // For each fixed segment fraction, squared clearance |c|²-r²
         // interpolates linearly minus t(1-t)(|dc|²-dr²). Bound |dc| by
         // the faster endpoint and use each end's minimum clearance.
-        let start_sq = center.length_squared() - self.radius * self.radius;
-        let end_sq = end.closest(Vec3::ZERO).length_squared() - end.radius * end.radius;
+        let start_sq = start_gap * (start_center.length() + self.radius);
+        let end_sq = end_gap * (end_center.length() + end.radius);
         let travel_sq = self
             .a
             .distance_squared(end.a)
             .max(self.b.distance_squared(end.b));
-        if depth == 0 || (start_sq >= 0. && end_sq >= 0. && start_sq + end_sq >= travel_sq) {
-            return None;
+        if start_sq >= 0. && end_sq >= 0. && start_sq + end_sq >= travel_sq {
+            return true;
+        }
+        if depth == 0 {
+            return false;
         }
         let mid = Self {
             a: self.a.lerp(end.a, 0.5),
@@ -177,8 +213,39 @@ impl Shape {
             radius: (self.radius + end.radius) * 0.5,
             ..self
         };
-        self.rotating_contact(mid, final_shape, depth - 1, budget)
-            .or_else(|| mid.rotating_contact(end, final_shape, depth - 1, budget))
+        self.path_clear(mid, depth - 1, budget) && mid.path_clear(end, depth - 1, budget)
+    }
+
+    fn support(self, normal: Vec3) -> f32 {
+        self.a.dot(normal).max(self.b.dot(normal)) + self.radius
+    }
+
+    // The contact fraction can slide the entire length of a tilting shaft.
+    // Bracket a safe displacement along the initial contact normal, then
+    // reduce it only when the whole corrected path has proven clearance.
+    fn rotating_push(self, end: Self, budget: usize) -> Option<Vec3> {
+        let normal = (-self.closest(Vec3::ZERO)).try_normalize()?;
+        let clear = |trial| {
+            let mut remaining = budget;
+            self.path_clear(trial, 22, &mut remaining)
+        };
+        let mut safe = end.support(normal);
+        if safe <= SWEEP_EPS_M || clear(end) {
+            return None;
+        }
+        // The upper bound keeps both endpoints behind the initial plane.
+        // It remains valid even if every subdivision runs out of budget.
+        let mut unsafe_distance = 0.;
+        for _ in 0..12 {
+            let mid = (unsafe_distance + safe) * 0.5;
+            let trial = end.relative(normal * mid, 0.);
+            if clear(trial) {
+                safe = mid;
+            } else {
+                unsafe_distance = mid;
+            }
+        }
+        Some(normal * safe)
     }
 
     // Conservative advancement with a relative speed bound over the step.
@@ -191,26 +258,21 @@ impl Shape {
             .max(motion.distance(self.b - old.b))
             + (self.radius - old.radius).abs();
         let gap = old.gap(from, hit);
-        if travel < 1e-7 || gap > travel || gap < -1e-5 {
+        if travel < 1e-7 || gap > travel || gap < -MAX_INITIAL_OVERLAP_M {
             return false;
         }
         if self.capsule && (self.b - self.a).distance_squared(old.b - old.a) > 1e-12 {
-            let start = old.relative(from, hit);
-            let mut pushed = false;
-            // Changing the tail's path can expose a later contact at another
-            // fraction. Recheck the corrected sweep before length projection.
-            for _ in 0..4 {
-                let end = self.relative(*to, hit);
-                let mut budget = 128;
-                let Some((normal, correction)) = start.rotating_contact(end, end, 22, &mut budget)
-                else {
-                    break;
-                };
-                *prior = normal;
-                *to += normal * correction;
-                pushed = true;
-            }
-            return pushed;
+            let mut start = old.relative(from, hit);
+            // Treat the admitted residual as touching at t=0. Otherwise the
+            // negative clearance keeps the leftmost intervals alive until
+            // the search budget runs out. The final radius stays exact.
+            start.radius = start.radius.min(start.closest(Vec3::ZERO).length());
+            let Some(push) = start.rotating_push(self.relative(*to, hit), 128) else {
+                return false;
+            };
+            *prior = push.normalize();
+            *to += push;
+            return true;
         }
         let mut t = 0.;
         for _ in 0..16 {
@@ -414,7 +476,80 @@ mod tests {
     }
 
     #[test]
+    fn sliding_along_a_tilting_shaft_stays_on_the_contact_side() {
+        let old = Shape {
+            a: Vec3::ZERO,
+            b: Vec3::Y * 0.4,
+            radius: 0.02,
+            capsule: true,
+        };
+        let new = Shape {
+            a: Vec3::new(-0.13, 0.09, 0.),
+            b: Vec3::new(-0.02, 0.475, 0.),
+            ..old
+        };
+        let tail = Vec3::new(-0.02, 0.13, 0.);
+        let mut end = tail;
+        assert!(new.sweep(old, tail, &mut end, 0., &mut Vec3::default()));
+        check_path(old, new, tail, end, 0.);
+    }
+
+    #[test]
+    fn randomized_rigid_capsule_sweeps_keep_the_path_clear() {
+        // Repeatable planar and 3D motions, independent of simulation RNG.
+        let mut state = 0x5eed_u32;
+        let mut sample = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / 16777216.
+        };
+        for i in 0..20_000 {
+            let z = if i % 2 == 0 { 0. } else { 1. };
+            let old = Shape {
+                a: Vec3::ZERO,
+                b: Vec3::Y * (0.1 + 0.5 * sample()),
+                radius: 0.005 + 0.05 * sample(),
+                capsule: true,
+            };
+            let a = 0.3 * Vec3::new(sample() - 0.5, sample() - 0.5, z * (sample() - 0.5));
+            let rotation = Quat::from_rotation_z(3. * (sample() - 0.5))
+                * Quat::from_rotation_x(z * (sample() - 0.5));
+            let new = Shape {
+                a,
+                b: a + rotation * old.b,
+                ..old
+            };
+            let hit = sample() * 0.01;
+            let gap = match i % 3 {
+                0 => -2e-6,
+                1 => 0.,
+                _ => sample() * 0.1,
+            };
+            let from = old.b * sample() - Vec3::X * (old.radius + hit + gap);
+            let mut end =
+                from + Vec3::new(sample() - 0.5, sample() - 0.5, z * (sample() - 0.5)) * 0.2;
+            new.sweep(old, from, &mut end, hit, &mut Vec3::default());
+            check_path(old, new, from, end, hit);
+        }
+    }
+
+    #[test]
     fn separating_endpoint_does_not_hide_a_rotating_shaft_crossing() {
+        check_rotating_crossing(0., false);
+    }
+
+    #[test]
+    fn exhausted_subdivision_keeps_a_safe_contact_plane() {
+        check_rotating_crossing(0., true);
+    }
+
+    #[test]
+    fn separating_micro_overlap_does_not_hide_a_rotating_shaft_crossing() {
+        for overlap in [2e-6, 5e-6, 9.99e-6] {
+            check_rotating_crossing(overlap, false);
+        }
+    }
+
+    fn check_rotating_crossing(overlap: f32, exhaust_budget: bool) {
         let old = Shape {
             a: Vec3::ZERO,
             b: Vec3::Y * 0.5,
@@ -426,9 +561,21 @@ mod tests {
             b: Vec3::new(0.25, -0.2, 0.),
             ..old
         };
-        let tail = Vec3::X * 0.05;
+        let tail = Vec3::X * (0.05 - overlap);
         let mut end = tail;
-        assert!(new.sweep(old, tail, &mut end, 0., &mut Vec3::default()));
+        if exhaust_budget {
+            // One visit checks the endpoints but cannot visit either half.
+            end += old
+                .relative(tail, 0.)
+                .rotating_push(new.relative(tail, 0.), 1)
+                .unwrap();
+        } else {
+            assert!(new.sweep(old, tail, &mut end, 0., &mut Vec3::default()));
+        }
+        check_path(old, new, tail, end, 0.);
+    }
+
+    fn check_path(old: Shape, new: Shape, tail: Vec3, end: Vec3, hit: f32) {
         for step in 0..=100 {
             let t = step as f32 / 100.;
             let shape = Shape {
@@ -436,7 +583,11 @@ mod tests {
                 b: old.b.lerp(new.b, t),
                 ..old
             };
-            assert!(shape.gap(tail.lerp(end, t), 0.) >= -1e-5, "crossing at {t}");
+            let gap = shape.gap(tail.lerp(end, t), hit);
+            assert!(
+                gap >= -1e-5,
+                "gap {gap} at {t}: {old:?} -> {new:?}, {tail:?} -> {end:?}"
+            );
         }
     }
 

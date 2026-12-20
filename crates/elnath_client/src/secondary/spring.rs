@@ -340,6 +340,35 @@ impl Chain {
 }
 
 impl Pair {
+    // When a moving surface pushes into another collider, the swept planes
+    // can conflict even though the final pose has a feasible solution.
+    // Resolve the final shapes without replaying the motion a second time.
+    fn settle(
+        shapes: &[Shape],
+        normals: &[Vec3],
+        head: Vec3,
+        rest: Vec3,
+        hit: f32,
+        point: &mut Vec3,
+    ) -> bool {
+        let mut changed = false;
+        for _ in 0..PASSES {
+            let mut contact = false;
+            for (shape, &normal) in shapes.iter().zip(normals) {
+                let mut prior = normal;
+                contact |= shape.constrain(head, rest, point, hit, &mut prior);
+            }
+            if !contact {
+                break;
+            }
+            changed = true;
+        }
+        if changed {
+            contact::resolve_overlap(shapes, head, rest, hit, point);
+        }
+        changed
+    }
+
     fn reset(&mut self) {
         self.history = None;
         self.previous = Quat::IDENTITY;
@@ -373,20 +402,22 @@ impl Pair {
         if !trial.is_finite() {
             return None;
         }
-        let project =
-            |p: Vec3| head + (p - head).try_normalize().unwrap_or(direction) * rest.length();
-        let mut next = project(trial);
-        for pass in 0..PASSES {
+        let mut next = head + (trial - head).try_normalize().unwrap_or(direction) * rest.length();
+        for _ in 0..PASSES {
+            let mut changed = false;
             for (i, &shape) in chain.shapes.iter().enumerate() {
                 let normal = &mut self.normals[i];
-                let swept = pass == 0
-                    && chain.old_shapes.get(i).is_some_and(|&old| {
-                        shape.sweep(old, history.world, &mut next, hit, normal)
-                    });
+                // Recheck the entire path after length or another collider
+                // changes the target, even if the final static gap is clear.
+                let swept = chain
+                    .old_shapes
+                    .get(i)
+                    .is_some_and(|&old| shape.sweep(old, history.world, &mut next, hit, normal));
                 if swept {
-                    next = project(next);
+                    next = shape.project_sweep(head, rest, next, *normal);
                 }
                 if shape.constrain(head, rest, &mut next, hit, normal) || swept {
+                    changed = true;
                     if shape.capsule {
                         stats.capsule_pushes += 1;
                     } else {
@@ -394,8 +425,14 @@ impl Pair {
                     }
                 }
             }
+            if !changed {
+                break;
+            }
         }
         contact::resolve_overlap(&chain.shapes, head, rest, hit, &mut next);
+        if chain.shapes.iter().any(|s| s.gap(next, hit) < -1e-5) {
+            Self::settle(&chain.shapes, &self.normals, head, rest, hit, &mut next);
+        }
         for shape in &chain.shapes {
             stats.max_residual_mm = stats.max_residual_mm.max(-1000. * shape.gap(next, hit));
         }
@@ -588,20 +625,7 @@ impl Owned {
                         .affine()
                         .transform_vector3(rotation * inverse.transform_vector3(rest));
                     let mut point = head + aimed.try_normalize()? * pair.length_m;
-                    let mut changed = false;
-                    for _ in 0..PASSES {
-                        let mut contact = false;
-                        for (shape, &normal) in chain.presented.iter().zip(&pair.normals) {
-                            let mut prior = normal;
-                            contact |= shape.constrain(head, rest, &mut point, hit, &mut prior);
-                        }
-                        if !contact {
-                            break;
-                        }
-                        changed = true;
-                    }
-                    if changed {
-                        contact::resolve_overlap(&chain.presented, head, rest, hit, &mut point);
+                    if Pair::settle(&chain.presented, &pair.normals, head, rest, hit, &mut point) {
                         aim(point - head)?
                     } else {
                         rotation
@@ -986,6 +1010,79 @@ mod tests {
             )
             .unwrap();
         assert!((result - 2. * Vec3::new(0.25, 2.1, -0.05).normalize()).length() < 1e-5);
+    }
+
+    #[test]
+    fn competing_sweep_planes_do_not_leave_the_saved_tail_inside_a_sphere() {
+        let (app, owner, _) = rig();
+        let mut rig = prepare(app.world(), owner).unwrap();
+        let pair = rig.nodes.iter_mut().find_map(|n| n.pair.as_mut()).unwrap();
+        let chain = &mut rig.chains[0];
+        let sphere = |x, radius| {
+            Shape::world(
+                ColliderShape::Sphere(bevy_vrm1::prelude::Sphere {
+                    offset: [x, 0., 0.],
+                    radius,
+                }),
+                GlobalTransform::IDENTITY,
+            )
+        };
+        let fixed = sphere(-0.12, 0.31);
+        chain.old_shapes = vec![fixed, sphere(0.21, 0.01)];
+        chain.shapes = vec![fixed, sphere(0.16, 0.01)];
+        pair.normals = vec![Vec3::ZERO; 2];
+        let end = pair
+            .integrate(
+                chain,
+                Vec3::ZERO,
+                Vec3::X * 0.2,
+                &default(),
+                0.,
+                &mut Stats::default(),
+            )
+            .unwrap();
+        assert_eq!(pair.history.as_ref().unwrap().world, end);
+        assert!((end.length() - 0.2).abs() < 1e-6);
+        assert!(chain.shapes.iter().all(|s| s.gap(end, 0.) >= -1e-5));
+    }
+
+    #[test]
+    fn length_projection_preserves_radial_capsule_sweep() {
+        let (app, owner, _) = rig();
+        let mut rig = prepare(app.world(), owner).unwrap();
+        let pair = rig.nodes.iter_mut().find_map(|n| n.pair.as_mut()).unwrap();
+        let chain = &mut rig.chains[0];
+        let capsule = |t: f32| {
+            let a = Vec3::new(0.24, 0., 0.).lerp(Vec3::new(0.16, 0., 0.), t);
+            let b = Vec3::new(0.24, 0.1, 0.).lerp(Vec3::new(0.22, 0.08, 0.), t);
+            Shape::world(
+                ColliderShape::Capsule(Capsule {
+                    offset: a.into(),
+                    tail: b.into(),
+                    radius: 0.01,
+                }),
+                GlobalTransform::IDENTITY,
+            )
+        };
+        chain.old_shapes.push(capsule(0.));
+        chain.shapes.push(capsule(1.));
+        pair.normals.push(Vec3::ZERO);
+        let start = 0.2 * Vec3::X;
+        assert!(capsule(1.).gap(start, 0.) > 0.);
+        assert!(capsule(0.5).gap(start, 0.) < -0.009);
+        let mut stats = Stats::default();
+        let end = pair
+            .integrate(chain, Vec3::ZERO, start, &default(), 0., &mut stats)
+            .unwrap();
+        assert!(stats.capsule_pushes > 0);
+        assert!((end.length() - 0.2).abs() < 1e-6);
+        for step in 0..=100 {
+            let t = step as f32 / 100.;
+            assert!(
+                capsule(t).gap(start.lerp(end, t), 0.) >= -1e-6,
+                "crossing at {t}"
+            );
+        }
     }
 
     #[test]
