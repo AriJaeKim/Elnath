@@ -51,10 +51,13 @@ jobs:
           persist-credentials: false
       - name: Check docs/ARCHITECTURE_MAP.md
         run: python3 -I -B tools/generate_architecture_map.py --check
-      # With -I the working directory is not on sys.path, so
-      # `-m unittest tools/test_architecture_map.py` cannot import the file.
-      - name: Generator unit tests
-        run: python3 -I -B tools/test_architecture_map.py
+      - name: Standard-library tool tests
+        run: |
+          for test in tools/test_*.py; do
+            # The texture rebuild requires Pillow.
+            if [[ "$test" == tools/test_textures.py ]]; then continue; fi
+            python3 -I -B -m unittest discover -s tools -p "${test##*/}"
+          done
 
   osv:
     name: OSV scan of Cargo.lock

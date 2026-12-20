@@ -17,6 +17,8 @@ Stage names used here: **Stage 2** is generated regions (terrain, water, settlem
 
 ## Evidence run
 
+**CI configuration, 2026-12-21 JST.** All three workflow files parsed locally. All 10 action references matched upstream release tags. The architecture map was current and CI discovery ran six passing generator tests. The texture rebuild requires Pillow and remains a separate check. [CodeQL and Scorecard](SYSTEMS.md#gates) await hosted runs and upload verification.
+
 **Custom iris depth, 2026-12-19 JST.** The workspace passed 200 tests with two hardware tests ignored. A separate hidden Vulkan smoke run loaded a temporary layered traveler with a synthetic HDMF map through `--avatar` (26 custom surfaces, 13 outlines). The 12-view suite also passed with one iris mirrored in U. These checks cover rendering and image readback. They do not measure highlight motion or guarantee outline quality at every angle.
 
 **Custom face, outlines and foot contact, 2026-12-18 JST.** Two external rigs with RG face maps and masked 0.55 mm outlines passed hidden Vulkan smoke and 12 QA views each. Dawn and Midday front views showed the nose shadow and cheek split with a thin jaw contour. The taller rig showed a shading seam on the neck. Both smoke runs measured 0.000954 mm absolute sole clearance on each foot with the 0.45 opacity contact material. These are static checks. Motion still needs human review.

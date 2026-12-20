@@ -36,9 +36,10 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] **3D Desktop Client (`feat/valley-desktop`)** *(in progress)*
   - Native Rust Bevy `0.20.1` client (`--features desktop --bin valley`) reusing the authoritative `Game` / `Journal` in `src/`.
   - Stylized 3D valley, readable controls, visible character & repair state, HUD, route guidance, bidirectional save compatibility with terminal client, and offscreen/hidden smoke test + screenshots.
-- [ ] **CI & Security Hygiene (Commit-1 Baseline)**
-  - Add `google/osv-scanner` (`Cargo.lock` vulnerability scanning), `ossf/scorecard`, and `CodeQL` to GitHub Actions CI.
-  - Keep `cargo fmt --check`, `cargo clippy`, `cargo test`, and architecture map check (`tools/generate_architecture_map.py --check`) green on every PR.
+- [x] **CI & Security Hygiene (workflow configuration)**
+  - Check formatting, headless Clippy and tests, the architecture map, standard-library Python tests and OSV on `Cargo.lock` for every push and PR.
+  - Run CodeQL on PRs to `main`. Run CodeQL and OpenSSF Scorecard on pushes to `main` and weekly. Also run Scorecard on branch protection changes.
+  - [ ] Verify the first hosted [security runs](SYSTEMS.md#gates) and their code scanning uploads. Local validation covered workflow syntax and action pins.
 - [ ] **Deterministic Replay & Race Verification (`Stateright` + `Proptest`)**
   - Model two-actor crate pickup, crash-after-commit/before-reply, and retry idempotency.
   - Export shortest failing action sequences as deterministic replay tests.
