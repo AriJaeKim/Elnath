@@ -57,6 +57,10 @@ def cage(name, points, weights, bones, nodes, parents):
     center = [sum(p[i]*w for p, w in zip(points, weights))/mass for i in range(3)]
     span = [max(.02, math.sqrt(sum((p[i]-center[i])**2*w for p, w in zip(points, weights))/mass))
             for i in range(2)]
+    # Number both surfaces from medial to lateral. The signed width also
+    # reverses u in the render remap. Reorient the reflected tets below.
+    if name.endswith(".R"):
+        span[0] *= -1
     sign = -1 if name.startswith("glute") else 1
     rest = [[center[0]-origin[0]+x*span[0], center[1]-origin[1]+y*span[1],
              center[2]-origin[2]+sign*z] for z, y, x in itertools.product(
@@ -83,9 +87,10 @@ def pack(points, masks, planes):
         scale = max(1., sum(weights))
         entries = bytearray()
         for j, (w, (center, span)) in enumerate(zip(weights, planes, strict=True)):
-            if w > 0:
+            packed, = struct.unpack("<f", struct.pack("<f", w/scale))
+            if packed > 0:
                 u, v = [min(1., max(0., .5+.5*(p[k]-center[k])/span[k])) for k in range(2)]
-                entries += struct.pack("<Ifff", j, w/scale, u, v)
+                entries += struct.pack("<Ifff", j, packed, u, v)
         source, old = remap.setdefault(p, (i, entries))
         require(old == entries)
         table += struct.pack("<II", source, len(entries)//16) + entries

@@ -52,7 +52,7 @@ pub struct Aster;
 #[derive(Component)]
 pub struct CustomAvatar;
 
-#[derive(Asset, TypePath, AsBindGroup, Debug, Clone, Default)]
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone, Default, PartialEq)]
 #[bind_group_data(bool)]
 pub struct Silk {
     #[uniform(0)]

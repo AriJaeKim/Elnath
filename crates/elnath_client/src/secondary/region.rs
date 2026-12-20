@@ -18,6 +18,7 @@ const EDGES: [(usize, usize); 8] = [
     (3, 7),
 ];
 
+#[cfg_attr(test, derive(serde::Serialize))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Tet {
@@ -25,6 +26,7 @@ pub(super) struct Tet {
     volume: f32,
 }
 
+#[cfg_attr(test, derive(serde::Serialize))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Region {
@@ -47,6 +49,10 @@ fn volume([a, b, c, d]: [Vec3; 4]) -> f32 {
 }
 
 impl Region {
+    pub fn reach_m(&self, scale: f32) -> f32 {
+        self.travel_mm.max_element() * scale * 0.001
+    }
+
     pub fn valid(&self) -> bool {
         let axes = self.axes;
         self.pinned == [0, 1, 2, 3]
@@ -61,6 +67,10 @@ impl Region {
             && axes.iter().all(|a| a.is_normalized())
             && axes[0].cross(axes[1]).abs_diff_eq(axes[2], 1e-5)
             && self.points.iter().all(|p| p.length() < 2.)
+            && (self.points[1] - self.points[0])
+                .cross(self.points[2] - self.points[0])
+                .length()
+                > 1e-8
             && self.tets.iter().enumerate().all(|(i, t)| {
                 let mut ids = t.ids;
                 ids.sort_unstable();
@@ -95,6 +105,41 @@ fn xpbd(c: f32, alpha: f32, denominator: f32, lambda: &mut f32) -> f32 {
     let change = (-c - alpha * *lambda) / (denominator + alpha);
     *lambda += change;
     change
+}
+
+fn cage_volume(x: &[Vec3; 8], spec: &Region) -> (f32, [Vec3; 8]) {
+    let mut gradients = [Vec3::ZERO; 8];
+    let mut total = 0.;
+    for flip in 0usize..4 {
+        // Reflect in the two surface axes. Odd reflections change winding.
+        let factor = if flip.count_ones() == 1 {
+            -1. / 24.
+        } else {
+            1. / 24.
+        };
+        for tet in &spec.tets {
+            // The exporter swaps the middle pair on a reflected patch.
+            // Evaluate matching edges in the same order on both sides and
+            // carry the winding in the sign to avoid asymmetric rounding.
+            let mut order = tet.ids;
+            let factor = if order[1] > order[2] {
+                order.swap(1, 2);
+                -factor
+            } else {
+                factor
+            };
+            let ids = order.map(|i| i ^ flip);
+            let [a, b, c, d] = ids.map(|i| x[i]);
+            let gb = (c - a).cross(d - a) * factor;
+            let gc = (d - a).cross(b - a) * factor;
+            let gd = (b - a).cross(c - a) * factor;
+            total += (b - a).dot(gb);
+            for (i, g) in ids.into_iter().zip([-gb - gc - gd, gb, gc, gd]) {
+                gradients[i] += g;
+            }
+        }
+    }
+    (total, gradients)
 }
 
 impl Cage {
@@ -133,16 +178,10 @@ impl Cage {
         let bind = Mat3::from_cols(spec.axes[0], spec.axes[1], spec.axes[2]);
         let sag_local = (bind.transpose() * gravity) / (omega * omega);
         self.sag = frame * sag_local;
-        // Integrate constant acceleration with exponential drag over h.
-        // The same factor calibrates the discrete static equilibrium.
-        let drag = 2. * spec.damping * omega * H;
-        let impulse = if spec.damping < 1e-5 {
-            Vec3::ONE
-        } else {
-            (Vec3::ONE - decay) / drag
-        };
-        let target =
-            (frame.z_axis + 0.5 * frame.y_axis) * breath * scale - frame * (impulse * sag_local);
+        // Split the velocity update: exponentially damp the previous
+        // velocity, then apply the full gravity and anchor impulse once.
+        // This keeps the static XPBD equilibrium at g / omega squared.
+        let target = (frame.z_axis + 0.5 * frame.y_axis) * breath * scale - self.sag;
         let rest = spec.points.map(|p| a.pose.rotation * (p * scale));
         let old = self.u;
         let mut x = rest;
@@ -150,14 +189,17 @@ impl Cage {
             let w = a.angular_velocity;
             let accel =
                 a.acceleration + a.angular_acceleration.cross(rest[i]) + w.cross(w.cross(rest[i]));
-            let velocity = frame
-                * ((local * self.v[i]) * decay
-                    + (local * (gravity - spec.gain * accel)) * (H * impulse));
+            let velocity =
+                frame * ((local * self.v[i]) * decay) + (gravity - spec.gain * accel) * H;
             x[i] += old[i] + velocity * H;
         }
         let mut attachments = [Vec3::ZERO; 8];
         let mut edges = [0.; EDGES.len()];
-        let mut volumes = [0.; 6];
+        let mut volume_lambda = 0.;
+        // Normalize the volume constraint by rest area so its compliance
+        // is in m/N, independent of the size of the authored patch.
+        let area = (rest[1] - rest[0]).cross(rest[2] - rest[0]).length();
+        let v0 = spec.tets.iter().map(|t| t.volume).sum::<f32>() * scale.powi(3);
         for _ in 0..4 {
             x[..4].copy_from_slice(&rest[..4]);
             for i in 4..8 {
@@ -180,26 +222,19 @@ impl Cage {
                 x[i] += change * inverse_mass(i);
                 x[j] -= change * inverse_mass(j);
             }
-            for (k, t) in spec.tets.iter().enumerate() {
-                let [a, b, c, d] = t.ids.map(|i| x[i]);
-                let gb = (c - a).cross(d - a) / 6.;
-                let gc = (d - a).cross(b - a) / 6.;
-                let gd = (b - a).cross(c - a) / 6.;
-                let gradients = [-gb - gc - gd, gb, gc, gd];
-                let denom = t
-                    .ids
-                    .iter()
-                    .zip(gradients)
-                    .map(|(&i, g)| inverse_mass(i) * g.length_squared())
-                    .sum::<f32>();
-                let v0 = t.volume * scale.powi(3);
-                let constraint = volume([a, b, c, d]) - v0;
-                if denom > 1e-18 {
-                    let dl = xpbd(constraint, 0., denom, &mut volumes[k]);
-                    for (&i, g) in t.ids.iter().zip(gradients) {
-                        x[i] += g * (inverse_mass(i) * dl);
-                    }
-                }
+            // One compliant volume constraint for the whole cage. Average
+            // the four possible body diagonals to give every corner the
+            // same influence. A hard constraint per tet would pin the free
+            // apex of every tetrahedron on the fixed face.
+            let (v, mut gradients) = cage_volume(&x, spec);
+            let mut denom = 0.;
+            for g in &mut gradients[4..] {
+                *g /= area;
+                denom += INV_MASS * g.length_squared();
+            }
+            let dl = xpbd((v - v0) / area, 0.04 / (H * H), denom, &mut volume_lambda);
+            for i in 4..8 {
+                x[i] += gradients[i] * (INV_MASS * dl);
             }
             for i in 4..8 {
                 let delta = x[i] - rest[i];
@@ -228,7 +263,7 @@ impl Cage {
                 return;
             }
             for i in 4..8 {
-                x[i] = rest[i].lerp(x[i], 0.5);
+                x[i] = rest[i].lerp(x[i], (0.049 / error).min(0.98));
             }
         }
         self.reset();
@@ -237,11 +272,11 @@ impl Cage {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::secondary::clock::Clock;
 
-    fn sample() -> Region {
+    pub(crate) fn sample() -> Region {
         let points = std::array::from_fn(|i| {
             Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, (i >> 2) as f32) * 0.07
         });
@@ -295,6 +330,53 @@ mod tests {
                 assert_eq!(cage.u[..4], [Vec3::ZERO; 4]);
             }
             assert!(sign * cage.u[4..].iter().map(|p| p.y).sum::<f32>() < -0.004);
+        }
+    }
+
+    #[test]
+    fn mirrored_pulses_and_breathing_move_every_surface_corner() {
+        for (axis, breath) in [
+            (Vec3::X, 0.),
+            (Vec3::Y, 0.),
+            (Vec3::Z, 0.),
+            (Vec3::ZERO, 0.0024),
+        ] {
+            let reflect = Vec3::new(-1., 1., 1.);
+            let mut right = sample();
+            right.points = right.points.map(|p| p * reflect);
+            for tet in &mut right.tets {
+                tet.ids.swap(1, 2);
+            }
+            assert!(right.valid());
+            let mut l = Cage::new(sample(), Entity::PLACEHOLDER);
+            let mut r = Cage::new(right, Entity::PLACEHOLDER);
+            for _ in 0..if breath > 0. { 240 } else { 12 } {
+                l.step(
+                    &Anchor {
+                        acceleration: axis * 6.,
+                        ..default()
+                    },
+                    breath,
+                );
+                r.step(
+                    &Anchor {
+                        acceleration: axis * reflect * 6.,
+                        ..default()
+                    },
+                    breath,
+                );
+                for i in 4..8 {
+                    assert_eq!(l.u[i] * reflect, r.u[i]);
+                    assert!(!l.invalid && !r.invalid && l.error <= 0.05 && r.error <= 0.05);
+                }
+            }
+            for p in &l.u[4..] {
+                if breath > 0. {
+                    assert!(p.z > 0.0015 && p.x.abs() < 0.0002, "{p:?}");
+                } else {
+                    assert!(p.dot(axis) < -0.001, "{p:?}");
+                }
+            }
         }
     }
 

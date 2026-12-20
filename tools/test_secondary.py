@@ -73,6 +73,22 @@ class Secondary(unittest.TestCase):
         with self.assertRaises(ValueError):
             exporter["export"](fixture()[:-1])
 
+    def test_subnormal_normalizes_to_zero_before_packing(self):
+        table = exporter["pack"]([(0,0,0)], [[2**-149], [1.], [1.]],
+                                 [((0,0), (1,1))] * 3)
+        self.assertEqual(struct.unpack_from("<II", table), (0, 2))
+        self.assertEqual([w for _, w, _, _ in struct.iter_unpack("<Ifff", table[8:])], [.5, .5])
+
+    def test_mirror_reverses_winding_and_surface_coordinate(self):
+        manifest, table = exporter["export"](fixture())
+        left, right = manifest["regions"][:2]
+        for j in range(8):
+            self.assertEqual(left["points"][j], right["points"][j ^ 1])
+        _, _, u, v = struct.unpack_from("<Ifff", table, 8)
+        _, _, other_u, other_v = struct.unpack_from("<Ifff", table, 24)
+        self.assertAlmostEqual(u + other_u, 1.)
+        self.assertEqual(v, other_v)
+
 
 if __name__ == "__main__":
     unittest.main()

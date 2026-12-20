@@ -187,9 +187,10 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
         p += delta;
         n = deformed_normal(id,pose,normalize(v.normal),delta);
         @if(REGIONAL_QA) {
-            let probe = u32(rows[id*3u+1u].w);
-            if probe > 0u {
-                let base = 10u*(probe-1u);
+            var mask = u32(rows[id*3u+1u].w);
+            while mask != 0u {
+                let base = 10u*firstTrailingBit(mask);
+                mask &= mask - 1u;
                 atomicStore(&probes[base],u32(cages[0].x));
                 for (var j = 0u; j < 3u; j++) {
                     atomicStore(&probes[base+1u+j],bitcast<u32>(p[j]));
