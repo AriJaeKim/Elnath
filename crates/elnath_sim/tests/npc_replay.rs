@@ -218,3 +218,81 @@ fn rejected_frame_consumes_nothing_and_storm_forbids_outdoor_goals() {
     assert_eq!(replay.report().rejected, log.records.len() as u64);
     assert_eq!(sim.digest().unwrap(), authored.digest().unwrap());
 }
+
+#[test]
+fn duplicate_fields_in_either_order_discard_only_the_malformed_row() {
+    let bundle = settlement();
+    let (authored, mut log) = record(&bundle, 1);
+    log.records[0].goal = Goal::Explore;
+    let wire = serde_json::to_string(&log).unwrap();
+    for (field, duplicate) in [
+        (r#""goal":"Explore""#, r#""goal":"Explore","goal":"Rest""#),
+        (r#""goal":"Explore""#, r#""goal":"Rest","goal":"Explore""#),
+        (
+            r#""goal":"Explore""#,
+            r#""goal":"Explore","go\u0061l":"Rest""#,
+        ),
+        (r#""tick":60"#, r#""tick":60,"tick":60"#),
+        (r#""Resident":{"#, r#""Resident":null,"Resident":{"#),
+        (r#""slot":"#, r#""slot":255,"slot":"#),
+        (r#""seed":8"#, r#""seed":999,"seed":8"#),
+        (r#""goal":"Explore""#, r#""goal":[{"x":0,"x":1}]"#),
+    ] {
+        let bad = wire.replacen(field, duplicate, 1);
+        assert_ne!(bad, wire);
+        let (offline, replay) = replay(&bundle, bad.as_bytes(), 1);
+        assert_eq!(
+            *replay.report(),
+            NpcDecisionReport {
+                applied: log.records.len() as u64 - 1,
+                invalid_rows: 1,
+                missing: 1,
+                ..Default::default()
+            },
+            "{duplicate}"
+        );
+        assert_eq!(replay.report().fallbacks(), 1);
+        assert_eq!(offline.digest().unwrap(), authored.digest().unwrap());
+    }
+}
+
+#[test]
+fn duplicate_envelope_fields_reject_the_whole_log() {
+    let bundle = settlement();
+    let (authored, log) = record(&bundle, 1);
+    let wire = serde_json::to_string(&log).unwrap();
+    for prefix in [r#"{"version":1,"#, r#"{"records":[],"#] {
+        let bad = wire.replacen('{', prefix, 1);
+        let (offline, replay) = replay(&bundle, bad.as_bytes(), 1);
+        assert_eq!(
+            *replay.report(),
+            NpcDecisionReport {
+                incompatible: log.records.len() as u64,
+                ..Default::default()
+            }
+        );
+        assert_eq!(offline.digest().unwrap(), authored.digest().unwrap());
+    }
+}
+
+#[test]
+fn incompatible_recording_version_rejects_frame_before_mutation() {
+    let bundle = settlement();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    for _ in 1..SECOND {
+        sim.step(&[]).unwrap();
+    }
+    let before = sim.digest().unwrap();
+    for version in [0, NPC_DECISION_LOG_VERSION + 1] {
+        let mut log = NpcDecisionLog {
+            version,
+            ..Default::default()
+        };
+        assert!(
+            sim.step_with_decisions(&[], NpcDecisionSource::Record(&mut log))
+                .is_err()
+        );
+        assert!(log.records.is_empty());
+        assert_eq!(sim.digest().unwrap(), before);
+    }
+}

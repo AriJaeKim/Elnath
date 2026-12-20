@@ -1,9 +1,14 @@
 //! Offline inputs for active-region goal selection. Nothing here is saved in State.
 use crate::{Goal, NpcId, Simulation, TICKS_PER_SECOND};
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{MapAccess, SeqAccess, Visitor},
+};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-pub const NPC_DECISION_VERSION: u32 = 1;
+pub const NPC_DECISION_LOG_VERSION: u32 = 1;
+pub use NPC_DECISION_LOG_VERSION as NPC_DECISION_VERSION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,7 +28,7 @@ pub struct NpcDecisionLog {
 impl Default for NpcDecisionLog {
     fn default() -> Self {
         Self {
-            version: NPC_DECISION_VERSION,
+            version: NPC_DECISION_LOG_VERSION,
             records: Vec::new(),
         }
     }
@@ -38,8 +43,9 @@ pub struct NpcDecisionReport {
     pub rejected: u64,
     /// Expected decisions with an unsupported or unreadable envelope.
     pub incompatible: u64,
-    /// Input rows without a valid tick and resident. Separate from expected choices.
-    pub invalid_rows: usize,
+    /// Rows with duplicate JSON keys or no valid tick and resident. Counted
+    /// at load time, separately from expected choices.
+    pub invalid_rows: u64,
 }
 
 impl NpcDecisionReport {
@@ -52,7 +58,73 @@ impl NpcDecisionReport {
 #[serde(deny_unknown_fields)]
 struct Envelope {
     version: u32,
-    records: Vec<serde_json::Value>,
+    records: Vec<RowValue>,
+}
+
+// Serde rejects repeated envelope fields directly. Within a row, consume
+// every token and propagate duplicates up to that row only. A plain Value
+// would discard the earlier field before we could check the key or goal.
+struct RowValue(Option<Value>);
+
+impl<'de> Deserialize<'de> for RowValue {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(RowVisitor)
+    }
+}
+
+struct RowVisitor;
+
+impl<'de> Visitor<'de> for RowVisitor {
+    type Value = RowValue;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON value with unique object keys")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RowValue, A::Error> {
+        let mut object = serde_json::Map::new();
+        let mut valid = true;
+        while let Some((key, RowValue(child))) = map.next_entry::<String, RowValue>()? {
+            if let Some(value) = child {
+                valid &= object.insert(key, value).is_none();
+            } else {
+                valid = false;
+            }
+        }
+        Ok(RowValue(valid.then_some(Value::Object(object))))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RowValue, A::Error> {
+        let mut array = Vec::new();
+        let mut valid = true;
+        while let Some(RowValue(child)) = seq.next_element()? {
+            if let Some(value) = child {
+                array.push(value);
+            } else {
+                valid = false;
+            }
+        }
+        Ok(RowValue(valid.then_some(Value::Array(array))))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<RowValue, E> {
+        Ok(RowValue(Some(v.into())))
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<RowValue, E> {
+        Ok(RowValue(Some(v.into())))
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<RowValue, E> {
+        Ok(RowValue(Some(v.into())))
+    }
+    fn visit_f64<E>(self, v: f64) -> Result<RowValue, E> {
+        Ok(RowValue(Some(v.into())))
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<RowValue, E> {
+        Ok(RowValue(Some(v.into())))
+    }
+    fn visit_unit<E>(self) -> Result<RowValue, E> {
+        Ok(RowValue(Some(Value::Null)))
+    }
 }
 
 #[derive(Deserialize)]
@@ -77,12 +149,16 @@ impl NpcReplay {
         let Ok(log) = serde_json::from_slice::<Envelope>(bytes) else {
             return replay;
         };
-        if log.version != NPC_DECISION_VERSION {
+        if log.version != NPC_DECISION_LOG_VERSION {
             return replay;
         }
         replay.compatible = true;
         let ids: HashSet<_> = sim.residents().iter().map(|r| r.profile.id).collect();
-        for row in log.records {
+        for RowValue(value) in log.records {
+            let Some(row) = value else {
+                replay.report.invalid_rows += 1;
+                continue;
+            };
             let Ok(Key { tick, resident }) = Key::deserialize(&row) else {
                 replay.report.invalid_rows += 1;
                 continue;
@@ -107,6 +183,9 @@ impl NpcReplay {
         replay
     }
 
+    /// Only decisions requested by active-region steps contribute to
+    /// applied and fallback counts. Valid rows past the end of the run or
+    /// skipped during dormant catch-up are never counted.
     pub fn report(&self) -> &NpcDecisionReport {
         &self.report
     }
@@ -119,6 +198,15 @@ pub enum NpcDecisionSource<'a> {
 }
 
 impl NpcDecisionSource<'_> {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if let Self::Record(log) = self
+            && log.version != NPC_DECISION_LOG_VERSION
+        {
+            return Err("Unsupported NPC recording version");
+        }
+        Ok(())
+    }
+
     /// Retain the authored choice unless the simulation permits a replacement.
     pub(crate) fn choose(
         &mut self,

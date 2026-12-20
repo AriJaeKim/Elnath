@@ -41,7 +41,7 @@ pub enum Personality {
     Sociable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Background {
     RiverPotter,
     HillFarmer,
@@ -72,7 +72,7 @@ pub struct Npc {
     pub memories: Vec<Memory>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuildingKind {
     Cottage,
     Forge,
@@ -138,7 +138,7 @@ pub struct Settlement {
 }
 
 /// Channel order matches Region::biome_weights.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Biome {
     Grass,
     Dirt,

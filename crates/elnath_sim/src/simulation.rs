@@ -833,12 +833,16 @@ impl Simulation {
     }
 
     /// Offline harness for the same frame. Rejected frames consume no decisions.
+    /// With [`NpcDecisionSource::Recorded`], replay depends on the external
+    /// decision log as well as the player journal. Keep both to reproduce the run.
+    /// An unsupported recording version rejects the frame before any mutation.
     pub fn step_with_decisions(
         &mut self,
         inputs: &[RegionIntent],
         mut source: NpcDecisionSource<'_>,
     ) -> Result<(), &'static str> {
         use RegionIntent::*;
+        source.validate()?;
         let next = self.next_tick()?;
         if inputs.len() > self.state.actors.len() {
             return Err("Unknown actor");

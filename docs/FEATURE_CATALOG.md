@@ -94,8 +94,8 @@ Save compatibility: the clock is computed from the tick and the potter's routine
 
 | Feature | Entry | Evidence | Limits |
 |---|---|---|---|
-| Content IR v1 | `builtin_content_ir` and `validate_content_ir` | Core `content::tests` covers JSON and BLAKE3, version rejection, references, quantities, durations, cycles and dead alternatives. | Tests only. Uses existing enum IDs. Structural reachability assumes available stations and renewable resources. |
-| Resident decision replay | `Simulation::step_with_decisions` and `NpcReplay::from_json` | `tests/npc_replay.rs` checks seeded digest parity, a different allowed goal, malformed and duplicate rows, storm restrictions, rejected frames and checkpoint restore. | Tests only. Active region, one choice per resident per second. No external generator, client controls or log in saves. |
+| Content IR v1 | `builtin_content_ir` and `validate_content_ir` | Core `content::tests` pins the full v1 JSON fixture and BLAKE3 digest, checks size limits, IDs, distinct ingredients, catalog-local order targets, cycles and dead alternatives. | Tests only. Uses existing enum IDs. Structural reachability assumes available stations and renewable resources. |
+| Resident decision replay | `Simulation::step_with_decisions` and `NpcReplay::from_json` | `tests/npc_replay.rs` checks seeded digest parity, a different allowed goal, malformed rows, duplicate keys in both orders, recording version rejection, storm restrictions, rejected frames and checkpoint restore. | Tests only. Active region, one choice per resident per second. No external generator, client controls or log in saves. |
 
 ## Living region simulation (`elnath_sim::Simulation`)
 

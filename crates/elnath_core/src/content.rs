@@ -2,8 +2,51 @@
 use crate::{
     Background, Biome, BuildingKind, Item, ItemKind, MAX_QUALITY, Skill, TICKS_PER_SECOND, quality,
 };
+use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::fmt;
+
+const MAX_ROWS: usize = 1024;
+const MAX_INPUTS: usize = 16;
+const MAX_ID_BYTES: usize = 128;
+
+// Enforce bounds while decoding, before allocating the entire input. The
+// validator also checks in-memory catalogs built without deserialization.
+fn bounded<'de, D, T, const LIMIT: usize>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Rows<T, const LIMIT: usize>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>, const LIMIT: usize> Visitor<'de> for Rows<T, LIMIT> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "at most {LIMIT} entries")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut rows = Vec::new();
+            while let Some(row) = seq.next_element()? {
+                if rows.len() == LIMIT {
+                    return Err(de::Error::invalid_length(LIMIT + 1, &self));
+                }
+                rows.push(row);
+            }
+            Ok(rows)
+        }
+    }
+    d.deserialize_seq(Rows::<T, LIMIT>(std::marker::PhantomData))
+}
+
+fn content_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let id = String::deserialize(d)?;
+    if id.len() > MAX_ID_BYTES {
+        return Err(de::Error::custom("Content ID too long"));
+    }
+    Ok(id)
+}
 
 pub const CONTENT_IR_VERSION: u32 = 1;
 /// Base duration before temporary boosts.
@@ -46,7 +89,6 @@ impl Goal {
 
 /// One shared order per resident per world day, independent of memory eviction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Commission {
     pub kind: ItemKind,
     pub minimum_quality: u8,
@@ -90,12 +132,19 @@ impl Commission {
 #[serde(deny_unknown_fields)]
 pub struct ContentIr {
     pub version: u32,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
     pub items: Vec<ItemKind>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
     pub gather_from: Vec<Biome>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
     pub stations: Vec<BuildingKind>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
     pub skills: Vec<Skill>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
     pub recipes: Vec<ContentRecipe>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
     pub residents: Vec<ResidentArchetype>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ROWS>")]
     pub commissions: Vec<CommissionTemplate>,
 }
 
@@ -109,7 +158,9 @@ pub struct Ingredient {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentRecipe {
+    #[serde(deserialize_with = "content_id")]
     pub id: String,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_INPUTS>")]
     pub inputs: Vec<Ingredient>,
     pub output: Ingredient,
     pub station: BuildingKind,
@@ -128,6 +179,7 @@ pub struct ResidentArchetype {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommissionTemplate {
+    #[serde(deserialize_with = "content_id")]
     pub id: String,
     pub role: Background,
     pub order: Commission,
@@ -214,6 +266,8 @@ pub struct ContentReport {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ContentError {
     UnsupportedVersion(u32),
+    LimitExceeded(&'static str),
+    UntrimmedId(&'static str),
     EmptyId(&'static str),
     DuplicateId(&'static str, String),
     UnknownItem(ItemKind),
@@ -228,20 +282,18 @@ pub enum ContentError {
     UnreachableCommission(String),
 }
 
-fn unique<T: Copy + PartialEq + std::fmt::Debug>(
+fn unique<T: Eq + std::hash::Hash + Copy + fmt::Debug>(
     kind: &'static str,
     ids: impl IntoIterator<Item = T>,
     errors: &mut Vec<ContentError>,
-) {
-    // The ID domains are small, closed enums.
-    let mut seen = Vec::new();
+) -> HashSet<T> {
+    let mut seen = HashSet::new();
     for id in ids {
-        if seen.contains(&id) {
+        if !seen.insert(id) {
             errors.push(ContentError::DuplicateId(kind, format!("{id:?}")));
-        } else {
-            seen.push(id);
         }
     }
+    seen
 }
 
 fn names<'a>(
@@ -250,9 +302,11 @@ fn names<'a>(
     errors: &mut Vec<ContentError>,
 ) {
     let mut seen = BTreeSet::new();
-    for id in ids.map(str::trim) {
-        if id.is_empty() {
+    for id in ids {
+        if id.trim().is_empty() {
             errors.push(ContentError::EmptyId(kind));
+        } else if id != id.trim() {
+            errors.push(ContentError::UntrimmedId(kind));
         } else if !seen.insert(id) {
             errors.push(ContentError::DuplicateId(kind, id.to_owned()));
         }
@@ -266,12 +320,35 @@ pub fn validate_content_ir(ir: &ContentIr) -> Result<ContentReport, Vec<ContentE
     if ir.version != CONTENT_IR_VERSION {
         return Err(vec![UnsupportedVersion(ir.version)]);
     }
+    for (field, len) in [
+        ("items", ir.items.len()),
+        ("gather_from", ir.gather_from.len()),
+        ("stations", ir.stations.len()),
+        ("skills", ir.skills.len()),
+        ("recipes", ir.recipes.len()),
+        ("residents", ir.residents.len()),
+        ("commissions", ir.commissions.len()),
+    ] {
+        if len > MAX_ROWS {
+            return Err(vec![LimitExceeded(field)]);
+        }
+    }
+    if ir.recipes.iter().any(|r| r.inputs.len() > MAX_INPUTS) {
+        return Err(vec![LimitExceeded("inputs")]);
+    }
+    if ir.recipes.iter().any(|r| r.id.len() > MAX_ID_BYTES)
+        || ir.commissions.iter().any(|c| c.id.len() > MAX_ID_BYTES)
+    {
+        return Err(vec![LimitExceeded("id")]);
+    }
+
+    // Hash sets are for membership only. Report order follows the input.
     let mut errors = Vec::new();
-    unique("item", ir.items.iter().copied(), &mut errors);
+    let items = unique("item", ir.items.iter().copied(), &mut errors);
     unique("biome", ir.gather_from.iter().copied(), &mut errors);
-    unique("station", ir.stations.iter().copied(), &mut errors);
-    unique("skill", ir.skills.iter().copied(), &mut errors);
-    unique("resident", ir.residents.iter().map(|r| r.role), &mut errors);
+    let stations = unique("station", ir.stations.iter().copied(), &mut errors);
+    let skills = unique("skill", ir.skills.iter().copied(), &mut errors);
+    let residents = unique("resident", ir.residents.iter().map(|r| r.role), &mut errors);
     names(
         "recipe",
         ir.recipes.iter().map(|r| r.id.as_str()),
@@ -288,49 +365,57 @@ pub fn validate_content_ir(ir: &ContentIr) -> Result<ContentReport, Vec<ContentE
         }
     }
     let mut reachable = Vec::new();
+    let mut known = HashSet::new();
     for &biome in &ir.gather_from {
         let item = ItemKind::gathered(biome);
-        if !ir.items.contains(&item) {
+        if !items.contains(&item) {
             errors.push(UnknownItem(item));
-        } else if !reachable.contains(&item) {
+        } else if known.insert(item) {
             reachable.push(item);
         }
     }
 
+    let mut outputs = HashSet::new();
     let mut candidates = Vec::new();
     for recipe in &ir.recipes {
         let before = errors.len();
-        if !ir.stations.contains(&recipe.station) {
+        if !stations.contains(&recipe.station) {
             errors.push(UnknownStation(recipe.station));
         }
-        if !ir.skills.contains(&recipe.skill) {
+        if !skills.contains(&recipe.skill) {
             errors.push(UnknownSkill(recipe.skill));
         }
+        let mut inputs = HashSet::new();
         if recipe.duration_ticks == 0
             || recipe.inputs.is_empty()
             || recipe.output.quantity == 0
-            || recipe.inputs.iter().any(|i| i.quantity == 0)
+            || recipe
+                .inputs
+                .iter()
+                .any(|i| i.quantity == 0 || !inputs.insert(i.item))
         {
             errors.push(InvalidRecipe(recipe.id.clone()));
         }
         for part in recipe.inputs.iter().chain([&recipe.output]) {
-            if !ir.items.contains(&part.item) {
+            if !items.contains(&part.item) {
                 errors.push(UnknownItem(part.item));
             }
         }
         if errors.len() == before {
+            outputs.insert(recipe.output.item);
             candidates.push(recipe);
         }
     }
 
     // A cycle only becomes productive if some other path seeds it. Check
     // recipes independently, including alternate producers of a reachable item.
-    let ready =
-        |r: &ContentRecipe, known: &[ItemKind]| r.inputs.iter().all(|i| known.contains(&i.item));
+    let ready = |r: &ContentRecipe, known: &HashSet<ItemKind>| {
+        r.inputs.iter().all(|i| known.contains(&i.item))
+    };
     loop {
         let before = reachable.len();
         for recipe in &candidates {
-            if !reachable.contains(&recipe.output.item) && ready(recipe, &reachable) {
+            if ready(recipe, &known) && known.insert(recipe.output.item) {
                 reachable.push(recipe.output.item);
             }
         }
@@ -339,27 +424,27 @@ pub fn validate_content_ir(ir: &ContentIr) -> Result<ContentReport, Vec<ContentE
         }
     }
     for recipe in candidates {
-        if !ready(recipe, &reachable) {
+        if !ready(recipe, &known) {
             errors.push(DeadRecipe(recipe.id.clone()));
         }
     }
     for &item in &ir.items {
-        if !reachable.contains(&item) {
+        if !known.contains(&item) {
             errors.push(UnreachableItem(item));
         }
     }
     for template in &ir.commissions {
         let order = template.order;
-        if !ir.residents.iter().any(|r| r.role == template.role) {
+        if !residents.contains(&template.role) {
             errors.push(UnknownResident(template.role));
         }
-        if !ir.items.contains(&order.kind) {
+        if !items.contains(&order.kind) {
             errors.push(UnknownItem(order.kind));
-        } else if !reachable.contains(&order.kind) {
+        } else if !known.contains(&order.kind) {
             errors.push(UnreachableCommission(template.id.clone()));
         }
         // Commission::accepts requires a stamped craft.
-        if order.kind.recipe().is_none() || order.minimum_quality > MAX_QUALITY {
+        if !outputs.contains(&order.kind) || order.minimum_quality > MAX_QUALITY {
             errors.push(InvalidCommission(template.id.clone()));
         }
     }
@@ -396,6 +481,10 @@ mod tests {
             assert_eq!((recipe.station, recipe.skill), (live.station, live.skill));
         }
         let wire = serde_json::to_string_pretty(&ir).unwrap();
+        const GOLDEN: &str = "825c6333d62c1ff063d68763ea60436fc72e4d82508603c2621fa70b132948c7";
+        assert_eq!(digest(&ir).unwrap(), GOLDEN);
+        let fixture: ContentIr = serde_json::from_str(include_str!("content_v1.json")).unwrap();
+        assert_eq!(fixture, ir);
         let restored: ContentIr = serde_json::from_str(&wire).unwrap();
         assert_eq!(ir, restored);
         assert_eq!(digest(&ir).unwrap(), digest(&restored).unwrap());
@@ -467,6 +556,69 @@ mod tests {
                 .filter(|e| matches!(e, InvalidRecipe(_)))
                 .count(),
             4
+        );
+    }
+
+    #[test]
+    fn commissions_require_a_producer_in_this_catalog() {
+        let mut ir = builtin_content_ir();
+        let id = ir.commissions[0].id.clone();
+        let target = ir.commissions[0].order.kind;
+        ir.recipes.retain(|r| r.output.item != target);
+        let errors = validate_content_ir(&ir).unwrap_err();
+        assert!(errors.contains(&InvalidCommission(id.clone())));
+        assert!(errors.contains(&UnreachableCommission(id)));
+    }
+
+    #[test]
+    fn recipe_inputs_use_quantity_instead_of_repeated_rows() {
+        let mut ir = builtin_content_ir();
+        let recipe = &mut ir.recipes[0];
+        let id = recipe.id.clone();
+        recipe.inputs.push(recipe.inputs[0]);
+        assert!(
+            validate_content_ir(&ir)
+                .unwrap_err()
+                .contains(&InvalidRecipe(id))
+        );
+    }
+
+    #[test]
+    fn identifiers_are_never_silently_trimmed() {
+        let mut ir = builtin_content_ir();
+        ir.recipes[0].id.insert(0, ' ');
+        ir.commissions[0].id.push(' ');
+        assert_eq!(
+            validate_content_ir(&ir),
+            Err(vec![UntrimmedId("recipe"), UntrimmedId("commission")])
+        );
+    }
+
+    #[test]
+    fn bounds_apply_during_json_decode_and_in_memory_validation() {
+        let check = |ir: ContentIr, field| {
+            assert_eq!(validate_content_ir(&ir), Err(vec![LimitExceeded(field)]));
+            let wire = serde_json::to_vec(&ir).unwrap();
+            assert!(serde_json::from_slice::<ContentIr>(&wire).is_err());
+        };
+        let mut ir = builtin_content_ir();
+        ir.items.resize(MAX_ROWS + 1, ItemKind::Clay);
+        check(ir, "items");
+        let mut ir = builtin_content_ir();
+        let input = ir.recipes[0].inputs[0];
+        ir.recipes[0].inputs.resize(MAX_INPUTS + 1, input);
+        check(ir, "inputs");
+        let mut ir = builtin_content_ir();
+        ir.commissions[0].id = "a".repeat(MAX_ID_BYTES + 1);
+        check(ir, "id");
+    }
+
+    #[test]
+    fn commission_wire_still_accepts_unknown_fields() {
+        let wire = r#"{"kind":"Blade","minimum_quality":44,"extra":true}"#;
+        assert_eq!(
+            serde_json::from_str::<Commission>(wire).unwrap(),
+            Commission::daily(Background::TravellingSmith, 0, false)
         );
     }
 
