@@ -111,7 +111,25 @@ fn read_seat_key(path: Option<&Path>) -> Result<SeatKey, Box<dyn std::error::Err
     };
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("Could not read seat key {}: {e}", path.display()))?;
-    Ok(parse_seat_key(&text)?)
+    let key =
+        parse_seat_key(&text).map_err(|e| format!("Invalid seat key {}: {e}", path.display()))?;
+    if key == LOOPBACK_SEAT_KEY {
+        return Err(format!("Seat key {} is the public loopback fixture", path.display()).into());
+    }
+    Ok(key)
+}
+
+fn admission_summary(options: &Options, has_previous: bool) -> String {
+    let source = if options.seat_key.is_some() {
+        "private key file"
+    } else {
+        "public loopback key"
+    };
+    format!(
+        "seat tokens: {source}, previous_keys={}, client_cutoffs={}",
+        usize::from(has_previous),
+        usize::from(options.revoke_client.is_some())
+    )
 }
 
 fn serving_app(
@@ -123,9 +141,10 @@ fn serving_app(
         Some(path) => read_seat_key(Some(path))?,
         None => primary,
     };
+    let has_previous = initial != primary;
     let mut app = server(atlas, LOOPBACK_KEY, initial, Some(options.bind.into()));
     // Configure admission before the first update can process any links.
-    if options.previous_seat_key.is_some() {
+    if has_previous {
         app.world_mut()
             .resource_mut::<ZoneServer>()
             .rotate_seat_key(primary, true);
@@ -135,6 +154,14 @@ fn serving_app(
             .resource_mut::<ZoneServer>()
             .revoke_client(id, cutoff)?;
     }
+    let atlas = app.world().resource::<ZoneServer>().atlas();
+    println!(
+        "Elnath UDP {}, seed {}, {} seats, 60 Hz, {}",
+        options.bind,
+        atlas.seed(),
+        atlas.actors(),
+        admission_summary(options, has_previous)
+    );
     Ok(app)
 }
 
@@ -177,7 +204,7 @@ fn stop_on_fault(zone: Res<ZoneServer>, mut exit: MessageWriter<AppExit>) {
 fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     let options = parse(std::env::args().skip(1)).ok_or(USAGE)?;
     let seats = read_seat_key(options.seat_key.as_deref())?;
-    let (bind, seed, players) = (options.bind, options.seed, options.players);
+    let (seed, players) = (options.seed, options.players);
     if let Some(Issue {
         seat,
         client_id,
@@ -199,16 +226,6 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     {
         return Err("Atlas seed or player count incompatible with server options".into());
     }
-    println!(
-        "Elnath UDP {bind}, seed {}, {} seats, 60 Hz, seat tokens: {}",
-        atlas.seed(),
-        atlas.actors(),
-        if options.seat_key.is_some() {
-            "private key file"
-        } else {
-            "public loopback key"
-        }
-    );
     let mut app = serving_app(atlas, seats, &options)?;
     if let Some(path) = options.save {
         app.add_plugins(bevy_app::TerminalCtrlCHandlerPlugin);
@@ -315,6 +332,25 @@ mod tests {
     }
 
     #[test]
+    fn startup_summary_counts_only_distinct_previous_keys_and_configured_cutoffs() {
+        let args =
+            options("--seat-key-file current --previous-seat-key-file old --revoke-client 42:123")
+                .unwrap();
+        assert_eq!(
+            admission_summary(&args, true),
+            "seat tokens: private key file, previous_keys=1, client_cutoffs=1"
+        );
+        assert_eq!(
+            admission_summary(&args, false),
+            "seat tokens: private key file, previous_keys=0, client_cutoffs=1"
+        );
+        assert_eq!(
+            admission_summary(&options("").unwrap(), false),
+            "seat tokens: public loopback key, previous_keys=0, client_cutoffs=0"
+        );
+    }
+
+    #[test]
     fn serving_options_apply_before_the_first_udp_handshake() {
         use common::udp::{Udp, free_port};
         use elnath_net::{PeerId, Refusal};
@@ -336,8 +372,16 @@ mod tests {
             .into_iter(),
         )
         .unwrap();
-        std::fs::write(&path, "ab".repeat(32)).unwrap();
         let primary = [7; 32];
+        std::fs::write(&path, fixture_hex()).unwrap();
+        let error = serving_app(common::hamlet(2), primary, &args)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("public loopback fixture"));
+        assert!(error.contains(path.to_str().unwrap()));
+        assert!(!error.contains(&fixture_hex()));
+        std::fs::write(&path, "ab".repeat(32)).unwrap();
         let app = serving_app(common::hamlet(2), primary, &args);
         std::fs::remove_file(path).unwrap();
         let mut udp = Udp::from_app(app.unwrap(), port, LOOPBACK_KEY);
@@ -362,14 +406,29 @@ mod tests {
         }
     }
 
+    fn fixture_hex() -> String {
+        LOOPBACK_SEAT_KEY
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     #[test]
     fn seat_key_files_hold_64_hex_digits() {
         let dir = std::env::temp_dir();
         let good = dir.join(format!("elnath-seat-key-{}.txt", std::process::id()));
         std::fs::write(&good, format!("{}\n", "ab".repeat(32))).unwrap();
         assert_eq!(read_seat_key(Some(&good)).unwrap(), [0xab; 32]);
-        std::fs::write(&good, "ab").unwrap();
-        assert!(read_seat_key(Some(&good)).is_err());
+        for (contents, reason) in [
+            ("invalid-file-content".to_owned(), "64 hex digits"),
+            (fixture_hex(), "public loopback fixture"),
+        ] {
+            std::fs::write(&good, &contents).unwrap();
+            let error = read_seat_key(Some(&good)).unwrap_err().to_string();
+            assert!(error.contains(good.to_str().unwrap()));
+            assert!(error.contains(reason));
+            assert!(!error.contains(&contents));
+        }
         std::fs::remove_file(&good).unwrap();
         assert!(read_seat_key(Some(&good)).is_err());
         assert_eq!(read_seat_key(None).unwrap(), LOOPBACK_SEAT_KEY);

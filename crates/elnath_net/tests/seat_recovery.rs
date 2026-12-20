@@ -67,41 +67,44 @@ fn issued_tokens_recover_their_exact_seats_after_a_saved_restart_over_udp() {
     let saved_digest = zone.atlas().digest().unwrap();
     drop(first);
 
-    // Second run from the save, on a new port, with no peer memory. Ren joins
-    // first again. Join order would hand Ren seat 0 and Mio's state.
-    let restored = load_atlas(Some(&path), SEED, SEATS_IN_ZONE).unwrap();
-    assert_eq!(restored.digest().unwrap(), saved_digest);
-    let mut second = Udp::start(restored, None);
-    // Ren's token edited to claim seat 0 is refused and seat 0 stays empty.
-    let mut edited = SeatToken::from_hex(&ren).unwrap();
-    edited.seat = Some(0);
-    let e = second.join(&edited.to_hex());
-    second.until("the forged claim", |udp| udp.zone().refused() == 1);
-    assert_eq!(
-        second.zone().refusals().last(),
-        Some(&(PeerId::Netcode(41), Refusal::Forged))
-    );
-    assert!(!second.zone().connected(0));
-    assert!(ZoneView::read(&mut second.clients[e]).owner.is_none());
-    second.leave_last_link(e);
+    // Restore the same save twice with no peer memory. Reverse the original
+    // order first, then check that Ren can still take seat 1 with seat 0 free.
+    let ren_claim = (&ren, 1, ren_saved);
+    let mio_claim = (&mio, 0, mio_saved);
+    for order in [[mio_claim, ren_claim], [ren_claim, mio_claim]] {
+        let restored = load_atlas(Some(&path), SEED, SEATS_IN_ZONE).unwrap();
+        assert_eq!(restored.digest().unwrap(), saved_digest);
+        let mut restarted = Udp::start(restored, None);
+        // Ren's token edited to claim seat 0 is refused and seat 0 stays empty.
+        let mut edited = SeatToken::from_hex(&ren).unwrap();
+        edited.seat = Some(0);
+        let e = restarted.join(&edited.to_hex());
+        restarted.until("the forged claim", |udp| udp.zone().refused() == 1);
+        assert_eq!(
+            restarted.zone().refusals().last(),
+            Some(&(PeerId::Netcode(41), Refusal::Forged))
+        );
+        assert!(!restarted.zone().connected(0));
+        assert!(ZoneView::read(&mut restarted.clients[e]).owner.is_none());
+        restarted.leave_last_link(e);
 
-    let r = second.join(&ren);
-    second.until("Ren back on seat 1", |udp| udp.seated(r).is_some());
-    assert_eq!(second.seated(r), Some((1, ren_saved)));
-    let m = second.join(&mio);
-    second.until("Mio back on seat 0", |udp| udp.seated(m).is_some());
-    assert_eq!(second.seated(m), Some((0, mio_saved)));
-    assert_eq!(second.zone().slot(PeerId::Netcode(41)), Some(1));
-    assert_eq!(second.zone().slot(PeerId::Netcode(42)), Some(0));
+        for (token, seat, position) in order {
+            let who = restarted.join(token);
+            restarted.until("saved seat", |udp| udp.seated(who).is_some());
+            assert_eq!(restarted.seated(who), Some((seat, position)));
+        }
+        assert_eq!(restarted.zone().slot(PeerId::Netcode(41)), Some(1));
+        assert_eq!(restarted.zone().slot(PeerId::Netcode(42)), Some(0));
 
-    // The restored session replays from its own starting checkpoint.
-    let zone = second.zone();
-    assert_eq!(zone.fault(), None);
-    let replayed = replay(
-        load_atlas(Some(&path), SEED, SEATS_IN_ZONE).unwrap(),
-        zone.frames(),
-    )
-    .unwrap();
-    assert_eq!(replayed.digest().unwrap(), zone.atlas().digest().unwrap());
+        // The restored session replays from its own starting checkpoint.
+        let zone = restarted.zone();
+        assert_eq!(zone.fault(), None);
+        let replayed = replay(
+            load_atlas(Some(&path), SEED, SEATS_IN_ZONE).unwrap(),
+            zone.frames(),
+        )
+        .unwrap();
+        assert_eq!(replayed.digest().unwrap(), zone.atlas().digest().unwrap());
+    }
     std::fs::remove_file(&path).unwrap();
 }

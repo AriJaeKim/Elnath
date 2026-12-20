@@ -334,6 +334,8 @@ impl RevocationList {
     }
 
     /// Cutoffs must survive indefinitely because token lifetimes have no upper bound.
+    /// Pruning exact entries assumes a nondecreasing wall clock. A clock rollback
+    /// before `expires_at` can make a pruned token eligible again.
     pub fn prune_expired(&mut self, now_secs: u64) {
         self.entries
             .retain(|target, time| !matches!(target, Target::Token(_)) || *time > now_secs);
