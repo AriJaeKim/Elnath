@@ -2,6 +2,8 @@
 pub(crate) mod bind;
 mod clock;
 mod contact;
+mod region;
+pub(crate) mod render;
 pub(crate) mod spring;
 use crate::{live, online::Snapshot, silk::Aster};
 use bevy::{app::AnimationSystems, prelude::*};
@@ -23,6 +25,7 @@ pub fn register(app: &mut App) {
     crate::locomotion::register(app);
     if app.world().get_resource::<Mode>() == Some(&Mode::Xpbd) {
         spring::register(app);
+        render::register(app);
     }
     if app.world().contains_resource::<Snapshot>() {
         app.add_systems(Update, replicated);
@@ -182,10 +185,12 @@ fn replicated(
     }
 }
 
+type LegacyChest = (With<Aster>, Without<render::Skin>);
+
 // Only Aster guarantees the chest axes and a rotation-only clip.
 fn breathe(
     time: Res<Time>,
-    rigs: Query<(&Response, &ChestBoneEntity, Entity), With<Aster>>,
+    rigs: Query<(&Response, &ChestBoneEntity, Entity), LegacyChest>,
     mut bones: Query<(&RestTransform, &mut Transform)>,
 ) {
     for (response, chest, entity) in &rigs {

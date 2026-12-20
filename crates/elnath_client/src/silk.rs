@@ -16,7 +16,7 @@ use bevy_vrm1::prelude::{
     EffectiveExpressionWeights, MToonMaterial, OutlineWidthMode, VrmSystemSets,
 };
 
-const SHADER: Handle<Shader> = uuid_handle!("c163f53e-e73f-4e2a-b689-dc4d15419253");
+pub(crate) const SHADER: Handle<Shader> = uuid_handle!("c163f53e-e73f-4e2a-b689-dc4d15419253");
 
 pub fn register(app: &mut App) {
     app.world_mut()
@@ -24,7 +24,11 @@ pub fn register(app: &mut App) {
         .insert(
             SHADER.id(),
             Shader::from_wesl(
-                concat!(include_str!("silk.wesl"), include_str!("lantern.wgsl")),
+                concat!(
+                    include_str!("silk.wesl"),
+                    "\n@if(!PREPASS_PIPELINE)\n",
+                    include_str!("lantern.wgsl")
+                ),
                 "elnath_silk.wesl",
             ),
         )

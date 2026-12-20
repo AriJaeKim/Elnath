@@ -1,0 +1,78 @@
+"""No private input required. Exercise the actual little-endian v1 exporter."""
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import struct
+import unittest
+
+exporter = runpy.run_path(str(Path(__file__).with_name("export_secondary.py")))
+NAMES = exporter["NAMES"]
+
+
+def fixture(weights=None):
+    buf = bytearray()
+    views, accessors = [], []
+
+    def add(kind, fmt, values):
+        raw = struct.pack("<" + fmt * len(values), *values)
+        views.append(dict(buffer=0, byteOffset=len(buf), byteLength=len(raw)))
+        buf.extend(raw)
+        accessors.append(dict(bufferView=len(views)-1, type=kind,
+                              count=len(values)//(3 if kind == "VEC3" else 1),
+                              componentType=5126 if fmt == "f" else 5125))
+        return len(views)-1
+
+    attrs = dict(POSITION=add("VEC3", "f", [0,0,0, 1,0,0, 0,1,0, 0,0,0]))
+    masks = {k: "_M" + str(i) for i, k in enumerate(NAMES)}
+    for i, name in enumerate(masks.values()):
+        attrs[name] = add("SCALAR", "f", weights if i == 0 and weights else [.7,.3,0,.7])
+    prim = dict(attributes=attrs, indices=add("SCALAR","I",[0,1,2,3,1,2]), material=0)
+    mesh = dict(primitives=[prim], extras=dict(softTissueMasks=masks))
+    bones = {k:dict(node=i) for i,k in enumerate(["chest","hips","leftUpperLeg","rightUpperLeg","spine"])}
+    doc = dict(nodes=[{} for _ in bones]+[dict(mesh=0,skin=0)], meshes=[mesh],
+               skins=[dict(joints=list(range(5)))], buffers=[dict(byteLength=len(buf))],
+               accessors=accessors, bufferViews=views,
+               extensions=dict(VRMC_vrm=dict(humanoid=dict(humanBones=bones))))
+    raw = json.dumps(doc).encode()
+    raw += b" " * (-len(raw)%4)
+    return struct.pack("<4sIIII", b"glTF", 2, 28+len(raw)+len(buf), len(raw), 0x4e4f534a) + raw + struct.pack("<II",len(buf),0x004e4942) + buf
+
+
+class Secondary(unittest.TestCase):
+    def test_round_trip(self):
+        data = fixture()
+        manifest, table = exporter["export"](data)
+        self.assertEqual(manifest["avatar_sha256"], hashlib.sha256(data).hexdigest())
+        self.assertEqual(manifest["table_sha256"], hashlib.sha256(table).hexdigest())
+        self.assertEqual(manifest["bytes"], len(table))
+        self.assertEqual(len(manifest["regions"]), 9)
+        for region in manifest["regions"]:
+            for tet in region["tets"]:
+                self.assertGreater(tet["volume"], 0)
+                self.assertAlmostEqual(exporter["volume"](region["points"], tet["ids"]), tet["volume"])
+        rows, offset = [], 0
+        for i in range(4):
+            source, count = struct.unpack_from("<II", table, offset)
+            offset += 8
+            row = list(struct.iter_unpack("<Ifff", table[offset:offset+count*16]))
+            offset += count*16
+            self.assertLessEqual(sum(w for _, w, _, _ in row), 1.0000001)
+            self.assertEqual(source, i if i < 3 else 0)
+            rows.append(row)
+        self.assertEqual(rows[0], rows[3])
+        self.assertFalse(rows[2])
+        self.assertEqual(offset, len(table))
+
+    def test_malformed_masks(self):
+        for row in [[1,1,1], [1,0,0,.5], [1,float("nan"),1,1], [-1,0,1,-1], [2,1,1,2]]:
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                exporter["export"](fixture(row))
+
+    def test_truncated_binary(self):
+        with self.assertRaises(ValueError):
+            exporter["export"](fixture()[:-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

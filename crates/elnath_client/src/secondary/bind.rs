@@ -1,9 +1,14 @@
-//! Read-only stock inventory. Keep source indices even when several shapes share a node.
+//! Validate stock inventory and optional regional bindings against the imported instance.
+use super::region::{Cage, Region};
 use bevy::{gltf::Gltf, prelude::*};
 use bevy_vrm1::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 #[derive(Component, Default, Serialize)]
 pub(crate) struct Inventory {
@@ -428,5 +433,304 @@ mod tests {
         assert_eq!(inspect_fixture(&raw).diagnostics.duplicate_paths, 1);
         raw["springs"][1] = json!({"center":0,"joints":[{"node":0},{"node":4}]});
         assert_eq!(inspect_fixture(&raw).diagnostics.illegal_centers, 1);
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u32,
+    avatar_sha256: String,
+    vertex_sha256: String,
+    index_sha256: String,
+    table_sha256: String,
+    node: usize,
+    mesh: usize,
+    primitive: usize,
+    skin: usize,
+    material: usize,
+    vertices: usize,
+    bytes: usize,
+    regions: [Region; 9],
+    contact_pairs: [(); 0],
+    corrective_deltas: [(); 0],
+}
+
+pub(super) const NAMES: [&str; 9] = [
+    "breast.L",
+    "breast.R",
+    "glute.L",
+    "glute.R",
+    "thigh_inner.L",
+    "thigh_inner.R",
+    "thigh_outer.L",
+    "thigh_outer.R",
+    "belly",
+];
+
+pub(super) struct Binding {
+    pub part: Entity,
+    pub cages: Vec<Cage>,
+    pub positions: Vec<Vec3>,
+    pub neighbors: Vec<[usize; 2]>,
+    pub weights: Vec<Vec<Vec4>>,
+    pub table_sha256: String,
+}
+
+fn bounded(file: &Path, cap: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let meta = file.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > cap {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .ok()?
+        .take(cap + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= cap).then_some(bytes)
+}
+
+fn sha(bytes: impl AsRef<[u8]>) -> String {
+    hex_digest(Sha256::new_with_prefix(bytes))
+}
+
+fn decode(mut data: &[u8], positions: &[[f32; 3]]) -> Option<HashMap<[u32; 3], Vec<Vec4>>> {
+    use std::io::Read;
+    let mut word = || {
+        let mut bytes = [0; 4];
+        data.read_exact(&mut bytes).ok()?;
+        Some(u32::from_le_bytes(bytes))
+    };
+    let mut canonical = HashMap::new();
+    let mut rows = HashMap::new();
+    for (i, &p) in positions.iter().enumerate() {
+        if !Vec3::from(p).is_finite() {
+            return None;
+        }
+        let key = p.map(|v| if v == 0. { 0 } else { v.to_bits() });
+        let source = word()? as usize;
+        let n = word()? as usize;
+        if *canonical.entry(key).or_insert(i) != source || n > 9 {
+            return None;
+        }
+        let mut row = Vec::with_capacity(n);
+        let mut sum = 0_f64;
+        let mut next = 0;
+        for _ in 0..n {
+            let id = word()?;
+            let w = f32::from_bits(word()?);
+            let u = f32::from_bits(word()?);
+            let v = f32::from_bits(word()?);
+            if id < next
+                || id >= 9
+                || !(0. ..=1.).contains(&u)
+                || !(0. ..=1.).contains(&v)
+                || !(w > 0. && w <= 1.)
+            {
+                return None;
+            }
+            next = id + 1;
+            sum += f64::from(w);
+            row.push(Vec4::new(id as f32, w, u, v));
+        }
+        if sum > 1.0000001 || rows.get(&key).is_some_and(|old| *old != row) {
+            return None;
+        }
+        rows.insert(key, row);
+    }
+    data.is_empty().then_some(rows)
+}
+
+pub(super) fn regional(world: &World, owner: Entity, path: &Path) -> Option<Binding> {
+    let m: Manifest =
+        serde_json::from_slice(&bounded(&path.with_extension("secondary.json"), 128 << 10)?)
+            .ok()?;
+    let ([], []) = (m.contact_pairs, m.corrective_deltas);
+    if m.version != 1 || !(1..=250_000).contains(&m.vertices) || m.bytes > 32 << 20 {
+        return None;
+    }
+    // bevy_vrm1 retains the JSON but drops the binary chunk after import.
+    // Reopen only this same bounded file and authenticate the bytes we read.
+    let avatar = bounded(path, 256 << 20)?;
+    if sha(&avatar) != m.avatar_sha256 || avatar.get(..4)? != b"glTF" {
+        return None;
+    }
+    let start = 20 + u32::from_le_bytes(avatar.get(12..16)?.try_into().ok()?) as usize;
+    if avatar.get(start + 4..start + 8)? != b"BIN\0" {
+        return None;
+    }
+    let blob = avatar.get(start + 8..)?;
+    let data = bounded(&path.with_extension("secondary.bin"), m.bytes as u64)?;
+    if data.len() != m.bytes || sha(&data) != m.table_sha256 {
+        return None;
+    }
+    let asset = world
+        .resource::<Assets<Gltf>>()
+        .get(&world.get::<VrmHandle>(owner)?.0)?;
+    let src = asset.source.as_ref()?;
+    let node = src.nodes().nth(m.node)?;
+    let skin = node.skin()?;
+    let mesh = node.mesh()?;
+    let primitive = mesh.primitives().nth(m.primitive)?;
+    if skin.index() != m.skin
+        || mesh.index() != m.mesh
+        || primitive.material().index() != Some(m.material)
+    {
+        return None;
+    }
+    let reader = primitive.reader(|b| (b.index() == 0 && b.length() <= blob.len()).then_some(blob));
+    let reader_positions = reader.read_positions()?;
+    if reader_positions.len() != m.vertices {
+        return None;
+    }
+    let positions: Vec<_> = reader_positions.collect();
+    let mut vertices = Sha256::new();
+    for p in &positions {
+        for value in p {
+            vertices.update(value.to_le_bytes());
+        }
+    }
+    let mut indices = Sha256::new();
+    for i in reader.read_indices()?.into_u32() {
+        if i as usize >= m.vertices {
+            return None;
+        }
+        indices.update(i.to_le_bytes());
+    }
+    if hex_digest(vertices) != m.vertex_sha256 || hex_digest(indices) != m.index_sha256 {
+        return None;
+    }
+    let rows = decode(&data, &positions)?;
+    let mut nodes = HashMap::new();
+    let mut pending = vec![owner];
+    while let Some(e) = pending.pop() {
+        if let Some(index) = world.get::<VrmNodeIndex>(e)
+            && nodes.insert(index.0, e).is_some()
+        {
+            return None;
+        }
+        if let Some(children) = world.get::<Children>(e) {
+            pending.extend(children.iter());
+        }
+    }
+    let anchor_map = src
+        .extensions()?
+        .get("VRMC_vrm")?
+        .get("humanoid")?
+        .get("humanBones")?;
+    let mut cages = Vec::new();
+    for (i, r) in m.regions.into_iter().enumerate() {
+        let bone = match i {
+            0 | 1 if anchor_map.get("upperChest").is_some() => "upperChest",
+            0 | 1 => "chest",
+            2 | 3 => "hips",
+            4 | 6 => "leftUpperLeg",
+            5 | 7 => "rightUpperLeg",
+            _ => "spine",
+        };
+        if r.name != NAMES[i]
+            || !r.valid()
+            || !skin.joints().any(|j| j.index() == r.anchor)
+            || anchor_map[bone]["node"].as_u64()? != r.anchor as u64
+        {
+            return None;
+        }
+        let entity = *nodes.get(&r.anchor)?;
+        cages.push(Cage::new(r, entity));
+    }
+    // The VRM first-person split compacts the body in triangle order. Every
+    // exact coincident source was checked for identical seam weights above.
+    let handle = &world
+        .resource::<Assets<bevy::gltf::GltfMesh>>()
+        .get(asset.meshes.get(m.mesh)?)?
+        .primitives
+        .get(m.primitive)?
+        .mesh;
+    let part = world
+        .get::<Children>(*nodes.get(&m.node)?)?
+        .iter()
+        .find(|&e| world.get::<Mesh3d>(e).is_some_and(|h| h.0 == *handle))?;
+    world.get::<bevy::mesh::skinning::SkinnedMesh>(part)?;
+    let rendered = world.resource::<Assets<Mesh>>().get(handle)?;
+    let positions: Vec<Vec3> = rendered
+        .try_attribute(Mesh::ATTRIBUTE_POSITION)
+        .ok()?
+        .as_float3()?
+        .iter()
+        .copied()
+        .map(Vec3::from)
+        .collect();
+    let weights = positions
+        .iter()
+        .map(|v| {
+            rows.get(&v.to_array().map(|x| if x == 0. { 0 } else { x.to_bits() }))
+                .cloned()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut neighbors: Vec<_> = (0..positions.len()).map(|i| [i, i]).collect();
+    let mut indices = rendered.try_indices().ok()?.iter();
+    while let Some(a) = indices.next() {
+        let b = indices.next()?;
+        let c = indices.next()?;
+        for (i, j, k) in [(a, b, c), (b, c, a), (c, a, b)] {
+            *neighbors.get_mut(i)? = [j, k];
+        }
+    }
+    Some(Binding {
+        part,
+        cages,
+        positions,
+        neighbors,
+        weights,
+        table_sha256: m.table_sha256,
+    })
+}
+
+fn hex_digest(hash: Sha256) -> String {
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
+#[cfg(test)]
+mod sidecar_tests {
+    use super::*;
+
+    fn row(source: u32, w: f32) -> Vec<u8> {
+        [source, 1, 0, w.to_bits(), 0, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect()
+    }
+
+    #[test]
+    fn remap_rejects_cracks_bad_weights_and_lengths() {
+        let seam = [[0.; 3]; 2];
+        let data = [row(0, 0.8), row(0, 0.8)].concat();
+        assert_eq!(decode(&data, &seam).unwrap().len(), 1);
+        for second in [
+            row(1, 0.8),
+            row(0, 0.7),
+            row(0, f32::NAN),
+            row(0, 1.1),
+            row(0, -0.5),
+        ] {
+            assert!(decode(&[row(0, 0.8), second].concat(), &seam).is_none());
+        }
+        assert!(decode(&data[1..], &seam).is_none());
+        assert!(decode(&data, &seam[..1]).is_none());
+        let mut overflow = row(0, 0.8);
+        overflow[4] = 2;
+        overflow.extend(
+            [1, 0.8f32.to_bits(), 0, 0]
+                .into_iter()
+                .flat_map(u32::to_le_bytes),
+        );
+        assert!(decode(&overflow, &seam[..1]).is_none());
     }
 }
