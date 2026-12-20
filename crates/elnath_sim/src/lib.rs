@@ -10,6 +10,7 @@ pub use decisions::*;
 mod dialogue;
 mod events;
 mod hitbox;
+pub mod inspect;
 mod journal;
 mod market;
 mod obstacle;
