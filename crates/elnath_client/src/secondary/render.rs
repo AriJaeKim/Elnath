@@ -181,6 +181,7 @@ struct Trace {
     patch_mm: [Vec3; 9],
     gpu_gap_mm: Option<f32>,
     gpu_inward_mm: Option<f32>,
+    cloth_body_gap_mm: Option<f32>,
     body_gpu_gap_mm: Option<f32>,
     gpu: Option<Vec<[f32; 9]>>,
     #[serde(skip)]
@@ -734,9 +735,9 @@ impl Skin {
                         pose: anchors[if i < 9 { 30 + i } else { i }].pose,
                         ..default()
                     });
-                    valid &= c.step(&real, contact::Body::new(&real));
+                    valid &= c.step(&real);
                 } else {
-                    valid &= c.step(anchors, contact::Body::new(anchors));
+                    valid &= c.step(anchors);
                 }
             }
         })?;
@@ -766,6 +767,9 @@ impl Skin {
             }
         }
         if let Some(m) = metrics {
+            if let (Some(c), Some(a)) = (&mut self.garment, real_pose.as_ref()) {
+                c.measure(a);
+            }
             if (121..=1320).contains(&frame) && !m.traces.contains_key(&frame) {
                 m.record(frame, self, batch.reset);
             }
@@ -884,6 +888,7 @@ impl Metrics {
                 patch_mm: skin.surface.offsets.map(|v| v * 1000.),
                 gpu_gap_mm: None,
                 gpu_inward_mm: None,
+                cloth_body_gap_mm: skin.garment.as_ref().and_then(|c| c.gap_mm),
                 body_gpu_gap_mm: None,
                 expected,
                 gpu: None,
@@ -930,8 +935,15 @@ impl Metrics {
         {
             return Err("body probe penetration or uncertified swept contact");
         }
-        if self.cloth.is_some_and(|c| c.residual_mm > 3.) {
-            return Err("cloth vertex inside body capsule");
+        if self.cloth.is_some_and(|c| {
+            c.min_cloth_body_gap_mm
+                .is_none_or(|g| !g.is_finite() || g < 0.)
+                || self
+                    .traces
+                    .values()
+                    .any(|t| t.cloth_body_gap_mm.is_none_or(|g| !g.is_finite() || g < 0.))
+        }) {
+            return Err("cloth face inside body capsule");
         }
         if self.positive_mm.iter().any(|x| *x > -1.) || self.negative_mm.iter().any(|x| *x < 1.) {
             return Err("regional pulse lag below 1 mm");

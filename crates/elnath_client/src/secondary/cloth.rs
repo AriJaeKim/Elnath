@@ -5,6 +5,7 @@ use super::{
     clock::Anchor,
     contact::Body,
     corrective::{ELBOW, HAND},
+    threadfit,
 };
 use crate::{
     customizer::Studio,
@@ -35,6 +36,7 @@ enum Layer {
 struct Node {
     layer: Layer,
     local: Vec3,
+    target: Vec3,
     free: bool,
     p: Vec3,
     prev: Vec3,
@@ -50,6 +52,7 @@ struct Link {
 #[derive(Default, Clone, Copy, serde::Serialize)]
 pub(super) struct Stats {
     pub steps: u32,
+    pub min_cloth_body_gap_mm: Option<f32>,
     pub body_hits: u32,
     pub self_hits: u32,
     pub peak_mm: [f32; 4],
@@ -65,6 +68,7 @@ pub(super) struct Cloth {
     faces: Vec<[usize; 3]>,
     old: Option<Body>,
     pub stats: Stats,
+    pub gap_mm: Option<f32>,
     panels: Vec<(Handle<Mesh>, std::ops::Range<usize>)>,
     pub entity: Option<Entity>,
 }
@@ -151,18 +155,19 @@ impl Cloth {
                     let theta = std::f32::consts::TAU * x as f32 / COLS as f32;
                     let local = match layer {
                         Layer::Skirt => Vec3::new(
-                            theta.sin() * (0.174 + 0.088 * v),
+                            theta.sin() * (0.201 + 0.079 * v),
                             0.05 - 0.38 * v,
-                            theta.cos() * (0.144 + 0.08 * v),
+                            theta.cos() * (0.154 + 0.088 * v),
                         ),
                         Layer::Scarf => Vec3::new(0.065 * u, 0.075 - 0.31 * v, -0.136 - 0.045 * v),
                         Layer::Sleeve => Vec3::new(0.065 * u, -0.115 * v, -0.047),
-                        Layer::Jacket => Vec3::new(0.22 * u, 0.025 - 0.22 * v, 0.159),
+                        Layer::Jacket => Vec3::new(0.272 * u, 0.055 - 0.244 * v, 0.221 - 0.057 * v),
                     };
                     let i = c.nodes.len();
                     c.nodes.push(Node {
                         layer,
                         local,
+                        target: Vec3::ZERO,
                         free: y != 0,
                         p: Vec3::ZERO,
                         prev: Vec3::ZERO,
@@ -219,7 +224,12 @@ impl Cloth {
         if n.layer == Layer::Sleeve {
             anchor.translation = anchor.translation.lerp(a[9 + HAND].pose.translation, 0.85);
         }
-        anchor.translation + anchor.rotation * n.local * anchor.scale.y
+        let local = if n.layer == Layer::Skirt {
+            threadfit::drape(n.local, a)
+        } else {
+            n.local
+        };
+        anchor.translation + anchor.rotation * local * anchor.scale.y
     }
 
     pub fn reset(&mut self) {
@@ -227,12 +237,99 @@ impl Cloth {
     }
 
     pub fn reseed(&mut self, a: &[Anchor]) {
-        let body = Body::new(a);
+        let body = threadfit::envelope(a);
         for n in &mut self.nodes {
-            n.p = Self::fit(&body, Self::guide(n, a));
+            n.target = Self::guide(n, a);
+            n.p = Self::fit(&body, n.target);
+        }
+        // Discard fitted lengths from the old pose before fitting a new one.
+        for link in &mut self.links {
+            link.length = self.nodes[link.a].local.distance(self.nodes[link.b].local);
+        }
+        self.project_faces(&body);
+        for n in &mut self.nodes {
             n.prev = n.p;
         }
+        for link in &mut self.links {
+            let (a, b) = (&self.nodes[link.a], &self.nodes[link.b]);
+            let cut = link.length;
+            link.length = (a.p.distance(b.p) / body.hips.scale.y).clamp(0.8 * cut, 1.3 * cut);
+        }
         self.old = Some(body);
+    }
+
+    // Move corners behind the supporting plane. Pins are fixed for XPBD
+    // but can yield here to avoid tearing at the seam during a high kick.
+    fn project_faces(&mut self, body: &Body) {
+        const RELAX_PASSES: usize = 14;
+        for pass in 0..RELAX_PASSES + 5 {
+            let mut clear = true;
+            if pass < RELAX_PASSES {
+                for l in &self.links {
+                    let d = self.nodes[l.a].p - self.nodes[l.b].p;
+                    let cap = l.length * body.hips.scale.y * 1.3;
+                    if d.length_squared() > cap * cap {
+                        let correction = d * (0.5 * (1. - cap / d.length()));
+                        self.nodes[l.a].p -= correction;
+                        self.nodes[l.b].p += correction;
+                        clear = false;
+                    }
+                }
+            }
+            // Try the nearest surface twice, then escape trapped contacts
+            // once before relaxing. End with contact alone taking priority.
+            let wrap = pass == 2 || pass > RELAX_PASSES;
+            for &ids in &self.faces {
+                let points = ids.map(|i| self.nodes[i].p);
+                if let Some((_, index, normal)) = threadfit::closest(points, body, THICKNESS * 0.75)
+                {
+                    let s = body.shapes[index];
+                    let n = &self.nodes[ids[0]];
+                    let outward = match n.layer {
+                        Layer::Skirt => Vec3::new(n.local.x, 0., n.local.z).normalize_or_zero(),
+                        Layer::Sleeve => Vec3::X,
+                        Layer::Jacket => Vec3::Z,
+                        Layer::Scarf => Vec3::NEG_Z,
+                    };
+                    let normal = threadfit::support(
+                        body,
+                        index,
+                        normal,
+                        outward,
+                        n.layer == Layer::Skirt,
+                        wrap,
+                    );
+                    let end = (s.b - s.a).dot(normal).max(0.) + s.radius + THICKNESS;
+                    for i in ids {
+                        let p = &mut self.nodes[i].p;
+                        *p += normal * (end - (*p - s.a).dot(normal)).max(0.);
+                    }
+                    clear = false;
+                    self.stats.body_hits += 1;
+                }
+            }
+            if clear {
+                break;
+            }
+        }
+    }
+
+    pub fn measure(&mut self, a: &[Anchor]) {
+        let body = threadfit::envelope(a);
+        let mut min = f32::INFINITY;
+        for &ids in &self.faces {
+            if let Some((gap, _, _)) = threadfit::closest(ids.map(|i| self.nodes[i].p), &body, min)
+            {
+                min = gap;
+            }
+        }
+        let mm = min * 1000.;
+        self.gap_mm = Some(mm);
+        self.stats.min_cloth_body_gap_mm = Some(
+            self.stats
+                .min_cloth_body_gap_mm
+                .map_or(mm, |old| old.min(mm)),
+        );
     }
 
     // Fit the garment guides to the current body before pinning. Overlapping
@@ -283,20 +380,20 @@ impl Cloth {
         best.map_or(p, |(_, v)| v)
     }
 
-    pub fn step(&mut self, a: &[Anchor], body: Body) -> bool {
+    pub fn step(&mut self, a: &[Anchor]) -> bool {
+        let body = threadfit::envelope(a);
+        if self.old.is_none() {
+            self.reseed(a);
+        }
         let scale = a[2].pose.scale.y;
         let mut old = self.old.unwrap_or(body);
         let carry = old.transport(body.hips);
         self.stats.steps += 1;
         for n in &mut self.nodes {
             let target = Self::guide(n, a);
-            if self.old.is_none() {
-                n.p = Self::fit(&body, target);
-                n.prev = n.p;
-            } else {
-                n.p = carry(n.p);
-                n.prev = carry(n.prev);
-            }
+            n.target = target;
+            n.p = carry(n.p);
+            n.prev = carry(n.prev);
             let v = (n.p - n.prev).clamp_length_max(0.035 * scale) * 0.94;
             n.prev = n.p;
             n.p = if n.free {
@@ -326,7 +423,7 @@ impl Cloth {
             }
             for n in &mut self.nodes {
                 if n.free {
-                    let target = Self::guide(n, a);
+                    let target = n.target;
                     n.p = target + (n.p - target).clamp_length_max(0.105 * scale);
                 }
             }
@@ -348,11 +445,15 @@ impl Cloth {
             if n.free {
                 n.p = Self::fit(&body, n.p);
             }
+        }
+        self.project_faces(&body);
+        for n in &mut self.nodes {
+            n.prev = n.p - (n.p - n.prev).clamp_length_max(0.035 * scale);
             if !n.p.is_finite() {
                 return false;
             }
             let peak = &mut self.stats.peak_mm[n.layer as usize];
-            *peak = peak.max(n.p.distance(Self::guide(n, a)) * 1000.);
+            *peak = peak.max(n.p.distance(n.target) * 1000.);
             for s in body.shapes {
                 let deficit = -s.gap(n.p, THICKNESS) * 1000.;
                 self.stats.residual_mm = self.stats.residual_mm.max(deficit);
@@ -524,13 +625,68 @@ mod tests {
         assert!(body.shapes.iter().all(|s| s.gap(p, THICKNESS) >= -0.00001));
     }
 
+    fn standing() -> [Anchor; 21] {
+        let mut a = [Anchor::default(); 21];
+        a[0].pose.translation = Vec3::Y * 0.32;
+        a[8].pose.translation = Vec3::Y * 0.16;
+        for side in 0..2 {
+            let j = 9 + side * 6;
+            let x = if side == 0 { 0.085 } else { -0.085 };
+            a[j].pose.translation = Vec3::X * x;
+            a[j + 1].pose.translation = Vec3::new(x, -0.4, 0.);
+            a[j + 2].pose.translation = Vec3::new(x, -0.8, 0.);
+            a[j + 4].pose.translation = Vec3::new(4. * x, 0.22, 0.);
+            a[j + 5].pose.translation = Vec3::new(4. * x, 0.01, 0.);
+        }
+        a
+    }
+
+    #[test]
+    fn rest_fit_clears_faces_and_rebuilds_stress_free_history() {
+        let a = standing();
+        let mut c = Cloth::pattern();
+        // Force a pin and its adjacent edges through the hip envelope.
+        c.nodes[0].local.z = 0.09;
+        c.reseed(&a);
+        c.measure(&a);
+        assert!(c.gap_mm.unwrap() > 0.);
+        assert!(c.nodes.iter().all(|n| n.p == n.prev));
+        assert!(
+            c.links.iter().any(
+                |l| (l.length - c.nodes[l.a].local.distance(c.nodes[l.b].local)).abs() > 0.0001
+            )
+        );
+    }
+
+    #[test]
+    fn lifting_the_thigh_keeps_panels_clear_with_bounded_velocity_and_stretch() {
+        let mut a = standing();
+        let mut c = Cloth::pattern();
+        c.reseed(&a);
+        let mut stretch = 0_f32;
+        for frame in 0..48 {
+            let pitch = 1.9 * (std::f32::consts::PI * frame as f32 / 48.).sin();
+            a[10].pose.translation =
+                a[9].pose.translation + Quat::from_rotation_x(-pitch) * Vec3::NEG_Y * 0.4;
+            a[11].pose.translation = a[10].pose.translation + Vec3::NEG_Y * 0.4;
+            assert!(c.step(&a));
+            c.measure(&a);
+            assert!(c.gap_mm.unwrap() >= 0., "frame {frame}: {:?}", c.gap_mm);
+            assert!(c.nodes.iter().all(|n| n.p.distance(n.prev) <= 0.03501));
+            for l in &c.links {
+                stretch = stretch.max(c.nodes[l.a].p.distance(c.nodes[l.b].p) / l.length);
+            }
+        }
+        assert!(stretch < 2., "peak stretch {stretch}");
+    }
+
     #[test]
     fn sewn_panels_follow_pins_and_reseed_without_history() {
         let mut a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
         let mut c = Cloth::pattern();
         let mut reference = Cloth::pattern();
         for _ in 0..12 {
-            assert!(c.step(&a, Body::new(&a)));
+            assert!(c.step(&a));
         }
         assert!(c.stats.peak_mm.iter().all(|x| *x > 0.));
         assert!(c.faces.contains(&[COLS * 2 - 1, COLS, COLS - 1]));
@@ -539,14 +695,16 @@ mod tests {
             p.pose.translation.x += 5.;
         }
         for cloth in [&mut c, &mut reference] {
-            assert!(cloth.step(&a, Body::new(&a)));
+            assert!(cloth.step(&a));
         }
         for (a_node, b_node) in c.nodes.iter().zip(&reference.nodes) {
             assert_eq!(a_node.p, b_node.p);
             if !a_node.free {
-                assert_eq!(
-                    a_node.p,
-                    Cloth::fit(&Body::new(&a), Cloth::guide(a_node, &a))
+                assert!(
+                    threadfit::envelope(&a)
+                        .shapes
+                        .iter()
+                        .all(|s| s.gap(a_node.p, 0.) >= 0.)
                 );
             }
         }

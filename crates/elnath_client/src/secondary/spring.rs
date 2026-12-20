@@ -3,6 +3,7 @@ use super::{
     bind::Inventory,
     clock::{self, Clock},
     contact::{self, Shape},
+    kawaii::Limits,
 };
 use crate::{avatar::PlayerRig, online::Snapshot};
 use bevy::{
@@ -42,6 +43,7 @@ pub(crate) struct Owned {
     nodes: Vec<Node>,
     chains: Vec<Chain>,
     anchors: Vec<Entity>,
+    body: Option<[usize; 3]>,
     clock: Clock,
     previous: Vec<Transform>,
     pub stats: Stats,
@@ -64,6 +66,7 @@ struct Chain {
     old_shapes: Vec<Shape>,
     presented: Vec<Shape>,
     space: GlobalTransform,
+    limits: Option<Limits>,
 }
 
 struct Pair {
@@ -163,6 +166,17 @@ fn prepare(world: &World, owner: Entity) -> Option<Owned> {
         return None;
     }
     let mut layout = Layout::default();
+    let body = match (
+        world.get::<HipsBoneEntity>(owner),
+        world.get::<ChestBoneEntity>(owner),
+    ) {
+        (Some(hips), Some(chest)) => Some([
+            layout.include(world, owner, owner)?,
+            layout.include(world, hips.0, owner)?,
+            layout.include(world, chest.0, owner)?,
+        ]),
+        _ => None,
+    };
     let mut chains = Vec::new();
     for (index, joints) in inventory.joints.iter().enumerate() {
         let root = world.get::<SpringRoot>(*joints.first()?)?;
@@ -201,7 +215,7 @@ fn prepare(world: &World, owner: Entity) -> Option<Owned> {
                 previous: Quat::IDENTITY,
                 current: Quat::IDENTITY,
                 length_m: 0.,
-                normals: vec![Vec3::ZERO; root.colliders.len()],
+                normals: vec![Vec3::ZERO; root.colliders.len() + usize::from(body.is_some())],
             });
         }
         let center = match root.center_node.0 {
@@ -221,6 +235,7 @@ fn prepare(world: &World, owner: Entity) -> Option<Owned> {
             old_shapes: vec![],
             presented: vec![],
             space: default(),
+            limits: None,
         });
     }
     let mut anchors = vec![owner];
@@ -246,6 +261,7 @@ fn prepare(world: &World, owner: Entity) -> Option<Owned> {
     );
     Some(Owned {
         nodes: layout.nodes,
+        body,
         chains,
         anchors,
         ..default()
@@ -336,6 +352,9 @@ impl Chain {
             stats.nonuniform_scale |= contact::scale(globals[i]).1;
             shapes.push(Shape::world(shape, globals[i]));
         }
+        if let Some(limits) = self.limits {
+            shapes.push(limits.torso);
+        }
     }
 }
 
@@ -396,8 +415,13 @@ impl Pair {
         let current = chain.space.transform_point(history.tail);
         let prev = chain.space.transform_point(history.prev);
         // Authored drag is per 60 Hz step. No legacy packet wind or second impulse.
+        let velocity = current - prev;
+        let drift = match chain.limits {
+            Some(limits) => limits.drift(velocity, props.drag_force, rest.length(), VRM_STEP_S),
+            None => velocity * (1. - props.drag_force),
+        };
         let trial = current
-            + (current - prev) * (1. - props.drag_force)
+            + drift
             + VRM_STEP_S * (direction * props.stiffness + props.gravity_dir * props.gravity_power);
         if !trial.is_finite() {
             return None;
@@ -405,6 +429,9 @@ impl Pair {
         let mut next = head + (trial - head).try_normalize().unwrap_or(direction) * rest.length();
         for _ in 0..PASSES {
             let mut changed = false;
+            if let Some(limits) = chain.limits {
+                limits.project(head, rest, hit, &mut next);
+            }
             for (i, &shape) in chain.shapes.iter().enumerate() {
                 let normal = &mut self.normals[i];
                 // Recheck the entire path after length or another collider
@@ -582,7 +609,12 @@ impl Owned {
             let parent = node.parent.map(|p| globals[p]).unwrap_or_default();
             globals.push(parent.mul_transform(local));
         }
+        let limits = match self.body {
+            Some(ids) => Some(Limits::sample(ids.map(|i| globals[i]))?),
+            None => None,
+        };
         for chain in &mut self.chains {
+            chain.limits = limits;
             chain.sample(&globals, &mut self.stats, display.is_some());
         }
         // Measure the fitted spans before rotating any ancestor. Under
@@ -625,7 +657,12 @@ impl Owned {
                         .affine()
                         .transform_vector3(rotation * inverse.transform_vector3(rest));
                     let mut point = head + aimed.try_normalize()? * pair.length_m;
-                    if Pair::settle(&chain.presented, &pair.normals, head, rest, hit, &mut point) {
+                    if let Some(limits) = chain.limits {
+                        limits.project(head, rest, hit, &mut point);
+                    }
+                    if Pair::settle(&chain.presented, &pair.normals, head, rest, hit, &mut point)
+                        || chain.limits.is_some()
+                    {
                         aim(point - head)?
                     } else {
                         rotation
@@ -764,6 +801,48 @@ mod tests {
             .resource_mut::<Time>()
             .advance_by(Duration::from_secs_f64(1. / 60.));
         app.update();
+    }
+
+    #[test]
+    fn stylized_chain_damps_to_equilibrium_and_resets_on_teleport() {
+        let (mut app, owner, [head, _, _, _]) = rig();
+        let world = app.world_mut();
+        let hips = world
+            .spawn((ChildOf(owner), Transform::from_xyz(0., 0.9, 0.)))
+            .id();
+        let chest = world
+            .spawn((ChildOf(owner), Transform::from_xyz(0., 1.2, 0.)))
+            .id();
+        world
+            .entity_mut(owner)
+            .insert((HipsBoneEntity(hips), ChestBoneEntity(chest)));
+        world.get_mut::<Transform>(head).unwrap().translation = Vec3::new(0., 1.5, 0.3);
+        *world.get_mut::<SpringJointProps>(head).unwrap() = SpringJointProps {
+            stiffness: 1.,
+            drag_force: 0.,
+            gravity_dir: Vec3::NEG_Z,
+            gravity_power: 0.12,
+            ..default()
+        };
+        for _ in 0..360 {
+            step(&mut app);
+            assert!(!app.world().get::<Owned>(owner).unwrap().stats.invalid);
+        }
+        let owned = app.world().get::<Owned>(owner).unwrap();
+        let pair = owned.nodes.iter().find_map(|n| n.pair.as_ref()).unwrap();
+        let h = pair.history.as_ref().unwrap();
+        assert!(h.tail.x > 0. && h.tail.z < 0.3 && h.tail.distance(h.prev) < 1e-4);
+        assert_eq!(owned.chains[0].shapes.len(), 1);
+        *app.world_mut().get_mut::<GlobalTransform>(owner).unwrap() =
+            GlobalTransform::from_xyz(20., 0., 0.);
+        step(&mut app);
+        let owned = app.world().get::<Owned>(owner).unwrap();
+        assert_eq!(owned.stats.reset, Some("teleport"));
+        for pair in owned.nodes.iter().filter_map(|n| n.pair.as_ref()) {
+            let h = pair.history.as_ref().unwrap();
+            assert_eq!(h.tail, h.prev);
+            assert!(h.world.x > 19. && h.world.is_finite());
+        }
     }
 
     #[test]

@@ -32,6 +32,12 @@ def compare(on, off):
         a, b = (r["regional"]["traces"][str(tick)] for r in (on, off))
         require(a["anchors"] == b["anchors"] and a["rotations"] == b["rotations"]
                 and a["flex_mm"] == b["flex_mm"], f"pose mismatch at {tick}")
+        if on["regional"]["cloth"] is not None:
+            for trace in (a, b):
+                gap = trace.get("cloth_body_gap_mm")
+                require(gap is not None and math.isfinite(gap) and gap >= 0,
+                        f"cloth penetration or missing measurement at {tick}")
+            require(a["cloth_body_gap_mm"] == b["cloth_body_gap_mm"], f"cloth pose mismatch at {tick}")
         if 660 <= tick < 780:
             require(a["gpu_gap_mm"] >= 0, f"controlled probe penetration at {tick}")
         if tick in (680, 720, 760):
@@ -39,6 +45,10 @@ def compare(on, off):
             opposite = 1000 * math.dist(a["gpu"][1][:3], b["gpu"][1][:3])
             require(depth >= 7 and opposite < 2, f"indentation or opposite patch at {tick}")
             result[tick] = dict(indent_mm=depth, opposite_mm=opposite)
+    if on["regional"]["cloth"] is not None:
+        minimum = on["regional"]["cloth"]["min_cloth_body_gap_mm"]
+        require(0 <= minimum <= min(t["cloth_body_gap_mm"] for t in on["regional"]["traces"].values()),
+                "invalid minimum cloth clearance")
     return result
 
 
