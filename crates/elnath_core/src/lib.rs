@@ -6,10 +6,12 @@ mod craft;
 mod dialogue;
 pub use dialogue::Dialogue;
 mod region;
+mod xr;
 pub use character::*;
 pub use craft::*;
 pub use region::*;
 pub use serde;
+pub use xr::*;
 use serde::{Deserialize, Serialize};
 
 /// Authoritative fixed tick of the region simulation.

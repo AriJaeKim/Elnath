@@ -37,6 +37,8 @@ elnath_net    → elnath_core
 
 | Boundary | Rule in the code | Where |
 |---|---|---|
+| Local XR packets | Use `XrPacket::from_json` and `to_json` for at most 4,096 bytes. Pose and intent each carry schema 1. At least one is required. Tracking uses metres, XYZW unit quaternions and a local millisecond timestamp. | `elnath_core/src/xr.rs` |
+| XR session | `XrIntentBridge::accept` checks the actor slot and strictly increasing sequence before calling the existing input path with only the slot and `RegionIntent`. It commits the sequence only on success. Jump spends the full upward movement budget. A turn in place submits idle movement and exposes the direction to the view. Pose-only packets update local tracking without submitting input. The bridge, including its latest pose, stays outside Atlas, Simulation and both journals. | `elnath_sim/src/xr_bridge.rs`, tests only |
 | Commands | All flooded-road state changes go through `Game::submit` with a `Command` from `elnath_core`. `Game::apply` is private. | `crates/elnath_sim/src/lib.rs` |
 | Time | State advances only when `Game::advance` runs the `FixedUpdate` schedule (`step`), or when `Simulation::step` is called. One `Simulation::step` is one 60 Hz region tick (`TICKS_PER_SECOND`). One flooded-road tick is 30 Hz (`EXPEDITION_TICKS_PER_SECOND`), `Valley::clock` converts it to seconds for the shared clock and `region_tick` doubles it for the potter's routine. No wall clock is read. | `lib.rs`, `simulation.rs` |
 | World clock | `WorldClock::at(seed, tick)` is a pure function. Day, time of day and weather are never advanced incrementally, so two front ends at the same tick and seed agree. The flooded road uses seed 42. A region uses `region.id.seed`. | `clock.rs`, `Valley::clock`, `Simulation::clock` |
@@ -181,6 +183,8 @@ Each GLB, VRM or OBJ becomes one part. Directories include immediate files only.
 Intersections block by default (`--no-fail-on-intersect` warns instead). Near gaps warn unless `--fail-on-near-gap` is set. Exit 0 means no blocking pair, 1 means blocked, and 2 means a tool, input or report error. JSON output requires a new file. Run `python -I -B -m unittest discover -s tools -p test_lint_layers.py` for offline coverage.
 
 ## Open-source integration decisions
+
+The isolated XR experiment uses the existing Serde JSON dependency. The [adoption matrix](../OSS_LANDSCAPE.md#adoption-matrix) records Bevy 0.19 / wgpu 29 for `bevy_mod_openxr` 0.6.0. Defer live OpenXR integration until Bevy 0.20 / wgpu 30 support lands. The headless tests exercise no runtime or hardware.
 
 Versions are the exact `=` pins in the crate manifests. Licences are the `license` field of each crate's manifest in the local cargo registry, read on 2026-12-17 JST. `SPEC.md` allows MIT, Apache-2.0, BSD, Zlib and PostgreSQL licences for direct dependencies, and also BSL-1.0 (Boost), ISC, MIT-0 and Unicode-3.0 for transitive ones.
 

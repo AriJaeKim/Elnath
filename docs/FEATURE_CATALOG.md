@@ -296,6 +296,16 @@ Tests only. In `crates/elnath_net/tests/transactional_persistence.rs`, `delivery
 
 The shared file replacement helper is **Live & Wired** through `elnath_server --save` → `enable_saves`. `server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files` exercises repeated saves. `failed_replace_cleans_its_temporary_file_and_allows_retry` covers failure cleanup. `partial_write_rolls_back_but_failed_directory_sync_has_committed` injects failures before and after rename. See [durability limits](SYSTEMS.md#repair-transactions).
 
+## Isolated XR input experiment
+
+**Tests only.** No shipped binary accepts XR packets. Live OpenXR hardware integration is deferred until Bevy 0.20 / wgpu 30 support lands.
+
+| Behavior | Caller and evidence |
+|---|---|
+| Read bounded schema 1 JSON with optional tracking and semantic input | `elnath_core::XrPacket::from_json` and `to_json`. Unit tests in `xr.rs` cover the 4,096-byte boundary, versions, unknown fields, pose and controller validation. |
+| Apply semantic actions on the existing 60 Hz path | `crates/elnath_sim/tests/xr_bridge.rs` calls `XrIntentBridge::accept` with an `Atlas::step` callback. The workshop test compares greeting, help, walking, gathering, crafting, item use and jumping with direct input. Gift translation is checked separately. |
+| Keep tracking out of replay | `pose_streams_cannot_change_replay_or_save_bytes` compares Atlas and region digests and saves after 90 ticks with two different pose streams and no tracking. `sequences_are_actor_scoped_and_rejections_are_atomic` checks rejected packets and retries. |
+
 ## Gaps
 
 | Gap | Detail |
