@@ -8,6 +8,7 @@ use crate::{
     obstacle::{CLEARANCE_MM, Obstacles},
     terrain::{Body, Terrain, validate_move},
 };
+use crate::{NpcDecisionSource, routine::DecisionTime};
 use elnath_core::Resident as Profile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -289,17 +290,17 @@ fn decide(
     resident: &mut Resident,
     trade: Skill,
     arrived: bool,
-    local: Option<LocalEvent>,
-    clock: &WorldClock,
-    next: u64,
+    time: DecisionTime<'_>,
     events: &mut LocalEvents,
+    source: &mut NpcDecisionSource<'_>,
 ) -> bool {
+    let DecisionTime { local, clock, .. } = time;
     let routine = &mut resident.routine;
     let gathered = arrived && routine.goal == Goal::Socialize && routine.responding_to.is_none();
     let profile = &resident.profile;
     let done = (routine.completed[Goal::Gather as usize], routine.goods_made);
     let secondary = Some(profile.secondary_trait);
-    routine.decide_amid(local, profile, secondary, clock, next, arrived);
+    routine.decide_amid(time, profile, secondary, arrived, source);
     if routine.completed[Goal::Gather as usize] != done.0 {
         resident.skills.practise(Skill::Foraging);
         if local == Some(LocalEvent::SupplyShortage) {
@@ -750,7 +751,18 @@ impl Simulation {
             let local = events.active();
             gathered.clear();
             for (slot, (resident, places)) in residents.iter_mut().zip(&self.places).enumerate() {
-                if decide(resident, places.trade, true, local, clock, next, events) {
+                if decide(
+                    resident,
+                    places.trade,
+                    true,
+                    DecisionTime {
+                        local,
+                        clock,
+                        tick: next,
+                    },
+                    events,
+                    &mut NpcDecisionSource::Authored,
+                ) {
                     gathered.push(slot);
                 }
             }
@@ -817,6 +829,15 @@ impl Simulation {
     /// One 60 Hz frame. Missing trailing slots idle. Validate the entire input
     /// against pre-tick positions before mutating anything, including memories.
     pub fn step(&mut self, inputs: &[RegionIntent]) -> Result<(), &'static str> {
+        self.step_with_decisions(inputs, NpcDecisionSource::Authored)
+    }
+
+    /// Offline harness for the same frame. Rejected frames consume no decisions.
+    pub fn step_with_decisions(
+        &mut self,
+        inputs: &[RegionIntent],
+        mut source: NpcDecisionSource<'_>,
+    ) -> Result<(), &'static str> {
         use RegionIntent::*;
         let next = self.next_tick()?;
         if inputs.len() > self.state.actors.len() {
@@ -916,7 +937,18 @@ impl Simulation {
             let mut delta = resident.steering(slot, places, &scene);
             if deciding {
                 let arrived = delta == [0; 3];
-                if decide(resident, places.trade, arrived, local, clock, next, events) {
+                if decide(
+                    resident,
+                    places.trade,
+                    arrived,
+                    DecisionTime {
+                        local,
+                        clock,
+                        tick: next,
+                    },
+                    events,
+                    &mut source,
+                ) {
                     gathered.push(slot);
                 }
                 delta = resident.steering(slot, places, &scene);

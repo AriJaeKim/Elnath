@@ -90,6 +90,13 @@ Save limits: 2048 commands and 512 KiB per save file. One process per save file.
 
 Save compatibility: the clock is computed from the tick and the potter's routine is not serialized, so the journal format and replay digests are unchanged. `replay_across_pickup_and_lost_delivery_reply` still matches its recorded digest.
 
+## Offline content and resident checks
+
+| Feature | Entry | Evidence | Limits |
+|---|---|---|---|
+| Content IR v1 | `builtin_content_ir` and `validate_content_ir` | Core `content::tests` covers JSON and BLAKE3, version rejection, references, quantities, durations, cycles and dead alternatives. | Tests only. Uses existing enum IDs. Structural reachability assumes available stations and renewable resources. |
+| Resident decision replay | `Simulation::step_with_decisions` and `NpcReplay::from_json` | `tests/npc_replay.rs` checks seeded digest parity, a different allowed goal, malformed and duplicate rows, storm restrictions, rejected frames and checkpoint restore. | Tests only. Active region, one choice per resident per second. No external generator, client controls or log in saves. |
+
 ## Living region simulation (`elnath_sim::Simulation`)
 
 Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/crafting.rs`, `crates/elnath_sim/tests/worldgen_sim.rs`, unit tests in `simulation.rs`, `obstacle.rs` and `craft.rs`, `crates/elnath_sim/examples/bench_sim.rs`, and the solo and server journals (`Atlas::step` steps occupied regions with `Move`, `Greet`, `Help`, `Gather`, `Craft` and `Gift`). One `Simulation::step` is one 60 Hz tick. `elnath` runs the flooded road only. The client test `village_keys_gather_craft_gift_newest_and_replay` drives movement, gathering, crafting and gifting in seed 42 and compares replay digests.
