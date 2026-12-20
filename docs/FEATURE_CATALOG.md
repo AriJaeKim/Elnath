@@ -292,8 +292,9 @@ Tests only. In `crates/elnath_net/tests/transactional_persistence.rs`, `delivery
 | Only one actor consumes a crate | Two independent store handles | `two_actors_race_for_one_crate` compares all bytes with a winner-only commit. `payload_conflict_precedes_crate_check_and_ids_are_actor_scoped` checks changed claims, crates and receipts. |
 | Reversing credit preserves the bridge and witness records | `TransactionalStore::reverse` | `reversal_conserves_credits_and_preserves_history` checks each group's zero sum, exact opposite legs, repeat reversal and unchanged history. |
 | Corrupt history cannot be replaced by a stale writer | `FileTransactionalStore::open`, `commit`, `History::decode` | `malformed_file_survives_open_and_stale_writer` and unit test `resealed_unbalanced_or_duplicate_history_is_invalid` |
+| A full store or blocked replacement preserves the last commit | `FileTransactionalStore::commit`, `reverse`, `open` | `store_full_preserves_the_last_commit`, `windows_sharing_violation_preserves_bytes_and_removes_temporary` and `reopen_sweeps_only_orphaned_store_temporaries` |
 
-The shared file replacement helper is **Live & Wired** through `elnath_server --save` → `enable_saves`. `server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files` exercises repeated saves. `failed_replace_cleans_its_temporary_file_and_allows_retry` covers failure cleanup.
+The shared file replacement helper is **Live & Wired** through `elnath_server --save` → `enable_saves`. `server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files` exercises repeated saves. `failed_replace_cleans_its_temporary_file_and_allows_retry` covers failure cleanup. `partial_write_rolls_back_but_failed_directory_sync_has_committed` injects failures before and after rename. See [durability limits](SYSTEMS.md#repair-transactions).
 
 ## Gaps
 

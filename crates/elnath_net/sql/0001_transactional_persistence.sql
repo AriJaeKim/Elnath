@@ -9,14 +9,16 @@
 -- credit rows in actor order, add one per contributor and append matching legs
 -- against repair_fund. COMMIT before publishing state or acknowledging delivery.
 --
--- TransactionalStore::reverse takes an original tx_id. In one SERIALIZABLE
--- transaction lock that group, return its existing reversal ID if any, or
+-- TransactionalStore::reverse takes original_tx_id. In one SERIALIZABLE
+-- transaction run SELECT pg_advisory_xact_lock(original_tx_id) before the
+-- reversal lookup. Return the existing reversal ID if any, or
 -- insert a new group referencing it. Copy each leg with its sign inverted
 -- and apply those actor deltas to actor_credits. Never change the receipt,
 -- crate, bridge, witness records or previous postings. COMMIT before reply.
 -- After serialization, concurrent uniqueness or uncertain commit outcomes,
 -- restart with the idempotency lookup. Read snapshot() at one MVCC snapshot.
--- Grant the adapter SELECT/INSERT on history and UPDATE only on actor_credits.
+-- Grant the adapter SELECT/INSERT on history and SELECT, UPDATE (balance)
+-- on actor_credits. Omit never-credited actors from the Rust snapshot.
 
 BEGIN;
 
@@ -39,6 +41,7 @@ CREATE TABLE operation_receipts (
     tick uint64 NOT NULL,
     tx_id bigint NOT NULL UNIQUE REFERENCES ledger_transactions (tx_id),
     PRIMARY KEY (actor_id, operation_id),
+    UNIQUE (crate_id),
     UNIQUE (crate_id, tx_id)
 );
 
@@ -46,14 +49,17 @@ CREATE TABLE consumed_crates (
     crate_id uint64 NOT NULL,
     tx_id bigint NOT NULL UNIQUE,
     PRIMARY KEY (crate_id),
+    UNIQUE (crate_id, tx_id),
     FOREIGN KEY (crate_id, tx_id) REFERENCES operation_receipts (crate_id, tx_id)
 );
 
 -- No row until the repair commits. The crate points at the opening receipt.
 CREATE TABLE bridge_state (
-    crate_id uint64 PRIMARY KEY REFERENCES consumed_crates (crate_id),
+    crate_id uint64 PRIMARY KEY,
+    tx_id bigint NOT NULL UNIQUE,
     installed smallint NOT NULL CHECK (installed = 2),
-    is_open boolean NOT NULL CHECK (is_open)
+    is_open boolean NOT NULL CHECK (is_open),
+    FOREIGN KEY (crate_id, tx_id) REFERENCES consumed_crates (crate_id, tx_id)
 );
 
 CREATE TABLE actor_credits (
@@ -61,10 +67,14 @@ CREATE TABLE actor_credits (
     balance uint64 NOT NULL
 );
 
+INSERT INTO actor_credits (actor_id, balance) VALUES ('A', 0), ('B', 0) ON CONFLICT DO NOTHING;
+
 CREATE TABLE npc_memories (
     npc_id text NOT NULL CHECK (npc_id = 'Potter'),
-    crate_id uint64 NOT NULL REFERENCES consumed_crates (crate_id),
+    crate_id uint64 NOT NULL,
+    tx_id bigint NOT NULL,
     actor_id text NOT NULL REFERENCES actor_credits (actor_id),
+    FOREIGN KEY (crate_id, tx_id) REFERENCES consumed_crates (crate_id, tx_id),
     PRIMARY KEY (npc_id, crate_id, actor_id)
 );
 
@@ -85,6 +95,17 @@ DECLARE
     original bigint;
     delivery operation_receipts%ROWTYPE;
 BEGIN
+    -- Also run on a balance-only update, which has no posting group.
+    IF EXISTS (
+        SELECT 1 FROM actor_credits AS c
+        WHERE c.balance <> coalesce(
+            (SELECT sum(amount) FROM ledger_postings WHERE account = c.actor_id), 0)
+    ) THEN
+        RAISE EXCEPTION 'Actor credits disagree with posting history';
+    END IF;
+    IF TG_TABLE_NAME = 'actor_credits' THEN
+        RETURN NULL;
+    END IF;
     SELECT reversal_of INTO STRICT original FROM ledger_transactions WHERE tx_id = NEW.tx_id;
     IF (SELECT count(*) < 2 OR sum(amount) <> 0 OR
                bool_or(reversal_of IS DISTINCT FROM original)
@@ -94,6 +115,21 @@ BEGIN
     SELECT * INTO STRICT delivery FROM operation_receipts
         WHERE tx_id = coalesce(original, NEW.tx_id);
     IF original IS NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM consumed_crates
+                       WHERE tx_id = NEW.tx_id AND crate_id = delivery.crate_id)
+           OR NOT EXISTS (SELECT 1 FROM bridge_state WHERE tx_id = NEW.tx_id) THEN
+            RAISE EXCEPTION 'Missing crate or bridge for delivery %', NEW.tx_id;
+        END IF;
+        -- The two seeded actors are the complete flooded-road roster. Require
+        -- exactly one witness per distinct contributor, even on later inserts.
+        IF EXISTS (
+            SELECT 1 FROM actor_credits AS c
+            WHERE (c.actor_id = delivery.actor_id OR c.actor_id IS NOT DISTINCT FROM delivery.maker)
+                <> EXISTS (SELECT 1 FROM npc_memories
+                           WHERE tx_id = NEW.tx_id AND actor_id = c.actor_id)
+        ) THEN
+            RAISE EXCEPTION 'Witnesses disagree with delivery %', NEW.tx_id;
+        END IF;
         IF EXISTS (
             SELECT 1 FROM ledger_postings
             WHERE tx_id = NEW.tx_id AND amount <> CASE
@@ -123,6 +159,10 @@ CREATE CONSTRAINT TRIGGER balanced_postings AFTER INSERT ON ledger_postings
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_posting_group();
 CREATE CONSTRAINT TRIGGER receipt_group AFTER INSERT ON operation_receipts
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_posting_group();
+CREATE CONSTRAINT TRIGGER witness_group AFTER INSERT ON npc_memories
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_posting_group();
+CREATE CONSTRAINT TRIGGER actor_balance AFTER UPDATE ON actor_credits
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_posting_group();
 
 CREATE FUNCTION forbid_ledger_edits() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -130,9 +170,29 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER immutable_transactions BEFORE UPDATE OR DELETE ON ledger_transactions
+CREATE TRIGGER immutable_history BEFORE UPDATE OR DELETE ON operation_receipts
     FOR EACH ROW EXECUTE FUNCTION forbid_ledger_edits();
-CREATE TRIGGER immutable_postings BEFORE UPDATE OR DELETE ON ledger_postings
+CREATE TRIGGER preserve_history BEFORE TRUNCATE ON operation_receipts
+    FOR EACH STATEMENT EXECUTE FUNCTION forbid_ledger_edits();
+CREATE TRIGGER immutable_history BEFORE UPDATE OR DELETE ON consumed_crates
     FOR EACH ROW EXECUTE FUNCTION forbid_ledger_edits();
+CREATE TRIGGER preserve_history BEFORE TRUNCATE ON consumed_crates
+    FOR EACH STATEMENT EXECUTE FUNCTION forbid_ledger_edits();
+CREATE TRIGGER immutable_history BEFORE UPDATE OR DELETE ON bridge_state
+    FOR EACH ROW EXECUTE FUNCTION forbid_ledger_edits();
+CREATE TRIGGER preserve_history BEFORE TRUNCATE ON bridge_state
+    FOR EACH STATEMENT EXECUTE FUNCTION forbid_ledger_edits();
+CREATE TRIGGER immutable_history BEFORE UPDATE OR DELETE ON npc_memories
+    FOR EACH ROW EXECUTE FUNCTION forbid_ledger_edits();
+CREATE TRIGGER preserve_history BEFORE TRUNCATE ON npc_memories
+    FOR EACH STATEMENT EXECUTE FUNCTION forbid_ledger_edits();
+CREATE TRIGGER immutable_history BEFORE UPDATE OR DELETE ON ledger_transactions
+    FOR EACH ROW EXECUTE FUNCTION forbid_ledger_edits();
+CREATE TRIGGER preserve_history BEFORE TRUNCATE ON ledger_transactions
+    FOR EACH STATEMENT EXECUTE FUNCTION forbid_ledger_edits();
+CREATE TRIGGER immutable_history BEFORE UPDATE OR DELETE ON ledger_postings
+    FOR EACH ROW EXECUTE FUNCTION forbid_ledger_edits();
+CREATE TRIGGER preserve_history BEFORE TRUNCATE ON ledger_postings
+    FOR EACH STATEMENT EXECUTE FUNCTION forbid_ledger_edits();
 
 COMMIT;

@@ -6,7 +6,7 @@ use elnath_sim::Repair;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::File,
+    fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -53,7 +53,11 @@ pub struct Snapshot {
 
 #[derive(Debug)]
 pub enum StoreError {
+    /// This call did not replace the file.
     Io(io::Error),
+    /// The new history is visible, but its directory sync failed. Look up
+    /// the operation before retrying. Never compensate as if it rolled back.
+    CommittedButNotSynced(io::Error),
     Malformed,
     StoreFull,
     InvalidDelivery,
@@ -65,6 +69,15 @@ pub enum StoreError {
 impl From<io::Error> for StoreError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+impl From<super::ReplaceError> for StoreError {
+    fn from(error: super::ReplaceError) -> Self {
+        match error {
+            super::ReplaceError::BeforeCommit(e) => Self::Io(e),
+            super::ReplaceError::CommittedButNotSynced(e) => Self::CommittedButNotSynced(e),
+        }
     }
 }
 
@@ -208,15 +221,49 @@ impl History {
 /// sibling .lock file in place. Locking the replaced inode would lose races.
 pub struct FileTransactionalStore {
     path: PathBuf,
+    max_bytes: u64,
 }
 
 impl FileTransactionalStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let store = Self {
             path: std::path::absolute(path)?,
+            max_bytes: MAX_STORE_BYTES,
         };
-        store.snapshot()?;
+        let (_lock, _) = store.read_locked()?;
+        store.sweep_orphans()?;
         Ok(store)
+    }
+
+    // Under the sibling lock no other writer can be preparing this store.
+    // Match only our <name>.<pid>.<counter>.tmp files and the legacy
+    // <name>.<pid>.tmp form. Never follow a link or sweep another store.
+    fn sweep_orphans(&self) -> io::Result<()> {
+        let Some(name) = self.path.file_name() else {
+            return Err(io::Error::other("missing store file name"));
+        };
+        for entry in fs::read_dir(self.path.with_file_name(""))? {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            let Some(suffix) = file_name
+                .as_encoded_bytes()
+                .strip_prefix(name.as_encoded_bytes())
+                .and_then(|s| s.strip_prefix(b"."))
+                .and_then(|s| s.strip_suffix(b".tmp"))
+            else {
+                continue;
+            };
+            let mut parts = suffix.split(|&b| b == b'.');
+            let decimal = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+            if parts.next().is_some_and(decimal)
+                && parts.next().is_none_or(decimal)
+                && parts.next().is_none()
+                && entry.file_type()?.is_file()
+            {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     fn read_locked(&self) -> Result<(File, History), StoreError> {
@@ -231,11 +278,11 @@ impl FileTransactionalStore {
         lock.lock()?;
         let mut bytes = Vec::new();
         match File::open(&self.path) {
-            Ok(file) => file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?,
+            Ok(file) => file.take(self.max_bytes + 1).read_to_end(&mut bytes)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((lock, History::default())),
             Err(e) => return Err(e.into()),
         };
-        if bytes.len() as u64 > MAX_STORE_BYTES {
+        if bytes.len() as u64 > self.max_bytes {
             return Err(StoreError::Malformed);
         }
         Ok((lock, History::decode(&bytes)?))
@@ -244,7 +291,7 @@ impl FileTransactionalStore {
     fn persist(&self, mut history: History, change: Change) -> Result<u64, StoreError> {
         let id = history.append(change)?;
         let bytes = history.encode()?;
-        if bytes.len() as u64 > MAX_STORE_BYTES {
+        if bytes.len() as u64 > self.max_bytes {
             return Err(StoreError::StoreFull);
         }
         super::replace(&self.path, &bytes)?;
@@ -284,9 +331,8 @@ impl TransactionalStore for FileTransactionalStore {
 mod tests {
     use super::*;
 
-    #[test]
-    fn resealed_unbalanced_or_duplicate_history_is_invalid() {
-        let change = Change::Deliver(Delivery {
+    fn delivery() -> Delivery {
+        Delivery {
             command: Command {
                 actor: Actor::A,
                 id: 1,
@@ -298,7 +344,36 @@ mod tests {
                 maker: None,
                 tick: 100,
             },
-        });
+        }
+    }
+
+    #[test]
+    fn store_full_preserves_the_last_commit() {
+        let dir = std::env::temp_dir().join(format!("elnath-full-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("world");
+        let mut store = FileTransactionalStore::open(&path).unwrap();
+        let first = delivery();
+        store.commit(first).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        // Exercise the exact boundary without allocating a 16 MiB fixture.
+        store.max_bytes = bytes.len() as u64;
+        let mut second = first;
+        second.command.id += 1;
+        second.crate_id += 1;
+        assert!(matches!(store.commit(second), Err(StoreError::StoreFull)));
+        assert!(matches!(store.reverse(1), Err(StoreError::StoreFull)));
+        assert_eq!(store.commit(first).unwrap(), first.receipt);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_file(path.with_extension("lock")).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn resealed_unbalanced_or_duplicate_history_is_invalid() {
+        let change = Change::Deliver(delivery());
         let mut history = History::default();
         history.append(change).unwrap();
         history.state.postings[0].amount += 1;

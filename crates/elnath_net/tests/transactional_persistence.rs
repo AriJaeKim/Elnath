@@ -266,8 +266,63 @@ fn malformed_file_survives_open_and_stale_writer() {
 }
 
 #[test]
+fn reopen_sweeps_only_orphaned_store_temporaries() {
+    let file = Fixture::new("orphans");
+    let store = file.open();
+    let approved = delivery(A, None);
+    store.commit(approved).unwrap();
+    let committed = file.bytes();
+    let dir = file.0.parent().unwrap();
+    let stale = [dir.join("world.42.0.tmp"), dir.join("world.53.tmp")];
+    let others = [
+        dir.join("world.backup.tmp"),
+        dir.join("world.other.42.0.tmp"),
+        dir.join("world2.42.0.tmp"),
+    ];
+    for path in stale.iter().chain(&others) {
+        fs::write(path, b"incomplete").unwrap();
+    }
+    let folder = dir.join("world.1.2.tmp");
+    fs::create_dir(&folder).unwrap();
+    assert_eq!(file.open().commit(approved).unwrap(), approved.receipt);
+    assert_eq!(file.bytes(), committed);
+    for path in stale {
+        assert!(!path.exists());
+    }
+    for path in others {
+        assert_eq!(fs::read(&path).unwrap(), b"incomplete");
+        fs::remove_file(path).unwrap();
+    }
+    fs::remove_dir(folder).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_sharing_violation_preserves_bytes_and_removes_temporary() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let file = Fixture::new("sharing");
+    let store = file.open();
+    store.commit(delivery(A, None)).unwrap();
+    let original = file.bytes();
+    // FILE_SHARE_READ permits reloading the history, but denies replacement.
+    let guard = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&file.0)
+        .unwrap();
+    assert!(matches!(store.reverse(1), Err(StoreError::Io(_))));
+    assert_eq!(file.bytes(), original);
+    assert_eq!(fs::read_dir(file.0.parent().unwrap()).unwrap().count(), 2);
+    drop(guard);
+    assert_eq!(store.reverse(1).unwrap(), 2);
+}
+
+#[test]
 fn postgres_schema_has_transaction_keys_and_deferred_conservation() {
-    let ddl = include_str!("../sql/0001_transactional_persistence.sql")
+    let sql = include_str!("../sql/0001_transactional_persistence.sql");
+    assert!(sql.contains("SELECT pg_advisory_xact_lock(original_tx_id)"));
+    let ddl = sql
         .lines()
         .filter(|line| !line.trim_start().starts_with("--"))
         .flat_map(str::split_whitespace)
@@ -287,7 +342,42 @@ fn postgres_schema_has_transaction_keys_and_deferred_conservation() {
             definition.split_once(';').unwrap().0.contains(key),
             "{table}"
         );
+        if table == "operation_receipts" {
+            assert!(
+                definition
+                    .split_once(';')
+                    .unwrap()
+                    .0
+                    .contains("UNIQUE (crate_id)")
+            );
+        }
+        if table != "actor_credits" {
+            for (event, level) in [("UPDATE OR DELETE", "ROW"), ("TRUNCATE", "STATEMENT")] {
+                assert!(ddl.contains(&format!(
+                    "BEFORE {event} ON {table} FOR EACH {level} EXECUTE FUNCTION forbid_ledger_edits()"
+                )), "{event} on {table}");
+            }
+        }
     }
+    assert!(ddl.contains("INSERT INTO actor_credits (actor_id, balance) VALUES ('A', 0), ('B', 0) ON CONFLICT DO NOTHING"));
+    let check = ddl
+        .split_once("CREATE FUNCTION check_posting_group()")
+        .unwrap()
+        .1
+        .split_once("END; $$;")
+        .unwrap()
+        .0;
+    for invariant in [
+        "NOT EXISTS (SELECT 1 FROM consumed_crates WHERE tx_id = NEW.tx_id AND crate_id = delivery.crate_id)",
+        "NOT EXISTS (SELECT 1 FROM bridge_state WHERE tx_id = NEW.tx_id)",
+        "c.actor_id = delivery.actor_id OR c.actor_id IS NOT DISTINCT FROM delivery.maker",
+        "<> EXISTS (SELECT 1 FROM npc_memories WHERE tx_id = NEW.tx_id AND actor_id = c.actor_id)",
+        "c.balance <> coalesce( (SELECT sum(amount) FROM ledger_postings WHERE account = c.actor_id), 0)",
+    ] {
+        assert!(check.contains(invariant), "{invariant}");
+    }
+    assert!(ddl.contains("AFTER UPDATE ON actor_credits DEFERRABLE INITIALLY DEFERRED"));
+    assert!(ddl.contains("AFTER INSERT ON npc_memories DEFERRABLE INITIALLY DEFERRED"));
     assert!(ddl.contains("UNIQUE (reversal_of, account)"));
     assert!(ddl.contains("sum(amount) <> 0"));
     assert!(ddl.contains("AFTER INSERT ON ledger_postings DEFERRABLE INITIALLY DEFERRED"));

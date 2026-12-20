@@ -132,7 +132,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Open work includes desktop expedition controls and bridge geometry, a login service with a private netcode key, token revocation, sustained WAN loss and load measurements, and human motion review at high refresh rates.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
   - [x] Exercise `TransactionalStore` with a file per world. Commit the crate, bridge, receipt, contributor credits, Potter memories and balanced postings together. Retry after writer exit, reject conflicting operations and reverse credits once.
-  - [x] Define the [PostgreSQL 18.7 schema](../crates/elnath_net/sql/0001_transactional_persistence.sql) and check keys and deferred conservation statically.
+  - [x] Define the [PostgreSQL 18.7 schema](../crates/elnath_net/sql/0001_transactional_persistence.sql). Statically check receipt and crate uniqueness, complete repair records, append-only history, balance reconciliation and reversal locking.
   - [ ] Implement the live PostgreSQL driver and zone adapter. Run the migration, race and reversal tests against PostgreSQL, then kill the zone after commit and verify both clients recover the same repair on reconnect.
 
 ### M3 — Procedural World, Persistent NPCs & Economy
