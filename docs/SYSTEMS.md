@@ -283,6 +283,45 @@ Protocol 6 adds `RegionIntent::Expedition` to submitted and replayed frames, `Zo
 - `tests/seat_tokens.rs` checks every refusal path with the atlas paused and byte-compared. `tests/seat_recovery.rs` restarts a UDP server from its save and checks that both players return to their own seats regardless of join order.
 - Limits: no revocation, no login service and a public netcode key. A refused link stays connected until the client gives up, and netcode ignores a retry from the same client id until then.
 
+### M3 Atlas profiling
+
+`ZoneServer::publish` in `elnath_net/src/server.rs` asks for one digest per new tick. In `elnath_sim/src/atlas.rs`, `Atlas::digest` shares the whole-world hash with `Atlas::save`. A hit visits zero regions. An accepted tick invalidates the hash and occupied deltas. Crossing invalidates the arrival before fast-forward and the departure before parking. Dropping terrain preserves the delta. Rejected input leaves the cache intact.
+
+`RegionEntry` keeps canonical JSON beside each typed region, using the pinned `serde_json` crate's `raw_value` feature. It encodes only typed deltas. The one-region digest can skip this extra allocation. A miss still hashes the entire ordered payload with `elnath_core::digest`. Memory grows by roughly the encoded delta bytes plus bookkeeping. `Atlas::restore` verifies the typed schema 1 save and seeds the validated hash. Region JSON fills lazily on the first save or digest miss. Standalone simulation checkpoints remain schema 5.
+
+Run `cargo test -p elnath_sim --test atlas_profile profile_atlas -- --nocapture`. The harness uses 40 samples per row, seed 42, a crafted ration, a remembered meeting, one active village and the remaining villages dormant. A crossing starts with the listed region count. The first crossing creates a second region, the others revisit an existing one. Timings exclude movement, fixture setup and file I/O. Restore includes regeneration of the active village. Save is the first save after restore. Delta serialization measures the ordered region array after save. Digest bytes count the canonical input, including on a cache hit. The hex result is always 64 bytes.
+
+Windows CPU test build, 2026-12-21 JST, Rust 1.100.1, unoptimized with debug symbols and incremental compilation off. Before uses the original implementation at `248fc13` with profiling access to the snapshot array. Byte counts matched across runs. Timings vary with host load. Tests assert equality and per-call counts from `digest_with_stats`.
+
+| Regions | Operation | Bytes | Before p50 / p95 / max (µs) | After p50 / p95 / max (µs) |
+|---:|---|---:|---:|---:|
+| 1 | Repeat digest | 1495 | 77.4 / 81.7 / 83.8 | 0.1 / 0.3 / 0.4 |
+| 1 | Digest after tick | 1495 | 89.1 / 96.7 / 107.9 | 64.2 / 100.7 / 108.7 |
+| 1 | Digest after crossing | 2377 | 129.8 / 140.8 / 144.0 | 129.0 / 191.8 / 201.0 |
+| 1 | Delta array | 1100 | 54.5 / 57.0 / 69.3 | 1.5 / 3.1 / 3.4 |
+| 1 | Save | 1564 | 147.2 / 151.7 / 154.1 | 65.9 / 109.5 / 116.9 |
+| 1 | Restore | 1564 | 603.0 / 631.4 / 885.3 | 440.2 / 642.4 / 737.2 |
+| 9 | Repeat digest | 9722 | 462.0 / 499.7 / 517.8 | 0.3 / 0.4 / 0.6 |
+| 9 | Digest after tick | 9722 | 467.0 / 498.5 / 506.5 | 126.2 / 146.8 / 154.9 |
+| 9 | Digest after crossing | 9724 | 477.4 / 521.7 / 642.4 | 223.4 / 307.3 / 794.9 |
+| 9 | Delta array | 9328 | 431.5 / 465.1 / 474.4 | 12.2 / 22.8 / 34.4 |
+| 9 | Save | 9791 | 907.3 / 968.3 / 991.3 | 673.4 / 847.9 / 1262.8 |
+| 9 | Restore | 9791 | 1242.5 / 1330.3 / 1392.0 | 1251.7 / 1494.7 / 2017.9 |
+| 25 | Repeat digest | 29071 | 1378.9 / 1468.5 / 1499.2 | 0.2 / 0.3 / 0.3 |
+| 25 | Digest after tick | 29071 | 1372.6 / 1442.2 / 1476.6 | 126.8 / 192.2 / 228.5 |
+| 25 | Digest after crossing | 29073 | 1386.9 / 1455.1 / 1499.1 | 205.8 / 295.3 / 322.0 |
+| 25 | Delta array | 28674 | 1324.4 / 1408.3 / 1451.4 | 40.0 / 65.2 / 72.2 |
+| 25 | Save | 29140 | 2684.7 / 2836.5 / 2915.9 | 1501.2 / 2150.4 / 2210.6 |
+| 25 | Restore | 29140 | 2728.7 / 2926.0 / 3307.8 | 1980.0 / 2959.1 / 3037.6 |
+| 64 | Repeat digest | 84185 | 3837.3 / 4085.2 / 4201.3 | 0.4 / 0.6 / 0.9 |
+| 64 | Digest after tick | 84185 | 3865.2 / 4160.9 / 4234.6 | 215.8 / 307.9 / 322.6 |
+| 64 | Digest after crossing | 84187 | 3957.0 / 4169.3 / 4201.6 | 324.7 / 399.6 / 415.8 |
+| 64 | Delta array | 83789 | 3838.1 / 4087.0 / 4103.0 | 77.1 / 126.6 / 136.2 |
+| 64 | Save | 84254 | 7406.7 / 7922.6 / 8015.1 | 5680.7 / 6278.7 / 6525.0 |
+| 64 | Restore | 84254 | 6954.7 / 7268.4 / 7362.5 | 6936.0 / 7553.0 / 7708.6 |
+
+With region JSON already cached, median save times were 13.2, 29.1, 25.4 and 75.6 µs respectively. The same-run `digest_uncached` comparison showed 18.53× faster one-region updates and 12.33× faster crossing digests at 64 regions. With only one starting region both were slower than full recomputation in that run. Restore showed no consistent gain. These synthetic villages do not establish a production tick budget.
+
 ## Preview art
 
 `paint::register` decodes the [original MIT sheets](../assets/textures/README.md) once. World-space projection keeps the scale constant across lots. The water normal and foam channels are linear. Crossed foliage cards use the same alpha cutoff for color and shadow depth. `hud::refresh` reads proximity and profiles from the preview and weather from the shared clock. `scenery::lighting` drives the sun and fog tint. The chase camera uses HDR via `Bloom` and TonyMcMapface tonemapping.

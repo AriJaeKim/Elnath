@@ -10,7 +10,8 @@ use crate::{
     terrain::Body,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use serde_json::value::{RawValue, to_raw_value};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 pub const ATLAS_SCHEMA: u32 = 1;
 /// An actor this close to a region edge who keeps moving outward crosses it and
@@ -41,6 +42,45 @@ pub struct Crossing {
     pub outcome: Result<(), &'static str>,
 }
 
+/// Work done by a single digest request. A whole-world hit visits no regions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DigestStats {
+    pub atlas_hit: bool,
+    pub reused_regions: usize,
+    pub encoded_regions: usize,
+}
+
+// Only JSON produced from a typed delta is cached. Never splice input bytes
+// into the canonical encoding. Evicting terrain preserves this exact delta.
+struct RegionEntry {
+    slot: Slot,
+    json: OnceLock<Box<RawValue>>,
+}
+
+impl RegionEntry {
+    fn new(slot: Slot) -> Self {
+        Self {
+            slot,
+            json: OnceLock::new(),
+        }
+    }
+
+    fn encoded(&self, stats: &mut DigestStats) -> serde_json::Result<Option<&RawValue>> {
+        if let Some(json) = self.json.get() {
+            stats.reused_regions += 1;
+            return Ok(Some(json));
+        }
+        let json = match &self.slot {
+            Slot::Loaded { sim, .. } if sim.tick() == 0 => return Ok(None),
+            Slot::Loaded { sim, .. } => to_raw_value(&sim.delta())?,
+            Slot::Stored(delta) if delta.tick == 0 => return Ok(None),
+            Slot::Stored(delta) => to_raw_value(delta)?,
+        };
+        stats.encoded_regions += 1;
+        Ok(Some(self.json.get_or_init(|| json)))
+    }
+}
+
 enum Slot {
     /// Active while `occupants` is above zero, otherwise dormant at the simulation's own tick.
     Loaded {
@@ -53,22 +93,22 @@ enum Slot {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ActorSave {
+struct ActorSave<C> {
     region: RegionCoord,
     body: Body,
-    crafter: Crafter,
+    crafter: C,
 }
 
 /// The whole world as deltas. Regions are in coordinate order. A region that
 /// was never simulated is left out, since the seed alone rebuilds it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Save {
+struct Save<D = RegionDelta, C = Crafter> {
     schema: u32,
     seed: u64,
     tick: u64,
-    actors: Vec<ActorSave>,
-    regions: Vec<(RegionCoord, RegionDelta)>,
+    actors: Vec<ActorSave<C>>,
+    regions: Vec<(RegionCoord, D)>,
     // Omit untouched expeditions so schema-1 saves keep their exact digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expedition: Option<Log>,
@@ -81,7 +121,8 @@ pub struct Atlas {
     tick: u64,
     source: Source,
     expedition: Expedition,
-    regions: BTreeMap<RegionCoord, Slot>,
+    regions: BTreeMap<RegionCoord, RegionEntry>,
+    hash: OnceLock<String>,
     /// The region each actor stands in, by actor slot. Every region keeps a
     /// slot for every actor, so residents and maker stamps name the same
     /// player everywhere.
@@ -119,6 +160,7 @@ impl Atlas {
             tick,
             source: Box::new(move |id| source(id).ok()),
             regions: BTreeMap::new(),
+            hash: OnceLock::new(),
             actors: Vec::new(),
             barred: BTreeMap::new(),
         })
@@ -184,13 +226,13 @@ impl Atlas {
     /// A region held in memory. A dormant one shows the tick it stopped at.
     /// Actor slots of players standing elsewhere are parked at its spawn.
     pub fn region(&self, at: RegionCoord) -> Option<&Simulation> {
-        match self.regions.get(&at)? {
+        match &self.regions.get(&at)?.slot {
             Slot::Loaded { sim, .. } => Some(sim),
             Slot::Stored(_) => None,
         }
     }
     pub fn status(&self, at: RegionCoord) -> Option<RegionStatus> {
-        Some(match self.regions.get(&at)? {
+        Some(match &self.regions.get(&at)?.slot {
             Slot::Loaded { occupants: 1.., .. } => RegionStatus::Active,
             Slot::Loaded { sim, .. } => RegionStatus::Dormant { since: sim.tick() },
             Slot::Stored(delta) => RegionStatus::Dormant { since: delta.tick },
@@ -202,8 +244,10 @@ impl Atlas {
     }
     /// Dormant regions currently held in memory.
     pub fn dormant_loaded(&self) -> usize {
-        let dormant = |slot: &Slot| matches!(slot, Slot::Loaded { occupants: 0, .. });
-        self.regions.values().filter(|slot| dormant(slot)).count()
+        self.regions
+            .values()
+            .filter(|entry| matches!(entry.slot, Slot::Loaded { occupants: 0, .. }))
+            .count()
     }
 
     /// Whether `target` stands in `actor`'s region, in view of `actor`.
@@ -257,7 +301,7 @@ impl Atlas {
             return Err(reason);
         }
         let actors = self.actors.len();
-        let built = match self.regions.get(&at) {
+        let built = match self.regions.get(&at).map(|entry| &entry.slot) {
             Some(Slot::Loaded { .. }) => return Ok(()),
             Some(Slot::Stored(delta)) => self
                 .generate(at)
@@ -269,7 +313,14 @@ impl Atlas {
         match built {
             Ok(sim) => {
                 let (sim, occupants) = (Box::new(sim), 0);
-                self.regions.insert(at, Slot::Loaded { sim, occupants });
+                let slot = Slot::Loaded { sim, occupants };
+                // Loading alone does not change a delta. Even a refused
+                // crossing can load a region before entry is checked.
+                if let Some(entry) = self.regions.get_mut(&at) {
+                    entry.slot = slot;
+                } else {
+                    self.regions.insert(at, RegionEntry::new(slot));
+                }
                 Ok(())
             }
             Err(reason) => {
@@ -280,20 +331,31 @@ impl Atlas {
     }
 
     fn sim_mut(&mut self, at: RegionCoord) -> Option<&mut Simulation> {
-        match self.regions.get_mut(&at)? {
+        let entry = self.regions.get_mut(&at)?;
+        self.hash.take();
+        entry.json.take();
+        match &mut entry.slot {
             Slot::Loaded { sim, .. } => Some(sim),
             Slot::Stored(_) => None,
         }
     }
 
     fn occupy(&mut self, at: RegionCoord, arrivals: usize) {
-        if let Some(Slot::Loaded { occupants, .. }) = self.regions.get_mut(&at) {
+        if let Some(RegionEntry {
+            slot: Slot::Loaded { occupants, .. },
+            ..
+        }) = self.regions.get_mut(&at)
+        {
             *occupants += arrivals;
         }
     }
 
     fn vacate(&mut self, at: RegionCoord) {
-        if let Some(Slot::Loaded { occupants, .. }) = self.regions.get_mut(&at) {
+        if let Some(RegionEntry {
+            slot: Slot::Loaded { occupants, .. },
+            ..
+        }) = self.regions.get_mut(&at)
+        {
             *occupants -= 1;
         }
     }
@@ -323,11 +385,14 @@ impl Atlas {
             self.check(slot, input)?;
         }
         let mut frame = Vec::with_capacity(inputs.len());
-        for (at, slot) in &mut self.regions {
+        // Rejected frames leave the cache intact. Even a world with no
+        // occupied regions changes its tick on a successful step.
+        self.hash.take();
+        for (at, entry) in &mut self.regions {
             let Slot::Loaded {
                 sim,
                 occupants: 1..,
-            } = slot
+            } = &mut entry.slot
             else {
                 continue;
             };
@@ -340,6 +405,7 @@ impl Atlas {
                     RegionIntent::Move([0; 3])
                 }
             }));
+            entry.json.take();
             sim.step(&frame)?;
         }
         // Seat order breaks ties independently of packet order.
@@ -403,16 +469,19 @@ impl Atlas {
     ) -> Result<(), &'static str> {
         self.load(to)?;
         let tick = self.tick;
-        let (_, crafter) = self
+        let crafter = self
             .region(from)
             .ok_or("Actor outside the world")?
-            .occupant(actor);
-        let arrival = self.sim_mut(to).ok_or("Region not loaded")?;
+            .occupant(actor)
+            .1
+            .clone();
+        let arrival = self.region(to).ok_or("Region not loaded")?;
         if arrival.width_mm() != width {
             return Err("Neighbouring regions differ in size");
         }
         let body = arrival.entry(entry)?;
         // A dormant region catches up only when somebody actually arrives.
+        let arrival = self.sim_mut(to).ok_or("Region not loaded")?;
         arrival.fast_forward(tick);
         arrival.admit(actor, body, crafter)?;
         if let Some(left) = self.sim_mut(from) {
@@ -430,7 +499,7 @@ impl Atlas {
         let mut dormant: Vec<(u64, RegionCoord)> = self
             .regions
             .iter()
-            .filter_map(|(at, slot)| match slot {
+            .filter_map(|(at, entry)| match &entry.slot {
                 Slot::Loaded { sim, occupants: 0 } => Some((sim.tick(), *at)),
                 _ => None,
             })
@@ -438,9 +507,10 @@ impl Atlas {
         dormant.sort_unstable();
         let excess = dormant.len().saturating_sub(keep);
         for (_, at) in dormant.into_iter().take(excess) {
-            if let Some(Slot::Loaded { sim, .. }) = self.regions.get(&at) {
-                let delta = sim.delta();
-                self.regions.insert(at, Slot::Stored(delta));
+            if let Some(entry) = self.regions.get_mut(&at)
+                && let Slot::Loaded { sim, .. } = &entry.slot
+            {
+                entry.slot = Slot::Stored(sim.delta());
             }
         }
     }
@@ -450,7 +520,7 @@ impl Atlas {
         self.trim(0);
     }
 
-    fn snapshot(&self) -> Save {
+    fn snapshot<D>(&self, regions: Vec<(RegionCoord, D)>) -> Save<D, &Crafter> {
         let actors = self.actors.iter().enumerate().filter_map(|(actor, &at)| {
             let (body, crafter) = self.region(at)?.occupant(actor);
             Some(ActorSave {
@@ -459,24 +529,83 @@ impl Atlas {
                 crafter,
             })
         });
-        let regions = self.regions.iter().map(|(&at, slot)| match slot {
-            Slot::Loaded { sim, .. } => (at, sim.delta()),
-            Slot::Stored(delta) => (at, delta.clone()),
-        });
         Save {
             schema: ATLAS_SCHEMA,
             seed: self.seed,
             tick: self.tick,
             actors: actors.collect(),
             expedition: self.expedition.snapshot(),
-            regions: regions.filter(|(_, delta)| delta.tick > 0).collect(),
+            regions,
         }
+    }
+
+    fn encoded_regions(
+        &self,
+        stats: &mut DigestStats,
+    ) -> serde_json::Result<Vec<(RegionCoord, &RawValue)>> {
+        let mut regions = Vec::with_capacity(self.regions.len());
+        for (&at, entry) in &self.regions {
+            if let Some(json) = entry.encoded(stats)? {
+                regions.push((at, json));
+            }
+        }
+        Ok(regions)
+    }
+
+    /// Profile just the ordered region array. This is not a standalone save.
+    pub fn region_deltas_json(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(&self.encoded_regions(&mut DigestStats::default())?)
+    }
+
+    /// Reference path for replay audits and benchmarks. Materialize and hash
+    /// every typed delta without reading or populating either cache.
+    pub fn digest_uncached(&self) -> serde_json::Result<String> {
+        digest(&self.full_snapshot())
+    }
+
+    fn full_snapshot(&self) -> Save<RegionDelta, &Crafter> {
+        let regions = self.regions.iter().map(|(&at, entry)| match &entry.slot {
+            Slot::Loaded { sim, .. } => (at, sim.delta()),
+            Slot::Stored(delta) => (at, delta.clone()),
+        });
+        self.snapshot(regions.filter(|(_, delta)| delta.tick > 0).collect())
+    }
+
+    fn snapshot_hash(&self, save: &impl Serialize) -> serde_json::Result<&str> {
+        if let Some(hash) = self.hash.get() {
+            return Ok(hash);
+        }
+        let hash = digest(save)?;
+        Ok(self.hash.get_or_init(|| hash))
     }
 
     /// Hash of the save's content. It does not depend on which dormant
     /// regions happen to be in memory.
     pub fn digest(&self) -> serde_json::Result<String> {
-        digest(&self.snapshot())
+        self.digest_with_stats().map(|(hash, _)| hash)
+    }
+
+    /// Same digest with per-call cache work, without any clock or global counters.
+    pub fn digest_with_stats(&self) -> serde_json::Result<(String, DigestStats)> {
+        let mut stats = DigestStats::default();
+        if let Some(hash) = self.hash.get() {
+            stats.atlas_hit = true;
+            return Ok((hash.clone(), stats));
+        }
+        // With one active region there is no dormant JSON to reuse. Avoid
+        // constructing and validating a RawValue that expires next tick.
+        if self.regions.len() == 1
+            && self
+                .regions
+                .values()
+                .all(|entry| entry.json.get().is_none())
+        {
+            let save = self.full_snapshot();
+            stats.encoded_regions = save.regions.len();
+            return Ok((self.snapshot_hash(&save)?.to_owned(), stats));
+        }
+        let save = self.snapshot(self.encoded_regions(&mut stats)?);
+        Ok((self.snapshot_hash(&save)?.to_owned(), stats))
     }
 
     /// The world as deltas: the seed, the tick, each actor's region, body,
@@ -485,8 +614,14 @@ impl Atlas {
     /// A played expedition adds its command log and final turn digest.
     /// There is no heightfield, water, biome, building or resident profile in it.
     pub fn save(&self) -> serde_json::Result<Vec<u8>> {
-        let save = self.snapshot();
-        serde_json::to_vec(&(digest(&save)?, &save))
+        let save = self.snapshot(self.encoded_regions(&mut DigestStats::default())?);
+        let hash = self.snapshot_hash(&save)?;
+        let delta_bytes: usize = save.regions.iter().map(|(_, json)| json.get().len()).sum();
+        // Leave room for coordinates, the envelope and typical actor records.
+        let mut bytes =
+            Vec::with_capacity(delta_bytes + 32 * save.regions.len() + 512 * (1 + self.actors()));
+        serde_json::to_writer(&mut bytes, &(hash, save))?;
+        Ok(bytes)
     }
 
     /// Rebuild a world from `source` and a save. Occupied regions are
@@ -501,7 +636,7 @@ impl Atlas {
         if save.schema != ATLAS_SCHEMA {
             return Err("Unsupported atlas schema");
         }
-        if digest(&save).ok() != Some(hash) {
+        if digest(&save).as_ref().ok() != Some(&hash) {
             return Err("Atlas digest mismatch");
         }
         let ordered = save.regions.windows(2).all(|pair| pair[0].0 < pair[1].0);
@@ -523,9 +658,11 @@ impl Atlas {
             atlas.expedition.restore(log, save.actors.len())?;
         }
         atlas.actors = save.actors.iter().map(|actor| actor.region).collect();
-        for (at, delta) in save.regions {
-            atlas.regions.insert(at, Slot::Stored(delta));
-        }
+        atlas.regions = save
+            .regions
+            .into_iter()
+            .map(|(at, delta)| (at, RegionEntry::new(Slot::Stored(delta))))
+            .collect();
         for (actor, saved) in save.actors.into_iter().enumerate() {
             let at = saved.region;
             atlas.load(at)?;
@@ -537,6 +674,8 @@ impl Atlas {
             region.admit(actor, saved.body, saved.crafter)?;
             atlas.occupy(at, 1);
         }
+        // Only reuse the canonical hash after all restore checks succeeded.
+        atlas.hash = OnceLock::from(hash);
         Ok(atlas)
     }
 }
@@ -556,7 +695,7 @@ mod tests {
         for _ in 0..TICKS_PER_SECOND {
             atlas.step(&[Gather]).unwrap();
         }
-        let before = atlas.snapshot();
+        let before = atlas.full_snapshot();
         let listing = ListingId::of(before.regions[0].1.market.items()[0]).unwrap();
         atlas
             .step(&[Buy {
@@ -579,18 +718,34 @@ mod tests {
             atlas.status([0, 0]),
             Some(RegionStatus::Dormant { .. })
         ));
-        let mut save = atlas.snapshot();
-        let check = |save: &Save| {
+        let mut save = atlas.full_snapshot();
+        let check = |save: &Save<RegionDelta, &Crafter>| {
             let bytes = serde_json::to_vec(&(digest(save).unwrap(), save)).unwrap();
             Atlas::restore(generate, &bytes).err()
         };
         assert_eq!(check(&save), None);
-        let original = save.actors[1].crafter.clone();
-        save.actors[1].crafter = save.actors[0].crafter.clone();
+        let original = save.actors[1].crafter;
+        save.actors[1].crafter = save.actors[0].crafter;
         assert_eq!(check(&save), Some("Duplicate resident piece"));
         save.actors[1].crafter = original;
         // Reintroduce the pre-sale stock in the dormant delta.
         save.regions[0].1.market = before.regions[0].1.market.clone();
         assert_eq!(check(&save), Some("Duplicate resident piece"));
+    }
+
+    #[test]
+    fn canonical_save_matches_the_typed_tuple_even_after_pretty_printed_input() {
+        let mut atlas = Atlas::new(42, 2, generate).unwrap();
+        for _ in 0..120 {
+            atlas.step(&[RegionIntent::Gather]).unwrap();
+        }
+        let save = atlas.full_snapshot();
+        let tuple = (digest(&save).unwrap(), save);
+        let canonical = serde_json::to_vec(&tuple).unwrap();
+        assert_eq!(atlas.save().unwrap(), canonical);
+        let pretty = serde_json::to_vec_pretty(&tuple).unwrap();
+        let restored = Atlas::restore(generate, &pretty).unwrap();
+        assert_eq!(restored.save().unwrap(), canonical);
+        assert_eq!(restored.digest().unwrap(), tuple.0);
     }
 }
