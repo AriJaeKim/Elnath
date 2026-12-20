@@ -117,7 +117,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Predict only local movement in `--connect`, reconcile from ordered server checkpoints and interpolate other players and residents. Loopback checks cover delay, a dropped datagram and two players.
   - [x] Report rolling step and publish p50, p95 and maximum in microseconds, link bytes per second and connected seats through `ZoneServer::metrics` and the server log.
   - [x] Issue BLAKE3-keyed seat tokens bound to seat, client id, issue and expiry time and protocol. `elnath_server --issue` prints them and `elnath_client --connect --token` presents them. The zone seats only verified tokens and recovers each player's saved seat after a `--save` restart, whatever the join order. Tests refuse edited, expired, future, other-key, other-client, missing, occupied and full-zone claims without changing the atlas.
-  - Open work includes a login service with a private netcode key, token revocation, bridge state, sustained WAN loss and load measurements, and human motion review at high refresh rates.
+  - [x] Replicate the flooded-road board and owner packs. A loopback UDP test races two claims, credits the seal maker and deliverer, drops the carrier before and after repair, then checks a late observer and a saved restart against atlas replay. The connected HUD reads the board.
+  - Open work includes desktop expedition controls and bridge geometry, a login service with a private netcode key, token revocation, sustained WAN loss and load measurements, and human motion review at high refresh rates.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
   - Single-transaction commits for crate, bridge, receipt, and NPC memories; study `Formance Ledger` posting/reversal patterns for economy invariants.
 

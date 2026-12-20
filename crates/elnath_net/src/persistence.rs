@@ -39,9 +39,21 @@ fn write(path: &Path, atlas: &Atlas) -> io::Result<()> {
     fs::rename(tmp, path)
 }
 
+#[derive(Resource)]
+struct SavePath(PathBuf);
+
+/// Acknowledge a new expedition operation only after its atlas is durable.
+pub(crate) fn checkpoint_turn(world: &World, atlas: &Atlas) -> io::Result<()> {
+    if let Some(path) = world.get_resource::<SavePath>() {
+        write(&path.0, atlas)?;
+    }
+    Ok(())
+}
+
 /// Checkpoint after fixed ticks and on exit, including the server's Ctrl+C.
 /// File I/O never supplies a simulation input.
 pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
+    app.insert_resource(SavePath(path.clone()));
     let mut last = None;
     app.add_systems(
         Last,

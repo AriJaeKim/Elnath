@@ -504,6 +504,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     let zone = net.zone();
     assert_eq!(zone.fault(), None);
     let stamp = ZoneStamp {
+        bridge: zone.atlas().bridge(),
         tick: zone.atlas().tick(),
         digest: zone.atlas().digest().unwrap(),
     };

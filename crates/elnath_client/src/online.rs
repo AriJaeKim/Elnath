@@ -24,6 +24,7 @@ const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
 pub struct Snapshot {
     pub region: RegionId,
     pub tick: u64,
+    pub bridge: elnath_sim::BridgeState,
     pub me: PositionMm,
     pub owner: OwnerState,
     pub poses: BTreeMap<Who, PositionMm>,
@@ -34,9 +35,11 @@ impl Snapshot {
         let view = ZoneView::read(client);
         let me = view.me()?;
         let owner = view.owner?;
+        let stamp = view.stamp?;
         Some(Self {
             region: owner.region?,
-            tick: view.stamp?.tick,
+            tick: stamp.tick,
+            bridge: stamp.bridge,
             me,
             owner,
             poses: view.poses,

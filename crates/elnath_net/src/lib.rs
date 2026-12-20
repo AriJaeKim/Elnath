@@ -79,6 +79,8 @@ pub struct Pose(pub PositionMm, pub elnath_sim::RegionCoord);
 /// The server's tick and the BLAKE3 digest of its whole simulation after that tick.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneStamp {
+    /// The same public board for every admitted seat, even outside pose AOI.
+    pub bridge: elnath_sim::BridgeState,
     pub tick: u64,
     pub digest: String,
 }
@@ -115,6 +117,8 @@ pub struct OwnerState {
     /// Present on generated zones hosted by the dedicated server.
     pub region: Option<RegionId>,
     pub inventory: Inventory,
+    /// Only participants have an expedition pack.
+    pub expedition: Option<elnath_sim::ExpeditionPack>,
     pub skills: Skills,
     pub boosts: elnath_sim::Boosts,
     /// Public orders in resident slot order. None once filled today.

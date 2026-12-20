@@ -589,6 +589,7 @@ mod tests {
         let [x, y, z] = me.0;
         let other = PositionMm([x + 1000, y, z]);
         let owner = OwnerState {
+            expedition: None,
             body,
             slot: 1,
             region: Some(region),
@@ -605,6 +606,11 @@ mod tests {
             rejected: None,
         };
         app.insert_resource(Snapshot {
+            bridge: elnath_sim::BridgeState {
+                repair: elnath_sim::Repair::Seeking,
+                claim: 1,
+                until_ebb: 450,
+            },
             region,
             me,
             owner,
@@ -618,6 +624,7 @@ mod tests {
         frame(&mut app, 0);
         secondary::register(&mut app);
         assert!(lines(&mut app).contains("Player 2   /   1 nearby"));
+        assert!(lines(&mut app).contains("Bridge closed 0/2"));
         let world = app.world_mut();
         assert!(!world.contains_resource::<RegionJournal>());
         let player = world
@@ -630,6 +637,12 @@ mod tests {
         assert_eq!(*who, Who::Actor(0));
         assert_eq!(at.translation, Motion::feet(other));
         let rig = world.spawn((ChildOf(entity), Response::default())).id();
+        world.resource_mut::<Snapshot>().bridge.repair =
+            elnath_sim::Repair::Open(elnath_core::Receipt {
+                carrier: elnath_core::Actor::B,
+                maker: Some(elnath_core::Actor::A),
+                tick: 8370,
+            });
         world.resource_mut::<Snapshot>().tick += 3;
         world
             .resource_mut::<Snapshot>()
@@ -637,6 +650,10 @@ mod tests {
             .insert(Who::Actor(0), me);
         // Advance the render clock by the same three ticks as the snapshot.
         frame(&mut app, 50);
+        let board = lines(&mut app);
+        assert!(board.contains("Bridge open 2/2"));
+        assert!(board.contains("P2 delivered + P1 seal"));
+        assert!(board.contains("Inspection available"));
         // Stay on the first pose during the three-tick buffer, then sample
         // halfway between the two authoritative points at 75 ms.
         let position = |app: &App| app.world().get::<Transform>(entity).unwrap().translation;

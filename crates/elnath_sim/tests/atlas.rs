@@ -236,6 +236,19 @@ fn a_save_holds_deltas_without_terrain_and_restores_the_same_world() {
     let mut atlas = journey(false);
     let saved = atlas.save().unwrap();
     let text = std::str::from_utf8(&saved).unwrap();
+    // A schema-1 world with no flooded-road turns keeps its original bytes.
+    assert!(!text.contains("\"expedition\""));
+    assert_eq!(atlas.bridge().repair, Repair::Seeking);
+    assert_eq!(
+        atlas.check(
+            0,
+            Expedition {
+                id: 1,
+                action: Intent::Join
+            }
+        ),
+        Err("Return to the flooded road region")
+    );
     for terrain in [
         "heights_mm",
         "water_mm",

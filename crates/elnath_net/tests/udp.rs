@@ -171,6 +171,7 @@ fn a_client_joins_moves_and_converges_over_loopback_udp() {
         let mut zone = server.world_mut().resource_mut::<ZoneServer>();
         zone.pause(true);
         let stamp = ZoneStamp {
+            bridge: zone.atlas().bridge(),
             tick: zone.atlas().tick(),
             digest: zone.atlas().digest().unwrap(),
         };

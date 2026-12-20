@@ -403,6 +403,27 @@ fn memories(routine: &Routine, residents: &[elnath_sim::Resident]) -> String {
     lines.join("\n")
 }
 
+fn bridge_label(board: elnath_sim::BridgeState) -> String {
+    use elnath_sim::Repair;
+    match board.repair {
+        Repair::Open(receipt) => {
+            let seal = board.distinct_maker().map_or_else(String::new, |maker| {
+                format!(" + P{} seal", maker as usize + 1)
+            });
+            format!(
+                "Bridge open {}/2   /   P{} delivered{seal}   /   Inspection available",
+                board.fittings(),
+                receipt.carrier as usize + 1
+            )
+        }
+        Repair::Carrying { carrier, .. } => format!(
+            "Bridge closed 0/2   /   P{} has the crate",
+            carrier as usize + 1
+        ),
+        Repair::Seeking => "Bridge closed 0/2".into(),
+    }
+}
+
 pub fn refresh(
     journal: Option<Res<RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
@@ -431,8 +452,9 @@ pub fn refresh(
             s.tick,
             s.clock(),
             format!(
-                "ONLINE   /   Player {}   /   {others} nearby",
-                owner.slot + 1
+                "ONLINE   /   Player {}   /   {others} nearby\n{}",
+                owner.slot + 1,
+                bridge_label(s.bridge)
             ),
         )
     } else {

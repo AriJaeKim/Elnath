@@ -3,7 +3,9 @@
 //! stands in it, and caught up in whole seconds when one returns. A save holds
 //! what the seed cannot regenerate and no terrain.
 use crate::{
-    Crafter, PositionMm, RegionId, RegionIntent, Simulation, WorldBundle, WorldClock, digest,
+    Actor, BridgeState, Command, Crafter, ExpeditionPack, Outcome, PositionMm, RegionId,
+    RegionIntent, Simulation, WorldBundle, WorldClock, digest,
+    expedition::{Expedition, Log},
     simulation::{MAX_ACTORS, RegionDelta},
     terrain::Body,
 };
@@ -67,6 +69,9 @@ struct Save {
     tick: u64,
     actors: Vec<ActorSave>,
     regions: Vec<(RegionCoord, RegionDelta)>,
+    // Omit untouched expeditions so schema-1 saves keep their exact digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expedition: Option<Log>,
 }
 
 type Source = Box<dyn Fn(RegionId) -> Option<WorldBundle> + Send + Sync>;
@@ -75,6 +80,7 @@ pub struct Atlas {
     seed: u64,
     tick: u64,
     source: Source,
+    expedition: Expedition,
     regions: BTreeMap<RegionCoord, Slot>,
     /// The region each actor stands in, by actor slot. Every region keeps a
     /// slot for every actor, so residents and maker stamps name the same
@@ -95,7 +101,7 @@ impl Atlas {
         if actors > MAX_ACTORS {
             return Err("Invalid region or population");
         }
-        let mut atlas = Self::empty(seed, 0, source);
+        let mut atlas = Self::empty(seed, 0, source)?;
         atlas.actors = vec![[0; 2]; actors];
         atlas.load([0; 2])?;
         atlas.occupy([0; 2], actors);
@@ -106,15 +112,43 @@ impl Atlas {
         seed: u64,
         tick: u64,
         source: impl Fn(RegionId) -> Result<WorldBundle, E> + Send + Sync + 'static,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, &'static str> {
+        Ok(Self {
+            expedition: Expedition::new()?,
             seed,
             tick,
             source: Box::new(move |id| source(id).ok()),
             regions: BTreeMap::new(),
             actors: Vec::new(),
             barred: BTreeMap::new(),
+        })
+    }
+
+    pub fn bridge(&self) -> BridgeState {
+        self.expedition.board()
+    }
+
+    pub fn expedition_pack(&self, slot: usize) -> Option<ExpeditionPack> {
+        self.actors.get(slot)?;
+        Some(self.expedition.pack(Actor::from_seat(slot)?))
+    }
+
+    pub fn expedition_revision(&self) -> usize {
+        self.expedition.revision()
+    }
+
+    pub fn check(&self, slot: usize, input: RegionIntent) -> Result<(), &'static str> {
+        let at = *self.actors.get(slot).ok_or("Unknown actor")?;
+        if matches!(input, RegionIntent::Expedition { .. }) {
+            Actor::from_seat(slot).ok_or("Observer seat")?;
+            if at != [0, 0] {
+                return Err("Return to the flooded road region");
+            }
+            return Ok(());
         }
+        self.region(at)
+            .ok_or("Actor outside the world")?
+            .check(slot, input)
     }
 
     pub fn seed(&self) -> u64 {
@@ -237,6 +271,15 @@ impl Atlas {
     /// moves. Only occupied regions step. An actor who walks into a border
     /// then crosses it, and the regions left empty go dormant.
     pub fn step(&mut self, inputs: &[RegionIntent]) -> Result<Vec<Crossing>, &'static str> {
+        self.step_with_replies(inputs, |_, _| {})
+    }
+
+    /// Turn outcomes are per seat. A lost pickup race never aborts a frame.
+    pub fn step_with_replies(
+        &mut self,
+        inputs: &[RegionIntent],
+        mut reply: impl FnMut(usize, Outcome),
+    ) -> Result<Vec<Crossing>, &'static str> {
         let next = self
             .tick
             .checked_add(1)
@@ -244,9 +287,8 @@ impl Atlas {
         if inputs.len() > self.actors.len() {
             return Err("Unknown actor");
         }
-        for (actor, (input, at)) in inputs.iter().zip(&self.actors).enumerate() {
-            let region = self.region(*at).ok_or("Actor outside the world")?;
-            region.check(actor, *input)?;
+        for (slot, &input) in inputs.iter().enumerate() {
+            self.check(slot, input)?;
         }
         let mut frame = Vec::with_capacity(inputs.len());
         for (at, slot) in &mut self.regions {
@@ -260,13 +302,20 @@ impl Atlas {
             frame.clear();
             let here = inputs.iter().zip(&self.actors);
             frame.extend(here.map(|(input, region)| {
-                if region == at {
+                if region == at && !matches!(input, RegionIntent::Expedition { .. }) {
                     *input
                 } else {
                     RegionIntent::Move([0; 3])
                 }
             }));
             sim.step(&frame)?;
+        }
+        // Seat order breaks ties independently of packet order.
+        for (slot, &input) in inputs.iter().enumerate() {
+            if let RegionIntent::Expedition { id, action } = input {
+                let actor = Actor::from_seat(slot).expect("checked expedition seat");
+                reply(slot, self.expedition.submit(Command { actor, id, action }));
+            }
         }
         self.tick = next;
         let mut crossings = Vec::new();
@@ -387,6 +436,7 @@ impl Atlas {
             seed: self.seed,
             tick: self.tick,
             actors: actors.collect(),
+            expedition: self.expedition.snapshot(),
             regions: regions.filter(|(_, delta)| delta.tick > 0).collect(),
         }
     }
@@ -400,6 +450,7 @@ impl Atlas {
     /// The world as deltas: the seed, the tick, each actor's region, body,
     /// inventory and skills, and for each simulated region its last tick, its
     /// residents' routines, memories, standing and skills, and its events.
+    /// A played expedition adds its command log and final turn digest.
     /// There is no heightfield, water, biome, building or resident profile in it.
     pub fn save(&self) -> serde_json::Result<Vec<u8>> {
         let save = self.snapshot();
@@ -427,7 +478,10 @@ impl Atlas {
         if save.actors.len() > MAX_ACTORS || !ordered || !save.regions.iter().all(simulated) {
             return Err("Invalid atlas regions");
         }
-        let mut atlas = Self::empty(save.seed, save.tick, source);
+        let mut atlas = Self::empty(save.seed, save.tick, source)?;
+        if let Some(log) = save.expedition {
+            atlas.expedition.restore(log, save.actors.len())?;
+        }
         atlas.actors = save.actors.iter().map(|actor| actor.region).collect();
         for (at, delta) in save.regions {
             atlas.regions.insert(at, Slot::Stored(delta));

@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-const MAX_COMMANDS: u64 = 2048;
+pub(crate) const MAX_COMMANDS: u64 = 2048;
 const MAX_BYTES: u64 = 512 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -28,6 +28,17 @@ pub struct Journal {
 
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+impl Game {
+    pub(crate) fn turn_digest(
+        &self,
+        previous: &str,
+        command: Command,
+        reply: Outcome,
+    ) -> serde_json::Result<String> {
+        elnath_core::digest(&(previous, command, reply, self.valley()))
+    }
 }
 
 impl Journal {
@@ -79,7 +90,7 @@ impl Journal {
     }
     fn evaluate(&mut self, command: Command) -> io::Result<Outcome> {
         let reply = self.game.submit(command);
-        self.digest = elnath_core::digest(&(&self.digest, command, reply, self.game.valley()))?;
+        self.digest = self.game.turn_digest(&self.digest, command, reply)?;
         self.next += 1;
         Ok(reply)
     }
