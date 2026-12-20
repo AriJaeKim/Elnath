@@ -1,11 +1,13 @@
 //! Continuous region simulation. Actor slots and settlement order are stable across ticks.
 use crate::{
-    Biome, BuildingKind, Event, Goal, Intent, Inventory, ItemKind, LocalEvent, LotId, MM_PER_TICK,
-    NpcId, PositionMm, Region, Routine, Skill, Skills, TICKS_PER_SECOND, WorldBundle, WorldClock,
+    Biome, BuildingKind, Event, Goal, Intent, Inventory, Item, ItemKind, ListingId, LocalEvent,
+    LotId, MM_PER_TICK, NpcId, PositionMm, Region, Routine, Skill, Skills, TICKS_PER_SECOND,
+    WorldBundle, WorldClock,
     craft::{Crafter, Task, ground_covered},
     digest,
     events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
     hitbox::{self, Hit, Swing, Target},
+    market::Market,
     obstacle::{CLEARANCE_MM, Obstacles},
     terrain::{Body, Terrain, validate_move},
 };
@@ -51,6 +53,7 @@ const CHAT_ROTATION_SECONDS: u64 = 5;
 
 /// One semantic action per connected actor per fixed tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum RegionIntent {
     Move([i16; 3]),
     Greet(NpcId),
@@ -67,6 +70,16 @@ pub enum RegionIntent {
     Expedition {
         id: u64,
         action: Intent,
+    },
+    /// Trade a specific raw slot for a different raw material at the stall.
+    Barter {
+        payment: usize,
+        wanted: ItemKind,
+    },
+    /// Trade a specific raw slot for the exact piece displayed at the stall.
+    Buy {
+        payment: usize,
+        listing: ListingId,
     },
 }
 
@@ -245,11 +258,13 @@ struct State {
     crafters: Vec<Crafter>,
     residents: Vec<Resident>,
     events: LocalEvents,
+    #[serde(default, skip_serializing_if = "Market::is_empty")]
+    market: Market,
 }
 
 pub struct Simulation {
     terrain: Terrain,
-    seed: u64,
+    region: crate::RegionId,
     plaza: PositionMm,
     /// One per resident, in resident order.
     places: Vec<Places>,
@@ -283,6 +298,8 @@ pub(crate) struct RegionDelta {
     pub tick: u64,
     residents: Vec<ResidentDelta>,
     events: LocalEvents,
+    #[serde(default, skip_serializing_if = "Market::is_empty")]
+    market: Market,
 }
 
 /// One resident's once-a-second decision and the practice it earns. Returns
@@ -294,8 +311,13 @@ fn decide(
     time: DecisionTime<'_>,
     events: &mut LocalEvents,
     source: &mut NpcDecisionSource<'_>,
+    market: &mut Market,
 ) -> bool {
-    let DecisionTime { local, clock, .. } = time;
+    let DecisionTime {
+        local,
+        clock,
+        tick: next,
+    } = time;
     let routine = &mut resident.routine;
     let gathered = arrived && routine.goal == Goal::Socialize && routine.responding_to.is_none();
     let profile = &resident.profile;
@@ -310,6 +332,7 @@ fn decide(
         }
     }
     if routine.goods_made != done.1 {
+        market.stock(resident, trade, next);
         resident.skills.practise(trade);
     }
     gathered
@@ -420,7 +443,7 @@ impl Simulation {
         }
         Ok(Self {
             terrain,
-            seed,
+            region: bundle.region.id,
             plaza,
             places,
             materials: materials(&bundle.region),
@@ -437,6 +460,7 @@ impl Simulation {
                 crafters: vec![Crafter::default(); actors],
                 residents,
                 events: LocalEvents::default(),
+                market: Market::default(),
             },
         })
     }
@@ -492,6 +516,17 @@ impl Simulation {
             self.state.clock.day,
             self.local_event(),
         )
+    }
+
+    /// The open ground at the settlement centre, also the fallback
+    /// exchange point in regions with no workshops.
+    pub fn stall(&self) -> PositionMm {
+        self.spawn.position
+    }
+
+    /// Oldest first. Use ListingId::of to select a piece across ticks.
+    pub fn market(&self) -> &[Item] {
+        self.state.market.items()
     }
 
     pub fn inventory(&self, slot: usize) -> Option<&Inventory> {
@@ -550,13 +585,16 @@ impl Simulation {
 
     fn reach(&self, actor: &Body, id: NpcId) -> Result<(), &'static str> {
         let slot = *self.slots.get(&id).ok_or("Unknown resident")?;
-        let target = self.state.residents[slot].position().0;
+        Self::check_distance(actor, self.state.residents[slot].position())
+    }
+
+    fn check_distance(actor: &Body, target: PositionMm) -> Result<(), &'static str> {
         let distance_sq = actor
             .position
             .0
             .into_iter()
-            .zip(target)
-            .map(|(a, b)| i64::from(a - b).pow(2))
+            .zip(target.0)
+            .map(|(a, b)| (i64::from(a) - i64::from(b)).pow(2))
             .sum::<i64>();
         if distance_sq > INTERACTION_REACH_MM.pow(2) {
             return Err("Outside interaction range");
@@ -634,19 +672,80 @@ impl Simulation {
         Self::new(bundle, state.actors.len())?.adopt(state)
     }
 
+    /// A local stamp must match a real workshop and its saved production.
+    /// Travelling items retain their original lot without loading remote terrain.
+    fn authentic(&self, item: Item, residents: &[Resident]) -> bool {
+        let Some(id) = ListingId::of(item) else {
+            return true;
+        };
+        if id.maker.region != self.region {
+            return id.maker.region.seed == self.region.seed;
+        }
+        let Some(slot) = self.slot(NpcId::Resident(id.maker)) else {
+            return false;
+        };
+        let trade = self.places[slot].trade;
+        let maker = &residents[slot];
+        let stamp = item.provenance.expect("resident listing");
+        item.kind
+            .recipe()
+            .is_some_and(|recipe| recipe.skill == trade)
+            && maker.routine.goods_made >= u32::from(stamp.streak)
+            && maker.skills.level(trade) >= stamp.skill_level
+    }
+
+    fn valid_memories(&self, resident: &Resident, state: &State) -> bool {
+        let routine = &resident.routine;
+        let heard = routine.heard.iter().map(|news| &news.episode);
+        routine.episodes.iter().chain(heard).all(|episode| {
+            let item = match episode.event {
+                Event::SoldAtMarket { item, .. } => {
+                    let Some(id) = ListingId::of(item) else {
+                        return false;
+                    };
+                    if NpcId::Resident(id.maker) != resident.profile.id {
+                        return false;
+                    }
+                    item
+                }
+                Event::ReceivedGift { item, .. } | Event::FilledCommission { item, .. } => item,
+                _ => return true,
+            };
+            self.off_market(item, state)
+        })
+    }
+
+    fn off_market(&self, item: Item, state: &State) -> bool {
+        self.authentic(item, &state.residents)
+            && ListingId::of(item).is_none_or(|id| state.market.position(id).is_none())
+    }
+
+    fn valid_crafter(&self, crafter: &Crafter, state: &State) -> bool {
+        crafter.valid(state.actors.len(), state.tick)
+            && crafter
+                .inventory()
+                .items()
+                .iter()
+                .all(|&item| self.off_market(item, state))
+    }
+
     /// Replace a fresh simulation's state with a saved one that fits it.
     fn adopt(mut self, state: State) -> Result<Self, &'static str> {
         let sim = &mut self;
         let (actors, population) = (state.actors.len(), state.residents.len());
         let second = state.tick / u64::from(TICKS_PER_SECOND);
-        if state.clock != WorldClock::at(sim.seed, state.tick)
+        if state.clock != WorldClock::at(sim.region.seed, state.tick)
             || !state.events.valid(&state.clock, second)
             || population != sim.slots.len()
+            || !state.market.valid(state.tick, |item| {
+                ListingId::of(item).is_some_and(|id| id.maker.region == sim.region)
+                    && sim.authentic(item, &state.residents)
+            })
             || state.crafters.len() != actors
             || state
                 .crafters
                 .iter()
-                .any(|crafter| !crafter.valid(actors, state.tick))
+                .any(|crafter| !sim.valid_crafter(crafter, &state))
             || state
                 .residents
                 .iter()
@@ -666,6 +765,7 @@ impl Simulation {
                         || !saved
                             .routine
                             .valid(actors, population, state.tick, state.clock.day)
+                        || !sim.valid_memories(saved, &state)
                         || !saved.skills.valid()
                         || !sim.terrain.valid(saved.body)
                 })
@@ -693,6 +793,7 @@ impl Simulation {
             tick: self.state.tick,
             residents: residents.collect(),
             events: self.state.events.clone(),
+            market: self.state.market.clone(),
         }
     }
 
@@ -722,11 +823,12 @@ impl Simulation {
             schema: CHECKPOINT_SCHEMA,
             region_hash: delta.region_hash,
             tick: delta.tick,
-            clock: WorldClock::at(sim.seed, delta.tick),
+            clock: WorldClock::at(sim.region.seed, delta.tick),
             actors: sim.state.actors.clone(),
             crafters: sim.state.crafters.clone(),
             residents: residents.collect(),
             events: delta.events,
+            market: delta.market,
         };
         sim.adopt(state)
     }
@@ -750,7 +852,8 @@ impl Simulation {
         crafter: Crafter,
     ) -> Result<(), &'static str> {
         let actors = self.state.actors.len();
-        if slot >= actors || !self.terrain.valid(body) || !crafter.valid(actors, self.state.tick) {
+        if slot >= actors || !self.terrain.valid(body) || !self.valid_crafter(&crafter, &self.state)
+        {
             return Err("Invalid actor");
         }
         self.state.actors[slot] = body;
@@ -790,6 +893,7 @@ impl Simulation {
             actors,
             residents,
             events,
+            market,
             ..
         } = &mut self.state;
         let elapsed = to.saturating_sub(*tick);
@@ -799,7 +903,7 @@ impl Simulation {
         let mut gathered = Vec::new();
         for second in *tick / rate + 1..=to / rate {
             let next = second * rate;
-            *clock = WorldClock::at(self.seed, next);
+            *clock = WorldClock::at(self.region.seed, next);
             let goodwill = residents.iter().map(|r| r.routine.goodwill()).sum();
             events.advance(clock, second, goodwill, residents.len());
             let local = events.active();
@@ -816,6 +920,7 @@ impl Simulation {
                     },
                     events,
                     &mut NpcDecisionSource::Authored,
+                    market,
                 ) {
                     gathered.push(slot);
                 }
@@ -870,6 +975,26 @@ impl Simulation {
                 }
             }
             UseItem(slot) => crafter.check_use(slot)?,
+            Barter { payment, .. } | Buy { payment, .. } => {
+                Self::check_distance(actor, self.stall())?;
+                let paid = crafter
+                    .inventory()
+                    .items()
+                    .get(payment)
+                    .ok_or("No item in that slot")?;
+                if paid.provenance.is_some() {
+                    return Err("Market requires a raw material");
+                }
+                match intent {
+                    Barter { wanted, .. } if wanted.recipe().is_some() || wanted == paid.kind => {
+                        return Err("Choose a different raw material");
+                    }
+                    Buy { listing, .. } if self.state.market.position(listing).is_none() => {
+                        return Err("Unknown market listing");
+                    }
+                    _ => {}
+                }
+            }
             Gift(id, slot) => {
                 self.reach(actor, id)?;
                 if slot >= crafter.inventory().items().len() {
@@ -918,6 +1043,7 @@ impl Simulation {
             crafters,
             residents,
             events,
+            market,
             ..
         } = &mut self.state;
         for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
@@ -940,6 +1066,22 @@ impl Simulation {
                         *tick,
                         clock,
                     );
+                    [0; 3]
+                }
+                Some(Barter { payment, wanted }) => {
+                    crafter.barter(payment, Item::raw(wanted));
+                    [0; 3]
+                }
+                Some(Buy { payment, listing }) => {
+                    // Slot order resolves simultaneous claims. A later buyer
+                    // keeps their payment and never gets a different piece.
+                    if let Some(item) = market.take(listing) {
+                        let paid = crafter.barter(payment, item);
+                        let seller = self.slots[&NpcId::Resident(listing.maker)];
+                        residents[seller]
+                            .routine
+                            .sell(i, item, paid.kind, *tick, clock);
+                    }
                     [0; 3]
                 }
                 Some(UseItem(slot)) => {
@@ -982,7 +1124,7 @@ impl Simulation {
             stride_mm: stride_mm(next),
         };
         if deciding {
-            *clock = WorldClock::at(self.seed, next);
+            *clock = WorldClock::at(self.region.seed, next);
             let goodwill = residents.iter().map(|r| r.routine.goodwill()).sum();
             let second = next / u64::from(TICKS_PER_SECOND);
             events.advance(clock, second, goodwill, residents.len());
@@ -1006,6 +1148,7 @@ impl Simulation {
                     },
                     events,
                     &mut source,
+                    market,
                 ) {
                     gathered.push(slot);
                 }
@@ -1252,9 +1395,9 @@ mod tests {
         let rate = u64::from(TICKS_PER_SECOND);
         let last_second = u64::MAX / rate * rate;
         sim.state.tick = last_second - 1;
-        sim.state.clock = WorldClock::at(sim.seed, sim.tick());
+        sim.state.clock = WorldClock::at(sim.region.seed, sim.tick());
         sim.fast_forward(u64::MAX);
-        assert_eq!(sim.clock(), WorldClock::at(sim.seed, u64::MAX));
+        assert_eq!(sim.clock(), WorldClock::at(sim.region.seed, u64::MAX));
         assert_eq!(sim.tick(), u64::MAX);
         let digest = sim.digest().unwrap();
         sim.fast_forward(0);
@@ -1278,6 +1421,42 @@ mod tests {
             sim.material(PositionMm([i32::MIN, 0, i32::MAX])),
             ItemKind::Ore
         );
+    }
+
+    #[test]
+    fn resealed_stalls_reject_invalid_origin_duplicates_and_overstock() {
+        let bundle = bundle();
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        sim.fast_forward(crate::DAY_SECONDS * u64::from(TICKS_PER_SECOND));
+        let piece = sim.market()[0];
+        let mut state = serde_json::to_value(&sim.state).unwrap();
+        let mut check = |stock: Vec<Item>| {
+            state["market"] = json!(stock);
+            let parsed: State = serde_json::from_value(state.clone()).unwrap();
+            let bytes = serde_json::to_vec(&(digest(&parsed).unwrap(), parsed)).unwrap();
+            Simulation::restore(&bundle, &bytes).map(|_| ())
+        };
+        assert_eq!(check(vec![piece]), Ok(()));
+        let invalid = Err("Invalid checkpoint population");
+        assert_eq!(check(vec![piece, piece]), invalid);
+        assert_eq!(check(vec![Item::raw(ItemKind::Clay)]), invalid);
+        let mut wrong = piece;
+        wrong.kind = ItemKind::Blade;
+        assert_eq!(check(vec![wrong]), invalid);
+        wrong = piece;
+        let mut lot = ListingId::of(piece).unwrap().maker;
+        lot.slot = 255;
+        wrong.provenance.as_mut().unwrap().maker_id = crate::Maker::Resident(lot);
+        assert_eq!(check(vec![wrong]), invalid);
+        let stock = (1..=crate::MARKET_CAPACITY + 1)
+            .map(|i| {
+                let mut item = piece;
+                item.provenance.as_mut().unwrap().tick_crafted =
+                    i as u64 * u64::from(TICKS_PER_SECOND);
+                item
+            })
+            .collect();
+        assert_eq!(check(stock), invalid);
     }
 
     #[test]

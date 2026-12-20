@@ -1,5 +1,5 @@
 //! Items, their maker history and the skills that practice improves.
-use crate::{Biome, BuildingKind};
+use crate::{Biome, BuildingKind, LotId};
 use serde::{Deserialize, Serialize};
 
 /// Items one actor can carry. Each item takes one slot.
@@ -170,11 +170,92 @@ pub enum QualityTier {
     Legendary,
 }
 
-/// Who made an item, when and how well. `maker_id` is the maker's actor slot.
+/// Player slots and resident lots are separate namespaces. The lot includes
+/// the world seed and both coordinates, even after the item crosses a border.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Maker {
+    Actor(usize),
+    Resident(LotId),
+}
+
+impl PartialEq<usize> for Maker {
+    fn eq(&self, actor: &usize) -> bool {
+        *self == Self::Actor(*actor)
+    }
+}
+
+impl std::fmt::Display for Maker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Actor(slot) => write!(f, "{slot}"),
+            Self::Resident(lot) => write!(
+                f,
+                "resident ({}, {}) #{}",
+                lot.region.x, lot.region.z, lot.slot
+            ),
+        }
+    }
+}
+
+// Preserve numeric player ids in old JSON and binary owner snapshots.
+// Binary tuples have no length prefix. Only the reserved non-player id
+// introduces a second value (the resident lot).
+impl Serialize for Maker {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Actor(slot) => slot.serialize(s),
+            Self::Resident(lot) if s.is_human_readable() => lot.serialize(s),
+            Self::Resident(lot) => (u64::MAX, lot).serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Maker {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, SeqAccess, Visitor};
+        if d.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum Id {
+                Actor(usize),
+                Resident(LotId),
+            }
+            return Ok(match Id::deserialize(d)? {
+                Id::Actor(slot) => Self::Actor(slot),
+                Id::Resident(lot) => Self::Resident(lot),
+            });
+        }
+        struct Binary;
+        impl<'de> Visitor<'de> for Binary {
+            type Value = Maker;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an actor slot or a tagged resident lot")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Maker, A::Error> {
+                let id: u64 = seq
+                    .next_element()?
+                    .ok_or_else(|| A::Error::invalid_length(0, &self))?;
+                if id == u64::MAX {
+                    Ok(Maker::Resident(
+                        seq.next_element()?
+                            .ok_or_else(|| A::Error::invalid_length(1, &self))?,
+                    ))
+                } else {
+                    usize::try_from(id)
+                        .map(Maker::Actor)
+                        .map_err(A::Error::custom)
+                }
+            }
+        }
+        d.deserialize_tuple(2, Binary)
+    }
+}
+
+/// Who made an item, when and how well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CraftedProvenance {
-    pub maker_id: usize,
+    pub maker_id: Maker,
     pub tick_crafted: u64,
     pub quality: u8,
     pub skill_level: u8,
@@ -219,6 +300,27 @@ pub struct Item {
 }
 
 impl Item {
+    /// Stamp a completed recipe with the pre-practice skill level.
+    pub fn crafted(
+        kind: ItemKind,
+        maker_id: Maker,
+        tick_crafted: u64,
+        skill_level: u8,
+        streak: u8,
+    ) -> Self {
+        let skill_level = skill_level.min(MAX_SKILL_LEVEL);
+        Self {
+            kind,
+            provenance: Some(CraftedProvenance {
+                maker_id,
+                tick_crafted,
+                quality: quality(skill_level),
+                skill_level,
+                streak: streak.min(MAX_STREAK),
+            }),
+        }
+    }
+
     pub fn raw(kind: ItemKind) -> Self {
         Self {
             kind,
@@ -232,7 +334,17 @@ impl Item {
             None => self.kind.recipe().is_none(),
             Some(made) => {
                 self.kind.recipe().is_some()
-                    && made.maker_id < makers
+                    && match made.maker_id {
+                        Maker::Actor(slot) => slot < makers,
+                        Maker::Resident(_) => {
+                            made.tick_crafted > 0
+                                && made
+                                    .tick_crafted
+                                    .is_multiple_of(u64::from(crate::TICKS_PER_SECOND))
+                                && made.streak > 0
+                                && matches!(self.kind, ItemKind::Pot | ItemKind::Blade)
+                        }
+                    }
                     && made.tick_crafted <= tick
                     && made.skill_level <= MAX_SKILL_LEVEL
                     && made.streak <= MAX_STREAK
@@ -305,17 +417,13 @@ impl Inventory {
         let [a, b] = self.inputs(recipe.inputs).ok_or("Missing materials")?;
         self.items.remove(a.max(b));
         self.items.remove(a.min(b));
-        let skill_level = skill_level.min(MAX_SKILL_LEVEL);
-        let item = Item {
+        let item = Item::crafted(
             kind,
-            provenance: Some(CraftedProvenance {
-                maker_id,
-                tick_crafted,
-                quality: quality(skill_level),
-                skill_level,
-                streak: streak.min(MAX_STREAK),
-            }),
-        };
+            Maker::Actor(maker_id),
+            tick_crafted,
+            skill_level,
+            streak,
+        );
         self.items.push(item);
         Ok(item)
     }
@@ -378,7 +486,7 @@ mod tests {
         assert_eq!(
             blade.provenance,
             Some(CraftedProvenance {
-                maker_id: 3,
+                maker_id: Maker::Actor(3),
                 tick_crafted: 90,
                 quality: 58,
                 streak: 0,

@@ -83,6 +83,11 @@ pub enum Event {
         from: usize,
         item: Item,
     },
+    SoldAtMarket {
+        buyer: usize,
+        item: Item,
+        payment: ItemKind,
+    },
 }
 
 impl Event {
@@ -95,6 +100,16 @@ impl Event {
             Self::Befriended(i) => i < residents,
             Self::FilledCommission { from, item } => {
                 from < actors && item.provenance.is_some() && item.valid(actors, tick)
+            }
+            Self::SoldAtMarket {
+                buyer,
+                item,
+                payment,
+            } => {
+                buyer < actors
+                    && payment.recipe().is_none()
+                    && crate::ListingId::of(item).is_some()
+                    && item.valid(actors, tick)
             }
             Self::ReceivedGift { from, item } => from < actors && item.valid(actors, tick),
             Self::ShelteredFromStorm | Self::GatheredAtPlaza | Self::RelievedShortage => true,
@@ -309,6 +324,29 @@ impl Routine {
         person.trust = (person.trust + 2).min(MAX_TRUST);
         person.boundaries.confides = person.trust >= CONFIDE_TRUST;
         self.remember(clock, Event::FilledCommission { from, item });
+    }
+
+    /// A sale is neither a gift nor a commission. The raw payment
+    /// replenishes the workshop and the seller remembers the buyer.
+    pub(crate) fn sell(
+        &mut self,
+        buyer: usize,
+        item: Item,
+        payment: ItemKind,
+        tick: u64,
+        clock: &WorldClock,
+    ) {
+        self.acquaint(buyer, clock);
+        self.people.get_mut(&buyer).expect("known buyer").last_seen = tick;
+        self.supplies = self.supplies.saturating_add(1);
+        self.remember(
+            clock,
+            Event::SoldAtMarket {
+                buyer,
+                item,
+                payment,
+            },
+        );
     }
 
     /// Accept a gift. The episode keeps the item and its maker history. A gift
@@ -719,7 +757,7 @@ mod tests {
             kind: ItemKind::Pot,
             provenance: Some(CraftedProvenance {
                 streak: 5,
-                maker_id: 0,
+                maker_id: elnath_core::Maker::Actor(0),
                 tick_crafted: 30,
                 quality: quality(2),
                 skill_level: 2,
@@ -748,7 +786,7 @@ mod tests {
             kind: ItemKind::Blade,
             provenance: Some(CraftedProvenance {
                 streak: 0,
-                maker_id: 1,
+                maker_id: elnath_core::Maker::Actor(1),
                 tick_crafted: 30,
                 quality: quality(2),
                 skill_level: 2,
@@ -911,7 +949,7 @@ mod tests {
             kind: ItemKind::Pot,
             provenance: Some(CraftedProvenance {
                 streak: 0,
-                maker_id: 0,
+                maker_id: elnath_core::Maker::Actor(0),
                 tick_crafted: 30,
                 quality: quality(0),
                 skill_level: 0,

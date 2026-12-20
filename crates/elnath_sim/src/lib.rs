@@ -11,6 +11,7 @@ mod dialogue;
 mod events;
 mod hitbox;
 mod journal;
+mod market;
 mod obstacle;
 mod routine;
 mod simulation;
@@ -31,6 +32,7 @@ pub use hitbox::{
     WIDE_SWING_COS_PERMILLE,
 };
 pub use journal::Journal;
+pub use market::{ListingId, MARKET_CAPACITY};
 pub use routine::{
     Bond, Episode, Event, FRIEND_SECONDS, MAX_BONDS, MAX_EPISODES, Relationship, Routine,
 };

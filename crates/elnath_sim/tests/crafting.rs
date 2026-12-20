@@ -183,6 +183,167 @@ fn catch(sim: &mut Simulation, id: NpcId) {
 }
 
 #[test]
+fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
+    use ItemKind::*;
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 2).unwrap();
+    let mut log = Vec::new();
+    for _ in 0..SECOND * 2 {
+        sim.step(&[Gather, Gather]).unwrap();
+        log.push(vec![Gather, Gather]);
+    }
+    let swap = Barter {
+        payment: 1,
+        wanted: Clay,
+    };
+    sim.step(&[swap]).unwrap();
+    log.push(vec![swap]);
+    while sim.market().len() < 2 && sim.tick() < DAY_TICKS {
+        sim.step(&[]).unwrap();
+        log.push(vec![]);
+    }
+    let piece = sim.market()[1];
+    let listing = ListingId::of(piece).unwrap();
+    let seller = sim.slot(NpcId::Resident(listing.maker)).unwrap();
+    let maker = &sim.residents()[seller];
+    let skill = piece.kind.recipe().unwrap().skill;
+    assert!(maker.skills().xp(skill) > 0);
+    assert!(piece.valid(0, sim.tick()));
+    assert_eq!(piece.provenance.unwrap().tier(), QualityTier::Standard);
+    let buy = Buy {
+        payment: 1,
+        listing,
+    };
+    let checkpoint = sim.save().unwrap();
+    let mut restored = Simulation::restore(&bundle, &checkpoint).unwrap();
+    assert_eq!(restored.save().unwrap(), checkpoint);
+    // Both want the same piece. Only actor zero pays. Neither gets listing zero.
+    let frame = vec![buy, buy];
+    for world in [&mut sim, &mut restored] {
+        world.step(&frame).unwrap();
+        assert_eq!(
+            world.inventory(0).unwrap().items(),
+            [Item::raw(Reed), piece]
+        );
+        assert_eq!(world.inventory(1).unwrap().items(), [Item::raw(Reed); 2]);
+        assert!(!world.market().contains(&piece));
+        let routine = &world.residents()[seller].routine;
+        assert_eq!(routine.people[&0].reputation, 1);
+        assert!(routine.episodes.iter().any(|e| e.event
+            == Event::SoldAtMarket {
+                buyer: 0,
+                item: piece,
+                payment: Clay,
+            }));
+        let before = world.digest().unwrap();
+        for invalid in [
+            Buy {
+                payment: 0,
+                listing,
+            },
+            swap,
+        ] {
+            assert!(world.step(&[invalid]).is_err());
+            assert_eq!(world.digest().unwrap(), before);
+        }
+    }
+    log.push(frame);
+    let bytes = serde_json::to_vec(&log).unwrap();
+    let frames: Vec<Vec<RegionIntent>> = serde_json::from_slice(&bytes).unwrap();
+    let mut replay = Simulation::new(&bundle, 2).unwrap();
+    for frame in frames {
+        replay.step(&frame).unwrap();
+    }
+    for world in [&mut restored, &mut replay, &mut sim] {
+        catch(world, potter());
+        let before = world.digest().unwrap();
+        assert_eq!(
+            world.step(&[Gift(potter(), usize::MAX)]),
+            Err("No item in that slot")
+        );
+        assert_eq!(world.digest().unwrap(), before);
+        world.step(&[Gift(potter(), 1)]).unwrap();
+        assert_eq!(world.inventory(0).unwrap().items(), [Item::raw(Reed)]);
+        let memories = &world.residents()[0].routine.episodes;
+        assert!(memories.iter().any(|e| e.event
+            == Event::ReceivedGift {
+                from: 0,
+                item: piece
+            }));
+    }
+    for world in [
+        restored,
+        replay,
+        Simulation::restore(&bundle, &sim.save().unwrap()).unwrap(),
+    ] {
+        assert_eq!(world.digest().unwrap(), sim.digest().unwrap());
+        assert_eq!(world.save().unwrap(), sim.save().unwrap());
+    }
+}
+
+#[test]
+fn invalid_barters_leave_the_whole_frame_untouched_and_full_packs_swap_one_for_one() {
+    use ItemKind::*;
+    let mut sim = Simulation::new(&hamlet(), 2).unwrap();
+    let swap = Barter {
+        payment: 0,
+        wanted: Clay,
+    };
+    let reject = |sim: &mut Simulation, intent| {
+        let before = sim.save().unwrap();
+        assert!(sim.step(&[intent, Gather]).is_err());
+        assert_eq!(sim.save().unwrap(), before);
+    };
+    reject(&mut sim, swap);
+    for json in [
+        r#"{"Buy":{"payment":0,"listing":{}}}"#,
+        r#"{"Barter":{"payment":-1,"wanted":"Clay"}}"#,
+        r#"{"Barter":{"payment":0,"wanted":"Clay","amount":2}}"#,
+    ] {
+        assert!(serde_json::from_str::<RegionIntent>(json).is_err());
+    }
+    for _ in 0..INVENTORY_SLOTS {
+        hold(&mut sim, Gather, Task::Gather);
+    }
+    for action in [
+        Barter {
+            payment: usize::MAX,
+            wanted: Ore,
+        },
+        Barter {
+            payment: 0,
+            wanted: Reed,
+        },
+        Barter {
+            payment: 0,
+            wanted: Blade,
+        },
+        Buy {
+            payment: 0,
+            listing: ListingId {
+                maker: LotId {
+                    region: hamlet().region.id,
+                    slot: 255,
+                },
+                tick: u64::MAX,
+            },
+        },
+    ] {
+        reject(&mut sim, action);
+    }
+    sim.step(&[swap]).unwrap();
+    let items = sim.inventory(0).unwrap().items();
+    assert_eq!(items.len(), INVENTORY_SLOTS);
+    assert_eq!(items.last(), Some(&Item::raw(Clay)));
+    assert_eq!(
+        items[..INVENTORY_SLOTS - 1],
+        [Item::raw(Reed); INVENTORY_SLOTS - 1]
+    );
+    go_to_the_clay(&mut sim);
+    reject(&mut sim, swap);
+}
+
+#[test]
 fn players_stop_at_building_walls() {
     let bundle = hamlet();
     let mut sim = Simulation::new(&bundle, 1).unwrap();
@@ -355,7 +516,7 @@ fn a_pot_is_gathered_crafted_and_gifted_with_its_maker_remembered() {
         kind: ItemKind::Pot,
         provenance: Some(CraftedProvenance {
             streak: 1,
-            maker_id: 0,
+            maker_id: elnath_core::Maker::Actor(0),
             tick_crafted: fired_at,
             quality: 30,
             skill_level: 0,

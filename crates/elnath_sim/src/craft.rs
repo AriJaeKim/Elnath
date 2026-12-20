@@ -159,6 +159,16 @@ impl Crafter {
         }
     }
 
+    /// Exchange exactly one validated payment. Taking it first leaves
+    /// space for the purchase even when every slot was occupied.
+    pub(crate) fn barter(&mut self, slot: usize, purchase: Item) -> Item {
+        let paid = self.inventory.take(slot).expect("validated payment");
+        self.inventory
+            .add(purchase)
+            .expect("payment freed one slot");
+        paid
+    }
+
     pub(crate) fn give(&mut self, slot: usize) -> Option<Item> {
         self.inventory.take(slot)
     }
