@@ -25,7 +25,7 @@ class LayerLint(unittest.TestCase):
         self.coat = self.root / "coat top.obj"
         for path in (self.body, self.coat):
             path.write_bytes(path.name.encode())
-        self.which = self.enterContext(patch("shutil.which", return_value="sculta"))
+        self.which = self.enterContext(patch("shutil.which", return_value=str(self.root.parent / "bin" / "sculta.exe")))
         self.run_cli = self.enterContext(patch("subprocess.run"))
 
     def check_cli(self, *args):
@@ -97,6 +97,45 @@ class LayerLint(unittest.TestCase):
         self.run_cli.return_value = subprocess.CompletedProcess([], 1, "", "bad mesh")
         self.assertEqual(self.check_cli(), 2)
         self.assertIn("bad mesh", self.log.getvalue())
+
+    def test_non_ascii_cp1252_stdout_preserves_report_and_exit_code(self):
+        coat = self.root / "衣.glb"
+        coat.write_bytes(b"glb")
+        self.graph("NearGap")
+        out_path = self.root / "report.json"
+        raw = io.BytesIO()
+        cp1252_out = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+        err_buf = io.StringIO()
+        with redirect_stdout(cp1252_out), redirect_stderr(err_buf):
+            code = lint_layers.main([str(self.body), str(coat), "--json-out", str(out_path)])
+        cp1252_out.flush()
+        self.assertEqual(code, 0)
+        data = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["status"], "warning")
+        self.assertEqual(data["pairs"][0]["b"], str(coat))
+        self.assertIn("WARN NEAR_GAP", raw.getvalue().decode("cp1252"))
+
+    def test_non_list_contacts_and_unknown_kind_and_timeout(self):
+        for payload in ('{"contacts":""}', '{"contacts":{}}'):
+            self.run_cli.return_value = subprocess.CompletedProcess([], 0, payload)
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(lint_layers.main([str(self.body)]), 2)
+        self.run_cli.return_value = subprocess.CompletedProcess(
+            [], 0, '{"contacts":[{"a":"layer0","b":"layer1","kind":"Bogus"}]}'
+        )
+        self.assertEqual(self.check_cli(), 2)
+        self.assertIn("Unknown contact kind Bogus", self.log.getvalue())
+        self.run_cli.side_effect = subprocess.TimeoutExpired(["sculta"], 120)
+        self.assertEqual(self.check_cli(), 2)
+        self.assertIn("timed out", self.log.getvalue())
+
+    def test_cwd_binary_rejected_without_path_separator(self):
+        cwd_bin = str(Path.cwd() / "sculta.exe")
+        self.which.return_value = cwd_bin
+        self.assertEqual(self.check_cli(), 2)
+        self.run_cli.assert_not_called()
+        self.graph("FlushContact")
+        self.assertEqual(self.check_cli("--sculta-bin", "./sculta.exe"), 0)
 
 
 if __name__ == "__main__":
