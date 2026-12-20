@@ -182,6 +182,67 @@ fn catch(sim: &mut Simulation, id: NpcId) {
     panic!("never caught the resident from {:?}", at(sim));
 }
 
+/// Captured at 248fc13 with village(seed 3), one actor, 120 Gather
+/// frames and 120 Craft(WayfarerRation) frames, before stalls existed.
+#[test]
+fn pre_market_checkpoints_keep_numeric_actor_stamps_and_exact_bytes() {
+    let region = include_bytes!("fixtures/248fc13-region.json");
+    let world = include_bytes!("fixtures/248fc13-atlas.json");
+    let sim = Simulation::restore(&hamlet(), region).unwrap();
+    let atlas = Atlas::restore(village, world).unwrap();
+    for restored in [&sim, atlas.region([0, 0]).unwrap()] {
+        let item = restored.inventory(0).unwrap().items()[0];
+        assert_eq!(item.kind, ItemKind::WayfarerRation);
+        assert_eq!(item.provenance.unwrap().maker_id, Maker::Actor(0));
+        assert!(restored.market().is_empty());
+        assert_eq!(restored.save().unwrap(), region);
+    }
+    assert_eq!(atlas.save().unwrap(), world);
+}
+
+#[test]
+fn a_bought_pot_is_a_gift_even_when_it_meets_the_order_quality() {
+    let mut sim = Simulation::new(&hamlet(), 1).unwrap();
+    hold(&mut sim, Gather, Task::Gather);
+    let order = sim.commission(0).unwrap();
+    let piece = loop {
+        if let Some(&item) = sim.market().iter().find(|item| {
+            item.kind == order.kind && item.provenance.unwrap().quality >= order.minimum_quality
+        }) {
+            break item;
+        }
+        assert!(sim.tick() < 5 * DAY_TICKS, "no qualifying pot");
+        sim.step(&[]).unwrap();
+    };
+    let listing = ListingId::of(piece).unwrap();
+    assert_eq!(NpcId::Resident(listing.maker), potter());
+    sim.step(&[Buy {
+        payment: 0,
+        listing,
+    }])
+    .unwrap();
+    catch(&mut sim, potter());
+    let xp = sim.skills(0).unwrap().xp(Skill::Pottery);
+    assert_eq!(sim.commission(0), Some(order));
+    sim.step(&[Gift(potter(), 0)]).unwrap();
+    assert_eq!(sim.commission(0), Some(order));
+    assert_eq!(sim.skills(0).unwrap().xp(Skill::Pottery), xp);
+    let routine = &sim.residents()[0].routine;
+    assert_eq!(routine.people[&0].gifts, 1);
+    assert!(
+        routine
+            .episodes
+            .iter()
+            .any(|e| e.event == Event::MetPlayer(0))
+    );
+    assert!(
+        !routine
+            .episodes
+            .iter()
+            .any(|e| matches!(e.event, Event::FilledCommission { .. }))
+    );
+}
+
 #[test]
 fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
     use ItemKind::*;
@@ -229,6 +290,13 @@ fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
         assert!(!world.market().contains(&piece));
         let routine = &world.residents()[seller].routine;
         assert_eq!(routine.people[&0].reputation, 1);
+        assert_eq!(routine.people[&0].last_seen, 0);
+        assert!(
+            !routine
+                .episodes
+                .iter()
+                .any(|e| e.event == Event::MetPlayer(0))
+        );
         assert!(routine.episodes.iter().any(|e| e.event
             == Event::SoldAtMarket {
                 buyer: 0,

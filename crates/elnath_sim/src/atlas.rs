@@ -510,6 +510,14 @@ impl Atlas {
         if save.actors.len() > MAX_ACTORS || !ordered || !save.regions.iter().all(simulated) {
             return Err("Invalid atlas regions");
         }
+        // Check across region boundaries before dormant deltas are parked
+        // and the active actors are admitted to their individual regions.
+        if !crate::market::unique_ownership(
+            save.actors.iter().map(|actor| &actor.crafter),
+            save.regions.iter().map(|(_, delta)| &delta.market),
+        ) {
+            return Err("Duplicate resident piece");
+        }
         let mut atlas = Self::empty(save.seed, save.tick, source)?;
         if let Some(log) = save.expedition {
             atlas.expedition.restore(log, save.actors.len())?;
@@ -530,5 +538,59 @@ impl Atlas {
             atlas.occupy(at, 1);
         }
         Ok(atlas)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DAY_SECONDS, ListingId, RegionIntent::*, TICKS_PER_SECOND};
+    use elnath_worldgen::generate;
+
+    #[test]
+    fn atlas_rejects_duplicate_pieces_across_actors_and_dormant_stock() {
+        let mut atlas = Atlas::new(8, 2, generate).unwrap();
+        atlas.tick = DAY_SECONDS * u64::from(TICKS_PER_SECOND);
+        let tick = atlas.tick;
+        atlas.sim_mut([0, 0]).unwrap().fast_forward(tick);
+        for _ in 0..TICKS_PER_SECOND {
+            atlas.step(&[Gather]).unwrap();
+        }
+        let before = atlas.snapshot();
+        let listing = ListingId::of(before.regions[0].1.market.items()[0]).unwrap();
+        atlas
+            .step(&[Buy {
+                payment: 0,
+                listing,
+            }])
+            .unwrap();
+        Atlas::restore(generate, &atlas.save().unwrap()).unwrap();
+
+        // Carry the piece away, leaving its maker's region dormant.
+        for _ in 0..3000 {
+            if atlas.whereabouts(0).unwrap().0 == [1, 0] {
+                break;
+            }
+            atlas
+                .step(&[Move([crate::MM_PER_TICK as i16, 0, 0]); 2])
+                .unwrap();
+        }
+        assert!(matches!(
+            atlas.status([0, 0]),
+            Some(RegionStatus::Dormant { .. })
+        ));
+        let mut save = atlas.snapshot();
+        let check = |save: &Save| {
+            let bytes = serde_json::to_vec(&(digest(save).unwrap(), save)).unwrap();
+            Atlas::restore(generate, &bytes).err()
+        };
+        assert_eq!(check(&save), None);
+        let original = save.actors[1].crafter.clone();
+        save.actors[1].crafter = save.actors[0].crafter.clone();
+        assert_eq!(check(&save), Some("Duplicate resident piece"));
+        save.actors[1].crafter = original;
+        // Reintroduce the pre-sale stock in the dormant delta.
+        save.regions[0].1.market = before.regions[0].1.market.clone();
+        assert_eq!(check(&save), Some("Duplicate resident piece"));
     }
 }

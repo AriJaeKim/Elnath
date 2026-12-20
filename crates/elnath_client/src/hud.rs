@@ -6,9 +6,16 @@ use super::{
 use crate::REGION;
 use bevy::prelude::*;
 use elnath_core::{
-    Background, INVENTORY_SLOTS, Item, ItemKind, Memory, Motivation, Skill, TICKS_PER_SECOND,
+    Background, INVENTORY_SLOTS, Item, ItemKind, Maker, Memory, Motivation, Skill, TICKS_PER_SECOND,
 };
 use elnath_sim::{DAY_SECONDS, Event, LocalEvent, RegionIntent, Routine, Task, WorldClock};
+
+fn maker_label(maker: Maker) -> String {
+    match maker {
+        Maker::Actor(slot) => format!("#{slot}"),
+        Maker::Resident(_) => maker.to_string(),
+    }
+}
 
 #[derive(Resource, Default)]
 pub struct Feedback {
@@ -32,10 +39,10 @@ impl Feedback {
         let message = match item.provenance {
             None => format!("Gathered   +1 {:?}", item.kind),
             Some(stamp) => format!(
-                "Crafted {:?} Q{} / Maker #{} Lv{} / Tick {} / {:?} x{}",
+                "Crafted {:?} Q{} / Maker {} Lv{} / Tick {} / {:?} x{}",
                 item.kind,
                 stamp.quality,
-                stamp.maker_id,
+                maker_label(stamp.maker_id),
                 stamp.skill_level,
                 stamp.tick_crafted,
                 stamp.tier(),
@@ -367,12 +374,15 @@ fn memories(routine: &Routine, residents: &[elnath_sim::Resident]) -> String {
         Event::FilledCommission { from, item } => {
             let stamp = item.provenance.expect("validated commission");
             format!(
-                "{} delivered {:?} Q{} by #{}",
+                "{} delivered {:?} Q{} by {}",
                 player(from),
                 item.kind,
                 stamp.quality,
-                stamp.maker_id
+                maker_label(stamp.maker_id)
             )
+        }
+        Event::SoldAtMarket { buyer, item, .. } => {
+            format!("Sold a {:?} to {}", item.kind, player(buyer))
         }
         Event::ReceivedGift { from, item } => {
             format!("Got a {:?} from {}", item.kind, player(from))
@@ -653,6 +663,32 @@ pub fn refresh(
 mod tests {
     use super::*;
     use elnath_sim::{Episode, HeardFrom, Simulation};
+
+    #[test]
+    fn market_labels_keep_one_slot_marker_and_name_the_buyer() {
+        let maker = Maker::Resident(elnath_core::LotId {
+            region: REGION,
+            slot: 2,
+        });
+        assert_eq!(maker_label(Maker::Actor(0)), "#0");
+        assert_eq!(
+            maker_label(maker),
+            format!("resident ({}, {}) #2", REGION.x, REGION.z)
+        );
+        let mut routine = Routine::default();
+        let clock = WorldClock::at_second(REGION.seed, 0);
+        routine.episodes.push(Episode {
+            day: clock.day,
+            time: clock.time,
+            weather: clock.weather,
+            event: Event::SoldAtMarket {
+                buyer: 0,
+                item: Item::crafted(ItemKind::Pot, maker, 60, 0, 1),
+                payment: ItemKind::Reed,
+            },
+        });
+        assert!(memories(&routine, &[]).contains("Sold a Pot to you"));
+    }
 
     #[test]
     fn badge_tracks_shortage_gathering_and_quiet() {

@@ -1,11 +1,11 @@
 //! Village stock belongs to the region. A maker can finish at most one
 //! piece per decision tick, so a lot and tick identify a specific item.
-use crate::{Item, ItemKind, LotId, Maker, NpcId, Resident, Skill};
+use crate::{Crafter, Item, ItemKind, LotId, Maker, NpcId, Resident, Skill};
 use serde::{Deserialize, Serialize};
 
 pub const MARKET_CAPACITY: usize = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListingId {
     pub maker: LotId,
@@ -23,6 +23,22 @@ impl ListingId {
             tick: stamp.tick_crafted,
         })
     }
+}
+
+/// Only live inventories and stock own pieces. Sale and gift memories can
+/// refer to the same piece any number of times.
+pub(crate) fn unique_ownership<'a>(
+    crafters: impl IntoIterator<Item = &'a Crafter>,
+    stalls: impl IntoIterator<Item = &'a Market>,
+) -> bool {
+    let carried = crafters.into_iter().flat_map(|c| c.inventory().items());
+    let listed = stalls.into_iter().flat_map(Market::items);
+    let mut seen = std::collections::HashSet::new();
+    carried
+        .chain(listed)
+        .copied()
+        .filter_map(ListingId::of)
+        .all(|id| seen.insert(id))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

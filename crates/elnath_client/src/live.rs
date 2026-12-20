@@ -1296,7 +1296,7 @@ mod tests {
         let blade = sim(&app).inventory(0).unwrap().items()[1];
         assert_eq!(blade.kind, Blade);
         let stamp = blade.provenance.unwrap();
-        assert_eq!(stamp.maker_id, 0);
+        assert_eq!(stamp.maker_id, elnath_core::Maker::Actor(0));
         assert!(text.contains(&format!(
             "Crafted Blade Q30 / Maker #0 Lv0 / Tick {}",
             stamp.tick_crafted

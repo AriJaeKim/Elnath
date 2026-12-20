@@ -203,6 +203,11 @@ impl std::fmt::Display for Maker {
 impl Serialize for Maker {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
+            Self::Actor(slot) if !s.is_human_readable() && u64::try_from(*slot) == Ok(u64::MAX) => {
+                Err(serde::ser::Error::custom(
+                    "actor id reserved for resident provenance",
+                ))
+            }
             Self::Actor(slot) => slot.serialize(s),
             Self::Resident(lot) if s.is_human_readable() => lot.serialize(s),
             Self::Resident(lot) => (u64::MAX, lot).serialize(s),
@@ -259,7 +264,7 @@ pub struct CraftedProvenance {
     pub tick_crafted: u64,
     pub quality: u8,
     pub skill_level: u8,
-    /// Consecutive completions of this recipe by this maker. Zero on old stamps.
+    /// Consecutive completions for actors, lifetime output for residents. Zero on old stamps.
     #[serde(default)]
     pub streak: u8,
 }

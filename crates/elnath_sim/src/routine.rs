@@ -3,8 +3,8 @@ use crate::social::{
     REPUTATION_PER_FAVOUR, TRUST_SECONDS,
 };
 use crate::{
-    ACTIVITY_SECONDS, Background, Commission, GOALS, Goal, Item, LocalEvent, Memory, Motivation,
-    Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather, WorldClock,
+    ACTIVITY_SECONDS, Background, GOALS, Goal, Item, ItemKind, LocalEvent, Maker, Memory,
+    Motivation, Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather, WorldClock,
 };
 use crate::{NpcDecisionRecord, NpcDecisionSource};
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,21 @@ pub struct Bond {
     pub boundaries: Boundaries,
 }
 
+/// One shared order per resident per world day, independent of memory eviction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commission {
+    pub kind: ItemKind,
+    pub minimum_quality: u8,
+}
+
+impl Commission {
+    pub fn accepts(self, item: Item) -> bool {
+        self.kind == item.kind
+            && item.provenance.is_some_and(|stamp| {
+                matches!(stamp.maker_id, Maker::Actor(_)) && stamp.quality >= self.minimum_quality
+            })
+    }
+}
 /// Players are actor slots and neighbours are resident slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
@@ -250,8 +265,8 @@ impl Routine {
         });
     }
 
-    /// A first meeting. What neighbours said of the player is already believed.
-    fn acquaint(&mut self, actor: usize, clock: &WorldClock) {
+    /// Trade can establish standing before the first in-person meeting.
+    fn establish_standing(&mut self, actor: usize) {
         if !self.people.contains_key(&actor) {
             let reputation = self.preceded(actor);
             self.people.insert(
@@ -261,6 +276,13 @@ impl Routine {
                     ..Relationship::default()
                 },
             );
+        }
+    }
+
+    fn acquaint(&mut self, actor: usize, clock: &WorldClock) {
+        self.establish_standing(actor);
+        let person = &self.people[&actor];
+        if person.greetings == 0 && person.favours == 0 && person.gifts == 0 {
             self.remember(clock, Event::MetPlayer(actor));
         }
     }
@@ -328,16 +350,8 @@ impl Routine {
 
     /// A sale is neither a gift nor a commission. The raw payment
     /// replenishes the workshop and the seller remembers the buyer.
-    pub(crate) fn sell(
-        &mut self,
-        buyer: usize,
-        item: Item,
-        payment: ItemKind,
-        tick: u64,
-        clock: &WorldClock,
-    ) {
-        self.acquaint(buyer, clock);
-        self.people.get_mut(&buyer).expect("known buyer").last_seen = tick;
+    pub(crate) fn sell(&mut self, buyer: usize, item: Item, payment: ItemKind, clock: &WorldClock) {
+        self.establish_standing(buyer);
         self.supplies = self.supplies.saturating_add(1);
         self.remember(
             clock,

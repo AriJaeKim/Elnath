@@ -299,7 +299,7 @@ pub(crate) struct RegionDelta {
     residents: Vec<ResidentDelta>,
     events: LocalEvents,
     #[serde(default, skip_serializing_if = "Market::is_empty")]
-    market: Market,
+    pub(crate) market: Market,
 }
 
 /// One resident's once-a-second decision and the practice it earns. Returns
@@ -742,6 +742,7 @@ impl Simulation {
                     && sim.authentic(item, &state.residents)
             })
             || state.crafters.len() != actors
+            || !crate::market::unique_ownership(&state.crafters, [&state.market])
             || state
                 .crafters
                 .iter()
@@ -1078,9 +1079,7 @@ impl Simulation {
                     if let Some(item) = market.take(listing) {
                         let paid = crafter.barter(payment, item);
                         let seller = self.slots[&NpcId::Resident(listing.maker)];
-                        residents[seller]
-                            .routine
-                            .sell(i, item, paid.kind, *tick, clock);
+                        residents[seller].routine.sell(i, item, paid.kind, clock);
                     }
                     [0; 3]
                 }
@@ -1457,6 +1456,28 @@ mod tests {
             })
             .collect();
         assert_eq!(check(stock), invalid);
+    }
+
+    #[test]
+    fn region_rejects_two_owners_of_one_resident_piece() {
+        let bundle = bundle();
+        let mut sim = Simulation::new(&bundle, 2).unwrap();
+        sim.fast_forward(crate::DAY_SECONDS * u64::from(TICKS_PER_SECOND));
+        for _ in 0..TICKS_PER_SECOND {
+            sim.step(&[RegionIntent::Gather]).unwrap();
+        }
+        let listing = ListingId::of(sim.market()[0]).unwrap();
+        sim.step(&[RegionIntent::Buy {
+            payment: 0,
+            listing,
+        }])
+        .unwrap();
+        Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+        sim.state.crafters[1] = sim.state.crafters[0].clone();
+        assert_eq!(
+            Simulation::restore(&bundle, &sim.save().unwrap()).err(),
+            Some("Invalid checkpoint population")
+        );
     }
 
     #[test]
