@@ -162,7 +162,53 @@ impl Cage {
         self.invalid = false;
     }
 
+    // Shift load into the nearest free corners, redistributing it at the
+    // other corners. Accept only a positive, volume-safe configuration.
+    pub fn indent(&mut self, a: &Anchor, delta: Vec3, u: f32, v: f32) {
+        let scale = a.pose.scale.y;
+        let rest = self.spec.points.map(|p| a.pose.rotation * (p * scale));
+        let v0 = cage_volume(&rest, &self.spec).0;
+        let weights = [(1. - u) * (1. - v), u * (1. - v), (1. - u) * v, u * v];
+        let mut change = delta.clamp_length_max(0.003);
+        for _ in 0..8 {
+            let mut x = rest;
+            for (i, w) in weights.into_iter().enumerate() {
+                x[4 + i] += self.clamp(a, self.u[4 + i] + (w - 0.25) * change);
+            }
+            let error = (cage_volume(&x, &self.spec).0 / v0 - 1.).abs();
+            if error <= 0.05
+                && self
+                    .spec
+                    .tets
+                    .iter()
+                    .all(|t| volume(t.ids.map(|i| x[i])) > 0.)
+            {
+                for i in 4..8 {
+                    let next = x[i] - rest[i];
+                    self.v[i] += (next - self.u[i]) / H;
+                    self.u[i] = next;
+                }
+                self.error = error;
+                return;
+            }
+            change *= 0.5;
+        }
+    }
+
+    pub fn clamp(&self, a: &Anchor, d: Vec3) -> Vec3 {
+        let v = a.pose.rotation.inverse() * d;
+        let local = Vec3::from_array(self.spec.axes.map(|axis| axis.dot(v)));
+        d / (local / (self.spec.travel_mm * (0.001 * a.pose.scale.y)))
+            .length()
+            .max(1.)
+    }
+
+    #[cfg(test)]
     pub fn step(&mut self, a: &Anchor, breath: f32) {
+        self.solve(a, breath, Vec3::ZERO);
+    }
+
+    pub fn solve(&mut self, a: &Anchor, breath: f32, flex: Vec3) {
         let spec = &self.spec;
         let scale = a.pose.scale.y;
         let axes = spec.axes.map(|x| a.pose.rotation * x);
@@ -181,7 +227,7 @@ impl Cage {
         // Split the velocity update: exponentially damp the previous
         // velocity, then apply the full gravity and anchor impulse once.
         // This keeps the static XPBD equilibrium at g / omega squared.
-        let target = (frame.z_axis + 0.5 * frame.y_axis) * breath * scale - self.sag;
+        let target = (frame.z_axis + 0.5 * frame.y_axis) * breath * scale + flex - self.sag;
         let rest = spec.points.map(|p| a.pose.rotation * (p * scale));
         let old = self.u;
         let mut x = rest;
@@ -244,7 +290,7 @@ impl Cage {
         // Backtrack toward the known valid rest configuration on a conflicting
         // travel/volume projection. Never publish an inverted element.
         for _ in 0..12 {
-            let mut error = 0_f32;
+            let error = (cage_volume(&x, spec).0 / v0 - 1.).abs();
             for t in &spec.tets {
                 let v = volume(t.ids.map(|i| x[i])) / (t.volume * scale.powi(3));
                 if !v.is_finite() || v <= 0. {
@@ -252,7 +298,6 @@ impl Cage {
                     self.invalid = true;
                     return;
                 }
-                error = error.max((v - 1.).abs());
             }
             if error <= 0.05 {
                 self.error = error;
@@ -378,6 +423,17 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pressure_moves_corner_seven_beyond_the_old_tet_volume_cap() {
+        let mut c = Cage::new(sample(), Entity::PLACEHOLDER);
+        let a = Anchor::default();
+        for _ in 0..4 {
+            c.indent(&a, Vec3::NEG_Z * 0.01, 1., 1.);
+        }
+        assert!(c.u[7].z < -0.007 && c.u[4].z > 0. && c.error <= 0.05);
+        assert_eq!(c.u[..4], [Vec3::ZERO; 4]);
     }
 
     #[test]

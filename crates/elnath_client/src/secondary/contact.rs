@@ -607,3 +607,437 @@ mod tests {
         assert!(end.x >= 2.25);
     }
 }
+
+// Regional surface samples are actual skinned peak vertices. They use the same
+// bind matrices, weights and primitive-local positions as Silk (before morphs).
+use super::{clock::Anchor, corrective::*, region::Cage};
+use bevy::mesh::{
+    VertexAttributeValues,
+    skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
+};
+
+pub(super) struct Site {
+    joints: Vec<(Entity, Vec3, f32)>,
+    pub weights: Vec<(Vec4, f32)>,
+}
+
+// Compact radial basis with a compensating ring. Its integral over the
+// support disk vanishes: integral_0^1 (1-x)^2 (1-4x) dx = 0.
+pub(super) fn kernel(distance_squared: f32) -> f32 {
+    let x = (distance_squared / 0.06_f32.powi(2)).min(1.);
+    (1. - x).powi(2) * (1. - 4. * x)
+}
+
+impl Site {
+    pub fn bind(
+        world: &World,
+        part: Entity,
+        index: usize,
+        p: Vec3,
+        weights: Vec<(Vec4, f32)>,
+    ) -> Option<Self> {
+        let skin = world.get::<SkinnedMesh>(part)?;
+        let mesh = world
+            .resource::<Assets<Mesh>>()
+            .get(&world.get::<Mesh3d>(part)?.0)?;
+        let VertexAttributeValues::Uint16x4(ids) =
+            mesh.try_attribute(Mesh::ATTRIBUTE_JOINT_INDEX).ok()?
+        else {
+            return None;
+        };
+        let VertexAttributeValues::Float32x4(ws) =
+            mesh.try_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).ok()?
+        else {
+            return None;
+        };
+        let binds = world
+            .get_resource::<Assets<SkinnedMeshInverseBindposes>>()?
+            .get(&skin.inverse_bindposes)?;
+        let mut joints = Vec::new();
+        for (&id, &w) in ids.get(index)?.iter().zip(ws.get(index)?) {
+            if w == 0. {
+                continue;
+            }
+            let i = id as usize;
+            joints.push((*skin.joints.get(i)?, binds.get(i)?.transform_point3(p), w));
+        }
+        (!joints.is_empty()).then_some(Self { joints, weights })
+    }
+
+    pub fn sample(&self, globals: &Query<&GlobalTransform>) -> Option<Transform> {
+        let mut p = Vec3::ZERO;
+        for &(id, local, w) in &self.joints {
+            p += globals.get(id).ok()?.transform_point(local) * w;
+        }
+        Some(Transform::from_translation(p))
+    }
+
+    fn delta(&self, cages: &[Cage], surface: &Surface) -> Vec3 {
+        self.weights
+            .iter()
+            .map(|&(w, k)| {
+                let i = w.x as usize;
+                let x = cages[i].u;
+                let blend = if surface.active[i] { 1. - k.abs() } else { 1. };
+                w.y * (x[4].lerp(x[5], w.z).lerp(x[6].lerp(x[7], w.z), w.w) * blend
+                    + surface.offsets[i] * k)
+            })
+            .sum()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Body {
+    pub hips: Transform,
+    pub shapes: [Shape; 10],
+}
+
+impl Shape {
+    pub(super) fn segment(a: Vec3, b: Vec3, radius: f32) -> Self {
+        Self {
+            a,
+            b,
+            radius,
+            capsule: a != b,
+        }
+    }
+
+    // Cheap rejection before invoking the rotating shaft sweep.
+    pub(super) fn resolve(self, old: Self, from: Vec3, p: &mut Vec3, r: f32) -> bool {
+        let lo = self.a.min(self.b).min(old.a).min(old.b);
+        let hi = self.a.max(self.b).max(old.a).max(old.b);
+        let pad = Vec3::splat(self.radius.max(old.radius) + r);
+        if from.min(*p).cmpgt(hi + pad).any() || from.max(*p).cmplt(lo - pad).any() {
+            return false;
+        }
+        let mut n = Vec3::ZERO;
+        let swept = self.sweep(old, from, p, r, &mut n);
+        self.push(p, r, &mut n, Vec3::Z) || swept
+    }
+}
+
+impl Body {
+    pub fn new(a: &[Anchor]) -> Self {
+        let s = a[2].pose.scale.y;
+        let mut shapes = [Shape::segment(Vec3::ZERO, Vec3::ZERO, 0.); 10];
+        for side in 0..2 {
+            let joint = |i: usize| a[9 + side * SIDE + i].pose;
+            let hand = joint(HAND);
+            let wrist = hand.translation;
+            let palm =
+                wrist + hand.rotation * Vec3::X * (if side == 0 { 0.052 } else { -0.052 }) * s;
+            let elbow = joint(ELBOW).translation;
+            let thigh = joint(THIGH).translation;
+            let knee = joint(SHIN).translation;
+            shapes[side * 4] = Shape::segment(wrist, palm, 0.034 * s);
+            shapes[side * 4 + 1] = Shape::segment(elbow, wrist, 0.031 * s);
+            shapes[side * 4 + 2] = Shape::segment(thigh.lerp(knee, 0.08), knee, 0.065 * s);
+            shapes[side * 4 + 3] = Shape::segment(
+                knee.lerp(joint(FOOT).translation, 0.16),
+                joint(FOOT).translation,
+                0.048 * s,
+            );
+        }
+        shapes[8] = Shape::segment(a[2].pose.translation, a[8].pose.translation, 0.112 * s);
+        shapes[9] = Shape::segment(a[8].pose.translation, a[0].pose.translation, 0.105 * s);
+        Self {
+            shapes,
+            hips: a[2].pose,
+        }
+    }
+
+    // A finite patch extends beyond its centre toward the inner knee
+    // and the underside of the abdomen. Chest tools touch the skin itself.
+    fn site_radius(&self, i: usize) -> f32 {
+        self.hips.scale.y
+            * match i {
+                4..=7 => 0.049,
+                8 => 0.02,
+                _ => 0.,
+            }
+    }
+
+    fn inner_distance(&self) -> f32 {
+        0.04 * self.hips.scale.y
+    }
+
+    pub fn gap(&self, points: &[Vec3; 9]) -> f32 {
+        let mut gap = points[4].distance(points[5]) - self.inner_distance();
+        for (i, &p) in points.iter().enumerate() {
+            for &(j, _) in pairs(i) {
+                gap = gap.min(self.shapes[j].gap(p, self.site_radius(i)));
+            }
+        }
+        gap
+    }
+
+    pub fn transport(&mut self, to: Transform) -> impl Fn(Vec3) -> Vec3 + use<> {
+        let rotation = to.rotation * self.hips.rotation.inverse();
+        let origin = self.hips.translation;
+        let map = move |v| to.translation + rotation * (v - origin);
+        for s in &mut self.shapes {
+            s.a = map(s.a);
+            s.b = map(s.b);
+        }
+        self.hips = to;
+        map
+    }
+}
+
+#[derive(Default, Clone, Copy, serde::Serialize)]
+pub(super) struct Stats {
+    // palm, forearm, crate, inner pair, thigh/abdomen, calf/thigh
+    pub hits: [u32; 6],
+    pub residual_mm: f32,
+    pub over_limit: bool,
+    pub unverified_sweeps: u32,
+    pub controlled: Option<(Vec3, Vec3, f32)>,
+    #[serde(skip)]
+    pub body: Option<Body>,
+}
+
+#[derive(Default)]
+pub(super) struct Surface {
+    pub offsets: [Vec3; 9],
+    pub active: [bool; 9],
+    pub stats: Stats,
+    previous: Option<([Vec3; 9], Body, Option<Shape>)>,
+}
+
+fn pairs(i: usize) -> &'static [(usize, usize)] {
+    match i {
+        0 | 1 => &[(0, 0), (4, 0), (1, 1), (5, 1)],
+        4 | 6 => &[(3, 5)],
+        5 | 7 => &[(7, 5)],
+        8 => &[(2, 4), (6, 4)],
+        _ => &[],
+    }
+}
+
+const CLEARANCE: f32 = 0.001;
+
+impl Surface {
+    pub fn step(
+        &mut self,
+        cages: &mut [Cage],
+        a: &[Anchor],
+        sites: &[Site],
+        body: Body,
+        frame: u64,
+        enabled: bool,
+    ) {
+        self.offsets.fill(Vec3::ZERO);
+        self.active.fill(false);
+        let base: [Vec3; 9] = std::array::from_fn(|i| a[21 + i].pose.translation);
+        let mut points = std::array::from_fn(|i| base[i] + sites[i].delta(cages, self));
+        let initial = points;
+        // Repeatable tracked kinematic probes, independent of skeleton length.
+        // Their targets follow the animated surface, never the solved offset.
+        let tool = match frame {
+            660..=699 => Some((0, 660, 0.034, 0.)),
+            700..=739 => Some((1, 700, 0.031, 0.045)),
+            740..=779 => Some((2, 740, 0.05, 0.08)),
+            _ => None,
+        }
+        .map(|(kind, start, radius, half)| {
+            let n = a[0].pose.rotation * Vec3::Z;
+            let axis = a[0].pose.rotation * Vec3::Y * half;
+            let depth = 0.03 * crate::motion_qa::hold(frame, start, start + 40) - 0.02;
+            let p = base[0] + n * (radius + CLEARANCE - depth);
+            self.stats.controlled = Some((p, n, radius));
+            (kind, Shape::segment(p - axis, p + axis, radius))
+        });
+        let (mut prev, mut old, mut old_tool) = self.previous.unwrap_or((points, body, None));
+        if self.previous.is_some() {
+            let map = old.transport(body.hips);
+            prev = prev.map(&map);
+            if let Some(s) = &mut old_tool {
+                s.a = map(s.a);
+                s.b = map(s.b);
+            }
+        }
+        let hit = |i| body.site_radius(i) + CLEARANCE;
+        let sep = body.inner_distance() + CLEARANCE;
+        // The calf and opposite thigh can both constrain one medial point.
+        // Iterate the coupled pair until the remaining change is submicron.
+        for _ in 0..10 {
+            let before = points;
+            for (i, p) in points.iter_mut().enumerate() {
+                for &(j, kind) in pairs(i) {
+                    if body.shapes[j].resolve(old.shapes[j], prev[i], p, hit(i)) {
+                        self.stats.hits[kind] += 1;
+                    }
+                }
+                if i == 0
+                    && let Some((kind, shape)) = tool
+                    && shape.resolve(old_tool.unwrap_or(shape), prev[i], p, CLEARANCE)
+                {
+                    self.stats.hits[kind] += 1;
+                }
+            }
+            // Equal masses, so apply half the relative correction to each side.
+            let sphere = |p| Shape::segment(p, p, sep);
+            let mut p = points[4];
+            if sphere(points[5]).resolve(sphere(prev[5]), prev[4], &mut p, 0.) {
+                let change = (p - points[4]) * 0.5;
+                points[4] += change;
+                points[5] -= change;
+                self.stats.hits[3] += 1;
+            }
+            if !enabled {
+                points = initial;
+                break;
+            }
+            for i in 0..9 {
+                if points[i] == initial[i] {
+                    continue;
+                }
+                let Some(&(w, _)) = sites[i].weights.iter().find(|(w, _)| w.x as usize == i) else {
+                    continue;
+                };
+                let diff = points[i] - base[i] - sites[i].delta(cages, self);
+                if diff.length_squared() < 1e-14 {
+                    continue;
+                }
+                if !self.active[i] {
+                    cages[i].indent(&a[i], diff * 0.125, w.z, w.w);
+                    self.active[i] = true;
+                }
+                let actual = base[i] + sites[i].delta(cages, self);
+                let requested = self.offsets[i] + (points[i] - actual) / w.y;
+                self.offsets[i] = cages[i].clamp(&a[i], requested);
+            }
+            for i in 0..9 {
+                points[i] = base[i] + sites[i].delta(cages, self);
+            }
+            if points
+                .iter()
+                .zip(before)
+                .all(|(p, q)| p.distance_squared(q) < 1e-12)
+            {
+                break;
+            }
+        }
+        // Independently certify the final path after blending, redistribution
+        // and travel projection. Exclude the clearance margin in this check.
+        let mut certify = |start: Shape, end: Shape| {
+            let mut budget = 128;
+            if !start.path_clear(end, 22, &mut budget) {
+                self.stats.unverified_sweeps += 1;
+            }
+        };
+        if self.previous.is_some() {
+            for i in 0..9 {
+                for &(j, _) in pairs(i) {
+                    certify(
+                        old.shapes[j].relative(prev[i], old.site_radius(i)),
+                        body.shapes[j].relative(points[i], body.site_radius(i)),
+                    );
+                }
+            }
+            certify(
+                Shape::segment(prev[5], prev[5], old.inner_distance()).relative(prev[4], 0.),
+                Shape::segment(points[5], points[5], body.inner_distance()).relative(points[4], 0.),
+            );
+            if let (Some(before), Some((_, shape))) = (old_tool, tool) {
+                certify(before.relative(prev[0], 0.), shape.relative(points[0], 0.));
+            }
+        }
+        self.stats.body = Some(body);
+        let mut gap = body.gap(&points) - CLEARANCE;
+        if let Some((_, shape)) = tool {
+            gap = gap.min(shape.gap(points[0], CLEARANCE));
+        }
+        self.stats.residual_mm = self.stats.residual_mm.max(-gap * 1000.);
+        self.stats.over_limit |= gap < -0.00001;
+        self.previous = Some((points, body, tool.map(|x| x.1)));
+    }
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    use crate::secondary::region::tests::sample;
+
+    #[test]
+    fn controlled_press_moves_only_one_patch_and_flags_impossible_reach() {
+        let mut anchors: Vec<Anchor> = (0..30).map(|_| Anchor::default()).collect();
+        for i in 0..9 {
+            anchors[21 + i].pose.translation.x = i as f32;
+        }
+        let sites: Vec<Site> = (0..9)
+            .map(|i| Site {
+                joints: vec![],
+                weights: vec![(Vec4::new(i as f32, 1., 0.3, 0.4), 1.)],
+            })
+            .collect();
+        let mut cages: Vec<_> = (0..9)
+            .map(|_| Cage::new(sample(), Entity::PLACEHOLDER))
+            .collect();
+        let far = Vec3::splat(10.);
+        let mut body = Body {
+            hips: default(),
+            shapes: [Shape::segment(far, far, 0.01); 10],
+        };
+        let mut surface = Surface::default();
+        surface.step(&mut cages, &anchors, &sites, body, 680, false);
+        assert!(surface.stats.residual_mm > 9.99 && surface.offsets == [Vec3::ZERO; 9]);
+        surface = Surface::default();
+        for f in 660..=680 {
+            surface.step(&mut cages, &anchors, &sites, body, f, true);
+        }
+        assert!(surface.stats.residual_mm < 0.01);
+        assert!(sites[0].delta(&cages, &surface).z < -0.00999);
+        assert_eq!(sites[1].delta(&cages, &surface), Vec3::ZERO);
+        body.shapes[0] = Shape::segment(Vec3::Z * 0.02, Vec3::Z * 0.02, 0.07);
+        surface.step(&mut cages, &anchors, &sites, body, 0, true);
+        assert!(surface.stats.over_limit);
+    }
+
+    #[test]
+    fn squat_pairs_split_mass_and_clear_skin_probes() {
+        let mut anchors: Vec<Anchor> = (0..30).map(|_| Anchor::default()).collect();
+        let mut points: [Vec3; 9] = std::array::from_fn(|i| Vec3::X * i as f32);
+        points[4] = Vec3::X * 0.018;
+        points[5] = Vec3::NEG_X * 0.018;
+        for (a, p) in anchors[21..].iter_mut().zip(points) {
+            a.pose.translation = p;
+        }
+        let sites: Vec<_> = (0..9)
+            .map(|i| Site {
+                joints: vec![],
+                weights: vec![(Vec4::new(i as f32, 1., 0.5, 0.5), 1.)],
+            })
+            .collect();
+        let mut cages: Vec<_> = (0..9)
+            .map(|_| Cage::new(sample(), Entity::PLACEHOLDER))
+            .collect();
+        let far = Vec3::Y * 4.;
+        let mut body = Body {
+            hips: default(),
+            shapes: [Shape::segment(far, far, 0.01); 10],
+        };
+        for (id, site, d, radius) in [(2, 8, 0.081, 0.065), (3, 6, 0.095, 0.048)] {
+            let p = points[site] + Vec3::Z * d;
+            body.shapes[id] = Shape::segment(p, p, radius);
+        }
+        assert!(body.gap(&points) < 0.);
+        let mut s = Surface::default();
+        s.step(&mut cages, &anchors, &sites, body, 0, true);
+        assert!(s.stats.hits[3..].iter().all(|k| *k > 0));
+        assert_eq!(s.offsets[4], -s.offsets[5]);
+        assert!(s.stats.residual_mm < 0.01);
+        for i in 0..9 {
+            points[i] += sites[i].delta(&cages, &s);
+        }
+        assert!(body.gap(&points) > 0.00099);
+    }
+
+    #[test]
+    fn swept_surface_rejects_a_fast_crossing_with_clear_endpoints() {
+        let limb = |x| Shape::segment(Vec3::new(x, -0.1, 0.), Vec3::new(x, 0.1, 0.), 0.02);
+        let mut p = Vec3::ZERO;
+        assert!(limb(0.06).resolve(limb(-0.06), p, &mut p, CLEARANCE));
+        assert!(p.x >= 0.08099);
+    }
+}

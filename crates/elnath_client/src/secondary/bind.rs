@@ -452,6 +452,8 @@ struct Manifest {
     vertices: usize,
     bytes: usize,
     regions: [Region; 9],
+    #[serde(default)]
+    cloth: bool,
     contact_pairs: [(); 0],
     corrective_deltas: [(); 0],
 }
@@ -469,6 +471,7 @@ pub(super) const NAMES: [&str; 9] = [
 ];
 
 pub(super) struct Binding {
+    pub cloth: bool,
     pub part: Entity,
     pub cages: Vec<Cage>,
     pub positions: Vec<Vec3>,
@@ -679,6 +682,7 @@ pub(super) fn regional(world: &World, owner: Entity, path: &Path) -> Option<Bind
         }
     }
     Some(Binding {
+        cloth: m.cloth,
         part,
         cages,
         positions,

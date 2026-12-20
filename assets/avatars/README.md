@@ -20,7 +20,7 @@ Use the local override in the [preview instructions](../../README.md#generate-an
 
 ## Local regional sidecars
 
-Run `python -I -B tools/export_secondary.py FILE.vrm` on an authorized local file outside Git. The command writes or replaces the sibling `.secondary.json` and `.secondary.bin`. Use `--avatar FILE.vrm --secondary xpbd` to load them. Stock ignores both. Keep local inputs, tables and QA output outside the repository.
+Run `python -I -B tools/export_secondary.py FILE.vrm` on an authorized local file outside Git. The command writes or replaces the sibling `.secondary.json` and `.secondary.bin`. Use `--avatar FILE.vrm --secondary xpbd` to load them. Stock ignores both. Add `--cloth` to the exporter to include the optional procedural skirt and three open panels. Omit it to retain the original wardrobe. Keep local inputs, tables and QA output outside the repository.
 
 V1 takes one marked skinned mesh with a single indexed triangle primitive in metres, Y up, +Z forward, translation-only bind nodes and packed float32 positions and uint32 indices. Export the final triangulated mesh and all UV splits together. Put a `softTissueMasks` object in the mesh extras mapping `breast.L/R`, `glute.L/R`, `thigh_inner.L/R`, `thigh_outer.L/R` and `belly` to nine float32 scalar attribute names. Expand each L/R pair into two keys. Duplicate positions must agree on normalized weights.
 

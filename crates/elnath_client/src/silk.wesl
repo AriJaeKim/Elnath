@@ -66,10 +66,13 @@ struct Surface {
 fn displacement(id: u32) -> vec3<f32> {
     let row = rows[id*3u];
     var delta = vec3<f32>(0.0);
-    for (var j = u32(row.x); j < u32(row.y); j++) {
+    for (var j = u32(row.x); j < u32(row.y); j += 2u) {
         let w = rows[j];
         let k = 1u + 4u*u32(w.x);
-        delta += w.y * mix(mix(cages[k].xyz, cages[k+1u].xyz, w.z),
+        let pressure = cages[37u+u32(w.x)];
+        let support = rows[j+1u].x;
+        delta += w.y * support * pressure.xyz;
+        delta += w.y * (1.0 - abs(support)*pressure.w) * mix(mix(cages[k].xyz, cages[k+1u].xyz, w.z),
                            mix(cages[k+2u].xyz, cages[k+3u].xyz, w.z), w.w);
     }
     return delta;

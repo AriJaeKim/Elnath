@@ -1,5 +1,5 @@
 //! Regional bindings are per instance. Only the cage offsets change each frame.
-use super::{bind, clock, region::Cage};
+use super::{bind, clock, cloth, contact, corrective, region::Cage};
 use crate::{
     RegionJournal,
     avatar::{PlayerRig, Wardrobe},
@@ -72,7 +72,12 @@ pub(crate) struct Skin {
     clock: clock::Clock,
     offsets: Handle<ShaderBuffer>,
     frozen: Option<Vec<Transform>>,
-    probes: Vec<Vec<Vec4>>,
+    probes: Vec<Vec<(Vec4, f32)>>,
+    sites: Vec<contact::Site>,
+    rig: Option<corrective::Rig>,
+    surface: contact::Surface,
+    garment: Option<cloth::Cloth>,
+    flex: [Vec3; 9],
 }
 
 #[derive(Component)]
@@ -132,6 +137,15 @@ pub(crate) struct Metrics {
     mapped: [usize; 9],
     names: [&'static str; 9],
     peak_volume_error: f32,
+    contact_sites: usize,
+    pair_hits: [u64; 6],
+    max_residual_mm: f32,
+    over_limit_frames: u32,
+    unverified_sweeps: u32,
+    flex_mm: [f32; 9],
+    cloth: Option<cloth::Stats>,
+    controlled_gpu_gap_mm: Option<f32>,
+    minimum_body_gpu_gap_mm: Option<f32>,
     max_gpu_mm: [f32; 9],
     positive_mm: [f32; 9],
     negative_mm: [f32; 9],
@@ -161,6 +175,11 @@ struct Trace {
     acceleration: Vec<[f32; 3]>,
     volume_error: Vec<f32>,
     cage_mm: Vec<[f32; 3]>,
+    contacts: contact::Stats,
+    flex_mm: [Vec3; 9],
+    patch_mm: [Vec3; 9],
+    gpu_gap_mm: Option<f32>,
+    body_gpu_gap_mm: Option<f32>,
     gpu: Option<Vec<[f32; 9]>>,
     #[serde(skip)]
     expected: Vec<[f64; 3]>,
@@ -200,16 +219,38 @@ pub(super) fn register(app: &mut App) {
         );
 }
 
-type BoundsChanged = Or<(Changed<Aabb>, Added<Padding>, Changed<Padding>)>;
+type BoundsChanged = Or<(
+    Changed<Aabb>,
+    Added<Padding>,
+    Changed<Padding>,
+    Changed<GlobalTransform>,
+)>;
 
-fn pad(mut meshes: Query<(&mut Aabb, &mut Padding), BoundsChanged>) {
-    for (mut bounds, mut margin) in &mut meshes {
+fn pad(mut meshes: Query<(&mut Aabb, &mut Padding, Option<&GlobalTransform>), BoundsChanged>) {
+    for (mut bounds, mut margin, global) in &mut meshes {
         let extents = &mut bounds.bypass_change_detection().half_extents;
         let original = margin
             .applied
             .filter(|(_, old)| *old == *extents)
             .map_or(*extents, |(base, _)| base);
-        *extents = original + bevy::math::Vec3A::splat(margin.reach_m + margin.hull_m);
+        // A world sphere maps to an ellipsoid. Its axis projections are the
+        // inverse matrix row lengths, including inherited shear.
+        let inverse = global
+            .copied()
+            .unwrap_or_default()
+            .affine()
+            .matrix3
+            .inverse()
+            .transpose();
+        if !inverse.is_finite() {
+            continue;
+        }
+        let radius = bevy::math::Vec3A::new(
+            inverse.x_axis.length(),
+            inverse.y_axis.length(),
+            inverse.z_axis.length(),
+        );
+        *extents = original + radius * (margin.reach_m + margin.hull_m);
         margin.bypass_change_detection().applied = Some((original, *extents));
     }
 }
@@ -221,6 +262,9 @@ fn detach(world: &mut World, owner: Entity) {
     let Some(skin) = rig.take::<Skin>() else {
         return;
     };
+    if let Some(e) = skin.garment.and_then(|c| c.entity) {
+        world.despawn(e);
+    }
     for e in skin.parts {
         let Ok(mut part) = world.get_entity_mut(e) else {
             continue;
@@ -318,22 +362,61 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
     let mut best = [(0., 0); 9];
     let mut rows = vec![Vec4::ZERO; binding.positions.len() * 3];
     for (i, row) in binding.weights.iter().enumerate() {
-        let [j, k] = binding.neighbors[i];
-        let p = binding.positions[i];
-        let start = rows.len();
-        rows.extend_from_slice(row);
-        rows[3 * i] = Vec4::new(start as f32, rows.len() as f32, j as f32, k as f32);
-        rows[3 * i + 1] = (binding.positions[j] - p).extend(0.);
-        rows[3 * i + 2] = (binding.positions[k] - p).extend(0.);
         for w in row {
             let r = w.x as usize;
             mapped[r] += 1;
-            if w.y > best[r].0 && [j, k] != [i, i] {
+            // Among tied mask peaks choose the contact-facing extreme in
+            // the translation-only bind pose, independently of triangle order.
+            let facing = |p: Vec3| match r {
+                0 | 1 => p.z,
+                4 | 5 => -p.x.abs(),
+                8 => -p.y + 0.01 * p.x,
+                _ => -p.z,
+            };
+            if binding.neighbors[i] != [i, i]
+                && (w.y > best[r].0
+                    || (w.y == best[r].0
+                        && facing(binding.positions[i]) > facing(binding.positions[best[r].1])))
+            {
                 best[r] = (w.y, i);
             }
         }
     }
     if mapped.contains(&0) {
+        return None;
+    }
+    let sample = |i: usize, w: Vec4| {
+        let j = best[w.x as usize].1;
+        (
+            w,
+            contact::kernel(binding.positions[i].distance_squared(binding.positions[j])),
+        )
+    };
+    for (i, row) in binding.weights.iter().enumerate() {
+        let [j, k] = binding.neighbors[i];
+        let p = binding.positions[i];
+        let start = rows.len();
+        for &w in row {
+            rows.push(w);
+            rows.push(Vec4::X * sample(i, w).1);
+        }
+        rows[3 * i] = Vec4::new(start as f32, rows.len() as f32, j as f32, k as f32);
+        rows[3 * i + 1] = (binding.positions[j] - p).extend(0.);
+        rows[3 * i + 2] = (binding.positions[k] - p).extend(0.);
+    }
+    let rig = corrective::Rig::bind(world, owner);
+    let mut sites = Vec::new();
+    if rig.is_some() {
+        for (_, i) in best {
+            sites.push(contact::Site::bind(
+                world,
+                part,
+                i,
+                binding.positions[i],
+                binding.weights[i].iter().map(|&w| sample(i, w)).collect(),
+            )?);
+        }
+    } else if binding.cloth {
         return None;
     }
     let mut probes = Vec::new();
@@ -345,16 +428,17 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
             }
             // Bit set per region. Several valid masks may peak at one vertex.
             rows[3 * i + 1].w += (1u32 << r) as f32;
-            probes.push(binding.weights[i].clone());
+            probes.push(binding.weights[i].iter().map(|&w| sample(i, w)).collect());
         }
         let mut m = world.resource_mut::<Metrics>();
+        m.contact_sites = sites.len();
         m.names = bind::NAMES;
         m.mapped = mapped;
         m.table_sha256 = binding.table_sha256;
     }
     let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
     let rows = buffers.add(ShaderBuffer::from(rows));
-    let offsets = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 37]));
+    let offsets = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 46]));
     let regional = Regional {
         rows,
         offsets: offsets.clone(),
@@ -365,6 +449,9 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
         let standard = world
             .get::<MeshMaterial3d<StandardMaterial>>(e)
             .map(|h| h.0.clone());
+        if standard.is_some() {
+            world.entity_mut(owner).remove::<crate::fitting::Fitted>();
+        }
         let source = Source {
             silk: world
                 .get::<MeshMaterial3d<Silk>>(e)
@@ -412,7 +499,13 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
             world.entity_mut(e).insert(MeshMaterial3d(handle));
         }
     }
+    let garment = binding.cloth.then(|| cloth::Cloth::install(world, owner));
     world.entity_mut(owner).insert(Skin {
+        garment,
+        sites,
+        rig,
+        surface: default(),
+        flex: default(),
         parts: installed,
         healthy: false,
         cages: binding.cages,
@@ -430,12 +523,13 @@ fn animate(
     snapshot: Option<Res<Snapshot>>,
     journal: Option<Res<RegionJournal>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
-    mut skins: Query<(&mut Skin, &super::Response)>,
+    mut skins: Query<(Entity, &mut Skin, &super::Response)>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut margins: Query<&mut Padding>,
     globals: Query<&GlobalTransform>,
     mut metrics: Option<ResMut<Metrics>>,
 ) {
-    for (mut skin, response) in &mut skins {
+    for (owner, mut skin, response) in &mut skins {
         let frame = journal.as_ref().map_or(0, |j| j.sim().tick());
         let result = skin.update(
             time.elapsed_secs_f64(),
@@ -448,6 +542,12 @@ fn animate(
         );
         skin.healthy = result.is_some();
         if skin.healthy {
+            if let Some(c) = &skin.garment
+                && let Some(mut mesh) = meshes.get_mut(&c.mesh)
+                && let Ok(root) = globals.get(owner)
+            {
+                c.upload(&mut mesh, root);
+            }
             let reach = skin
                 .cages
                 .iter()
@@ -463,6 +563,10 @@ fn animate(
             }
         } else {
             skin.clock = default();
+            skin.surface = default();
+            if let Some(c) = &mut skin.garment {
+                c.reset();
+            }
             for c in &mut skin.cages {
                 c.reset();
             }
@@ -507,16 +611,45 @@ impl Skin {
             .iter()
             .map(|c| clock::basis(*globals.get(c.entity).ok()?))
             .collect::<Option<Vec<_>>>()?;
+        if let Some(rig) = &self.rig {
+            rig.sample(globals, &mut poses)?;
+            for site in &self.sites {
+                poses.push(site.sample(globals)?);
+            }
+        }
+        // [0..9] regional anchors, [9..21] limbs, [21..30] sampled
+        // skin. Only a cloth capture needs an extra copy of the nine
+        // unmodified anchors at [30..39] during the QA pulse tracks.
+        let real_pose = self.garment.as_ref().map(|_| {
+            std::array::from_fn::<_, 21, _>(|i| clock::Anchor {
+                pose: poses[i],
+                ..default()
+            })
+        });
+        if self.garment.is_some() && metrics.is_some() {
+            poses.extend_from_within(0..9);
+        }
+        // Interpolate secondary contact sites relative to the pelvis. A
+        // half-turn in one render frame would otherwise collapse both
+        // legs onto the pelvis halfway through the frame.
+        if self.rig.is_some() {
+            let hips = poses[2];
+            for p in &mut poses[9..30] {
+                p.translation = hips.rotation.inverse() * (p.translation - hips.translation);
+                p.rotation = (hips.rotation.inverse() * p.rotation).normalize();
+            }
+        }
         let controlled =
             metrics.is_some() && (!(240..1140).contains(&frame) || (780..1020).contains(&frame));
         if controlled {
-            poses.clone_from(self.frozen.get_or_insert_with(|| poses.clone()));
+            let frozen = self.frozen.get_or_insert_with(|| poses[..9].to_vec());
+            poses[..9].copy_from_slice(frozen);
             if frame < 240 {
-                for pose in &mut poses {
+                for pose in &mut poses[..9] {
                     pose.translation.y += pulse(frame);
                 }
             } else if (780..900).contains(&frame) {
-                for pose in &mut poses {
+                for pose in &mut poses[..9] {
                     pose.translation += pose.rotation * Vec3::Z * pulse(frame - 660);
                 }
             }
@@ -533,12 +666,66 @@ impl Skin {
         } else {
             (response.chest_scale(now as f32 * 1.65).z - 1.) * 0.12
         };
-        let batch = self.clock.advance_with(now, packet, poses, |anchors| {
+        let contacts = metrics.is_none() || crate::motion_qa::contacts_enabled();
+        let clip = if metrics.is_some() { frame } else { 0 };
+        self.surface.stats = default();
+        let mut valid = true;
+        let batch = self.clock.advance_with(now, packet, poses, |samples| {
+            let mut world: [clock::Anchor; 39] = std::array::from_fn(|_| default());
+            let anchors = if self.rig.is_some() {
+                let hips = samples.get(32).unwrap_or(&samples[2]).pose;
+                for (i, (dest, source)) in world.iter_mut().zip(samples).enumerate() {
+                    *dest = *source;
+                    if (9..30).contains(&i) {
+                        dest.pose.translation =
+                            hips.translation + hips.rotation * source.pose.translation;
+                        dest.pose.rotation = (hips.rotation * source.pose.rotation).normalize();
+                    }
+                }
+                &world[..samples.len()]
+            } else {
+                samples
+            };
+            if !controlled && self.rig.is_some() {
+                self.flex = corrective::targets(anchors, response.gait.stance());
+            } else {
+                self.flex = default();
+            }
+
             for (i, (c, a)) in self.cages.iter_mut().zip(anchors).enumerate() {
-                c.step(a, if i < 2 { breath } else { 0. });
+                c.solve(a, if i < 2 { breath } else { 0. }, self.flex[i]);
+                valid &= !c.invalid;
+            }
+            if self.rig.is_some() && !controlled {
+                let body = contact::Body::new(anchors);
+                self.surface
+                    .step(&mut self.cages, anchors, &self.sites, body, clip, contacts);
+            } else {
+                self.surface = default();
+            }
+            if let Some(c) = &mut self.garment {
+                // The QA impulse moves cage anchors only. Keep the garment
+                // pinned to the actual pose throughout the calibration clips.
+                if controlled {
+                    let real: [clock::Anchor; 21] = std::array::from_fn(|i| clock::Anchor {
+                        pose: anchors[if i < 9 { 30 + i } else { i }].pose,
+                        ..default()
+                    });
+                    valid &= c.step(&real, contact::Body::new(&real));
+                } else {
+                    valid &= c.step(anchors, contact::Body::new(anchors));
+                }
             }
         })?;
+        if !valid {
+            return None;
+        }
         if batch.reset.is_some() {
+            self.surface = default();
+            self.flex = default();
+            if let (Some(c), Some(a)) = (&mut self.garment, real_pose.as_ref()) {
+                c.reseed(a);
+            }
             for c in &mut self.cages {
                 c.reset();
             }
@@ -547,6 +734,7 @@ impl Skin {
         let data = buffer.cast_slice_mut::<Vec4>()?;
         data[0].x = frame as f32;
         for (i, c) in self.cages.iter().enumerate() {
+            data[37 + i] = self.surface.offsets[i].extend(f32::from(self.surface.active[i]));
             if c.invalid {
                 return None;
             }
@@ -567,8 +755,22 @@ impl Skin {
 }
 
 impl Metrics {
+    pub fn has_cloth(&self) -> bool {
+        self.cloth.is_some()
+    }
     fn record(&mut self, frame: u64, skin: &Skin, reset: Option<&'static str>) {
         let mut cage_mm = Vec::new();
+        let contacts = skin.surface.stats;
+        for (n, count) in self.pair_hits.iter_mut().zip(contacts.hits) {
+            *n += u64::from(count);
+        }
+        self.max_residual_mm = self.max_residual_mm.max(contacts.residual_mm);
+        self.over_limit_frames += u32::from(contacts.over_limit);
+        self.unverified_sweeps += contacts.unverified_sweeps;
+        self.cloth = skin.garment.as_ref().map(|c| c.stats);
+        for (peak, value) in self.flex_mm.iter_mut().zip(skin.flex) {
+            *peak = peak.max(value.length() * 1000.);
+        }
         for (i, c) in skin.cages.iter().enumerate() {
             let forward = skin.clock.anchors[i].pose.rotation * Vec3::Z;
             let corners = std::array::from_fn(|j| 1000. * forward.dot(c.u[4 + j]));
@@ -603,14 +805,22 @@ impl Metrics {
             .iter()
             .map(|row| {
                 let mut delta = bevy::math::DVec3::ZERO;
-                for w in row {
+                for &(w, k) in row {
+                    delta += skin.surface.offsets[w.x as usize].as_dvec3()
+                        * f64::from(w.y)
+                        * f64::from(k);
                     let c = &skin.cages[w.x as usize];
                     let [u, v] = [f64::from(w.z), f64::from(w.w)];
                     for (j, f) in [(1. - u) * (1. - v), u * (1. - v), (1. - u) * v, u * v]
                         .into_iter()
                         .enumerate()
                     {
-                        delta += c.u[4 + j].as_dvec3() * (f * f64::from(w.y));
+                        let blend = if skin.surface.active[w.x as usize] {
+                            1. - k.abs()
+                        } else {
+                            1.
+                        };
+                        delta += c.u[4 + j].as_dvec3() * (f * f64::from(w.y) * f64::from(blend));
                     }
                 }
                 delta.to_array()
@@ -646,6 +856,11 @@ impl Metrics {
                     .map(|a| a.acceleration.to_array())
                     .collect(),
                 cage_mm,
+                contacts,
+                flex_mm: skin.flex.map(|v| v * 1000.),
+                patch_mm: skin.surface.offsets.map(|v| v * 1000.),
+                gpu_gap_mm: None,
+                body_gpu_gap_mm: None,
                 expected,
                 gpu: None,
             },
@@ -658,6 +873,41 @@ impl Metrics {
         }
         if self.traces.len() != 1200 || self.traces.values().any(|t| t.gpu.is_none()) {
             return Ok(false);
+        }
+        if self.contact_sites != 9 {
+            return Err("missing mapped regional probes or limb bindings");
+        }
+        if self.flex_mm.iter().any(|&x| !x.is_finite() || x < 0.01) {
+            return Err("inactive regional corrective");
+        }
+        if self
+            .cloth
+            .is_some_and(|c| c.steps == 0 || c.body_hits == 0 || c.peak_mm.iter().any(|d| *d <= 0.))
+        {
+            return Err("inactive cloth layer or body contact");
+        }
+        if self
+            .traces
+            .values()
+            .filter(|t| t.gpu_gap_mm.is_some())
+            .count()
+            != 120
+        {
+            return Err("missing controlled contact samples");
+        }
+        if crate::motion_qa::contacts_enabled()
+            && self.controlled_gpu_gap_mm.is_none_or(|gap| gap < 0.)
+        {
+            return Err("controlled GPU probe penetration");
+        }
+        if crate::motion_qa::contacts_enabled()
+            && (self.minimum_body_gpu_gap_mm.is_none_or(|gap| gap < 0.)
+                || self.unverified_sweeps > 0)
+        {
+            return Err("body probe penetration or uncertified swept contact");
+        }
+        if self.cloth.is_some_and(|c| c.residual_mm > 3.) {
+            return Err("cloth vertex inside body capsule");
         }
         if self.positive_mm.iter().any(|x| *x > -1.) || self.negative_mm.iter().any(|x| *x < 1.) {
             return Err("regional pulse lag below 1 mm");
@@ -707,6 +957,13 @@ fn readback(event: On<ReadbackComplete>, mut m: ResMut<Metrics>) {
         // Subtract the two actual GPU positions here. Shader optimizers can
         // otherwise simplify (p + delta) - p to the input delta.
         let d = Vec3::new(p[0], p[1], p[2]) - Vec3::new(p[6], p[7], p[8]);
+        if i == 0
+            && let Some((center, n, r)) = m.traces[&frame].contacts.controlled
+        {
+            let gap = ((center - Vec3::new(p[0], p[1], p[2])).dot(n) - r) * 1000.;
+            m.traces.get_mut(&frame).unwrap().gpu_gap_mm = Some(gap);
+            m.controlled_gpu_gap_mm = Some(m.controlled_gpu_gap_mm.map_or(gap, |old| old.min(gap)));
+        }
         let forward = Quat::from_array(m.traces[&frame].rotations[i]) * Vec3::Z;
         let distance = forward.dot(d) * 1000.;
         match frame {
@@ -731,6 +988,13 @@ fn readback(event: On<ReadbackComplete>, mut m: ResMut<Metrics>) {
         gpu.push(p);
     }
     if gpu.len() == 9 {
+        if let Some(body) = m.traces[&frame].contacts.body {
+            let points = std::array::from_fn(|i| Vec3::new(gpu[i][0], gpu[i][1], gpu[i][2]));
+            let gap = body.gap(&points) * 1000.;
+            m.traces.get_mut(&frame).unwrap().body_gpu_gap_mm = Some(gap);
+            m.minimum_body_gpu_gap_mm =
+                Some(m.minimum_body_gpu_gap_mm.map_or(gap, |old| old.min(gap)));
+        }
         m.traces.get_mut(&frame).unwrap().gpu = Some(gpu);
     }
 }
@@ -805,6 +1069,7 @@ mod tests {
 
     fn binding(owner: Entity, part: Entity) -> bind::Binding {
         bind::Binding {
+            cloth: false,
             part,
             cages: (0..9)
                 .map(|_| Cage::new(super::super::region::tests::sample(), owner))
@@ -935,10 +1200,15 @@ mod tests {
         spec["travel_mm"][1] = serde_json::json!(50.);
         table.cages[3].spec = serde_json::from_value(spec).unwrap();
         install_binding(app.world_mut(), owner, table).unwrap();
-        for (scale, reach) in [(1.2, 0.06), (1., 0.05)] {
+        for (scale, reach) in [(1.2, 0.06), (0.8, 0.04), (0.9, 0.045), (1., 0.05)] {
             app.world_mut()
                 .entity_mut(owner)
                 .insert(GlobalTransform::from_scale(Vec3::splat(scale)));
+            for e in [part, hull] {
+                app.world_mut()
+                    .entity_mut(e)
+                    .insert(GlobalTransform::from_scale(Vec3::splat(scale)));
+            }
             app.world_mut()
                 .resource_mut::<Time>()
                 .advance_by(std::time::Duration::from_secs_f64(1. / 60.));
@@ -946,7 +1216,8 @@ mod tests {
             app.update();
             for (e, extra) in [(part, 0.), (hull, 0.022)] {
                 assert!(
-                    (app.world().get::<Aabb>(e).unwrap().half_extents.x - reach - extra).abs()
+                    (app.world().get::<Aabb>(e).unwrap().half_extents.x * scale - reach - extra)
+                        .abs()
                         < 1e-6
                 );
             }
@@ -989,6 +1260,35 @@ mod tests {
             app.world().get::<Transform>(chest).unwrap().scale,
             Vec3::ONE
         );
+    }
+
+    #[test]
+    fn saved_palette_survives_standard_conversion_and_rebinding() {
+        let (mut app, owner, part, _) = scene();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.world_mut()
+            .resource_mut::<Studio>()
+            .profile
+            .palette
+            .skin = [41, 72, 178];
+        app.update();
+        let h = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        app.world_mut()
+            .entity_mut(part)
+            .remove::<MeshMaterial3d<Silk>>()
+            .insert(MeshMaterial3d(h));
+        for _ in 0..2 {
+            install_binding(app.world_mut(), owner, binding(owner, part)).unwrap();
+            app.update();
+            assert_eq!(
+                body(app.world(), part).base.color,
+                Color::srgb_u8(41, 72, 178).to_linear()
+            );
+            detach(app.world_mut(), owner);
+        }
     }
 
     #[test]
