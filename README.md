@@ -67,9 +67,9 @@ cargo run --locked -p elnath_net --bin elnath_cli -- --inspect-playtest plan.jso
 }
 ```
 
-- Supply `seed` (unsigned 64-bit), `max_ticks` (1?3600 at 60 Hz) and `steps` in a JSON object up to 256 KiB. Optional `actors` is 1?4, default 1. Step ticks strictly increase from 1 through the tick budget. Each step supplies one or more `RegionIntent` values in actor slot order. Missing ticks and trailing actors idle. To hold a task, repeat the input on consecutive ticks.
+- Supply `seed` (unsigned 64-bit), `max_ticks` (1 to 3600 at 60 Hz) and `steps` in a JSON object up to 256 KiB. Optional `actors` is 1 to 4, default 1. Step ticks strictly increase from 1 through the tick budget. Each step supplies one or more `RegionIntent` values in actor slot order. Missing ticks and trailing actors idle. To hold a task, repeat the input on consecutive ticks.
 - Each probe list is optional and strictly increasing, with at most 32 probes combined. Tick 0 observes spawn. Later probes follow the committed tick. Hierarchy pages show region metadata, actors, residents, buildings and active commissions in slot order. Logs contain one receipt per explicit accepted input, ordered by tick then actor. Optional filters combine inclusive tick bounds, actor slot and kind (`move`, `greet`, `help`, `gather`, `craft`, `gift`, `use_item`).
-- All pages use the same zero-based `cursor` (default 0) and `limit` (default 100, clamped to 1?100). Repeat the plan with a page's `next_cursor` to continue. Past the end, `items` is empty. A null `next_cursor` ends pagination.
+- All pages use the same zero-based `cursor` (default 0) and `limit` (default 100, clamped to 1 to 100). Repeat the plan with a page's `next_cursor` to continue. Past the end, `items` is empty. A null `next_cursor` ends pagination.
 - Version 1 JSON includes `tick`, `state_hash`, `replay_verified`, `receipt_count`, `by_kind`, `hierarchy` and `logs`. Omit `--out` for stdout. File output requires a new path. Duplicate keys, unknown fields, invalid inputs, replay mismatch or file errors exit nonzero.
 
 ## Generate and preview a region
