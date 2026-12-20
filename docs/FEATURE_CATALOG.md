@@ -127,6 +127,8 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Feature | Entry | Evidence | Status |
 |---|---|---|---|
 | Region bundle as JSON on stdout: `elnath_worldgen SEED [X Z]` | `main` → `generate` | `cli_matches_library_and_tampering_changes_digest` spawns the binary | **Live & Wired** |
+| Offline navigation grid as JSON on stdout with `elnath_worldgen --nav SEED [X Z]` | `main` → `generate` → `NavBake::bake` → `NavBake::verify` | `nav_cli_emits_only_the_verified_artifact` compares the binary's bytes with the library. `deterministic_artifact_rejects_corruption` covers the digest, counts and island labels. | **Live & Wired** for offline export. The original bundle command still emits the same format. |
+| Check routes from the plaza to doors, workbenches and all four borders | `NavBake::reachability_report` and `NavBake::find_path` | `ten_seeds_reach_every_lot_and_match_both_seams` checks 30 regions and 20 shared borders. `standing_clearance_and_thin_off_grid_walls` checks the 450 mm cutoff. | Library and CPU tests only. Runtime path-following and distant-terrain LOD remain open. |
 | Terrain heights and biome weights that match across region borders | `elevation`, `generate` | `independent_regions_share_heights_and_biomes_on_both_axes`, `replay_after_neighbour_generation_keeps_the_same_digest` | **Live & Wired** |
 | Water and scatter zones on the final terrain | `generate` | `water_and_scatter_follow_the_final_terrain` | **Live & Wired** |
 | Graded settlement: lots, roads, plaza, building volumes | `settlement::grade`, `settlement::place` | `lots_are_grounded_populated_and_forbidden_neighbours_are_absent`, unit `rejects_flooded_and_steep_sites_before_grading` | **Live & Wired** |
