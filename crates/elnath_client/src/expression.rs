@@ -66,16 +66,21 @@ impl Performance {
     fn advance(
         &mut self,
         dt_s: f32,
-        audio: Option<viseme::Weights>,
+        audio: Option<viseme::VoiceFrame>,
         weights: &mut ExpressionOverrides,
         custom: bool,
     ) {
-        let target = if self.line.is_empty() {
-            audio.unwrap_or_default()
+        if !self.line.is_empty() {
+            let target = viseme::syllable(&self.line, self.speech_s + dt_s * 0.5);
+            viseme::damp(&mut self.mouth, target, dt_s);
+        } else if let Some(viseme::VoiceFrame::Cued(pose)) = audio {
+            // The sidecar already has a seekable envelope. Damping it again
+            // would make the rendered pose depend on previous frame times.
+            self.mouth = pose;
         } else {
-            viseme::syllable(&self.line, self.speech_s + dt_s * 0.5)
-        };
-        viseme::damp(&mut self.mouth, target, dt_s);
+            let target = audio.map(viseme::VoiceFrame::weights).unwrap_or_default();
+            viseme::damp(&mut self.mouth, target, dt_s);
+        }
         let active = !self.line.is_empty() && self.speech_s < self.duration_s;
         self.speech_s += dt_s;
         let goal = if active { 0.32 } else { 0. };
@@ -137,7 +142,7 @@ fn animate(
         let audio = playing
             .and_then(|(clip, sink)| Some(voices.as_ref()?.get(&clip.0)?.at(sink.position())));
         if let Some(frame) = audio
-            && frame.iter().sum::<f32>() > 0.1
+            && frame.weights().iter().sum::<f32>() > 0.1
         {
             info_once!("PCM playhead produced active VRM vowel weights");
         }
@@ -148,6 +153,31 @@ fn animate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cued_vowels_ignore_frame_history_and_release() {
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        let pose = [0.5, 0., 0.475, 0., 0.];
+        for dt in [0.001, 0.25, 0.] {
+            face.mouth = [0., 1., 0., 0., 0.];
+            face.advance(dt, Some(viseme::VoiceFrame::Cued(pose)), &mut weights, true);
+            assert_eq!(viseme::NAMES.map(|name| weights.0[name]), pose);
+        }
+        face.advance(
+            0.01,
+            Some(viseme::VoiceFrame::Cued([0.; 5])),
+            &mut weights,
+            true,
+        );
+        assert_eq!(viseme::NAMES.map(|name| weights.0[name]), [0.; 5]);
+        face.advance(0.01, None, &mut weights, true);
+        assert!(
+            viseme::NAMES
+                .iter()
+                .all(|name| !weights.0.contains_key(*name))
+        );
+    }
 
     #[test]
     fn a_long_reply_keeps_its_final_vowel_and_then_releases() {
@@ -172,7 +202,12 @@ mod tests {
         let mut weights = ExpressionOverrides::default();
         weights.0.insert("custom".into(), 0.);
         face.blink_s = 0.;
-        face.advance(0.08, Some([1., 0., 0., 0., 0.]), &mut weights, true);
+        face.advance(
+            0.08,
+            Some(viseme::VoiceFrame::Spectrum([1., 0., 0., 0., 0.])),
+            &mut weights,
+            true,
+        );
         assert_eq!(weights.0["blink"], 1.);
         assert!(weights.0["aa"] > 0.8);
         assert_eq!(weights.0["oh"], 0.);

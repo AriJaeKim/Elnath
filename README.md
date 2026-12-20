@@ -80,6 +80,15 @@ Within two metres, press E to greet a resident and E again to help. A resident m
 
 For the traveler, pass `--voice-pcm <file.pcm>` to play one raw mono 16 kHz signed 16-bit little-endian clip (25 ms to 60 seconds, no WAV header). With an audio output device, mouth shapes follow the playback position. Smoke mode mutes playback. No microphone, speech synthesis, upload or voice replication is involved.
 
+For offline lip sync, use an external [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync) executable on PATH, set `RHUBARB_BIN`, or pass `--rhubarb-bin <path>` to the generator. Supply a WAV or Ogg Vorbis recording and a raw PCM copy with the same start and timing. The generator writes only the JSON sidecar. Keep it local because Rhubarb includes the recording path in its metadata.
+
+```sh
+python -I -B tools/generate_lipsync_cues.py ../line.wav --out ../line.json
+cargo run --locked -p elnath_client -- --voice-pcm ../line.pcm --voice-cues ../line.json
+```
+
+Omit `--voice-cues` for live PCM analysis. An explicitly supplied invalid track stops startup. A valid track closes the mouth during gaps and after its final cue.
+
 The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes. With a solo `--avatar` it frames the player on dry plaza paving for the screenshot and checks declared expression weights. With the default solo traveler it also checks all eight expression weights and saves a speaking close-up as `portrait.png` in the same directory.
 
 ### Customize the traveler

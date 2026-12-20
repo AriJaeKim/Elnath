@@ -74,6 +74,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Paint the village, water, leaf cards and traveler. Display nearby profiles and the shared clock on angled HUD plates. Hidden Vulkan capture covers the plaza. Human motion review remains open.
   - [x] Fit the courier rig, shade it with a head-local face sweep, eye reflections, strand highlights and distance-scaled outlines. Render wind grass and HDR bloom in the region. Hidden Vulkan capture checks materials and blade counts. Human review of movement, grass contact and silhouettes in varied weather remains open.
   - [x] Route local PCM and solo resident replies through five VRM vowel weights. Animate blinks and mood on the public traveler. Check the warmer face sweep, hair ring, eyes and tinted outlines in hidden plaza and speaking portrait captures.
+  - [x] Drive traveler vowels from optional `--voice-cues` JSON beside `--voice-pcm`. [DanielSWolf/rhubarb-lip-sync](https://github.com/DanielSWolf/rhubarb-lip-sync) (MIT) runs offline as an external CLI with no runtime dependency. CPU tests cover cue playback and spectrum fallback. The generator has mocked coverage.
+  - [ ] Generate cues with the external binary and compare playback against the same recording without cues. Check pauses and rapid consonants with a listener.
   - [x] Compare all 12 `--qa-suite` stills on the layered traveler. Drive rim color from time and weather, soften the face sweep, separate upper-eye and hair highlights, and taper outlines toward plaza distance. Hold bundled eyes open for this sweep only.
   - [x] Sculpt both public faces, seat the eyes in the sockets and blend cheek normals. Use the bridge and underside to shape the two-channel face shadow. Check exported geometry and the layered traveler under Dawn, Midday and Dusk/Rain.
   - [ ] Review lip timing with varied speakers and inspect blinks, profile outlines and the face sweep in motion. Live microphone input, voiced NPC playback and networked speech remain open.
@@ -194,7 +196,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - `nokeepai/Qwen4-35B-A3B-Unbound-GGUF` (Apache-2.0) — Candidate local model for creative NPC dialogue/RP prototyping.
 - `unslothai/unsloth` (Apache-2.0) — Direct packed-GGUF LoRA training for typed Content IR & lore style.
 - `fishaudio/realtime1-mini-thinker` — Full-duplex interruptible voice NPC candidate *(verify commercial license terms before shipping)*.
-- **Real-time lip syncing (VRM 1.0 visemes `aa`/`ih`/`ou`/`ee`/`oh` + ARKit):** Port MIT `uLipSync` (lightweight MFCC audio-to-viseme) or MIT `Rhubarb Lip Sync` / phoneme-to-viseme into Rust for both live-mic VR players and voiced AI NPCs.
+- **Real-time lip syncing:** Evaluate MIT `uLipSync` for live-mic VR players and voiced NPCs. M1 uses Rhubarb only for offline cues on a prerecorded local clip.
 - `marimo-team/marimo` + `plotly/plotly.py` (Apache-2.0/MIT) — Reactive Python notebooks for MMO economy faucet/sink simulation.
 - `hypercho.com` — Interactive Game Dev Dictionary for visual vocabulary & tuning baselines.
 - **Pre-launch compliance checklist:** Self-hosted fonts, zero unconsented session-replay trackers, COPPA age gate, and DMCA designated agent registration before hosting UGC.
