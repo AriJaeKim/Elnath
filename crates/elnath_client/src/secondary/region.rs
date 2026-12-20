@@ -169,7 +169,7 @@ impl Cage {
         let rest = self.spec.points.map(|p| a.pose.rotation * (p * scale));
         let v0 = cage_volume(&rest, &self.spec).0;
         let weights = [(1. - u) * (1. - v), u * (1. - v), (1. - u) * v, u * v];
-        let mut change = delta.clamp_length_max(0.003);
+        let mut change = delta.clamp_length_max(0.003 * scale);
         for _ in 0..8 {
             let mut x = rest;
             for (i, w) in weights.into_iter().enumerate() {
@@ -422,6 +422,19 @@ pub(crate) mod tests {
                     assert!(p.dot(axis) < -0.001, "{p:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn indentation_cap_scales_with_the_fitted_anchor() {
+        for scale in [0.8, 1., 1.2] {
+            let mut c = Cage::new(sample(), Entity::PLACEHOLDER);
+            let a = Anchor {
+                pose: Transform::from_scale(Vec3::splat(scale)),
+                ..default()
+            };
+            c.indent(&a, Vec3::Z * 0.01, 1., 1.);
+            assert!((c.u[7].z - 0.003 * scale * 0.75).abs() < 1e-7);
         }
     }
 

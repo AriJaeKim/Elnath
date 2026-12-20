@@ -478,6 +478,7 @@ pub(super) struct Binding {
     pub neighbors: Vec<[usize; 2]>,
     pub weights: Vec<Vec<Vec4>>,
     pub table_sha256: String,
+    pub manifest_sha256: String,
 }
 
 fn bounded(file: &Path, cap: u64) -> Option<Vec<u8>> {
@@ -547,9 +548,8 @@ fn decode(mut data: &[u8], positions: &[[f32; 3]]) -> Option<HashMap<[u32; 3], V
 }
 
 pub(super) fn regional(world: &World, owner: Entity, path: &Path) -> Option<Binding> {
-    let m: Manifest =
-        serde_json::from_slice(&bounded(&path.with_extension("secondary.json"), 128 << 10)?)
-            .ok()?;
+    let manifest = bounded(&path.with_extension("secondary.json"), 128 << 10)?;
+    let m: Manifest = serde_json::from_slice(&manifest).ok()?;
     let ([], []) = (m.contact_pairs, m.corrective_deltas);
     if m.version != 1 || !(1..=250_000).contains(&m.vertices) || m.bytes > 32 << 20 {
         return None;
@@ -689,6 +689,7 @@ pub(super) fn regional(world: &World, owner: Entity, path: &Path) -> Option<Bind
         neighbors,
         weights,
         table_sha256: m.table_sha256,
+        manifest_sha256: sha(&manifest),
     })
 }
 

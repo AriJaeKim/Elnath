@@ -18,6 +18,8 @@ def compare(on, off):
     for key in ("build_sha", "build_dirty", "avatar_sha256", "render_hz", "seed", "atlas_digest"):
         require(on[key] == off[key], f"{key} mismatch")
     require(on["regional"]["table_sha256"] == off["regional"]["table_sha256"], "sidecar mismatch")
+    digest = on["regional"].get("manifest_sha256")
+    require(digest and digest == off["regional"].get("manifest_sha256"), "manifest mismatch")
     for i, (a, b) in enumerate(zip(on["samples"], off["samples"], strict=True)):
         require(a["tick"] == b["tick"] == i+121 and a["replay_digest"] == b["replay_digest"],
                 f"replay mismatch at {i}")

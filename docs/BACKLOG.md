@@ -86,6 +86,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Bake the nine regional masks after seam splitting, validate v1 sidecars and test opt-in eight-point cages with calibrated sag, mirrored anchor pulses and GPU skin probes. Keep stock as default.
   - [x] Verify left/right parity for lateral, vertical, forward and breathing targets. Keep regional surfaces connected to Studio and rim lighting, restore the source on reinitialization and check shared probes.
   - [x] Add sampled regional contacts, pose-driven cage targets, opt-in procedural panels and a paired 60 Hz capture comparison.
+  - [x] Check grazing sphere sweeps, opposite mask isolation and mirrored correctives. Apply Studio colors and visibility to procedural panels and verify both sidecar digests in paired captures.
   - [ ] Verify dense surface and garment separation, authored corrective channels and garment remapping. Compare matching poses at 30, 60 and 120 Hz and review silhouettes in motion.
   - [ ] Review residual overlap on interacting colliders, benchmark before changing defaults and keep explicit scarf cloth mapping separate.
   - [x] Blend VRM idle, walk and run from the player's and residents' motion. Bank into turns, tuck airborne and damp landings. Sample slopes under both shoes. Check solo gather, craft, greet and gift poses, replay equality and bundled humanoid bindings in the 12-shot suite.

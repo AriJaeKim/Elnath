@@ -123,6 +123,32 @@ mod tests {
     }
 
     #[test]
+    fn right_pose_mirrors_every_left_corrective() {
+        let mut a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
+        for (i, pitch, yaw, roll) in [
+            (THIGH, -1.2, 0.1, 0.2),
+            (SHIN, 0.6, -0.1, 0.2),
+            (FOOT, 0.9, 0.1, -0.2),
+            (ARM, 0.2, -0.4, -0.3),
+            (ELBOW, 0.3, -1.2, -0.4),
+        ] {
+            a[9 + i].pose.rotation = Quat::from_euler(EulerRot::XYZ, pitch, yaw, roll);
+        }
+        let left = targets(&a, [0.85, 0.25]);
+        for i in 0..SIDE {
+            let q = a[9 + i].pose.rotation;
+            a[9 + SIDE + i].pose.rotation = Quat::from_xyzw(q.x, -q.y, -q.z, q.w);
+            a[9 + i].pose.rotation = Quat::IDENTITY;
+        }
+        let right = targets(&a, [0.25, 0.85]);
+        for i in [0, 2, 4, 6] {
+            assert!(left[i].length() > 0.0001);
+            assert_eq!(right[i + 1], left[i] * Vec3::new(-1., 1., 1.));
+        }
+        assert_eq!(left[8], right[8]);
+    }
+
+    #[test]
     fn unilateral_flex_is_bounded_continuous_and_root_invariant() {
         let mut a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
         let mut prev = 0.;

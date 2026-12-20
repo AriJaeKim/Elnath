@@ -1,3 +1,5 @@
+@if(SKINNED)
+import bevy_pbr::render::skinning::skin_model;
 @if(PREPASS_PIPELINE)
 import bevy_pbr::prepass::io::{Vertex as DepthVertex, VertexOutput, decompress_vertex as decompress_depth};
 @if(!PREPASS_PIPELINE)
@@ -8,7 +10,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, lights, fog},
 };
 import bevy_pbr::render::{
-    skinning::skin_model,
+    mesh_functions::get_world_from_local,
     mesh_bindings::mesh,
     morph::{layer_count, weight_at, morph_position, morph_normal},
     view_transformations::position_world_to_clip,
@@ -152,7 +154,10 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
     }
     // The fixture uses rigid weights and translation-only inverse binds.
     // Face vertices follow the head, irises their individual gaze bones.
+    @if(SKINNED)
     let pose = skin_model(v.joint_indices, v.joint_weights, input.instance_index);
+    @else
+    let pose = get_world_from_local(input.instance_index);
     var rest = v.position;
     if silk.custom == 0u && (silk.kind == LASH || silk.kind == SCLERA || silk.kind == IRIS) {
         // Pose in bind space, before the head and eye rotations diverge.
@@ -166,7 +171,10 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
     }
     // Deform the painted surface and its outline together in Aster bind space.
     // Keep the portrait, hair and gaze untouched. Joint indices follow generate_traveler.py.
+    @if(SKINNED)
     let joint = v.joint_indices.x;
+    @else
+    let joint = 0xffffffffu; // Fitted cloth is already posed by the CPU.
     if joint <= 3u {
         let hip = 1.0 - smoothstep(0.83, 1.0, rest.y);
         let waist = 1.0 - smoothstep(0.0, 0.16, abs(rest.y - 0.99));

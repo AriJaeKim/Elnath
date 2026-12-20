@@ -99,7 +99,7 @@ const LASH: u32 = 6;
 const SCLERA: u32 = 7;
 const LEATHER: u32 = 8;
 const SKIN: u32 = 9;
-const CLOTH: u32 = 10;
+pub(crate) const CLOTH: u32 = 10;
 
 impl From<&Silk> for bool {
     fn from(silk: &Silk) -> bool {
@@ -117,11 +117,14 @@ impl Material for Silk {
     fn specialize(
         _: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
-        _: &MeshVertexBufferLayoutRef,
+        layout: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         if key.bind_group_data {
             descriptor.primitive.cull_mode = Some(Face::Front);
+        } else if !layout.0.contains(Mesh::ATTRIBUTE_JOINT_INDEX) {
+            // The procedural cloth panels are open, two-sided sheets.
+            descriptor.primitive.cull_mode = None;
         }
         Ok(())
     }

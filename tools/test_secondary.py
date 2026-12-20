@@ -73,11 +73,15 @@ class Secondary(unittest.TestCase):
             return dict(failure=None, secondary="xpbd", regional_contacts=enabled, seed=42,
                         build_sha="test", avatar_sha256="fixture", build_dirty=False, render_hz=60,
                         samples=[dict(tick=i, replay_digest=str(i)) for i in range(121, 1321)],
-                        atlas_digest="atlas", skipped_ticks=0, regional=dict(table_sha256="table", traces=traces,
+                        atlas_digest="atlas", skipped_ticks=0, regional=dict(table_sha256="table", manifest_sha256="manifest", traces=traces,
                             minimum_body_gpu_gap_mm=1., unverified_sweeps=0, pair_hits=[1]*6, cloth=None))
 
         on, off = capture(True), capture(False)
         self.assertEqual(compare(on, off)[680]["indent_mm"], 10.)
+        off["regional"]["manifest_sha256"] = "changed-travel"
+        with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+            compare(on, off)
+        off = capture(False)
         off["samples"][50]["replay_digest"] = "different"
         with self.assertRaisesRegex(ValueError, "replay"):
             compare(on, off)

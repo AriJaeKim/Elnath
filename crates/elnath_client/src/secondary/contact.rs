@@ -248,6 +248,41 @@ impl Shape {
         Some(normal * safe)
     }
 
+    // Earliest entry into a linearly translating and resizing sphere.
+    // Solve |p + t v|^2 = (r + t dr)^2 in f64. Rationalizing the entry
+    // root avoids cancellation near the surface and also covers a == 0.
+    fn sphere_push(self, old: Self, from: Vec3, to: Vec3, hit: f32) -> Option<Vec3> {
+        let p = from.as_dvec3() - old.a.as_dvec3();
+        let end = to.as_dvec3() - self.a.as_dvec3();
+        let v = end - p;
+        let r = f64::from(old.radius + hit).min(p.length());
+        let dr = f64::from(self.radius + hit) - r;
+        let a = v.length_squared() - dr * dr;
+        let b = p.dot(v) - r * dr;
+        let c = (p.length_squared() - r * r).max(0.);
+        let disc = b * b - a * c;
+        if disc < 0. {
+            return None;
+        }
+        let denom = disc.sqrt() - b;
+        let t = if denom > 0. {
+            c / denom
+        } else if c == 0. && a < 0. {
+            0.
+        } else {
+            return None;
+        };
+        if !(0. ..=1.).contains(&t) {
+            return None;
+        }
+        let n = (p + t * v)
+            .try_normalize()
+            .or_else(|| end.try_normalize())
+            .unwrap_or(bevy::math::DVec3::X);
+        let depth = f64::from(self.radius + hit) - end.dot(n);
+        (depth > 0.).then(|| (n * depth).as_vec3())
+    }
+
     // Conservative advancement with a relative speed bound over the step.
     // Each segment point's relative displacement is a convex combination
     // of the two endpoint displacements, including during rotation.
@@ -261,7 +296,15 @@ impl Shape {
         if travel < 1e-7 || gap > travel || gap < -MAX_INITIAL_OVERLAP_M {
             return false;
         }
-        if self.capsule && (self.b - self.a).distance_squared(old.b - old.a) > 1e-12 {
+        if self.a == self.b && old.a == old.b {
+            let Some(push) = self.sphere_push(old, from, *to, hit) else {
+                return false;
+            };
+            *prior = push.normalize_or_zero();
+            *to += push;
+            return true;
+        }
+        let fallback = |to: &mut Vec3, prior: &mut Vec3| {
             let mut start = old.relative(from, hit);
             // Treat the admitted residual as touching at t=0. Otherwise the
             // negative clearance keeps the leftmost intervals alive until
@@ -272,7 +315,10 @@ impl Shape {
             };
             *prior = push.normalize();
             *to += push;
-            return true;
+            true
+        };
+        if (self.b - self.a).distance_squared(old.b - old.a) > 1e-12 {
+            return fallback(to, prior);
         }
         let mut t = 0.;
         for _ in 0..16 {
@@ -303,10 +349,11 @@ impl Shape {
             }
             t += distance / travel;
             if t > 1. {
-                break;
+                return false;
             }
         }
-        false
+        // Running out of iterations cannot certify a grazing path.
+        fallback(to, prior)
     }
 }
 
@@ -592,6 +639,34 @@ mod tests {
     }
 
     #[test]
+    fn grazing_sphere_and_capsule_crossing_with_clear_endpoints() {
+        let start = Vec3::new(-0.050, 0.039, 0.);
+        for axis in [Vec3::ZERO, Vec3::Z * 0.1] {
+            let shape = Shape::segment(-axis, axis, 0.040);
+            let mut end = Vec3::new(0.050, 0.039, 0.);
+            assert!(shape.gap(start, 0.001) > 0. && shape.gap(end, 0.001) > 0.);
+            assert!(shape.sweep(shape, start, &mut end, 0.001, &mut Vec3::default()));
+            check_path(shape, shape, start, end, 0.001);
+            assert!(shape.relative(start, 0.001).path_clear(
+                shape.relative(end, 0.001),
+                22,
+                &mut 128
+            ));
+        }
+    }
+
+    #[test]
+    fn sphere_toi_handles_motion_growth_and_separation() {
+        let old = Shape::segment(Vec3::ZERO, Vec3::ZERO, 0.01);
+        let new = Shape::segment(Vec3::X * 0.02, Vec3::X * 0.02, 0.03);
+        let mut p = Vec3::X * 0.04;
+        assert!(new.sweep(old, p, &mut p, 0., &mut Vec3::default()));
+        assert!(p.abs_diff_eq(Vec3::X * 0.05, 1e-6));
+        let mut end = Vec3::X;
+        assert!(!old.sweep(old, Vec3::X * 0.01, &mut end, 0., &mut Vec3::default()));
+    }
+
+    #[test]
     fn swept_tail_and_moving_capsule_cannot_cross_unnoticed() {
         let c = capsule();
         let mut end = Vec3::X;
@@ -841,8 +916,10 @@ impl Surface {
         }
         .map(|(kind, start, radius, half)| {
             let n = a[0].pose.rotation * Vec3::Z;
-            let axis = a[0].pose.rotation * Vec3::Y * half;
-            let depth = 0.03 * crate::motion_qa::hold(frame, start, start + 40) - 0.02;
+            let scale = a[0].pose.scale.y;
+            let radius = radius * scale;
+            let axis = a[0].pose.rotation * Vec3::Y * (half * scale);
+            let depth = (0.03 * crate::motion_qa::hold(frame, start, start + 40) - 0.02) * scale;
             let p = base[0] + n * (radius + CLEARANCE - depth);
             self.stats.controlled = Some((p, n, radius));
             (kind, Shape::segment(p - axis, p + axis, radius))
@@ -980,6 +1057,15 @@ mod surface_tests {
             shapes: [Shape::segment(far, far, 0.01); 10],
         };
         let mut surface = Surface::default();
+        for scale in [0.8, 1.2] {
+            anchors[0].pose.scale = Vec3::splat(scale);
+            let mut trial = Surface::default();
+            trial.step(&mut cages, &anchors, &sites, body, 720, false);
+            let (center, _, radius) = trial.stats.controlled.unwrap();
+            assert!((radius - 0.031 * scale).abs() < 1e-7);
+            assert!((center.z - radius - CLEARANCE + 0.01 * scale).abs() < 1e-7);
+        }
+        anchors[0].pose.scale = Vec3::ONE;
         surface.step(&mut cages, &anchors, &sites, body, 680, false);
         assert!(surface.stats.residual_mm > 9.99 && surface.offsets == [Vec3::ZERO; 9]);
         surface = Surface::default();

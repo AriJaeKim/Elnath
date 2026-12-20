@@ -134,6 +134,7 @@ fn sync(
 #[derive(Resource, Default, serde::Serialize)]
 pub(crate) struct Metrics {
     table_sha256: String,
+    manifest_sha256: String,
     mapped: [usize; 9],
     names: [&'static str; 9],
     peak_volume_error: f32,
@@ -209,7 +210,8 @@ pub(super) fn register(app: &mut App) {
             PostUpdate,
             (attach, sync, animate)
                 .chain()
-                .after(VrmSystemSets::PropagateAfterExpressions),
+                .after(VrmSystemSets::PropagateAfterExpressions)
+                .before(VisibilitySystems::VisibilityPropagate),
         )
         .add_systems(
             PostUpdate,
@@ -348,7 +350,26 @@ fn install(world: &mut World, owner: Entity) -> Option<()> {
     install_binding(world, owner, binding)
 }
 
-fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> Option<()> {
+// Cage pressure also changes the four bilinear corner offsets. Masking
+// only the radial kernel would still transmit that change to the other
+// side. Assign each seam row to one side before building any CPU or GPU
+// weights. Equal opposing weights form a neutral boundary. The central
+// abdomen and overlapping channels on the same side remain independent.
+fn isolate_sides(row: &mut Vec<Vec4>) {
+    let mut peak = [0_f32; 2];
+    for w in row.iter().filter(|w| w.x < 8.) {
+        let side = w.x as usize % 2;
+        peak[side] = peak[side].max(w.y);
+    }
+    if peak[0] > 0. && peak[1] > 0. {
+        row.retain(|w| {
+            let side = w.x as usize % 2;
+            w.x == 8. || peak[side] > peak[1 - side]
+        });
+    }
+}
+
+fn install_binding(world: &mut World, owner: Entity, mut binding: bind::Binding) -> Option<()> {
     let part = binding.part;
     let mut parts = vec![(part, silk_material(world, part)?)];
     if let Some(children) = world.get::<Children>(part) {
@@ -361,7 +382,8 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
     let mut mapped = [0; 9];
     let mut best = [(0., 0); 9];
     let mut rows = vec![Vec4::ZERO; binding.positions.len() * 3];
-    for (i, row) in binding.weights.iter().enumerate() {
+    for (i, row) in binding.weights.iter_mut().enumerate() {
+        isolate_sides(row);
         for w in row {
             let r = w.x as usize;
             mapped[r] += 1;
@@ -382,7 +404,7 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
             }
         }
     }
-    if mapped.contains(&0) {
+    if mapped.contains(&0) || best.iter().any(|&(w, _)| w == 0.) {
         return None;
     }
     let sample = |i: usize, w: Vec4| {
@@ -422,10 +444,7 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
     let mut probes = Vec::new();
     let qa = world.contains_resource::<Metrics>();
     if qa {
-        for (r, (weight, i)) in best.into_iter().enumerate() {
-            if weight == 0. {
-                return None;
-            }
+        for (r, (_, i)) in best.into_iter().enumerate() {
             // Bit set per region. Several valid masks may peak at one vertex.
             rows[3 * i + 1].w += (1u32 << r) as f32;
             probes.push(binding.weights[i].iter().map(|&w| sample(i, w)).collect());
@@ -435,6 +454,7 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
         m.names = bind::NAMES;
         m.mapped = mapped;
         m.table_sha256 = binding.table_sha256;
+        m.manifest_sha256 = binding.manifest_sha256;
     }
     let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
     let rows = buffers.add(ShaderBuffer::from(rows));
@@ -525,6 +545,7 @@ fn animate(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut skins: Query<(Entity, &mut Skin, &super::Response)>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut gates: Query<&mut Visibility>,
     mut margins: Query<&mut Padding>,
     globals: Query<&GlobalTransform>,
     mut metrics: Option<ResMut<Metrics>>,
@@ -540,14 +561,15 @@ fn animate(
             metrics.as_deref_mut(),
             &mut buffers,
         );
-        skin.healthy = result.is_some();
+        let uploaded = skin.garment.as_ref().is_none_or(|c| {
+            let Some(mut gate) = c.entity.and_then(|e| gates.get_mut(e).ok()) else {
+                return false;
+            };
+            let root = result.and_then(|_| globals.get(owner).ok());
+            c.present(&mut meshes, root, &mut gate)
+        });
+        skin.healthy = result.is_some() && uploaded;
         if skin.healthy {
-            if let Some(c) = &skin.garment
-                && let Some(mut mesh) = meshes.get_mut(&c.mesh)
-                && let Ok(root) = globals.get(owner)
-            {
-                c.upload(&mut mesh, root);
-            }
             let reach = skin
                 .cages
                 .iter()
@@ -1077,11 +1099,18 @@ mod tests {
             positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
             neighbors: vec![[1, 2], [2, 0], [0, 1]],
             weights: vec![
-                (0..9).map(|r| Vec4::new(r as f32, 0.1, 0.5, 0.5)).collect(),
-                vec![],
+                (0..9)
+                    .step_by(2)
+                    .map(|r| Vec4::new(r as f32, 0.1, 0.5, 0.5))
+                    .collect(),
+                (1..8)
+                    .step_by(2)
+                    .map(|r| Vec4::new(r as f32, 0.1, 0.5, 0.5))
+                    .collect(),
                 vec![],
             ],
             table_sha256: String::new(),
+            manifest_sha256: String::new(),
         }
     }
 
@@ -1168,6 +1197,52 @@ mod tests {
     }
 
     #[test]
+    fn non_qa_binding_rejects_isolated_vertices_and_coincident_opposite_peaks() {
+        let (mut app, owner, part, _) = scene();
+        let mut table = binding(owner, part);
+        table.neighbors[0] = [0, 0];
+        assert!(install_binding(app.world_mut(), owner, table).is_none());
+        let mut table = binding(owner, part);
+        let right = table.weights[1].remove(0);
+        table.weights[0].push(right);
+        assert!(install_binding(app.world_mut(), owner, table).is_none());
+        assert!(app.world().get::<Skin>(owner).is_none());
+        assert!(app.world().get::<MeshMaterial3d<Silk>>(part).is_some());
+    }
+
+    #[test]
+    fn overlapping_masks_exclude_opposite_pressure_on_cpu_and_gpu() {
+        let (mut app, owner, part, _) = scene();
+        let mut table = binding(owner, part);
+        // Both vertices are well inside the 60 mm pressure support.
+        table.positions[1] = Vec3::X * 0.01;
+        table.weights[0].push(Vec4::new(1., 0.05, 0.5, 0.5));
+        table.weights[1].push(Vec4::new(0., 0.05, 0.5, 0.5));
+        let world = app.world_mut();
+        world.init_resource::<Metrics>();
+        world.init_resource::<Assets<Observed>>();
+        install_binding(world, owner, table).unwrap();
+        let skin = world.get::<Skin>(owner).unwrap();
+        let h = world.get::<MeshMaterial3d<Observed>>(part).unwrap();
+        let mat = world.resource::<Assets<Observed>>().get(&h.0).unwrap();
+        let rows = world
+            .resource::<Assets<ShaderBuffer>>()
+            .get(&mat.base.extension.rows)
+            .unwrap()
+            .cast_slice::<Vec4>()
+            .unwrap();
+        for (side, probes) in skin.probes.iter().take(2).enumerate() {
+            let i = side * 3;
+            let gpu = &rows[rows[i].x as usize..rows[i].y as usize];
+            assert_eq!(gpu.len(), 2 * probes.len());
+            for (entry, &(w, k)) in gpu.as_chunks::<2>().0.iter().zip(probes) {
+                assert_eq!(*entry, [w, Vec4::X * k]);
+                assert!(w.x == 8. || w.x as usize % 2 == side);
+            }
+        }
+    }
+
+    #[test]
     fn shared_peak_sets_every_probe_bit() {
         let (mut app, owner, part, _) = scene();
         let world = app.world_mut();
@@ -1182,7 +1257,8 @@ mod tests {
             .unwrap()
             .cast_slice::<Vec4>()
             .unwrap();
-        assert_eq!(rows[1].w as u32, 0x1ff);
+        assert_eq!(rows[1].w as u32, 0x155);
+        assert_eq!(rows[4].w as u32, 0xaa);
         assert_eq!(world.get::<Skin>(owner).unwrap().probes.len(), 9);
     }
 
@@ -1259,6 +1335,91 @@ mod tests {
         assert_ne!(
             app.world().get::<Transform>(chest).unwrap().scale,
             Vec3::ONE
+        );
+    }
+
+    #[test]
+    fn cloth_panels_follow_studio_rim_reset_and_pose_visibility() {
+        let (mut app, owner, _, _) = scene();
+        let mut garment = cloth::Cloth::install(app.world_mut(), owner);
+        let group = garment.entity.unwrap();
+        let panels = app
+            .world()
+            .get::<Children>(group)
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>();
+        assert_eq!(panels.len(), 4);
+        let mat = |w: &World, e| {
+            let handle = w.get::<MeshMaterial3d<Silk>>(e).unwrap();
+            w.resource::<Assets<Silk>>().get(&handle.0).unwrap().clone()
+        };
+        let default_color = mat(app.world(), panels[0]).color;
+        let profile = &mut app.world_mut().resource_mut::<Studio>().profile;
+        profile.palette.primary = [32, 44, 55];
+        profile.palette.secondary = [91, 82, 73];
+        profile.layers.scarf = false;
+        app.insert_resource(crate::scenery::RimLight {
+            key: Vec3::X,
+            fill: Vec3::Z,
+        });
+        app.update();
+        for (i, &e) in panels.iter().enumerate() {
+            let material = mat(app.world(), e);
+            let expected = if i == 0 || i == 3 {
+                Color::srgb_u8(32, 44, 55)
+            } else {
+                Color::srgb_u8(91, 82, 73)
+            };
+            assert_eq!(material.color, expected.to_linear());
+            assert_eq!((material.rim_key, material.rim_fill), (Vec3::X, Vec3::Z));
+            assert_eq!(
+                app.world().get::<Visibility>(e) == Some(&Visibility::Hidden),
+                i == 1
+            );
+        }
+        let present = |world: &mut World, cloth: &cloth::Cloth, pose: Option<&GlobalTransform>| {
+            world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+                let mut gate = world.get_mut::<Visibility>(group).unwrap();
+                cloth.present(&mut meshes, pose, &mut gate)
+            })
+        };
+        let anchors = [clock::Anchor::default(); 21];
+        let visible = |app: &App| *app.world().get::<Visibility>(group).unwrap();
+        assert_eq!(visible(&app), Visibility::Hidden);
+        garment.reseed(&anchors);
+        assert!(present(
+            app.world_mut(),
+            &garment,
+            Some(&GlobalTransform::IDENTITY)
+        ));
+        assert_eq!(visible(&app), Visibility::Inherited);
+        assert!(!present(app.world_mut(), &garment, None));
+        assert_eq!(visible(&app), Visibility::Hidden);
+        garment.reset();
+        assert!(!present(
+            app.world_mut(),
+            &garment,
+            Some(&GlobalTransform::IDENTITY)
+        ));
+        assert_eq!(visible(&app), Visibility::Hidden);
+        garment.reseed(&anchors);
+        assert!(present(
+            app.world_mut(),
+            &garment,
+            Some(&GlobalTransform::IDENTITY)
+        ));
+        assert_eq!(visible(&app), Visibility::Inherited);
+        assert_eq!(
+            app.world().get::<Visibility>(panels[1]),
+            Some(&Visibility::Hidden)
+        );
+        app.world_mut().resource_mut::<Studio>().profile = default();
+        app.update();
+        assert_eq!(mat(app.world(), panels[0]).color, default_color);
+        assert_eq!(
+            app.world().get::<Visibility>(panels[1]),
+            Some(&Visibility::Inherited)
         );
     }
 

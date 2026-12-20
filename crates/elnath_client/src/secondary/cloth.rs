@@ -1,4 +1,4 @@
-//! Humanoit cloth-sheet.js (MIT, see NOTICE). World-space Verlet particles,
+//! Humanoit cloth-sheet.js (MIT, see NOTICE). Pelvis-carried Verlet particles,
 //! pinned roots, warp / weft / cross bias and two-edge bend links. The solver
 //! uses XPBD multipliers at 120 Hz and welds sewn panel boundaries by index.
 use super::{
@@ -6,8 +6,15 @@ use super::{
     contact::Body,
     corrective::{ELBOW, HAND},
 };
+use crate::{
+    customizer::Studio,
+    fitting,
+    scenery::RimLight,
+    silk::{CLOTH, Silk},
+};
 use bevy::{
     asset::RenderAssetUsages,
+    gltf::GltfMaterialName,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
@@ -58,41 +65,75 @@ pub(super) struct Cloth {
     faces: Vec<[usize; 3]>,
     old: Option<Body>,
     pub stats: Stats,
-    pub mesh: Handle<Mesh>,
+    panels: Vec<(Handle<Mesh>, std::ops::Range<usize>)>,
     pub entity: Option<Entity>,
 }
 
 impl Cloth {
     pub fn install(world: &mut World, owner: Entity) -> Self {
         let mut c = Self::pattern();
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        );
-        mesh.insert_indices(Indices::U32(
-            c.faces.iter().flatten().map(|&i| i as u32).collect(),
-        ));
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.; 3]; c.nodes.len()]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; c.nodes.len()]);
-        c.mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
-        let mat = world
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial {
-                base_color: Color::srgb(0.15, 0.27, 0.45),
-                cull_mode: None,
-                double_sided: true,
+        // The solver owns the gate. Studio owns the individual layers below
+        // it, so recovering from a bad pose never undoes a wardrobe edit.
+        let group = world
+            .spawn((ChildOf(owner), Transform::default(), Visibility::Hidden))
+            .id();
+        c.entity = Some(group);
+        let profile = world.resource::<Studio>().profile.clone();
+        let rim = world.resource::<RimLight>();
+        let (rim_fill, rim_key) = (rim.fill, rim.key);
+        for (layer, group_name, paint, visible) in [
+            (Layer::Skirt, "outerwear", "primary", profile.layers.jacket),
+            (Layer::Scarf, "scarf", "secondary", profile.layers.scarf),
+            (Layer::Sleeve, "jacket", "secondary", profile.layers.jacket),
+            (Layer::Jacket, "jacket", "primary", profile.layers.jacket),
+        ] {
+            // Each layer is contiguous in the pattern and has no triangles
+            // crossing into another layer. Keep the physics topology shared.
+            let start = c.nodes.iter().position(|n| n.layer == layer).unwrap();
+            let count = c.nodes[start..]
+                .iter()
+                .take_while(|n| n.layer == layer)
+                .count();
+            let range = start..start + count;
+            let mut mesh = Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            );
+            mesh.insert_indices(Indices::U32(
+                c.faces
+                    .iter()
+                    .filter(|ids| range.contains(&ids[0]))
+                    .flatten()
+                    .map(|&i| (i - start) as u32)
+                    .collect(),
+            ));
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.; 3]; count]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; count]);
+            let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+            let (color, shade, highlight) = fitting::colors(paint, profile.palette).unwrap();
+            let mat = world.resource_mut::<Assets<Silk>>().add(Silk {
+                color,
+                shade,
+                highlight,
+                rim_fill,
+                rim_key,
+                kind: CLOTH,
                 ..default()
             });
-        c.entity = Some(
-            world
-                .spawn((
-                    ChildOf(owner),
-                    Mesh3d(c.mesh.clone()),
-                    MeshMaterial3d(mat),
-                    bevy::camera::visibility::NoFrustumCulling,
-                ))
-                .id(),
-        );
+            world.spawn((
+                ChildOf(group),
+                Mesh3d(handle.clone()),
+                MeshMaterial3d(mat),
+                GltfMaterialName(format!("{group_name}.{paint}")),
+                if visible {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                },
+                bevy::camera::visibility::NoFrustumCulling,
+            ));
+            c.panels.push((handle, range));
+        }
         c
     }
 
@@ -424,15 +465,34 @@ impl Cloth {
         self.stats.self_hits += 1;
     }
 
-    pub fn upload(&self, mesh: &mut Mesh, root: &GlobalTransform) {
-        let inv = root.affine().inverse();
-        let positions = self
-            .nodes
-            .iter()
-            .map(|n| inv.transform_point3(n.p).to_array())
-            .collect::<Vec<_>>();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-        mesh.compute_normals();
+    pub fn present(
+        &self,
+        meshes: &mut Assets<Mesh>,
+        root: Option<&GlobalTransform>,
+        visibility: &mut Visibility,
+    ) -> bool {
+        let Some(inv) = root
+            .filter(|_| self.old.is_some())
+            .map(|t| t.affine().inverse())
+            .filter(|m| m.is_finite())
+        else {
+            *visibility = Visibility::Hidden;
+            return false;
+        };
+        for (handle, range) in &self.panels {
+            let Some(mut mesh) = meshes.get_mut(handle) else {
+                *visibility = Visibility::Hidden;
+                return false;
+            };
+            let positions = self.nodes[range.clone()]
+                .iter()
+                .map(|n| inv.transform_point3(n.p).to_array())
+                .collect::<Vec<_>>();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+            mesh.compute_normals();
+        }
+        *visibility = Visibility::Inherited;
+        true
     }
 }
 
