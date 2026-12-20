@@ -11,12 +11,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "assets/PROVENANCE.json"
-MEDIA = {".vrm", ".vrma", ".glb", ".gltf", ".png", ".wav", ".ogg", ".mp3",
-         ".ttf", ".otf", ".blend", ".fbx"}
+MEDIA = {".vrm", ".vrma", ".glb", ".gltf", ".png", ".jpg", ".jpeg", ".webp",
+         ".ktx2", ".exr", ".hdr", ".dds", ".tga", ".gif", ".svg", ".wav",
+         ".ogg", ".mp3", ".flac", ".ttf", ".otf", ".woff2", ".blend", ".fbx",
+         ".bin", ".mp4"}
 ASSET_LICENSES = {"MIT", "Apache-2.0", "CC0-1.0"}
 DIRECT_LICENSES = {
     "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception",
-    "BSD-2-Clause", "BSD-3-Clause", "Zlib",
+    "BSD-2-Clause", "BSD-3-Clause", "Zlib", "PostgreSQL",
 }
 TRANSITIVE_LICENSES = DIRECT_LICENSES | {"BSL-1.0", "ISC", "MIT-0", "Unicode-3.0"}
 
@@ -116,8 +118,10 @@ def audit_crates(metadata, errors):
     if not isinstance(packages, list) or not packages:
         raise ValueError("expected a nonempty Cargo packages array")
     members, direct, nodes = set(), set(), {}
+    graph_checked = False
     # Small offline test fixtures can supply packages alone.
     if "resolve" in metadata or "workspace_members" in metadata:
+        graph_checked = True
         members = set(metadata["workspace_members"])
         graph = metadata["resolve"]["nodes"]
         nodes = {node["id"]: node for node in graph}
@@ -152,7 +156,7 @@ def audit_crates(metadata, errors):
                 inactive.append(label)
             else:
                 errors.append(f"{label}: unapproved license {expression!r}")
-    return len(packages), sorted(expressions), inactive
+    return len(packages), sorted(expressions), inactive, graph_checked
 
 
 def audit_assets(root, errors):
@@ -160,6 +164,13 @@ def audit_assets(root, errors):
     tracked.discard("")
     if MANIFEST not in tracked:
         raise ValueError("manifest must be tracked by Git")
+    untracked = set(
+        run(root, "git", "ls-files", "--others", "--exclude-standard", "-z", "--", "assets")
+        .split("\0")
+    )
+    untracked.discard("")
+    for name in sorted(untracked):
+        errors.append(f"{name}: untracked asset under assets/")
     assets = {name for name in tracked if name.startswith("assets/")
               or Path(name).suffix.lower() in MEDIA} - {MANIFEST}
     path = root / MANIFEST
@@ -189,15 +200,17 @@ def audit_assets(root, errors):
         if record["license"] not in ASSET_LICENSES:
             errors.append(f"{name}: unapproved asset license {record['license']!r}")
         generator = record.get("generator")
-        if generator and (generator not in tracked or not (root / generator).is_file()
-                          or (root / generator).is_symlink()):
-            errors.append(f"{name}: missing tracked generator {generator!r}")
+        if generator:
+            gen_path = root / generator
+            if (generator not in tracked or gen_path.is_symlink()
+                    or not gen_path.is_file() or not gen_path.resolve().is_relative_to(root)):
+                errors.append(f"{name}: missing tracked generator {generator!r}")
         path = root / name
         if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
             errors.append(f"{name}: missing or non-regular file")
             continue
         data = path.read_bytes()
-        if path.suffix in {".md", ".ftl"}:
+        if path.suffix.lower() in {".md", ".ftl"}:
             data = data.replace(b"\r\n", b"\n")
         digest = hashlib.sha256(data).hexdigest()
         if record["sha256"] != digest:
@@ -211,12 +224,12 @@ def main():
     args = parser.parse_args()
     errors = []
     crates = assets = None
-    expressions, inactive = [], []
+    expressions, inactive, graph_checked = [], [], False
     try:
         raw = (args.metadata_json.read_text(encoding="utf-8") if args.metadata_json else
                run(ROOT, "cargo", "metadata", "--locked", "--format-version", "1", "--offline"))
         metadata = json.loads(raw, object_pairs_hook=unique_object)
-        crates, expressions, inactive = audit_crates(metadata, errors)
+        crates, expressions, inactive, graph_checked = audit_crates(metadata, errors)
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
         errors.append(f"Cargo metadata: {exc}")
     try:
@@ -226,6 +239,7 @@ def main():
     print(json.dumps({
         "status": "fail" if errors else "pass",
         "audited_crates": crates, "audited_assets": assets,
+        "graph_checked": graph_checked,
         "unique_spdx_expressions": len(expressions) if crates is not None else None,
         "expressions": expressions, "inactive_optional": inactive, "errors": errors,
     }, sort_keys=True))

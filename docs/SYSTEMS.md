@@ -319,11 +319,11 @@ The Argus visual pass reuses Bevy screenshot readback, `image` and the workspace
 
 `tools/audit_provenance.py` uses the Python standard library, Git's tracked file list and `cargo metadata --locked --format-version 1 --offline`. It checks all workspace and third-party packages, including desktop dependencies, without compiling. A saved metadata fixture may supply just `packages`. Real metadata supplies the workspace members and resolved dependency edges for the direct dependency rule.
 
-- `DIRECT_LICENSES` covers the workspace and dependencies of any workspace member. It permits MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause and Zlib. PostgreSQL is absent from this graph.
+- `DIRECT_LICENSES` covers the workspace and dependencies of any workspace member. It permits MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, Zlib and PostgreSQL (PostgreSQL is currently absent from this graph).
 - `TRANSITIVE_LICENSES` adds Unicode-3.0, ISC, MIT-0 and BSL-1.0 (Boost) per [SPEC.md](../SPEC.md). Each AND term must pass. One approved OR branch suffices. Cargo's legacy slash means OR. WITH is checked as a pair. Missing declarations and unreviewed `license_file` entries fail. No current package uses a license file.
 - The 862 packages have 38 distinct declarations. Unicode-3.0 covers the ICU, Yoke and ZeroVec families and related helpers (22 standalone declarations), plus `unicode-ident` in an AND expression. ISC covers `inotify`, `inotify-sys`, `libloading`, `rustls-webpki` and `untrusted`, and is required by `ring`, `aws-lc-rs` and `aws-lc-sys`. The three `encase` packages use MIT-0. `clipboard-win`, `error-code` and `xxhash-rust` use Boost. The LLVM exception appears as a choice in `blake3`, `linux-raw-sys`, `rustix`, `wasi`, `wasip2` and `wit-bindgen`. Select Apache-2.0 for `self_cell` and MIT for both `r-efi` versions.
 - MPL-2.0 stays excluded. Cargo metadata includes the optional chain from `lightyear 0.31.0` through `lightyear_inputs_leafwing 0.31.0` and `leafwing-input-manager 0.22.0` to `dyn-eq 0.1.4`. The audit reports the last package as inactive only for this exact crates.io chain with no other parents and Lightyear's `leafwing` feature off. See the [Lightyear trial](#lightyear-trial-result). A changed chain needs review.
-- `ASSET_LICENSES` permits only MIT, Apache-2.0 and CC0-1.0. The path keys in [the manifest](../assets/PROVENANCE.json) must match every tracked file under `assets/` except the manifest, plus VRM, VRMA, GLB, glTF, PNG, WAV, OGG, MP3, TTF, OTF, Blend and FBX files elsewhere. Hashes cover working files, normalizing CRLF to LF for Markdown and Fluent. Duplicate keys, unknown fields, missing sources and hash drift fail. Private untracked overrides stay outside the audit.
+- `ASSET_LICENSES` permits only MIT, Apache-2.0 and CC0-1.0. The path keys in [the manifest](../assets/PROVENANCE.json) must match every tracked file under `assets/` except the manifest, plus tracked media/font/mesh files elsewhere. Non-ignored untracked files under `assets/` fail the audit; gitignored private overrides stay outside the audit. Hashes cover working files, normalizing CRLF to LF for Markdown and Fluent (case-insensitive suffix). Duplicate keys, unknown fields, missing/uncontained generators and hash drift fail.
 
 ## Gates
 
@@ -331,8 +331,8 @@ The Argus visual pass reuses Bevy screenshot readback, `image` and the workspace
 
 | Job | Commands |
 |---|---|
-| `rust` | `cargo fetch --locked`, `python -I -B tools/audit_provenance.py`, `cargo fmt --all -- --check`, `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings`, `cargo test --locked` on the same four crates |
-| `python` | `python -I -B -m unittest discover -s tools -p test_provenance_audit.py` |
+| `rust` | `cargo fetch --locked`, `python3 -I -B tools/audit_provenance.py`, `cargo fmt --all -- --check`, `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings`, `cargo test --locked` on the same four crates |
+| `python` | `python3 -I -B -m unittest discover -s tools -p test_provenance_audit.py` |
 | `architecture-map` | `python3 -I -B tools/generate_architecture_map.py --check` and isolated `unittest` discovery for each `tools/test_*.py` except `test_textures.py`, which requires Pillow |
 | `osv` | `google/osv-scanner-action` v2.8.0 on `Cargo.lock` with `--config=.osv-scanner.toml` |
 

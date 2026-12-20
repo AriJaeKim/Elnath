@@ -50,15 +50,22 @@ class LicenseTests(unittest.TestCase):
 
     def test_direct_and_transitive(self):
         metadata = {
-            "packages": [{"id": name, "name": name, "license": license_id}
-                         for name, license_id in [("game", "MIT"), ("dep", "MIT"), ("sub", "ISC")]],
+            "packages": [{"id": name, "name": name, "license": license_id, "license_file": None}
+                         for name, license_id in [
+                             ("game", "MIT"),
+                             ("dep", "PostgreSQL"),
+                             ("sub", "ISC"),
+                             ("pgsub", "PostgreSQL"),
+                         ]],
             "workspace_members": ["game"],
             "resolve": {"nodes": [{"id": "game", "dependencies": ["dep"]},
-                                  {"id": "dep", "dependencies": ["sub"]},
-                                  {"id": "sub", "dependencies": []}]},
+                                  {"id": "dep", "dependencies": ["sub", "pgsub"]},
+                                  {"id": "sub", "dependencies": []},
+                                  {"id": "pgsub", "dependencies": []}]},
         }
         errors = []
-        audit.audit_crates(metadata, errors)
+        _, _, _, graph_checked = audit.audit_crates(metadata, errors)
+        self.assertTrue(graph_checked)
         self.assertEqual(errors, [])
         metadata["resolve"]["nodes"][0]["dependencies"].append("sub")
         audit.audit_crates(metadata, errors)
@@ -164,6 +171,26 @@ class AssetTests(unittest.TestCase):
         self.assertIn("art.PNG", self.check_records({self.name: self.record}))
         self.assertEqual(self.check_records({self.name: self.record, "art.PNG": self.record}), "")
 
+    def test_untracked_and_ignored_assets(self):
+        (self.root / ".gitignore").write_text("assets/private.png\n", encoding="utf-8")
+        (self.root / "assets" / "private.png").write_bytes(b"private")
+        self.assertEqual(self.check_records({self.name: self.record}), "")
+        (self.root / "assets" / "stray.png").write_bytes(b"stray")
+        self.assertIn("untracked asset", self.check_records({self.name: self.record}))
+
+    def test_untracked_generator_on_disk_rejected(self):
+        gen = self.root / "tools" / "gen.py"
+        gen.parent.mkdir(exist_ok=True)
+        gen.write_text("# untracked\n", encoding="utf-8")
+        self.assertIn("generator", self.check_records({self.name: self.record | {"generator": "tools/gen.py"}}))
+
+    def test_crlf_normalization_case_insensitive_suffix(self):
+        name = "assets/NOTES.MD"
+        (self.root / name).write_bytes(b"line1\r\nline2\r\n")
+        audit.run(self.root, "git", "add", name)
+        rec = dict(self.record, sha256=hashlib.sha256(b"line1\nline2\n").hexdigest())
+        self.assertEqual(self.check_records({self.name: self.record, name: rec}), "")
+
 
 class RepositoryTests(unittest.TestCase):
     def test_bundled_generators(self):
@@ -208,6 +235,7 @@ class RepositoryTests(unittest.TestCase):
         report = self.run_cli(json.dumps({"packages": packages}), 0)
         self.assertEqual(report["audited_crates"], 3)
         self.assertEqual(report["unique_spdx_expressions"], 2)
+        self.assertFalse(report["graph_checked"])
 
     def test_cli_license_failure(self):
         report = self.run_cli('{"packages":[{"name":"bad","license":"MIT AND GPL-3.0"}]}', 1)

@@ -37,7 +37,7 @@ jobs:
       - name: Populate the offline Cargo cache
         run: cargo fetch --locked
       - name: Audit crate licenses and asset provenance
-        run: python -I -B tools/audit_provenance.py
+        run: python3 -I -B tools/audit_provenance.py
       - name: cargo fmt
         run: cargo fmt --all -- --check
       # Building elnath_client needs GPU, windowing and audio system libraries.
@@ -55,7 +55,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Test license and asset checks
-        run: python -I -B -m unittest discover -s tools -p test_provenance_audit.py
+        run: python3 -I -B -m unittest discover -s tools -p test_provenance_audit.py
 
   architecture-map:
     name: architecture map is current
