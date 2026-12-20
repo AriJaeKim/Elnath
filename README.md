@@ -174,7 +174,11 @@ cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000 --token <hex>
 
 During rotation, serve with `--seat-key-file ../new.key --previous-seat-key-file ../seat.key` to accept tokens from both keys. Issue replacements with the new key. Omit the previous file on the next start to retire it. To reject tokens for one client issued before a cutoff, add `--revoke-client 1001:<unix-seconds>`. This cutoff rejects tokens with `issued_at < cutoff`.
 
-Issue the replacement first and set the cutoff to its `issued_at` in Unix seconds. A token issued in the same second remains eligible. The server accepts an issuer clock up to 60 seconds ahead (`ISSUE_SKEW_SECS`). To exclude every token already within that window, use the server's current Unix time plus 61 seconds as the cutoff and issue the replacement at or after that cutoff. Earlier replacements will also be refused.
+`--issue` writes only the hex token to stdout. It prints `issued_at=<seconds> expires_at=<seconds>` to stderr in Unix seconds. Issue the replacement first and use its `issued_at` as the client cutoff. A token issued in the same second remains eligible.
+
+The server accepts an issuer clock up to 60 seconds ahead (`ISSUE_SKEW_SECS`). To exclude every token already within that window, use the server's current Unix time plus 61 seconds as the cutoff and issue the replacement at or after that cutoff. Earlier replacements will also be refused.
+
+On reconnect, an open token requests the seat the client held in this server process. If the server API has set a cutoff for that seat and the token predates it, the server refuses the token even when another seat is free.
 
 These settings apply to new connections and must be supplied again after restart. Tokens are bearer credentials and the netcode key is still public. Keep the server on loopback.
 

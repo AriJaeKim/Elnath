@@ -201,6 +201,13 @@ fn stop_on_fault(zone: Res<ZoneServer>, mut exit: MessageWriter<AppExit>) {
     }
 }
 
+fn issue_metadata(token: &SeatToken) -> String {
+    format!(
+        "issued_at={} expires_at={}",
+        token.issued_at, token.expires_at
+    )
+}
+
 fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     let options = parse(std::env::args().skip(1)).ok_or(USAGE)?;
     let seats = read_seat_key(options.seat_key.as_deref())?;
@@ -213,6 +220,7 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     {
         let token = SeatToken::issue(&seats, seat, client_id, unix_now(), ttl_secs)?;
         println!("{}", token.to_hex());
+        eprintln!("{}", issue_metadata(&token));
         return Ok(AppExit::Success);
     }
     let atlas = elnath_net::load_atlas(
@@ -275,6 +283,15 @@ mod tests {
         ] {
             assert!(options(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn issue_metadata_reports_only_unix_timestamps() {
+        let token = SeatToken::issue(&LOOPBACK_SEAT_KEY, Some(0), 42, 1_800_000_000, 60).unwrap();
+        assert_eq!(
+            issue_metadata(&token),
+            "issued_at=1800000000 expires_at=1800000060"
+        );
     }
 
     #[test]
