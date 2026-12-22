@@ -8,7 +8,7 @@ const SEEDS: [u64; 8] = [0, 1, 7, 42, 99, 1337, 9999, u64::MAX / 3];
 const HOME: RegionCoord = [0, 0];
 const WEST: RegionCoord = [-1, 0];
 const FRESH_LIMIT_BYTES: usize = 384;
-const EXPLORED_LIMIT_BYTES: usize = 48 * 1024;
+const EXPLORED_LIMIT_BYTES: usize = 64 * 1024;
 const STEP: i16 = MM_PER_TICK as i16;
 const CELL_MM: i32 = 500;
 const CAPSULE_MM: i32 = 310; // radius plus controller skin
@@ -155,6 +155,7 @@ fn hold(world: &mut Atlas, task: Task) {
     let intent = match task {
         Task::Gather => Gather,
         Task::Craft(kind) => Craft(kind),
+        Task::Barter { payment, wanted } => elnath_sim::RegionIntent::Barter { payment, wanted },
     };
     for _ in 0..world.region(HOME).unwrap().task_ticks(0, task).unwrap() {
         world.step(&[intent]).unwrap();
@@ -303,9 +304,16 @@ fn measure(world: &Atlas, count: usize, limit_bytes: usize) -> Vec<u8> {
     if count > 0 {
         for pair in regions {
             let delta = pair[1].as_object().unwrap();
-            assert_eq!(delta.len(), 4);
+            assert!((4..=5).contains(&delta.len()));
             for key in ["region_hash", "tick", "residents", "events"] {
                 assert!(delta.contains_key(key), "missing {key}");
+            }
+            for key in delta.keys() {
+                assert!(
+                    ["region_hash", "tick", "residents", "events", "market"]
+                        .contains(&key.as_str()),
+                    "unexpected {key}"
+                );
             }
         }
         let coords: Vec<RegionCoord> = regions

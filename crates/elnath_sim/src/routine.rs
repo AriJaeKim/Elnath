@@ -3,7 +3,7 @@ use crate::social::{
     REPUTATION_PER_FAVOUR, TRUST_SECONDS,
 };
 use crate::{
-    ACTIVITY_SECONDS, Background, GOALS, Goal, Item, ItemKind, LocalEvent, Maker, Memory,
+    ACTIVITY_SECONDS, Background, Commission, GOALS, Goal, Item, ItemKind, LocalEvent, Memory,
     Motivation, Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather, WorldClock,
 };
 use crate::{NpcDecisionRecord, NpcDecisionSource};
@@ -67,25 +67,6 @@ pub struct Bond {
     pub boundaries: Boundaries,
 }
 
-/// One shared order per resident per world day, independent of memory eviction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Commission {
-    pub kind: ItemKind,
-    pub minimum_quality: u8,
-}
-
-impl Commission {
-    fn actor_quality(item: Item) -> Option<u8> {
-        item.provenance
-            .filter(|stamp| matches!(stamp.maker_id, Maker::Actor(_)))
-            .map(|stamp| stamp.quality)
-    }
-
-    pub fn accepts(self, item: Item) -> bool {
-        self.kind == item.kind
-            && Self::actor_quality(item).is_some_and(|quality| quality >= self.minimum_quality)
-    }
-}
 /// Players are actor slots and neighbours are resident slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {

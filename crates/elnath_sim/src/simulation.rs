@@ -586,7 +586,13 @@ impl Simulation {
 
     fn reach(&self, actor: &Body, id: NpcId) -> Result<(), &'static str> {
         let slot = *self.slots.get(&id).ok_or("Unknown resident")?;
-        Self::check_distance(actor, self.state.residents[slot].position())
+        let target = self.state.residents[slot].position();
+        Self::check_distance(actor, target)?;
+        // Greeting, helping and giving need a clear view, not only distance.
+        if !self.terrain.sight_line_clear(actor.position, target) {
+            return Err("Out of sight");
+        }
+        Ok(())
     }
 
     fn check_distance(actor: &Body, target: PositionMm) -> Result<(), &'static str> {
@@ -599,13 +605,6 @@ impl Simulation {
             .sum::<i64>();
         if distance_sq > INTERACTION_REACH_MM.pow(2) {
             return Err("Outside interaction range");
-        }
-        // Greeting, helping and giving need a clear view, not only distance.
-        if !self
-            .terrain
-            .sight_line_clear(actor.position, PositionMm(target))
-        {
-            return Err("Out of sight");
         }
         Ok(())
     }
