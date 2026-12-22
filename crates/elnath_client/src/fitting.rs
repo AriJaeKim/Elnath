@@ -39,7 +39,7 @@ fn multiply(a: LinearRgba, b: LinearRgba) -> LinearRgba {
     LinearRgba::rgb(a.red * b.red, a.green * b.green, a.blue * b.blue)
 }
 
-fn colors(name: &str, p: AnimePalette) -> Option<(LinearRgba, LinearRgba, LinearRgba)> {
+pub(crate) fn colors(name: &str, p: AnimePalette) -> Option<(LinearRgba, LinearRgba, LinearRgba)> {
     let (base, shade, accent) = match name {
         "face" | "skin" => (p.skin, p.skin_shadow, p.skin),
         "hair" => (p.hair, p.hair_shadow, p.hair_highlight),

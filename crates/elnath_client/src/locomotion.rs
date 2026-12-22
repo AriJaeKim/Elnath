@@ -134,6 +134,10 @@ impl Gait {
         )
     }
 
+    pub(crate) fn stance(&self) -> [f32; 2] {
+        [0, 1].map(|i| (1. - self.foot_path(i).1) * (1. - self.air))
+    }
+
     fn foot_path(&self, side: usize) -> (f32, f32) {
         let (walking, _) = self.weights();
         let (phase, contact) = self.contact_phase();
@@ -436,12 +440,28 @@ impl Step {
 fn pose(
     valley: Option<Res<Valley>>,
     paving: Option<Res<crate::scenery::Paving>>,
-    rigs: Query<(Entity, &ChildOf, &Response, &Skeleton)>,
+    qa: Option<Res<crate::secondary::render::Metrics>>,
+    journal: Option<Res<crate::RegionJournal>>,
+    rigs: Query<(
+        Entity,
+        &ChildOf,
+        &Response,
+        &Skeleton,
+        Has<crate::avatar::PlayerRig>,
+    )>,
     mut bones: Query<&mut Transform>,
     mut saved: ResMut<ClipPose>,
 ) {
     let Some(valley) = valley else { return };
-    for (entity, parent, response, rig) in &rigs {
+    for (entity, parent, response, rig, player) in &rigs {
+        let clip = if player && qa.is_some() {
+            journal.as_ref().map_or(0, |j| j.sim().tick())
+        } else {
+            0
+        };
+        let squat = crate::motion_qa::hold(clip, 1020, 1080);
+        let high = crate::motion_qa::hold(clip, 1080, 1140);
+        let arm_raise = crate::motion_qa::hold(clip, 660, 740);
         let Ok(&actor) = bones.get(parent.parent()) else {
             continue;
         };
@@ -509,7 +529,8 @@ fn pose(
         // jump height instead of chasing the floor during flight.
         let support = steps[0].support().min(steps[1].support());
         let bob = stride * sin * sin * (0.025 + run * 0.027);
-        let pelvis = (support - 0.003 - bob - 0.135 * gait.crouch) * (1. - gait.air);
+        let pelvis =
+            -0.56 * squat + (support - 0.003 - bob - 0.135 * gait.crouch) * (1. - gait.air);
         let social = (PI * gait.social_s / 0.65).sin().powi(2);
         let reach = if gait.offer { social } else { 0. };
         let nod = 0.21 * social + 0.14 * gait.gather + 0.09 * gait.craft;
@@ -565,11 +586,24 @@ fn pose(
             let lower = rest_pitch(side.foot.model.translation - side.shin.model.translation);
             let (hip, knee, ankle) = (hip - upper, knee + upper - lower, ankle + lower);
             let flight = |angle, target| angle + (target - angle) * gait.air;
-            apply(side.thigh, pitch(flight(hip, -0.68 - sign * 0.28)), 1.);
-            apply(side.shin, pitch(flight(knee, 1.18 + sign * 0.1)), 1.);
+            let lift = if i == 0 { high } else { 0. };
+            let bend = squat + lift;
+            let hip = flight(hip, -0.68 - sign * 0.28) * (1. - bend) - 1.31 * squat - 1.922 * lift;
+            apply(
+                side.thigh,
+                pitch(hip) * turn(Vec3::Z, -sign * 0.103 * squat),
+                1.,
+            );
+            apply(
+                side.shin,
+                pitch(flight(knee, 1.18 + sign * 0.1) * (1. - bend) + 1.85 * lift)
+                    * Quat::from_rotation_x(2.60 * squat),
+                1.,
+            );
             apply(
                 side.foot,
-                pitch(flight(ankle, -0.22)) * turn(Vec3::Z, step.roll * (1. - gait.air)),
+                pitch(flight(ankle, -0.22) * (1. - bend) - 1.29 * squat)
+                    * turn(Vec3::Z, step.roll * (1. - gait.air)),
                 1.,
             );
             let swing = sign * cos * (0.31 + 0.38 * run) * stride;
@@ -580,17 +614,21 @@ fn pose(
             };
             let lift = action + 0.74 * gait.craft;
             let spread = 1.34 - 0.07 * run - 0.53 * gait.air;
-            let arm_weight = moving.max(lift).max(gait.craft);
+            let raise = if i == 0 { arm_raise } else { 0. };
+            let arm_weight = moving.max(lift).max(gait.craft).max(raise);
             apply(
                 side.arm,
-                pitch(swing - lift - 0.28 * gait.air) * turn(Vec3::Z, -sign * spread),
+                pitch(swing - lift - 0.28 * gait.air)
+                    * turn(Vec3::Y, -sign * 1.3 * raise)
+                    * turn(Vec3::Z, -sign * spread * (1. - raise)),
                 arm_weight,
             );
             apply(
                 side.elbow,
                 turn(
                     Vec3::Y,
-                    -sign * (0.24 + 0.85 * run + 0.39 * gait.air + 0.43 * gait.craft),
+                    -sign
+                        * (1.48 * raise + 0.24 + 0.85 * run + 0.39 * gait.air + 0.43 * gait.craft),
                 ),
                 arm_weight,
             );

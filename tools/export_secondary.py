@@ -152,8 +152,11 @@ def export(data):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("avatar", type=Path)
+    parser.add_argument("--cloth", action="store_true", help="Fit the procedural panel set")
     args = parser.parse_args()
     manifest, binary = export(args.avatar.read_bytes())
+    if args.cloth:
+        manifest["cloth"] = True
     encoded = json.dumps(manifest, indent=2, allow_nan=False)
     args.avatar.with_suffix(".secondary.bin").write_bytes(binary)
     args.avatar.with_suffix(".secondary.json").write_text(encoded, encoding="utf-8")
