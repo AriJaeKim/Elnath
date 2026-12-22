@@ -1,4 +1,5 @@
 //! Cosmetic response on the VRM child. Actor poses are read-only in both modes.
+pub(crate) mod bind;
 use crate::{live, online::Snapshot, silk::Aster};
 use bevy::{app::AnimationSystems, prelude::*};
 use bevy_vrm1::prelude::{ChestBoneEntity, RestTransform, SpringJointProps, VrmSystemSets};

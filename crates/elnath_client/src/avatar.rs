@@ -114,6 +114,9 @@ impl DressingRoom<'_> {
         };
         let bundled = slot.is_some() || self.wardrobe.traveler.is_none();
         let root = model.spawn(commands, actor, target, assets, bundled);
+        if slot.is_none() {
+            commands.entity(root).insert(PlayerRig);
+        }
         if !bundled {
             // The importer supplies the custom rig's expression settings and morph binds.
             commands.entity(root).insert((
@@ -129,6 +132,9 @@ impl DressingRoom<'_> {
         }
     }
 }
+
+#[derive(Component)]
+pub(crate) struct PlayerRig;
 
 impl Model {
     fn spawn(
@@ -146,6 +152,7 @@ impl Model {
             Waiting,
             crate::secondary::Response::default(),
         ));
+        root.observe(crate::secondary::bind::inspect);
         if bundled {
             // The painted fixture has no glTF morphs. Supply the empty bind
             // table so VRM resolves its weights for the Silk shader.
