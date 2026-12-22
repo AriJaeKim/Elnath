@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "items": [
+    "Reed",
+    "Clay",
+    "Ore",
+    "Pot",
+    "Blade",
+    "HerbalTonic",
+    "WayfarerRation"
+  ],
+  "gather_from": [
+    "Grass",
+    "Dirt",
+    "Rock",
+    "Snow"
+  ],
+  "stations": [
+    "Cottage",
+    "Forge"
+  ],
+  "skills": [
+    "Foraging",
+    "Smithing",
+    "Pottery",
+    "Athletics",
+    "Alchemy",
+    "Cooking"
+  ],
+  "recipes": [
+    {
+      "id": "Pot",
+      "inputs": [
+        {
+          "item": "Clay",
+          "quantity": 1
+        },
+        {
+          "item": "Reed",
+          "quantity": 1
+        }
+      ],
+      "output": {
+        "item": "Pot",
+        "quantity": 1
+      },
+      "station": "Cottage",
+      "skill": "Pottery",
+      "duration_ticks": 120
+    },
+    {
+      "id": "Blade",
+      "inputs": [
+        {
+          "item": "Ore",
+          "quantity": 1
+        },
+        {
+          "item": "Reed",
+          "quantity": 1
+        }
+      ],
+      "output": {
+        "item": "Blade",
+        "quantity": 1
+      },
+      "station": "Forge",
+      "skill": "Smithing",
+      "duration_ticks": 120
+    },
+    {
+      "id": "HerbalTonic",
+      "inputs": [
+        {
+          "item": "Reed",
+          "quantity": 1
+        },
+        {
+          "item": "Clay",
+          "quantity": 1
+        }
+      ],
+      "output": {
+        "item": "HerbalTonic",
+        "quantity": 1
+      },
+      "station": "Cottage",
+      "skill": "Alchemy",
+      "duration_ticks": 120
+    },
+    {
+      "id": "WayfarerRation",
+      "inputs": [
+        {
+          "item": "Reed",
+          "quantity": 2
+        }
+      ],
+      "output": {
+        "item": "WayfarerRation",
+        "quantity": 1
+      },
+      "station": "Cottage",
+      "skill": "Cooking",
+      "duration_ticks": 120
+    }
+  ],
+  "residents": [
+    {
+      "role": "RiverPotter",
+      "trade_goal": "Gather",
+      "activity_seconds": 5
+    },
+    {
+      "role": "TravellingSmith",
+      "trade_goal": "Explore",
+      "activity_seconds": 5
+    },
+    {
+      "role": "HillFarmer",
+      "trade_goal": "Work",
+      "activity_seconds": 5
+    }
+  ],
+  "commissions": [
+    {
+      "id": "RiverPotter-Pot",
+      "role": "RiverPotter",
+      "order": {
+        "kind": "Pot",
+        "minimum_quality": 58
+      }
+    },
+    {
+      "id": "TravellingSmith-Blade",
+      "role": "TravellingSmith",
+      "order": {
+        "kind": "Blade",
+        "minimum_quality": 44
+      }
+    },
+    {
+      "id": "HillFarmer-WayfarerRation",
+      "role": "HillFarmer",
+      "order": {
+        "kind": "WayfarerRation",
+        "minimum_quality": 30
+      }
+    },
+    {
+      "id": "HillFarmer-HerbalTonic",
+      "role": "HillFarmer",
+      "order": {
+        "kind": "HerbalTonic",
+        "minimum_quality": 30
+      }
+    }
+  ]
+}

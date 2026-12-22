@@ -3,16 +3,16 @@ use crate::social::{
     REPUTATION_PER_FAVOUR, TRUST_SECONDS,
 };
 use crate::{
-    Background, Item, ItemKind, LocalEvent, Memory, Motivation, Npc, Personality, TICKS_PER_SECOND,
-    TimeOfDay, Weather, WorldClock,
+    ACTIVITY_SECONDS, Background, Commission, GOALS, Goal, Item, LocalEvent, Memory, Motivation,
+    Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather, WorldClock,
 };
+use crate::{NpcDecisionRecord, NpcDecisionSource};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// A resident attends to a player for this long per level of familiarity.
 const RESPONSE_SECONDS: u64 = 5;
 const RESPONSE_TICKS: u64 = RESPONSE_SECONDS * TICKS_PER_SECOND as u64;
-const ACTIVITY_SECONDS: u8 = 5;
 /// Unmet needs stop growing here, so the hour and the weather keep their weight.
 const NEED_CAP: u16 = 12;
 /// Each resident keeps this many neighbour bonds. The weakest gives way to a newcomer.
@@ -30,40 +30,6 @@ const GATHERING_GIFT_TRUST: u32 = 1;
 /// What a shortage adds to gathering and a dusk gathering to the plaza.
 const SHORTAGE_GATHER_SCORE: i32 = 24;
 const GATHERING_SOCIAL_SCORE: i32 = 10;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Goal {
-    Work,
-    Gather,
-    Socialize,
-    Explore,
-    Rest,
-}
-
-const GOALS: [Goal; 5] = [
-    Goal::Work,
-    Goal::Gather,
-    Goal::Socialize,
-    Goal::Explore,
-    Goal::Rest,
-];
-
-impl Goal {
-    /// Work happens at the workplace and rest at home. Everything else is in the open.
-    pub fn outdoors(self) -> bool {
-        matches!(self, Self::Gather | Self::Socialize | Self::Explore)
-    }
-
-    pub fn activity(self) -> &'static str {
-        match self {
-            Self::Work => "working",
-            Self::Gather => "gathering materials",
-            Self::Socialize => "out talking with neighbours",
-            Self::Explore => "walking the valley",
-            Self::Rest => "resting at home",
-        }
-    }
-}
 
 /// What one resident knows of one player, keyed by actor slot.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,22 +58,6 @@ pub struct Bond {
     /// What this resident has heard of the neighbour from others.
     pub reputation: i32,
     pub boundaries: Boundaries,
-}
-
-/// One shared order per resident per world day, independent of memory eviction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Commission {
-    pub kind: ItemKind,
-    pub minimum_quality: u8,
-}
-
-impl Commission {
-    pub fn accepts(self, item: Item) -> bool {
-        self.kind == item.kind
-            && item
-                .provenance
-                .is_some_and(|stamp| stamp.quality >= self.minimum_quality)
-    }
 }
 
 /// Players are actor slots and neighbours are resident slots.
@@ -198,6 +148,13 @@ impl Default for Routine {
             filled_day: None,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DecisionTime<'a> {
+    pub local: Option<LocalEvent>,
+    pub clock: &'a WorldClock,
+    pub tick: u64,
 }
 
 impl Routine {
@@ -338,18 +295,11 @@ impl Routine {
         if self.filled_day == Some(day) {
             return None;
         }
-        let (kind, level) = match role {
-            Background::TravellingSmith => (ItemKind::Blade, 1),
-            Background::RiverPotter => (ItemKind::Pot, 2),
-            Background::HillFarmer if local == Some(LocalEvent::SupplyShortage) || day % 2 == 1 => {
-                (ItemKind::HerbalTonic, 0)
-            }
-            Background::HillFarmer => (ItemKind::WayfarerRation, 0),
-        };
-        Some(Commission {
-            kind,
-            minimum_quality: crate::quality(level),
-        })
+        Some(Commission::daily(
+            role,
+            day,
+            local == Some(LocalEvent::SupplyShortage),
+        ))
     }
 
     /// Called after receive so the giver is known and ordinary gift credit is preserved.
@@ -448,20 +398,30 @@ impl Routine {
         tick: u64,
         arrived: bool,
     ) {
-        self.decide_amid(None, npc, secondary, clock, tick, arrived);
+        self.decide_amid(
+            DecisionTime {
+                local: None,
+                clock,
+                tick,
+            },
+            npc,
+            secondary,
+            arrived,
+            &mut NpcDecisionSource::Authored,
+        );
     }
 
     /// [`Self::decide`] under the settlement's current event, if any.
     pub(crate) fn decide_amid(
         &mut self,
-        local: Option<LocalEvent>,
+        time: DecisionTime<'_>,
         npc: &Npc,
         secondary: Option<Personality>,
-        clock: &WorldClock,
-        tick: u64,
         arrived: bool,
+        source: &mut NpcDecisionSource<'_>,
     ) {
         use Goal::*;
+        let DecisionTime { local, clock, tick } = time;
         let storm = clock.weather == Weather::Storm;
         for need in &mut self.needs {
             *need = (*need + 1).min(NEED_CAP);
@@ -513,7 +473,18 @@ impl Routine {
             }
         }
 
-        if self.responding_to.is_some() {
+        let record = |goal| NpcDecisionRecord {
+            tick,
+            resident: npc.id,
+            goal,
+        };
+        // A continuing response or activity is still recorded every second,
+        // but an outside choice cannot interrupt it or claim premature credit.
+        if self.responding_to.is_some()
+            || self.active_seconds != 0
+            || (storm && !self.goal.outdoors())
+        {
+            source.choose(record(self.goal), |g| g == self.goal);
             return;
         }
 
@@ -533,12 +504,7 @@ impl Routine {
         if let Some(trait_) = secondary {
             scores[preference(trait_) as usize] += 4;
         }
-        let trade = match npc.background {
-            Background::RiverPotter => Gather,
-            Background::HillFarmer => Work,
-            Background::TravellingSmith => Explore,
-        };
-        scores[trade as usize] += 6;
+        scores[npc.background.trade_goal() as usize] += 6;
         let purpose = match npc.motivation {
             Motivation::RestoreCrossing => Work,
             Motivation::KeepCrossingSafe => Explore,
@@ -577,17 +543,13 @@ impl Routine {
             Some(LocalEvent::DuskGathering) => scores[Socialize as usize] += GATHERING_SOCIAL_SCORE,
             None => {}
         }
-        // Finish a short activity before reconsidering; no perpetual travel lock.
-        // In a storm, whoever is under a roof or heading for one stays the course.
-        if self.active_seconds == 0 && !(storm && !self.goal.outdoors()) {
-            self.select(
-                GOALS
-                    .into_iter()
-                    .filter(|goal| !(storm && goal.outdoors()))
-                    .max_by_key(|g| scores[*g as usize])
-                    .unwrap(),
-            );
-        }
+        let legal = |goal: Goal| !(storm && goal.outdoors());
+        let authored = GOALS
+            .into_iter()
+            .filter(|&goal| legal(goal))
+            .max_by_key(|g| scores[*g as usize])
+            .unwrap();
+        self.select(source.choose(record(authored), legal));
     }
 }
 
@@ -906,7 +868,17 @@ mod tests {
             ..Routine::default()
         };
         let farmer = npc(Personality::Patient);
-        routine.decide_amid(local, &farmer, None, &clock(time, weather), SECOND, false);
+        routine.decide_amid(
+            DecisionTime {
+                local,
+                clock: &clock(time, weather),
+                tick: SECOND,
+            },
+            &farmer,
+            None,
+            false,
+            &mut NpcDecisionSource::Authored,
+        );
         routine.goal
     }
 

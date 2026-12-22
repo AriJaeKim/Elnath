@@ -5,6 +5,8 @@ mod expedition;
 pub use expedition::{BridgeState, ExpeditionPack};
 mod clock;
 mod craft;
+mod decisions;
+pub use decisions::*;
 mod dialogue;
 mod events;
 mod journal;
@@ -24,8 +26,7 @@ pub use events::{
 };
 pub use journal::Journal;
 pub use routine::{
-    Bond, Commission, Episode, Event, FRIEND_SECONDS, Goal, MAX_BONDS, MAX_EPISODES, Relationship,
-    Routine,
+    Bond, Episode, Event, FRIEND_SECONDS, MAX_BONDS, MAX_EPISODES, Relationship, Routine,
 };
 pub use simulation::{CHECKPOINT_SCHEMA, RegionIntent, Resident, Simulation, Whereabouts};
 pub use social::{

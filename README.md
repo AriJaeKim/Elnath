@@ -154,6 +154,14 @@ The CLI prints one JSON report and exits 0 on success or 1 for audit, schema or 
 
 Stage new assets so Git lists them. Add a repository-relative key to [the manifest](assets/PROVENANCE.json) for every tracked file under `assets/` except the manifest itself, and for tracked media anywhere. Record `sha256` (lowercase hex), `license` (MIT, Apache-2.0 or CC0-1.0), `origin`, `author` and the tracked `generator` script for procedural files. Use forward slashes. Hash file bytes with LF endings for Markdown and Fluent text. Review authorship, upstream terms and distribution notices separately.
 
+## Offline content and resident checks
+
+Run `cargo test --locked -p elnath_core content::` to validate the v1 catalog and `cargo test --locked -p elnath_sim --test npc_replay` to replay a seeded settlement. Both run on CPU.
+
+`builtin_content_ir()` exports the built-in material, recipe, routine and daily order definitions in memory. Deserialize JSON into `ContentIr` and call `validate_content_ir` before using it. The graph check assumes repeatable gathering and crafting. A particular settlement may lack a workshop.
+
+For an active region, pass `NpcDecisionSource::Record` to `Simulation::step_with_decisions` with a fresh `NpcDecisionLog`. Serialize it as JSON. Start with the same bundle, actor state and inputs, load `NpcReplay::from_json` and pass `NpcDecisionSource::Recorded` each tick. Check `report().fallbacks()` and the final `Simulation::digest()`. Missing or rejected choices use authored behavior. These library checks do not load assets or call a model.
+
 ## Saves and checks
 
 Every turn appends to `valley.save` by default. Run the same command again to resume as A. Type `switch` for B. Each file holds one expedition and up to 2,048 commands. Use a new filename for a fresh world.

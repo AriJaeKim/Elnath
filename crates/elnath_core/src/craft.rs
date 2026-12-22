@@ -13,7 +13,7 @@ pub const MAX_QUALITY: u8 = 100;
 const BASE_QUALITY: u8 = 30;
 const QUALITY_PER_LEVEL: u8 = 14;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Skill {
     Foraging,
     Smithing,
@@ -93,7 +93,7 @@ pub fn quality(skill_level: u8) -> u8 {
     BASE_QUALITY + QUALITY_PER_LEVEL * skill_level.min(MAX_SKILL_LEVEL)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ItemKind {
     Reed,
     Clay,
