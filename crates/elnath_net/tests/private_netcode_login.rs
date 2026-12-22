@@ -84,6 +84,12 @@ fn private_udp_rejects_bad_handshakes_then_seats_moves_and_converges() {
         None,
     );
 
+    // A private key that is not the zone's fails even with the right seat key.
+    let wrong_key = LoginIssuer::new([8; 32], SEATS)
+        .issue_connect_token(address, Some(1), 15, unix_now(), 600, 30)
+        .unwrap();
+    refused(&mut server, &wrong_key.connect_token_hex, None);
+
     // Byte 100 is inside Lightyear's encrypted private data.
     let mut altered = issue(address, 12, SEATS).connect_token_hex.into_bytes();
     altered[200] = if altered[200] == b'0' { b'1' } else { b'0' };
@@ -136,7 +142,18 @@ fn codec_requires_canonical_unexpired_protocol_five_tokens() {
     let token = decode_connect_token_hex(&hex.to_uppercase()).unwrap();
     assert_eq!(encode_connect_token_hex(&token).unwrap(), hex);
     assert_eq!(loopback_connect_addr(&token).unwrap().port(), 5000);
+    for end in ["\n", "\r\n"] {
+        assert!(decode_connect_token_hex(&format!("{hex}{end}")).is_ok());
+    }
     for bad in [
+        format!(" {hex}"),
+        format!("\t{hex}"),
+        format!("\n{hex}"),
+        format!("{hex} "),
+        format!("{hex}\t"),
+        format!("{hex} \n"),
+        format!("{hex}\r"),
+        format!("{hex}\n\n"),
         hex[2..].to_owned(),
         format!("{hex}00"),
         format!("{hex}junk"),
@@ -186,30 +203,28 @@ fn server_cli_emits_only_connect_hex_and_seat_times_and_rejects_bad_keys() {
     std::fs::write(&key, format!("{}\n", "07".repeat(32))).unwrap();
     std::fs::write(&seat, "09".repeat(32)).unwrap();
     assert_eq!(load_netcode_key_file(&key).unwrap(), KEY);
-    let run = || {
-        Command::new(env!("CARGO_BIN_EXE_elnath_server"))
-            .args([
-                "--issue-connect",
-                "--addr",
-                "127.0.0.1:5000",
-                "--client-id",
-                "7",
-                "--seat",
-                "1",
-                "--ttl",
-                "600",
-                "--connect-ttl",
-                "90",
-                "--netcode-key-file",
-            ])
-            .arg(&key)
-            .arg("--seat-key-file")
-            .arg(&seat)
-            .output()
-            .unwrap()
+    let run = |keys: &[&std::path::Path]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_elnath_server"));
+        command.args([
+            "--issue-connect",
+            "--addr",
+            "127.0.0.1:5000",
+            "--client-id",
+            "7",
+            "--seat",
+            "1",
+            "--ttl",
+            "600",
+            "--connect-ttl",
+            "90",
+        ]);
+        for (flag, path) in ["--netcode-key-file", "--seat-key-file"].iter().zip(keys) {
+            command.arg(flag).arg(path);
+        }
+        command.output().unwrap()
     };
     let before = unix_now();
-    let out = run();
+    let out = run(&[&key, &seat]);
     assert!(out.status.success());
     let stdout = String::from_utf8(out.stdout).unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
@@ -220,9 +235,19 @@ fn server_cli_emits_only_connect_hex_and_seat_times_and_rejects_bad_keys() {
         format!("{}\n", encode_connect_token_hex(&token).unwrap())
     );
     assert!((before + 90..=unix_now() + 90).contains(&token.expire_timestamp()));
-    assert!(
-        (before..=unix_now()).any(|t| stderr == format!("issued_at={t} expires_at={}\n", t + 600))
-    );
+    assert!((before..=unix_now()).any(|t| stderr
+        == format!(
+            "issued_at={t} expires_at={} netcode=private seat=private\n",
+            t + 600
+        )));
+    for (keys, expected) in [
+        (&[][..], " netcode=public-loopback seat=public-loopback\n"),
+        (&[&*key][..], " netcode=private seat=public-loopback\n"),
+    ] {
+        let out = run(keys);
+        assert!(out.status.success());
+        assert!(String::from_utf8(out.stderr).unwrap().ends_with(expected));
+    }
     for bytes in ["07", "09"] {
         assert!(!stdout.contains(&bytes.repeat(32)));
     }
@@ -234,7 +259,7 @@ fn server_cli_emits_only_connect_hex_and_seat_times_and_rejects_bad_keys() {
     ] {
         std::fs::write(&key, &bad).unwrap();
         assert!(load_netcode_key_file(&key).is_err());
-        let out = run();
+        let out = run(&[&key, &seat]);
         assert!(!out.status.success() && out.stdout.is_empty());
         assert!(!String::from_utf8(out.stderr).unwrap().contains(&bad));
     }

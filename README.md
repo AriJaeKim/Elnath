@@ -184,7 +184,7 @@ These settings apply to new connections and must be supplied again after restart
 
 The seat-only commands above use the public development netcode key. To require a private handshake, prepare two independent random keys (64 hex digits each) outside the checkout. Keep both files with the server and issuer. Omitted key flags select public fixtures. The netcode file rejects the all-zero key.
 
-Start the server, then run the issuer and client in a second shell. Use plain ASCII or UTF-8 for the token file.
+Start the server, then run the issuer and client in a second shell. Save the token file as ASCII or UTF-8 without a BOM. In Windows PowerShell 5.1, `>` writes UTF-16, so replace `> ../join.hex` with `| Out-File -Encoding ascii ../join.hex`.
 
 ```sh
 elnath_server --bind 127.0.0.1:5000 --netcode-key-file ../net.key --seat-key-file ../seat.key
@@ -192,7 +192,7 @@ elnath_server --issue-connect --addr 127.0.0.1:5000 --client-id 1001 --seat 0 --
 elnath_client --connect-token-file ../join.hex
 ```
 
-Give the client only the resulting bearer token. Keep it private. Omit `--seat` for an open seat. Standard error reports the seat's Unix issue and expiry times (`--ttl` defaults to 86400 seconds). Join before both the seat and the handshake token expire (`--connect-ttl` accepts 1 to 300 seconds, default 30). Reissue for a later join. Revocation is limited to the startup cutoff above. There is no network login service.
+Give the client only the resulting bearer token. Keep it private. Omit `--seat` for an open seat. Standard error reports the seat's Unix issue and expiry times (`--ttl` defaults to 86400 seconds) and whether each key is `private` or `public-loopback`. Join before both the seat and the handshake token expire (`--connect-ttl` accepts 1 to 300 seconds, default 30). Reissue for a later join. Revocation is limited to the startup cutoff above. There is no network login service.
 
 For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
 

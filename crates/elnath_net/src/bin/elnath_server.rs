@@ -4,7 +4,7 @@ use bevy_ecs::prelude::*;
 use elnath_net::{
     DEFAULT_TOKEN_TTL_SECS, Key, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, LoginIssuer,
     NETCODE_TOKEN_EXPIRE_SECS, SeatKey, SeatToken, TICK, ZoneServer, load_netcode_key_file,
-    parse_seat_key, server, unix_now,
+    load_seat_key_file, server, unix_now,
 };
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
@@ -147,18 +147,24 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
         })
 }
 
-fn read_seat_key(path: Option<&Path>) -> Result<SeatKey, Box<dyn std::error::Error>> {
+fn read_seat_key(path: Option<&Path>) -> Result<SeatKey, String> {
     let Some(path) = path else {
         return Ok(LOOPBACK_SEAT_KEY);
     };
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("Could not read seat key {}: {e}", path.display()))?;
     let key =
-        parse_seat_key(&text).map_err(|e| format!("Invalid seat key {}: {e}", path.display()))?;
+        load_seat_key_file(path).map_err(|e| format!("Seat key file {}: {e}", path.display()))?;
     if key == LOOPBACK_SEAT_KEY {
-        return Err(format!("Seat key {} is the public loopback fixture", path.display()).into());
+        return Err(format!(
+            "Seat key {} is the public loopback fixture",
+            path.display()
+        ));
     }
     Ok(key)
+}
+
+/// Name the key source without printing the key.
+fn key_source(public: bool) -> &'static str {
+    if public { "public-loopback" } else { "private" }
 }
 
 fn read_netcode_key(path: Option<&Path>) -> Result<Key, String> {
@@ -282,7 +288,12 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
                 ttl_secs,
                 connect_ttl,
             )?;
-            eprintln!("{}", issue_metadata(&issued.seat_token));
+            eprintln!(
+                "{} netcode={} seat={}",
+                issue_metadata(&issued.seat_token),
+                key_source(key == LOOPBACK_KEY),
+                key_source(seats == LOOPBACK_SEAT_KEY)
+            );
             println!("{}", issued.connect_token_hex);
         } else {
             let token = SeatToken::issue(&seats, seat, client_id, issued_at, ttl_secs)?;
@@ -556,6 +567,13 @@ mod tests {
             assert!(error.contains(reason));
             assert!(!error.contains(&contents));
         }
+        // Valid hex followed by padding must fail on size, not be trimmed.
+        std::fs::write(&good, format!("{}{}", "ab".repeat(32), " ".repeat(4096))).unwrap();
+        assert!(
+            read_seat_key(Some(&good))
+                .unwrap_err()
+                .contains("too large")
+        );
         std::fs::remove_file(&good).unwrap();
         assert!(read_seat_key(Some(&good)).is_err());
         assert_eq!(read_seat_key(None).unwrap(), LOOPBACK_SEAT_KEY);

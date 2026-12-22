@@ -300,7 +300,7 @@ Protocol 6 adds `RegionIntent::Expedition` to submitted and replayed frames, `Zo
 
 ### M2 private netcode and offline login
 
-- The UDP server and `--issue-connect` issuer read the same two independent key files. Each omitted flag selects its public development fixture. The netcode loader refuses the all-zero key. The issuer uses the existing Lightyear 0.31 builder and the protocol 7 seat format.
+- The UDP server and `--issue-connect` issuer read the same two independent key files. Each omitted flag selects its public development fixture. The issuer reports `private` or `public-loopback` for each key on standard error. Both loaders bound the file size. The netcode loader refuses the all-zero key. The issuer uses the existing Lightyear 0.31 builder and the protocol 7 seat format.
 - `LoginIssuer` signs the seat with its own lifetime and puts it in the connect token's user data. Lightyear starts the handshake lifetime at generation (1 to 300 seconds, default 30). Both tokens must be valid at admission. Expiry does not end an established session.
 - `elnath_client --connect-token-file` checks the public envelope, protocol, expiry and a single IPv4 loopback destination. Lightyear exposes no address-list getter, so `loopback_connect_addr` reads the pinned public wire layout. Recheck this on upgrades. The client passes `Authentication::Token` to `join_udp` without either issuer key.
 - `tests/private_netcode_login.rs` checks real UDP handshakes, movement and replay. A wrong netcode key or altered private payload never reaches admission. A wrong seat signature reaches `ZoneServer::admit` and records `Refusal::Forged`. Refusals preserve the paused atlas and journal.

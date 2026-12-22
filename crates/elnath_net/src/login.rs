@@ -37,6 +37,10 @@ pub fn load_netcode_key_file(path: &Path) -> Result<Key, String> {
     Ok(key)
 }
 
+pub fn load_seat_key_file(path: &Path) -> Result<SeatKey, String> {
+    Ok(crate::parse_seat_key(&read_hex_file(path, 64)?)?)
+}
+
 pub struct LoginIssuer {
     netcode_key: Key,
     seat_key: SeatKey,
@@ -99,8 +103,12 @@ pub fn encode_connect_token_hex(token: &ConnectToken) -> Result<String, String> 
 }
 
 /// Check the public envelope. Only the server can authenticate the private data.
+/// One final LF or CRLF is allowed. Other whitespace is rejected.
 pub fn decode_connect_token_hex(text: &str) -> Result<ConnectToken, String> {
-    let text = text.trim();
+    let text = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
     if text.len() != CONNECT_TOKEN_BYTES * 2 {
         return Err("wrong connect token length".into());
     }

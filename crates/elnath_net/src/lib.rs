@@ -10,7 +10,8 @@ mod server;
 mod token;
 pub use login::{
     IssuedConnectToken, LoginIssuer, decode_connect_token_hex, encode_connect_token_hex,
-    load_connect_token_file, load_netcode_key_file, loopback_connect_addr, parse_netcode_key,
+    load_connect_token_file, load_netcode_key_file, load_seat_key_file, loopback_connect_addr,
+    parse_netcode_key,
 };
 pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};

@@ -110,7 +110,11 @@ impl Options {
                 }
                 options.connect = Some(addr);
             } else if flag == "--connect-token-file" && options.connect_token.is_none() {
-                options.connect_token = Some(elnath_net::load_connect_token_file(&value).ok()?);
+                options.connect_token = Some(
+                    elnath_net::load_connect_token_file(&value)
+                        .map_err(|reason| eprintln!("Connect token file: {reason}"))
+                        .ok()?,
+                );
             } else if flag == "--token" && options.token.is_none() {
                 options.token = Some(elnath_net::SeatToken::from_hex(value.to_str()?).ok()?);
             } else if flag == "--voice-pcm" && options.voice.is_none() {
