@@ -222,6 +222,10 @@ Run `elnath_server` and `elnath_client --connect 127.0.0.1:5000` for one local L
 | Loss and reordering | `join_local`, `Prediction::frame`, `ZoneServer::metrics` | `two_clients_converge_on_the_authoritative_zone_through_a_reconnect` rejects a v4 token and a v5 link without a seat token, restores a buffed seat with an open order, then drops and reorders encrypted server packets across three crossings. Both views converge on server poses and digests. The test checks the 60-sample timing window, percentile order, traffic growth and nonzero rates. `older_progress_on_the_same_hold_cannot_restart_motion` injects an older owner checkpoint directly. | Protocol 5. Deterministic in-process faults with a clean recovery interval. No WAN performance claim. |
 | In-process transport | `join_local` links a client app to a server app over a channel pair. The netcode handshake and encryption still run. | The convergence test uses it for both clients | Tests only |
 
+## Developer checks
+
+[Layer contact lint](SYSTEMS.md#layer-contact-lint) reports intersections and near gaps between files before importing an outfit. `tools/test_lint_layers.py` exercises the CLI with mocked Sculta results. No runtime caller or live mesh validation.
+
 ## Gaps
 
 | Gap | Detail |

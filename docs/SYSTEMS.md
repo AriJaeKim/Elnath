@@ -130,6 +130,14 @@ Stage 6B uses the existing Bevy UI and input stack. The HUD reads the simulation
 
 Stage 7B reuses Bevy UI and the existing profile and clock plates, following the Content and UI row of the adoption matrix. No new dependency or asset. `hud::refresh` reads `Simulation::local_event` and `shortage` directly. Within 8 m, it reads the nearest resident's relationship with actor 0. A space request lasts while the current day is below `space_until`. Help and gifts remain available under the simulation rules. The card shows the last episode separately from the last confidence because only the latter records an exact tick. `Routine::confidences(0)` controls disclosure. The client resolves teller and witness slots against the same simulation. No additional journal entries or save changes.
 
+## Layer contact lint
+
+Run `python -I -B tools/lint_layers.py body.vrm coat.glb --json-out report.json` with an existing [Sculta](https://github.com/wrong-nebula/sculta) executable on PATH, in `SCULTA_BIN` or via `--sculta-bin`. This GPL-3.0 tool stays external and development-only. The wrapper runs only `sculta lint` on temporary copies, with no export or runtime dependency.
+
+Each GLB, VRM or OBJ becomes one part. Directories include immediate files only. Use aligned meshes in matching units. VRM geometry loads as GLB. Open surfaces are allowed. A single file checks no pairs, even if it contains multiple meshes. This check does not evaluate animation or contacts within a file.
+
+Intersections block by default (`--no-fail-on-intersect` warns instead). Near gaps warn unless `--fail-on-near-gap` is set. Exit 0 means no blocking pair, 1 means blocked, and 2 means a tool, input or report error. JSON output requires a new file. Run `python -I -B -m unittest discover -s tools -p test_lint_layers.py` for offline coverage.
+
 ## Open-source integration decisions
 
 Versions are the exact `=` pins in the crate manifests. Licences are the `license` field of each crate's manifest in the local cargo registry, read on 2026-12-17 JST. `SPEC.md` allows MIT, Apache-2.0, BSD, Zlib and PostgreSQL licences for direct dependencies, and also BSL-1.0 (Boost), ISC, MIT-0 and Unicode-3.0 for transitive ones.
