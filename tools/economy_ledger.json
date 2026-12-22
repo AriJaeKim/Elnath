@@ -1,0 +1,32 @@
+[
+  {
+    "days": 30,
+    "gathered": 208,
+    "crafted": 90,
+    "inputs": 180,
+    "commissions": 30,
+    "gifts": 40,
+    "boosts": 20,
+    "inventory": 28
+  },
+  {
+    "days": 90,
+    "gathered": 512,
+    "crafted": 242,
+    "inputs": 484,
+    "commissions": 90,
+    "gifts": 100,
+    "boosts": 52,
+    "inventory": 28
+  },
+  {
+    "days": 365,
+    "gathered": 1932,
+    "crafted": 952,
+    "inputs": 1904,
+    "commissions": 365,
+    "gifts": 375,
+    "boosts": 212,
+    "inventory": 28
+  }
+]

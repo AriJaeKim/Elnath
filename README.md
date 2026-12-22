@@ -174,6 +174,20 @@ python -I -B tools/test_architecture_map.py
 
 The default workspace members are CPU-only. The desktop preview is a separate target. The expedition still uses the fixed valley and authored dialogue. Generated regions are independent of that save. Loopback multiplayer is playable via `elnath_server` and `elnath_client --connect`; model-driven conversations and database recovery remain future work.
 
+### Headless economy audit
+
+```sh
+cargo test --locked -p elnath_sim --lib economy_horizons -- --nocapture
+python -I -B tools/economy_audit.py
+python -I -B -m unittest discover -s tools -p test_economy_audit.py
+```
+
+Two makers gather, craft, use boosts and compete for a potter's order. The Rust test checks each pack, compares the 30-day replay digest and verifies the [ledger](tools/economy_ledger.json) at days 30, 90 and 365. It prints the three digests and cumulative counts.
+
+The Python command reads that ledger by default. Pass a JSON file as its only argument to check another run in the same format. Start with empty packs. Count each commission delivery once, excluding it from ordinary gifts. Count consumed doses in items, not charges.
+
+The report divides gathered and crafted items by all items spent, then divides the surplus by elapsed days. A period with no activity has a null ratio. The command exits nonzero for invalid counts, conservation failures or cumulative production above 115% of consumption at any horizon. This threshold allows the fixture's initial reed stock. It measures item accumulation only. Markets, gold sinks and interactive notebooks remain open.
+
 ## Design
 
 - [Play through the expedition on paper](CORE_LOOP.md)
