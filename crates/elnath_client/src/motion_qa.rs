@@ -2,7 +2,11 @@
 use crate::{
     Chase, RegionJournal,
     avatar::{PlayerRig, Waiting},
-    secondary::{Response, bind::Inventory},
+    secondary::{
+        Mode, Response,
+        bind::Inventory,
+        spring::{Managed, Owned, Stats},
+    },
     smoke::{Capture, write_png},
 };
 use bevy::{
@@ -13,11 +17,12 @@ use bevy::{
     },
     time::TimeUpdateStrategy,
 };
-use bevy_vrm1::prelude::Initialized;
+use bevy_vrm1::prelude::{Initialized, SpringRoot};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -33,6 +38,7 @@ struct Sample {
     time_s: f64,
     replay_digest: String,
     wind_mps: [f32; 3],
+    solver: Option<Stats>,
     // World positions after the plugin's last propagation, including terminal tails.
     joints_m: Vec<Vec<[f32; 3]>>,
 }
@@ -46,12 +52,14 @@ struct Report<'a> {
 
 #[derive(Resource)]
 pub(crate) struct Run {
+    mode: Mode,
     path: PathBuf,
     avatar_sha256: String,
     expected: Option<[usize; 3]>,
     dir: PathBuf,
     samples: Vec<Sample>,
     shots: std::collections::BTreeMap<u64, String>,
+    readback_failed: bool,
 }
 
 type Error = Box<dyn std::error::Error>;
@@ -76,7 +84,12 @@ fn sha256(path: &Path) -> std::io::Result<String> {
 }
 
 impl Run {
-    pub fn new(path: &Path, output: &Path, expected: Option<[usize; 3]>) -> Result<Self, Error> {
+    pub fn new(
+        path: &Path,
+        output: &Path,
+        expected: Option<[usize; 3]>,
+        mode: Mode,
+    ) -> Result<Self, Error> {
         if option_env!("ELNATH_BUILD_SHA").is_none() || option_env!("ELNATH_BUILD_DIRTY").is_none()
         {
             return Err("Build provenance unavailable".into());
@@ -101,45 +114,69 @@ impl Run {
         if fs::read_dir(&dir)?.next().is_some() {
             return Err("Motion QA requires a fresh directory".into());
         }
+        // Leave a durable failure record even if the renderer aborts before
+        // Last runs. Only a fully flushed report replaces this marker.
+        let marker = serde_json::json!({
+            "schema_version":1, "build_sha":option_env!("ELNATH_BUILD_SHA"),
+            "build_dirty":option_env!("ELNATH_BUILD_DIRTY")==Some("true"),
+            "avatar_sha256":avatar_sha256, "secondary":mode, "expected_inventory":expected,
+            "failure":"motion capture interrupted", "samples":[]
+        });
+        write_report(&dir.join("motion_report.json"), &marker)?;
         Ok(Self {
+            mode,
             path: path.to_owned(),
             avatar_sha256,
             expected,
             dir,
             samples: Vec::with_capacity(SAMPLES as usize),
             shots: default(),
+            readback_failed: false,
         })
     }
 
-    fn report(
-        &self,
-        inventory: &Inventory,
-        adapter: &RenderAdapterInfo,
-        journal: &RegionJournal,
-        failure: Option<&str>,
-    ) -> Result<(), Error> {
+    fn report(&self, scene: &Scene, failure: Option<&str>) -> Result<(), Error> {
+        let inventory = scene
+            .player
+            .single()
+            .ok()
+            .map(|(inventory, _, _)| inventory);
+        let adapter = &*scene.adapter;
+        let journal = &*scene.journal;
+        let digest = match journal.as_ref().digest() {
+            Ok(digest) => Some(digest),
+            Err(_) if failure.is_some() => None,
+            Err(err) => return Err(err.into()),
+        };
         let metadata = serde_json::json!({
             "schema_version":1, "build_sha":option_env!("ELNATH_BUILD_SHA"),
             "build_dirty":option_env!("ELNATH_BUILD_DIRTY")==Some("true"),
             "expected_inventory":self.expected,
-            "avatar_sha256":self.avatar_sha256, "secondary":"stock", "seed":crate::REGION.seed,
+            "avatar_sha256":self.avatar_sha256, "secondary":self.mode, "seed":crate::REGION.seed,
             "backend":format!("{:?}",adapter.backend),"adapter":adapter.name,"driver":adapter.driver,"driver_info":adapter.driver_info,
             "clock":"manual", "render_hz":elnath_core::TICKS_PER_SECOND, "warmup_ticks":WARMUP,
             "skipped_ticks":failure.is_none().then(|| journal.sim().tick().saturating_sub(WARMUP + self.samples.len() as u64)),
             "inventory": inventory, "failure":failure, "png_sha256":self.shots,
-            "atlas_digest":journal.as_ref().digest()?, "tick":journal.sim().tick(),
-            "uncovered":["regional deformation","contacts","cloth","30/120 Hz","visual-only maneuvers"]
+            "atlas_digest":digest, "tick":journal.sim().tick(),
+            "uncovered":["regional deformation","surface contacts","cloth","30/120 Hz","visual-only maneuvers"]
         });
         let report = Report {
             metadata,
             samples: &self.samples,
         };
-        let file = fs::File::create_new(self.dir.join("motion_report.json"))?;
-        let mut writer = std::io::BufWriter::new(file);
-        serde_json::to_writer(&mut writer, &report)?;
-        std::io::Write::flush(&mut writer)?;
+        let temp = self.dir.join("motion_report.tmp");
+        write_report(&temp, &report)?;
+        fs::rename(temp, self.dir.join("motion_report.json"))?;
         Ok(())
     }
+}
+
+fn write_report(path: &Path, report: &impl Serialize) -> Result<(), Error> {
+    let mut writer = std::io::BufWriter::new(fs::File::create_new(path)?);
+    serde_json::to_writer(&mut writer, report)?;
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    Ok(())
 }
 
 pub(crate) fn register(app: &mut App) {
@@ -174,8 +211,16 @@ fn drive(
     keys.press(key);
 }
 
-type PlayerSprings<'w, 's> =
-    Query<'w, 's, (&'static Inventory, &'static Response), (With<PlayerRig>, With<Initialized>)>;
+type PlayerSprings<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Inventory,
+        &'static Response,
+        Option<&'static Owned>,
+    ),
+    (With<PlayerRig>, With<Initialized>),
+>;
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct Scene<'w, 's> {
@@ -184,7 +229,10 @@ struct Scene<'w, 's> {
     journal: Res<'w, RegionJournal>,
     waiting: Query<'w, 's, (), With<Waiting>>,
     player: PlayerSprings<'w, 's>,
+    stock: Query<'w, 's, (), With<SpringRoot>>,
+    managed: Query<'w, 's, (), With<Managed>>,
     globals: Query<'w, 's, &'static GlobalTransform>,
+    props: Query<'w, 's, &'static bevy_vrm1::prelude::SpringJointProps>,
 }
 
 fn record(
@@ -197,6 +245,9 @@ fn record(
 ) {
     let result = (|| -> Result<bool, Error> {
         scene.capture.check()?;
+        if run.readback_failed {
+            return Err("Motion readback failed".into());
+        }
         let adapter = &*scene.adapter;
         if format!("{:?}", adapter.backend) != "Vulkan" {
             return Err("Expected Vulkan".into());
@@ -206,7 +257,7 @@ fn record(
         if tick == 0 && !scene.waiting.is_empty() {
             return Ok(false);
         }
-        let (inventory, response) = scene
+        let (inventory, response, owned) = scene
             .player
             .single()
             .map_err(|_| "Missing initialized player")?;
@@ -217,11 +268,22 @@ fn record(
             .is_some_and(|expected| inventory.counts() != expected)
         {
             Some("spring inventory mismatch")
+        } else if (run.mode == Mode::Xpbd) != owned.is_some()
+            || owned.is_some_and(|rig| !rig.matches(inventory))
+            || inventory.joints.iter().any(|chain| {
+                scene.stock.contains(chain[0]) == owned.is_some()
+                    || chain
+                        .iter()
+                        .any(|&e| scene.managed.contains(e) != owned.is_some())
+            })
+        {
+            Some("spring ownership mismatch")
+        } else if owned.is_some_and(|rig| rig.stats.invalid) {
+            Some("invalid spring pose")
         } else {
             None
         };
         if let Some(reason) = failure {
-            run.report(inventory, adapter, journal, Some(reason))?;
             return Err(reason.into());
         }
         *clock = TimeUpdateStrategy::ManualDuration(if tick < WARMUP + SAMPLES {
@@ -237,7 +299,19 @@ fn record(
             if id != run.samples.len() as u64 {
                 return Err("Missing motion sample".into());
             }
-            let wind = response.wind();
+            let solver = if let Some(rig) = owned {
+                let stats = rig
+                    .measure(&scene.globals, &scene.props)
+                    .ok_or("Missing solved joint")?;
+                Some(stats)
+            } else {
+                None
+            };
+            let wind = if owned.is_some() {
+                Vec3::ZERO
+            } else {
+                response.wind()
+            };
             if !wind.is_finite() {
                 return Err("Nonfinite stock wind".into());
             }
@@ -256,19 +330,22 @@ fn record(
                 }
                 joints_m.push(positions);
             }
+            let length_error = solver.as_ref().map(|stats| stats.max_length_error_mm);
             run.samples.push(Sample {
                 tick,
                 sample_id: id,
                 time_s: id as f64 / f64::from(elnath_core::TICKS_PER_SECOND),
                 replay_digest: journal.sim().digest()?,
                 wind_mps: wind.to_array(),
+                solver,
                 joints_m,
             });
+            if let Some(mm) = length_error.filter(|&mm| mm > 0.5) {
+                return Err(format!("Spring length tolerance exceeded: {mm} mm").into());
+            }
             if SHOTS.contains(&id) {
                 commands.spawn(Screenshot::primary_window()).observe(
-                    move |event: On<ScreenshotCaptured>,
-                          mut run: ResMut<Run>,
-                          mut exit: MessageWriter<AppExit>| {
+                    move |event: On<ScreenshotCaptured>, mut run: ResMut<Run>| {
                         let path = run.dir.join(format!("motion-{id}.png"));
                         match write_png(event.image.clone(), &path).and_then(|_| Ok(sha256(&path)?))
                         {
@@ -277,7 +354,7 @@ fn record(
                             }
                             Err(err) => {
                                 error!("Motion readback failed: {err}");
-                                exit.write(AppExit::error());
+                                run.readback_failed = true;
                             }
                         }
                     },
@@ -290,15 +367,21 @@ fn record(
         if tick != WARMUP + SAMPLES || sha256(&run.path)? != run.avatar_sha256 {
             return Err("Tick overflow or changed avatar".into());
         }
-        run.report(inventory, adapter, journal, None)?;
         Ok(true)
     })();
-    match result {
-        Ok(false) => return,
-        Ok(true) => exit.write(AppExit::Success),
-        Err(err) => {
-            error!("Motion QA failed: {err}");
-            exit.write(AppExit::error())
-        }
-    };
+    if matches!(result, Ok(false)) {
+        return;
+    }
+    let failure = result.err().map(|err| err.to_string());
+    if let Some(reason) = &failure {
+        error!("Motion QA failed: {reason}");
+    }
+    if let Err(err) = run.report(&scene, failure.as_deref()) {
+        error!("Motion report failed: {err}");
+        exit.write(AppExit::error());
+    } else if failure.is_some() {
+        exit.write(AppExit::error());
+    } else {
+        exit.write(AppExit::Success);
+    }
 }
