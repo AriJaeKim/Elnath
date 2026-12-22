@@ -66,6 +66,7 @@ impl Trace {
         let intent = match task {
             Task::Gather => Gather,
             Task::Craft(kind) => Craft(kind),
+            Task::Barter { .. } => unreachable!("the trace never barters"),
         };
         let ticks = u32::from(self.home().task_ticks(0, task).unwrap());
         let split = 1 + self.draw(ticks - 1);
