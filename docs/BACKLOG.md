@@ -16,7 +16,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - The renderer combines the layered traveler, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
-- Protocol 5 adds issued seat tokens to the protocol 4 region coordinates, crafting state and movement acknowledgements. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse beyond seat tokens, account identity and wider network conditions remain open.
+- Protocol 6 adds the bridge board, expedition actions and private supplies with the last operation ID. No shipped client sends expedition actions yet. The 66-byte seat token layout stays the same. Reissue older tokens and upgrade both peers. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse beyond seat tokens, account identity and wider network conditions remain open.
 
 ### Atmosphere and sound
 
@@ -27,7 +27,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 ### Break Mechanics Round 2
 
 - [x] Restore a two-border trip with a filled order, both active boosts and Masterwork and Legendary pottery. Reject duplicate retained receipts and inconsistent completion markers.
-- [x] Exercise both connected clients across three protocol 4 crossings under packet loss and reordering. Verify same-ID reconnect with a dose and an open order, convergence, replay and telemetry. Reject a stale progress update within one hold.
+- [x] Exercise both connected clients across three protocol 6 crossings under packet loss and reordering. Verify same-ID reconnect with a dose and an open order, convergence, replay and telemetry. Reject a stale progress update within one hold.
 - [x] Exercise rapid K panel edits, speech, jump recovery, direction changes and spring response together in the CPU scene. Ignore an unavailable resident slot during fitting.
 - [ ] Check live speech timing and clothing through turns and landings with a human player. Measure WAN recovery separately from the deterministic link test.
 
@@ -117,7 +117,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Predict only local movement in `--connect`, reconcile from ordered server checkpoints and interpolate other players and residents. Loopback checks cover delay, a dropped datagram and two players.
   - [x] Report rolling step and publish p50, p95 and maximum in microseconds, link bytes per second and connected seats through `ZoneServer::metrics` and the server log.
   - [x] Issue BLAKE3-keyed seat tokens bound to seat, client id, issue and expiry time and protocol. `elnath_server --issue` prints them and `elnath_client --connect --token` presents them. The zone seats only verified tokens and recovers each player's saved seat after a `--save` restart, whatever the join order. Tests refuse edited, expired, future, other-key, other-client, missing, occupied and full-zone claims without changing the atlas.
-  - Open work includes a login service with a private netcode key, token revocation, bridge state, sustained WAN loss and load measurements, and human motion review at high refresh rates.
+  - [x] Replicate the flooded-road board and owner packs. A loopback UDP test races two claims, credits the seal maker and deliverer, drops the carrier before and after repair, then checks a late observer and a saved restart against atlas replay. The connected HUD reads the board.
+  - Open work includes desktop expedition controls and bridge geometry, a login service with a private netcode key, token revocation, sustained WAN loss and load measurements, and human motion review at high refresh rates.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
   - Single-transaction commits for crate, bridge, receipt, and NPC memories; study `Formance Ledger` posting/reversal patterns for economy invariants.
 

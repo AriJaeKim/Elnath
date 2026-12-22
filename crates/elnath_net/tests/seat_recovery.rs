@@ -3,88 +3,16 @@
 //! share a process across test threads.
 mod common;
 
-use bevy_app::{App, AppExit};
+use bevy_app::AppExit;
 use bevy_ecs::prelude::With;
-use common::{KEY, SEATS, addr, manual};
-use elnath_core::PositionMm;
+use common::{SEATS, Udp};
 use elnath_net::*;
 use elnath_sim::{Atlas, RegionIntent};
 use lightyear::prelude::{Connected, server::ClientOf};
-use std::net::UdpSocket;
-use std::time::Duration;
 
 const SEED: u64 = 8;
 const SEATS_IN_ZONE: usize = 2;
 const TTL_SECS: u64 = 3_600;
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .and_then(|socket| socket.local_addr())
-        .unwrap()
-        .port()
-}
-
-struct Udp {
-    server: App,
-    port: u16,
-    clients: Vec<App>,
-}
-
-impl Udp {
-    fn start(atlas: Atlas, save: Option<std::path::PathBuf>) -> Self {
-        let port = free_port();
-        let mut server = server(atlas, KEY, SEATS, Some(addr(port)));
-        if let Some(path) = save {
-            enable_saves::<ZoneServer>(&mut server, path);
-        }
-        Self {
-            server: manual(server),
-            port,
-            clients: Vec::new(),
-        }
-    }
-
-    fn zone(&self) -> &ZoneServer {
-        self.server.world().resource::<ZoneServer>()
-    }
-
-    /// Datagrams cross the kernel, so each frame waits a moment for delivery.
-    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Udp) -> bool) {
-        for _ in 0..600 {
-            if done(self) {
-                return;
-            }
-            for client in &mut self.clients {
-                client.update();
-            }
-            self.server.update();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        panic!("timed out waiting for {what}");
-    }
-
-    /// Connect with a token pasted as `--token` hex, as the desktop does.
-    fn join(&mut self, hex: &str) -> usize {
-        let token = SeatToken::from_hex(hex).unwrap();
-        let mut client = manual(client());
-        join_udp(
-            &mut client,
-            credentials(addr(self.port), KEY, &token).unwrap(),
-        )
-        .unwrap();
-        self.clients.push(client);
-        self.clients.len() - 1
-    }
-
-    fn seated(&mut self, who: usize) -> Option<(u16, PositionMm)> {
-        let view = ZoneView::read(&mut self.clients[who]);
-        Some((view.owner.as_ref()?.slot, view.me()?))
-    }
-
-    fn actor(&self, slot: usize) -> PositionMm {
-        self.zone().sim(slot).unwrap().actor(slot).unwrap()
-    }
-}
 
 #[test]
 fn issued_tokens_recover_their_exact_seats_after_a_saved_restart_over_udp() {
@@ -118,11 +46,14 @@ fn issued_tokens_recover_their_exact_seats_after_a_saved_restart_over_udp() {
     first.until("Mio on seat 0", |udp| {
         udp.seated(m).is_some_and(|(slot, _)| slot == 0)
     });
-    // Settle any landing, then checkpoint on exit as Ctrl+C does.
+    // Settle any landing, then checkpoint on Ctrl+C, which Bevy reports as 130.
     for _ in 0..30 {
         first.server.update();
     }
-    first.server.world_mut().write_message(AppExit::Success);
+    first
+        .server
+        .world_mut()
+        .write_message(AppExit::from_code(130));
     first.server.update();
     let (ren_saved, mio_saved) = (first.actor(1), first.actor(0));
     assert_ne!(ren_saved, mio_saved);

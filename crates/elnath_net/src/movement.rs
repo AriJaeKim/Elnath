@@ -227,6 +227,7 @@ mod tests {
         .unwrap();
         let sim = Simulation::new(&bundle, 1).unwrap();
         let owner = OwnerState {
+            expedition: None,
             boosts: Default::default(),
             commissions: vec![],
             body: sim.actor_body(0).unwrap(),

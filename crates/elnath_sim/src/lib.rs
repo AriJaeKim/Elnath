@@ -1,6 +1,8 @@
 //! The flooded road, one command per turn on its recorded 30 Hz tick, and
 //! the continuous region simulation on the authoritative 60 Hz tick.
 mod atlas;
+mod expedition;
+pub use expedition::{BridgeState, ExpeditionPack};
 mod clock;
 mod craft;
 mod dialogue;
@@ -32,11 +34,11 @@ pub use social::{
 };
 pub use terrain::{Body, MovementTerrain};
 
-use bevy_app::{App, FixedUpdate};
-use bevy_ecs::prelude::{Mut, Res, ResMut, Resource};
+use bevy_app::FixedUpdate;
+use bevy_ecs::prelude::{Mut, Res, ResMut, Resource, Schedule, World};
 use bevy_rapier3d::{math::Vect, prelude::Collider};
 pub use elnath_core::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Thirty seconds of expedition ticks.
@@ -79,7 +81,7 @@ impl Player {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Repair {
     #[default]
     Seeking,
@@ -201,7 +203,7 @@ fn step(mut v: ResMut<Valley>, map: Res<Map>, mut t: ResMut<Travel>) {
 }
 
 pub struct Game {
-    app: App,
+    world: World,
     interaction_zone: Collider,
     replies: BTreeMap<(Actor, u64), (Intent, Outcome)>,
 }
@@ -209,25 +211,28 @@ pub struct Game {
 impl Game {
     pub fn new() -> Result<Self, &'static str> {
         // Advance the fixed schedule explicitly so replay never reads a wall clock.
-        let mut app = App::empty();
-        app.insert_resource(Map(ValleyMap::parse(CONTENT)?))
-            .init_resource::<Valley>()
-            .init_schedule(FixedUpdate)
-            .add_systems(FixedUpdate, step);
+        // Only the ECS world and schedule are needed. Unlike an App this can
+        // also live inside the zone's authoritative Atlas resource.
+        let mut world = World::new();
+        world.insert_resource(Map(ValleyMap::parse(CONTENT)?));
+        world.init_resource::<Valley>();
+        let mut schedule = Schedule::new(FixedUpdate);
+        schedule.add_systems(step);
+        world.add_schedule(schedule);
         Ok(Self {
-            app,
+            world,
             interaction_zone: Collider::ball(INTERACTION_RADIUS_M),
             replies: BTreeMap::new(),
         })
     }
     pub fn valley(&self) -> &Valley {
-        self.app.world().resource()
+        self.world.resource()
     }
     fn map(&self) -> &ValleyMap {
-        &self.app.world().resource::<Map>().0
+        &self.world.resource::<Map>().0
     }
     fn state(&mut self) -> Mut<'_, Valley> {
-        self.app.world_mut().resource_mut()
+        self.world.resource_mut()
     }
     fn player_mut(&mut self, a: Actor) -> Mut<'_, Player> {
         self.state().map_unchanged(|v| &mut v.players[a as usize])
@@ -248,20 +253,15 @@ impl Game {
         }
     }
     fn advance(&mut self, mm: u32, water: bool) -> bool {
-        self.app.world_mut().insert_resource(Travel {
+        self.world.insert_resource(Travel {
             remaining_mm: mm,
             water,
             swept: false,
         });
-        while self.app.world().resource::<Travel>().remaining_mm > 0 {
-            self.app.world_mut().run_schedule(FixedUpdate);
+        while self.world.resource::<Travel>().remaining_mm > 0 {
+            self.world.run_schedule(FixedUpdate);
         }
-        !self
-            .app
-            .world_mut()
-            .remove_resource::<Travel>()
-            .unwrap()
-            .swept
+        !self.world.remove_resource::<Travel>().unwrap().swept
     }
     pub fn retry(&self, c: Command) -> Option<Outcome> {
         self.replies.get(&(c.actor, c.id)).map(|&(intent, reply)| {
@@ -271,6 +271,11 @@ impl Game {
                 Err("Operation ID already used for a different action")
             }
         })
+    }
+    /// Highest operation ID this actor has recorded, including rejections.
+    pub(crate) fn last_id(&self, actor: Actor) -> Option<u64> {
+        let mut used = self.replies.range((actor, 0)..=(actor, u64::MAX));
+        used.next_back().map(|(&(_, id), _)| id)
     }
     pub fn submit(&mut self, c: Command) -> Outcome {
         if let Some(reply) = self.retry(c) {
