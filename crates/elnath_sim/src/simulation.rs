@@ -3,7 +3,7 @@ use crate::{
     Biome, BuildingKind, Event, Goal, Intent, Inventory, Item, ItemKind, ListingId, LocalEvent,
     LotId, MM_PER_TICK, NpcId, PositionMm, Region, Routine, Skill, Skills, TICKS_PER_SECOND,
     WorldBundle, WorldClock,
-    craft::{Crafter, Task, ground_covered},
+    craft::{BARTER_COST, Crafter, Task, ground_covered},
     digest,
     events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
     hitbox::{self, Hit, Swing, Target},
@@ -71,9 +71,10 @@ pub enum RegionIntent {
         id: u64,
         action: Intent,
     },
-    /// Trade a specific raw slot for a different raw material at the stall.
+    /// Trade two specific raw slots for one different raw material at the
+    /// stall. Hold for the task's duration.
     Barter {
-        payment: usize,
+        payment: [usize; BARTER_COST],
         wanted: ItemKind,
     },
     /// Trade a specific raw slot for the exact piece displayed at the stall.
@@ -976,7 +977,11 @@ impl Simulation {
                 }
             }
             UseItem(slot) => crafter.check_use(slot)?,
-            Barter { payment, .. } | Buy { payment, .. } => {
+            Barter { payment, wanted } => {
+                Self::check_distance(actor, self.stall())?;
+                crafter.check_barter(payment, wanted)?;
+            }
+            Buy { payment, listing } => {
                 Self::check_distance(actor, self.stall())?;
                 let paid = crafter
                     .inventory()
@@ -986,14 +991,8 @@ impl Simulation {
                 if paid.provenance.is_some() {
                     return Err("Market requires a raw material");
                 }
-                match intent {
-                    Barter { wanted, .. } if wanted.recipe().is_some() || wanted == paid.kind => {
-                        return Err("Choose a different raw material");
-                    }
-                    Buy { listing, .. } if self.state.market.position(listing).is_none() => {
-                        return Err("Unknown market listing");
-                    }
-                    _ => {}
+                if self.state.market.position(listing).is_none() {
+                    return Err("Unknown market listing");
                 }
             }
             Gift(id, slot) => {
@@ -1056,6 +1055,9 @@ impl Simulation {
                     crafter.work(Task::Gather, i, *tick, ground.unwrap_or(ItemKind::Reed));
                 }
                 Some(Craft(kind)) => crafter.work(Task::Craft(kind), i, *tick, kind),
+                Some(Barter { payment, wanted }) => {
+                    crafter.work(Task::Barter { payment, wanted }, i, *tick, wanted)
+                }
                 _ => crafter.rest(),
             }
             let delta = match input {
@@ -1069,15 +1071,11 @@ impl Simulation {
                     );
                     [0; 3]
                 }
-                Some(Barter { payment, wanted }) => {
-                    crafter.barter(payment, Item::raw(wanted));
-                    [0; 3]
-                }
                 Some(Buy { payment, listing }) => {
                     // Slot order resolves simultaneous claims. A later buyer
                     // keeps their payment and never gets a different piece.
                     if let Some(item) = market.take(listing) {
-                        let paid = crafter.barter(payment, item);
+                        let paid = crafter.pay(payment, item);
                         let seller = self.slots[&NpcId::Resident(listing.maker)];
                         residents[seller].routine.sell(i, item, paid.kind, clock);
                     }
@@ -1106,7 +1104,7 @@ impl Simulation {
                     }
                     [0; 3]
                 }
-                Some(Gather | Craft(_) | Expedition { .. }) | None => [0; 3],
+                Some(Gather | Craft(_) | Barter { .. } | Expedition { .. }) | None => [0; 3],
             };
             let from = actor.position;
             self.terrain.walk(actor, delta);

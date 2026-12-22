@@ -1,6 +1,7 @@
 //! Real gathering, barter and workshop visits on both sides of ten shared seams.
 use elnath_sim::{
-    Atlas, ItemKind, MM_PER_TICK, Maker, RegionCoord, RegionId, RegionIntent::*, Simulation, Task,
+    Atlas, BARTER_TICKS, ItemKind, MM_PER_TICK, Maker, RegionCoord, RegionId, RegionIntent::*,
+    Simulation, Task,
 };
 use elnath_worldgen::generate;
 
@@ -58,11 +59,18 @@ fn acquire_inputs(atlas: &mut Atlas) {
     for kind in ItemKind::RECIPES {
         for wanted in kind.recipe().unwrap().inputs {
             let payment = here(atlas).inventory(0).unwrap().items().len();
-            for _ in 0..here(atlas).task_ticks(0, Task::Gather).unwrap() {
-                atlas.step(&[Gather]).unwrap();
-            }
+            let gather = |atlas: &mut Atlas| {
+                for _ in 0..here(atlas).task_ticks(0, Task::Gather).unwrap() {
+                    atlas.step(&[Gather]).unwrap();
+                }
+            };
+            gather(atlas);
             if here(atlas).inventory(0).unwrap().items()[payment].kind != wanted {
-                atlas.step(&[Barter { payment, wanted }]).unwrap();
+                gather(atlas);
+                let payment = [payment, payment + 1];
+                for _ in 0..BARTER_TICKS {
+                    atlas.step(&[Barter { payment, wanted }]).unwrap();
+                }
             }
             let pack = here(atlas).inventory(0).unwrap().items();
             assert_eq!(pack.len(), payment + 1);

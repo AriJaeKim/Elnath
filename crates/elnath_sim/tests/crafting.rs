@@ -252,16 +252,18 @@ fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
     let bundle = hamlet();
     let mut sim = Simulation::new(&bundle, 2).unwrap();
     let mut log = Vec::new();
-    for _ in 0..SECOND * 2 {
+    for _ in 0..SECOND * 3 {
         sim.step(&[Gather, Gather]).unwrap();
         log.push(vec![Gather, Gather]);
     }
     let swap = Barter {
-        payment: 1,
+        payment: [1, 2],
         wanted: Clay,
     };
-    sim.step(&[swap]).unwrap();
-    log.push(vec![swap]);
+    for _ in 0..BARTER_TICKS {
+        sim.step(&[swap]).unwrap();
+        log.push(vec![swap]);
+    }
     while sim.market().len() < 2 && sim.tick() < DAY_TICKS {
         sim.step(&[]).unwrap();
         log.push(vec![]);
@@ -289,7 +291,7 @@ fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
             world.inventory(0).unwrap().items(),
             [Item::raw(Reed), piece]
         );
-        assert_eq!(world.inventory(1).unwrap().items(), [Item::raw(Reed); 2]);
+        assert_eq!(world.inventory(1).unwrap().items(), [Item::raw(Reed); 3]);
         assert!(!world.market().contains(&piece));
         let routine = &world.residents()[seller].routine;
         assert_eq!(routine.people[&0].reputation, 1);
@@ -353,11 +355,11 @@ fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
 }
 
 #[test]
-fn invalid_barters_leave_the_whole_frame_untouched_and_full_packs_swap_one_for_one() {
+fn invalid_barters_leave_the_whole_frame_untouched_and_full_packs_swap_two_for_one() {
     use ItemKind::*;
     let mut sim = Simulation::new(&hamlet(), 2).unwrap();
     let swap = Barter {
-        payment: 0,
+        payment: [0, 1],
         wanted: Clay,
     };
     let reject = |sim: &mut Simulation, intent| {
@@ -368,25 +370,35 @@ fn invalid_barters_leave_the_whole_frame_untouched_and_full_packs_swap_one_for_o
     reject(&mut sim, swap);
     for json in [
         r#"{"Buy":{"payment":0,"listing":{}}}"#,
-        r#"{"Barter":{"payment":-1,"wanted":"Clay"}}"#,
-        r#"{"Barter":{"payment":0,"wanted":"Clay","amount":2}}"#,
+        r#"{"Barter":{"payment":0,"wanted":"Clay"}}"#,
+        r#"{"Barter":{"payment":[0],"wanted":"Clay"}}"#,
+        r#"{"Barter":{"payment":[0,1,2],"wanted":"Clay"}}"#,
+        r#"{"Barter":{"payment":[-1,0],"wanted":"Clay"}}"#,
+        r#"{"Barter":{"payment":[0,1],"wanted":"Clay","amount":2}}"#,
     ] {
         assert!(serde_json::from_str::<RegionIntent>(json).is_err());
     }
-    for _ in 0..INVENTORY_SLOTS {
+    // One unit cannot pay for a trade.
+    hold(&mut sim, Gather, Task::Gather);
+    reject(&mut sim, swap);
+    for _ in 1..INVENTORY_SLOTS {
         hold(&mut sim, Gather, Task::Gather);
     }
     for action in [
         Barter {
-            payment: usize::MAX,
+            payment: [0, usize::MAX],
             wanted: Ore,
         },
         Barter {
-            payment: 0,
+            payment: [0, 0],
+            wanted: Ore,
+        },
+        Barter {
+            payment: [0, 1],
             wanted: Reed,
         },
         Barter {
-            payment: 0,
+            payment: [0, 1],
             wanted: Blade,
         },
         Buy {
@@ -402,16 +414,68 @@ fn invalid_barters_leave_the_whole_frame_untouched_and_full_packs_swap_one_for_o
     ] {
         reject(&mut sim, action);
     }
-    sim.step(&[swap]).unwrap();
+    hold(
+        &mut sim,
+        swap,
+        Task::Barter {
+            payment: [0, 1],
+            wanted: Clay,
+        },
+    );
     let items = sim.inventory(0).unwrap().items();
-    assert_eq!(items.len(), INVENTORY_SLOTS);
+    assert_eq!(items.len(), INVENTORY_SLOTS - 1);
     assert_eq!(items.last(), Some(&Item::raw(Clay)));
     assert_eq!(
-        items[..INVENTORY_SLOTS - 1],
-        [Item::raw(Reed); INVENTORY_SLOTS - 1]
+        items[..INVENTORY_SLOTS - 2],
+        [Item::raw(Reed); INVENTORY_SLOTS - 2]
     );
     go_to_the_clay(&mut sim);
     reject(&mut sim, swap);
+}
+
+#[test]
+fn barter_costs_two_and_lands_on_the_sixtieth_uninterrupted_tick() {
+    use ItemKind::*;
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    for _ in 0..3 {
+        hold(&mut sim, Gather, Task::Gather);
+    }
+    // Slot order in the payment does not matter.
+    let payment = [2, 0];
+    let swap = Barter {
+        payment,
+        wanted: Clay,
+    };
+    let task = Task::Barter {
+        payment,
+        wanted: Clay,
+    };
+    assert_eq!(BARTER_TICKS, 60);
+    assert_eq!(sim.task_ticks(0, task), Some(60));
+    for _ in 0..59 {
+        sim.step(&[swap]).unwrap();
+    }
+    assert_eq!(sim.task(0), Some((task, 59)));
+    assert_eq!(sim.inventory(0).unwrap().items(), [Item::raw(Reed); 3]);
+    // Letting go spends nothing and starts over.
+    sim.step(&[]).unwrap();
+    assert_eq!(sim.task(0), None);
+    assert_eq!(sim.inventory(0).unwrap().items(), [Item::raw(Reed); 3]);
+    for _ in 0..59 {
+        sim.step(&[swap]).unwrap();
+    }
+    let checkpoint = sim.save().unwrap();
+    let mut restored = Simulation::restore(&bundle, &checkpoint).unwrap();
+    for world in [&mut sim, &mut restored] {
+        world.step(&[swap]).unwrap();
+        assert_eq!(world.task(0), None);
+        assert_eq!(
+            world.inventory(0).unwrap().items(),
+            [Item::raw(Reed), Item::raw(Clay)]
+        );
+    }
+    assert_eq!(sim.digest().unwrap(), restored.digest().unwrap());
 }
 
 #[test]
@@ -928,6 +992,7 @@ fn legendary_delivery_and_both_doses_survive_two_dormant_borders() {
         let intent = match task {
             Task::Gather => Gather,
             Task::Craft(k) => Craft(k),
+            Task::Barter { payment, wanted } => Barter { payment, wanted },
         };
         for _ in 0..a.region([0, 0]).unwrap().task_ticks(0, task).unwrap() {
             a.step(&[intent]).unwrap();

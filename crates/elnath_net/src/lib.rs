@@ -31,9 +31,9 @@ pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
-/// Version 6 adds expedition intents, the public bridge and private packs.
+/// Version 7 adds the market intents and the timed two-for-one barter task.
 /// The seat token layout is unchanged, but tokens bind to this protocol.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0006;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0007;
 
 // Submission numbers wrap. Half the range is ambiguous and never newer.
 fn newer(seq: u32, previous: u32) -> bool {

@@ -8,11 +8,20 @@ use serde::{Deserialize, Serialize};
 const GATHER_TICKS: u16 = TICKS_PER_SECOND as u16;
 /// Each athletics level takes a tenth of a second off gathering.
 const GATHER_TICKS_PER_ATHLETICS_LEVEL: u16 = 6;
+/// Uninterrupted ticks to barter at the stall: one second.
+pub const BARTER_TICKS: u16 = TICKS_PER_SECOND as u16;
+/// Raw materials paid for the one received.
+pub const BARTER_COST: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Task {
     Gather,
     Craft(ItemKind),
+    /// Trade the raw materials in two slots for one of another kind.
+    Barter {
+        payment: [usize; BARTER_COST],
+        wanted: ItemKind,
+    },
 }
 
 /// Each dose speeds up three completed tasks. Interruptions spend no charge.
@@ -109,6 +118,7 @@ impl Crafter {
             }
             Task::Craft(_) if self.boosts.crafts > 0 => CRAFT_TICKS / 2,
             Task::Craft(_) => CRAFT_TICKS,
+            Task::Barter { .. } => BARTER_TICKS,
         }
     }
 
@@ -156,12 +166,50 @@ impl Crafter {
                     self.skills.practise(recipe.skill);
                 }
             }
+            Task::Barter {
+                mut payment,
+                wanted,
+            } => {
+                // Highest slot first so the other index stays put.
+                payment.sort_unstable_by(|a, b| b.cmp(a));
+                for slot in payment {
+                    self.inventory.take(slot).expect("validated payment");
+                }
+                self.inventory
+                    .add(Item::raw(wanted))
+                    .expect("payment freed two slots");
+            }
         }
+    }
+
+    /// Two different slots, each holding a raw material other than `wanted`.
+    pub(crate) fn check_barter(
+        &self,
+        payment: [usize; BARTER_COST],
+        wanted: ItemKind,
+    ) -> Result<(), &'static str> {
+        if payment[0] == payment[1] {
+            return Err("Barter takes two different slots");
+        }
+        for slot in payment {
+            let paid = self
+                .inventory
+                .items()
+                .get(slot)
+                .ok_or("No item in that slot")?;
+            if paid.provenance.is_some() {
+                return Err("Market requires a raw material");
+            }
+            if wanted.recipe().is_some() || wanted == paid.kind {
+                return Err("Choose a different raw material");
+            }
+        }
+        Ok(())
     }
 
     /// Exchange exactly one validated payment. Taking it first leaves
     /// space for the purchase even when every slot was occupied.
-    pub(crate) fn barter(&mut self, slot: usize, purchase: Item) -> Item {
+    pub(crate) fn pay(&mut self, slot: usize, purchase: Item) -> Item {
         let paid = self.inventory.take(slot).expect("validated payment");
         self.inventory
             .add(purchase)
@@ -195,6 +243,9 @@ impl Crafter {
                         && match task {
                             Task::Gather => !self.inventory.is_full(),
                             Task::Craft(kind) => self.inventory.can_craft(kind),
+                            Task::Barter { payment, wanted } => {
+                                self.check_barter(payment, wanted).is_ok()
+                            }
                         }
                 }
             }

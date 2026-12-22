@@ -21,7 +21,7 @@ pub use atlas::{
     ATLAS_SCHEMA, Atlas, BORDER_REACH_MM, Crossing, DORMANT_LOADED_MAX, RegionCoord, RegionStatus,
 };
 pub use clock::{DAY_SECONDS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
-pub use craft::{Boosts, Crafter, Task};
+pub use craft::{BARTER_COST, BARTER_TICKS, Boosts, Crafter, Task};
 pub use events::{
     GATHERING_MORALE, LocalEvent, LocalEvents, SHORTAGE_GIFT_RELIEF, SHORTAGE_PER_RESIDENT,
     SHORTAGE_SECONDS, SHORTAGE_STORM_SECONDS,

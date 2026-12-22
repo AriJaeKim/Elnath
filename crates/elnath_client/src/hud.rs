@@ -447,9 +447,14 @@ pub fn refresh(
 ) {
     let (player, pack, skills, material, task, tick, clock, event) = if let Some(s) = &snapshot {
         let owner = &s.owner;
-        let task = owner
-            .task
-            .map(|(t, elapsed)| (t, elapsed, owner.work_ticks[usize::from(t != Task::Gather)]));
+        let task = owner.task.map(|(t, elapsed)| {
+            let total = match t {
+                Task::Gather => owner.work_ticks[0],
+                Task::Craft(_) => owner.work_ticks[1],
+                Task::Barter { .. } => elnath_sim::BARTER_TICKS,
+            };
+            (t, elapsed, total)
+        });
         let others = s
             .poses
             .keys()
@@ -584,6 +589,7 @@ pub fn refresh(
                     let action = match task {
                         Task::Gather => format!("Gathering {:?}", material),
                         Task::Craft(kind) => format!("Crafting {kind:?}"),
+                        Task::Barter { wanted, .. } => format!("Bartering for {wanted:?}"),
                     };
                     format!("{action}   {}%", 100 * ticks / total)
                 } else if tick < feedback.until_tick {
