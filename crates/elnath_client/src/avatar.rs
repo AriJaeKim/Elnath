@@ -2,6 +2,7 @@
 use bevy::{
     animation::RepeatAnimation,
     asset::{AssetPath, io::AssetSourceBuilder},
+    mesh::{VertexAttributeValues, skinning::SkinnedMesh},
     prelude::*,
 };
 use bevy_vrm1::prelude::*;
@@ -44,6 +45,12 @@ pub struct Wardrobe {
 }
 
 pub fn register(app: &mut App, custom: Option<&Path>, overlay: Option<&Path>) {
+    // The importer can split a primitive for first-person visibility. Normalize
+    // the final mesh before either the CPU contact sites or the GPU see it.
+    app.add_systems(
+        PostUpdate,
+        normalize_skins.before(TransformSystems::Propagate),
+    );
     let public = Model::register(
         app,
         "public",
@@ -188,5 +195,116 @@ impl Model {
             });
         }
         root.id()
+    }
+}
+
+type ChangedSkin = (With<SkinnedMesh>, Or<(Added<SkinnedMesh>, Changed<Mesh3d>)>);
+
+fn normalize_skins(
+    parts: Query<(Entity, &Mesh3d), ChangedSkin>,
+    parents: Query<&ChildOf>,
+    avatars: Query<(), With<VrmHandle>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    for (part, handle) in &parts {
+        if parents.iter_ancestors(part).any(|e| avatars.contains(e))
+            && let Some(mesh) = meshes.get(&handle.0)
+            && let Ok(VertexAttributeValues::Float32x4(rows)) =
+                mesh.try_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+            && rows.iter().any(|row| {
+                let mut normalized = *row;
+                normalize_weights(&mut normalized);
+                normalized != *row
+            })
+            && let Some(mut mesh) = meshes.get_mut(&handle.0)
+            && let Ok(VertexAttributeValues::Float32x4(rows)) =
+                mesh.try_attribute_mut(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+        {
+            for row in rows {
+                normalize_weights(row);
+            }
+        }
+    }
+}
+
+// glTF can have more than four influences. Bevy skins with the first set.
+// An unweighted vertex must still follow a bone instead of falling to world zero.
+fn normalize_weights(row: &mut [f32; 4]) {
+    for w in row.iter_mut() {
+        if !w.is_finite() || *w < 0. {
+            *w = 0.;
+        }
+    }
+    let sum: f32 = row.iter().sum();
+    if !sum.is_finite() || sum <= f32::EPSILON {
+        *row = [1., 0., 0., 0.];
+    } else if sum != 1. {
+        for w in row {
+            *w /= sum;
+        }
+    }
+}
+
+#[cfg(test)]
+mod skin_tests {
+    use super::*;
+
+    #[test]
+    fn skinned_avatar_normalizes_once_without_dirtying_a_shared_mesh() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .add_systems(Update, normalize_skins);
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_WEIGHT,
+            vec![[0.25_f32, 0.25, 0., 0.], [0.; 4]],
+        );
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        let root = app.world_mut().spawn(VrmHandle(default())).id();
+        let spawn = |world: &mut World| {
+            world.spawn((
+                ChildOf(root),
+                Mesh3d(handle.clone()),
+                SkinnedMesh {
+                    inverse_bindposes: default(),
+                    joints: vec![root],
+                },
+            ));
+        };
+        spawn(app.world_mut());
+        app.update();
+        let meshes = app.world().resource_ref::<Assets<Mesh>>();
+        let Some(VertexAttributeValues::Float32x4(rows)) = meshes
+            .get(&handle)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+        else {
+            panic!("missing joint weights")
+        };
+        assert_eq!(rows, &[[0.5, 0.5, 0., 0.], [1., 0., 0., 0.]]);
+        let changed = meshes.last_changed();
+        spawn(app.world_mut());
+        app.update();
+        assert_eq!(
+            app.world().resource_ref::<Assets<Mesh>>().last_changed(),
+            changed
+        );
+    }
+
+    #[test]
+    fn retained_weights_preserve_ratios_above_and_below_one() {
+        for scale in [0.125, 1., 2.] {
+            let mut w = [0.5 * scale, 0.25 * scale, 0., 0.25 * scale];
+            normalize_weights(&mut w);
+            assert_eq!(w, [0.5, 0.25, 0., 0.25]);
+        }
+    }
+
+    #[test]
+    fn empty_and_invalid_weights_follow_the_first_joint() {
+        for mut w in [[0.; 4], [1e-12; 4], [f32::NAN, -1., f32::INFINITY, 0.]] {
+            normalize_weights(&mut w);
+            assert_eq!(w, [1., 0., 0., 0.]);
+        }
     }
 }

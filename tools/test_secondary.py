@@ -79,6 +79,21 @@ class Secondary(unittest.TestCase):
 
         on, off = capture(True), capture(False)
         self.assertEqual(compare(on, off)[680]["indent_mm"], 10.)
+        for run in (on, off):
+            run["regional"]["cloth"] = dict(min_cloth_body_gap_mm=1.)
+            for trace in run["regional"]["traces"].values():
+                trace["cloth_body_gap_mm"] = 1.
+        self.assertEqual(compare(on, off)[680]["indent_mm"], 10.)
+        for run in (on, off):
+            for invalid in (None, float("nan"), float("inf"), -0.01, 1.1):
+                run["regional"]["cloth"]["min_cloth_body_gap_mm"] = invalid
+                with self.assertRaisesRegex(ValueError, "invalid minimum cloth clearance"):
+                    compare(on, off)
+            run["regional"]["cloth"]["min_cloth_body_gap_mm"] = 1.
+        on["regional"]["traces"]["450"]["cloth_body_gap_mm"] = -0.01
+        with self.assertRaisesRegex(ValueError, "cloth penetration"):
+            compare(on, off)
+        on, off = capture(True), capture(False)
         off["regional"]["traces"]["680"]["gpu_inward_mm"] = 3.
         with self.assertRaisesRegex(ValueError, "indentation"):
             compare(on, off)

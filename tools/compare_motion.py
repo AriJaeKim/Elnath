@@ -26,12 +26,18 @@ def compare(on, off):
     require(all(on["regional"]["pair_hits"]), "missing contact pair")
     require(on["regional"]["minimum_body_gpu_gap_mm"] >= 0
             and on["regional"]["unverified_sweeps"] == 0, "unresolved surface contact")
-    require(on["regional"]["cloth"] == off["regional"]["cloth"], "cloth mismatch")
+    require((on["regional"]["cloth"] is None) == (off["regional"]["cloth"] is None), "cloth mismatch")
     result = {}
     for tick in range(121, 1321):
         a, b = (r["regional"]["traces"][str(tick)] for r in (on, off))
         require(a["anchors"] == b["anchors"] and a["rotations"] == b["rotations"]
                 and a["flex_mm"] == b["flex_mm"], f"pose mismatch at {tick}")
+        if on["regional"]["cloth"] is not None:
+            for trace in (a, b):
+                gap = trace.get("cloth_body_gap_mm")
+                require(gap is not None and math.isfinite(gap) and gap >= 0,
+                        f"cloth penetration or missing measurement at {tick}")
+            require(a["cloth_body_gap_mm"] == b["cloth_body_gap_mm"], f"cloth pose mismatch at {tick}")
         if 660 <= tick < 780:
             require(a["gpu_gap_mm"] >= 0, f"controlled probe penetration at {tick}")
         if tick in (680, 720, 760):
@@ -39,6 +45,14 @@ def compare(on, off):
             opposite = 1000 * math.dist(a["gpu"][1][:3], b["gpu"][1][:3])
             require(depth >= 7 and opposite < 2, f"indentation or opposite patch at {tick}")
             result[tick] = dict(indent_mm=depth, opposite_mm=opposite)
+    for run in (on, off):
+        cloth = run["regional"]["cloth"]
+        if cloth is not None:
+            minimum = cloth.get("min_cloth_body_gap_mm")
+            require(minimum is not None and math.isfinite(minimum)
+                    and 0 <= minimum <= min(t["cloth_body_gap_mm"] for t in run["regional"]["traces"].values()),
+                    "invalid minimum cloth clearance")
+    require(on["regional"]["cloth"] == off["regional"]["cloth"], "cloth mismatch")
     return result
 
 

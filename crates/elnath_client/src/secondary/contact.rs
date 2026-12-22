@@ -7,9 +7,9 @@ const SWEEP_EPS_M: f32 = 1e-6;
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub(super) struct Shape {
-    a: Vec3,
-    b: Vec3,
-    radius: f32,
+    pub(super) a: Vec3,
+    pub(super) b: Vec3,
+    pub(super) radius: f32,
     pub capsule: bool,
 }
 
@@ -52,7 +52,7 @@ impl Shape {
         }
     }
 
-    fn closest(self, point: Vec3) -> Vec3 {
+    pub(super) fn closest(self, point: Vec3) -> Vec3 {
         self.a.lerp(self.b, self.closest_fraction(point))
     }
 
