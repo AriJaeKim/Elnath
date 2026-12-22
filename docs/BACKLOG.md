@@ -40,10 +40,10 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
   - Check formatting, headless Clippy and tests, the architecture map, standard-library Python tests and OSV on `Cargo.lock` for every push and PR.
   - Run CodeQL on PRs to `main`. Run CodeQL and OpenSSF Scorecard on pushes to `main` and weekly. Also run Scorecard on branch protection changes.
   - [ ] Verify the first hosted [security runs](SYSTEMS.md#gates) and their code scanning uploads. Local validation covered workflow syntax and action pins.
-- [ ] **Deterministic Replay & Race Verification (`Stateright` + `Proptest`)**
-  - Model two-actor crate pickup, crash-after-commit/before-reply, and retry idempotency.
-  - Export shortest failing action sequences as deterministic replay tests.
-  - Verify identical canonical digests across repeated runs and snapshot/restore.
+- [x] **Deterministic Replay & Race Verification (bounded M0 tests)**
+  - `two_actor_commit_crash_and_retry` exercises `Game::submit` and `Game::retry` across 125 states. `shortest_counterexample_for_mutating_retry` pins the first failing breadth-first trace.
+  - `seeded_journals_match_full_and_checkpoint_replays` compares `Atlas::digest` across four seeds, repeated generation, `elnath_net::replay` and 16 mid-run restores.
+  - `terminal_and_journal_resume_each_others_commits` and `one_seat_solo_server_solo_preserves_digest` cover the separate journal and Atlas formats. Database crash durability remains open. See [mechanics regressions](FEATURE_CATALOG.md#mechanics-regressions).
 
 ---
 

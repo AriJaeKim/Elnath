@@ -7,6 +7,35 @@ use elnath_net::{
 use std::fs;
 
 #[test]
+fn one_seat_solo_server_solo_preserves_digest() {
+    use elnath_sim::RegionIntent::Gather;
+
+    let path = std::env::temp_dir().join(format!("elnath-solo-{}.save", std::process::id()));
+    assert!(!path.exists());
+    // Same one-seat Atlas and loader as desktop RegionJournal, without rendering.
+    let mut solo = load_atlas(None, 42, 1).unwrap();
+    solo.step(&[Gather]).unwrap();
+    fs::write(&path, solo.save().unwrap()).unwrap();
+    let incoming = load_atlas(Some(&path), 8, 2).unwrap();
+    assert_eq!(incoming.digest().unwrap(), solo.digest().unwrap());
+    let mut app = server(incoming, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, None);
+    enable_saves::<ZoneServer>(&mut app, path.clone());
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+    app.finish();
+    app.cleanup();
+    app.update();
+    app.world_mut().write_message(AppExit::Success);
+    app.update();
+    let zone = app.world().resource::<ZoneServer>();
+    assert_eq!(zone.atlas().tick(), solo.tick() + 1);
+    let resumed = load_atlas(Some(&path), 8, 1).unwrap();
+    let uninterrupted = elnath_net::replay(solo, zone.frames()).unwrap();
+    assert_eq!(resumed.digest().unwrap(), uninterrupted.digest().unwrap());
+    assert_eq!(resumed.save().unwrap(), zone.atlas().save().unwrap());
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files() {
     let path = std::env::temp_dir().join(format!("elnath-server-{}.save", std::process::id()));
     let atlas = load_atlas(Some(&path), 8, 1).unwrap();
