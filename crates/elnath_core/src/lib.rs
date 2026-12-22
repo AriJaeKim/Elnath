@@ -75,6 +75,11 @@ pub enum Actor {
     B,
 }
 impl Actor {
+    /// The flooded-road fixture has two participants. Other seats observe.
+    pub fn from_seat(slot: usize) -> Option<Self> {
+        [Self::A, Self::B].get(slot).copied()
+    }
+
     pub fn other(self) -> Self {
         match self {
             Self::A => Self::B,

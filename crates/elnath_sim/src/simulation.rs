@@ -61,6 +61,11 @@ pub enum RegionIntent {
     Gift(NpcId, usize),
     /// Consume a dose from this inventory slot once.
     UseItem(usize),
+    /// One flooded-road turn. The Atlas binds the actor to the seat.
+    Expedition {
+        id: u64,
+        action: Intent,
+    },
 }
 
 impl TryFrom<Intent> for RegionIntent {
@@ -779,6 +784,7 @@ impl Simulation {
             return Err("Unknown actor");
         };
         match intent {
+            Expedition { .. } => return Err("Expedition requires an atlas"),
             Move(delta) => validate_move(delta, MM_PER_TICK)?,
             Help(id) | Greet(id) => self.reach(actor, id)?,
             Gather if crafter.inventory().is_full() => return Err("Inventory full"),
@@ -876,7 +882,7 @@ impl Simulation {
                     }
                     [0; 3]
                 }
-                Some(Gather | Craft(_)) | None => [0; 3],
+                Some(Gather | Craft(_) | Expedition { .. }) | None => [0; 3],
             };
             let from = actor.position;
             self.terrain.walk(actor, delta);

@@ -46,11 +46,26 @@ struct Seat {
 }
 
 impl Seat {
+    fn reject(&mut self, tick: u64, reason: &'static str) {
+        self.hold = None;
+        self.rejected = Some(Rejection {
+            seq: self.seq,
+            tick,
+            reason: reason.into(),
+        });
+    }
+
     fn accept_submission(&mut self, mut submit: Submit) {
         if !crate::newer(submit.seq, self.seq) {
             return;
         }
-        submit.ticks = submit.ticks.min(crate::MAX_HOLD_TICKS);
+        submit.ticks = submit.ticks.min(
+            if matches!(submit.intent, RegionIntent::Expedition { .. }) {
+                1
+            } else {
+                crate::MAX_HOLD_TICKS
+            },
+        );
         self.seq = submit.seq;
         self.hold = (submit.ticks > 0).then_some(submit);
     }
@@ -314,13 +329,8 @@ impl ZoneServer {
                 let Some(mut hold) = seat.hold.take() else {
                     return IDLE;
                 };
-                let sim = atlas.region(atlas.whereabouts(slot).unwrap().0).unwrap();
-                if let Err(reason) = sim.check(slot, hold.intent) {
-                    seat.rejected = Some(Rejection {
-                        seq: hold.seq,
-                        tick,
-                        reason: reason.to_string(),
-                    });
+                if let Err(reason) = atlas.check(slot, hold.intent) {
+                    seat.reject(tick, reason);
                     return IDLE;
                 }
                 hold.ticks -= 1;
@@ -328,7 +338,11 @@ impl ZoneServer {
                 hold.intent
             })
             .collect();
-        let crossings = match self.atlas.step(&inputs) {
+        let crossings = match self.atlas.step_with_replies(&inputs, |slot, outcome| {
+            if let Err(reason) = outcome {
+                self.seats[slot].reject(tick, reason);
+            }
+        }) {
             Ok(crossings) => crossings,
             Err(fault) => {
                 self.fault = Some(fault);
@@ -337,13 +351,7 @@ impl ZoneServer {
         };
         for crossing in crossings {
             if let Err(reason) = crossing.outcome {
-                let seat = &mut self.seats[crossing.actor];
-                seat.hold = None;
-                seat.rejected = Some(Rejection {
-                    seq: seat.seq,
-                    tick,
-                    reason: reason.into(),
-                });
+                self.seats[crossing.actor].reject(tick, reason);
             }
         }
         match self.frames.last_mut() {
@@ -358,9 +366,11 @@ impl ZoneServer {
         if self.stamped != Some(tick) {
             match self.atlas.digest() {
                 Ok(digest) => {
-                    world
-                        .entity_mut(self.stamp)
-                        .insert(ZoneStamp { tick, digest });
+                    world.entity_mut(self.stamp).insert(ZoneStamp {
+                        tick,
+                        digest,
+                        bridge: self.atlas.bridge(),
+                    });
                     self.stamped = Some(tick);
                 }
                 Err(_) => self.fault = Some("Simulation state would not encode"),
@@ -448,6 +458,7 @@ impl ZoneServer {
                     .filter(|(_, r)| r.routine.people.contains_key(&slot))
                     .map(|(i, _)| i as u16)
                     .collect(),
+                expedition: self.atlas.expedition_pack(slot),
                 inventory: sim.inventory(slot).cloned().unwrap_or_default(),
                 task: sim.task(slot),
                 rejected: seat.rejected.clone(),
@@ -506,10 +517,19 @@ fn tick(world: &mut World) {
     world.resource_scope(|world, mut zone: Mut<ZoneServer>| {
         if !zone.paused && zone.fault.is_none() {
             let start = std::time::Instant::now();
+            let before = zone.atlas.expedition_revision();
             zone.step();
+            if before != zone.atlas.expedition_revision()
+                && let Err(error) = crate::persistence::checkpoint_turn(world, &zone.atlas)
+            {
+                eprintln!("Could not save expedition: {error}");
+                zone.fault = Some("Expedition checkpoint failed");
+                world.write_message(bevy_app::AppExit::error());
+                return;
+            }
             zone.publish(world);
             zone.meter.record(start.elapsed());
-        } else {
+        } else if zone.fault.is_none() {
             zone.publish(world);
         }
     });
