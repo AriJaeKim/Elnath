@@ -295,7 +295,7 @@ pub(crate) struct ResidentDelta {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RegionDelta {
-    region_hash: String,
+    pub region_hash: String,
     pub tick: u64,
     residents: Vec<ResidentDelta>,
     events: LocalEvents,
