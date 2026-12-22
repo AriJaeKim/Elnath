@@ -57,7 +57,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 | **Persistence** | Enforce uniqueness on `(actor, operation_id)` and consumed crate; commit credit, NPC memory, and bridge state atomically; verify crash-after-commit retry returns the same receipt. |
 | **Networking** | Two-client reconnect test on `Lightyear 0.31.0` + `bevy_replicon 0.45.11`, clear authority boundary (no client-predicted repair/rewards), tick time & bandwidth instrumentation. |
 | **Content & NPCs** | Typed Content IR validation, reachability checks, versioning tests, offline replay of recorded NPC decisions, and authored fallback behavior. |
-| **Client, XR & Licenses** | Desktop vertical slice verified; isolated XR experiment (`bevy_mod_openxr` currently targets Bevy 0.19 / wgpu 29, so isolate behind serialized intents/poses); full license/asset provenance audit. |
+| **Client & XR** | Desktop vertical slice verified. Isolate the XR experiment behind serialized intents and poses (`bevy_mod_openxr` currently targets Bevy 0.19 / wgpu 29). |
+| **License and asset provenance audit** | [Automated checks](SYSTEMS.md#license-and-asset-provenance) passed locally for 862 packages and 26 files. CI checks declarations and hashes. Keep Lightyear's optional `leafwing` feature off. Block unapproved dependencies and assets until reviewed or replaced. Review authorship and notices before distribution. |
 
 ---
 

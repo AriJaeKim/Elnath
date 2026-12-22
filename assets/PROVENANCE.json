@@ -1,0 +1,180 @@
+{
+  "assets/avatars/README.md": {
+    "sha256": "e200ef702f89d27c2b0cd0a63da77b489cd71c76afd90617b549d6b99d762b1d",
+    "license": "MIT",
+    "origin": "Original Elnath avatars documentation",
+    "author": "Ariel"
+  },
+  "assets/avatars/traveler-layered.vrm": {
+    "sha256": "25b3ba5c51850225e545646615a3f62ced62fde6d1520817b3156d3d05e7d7db",
+    "license": "MIT",
+    "origin": "Original Elnath traveler rig with embedded paint sheets",
+    "author": "Ariel",
+    "generator": "tools/generate_traveler.py"
+  },
+  "assets/avatars/traveler.vrm": {
+    "sha256": "b9228eea5dcbaaed8ff6fbd1709dc6c4ee6ab277a8231526b15e8d44d772bfbc",
+    "license": "MIT",
+    "origin": "Original Elnath traveler rig with embedded paint sheets",
+    "author": "Ariel",
+    "generator": "tools/generate_traveler.py"
+  },
+  "assets/avatars/traveler.vrma": {
+    "sha256": "bc9691792df2e71f5259c39d9bab76460a5b332bc13126f137bf0ae81e4c54af",
+    "license": "MIT",
+    "origin": "Original Elnath traveler idle motion",
+    "author": "Ariel",
+    "generator": "tools/generate_traveler.py"
+  },
+  "assets/locales/en-US.ftl": {
+    "sha256": "3982468dc2e851b774295da38646669ed5ec89a336c31c0f9f3246e7fd024416",
+    "license": "MIT",
+    "origin": "Original Elnath en-US dialogue and item strings",
+    "author": "Ariel"
+  },
+  "assets/locales/ja-JP.ftl": {
+    "sha256": "e563a0fc85a9ef6f730cfaf0994311b6119f369e65b379f8358cf7d498680e25",
+    "license": "MIT",
+    "origin": "Original Elnath ja-JP dialogue and item strings",
+    "author": "Ariel"
+  },
+  "assets/textures/README.md": {
+    "sha256": "22222b0c681a07530b9ecf6b6aa72ddbc5a34022ab5fe3a1e6479dc3e6a3cbee",
+    "license": "MIT",
+    "origin": "Original Elnath textures documentation",
+    "author": "Ariel"
+  },
+  "assets/textures/clock.png": {
+    "sha256": "12353a38b913c53b73974098646f82b7a67e3c24cd51d35b6ca83d778271a0f9",
+    "license": "MIT",
+    "origin": "Original Elnath HUD plate",
+    "author": "Ariel",
+    "generator": "tools/generate_hud.py"
+  },
+  "assets/textures/cloth.png": {
+    "sha256": "7e5ef61c583bb4960c38d0ceda3f76c98567c00bbe2c4c2c432454bf11b85691",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/coat.png": {
+    "sha256": "b89f697e3fe3adad0dbb1a73ddbd641f72a71159b297f3c3b582c86ad65e9d99",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/controls.png": {
+    "sha256": "8376f9fed1b40cd61e9351816e6b2524349e80725f007a8182e761fe9c4bbb68",
+    "license": "MIT",
+    "origin": "Original Elnath HUD plate",
+    "author": "Ariel",
+    "generator": "tools/generate_hud.py"
+  },
+  "assets/textures/face.png": {
+    "sha256": "1706ca1b2fc181b6ec1332d3d5e51517871accb1b00ad8864ecb0189f9c2889d",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/gloss.png": {
+    "sha256": "185862020728aac1c0dbc76d0d68148231670772c60da43011e1e086cccedc7e",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/hair.png": {
+    "sha256": "a009a649487ea6a9140103d61421df146c266225fec198df10373d1d357877b3",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/iris.png": {
+    "sha256": "29d087015f1acda2f05ddaac1363ac803cce4cf670bcf2d7079f60dbfe305680",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/leaves.png": {
+    "sha256": "074fe0c652131f8ade279d626590bea880fdf22888b2a24d5258199c1166d819",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/meadow.png": {
+    "sha256": "4a38b794f5f61f765fd77b3e3dbf06458517c7ece7c73191ae60c37fcaa4a9f0",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/plaster.png": {
+    "sha256": "21b2b0bcc5ca7cb1e514e08d29f67ba3e27a9ff67158f70d300bd3fc4249d4a0",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/region.png": {
+    "sha256": "db878800c52853d52a095074cef11852d475d773e8e0927440a92da6bd60fdf8",
+    "license": "MIT",
+    "origin": "Original Elnath HUD plate",
+    "author": "Ariel",
+    "generator": "tools/generate_hud.py"
+  },
+  "assets/textures/resident.png": {
+    "sha256": "ed9375458fbeecc669f1ccb1b10b5671695bfdde8d63a92af077c5d79080d185",
+    "license": "MIT",
+    "origin": "Original Elnath HUD plate",
+    "author": "Ariel",
+    "generator": "tools/generate_hud.py"
+  },
+  "assets/textures/ring.png": {
+    "sha256": "d60d5545f882db8d3f80cf6613836ee5994990bf729da94271c2fc75dd71d5ef",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/roof.png": {
+    "sha256": "0cb7ec9df074f98042752ed36d4e8c033c6487b2c5a89238f0eb88eaffabeb0a",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/shift.png": {
+    "sha256": "3c1177dd4cd3d6b44c3cdaaa8a3c9cce148e7318868a45bf249d99e1e0f32c13",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/stone.png": {
+    "sha256": "dbf0fe50e5f9aa0014428c51adf95ccd69ae6fd4fd5cf3a1418549be4553351b",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/timber.png": {
+    "sha256": "60882054617432e2828cb1e0bafaa870e84b14382ad816e2840d58334c712fe8",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/water.png": {
+    "sha256": "734bf8af73a4c2b842f8850a7364424831e307f81f274e5905aae90a6ee79f7a",
+    "license": "MIT",
+    "origin": "Original Elnath paint sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_textures.py"
+  }
+}

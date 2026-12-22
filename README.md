@@ -140,7 +140,18 @@ For a hidden capture, add `--smoke target/online` to the player command. It gath
 | `elnath_net` | Headless `elnath_server` and shared zone client library. lightyear 0.31.0 with Elnath movement prediction and interpolation, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1, BLAKE3 1.8.9 for seat token MACs |
 | `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification, shared Serde and serde_json for the QA report and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
 
-**Licenses.** The lockfile includes transitive Unicode-3.0, ISC, MIT-0 and Boost Software License 1.0 dependencies. [SPEC.md](SPEC.md) allows these four for transitive dependencies. No CI job checks licenses yet, so repeat the audit before distributing the client.
+## License and asset audit
+
+Run these checks from a Git checkout with Python 3.11 or newer. The audit uses the local Cargo cache. On a fresh runner, populate it once with `cargo fetch --locked` before going offline.
+
+```sh
+python -I -B tools/audit_provenance.py
+python -I -B -m unittest discover -s tools -p test_provenance_audit.py
+```
+
+The CLI prints one JSON report and exits 0 on success or 1 for audit, schema or file errors. Use `--metadata-json PATH` to substitute saved Cargo metadata. The asset check always reads this checkout. CI runs both checks. See [the license policy](docs/SYSTEMS.md#license-and-asset-provenance) for the allowlists and the disabled Lightyear dependency.
+
+Stage new assets so Git lists them. Add a repository-relative key to [the manifest](assets/PROVENANCE.json) for every tracked file under `assets/` except the manifest itself, and for tracked media anywhere. Record `sha256` (lowercase hex), `license` (MIT, Apache-2.0 or CC0-1.0), `origin`, `author` and the tracked `generator` script for procedural files. Use forward slashes. Hash file bytes with LF endings for Markdown and Fluent text. Review authorship, upstream terms and distribution notices separately.
 
 ## Saves and checks
 

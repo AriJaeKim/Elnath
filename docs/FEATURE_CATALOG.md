@@ -17,6 +17,8 @@ Stage names used here: **Stage 2** is generated regions (terrain, water, settlem
 
 ## Evidence run
 
+**Planning gate for licenses and assets.** The local CLI and the Rust CI job call `tools/audit_provenance.py`. The offline run passed for 862 Cargo packages (5 workspace, 857 third-party), 38 distinct license expressions and 26 tracked files (3 avatar and motion files, 19 PNGs, 2 locale files and 2 READMEs). The Python CI job runs `tools/test_provenance_audit.py`. All 22 tests passed locally, including rejection of a second dependency path to the inactive MPL package, invalid SPDX combinations, untracked non-ignored assets and changes to tracked assets. This is a developer check. [Distribution notices and authorship review](SYSTEMS.md#license-and-asset-provenance) remain manual.
+
 **CI configuration, 2026-12-21 JST.** All three workflow files parsed locally. All 10 action references matched upstream release tags. The architecture map was current and CI discovery ran six passing generator tests. The texture rebuild requires Pillow and remains a separate check. [CodeQL and Scorecard](SYSTEMS.md#gates) await hosted runs and upload verification.
 
 **Custom iris depth, 2026-12-19 JST.** The workspace passed 200 tests with two hardware tests ignored. A separate hidden Vulkan smoke run loaded a temporary layered traveler with a synthetic HDMF map through `--avatar` (26 custom surfaces, 13 outlines). The 12-view suite also passed with one iris mirrored in U. These checks cover rendering and image readback. They do not measure highlight motion or guarantee outline quality at every angle.
