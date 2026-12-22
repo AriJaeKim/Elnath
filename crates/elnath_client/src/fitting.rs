@@ -21,6 +21,13 @@ pub struct Fitted(pub CharacterProfile);
 #[derive(Component)]
 struct RestSpring(SpringJointProps);
 
+// Both writers consume the same fitted properties. Ownership never replaces
+// SpringJointProps, so editing a managed rig still starts from authored values.
+fn fit_spring(props: &mut SpringJointProps, rest: SpringJointProps, profile: &CharacterProfile) {
+    props.stiffness = rest.stiffness * profile.springs.stiffness;
+    props.drag_force = (rest.drag_force * profile.springs.drag).clamp(0., 1.);
+}
+
 #[derive(Component)]
 pub(crate) struct OriginalPaint(pub Handle<MToonMaterial>);
 
@@ -142,8 +149,7 @@ fn fit(
                 if part.rest.is_none() {
                     commands.entity(part.entity).insert(RestSpring(rest));
                 }
-                props.stiffness = rest.stiffness * profile.springs.stiffness;
-                props.drag_force = (rest.drag_force * profile.springs.drag).clamp(0., 1.);
+                fit_spring(&mut props, rest, &profile);
             }
             if let Some(mut weights) = part.morph
                 && let Some(names) = weights
