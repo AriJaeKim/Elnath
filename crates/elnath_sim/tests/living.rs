@@ -535,10 +535,17 @@ fn dialogue_only_repeats_plaza_news_to_a_confidant() {
             ..
         })
     ));
+    // Heard, but not for this actor yet.
+    assert_eq!(sim.shared_news(MIO, 0), None);
     give(&mut sim, MIO);
     sim.step(&[Greet(mio)]).unwrap();
     assert_eq!(sim.reply(0, Greet(mio)), Some(Dialogue::Trusted));
     sim.step(&[Help(mio)]).unwrap();
+    let news = sim.shared_news(MIO, 0).unwrap();
+    assert_eq!(Some(news), sim.residents()[MIO].routine.heard.last());
+    assert_eq!(sim.residents()[news.witness].profile.name, "Ren");
+    assert_eq!(sim.shared_news(MIO, 1), None);
+    assert_eq!(sim.shared_news(usize::MAX, 0), None);
     let digest = sim.digest().unwrap();
     assert_eq!(
         sim.reply(0, Help(mio)),

@@ -22,13 +22,8 @@ fn help_line(
     use crate::HelpLine;
     use elnath_core::Dialogue;
     let witness = || {
-        let news = sim
-            .residents()
-            .get(resident)?
-            .routine
-            .confidences(actor)
-            .last()?;
-        u16::try_from(news.witness).ok()
+        // The same selection `Simulation::reply` worded below.
+        u16::try_from(sim.shared_news(resident, actor)?.witness).ok()
     };
     Some(match sim.reply(actor, action)? {
         Dialogue::Offer {

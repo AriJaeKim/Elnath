@@ -145,6 +145,66 @@ pub(crate) fn line(
     )
 }
 
+/// Holds one row of a panel to a single line. Rows have fixed tops, so a
+/// wrapped translation would print over the row below it.
+#[derive(Component)]
+pub(crate) struct Fit {
+    size: f32,
+    width: f32,
+}
+
+impl Fit {
+    const SMALLEST: f32 = 8.;
+
+    /// The largest half-pixel size that fits, so few glyph atlases are built.
+    fn font_size(&self, text: &str) -> f32 {
+        // Fira Mono advances 0.6 em. Fallback glyphs can take a whole em.
+        let ems: f32 = text
+            .chars()
+            .map(|ch| if ch.is_ascii() { 0.6 } else { 1. })
+            .sum();
+        if ems * self.size <= self.width {
+            return self.size;
+        }
+        (self.width / ems * 2.).floor().max(2. * Self::SMALLEST) / 2.
+    }
+}
+
+pub fn fit(mut rows: Query<(&Text, &Fit, &mut TextFont), Changed<Text>>) {
+    for (text, row, mut font) in &mut rows {
+        let size = bevy::text::FontSize::Px(row.font_size(&text.0));
+        if font.font_size != size {
+            font.font_size = size;
+        }
+    }
+}
+
+fn row(
+    text: impl Into<String>,
+    size: f32,
+    color: Color,
+    [x, y]: [i32; 2],
+    width: i32,
+) -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(x),
+            top: px(y),
+            width: px(width),
+            ..default()
+        },
+        Text::new(text),
+        TextFont::from_font_size(size),
+        TextColor(color),
+        TextLayout::no_wrap(),
+        Fit {
+            size,
+            width: width as f32,
+        },
+    )
+}
+
 pub(crate) fn panel(
     width: i32,
     height: i32,
@@ -174,17 +234,17 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
     commands
         .spawn(panel(308, 203, 20, px(22), Val::Auto, LIME))
         .with_children(|p| {
-            p.spawn((line("", 16., LIME, 13, 8), Field::Pack));
-            p.spawn((line("", 15., Color::WHITE, 13, 32), Field::Materials));
+            p.spawn((row("", 16., LIME, [13, 8], 278), Field::Pack));
+            p.spawn((row("", 15., Color::WHITE, [13, 32], 278), Field::Materials));
             for (kind, x, y) in [
                 (ItemKind::Pot, 13, 55),
                 (ItemKind::Blade, 151, 55),
                 (ItemKind::HerbalTonic, 13, 75),
                 (ItemKind::WayfarerRation, 151, 75),
             ] {
-                p.spawn((line("", 14., AQUA, x, y), Field::Product(kind)));
+                p.spawn((row("", 14., AQUA, [x, y], 132), Field::Product(kind)));
             }
-            p.spawn(line(speech.label("skills"), 14., LIME, 13, 104));
+            p.spawn(row(speech.label("skills"), 14., LIME, [13, 104], 278));
             for (skill, x, y) in [
                 (Skill::Foraging, 13, 108),
                 (Skill::Smithing, 151, 108),
@@ -193,7 +253,10 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
                 (Skill::Alchemy, 13, 152),
                 (Skill::Cooking, 151, 152),
             ] {
-                p.spawn((line("", 15., Color::WHITE, x, y + 20), Field::Level(skill)));
+                p.spawn((
+                    row("", 15., Color::WHITE, [x, y + 20], 132),
+                    Field::Level(skill),
+                ));
             }
         });
     commands
@@ -207,9 +270,9 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
                 ("+", Field::Boost, 100),
             ] {
                 p.spawn(line(key, 15., LIME, 10, y));
-                p.spawn((line("", 14., Color::WHITE, 32, y), field));
+                p.spawn((row("", 14., Color::WHITE, [32, y], 319), field));
             }
-            p.spawn(line(speech.label("recipes"), 14., AQUA, 10, 123));
+            p.spawn(row(speech.label("recipes"), 14., AQUA, [10, 123], 341));
         });
     commands.spawn((
         Node {
@@ -223,6 +286,8 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
         BackgroundColor(LIME),
         TextColor(INK),
         TextFont::from_font_size(15.),
+        // Unrecognized diagnostics can hold a word longer than the badge.
+        TextLayout::linebreak(LineBreak::WordOrCharacter),
         Text::default(),
         Field::Toast,
     ));
@@ -236,8 +301,8 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
             Val::Auto,
         ))
         .with_children(|p| {
-            p.spawn((line("", 14., AQUA, 18, 55), Field::Region));
-            p.spawn((line("", 12., Color::WHITE, 18, 78), Field::Position));
+            p.spawn((row("", 14., AQUA, [18, 55], 278), Field::Region));
+            p.spawn((row("", 12., Color::WHITE, [18, 78], 278), Field::Position));
         });
     commands
         .spawn(plate(
@@ -249,7 +314,7 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
             Val::Auto,
         ))
         .with_children(|p| {
-            p.spawn((line("", 12., Color::WHITE, 63, 11), Field::Clock));
+            p.spawn((row("", 12., Color::WHITE, [63, 11], 155), Field::Clock));
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -278,13 +343,13 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
             Val::Auto,
         ))
         .with_children(|p| {
-            p.spawn(line(speech.label("nearby"), 17., INK, 52, 5));
-            p.spawn((line("", 14., LIME, 217, 12), Field::Prompt));
-            p.spawn((line("", 18., LIME, 19, 35), Field::Name));
-            p.spawn((line("", 14., AQUA, 19, 74), Field::Profile));
-            p.spawn((line("", 12.5, LIME, 19, 94), Field::Bond));
+            p.spawn(row(speech.label("nearby"), 17., INK, [52, 5], 159));
+            p.spawn((row("", 14., LIME, [217, 12], 119), Field::Prompt));
+            p.spawn((row("", 18., LIME, [19, 35], 317), Field::Name));
+            p.spawn((row("", 14., AQUA, [19, 74], 317), Field::Profile));
+            p.spawn((row("", 12.5, LIME, [19, 94], 317), Field::Bond));
             p.spawn((line("", 13., Color::WHITE, 19, 116), Field::Story));
-            p.spawn((line("", 14., LIME, 19, 178), Field::Order));
+            p.spawn((row("", 14., LIME, [19, 178], 317), Field::Order));
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -299,6 +364,7 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
                 BackgroundColor(INK),
                 TextColor(Color::WHITE),
                 TextFont::from_font_size(14.),
+                TextLayout::linebreak(LineBreak::WordOrCharacter),
                 Text::default(),
                 Field::Memories,
             ));
@@ -326,14 +392,26 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
                 Text::default(),
                 TextFont::from_font_size(15.),
                 TextColor(AQUA),
+                TextLayout::no_wrap(),
+                // Ends before the toast at 494 px, padding included.
+                Fit {
+                    size: 15.,
+                    width: 430.,
+                },
             ));
-            for (key, action, x, label) in [
-                ("WASD", "walk", 39, 99),
-                ("< >", "orbit", 175, 221),
-                ("UP/DOWN", "zoom", 310, 393),
+            for (key, action, x, label, width) in [
+                ("WASD", "walk", 39, 99, 70),
+                ("< >", "orbit", 175, 221, 84),
+                ("UP/DOWN", "zoom", 310, 393, 55),
             ] {
                 p.spawn(line(key, 15., INK, x, 13));
-                p.spawn(line(speech.label(action), 15., Color::WHITE, label, 13));
+                p.spawn(row(
+                    speech.label(action),
+                    15.,
+                    Color::WHITE,
+                    [label, 13],
+                    width,
+                ));
             }
         });
 }
@@ -857,6 +935,11 @@ mod tests {
                 Event::RelievedShortage,
                 Event::RelievedByPlayer(0),
                 Event::AskedForSpace(1),
+                Event::SoldAtMarket {
+                    buyer: 0,
+                    item,
+                    payment: ItemKind::Reed,
+                },
             ] {
                 assert!(!describe(&s, &[], event).is_empty());
             }
@@ -896,10 +979,18 @@ mod tests {
             }
             let mut routine = Routine::default();
             assert_eq!(standing(&s, &routine, 0), s.label("unmet"));
-            routine.people.entry(0).or_default().boundaries.space_until = 1;
+            let person = routine.people.entry(0).or_default();
+            person.boundaries.space_until = 1;
+            assert!(standing(&s, &routine, 0).ends_with(&s.label("newcomer")));
+            routine.people.entry(0).or_default().greetings = 1;
             assert!(standing(&s, &routine, 0).contains(&s.label("space")));
             assert!(standing(&s, &routine, 1).contains(&s.label("open")));
             assert!(progress(&s, Task::Gather, ItemKind::Reed, u16::MAX, 0).ends_with("100%"));
+            let barter = Task::Barter {
+                payment: [0, 1],
+                wanted: ItemKind::Pot,
+            };
+            assert!(progress(&s, barter, ItemKind::Clay, 2, 8).contains(&s.item(ItemKind::Pot)));
             for kind in ItemKind::RECIPES {
                 assert!(progress(&s, Task::Craft(kind), ItemKind::Clay, 2, 8).ends_with("25%"));
             }
@@ -1019,5 +1110,359 @@ mod tests {
             clock_label(&Speech::default(), clock),
             format!("00:00  Dawn / {:?}", clock.weather)
         );
+    }
+
+    /// Bevy's real UI and text layout at the desktop window size, with no
+    /// window or renderer.
+    fn layout(speech: Speech) -> App {
+        use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            bevy::time::TimePlugin,
+            bevy::input::InputPlugin,
+            bevy::a11y::AccessibilityPlugin,
+            TransformPlugin,
+            WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            },
+            bevy::text::TextPlugin,
+            bevy::picking::DefaultPickingPlugins,
+            bevy::ui::UiPlugin,
+        ))
+        .init_asset::<Image>()
+        .init_asset::<TextureAtlasLayout>()
+        .init_resource::<crate::sound::Mix>()
+        .insert_resource(speech)
+        .add_systems(Startup, spawn)
+        .add_systems(Update, fit);
+        app.world_mut().spawn((
+            Camera2d,
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::new(1280, 720),
+                        scale_factor: 1.,
+                    }),
+                    ..default()
+                },
+                ..default()
+            },
+        ));
+        app.finish();
+        app.cleanup();
+        app.update();
+        app
+    }
+
+    /// The longest text the generated world can put in this field.
+    fn widest(s: &Speech, field: &Field) -> String {
+        let traits = [
+            Personality::Patient,
+            Personality::Curious,
+            Personality::Cautious,
+            Personality::Sociable,
+        ];
+        let options: Vec<String> = match field {
+            Field::Pack => vec![tr!(s, "pack", count = "16", slots = "16")],
+            Field::Materials => vec![tr!(s, "materials", reed = "16", clay = "16", ore = "16")],
+            Field::Product(kind) => {
+                let item = match kind {
+                    ItemKind::HerbalTonic => s.label("short-tonic"),
+                    ItemKind::WayfarerRation => s.label("short-ration"),
+                    _ => s.item(*kind),
+                };
+                vec![tr!(
+                    s,
+                    "product",
+                    item = item,
+                    count = "16",
+                    quality = "100"
+                )]
+            }
+            Field::Level(skill) => vec![skill_label(s, *skill, 5)],
+            Field::Gather => [ItemKind::Reed, ItemKind::Clay, ItemKind::Ore]
+                .map(|kind| tr!(s, "gather", item = s.item(kind)))
+                .into(),
+            Field::Craft => ItemKind::RECIPES
+                .into_iter()
+                .flat_map(|kind| {
+                    let recipe = kind.recipe().unwrap();
+                    let [a, b] = recipe.inputs.map(|kind| s.item(kind));
+                    let station = s.label(match recipe.station {
+                        BuildingKind::Cottage => "cottage",
+                        BuildingKind::Forge => "forge",
+                    });
+                    let item = s.item(kind);
+                    [
+                        tr!(s, "craft", item = item.clone(), a = a, b = b),
+                        tr!(
+                            s,
+                            "craft-far",
+                            item = item,
+                            station = station,
+                            distance = "63.9"
+                        ),
+                    ]
+                })
+                .chain([s.label("reason-find")])
+                .collect(),
+            Field::Gift => ItemKind::RECIPES
+                .map(|kind| tr!(s, "give", item = s.item(kind)))
+                .into_iter()
+                .chain([s.label("give-newest")])
+                .collect(),
+            Field::Use => [ItemKind::HerbalTonic, ItemKind::WayfarerRation]
+                .map(|kind| tr!(s, "use", item = s.item(kind)))
+                .into_iter()
+                .chain([s.label("use-newest"), s.label("previous-row")])
+                .collect(),
+            Field::Boost => vec![tr!(s, "boost", gathers = 3, crafts = 3)],
+            Field::Order => ItemKind::RECIPES
+                .map(|kind| tr!(s, "order", item = s.item(kind), quality = 100))
+                .into_iter()
+                .chain([s.label("order-done")])
+                .collect(),
+            Field::Region => vec![tr!(
+                s,
+                "region",
+                x = "-128",
+                z = "-128",
+                seed = u64::MAX.to_string()
+            )],
+            Field::Position => vec![tr!(s, "position", x = "63.9", y = "-12.9", z = "63.9")],
+            Field::Clock => {
+                let mut all = vec![];
+                for time in [
+                    TimeOfDay::Dawn,
+                    TimeOfDay::Morning,
+                    TimeOfDay::Midday,
+                    TimeOfDay::Dusk,
+                    TimeOfDay::Night,
+                ] {
+                    for weather in [
+                        Weather::Clear,
+                        Weather::Breeze,
+                        Weather::Rain,
+                        Weather::Storm,
+                    ] {
+                        all.push(clock_label(
+                            s,
+                            WorldClock {
+                                time,
+                                weather,
+                                ..WorldClock::at(0, 0)
+                            },
+                        ));
+                    }
+                }
+                all
+            }
+            Field::Event => vec![
+                event_label(s, Some(LocalEvent::SupplyShortage), 17),
+                event_label(s, Some(LocalEvent::DuskGathering), 0),
+            ],
+            Field::Prompt => ["prompt-greet", "prompt-help"]
+                .map(|key| s.label(key))
+                .into(),
+            Field::Name => ["farmer", "smith", "potter"]
+                .iter()
+                .map(|job| {
+                    tr!(
+                        s,
+                        "name",
+                        name = "Kaede Kawase",
+                        job = s.label(job),
+                        distance = "7.9"
+                    )
+                })
+                .collect(),
+            Field::Profile => {
+                let mut all = vec![];
+                for goal in ["work", "collect", "socialize", "explore", "rest"] {
+                    for a in traits {
+                        for b in traits.into_iter().filter(|&b| b != a) {
+                            all.push(tr!(
+                                s,
+                                "activity",
+                                goal = s.label(goal),
+                                primary = trait_label(s, a),
+                                secondary = trait_label(s, b)
+                            ));
+                        }
+                    }
+                }
+                all
+            }
+            Field::Bond => {
+                let mut routine = Routine::default();
+                let unmet = standing(s, &routine, 0);
+                let person = routine.people.entry(0).or_default();
+                person.trust = 100;
+                person.reputation = -20;
+                person.greetings = 1;
+                person.boundaries.space_until = 1;
+                vec![unmet, standing(s, &routine, 0), standing(s, &routine, 1)]
+            }
+            Field::Story => {
+                let longest =
+                    |lines: Vec<String>| lines.into_iter().max_by_key(String::len).unwrap();
+                let goal = longest(
+                    ["feed", "teach", "restore", "protect"]
+                        .map(|k| s.label(k))
+                        .into(),
+                );
+                let drive = longest(
+                    [
+                        "rim", "tools", "edge", "bell", "kiln", "crucible", "grain", "beans",
+                        "fruit",
+                    ]
+                    .map(|k| s.label(&format!("drive-{k}")))
+                    .into(),
+                );
+                let memory = longest(vec![
+                    tr!(s, "settled", lot = 16),
+                    tr!(s, "saw-delivery", tick = "99999999"),
+                    s.label("no-memory"),
+                ]);
+                vec![format!("{goal}\n{drive}\n{memory}")]
+            }
+            Field::Memories | Field::Toast => vec![s.label("approach")],
+        };
+        options
+            .into_iter()
+            .max_by_key(|text| text.chars().count())
+            .unwrap()
+    }
+
+    /// Every text under a plate or panel: parent, rectangle and content.
+    fn placed(app: &mut App) -> Vec<(Entity, Rect, f32, String)> {
+        for _ in 0..3 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let mut texts = world.query::<(
+            &ChildOf,
+            &Text,
+            &ComputedNode,
+            &bevy::ui::UiGlobalTransform,
+            &bevy::text::TextLayoutInfo,
+        )>();
+        texts
+            .iter(world)
+            .filter(|(_, text, ..)| !text.0.is_empty())
+            .map(|(parent, text, node, at, glyphs)| {
+                let inner = node.content_box();
+                let min = at.translation + inner.min;
+                let plate = world.get::<ComputedNode>(parent.parent()).unwrap();
+                let centre = world
+                    .get::<bevy::ui::UiGlobalTransform>(parent.parent())
+                    .unwrap()
+                    .translation;
+                (
+                    parent.parent(),
+                    Rect::from_corners(min, min + glyphs.size),
+                    centre.x + plate.size.x / 2.,
+                    text.0.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn longest_labels_stay_clear_of_their_neighbours() {
+        let mut faults = vec![];
+        for tag in ["en-US", "ja-JP"] {
+            let mut app = layout(Speech::new(tag));
+            let audio = {
+                let s = app.world().resource::<Speech>();
+                [s.label("audio-on"), s.label("audio-off")]
+                    .into_iter()
+                    .max_by_key(String::len)
+                    .unwrap()
+            };
+            app.world_mut().resource_scope(|world, s: Mut<Speech>| {
+                for (field, mut text) in world.query::<(&Field, &mut Text)>().iter_mut(world) {
+                    text.0 = widest(&s, field);
+                }
+                for mut text in world
+                    .query_filtered::<&mut Text, With<crate::sound::AudioLabel>>()
+                    .iter_mut(world)
+                {
+                    text.0.clone_from(&audio);
+                }
+            });
+            let texts = placed(&mut app);
+            assert!(texts.len() > 40, "{tag} laid out {}", texts.len());
+            for (i, (plate, area, edge, text)) in texts.iter().enumerate() {
+                assert!(area.width() > 1. && area.height() > 1., "{tag} {text}");
+                // The event badge is wider than its clock plate by design.
+                if area.max.x > *edge && !text.contains("//") {
+                    faults.push(format!("{tag} {text:?} leaves its plate"));
+                }
+                for (other, beside, _, neighbour) in &texts[i + 1..] {
+                    let shared = area.intersect(*beside);
+                    if other == plate && shared.width() > 1. && shared.height() > 1. {
+                        faults.push(format!("{tag} {text:?} covers {neighbour:?}"));
+                    }
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    #[test]
+    fn rows_shrink_by_character_and_keep_a_floor() {
+        let row = Fit {
+            size: 15.,
+            width: 278.,
+        };
+        assert_eq!(row.font_size(""), 15.);
+        assert_eq!(row.font_size("Reed 16   Clay 16   Ore 16"), 15.);
+        assert_eq!(row.font_size("Ashi 16   Nendo 16   Kouseki 16"), 14.5);
+        // Eighteen characters, but 54 bytes.
+        assert_eq!(row.font_size(&"\u{8449}".repeat(18)), 15.);
+        assert_eq!(row.font_size(&"\u{8449}".repeat(20)), 13.5);
+        assert_eq!(row.font_size(&"x".repeat(10_000)), Fit::SMALLEST);
+    }
+
+    #[test]
+    fn multibyte_and_unbroken_toasts_wrap_inside_the_badge() {
+        let mut app = layout(Speech::new("ja-JP"));
+        for message in [
+            "素材が足りません。葦と粘土を集めてから、もう一度小屋の前で作ってください。".repeat(3),
+            "ざいりょうがたりない".repeat(12),
+            "x".repeat(200),
+            "é🔨".repeat(60),
+        ] {
+            let mut feedback = Feedback::default();
+            feedback.show(0, message.as_str());
+            let world = app.world_mut();
+            for (field, mut text) in world.query::<(&Field, &mut Text)>().iter_mut(world) {
+                if matches!(field, Field::Toast) {
+                    text.0.clone_from(&feedback.message);
+                }
+            }
+            for _ in 0..3 {
+                app.update();
+            }
+            let world = app.world_mut();
+            let (_, text, node, glyphs) = world
+                .query::<(&Field, &Text, &ComputedNode, &bevy::text::TextLayoutInfo)>()
+                .iter(world)
+                .find(|(field, ..)| matches!(field, Field::Toast))
+                .unwrap();
+            assert_eq!(text.0, message);
+            assert!(node.size.x <= 442.5, "{} px badge", node.size.x);
+            assert!(
+                glyphs.size.x <= node.content_box().width() + 1.,
+                "{message}: {} px of text",
+                glyphs.size.x
+            );
+            assert!(glyphs.size.y > 30., "{message} stayed on one line");
+        }
     }
 }

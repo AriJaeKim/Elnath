@@ -248,12 +248,12 @@ mod tests {
     }
 
     #[test]
-    fn protocol_five_owner_prefix_works_in_both_directions() {
+    fn owner_prefix_without_the_help_trailer_works_in_both_directions() {
         use crate::{HelpLine, HelpReply, Rejection};
         use bevy_replicon::postcard::{from_bytes, take_from_bytes, to_slice};
         use elnath_core::{Inventory, Skills};
         use elnath_sim::{Body, Boosts, Commission, Task};
-        // Original field order, independent of the extended struct.
+        // Field order without the help trailer, independent of the extended struct.
         type Legacy = (
             u16,
             Body,
@@ -261,6 +261,7 @@ mod tests {
             u16,
             Option<RegionId>,
             Inventory,
+            Option<elnath_sim::ExpeditionPack>,
             Skills,
             Boosts,
             Vec<Option<Commission>>,

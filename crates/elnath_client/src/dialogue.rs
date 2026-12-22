@@ -1,6 +1,6 @@
 //! Embedded, client-only speech. The same line goes to the HUD and the addressed rig.
 use crate::{expression::Reply, hud::Feedback};
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{ecs::system::SystemParam, log::warn_once, prelude::*};
 use elnath_core::{Dialogue, ItemKind, Personality};
 use fluent_bundle::{FluentArgs, FluentResource, concurrent::FluentBundle};
 use std::collections::HashMap;
@@ -33,6 +33,26 @@ impl Default for Speech {
     }
 }
 
+/// Load what parses. A damaged entry costs its own line, never the session.
+fn load(tag: &str, source: &str) -> (FluentBundle<FluentResource>, Vec<String>) {
+    let mut faults = vec![];
+    let locale = tag.parse::<LanguageIdentifier>().unwrap_or_else(|error| {
+        faults.push(format!("{tag}: {error}"));
+        default()
+    });
+    let mut bundle = FluentBundle::new_concurrent(vec![locale]);
+    // Both locales are LTR. Invisible isolation marks would delay mouth cues.
+    bundle.set_use_isolating(false);
+    let resource = FluentResource::try_new(source.to_owned()).unwrap_or_else(|(rest, errors)| {
+        faults.extend(errors.iter().map(|error| format!("{tag}: {error}")));
+        rest
+    });
+    if let Err(errors) = bundle.add_resource(resource) {
+        faults.extend(errors.iter().map(|error| format!("{tag}: {error}")));
+    }
+    (bundle, faults)
+}
+
 impl Speech {
     pub fn new(request: &str) -> Self {
         let requested = request.parse::<LanguageIdentifier>().ok();
@@ -41,14 +61,10 @@ impl Speech {
             .copied()
             .find(|(tag, _)| requested.as_ref().is_some_and(|id| id == tag))
             .unwrap_or(LOCALES[0]);
-        let mut bundle = FluentBundle::new_concurrent(vec![tag.parse().unwrap()]);
-        // Both locales are LTR. Invisible isolation marks would delay mouth cues.
-        bundle.set_use_isolating(false);
-        let resource =
-            FluentResource::try_new(source.to_owned()).expect("invalid dialogue resource");
-        bundle
-            .add_resource(resource)
-            .expect("duplicate dialogue key");
+        let (bundle, faults) = load(tag, source);
+        for fault in faults {
+            error!("Damaged dialogue: {fault}");
+        }
         // Existing diagnostics and generated drives are English in the
         // simulation. Index their single-line literals only for display.
         let literals = LOCALES[0]
@@ -84,15 +100,18 @@ impl Speech {
         })
     }
 
+    /// Presentation never stops play. A missing message shows as `{key}` and a
+    /// missing variable as Fluent's own `{$name}`. No shipped line has a brace.
     pub fn format(&self, key: &str, args: &FluentArgs) -> String {
-        let pattern = self
-            .bundle
-            .get_message(key)
-            .and_then(|m| m.value())
-            .unwrap_or_else(|| panic!("missing dialogue: {key}"));
+        let Some(pattern) = self.bundle.get_message(key).and_then(|m| m.value()) else {
+            warn_once!("Missing dialogue: {key}");
+            return format!("{{{key}}}");
+        };
         let mut errors = vec![];
         let line = self.bundle.format_pattern(pattern, Some(args), &mut errors);
-        assert!(errors.is_empty(), "{key}: {errors:?}");
+        if !errors.is_empty() {
+            warn_once!("Incomplete dialogue {key}: {errors:?}");
+        }
         line.into_owned()
     }
 
@@ -220,11 +239,14 @@ mod tests {
         }
         for (tag, source) in LOCALES {
             assert!(source.is_ascii());
+            // Includes duplicate keys, which the set above would hide.
+            assert_eq!(load(tag, source).1, Vec::<String>::new());
             assert_eq!(keys(source), english);
             let speech = Speech::new(tag);
             for id in &english {
                 let value = speech.format(id, &args);
                 assert!(!value.trim().is_empty() && value.is_ascii(), "{tag} {id}");
+                assert!(!value.contains('{'), "{tag} {id}: {value}");
             }
             for (&literal, &id) in &speech.literals {
                 assert_eq!(speech.literal(literal), speech.label(id));
@@ -268,6 +290,7 @@ mod tests {
             ] {
                 let text = speech.resolve(line);
                 assert!(!text.is_empty() && crate::viseme::duration(&text) > 0.);
+                assert!(!text.contains('{'), "{tag} {text}");
             }
             for kind in [
                 ItemKind::Reed,
@@ -299,6 +322,62 @@ mod tests {
             en.resolve(Help { favours: 2 }),
             "That's 2 favours I owe you!"
         );
+    }
+
+    #[test]
+    fn missing_or_damaged_dialogue_degrades_without_a_panic() {
+        for (tag, _) in LOCALES {
+            let speech = Speech::new(tag);
+            assert_eq!(speech.label("no-such-key"), "{no-such-key}");
+            assert_eq!(speech.label(""), "{}");
+            assert_eq!(speech.label("\u{8449}\u{1f528}"), "{\u{8449}\u{1f528}}");
+            // No variables at all, then a value of the wrong type for the plural.
+            assert!(speech.label("offer").contains("{$item}"));
+            assert!(speech.label("gifted-order").contains("{$name}"));
+            let mut args = FluentArgs::new();
+            args.set("count", "\u{4e8c}");
+            assert!(speech.format("help", &args).contains('\u{4e8c}'));
+            // Names, diagnostics and mouth cues are free of byte offsets.
+            let witness = "\u{845b}\u{98fe}\u{5317}\u{658e}\u{1f468}\u{200d}\u{1f373} e\u{301}";
+            let line = speech.resolve(NewsHelp { witness });
+            assert!(line.contains(witness), "{line}");
+            assert!(crate::viseme::duration(&line) > 0.);
+            for tenth in 0..200 {
+                crate::viseme::syllable(&line, tenth as f32 / 10.);
+            }
+            for reason in [
+                "",
+                "\u{7d20}\u{6750}\u{4e0d}\u{8db3} = \u{1f528}",
+                "reason-full",
+            ] {
+                assert_eq!(speech.literal(reason), reason);
+            }
+        }
+        // The rest of a damaged bundle still loads.
+        let (bundle, faults) = load("not a tag", "a = \u{3042}\n= broken\na = twice\nb = ok\n");
+        assert_eq!(faults.len(), 3, "{faults:?}");
+        let speech = Speech {
+            bundle,
+            literals: default(),
+        };
+        assert_eq!(speech.label("a"), "\u{3042}");
+        assert_eq!(speech.label("b"), "ok");
+    }
+
+    #[test]
+    fn border_refusals_match_the_simulation_and_are_translated() {
+        let atlas = include_str!("../../elnath_sim/src/atlas.rs");
+        let japanese = Speech::new("ja-JP");
+        for reason in [
+            "Actor outside the world",
+            "Region not loaded",
+            "Region generation failed",
+            "Neighbouring regions differ in size",
+        ] {
+            assert!(atlas.contains(&format!("\"{reason}\"")), "{reason}");
+            assert_eq!(Speech::default().literal(reason), reason);
+            assert_ne!(japanese.literal(reason), reason);
+        }
     }
 
     #[test]

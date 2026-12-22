@@ -130,9 +130,9 @@ pub struct OwnerState {
     pub met: Vec<u16>,
     pub task: Option<(Task, u16)>,
     pub rejected: Option<Rejection>,
-    /// Only for a completed Help with this sequence. Protocol 5 Lightyear
-    /// messages are individually framed. The old postcard reader consumes
-    /// just the original prefix, and an old sender omits this trailer.
+    /// Only for a completed Help with this sequence. Lightyear
+    /// messages are individually framed. A postcard reader without it consumes
+    /// just the prefix, and a sender without it omits this trailer.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

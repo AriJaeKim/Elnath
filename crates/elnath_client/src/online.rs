@@ -8,7 +8,7 @@ use crate::{
     live::{Controls, InputState, Motion, REACH_SQ_MM, sample},
 };
 use bevy::prelude::*;
-use elnath_core::{PositionMm, RegionId, TICKS_PER_SECOND};
+use elnath_core::{Item, PositionMm, RegionId, Skill, TICKS_PER_SECOND};
 use elnath_net::{self as net, OwnerState, Who, ZoneView};
 use elnath_sim::{RegionIntent, WorldClock};
 use std::{
@@ -228,6 +228,19 @@ pub(crate) fn present_help(
     true
 }
 
+/// The item this update finished. Pack length cannot tell: a craft uses two
+/// slots to fill one, and one update can carry both a gather and a gift.
+pub(crate) fn finished<'a>(old: &OwnerState, new: &'a OwnerState) -> Option<&'a Item> {
+    let item = new.inventory.items().last()?;
+    let new_item = if item.provenance.is_some() {
+        // The maker and tick make each stamp unique.
+        !old.inventory.items().contains(item)
+    } else {
+        new.skills.xp(Skill::Foraging) > old.skills.xp(Skill::Foraging)
+    };
+    new_item.then_some(item)
+}
+
 fn receive(
     valley: Res<Valley>,
     mut link: NonSendMut<Connection>,
@@ -244,9 +257,7 @@ fn receive(
             || next.poses != snapshot.poses)
     {
         crate::sound::confirmed_work(&snapshot.owner, &next.owner, &mut sounds);
-        if next.owner.inventory.items().len() > snapshot.owner.inventory.items().len()
-            && let Some(item) = next.owner.inventory.items().last()
-        {
+        if let Some(item) = finished(&snapshot.owner, &next.owner) {
             conversation
                 .feedback
                 .product(next.tick, item, &conversation.speech);

@@ -117,6 +117,21 @@ fn trusted_help_sends_private_news_only_to_its_owner() {
                 })
             );
             let zone = server.world().resource::<ZoneServer>();
+            // The slot on the wire names the witness the simulation words.
+            let sim = zone.sim(1).unwrap();
+            let Some(HelpReply {
+                line: HelpLine::NewsHelp(slot),
+                ..
+            }) = b.help
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                sim.reply(1, Help(mio)),
+                Some(Dialogue::NewsHelp {
+                    witness: &sim.residents()[usize::from(slot)].profile.name
+                })
+            );
             let replayed = replay(Atlas::restore(village, &save).unwrap(), zone.frames()).unwrap();
             assert_eq!(replayed.digest().unwrap(), zone.atlas().digest().unwrap());
             return;

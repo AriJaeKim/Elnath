@@ -1,8 +1,18 @@
 //! Read-only projections after an accepted interaction. No locale or text state.
-use crate::{Event, RegionIntent, Simulation};
+use crate::{Event, HeardFrom, RegionIntent, Simulation};
 use elnath_core::{Dialogue, Item};
 
 impl Simulation {
+    /// The one piece of news a resident would pass on to this actor. `reply`
+    /// words it and the zone server sends its witness slot.
+    pub fn shared_news(&self, resident: usize, actor: usize) -> Option<&HeardFrom> {
+        self.residents()
+            .get(resident)?
+            .routine
+            .confidences(actor)
+            .last()
+    }
+
     pub fn reply(&self, actor: usize, action: RegionIntent) -> Option<Dialogue<'_>> {
         use Dialogue::*;
         let (RegionIntent::Greet(id) | RegionIntent::Help(id)) = action else {
@@ -24,7 +34,7 @@ impl Simulation {
                 Greeting(resident.profile.personality)
             });
         }
-        if let Some(news) = routine.confidences(actor).last() {
+        if let Some(news) = self.shared_news(slot, actor) {
             let witness = self.residents().get(news.witness)?.profile.name.as_str();
             match news.episode.event {
                 Event::ReceivedGift { item, .. } | Event::FilledCommission { item, .. } => {
