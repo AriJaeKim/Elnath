@@ -430,6 +430,23 @@ impl Cloth {
                         let n = u.cross(v);
                         let denom = n.length_squared();
                         if denom < 1e-14 {
+                            let u2 = u.length_squared();
+                            let v2 = v.length_squared();
+                            if u2 < 1e-14 || v2 < 1e-14 {
+                                continue;
+                            }
+                            let tc = ((c - a).dot(u) / u2).clamp(0., 1.);
+                            let td = ((d - a).dot(u) / u2).clamp(0., 1.);
+                            let t = 0.5 * (tc.min(td) + tc.max(td));
+                            let p = a + u * t;
+                            let s = ((p - c).dot(v) / v2).clamp(0., 1.);
+                            let fallback = u.normalize_or_zero().any_orthonormal_vector();
+                            self.separate_pair(
+                                [left[0], left[1], right[0], right[1]],
+                                [1. - t, t, s - 1., -s],
+                                p - (c + v * s),
+                                fallback,
+                            );
                             continue;
                         }
                         let t = (c - a).cross(v).dot(n) / denom;
@@ -533,5 +550,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn parallel_panel_edges_within_thickness_are_separated() {
+        let mut c = Cloth::pattern();
+        c.nodes.truncate(6);
+        for n in &mut c.nodes {
+            n.free = true;
+        }
+        // Two coplanar triangles with parallel opposing edges along X, separated by 1 mm in Y,
+        // staggered so no vertex projects inside the opposing triangle.
+        c.nodes[0].p = Vec3::new(0.0, 0.0, 0.0);
+        c.nodes[1].p = Vec3::new(0.1, 0.0, 0.0);
+        c.nodes[2].p = Vec3::new(0.05, -0.05, 0.0);
+        c.nodes[3].p = Vec3::new(0.05, 0.001, 0.0);
+        c.nodes[4].p = Vec3::new(0.15, 0.001, 0.0);
+        c.nodes[5].p = Vec3::new(0.10, 0.051, 0.0);
+        c.faces = vec![[0, 1, 2], [3, 4, 5]];
+        c.separate();
+        assert!(c.stats.self_hits > 0);
+        let top_y = 0.75 * c.nodes[3].p.y + 0.25 * c.nodes[4].p.y;
+        let bot_y = 0.25 * c.nodes[0].p.y + 0.75 * c.nodes[1].p.y;
+        let gap_y = top_y - bot_y;
+        assert!(
+            gap_y >= THICKNESS - 1e-4,
+            "expected parallel edges separated to >= {THICKNESS}, got {gap_y}"
+        );
     }
 }
