@@ -989,7 +989,8 @@ fn legendary_delivery_and_both_doses_survive_two_dormant_borders() {
         let resumed = replay.step(&input).unwrap();
         assert_eq!(crossings, resumed);
         if !crossings.is_empty() {
-            assert_eq!(atlas.digest().unwrap(), replay.digest().unwrap());
+            let live = atlas.atlas().unwrap();
+            assert_eq!(live.digest().unwrap(), replay.digest().unwrap());
         }
     }
     let sim = replay.region([0, 0]).unwrap();

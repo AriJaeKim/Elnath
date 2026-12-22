@@ -244,7 +244,8 @@ cargo run --locked -p elnath_sim --bin elnath_journal -- verify target/sample.js
 
 | Feature | Entry | Evidence | Status |
 |---|---|---|---|
-| Record and verify a two-actor sample | `elnath_journal` → `SessionJournal::save` and `load_verified` | `cli_records_verifies_and_reports_tampering` checks identical tick and digest output, exit 0 on success and exit 1 with a diagnostic on tampering | **Live & Wired** in the headless CLI. Verification uses the built-in generator. |
+| Record and verify a two-actor sample | `elnath_journal` → `SessionJournal::save` and `load_verified` | `cli_records_verifies_and_reports_tampering` checks identical tick and digest output, exit 0 on success and exit 1 with a diagnostic on tampering | **Live & Wired** in the headless CLI. Verification uses the built-in generator, `elnath_worldgen::generate`, a normal dependency of `elnath_sim`. |
+| Reject an edited recording | `load_verified` → `SessionJournal::digest` over the recording and final state | `one_byte_move_tamper_with_identical_final_state_fails_verification` changes one digit of a `Move` that reaches the same state, in Region and Atlas modes | **Live & Wired** through `elnath_journal verify`. The digest is unkeyed, so someone who recomputes it can still forge a file. |
 | Replay accepted inputs from tick zero | `SessionJournal::new_region` or `new_atlas` → `step` → `save` → `load_verified` | `region_preserves_slot_order_and_checkpoint_bytes`, `generated_atlas_replays_two_active_regions` and `legendary_delivery_and_both_doses_survive_two_dormant_borders` compare checkpoint bytes and digests after replay | **Live & Wired** through the library. The commission fixture supplies its own village generator. |
 
 Desktop `--record-journal`, automatic runtime recording to disk and starting a recording from a restored checkpoint remain open. The terminal expedition keeps its own journal.

@@ -98,7 +98,7 @@ enum World {
 
 /// The recording owns its authority. Only successful steps enter history.
 /// Loading always regenerates, validates every intent at its original tick,
-/// and verifies the final state before returning a usable session.
+/// and verifies the inputs and final state before returning a usable session.
 pub struct SessionJournal {
     recording: Recording,
     world: World,
@@ -174,11 +174,14 @@ impl SessionJournal {
         self.recording.final_tick
     }
 
+    /// Covers the whole recording as well as the final state. Different inputs
+    /// can reach the same state, so the state digest alone misses an edited input.
     pub fn digest(&self) -> serde_json::Result<String> {
-        match &self.world {
-            World::Region(sim) => sim.digest(),
-            World::Atlas(atlas) => atlas.digest(),
-        }
+        let state = match &self.world {
+            World::Region(sim) => sim.digest()?,
+            World::Atlas(atlas) => atlas.digest()?,
+        };
+        elnath_core::digest(&(&self.recording, state))
     }
 
     /// Missing trailing actors idle. A rejected frame advances neither clock.

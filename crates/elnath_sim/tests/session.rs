@@ -68,6 +68,66 @@ fn generated_atlas_replays_two_active_regions() {
     );
 }
 
+/// An airborne body ignores upward input, so both values reach the same state.
+/// Only the recorded input tells the two sessions apart.
+#[test]
+fn one_byte_move_tamper_with_identical_final_state_fails_verification() {
+    let file = path("move-tamper");
+    let bundle = generate(RegionId {
+        seed: 8,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    for atlas in [false, true] {
+        let record = |up| {
+            let mut session = if atlas {
+                SessionJournal::new_atlas(8, 1, generate).unwrap()
+            } else {
+                SessionJournal::new_region(&bundle, 1).unwrap()
+            };
+            session.step(&[Move([0, 75, 0])]).unwrap();
+            session.step(&[Move([0, up, 0])]).unwrap();
+            session.step(&[]).unwrap();
+            session
+        };
+        let state = |session: &SessionJournal| match session.atlas() {
+            Some(atlas) => atlas.digest().unwrap(),
+            None => session.region([0, 0]).unwrap().digest().unwrap(),
+        };
+        let (original, edited) = (record(10), record(11));
+        assert_eq!(state(&original), state(&edited));
+
+        original.save(&file).unwrap();
+        SessionJournal::load_verified(&file, generate).unwrap();
+        let mut bytes = fs::read(&file).unwrap();
+        let recorded = br#"{"Move":[0,10,0]}"#;
+        let mut found = bytes
+            .windows(recorded.len())
+            .enumerate()
+            .filter_map(|(at, window)| (window == recorded).then_some(at));
+        let at = found.next().unwrap();
+        assert!(found.next().is_none());
+        let digit = at + br#"{"Move":[0,1"#.len();
+        assert_eq!(bytes[digit], b'0');
+        bytes[digit] = b'1';
+        fs::write(&file, bytes).unwrap();
+        let error = SessionJournal::load_verified(&file, generate)
+            .err()
+            .expect("tampered move passed verification")
+            .to_string();
+        assert_eq!(error, "Session digest mismatch");
+        let cli = Command::new(env!("CARGO_BIN_EXE_elnath_journal"))
+            .arg("verify")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert_eq!(cli.status.code(), Some(1), "{cli:?}");
+        assert!(cli.stdout.is_empty());
+    }
+    fs::remove_file(file).unwrap();
+}
+
 fn fixture() -> Value {
     json!({
         "session": {
