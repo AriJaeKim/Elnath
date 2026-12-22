@@ -322,10 +322,17 @@ The Argus visual pass reuses Bevy screenshot readback, `image` and the workspace
 | Job | Commands |
 |---|---|
 | `rust` | `cargo fmt --all -- --check`; `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings`; `cargo test --locked` on the same four crates |
-| `architecture-map` | `python3 -I -B tools/generate_architecture_map.py --check`; `python3 -I -B tools/test_architecture_map.py` |
+| `architecture-map` | `python3 -I -B tools/generate_architecture_map.py --check` and isolated `unittest` discovery for each `tools/test_*.py` except `test_textures.py`, which requires Pillow |
 | `osv` | `google/osv-scanner-action` v2.8.0 on `Cargo.lock` with `--config=.osv-scanner.toml` |
 
-Actions are pinned to commit SHAs. The workflow token is read-only. `.osv-scanner.toml` has not been run through `osv-scanner` locally; the scanner is not installed on the development host.
+The CI token is read-only. The local checks did not run OSV. All three workflows pin actions to commit SHAs and disable credential persistence at checkout.
+
+Both security workflows run on pushes to `main` and on Sundays (UTC). Only the analysis jobs can upload SARIF to GitHub code scanning. Hosted results and uploads are pending.
+
+| Workflow | Additional trigger | Scope and permissions |
+|---|---|---|
+| `codeql.yml` | Pull requests targeting `main` | Separate Rust, Python and GitHub Actions scans. Rust uses [no-build extraction](https://docs.github.com/en/code-security/reference/code-scanning/codeql/build-options-for-compiled-languages#building-rust) with the four headless crate paths and CI toolchain. It can run build scripts and macros without linking the desktop client. The job also reads Actions metadata. |
+| `scorecard.yml` | Branch protection rule changes | [OpenSSF Scorecard](https://github.com/ossf/scorecard-action#publishing-results) checks the public default branch. Only this job can request an OIDC token to publish public results. It skips non-public repositories. |
 
 ## Architecture map
 

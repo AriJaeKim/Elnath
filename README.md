@@ -154,7 +154,11 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
 cargo check --locked -p elnath_client
+python -I -B tools/generate_architecture_map.py --check
+python -I -B tools/test_architecture_map.py
 ```
+
+[GitHub Actions](docs/SYSTEMS.md#gates) checks formatting, runs Clippy and tests on the four headless crates, checks the architecture map, runs standard-library Python tests and scans `Cargo.lock` with OSV. CodeQL is configured for PRs to `main`, pushes to `main` and weekly scans. OpenSSF Scorecard runs on pushes to `main`, branch protection changes and a weekly schedule. The first hosted CodeQL and Scorecard results are pending.
 
 The default workspace members are CPU-only. The desktop preview is a separate target. The expedition still uses the fixed valley and authored dialogue. Generated regions are independent of that save. Loopback multiplayer is playable via `elnath_server` and `elnath_client --connect`; model-driven conversations and database recovery remain future work.
 
