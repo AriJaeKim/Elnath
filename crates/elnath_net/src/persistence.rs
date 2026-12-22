@@ -47,27 +47,36 @@ fn write(path: &Path, atlas: &Atlas) -> io::Result<()> {
 }
 
 #[derive(Resource)]
-struct SavePath(PathBuf);
+struct Saves {
+    path: PathBuf,
+    /// A turn checkpoint failed, so the atlas holds an unacknowledged turn.
+    /// Never set by an exit code: Ctrl+C exits with 130 and must still save.
+    turn_lost: bool,
+}
 
 /// Acknowledge a new expedition operation only after its atlas is durable.
-pub(crate) fn checkpoint_turn(world: &World, atlas: &Atlas) -> io::Result<()> {
-    if let Some(path) = world.get_resource::<SavePath>() {
-        write(&path.0, atlas)?;
-    }
-    Ok(())
+/// A failure stops every later save, which keeps the last durable file.
+pub(crate) fn checkpoint_turn(world: &mut World, atlas: &Atlas) -> io::Result<()> {
+    let Some(mut saves) = world.get_resource_mut::<Saves>() else {
+        return Ok(());
+    };
+    let result = write(&saves.path, atlas);
+    saves.turn_lost |= result.is_err();
+    result
 }
 
 /// Checkpoint after fixed ticks and on exit, including the server's Ctrl+C.
 /// File I/O never supplies a simulation input.
 pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
-    app.insert_resource(SavePath(path.clone()));
+    app.insert_resource(Saves {
+        path,
+        turn_lost: false,
+    });
     let mut last = None;
     app.add_systems(
         Last,
-        move |authority: Res<T>, mut exits: ResMut<Messages<AppExit>>| {
-            // A failed turn checkpoint already requested an error exit.
-            // Never retry that unacknowledged state in the exit schedule.
-            if exits.get_cursor().read(&exits).any(AppExit::is_error) {
+        move |authority: Res<T>, saves: Res<Saves>, mut exits: ResMut<Messages<AppExit>>| {
+            if saves.turn_lost {
                 return;
             }
             let atlas: &Atlas = (*authority).as_ref();
@@ -76,8 +85,8 @@ pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
             {
                 return;
             }
-            if let Err(error) = write(&path, atlas) {
-                eprintln!("Could not save {}: {error}", path.display());
+            if let Err(error) = write(&saves.path, atlas) {
+                eprintln!("Could not save {}: {error}", saves.path.display());
                 exits.write(AppExit::error());
             }
             last = Some(atlas.tick());

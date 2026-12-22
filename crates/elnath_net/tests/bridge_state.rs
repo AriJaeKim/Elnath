@@ -6,7 +6,7 @@ use common::{KEY, SEATS, Udp, addr, manual};
 use elnath_net::*;
 use elnath_sim::{
     Actor::*,
-    Atlas,
+    Atlas, ExpeditionPack,
     Intent::{self, *},
     RegionIntent, Repair,
 };
@@ -39,6 +39,10 @@ impl Udp {
 
     fn owner(&mut self, who: usize) -> OwnerState {
         ZoneView::read(&mut self.clients[who]).owner.unwrap()
+    }
+
+    fn pack(&mut self, who: usize) -> ExpeditionPack {
+        self.owner(who).expedition.unwrap()
     }
 
     fn finish(&mut self, who: usize, seq: u32) -> Result<(), String> {
@@ -218,7 +222,10 @@ fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
     assert!(u.owner(observer).expedition.is_none());
     assert!(u.play(observer, 1, PickupAt(2)).is_err());
     let revision = u.zone().atlas().expedition_revision();
-    u.play(b, 9, DeliverAt(2)).unwrap();
+    // The private pack names the operation whose reply was lost.
+    let lost = u.pack(b).last_id.unwrap();
+    assert_eq!(turn(lost, DeliverAt(2)), delivery);
+    u.play(b, lost, DeliverAt(2)).unwrap();
     assert_eq!(u.zone().atlas().expedition_revision(), revision);
     assert_eq!(u.zone().atlas().bridge(), board);
     u.verify_replay(fresh());
@@ -231,13 +238,20 @@ fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
     u.converge(&[(a, 0), (b, 1), (observer, 2)]);
     assert_eq!(u.owner(b).inventory, bag);
     assert_eq!(u.zone().atlas().bridge(), board);
-    u.play(b, 9, DeliverAt(2)).unwrap();
-    assert!(u.play(b, 9, Home).is_err());
+    // A new client learns its last operation from the restored server.
+    assert_eq!(u.pack(b).last_id, Some(lost));
+    u.play(b, lost, DeliverAt(2)).unwrap();
+    assert!(u.play(b, lost, Home).is_err());
     assert_eq!(u.zone().atlas().expedition_revision(), revision);
-    u.play(b, 10, DeliverAt(2)).unwrap();
-    assert!(u.play(a, 9, PickupAt(2)).is_err());
-    u.play(b, 11, Cross).unwrap();
-    u.play(b, 12, Inspect).unwrap();
+    let next = u.pack(b).next_id().unwrap();
+    u.play(b, next, DeliverAt(2)).unwrap();
+    assert_eq!(u.zone().atlas().expedition_revision(), revision + 1);
+    let next = u.pack(a).next_id().unwrap();
+    assert!(u.play(a, next, PickupAt(2)).is_err());
+    for action in [Cross, Inspect] {
+        let next = u.pack(b).next_id().unwrap();
+        u.play(b, next, action).unwrap();
+    }
     u.converge(&[(a, 0), (b, 1), (observer, 2)]);
     assert_eq!(u.zone().atlas().bridge().repair, Repair::Open(receipt));
     assert_eq!(

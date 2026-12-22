@@ -272,6 +272,11 @@ impl Game {
             }
         })
     }
+    /// Highest operation ID this actor has recorded, including rejections.
+    pub(crate) fn last_id(&self, actor: Actor) -> Option<u64> {
+        let mut used = self.replies.range((actor, 0)..=(actor, u64::MAX));
+        used.next_back().map(|(&(_, id), _)| id)
+    }
     pub fn submit(&mut self, c: Command) -> Outcome {
         if let Some(reply) = self.retry(c) {
             return reply;

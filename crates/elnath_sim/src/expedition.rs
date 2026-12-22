@@ -40,6 +40,17 @@ pub struct ExpeditionPack {
     pub seal: Option<Actor>,
     pub offering: bool,
     pub inspection: Inspection,
+    /// Highest operation ID recorded for this seat, including rejections.
+    /// Derived from the command log, so the save does not store it.
+    pub last_id: Option<u64>,
+}
+
+impl ExpeditionPack {
+    /// An unused operation ID after a reconnect or restart. None once a client
+    /// has spent `u64::MAX`.
+    pub fn next_id(self) -> Option<u64> {
+        self.last_id.map_or(Some(0), |id| id.checked_add(1))
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -91,6 +102,7 @@ impl Expedition {
             seal: p.seal,
             offering: p.offer_until.is_some(),
             inspection: p.inspection,
+            last_id: self.game.last_id(actor),
         }
     }
 
@@ -266,6 +278,28 @@ mod tests {
         assert!(legacy.pack(A).ingredients);
         assert_eq!(legacy.submit(next), Ok(Effect::Progress));
         legacy.submit(Command { actor: B, ..join }).unwrap();
+    }
+
+    #[test]
+    fn pack_names_the_next_unused_operation_for_its_own_seat() {
+        let mut road = Expedition::new().unwrap();
+        let ids = |road: &Expedition, actor| {
+            let pack = road.pack(actor);
+            (pack.last_id, pack.next_id())
+        };
+        assert_eq!(ids(&road, A), (None, Some(0)));
+        road.submit(turn(7, Join)).unwrap();
+        // A recorded rejection spends its ID. A lower ID or a retry cannot
+        // move the highest one back.
+        assert!(road.submit(turn(9, Join)).is_err());
+        road.submit(turn(3, Cache)).unwrap();
+        road.submit(turn(7, Join)).unwrap();
+        for road in [&road, &restart(&road)] {
+            assert_eq!(ids(road, A), (Some(9), Some(10)));
+            assert_eq!(ids(road, B), (None, Some(0)));
+        }
+        assert!(road.submit(turn(u64::MAX, Join)).is_err());
+        assert_eq!(ids(&road, A), (Some(u64::MAX), None));
     }
 
     fn turn(id: u64, action: Intent) -> Command {

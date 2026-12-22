@@ -46,11 +46,14 @@ fn issued_tokens_recover_their_exact_seats_after_a_saved_restart_over_udp() {
     first.until("Mio on seat 0", |udp| {
         udp.seated(m).is_some_and(|(slot, _)| slot == 0)
     });
-    // Settle any landing, then checkpoint on exit as Ctrl+C does.
+    // Settle any landing, then checkpoint on Ctrl+C, which Bevy reports as 130.
     for _ in 0..30 {
         first.server.update();
     }
-    first.server.world_mut().write_message(AppExit::Success);
+    first
+        .server
+        .world_mut()
+        .write_message(AppExit::from_code(130));
     first.server.update();
     let (ren_saved, mio_saved) = (first.actor(1), first.actor(0));
     assert_ne!(ren_saved, mio_saved);

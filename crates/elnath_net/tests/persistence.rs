@@ -33,12 +33,20 @@ fn server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files() {
         resumed.save().unwrap(),
         app.world().resource::<ZoneServer>().atlas().save().unwrap()
     );
-    // A failed turn requests an error exit before Last. It must not
-    // overwrite the last good checkpoint, even when the path is writable.
-    app.world_mut().write_message(AppExit::error());
+    // Let the success message expire so only the next one can trigger a save.
+    for _ in 0..3 {
+        app.update();
+    }
+    let before = fs::read(&path).unwrap();
     app.update();
-    assert!(app.world().resource::<ZoneServer>().atlas().tick() > resumed.tick());
-    assert_eq!(fs::read(&path).unwrap(), resumed.save().unwrap());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    // Bevy reports Ctrl+C as an error exit with code 130. It must still save.
+    app.world_mut().write_message(AppExit::from_code(130));
+    app.update();
+    let atlas = app.world().resource::<ZoneServer>().atlas();
+    assert!(atlas.tick() > resumed.tick());
+    assert_ne!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&path).unwrap(), atlas.save().unwrap());
 
     fs::write(&path, b"damaged").unwrap();
     assert!(load_atlas(Some(&path), 42, 1).is_err());
