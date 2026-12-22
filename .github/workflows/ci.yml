@@ -15,6 +15,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   # Toolchain the gates were last verified on locally. MSRV in Cargo.toml is 1.97.1.
+  # Keep in sync with RUST_TOOLCHAIN in .github/workflows/codeql.yml.
   RUST_TOOLCHAIN: "1.100.1"
   HEADLESS_CRATES: -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net
 
@@ -51,10 +52,20 @@ jobs:
           persist-credentials: false
       - name: Check docs/ARCHITECTURE_MAP.md
         run: python3 -I -B tools/generate_architecture_map.py --check
-      # With -I the working directory is not on sys.path, so
-      # `-m unittest tools/test_architecture_map.py` cannot import the file.
-      - name: Generator unit tests
-        run: python3 -I -B tools/test_architecture_map.py
+      - name: Standard-library tool tests
+        run: |
+          shopt -s nullglob
+          ran=0
+          for test in tools/test_*.py; do
+            # The texture rebuild requires Pillow.
+            if [[ "$test" == tools/test_textures.py ]]; then continue; fi
+            python3 -I -B -m unittest discover -s tools -p "${test##*/}"
+            ran=$((ran + 1))
+          done
+          if (( ran == 0 )); then
+            echo "No standard-library tool tests were discovered under tools/test_*.py" >&2
+            exit 1
+          fi
 
   osv:
     name: OSV scan of Cargo.lock
