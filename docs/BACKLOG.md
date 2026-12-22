@@ -56,7 +56,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 | **Build & Replay** | Pinned CPU-only Rust dependency set, CI target, one-seed completion, snapshot/restore, and repeated canonical digest test. |
 | **Persistence** | Enforce uniqueness on `(actor, operation_id)` and consumed crate; commit credit, NPC memory, and bridge state atomically; verify crash-after-commit retry returns the same receipt. |
 | **Networking** | Two-client reconnect test on `Lightyear 0.31.0` + `bevy_replicon 0.45.11`, clear authority boundary (no client-predicted repair/rewards), tick time & bandwidth instrumentation. |
-| **Content & NPCs** | Typed Content IR validation, reachability checks, versioning tests, offline replay of recorded NPC decisions, and authored fallback behavior. |
+| **Content & NPCs** | CPU experiment implemented. Core `content::tests` checks typed v1 JSON, references, reachability and version rejection. Sim `tests/npc_replay.rs` checks recorded goals, digest parity and counted authored fallback. Asset-pipeline JSON export, runtime content loading and external model decisions remain open. |
 | **Client & XR** | Desktop vertical slice verified. Isolate the XR experiment behind serialized intents and poses (`bevy_mod_openxr` currently targets Bevy 0.19 / wgpu 29). |
 | **License and asset provenance audit** | [Automated checks](SYSTEMS.md#license-and-asset-provenance) passed locally for 862 packages and 26 files. CI checks declarations and hashes. Keep Lightyear's optional `leafwing` feature off. Block unapproved dependencies and assets until reviewed or replaced. Review authorship and notices before distribution. |
 

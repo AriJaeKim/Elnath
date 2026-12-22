@@ -1,13 +1,13 @@
 //! What one actor carries, has practised and is in the middle of making.
-use crate::{Inventory, Item, ItemKind, MAX_STREAK, PositionMm, Skill, Skills, TICKS_PER_SECOND};
+use crate::{
+    CRAFT_TICKS, Inventory, Item, ItemKind, MAX_STREAK, PositionMm, Skill, Skills, TICKS_PER_SECOND,
+};
 use serde::{Deserialize, Serialize};
 
 /// Uninterrupted ticks to gather one raw material: one second.
 const GATHER_TICKS: u16 = TICKS_PER_SECOND as u16;
 /// Each athletics level takes a tenth of a second off gathering.
 const GATHER_TICKS_PER_ATHLETICS_LEVEL: u16 = 6;
-/// Uninterrupted ticks to craft one item: two seconds.
-const CRAFT_TICKS: u16 = 2 * TICKS_PER_SECOND as u16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Task {
