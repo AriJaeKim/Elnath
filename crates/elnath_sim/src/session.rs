@@ -16,20 +16,20 @@ const MAX_ACTORS: usize = 16;
 const MAX_TICKS: u64 = 36_000;
 const MAX_ACTOR_TICKS: u64 = 144_000;
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     tick: u64,
     inputs: Vec<RegionIntent>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 enum Mode {
     Region,
     Atlas,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recording {
     schema: u32,
@@ -86,6 +86,14 @@ impl Recording {
                 return Err(invalid("Unknown actor"));
             }
             end = entry.tick;
+        }
+        // Replay merges equal neighbors, which would hide the edit from the digest.
+        if self
+            .entries
+            .windows(2)
+            .any(|window| window[0].inputs == window[1].inputs)
+        {
+            return Err(invalid("Redundant session entry"));
         }
         Ok(())
     }
@@ -247,7 +255,12 @@ impl SessionJournal {
             expected_digest,
         }: Document<Recording> = serde_json::from_slice(&bytes)?;
         log.validate()?;
-        if expected_digest.len() != 64 || !expected_digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        // Digests are written in lowercase and compared as text.
+        if expected_digest.len() != 64
+            || !expected_digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
             return Err(invalid("Invalid session digest"));
         }
         let mut replay = match log.mode {
@@ -266,7 +279,7 @@ impl SessionJournal {
             }
             Mode::Atlas => Self::new_atlas(log.seed, log.actors, source)?,
         };
-        let mut entries = log.entries.into_iter().peekable();
+        let mut entries = log.entries.iter().peekable();
         while let Some(entry) = entries.next() {
             let end = entries.peek().map_or(log.final_tick, |next| next.tick);
             for tick in entry.tick..end {
@@ -274,6 +287,10 @@ impl SessionJournal {
                     .step(&entry.inputs)
                     .map_err(|error| invalid_step(tick, error))?;
             }
+        }
+        // The digest covers the replayed recording, so the file must match it exactly.
+        if replay.recording != log {
+            return Err(invalid("Session recording mismatch"));
         }
         if replay.digest()? != expected_digest {
             return Err(invalid("Session digest mismatch"));

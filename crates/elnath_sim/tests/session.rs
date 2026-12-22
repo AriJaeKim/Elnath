@@ -128,6 +128,65 @@ fn one_byte_move_tamper_with_identical_final_state_fails_verification() {
     fs::remove_file(file).unwrap();
 }
 
+/// Replay merges equal neighbors, so the digest alone cannot see these edits.
+#[test]
+fn redundant_entry_with_original_digest_fails_verification() {
+    let file = path("redundant-entry");
+    let bundle = generate(RegionId {
+        seed: 8,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    for atlas in [false, true] {
+        let mut session = if atlas {
+            SessionJournal::new_atlas(8, 1, generate).unwrap()
+        } else {
+            SessionJournal::new_region(&bundle, 1).unwrap()
+        };
+        for inputs in [&[Gather][..], &[Gather], &[Gather], &[], &[]] {
+            session.step(inputs).unwrap();
+        }
+        session.save(&file).unwrap();
+        SessionJournal::load_verified(&file, generate).unwrap();
+        let original: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let entries = original["session"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        // Split the first hold, then the last one.
+        for (at, tick) in [(1, 1), (2, 4)] {
+            let mut doc = original.clone();
+            let mut entry = entries[at - 1].clone();
+            entry["tick"] = json!(tick);
+            doc["session"]["entries"]
+                .as_array_mut()
+                .unwrap()
+                .insert(at, entry);
+            assert_eq!(doc["expected_digest"], original["expected_digest"]);
+            fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+            let error = SessionJournal::load_verified(&file, |_| -> Result<_, ()> {
+                panic!("generated before validation")
+            })
+            .err()
+            .expect("redundant entry passed verification")
+            .to_string();
+            assert_eq!(error, "Redundant session entry");
+            let cli = Command::new(env!("CARGO_BIN_EXE_elnath_journal"))
+                .arg("verify")
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert_eq!(cli.status.code(), Some(1), "{cli:?}");
+            assert!(cli.stdout.is_empty());
+            assert!(
+                String::from_utf8(cli.stderr)
+                    .unwrap()
+                    .contains("Redundant session entry")
+            );
+        }
+    }
+    fs::remove_file(file).unwrap();
+}
+
 fn fixture() -> Value {
     json!({
         "session": {
@@ -155,6 +214,11 @@ fn malformed_or_excessive_journals_fail_before_generation() {
     reject(&vec![b' '; 4 * 1024 * 1024 + 1], "Oversized");
     for (field, value, reason) in [
         ("/expected_digest", json!("bad"), "Invalid session digest"),
+        (
+            "/expected_digest",
+            json!("A".repeat(64)),
+            "Invalid session digest",
+        ),
         ("/session/schema", json!(2), "schema"),
         ("/session/actors", json!(0), "limit"),
         ("/session/actors", json!(17), "limit"),
