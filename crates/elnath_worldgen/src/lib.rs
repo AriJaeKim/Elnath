@@ -1,7 +1,10 @@
 //! Independent 128 m regions with a shared world-space height and water field.
+mod nav;
 mod residents;
 mod settlement;
 mod terrain;
+
+pub use nav::{LotReachability, NAV_SCHEMA, NavBake, NavCell, ReachabilityReport};
 
 use elnath_core::{
     Biome, PositionMm, REGION_GENERATOR, REGION_SCHEMA, Region, RegionId, ScatterZone, WorldBundle,

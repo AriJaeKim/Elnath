@@ -7,7 +7,7 @@ mod region;
 pub use character::*;
 pub use craft::*;
 pub use region::*;
-
+pub use serde;
 use serde::{Deserialize, Serialize};
 
 /// Authoritative fixed tick of the region simulation.

@@ -124,7 +124,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 
 ### M3 — Procedural World, Persistent NPCs & Economy
 - [ ] **Seeded World Generation & Open-World LOD**
-  - Seeded heightfield, authored constraints, offline nav bake, typed JSON Content IR, and octahedral impostors for distant forests/foliage.
+  - [x] Offline nav bake **Live & Wired** through `elnath_worldgen --nav SEED [X Z]`. The CPU tests check doors, workbenches, border access and matching seams across ten seeds and three regions per seed.
+  - Seeded heightfields and settlement grading feed the bake. Remaining work includes authored constraints, runtime path-following, typed JSON Content IR, distant-terrain LOD and octahedral impostors for distant forests/foliage.
 - [ ] **Persistent NPCs & Local Model Integration**
   - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).
   - Stage 5A connects `elnath_client` to the 60 Hz generated-region simulation with interpolated movement, jumping, resident routines, greeting and help, relationship HUD and clock-driven lighting. The session journal stays in memory. Stage 9B persists the resulting state. The client now supplies authored replies. Persisting input history and model-driven choices remain open.
