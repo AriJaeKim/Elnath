@@ -1,8 +1,13 @@
+@if(PREPASS_PIPELINE)
+import bevy_pbr::prepass::io::{Vertex as DepthVertex, VertexOutput, decompress_vertex as decompress_depth};
+@if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
     clustered_forward as clusters,
     mesh_view_bindings::clustered_lights,
     forward_io::{Vertex, decompress_vertex},
     mesh_view_bindings::{view, lights, fog},
+};
+import bevy_pbr::render::{
     skinning::skin_model,
     mesh_bindings::mesh,
     morph::{layer_count, weight_at, morph_position, morph_normal},
@@ -50,8 +55,84 @@ struct Surface {
     @location(4) up: vec3<f32>,
 }
 
-@vertex
-fn vertex(input: Vertex) -> Surface {
+@if(REGIONAL)
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<storage, read> rows: array<vec4<f32>>;
+@if(REGIONAL)
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var<storage, read> cages: array<vec4<f32>>;
+@if(REGIONAL_QA && !PREPASS_PIPELINE)
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var<storage, read_write> probes: array<atomic<u32>>;
+
+@if(REGIONAL)
+fn displacement(id: u32) -> vec3<f32> {
+    let row = rows[id*3u];
+    var delta = vec3<f32>(0.0);
+    for (var j = u32(row.x); j < u32(row.y); j++) {
+        let w = rows[j];
+        let k = 1u + 4u*u32(w.x);
+        delta += w.y * mix(mix(cages[k].xyz, cages[k+1u].xyz, w.z),
+                           mix(cages[k+2u].xyz, cages[k+3u].xyz, w.z), w.w);
+    }
+    return delta;
+}
+
+@if(REGIONAL)
+fn deformed_normal(id: u32, pose: mat4x4<f32>, normal: vec3<f32>, delta: vec3<f32>) -> vec3<f32> {
+    let m = mat3x3<f32>(pose[0].xyz, pose[1].xyz, pose[2].xyz);
+    let cofactor = mat3x3<f32>(cross(m[1],m[2]), cross(m[2],m[0]), cross(m[0],m[1]));
+    var fallback = cofactor * normal * sign(determinant(m));
+    if dot(fallback,fallback) < 1e-14 { fallback = normal; }
+    let row = rows[id*3u];
+    let a = rows[id*3u+1u].xyz;
+    let b = rows[id*3u+2u].xyz;
+    let t = m*(a-normal*dot(a,normal)) + displacement(u32(row.z))-delta;
+    let s = m*(b-normal*dot(b,normal)) + displacement(u32(row.w))-delta;
+    let n = cross(t,s);
+    if dot(n,n) < 1e-18 { return normalize(fallback); }
+    return normalize(select(n,-n,dot(n,fallback)<0.0));
+}
+
+@if(PREPASS_PIPELINE)
+fn depth(input: DepthVertex, index: u32) -> VertexOutput {
+    var v = decompress_depth(input,input.instance_index);
+    let id = index - mesh[input.instance_index].first_vertex_index;
+    @if(MORPH_TARGETS) {
+        let descriptor = mesh[input.instance_index].morph_descriptor_index;
+        for (var i = 0u; i < layer_count(descriptor); i++) {
+            let weight = weight_at(i,descriptor);
+            v.position += weight*morph_position(id,i,descriptor);
+            @if(VERTEX_NORMALS)
+            v.normal += weight*morph_normal(id,i,descriptor);
+        }
+    }
+    let pose = skin_model(v.joint_indices, v.joint_weights, input.instance_index);
+    let delta = displacement(id);
+    var out: VertexOutput;
+    out.world_position = pose * vec4<f32>(v.position,1.0) + vec4<f32>(delta,0.0);
+    out.position = position_world_to_clip(out.world_position.xyz);
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+        out.unclipped_depth = out.position.z;
+        out.position.z = min(out.position.z,1.0);
+    }
+    @if(VERTEX_NORMALS)
+    out.world_normal = deformed_normal(id,pose,normalize(v.normal),delta);
+    @if(VERTEX_UVS_A)
+    out.uv = v.uv;
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = input.instance_index;
+    return out;
+}
+
+@if(PREPASS_PIPELINE && MORPH_TARGETS)
+@vertex fn vertex(input: DepthVertex) -> VertexOutput { return depth(input,input.index); }
+@elif(PREPASS_PIPELINE)
+@vertex fn vertex(input: DepthVertex, @builtin(vertex_index) id: u32) -> VertexOutput { return depth(input,id); }
+@elif(MORPH_TARGETS)
+@vertex fn vertex(input: Vertex) -> Surface { return surface(input,input.index); }
+@else
+@vertex fn vertex(input: Vertex, @builtin(vertex_index) id: u32) -> Surface { return surface(input,id); }
+
+@if(!PREPASS_PIPELINE)
+fn surface(input: Vertex, vertex_id: u32) -> Surface {
     var v = decompress_vertex(input, input.instance_index);
     // Follow Bevy's skinned mesh path for both the surface and its hull.
     @if(MORPH_TARGETS) {
@@ -97,8 +178,28 @@ fn vertex(input: Vertex) -> Surface {
         rest.x += (rest.x - sign(rest.x) * 0.083) * silk.limbs.x * 0.1;
         rest.z *= 1.0 + silk.limbs.x * 0.1;
     }
-    let p = (pose * vec4<f32>(rest, 1.0)).xyz;
-    let n = normalize((pose * vec4<f32>(v.normal, 0.0)).xyz);
+    var p = (pose * vec4<f32>(rest, 1.0)).xyz;
+    var n = normalize((pose * vec4<f32>(v.normal, 0.0)).xyz);
+    @if(REGIONAL) {
+        let id = vertex_id - mesh[input.instance_index].first_vertex_index;
+        let delta = displacement(id);
+        let before = p;
+        p += delta;
+        n = deformed_normal(id,pose,normalize(v.normal),delta);
+        @if(REGIONAL_QA) {
+            var mask = u32(rows[id*3u+1u].w);
+            while mask != 0u {
+                let base = 10u*firstTrailingBit(mask);
+                mask &= mask - 1u;
+                atomicStore(&probes[base],u32(cages[0].x));
+                for (var j = 0u; j < 3u; j++) {
+                    atomicStore(&probes[base+1u+j],bitcast<u32>(p[j]));
+                    atomicStore(&probes[base+4u+j],bitcast<u32>(n[j]));
+                    atomicStore(&probes[base+7u+j],bitcast<u32>(before[j]));
+                }
+            }
+        }
+    }
     var clip = position_world_to_clip(p);
     if silk.kind == HULL {
         // Taper to a single pixel at plaza distance. Limit the world-space
@@ -287,6 +388,7 @@ fn corneal_highlights(uv: vec2<f32>, motion: vec2<f32>, light: f32) -> f32 {
     return (0.75 + 1.15 * light) * reflection + 0.38 * core + 0.54 * light * pool;
 }
 
+@if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(in: Surface) -> @location(0) vec4<f32> {
     if silk.kind == HULL {

@@ -158,7 +158,8 @@ impl Run {
             "skipped_ticks":failure.is_none().then(|| journal.sim().tick().saturating_sub(WARMUP + self.samples.len() as u64)),
             "inventory": inventory, "failure":failure, "png_sha256":self.shots,
             "atlas_digest":digest, "tick":journal.sim().tick(),
-            "uncovered":["regional deformation","surface contacts","cloth","30/120 Hz","visual-only maneuvers"]
+            "regional":scene.regional.as_deref(),
+            "uncovered":if scene.regional.is_some() {vec!["surface contacts","cloth","30/120 Hz","visual-only maneuvers"]}else{vec!["regional deformation","surface contacts","cloth","30/120 Hz","visual-only maneuvers"]}
         });
         let report = Report {
             metadata,
@@ -224,6 +225,7 @@ type PlayerSprings<'w, 's> = Query<
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct Scene<'w, 's> {
+    regional: Option<Res<'w, crate::secondary::render::Metrics>>,
     capture: Res<'w, Capture>,
     adapter: Res<'w, RenderAdapterInfo>,
     journal: Res<'w, RegionJournal>,
@@ -261,14 +263,17 @@ fn record(
             .player
             .single()
             .map_err(|_| "Missing initialized player")?;
-        let failure = if !inventory.valid() || inventory.chains == 0 {
+        if let Some(reason) = scene.regional.as_ref().and_then(|m| m.failure) {
+            return Err(reason.into());
+        }
+        let failure = if !inventory.valid() || inventory.chains == 0 && scene.regional.is_none() {
             Some("invalid or absent spring binding")
         } else if run
             .expected
             .is_some_and(|expected| inventory.counts() != expected)
         {
             Some("spring inventory mismatch")
-        } else if (run.mode == Mode::Xpbd) != owned.is_some()
+        } else if (run.mode == Mode::Xpbd && inventory.chains > 0) != owned.is_some()
             || owned.is_some_and(|rig| !rig.matches(inventory))
             || inventory.joints.iter().any(|chain| {
                 scene.stock.contains(chain[0]) == owned.is_some()
@@ -362,6 +367,11 @@ fn record(
             }
         }
         if tick < WARMUP + SAMPLES || run.shots.len() != SHOTS.len() {
+            return Ok(false);
+        }
+        if let Some(m) = &scene.regional
+            && !m.check()?
+        {
             return Ok(false);
         }
         if tick != WARMUP + SAMPLES || sha256(&run.path)? != run.avatar_sha256 {

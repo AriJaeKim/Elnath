@@ -212,6 +212,11 @@ fn main() -> AppExit {
             std::time::Duration::ZERO,
         ));
         if motion_qa {
+            if secondary == Some(secondary::Mode::Xpbd)
+                && path.with_extension("secondary.json").exists()
+            {
+                settings.features |= bevy::render::settings::WgpuFeatures::VERTEX_WRITABLE_STORAGE;
+            }
             match motion_qa::Run::new(
                 &path,
                 output.as_ref().unwrap(),

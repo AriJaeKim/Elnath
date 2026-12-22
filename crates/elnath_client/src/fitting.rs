@@ -79,6 +79,7 @@ struct Piece {
     name: Option<&'static GltfMaterialName>,
     visibility: Option<&'static mut Visibility>,
     silk: Option<&'static MeshMaterial3d<Silk>>,
+    regional: Option<&'static crate::secondary::render::Source>,
     toon: Option<&'static mut MeshMaterial3d<MToonMaterial>>,
     spring: Option<&'static mut SpringJointProps>,
     rest: Option<&'static RestSpring>,
@@ -125,7 +126,8 @@ fn fit(
         let Ok((player, resident)) = cast.actors.get(parent.parent()) else {
             continue;
         };
-        if !initialized.is_added() && prior.is_some_and(|old| !player || old.0 == studio.profile) {
+        if !initialized.is_changed() && prior.is_some_and(|old| !player || old.0 == studio.profile)
+        {
             continue;
         }
         let profile = if player {
@@ -175,15 +177,23 @@ fn fit(
                 };
             }
             let palette = colors(paint, profile.palette);
-            if let Some(silk) = part.silk
-                && let Some(mut mat) = assets.silk.get_mut(&silk.0)
+            if let Some(handle) = part
+                .silk
+                .map(|h| &h.0)
+                .or_else(|| part.regional.map(|r| &r.silk))
+                && let Some(mut mat) = assets.silk.get_mut(handle)
             {
                 if mat.custom != 0 {
                     // Imported morphs already fit this rig. Never apply Aster joint offsets.
-                    if let Some(source) = part.original.and_then(|o| assets.toon.get(&o.0)) {
+                    let original = part
+                        .original
+                        .and_then(|o| assets.toon.get(&o.0))
+                        .map(|source| silk::custom_colors(source, mat.kind))
+                        .or_else(|| part.regional.and_then(|r| r.original));
+                    if let Some(original) = original {
                         (mat.color, mat.shade, mat.highlight) = palette
                             .filter(|_| palette != colors(paint, AnimePalette::default()))
-                            .unwrap_or_else(|| silk::custom_colors(source, mat.kind));
+                            .unwrap_or(original);
                     }
                     continue;
                 }

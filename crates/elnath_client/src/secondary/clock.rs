@@ -70,6 +70,16 @@ impl Clock {
         packet: Option<u64>,
         source: Vec<Transform>,
     ) -> Option<Batch> {
+        self.advance_with(now, packet, source, |_| {})
+    }
+
+    pub fn advance_with(
+        &mut self,
+        now: f64,
+        packet: Option<u64>,
+        source: Vec<Transform>,
+        mut step: impl FnMut(&[Anchor]),
+    ) -> Option<Batch> {
         if !now.is_finite() || !source.iter().all(valid) {
             *self = default();
             return None;
@@ -134,6 +144,7 @@ impl Clock {
                     a.angular_velocity = w;
                     a.pose = pose;
                 }
+                step(&self.anchors);
                 sample_s = STEP_S as f32;
                 batch.steps += 1;
                 self.half_step = !self.half_step;

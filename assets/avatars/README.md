@@ -18,6 +18,14 @@ Both rigs have 23 joints and 59,072 triangles. The layered rig uses 26 materials
 
 Use the local override in the [preview instructions](../../README.md#generate-and-preview-a-region) for other models. Keep these public fixtures unchanged when testing private files.
 
+## Local regional sidecars
+
+Run `python -I -B tools/export_secondary.py FILE.vrm` on an authorized local file outside Git. The command writes or replaces the sibling `.secondary.json` and `.secondary.bin`. Use `--avatar FILE.vrm --secondary xpbd` to load them. Stock ignores both. Keep local inputs, tables and QA output outside the repository.
+
+V1 takes one marked skinned mesh with a single indexed triangle primitive in metres, Y up, +Z forward, translation-only bind nodes and packed float32 positions and uint32 indices. Export the final triangulated mesh and all UV splits together. Put a `softTissueMasks` object in the mesh extras mapping `breast.L/R`, `glute.L/R`, `thigh_inner.L/R`, `thigh_outer.L/R` and `belly` to nine float32 scalar attribute names. Expand each L/R pair into two keys. Duplicate positions must agree on normalized weights.
+
+The manifest binds the avatar, position, index and table SHA-256 values to the skin, node, primitive and material. Each little-endian vertex row stores the first coincident source index and entry count as two uint32 values. Entries store a uint32 region index followed by float32 weight and two bilinear coordinates on the four free surface samples. Right-side samples and their bilinear coordinates are mirrored. Regenerate both files together after changing the exporter. Weights that round to zero in float32 are omitted. Deep samples are fixed. V1 reserves empty contact and corrective lists. Limits are 250,000 vertices, 128 KiB of JSON, a 32 MiB table and a 256 MiB VRM. The reader accepts no sidecar file references.
+
 The generator separates the jacket body, scarf and head ornaments by material prefix. The fitted base, sleeves, boots and belt stay on. The outline is a child of its painted primitive and follows layer visibility.
 
 ### Local VRM conventions
