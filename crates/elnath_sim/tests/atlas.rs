@@ -3,6 +3,10 @@
 use RegionIntent::*;
 use elnath_sim::*;
 use elnath_worldgen::generate;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
 const STRIDE: i16 = MM_PER_TICK as i16;
@@ -17,6 +21,8 @@ const WALK_LIMIT_TICKS: u64 = 120 * SECOND;
 /// Ticks without progress before stepping aside, and ticks spent stepping aside.
 const STUCK_TICKS: u32 = 20;
 const DETOUR_TICKS: u32 = 90;
+/// How far ahead of a border the prefetch tests look.
+const HORIZON_MM: i32 = 5_000;
 
 fn world() -> Atlas {
     Atlas::new(SEED, 1, generate).unwrap()
@@ -28,30 +34,57 @@ fn idle(atlas: &mut Atlas, ticks: u64) {
     }
 }
 
-/// Walk actor 0 along X until a border crossing is attempted, stepping aside
-/// along Z around whatever is in the way. Also returns the world position one
-/// tick before the crossing.
-fn walk_out_from(atlas: &mut Atlas, direction: i16) -> (Crossing, [i64; 3]) {
-    let (mut stuck, mut detour, mut side) = (0, 0, STRIDE);
-    for _ in 0..WALK_LIMIT_TICKS {
+/// Walks actor 0 along X, stepping aside along Z around whatever is in the way.
+struct Walk {
+    direction: i16,
+    stuck: u32,
+    detour: u32,
+    side: i16,
+}
+
+impl Walk {
+    fn along(direction: i16) -> Self {
+        Self {
+            direction,
+            stuck: 0,
+            detour: 0,
+            side: STRIDE,
+        }
+    }
+
+    fn step(&mut self, atlas: &mut Atlas) -> Option<Crossing> {
         let before = atlas.world_position(0).unwrap();
-        let delta = if detour > 0 {
-            detour -= 1;
-            [0, 0, side]
+        let delta = if self.detour > 0 {
+            self.detour -= 1;
+            [0, 0, self.side]
         } else {
-            [direction * STRIDE, 0, 0]
+            [self.direction * STRIDE, 0, 0]
         };
-        if let Some(crossing) = atlas.step(&[Move(delta)]).unwrap().pop() {
-            return (crossing, before);
+        let crossing = atlas.step(&[Move(delta)]).unwrap().pop();
+        if crossing.is_some() {
+            return crossing;
         }
         let after = atlas.world_position(0).unwrap();
-        stuck = if after[0] == before[0] && detour == 0 {
-            stuck + 1
+        self.stuck = if after[0] == before[0] && self.detour == 0 {
+            self.stuck + 1
         } else {
             0
         };
-        if stuck == STUCK_TICKS {
-            (stuck, detour, side) = (0, DETOUR_TICKS, -side);
+        if self.stuck == STUCK_TICKS {
+            (self.stuck, self.detour, self.side) = (0, DETOUR_TICKS, -self.side);
+        }
+        None
+    }
+}
+
+/// Walk until a border crossing is attempted. Also returns the world position
+/// one tick before the crossing.
+fn walk_out_from(atlas: &mut Atlas, direction: i16) -> (Crossing, [i64; 3]) {
+    let mut walk = Walk::along(direction);
+    for _ in 0..WALK_LIMIT_TICKS {
+        let before = atlas.world_position(0).unwrap();
+        if let Some(crossing) = walk.step(atlas) {
+            return (crossing, before);
         }
     }
     panic!("no border reached from {:?}", atlas.whereabouts(0));
@@ -629,4 +662,225 @@ fn expedition_turns_wait_for_a_dodge_to_recover() {
         .unwrap();
     assert!(accepted);
     assert_eq!(atlas.expedition_revision(), revision + 1);
+}
+
+fn id([x, z]: RegionCoord) -> RegionId {
+    RegionId { seed: SEED, x, z }
+}
+
+fn bundle(at: RegionCoord) -> WorldBundle {
+    generate(id(at)).unwrap()
+}
+
+/// A world that counts how often it generates a region itself.
+fn counted_world() -> (Atlas, impl Fn() -> usize) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let atlas = Atlas::new(SEED, 1, move |id| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        generate(id)
+    });
+    (atlas.unwrap(), move || calls.load(Ordering::Relaxed))
+}
+
+fn assert_same_world(a: &Atlas, b: &Atlas) {
+    assert_eq!(a.tick(), b.tick());
+    assert_eq!(a.digest().unwrap(), b.digest().unwrap());
+    assert_eq!(a.save().unwrap(), b.save().unwrap());
+}
+
+#[test]
+fn prefetch_candidates_are_the_missing_neighbours_an_actor_approaches() {
+    let mut atlas = world();
+    let side = i32::from(bundle(HOME).region.side);
+    let width = (side - 1) * bundle(HOME).region.spacing_mm as i32;
+    let PositionMm([x, _, z]) = atlas.whereabouts(0).unwrap().1;
+    // From the settlement every neighbour is listed exactly from its own
+    // distance on, and nearer ones come first.
+    let gap = |step: i32, at: i32| match step {
+        -1 => at,
+        0 => 0,
+        _ => width - at,
+    };
+    let mut expected = Vec::new();
+    for step_x in -1..=1 {
+        for step_z in -1..=1 {
+            if (step_x, step_z) != (0, 0) {
+                expected.push((gap(step_x, x).max(gap(step_z, z)), [step_x, step_z]));
+            }
+        }
+    }
+    expected.sort_unstable();
+    let all: Vec<_> = expected.iter().map(|&(_, at)| id(at)).collect();
+    assert_eq!(atlas.prefetch_candidates(0, i32::MAX), all);
+    for &(gap, at) in &expected {
+        assert!(atlas.prefetch_candidates(0, gap).contains(&id(at)));
+        assert!(!atlas.prefetch_candidates(0, gap - 1).contains(&id(at)));
+    }
+    for horizon in [HORIZON_MM, 0, -1, i32::MIN] {
+        assert_eq!(atlas.prefetch_candidates(0, horizon), []);
+    }
+    assert_eq!(atlas.prefetch_candidates(1, i32::MAX), []);
+
+    // Walking east brings only the eastern neighbour into the horizon.
+    let mut walk = Walk::along(1);
+    while atlas.prefetch_candidates(0, HORIZON_MM).is_empty() {
+        assert_eq!(walk.step(&mut atlas), None);
+    }
+    assert_eq!(atlas.prefetch_candidates(0, HORIZON_MM), [id(EAST)]);
+    let near = atlas.whereabouts(0).unwrap().1.0[0];
+    assert!((width - HORIZON_MM..width - HORIZON_MM + i32::from(STRIDE)).contains(&near));
+
+    // A staged region is no longer a candidate, nor is one in memory. One
+    // reduced to its delta needs its terrain again.
+    assert_eq!(atlas.stage_prefetched(bundle(EAST)), Ok(true));
+    assert_eq!(atlas.prefetch_candidates(0, HORIZON_MM), []);
+    assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
+    assert!(!atlas.prefetch_candidates(0, i32::MAX).contains(&id(HOME)));
+    atlas.unload_dormant();
+    assert_eq!(atlas.prefetch_candidates(0, i32::MAX)[0], id(HOME));
+}
+
+#[test]
+fn a_failed_region_is_neither_a_candidate_nor_staged() {
+    let mut atlas = Atlas::new(SEED, 1, |id: RegionId| {
+        if id.x == 0 {
+            generate(id)
+        } else {
+            Err("the map ends here".into())
+        }
+    })
+    .unwrap();
+    assert!(atlas.prefetch_candidates(0, i32::MAX).contains(&id(EAST)));
+    let refused = Err("Region generation failed");
+    assert_eq!(walk_out(&mut atlas, 1).outcome, refused);
+    assert!(!atlas.prefetch_candidates(0, i32::MAX).contains(&id(EAST)));
+    assert_eq!(atlas.stage_prefetched(bundle(EAST)), Ok(false));
+    assert_eq!(atlas.prefetched().count(), 0);
+    assert_eq!(walk_out(&mut atlas, 1).outcome, refused);
+}
+
+#[test]
+fn staging_refuses_foreign_and_damaged_regions_and_changes_no_state() {
+    let mut atlas = world();
+    idle(&mut atlas, SECOND);
+    let (digest, saved) = (atlas.digest().unwrap(), atlas.save().unwrap());
+
+    let foreign = generate(RegionId {
+        seed: SEED + 1,
+        ..id(EAST)
+    });
+    assert!(atlas.stage_prefetched(foreign.unwrap()).is_err());
+    let mut tampered = bundle(EAST);
+    tampered.region.heights_mm[0] += 1;
+    assert!(atlas.stage_prefetched(tampered.clone()).is_err());
+    assert_eq!(atlas.stage_prefetched(bundle(HOME)), Ok(false));
+    assert_eq!(atlas.prefetched().count(), 0);
+
+    assert_eq!(atlas.stage_prefetched(bundle(EAST)), Ok(true));
+    assert_eq!(atlas.stage_prefetched(bundle(EAST)), Ok(false));
+    assert!(atlas.stage_prefetched(tampered).is_err());
+    assert_eq!(atlas.prefetched().collect::<Vec<_>>(), [EAST]);
+
+    assert_eq!(atlas.tick(), SECOND);
+    assert_eq!(atlas.visited().collect::<Vec<_>>(), [HOME]);
+    assert_eq!(atlas.status(EAST), None);
+    assert_eq!(atlas.digest().unwrap(), digest);
+    assert_eq!(atlas.save().unwrap(), saved);
+    // The cache is memory only. A restored world starts without it.
+    let restored = Atlas::restore(generate, &saved).unwrap();
+    assert_eq!(restored.prefetched().count(), 0);
+
+    // An intact bundle on other ground than a dormant region was simulated on
+    // is refused, so it cannot bar the way back.
+    assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
+    atlas.unload_dormant();
+    let mut altered = bundle(HOME).region;
+    altered.heights_mm[0] += 1;
+    let altered = WorldBundle::new(altered).unwrap();
+    assert!(altered.verify());
+    assert_eq!(
+        atlas.stage_prefetched(altered),
+        Err("Region differs from the one saved".into())
+    );
+    assert_eq!(walk_out(&mut atlas, -1).outcome, Ok(()));
+}
+
+#[test]
+fn crossing_into_a_staged_region_generates_nothing_and_changes_no_byte() {
+    let (mut control, control_calls) = counted_world();
+    let (mut ahead, ahead_calls) = counted_world();
+    // East into a new region, then back into one reduced to its delta.
+    for (direction, to) in [(1, EAST), (-1, HOME)] {
+        let mut walks = [Walk::along(direction), Walk::along(direction)];
+        let crossed = (0..WALK_LIMIT_TICKS).any(|tick| {
+            for region in ahead.prefetch_candidates(0, HORIZON_MM) {
+                let made = generate(region).unwrap();
+                assert_eq!(ahead.stage_prefetched(made), Ok(true));
+            }
+            let before = (control_calls(), ahead_calls());
+            let waiting = ahead.prefetched().any(|at| at == to);
+            let [on_demand, staged] = &mut walks;
+            let crossing = on_demand.step(&mut control);
+            assert_eq!(staged.step(&mut ahead), crossing);
+            let Some(crossing) = crossing else {
+                assert_eq!((control_calls(), ahead_calls()), before);
+                if tick % SECOND == 0 {
+                    assert_same_world(&control, &ahead);
+                }
+                return false;
+            };
+            assert_eq!((crossing.to, crossing.outcome), (to, Ok(())));
+            assert!(waiting);
+            assert_eq!((control_calls(), ahead_calls()), (before.0 + 1, before.1));
+            assert!(ahead.prefetched().all(|at| at != to));
+            true
+        });
+        assert!(crossed);
+        assert_same_world(&control, &ahead);
+        for atlas in [&mut control, &mut ahead] {
+            idle(atlas, 2 * SECOND);
+            atlas.unload_dormant();
+        }
+        assert_same_world(&control, &ahead);
+        let digest = |atlas: &Atlas| atlas.region(to).unwrap().digest().unwrap();
+        assert_eq!(digest(&control), digest(&ahead));
+    }
+    // Only the first region of the world was generated by the world itself.
+    assert_eq!((control_calls(), ahead_calls()), (3, 1));
+}
+
+#[test]
+fn a_full_prefetch_cache_drops_the_region_staged_first() {
+    let mut control = world();
+    let (mut atlas, calls) = counted_world();
+    let digest = atlas.digest().unwrap();
+    assert_eq!(atlas.stage_prefetched(bundle(EAST)), Ok(true));
+    // Far regions nobody reaches here. Relabelled ground is enough to fill a cache.
+    let ground = bundle(HOME).region;
+    let far: Vec<RegionCoord> = (0..PREFETCH_CACHE_MAX as i32)
+        .map(|i| [50 - i, i])
+        .collect();
+    for (staged, &at) in far.iter().enumerate() {
+        let mut region = ground.clone();
+        region.id = id(at);
+        let filler = WorldBundle::new(region).unwrap();
+        assert_eq!(atlas.stage_prefetched(filler), Ok(true));
+        let kept = atlas.prefetched().collect::<Vec<_>>();
+        let expected = [EAST].into_iter().chain(far[..=staged].iter().copied());
+        let expected = expected.collect::<Vec<_>>();
+        let dropped = expected.len().saturating_sub(PREFETCH_CACHE_MAX);
+        assert_eq!(kept, expected[dropped..]);
+        assert_eq!(atlas.digest().unwrap(), digest);
+    }
+    assert_eq!(atlas.prefetched().collect::<Vec<_>>(), far);
+
+    // The dropped region is a candidate again, and is generated on demand.
+    assert!(atlas.prefetch_candidates(0, i32::MAX).contains(&id(EAST)));
+    let before = calls();
+    for world in [&mut control, &mut atlas] {
+        assert_eq!(walk_out(world, 1).to, EAST);
+    }
+    assert_eq!(calls(), before + 1);
+    assert_same_world(&control, &atlas);
 }
