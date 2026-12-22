@@ -5,6 +5,7 @@ use super::{
     clock::Anchor,
     contact::Body,
     corrective::{ELBOW, HAND},
+    threadfit,
 };
 use crate::{
     customizer::Studio,
@@ -31,10 +32,12 @@ enum Layer {
     Sleeve,
     Jacket,
 }
+const LAYERS: [Layer; 4] = [Layer::Skirt, Layer::Scarf, Layer::Sleeve, Layer::Jacket];
 
 struct Node {
     layer: Layer,
     local: Vec3,
+    target: Vec3,
     free: bool,
     p: Vec3,
     prev: Vec3,
@@ -50,6 +53,7 @@ struct Link {
 #[derive(Default, Clone, Copy, serde::Serialize)]
 pub(super) struct Stats {
     pub steps: u32,
+    pub min_cloth_body_gap_mm: Option<f32>,
     pub body_hits: u32,
     pub self_hits: u32,
     pub peak_mm: [f32; 4],
@@ -61,10 +65,14 @@ pub(super) struct Stats {
 #[derive(Default)]
 pub(super) struct Cloth {
     nodes: Vec<Node>,
+    display: Vec<Vec3>,
     links: Vec<Link>,
     faces: Vec<[usize; 3]>,
     old: Option<Body>,
+    // Layer anchors at the last fixed step, indexed by Layer.
+    seats: [Transform; LAYERS.len()],
     pub stats: Stats,
+    pub gap_mm: Option<f32>,
     panels: Vec<(Handle<Mesh>, std::ops::Range<usize>)>,
     pub entity: Option<Entity>,
 }
@@ -139,7 +147,7 @@ impl Cloth {
 
     fn pattern() -> Self {
         let mut c = Self::default();
-        for layer in [Layer::Skirt, Layer::Scarf, Layer::Sleeve, Layer::Jacket] {
+        for layer in LAYERS {
             let closed = layer == Layer::Skirt;
             let cols = if closed { COLS } else { 4 };
             let start = c.nodes.len();
@@ -151,18 +159,19 @@ impl Cloth {
                     let theta = std::f32::consts::TAU * x as f32 / COLS as f32;
                     let local = match layer {
                         Layer::Skirt => Vec3::new(
-                            theta.sin() * (0.174 + 0.088 * v),
+                            theta.sin() * (0.201 + 0.079 * v),
                             0.05 - 0.38 * v,
-                            theta.cos() * (0.144 + 0.08 * v),
+                            theta.cos() * (0.154 + 0.088 * v),
                         ),
                         Layer::Scarf => Vec3::new(0.065 * u, 0.075 - 0.31 * v, -0.136 - 0.045 * v),
                         Layer::Sleeve => Vec3::new(0.065 * u, -0.115 * v, -0.047),
-                        Layer::Jacket => Vec3::new(0.22 * u, 0.025 - 0.22 * v, 0.159),
+                        Layer::Jacket => Vec3::new(0.272 * u, 0.055 - 0.244 * v, 0.221 - 0.057 * v),
                     };
                     let i = c.nodes.len();
                     c.nodes.push(Node {
                         layer,
                         local,
+                        target: Vec3::ZERO,
                         free: y != 0,
                         p: Vec3::ZERO,
                         prev: Vec3::ZERO,
@@ -210,16 +219,26 @@ impl Cloth {
         c
     }
 
-    fn guide(n: &Node, a: &[Anchor]) -> Vec3 {
-        let mut anchor = match n.layer {
+    fn seat(layer: Layer, a: &[Anchor]) -> Transform {
+        let mut anchor = match layer {
             Layer::Skirt => a[2].pose,
             Layer::Scarf | Layer::Jacket => a[0].pose,
             Layer::Sleeve => a[9 + ELBOW].pose,
         };
-        if n.layer == Layer::Sleeve {
+        if layer == Layer::Sleeve {
             anchor.translation = anchor.translation.lerp(a[9 + HAND].pose.translation, 0.85);
         }
-        anchor.translation + anchor.rotation * n.local * anchor.scale.y
+        anchor
+    }
+
+    fn guide(n: &Node, a: &[Anchor]) -> Vec3 {
+        let anchor = Self::seat(n.layer, a);
+        let local = if n.layer == Layer::Skirt {
+            threadfit::drape(n.local, a)
+        } else {
+            n.local
+        };
+        anchor.translation + anchor.rotation * local * anchor.scale.y
     }
 
     pub fn reset(&mut self) {
@@ -227,12 +246,132 @@ impl Cloth {
     }
 
     pub fn reseed(&mut self, a: &[Anchor]) {
-        let body = Body::new(a);
+        let body = threadfit::envelope(a);
         for n in &mut self.nodes {
-            n.p = Self::fit(&body, Self::guide(n, a));
+            n.target = Self::guide(n, a);
+            n.p = Self::fit(&body, n.target);
+        }
+        // Fit positions only. The pattern's cut lengths survive every reset.
+        self.fit_solver(&body);
+        for n in &mut self.nodes {
             n.prev = n.p;
         }
         self.old = Some(body);
+        self.seats = LAYERS.map(|layer| Self::seat(layer, a));
+    }
+
+    fn fit_solver(&mut self, body: &Body) {
+        self.display.clear();
+        self.display.extend(self.nodes.iter().map(|n| n.p));
+        let hits = self.project_faces(body, true);
+        self.stats.body_hits += hits;
+        for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
+            n.p = p;
+        }
+    }
+
+    // The source pose runs up to one fixed step ahead of the solver. Carry
+    // every node rigidly with its layer anchor, then move pins by whatever
+    // the drape added to their guide. Only the fixed solver copies projected
+    // positions back to its history.
+    pub fn prepare_display(&mut self, a: &[Anchor], measure: bool) {
+        let body = threadfit::envelope(a);
+        let carry = LAYERS.map(|layer| {
+            let from = self.seats[layer as usize];
+            let to = Self::seat(layer, a);
+            let rotation = to.rotation * from.rotation.inverse();
+            let scale = to.scale.y / from.scale.y;
+            move |p: Vec3| to.translation + rotation * (p - from.translation) * scale
+        });
+        self.display.clear();
+        self.display.extend(self.nodes.iter().map(|n| {
+            let carry = &carry[n.layer as usize];
+            let p = carry(n.p);
+            if n.free {
+                p
+            } else {
+                p + (Self::guide(n, a) - carry(n.target))
+            }
+        }));
+        self.project_faces(&body, false);
+        if measure {
+            self.measure(&body);
+        }
+    }
+
+    // Move corners behind the supporting plane. Pins are fixed for XPBD
+    // but can yield here to avoid tearing at the seam during a high kick.
+    // The caller seeds the display positions.
+    fn project_faces(&mut self, body: &Body, relax: bool) -> u32 {
+        let mut hits = 0;
+        const RELAX_PASSES: usize = 14;
+        for pass in 0..RELAX_PASSES + 5 {
+            let mut clear = true;
+            if pass < RELAX_PASSES && (relax || pass > 0) {
+                for l in &self.links {
+                    let d = self.display[l.a] - self.display[l.b];
+                    let cap = l.length * body.hips.scale.y * 1.3;
+                    if d.length_squared() > cap * cap {
+                        let correction = d * (0.5 * (1. - cap / d.length()));
+                        self.display[l.a] -= correction;
+                        self.display[l.b] += correction;
+                        clear = false;
+                    }
+                }
+            }
+            // Try the nearest surface twice, then escape trapped contacts
+            // once before relaxing. End with contact alone taking priority.
+            let wrap = pass == 2 || pass > RELAX_PASSES;
+            for &ids in &self.faces {
+                let points = ids.map(|i| self.display[i]);
+                if let Some((_, index, normal)) = threadfit::closest(points, body, THICKNESS * 0.75)
+                {
+                    let s = body.shapes[index];
+                    let n = &self.nodes[ids[0]];
+                    let outward = match n.layer {
+                        Layer::Skirt => Vec3::new(n.local.x, 0., n.local.z).normalize_or_zero(),
+                        Layer::Sleeve => Vec3::X,
+                        Layer::Jacket => Vec3::Z,
+                        Layer::Scarf => Vec3::NEG_Z,
+                    };
+                    let normal = threadfit::support(
+                        body,
+                        index,
+                        normal,
+                        outward,
+                        n.layer == Layer::Skirt,
+                        wrap,
+                    );
+                    let end = (s.b - s.a).dot(normal).max(0.) + s.radius + THICKNESS;
+                    for i in ids {
+                        let p = &mut self.display[i];
+                        *p += normal * (end - (*p - s.a).dot(normal)).max(0.);
+                    }
+                    clear = false;
+                    hits += 1;
+                }
+            }
+            if clear {
+                break;
+            }
+        }
+        hits
+    }
+
+    fn measure(&mut self, body: &Body) {
+        let mut min = f32::INFINITY;
+        for &ids in &self.faces {
+            if let Some((gap, _, _)) = threadfit::closest(ids.map(|i| self.display[i]), body, min) {
+                min = gap;
+            }
+        }
+        let mm = min * 1000.;
+        self.gap_mm = Some(mm);
+        self.stats.min_cloth_body_gap_mm = Some(
+            self.stats
+                .min_cloth_body_gap_mm
+                .map_or(mm, |old| old.min(mm)),
+        );
     }
 
     // Fit the garment guides to the current body before pinning. Overlapping
@@ -283,20 +422,20 @@ impl Cloth {
         best.map_or(p, |(_, v)| v)
     }
 
-    pub fn step(&mut self, a: &[Anchor], body: Body) -> bool {
+    pub fn step(&mut self, a: &[Anchor]) -> bool {
+        let body = threadfit::envelope(a);
+        if self.old.is_none() {
+            self.reseed(a);
+        }
         let scale = a[2].pose.scale.y;
         let mut old = self.old.unwrap_or(body);
         let carry = old.transport(body.hips);
         self.stats.steps += 1;
         for n in &mut self.nodes {
             let target = Self::guide(n, a);
-            if self.old.is_none() {
-                n.p = Self::fit(&body, target);
-                n.prev = n.p;
-            } else {
-                n.p = carry(n.p);
-                n.prev = carry(n.prev);
-            }
+            n.target = target;
+            n.p = carry(n.p);
+            n.prev = carry(n.prev);
             let v = (n.p - n.prev).clamp_length_max(0.035 * scale) * 0.94;
             n.prev = n.p;
             n.p = if n.free {
@@ -306,6 +445,7 @@ impl Cloth {
             };
         }
         self.old = Some(body);
+        self.seats = LAYERS.map(|layer| Self::seat(layer, a));
         for l in &mut self.links {
             l.lambda = 0.;
         }
@@ -326,7 +466,7 @@ impl Cloth {
             }
             for n in &mut self.nodes {
                 if n.free {
-                    let target = Self::guide(n, a);
+                    let target = n.target;
                     n.p = target + (n.p - target).clamp_length_max(0.105 * scale);
                 }
             }
@@ -348,11 +488,15 @@ impl Cloth {
             if n.free {
                 n.p = Self::fit(&body, n.p);
             }
+        }
+        self.fit_solver(&body);
+        for n in &mut self.nodes {
+            n.prev = n.p - (n.p - n.prev).clamp_length_max(0.035 * scale);
             if !n.p.is_finite() {
                 return false;
             }
             let peak = &mut self.stats.peak_mm[n.layer as usize];
-            *peak = peak.max(n.p.distance(Self::guide(n, a)) * 1000.);
+            *peak = peak.max(n.p.distance(n.target) * 1000.);
             for s in body.shapes {
                 let deficit = -s.gap(n.p, THICKNESS) * 1000.;
                 self.stats.residual_mm = self.stats.residual_mm.max(deficit);
@@ -501,9 +645,9 @@ impl Cloth {
                 *visibility = Visibility::Hidden;
                 return false;
             };
-            let positions = self.nodes[range.clone()]
+            let positions = self.display[range.clone()]
                 .iter()
-                .map(|n| inv.transform_point3(n.p).to_array())
+                .map(|n| inv.transform_point3(*n).to_array())
                 .collect::<Vec<_>>();
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
             mesh.compute_normals();
@@ -524,13 +668,226 @@ mod tests {
         assert!(body.shapes.iter().all(|s| s.gap(p, THICKNESS) >= -0.00001));
     }
 
+    fn standing() -> [Anchor; 21] {
+        let mut a = [Anchor::default(); 21];
+        a[0].pose.translation = Vec3::Y * 0.32;
+        a[8].pose.translation = Vec3::Y * 0.16;
+        for side in 0..2 {
+            let j = 9 + side * 6;
+            let x = if side == 0 { 0.085 } else { -0.085 };
+            a[j].pose.translation = Vec3::X * x;
+            a[j + 1].pose.translation = Vec3::new(x, -0.4, 0.);
+            a[j + 2].pose.translation = Vec3::new(x, -0.8, 0.);
+            a[j + 4].pose.translation = Vec3::new(4. * x, 0.22, 0.);
+            a[j + 5].pose.translation = Vec3::new(4. * x, 0.01, 0.);
+        }
+        a
+    }
+
+    #[test]
+    fn rest_fit_clears_faces_and_preserves_cut_lengths_through_kick() {
+        let a = standing();
+        let mut c = Cloth::pattern();
+        // Force a pin and its adjacent edges through the hip envelope.
+        c.nodes[0].local.z = 0.09;
+        let lengths = |c: &Cloth| c.links.iter().map(|l| l.length).collect::<Vec<_>>();
+        let cut = lengths(&c);
+        c.reseed(&a);
+        c.measure(&threadfit::envelope(&a));
+        assert!(c.gap_mm.unwrap() > 0.);
+        assert!(c.nodes.iter().all(|n| n.p == n.prev));
+        assert_eq!(cut, lengths(&c));
+        let mut kick = a;
+        kick[10].pose.translation = kick[9].pose.translation + Vec3::Z * 0.4;
+        kick[11].pose.translation = kick[10].pose.translation - Vec3::Y * 0.4;
+        c.reset();
+        c.reseed(&kick);
+        assert_eq!(cut, lengths(&c));
+        assert!(c.nodes.iter().all(|n| n.p == n.prev));
+    }
+
+    #[test]
+    fn display_at_144_hz_clears_moving_thigh_without_advancing_history() {
+        let mut clock = super::super::clock::Clock::default();
+        let mut a = standing();
+        let poses = |a: &[Anchor]| a.iter().map(|n| n.pose).collect();
+        clock.advance(0., None, poses(&a)).unwrap();
+        let mut c = Cloth::pattern();
+        c.reseed(&a);
+        let history = |c: &Cloth| c.nodes.iter().map(|n| (n.p, n.prev)).collect::<Vec<_>>();
+        let before = history(&c);
+        a[10].pose.translation.z += 0.23;
+        a[11].pose.translation.z += 0.23;
+        let batch = clock
+            .advance_with(1. / 144., None, poses(&a), |samples| {
+                assert!(c.step(samples));
+            })
+            .unwrap();
+        assert_eq!(batch.steps, 0);
+        let body = threadfit::envelope(&a);
+        assert!(
+            c.faces
+                .iter()
+                .any(|ids| threadfit::closest(ids.map(|i| c.nodes[i].p), &body, 0.).is_some())
+        );
+        c.prepare_display(&a, true);
+        assert!(c.gap_mm.unwrap() >= 0.);
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default());
+        mesh.insert_indices(Indices::U32(
+            c.faces.iter().flatten().map(|&i| i as u32).collect(),
+        ));
+        let handle = meshes.add(mesh);
+        c.panels.push((handle.clone(), 0..c.nodes.len()));
+        let mut visibility = Visibility::Hidden;
+        assert!(c.present(
+            &mut meshes,
+            Some(&GlobalTransform::IDENTITY),
+            &mut visibility
+        ));
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(rows)) = meshes
+            .get(&handle)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing displayed positions")
+        };
+        assert!(
+            rows.iter()
+                .copied()
+                .map(Vec3::from_array)
+                .eq(c.display.iter().copied())
+        );
+        assert_eq!(before, history(&c));
+        assert_eq!(c.stats.steps, 0);
+    }
+
+    // A 4.5 m/s run with both thighs swinging, straight and through a turn.
+    fn running(t: f32, yaw_rate: f32) -> [Anchor; 21] {
+        const SPEED_M_S: f32 = 4.5;
+        const STRIDE_RAD_S: f32 = 15.;
+        const SWING_RAD: f32 = 0.7;
+        const THIGH_M: f32 = 0.4;
+        let mut a = standing();
+        for (side, phase) in [(9, 0.), (15, std::f32::consts::PI)] {
+            let pitch = SWING_RAD * (STRIDE_RAD_S * t + phase).sin();
+            let knee =
+                a[side].pose.translation + Quat::from_rotation_x(-pitch) * Vec3::NEG_Y * THIGH_M;
+            a[side + 1].pose.translation = knee;
+            a[side + 2].pose.translation = knee + Vec3::NEG_Y * THIGH_M;
+        }
+        let yaw = Quat::from_rotation_y(yaw_rate * t);
+        let travel = if yaw_rate == 0. {
+            Vec3::Z * t
+        } else {
+            let (sin, cos) = (yaw_rate * t).sin_cos();
+            Vec3::new(1. - cos, 0., sin) / yaw_rate
+        } * SPEED_M_S;
+        for n in &mut a {
+            n.pose.translation = travel + yaw * n.pose.translation;
+            n.pose.rotation = yaw * n.pose.rotation;
+        }
+        a
+    }
+
+    fn history_bits(c: &Cloth) -> Vec<[u32; 6]> {
+        c.nodes
+            .iter()
+            .map(|n| {
+                let [a, b, c] = n.p.to_array().map(f32::to_bits);
+                let [d, e, f] = n.prev.to_array().map(f32::to_bits);
+                [a, b, c, d, e, f]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn display_pins_track_a_4_5_m_s_run_at_144_hz_without_touching_history() {
+        const SECONDS: u32 = 2;
+        const MAX_PIN_ERROR_MM: f32 = 1.;
+        for (hz, yaw_rate) in [(144, 0.), (144, 3.), (60, 0.)] {
+            let mut clock = super::super::clock::Clock::default();
+            let mut shown = Cloth::pattern();
+            // The control never prepares a display buffer.
+            let mut control = Cloth::pattern();
+            let (mut error, mut lag, mut idle, mut crossed) = (0_f32, 0_f32, 0, 0);
+            for frame in 0..=SECONDS * hz {
+                let t = f64::from(frame) / f64::from(hz);
+                let a = running(t as f32, yaw_rate);
+                let batch = clock
+                    .advance_with(t, None, a.iter().map(|n| n.pose).collect(), |samples| {
+                        assert!(shown.step(samples));
+                        assert!(control.step(samples));
+                    })
+                    .unwrap();
+                if batch.reset.is_some() {
+                    shown.reseed(&a);
+                    control.reseed(&a);
+                }
+                idle += u32::from(frame > 0 && batch.steps == 0);
+                shown.prepare_display(&a, true);
+                assert!(
+                    shown.gap_mm.unwrap() >= 0.,
+                    "{hz} Hz frame {frame}: {:?}",
+                    shown.gap_mm
+                );
+                assert_eq!(history_bits(&shown), history_bits(&control));
+                let body = threadfit::envelope(&a);
+                crossed += u32::from(shown.faces.iter().any(|ids| {
+                    threadfit::closest(ids.map(|i| shown.nodes[i].p), &body, 0.).is_some()
+                }));
+                for (n, p) in shown.nodes.iter().zip(&shown.display) {
+                    if !n.free {
+                        let pin = Cloth::fit(&body, Cloth::guide(n, &a));
+                        error = error.max(p.distance(pin) * 1000.);
+                        lag = lag.max(n.p.distance(pin) * 1000.);
+                    }
+                }
+            }
+            println!(
+                "{hz} Hz yaw {yaw_rate}: pin {error:.4} mm, uncarried {lag:.4} mm, idle {idle}, crossed {crossed}"
+            );
+            assert!(error <= MAX_PIN_ERROR_MM, "{hz} Hz pin error {error} mm");
+            assert_eq!(shown.stats.steps, SECONDS * 120);
+            if hz == 144 {
+                // Without the carry this run trails by one leftover step.
+                assert!(lag > 30., "{lag} mm");
+                assert!(idle > 0 && crossed > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn lifting_the_thigh_keeps_panels_clear_with_bounded_velocity_and_stretch() {
+        let mut a = standing();
+        let mut c = Cloth::pattern();
+        c.reseed(&a);
+        let mut stretch = 0_f32;
+        for frame in 0..48 {
+            let pitch = 1.9 * (std::f32::consts::PI * frame as f32 / 48.).sin();
+            a[10].pose.translation =
+                a[9].pose.translation + Quat::from_rotation_x(-pitch) * Vec3::NEG_Y * 0.4;
+            a[11].pose.translation = a[10].pose.translation + Vec3::NEG_Y * 0.4;
+            assert!(c.step(&a));
+            c.measure(&threadfit::envelope(&a));
+            assert!(c.gap_mm.unwrap() >= 0., "frame {frame}: {:?}", c.gap_mm);
+            assert!(c.nodes.iter().all(|n| n.p.distance(n.prev) <= 0.03501));
+            for l in &c.links {
+                stretch = stretch.max(c.nodes[l.a].p.distance(c.nodes[l.b].p) / l.length);
+            }
+        }
+        // Contacts take priority after relaxation. Permit 0.2 above the
+        // 1.3 target during the high kick.
+        assert!(stretch < 1.5, "peak stretch {stretch}");
+    }
+
     #[test]
     fn sewn_panels_follow_pins_and_reseed_without_history() {
         let mut a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
         let mut c = Cloth::pattern();
         let mut reference = Cloth::pattern();
         for _ in 0..12 {
-            assert!(c.step(&a, Body::new(&a)));
+            assert!(c.step(&a));
         }
         assert!(c.stats.peak_mm.iter().all(|x| *x > 0.));
         assert!(c.faces.contains(&[COLS * 2 - 1, COLS, COLS - 1]));
@@ -539,14 +896,16 @@ mod tests {
             p.pose.translation.x += 5.;
         }
         for cloth in [&mut c, &mut reference] {
-            assert!(cloth.step(&a, Body::new(&a)));
+            assert!(cloth.step(&a));
         }
         for (a_node, b_node) in c.nodes.iter().zip(&reference.nodes) {
             assert_eq!(a_node.p, b_node.p);
             if !a_node.free {
-                assert_eq!(
-                    a_node.p,
-                    Cloth::fit(&Body::new(&a), Cloth::guide(a_node, &a))
+                assert!(
+                    threadfit::envelope(&a)
+                        .shapes
+                        .iter()
+                        .all(|s| s.gap(a_node.p, 0.) >= 0.)
                 );
             }
         }
