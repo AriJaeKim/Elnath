@@ -2,6 +2,8 @@
 pub(crate) mod bind;
 mod clock;
 mod contact;
+mod region;
+pub(crate) mod render;
 pub(crate) mod spring;
 use crate::{live, online::Snapshot, silk::Aster};
 use bevy::{app::AnimationSystems, prelude::*};
@@ -23,6 +25,7 @@ pub fn register(app: &mut App) {
     crate::locomotion::register(app);
     if app.world().get_resource::<Mode>() == Some(&Mode::Xpbd) {
         spring::register(app);
+        render::register(app);
     }
     if app.world().contains_resource::<Snapshot>() {
         app.add_systems(Update, replicated);
@@ -182,14 +185,30 @@ fn replicated(
     }
 }
 
+type AnimatedChest<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Response,
+        &'static ChestBoneEntity,
+        Entity,
+        Option<&'static render::Skin>,
+    ),
+    With<Aster>,
+>;
+
 // Only Aster guarantees the chest axes and a rotation-only clip.
 fn breathe(
     time: Res<Time>,
-    rigs: Query<(&Response, &ChestBoneEntity, Entity), With<Aster>>,
+    rigs: AnimatedChest,
     mut bones: Query<(&RestTransform, &mut Transform)>,
 ) {
-    for (response, chest, entity) in &rigs {
+    for (response, chest, entity, skin) in &rigs {
         if let Ok((rest, mut bone)) = bones.get_mut(chest.0) {
+            if skin.is_some_and(|s| s.healthy) {
+                bone.scale = rest.0.scale;
+                continue;
+            }
             let phase = time.elapsed_secs_wrapped() * 1.65 + (entity.index().index() % 17) as f32;
             bone.scale = rest.0.scale * response.chest_scale(phase);
         }
