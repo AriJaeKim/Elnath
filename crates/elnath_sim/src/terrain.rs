@@ -295,8 +295,10 @@ impl Terrain {
     /// capsule centre across a building or region wall: with the capsule
     /// exactly on the plane of a wall's end face, the shape cast can miss the
     /// face it already touches. A ray along the centre's path has no such
-    /// case, so a sweep whose path crosses a wall is refused.
-    fn sweep(&self, start: Vector, wanted: Vector) -> (Vector, bool) {
+    /// case, so a sweep whose path crosses a wall is refused. `None` is a
+    /// refusal: it moves nothing and says nothing about support. Otherwise
+    /// returns the translation and whether it ends grounded.
+    fn sweep(&self, start: Vector, wanted: Vector) -> Option<(Vector, bool)> {
         let motion = self.controller.move_shape(
             DT,
             &self.world.query_pipeline(),
@@ -320,9 +322,9 @@ impl Terrain {
                 .next()
                 .is_some()
         {
-            return (Vector::ZERO, motion.grounded);
+            return None;
         }
-        (translation, motion.grounded)
+        Some((translation, motion.grounded))
     }
 
     pub fn walk(&self, body: &mut Body, [dx, dy, dz]: [i16; 3]) {
@@ -339,7 +341,10 @@ impl Terrain {
         let vertical = vertical_qmm as f32 / QMM_PER_MM as f32;
         let start = Vector::from_array(body.position.metres());
         let wanted = Vector::new(dx as f32, vertical, dz as f32) / 1000.0;
-        let (mut translation, mut grounded) = self.sweep(start, wanted);
+        let swept = self.sweep(start, wanted);
+        // A refused body keeps the support it already had, so a falling one
+        // is never put to sleep in mid-air.
+        let (mut translation, mut grounded) = swept.unwrap_or((Vector::ZERO, body.grounded));
         // Rapier 0.36.1 can drop the rest of a grounded slide: after a wall
         // hit, the flat ground's tangent decomposition leaves a float-sized
         // downward residue that `handle_slopes` reads as slipping, and the
@@ -348,12 +353,14 @@ impl Terrain {
         // never exceeds the requested horizontal length.
         let flat = |v: Vector| Vector::new(v.x, 0.0, v.z);
         let left = flat(wanted - translation);
-        if body.grounded && grounded && left.length() > BLOCKED_M {
-            let (more, still) = self.sweep(start + translation, left);
-            if flat(translation + more).length() <= flat(wanted).length() + BLOCKED_M {
-                translation += more;
-                grounded = still;
-            }
+        if body.grounded
+            && grounded
+            && left.length() > BLOCKED_M
+            && let Some((more, still)) = self.sweep(start + translation, left)
+            && flat(translation + more).length() <= flat(wanted).length() + BLOCKED_M
+        {
+            translation += more;
+            grounded = still;
         }
         // Rapier predicts support up to 5 cm away. Don't put a falling body
         // to sleep while its downward motion is still completely unobstructed.
@@ -375,7 +382,10 @@ impl Terrain {
         };
         body.position = PositionMm([
             away(end.x, blocked.x) as i32,
-            (end.y * 1000.0 + QUANTUM_MARGIN_MM).ceil() as i32,
+            // Rounding up a refused sweep would lift the body every tick.
+            swept.map_or(body.position.0[1], |_| {
+                (end.y * 1000.0 + QUANTUM_MARGIN_MM).ceil() as i32
+            }),
             away(end.z, blocked.z) as i32,
         ]);
     }
@@ -568,6 +578,28 @@ mod tests {
                 "{normal}/{tangent}: {progress} of {wanted}"
             );
         }
+    }
+
+    #[test]
+    fn a_refused_sweep_does_not_ground_a_falling_body() {
+        let terrain = Terrain::new(&region(0, &[BLOCK])).unwrap();
+        // Centre inside the block, so every sweep is refused, and close enough
+        // to the floor that the controller still reports ground contact.
+        let floor = terrain.spawn(PositionMm([4_000, 0, 4_000])).unwrap();
+        let start = PositionMm([BLOCK.0[0], floor.position.0[1] + 20, BLOCK.0[1]]);
+        let mut body = Body {
+            position: start,
+            vertical_qmm: -400,
+            grounded: false,
+        };
+        let from = Vector::from_array(start.metres());
+        assert!(terrain.sweep(from, Vector::new(0.0, -0.1, 0.0)).is_none());
+        for tick in 0..3 {
+            terrain.walk(&mut body, [0; 3]);
+            assert!(!body.grounded, "tick {tick}: {body:?}");
+            assert_eq!(body.position.0[1], start.0[1], "tick {tick}");
+        }
+        assert_eq!(body.vertical_qmm, -400 - 3 * GRAVITY_QMM_PER_TICK_SQ);
     }
 
     #[test]
