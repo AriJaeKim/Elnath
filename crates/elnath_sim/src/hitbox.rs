@@ -73,7 +73,7 @@ impl Swing {
 
     /// Whether the capsule centred at `centre` touches this swing from
     /// `origin`. Exact apart from the integer square root used for the sine
-    /// of the half-angle and for the sector edge's end point.
+    /// of the half-angle. The facing's length never changes the result.
     pub(crate) fn touches(&self, origin: PositionMm, centre: PositionMm) -> bool {
         let radius = i128::from(CAPSULE_RADIUS_MM);
         let half = i128::from(CAPSULE_HALF_SEGMENT_MM);
@@ -135,10 +135,10 @@ fn near_segment(point: [i128; 2], edge: [i128; 2], reach: i128, allowance_sq: i1
         return point_sq <= allowance_sq;
     }
     if dot * dot >= reach * reach * edge_sq {
-        let length = edge_sq.isqrt().max(1);
-        let end = edge.map(|v| v * reach / length);
-        let gap = [point[0] - end[0], point[1] - end[1]];
-        return gap[0].pow(2) + gap[1].pow(2) <= allowance_sq;
+        // Distance to the end point reach · e/|e|, without rooting |e|:
+        // |p − end|² ≤ a  ⇔  |p|² + reach² − a ≤ 2 · reach · (p·e)/|e|.
+        let excess = point_sq + reach * reach - allowance_sq;
+        return excess <= 0 || excess * excess * edge_sq <= 4 * reach * reach * dot * dot;
     }
     let cross = point[0] * edge[1] - point[1] * edge[0];
     cross * cross <= allowance_sq * edge_sq
@@ -209,6 +209,19 @@ mod tests {
         let tip = at(2_598 + 212, 0, 1_500 + 212);
         assert!(narrow.touches(ORIGIN, tip));
         assert!(!narrow.touches(ORIGIN, at(2_598 + 250, 0, 1_500 + 250)));
+    }
+
+    #[test]
+    fn the_edge_tip_does_not_depend_on_facing_length() {
+        // 50_340.54 mm away on the 60° edge: past reach plus capsule radius.
+        for facing in [[1, 0], [1_000, 0], [i16::MAX, 0]] {
+            let wide = swing(facing, MAX_SWING_REACH_MM, WIDE_SWING_COS_PERMILLE);
+            for dz in [43_605, -43_605] {
+                assert!(!wide.touches(ORIGIN, at(25_155, 0, dz)), "{facing:?} {dz}");
+                // 46 mm nearer on each axis is inside the rounded tip.
+                assert!(wide.touches(ORIGIN, at(25_109, 0, dz - 46 * dz.signum())));
+            }
+        }
     }
 
     #[test]

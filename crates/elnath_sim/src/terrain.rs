@@ -276,14 +276,19 @@ impl Terrain {
     }
 
     /// Whether the segment between two points touches a solid that `filter` keeps.
+    /// Both ends are tested as points, so the answer is the same either way round.
     fn ray_blocked(&self, from: Vector, to: Vector, filter: QueryFilter) -> bool {
         let span = to - from;
         let length = span.length();
         if !length.is_finite() {
             return true;
         }
-        if length < SKIN_M {
-            return self.world.intersect_point(from, filter).next().is_some();
+        let inside = |at| self.world.intersect_point(at, filter).next().is_some();
+        if inside(from) || inside(to) {
+            return true;
+        }
+        if length <= f32::EPSILON {
+            return false;
         }
         let ray = Ray::new(from, span / length);
         self.world.cast_ray(&ray, length, true, filter).is_some()
@@ -600,6 +605,25 @@ mod tests {
             assert_eq!(body.position.0[1], start.0[1], "tick {tick}");
         }
         assert_eq!(body.vertical_qmm, -400 - 3 * GRAVITY_QMM_PER_TICK_SQ);
+    }
+
+    #[test]
+    fn short_sight_segments_are_symmetric_and_never_miss_a_wall_face() {
+        let terrain = Terrain::new(&region(0, &[BLOCK])).unwrap();
+        let at = |x, z| PositionMm([x, 850, z]);
+        // BLOCK spans X 18_000 to 22_000, Z 10_000 to 14_000. All under 10 mm.
+        for (a, b, clear) in [
+            // Through the +X face.
+            ((22_005, 12_000), (21_997, 12_000), false),
+            // Clipping a corner with both ends outside.
+            ((21_996, 14_002), (22_002, 13_996), false),
+            // Stopping short of the face.
+            ((22_010, 12_000), (22_002, 12_000), true),
+        ] {
+            let (a, b) = (at(a.0, a.1), at(b.0, b.1));
+            assert_eq!(terrain.sight_line_clear(a, b), clear, "{a:?} {b:?}");
+            assert_eq!(terrain.sight_line_clear(b, a), clear, "{b:?} {a:?}");
+        }
     }
 
     #[test]
