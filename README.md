@@ -188,6 +188,14 @@ The Python command reads that ledger by default. Pass a JSON file as its only ar
 
 The report divides gathered and crafted items by all items spent, then divides the surplus by elapsed days. A period with no activity has a null ratio. The command exits nonzero for invalid counts, conservation failures or cumulative production above 115% of consumption at any horizon. This threshold allows the fixture's initial reed stock. It measures item accumulation only. Markets, gold sinks and interactive notebooks remain open.
 
+### Headless Atlas checks
+
+```sh
+cargo test --locked -p elnath_sim --test worldgen_invariants -- --nocapture
+```
+
+The suite generates 72 regions twice and checks access to workshops, gathering plots and raw materials. On seeds 7 and 99 it also walks one player through nine regions. The fresh save must fit in 384 bytes with zero region deltas. The explored save must fit in 48 KiB with one active and eight dormant regions. The test prints elapsed time for the world digest, save and restore. Timings are diagnostic and include no disk I/O.
+
 ## Design
 
 - [Play through the expedition on paper](CORE_LOOP.md)
