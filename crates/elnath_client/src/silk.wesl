@@ -1,3 +1,5 @@
+@if(SKINNED)
+import bevy_pbr::render::skinning::skin_model;
 @if(PREPASS_PIPELINE)
 import bevy_pbr::prepass::io::{Vertex as DepthVertex, VertexOutput, decompress_vertex as decompress_depth};
 @if(!PREPASS_PIPELINE)
@@ -8,7 +10,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, lights, fog},
 };
 import bevy_pbr::render::{
-    skinning::skin_model,
+    mesh_functions::get_world_from_local,
     mesh_bindings::mesh,
     morph::{layer_count, weight_at, morph_position, morph_normal},
     view_transformations::position_world_to_clip,
@@ -66,10 +68,13 @@ struct Surface {
 fn displacement(id: u32) -> vec3<f32> {
     let row = rows[id*3u];
     var delta = vec3<f32>(0.0);
-    for (var j = u32(row.x); j < u32(row.y); j++) {
+    for (var j = u32(row.x); j < u32(row.y); j += 2u) {
         let w = rows[j];
         let k = 1u + 4u*u32(w.x);
-        delta += w.y * mix(mix(cages[k].xyz, cages[k+1u].xyz, w.z),
+        let pressure = cages[37u+u32(w.x)];
+        let support = rows[j+1u].x;
+        delta += w.y * support * pressure.xyz;
+        delta += w.y * (1.0 - abs(support)*pressure.w) * mix(mix(cages[k].xyz, cages[k+1u].xyz, w.z),
                            mix(cages[k+2u].xyz, cages[k+3u].xyz, w.z), w.w);
     }
     return delta;
@@ -149,7 +154,10 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
     }
     // The fixture uses rigid weights and translation-only inverse binds.
     // Face vertices follow the head, irises their individual gaze bones.
+    @if(SKINNED)
     let pose = skin_model(v.joint_indices, v.joint_weights, input.instance_index);
+    @else
+    let pose = get_world_from_local(input.instance_index);
     var rest = v.position;
     if silk.custom == 0u && (silk.kind == LASH || silk.kind == SCLERA || silk.kind == IRIS) {
         // Pose in bind space, before the head and eye rotations diverge.
@@ -163,7 +171,10 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
     }
     // Deform the painted surface and its outline together in Aster bind space.
     // Keep the portrait, hair and gaze untouched. Joint indices follow generate_traveler.py.
+    @if(SKINNED)
     let joint = v.joint_indices.x;
+    @else
+    let joint = 0xffffffffu; // Fitted cloth is already posed by the CPU.
     if joint <= 3u {
         let hip = 1.0 - smoothstep(0.83, 1.0, rest.y);
         let waist = 1.0 - smoothstep(0.0, 0.16, abs(rest.y - 0.99));
@@ -390,11 +401,11 @@ fn corneal_highlights(uv: vec2<f32>, motion: vec2<f32>, light: f32) -> f32 {
 
 @if(!PREPASS_PIPELINE)
 @fragment
-fn fragment(in: Surface) -> @location(0) vec4<f32> {
+fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     if silk.kind == HULL {
         return silk.color;
     }
-    let n = normalize(in.normal);
+    let n = normalize(select(in.normal, -in.normal, silk.kind == CLOTH && !front));
     let eye = normalize(view.world_position - in.point);
     let sun = lights.directional_lights[0].direction_to_light;
     let local = transpose(mat3x3<f32>(in.right, in.up, cross(in.right, in.up)));

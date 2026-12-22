@@ -17,7 +17,7 @@ pub(super) struct Clock {
     pub anchors: Vec<Anchor>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub(super) struct Anchor {
     pub pose: Transform,
     pub velocity: Vec3,

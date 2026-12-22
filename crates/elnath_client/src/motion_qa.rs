@@ -27,6 +27,18 @@ use std::{
     time::Duration,
 };
 
+// Presentation-only poses. Entry and release each take one third of the clip.
+pub(crate) fn hold(frame: u64, start: u64, end: u64) -> f32 {
+    let t = (frame.saturating_sub(start).min(end.saturating_sub(frame)) as f32 * 3.
+        / (end - start) as f32)
+        .min(1.);
+    t * t * (3. - 2. * t)
+}
+
+pub(crate) fn contacts_enabled() -> bool {
+    std::env::var_os("ELNATH_QA_DISABLE_CONTACTS").is_none()
+}
+
 const WARMUP: u64 = 120;
 const SAMPLES: u64 = 1200;
 const SHOTS: [u64; 3] = [0, 329, 492];
@@ -148,6 +160,25 @@ impl Run {
             Err(_) if failure.is_some() => None,
             Err(err) => return Err(err.into()),
         };
+        let uncovered = if let Some(regional) = scene.regional.as_deref() {
+            let mut gaps = vec![
+                "dense surface intersections",
+                "30/120 Hz",
+                "human motion review",
+            ];
+            if !regional.has_cloth() {
+                gaps.push("cloth");
+            }
+            gaps
+        } else {
+            vec![
+                "regional deformation",
+                "surface contacts",
+                "cloth",
+                "30/120 Hz",
+                "visual-only maneuvers",
+            ]
+        };
         let metadata = serde_json::json!({
             "schema_version":1, "build_sha":option_env!("ELNATH_BUILD_SHA"),
             "build_dirty":option_env!("ELNATH_BUILD_DIRTY")==Some("true"),
@@ -159,7 +190,8 @@ impl Run {
             "inventory": inventory, "failure":failure, "png_sha256":self.shots,
             "atlas_digest":digest, "tick":journal.sim().tick(),
             "regional":scene.regional.as_deref(),
-            "uncovered":if scene.regional.is_some() {vec!["surface contacts","cloth","30/120 Hz","visual-only maneuvers"]}else{vec!["regional deformation","surface contacts","cloth","30/120 Hz","visual-only maneuvers"]}
+            "regional_contacts":scene.regional.as_ref().map(|_|contacts_enabled()),
+            "uncovered":uncovered
         });
         let report = Report {
             metadata,

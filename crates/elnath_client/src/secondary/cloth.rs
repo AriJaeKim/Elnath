@@ -1,0 +1,581 @@
+//! Humanoit cloth-sheet.js (MIT, see NOTICE). Pelvis-carried Verlet particles,
+//! pinned roots, warp / weft / cross bias and two-edge bend links. The solver
+//! uses XPBD multipliers at 120 Hz and welds sewn panel boundaries by index.
+use super::{
+    clock::Anchor,
+    contact::Body,
+    corrective::{ELBOW, HAND},
+};
+use crate::{
+    customizer::Studio,
+    fitting,
+    scenery::RimLight,
+    silk::{CLOTH, Silk},
+};
+use bevy::{
+    asset::RenderAssetUsages,
+    gltf::GltfMaterialName,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+
+const H: f32 = 1. / 120.;
+const THICKNESS: f32 = 0.003;
+const ROWS: usize = 8;
+const PANELS: usize = 8;
+const COLS: usize = PANELS * 3;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    Skirt,
+    Scarf,
+    Sleeve,
+    Jacket,
+}
+
+struct Node {
+    layer: Layer,
+    local: Vec3,
+    free: bool,
+    p: Vec3,
+    prev: Vec3,
+}
+struct Link {
+    a: usize,
+    b: usize,
+    length: f32,
+    alpha: f32,
+    lambda: f32,
+}
+
+#[derive(Default, Clone, Copy, serde::Serialize)]
+pub(super) struct Stats {
+    pub steps: u32,
+    pub body_hits: u32,
+    pub self_hits: u32,
+    pub peak_mm: [f32; 4],
+    pub residual_mm: f32,
+    pub pinned_mm: [f32; 4],
+    pub free_mm: [f32; 4],
+}
+
+#[derive(Default)]
+pub(super) struct Cloth {
+    nodes: Vec<Node>,
+    links: Vec<Link>,
+    faces: Vec<[usize; 3]>,
+    old: Option<Body>,
+    pub stats: Stats,
+    panels: Vec<(Handle<Mesh>, std::ops::Range<usize>)>,
+    pub entity: Option<Entity>,
+}
+
+impl Cloth {
+    pub fn install(world: &mut World, owner: Entity) -> Self {
+        let mut c = Self::pattern();
+        // The solver owns the gate. Studio owns the individual layers below
+        // it, so recovering from a bad pose never undoes a wardrobe edit.
+        let group = world
+            .spawn((ChildOf(owner), Transform::default(), Visibility::Hidden))
+            .id();
+        c.entity = Some(group);
+        let profile = world.resource::<Studio>().profile.clone();
+        let rim = world.resource::<RimLight>();
+        let (rim_fill, rim_key) = (rim.fill, rim.key);
+        for (layer, group_name, paint, visible) in [
+            (Layer::Skirt, "outerwear", "primary", profile.layers.jacket),
+            (Layer::Scarf, "scarf", "secondary", profile.layers.scarf),
+            (Layer::Sleeve, "jacket", "secondary", profile.layers.jacket),
+            (Layer::Jacket, "jacket", "primary", profile.layers.jacket),
+        ] {
+            // Each layer is contiguous in the pattern and has no triangles
+            // crossing into another layer. Keep the physics topology shared.
+            let start = c.nodes.iter().position(|n| n.layer == layer).unwrap();
+            let count = c.nodes[start..]
+                .iter()
+                .take_while(|n| n.layer == layer)
+                .count();
+            let range = start..start + count;
+            let mut mesh = Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            );
+            mesh.insert_indices(Indices::U32(
+                c.faces
+                    .iter()
+                    .filter(|ids| range.contains(&ids[0]))
+                    .flatten()
+                    .map(|&i| (i - start) as u32)
+                    .collect(),
+            ));
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.; 3]; count]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; count]);
+            let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+            let (color, shade, highlight) = fitting::colors(paint, profile.palette).unwrap();
+            let mat = world.resource_mut::<Assets<Silk>>().add(Silk {
+                color,
+                shade,
+                highlight,
+                rim_fill,
+                rim_key,
+                kind: CLOTH,
+                ..default()
+            });
+            world.spawn((
+                ChildOf(group),
+                Mesh3d(handle.clone()),
+                MeshMaterial3d(mat),
+                GltfMaterialName(format!("{group_name}.{paint}")),
+                if visible {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                },
+                bevy::camera::visibility::NoFrustumCulling,
+            ));
+            c.panels.push((handle, range));
+        }
+        c
+    }
+
+    fn pattern() -> Self {
+        let mut c = Self::default();
+        for layer in [Layer::Skirt, Layer::Scarf, Layer::Sleeve, Layer::Jacket] {
+            let closed = layer == Layer::Skirt;
+            let cols = if closed { COLS } else { 4 };
+            let start = c.nodes.len();
+            let at = |x: usize, y: usize| start + y * cols + x % cols;
+            for y in 0..ROWS {
+                let v = y as f32 / (ROWS - 1) as f32;
+                for x in 0..cols {
+                    let u = x as f32 / (cols - 1) as f32 - 0.5;
+                    let theta = std::f32::consts::TAU * x as f32 / COLS as f32;
+                    let local = match layer {
+                        Layer::Skirt => Vec3::new(
+                            theta.sin() * (0.174 + 0.088 * v),
+                            0.05 - 0.38 * v,
+                            theta.cos() * (0.144 + 0.08 * v),
+                        ),
+                        Layer::Scarf => Vec3::new(0.065 * u, 0.075 - 0.31 * v, -0.136 - 0.045 * v),
+                        Layer::Sleeve => Vec3::new(0.065 * u, -0.115 * v, -0.047),
+                        Layer::Jacket => Vec3::new(0.22 * u, 0.025 - 0.22 * v, 0.159),
+                    };
+                    let i = c.nodes.len();
+                    c.nodes.push(Node {
+                        layer,
+                        local,
+                        free: y != 0,
+                        p: Vec3::ZERO,
+                        prev: Vec3::ZERO,
+                    });
+                    if y > 0 && (closed || x + 1 < cols) {
+                        let j = at(x + 1, y);
+                        let k = at(x, y - 1);
+                        let l = at(x + 1, y - 1);
+                        c.faces.extend([[i, j, k], [k, j, l]]);
+                    }
+                }
+            }
+            let mut link = |a: usize, b: usize, compliance: f32| {
+                let length = c.nodes[a].local.distance(c.nodes[b].local);
+                c.links.push(Link {
+                    a,
+                    b,
+                    length,
+                    alpha: compliance / (H * H),
+                    lambda: 0.,
+                });
+            };
+            for y in 0..ROWS {
+                for x in 0..cols {
+                    let i = at(x, y);
+                    if y > 0 {
+                        link(i, at(x, y - 1), 0.000001);
+                    }
+                    if y > 1 {
+                        link(i, at(x, y - 2), 0.0006);
+                    }
+                    if closed || x + 1 < cols {
+                        link(i, at(x + 1, y), 0.000003);
+                        if y > 0 {
+                            link(i, at(x + 1, y - 1), 0.000012);
+                            link(at(x + 1, y), at(x, y - 1), 0.000012);
+                        }
+                    }
+                    if closed || x + 2 < cols {
+                        link(i, at(x + 2, y), 0.0006);
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    fn guide(n: &Node, a: &[Anchor]) -> Vec3 {
+        let mut anchor = match n.layer {
+            Layer::Skirt => a[2].pose,
+            Layer::Scarf | Layer::Jacket => a[0].pose,
+            Layer::Sleeve => a[9 + ELBOW].pose,
+        };
+        if n.layer == Layer::Sleeve {
+            anchor.translation = anchor.translation.lerp(a[9 + HAND].pose.translation, 0.85);
+        }
+        anchor.translation + anchor.rotation * n.local * anchor.scale.y
+    }
+
+    pub fn reset(&mut self) {
+        self.old = None;
+    }
+
+    pub fn reseed(&mut self, a: &[Anchor]) {
+        let body = Body::new(a);
+        for n in &mut self.nodes {
+            n.p = Self::fit(&body, Self::guide(n, a));
+            n.prev = n.p;
+        }
+        self.old = Some(body);
+    }
+
+    // Fit the garment guides to the current body before pinning. Overlapping
+    // capsules can alternate projections, so try escape directions only when
+    // the ordinary static passes leave a measurable deficit.
+    fn fit(body: &Body, mut p: Vec3) -> Vec3 {
+        let clear = |q| body.shapes.iter().all(|s| s.gap(q, THICKNESS) >= -0.00001);
+        for _ in 0..6 {
+            let mut changed = false;
+            let mut normal = Vec3::ZERO;
+            for s in body.shapes {
+                changed |= s.push(&mut p, THICKNESS, &mut normal, Vec3::Z);
+            }
+            if !changed || clear(p) {
+                return p;
+            }
+        }
+        let mut best = None;
+        for dir in [
+            Vec3::X,
+            Vec3::Y,
+            Vec3::Z,
+            Vec3::NEG_X,
+            Vec3::NEG_Y,
+            Vec3::NEG_Z,
+        ] {
+            let axis = body.hips.rotation * dir;
+            let mut hi = 0.001;
+            while hi < 0.25 && !clear(p + axis * hi) {
+                hi *= 2.;
+            }
+            if !clear(p + axis * hi) {
+                continue;
+            }
+            let mut lo = 0.;
+            for _ in 0..10 {
+                let mid = (lo + hi) * 0.5;
+                if clear(p + axis * mid) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            if best.is_none_or(|(distance, _)| hi < distance) {
+                best = Some((hi, p + axis * hi));
+            }
+        }
+        best.map_or(p, |(_, v)| v)
+    }
+
+    pub fn step(&mut self, a: &[Anchor], body: Body) -> bool {
+        let scale = a[2].pose.scale.y;
+        let mut old = self.old.unwrap_or(body);
+        let carry = old.transport(body.hips);
+        self.stats.steps += 1;
+        for n in &mut self.nodes {
+            let target = Self::guide(n, a);
+            if self.old.is_none() {
+                n.p = Self::fit(&body, target);
+                n.prev = n.p;
+            } else {
+                n.p = carry(n.p);
+                n.prev = carry(n.prev);
+            }
+            let v = (n.p - n.prev).clamp_length_max(0.035 * scale) * 0.94;
+            n.prev = n.p;
+            n.p = if n.free {
+                n.p + v + (Vec3::NEG_Y * 9.81 + (target - n.p) * 196.) * (H * H)
+            } else {
+                Self::fit(&body, target)
+            };
+        }
+        self.old = Some(body);
+        for l in &mut self.links {
+            l.lambda = 0.;
+        }
+        for pass in 0..4 {
+            for l in &mut self.links {
+                let wa = f32::from(self.nodes[l.a].free);
+                let wb = f32::from(self.nodes[l.b].free);
+                let d = self.nodes[l.a].p - self.nodes[l.b].p;
+                let length = d.length();
+                if length < 1e-8 {
+                    continue;
+                }
+                let dl = (l.length * scale - length - l.alpha * l.lambda) / (wa + wb + l.alpha);
+                l.lambda += dl;
+                let change = d * (dl / length);
+                self.nodes[l.a].p += wa * change;
+                self.nodes[l.b].p -= wb * change;
+            }
+            for n in &mut self.nodes {
+                if n.free {
+                    let target = Self::guide(n, a);
+                    n.p = target + (n.p - target).clamp_length_max(0.105 * scale);
+                }
+            }
+            if pass == 3 {
+                self.separate();
+            }
+            for n in &mut self.nodes {
+                if !n.free {
+                    continue;
+                }
+                for (s, before) in body.shapes.iter().zip(old.shapes) {
+                    if s.resolve(before, n.prev, &mut n.p, THICKNESS) {
+                        self.stats.body_hits += 1;
+                    }
+                }
+            }
+        }
+        for n in &mut self.nodes {
+            if n.free {
+                n.p = Self::fit(&body, n.p);
+            }
+            if !n.p.is_finite() {
+                return false;
+            }
+            let peak = &mut self.stats.peak_mm[n.layer as usize];
+            *peak = peak.max(n.p.distance(Self::guide(n, a)) * 1000.);
+            for s in body.shapes {
+                let deficit = -s.gap(n.p, THICKNESS) * 1000.;
+                self.stats.residual_mm = self.stats.residual_mm.max(deficit);
+                let layer = if n.free {
+                    &mut self.stats.free_mm
+                } else {
+                    &mut self.stats.pinned_mm
+                };
+                layer[n.layer as usize] = layer[n.layer as usize].max(deficit);
+            }
+        }
+        true
+    }
+
+    // Sweep and prune by x. Exclude incident triangles, including welded seams.
+    // Discrete thickness contact is a fallback for the thin free panels.
+    fn separate(&mut self) {
+        let mut boxes: Vec<_> = self
+            .faces
+            .iter()
+            .map(|&ids| {
+                let [a, b, c] = ids.map(|i| self.nodes[i].p);
+                (
+                    a.min(b).min(c) - Vec3::splat(THICKNESS),
+                    a.max(b).max(c),
+                    ids,
+                )
+            })
+            .collect();
+        boxes.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        for (i, &(lo, hi, ids)) in boxes.iter().enumerate() {
+            for &(min, max, other) in &boxes[i + 1..] {
+                if min.x > hi.x {
+                    break;
+                }
+                if min.cmpgt(hi).any()
+                    || lo.cmpgt(max).any()
+                    || ids.iter().any(|id| other.contains(id))
+                {
+                    continue;
+                }
+                for (tri, against) in [(ids, other), (other, ids)] {
+                    let [a, b, c] = tri.map(|j| self.nodes[j].p);
+                    let normal = (b - a).cross(c - a).normalize_or_zero();
+                    for &v in &against {
+                        let p = self.nodes[v].p;
+                        let gap = (p - a).dot(normal);
+                        if gap.abs() < THICKNESS
+                            && [(a, b), (b, c), (c, a)]
+                                .iter()
+                                .all(|&(s, e)| (e - s).cross(p - s).dot(normal) >= 0.)
+                        {
+                            let area = (b - a).cross(c - a).length();
+                            if area > 1e-10 {
+                                let wb = (p - a).cross(c - a).dot(normal) / area;
+                                let wc = (b - a).cross(p - a).dot(normal) / area;
+                                self.separate_pair(
+                                    [v, tri[0], tri[1], tri[2]],
+                                    [1., wb + wc - 1., -wb, -wc],
+                                    normal * gap,
+                                    normal,
+                                );
+                            }
+                        }
+                    }
+                }
+                for k in 0..3 {
+                    for j in 0..3 {
+                        let left = [ids[k], ids[(k + 1) % 3]];
+                        let right = [other[j], other[(j + 1) % 3]];
+                        let [a, b] = left.map(|i| self.nodes[i].p);
+                        let [c, d] = right.map(|i| self.nodes[i].p);
+                        let u = b - a;
+                        let v = d - c;
+                        let n = u.cross(v);
+                        let denom = n.length_squared();
+                        if denom < 1e-14 {
+                            let u2 = u.length_squared();
+                            let v2 = v.length_squared();
+                            if u2 < 1e-14 || v2 < 1e-14 {
+                                continue;
+                            }
+                            let tc = ((c - a).dot(u) / u2).clamp(0., 1.);
+                            let td = ((d - a).dot(u) / u2).clamp(0., 1.);
+                            let t = 0.5 * (tc.min(td) + tc.max(td));
+                            let p = a + u * t;
+                            let s = ((p - c).dot(v) / v2).clamp(0., 1.);
+                            let fallback = u.normalize_or_zero().any_orthonormal_vector();
+                            self.separate_pair(
+                                [left[0], left[1], right[0], right[1]],
+                                [1. - t, t, s - 1., -s],
+                                p - (c + v * s),
+                                fallback,
+                            );
+                            continue;
+                        }
+                        let t = (c - a).cross(v).dot(n) / denom;
+                        let s = (c - a).cross(u).dot(n) / denom;
+                        if (0. ..=1.).contains(&t) && (0. ..=1.).contains(&s) {
+                            self.separate_pair(
+                                [left[0], left[1], right[0], right[1]],
+                                [1. - t, t, s - 1., -s],
+                                a + u * t - (c + v * s),
+                                n.normalize(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn separate_pair(&mut self, ids: [usize; 4], gradients: [f32; 4], delta: Vec3, normal: Vec3) {
+        if delta.length_squared() >= THICKNESS * THICKNESS {
+            return;
+        }
+        let weights =
+            std::array::from_fn::<_, 4, _>(|i| gradients[i] * f32::from(self.nodes[ids[i]].free));
+        let denom: f32 = weights.iter().map(|w| w * w).sum();
+        if denom < 1e-6 {
+            return;
+        }
+        let push = delta.try_normalize().unwrap_or(normal) * ((THICKNESS - delta.length()) / denom);
+        for (i, w) in ids.into_iter().zip(weights) {
+            self.nodes[i].p += push * w;
+        }
+        self.stats.self_hits += 1;
+    }
+
+    pub fn present(
+        &self,
+        meshes: &mut Assets<Mesh>,
+        root: Option<&GlobalTransform>,
+        visibility: &mut Visibility,
+    ) -> bool {
+        let Some(inv) = root
+            .filter(|_| self.old.is_some())
+            .map(|t| t.affine().inverse())
+            .filter(|m| m.is_finite())
+        else {
+            *visibility = Visibility::Hidden;
+            return false;
+        };
+        for (handle, range) in &self.panels {
+            let Some(mut mesh) = meshes.get_mut(handle) else {
+                *visibility = Visibility::Hidden;
+                return false;
+            };
+            let positions = self.nodes[range.clone()]
+                .iter()
+                .map(|n| inv.transform_point3(n.p).to_array())
+                .collect::<Vec<_>>();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+            mesh.compute_normals();
+        }
+        *visibility = Visibility::Inherited;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_pin_on_the_axis_of_overlapping_capsules_is_fitted_before_solving() {
+        let a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
+        let body = Body::new(&a);
+        let p = Cloth::fit(&body, Vec3::ZERO);
+        assert!(body.shapes.iter().all(|s| s.gap(p, THICKNESS) >= -0.00001));
+    }
+
+    #[test]
+    fn sewn_panels_follow_pins_and_reseed_without_history() {
+        let mut a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
+        let mut c = Cloth::pattern();
+        let mut reference = Cloth::pattern();
+        for _ in 0..12 {
+            assert!(c.step(&a, Body::new(&a)));
+        }
+        assert!(c.stats.peak_mm.iter().all(|x| *x > 0.));
+        assert!(c.faces.contains(&[COLS * 2 - 1, COLS, COLS - 1]));
+        c.reset();
+        for p in &mut a {
+            p.pose.translation.x += 5.;
+        }
+        for cloth in [&mut c, &mut reference] {
+            assert!(cloth.step(&a, Body::new(&a)));
+        }
+        for (a_node, b_node) in c.nodes.iter().zip(&reference.nodes) {
+            assert_eq!(a_node.p, b_node.p);
+            if !a_node.free {
+                assert_eq!(
+                    a_node.p,
+                    Cloth::fit(&Body::new(&a), Cloth::guide(a_node, &a))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_panel_edges_within_thickness_are_separated() {
+        let mut c = Cloth::pattern();
+        c.nodes.truncate(6);
+        for n in &mut c.nodes {
+            n.free = true;
+        }
+        // Two coplanar triangles with parallel opposing edges along X, separated by 1 mm in Y,
+        // staggered so no vertex projects inside the opposing triangle.
+        c.nodes[0].p = Vec3::new(0.0, 0.0, 0.0);
+        c.nodes[1].p = Vec3::new(0.1, 0.0, 0.0);
+        c.nodes[2].p = Vec3::new(0.05, -0.05, 0.0);
+        c.nodes[3].p = Vec3::new(0.05, 0.001, 0.0);
+        c.nodes[4].p = Vec3::new(0.15, 0.001, 0.0);
+        c.nodes[5].p = Vec3::new(0.10, 0.051, 0.0);
+        c.faces = vec![[0, 1, 2], [3, 4, 5]];
+        c.separate();
+        assert!(c.stats.self_hits > 0);
+        let top_y = 0.75 * c.nodes[3].p.y + 0.25 * c.nodes[4].p.y;
+        let bot_y = 0.25 * c.nodes[0].p.y + 0.75 * c.nodes[1].p.y;
+        let gap_y = top_y - bot_y;
+        assert!(
+            gap_y >= THICKNESS - 1e-4,
+            "expected parallel edges separated to >= {THICKNESS}, got {gap_y}"
+        );
+    }
+}

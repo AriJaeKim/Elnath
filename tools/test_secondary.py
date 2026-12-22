@@ -64,6 +64,36 @@ class Secondary(unittest.TestCase):
         self.assertFalse(rows[2])
         self.assertEqual(offset, len(table))
 
+    def test_paired_contact_gate_checks_replay_and_measured_gap(self):
+        compare = runpy.run_path(str(Path(__file__).with_name("compare_motion.py")))["compare"]
+
+        def capture(enabled):
+            traces = {str(i): dict(anchors=[], rotations=[], flex_mm=[], gpu=[[], [0., 0., 0.]],
+                                   gpu_gap_mm=1. if enabled else -7.,
+                                   gpu_inward_mm=9. if enabled else -1.) for i in range(121, 1321)}
+            return dict(failure=None, secondary="xpbd", regional_contacts=enabled, seed=42,
+                        build_sha="test", avatar_sha256="fixture", build_dirty=False, render_hz=60,
+                        samples=[dict(tick=i, replay_digest=str(i)) for i in range(121, 1321)],
+                        atlas_digest="atlas", skipped_ticks=0, regional=dict(table_sha256="table", manifest_sha256="manifest", traces=traces,
+                            minimum_body_gpu_gap_mm=1., unverified_sweeps=0, pair_hits=[1]*6, cloth=None))
+
+        on, off = capture(True), capture(False)
+        self.assertEqual(compare(on, off)[680]["indent_mm"], 10.)
+        off["regional"]["traces"]["680"]["gpu_inward_mm"] = 3.
+        with self.assertRaisesRegex(ValueError, "indentation"):
+            compare(on, off)
+        off = capture(False)
+        off["regional"]["manifest_sha256"] = "changed-travel"
+        with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+            compare(on, off)
+        off = capture(False)
+        off["samples"][50]["replay_digest"] = "different"
+        with self.assertRaisesRegex(ValueError, "replay"):
+            compare(on, off)
+        on["regional"]["traces"]["690"]["gpu_gap_mm"] = -1.
+        with self.assertRaisesRegex(ValueError, "penetration"):
+            compare(on, capture(False))
+
     def test_malformed_masks(self):
         for row in [[1,1,1], [1,0,0,.5], [1,float("nan"),1,1], [-1,0,1,-1], [2,1,1,2]]:
             with self.subTest(row=row), self.assertRaises(ValueError):

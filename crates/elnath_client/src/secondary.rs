@@ -1,7 +1,9 @@
 //! Cosmetic response on the VRM child. Actor poses are read-only in both modes.
 pub(crate) mod bind;
 mod clock;
+mod cloth;
 mod contact;
+mod corrective;
 mod region;
 pub(crate) mod render;
 pub(crate) mod spring;
