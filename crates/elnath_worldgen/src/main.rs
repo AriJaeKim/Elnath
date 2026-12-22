@@ -5,7 +5,9 @@ use std::io::{self, Write};
 fn parse_args(
     mut args: impl Iterator<Item = String>,
 ) -> Result<(bool, RegionId), Box<dyn std::error::Error>> {
-    let first = args.next().ok_or("usage: elnath_worldgen SEED [X Z]")?;
+    let first = args
+        .next()
+        .ok_or("usage: elnath_worldgen [--nav] SEED [X Z]")?;
     let nav = first == "--nav";
     let seed = if nav {
         args.next()

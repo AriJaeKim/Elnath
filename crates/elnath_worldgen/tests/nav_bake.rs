@@ -191,6 +191,46 @@ fn bake(region: Region) -> NavBake {
 }
 
 #[test]
+fn grids_need_an_interior_sample() {
+    let square = |side: u16| {
+        let len = usize::from(side).pow(2);
+        let mut region = flat_region();
+        region.side = side;
+        region.heights_mm.truncate(len);
+        region.water_mm.truncate(len);
+        region.biome_weights.truncate(len);
+        WorldBundle::new(region).unwrap()
+    };
+    let smallest = NavBake::bake(&square(3)).unwrap();
+    smallest.verify().unwrap();
+    assert!(smallest.find_path([0, 0], [2, 2]).is_some());
+
+    // Two samples per side is a valid bundle, so navigation must reject it.
+    let bundle = square(2);
+    assert!(bundle.verify());
+    assert_eq!(
+        NavBake::bake(&bundle).unwrap_err(),
+        "Unsupported navigation grid"
+    );
+    for side in 0..3 {
+        // Keep every other field consistent so only the side can be at fault.
+        let mut bad = smallest.clone();
+        bad.side = side;
+        bad.cells.truncate(side * side);
+        bad.components.truncate(side * side);
+        bad.walkable_count = side * side;
+        bad.digest.clear();
+        bad.digest = digest(&bad).unwrap();
+        assert_eq!(
+            bad.verify(),
+            Err("Invalid navigation header or dimensions"),
+            "side {side}"
+        );
+        assert_eq!(bad.find_path([0, 0], [0, 0]), None, "side {side}");
+    }
+}
+
+#[test]
 fn deterministic_ties_blocked_corners_and_disconnected_islands() {
     let mut region = flat_region();
     let nav = bake(region.clone());

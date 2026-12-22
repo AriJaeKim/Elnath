@@ -286,6 +286,11 @@ impl NavBake {
 
     /// Sample the plaza (settlement centre in wilderness), +Z door and +X
     /// workplace bench. Never substitute a reachable cell for a blocked target.
+    ///
+    /// Checks this grid's integrity with [`Self::verify`] and matches `region`
+    /// by ID, dimensions and `region_digest`. It does not re-bake the region,
+    /// so a re-digested grid with altered cells can pass. For untrusted grids,
+    /// compare with a fresh [`Self::bake`].
     pub fn reachability_report(&self, region: &Region) -> Result<ReachabilityReport, &'static str> {
         self.verify()?;
         if region.id != self.region_id
@@ -334,9 +339,10 @@ impl NavBake {
     }
 }
 
-// Match Region's side range and ensure every sample fits in millimetres.
+// Require an interior sample (generated regions use 65 per side), fit Region's
+// u16 side and ensure every sample fits in millimetres.
 fn valid_grid(side: usize, spacing_mm: u32) -> bool {
-    side >= 2
+    side >= 3
         && u16::try_from(side).is_ok()
         && spacing_mm > 0
         && spacing_mm.checked_mul(side as u32 - 1).is_some()

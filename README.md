@@ -49,13 +49,14 @@ Quitting keeps the crate with its carrier. Releasing it ends that trip and keeps
 
 ```sh
 cargo run --locked -p elnath_worldgen -- 42 -1 0
+cargo run --locked -p elnath_worldgen -- --nav 42 -1 0
 cargo run --locked -p elnath_client
 cargo run --locked -p elnath_client -- --smoke target/smoke
 cargo run --locked -p elnath_client -- --qa-suite target/qa
 cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 ```
 
-The generator writes a JSON bundle to stdout. Pass an unsigned 64-bit seed and optional signed region X and Z coordinates. Both coordinates default to zero. Each region covers 128 metres per side. Its 65 by 65 samples include shared borders. The BLAKE3 digest covers the compact JSON encoding of the typed `region` field, including generator and schema versions.
+The generator writes a JSON bundle to stdout. Add `--nav` before the seed (`--nav SEED [X Z]`) to write that region's offline navigation grid instead. Pass an unsigned 64-bit seed and optional signed region X and Z coordinates. Both coordinates default to zero. Each region covers 128 metres per side. Its 65 by 65 samples include shared borders. The BLAKE3 digest covers the compact JSON encoding of the typed `region` field, including generator and schema versions.
 
 The default solo desktop client runs seed 42 at (0, 0) at 60 simulation ticks per second. Walk with WASD, jump with Space, orbit with the left/right arrows and zoom with up/down. Within eight metres, the nearest resident’s card shows their profile, current goal, greetings and favours. Within two metres, press E to greet them. Press E again to help.
 
