@@ -75,6 +75,11 @@ class CheckMode(unittest.TestCase):
 
 
 class RustScanning(unittest.TestCase):
+    def test_nested_unit_test_helpers_are_not_runtime_callers(self):
+        path = "crates/app/src/simulation/tests/economy.rs"
+        source = gen.parse_source("app", "lib", path, "fn audit() {}\n#[test]\nfn balances() {}")
+        self.assertEqual([fn.test_scope for fn in source.fns], [True, True])
+
     def test_sanitize_keeps_offsets_and_hides_non_code(self):
         src = 'fn a<\'x>() { let s = "}{"; let c = \'{\'; let r = r#"}"#; } // }\n/* { */ fn b() {}\n'
         clean = gen.sanitize(src)
@@ -90,6 +95,7 @@ class RustScanning(unittest.TestCase):
                 "Cargo.toml": '[workspace]\nmembers = ["crates/app", "crates/base"]\n',
                 "crates/base/Cargo.toml": '[package]\nname = "base"\n',
                 "crates/base/src/lib.rs": "pub fn helper() {}\npub fn unused() {}\n",
+                "crates/base/src/engine/tests/check.rs": "#[test]\nfn check() {}\n",
                 "crates/app/Cargo.toml": (
                     '[package]\nname = "app"\n[dependencies]\nbase = { path = "../base" }\n'
                     'serde = { version = "=1.0.0", default-features = false }\n'
@@ -123,6 +129,7 @@ class RustScanning(unittest.TestCase):
         self.assertIn("- `base::unused` `crates/base/src/lib.rs:2` (no resolved caller)", text)
         self.assertIn("| `app` | `serde` | `=1.0.0` | off | - |", text)
         self.assertIn("| `bumps` | `crates/app/src/main.rs:22` | - | `tick` |", text)
+        self.assertIn("| `base` | `crates/base/src/engine/tests/check.rs` | unit | 1 |", text)
 
 
 if __name__ == "__main__":

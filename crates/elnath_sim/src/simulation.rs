@@ -1399,4 +1399,6 @@ mod tests {
             Some("Resident home or workplace is not a settlement lot")
         );
     }
+
+    mod economy_invariants;
 }

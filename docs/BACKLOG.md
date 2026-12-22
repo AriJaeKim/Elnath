@@ -138,7 +138,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Open work includes background generation, distant terrain and profiling the cost of world digests and checkpoints. Seat tokens now recover saved seats across server restarts.
   - Added deterministic checks for movement limits, corner collisions, interrupted tasks, full packs, first-contact gifts and malformed saves. Atlas replay matches across seeds 0, 42 and 9999, and across 120 border reversals with dormant eviction.
 - [ ] **Economy Simulation & Invariant Stress-Testing**
-  - Interactive 30/90/365-day faucet/sink and inflation curve simulation using `marimo` + `plotly` before locking economy invariants.
+  - [x] CPU-only `economy_horizons` covers two player packs, cottage crafting, boosts, daily commission races and gifts over 30/90/365 days. The stdlib `tools/economy_audit.py` checks the Rust ledger and reports cumulative ratios and net items per day.
+  - [ ] Player-to-player markets, currency and gold sinks, wider populations and interactive `marimo` + `plotly` inflation curves. Item accumulation alone does not establish price stability.
 
 ---
 
