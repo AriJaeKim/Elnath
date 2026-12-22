@@ -32,6 +32,7 @@ enum Layer {
     Sleeve,
     Jacket,
 }
+const LAYERS: [Layer; 4] = [Layer::Skirt, Layer::Scarf, Layer::Sleeve, Layer::Jacket];
 
 struct Node {
     layer: Layer,
@@ -68,6 +69,8 @@ pub(super) struct Cloth {
     links: Vec<Link>,
     faces: Vec<[usize; 3]>,
     old: Option<Body>,
+    // Layer anchors at the last fixed step, indexed by Layer.
+    seats: [Transform; LAYERS.len()],
     pub stats: Stats,
     pub gap_mm: Option<f32>,
     panels: Vec<(Handle<Mesh>, std::ops::Range<usize>)>,
@@ -144,7 +147,7 @@ impl Cloth {
 
     fn pattern() -> Self {
         let mut c = Self::default();
-        for layer in [Layer::Skirt, Layer::Scarf, Layer::Sleeve, Layer::Jacket] {
+        for layer in LAYERS {
             let closed = layer == Layer::Skirt;
             let cols = if closed { COLS } else { 4 };
             let start = c.nodes.len();
@@ -216,15 +219,20 @@ impl Cloth {
         c
     }
 
-    fn guide(n: &Node, a: &[Anchor]) -> Vec3 {
-        let mut anchor = match n.layer {
+    fn seat(layer: Layer, a: &[Anchor]) -> Transform {
+        let mut anchor = match layer {
             Layer::Skirt => a[2].pose,
             Layer::Scarf | Layer::Jacket => a[0].pose,
             Layer::Sleeve => a[9 + ELBOW].pose,
         };
-        if n.layer == Layer::Sleeve {
+        if layer == Layer::Sleeve {
             anchor.translation = anchor.translation.lerp(a[9 + HAND].pose.translation, 0.85);
         }
+        anchor
+    }
+
+    fn guide(n: &Node, a: &[Anchor]) -> Vec3 {
+        let anchor = Self::seat(n.layer, a);
         let local = if n.layer == Layer::Skirt {
             threadfit::drape(n.local, a)
         } else {
@@ -249,9 +257,12 @@ impl Cloth {
             n.prev = n.p;
         }
         self.old = Some(body);
+        self.seats = LAYERS.map(|layer| Self::seat(layer, a));
     }
 
     fn fit_solver(&mut self, body: &Body) {
+        self.display.clear();
+        self.display.extend(self.nodes.iter().map(|n| n.p));
         let hits = self.project_faces(body, true);
         self.stats.body_hits += hits;
         for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
@@ -259,10 +270,29 @@ impl Cloth {
         }
     }
 
-    // The source pose can advance even on a frame with no fixed steps.
-    // Only the fixed solver copies projected positions back to its history.
+    // The source pose runs up to one fixed step ahead of the solver. Carry
+    // every node rigidly with its layer anchor, then move pins by whatever
+    // the drape added to their guide. Only the fixed solver copies projected
+    // positions back to its history.
     pub fn prepare_display(&mut self, a: &[Anchor], measure: bool) {
         let body = threadfit::envelope(a);
+        let carry = LAYERS.map(|layer| {
+            let from = self.seats[layer as usize];
+            let to = Self::seat(layer, a);
+            let rotation = to.rotation * from.rotation.inverse();
+            let scale = to.scale.y / from.scale.y;
+            move |p: Vec3| to.translation + rotation * (p - from.translation) * scale
+        });
+        self.display.clear();
+        self.display.extend(self.nodes.iter().map(|n| {
+            let carry = &carry[n.layer as usize];
+            let p = carry(n.p);
+            if n.free {
+                p
+            } else {
+                p + (Self::guide(n, a) - carry(n.target))
+            }
+        }));
         self.project_faces(&body, false);
         if measure {
             self.measure(&body);
@@ -271,9 +301,8 @@ impl Cloth {
 
     // Move corners behind the supporting plane. Pins are fixed for XPBD
     // but can yield here to avoid tearing at the seam during a high kick.
+    // The caller seeds the display positions.
     fn project_faces(&mut self, body: &Body, relax: bool) -> u32 {
-        self.display.clear();
-        self.display.extend(self.nodes.iter().map(|n| n.p));
         let mut hits = 0;
         const RELAX_PASSES: usize = 14;
         for pass in 0..RELAX_PASSES + 5 {
@@ -416,6 +445,7 @@ impl Cloth {
             };
         }
         self.old = Some(body);
+        self.seats = LAYERS.map(|layer| Self::seat(layer, a));
         for l in &mut self.links {
             l.lambda = 0.;
         }
@@ -730,6 +760,101 @@ mod tests {
         );
         assert_eq!(before, history(&c));
         assert_eq!(c.stats.steps, 0);
+    }
+
+    // A 4.5 m/s run with both thighs swinging, straight and through a turn.
+    fn running(t: f32, yaw_rate: f32) -> [Anchor; 21] {
+        const SPEED_M_S: f32 = 4.5;
+        const STRIDE_RAD_S: f32 = 15.;
+        const SWING_RAD: f32 = 0.7;
+        const THIGH_M: f32 = 0.4;
+        let mut a = standing();
+        for (side, phase) in [(9, 0.), (15, std::f32::consts::PI)] {
+            let pitch = SWING_RAD * (STRIDE_RAD_S * t + phase).sin();
+            let knee =
+                a[side].pose.translation + Quat::from_rotation_x(-pitch) * Vec3::NEG_Y * THIGH_M;
+            a[side + 1].pose.translation = knee;
+            a[side + 2].pose.translation = knee + Vec3::NEG_Y * THIGH_M;
+        }
+        let yaw = Quat::from_rotation_y(yaw_rate * t);
+        let travel = if yaw_rate == 0. {
+            Vec3::Z * t
+        } else {
+            let (sin, cos) = (yaw_rate * t).sin_cos();
+            Vec3::new(1. - cos, 0., sin) / yaw_rate
+        } * SPEED_M_S;
+        for n in &mut a {
+            n.pose.translation = travel + yaw * n.pose.translation;
+            n.pose.rotation = yaw * n.pose.rotation;
+        }
+        a
+    }
+
+    fn history_bits(c: &Cloth) -> Vec<[u32; 6]> {
+        c.nodes
+            .iter()
+            .map(|n| {
+                let [a, b, c] = n.p.to_array().map(f32::to_bits);
+                let [d, e, f] = n.prev.to_array().map(f32::to_bits);
+                [a, b, c, d, e, f]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn display_pins_track_a_4_5_m_s_run_at_144_hz_without_touching_history() {
+        const SECONDS: u32 = 2;
+        const MAX_PIN_ERROR_MM: f32 = 1.;
+        for (hz, yaw_rate) in [(144, 0.), (144, 3.), (60, 0.)] {
+            let mut clock = super::super::clock::Clock::default();
+            let mut shown = Cloth::pattern();
+            // The control never prepares a display buffer.
+            let mut control = Cloth::pattern();
+            let (mut error, mut lag, mut idle, mut crossed) = (0_f32, 0_f32, 0, 0);
+            for frame in 0..=SECONDS * hz {
+                let t = f64::from(frame) / f64::from(hz);
+                let a = running(t as f32, yaw_rate);
+                let batch = clock
+                    .advance_with(t, None, a.iter().map(|n| n.pose).collect(), |samples| {
+                        assert!(shown.step(samples));
+                        assert!(control.step(samples));
+                    })
+                    .unwrap();
+                if batch.reset.is_some() {
+                    shown.reseed(&a);
+                    control.reseed(&a);
+                }
+                idle += u32::from(frame > 0 && batch.steps == 0);
+                shown.prepare_display(&a, true);
+                assert!(
+                    shown.gap_mm.unwrap() >= 0.,
+                    "{hz} Hz frame {frame}: {:?}",
+                    shown.gap_mm
+                );
+                assert_eq!(history_bits(&shown), history_bits(&control));
+                let body = threadfit::envelope(&a);
+                crossed += u32::from(shown.faces.iter().any(|ids| {
+                    threadfit::closest(ids.map(|i| shown.nodes[i].p), &body, 0.).is_some()
+                }));
+                for (n, p) in shown.nodes.iter().zip(&shown.display) {
+                    if !n.free {
+                        let pin = Cloth::fit(&body, Cloth::guide(n, &a));
+                        error = error.max(p.distance(pin) * 1000.);
+                        lag = lag.max(n.p.distance(pin) * 1000.);
+                    }
+                }
+            }
+            println!(
+                "{hz} Hz yaw {yaw_rate}: pin {error:.4} mm, uncarried {lag:.4} mm, idle {idle}, crossed {crossed}"
+            );
+            assert!(error <= MAX_PIN_ERROR_MM, "{hz} Hz pin error {error} mm");
+            assert_eq!(shown.stats.steps, SECONDS * 120);
+            if hz == 144 {
+                // Without the carry this run trails by one leftover step.
+                assert!(lag > 30., "{lag} mm");
+                assert!(idle > 0 && crossed > 0);
+            }
+        }
     }
 
     #[test]
