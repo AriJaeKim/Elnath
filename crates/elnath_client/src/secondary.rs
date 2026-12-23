@@ -131,6 +131,7 @@ pub(crate) fn solo(
 ) {
     for (actor, mut response) in &mut rigs {
         if let Ok((pose, transform, player)) = poses.get(actor.parent()) {
+            response.gait.dodging = player && journal.sim().dodge(0).is_some();
             response.sample(
                 (pose.current - pose.previous) / STEP_S,
                 pose.facing.unwrap_or(transform.rotation) * Vec3::Z,
