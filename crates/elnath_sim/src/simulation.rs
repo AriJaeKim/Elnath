@@ -882,8 +882,8 @@ impl Simulation {
     }
 
     /// The saved body and crafter of an actor standing here.
-    pub(crate) fn occupant(&self, slot: usize) -> (Body, Crafter) {
-        (self.state.actors[slot], self.state.crafters[slot].clone())
+    pub(crate) fn occupant(&self, slot: usize) -> (Body, &Crafter) {
+        (self.state.actors[slot], &self.state.crafters[slot])
     }
 
     /// Catch an empty region up to `to` without physics. The clock, weather and
