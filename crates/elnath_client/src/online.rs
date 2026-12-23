@@ -88,14 +88,10 @@ impl Drop for Connection {
     }
 }
 
-pub fn join(
-    app: &mut App,
+fn local_credentials(
     addr: SocketAddrV4,
     token: Option<net::SeatToken>,
-) -> Result<(), String> {
-    let mut client = net::client();
-    client.finish();
-    client.cleanup();
+) -> Result<(net::Authentication, Option<u64>), String> {
     // Without an issued token, sign an open claim with the public loopback
     // seat key. Only a server running on that development key accepts it.
     let (token, dev) = match token {
@@ -109,10 +105,24 @@ pub fn join(
             (net::loopback_token(None, id)?, true)
         }
     };
-    net::join_udp(
-        &mut client,
-        net::credentials(addr.into(), net::LOOPBACK_KEY, &token)?,
-    )?;
+    let auth = net::credentials(addr.into(), net::LOOPBACK_KEY, &token)?;
+    Ok((auth, dev.then_some(token.client_id)))
+}
+
+pub fn join(
+    app: &mut App,
+    addr: SocketAddrV4,
+    token: Option<net::SeatToken>,
+    connect_token: Option<net::ConnectToken>,
+) -> Result<(), String> {
+    let mut client = net::client();
+    client.finish();
+    client.cleanup();
+    let (auth, rejoin_id) = match connect_token {
+        Some(issued) => (net::Authentication::Token(issued), None),
+        None => local_credentials(addr, token)?,
+    };
+    net::join_udp(&mut client, auth)?;
     let start = Instant::now();
     loop {
         client.update();
@@ -122,7 +132,9 @@ pub fn join(
                 "Joined {addr}, seed {}, slot {slot}, tick {}",
                 snapshot.region.seed, snapshot.tick
             );
-            if dev && let Ok(rejoin) = net::loopback_token(Some(slot), token.client_id) {
+            if let Some(id) = rejoin_id
+                && let Ok(rejoin) = net::loopback_token(Some(slot), id)
+            {
                 println!(
                     "Rejoin slot {slot} after a server restart with --token {}",
                     rejoin.to_hex()

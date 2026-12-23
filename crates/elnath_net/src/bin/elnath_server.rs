@@ -1,22 +1,23 @@
-//! Local development server. Netcode tokens use the public loopback key. Seat
-//! tokens use the public loopback seat key unless `--seat-key-file` names one.
+//! Local UDP zone and offline issuer. Omitted key flags default to public fixtures.
 use bevy_app::{AppExit, ScheduleRunnerPlugin, Update};
 use bevy_ecs::prelude::*;
 use elnath_net::{
-    DEFAULT_TOKEN_TTL_SECS, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, SeatKey, SeatToken, TICK, ZoneServer,
-    parse_seat_key, server, unix_now,
+    DEFAULT_TOKEN_TTL_SECS, Key, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, LoginIssuer,
+    NETCODE_TOKEN_EXPIRE_SECS, SeatKey, SeatToken, TICK, ZoneServer, load_netcode_key_file,
+    load_seat_key_file, server, unix_now,
 };
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--seat-key-file <path> [--previous-seat-key-file <path>]] [--revoke-client <id>:<not-before-unix-secs>]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]";
+const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--netcode-key-file <path>] [--seat-key-file <path> [--previous-seat-key-file <path>]] [--revoke-client <id>:<not-before-unix-secs>]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]\n       elnath_server --issue-connect --addr <127.0.0.1:port> --client-id <u64> [--seat <n>] [--ttl <secs>] [--connect-ttl <1..300>] [--netcode-key-file <path>] [--seat-key-file <path>]";
 
-/// Print one signed seat token and exit instead of serving.
+/// Print one seat or connect token and exit instead of serving.
 #[derive(Debug, PartialEq)]
 struct Issue {
     seat: Option<u16>,
     client_id: u64,
     ttl_secs: u64,
+    connect: Option<(SocketAddrV4, i32)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -28,6 +29,7 @@ struct Options {
     seat_key: Option<PathBuf>,
     previous_seat_key: Option<PathBuf>,
     revoke_client: Option<(u64, u64)>,
+    netcode_key: Option<PathBuf>,
     issue: Option<Issue>,
 }
 
@@ -40,9 +42,28 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
     let (mut save, mut seat_key) = (None, None);
     let (mut previous_seat_key, mut revoke_client) = (None, None);
     let (mut issue, mut client_id, mut ttl) = (None, None, None);
+    let (mut netcode_key, mut seat, mut addr, mut connect_ttl) = (None, None, None, None);
+    let mut issue_connect = false;
     while let Some(flag) = args.next() {
+        if flag == "--issue-connect" && !issue_connect {
+            issue_connect = true;
+            continue;
+        }
         let value = args.next()?;
         match flag.as_str() {
+            "--netcode-key-file" if netcode_key.is_none() => netcode_key = Some(path(value)?),
+            "--seat" if seat.is_none() => {
+                seat = Some(value.parse::<u16>().ok().filter(|&s| s < 256)?)
+            }
+            "--addr" | "--server-addr" if addr.is_none() => {
+                addr = Some(
+                    value
+                        .parse::<SocketAddrV4>()
+                        .ok()
+                        .filter(|a| a.ip().is_loopback() && a.port() != 0)?,
+                );
+            }
+            "--connect-ttl" if connect_ttl.is_none() => connect_ttl = Some(value.parse().ok()?),
             "--save" if save.is_none() => save = Some(path(value)?),
             "--seat-key-file" if seat_key.is_none() => seat_key = Some(path(value)?),
             "--previous-seat-key-file" if previous_seat_key.is_none() => {
@@ -62,7 +83,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
                 })
             }
             "--client-id" if client_id.is_none() => client_id = Some(value.parse().ok()?),
-            "--ttl-secs" if ttl.is_none() => ttl = Some(value.parse().ok().filter(|&t| t > 0)?),
+            "--ttl-secs" | "--ttl" if ttl.is_none() => {
+                ttl = Some(value.parse().ok().filter(|&t| t > 0)?)
+            }
             _ => return None,
         }
     }
@@ -70,26 +93,44 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
     if previous_seat_key.is_some() && seat_key.is_none() {
         return None;
     }
-    let issue = match issue {
-        Some(seat) => {
-            // Issuing serves nothing, so serving options would be ignored.
-            if bind.is_some()
-                || seed.is_some()
-                || players.is_some()
-                || save.is_some()
-                || previous_seat_key.is_some()
-                || revoke_client.is_some()
-            {
-                return None;
-            }
-            Some(Issue {
-                seat,
-                client_id: client_id?,
-                ttl_secs: ttl.unwrap_or(DEFAULT_TOKEN_TTL_SECS),
-            })
+    let connect = if issue_connect {
+        if issue.is_some() {
+            return None;
         }
-        None if client_id.is_some() || ttl.is_some() => return None,
-        None => None,
+        issue = Some(seat);
+        Some((addr?, connect_ttl.unwrap_or(NETCODE_TOKEN_EXPIRE_SECS)))
+    } else {
+        if seat.is_some()
+            || addr.is_some()
+            || connect_ttl.is_some()
+            || (issue.is_some() && netcode_key.is_some())
+        {
+            return None;
+        }
+        None
+    };
+    let issue = if let Some(seat) = issue {
+        // Issuing serves nothing, so serving options would be ignored.
+        if bind.is_some()
+            || seed.is_some()
+            || players.is_some()
+            || save.is_some()
+            || previous_seat_key.is_some()
+            || revoke_client.is_some()
+        {
+            return None;
+        }
+        Some(Issue {
+            seat,
+            client_id: client_id?,
+            ttl_secs: ttl.unwrap_or(DEFAULT_TOKEN_TTL_SECS),
+            connect,
+        })
+    } else {
+        if client_id.is_some() || ttl.is_some() {
+            return None;
+        }
+        None
     };
     let bind = bind.unwrap_or_else(|| SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 5000));
     (bind.ip().is_loopback() && bind.port() != 0 && (1..=256).contains(&players.unwrap_or(8)))
@@ -101,22 +142,33 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
             seat_key,
             previous_seat_key,
             revoke_client,
+            netcode_key,
             issue,
         })
 }
 
-fn read_seat_key(path: Option<&Path>) -> Result<SeatKey, Box<dyn std::error::Error>> {
+fn read_seat_key(path: Option<&Path>) -> Result<SeatKey, String> {
     let Some(path) = path else {
         return Ok(LOOPBACK_SEAT_KEY);
     };
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("Could not read seat key {}: {e}", path.display()))?;
     let key =
-        parse_seat_key(&text).map_err(|e| format!("Invalid seat key {}: {e}", path.display()))?;
+        load_seat_key_file(path).map_err(|e| format!("Seat key file {}: {e}", path.display()))?;
     if key == LOOPBACK_SEAT_KEY {
-        return Err(format!("Seat key {} is the public loopback fixture", path.display()).into());
+        return Err(format!(
+            "Seat key {} is the public loopback fixture",
+            path.display()
+        ));
     }
     Ok(key)
+}
+
+/// Name the key source without printing the key.
+fn key_source(public: bool) -> &'static str {
+    if public { "public-loopback" } else { "private" }
+}
+
+fn read_netcode_key(path: Option<&Path>) -> Result<Key, String> {
+    path.map_or(Ok(LOOPBACK_KEY), load_netcode_key_file)
 }
 
 fn admission_summary(options: &Options, has_previous: bool) -> String {
@@ -142,7 +194,8 @@ fn serving_app(
         None => primary,
     };
     let has_previous = initial != primary;
-    let mut app = server(atlas, LOOPBACK_KEY, initial, Some(options.bind.into()));
+    let key = read_netcode_key(options.netcode_key.as_deref())?;
+    let mut app = server(atlas, key, initial, Some(options.bind.into()));
     // Configure admission before the first update can process any links.
     if has_previous {
         app.world_mut()
@@ -156,10 +209,15 @@ fn serving_app(
     }
     let atlas = app.world().resource::<ZoneServer>().atlas();
     println!(
-        "Elnath UDP {}, seed {}, {} seats, 60 Hz, {}",
+        "Elnath UDP {}, seed {}, {} seats, 60 Hz, netcode: {}, {}",
         options.bind,
         atlas.seed(),
         atlas.actors(),
+        if options.netcode_key.is_some() {
+            "private key file"
+        } else {
+            "public loopback key"
+        },
         admission_summary(options, has_previous)
     );
     Ok(app)
@@ -216,11 +274,32 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         seat,
         client_id,
         ttl_secs,
+        connect,
     }) = options.issue
     {
-        let token = SeatToken::issue(&seats, seat, client_id, unix_now(), ttl_secs)?;
-        println!("{}", token.to_hex());
-        eprintln!("{}", issue_metadata(&token));
+        let issued_at = unix_now();
+        if let Some((addr, connect_ttl)) = connect {
+            let key = read_netcode_key(options.netcode_key.as_deref())?;
+            let issued = LoginIssuer::new(key, seats).issue_connect_token(
+                addr.into(),
+                seat,
+                client_id,
+                issued_at,
+                ttl_secs,
+                connect_ttl,
+            )?;
+            eprintln!(
+                "{} netcode={} seat={}",
+                issue_metadata(&issued.seat_token),
+                key_source(key == LOOPBACK_KEY),
+                key_source(seats == LOOPBACK_SEAT_KEY)
+            );
+            println!("{}", issued.connect_token_hex);
+        } else {
+            let token = SeatToken::issue(&seats, seat, client_id, issued_at, ttl_secs)?;
+            println!("{}", token.to_hex());
+            eprintln!("{}", issue_metadata(&token));
+        }
         return Ok(AppExit::Success);
     }
     let atlas = elnath_net::load_atlas(
@@ -302,6 +381,7 @@ mod tests {
             Some(Issue {
                 seat: Some(3),
                 client_id: 42,
+                connect: None,
                 ttl_secs: DEFAULT_TOKEN_TTL_SECS
             })
         );
@@ -310,6 +390,7 @@ mod tests {
             Some(Issue {
                 seat: None,
                 client_id: 7,
+                connect: None,
                 ttl_secs: 60
             })
         );
@@ -431,6 +512,46 @@ mod tests {
     }
 
     #[test]
+    fn connect_issuance_requires_an_address_and_client_and_excludes_serving() {
+        let args = "--issue-connect --server-addr 127.0.0.1:5000 --client-id 42";
+        let issue = options(args).unwrap().issue.unwrap();
+        assert_eq!(issue.seat, None);
+        assert_eq!(
+            issue.connect,
+            Some(("127.0.0.1:5000".parse().unwrap(), NETCODE_TOKEN_EXPIRE_SECS))
+        );
+        assert_eq!(
+            options("--netcode-key-file k").unwrap().netcode_key,
+            Some("k".into())
+        );
+        for bad in [
+            "--issue-connect --client-id 7",
+            "--issue-connect --addr 127.0.0.1:5000",
+            "--issue-connect --addr 0.0.0.0:5000 --client-id 7",
+            "--issue-connect --addr 127.0.0.1:0 --client-id 7",
+            "--netcode-key-file a --netcode-key-file b",
+            "--netcode-key-file",
+            "--seat 1",
+            "--connect-ttl 2",
+        ] {
+            assert!(options(bad).is_none(), "{bad}");
+        }
+        for flag in [
+            "--issue-connect",
+            "--issue open",
+            "--bind 127.0.0.1:5000",
+            "--save w",
+            "--seat 256",
+            "--addr 127.0.0.1:5001",
+            "--ttl 0",
+            "--seat-key-file k --previous-seat-key-file o",
+            "--revoke-client 1:123",
+        ] {
+            assert!(options(&format!("{args} {flag}")).is_none(), "{flag}");
+        }
+    }
+
+    #[test]
     fn seat_key_files_hold_64_hex_digits() {
         let dir = std::env::temp_dir();
         let good = dir.join(format!("elnath-seat-key-{}.txt", std::process::id()));
@@ -446,6 +567,13 @@ mod tests {
             assert!(error.contains(reason));
             assert!(!error.contains(&contents));
         }
+        // Valid hex followed by padding must fail on size, not be trimmed.
+        std::fs::write(&good, format!("{}{}", "ab".repeat(32), " ".repeat(4096))).unwrap();
+        assert!(
+            read_seat_key(Some(&good))
+                .unwrap_err()
+                .contains("too large")
+        );
         std::fs::remove_file(&good).unwrap();
         assert!(read_seat_key(Some(&good)).is_err());
         assert_eq!(read_seat_key(None).unwrap(), LOOPBACK_SEAT_KEY);
