@@ -4,13 +4,15 @@ import json
 from pathlib import Path
 import runpy
 import struct
+import tempfile
 import unittest
+from unittest import mock
 
 exporter = runpy.run_path(str(Path(__file__).with_name("export_secondary.py")))
 NAMES = exporter["NAMES"]
 
 
-def fixture(weights=None, extra=None):
+def fixture(weights=None, extra=None, copies=1):
     buf = bytearray()
     views, accessors = [], []
 
@@ -37,7 +39,7 @@ def fixture(weights=None, extra=None):
         prims.append(dict(attributes=more, indices=add("SCALAR","I",[0,1,2]), material=1))
     mesh = dict(primitives=prims, extras=dict(softTissueMasks=masks))
     bones = {k:dict(node=i) for i,k in enumerate(["chest","hips","leftUpperLeg","rightUpperLeg","spine"])}
-    doc = dict(nodes=[{} for _ in bones]+[dict(mesh=0,skin=0)], meshes=[mesh],
+    doc = dict(nodes=[{} for _ in bones]+[dict(mesh=0,skin=0)]*copies, meshes=[mesh],
                skins=[dict(joints=list(range(5)))], buffers=[dict(byteLength=len(buf))],
                accessors=accessors, bufferViews=views,
                extensions=dict(VRMC_vrm=dict(humanoid=dict(humanBones=bones))))
@@ -140,6 +142,39 @@ class Secondary(unittest.TestCase):
     def test_parts_reject_a_torn_seam(self):
         with self.assertRaises(ValueError):
             exporter["export"](fixture(extra=[.3, .05, 0]))
+
+    def test_total_vertex_limit_applies_before_a_part_is_expanded(self):
+        # Two nodes reference one four-vertex mesh.
+        data = fixture(copies=2)
+        spy = mock.Mock(wraps=struct)
+        limits = exporter["export"].__globals__
+        with mock.patch.dict(limits, MAX_VERTICES=8):
+            manifest, _ = exporter["export"](data)
+            self.assertEqual(len(manifest["extra_parts"]), 1)
+        with mock.patch.dict(limits, MAX_VERTICES=7, struct=spy):
+            with self.assertRaises(ValueError):
+                exporter["export"](data)
+        # Positions, indices and nine masks of the first part only.
+        self.assertEqual(spy.iter_unpack.call_count, 11)
+
+    def test_oversized_manifest_leaves_both_sidecars_untouched(self):
+        cap = 128 * 1024
+        with tempfile.TemporaryDirectory() as folder:
+            avatar = Path(folder) / "avatar.vrm"
+            table, text = [avatar.with_suffix(".secondary" + s) for s in (".bin", ".json")]
+            pad = cap - len(json.dumps(dict(pad=""), indent=2))
+            exporter["save"](avatar, dict(pad="x" * pad), b"old")
+            self.assertEqual((text.stat().st_size, table.read_bytes()), (cap, b"old"))
+            before = text.read_bytes()
+            with self.assertRaisesRegex(ValueError, "over the 131072 byte limit"):
+                exporter["save"](avatar, dict(pad="x" * (pad + 1)), b"new")
+            # The command line takes the same path with many small primitives.
+            avatar.write_bytes(fixture(copies=600))
+            script = str(Path(__file__).with_name("export_secondary.py"))
+            with mock.patch("sys.argv", [script, str(avatar)]):
+                with self.assertRaisesRegex(ValueError, "over the 131072 byte limit"):
+                    runpy.run_path(script, run_name="__main__")
+            self.assertEqual((text.read_bytes(), table.read_bytes()), (before, b"old"))
 
     def test_some_part_must_cover_every_region(self):
         with self.assertRaises(ValueError):

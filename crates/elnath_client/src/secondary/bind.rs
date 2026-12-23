@@ -583,7 +583,9 @@ fn authored(src: &bevy::gltf::gltf::Gltf, blob: &[u8], part: &PartRef) -> Option
     let node = src.nodes().nth(part.node)?;
     let mesh = node.mesh()?;
     let primitive = mesh.primitives().nth(part.primitive)?;
-    if node.skin()?.index() != part.skin
+    // `rendered` groups indices in threes, which only a triangle list allows.
+    if primitive.mode() != bevy::gltf::gltf::mesh::Mode::Triangles
+        || node.skin()?.index() != part.skin
         || mesh.index() != part.mesh
         || primitive.material().index() != Some(part.material)
     {
@@ -828,6 +830,10 @@ pub(super) mod sidecar_tests {
     }
 
     fn glb() -> Vec<u8> {
+        glb_with(|_| {})
+    }
+
+    fn glb_with(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
         let mut blob = Vec::new();
         let mut views = vec![];
         let mut accessors = vec![];
@@ -849,12 +855,13 @@ pub(super) mod sidecar_tests {
         nodes.push(json!({"mesh":1,"skin":0}));
         // Same joints, separate skin. A part may not switch to it.
         let skin = json!({"joints":[0,1,2,3,4]});
-        let doc = json!({"asset":{"version":"2.0"},"nodes":nodes,"skins":[skin,skin],
+        let mut doc = json!({"asset":{"version":"2.0"},"nodes":nodes,"skins":[skin,skin],
             "meshes":[{"primitives":[primitive(0)]},{"primitives":[primitive(1),primitive(2)]}],
             "materials":[{},{},{}],"accessors":accessors,"bufferViews":views,
             "buffers":[{"byteLength":blob.len()}],"extensionsUsed":["VRMC_vrm"],
             "extensions":{"VRMC_vrm":{"humanoid":{"humanBones":{"chest":bone(0),"hips":bone(1),
                 "leftUpperLeg":bone(2),"rightUpperLeg":bone(3),"spine":bone(4)}}}}});
+        edit(&mut doc);
         let mut doc = doc.to_string().into_bytes();
         doc.resize(doc.len().next_multiple_of(4), b' ');
         let word = |n: usize| (n as u32).to_le_bytes();
@@ -1035,6 +1042,38 @@ pub(super) mod sidecar_tests {
                 .flat_map(u32::to_le_bytes),
         );
         assert!(decode(&overflow, &[&seam[..1]]).is_none());
+    }
+
+    #[test]
+    fn a_part_that_is_not_a_triangle_list_rejects_the_whole_sidecar() {
+        let dir = std::env::temp_dir().join(format!("elnath-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("avatar.vrm");
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<MToonMaterial>>();
+        let owner = world.spawn_empty().id();
+        spawn(&mut world, owner);
+        // Index counts and hashes stay valid, so only the mode can reject.
+        let mut load = |part: usize, mode: u32| {
+            let avatar = glb_with(|doc| {
+                doc["meshes"][part.min(1)]["primitives"][part.saturating_sub(1)]["mode"] =
+                    json!(mode);
+            });
+            write(&path, 2, |m| m["avatar_sha256"] = json!(sha(&avatar)));
+            std::fs::write(&path, &avatar).unwrap();
+            let source = bevy::gltf::gltf::Gltf::from_slice_without_validation(&avatar).unwrap();
+            let handle = world.get::<VrmHandle>(owner).unwrap().0.clone();
+            let mut assets = world.resource_mut::<Assets<Gltf>>();
+            assets.get_mut(&handle).unwrap().source = Some(source);
+            regional(&world, owner, &path).is_some()
+        };
+        let bound: Vec<_> = (0..3)
+            .flat_map(|part| (0..7).map(move |mode| (part, mode)))
+            .filter(|&(part, mode)| load(part, mode))
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(bound, [(0, 4), (1, 4), (2, 4)]);
     }
 
     #[test]
