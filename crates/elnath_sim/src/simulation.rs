@@ -490,6 +490,12 @@ impl Simulation {
     pub fn actor(&self, slot: usize) -> Option<PositionMm> {
         self.state.actors.get(slot).map(|b| b.position)
     }
+    pub(crate) fn actor_count(&self) -> usize {
+        self.state.actors.len()
+    }
+    pub(crate) fn region_hash(&self) -> &str {
+        &self.state.region_hash
+    }
     pub fn residents(&self) -> &[Resident] {
         &self.state.residents
     }

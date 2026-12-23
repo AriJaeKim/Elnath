@@ -1,10 +1,15 @@
 [package]
 name = "elnath_net"
+default-run = "elnath_server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[[bin]]
+name = "elnath_cli"
+path = "src/bin/elnath_cli.rs"
 
 [[bin]]
 name = "elnath_server"
