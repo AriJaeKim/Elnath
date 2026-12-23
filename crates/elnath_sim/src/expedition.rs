@@ -120,8 +120,8 @@ impl Expedition {
         self.log.commands.len()
     }
 
-    pub fn snapshot(&self) -> Option<Log> {
-        (self.revision() != 0).then(|| self.log.clone())
+    pub fn snapshot(&self) -> Option<&Log> {
+        (self.revision() != 0).then_some(&self.log)
     }
 
     pub fn submit(&mut self, command: Command) -> Outcome {
@@ -242,7 +242,9 @@ mod tests {
         };
         assert_eq!(road.repair(), Some((opening, receipt)));
         let mut restored = Expedition::new().unwrap();
-        restored.restore(road.snapshot().unwrap(), 2).unwrap();
+        restored
+            .restore(road.snapshot().unwrap().clone(), 2)
+            .unwrap();
         for id in [11, 12] {
             assert_eq!(
                 restored.submit(Command {
@@ -280,7 +282,9 @@ mod tests {
         }
         assert_eq!(road.revision() as u64, COMMANDS_PER_SEAT);
         let mut restored = Expedition::new().unwrap();
-        restored.restore(road.snapshot().unwrap(), 2).unwrap();
+        restored
+            .restore(road.snapshot().unwrap().clone(), 2)
+            .unwrap();
         // Cached results are readable even at the limit.
         assert_eq!(restored.submit(join), Ok(Effect::Progress));
         let next = Command {
@@ -299,7 +303,7 @@ mod tests {
         // Older saves did not split the limit. Keep those turns and replies.
         road.record(next).unwrap();
         let mut legacy = Expedition::new().unwrap();
-        legacy.restore(road.snapshot().unwrap(), 2).unwrap();
+        legacy.restore(road.snapshot().unwrap().clone(), 2).unwrap();
         assert!(legacy.pack(A).ingredients);
         assert_eq!(legacy.submit(next), Ok(Effect::Progress));
         legacy.submit(Command { actor: B, ..join }).unwrap();
@@ -347,7 +351,9 @@ mod tests {
 
     fn restart(road: &Expedition) -> Expedition {
         let mut restored = Expedition::new().unwrap();
-        restored.restore(road.snapshot().unwrap(), 2).unwrap();
+        restored
+            .restore(road.snapshot().unwrap().clone(), 2)
+            .unwrap();
         restored
     }
 
@@ -436,7 +442,7 @@ mod tests {
             action: Join,
         })
         .unwrap();
-        let mut log = road.snapshot().unwrap();
+        let mut log = road.snapshot().unwrap().clone();
         assert!(Expedition::new().unwrap().restore(log.clone(), 1).is_err());
         log.commands.push(log.commands[0]);
         assert!(Expedition::new().unwrap().restore(log.clone(), 2).is_err());
