@@ -34,6 +34,7 @@ impl Plugin for RegionPlugin {
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
         } else {
+            crate::practice::register(app);
             app.add_systems(
                 FixedUpdate,
                 crate::locomotion::react
@@ -482,11 +483,11 @@ pub(crate) mod tests {
             .clear();
     }
 
-    fn sim(app: &App) -> &Simulation {
+    pub(crate) fn sim(app: &App) -> &Simulation {
         app.world().resource::<RegionJournal>().sim()
     }
 
-    fn press(app: &mut App, key: KeyCode) {
+    pub(crate) fn press(app: &mut App, key: KeyCode) {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(key);
@@ -503,7 +504,7 @@ pub(crate) mod tests {
         frame(app, 17);
     }
 
-    fn lines(app: &mut App) -> String {
+    pub(crate) fn lines(app: &mut App) -> String {
         let world = app.world_mut();
         world
             .query::<&Text>()
