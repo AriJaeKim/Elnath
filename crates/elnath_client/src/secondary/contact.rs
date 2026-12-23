@@ -1,6 +1,7 @@
 //! World-space contact primitives. A zero-length capsule has one sphere center.
 use bevy::prelude::*;
 use bevy_vrm1::prelude::ColliderShape;
+use std::f32::consts::FRAC_PI_2;
 
 const MAX_INITIAL_OVERLAP_M: f32 = 1e-5;
 const SWEEP_EPS_M: f32 = 1e-6;
@@ -360,6 +361,9 @@ impl Shape {
 // Contact aims past the surface by this much, so float error in the bone
 // rotation that follows cannot leave a measurable overlap.
 const SPAN_SLACK_M: f32 = 2e-5;
+// A span whose head lies in a capsule can score at most SPAN_SLACK_M, give or
+// take rounding. Accept half of it so the search can still find that boundary.
+const SPAN_ACCEPT_M: f32 = SPAN_SLACK_M * 0.5;
 const SWING_MAX_RAD: f32 = 160_f32.to_radians();
 // Sideways freedom of a hem span around its authored lean.
 const HEM_SIDE_RAD: f32 = 20_f32.to_radians();
@@ -416,7 +420,7 @@ pub(super) fn span_gap(shapes: &[Shape], head: Vec3, tail: Vec3, hit: f32) -> f3
 // Bound how far a hem span leaves the plane of `outward` and `up`. A chain
 // stands for one strip of a garment and its neighbours hold it sideways, but
 // ordinary cones add up joint by joint and let the whole strip whip around.
-// `lean` is the sine of the authored sideways angle. Turning the span about
+// `lean` is the authored sideways angle in radians. Turning the span about
 // `outward` x `up` later keeps its sideways part, so the bound survives it.
 pub(super) fn rein(head: Vec3, lean: f32, [outward, up]: [Vec3; 2], point: &mut Vec3) -> bool {
     let Some(across) = outward.cross(up).try_normalize() else {
@@ -424,14 +428,18 @@ pub(super) fn rein(head: Vec3, lean: f32, [outward, up]: [Vec3; 2], point: &mut 
     };
     let arm = *point - head;
     let length = arm.length();
-    let limit = HEM_SIDE_RAD.sin();
-    let side = arm.dot(across) / length.max(1e-7);
-    let kept = side.clamp((lean - limit).max(-1.), (lean + limit).min(1.));
+    // Clamp the angle. Equal steps in sine grow to wide angles near 90 degrees.
+    let side = (arm.dot(across) / length.max(1e-7)).clamp(-1., 1.).asin();
+    let kept = side.clamp(
+        (lean - HEM_SIDE_RAD).max(-FRAC_PI_2),
+        (lean + HEM_SIDE_RAD).min(FRAC_PI_2),
+    );
     if (side - kept).abs() < 1e-5 {
         return false;
     }
+    let (kept, level) = kept.sin_cos();
     let flat = arm.reject_from_normalized(across).try_normalize();
-    let flat = flat.unwrap_or(-up) * (1. - kept * kept).max(0.).sqrt();
+    let flat = flat.unwrap_or(-up) * level;
     *point = head + length * (flat + across * kept);
     true
 }
@@ -482,13 +490,13 @@ pub(super) fn swing_clear(
             if found.0 > best.0 {
                 best = found;
             }
-            if found.0 < SPAN_SLACK_M {
+            if !span_clear(shapes, head, found.1, hit) {
                 inside = clear;
                 continue;
             }
             for _ in 0..16 {
                 let mid = (inside + clear) * 0.5;
-                if gap(mid, axis).0 >= SPAN_SLACK_M {
+                if span_clear(shapes, head, gap(mid, axis).1, hit) {
                     clear = mid;
                 } else {
                     inside = mid;
@@ -501,6 +509,72 @@ pub(super) fn swing_clear(
     // No direction clears it. Keep the shallowest pose and report the rest.
     *point = best.1;
     true
+}
+
+// A pose the searches may stop at. The tail keeps the full slack, because the
+// next span starts there and gives up half of it.
+pub(super) fn span_clear(shapes: &[Shape], head: Vec3, tail: Vec3, hit: f32) -> bool {
+    shapes
+        .iter()
+        .all(|s| s.span_gap(head, tail, hit) >= SPAN_ACCEPT_M && s.gap(tail, hit) >= SPAN_SLACK_M)
+}
+
+// Nearest pose of a rigid span that satisfies `ok`. Turn it both ways in the
+// plane of `outward` and `up` at its own sideways angle first, then at the
+// other angles `rein` allows. Bisect the edge so the pose follows a moving
+// limit instead of stepping along the grid. Leaves `point` alone on failure.
+pub(super) fn nearest_pose(
+    head: Vec3,
+    lean: f32,
+    [outward, up]: [Vec3; 2],
+    ok: impl Fn(Vec3) -> bool,
+    point: &mut Vec3,
+) -> bool {
+    if ok(*point) {
+        return true;
+    }
+    let arm = *point - head;
+    // A midline chain has no outward side. Use the plane it already hangs in.
+    let outward = outward
+        .try_normalize()
+        .or_else(|| arm.reject_from_normalized(up).try_normalize())
+        .unwrap_or_else(|| up.any_orthonormal_vector());
+    let across = outward.cross(up);
+    let length = arm.length();
+    let side = (arm.dot(across) / length.max(1e-7)).clamp(-1., 1.).asin();
+    let start = arm.dot(outward).atan2(-arm.dot(up));
+    let pose = |side: f32, angle: f32| {
+        let (across_k, level) = side.sin_cos();
+        let (out, down) = angle.sin_cos();
+        head + length * (across * across_k + (outward * out - up * down) * level)
+    };
+    let grid = SWING_MAX_RAD / SWING_STEPS as f32;
+    let turns = (std::f32::consts::PI / grid).ceil() as i32;
+    let sides = (2. * HEM_SIDE_RAD / grid).ceil() as i32;
+    for shift in (0..=sides).flat_map(|k| [k, -k]).skip(1) {
+        let side = side + shift as f32 * grid;
+        if shift != 0 && ((side - lean).abs() > HEM_SIDE_RAD || side.abs() > FRAC_PI_2) {
+            continue;
+        }
+        for turn in (0..=turns).flat_map(|k| [k, -k]).skip(1) {
+            let mut good = start + turn as f32 * grid;
+            if !ok(pose(side, good)) {
+                continue;
+            }
+            let mut bad = good - turn.signum() as f32 * grid;
+            for _ in 0..if turn == 0 { 0 } else { 16 } {
+                let mid = (good + bad) * 0.5;
+                if ok(pose(side, mid)) {
+                    good = mid;
+                } else {
+                    bad = mid;
+                }
+            }
+            *point = pose(side, good);
+            return true;
+        }
+    }
+    false
 }
 
 // Keep an outer hem span on the outward side of the chain spans it covers.
@@ -1376,5 +1450,56 @@ mod surface_tests {
             assert!(p.x.abs() <= p.length() * HEM_SIDE_RAD.sin() + 1e-6);
             assert!(!rein(Vec3::ZERO, 0., aim, &mut p));
         }
+    }
+
+    #[test]
+    fn a_40_degree_lean_swings_sideways_by_at_most_20_degrees() {
+        let aim = [Vec3::Z, Vec3::Y];
+        let across = aim[0].cross(aim[1]);
+        for lean in [40_f32, -40.] {
+            for step in -90..=90 {
+                let (sin, cos) = (step as f32).to_radians().sin_cos();
+                let mut p = across * sin + Vec3::new(0., -0.8, 0.6) * cos;
+                rein(Vec3::ZERO, lean.to_radians(), aim, &mut p);
+                let side = p.dot(across).clamp(-1., 1.).asin().to_degrees();
+                assert!((p.length() - 1.).abs() < 1e-6);
+                assert!((side - lean).abs() <= 20.001, "{step} from {lean}: {side}");
+                let wanted = (step as f32).clamp(lean - 20., lean + 20.);
+                assert!((side - wanted).abs() < 0.05, "{step} from {lean}: {side}");
+            }
+        }
+    }
+
+    // The head rides from just outside the surface to well inside it. The span
+    // has to lie along the surface there, which a coarse grid only brackets.
+    #[test]
+    fn a_head_at_the_surface_swings_smoothly_between_grid_steps() {
+        let thigh = [Shape::segment(
+            Vec3::new(-0.3, 0., 0.),
+            Vec3::new(0.3, 0., 0.),
+            0.08,
+        )];
+        let (hit, grid) = (0.008, (SWING_MAX_RAD / SWING_STEPS as f32).to_degrees());
+        let mut last: Option<f32> = None;
+        let mut off_grid = 0;
+        for step in 0..=400 {
+            // Slide the head around the capsule and through its surface.
+            let k = step as f32 / 400.;
+            let radius = 0.0881 - 0.0004 * k;
+            let around = (60. + 20. * k).to_radians();
+            let head = radius * Vec3::new(0., around.cos(), around.sin());
+            let mut p = head + Vec3::NEG_Y * 0.1;
+            assert!(swing_clear(&thigh, head, hit, [Vec3::Z, Vec3::Y], &mut p));
+            assert!((p.distance(head) - 0.1).abs() < 1e-6);
+            assert!(span_gap(&thigh, head, p, hit) >= 0.);
+            let angle = (p - head).angle_between(Vec3::NEG_Y).to_degrees();
+            if let Some(last) = last {
+                assert!((angle - last).abs() < 1., "{step}: {last} to {angle}");
+            }
+            let off = (angle / grid).fract();
+            off_grid += usize::from((0.02..0.98).contains(&off));
+            last = Some(angle);
+        }
+        assert!(off_grid > 300, "only {off_grid} poses left the grid");
     }
 }

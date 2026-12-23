@@ -11,6 +11,8 @@ const INWARD_CONE_RAD: f32 = 25_f32.to_radians();
 const WIND_MPS2: Vec3 = Vec3::new(0.75, -1.2, 0.35);
 const DRAG_FLOOR: f32 = 0.08;
 const CHEST_DEADBAND_M: f32 = 0.02;
+// Metres of floor depth, or cosine of the cone angle.
+const LIMIT_SLACK: f32 = 2e-6;
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -95,6 +97,20 @@ impl Limits {
             &mut offset,
         );
         *point = head + offset;
+    }
+
+    // The checks `project` satisfies when its limits are compatible. The slack
+    // only covers float error in a pose that already lies on the boundary.
+    pub fn in_cone(self, head: Vec3, rest: Vec3, outward: Option<Vec3>, point: Vec3) -> bool {
+        let (Some(axis), Some(dir)) = (rest.try_normalize(), (point - head).try_normalize()) else {
+            return true;
+        };
+        let cone = outward.map_or(CONE_RAD, |out| cone(axis, dir, out));
+        dir.dot(axis) >= cone.cos() - LIMIT_SLACK
+    }
+
+    pub fn above_floor(self, hit: f32, point: Vec3) -> bool {
+        point.y >= self.floor_y + hit - LIMIT_SLACK
     }
 }
 
