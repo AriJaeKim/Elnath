@@ -255,7 +255,7 @@ Other direct dependencies:
 | `unic-langid` | 0.9.6 | MIT OR Apache-2.0 | `elnath_client` | Parse and normalize locale tags |
 | `noise` | 0.9.0 | Apache-2.0/MIT | `elnath_worldgen` | Base terrain noise |
 | `image` | 0.25.10 | MIT OR Apache-2.0 | `elnath_client` | Embedded paint and HUD PNGs, mip generation and smoke capture verification |
-| `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `elnath_core`, `elnath_net` | `digest` covers saves and transaction history. `elnath_net` uses keyed mode as the seat token MAC. Same pin, no new package. |
+| `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `elnath_core`, `elnath_net` | `digest` covers saves. `elnath_net` hashes the transaction history in its file buffer and uses keyed mode as the seat token MAC. Same pin, no new package. |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | core, sim, net, client | Wire and save formats, transaction history, QA report |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | core, sim, net, worldgen, client | Wire and save formats, transaction history, QA report |
 | `postgres` | 0.19.15 | MIT OR Apache-2.0 | `elnath_net` | Blocking PostgreSQL driver for `PgStore`. Chosen over SQLx because `TransactionalStore` is synchronous. No TLS crate. |
@@ -286,6 +286,25 @@ The [PostgreSQL 18.7 DDL](../crates/elnath_net/sql/0001_transactional_persistenc
 - **Zone recovery:** every start submits the restored repair again, which covers a kill at any point after the checkpoint. The store recognizes a repeat by its operation ID. On exit the server saves the atlas, then waits up to 10 s for the worker. Without `--save` a restarted zone starts over, and the store can refuse its next repair. The server warns about this at startup. A save and a schema that belong to different worlds are not detected in general.
 - **Recovery evidence:** the lost-reply, disconnect and two-client restart tests run `PgStore` against `FakePg`, an in-memory protocol fake that evaluates no SQL. Constraints, triggers, locks and serialization still need the live tests.
 - **Limits:** calls block and must stay outside an async runtime. The zone must therefore commit through `CommitWorker`, not from the 60 Hz tick. The timeouts run on the server, so a frozen server process can block a call, and the worker's thread, indefinitely. The connect timeout covers TCP, not the login that follows. Remote hosts need a TLS change first.
+
+#### Repair history encoding
+
+`History::encode` in `elnath_net/src/persistence/tx_store.rs` writes `["<BLAKE3 hex>",<payload>]`. It reserves the digest, serializes the payload once into the file buffer, hashes it there and fills in the digest. The original encoder serialized the payload once for the digest and again for the file. The bytes are unchanged. `History::decode` still rebuilds the projections and compares the file with a fresh encoding, so it also saves one pass. It rejects reformatted JSON, including added whitespace, instead of normalizing it.
+
+Run the opt-in profile with `cargo test --release --locked -p elnath_net --lib profile_history -- --ignored --nocapture`. A history has no tick count of its own. The fixture accepts one change per tick, and every tenth reverses the previous delivery. Each row takes 400 samples and excludes file I/O and dropping the result. A counting allocator, linked only into the unit test binary, also runs during timing. Requested bytes sum every allocation and the full new size of every reallocation. Peak includes the returned value.
+
+Windows release build, 2026-12-24 JST, Rust 1.100.1, on a host busy with other builds. Before is the original encoder at `61d5325`. Allocation counts repeat exactly. Timings vary with host load, so treat maxima as noise.
+
+| Changes | Operation | File bytes | Before p50 / p95 / max (µs) | After p50 / p95 / max (µs) | Allocs + reallocs | Requested bytes | Peak bytes |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 10 | Encode | 2813 | 17.7 / 20.9 / 2643.1 | 10.9 / 11.9 / 19.8 | 3 + 10 → 1 + 9 | 16192 → 8184 | 4160 → 4096 |
+| 10 | Decode | 2813 | 43.4 / 65.2 / 243.9 | 35.8 / 43.5 / 97.2 | 16 + 20 → 14 + 19 | 27504 → 19496 | 9648 → 9584 |
+| 600 | Encode | 171649 | 778.5 / 1207.8 / 16293.0 | 596.0 / 691.9 / 5219.6 | 3 + 22 → 1 + 15 | 1048384 → 524280 | 262208 → 262144 |
+| 600 | Decode | 171649 | 2618.5 / 4302.9 / 29161.0 | 2329.1 / 5557.9 / 30000.3 | 404 + 56 → 402 + 49 | 1790056 → 1265952 | 586792 → 586728 |
+| 3600 | Encode | 1047025 | 6156.1 / 11652.1 / 43357.5 | 3101.0 / 6233.5 / 15554.1 | 3 + 26 → 1 + 17 | 4194112 → 2097144 | 1048640 → 1048576 |
+| 3600 | Decode | 1047025 | 16976.8 / 35111.8 / 60886.3 | 13612.0 / 26087.4 / 49032.0 | 2402 + 70 → 2400 + 61 | 8855848 → 6758880 | 3056872 → 3056808 |
+
+Peak memory barely moves because the original freed its first buffer before filling the second. The profile also times the original encoder beside the current one, which removes most of the difference in host load between runs: p50 fell from 17.5 to 10.9, 1250.0 to 596.0 and 6112.6 to 3101.0 µs. Each commit still rewrites the whole history. No binary uses the file store, so this does not change zone tick time or network traffic.
 
 ### Resident dialogue and valley HUD
 
