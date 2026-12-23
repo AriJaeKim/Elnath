@@ -1,8 +1,8 @@
 //! Applies the numbered SQL files to one world schema. Never edit a file that
 //! has shipped. Add the next number instead, or every existing world refuses
 //! to open with a checksum mismatch.
-use super::pg_store::{PgOpenError, statement_error};
-use postgres::{Client, IsolationLevel};
+use super::pg_store::{PgOpenError, commit_error, statement_error};
+use postgres::{Client, IsolationLevel, Transaction};
 
 /// First key of the two-integer advisory locks, "ELNA" in ASCII. The second
 /// key is the schema. The reversal lock uses the separate one-integer space.
@@ -85,8 +85,13 @@ fn pending<'a>(
     Ok(&known[applied.len()..])
 }
 
-/// Everything happens in one transaction, so a failure leaves no schema and
-/// no partial tables. Existence checks precede each CREATE because even
+/// If the reply is lost, opening again finds either every change or none.
+fn commit(tx: Transaction<'_>) -> Result<(), PgOpenError> {
+    tx.commit().map_err(commit_error)
+}
+
+/// Everything happens in one transaction, so a failure leaves no partial
+/// tables. Only `OutcomeUnknown` can mean that all of it was applied. Existence checks precede each CREATE because even
 /// IF NOT EXISTS needs the CREATE privilege, which a serving role can lack.
 pub(super) fn migrate(client: &mut Client, schema: &SchemaName) -> Result<(), PgOpenError> {
     // READ COMMITTED lets the queries see what the previous lock holder did.
@@ -154,13 +159,20 @@ pub(super) fn migrate(client: &mut Client, schema: &SchemaName) -> Result<(), Pg
         )
         .map_err(statement_error)?;
     }
-    // If this outcome is lost, opening again finds either all of it or none.
-    tx.commit().map_err(statement_error)
+    commit(tx)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::persistence::tx_store::StoreError;
+    use postgres::{Config, NoTls};
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        thread,
+        time::Duration,
+    };
 
     const KNOWN: &[Migration] = &[
         Migration {
@@ -216,6 +228,56 @@ mod tests {
         assert_eq!(checksum("a\r\nb\r\n"), checksum("a\nb\n"));
         assert_ne!(checksum("a\nb\n"), checksum("a\nb"));
         assert_ne!(checksum("a\nb\n"), checksum("a \nb\n"));
+    }
+
+    /// Read one message body. Every length field includes its own four bytes.
+    fn read_body(stream: &mut TcpStream) -> Vec<u8> {
+        let mut length = [0; 4];
+        stream.read_exact(&mut length).unwrap();
+        let mut body = vec![0; u32::from_be_bytes(length) as usize - length.len()];
+        stream.read_exact(&mut body).unwrap();
+        body
+    }
+
+    #[test]
+    fn a_lost_commit_reply_leaves_the_migration_outcome_unknown() {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Accept the session and its BEGIN, then hang up on COMMIT.
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            read_body(&mut stream);
+            // AuthenticationOk, then ReadyForQuery outside a transaction.
+            stream
+                .write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+                .unwrap();
+            loop {
+                let mut tag = [0];
+                stream.read_exact(&mut tag).unwrap();
+                assert_eq!(tag, *b"Q");
+                if read_body(&mut stream).starts_with(b"COMMIT") {
+                    return;
+                }
+                // CommandComplete, then ReadyForQuery inside a transaction.
+                stream.write_all(b"C\0\0\0\x0aBEGIN\0Z\0\0\0\x05T").unwrap();
+            }
+        });
+        let mut client = Config::new()
+            .host("127.0.0.1")
+            .port(port)
+            .user("u")
+            .ssl_mode(postgres::config::SslMode::Disable)
+            .connect_timeout(TIMEOUT)
+            .connect(NoTls)
+            .unwrap();
+        let result = commit(client.transaction().unwrap());
+        server.join().unwrap();
+        assert!(
+            matches!(result, Err(PgOpenError::Store(StoreError::OutcomeUnknown))),
+            "{result:?}"
+        );
     }
 
     #[test]
