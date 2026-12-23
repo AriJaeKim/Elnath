@@ -6,11 +6,30 @@
 
 The spec controls architecture and policy. The paper fixture controls player outcomes. The rules and numbers below fill gaps as **proposed test defaults**. They have no playtest or runtime evidence yet. Where a product decision remains open, use the indicated fixture without treating it as approval for release.
 
+## Locked decisions
+
+Approved by Ariel at 2026-12-23 06:23 JST ("looks good to me i approve"). IDs and titles follow §3 of the 2026-12-23 morning review. A locked decision records design and policy. It does not mean the change is implemented. Where a row differs from the proposed defaults below, the row wins.
+
+| ID | Decision | Locked choice |
+|---|---|---|
+| #3 | Action combat or training posts? | One optional training-post encounter that tests both combat styles. The bridge repair stays noncombat. |
+| #4 | Dodge tuning? | The lock's 1.5 m over 10 ticks is the baseline (§4). |
+| #5 | Stamina scale: 600/120 or 100/30? | 600 max with a 180 dodge cost, keeping the 30% cost with finer steps. |
+| #6 | Who owns `V`? | Village requests keep `V`. Style switching moves to a free key. |
+| #7 | Day length: 4 minutes or longer? | Keep 240 s for now and tie daily reward caps to a longer period. |
+| #8 | Trust decay? | −1 per day with a floor of 2. |
+| #9 | Barter at 2-for-1? | Yes, taking 60 ticks. |
+| #10 | MPL-2.0 wording at `SPEC.md:18`? | Allow MPL-2.0 packages that appear only in `Cargo.lock` and link into no build. This covers `dyn-eq 0.1.4` only. |
+| #11 | Bevy default font (OFL-1.1)? | A named exception for that one font, with its license in `NOTICE`. |
+| #12 | `ffmpeg` for `--qa-video`? | Use the installed 7.1.1 by its explicit path, `C:/ffmpeg/bin/ffmpeg.exe`. Keep it out of the repo. |
+
+Parameters these approvals leave open: the free key for #6, the longer reward period for #7, and whether #4's 10 ticks mean this document's 30 Hz step (0.33 s) or the current 60 Hz simulation (0.17 s).
+
 ## Open decisions
 
 | Decision | Options and consequence | Safe experiment while open |
 |---|---|---|
-| Combat style | Action rewards aim and dodge timing. Hybrid selects a visible opponent and uses a skill bar, reducing camera demands. | Keep the repair noncombat. Compare both adapters against the same optional encounter in M1. |
+| Combat style | Action rewards aim and dodge timing. Hybrid selects a visible opponent and uses a skill bar, reducing camera demands. | Keep the repair noncombat. Compare both adapters against the same optional encounter in M1 (locked decision #3). |
 | Abandoned communal crate | Indefinite ownership with explicit release preserves the strongest reading of the fixture but can stall the settlement. A posted rescue deadline allows reassignment after fair warning. | Preserve owner on disconnect. Model both outcomes in isolation. Require a choice before opening a shared persistent world to unsupervised players. |
 | Returning and late players | One permanent public repair plus personal inspections preserves shared history. Repeatable private repairs let everyone play the original journey but need separate histories. | Use the first option in the fixture. Reset only a fresh test world between first-time playtests. Never reset the live crossing for a newcomer. |
 
@@ -113,10 +132,10 @@ M0 real-model smoke covers both NPCs before and after repair, unknown contributo
 | Rule | Proposed value in simulation ticks |
 |---|---|
 | Shared opponent | One training spirit, 60 HP, 6 m leash from its marker. Approach at 60 mm/tick until within 2 m. Telegraph for 30 ticks, check a 2.5 m frontal 90° sector once for 20 damage, recover for 45 ticks, repeat. Lock direction when the warning begins. |
-| Character | 100 HP, 100 stamina. Regenerate 1 stamina/tick after 30 ticks without spending. No overheal or negative values. Use shape, caption and sound for warning, contact and recovery. |
+| Character | 100 HP, 600 stamina (decision #5). Regeneration starts after 30 ticks without spending. Its rate on the 600 scale is open (it was 1/tick on a 100 scale). No overheal or negative values. Use shape, caption and sound for warning, contact and recovery. |
 | Action | Aim manually. Strike has 6 startup, 3 active and 12 recovery ticks. Hit once per activation within 2.5 m and a frontal 90° sector for 10 damage. Queue in the last 6 recovery ticks for the next combo step, 10/10/15 damage, then reset. |
 | Hybrid | Cycle visible targets within 8 m by angle, distance and ID. A selected strike turns the avatar toward its target at startup, without moving the camera. Same timings, contact checks and combo damage. Lose selection on occlusion or leaving range. No automatic pursuit or attacks. |
-| Evade | From ready or the last 6 recovery ticks spend 30 stamina. Move up to 1.5 m over 10 ticks with collision. Invulnerable during offsets 2–7 inclusive, then 12 recovery ticks after motion. No queued strike survives the cancel. |
+| Evade | From ready or the last 6 recovery ticks spend 180 stamina (decision #5). Move up to 1.5 m over 10 ticks with collision. Invulnerable during offsets 2–7 inclusive, then 12 recovery ticks after motion. No queued strike survives the cancel. |
 | Outcome | Resolve movement, then collect simultaneous contacts from living actors, apply summed damage clamped to zero HP, then test defeat before victory on ties. End on defeat, victory, disconnect, exit or leash break. Reset both actors and timers. Prevent repeated contact events for one activation. |
 
 Start ready. After recovery, return to ready. Evade cancels a queued combo. The server timestamps starts, denies overlapping actions and checks current poses. No lag rewind for this PvE test. Record inputs at each timing boundary. A 6-tick startup entered at T first connects at T+6. Missing, evading or getting interrupted awards nothing. Cosmetic motion and model output never decide contact.
