@@ -124,7 +124,9 @@ fn pre_market_checkpoints_keep_numeric_actor_stamps_and_exact_bytes() {
 #[test]
 fn a_bought_pot_is_a_gift_even_when_it_meets_the_order_quality() {
     let mut sim = Simulation::new(&hamlet(), 1).unwrap();
-    hold(&mut sim, Gather, Task::Gather);
+    for _ in 0..BUY_COST {
+        hold(&mut sim, Gather, Task::Gather);
+    }
     let order = sim.commission(0).unwrap();
     let piece = loop {
         if let Some(&item) = sim.market().iter().find(|item| {
@@ -138,7 +140,7 @@ fn a_bought_pot_is_a_gift_even_when_it_meets_the_order_quality() {
     let listing = ListingId::of(piece).unwrap();
     assert_eq!(NpcId::Resident(listing.maker), potter());
     sim.step(&[Buy {
-        payment: 0,
+        payment: [0, 1, 2],
         listing,
     }])
     .unwrap();
@@ -173,7 +175,7 @@ fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
     let bundle = hamlet();
     let mut sim = Simulation::new(&bundle, 2).unwrap();
     let mut log = Vec::new();
-    for _ in 0..SECOND * 3 {
+    for _ in 0..SECOND * 5 {
         sim.step(&[Gather, Gather]).unwrap();
         log.push(vec![Gather, Gather]);
     }
@@ -197,10 +199,12 @@ fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
     assert!(maker.skills().xp(skill) > 0);
     assert!(piece.valid(0, sim.tick()));
     assert_eq!(piece.provenance.unwrap().tier(), QualityTier::Standard);
+    // The clay in the first payment slot is what the seller remembers.
     let buy = Buy {
-        payment: 1,
+        payment: [3, 1, 2],
         listing,
     };
+    let supplies = maker.routine.supplies;
     let checkpoint = sim.save().unwrap();
     let mut restored = Simulation::restore(&bundle, &checkpoint).unwrap();
     assert_eq!(restored.save().unwrap(), checkpoint);
@@ -212,9 +216,11 @@ fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
             world.inventory(0).unwrap().items(),
             [Item::raw(Reed), piece]
         );
-        assert_eq!(world.inventory(1).unwrap().items(), [Item::raw(Reed); 3]);
+        assert_eq!(world.inventory(1).unwrap().items(), [Item::raw(Reed); 5]);
         assert!(!world.market().contains(&piece));
         let routine = &world.residents()[seller].routine;
+        // The whole payment lands in the seller's stores.
+        assert_eq!(routine.supplies, supplies + BUY_COST as u16);
         assert_eq!(routine.people[&0].reputation, 1);
         assert_eq!(routine.people[&0].last_seen, 0);
         assert!(
@@ -232,7 +238,7 @@ fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
         let before = world.digest().unwrap();
         for invalid in [
             Buy {
-                payment: 0,
+                payment: [0, 1, 2],
                 listing,
             },
             swap,
@@ -240,6 +246,8 @@ fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
             assert!(world.step(&[invalid]).is_err());
             assert_eq!(world.digest().unwrap(), before);
         }
+        // Actor one can still pay, but the piece is gone.
+        assert_eq!(world.check(1, buy), Err("Unknown market listing"));
     }
     log.push(frame);
     let bytes = serde_json::to_vec(&log).unwrap();
@@ -290,7 +298,10 @@ fn invalid_barters_leave_the_whole_frame_untouched_and_full_packs_swap_two_for_o
     };
     reject(&mut sim, swap);
     for json in [
-        r#"{"Buy":{"payment":0,"listing":{}}}"#,
+        // The scalar price of protocols 7 and 8, then too few and too many slots.
+        r#"{"Buy":{"payment":0,"listing":{"maker":{"region":{"seed":3,"x":0,"z":0},"slot":0},"tick":60}}}"#,
+        r#"{"Buy":{"payment":[0,1],"listing":{"maker":{"region":{"seed":3,"x":0,"z":0},"slot":0},"tick":60}}}"#,
+        r#"{"Buy":{"payment":[0,1,2,3],"listing":{"maker":{"region":{"seed":3,"x":0,"z":0},"slot":0},"tick":60}}}"#,
         r#"{"Barter":{"payment":0,"wanted":"Clay"}}"#,
         r#"{"Barter":{"payment":[0],"wanted":"Clay"}}"#,
         r#"{"Barter":{"payment":[0,1,2],"wanted":"Clay"}}"#,
@@ -323,7 +334,7 @@ fn invalid_barters_leave_the_whole_frame_untouched_and_full_packs_swap_two_for_o
             wanted: Blade,
         },
         Buy {
-            payment: 0,
+            payment: [0, 1, 2],
             listing: ListingId {
                 maker: LotId {
                     region: hamlet().region.id,
@@ -487,7 +498,8 @@ fn residents_keep_out_of_walls_all_day_and_still_reach_home_and_work() {
         // Residents learn their trade, foraging and walking the same way players do.
         let skills = resident.skills();
         let trade = [Skill::Pottery, Skill::Smithing][slot];
-        assert_eq!(skills.xp(trade), routine.goods_made, "slot {slot}");
+        // Work with no room at the stall trains without making anything.
+        assert!(skills.xp(trade) >= routine.goods_made, "slot {slot}");
         assert!(skills.xp(trade) > 0, "slot {slot}");
         assert_eq!(
             skills.xp(Skill::Foraging),

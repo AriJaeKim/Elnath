@@ -911,14 +911,14 @@ mod tests {
         atlas.tick = DAY_SECONDS * u64::from(TICKS_PER_SECOND);
         let tick = atlas.tick;
         atlas.sim_mut([0, 0]).unwrap().fast_forward(tick);
-        for _ in 0..TICKS_PER_SECOND {
+        for _ in 0..crate::BUY_COST as u32 * TICKS_PER_SECOND {
             atlas.step(&[Gather]).unwrap();
         }
         let before_market = atlas.full_snapshot().regions[0].1.market.clone();
         let listing = ListingId::of(before_market.items()[0]).unwrap();
         atlas
             .step(&[Buy {
-                payment: 0,
+                payment: [0, 1, 2],
                 listing,
             }])
             .unwrap();

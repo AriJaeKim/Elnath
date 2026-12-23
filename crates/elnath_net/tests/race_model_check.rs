@@ -13,9 +13,9 @@ use elnath_net::tx_store::{
 };
 use elnath_sim::{
     Actor::{self, A, B},
-    Atlas, BridgeState, Command, DAY_SECONDS, Effect, Event, ExpeditionPack, Game, Intent, Item,
-    ItemKind, ListingId, Maker, Memory, Outcome, Receipt, RegionIntent, Repair, Simulation, Skill,
-    TICKS_PER_SECOND, Task, WorldBundle, digest,
+    Atlas, BARTER_COST, BUY_COST, BridgeState, Command, DAY_SECONDS, Effect, Event, ExpeditionPack,
+    Game, Intent, Item, ItemKind, ListingId, Maker, Memory, Outcome, Receipt, RegionIntent, Repair,
+    Simulation, Skill, TICKS_PER_SECOND, Task, WorldBundle, digest,
 };
 use explorer::{Authority, Budget, Frame, Identity, Op, Outcomes, explore};
 use std::{
@@ -837,13 +837,15 @@ impl Village {
         }
     }
 
-    /// Both actors want the only listing, and both turn two reeds into clay.
+    /// Both actors want the only listing, and both turn two reeds into clay. The
+    /// reeds would also cover a second barter, so a repeat could not hide behind
+    /// an empty pack.
     fn market() -> Self {
-        Self::new(5, Identity::Seat, |sim| {
+        Self::new(BUY_COST + 2 * BARTER_COST, Identity::Seat, |sim| {
             wait_until(sim, |sim| !sim.market().is_empty());
             let listing = ListingId::of(sim.market()[0]).unwrap();
             let buy = RegionIntent::Buy {
-                payment: 0,
+                payment: [0, 1, 2],
                 listing,
             };
             (Trade::Market(listing), vec![("buy", buy), ("barter", CLAY)])
@@ -1022,7 +1024,7 @@ impl Authority for Village {
                     ensure(clay <= 1, "one barter paid out twice")?;
                     ensure(paid == bought, "a sale without its piece")?;
                     ensure(pack.len() == reeds + clay + bought, "an unexplained item")?;
-                    let spent = before.len() == reeds + 2 * clay + bought;
+                    let spent = before.len() == reeds + BARTER_COST * clay + BUY_COST * bought;
                     ensure(spent, "materials were lost or created")?;
                 }
                 ensure(copies == 1, "the listing is not in exactly one place")?;

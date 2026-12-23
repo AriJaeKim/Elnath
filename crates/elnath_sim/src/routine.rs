@@ -3,8 +3,8 @@ use crate::social::{
     REPUTATION_PER_FAVOUR, TRUST_SECONDS,
 };
 use crate::{
-    ACTIVITY_SECONDS, Background, Commission, GOALS, Goal, Item, ItemKind, LocalEvent, Memory,
-    Motivation, Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather, WorldClock,
+    ACTIVITY_SECONDS, BUY_COST, Background, Commission, GOALS, Goal, Item, ItemKind, LocalEvent,
+    Memory, Motivation, Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather, WorldClock,
 };
 use crate::{NpcDecisionRecord, NpcDecisionSource};
 use serde::{Deserialize, Serialize};
@@ -343,11 +343,12 @@ impl Routine {
         self.remember(clock, Event::FilledCommission { from, item });
     }
 
-    /// A sale is neither a gift nor a commission. The raw payment
-    /// replenishes the workshop and the seller remembers the buyer.
+    /// A sale is neither a gift nor a commission. The whole raw payment
+    /// replenishes the workshop. The seller remembers the buyer and `payment`,
+    /// the material in the first slot offered.
     pub(crate) fn sell(&mut self, buyer: usize, item: Item, payment: ItemKind, clock: &WorldClock) {
         self.establish_standing(buyer);
-        self.supplies = self.supplies.saturating_add(1);
+        self.supplies = self.supplies.saturating_add(BUY_COST as u16);
         self.remember(
             clock,
             Event::SoldAtMarket {
@@ -454,17 +455,21 @@ impl Routine {
             npc,
             secondary,
             arrived,
+            true,
             &mut NpcDecisionSource::Authored,
         );
     }
 
-    /// [`Self::decide`] under the settlement's current event, if any.
+    /// [`Self::decide`] under the settlement's current event, if any. Without
+    /// `room` for the product, a work session is practice: it uses up its
+    /// material as ever, but makes no goods.
     pub(crate) fn decide_amid(
         &mut self,
         time: DecisionTime<'_>,
         npc: &Npc,
         secondary: Option<Personality>,
         arrived: bool,
+        room: bool,
         source: &mut NpcDecisionSource<'_>,
     ) {
         use Goal::*;
@@ -508,7 +513,9 @@ impl Routine {
                     Gather => self.supplies = self.supplies.saturating_add(1),
                     Work if self.supplies > 0 => {
                         self.supplies -= 1;
-                        self.goods_made = self.goods_made.saturating_add(1);
+                        if room {
+                            self.goods_made = self.goods_made.saturating_add(1);
+                        }
                     }
                     Socialize if attended.is_none() => {
                         self.remember(clock, Event::GatheredAtPlaza);
@@ -931,6 +938,7 @@ mod tests {
             &farmer,
             None,
             false,
+            true,
             &mut NpcDecisionSource::Authored,
         );
         routine.goal
