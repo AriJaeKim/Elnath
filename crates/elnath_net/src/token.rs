@@ -23,7 +23,7 @@ pub const DEFAULT_TOKEN_TTL_SECS: u64 = 24 * 60 * 60;
 /// Tolerated issuer clock lead over the zone's clock.
 pub const ISSUE_SKEW_SECS: u64 = 60;
 /// Netcode handshake token lifetime, matching Lightyear's client default.
-const NETCODE_TOKEN_EXPIRE_SECS: i32 = 30;
+pub const NETCODE_TOKEN_EXPIRE_SECS: i32 = 30;
 /// Netcode silence timeout, matching Lightyear's client default.
 const NETCODE_TIMEOUT_SECS: i32 = 3;
 
@@ -400,12 +400,21 @@ pub fn credentials(
     netcode_key: Key,
     token: &SeatToken,
 ) -> Result<Authentication, String> {
+    build_connect_token(server_addr, netcode_key, token, NETCODE_TOKEN_EXPIRE_SECS)
+        .map(Authentication::Token)
+}
+
+pub(crate) fn build_connect_token(
+    server_addr: SocketAddr,
+    netcode_key: Key,
+    token: &SeatToken,
+    expire_secs: i32,
+) -> Result<ConnectToken, String> {
     ConnectToken::build(server_addr, PROTOCOL_ID, token.client_id, netcode_key)
         .timeout_seconds(NETCODE_TIMEOUT_SECS)
-        .expire_seconds(NETCODE_TOKEN_EXPIRE_SECS)
+        .expire_seconds(expire_secs)
         .user_data(token.user_data())
         .generate()
-        .map(Authentication::Token)
         .map_err(|error| format!("Connect token not built: {error}"))
 }
 
@@ -416,7 +425,7 @@ pub fn parse_seat_key(text: &str) -> Result<SeatKey, &'static str> {
         .ok_or("seat key must be 64 hex digits")
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     bytes
         .iter()
@@ -425,8 +434,8 @@ fn hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     (0..text.len())
