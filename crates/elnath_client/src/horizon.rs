@@ -3,10 +3,13 @@
 //! finished neighbours also fill the prefetch cache of the world, which spares
 //! a crossing the generation and changes no journal, save or replay.
 use crate::{
-    RegionJournal, RegionVisual, Valley, garden,
+    RegionJournal, RegionVisual, Valley,
+    atmosphere::{self, Air, Sky},
+    garden,
     impostor::{self, Impostor},
     paint::Paint,
     scenery,
+    silk::RenderStyleMode,
 };
 use bevy::{
     camera::visibility::{NoFrustumCulling, VisibilityRange},
@@ -121,7 +124,8 @@ impl Plugin for HorizonPlugin {
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<Horizon>()
         .add_systems(Startup, prepare)
-        .add_systems(Update, (refresh, stage_neighbours).chain());
+        .add_systems(Update, (refresh, stage_neighbours).chain())
+        .add_systems(Update, match_sky.after(refresh).after(atmosphere::read_sky));
 }
 
 fn prepare(
@@ -225,6 +229,32 @@ fn stage_neighbours(horizon: Res<Horizon>, journal: Option<ResMut<RegionJournal>
         .collect();
     if !ready.is_empty() {
         journal.stage(ready);
+    }
+}
+
+/// Gives every world material the current [`Air`]. The active region takes it
+/// too, so its far side and the rings meet without a seam. Only stale materials
+/// are touched, so the GPU gets uploads when the hour, weather or style changes
+/// and never a new mesh or pipeline.
+pub(crate) fn match_sky(
+    sky: Option<Res<Sky>>,
+    style: Option<Res<RenderStyleMode>>,
+    mut paints: ResMut<Assets<Paint>>,
+    mut impostors: ResMut<Assets<Impostor>>,
+) {
+    let Some(sky) = sky else { return };
+    let air = Air::at(sky.0, style.map(|style| *style).unwrap_or_default());
+    let stale = paints.iter().filter(|(_, paint)| paint.air != air);
+    for id in stale.map(|(id, _)| id).collect::<Vec<_>>() {
+        if let Some(mut paint) = paints.get_mut(id) {
+            paint.air = air;
+        }
+    }
+    let stale = impostors.iter().filter(|(_, cards)| cards.air != air);
+    for id in stale.map(|(id, _)| id).collect::<Vec<_>>() {
+        if let Some(mut cards) = impostors.get_mut(id) {
+            cards.air = air;
+        }
     }
 }
 
@@ -742,6 +772,90 @@ mod tests {
         // Ground, water and cards for each tile, besides the real trees.
         assert!(total - real <= 3 * (MAX_TILES - 1));
         total
+    }
+
+    #[test]
+    fn rings_and_cards_follow_the_sky_and_style_without_new_assets() {
+        use elnath_sim::{TimeOfDay, Weather, WorldClock};
+        let mut app = app(42);
+        settle(&mut app);
+        let entities = audit(&mut app);
+        // The far side of the active region uses materials of its own.
+        let local = app
+            .world_mut()
+            .resource_mut::<Assets<Paint>>()
+            .add(Paint::MEADOW);
+        let handles = |app: &mut App| {
+            let world = app.world_mut();
+            let mut query = world.query_filtered::<(
+                &Mesh3d,
+                Option<&MeshMaterial3d<Paint>>,
+                Option<&MeshMaterial3d<Impostor>>,
+            ), With<HorizonVisual>>();
+            let ids = |(mesh, paint, cards): (
+                &Mesh3d,
+                Option<&MeshMaterial3d<Paint>>,
+                Option<&MeshMaterial3d<Impostor>>,
+            )| (mesh.id(), paint.map(|p| p.id()), cards.map(|c| c.id()));
+            let drawn: Vec<_> = query.iter(world).map(ids).collect();
+            let counts = [
+                world.resource::<Assets<Mesh>>().len(),
+                world.resource::<Assets<Paint>>().len(),
+                world.resource::<Assets<Impostor>>().len(),
+                world.resource::<Assets<Image>>().len(),
+            ];
+            (drawn, counts)
+        };
+        let before = handles(&mut app);
+        assert_eq!(before.0.len(), entities);
+        let written = |app: &App| {
+            let world = app.world();
+            let paints = world.get_resource_ref::<Assets<Paint>>().unwrap();
+            let cards = world.get_resource_ref::<Assets<Impostor>>().unwrap();
+            [paints.last_changed(), cards.last_changed()]
+        };
+        for time in [
+            TimeOfDay::Dawn,
+            TimeOfDay::Midday,
+            TimeOfDay::Dusk,
+            TimeOfDay::Night,
+        ] {
+            for weather in [
+                Weather::Clear,
+                Weather::Breeze,
+                Weather::Rain,
+                Weather::Storm,
+            ] {
+                for style in [
+                    RenderStyleMode::Hybrid,
+                    RenderStyleMode::Endfield,
+                    RenderStyleMode::Zzz,
+                ] {
+                    let clock = WorldClock {
+                        time,
+                        weather,
+                        ..WorldClock::at(42, 0)
+                    };
+                    app.insert_resource(Sky(clock)).insert_resource(style);
+                    app.update();
+                    let air = Air::at(clock, style);
+                    let world = app.world();
+                    let paints = world.resource::<Assets<Paint>>();
+                    // Ground, water, bark and leaves, besides the local meadow.
+                    assert_eq!(paints.len(), 5);
+                    assert!(paints.iter().all(|(_, paint)| paint.air == air));
+                    assert_eq!(paints.get(&local).unwrap().air, air);
+                    let cards = &world.resource::<Palette>().cards;
+                    let cards = world.resource::<Assets<Impostor>>().get(cards).unwrap();
+                    assert_eq!(cards.air, air);
+                    // A steady sky uploads nothing.
+                    let last = written(&app);
+                    app.update();
+                    assert_eq!(written(&app), last);
+                }
+            }
+        }
+        assert_eq!(handles(&mut app), before);
     }
 
     #[test]

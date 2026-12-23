@@ -34,11 +34,33 @@ fn wash(p: vec2<f32>) -> f32 {
 const NEAR_HAZE_M = 68.0;
 const FAR_HAZE_M = 260.0;
 const FULL_HAZE = 0.94;
+// Where far surfaces have fully taken on the hour, weather and render style.
+const GRADED_M = 128.0;
 
-fn haze(color: vec3<f32>, distance_m: f32) -> vec3<f32> {
+// Matches Air in atmosphere.rs.
+struct Air {
+    // Sunlight left on far surfaces in rgb, colour saturation in alpha.
+    light: vec4<f32>,
+    // Distance of full haze in metres, its strength, and how much wider the
+    // steps between painted tones get. The last lane is unused.
+    veil: vec4<f32>,
+}
+
+// Zero up to the end of the characters' own fog, so nothing near them changes.
+fn remote(distance_m: f32) -> f32 {
+    return smoothstep(NEAR_HAZE_M, GRADED_M, distance_m);
+}
+
+fn graded(color: vec3<f32>, distance_m: f32, air: Air) -> vec3<f32> {
+    let grey = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let hue = max(mix(vec3<f32>(grey), color, air.light.a), vec3<f32>(0.0));
+    return mix(color, hue * air.light.rgb, remote(distance_m));
+}
+
+fn haze(color: vec3<f32>, distance_m: f32, air: Air) -> vec3<f32> {
     let near = min(distance_m, NEAR_HAZE_M);
     let mist = 1.0 - exp(-0.00044 * pow(max(near - 6.0, 0.0), 2.0));
-    let veil = mix(mist * FULL_HAZE, FULL_HAZE, smoothstep(NEAR_HAZE_M, FAR_HAZE_M, distance_m));
+    let veil = mix(mist * FULL_HAZE, air.veil.y, smoothstep(NEAR_HAZE_M, air.veil.x, distance_m));
     return mix(color, fog.base_color.rgb, veil);
 }
 
@@ -148,7 +170,7 @@ fn leaf_light(value: f32) -> f32 {
 
 fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
        sun: vec3<f32>, shadow: f32, card: vec2<f32>,
-       laid: vec4<f32>) -> vec3<f32> {
+       laid: vec4<f32>, soft: f32) -> vec3<f32> {
     // Project vertical faces along their dominant axis, keeping a common
     // scale across adjacent pieces. Roof rows follow the sloping eaves.
     let wall = vec2<f32>(select(p.x,p.z,abs(n.x)>abs(n.z)), -p.y);
@@ -175,18 +197,19 @@ fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
         pigment *= 0.83 + 0.24 * smoothstep(0.42,0.64,meadow);
         pigment += vec3<f32>(0.1,0.078,0.0) * step(0.83,meadow);
     }
-    return tone(pigment, diffuse, n, v, shadow);
+    return tone(pigment, diffuse, n, v, shadow, soft);
 }
 
 // Three painted tones, then a warm rim and a plum outline. Tree impostors bake
-// their pigment and light it here as well.
-fn tone(pigment: vec3<f32>, diffuse: f32, n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
+// their pigment and light it here as well. `soft` widens both steps.
+fn tone(pigment: vec3<f32>, diffuse: f32, n: vec3<f32>, v: vec3<f32>, shadow: f32,
+        soft: f32) -> vec3<f32> {
     let shade = pigment * vec3<f32>(0.44,0.49,0.78) + vec3<f32>(0.027,0.032,0.093);
     let mid = pigment * vec3<f32>(0.84,0.82,0.95) + vec3<f32>(0.018,0.02,0.052);
     let lit = pigment * vec3<f32>(1.22,1.09,0.89);
     let key = diffuse * shadow;
-    var color = mix(shade,mid,smoothstep(0.08,0.115,key));
-    color = mix(color,lit,smoothstep(0.40,0.44,key));
+    var color = mix(shade,mid,smoothstep(0.08 - soft,0.115 + soft,key));
+    color = mix(color,lit,smoothstep(0.40 - soft,0.44 + soft,key));
     // A thin plum edge and an adjacent golden rim on curved silhouettes.
     let facing = abs(dot(n,v));
     let rim = pow(1.0 - min(facing,1.0),3.0);
