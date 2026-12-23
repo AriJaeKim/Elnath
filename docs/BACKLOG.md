@@ -88,6 +88,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Generate cues with the external binary and compare playback against the same recording without cues. Check pauses and rapid consonants with a listener.
   - [x] Compare all 12 `--qa-suite` stills on the layered traveler. Drive rim color from time and weather, soften the face sweep, separate upper-eye and hair highlights, and taper outlines toward plaza distance. Hold bundled eyes open for this sweep only.
   - [x] Sculpt both public faces, seat the eyes in the sockets and blend cheek normals. Use the bridge and underside to shape the two-channel face shadow. Check exported geometry and the layered traveler under Dawn, Midday and Dusk/Rain.
+  - [x] Arbitrate blinks, vowels and emotions before the VRM expression pass, and limit eye rotation on bone look-at rigs. CPU tests cover each pair, invalid weights, authored overrides and replay.
+  - [ ] Review arbitrated faces and gaze limits on an external VRM with all five emotions. Tune the mouth shares and eye limits by eye.
   - [ ] Review lip timing with varied speakers and inspect blinks, profile outlines and the face sweep in motion. Live microphone input, voiced NPC playback and networked speech remain open.
   - [x] Add the K character editor, v1 JSON profiles, stable resident variation, separate jacket, scarf and headgear primitives, and per-instance spring and color controls. Check the hidden Vulkan scene and fixed-tick replay.
   - [ ] Review layer seams, silhouette and spring response in motion across the slider range. Test a purpose-built matching overlay and named morphs on a second rig. Keep non-public assets outside Git.
