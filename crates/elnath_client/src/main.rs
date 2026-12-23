@@ -4,6 +4,7 @@ mod avatar;
 mod customizer;
 mod dialogue;
 mod expression;
+mod facade;
 mod fallback;
 mod fitting;
 mod garden;
@@ -20,6 +21,7 @@ mod secondary;
 mod silk;
 mod smoke;
 mod sound;
+mod street;
 mod viseme;
 mod voice;
 
@@ -477,7 +479,7 @@ fn stream(
         ground,
         houses: std::mem::take(&mut region.settlement.buildings),
     };
-    atmosphere::spawn(&mut commands, &mut meshes, &mut standard, &valley, centre);
+    let paper = atmosphere::spawn(&mut commands, &mut meshes, &mut standard, &valley, centre);
     grass.plant(&mut commands, &valley, &region);
     scenery::spawn(
         &mut commands,
@@ -486,6 +488,7 @@ fn stream(
         &valley,
         centre,
         &region,
+        &paper,
     );
     if let Some(journal) = journal {
         let sim = journal.sim();

@@ -45,7 +45,42 @@ pub(crate) struct Particle {
 }
 
 #[derive(Component)]
-struct Lantern(f32);
+pub(crate) struct Lantern(f32);
+
+/// A shadowless street light that `illuminate` raises to `lumens` at dusk.
+pub(crate) fn lantern(lumens: f32) -> impl Bundle {
+    (
+        Lantern(lumens),
+        PointLight {
+            color: Color::srgb(1., 0.59, 0.24),
+            intensity: 0.,
+            range: 7.5,
+            radius: 0.24,
+            ..default()
+        },
+    )
+}
+
+pub(crate) const STREET_LUMENS: f32 = 4300.;
+const FORGE_LUMENS: f32 = 6400.;
+
+/// Ground points and lumens of the plaza and forge lamps.
+pub(crate) fn lamp_sites(valley: &Valley, centre: Vec3) -> Vec<(Vec3, f32)> {
+    let plaza = [-1., 1.].map(|side| {
+        let xz = centre.xz() + Vec2::new(3., 2.6) * side;
+        (valley.point(xz), STREET_LUMENS)
+    });
+    let forges = valley
+        .houses
+        .iter()
+        .filter(|house| house.kind == BuildingKind::Forge)
+        .map(|house| {
+            let [width, _, depth] = house.size_mm.map(|mm| mm as f32 / 1000.);
+            let porch = Vec3::new(width * 0.32, 0., depth * 0.5 + 0.59);
+            (Vec3::from_array(house.base.metres()) + porch, FORGE_LUMENS)
+        });
+    plaza.into_iter().chain(forges).collect()
+}
 
 #[derive(Resource)]
 struct Palette {
@@ -55,13 +90,14 @@ struct Palette {
     paper: Handle<StandardMaterial>,
 }
 
+/// Returns the lamp paper. Anything else wearing it glows with the lanterns.
 pub fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     valley: &Valley,
     centre: Vec3,
-) {
+) -> Handle<StandardMaterial> {
     let mut pigment = |color| {
         materials.add(StandardMaterial {
             base_color: color,
@@ -102,18 +138,11 @@ pub fn spawn(
 
     let cube = meshes.add(Cuboid::default());
     let frame = materials.add(Color::srgb(0.23, 0.12, 0.15));
-    let mut lamp = |base: Vec3, lumens| {
+    for (base, lumens) in lamp_sites(valley, centre) {
         let at = base + Vec3::Y * 2.25;
         commands.spawn((
             RegionVisual,
-            Lantern(lumens),
-            PointLight {
-                color: Color::srgb(1., 0.59, 0.24),
-                intensity: 0.,
-                range: 7.5,
-                radius: 0.24,
-                ..default()
-            },
+            lantern(lumens),
             Transform::from_translation(at),
         ));
         for (offset, size, material) in [
@@ -130,21 +159,10 @@ pub fn spawn(
                 Transform::from_translation(at + Vec3::Y * offset).with_scale(size),
             ));
         }
-    };
-    for side in [-1., 1.] {
-        lamp(valley.point(centre.xz() + Vec2::new(3., 2.6) * side), 4300.);
     }
-    for house in &valley.houses {
-        if house.kind == BuildingKind::Forge {
-            let [width, _, depth] = house.size_mm.map(|mm| mm as f32 / 1000.);
-            lamp(
-                Vec3::from_array(house.base.metres())
-                    + Vec3::new(width * 0.32, 0., depth * 0.5 + 0.59),
-                6400.,
-            );
-        }
-    }
+    let paper = palette.paper.clone();
     commands.insert_resource(palette);
+    paper
 }
 
 fn fade(time: TimeOfDay, previous: Option<f32>, dt: f32) -> f32 {

@@ -337,6 +337,8 @@ fn silk_material(world: &World, e: Entity) -> Option<Silk> {
     let rim = world.resource::<crate::scenery::RimLight>();
     Some(Silk {
         custom: 1,
+        fabric: Vec4::ZERO,
+        under: crate::fitting::under(elnath_core::AnimePalette::default().skin, true),
         color: source.base_color.to_linear(),
         shade: LinearRgba::rgb(0.54, 0.48, 0.75),
         paint: source.base_color_texture.clone(),

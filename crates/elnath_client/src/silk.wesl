@@ -8,6 +8,8 @@ import bevy_pbr::render::{
     mesh_view_bindings::clustered_lights,
     forward_io::{Vertex, decompress_vertex},
     mesh_view_bindings::{view, lights, fog},
+    shadows::fetch_directional_shadow,
+    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
 };
 import bevy_pbr::render::{
     mesh_functions::get_world_from_local,
@@ -30,6 +32,8 @@ struct Silk {
     outline_width_m: f32,
     vowels: vec4<f32>, // aa, ih, ou, ee
     expression: vec4<f32>, // oh, blink, happy, relaxed
+    fabric: vec4<f32>, // denier, roughness, anisotropy, weave cycles per UV
+    under: vec4<f32>, // linear skin RGB
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> silk: Silk;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var paint: texture_2d<f32>;
@@ -47,6 +51,12 @@ const SCLERA: u32 = 7u;
 const LEATHER: u32 = 8u;
 const SKIN: u32 = 9u;
 const CLOTH: u32 = 10u;
+const TIGHTS: u32 = 11u;
+const SATIN: u32 = 12u;
+const LACE: u32 = 13u;
+const METAL: u32 = 14u;
+const DETAIL: u32 = 15u; // Default shading without sun shadow.
+const TAU: f32 = 6.2831853;
 
 struct Surface {
     @builtin(position) clip: vec4<f32>,
@@ -55,6 +65,8 @@ struct Surface {
     @location(2) uv: vec2<f32>,
     @location(3) right: vec3<f32>,
     @location(4) up: vec3<f32>,
+    // Where the shadow pass draws this vertex, without the body sliders.
+    @location(5) caster: vec3<f32>,
 }
 
 @if(REGIONAL)
@@ -234,7 +246,10 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
     let uv = v.uv;
     @else
     let uv = vec2<f32>(0.5);
-    return Surface(clip, p, n, uv, normalize(pose[0].xyz), normalize(pose[1].xyz));
+    // The shadow map holds the unsized body. Look it up there so a slimmed
+    // surface can't fall inside its own shadow.
+    let caster = p + (pose * vec4<f32>(v.position - rest, 0.0)).xyz;
+    return Surface(clip, p, n, uv, normalize(pose[0].xyz), normalize(pose[1].xyz), caster);
 }
 
 // Return diffuse coverage and a separate thin scattering band. Fill and
@@ -318,6 +333,41 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, half_vector: vec3<f32>, uv: vec2<f32>)
     let crest = smoothstep(0.10, 0.72, band);
     let shine = 0.38 * crest + (1.32 * core + 0.19 * halo) * (0.12 + band);
     return silk.highlight.rgb * shine * (0.73 + 0.27 * grain);
+}
+
+// Fade procedural detail out before its period reaches two pixels.
+fn detail_fade(uv: vec2<f32>, cycles: f32) -> f32 {
+    let footprint = max(fwidth(uv.x), fwidth(uv.y)) * cycles;
+    return 1.0 - smoothstep(0.25, 0.5, footprint);
+}
+
+// Signed knit or grain relief. Zero once it can no longer be resolved.
+fn weave(uv: vec2<f32>) -> f32 {
+    let cycles = silk.fabric.w;
+    let p = uv * cycles * TAU;
+    return sin(p.x) * sin(p.y) * detail_fade(uv, cycles);
+}
+
+// Kajiya-Kay style band around a strand running up the surface.
+fn anisotropic_sheen(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, halfway: vec3<f32>) -> f32 {
+    let tangent = up - n * dot(n, up);
+    let t = tangent / max(length(tangent), 1e-5);
+    let th = dot(t, halfway);
+    let exponent = mix(8.0, 64.0, silk.fabric.z) / max(silk.fabric.y, 0.2);
+    let band = pow(sqrt(max(0.0, 1.0 - th * th)), exponent);
+    let schlick = 0.25 + 0.75 * pow(1.0 - saturate(dot(eye, halfway)), 5.0);
+    return band * schlick * smoothstep(0.0, 0.3, dot(n, halfway));
+}
+
+// Staggered round eyelets. Far away this settles to their mean coverage.
+fn eyelets(uv: vec2<f32>) -> f32 {
+    let cycles = silk.fabric.w;
+    var p = uv * cycles;
+    p.x += 0.5 * (floor(p.y) % 2.0);
+    let radius = length(fract(p) - 0.5);
+    let aa = clamp(0.55 * fwidth(uv.y) * cycles, 0.01, 0.2);
+    let hole = 1.0 - smoothstep(0.3 - aa, 0.3 + aa, radius);
+    return mix(0.28, hole, detail_fade(uv, cycles));
 }
 
 // Aster's smile is baked at (256,421) in the 512px portrait. Replace
@@ -406,7 +456,8 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     if silk.kind == HULL {
         return silk.color;
     }
-    let n = normalize(select(in.normal, -in.normal, silk.kind == CLOTH && !front));
+    let sheet = silk.kind == CLOTH || silk.kind == TIGHTS || silk.kind == SATIN || silk.kind == LACE;
+    let n = normalize(select(in.normal, -in.normal, sheet && !front));
     let eye = normalize(view.world_position - in.point);
     let sun = lights.directional_lights[0].direction_to_light;
     let local = transpose(mat3x3<f32>(in.right, in.up, cross(in.right, in.up)));
@@ -464,8 +515,12 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let hem = smoothstep(-0.46, -0.30, diffuse);
         key = 0.24 * hem + 0.76 * smoothstep(0.12, 0.24, diffuse);
         shade *= vec3<f32>(0.78, 0.78, 0.86);
-        let sheen = smoothstep(0.74, 0.96, dot(n, halfway));
-        accent = (0.12 * base + vec3<f32>(0.012, 0.011, 0.016)) * sheen * key;
+        // Roughness 0.75 is cotton. Wool at 0.9 spreads a weaker lobe.
+        let rough = silk.fabric.y;
+        let sheen = smoothstep(1.0 - 0.35 * rough, 1.0 - 0.05 * rough, dot(n, halfway));
+        let strength = 1.0 - 3.3 * max(rough - 0.75, 0.0);
+        base *= 1.0 + 0.06 * weave(uv);
+        accent = (0.12 * base + vec3<f32>(0.012, 0.011, 0.016)) * sheen * strength * key;
     } else if silk.kind == SKIN {
         shade = silk.shade.rgb;
     } else if silk.kind == SCLERA && silk.custom == 0u {
@@ -474,7 +529,23 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         base *= mix(vec3<f32>(0.57, 0.54, 0.82), vec3<f32>(1.08, 1.19, 1.46), smoothstep(0.18, 0.34, uv.y));
     } else if silk.kind == LEATHER {
         let sheen = smoothstep(0.84, 0.9, dot(n, halfway));
-        accent = vec3<f32>(0.075, 0.06, 0.115) * sheen;
+        let grain = weave(uv + 0.004 * sin(uv.yx * 71.0));
+        base *= 1.0 + 0.05 * grain;
+        accent = vec3<f32>(0.075, 0.06, 0.115) * sheen * (1.0 + 0.35 * grain);
+    } else if silk.kind == TIGHTS {
+        base *= 1.0 + 0.08 * weave(uv);
+        let gloss = anisotropic_sheen(n, in.up, eye, halfway);
+        accent = mix(vec3<f32>(0.35), base, 0.4) * gloss * key;
+    } else if silk.kind == SATIN {
+        let gloss = anisotropic_sheen(n, in.up, eye, halfway);
+        accent = mix(vec3<f32>(1.0), base * 2.0, 0.55) * 0.9 * gloss * key;
+    } else if silk.kind == METAL {
+        // Brush strokes run along U. Metal tints its own highlight.
+        let cycles = silk.fabric.w;
+        let brushed = sin(uv.y * cycles * TAU) * detail_fade(uv, cycles);
+        let gloss = anisotropic_sheen(n, in.up, eye, halfway);
+        accent = base * (2.4 * gloss * key + 0.12 + 0.05 * brushed);
+        base *= 0.55 + 0.05 * brushed;
     } else if silk.kind == JEWEL {
         let gloss = smoothstep(0.93, 0.97, dot(n, halfway));
         accent = vec3<f32>(2.4, 2.1, 1.5) * gloss + 0.21 * base;
@@ -494,13 +565,34 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         accent = 4.0 * silk.highlight.rgb * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic;
         key = 1.0;
     }
+    // Ground the body and outfit in sun shadow. Faces, eyes, lashes and
+    // facial details keep their painted light, and hair keeps its strand bands.
+    let shadowed = silk.kind == 0u || silk.kind == CLOTH || silk.kind == LEATHER
+        || silk.kind == SKIN || silk.kind == JEWEL || silk.kind == TIGHTS
+        || silk.kind == SATIN || silk.kind == LACE || silk.kind == METAL;
+    if shadowed && (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+        let caster = vec4<f32>(in.caster, 1.0);
+        let view_z = (view.view_from_world * caster).z;
+        let sunlight = fetch_directional_shadow(0u, caster, n, view_z, in.clip.xy);
+        key *= sunlight;
+        accent *= mix(0.35, 1.0, sunlight);
+    }
     let grazing = 1.0 - saturate(dot(n, eye));
     let aa = min(0.16, 0.5 * fwidth(grazing));
     let edge = smoothstep(0.57-aa, 0.84+aa, grazing);
     let rim = mix(silk.rim_fill, silk.rim_key, smoothstep(-0.32, 0.38, dot(n, sun)));
     let strength = select(0.80, 0.12, silk.kind == FACE || silk.kind == IRIS || silk.kind == LASH);
     let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
-    let color = base * mix(shade, vec3<f32>(1.25, 1.17, 1.13), key);
+    var color = base * mix(shade, vec3<f32>(1.25, 1.17, 1.13), key);
+    let under = silk.under.rgb * mix(vec3<f32>(0.62, 0.46, 0.60), vec3<f32>(1.25, 1.17, 1.13), key);
+    if silk.kind == TIGHTS {
+        // Yarn coverage grows with the path length through the knit.
+        let a = 1.0 - exp(-silk.fabric.x / 40.0);
+        let coverage = 1.0 - pow(1.0 - a, 1.0 / max(dot(n, eye), 0.2));
+        color = mix(under, color, coverage);
+    } else if silk.kind == LACE {
+        color = mix(color, under, eyelets(uv));
+    }
     let portrait = silk.kind == FACE || silk.kind == IRIS || silk.kind == SCLERA;
     let wash = mix(vec3<f32>(1.0), tint, select(0.62, 0.46, portrait));
     let specular = accent * mix(wash, vec3<f32>(1.0), select(0.0, 0.86, silk.kind == IRIS));
