@@ -482,6 +482,7 @@ fn rapid_border_reversals_survive_eviction_and_second_boundaries() {
             let region = atlas.region(to).unwrap();
             assert_eq!(region.tick(), atlas.tick());
             assert_eq!(region.clock(), atlas.clock());
+            assert_eq!(atlas.digest().unwrap(), atlas.digest_uncached().unwrap());
         }
         assert_eq!(live.digest().unwrap(), restored.digest().unwrap());
     }
@@ -499,6 +500,8 @@ fn generated_worlds_replay_across_mid_jump_and_mid_task_saves() {
             if [1, 58, 59, 60, 119].contains(&tick) {
                 second = Atlas::restore(generate, &second.save().unwrap()).unwrap();
             }
+            assert_eq!(first.digest().unwrap(), first.digest_uncached().unwrap());
+            assert_eq!(second.digest().unwrap(), second.digest_uncached().unwrap());
             assert_eq!(
                 first.digest().unwrap(),
                 second.digest().unwrap(),
