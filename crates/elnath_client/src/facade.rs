@@ -85,7 +85,7 @@ const DISTANT: [&str; 20] = [
     "balcony deck",
 ];
 
-fn batch<'a>(parts: impl Iterator<Item = &'a Part> + Clone) -> Vec<Part> {
+pub(crate) fn batch<'a>(parts: impl Iterator<Item = &'a Part> + Clone) -> Vec<Part> {
     Finish::ALL
         .into_iter()
         .filter_map(|finish| {
@@ -109,8 +109,8 @@ fn batch<'a>(parts: impl Iterator<Item = &'a Part> + Clone) -> Vec<Part> {
         .collect()
 }
 
-const WOOD: u32 = 0x653446;
-const TRIM: u32 = 0xffcf7d;
+pub(crate) const WOOD: u32 = 0x653446;
+pub(crate) const TRIM: u32 = 0xffcf7d;
 const AMBER: u32 = 0xffc35d;
 const BRICK: u32 = 0xbf6a4d;
 const LEAF: u32 = 0x4d9660;
@@ -120,14 +120,14 @@ const SLATE: u32 = 0x414364;
 const SLATES: [u32; 3] = [SLATE, 0x4b4c6e, 0x393c5a];
 const FASCIA: u32 = 0x784d69;
 const GABLE: u32 = 0xffdfba;
-const IRON: u32 = 0x3d3750;
+pub(crate) const IRON: u32 = 0x3d3750;
 const PLASTERS: [u32; 3] = [0xffe0b5, 0xf6dcc4, 0xf3e4c0];
-const STONES: [u32; 3] = [0xd9d0cf, 0xcfc8d0, 0xded2c4];
+pub(crate) const STONES: [u32; 3] = [0xd9d0cf, 0xcfc8d0, 0xded2c4];
 const ROOM: u32 = 0x8a5a4e;
-const CURTAINS: [u32; 3] = [0x8f3f55, 0x2f6f78, 0x6f5590];
+pub(crate) const CURTAINS: [u32; 3] = [0x8f3f55, 0x2f6f78, 0x6f5590];
 
 /// The roof reaches this far past the walls. Nothing else may project further.
-const EAVE_M: f32 = 0.625;
+pub(crate) const EAVE_M: f32 = 0.625;
 const STEP_TOP_M: f32 = 0.26;
 const PLINTH_LEDGE_M: f32 = 0.14;
 const PLINTH_TOP_M: f32 = 0.26;
@@ -166,7 +166,7 @@ fn choose<T: Copy>(options: [T; 3], seed: u64, shift: u32) -> T {
 
 /// Extrudes a counter-clockwise XY outline from `z[0]` to `z[1]`.
 /// `tint` picks a colour from the untransformed face normal.
-fn extrude(
+pub(crate) fn extrude(
     brush: &mut Brush,
     outline: &[Vec2],
     caps: &[[usize; 3]],
@@ -198,7 +198,7 @@ fn extrude(
 }
 
 /// Caps for an outline that is star-shaped around its first point.
-fn fan(points: usize) -> Vec<[usize; 3]> {
+pub(crate) fn fan(points: usize) -> Vec<[usize; 3]> {
     (1..points - 1).map(|i| [0, i, i + 1]).collect()
 }
 
@@ -227,7 +227,7 @@ fn prism(brush: &mut Brush, plan: &[Vec2], y: [f32; 2], pose: Transform, rgb: u3
 }
 
 /// Turns a (radius, height) profile that starts and ends on the axis.
-fn lathe(brush: &mut Brush, profile: &[(f32, f32)], at: Vec3, rgb: u32) {
+pub(crate) fn lathe(brush: &mut Brush, profile: &[(f32, f32)], at: Vec3, rgb: u32) {
     const SIDES: usize = 6;
     let point = |(radius, y): (f32, f32), side: usize| {
         let (sin, cos) = (TAU * (side % SIDES) as f32 / SIDES as f32).sin_cos();
@@ -247,7 +247,7 @@ fn lathe(brush: &mut Brush, profile: &[(f32, f32)], at: Vec3, rgb: u32) {
     }
 }
 
-fn cuboid(brush: &mut Brush, pose: Transform, size: Vec3, rgb: u32) {
+pub(crate) fn cuboid(brush: &mut Brush, pose: Transform, size: Vec3, rgb: u32) {
     let Vec3 { x, y, z } = size / 2.;
     let outline = [
         Vec2::new(-x, -y),
@@ -259,10 +259,10 @@ fn cuboid(brush: &mut Brush, pose: Transform, size: Vec3, rgb: u32) {
 }
 
 #[derive(Default)]
-struct Kit(Vec<Part>);
+pub(crate) struct Kit(pub Vec<Part>);
 
 impl Kit {
-    fn add(&mut self, name: &'static str, finish: Finish, mesh: Mesh) {
+    pub(crate) fn add(&mut self, name: &'static str, finish: Finish, mesh: Mesh) {
         let min_y_m = mesh
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .and_then(|values| values.as_float3())
@@ -277,14 +277,19 @@ impl Kit {
         });
     }
 
-    fn shape(&mut self, name: &'static str, finish: Finish, draw: impl FnOnce(&mut Brush)) {
+    pub(crate) fn shape(
+        &mut self,
+        name: &'static str,
+        finish: Finish,
+        draw: impl FnOnce(&mut Brush),
+    ) {
         let mut brush = Brush::default();
         draw(&mut brush);
         self.add(name, finish, brush.finish());
     }
 
     /// A box placed in wall-local metres.
-    fn solid(
+    pub(crate) fn solid(
         &mut self,
         (name, finish, rgb): (&'static str, Finish, u32),
         wall: Transform,
@@ -295,7 +300,14 @@ impl Kit {
         self.shape(name, finish, |brush| cuboid(brush, pose, size.into(), rgb));
     }
 
-    fn block(&mut self, name: &'static str, finish: Finish, rgb: u32, at: Vec3, size: Vec3) {
+    pub(crate) fn block(
+        &mut self,
+        name: &'static str,
+        finish: Finish,
+        rgb: u32,
+        at: Vec3,
+        size: Vec3,
+    ) {
         let mut brush = Brush::default();
         cuboid(&mut brush, Transform::from_translation(at), size, rgb);
         self.add(name, finish, brush.finish());
@@ -373,7 +385,7 @@ fn wall_height(building: &Building) -> f32 {
         .sum()
 }
 
-fn two_storeys(building: &Building) -> bool {
+pub(crate) fn two_storeys(building: &Building) -> bool {
     building.kind == BuildingKind::Forge || wall_height(building) >= TWO_STOREY_M
 }
 
@@ -1201,20 +1213,20 @@ fn door(kit: &mut Kit, d: f32, forge: bool, stone: u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
-    use elnath_core::{Region, RegionId};
+    use elnath_core::{Region, RegionId, WorldBundle};
     use std::{collections::HashMap, sync::OnceLock};
 
-    const TOLERANCE_M: f32 = 1e-4;
-    const HEAD_ROOM_M: f32 = 2.3;
+    pub(crate) const TOLERANCE_M: f32 = 1e-4;
+    pub(crate) const HEAD_ROOM_M: f32 = 2.3;
 
-    fn regions() -> &'static [Region] {
-        static REGIONS: OnceLock<Vec<Region>> = OnceLock::new();
-        REGIONS.get_or_init(|| {
+    pub(crate) fn bundles() -> &'static [WorldBundle] {
+        static BUNDLES: OnceLock<Vec<WorldBundle>> = OnceLock::new();
+        BUNDLES.get_or_init(|| {
             // Independent seeds, so generate them on a few threads.
-            let regions: Vec<_> = std::thread::scope(|scope| {
+            let bundles: Vec<_> = std::thread::scope(|scope| {
                 let batches: Vec<_> = (0..4)
                     .map(|batch| {
                         scope.spawn(move || {
@@ -1222,7 +1234,6 @@ mod tests {
                                 .map(|seed| {
                                     elnath_worldgen::generate(RegionId { seed, x: 0, z: 0 })
                                         .unwrap()
-                                        .region
                                 })
                                 .collect::<Vec<_>>()
                         })
@@ -1233,17 +1244,20 @@ mod tests {
                     .flat_map(|batch| batch.join().unwrap())
                     .collect()
             });
-            assert_eq!(regions.len(), 64);
-            assert!(regions.iter().any(|r| !r.settlement.buildings.is_empty()));
-            regions
+            assert_eq!(bundles.len(), 64);
+            bundles
         })
     }
 
-    fn houses() -> impl Iterator<Item = &'static Building> {
-        regions().iter().flat_map(|r| &r.settlement.buildings)
+    fn regions() -> impl Iterator<Item = &'static Region> {
+        bundles().iter().map(|bundle| &bundle.region)
     }
 
-    fn vectors(mesh: &Mesh, attribute: bevy::mesh::MeshVertexAttribute) -> Vec<Vec3> {
+    fn houses() -> impl Iterator<Item = &'static Building> {
+        regions().flat_map(|r| &r.settlement.buildings)
+    }
+
+    pub(crate) fn vectors(mesh: &Mesh, attribute: bevy::mesh::MeshVertexAttribute) -> Vec<Vec3> {
         mesh.attribute(attribute)
             .unwrap()
             .as_float3()
@@ -1297,7 +1311,7 @@ mod tests {
     }
 
     // Signed volume in cubic metres, or the first edge without one opposite.
-    fn volume(mesh: &Mesh) -> Result<f32, String> {
+    pub(crate) fn volume(mesh: &Mesh) -> Result<f32, String> {
         let mut weld = Weld::default();
         let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
         let mut volume = 0.;

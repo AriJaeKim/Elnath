@@ -61,6 +61,26 @@ impl Brush {
             self.triangle([centre, v, u], rgb);
         }
     }
+
+    // One leaf and its bloom, both closed. `lean` runs from foot to tip.
+    fn sprig(&mut self, foot: Vec3, lean: Vec3, bloom: u32) {
+        const LEAF: u32 = 0x398058;
+        let tip = foot + lean;
+        let (left, right) = (foot - Vec3::X * 0.09, foot + Vec3::X * 0.09);
+        let back = foot - Vec3::Z * 0.02;
+        for face in [
+            [left, right, tip],
+            [right, back, tip],
+            [back, left, tip],
+            [left, back, right],
+        ] {
+            self.triangle(face, LEAF);
+        }
+        let cup = tip - Vec3::Y * 0.065;
+        self.base(cup, 0.03, bloom);
+        self.tier(cup, tip, 0.03, 0.084, bloom);
+        self.tier(tip, tip + Vec3::Y * 0.076, 0.084, 0., bloom);
+    }
 }
 
 // Unit ring of 14 points around +Y with alternate points drawn in.
@@ -176,31 +196,31 @@ fn tuft(palette: [u32; 3]) -> Mesh {
     brush.finish()
 }
 
+const BLOOMS: [u32; 3] = [0xff4571, 0xffedbb, 0xff82ac];
+
 // Every leaf and bloom is a closed solid so the box can join a facade batch.
 pub(crate) fn flower_box() -> Mesh {
-    const LEAF: u32 = 0x398058;
     let mut box_mesh = Brush::default();
     for i in 0..15 {
         let x = i as f32 * 0.075 - 0.53;
         let foot = Vec3::X * x;
-        let tip = foot + Vec3::new(0.02, 0.21 + 0.07 * (14. * x).cos(), 0.08);
-        let (left, right) = (foot - Vec3::X * 0.09, foot + Vec3::X * 0.09);
-        let back = foot - Vec3::Z * 0.02;
-        for face in [
-            [left, right, tip],
-            [right, back, tip],
-            [back, left, tip],
-            [left, back, right],
-        ] {
-            box_mesh.triangle(face, LEAF);
-        }
-        let color = [0xff4571, 0xffedbb, 0xff82ac][i % 3];
-        let cup = tip - Vec3::Y * 0.065;
-        box_mesh.base(cup, 0.03, color);
-        box_mesh.tier(cup, tip, 0.03, 0.084, color);
-        box_mesh.tier(tip, tip + Vec3::Y * 0.076, 0.084, 0., color);
+        let lean = Vec3::new(0.02, 0.21 + 0.07 * (14. * x).cos(), 0.08);
+        box_mesh.sprig(foot, lean, BLOOMS[i % 3]);
     }
     box_mesh.finish()
+}
+
+/// A round clump of the flower box's sprigs, about 0.35 m across.
+pub(crate) fn posy() -> Mesh {
+    let mut clump = Brush::default();
+    clump.sprig(Vec3::ZERO, Vec3::Y * 0.3, BLOOMS[1]);
+    for i in 0..6 {
+        let (sin, cos) = (TAU * i as f32 / 6.).sin_cos();
+        let out = Vec3::new(sin, 0., cos);
+        let height = [0.17, 0.23][i % 2];
+        clump.sprig(out * 0.05, out * 0.06 + Vec3::Y * height, BLOOMS[i % 3]);
+    }
+    clump.finish()
 }
 
 fn water(region: &Region) -> Option<Mesh> {
@@ -280,7 +300,7 @@ impl GrassAssets<'_> {
     }
 }
 
-fn paved(region: &Region, xz: Vec2, margin_m: f32) -> bool {
+pub(crate) fn paved(region: &Region, xz: Vec2, margin_m: f32) -> bool {
     region
         .settlement
         .roads
@@ -316,6 +336,42 @@ fn density(valley: &Valley, region: &Region, xz: Vec2) -> f32 {
         .sum::<f32>()
         / (4. * 255.);
     weight.max(((25. - meadow) / 5.).clamp(0., 1.) * 0.8)
+}
+
+pub(crate) struct Verge {
+    pub at: Vec3,
+    pub tree: bool,
+    right: bool,
+}
+
+/// Planting beside the streets, outside every walking lane and doorway.
+pub(crate) fn verge(valley: &Valley, region: &Region) -> Vec<Verge> {
+    let plaza = Vec3::from_array(region.settlement.centre.metres()).xz();
+    let mut plants = vec![];
+    for road in &region.settlement.roads {
+        let [w, d] = road.size_xz_mm.map(|n| n as f32 / 1000.);
+        let (along, across) = if w > d {
+            (Vec2::X, Vec2::Y)
+        } else {
+            (Vec2::Y, Vec2::X)
+        };
+        for i in 0..w.max(d) as i32 {
+            for sign in [-1., 1.] {
+                let offset =
+                    along * (i as f32 - w.max(d) * 0.5) + across * sign * (w.min(d) * 0.5 + 0.73);
+                let xz = Vec3::from_array(road.centre.metres()).xz() + offset;
+                if !valley.clear(xz) || paved(region, xz, 0.6) {
+                    continue;
+                }
+                plants.push(Verge {
+                    at: valley.point(xz),
+                    tree: i % 12 == 2 && xz.distance(plaza) > 5.,
+                    right: sign > 0.,
+                });
+            }
+        }
+    }
+    plants
 }
 
 pub fn plant(
@@ -403,34 +459,15 @@ pub fn plant(
         }
     }
     // The generator deliberately excludes the village apron from scatter.
-    // Plant the verge only outside every walking lane and doorway.
-    let plaza = Vec3::from_array(region.settlement.centre.metres()).xz();
-    for road in &region.settlement.roads {
-        let [w, d] = road.size_xz_mm.map(|n| n as f32 / 1000.);
-        let (along, across) = if w > d {
-            (Vec2::X, Vec2::Y)
-        } else {
-            (Vec2::Y, Vec2::X)
-        };
-        for i in 0..w.max(d) as i32 {
-            for sign in [-1., 1.] {
-                let offset =
-                    along * (i as f32 - w.max(d) * 0.5) + across * sign * (w.min(d) * 0.5 + 0.73);
-                let xz = Vec3::from_array(road.centre.metres()).xz() + offset;
-                if !valley.clear(xz) || paved(region, xz, 0.6) {
-                    continue;
-                }
-                let at = valley.point(xz);
-                place(&grass, at, Vec3::splat(0.79), &paint);
-                if i % 12 == 2 && xz.distance(plaza) > 5. {
-                    place(
-                        if sign > 0. { &blossom } else { &fir },
-                        at,
-                        Vec3::splat(0.73),
-                        &paint,
-                    );
-                }
-            }
+    for Verge { at, tree, right } in verge(valley, region) {
+        place(&grass, at, Vec3::splat(0.79), &paint);
+        if tree {
+            place(
+                if right { &blossom } else { &fir },
+                at,
+                Vec3::splat(0.73),
+                &paint,
+            );
         }
     }
 }

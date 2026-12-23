@@ -1,7 +1,9 @@
 use super::{
     Valley,
-    facade::{Facade, Finish},
+    atmosphere::{STREET_LUMENS, lantern},
+    facade::{Facade, Finish, Part},
     paint::Paint,
+    street::{self, PropKind},
 };
 use bevy::{
     camera::visibility::VisibilityRange,
@@ -59,7 +61,37 @@ fn slab(size: Vec2) -> Mesh {
 }
 
 // Camera distance in metres where a house drops its small trim.
-const FACADE_LOD_M: f32 = 48.;
+const FACADE_LOD_M: f32 = 30.;
+
+/// One material per finish. Vertex colours carry each tint, so every house
+/// and street prop shares them.
+struct Finishes {
+    stone: Handle<Paint>,
+    plaster: Handle<Paint>,
+    slate: Handle<Paint>,
+    plain: Handle<Paint>,
+    paper: Handle<StandardMaterial>,
+}
+
+impl Finishes {
+    fn wear(&self, entity: &mut EntityCommands, finish: Finish) {
+        let paint = match finish {
+            Finish::Stone => &self.stone,
+            Finish::Plaster => &self.plaster,
+            Finish::Slate => &self.slate,
+            Finish::Timber | Finish::Iron => &self.plain,
+            Finish::Glass => {
+                entity.insert((MeshMaterial3d(self.paper.clone()), NotShadowCaster));
+                return;
+            }
+        };
+        entity.insert(MeshMaterial3d(paint.clone()));
+        if finish == Finish::Iron {
+            // Balusters are thinner than a shadow texel and would shimmer.
+            entity.insert(NotShadowCaster);
+        }
+    }
+}
 
 fn piece(mesh: &Handle<Mesh>, mat: &Handle<Paint>, at: Vec3, size: Vec3) -> impl Bundle {
     (
@@ -166,10 +198,16 @@ pub fn spawn(
         }
     }
     commands.insert_resource(surfaces);
-    // Vertex colours carry each tint, so houses share one material per finish.
     let [stone, plaster, slate, plain] =
         [Paint::PAVERS, Paint::PLASTER, Paint::ROOF, Paint::TIMBER]
             .map(|paint| materials.add(paint));
+    let finishes = Finishes {
+        stone,
+        plaster,
+        slate,
+        plain,
+        paper: paper.clone(),
+    };
     for house in &valley.houses {
         let base = Transform::from_translation(Vec3::from_array(house.base.metres()));
         let Facade { near, far } = Facade::build(house);
@@ -185,23 +223,44 @@ pub fn spawn(
                     base,
                     range.clone(),
                 ));
-                let paint = match part.finish {
-                    Finish::Stone => &stone,
-                    Finish::Plaster => &plaster,
-                    Finish::Slate => &slate,
-                    Finish::Timber | Finish::Iron => &plain,
-                    Finish::Glass => {
-                        entity.insert(MeshMaterial3d(paper.clone()));
-                        continue;
-                    }
-                };
-                entity.insert(MeshMaterial3d(paint.clone()));
-                if part.finish == Finish::Iron {
-                    // Balusters are thinner than a shadow texel and would shimmer.
-                    entity.insert(NotShadowCaster);
-                }
+                finishes.wear(&mut entity, part.finish);
             }
         }
+    }
+    furnish(commands, meshes, &finishes, valley, region);
+}
+
+fn furnish(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    finishes: &Finishes,
+    valley: &Valley,
+    region: &Region,
+) {
+    let props = street::dress(valley, region);
+    for kind in PropKind::ALL {
+        let parts = kind.model().into_iter().map(|part| {
+            let Part { finish, mesh, .. } = part;
+            (finish, meshes.add(mesh))
+        });
+        for (finish, mesh) in parts {
+            for prop in props.iter().filter(|prop| prop.kind == kind) {
+                let mut entity = commands.spawn((
+                    crate::RegionVisual,
+                    Name::new(kind.name()),
+                    Mesh3d(mesh.clone()),
+                    prop.pose(),
+                ));
+                finishes.wear(&mut entity, finish);
+            }
+        }
+    }
+    for at in street::lights(&props) {
+        commands.spawn((
+            crate::RegionVisual,
+            lantern(STREET_LUMENS),
+            Transform::from_translation(at),
+        ));
     }
 }
 

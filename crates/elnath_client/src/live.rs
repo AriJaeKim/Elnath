@@ -1861,6 +1861,57 @@ mod tests {
     }
 
     #[test]
+    fn stream_furnishes_the_streets_within_the_entity_budget() {
+        use crate::{
+            atmosphere::{Lantern, lamp_sites},
+            street::{self, PropKind},
+        };
+        use bevy::{camera::visibility::VisibilityRange, light::NotShadowCaster};
+        let mut app = client();
+        let world = app.world_mut();
+        let region = elnath_worldgen::generate(REGION).unwrap().region;
+        let valley = world.resource::<Valley>();
+        let props = street::dress(valley, &region);
+        let centre = Vec3::from_array(region.settlement.centre.metres());
+        let lanterns = lamp_sites(valley, centre).len() + street::lights(&props).count();
+
+        let mut in_view = 0;
+        let mut pieces = world.query::<(&Name, &Mesh3d, &Transform, Has<NotShadowCaster>)>();
+        for kind in PropKind::ALL {
+            let placed: Vec<_> = props.iter().filter(|prop| prop.kind == kind).collect();
+            assert!(!placed.is_empty(), "{kind:?}");
+            let spawned: Vec<_> = pieces
+                .iter(world)
+                .filter(|(name, ..)| name.as_str() == kind.name())
+                .collect();
+            let meshes: std::collections::HashSet<_> =
+                spawned.iter().map(|(_, mesh, ..)| mesh.id()).collect();
+            assert_eq!(meshes.len(), kind.model().len(), "{kind:?}");
+            assert_eq!(spawned.len(), placed.len() * meshes.len(), "{kind:?}");
+            for (_, _, transform, unshadowed) in &spawned {
+                assert!(placed.iter().any(|prop| prop.pose() == **transform));
+                // Lamps are all iron and glass.
+                assert_eq!(*unshadowed, kind == PropKind::Lamp);
+            }
+            in_view += spawned.len();
+        }
+
+        let ranges: Vec<_> = world.query::<&VisibilityRange>().iter(world).collect();
+        let near = VisibilityRange::abrupt(0., 30.);
+        let far = VisibilityRange::abrupt(30., f32::MAX);
+        assert!(ranges.iter().all(|range| [&near, &far].contains(range)));
+        in_view += ranges.iter().filter(|range| ***range == near).count();
+        assert!(in_view <= 120, "{in_view}");
+
+        let lights: Vec<_> = world
+            .query_filtered::<&PointLight, With<Lantern>>()
+            .iter(world)
+            .collect();
+        assert_eq!(lights.len(), lanterns);
+        assert!(lights.iter().all(|light| !light.shadow_maps_enabled));
+    }
+
+    #[test]
     fn storm_clearing_shows_the_live_shortage() {
         use elnath_sim::{LocalEvent, WEATHER_PERIOD_SECONDS};
         let mut app = client();
