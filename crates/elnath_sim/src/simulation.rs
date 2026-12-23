@@ -82,6 +82,11 @@ pub enum RegionIntent {
         payment: usize,
         listing: ListingId,
     },
+    /// Spend stamina on a short invulnerable burst toward this X/Z direction
+    /// of any nonzero length. It runs to its end by itself. Until then `Move`
+    /// is accepted but does not steer, and after it only `Move` is accepted
+    /// until the recovery ends.
+    Dodge([i16; 2]),
 }
 
 impl TryFrom<Intent> for RegionIntent {
@@ -515,6 +520,14 @@ impl Simulation {
     pub fn boosts(&self, slot: usize) -> Option<crate::Boosts> {
         self.state.crafters.get(slot).map(Crafter::boosts)
     }
+    /// This actor's stamina and the wait before it returns.
+    pub fn stamina(&self, slot: usize) -> Option<crate::Stamina> {
+        self.state.crafters.get(slot).map(Crafter::stamina)
+    }
+    /// The dodge this actor is in, including its recovery.
+    pub fn dodge(&self, slot: usize) -> Option<crate::Dodge> {
+        self.state.crafters.get(slot).and_then(Crafter::dodge)
+    }
 
     pub fn commission(&self, slot: usize) -> Option<crate::Commission> {
         let r = self.state.residents.get(slot)?;
@@ -630,9 +643,9 @@ impl Simulation {
     }
 
     /// Every actor and resident capsule the swing touches from `origin` and
-    /// can be seen from it, nearest first. Read-only and repeatable: the
-    /// result depends only on saved state and the region bundle. Actor slots
-    /// parked by an [`crate::Atlas`] are included; use
+    /// can be seen from it, nearest first. Actors in a dodge's invulnerable
+    /// window are left out. Read-only and repeatable: the result depends only
+    /// on saved state and the region bundle. Actor slots parked by an [`crate::Atlas`] are included; use
     /// [`crate::Atlas::query_actors_in_arc`] to skip them.
     pub fn query_actors_in_arc(
         &self,
@@ -641,7 +654,9 @@ impl Simulation {
         exclude: Option<Target>,
     ) -> Result<Vec<Hit>, &'static str> {
         swing.validate()?;
+        let crafters = &self.state.crafters;
         let actors = (self.state.actors.iter().enumerate())
+            .filter(|&(slot, _)| !crafters[slot].invulnerable())
             .map(|(slot, body)| (Target::Actor(slot), body.position));
         let residents = (self.state.residents.iter().enumerate())
             .map(|(slot, resident)| (Target::Resident(slot), resident.position()));
@@ -965,6 +980,9 @@ impl Simulation {
         else {
             return Err("Unknown actor");
         };
+        if crafter.dodge().is_some() && !matches!(intent, Move(_)) {
+            return Err("Still dodging");
+        }
         match intent {
             Expedition { .. } => return Err("Expedition requires an atlas"),
             Move(delta) => validate_move(delta, MM_PER_TICK)?,
@@ -1006,6 +1024,8 @@ impl Simulation {
                     return Err("No item in that slot");
                 }
             }
+            Dodge(_) if !actor.grounded() => return Err("Dodge needs footing"),
+            Dodge(direction) => crafter.check_dodge(direction)?,
         }
         Ok(())
     }
@@ -1065,8 +1085,15 @@ impl Simulation {
                 }
                 _ => crafter.rest(),
             }
+            let start = match input {
+                Some(Dodge(direction)) => Some(direction),
+                _ => None,
+            };
+            let burst = crafter.exert(start);
             let delta = match input {
-                Some(Move(delta)) => delta,
+                Some(Move(delta)) => burst.unwrap_or(delta),
+                // A burst runs on when its actor sends nothing.
+                Some(Dodge(_)) | None => burst.unwrap_or_default(),
                 Some(action @ (Help(id) | Greet(id))) => {
                     residents[self.slots[&id]].routine.meet(
                         i,
@@ -1109,7 +1136,7 @@ impl Simulation {
                     }
                     [0; 3]
                 }
-                Some(Gather | Craft(_) | Barter { .. } | Expedition { .. }) | None => [0; 3],
+                Some(Gather | Craft(_) | Barter { .. } | Expedition { .. }) => [0; 3],
             };
             let from = actor.position;
             self.terrain.walk(actor, delta);
@@ -1281,6 +1308,85 @@ mod tests {
         let state: State = serde_json::from_value(state).unwrap();
         let bytes = serde_json::to_vec(&(digest(&state).unwrap(), &state)).unwrap();
         Simulation::restore(bundle, &bytes).map(|_| ())
+    }
+
+    #[test]
+    fn restore_rejects_stamina_and_dodges_no_run_could_reach() {
+        let bundle = bundle();
+        let with = |stamina: Value, dodge: Value| {
+            resealed(&bundle, |state| {
+                state["crafters"][0]["stamina"] = stamina;
+                state["crafters"][0]["dodge"] = dodge;
+            })
+        };
+        let stamina = |current: u16, delay: u8| json!({"current": current, "delay": delay});
+        let dodge = |x: i16, elapsed: u8| json!({"direction": [x, 0], "elapsed": elapsed});
+        for (stamina, dodge) in [
+            (stamina(420, 30), dodge(1, 1)),
+            (stamina(0, 10), dodge(i16::MIN, 21)),
+            (stamina(420, 9), Value::Null),
+            (stamina(599, 0), Value::Null),
+        ] {
+            assert_eq!(with(stamina.clone(), dodge.clone()), Ok(()), "{stamina}");
+        }
+        for (stamina, dodge) in [
+            // Over the cap, waiting while full, and a wait past the delay.
+            (stamina(601, 0), Value::Null),
+            (stamina(600, 1), Value::Null),
+            (stamina(420, 31), Value::Null),
+            // Not started, over, aimless, unpaid and out of step with the delay.
+            (stamina(420, 30), dodge(1, 0)),
+            (stamina(420, 9), dodge(1, 22)),
+            (stamina(420, 30), dodge(1, u8::MAX)),
+            (stamina(420, 30), dodge(0, 1)),
+            (stamina(421, 30), dodge(1, 1)),
+            (stamina(420, 29), dodge(1, 1)),
+            (stamina(420, 0), dodge(1, 5)),
+        ] {
+            assert_eq!(
+                with(stamina.clone(), dodge.clone()),
+                Err("Invalid checkpoint population"),
+                "{stamina} {dodge}"
+            );
+        }
+        // No dodge shares a tick with a task.
+        assert!(
+            resealed(&bundle, |state| {
+                let crafter = &mut state["crafters"][0];
+                crafter["stamina"] = stamina(420, 30);
+                crafter["dodge"] = dodge(1, 1);
+                crafter["task"] = json!("Gather");
+                crafter["progress"] = json!(1);
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn restore_rejects_a_dodge_erased_before_its_recovery_ends() {
+        let bundle = bundle();
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        sim.step(&[RegionIntent::Dodge([1, 0])]).unwrap();
+        let erased = |sim: &Simulation| {
+            let stamina = serde_json::to_value(sim.stamina(0).unwrap()).unwrap();
+            resealed(&bundle, |state| {
+                state["crafters"][0]["stamina"] = stamina;
+                state["crafters"][0]["dodge"] = Value::Null;
+            })
+        };
+        let stamina = sim.stamina(0).unwrap();
+        assert_eq!((stamina.current(), stamina.regen_delay()), (420, 30));
+        let mut refused = 0;
+        while sim.dodge(0).is_some() {
+            assert_eq!(erased(&sim), Err("Invalid checkpoint population"));
+            sim.step(&[]).unwrap();
+            refused += 1;
+        }
+        assert_eq!(refused, 21);
+        // The first tick after a real recovery holds the longest legal delay.
+        assert_eq!(sim.stamina(0).unwrap().regen_delay(), 9);
+        assert_eq!(erased(&sim), Ok(()));
+        Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
     }
 
     #[test]
