@@ -81,6 +81,7 @@ pub(crate) struct Gait {
     craft: f32,
     social_s: f32,
     offer: bool,
+    pub(crate) dodging: bool,
     hands: hand_pose::Layer,
 }
 
@@ -123,8 +124,16 @@ impl Gait {
         } else {
             0.
         };
-        self.hands
-            .advance_grip(work, self.work_s, self.social_s, self.offer);
+        let action = hand_pose::Action {
+            work,
+            work_s: self.work_s,
+            social_s: self.social_s,
+            offer: self.offer,
+            dodging: self.dodging,
+            flying: self.flying,
+            run: self.weights().1,
+        };
+        self.hands.advance(&action, STEP_S);
         let pulse = 0.78 - 0.22 * (TAU * self.work_s * 2.).cos();
         self.gather += (pulse * f32::from(work == Some(Task::Gather)) - self.gather) * 0.18;
         self.craft += (pulse * f32::from(matches!(work, Some(Task::Craft(_)))) - self.craft) * 0.18;
@@ -427,6 +436,15 @@ fn turn(axis: Vec3, angle: f32) -> Quat {
     }
 }
 
+// A zero weight or an invalid rotation keeps the sampled clip bit for bit.
+fn blend(sampled: Quat, target: Quat, weight: f32) -> Quat {
+    if weight > 0. && sampled.is_normalized() && target.is_normalized() {
+        sampled.slerp(target, weight.min(1.)).normalize()
+    } else {
+        sampled
+    }
+}
+
 fn pitch(angle: f32) -> Quat {
     turn(Vec3::X, angle)
 }
@@ -571,13 +589,7 @@ fn pose(
             saved
                 .0
                 .push((joint.entity, bone.rotation, bone.translation));
-            let target = joint.rotated(delta);
-            if bone.rotation.is_normalized() && target.is_normalized() {
-                bone.rotation = bone
-                    .rotation
-                    .slerp(target, weight.clamp(0., 1.))
-                    .normalize();
-            }
+            bone.rotation = blend(bone.rotation, joint.rotated(delta), weight);
             if joint.entity == rig.hips.entity {
                 let offset = Vec3::new(sway, pelvis, 0.);
                 let parent = joint.model.compute_affine() * joint.rest.compute_affine().inverse();
@@ -604,7 +616,6 @@ fn pose(
             pitch(nod - lean * 0.48) * turn(Vec3::Y, twist),
             torso,
         );
-        rig.hands.blend_hands(&gait.hands, &mut apply);
         for (i, step) in steps.into_iter().enumerate() {
             let side = rig.sides[i];
             let sign = if i == 0 { 1. } else { -1. };
@@ -661,6 +672,12 @@ fn pose(
                 arm_weight,
             );
         }
+        rig.hands.blend_hands(&gait.hands, |id, pose| {
+            if let Ok(mut bone) = bones.get_mut(id) {
+                saved.0.push((id, bone.rotation, bone.translation));
+                bone.rotation = pose(bone.rotation);
+            }
+        });
     }
 }
 

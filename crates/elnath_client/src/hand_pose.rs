@@ -1,86 +1,213 @@
-//! Presentation only. Original angles keyed to Handcraft contact landmarks
-//! (see NOTICE). Frames are retimed to the desktop gestures, never receipts.
-use super::{Joint, SOCIAL_S, STEP_S, smooth, turn};
+//! Presentation only. Four original hand presets per side, with timing keyed to
+//! Handcraft contact landmarks (see NOTICE). Never receipts, saves or replay.
+use super::{Joint, SOCIAL_S, blend, smooth, turn};
 use bevy::prelude::*;
 use bevy_vrm1::prelude::*;
 use elnath_sim::Task;
 
-// Source frame, wrist flexion in degrees, closure percentages in catalog
-// order (index, middle, ring, little, thumb). Each take drives both hands.
-struct Key(u16, i8, [u8; 5]);
+const DIGITS: usize = 5;
+const THUMB: usize = 4;
 
-const PICKUP_GRIP: &[Key] = &[
-    Key(0, 0, [0; 5]),
-    Key(38, -9, [8, 6, 9, 12, 4]),
-    Key(64, 12, [85, 18, 24, 28, 90]),
-    Key(118, 17, [85, 18, 24, 28, 90]),
-    Key(148, -5, [8, 6, 9, 12, 4]),
-    Key(190, 0, [0; 5]),
-];
-const CARRY_HOLD: &[Key] = &[
-    Key(0, 0, [0; 5]),
-    Key(65, 10, [75, 85, 90, 82, 84]),
-    Key(131, 16, [75, 85, 90, 82, 84]),
-    Key(142, 14, [75, 85, 90, 82, 40]),
-    Key(158, 14, [75, 85, 90, 82, 84]),
-    Key(185, 10, [75, 85, 90, 82, 84]),
-    Key(217, 0, [0; 5]),
-    Key(263, 0, [0; 5]),
-];
-const GIFT_OFFER: &[Key] = &[
-    Key(0, 5, [65, 70, 68, 62, 74]),
-    Key(93, -15, [65, 70, 68, 62, 74]),
-    Key(112, -17, [65, 70, 68, 62, 74]),
-    Key(153, -12, [5, 8, 12, 15, 6]),
-    Key(212, 0, [0; 5]),
-];
-
-#[derive(Default, Debug, Clone, Copy)]
+// Degrees from the VRM T-pose, in catalog digit order (index, middle, ring,
+// little, thumb). A finger row is knuckle, middle and tip flexion, then spread
+// toward the thumb. The thumb row is the drop under the palm at its base, two
+// joint flexions, then the sweep across the palm. A positive wrist flexes.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Pose {
     wrist: f32,
-    curl: [f32; 5],
+    digits: [[f32; 4]; DIGITS],
 }
 
+// Active range of an adult hand in degrees. Negative flexion extends.
+const WRIST_LIMIT: [f32; 2] = [-30., 30.];
+const FINGER_LIMITS: [[f32; 2]; 4] = [[-15., 90.], [0., 110.], [0., 80.], [-22., 22.]];
+const THUMB_LIMITS: [[f32; 2]; 4] = [[-10., 50.], [0., 60.], [-15., 80.], [-25., 35.]];
+// Thumb joints flex inward and down instead of straight down like a finger.
+const THUMB_FLEX_AXIS: Vec3 = Vec3::new(0., 0.5, -0.866_025_4);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Preset {
+    Relaxed,
+    Grip,
+    OpenWave,
+    Fist,
+}
+
+impl Preset {
+    const fn pose(self) -> Pose {
+        let (wrist, digits) = match self {
+            // Resting fingers curl more toward the little finger.
+            Self::Relaxed => (
+                0.,
+                [
+                    [12., 18., 10., 2.],
+                    [16., 22., 12., 0.],
+                    [20., 26., 14., -2.],
+                    [24., 28., 15., -5.],
+                    [8., 10., 8., 2.],
+                ],
+            ),
+            Self::Grip => (
+                10.,
+                [
+                    [55., 65., 35., 1.],
+                    [60., 70., 38., 0.],
+                    [64., 72., 40., -1.],
+                    [68., 72., 40., -3.],
+                    [34., 24., 22., 6.],
+                ],
+            ),
+            Self::OpenWave => (
+                -14.,
+                [
+                    [-4., 2., 0., 10.],
+                    [-6., 0., 0., 1.],
+                    [-4., 2., 2., -8.],
+                    [-2., 4., 3., -18.],
+                    [-4., 2., 0., -18.],
+                ],
+            ),
+            // The thumb folds under the curled index, not through it.
+            Self::Fist => (
+                4.,
+                [
+                    [82., 98., 60., 0.],
+                    [86., 100., 62., 0.],
+                    [88., 102., 64., 0.],
+                    [88., 100., 62., -2.],
+                    [50., 36., 50., -2.],
+                ],
+            ),
+        };
+        Pose { wrist, digits }
+    }
+}
+
+// Source frame, wrist flexion in degrees, percent closed from the open preset
+// to `Grip` per digit.
+struct Key(u16, i8, [u8; DIGITS]);
+
+const PICKUP_GRIP: &[Key] = &[
+    Key(0, 0, [60; DIGITS]),
+    Key(38, -9, [75, 60, 60, 60, 75]),
+    Key(64, 12, [100; DIGITS]),
+    Key(118, 17, [100; DIGITS]),
+    Key(148, -5, [75, 60, 60, 60, 75]),
+    Key(190, 0, [60; DIGITS]),
+];
+const CARRY_HOLD: &[Key] = &[
+    Key(0, 0, [100; DIGITS]),
+    Key(65, 10, [100; DIGITS]),
+    Key(131, 16, [100; DIGITS]),
+    Key(142, 14, [100, 100, 100, 100, 45]),
+    Key(158, 14, [100; DIGITS]),
+    Key(185, 10, [100; DIGITS]),
+    Key(217, 0, [0; DIGITS]),
+    Key(263, 0, [0; DIGITS]),
+];
+const GIFT_OFFER: &[Key] = &[
+    Key(0, 5, [100; DIGITS]),
+    Key(93, -15, [100; DIGITS]),
+    Key(112, -17, [100; DIGITS]),
+    Key(153, -12, [0; DIGITS]),
+    Key(212, 0, [0; DIGITS]),
+];
+
 impl Pose {
-    fn sample(keys: &[Key], phase: f32) -> Self {
+    fn sample(keys: &[Key], phase: f32, open: Preset) -> Self {
+        let (mut pose, closed) = (open.pose(), Preset::Grip.pose());
         let [_, .., last] = keys else {
-            return Self::default();
+            return pose;
         };
         let frame = phase.clamp(0., 1.) * f32::from(last.0);
         let i = keys.partition_point(|k| f32::from(k.0) < frame).max(1);
         let (a, b) = (&keys[i - 1], &keys[i]);
         let t = smooth((frame - f32::from(a.0)) / f32::from(b.0 - a.0));
-        let lerp = |x: f32, y: f32| x + t * (y - x);
-        Self {
-            wrist: lerp(a.1.into(), b.1.into()).to_radians(),
-            curl: std::array::from_fn(|j| lerp(a.2[j].into(), b.2[j].into()) * 0.01),
+        pose.wrist = f32::from(a.1).lerp(b.1.into(), t);
+        for (d, digit) in pose.digits.iter_mut().enumerate() {
+            let closure = f32::from(a.2[d]).lerp(b.2[d].into(), t) * 0.01;
+            for (angle, end) in digit.iter_mut().zip(closed.digits[d]) {
+                *angle = angle.lerp(end, closure);
+            }
+        }
+        pose
+    }
+
+    // Damping angles keeps every step between two poses inside the limits.
+    fn nudge(&mut self, target: &Self, dt: f32) {
+        self.wrist.smooth_nudge(&target.wrist, DECAY_PER_S, dt);
+        let angles = self.digits.as_flattened_mut().iter_mut();
+        for (angle, next) in angles.zip(target.digits.as_flattened()) {
+            angle.smooth_nudge(next, DECAY_PER_S, dt);
         }
     }
 
-    fn joint_delta(self, slot: usize, sign: f32) -> Quat {
+    // Slot 0 is the wrist, then three links per digit. `sign` mirrors the
+    // left hand (1) onto the right (-1).
+    fn joint_delta(&self, slot: usize, sign: f32) -> Quat {
+        let radians =
+            |angle: f32, [low, high]: [f32; 2]| sign * angle.clamp(low, high).to_radians();
         if slot == 0 {
-            return turn(Vec3::Z, -sign * self.wrist);
+            return turn(Vec3::Z, -radians(self.wrist, WRIST_LIMIT));
         }
-        let digit = (slot - 1) / 3;
-        let link = (slot - 1) % 3;
-        let curl = self.curl[digit];
-        if digit == 4 {
-            // Keep the thumb pad on the +Z side of the curled index.
-            turn(Vec3::Y, sign * curl * [0.11, 0.14, 0.09][link])
-                * turn(Vec3::Z, -sign * curl * [0.32, 0.26, 0.2][link])
-        } else {
-            turn(Vec3::Z, -sign * curl * [0.68, 0.94, 0.52][link])
+        let (digit, link) = ((slot - 1) / 3, (slot - 1) % 3);
+        let thumb = digit == THUMB;
+        let limits = if thumb { THUMB_LIMITS } else { FINGER_LIMITS };
+        let flex = radians(self.digits[digit][link], limits[link]);
+        let side = radians(self.digits[digit][3], limits[3]);
+        match (thumb, link) {
+            (true, 0) => turn(Vec3::Y, side) * turn(Vec3::Z, -flex),
+            (true, _) => turn(THUMB_FLEX_AXIS, flex),
+            (false, 0) => turn(Vec3::Y, -side) * turn(Vec3::Z, -flex),
+            (false, _) => turn(Vec3::Z, -flex),
         }
     }
 }
 
 const CARRY_S: f32 = 1.25;
+// A crossfade covers 95% of the way in 0.15 s at any step length.
+const DECAY_PER_S: f32 = 20.;
+const RELEASED: f32 = 1e-3;
+// Run blend that closes and reopens the fists. The gap stops flicker.
+const SPRINT_ON: f32 = 0.65;
+const SPRINT_OFF: f32 = 0.35;
+// A clip that turns a digit this far from rest keeps its own idle fingers.
+const AUTHORED_RAD: f32 = 0.15;
+
+// What the avatar is doing on this tick.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Action {
+    pub(super) work: Option<Task>,
+    pub(super) work_s: f32,
+    pub(super) social_s: f32,
+    pub(super) offer: bool,
+    pub(super) dodging: bool,
+    pub(super) flying: bool,
+    pub(super) run: f32,
+}
+
+#[derive(Debug)]
+struct Track {
+    pose: Pose,
+    // Zero leaves the wrist and any authored fingers to the clip.
+    weight: f32,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Self {
+            pose: Preset::Relaxed.pose(),
+            weight: 0.,
+        }
+    }
+}
 
 #[derive(Default, Debug)]
 pub(super) struct Layer {
     carry_s: f32,
-    pose: Pose,
-    weight: f32,
+    sprint: bool,
+    // Left, right. Each hand fades on its own.
+    tracks: [Track; 2],
 }
 
 impl Layer {
@@ -88,67 +215,98 @@ impl Layer {
         self.carry_s = CARRY_S;
     }
 
-    pub(super) fn advance_grip(
-        &mut self,
-        work: Option<Task>,
-        work_s: f32,
-        social_s: f32,
-        offer: bool,
-    ) {
-        let target = if social_s > 0. {
-            self.carry_s = 0.;
-            let phase = 1. - social_s / SOCIAL_S;
-            // Greetings use only the open-palm withdrawal.
-            Some(Pose::sample(
-                GIFT_OFFER,
-                if offer { phase } else { 0.72 + 0.28 * phase },
-            ))
-        } else if let Some(task) = work {
-            self.carry_s = 0.;
-            let rate = if task == Task::Gather { 1. } else { 2. };
-            Some(Pose::sample(PICKUP_GRIP, (work_s * rate).fract()))
+    fn presets(&self, action: &Action) -> [Preset; 2] {
+        use Preset::*;
+        let held = if self.carry_s > 0. { Grip } else { Relaxed };
+        if action.dodging {
+            [Fist; 2]
+        } else if action.social_s > 0. {
+            // A gift takes both hands. A greeting leaves the left one busy.
+            [if action.offer { OpenWave } else { held }, OpenWave]
+        } else if let Some(task) = action.work {
+            // Only the right arm reaches while gathering.
+            let left = if task == Task::Gather { Relaxed } else { Grip };
+            [left, Grip]
         } else if self.carry_s > 0. {
-            self.carry_s = (self.carry_s - STEP_S).max(0.);
-            Some(Pose::sample(CARRY_HOLD, 1. - self.carry_s / CARRY_S))
+            [Grip; 2]
+        } else if action.flying || self.sprint {
+            [Fist; 2]
         } else {
-            None
-        };
-        // Ease interruptions and release back to the sampled VRMA, including
-        // a cancelled gather. Never feed a posed Transform back into the filter.
-        if let Some(target) = target {
-            self.weight = (self.weight + STEP_S / 0.1).min(1.);
-            self.pose.wrist += (target.wrist - self.pose.wrist) * 0.4;
-            for (value, next) in self.pose.curl.iter_mut().zip(target.curl) {
-                *value += (next - *value) * 0.4;
+            [Relaxed; 2]
+        }
+    }
+
+    fn target(&self, preset: Preset, action: &Action) -> Pose {
+        match preset {
+            Preset::Grip if self.carry_s > 0. => {
+                Pose::sample(CARRY_HOLD, 1. - self.carry_s / CARRY_S, Preset::Relaxed)
             }
+            Preset::Grip => {
+                let gather = action.work == Some(Task::Gather);
+                let phase = (action.work_s * if gather { 1. } else { 2. }).fract();
+                Pose::sample(PICKUP_GRIP, phase, Preset::Relaxed)
+            }
+            Preset::OpenWave if action.offer => {
+                Pose::sample(GIFT_OFFER, 1. - action.social_s / SOCIAL_S, preset)
+            }
+            _ => preset.pose(),
+        }
+    }
+
+    pub(super) fn advance(&mut self, action: &Action, dt: f32) {
+        let gift = action.social_s > 0. && action.offer;
+        self.carry_s = if action.dodging || action.work.is_some() || gift {
+            0.
         } else {
-            self.weight = (self.weight - STEP_S / 0.12).max(0.);
-            if self.weight == 0. {
-                self.pose = default();
+            (self.carry_s - dt).max(0.)
+        };
+        let threshold = if self.sprint { SPRINT_OFF } else { SPRINT_ON };
+        self.sprint = action.run > threshold;
+        for (side, preset) in self.presets(action).into_iter().enumerate() {
+            let target = self.target(preset, action);
+            let track = &mut self.tracks[side];
+            track.pose.nudge(&target, dt);
+            let active = f32::from(preset != Preset::Relaxed);
+            track.weight.smooth_nudge(&active, DECAY_PER_S, dt);
+            if active == 0. && track.weight < RELEASED {
+                track.weight = 0.;
             }
         }
     }
 }
 
+struct Link {
+    joint: Joint,
+    slot: usize,
+    side: usize,
+}
+
 #[derive(Default)]
-pub(super) struct Hands(Vec<(Joint, usize, f32)>);
+pub(super) struct Hands(Vec<Link>);
+
+// Actions override the clip. At rest a digit the clip leaves alone takes the
+// relaxed curl, fading out as the sampled rotation departs from the bind pose.
+fn digit_weight(action: f32, sampled: Quat, rest: Quat) -> f32 {
+    let idle = 1. - smooth(sampled.angle_between(rest) / AUTHORED_RAD);
+    action + (1. - action) * idle
+}
 
 impl Hands {
     pub(super) fn bind(root: &EntityRef, joint: impl Fn(Entity) -> Option<Joint>) -> Self {
-        let mut tracks = Vec::new();
+        let mut links = Vec::new();
         macro_rules! hand {
-            ($sign:expr, $($role:ty),+ $(,)?) => {
+            ($side:expr, $($role:ty),+ $(,)?) => {
                 for (slot, link) in [$(root.get::<$role>().and_then(|b| joint(b.0))),+]
                     .into_iter().enumerate()
                 {
-                    if let Some(link) = link {
-                        tracks.push((link, slot, $sign));
+                    if let Some(joint) = link {
+                        links.push(Link { joint, slot, side: $side });
                     }
                 }
             };
         }
         hand!(
-            1.,
+            0,
             LeftHandBoneEntity,
             LeftIndexProximalBoneEntity,
             LeftIndexIntermediateBoneEntity,
@@ -167,7 +325,7 @@ impl Hands {
             LeftThumbDistalBoneEntity,
         );
         hand!(
-            -1.,
+            1,
             RightHandBoneEntity,
             RightIndexProximalBoneEntity,
             RightIndexIntermediateBoneEntity,
@@ -185,21 +343,89 @@ impl Hands {
             RightThumbProximalBoneEntity,
             RightThumbDistalBoneEntity,
         );
-        Self(tracks)
+        Self(links)
     }
 
-    pub(super) fn blend_hands(&self, layer: &Layer, mut apply: impl FnMut(Joint, Quat, f32)) {
-        if layer.weight > 0. {
-            for &(joint, slot, sign) in &self.0 {
-                apply(joint, layer.pose.joint_delta(slot, sign), layer.weight);
-            }
+    // Passes each bound joint a map from its sampled rotation to the posed one.
+    // Missing bones were never bound.
+    pub(super) fn blend_hands(
+        &self,
+        layer: &Layer,
+        mut apply: impl FnMut(Entity, &dyn Fn(Quat) -> Quat),
+    ) {
+        for &Link { joint, slot, side } in &self.0 {
+            let track = &layer.tracks[side];
+            let target = joint.rotated(track.pose.joint_delta(slot, [1., -1.][side]));
+            apply(joint.entity, &|sampled| {
+                let weight = if slot == 0 {
+                    track.weight
+                } else {
+                    digit_weight(track.weight, sampled, joint.rest.rotation)
+                };
+                blend(sampled, target, weight)
+            });
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::STEP_S;
     use super::*;
+
+    const PRESETS: [Preset; 4] = [
+        Preset::Relaxed,
+        Preset::Grip,
+        Preset::OpenWave,
+        Preset::Fist,
+    ];
+    const LEFT: usize = 0;
+    const RIGHT: usize = 1;
+
+    impl Pose {
+        fn mix(self, end: Self, t: f32) -> Self {
+            let mut out = self;
+            out.wrist = self.wrist.lerp(end.wrist, t);
+            for (angle, end) in out
+                .digits
+                .as_flattened_mut()
+                .iter_mut()
+                .zip(end.digits.as_flattened())
+            {
+                *angle = angle.lerp(*end, t);
+            }
+            out
+        }
+
+        fn gap(&self, other: &Self) -> f32 {
+            self.digits
+                .as_flattened()
+                .iter()
+                .zip(other.digits.as_flattened())
+                .map(|(a, b)| (a - b).abs())
+                .fold((self.wrist - other.wrist).abs(), f32::max)
+        }
+
+        fn takes(steps: usize) -> impl Iterator<Item = Self> {
+            [
+                (PICKUP_GRIP, Preset::Relaxed),
+                (CARRY_HOLD, Preset::Relaxed),
+                (GIFT_OFFER, Preset::OpenWave),
+            ]
+            .into_iter()
+            .flat_map(move |(keys, open)| {
+                (0..=steps).map(move |i| Self::sample(keys, i as f32 / steps as f32, open))
+            })
+        }
+    }
+
+    fn joint(entity: Entity) -> Option<Joint> {
+        Some(Joint {
+            entity,
+            model: default(),
+            rest: default(),
+        })
+    }
 
     // The common wrist transform cancels. Use millimeters so
     // ray/triangle determinants remain well above the absolute epsilon.
@@ -257,9 +483,17 @@ mod tests {
     }
 
     #[test]
-    fn bundled_pinches_clear_both_sides_of_each_glove() {
+    fn thumbs_clear_every_finger_of_each_bundled_glove() {
         use bevy::gltf::gltf;
         use std::path::Path;
+
+        // Every preset, every straight blend between two and each timed take.
+        let mut poses: Vec<_> = Pose::takes(12).collect();
+        for (i, from) in PRESETS.into_iter().enumerate() {
+            for to in &PRESETS[i + 1..] {
+                poses.extend((0..=8).map(|t| from.pose().mix(to.pose(), t as f32 / 8.)));
+            }
+        }
 
         for rig in ["traveler.vrm", "traveler-layered.vrm"] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -297,8 +531,6 @@ mod tests {
                         skin.joints().position(|n| n.name() == Some(&name)).unwrap()
                     })
                 };
-                let index = chain(["IndexProximal", "IndexIntermediate", "IndexDistal"]);
-                let thumb = chain(["ThumbMetacarpal", "ThumbProximal", "ThumbDistal"]);
                 let triangles = |links: [usize; 3]| {
                     let mut out = Vec::new();
                     for tri in indices.as_chunks::<3>().0 {
@@ -312,23 +544,30 @@ mod tests {
                     assert_eq!(out.len(), 96 * 3);
                     out
                 };
-                let index_tri = triangles(index);
-                let thumb_tri = triangles(thumb);
-                let pinch = Pose::sample(PICKUP_GRIP, 0.5);
-                for step in 0..=10 {
-                    let closure = step as f32 / 10.;
-                    let pose = Pose {
-                        curl: pinch.curl.map(|x| x * closure),
-                        ..pinch
-                    };
+                let digits = [
+                    ["IndexProximal", "IndexIntermediate", "IndexDistal"],
+                    ["MiddleProximal", "MiddleIntermediate", "MiddleDistal"],
+                    ["RingProximal", "RingIntermediate", "RingDistal"],
+                    ["LittleProximal", "LittleIntermediate", "LittleDistal"],
+                    ["ThumbMetacarpal", "ThumbProximal", "ThumbDistal"],
+                ]
+                .map(|roles| {
+                    let links = chain(roles);
+                    (triangles(links), links.map(|j| binds[j]))
+                });
+                for (at, &pose) in poses.iter().enumerate() {
                     for limbs in [0., 0.5, 1.] {
-                        let a = deform(&index_tri, index.map(|j| binds[j]), pose, 1, sign, limbs);
-                        let b = deform(&thumb_tri, thumb.map(|j| binds[j]), pose, 13, sign, limbs);
-                        assert_eq!(
-                            (edge_hits(&a, &b), edge_hits(&b, &a)),
-                            (0, 0),
-                            "{rig} {side}, closure {closure}, limbs {limbs}"
-                        );
+                        let [fingers @ .., thumb] = std::array::from_fn::<_, DIGITS, _>(|d| {
+                            let (tris, binds) = &digits[d];
+                            deform(tris, *binds, pose, 1 + d * 3, sign, limbs)
+                        });
+                        for (d, finger) in fingers.iter().enumerate() {
+                            assert_eq!(
+                                (edge_hits(finger, &thumb), edge_hits(&thumb, finger)),
+                                (0, 0),
+                                "{rig} {side}, digit {d}, pose {at}, limbs {limbs}: {pose:?}"
+                            );
+                        }
                     }
                 }
             }
@@ -336,84 +575,336 @@ mod tests {
     }
 
     #[test]
-    fn clip_landmarks_and_mirrored_joint_limits() {
+    fn presets_and_takes_stay_inside_mirrored_joint_limits() {
         for keys in [PICKUP_GRIP, CARRY_HOLD, GIFT_OFFER] {
             assert!(keys.len() >= 2);
             assert_eq!(keys[0].0, 0);
             assert!(keys.windows(2).all(|w| w[0].0 < w[1].0));
-            for key in keys {
-                assert!(key.1.abs() <= 20 && key.2.iter().all(|&v| v <= 100));
+            assert!(keys.iter().all(|k| k.2.iter().all(|&v| v <= 100)));
+        }
+        let inside = |v: f32, [low, high]: [f32; 2]| v.is_finite() && v >= low && v <= high;
+        for pose in PRESETS
+            .map(Preset::pose)
+            .into_iter()
+            .chain(Pose::takes(300))
+        {
+            // Authored angles never lean on the runtime clamp.
+            assert!(inside(pose.wrist, WRIST_LIMIT));
+            for (d, digit) in pose.digits.iter().enumerate() {
+                let limits = if d == THUMB {
+                    THUMB_LIMITS
+                } else {
+                    FINGER_LIMITS
+                };
+                assert!(digit.iter().zip(limits).all(|(&v, limit)| inside(v, limit)));
             }
-            for frame in 0..=300 {
-                let pose = Pose::sample(keys, frame as f32 / 300.);
-                for slot in 0..16 {
-                    let l = pose.joint_delta(slot, 1.);
-                    let r = pose.joint_delta(slot, -1.);
-                    assert!(l.is_normalized() && r.is_normalized());
-                    assert!(l.angle_between(Quat::IDENTITY) < 1.);
-                    assert!(r.abs_diff_eq(Quat::from_xyzw(l.x, -l.y, -l.z, l.w), 1e-6));
-                }
+            for slot in 0..16 {
+                let l = pose.joint_delta(slot, 1.);
+                let r = pose.joint_delta(slot, -1.);
+                assert!(l.is_normalized() && r.is_normalized());
+                assert!(r.abs_diff_eq(Quat::from_xyzw(l.x, -l.y, -l.z, l.w), 1e-6));
+            }
+            // Measure the bones themselves. Left fingers point along +X and
+            // close toward -Y, so a positive angle is flexion on both hands.
+            for slot in 1..=12 {
+                let link = pose.joint_delta(slot, 1.) * Vec3::X;
+                let flex = (-link.y)
+                    .atan2(link.xz().length() * link.x.signum())
+                    .to_degrees();
+                let [low, high] = [[-15., 90.], [0., 110.], [0., 80.]][(slot - 1) % 3];
+                assert!(flex > low - 0.01 && flex < high + 0.01, "{slot}: {flex}");
             }
         }
-        let pinch = Pose::sample(PICKUP_GRIP, 0.5);
-        assert!(pinch.curl[0] > 0.8 && pinch.curl[4] > 0.8 && pinch.curl[1] < 0.2);
-        let check = Pose::sample(CARRY_HOLD, 142. / 263.);
-        assert!(check.curl[4] < 0.5 && check.curl[2] > 0.8);
-        assert!(Pose::sample(GIFT_OFFER, 0.8).curl[4] < 0.1);
+        // Corrupt angles still give a bounded rotation.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e9] {
+            let pose = Pose {
+                wrist: bad,
+                digits: [[bad; 4]; DIGITS],
+            };
+            for slot in 0..16 {
+                let delta = pose.joint_delta(slot, 1.);
+                assert!(delta.is_normalized() && delta.angle_between(Quat::IDENTITY) < 2.);
+            }
+        }
     }
 
     #[test]
-    fn fingerless_mask_blends_wrist_only_and_releases() {
-        let mut world = World::new();
-        let wrist = world.spawn_empty().id();
-        let elbow = world.spawn_empty().id();
-        let root = world
-            .spawn((LeftHandBoneEntity(wrist), LeftLowerArmBoneEntity(elbow)))
-            .id();
-        let hands = Hands::bind(&world.entity(root), |entity| {
-            Some(Joint {
-                entity,
-                model: default(),
-                rest: default(),
-            })
-        });
-        let mut layer = Layer::default();
-        layer.advance_grip(
-            Some(Task::Craft(elnath_core::ItemKind::Pot)),
-            0.25,
-            0.,
-            false,
+    fn presets_read_as_four_different_hands() {
+        let curl = |p: Preset, d: usize| p.pose().digits[d][..3].iter().sum::<f32>();
+        for d in 0..THUMB {
+            assert!(curl(Preset::OpenWave, d) < 10.);
+            assert!((30.0..80.).contains(&curl(Preset::Relaxed, d)));
+            assert!((140.0..200.).contains(&curl(Preset::Grip, d)));
+            assert!(curl(Preset::Fist, d) > 230.);
+        }
+        let fan = |p: Preset| p.pose().digits[0][3] - p.pose().digits[3][3];
+        assert!(fan(Preset::OpenWave) > 25. && fan(Preset::Relaxed) < 10.);
+        let check = Pose::sample(CARRY_HOLD, 142. / 263., Preset::Relaxed);
+        assert!(check.digits[THUMB][0] < 25. && check.digits[2][0] > 60.);
+        assert_eq!(
+            Pose::sample(GIFT_OFFER, 1., Preset::OpenWave).digits,
+            Preset::OpenWave.pose().digits
         );
-        let mut seen = Vec::new();
-        hands.blend_hands(&layer, |j, delta, weight| {
-            assert!(weight > 0. && weight < 1.);
-            assert!(delta.angle_between(Quat::IDENTITY) > 0.05);
-            seen.push(j.entity);
-        });
-        assert_eq!(seen, [wrist]);
-        for _ in 0..12 {
-            layer.advance_grip(None, 0., 0., false);
-        }
-        hands.blend_hands(&layer, |_, _, _| {
-            panic!("idle must leave the VRMA untouched")
-        });
     }
 
     #[test]
-    fn social_cues_interrupt_carry_and_greetings_keep_the_palm_open() {
-        for offer in [true, false] {
+    fn each_action_picks_its_preset_per_hand() {
+        use Preset::*;
+        let craft = Some(Task::Craft(elnath_core::ItemKind::Pot));
+        let idle = Action::default();
+        let gather = Action {
+            work: Some(Task::Gather),
+            ..idle
+        };
+        let greet = Action {
+            social_s: SOCIAL_S,
+            ..idle
+        };
+        let air = Action {
+            flying: true,
+            ..idle
+        };
+        let sprint = Action { run: 1., ..idle };
+        for (name, action, carry, expected) in [
+            ("idle", idle, false, [Relaxed; 2]),
+            ("walk", Action { run: 0.2, ..idle }, false, [Relaxed; 2]),
+            ("sprint", sprint, false, [Fist; 2]),
+            ("airborne", air, false, [Fist; 2]),
+            ("gather", gather, false, [Relaxed, Grip]),
+            (
+                "craft",
+                Action {
+                    work: craft,
+                    ..idle
+                },
+                false,
+                [Grip; 2],
+            ),
+            ("carry", idle, true, [Grip; 2]),
+            ("sprinting carry", sprint, true, [Grip; 2]),
+            ("greet", greet, false, [Relaxed, OpenWave]),
+            ("greet while carrying", greet, true, [Grip, OpenWave]),
+            (
+                "gift",
+                Action {
+                    offer: true,
+                    ..greet
+                },
+                true,
+                [OpenWave; 2],
+            ),
+            (
+                "dodge",
+                Action {
+                    dodging: true,
+                    ..gather
+                },
+                true,
+                [Fist; 2],
+            ),
+        ] {
             let mut layer = Layer::default();
-            layer.carry();
-            for _ in 0..30 {
-                layer.advance_grip(None, 0., 0., false);
+            if carry {
+                layer.carry();
             }
-            assert!(layer.pose.curl[2] > 0.8);
-            for tick in 1..=14 {
-                layer.advance_grip(None, 0., SOCIAL_S - tick as f32 * STEP_S, offer);
-            }
-            assert_eq!(layer.carry_s, 0.);
-            assert!(layer.pose.wrist < -0.05);
-            assert_eq!(layer.pose.curl[0] > 0.5, offer);
+            layer.advance(&action, STEP_S);
+            assert_eq!(layer.presets(&action), expected, "{name}");
         }
+        // Speed noise between the two thresholds never reopens the fists.
+        let mut layer = Layer::default();
+        for (run, fists) in [(0.5, false), (0.7, true), (0.5, true), (0.3, false)] {
+            layer.advance(&Action { run, ..idle }, STEP_S);
+            assert_eq!(layer.sprint, fists, "{run}");
+        }
+    }
+
+    #[test]
+    fn crossfades_converge_alike_at_any_frame_rate() {
+        let dodge = Action {
+            dodging: true,
+            ..default()
+        };
+        let fist = Preset::Fist.pose();
+        let after = |hz: u32| {
+            let mut layer = Layer::default();
+            let mut last = layer.tracks[LEFT].pose.gap(&fist);
+            for _ in 0..hz / 10 {
+                layer.advance(&dodge, 1. / hz as f32);
+                let gap = layer.tracks[LEFT].pose.gap(&fist);
+                assert!(gap < last && gap > 0., "{hz} Hz must ease without a snap");
+                last = gap;
+            }
+            layer
+        };
+        let slow = after(30);
+        for hz in [60, 120, 240] {
+            let fast = after(hz);
+            for side in [LEFT, RIGHT] {
+                let (a, b) = (&slow.tracks[side], &fast.tracks[side]);
+                assert!(a.pose.gap(&b.pose) < 0.01 && (a.weight - b.weight).abs() < 1e-4);
+            }
+        }
+        let mut layer = slow;
+        for _ in 0..60 {
+            layer.advance(&dodge, STEP_S);
+        }
+        assert!(layer.tracks.iter().all(|t| t.pose.gap(&fist) < 0.01));
+        // A stalled or very long frame lands on the target, never past it.
+        layer.advance(&default(), 0.);
+        assert!(layer.tracks[LEFT].pose.gap(&fist) < 0.01);
+        layer.advance(&default(), 10.);
+        assert!(layer.tracks[LEFT].pose.gap(&Preset::Relaxed.pose()) < 0.01);
+        assert_eq!(layer.tracks[LEFT].weight, 0.);
+    }
+
+    #[test]
+    fn one_hand_grips_while_the_other_rests_or_waves() {
+        let relaxed = Preset::Relaxed.pose();
+        let mut layer = Layer::default();
+        for tick in 0..30 {
+            let gather = Action {
+                work: Some(Task::Gather),
+                work_s: tick as f32 * STEP_S,
+                ..default()
+            };
+            layer.advance(&gather, STEP_S);
+        }
+        let [left, right] = &layer.tracks;
+        assert!(left.pose.gap(&relaxed) < 1e-3 && left.weight == 0.);
+        assert!(right.pose.digits[1][1] > 60. && right.weight > 0.99);
+
+        layer.carry();
+        for _ in 0..12 {
+            layer.advance(&default(), STEP_S);
+        }
+        for tick in 1..=18 {
+            let greet = Action {
+                social_s: SOCIAL_S - tick as f32 * STEP_S,
+                ..default()
+            };
+            layer.advance(&greet, STEP_S);
+        }
+        let [left, right] = &layer.tracks;
+        assert!(left.pose.digits[1][1] > 60., "the carried item stays held");
+        assert!(right.pose.gap(&Preset::OpenWave.pose()) < 1.);
+        assert!(layer.carry_s > 0.);
+    }
+
+    #[test]
+    fn missing_bones_are_skipped_and_full_chains_all_move() {
+        let mut fist = Layer::default();
+        let dodge = Action {
+            dodging: true,
+            ..default()
+        };
+        fist.advance(&dodge, 1.);
+        let posed = |world: &World, root: Entity| {
+            let mut seen = Vec::new();
+            Hands::bind(&world.entity(root), joint).blend_hands(&fist, |id, pose| {
+                let bone = pose(Quat::IDENTITY);
+                assert!(bone.is_normalized());
+                seen.push((id, bone));
+            });
+            seen
+        };
+        let mut world = World::new();
+        let bare = world.spawn_empty().id();
+        assert!(posed(&world, bare).is_empty());
+
+        // A mitten and a hand that lacks its middle link and its wrist.
+        let [wrist, tip] = [(); 2].map(|_| world.spawn_empty().id());
+        let partial = world
+            .spawn((LeftHandBoneEntity(wrist), RightIndexDistalBoneEntity(tip)))
+            .id();
+        let seen = posed(&world, partial);
+        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [wrist, tip]);
+        // The lone tip bends by its own angle, not by the missing link's.
+        let bend = seen[1].1.angle_between(Quat::IDENTITY).to_degrees();
+        assert!((bend - 60.).abs() < 0.1, "{bend}");
+
+        // A role naming an entity that is not a bone binds nothing.
+        assert!(Hands::bind(&world.entity(partial), |_| None).0.is_empty());
+
+        let full = world.spawn_empty().id();
+        let mut expected = Vec::new();
+        macro_rules! bones {
+            ($($role:ident),+ $(,)?) => {$(
+                let id = world.spawn_empty().id();
+                world.entity_mut(full).insert($role(id));
+                expected.push(id);
+            )+};
+        }
+        bones!(
+            LeftHandBoneEntity,
+            LeftIndexProximalBoneEntity,
+            LeftIndexIntermediateBoneEntity,
+            LeftIndexDistalBoneEntity,
+            LeftMiddleProximalBoneEntity,
+            LeftMiddleIntermediateBoneEntity,
+            LeftMiddleDistalBoneEntity,
+            LeftRingProximalBoneEntity,
+            LeftRingIntermediateBoneEntity,
+            LeftRingDistalBoneEntity,
+            LeftLittleProximalBoneEntity,
+            LeftLittleIntermediateBoneEntity,
+            LeftLittleDistalBoneEntity,
+            LeftThumbMetacarpalBoneEntity,
+            LeftThumbProximalBoneEntity,
+            LeftThumbDistalBoneEntity,
+            RightHandBoneEntity,
+            RightIndexProximalBoneEntity,
+            RightIndexIntermediateBoneEntity,
+            RightIndexDistalBoneEntity,
+            RightMiddleProximalBoneEntity,
+            RightMiddleIntermediateBoneEntity,
+            RightMiddleDistalBoneEntity,
+            RightRingProximalBoneEntity,
+            RightRingIntermediateBoneEntity,
+            RightRingDistalBoneEntity,
+            RightLittleProximalBoneEntity,
+            RightLittleIntermediateBoneEntity,
+            RightLittleDistalBoneEntity,
+            RightThumbMetacarpalBoneEntity,
+            RightThumbProximalBoneEntity,
+            RightThumbDistalBoneEntity,
+        );
+        let seen = posed(&world, full);
+        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), expected);
+        assert!(
+            seen.iter()
+                .all(|s| s.1.angle_between(Quat::IDENTITY) > 0.05)
+        );
+    }
+
+    #[test]
+    fn idle_fills_only_the_fingers_a_clip_leaves_alone() {
+        let mut world = World::new();
+        let [wrist, finger] = [(); 2].map(|_| world.spawn_empty().id());
+        let root = world
+            .spawn((
+                LeftHandBoneEntity(wrist),
+                LeftIndexProximalBoneEntity(finger),
+            ))
+            .id();
+        let hands = Hands::bind(&world.entity(root), joint);
+        let authored = Quat::from_rotation_z(-0.4);
+        let sample = |layer: &Layer, clip: Quat| {
+            let mut out = Vec::new();
+            hands.blend_hands(layer, |_, pose| out.push(pose(clip)));
+            out
+        };
+        let idle = Layer::default();
+        assert_eq!(sample(&idle, authored), [authored; 2]);
+        let rest = sample(&idle, Quat::IDENTITY);
+        assert_eq!(rest[0], Quat::IDENTITY);
+        assert!((rest[1].angle_between(Quat::IDENTITY).to_degrees() - 12.).abs() < 0.5);
+        // The handover is gradual as a clip starts to move the finger.
+        let weights = [0., 0.05, 0.1, 0.15]
+            .map(|a| digit_weight(0., Quat::from_rotation_z(a), Quat::IDENTITY));
+        assert!(weights.windows(2).all(|w| w[0] > w[1]) && weights[3] < 1e-3);
+        // An action overrides authored fingers, and a corrupt clip is left alone.
+        assert_eq!(digit_weight(1., authored, Quat::IDENTITY), 1.);
+        let corrupt = Quat::from_xyzw(0., 0., 0., 0.);
+        assert_eq!(sample(&idle, corrupt), [corrupt; 2]);
     }
 }

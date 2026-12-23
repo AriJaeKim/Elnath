@@ -1201,7 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn pickup_and_carry_restore_the_clip_and_leave_replay_unchanged() {
+    fn hand_presets_restore_the_clip_and_leave_replay_unchanged() {
         use bevy_vrm1::prelude::*;
         let mut plain = client();
         let mut posed = client();
@@ -1240,7 +1240,9 @@ mod tests {
             RightMiddleProximalBoneEntity(middle),
         );
         let clip = Quat::from_rotation_x(0.11);
-        world.get_mut::<Transform>(left).unwrap().rotation = clip;
+        for wrist in [left, right] {
+            world.get_mut::<Transform>(wrist).unwrap().rotation = clip;
+        }
         world.spawn((
             ChildOf(player),
             Transform::default(),
@@ -1258,8 +1260,11 @@ mod tests {
             frame(app, 250);
             frame(app, 250);
         }
-        assert!(angle(&posed, index) > 0.5 && angle(&posed, middle) < 0.2);
-        assert!(angle(&posed, left) > 0.2 && angle(&posed, right) > 0.2);
+        // Gathering closes the reaching hand and leaves the other to the clip.
+        let bone = |app: &App, id| app.world().get::<Transform>(id).unwrap().rotation;
+        assert!(angle(&posed, index) > 0.8 && angle(&posed, middle) > 0.8);
+        assert!(bone(&posed, right).z > 0.05);
+        assert_eq!(bone(&posed, left), clip);
         assert_eq!(angle(&posed, untouched), 0.);
         for app in [&mut plain, &mut posed] {
             for _ in 0..2 {
@@ -1275,15 +1280,20 @@ mod tests {
             }
         }
         assert_eq!(sim(&posed).inventory(0).unwrap().items().len(), 1);
-        assert!(angle(&posed, middle) > 0.5);
+        // The carry then takes both hands.
+        assert!(angle(&posed, middle) > 0.8 && bone(&posed, left).z < -0.05);
         for app in [&mut plain, &mut posed] {
             for _ in 0..5 {
                 frame(app, 250);
             }
         }
-        assert_eq!(posed.world().get::<Transform>(left).unwrap().rotation, clip);
-        assert_eq!(angle(&posed, index), 0.);
-        // A greeting eases from the authored wrist into an open palm.
+        // Idle returns both wrists exactly. Unkeyed fingers keep a soft curl.
+        for wrist in [left, right] {
+            assert_eq!(bone(&posed, wrist), clip);
+        }
+        let relaxed = angle(&posed, middle);
+        assert!(relaxed > 0.2 && relaxed < 0.35);
+        // A greeting eases only the right hand from the clip to an open palm.
         posed.world_mut().write_message(crate::expression::Reply {
             slot: 0,
             line: String::new(),
@@ -1292,9 +1302,23 @@ mod tests {
         for app in [&mut plain, &mut posed] {
             frame(app, 34);
         }
-        let blended = posed.world().get::<Transform>(left).unwrap().rotation;
-        assert!(blended.x > 0. && blended.x < clip.x && blended.z > 0.);
-        assert!(angle(&posed, index) < 0.05);
+        let blended = bone(&posed, right);
+        assert!(blended.x > 0. && blended.x < clip.x && blended.z < 0.);
+        assert_eq!(bone(&posed, left), clip);
+        for app in [&mut plain, &mut posed] {
+            frame(app, 200);
+        }
+        assert!(angle(&posed, middle) < 0.15);
+        // A dodge under way in the simulation closes the fist.
+        for app in [&mut plain, &mut posed] {
+            app.world_mut()
+                .resource_mut::<RegionJournal>()
+                .submit(RegionIntent::Dodge([1, 0]))
+                .unwrap();
+            frame(app, 200);
+        }
+        assert!(sim(&posed).dodge(0).is_some());
+        assert!(angle(&posed, middle) > 1.3);
         assert_eq!(sim(&plain).digest().unwrap(), sim(&posed).digest().unwrap());
         assert_replay(&posed);
     }
