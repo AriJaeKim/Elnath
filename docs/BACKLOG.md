@@ -167,6 +167,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 ### M3 — Procedural World, Persistent NPCs & Economy
 - [ ] **Seeded World Generation & Open-World LOD**
   - [x] Offline nav bake **Live & Wired** through `elnath_worldgen --nav SEED [X Z]`. The CPU tests check doors, workbenches, border access and matching seams across ten seeds and three regions per seed.
+  - [x] Actor clearance from 1 to 1,999 mm and millimetre routes with an expansion budget. Library and tests only. See the [navigation notes](SYSTEMS.md#content-and-resident-planning-gate).
+  - [ ] Route residents with `NavBake::find_path_mm`. Choose endpoint samples and check the legs to them, retry or fall back on `None`, and version the replay change. Water and slope clearance for wide actors, diagonal steps, path smoothing and cross-region routes are also open.
   - Seeded heightfields and settlement grading feed the bake. Remaining work includes authored constraints, runtime path-following, typed JSON Content IR, distant-terrain LOD and octahedral impostors for distant forests/foliage.
 - [ ] **Persistent NPCs & Local Model Integration**
   - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).

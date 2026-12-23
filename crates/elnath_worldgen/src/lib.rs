@@ -4,7 +4,9 @@ mod residents;
 mod settlement;
 mod terrain;
 
-pub use nav::{LotReachability, NAV_SCHEMA, NavBake, NavCell, ReachabilityReport};
+pub use nav::{
+    LotReachability, MAX_CLEARANCE_MM, NAV_SCHEMA, NavBake, NavCell, ReachabilityReport,
+};
 
 use elnath_core::{
     Biome, PositionMm, REGION_GENERATOR, REGION_SCHEMA, Region, RegionId, ScatterZone, WorldBundle,
