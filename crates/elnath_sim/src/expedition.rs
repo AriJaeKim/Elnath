@@ -1,7 +1,8 @@
 //! The zone's one flooded-road fixture. Replay the same bounded commands as
 //! the terminal to recover claims, potter memory and actor-scoped replies.
 use crate::{
-    Actor, Command, Game, Inspection, Intent, Outcome, Place, Repair, digest, journal::MAX_COMMANDS,
+    Actor, Command, Effect, Game, Inspection, Intent, Outcome, Place, Receipt, Repair, digest,
+    journal::MAX_COMMANDS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +68,8 @@ pub(crate) struct Expedition {
     turns: [u64; 2],
     game: Game,
     log: Log,
+    /// Derived from the command log, so the save does not store it.
+    repair: Option<(Command, Receipt)>,
 }
 
 impl Expedition {
@@ -80,6 +83,7 @@ impl Expedition {
                 commands: Vec::new(),
                 digest,
             },
+            repair: None,
         })
     }
 
@@ -104,6 +108,12 @@ impl Expedition {
             inspection: p.inspection,
             last_id: self.game.last_id(actor),
         }
+    }
+
+    /// The command that opened the road, with its receipt. Later deliveries
+    /// only repeat the receipt and are not repairs.
+    pub fn repair(&self) -> Option<(Command, Receipt)> {
+        self.repair
     }
 
     pub fn revision(&self) -> usize {
@@ -157,6 +167,9 @@ impl Expedition {
 
     fn record(&mut self, command: Command) -> Outcome {
         let reply = self.game.submit(command);
+        if let (None, Ok(Effect::Repaired(receipt))) = (self.repair, reply) {
+            self.repair = Some((command, receipt));
+        }
         self.turns[command.actor as usize] += 1;
         self.log.digest = self
             .game
@@ -190,7 +203,7 @@ impl Expedition {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Actor::*, Effect, Intent::*};
+    use crate::{Actor::*, Intent::*};
 
     #[test]
     fn replay_keeps_one_witnessed_delivery_and_one_favour_per_contributor() {
@@ -222,6 +235,12 @@ mod tests {
         let Repair::Open(receipt) = road.board().repair else {
             panic!("closed")
         };
+        let opening = Command {
+            actor: B,
+            id: 11,
+            action: Deliver,
+        };
+        assert_eq!(road.repair(), Some((opening, receipt)));
         let mut restored = Expedition::new().unwrap();
         restored.restore(road.snapshot().unwrap(), 2).unwrap();
         for id in [11, 12] {
@@ -233,6 +252,12 @@ mod tests {
                 }),
                 Ok(Effect::Repaired(receipt))
             );
+        }
+        // The repeat got its own turn, but the repair keeps its first command,
+        // also when that log is replayed.
+        assert_eq!(restored.revision(), 13);
+        for road in [&restored, &restart(&restored)] {
+            assert_eq!(road.repair(), Some((opening, receipt)));
         }
         let valley = restored.game.valley();
         assert_eq!(valley.potter().memories.len(), 1);

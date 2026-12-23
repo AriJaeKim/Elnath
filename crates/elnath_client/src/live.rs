@@ -41,6 +41,7 @@ impl Plugin for RegionPlugin {
                     .before(crate::secondary::solo),
             )
             .add_systems(FixedUpdate, (advance, crate::stream).chain())
+            .add_systems(FixedUpdate, crate::sound::dodges.after(advance))
             .add_systems(Update, interpolate.before(follow));
         }
     }
@@ -1505,6 +1506,50 @@ mod tests {
         assert!(speeds[0] < speeds[1] && speeds[1] < speeds[2], "{speeds:?}");
         assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
         assert_replay(&app);
+    }
+
+    #[test]
+    fn each_dodge_is_heard_once_and_leaves_replay_unchanged() {
+        use crate::sound::Cue;
+        use elnath_sim::{DODGE_RECOVERY_TICKS, DODGE_TICKS};
+        let mut app = client();
+        // Observe one idle tick, or the first dodge looks like a resumed one.
+        frame(&mut app, 17);
+        let mut dodges = 0;
+        // No key sends a dodge yet, so submit the intent an input would.
+        for expected in 1..=2 {
+            app.world_mut()
+                .resource_mut::<RegionJournal>()
+                .submit(RegionIntent::Dodge([1000, 0]))
+                .unwrap();
+            for _ in 0..=DODGE_TICKS + DODGE_RECOVERY_TICKS {
+                frame(&mut app, 17);
+                dodges += app
+                    .world_mut()
+                    .resource_mut::<Messages<Cue>>()
+                    .drain()
+                    .filter(|cue| *cue == Cue::Dodge)
+                    .count();
+            }
+            assert!(sim(&app).dodge(0).is_none());
+            assert_eq!(dodges, expected);
+        }
+        // The same intents without the client or its sound reach the same digest.
+        assert_replay(&app);
+
+        // A world resumed during a dodge does not repeat its cue.
+        let mut atlas = Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        atlas.step(&[RegionIntent::Dodge([1000, 0])]).unwrap();
+        let mut resumed = scene();
+        resumed
+            .insert_resource(RegionJournal::new(atlas))
+            .add_plugins(RegionPlugin);
+        for _ in 0..5 {
+            frame(&mut resumed, 17);
+            let mut cues = resumed.world_mut().resource_mut::<Messages<Cue>>();
+            assert!(cues.drain().all(|cue| cue != Cue::Dodge));
+        }
+        assert!(sim(&resumed).dodge(0).is_some());
     }
 
     #[test]

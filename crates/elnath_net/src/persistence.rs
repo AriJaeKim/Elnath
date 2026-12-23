@@ -2,6 +2,7 @@
 pub mod commit_worker;
 mod migrate;
 pub mod pg_store;
+pub(crate) mod repair_commits;
 pub mod tx_store;
 
 use bevy_app::{App, AppExit, Last};
@@ -140,6 +141,10 @@ pub(crate) fn checkpoint_turn(world: &mut World, atlas: &Atlas) -> io::Result<()
     result
 }
 
+/// The atlas save. Exit work that can wait for a while runs after it.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Checkpoint;
+
 /// Checkpoint after fixed ticks and on exit, including the server's Ctrl+C.
 /// File I/O never supplies a simulation input.
 pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
@@ -150,7 +155,7 @@ pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
     let mut last = None;
     app.add_systems(
         Last,
-        move |authority: Res<T>, saves: Res<Saves>, mut exits: ResMut<Messages<AppExit>>| {
+        (move |authority: Res<T>, saves: Res<Saves>, mut exits: ResMut<Messages<AppExit>>| {
             if saves.turn_lost {
                 return;
             }
@@ -175,7 +180,8 @@ pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
                 exits.write(AppExit::error());
             }
             last = Some(atlas.tick());
-        },
+        })
+        .in_set(Checkpoint),
     );
 }
 

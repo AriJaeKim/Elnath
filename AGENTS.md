@@ -31,6 +31,7 @@ Check the relevant rows in the [OSS reference sheet](OSS_LANDSCAPE.md#first-slic
 
 - Keep one simulation authority. Both front ends submit semantic intents through the journal. Keep rendering, device input and presentation time out of replay.
 - Preserve terminal and desktop save compatibility. Verify both directions for changes that affect commands, content, receipts or replay.
+- **Continuous index freshness (Mandatory):** Always keep [docs/ARCHITECTURE_MAP.md](docs/ARCHITECTURE_MAP.md) and [docs/FEATURE_CATALOG.md](docs/FEATURE_CATALOG.md) (plus [docs/SYSTEMS.md](docs/SYSTEMS.md) and [docs/BACKLOG.md](docs/BACKLOG.md)) continuously up to date on every change and every merge. Never land or hand off code without updating the feature catalog and regenerating/verifying the architecture map (`python -I -B tools/generate_architecture_map.py --check`).
 - Update the feature and systems lists with affected callers, evidence, limitations and reference decisions in the same change. Mark a feature **Live & Wired** only when a player can use it through the named caller and a check exercises the behavior.
 - Regenerate the architecture map with `python -I -B tools/generate_architecture_map.py`. Run `python -I -B tools/generate_architecture_map.py --check` before handoff. Review the flow diagram when changing ownership or call paths.
 - Run the [checks](README.md#saves-and-checks) relevant to the change. Report skipped checks and distinguish a hidden GPU run from a human playtest. Keep saves and captures outside version control.

@@ -1,8 +1,10 @@
 //! Read-only hitbox queries on the authoritative region scene. Upright actor
 //! capsules are tested in integer millimetres, so arc results never depend on
 //! float rounding. Sight lines use the same Rapier query world as movement.
-//! Nothing here mutates state, enters a checkpoint or changes a digest.
-use crate::PositionMm;
+//! Strikes add damage, dodge, guard and hitstop rules on the same swings.
+//! Nothing here mutates region state, enters its checkpoint or changes its
+//! digest. The practice dummy keeps its own.
+use crate::{Dodge, PositionMm, digest};
 use serde::{Deserialize, Serialize};
 
 /// Radius of every actor and resident capsule. Matches the movement capsule.
@@ -157,6 +159,296 @@ pub(crate) fn sort(hits: &mut [Hit]) {
     hits.sort_unstable_by_key(|hit| (hit.distance_mm, hit.target));
 }
 
+/// Damage, hitstop and flinch values are provisional except where
+/// MECHANICS_LOCK §4 proposes one.
+pub const LIGHT_HITSTOP_TICKS: u8 = 3;
+pub const HEAVY_HITSTOP_TICKS: u8 = 6;
+/// Ticks a target flinches once its hitstop ends.
+pub const LIGHT_FLINCH_TICKS: u8 = 9;
+pub const HEAVY_FLINCH_TICKS: u8 = 18;
+/// A guarded strike deals this fraction of its damage, rounded down.
+pub const GUARD_CHIP_DIVISOR: u16 = 4;
+/// A guarded strike has this fraction of its hitstop and flinch, rounded down.
+pub const GUARD_IMPACT_DIVISOR: u8 = 2;
+/// §4: a strike's recovery, on a hit or a miss.
+pub const STRIKE_RECOVERY_TICKS: u8 = 12;
+/// §4: 2.5 m within a frontal 90° sector.
+pub const STRIKE_REACH_MM: u32 = 2_500;
+/// Cosine of 45° in thousandths.
+pub const STRIKE_COS_PERMILLE: i16 = 707;
+const STRIKE_RISE_MM: u32 = 500;
+/// §4: the first two combo steps deal 10 and the last 15.
+const LIGHT_DAMAGE: u16 = 10;
+const HEAVY_DAMAGE: u16 = 15;
+/// §4: the training opponent's health.
+pub const DUMMY_HEALTH: u16 = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StrikeWeight {
+    Light,
+    Heavy,
+}
+
+impl StrikeWeight {
+    pub fn hitstop_ticks(self) -> u8 {
+        match self {
+            Self::Light => LIGHT_HITSTOP_TICKS,
+            Self::Heavy => HEAVY_HITSTOP_TICKS,
+        }
+    }
+    pub fn flinch_ticks(self) -> u8 {
+        match self {
+            Self::Light => LIGHT_FLINCH_TICKS,
+            Self::Heavy => HEAVY_FLINCH_TICKS,
+        }
+    }
+}
+
+/// One melee contact check. Landing once per activation is the caller's rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Strike {
+    pub swing: Swing,
+    pub weight: StrikeWeight,
+    pub damage: u16,
+}
+
+/// What a target is doing when a strike reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Defence {
+    Open,
+    /// Guarding the half circle in front of this X/Z facing, any nonzero length.
+    Guard([i16; 2]),
+    Dodge(Dodge),
+}
+
+/// A target's upright capsule and its defence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hurtbox {
+    pub centre: PositionMm,
+    pub defence: Defence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StrikeOutcome {
+    /// Outside the swing.
+    Missed,
+    /// Inside the swing, during a dodge's invulnerable ticks.
+    Evaded,
+    Blocked {
+        damage: u16,
+        hitstop_ticks: u8,
+    },
+    Hit {
+        damage: u16,
+        hitstop_ticks: u8,
+    },
+}
+
+impl StrikeOutcome {
+    pub fn damage(self) -> u16 {
+        match self {
+            Self::Missed | Self::Evaded => 0,
+            Self::Blocked { damage, .. } | Self::Hit { damage, .. } => damage,
+        }
+    }
+    /// Hitstop for the attacker and the target alike.
+    pub fn hitstop_ticks(self) -> u8 {
+        match self {
+            Self::Missed | Self::Evaded => 0,
+            Self::Blocked { hitstop_ticks, .. } | Self::Hit { hitstop_ticks, .. } => hitstop_ticks,
+        }
+    }
+}
+
+impl Strike {
+    /// The §4 training strike.
+    pub fn practice(weight: StrikeWeight, facing: [i16; 2]) -> Self {
+        Self {
+            swing: Swing {
+                facing,
+                reach_mm: STRIKE_REACH_MM,
+                cos_half_permille: STRIKE_COS_PERMILLE,
+                rise_mm: STRIKE_RISE_MM,
+            },
+            weight,
+            damage: match weight {
+                StrikeWeight::Light => LIGHT_DAMAGE,
+                StrikeWeight::Heavy => HEAVY_DAMAGE,
+            },
+        }
+    }
+
+    /// Resolve this strike from `origin` against one target. Checks geometry
+    /// only: a caller in a region also needs [`crate::Simulation::has_line_of_sight`].
+    pub fn resolve(
+        &self,
+        origin: PositionMm,
+        target: &Hurtbox,
+    ) -> Result<StrikeOutcome, &'static str> {
+        self.swing.validate()?;
+        if target.defence == Defence::Guard([0; 2]) {
+            return Err("Guard needs a facing");
+        }
+        if !self.swing.touches(origin, target.centre) {
+            return Ok(StrikeOutcome::Missed);
+        }
+        let hitstop_ticks = self.weight.hitstop_ticks();
+        Ok(match target.defence {
+            Defence::Dodge(dodge) if dodge.invulnerable_ticks() > 0 => StrikeOutcome::Evaded,
+            Defence::Guard(facing) if guards(facing, target.centre, origin) => {
+                StrikeOutcome::Blocked {
+                    damage: self.damage / GUARD_CHIP_DIVISOR,
+                    hitstop_ticks: hitstop_ticks / GUARD_IMPACT_DIVISOR,
+                }
+            }
+            _ => StrikeOutcome::Hit {
+                damage: self.damage,
+                hitstop_ticks,
+            },
+        })
+    }
+}
+
+/// Whether `from` is in the front half circle of a guard held at `centre`.
+fn guards(facing: [i16; 2], centre: PositionMm, from: PositionMm) -> bool {
+    let toward = [0, 2].map(|k| i128::from(from.0[k]) - i128::from(centre.0[k]));
+    let front = i128::from(HALF_CIRCLE_COS_PERMILLE);
+    within_angle(facing.map(i128::from), toward, front)
+}
+
+/// Motion that hitstop holds still before it plays: a target's flinch or an
+/// attacker's recovery. Counts simulation ticks. The world clock never stops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HitReaction {
+    hitstop: u8,
+    motion: u8,
+}
+
+impl HitReaction {
+    /// The attacker's recovery after a strike, held by the hitstop it caused.
+    pub fn recovery(outcome: StrikeOutcome) -> Self {
+        Self {
+            hitstop: outcome.hitstop_ticks(),
+            motion: STRIKE_RECOVERY_TICKS,
+        }
+    }
+    /// Frozen ticks left.
+    pub fn hitstop_ticks(&self) -> u8 {
+        self.hitstop
+    }
+    /// Ticks of motion left once the hitstop ends.
+    pub fn motion_ticks(&self) -> u8 {
+        self.motion
+    }
+
+    /// Simulate one tick. Returns whether the motion advanced.
+    pub fn advance(&mut self) -> bool {
+        if self.hitstop > 0 {
+            self.hitstop -= 1;
+            return false;
+        }
+        let moving = self.motion > 0;
+        self.motion = self.motion.saturating_sub(1);
+        moving
+    }
+
+    /// Overlapping strikes keep the longer count of each. They never add up.
+    fn keep_longer(&mut self, other: Self) {
+        self.hitstop = self.hitstop.max(other.hitstop);
+        self.motion = self.motion.max(other.motion);
+    }
+}
+
+/// A stationary target for tests and combat tuning. It belongs to no region,
+/// so region saves and replay digests never include it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PracticeDummy {
+    centre: PositionMm,
+    guard: Option<[i16; 2]>,
+    health: u16,
+    reaction: HitReaction,
+}
+
+impl PracticeDummy {
+    pub fn new(centre: PositionMm) -> Self {
+        Self {
+            centre,
+            guard: None,
+            health: DUMMY_HEALTH,
+            reaction: HitReaction::default(),
+        }
+    }
+
+    /// Hold a guard toward `facing`, or drop it.
+    pub fn set_guard(&mut self, facing: Option<[i16; 2]>) -> Result<(), &'static str> {
+        if facing == Some([0; 2]) {
+            return Err("Guard needs a facing");
+        }
+        self.guard = facing;
+        Ok(())
+    }
+
+    pub fn health(&self) -> u16 {
+        self.health
+    }
+    pub fn reaction(&self) -> HitReaction {
+        self.reaction
+    }
+    pub fn hurtbox(&self) -> Hurtbox {
+        Hurtbox {
+            centre: self.centre,
+            defence: self.guard.map_or(Defence::Open, Defence::Guard),
+        }
+    }
+
+    /// Resolve a strike and apply it. Health stops at zero. A refused strike
+    /// changes nothing.
+    pub fn take(
+        &mut self,
+        origin: PositionMm,
+        strike: &Strike,
+    ) -> Result<StrikeOutcome, &'static str> {
+        let outcome = strike.resolve(origin, &self.hurtbox())?;
+        let flinch = strike.weight.flinch_ticks();
+        self.health = self.health.saturating_sub(outcome.damage());
+        self.reaction.keep_longer(HitReaction {
+            hitstop: outcome.hitstop_ticks(),
+            motion: match outcome {
+                StrikeOutcome::Missed | StrikeOutcome::Evaded => 0,
+                StrikeOutcome::Blocked { .. } => flinch / GUARD_IMPACT_DIVISOR,
+                StrikeOutcome::Hit { .. } => flinch,
+            },
+        });
+        Ok(outcome)
+    }
+
+    /// Simulate one tick of hitstop or flinch.
+    pub fn step(&mut self) {
+        self.reaction.advance();
+    }
+
+    pub fn digest(&self) -> serde_json::Result<String> {
+        digest(self)
+    }
+    pub fn save(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(&(self.digest()?, self))
+    }
+    pub fn restore(bytes: &[u8]) -> Result<Self, &'static str> {
+        let (hash, dummy): (String, Self) =
+            serde_json::from_slice(bytes).map_err(|_| "Invalid practice dummy")?;
+        if dummy.digest().ok() != Some(hash) {
+            return Err("Practice dummy digest mismatch");
+        }
+        let reachable = dummy.guard != Some([0; 2])
+            && dummy.health <= DUMMY_HEALTH
+            && dummy.reaction.hitstop <= HEAVY_HITSTOP_TICKS
+            && dummy.reaction.motion <= HEAVY_FLINCH_TICKS;
+        reachable.then_some(dummy).ok_or("Invalid practice dummy")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,5 +584,80 @@ mod tests {
             [Target::Actor(9), Target::Actor(3), Target::Resident(0)]
         );
         assert_eq!(distance_mm(at(3, 4, 0), at(0, 0, 0)), 5);
+    }
+
+    #[test]
+    fn a_guard_covers_its_front_half_circle_only() {
+        let strike = Strike::practice(StrikeWeight::Heavy, [1, 0]);
+        let outcome = |guard| {
+            let target = Hurtbox {
+                centre: at(1_500, 0, 0),
+                defence: Defence::Guard(guard),
+            };
+            strike.resolve(ORIGIN, &target)
+        };
+        let blocked = Ok(StrikeOutcome::Blocked {
+            damage: 3,
+            hitstop_ticks: 3,
+        });
+        let hit = Ok(StrikeOutcome::Hit {
+            damage: 15,
+            hitstop_ticks: 6,
+        });
+        // The attacker stands toward -X. Exactly side-on still guards.
+        for guard in [[-1, 0], [i16::MIN, 0], [-1, 9], [0, 1], [0, -1]] {
+            assert_eq!(outcome(guard), blocked, "{guard:?}");
+        }
+        for guard in [[1, 0], [1, 900], [1, -900]] {
+            assert_eq!(outcome(guard), hit, "{guard:?}");
+        }
+        assert_eq!(outcome([0, 0]), Err("Guard needs a facing"));
+    }
+
+    #[test]
+    fn overlapping_hits_keep_the_longer_hitstop_and_health_stops_at_zero() {
+        let mut dummy = PracticeDummy::new(at(1_500, 0, 0));
+        let [light, heavy] = [StrikeWeight::Light, StrikeWeight::Heavy]
+            .map(|weight| Strike::practice(weight, [1, 0]));
+        dummy.take(ORIGIN, &heavy).unwrap();
+        dummy.step();
+        dummy.take(ORIGIN, &light).unwrap();
+        let reaction = dummy.reaction();
+        assert_eq!((reaction.hitstop_ticks(), reaction.motion_ticks()), (5, 18));
+        for _ in 0..4 {
+            dummy.take(ORIGIN, &heavy).unwrap();
+        }
+        assert_eq!(dummy.health(), 0);
+        // Invalid input is refused before anything changes.
+        let before = dummy.clone();
+        let aimless = Strike::practice(StrikeWeight::Light, [0, 0]);
+        assert_eq!(dummy.take(ORIGIN, &aimless), Err("Swing needs a facing"));
+        assert_eq!(dummy.set_guard(Some([0, 0])), Err("Guard needs a facing"));
+        assert_eq!(dummy, before);
+    }
+
+    #[test]
+    fn restore_rejects_dummies_no_strike_could_leave() {
+        let sound = PracticeDummy::new(ORIGIN);
+        let saved = sound.save().unwrap();
+        assert_eq!(PracticeDummy::restore(&saved), Ok(sound.clone()));
+        let edits: [fn(&mut PracticeDummy); 4] = [
+            |dummy| dummy.guard = Some([0, 0]),
+            |dummy| dummy.health = DUMMY_HEALTH + 1,
+            |dummy| dummy.reaction.hitstop = HEAVY_HITSTOP_TICKS + 1,
+            |dummy| dummy.reaction.motion = HEAVY_FLINCH_TICKS + 1,
+        ];
+        for edit in edits {
+            let mut broken = sound.clone();
+            edit(&mut broken);
+            let saved = broken.save().unwrap();
+            let refused = Err("Invalid practice dummy");
+            assert_eq!(PracticeDummy::restore(&saved), refused);
+        }
+        let mut other = sound.clone();
+        other.health -= 1;
+        let forged = serde_json::to_vec(&(sound.digest().unwrap(), other)).unwrap();
+        let refused = Err("Practice dummy digest mismatch");
+        assert_eq!(PracticeDummy::restore(&forged), refused);
     }
 }
