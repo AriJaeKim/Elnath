@@ -105,8 +105,9 @@ pub fn submit(client: &mut App, intent: RegionIntent, ticks: u16) -> Option<u32>
 /// reply was lost. The server ignores it if it already ran. Returns `None`
 /// before the server's first message, without a submission, or on another slot.
 ///
-/// Only for the same server process. A restarted server has forgotten the
-/// numbers, so it would run the submission again.
+/// This holds across a restart of a server that saves its zone. One that
+/// crashed goes back to its last checkpoint, and runs the submission again only
+/// if that checkpoint does not contain it.
 pub fn resend(client: &mut App) -> Option<u32> {
     let owner = client.world().resource::<Owner>();
     let ((slot, _), (sent_to, submit)) = (owner.seat?, owner.last?);

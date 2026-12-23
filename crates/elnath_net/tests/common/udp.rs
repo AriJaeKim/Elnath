@@ -30,9 +30,14 @@ pub struct Udp {
 impl Udp {
     pub fn start(atlas: Atlas, save: Option<std::path::PathBuf>) -> Self {
         let port = free_port();
+        let save = save.map(|path| {
+            let (loaded, save) = load_zone(&path, atlas.seed(), atlas.actors()).unwrap();
+            assert_eq!(loaded.digest().unwrap(), atlas.digest().unwrap());
+            save
+        });
         let mut server = server(atlas, KEY, SEATS, Some(addr(port)));
-        if let Some(path) = save {
-            enable_saves::<ZoneServer>(&mut server, path);
+        if let Some(save) = save {
+            enable_zone_saves(&mut server, save);
         }
         Self::from_app(server, port, KEY)
     }
