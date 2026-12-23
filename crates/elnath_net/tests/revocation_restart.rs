@@ -8,7 +8,7 @@ use common::{addr, manual, udp::free_port};
 use elnath_net::*;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -43,7 +43,7 @@ impl Files {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
+        Process::spawn(&mut self.command(args)).output(&mut [])
     }
 
     fn issue(&self, seat: u16, id: u64) -> SeatToken {
@@ -60,9 +60,65 @@ impl Drop for Files {
     }
 }
 
-/// A running server process, killed when dropped.
+/// Every child this file starts. Killed and reaped when dropped, so a failed
+/// or stuck test leaves no process behind.
+struct Process(Child);
+
+impl Process {
+    fn spawn(command: &mut Command) -> Self {
+        let command = command.stdin(Stdio::null());
+        let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        Self(command.spawn().unwrap())
+    }
+
+    /// Pump the clients until the child exits, or kill it at `limit`.
+    fn wait(&mut self, limit: Duration, clients: &mut [&mut App]) -> Option<ExitStatus> {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return Some(status);
+            }
+            if start.elapsed() >= limit {
+                self.0.kill().unwrap();
+                self.0.wait().unwrap();
+                return None;
+            }
+            pump(clients);
+        }
+    }
+
+    /// `Command::output` with a deadline. Threads drain the pipes so a full one
+    /// cannot block the child.
+    fn output(mut self, clients: &mut [&mut App]) -> Output {
+        fn drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                pipe.read_to_end(&mut bytes).unwrap();
+                bytes
+            })
+        }
+        let stdout = drain(self.0.stdout.take().unwrap());
+        let stderr = drain(self.0.stderr.take().unwrap());
+        let status = self.wait(DEADLINE, clients);
+        let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
+        Output {
+            status: status.expect("the child outlived its deadline"),
+            stdout,
+            stderr,
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A running server and what it has printed.
 struct Server {
-    child: Child,
+    process: Process,
     lines: Receiver<String>,
     log: String,
     port: u16,
@@ -72,18 +128,16 @@ impl Server {
     fn start(files: &Files, extra: &[&str]) -> Self {
         let port = free_port();
         let bind = addr(port).to_string();
-        let mut child = files
-            .command(&["--netcode-key-file", "netcode.key", "--bind", &bind])
-            .args(["--max-players", "4", "--save", "world.save"])
-            .args(["--revocations", "revoked.txt"])
-            .args(extra)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut process = Process::spawn(
+            files
+                .command(&["--netcode-key-file", "netcode.key", "--bind", &bind])
+                .args(["--max-players", "4", "--save", "world.save"])
+                .args(["--revocations", "revoked.txt"])
+                .args(extra),
+        );
         let (sender, lines) = channel();
-        let out: Box<dyn Read + Send> = Box::new(child.stdout.take().unwrap());
-        let err: Box<dyn Read + Send> = Box::new(child.stderr.take().unwrap());
+        let out: Box<dyn Read + Send> = Box::new(process.0.stdout.take().unwrap());
+        let err: Box<dyn Read + Send> = Box::new(process.0.stderr.take().unwrap());
         for pipe in [out, err] {
             let sender = sender.clone();
             std::thread::spawn(move || {
@@ -93,7 +147,7 @@ impl Server {
             });
         }
         let mut server = Self {
-            child,
+            process,
             lines,
             log: String::new(),
             port,
@@ -113,7 +167,7 @@ impl Server {
                     return line;
                 }
             }
-            assert_eq!(self.child.try_wait().unwrap(), None, "{}", self.log);
+            assert_eq!(self.process.0.try_wait().unwrap(), None, "{}", self.log);
             assert!(start.elapsed() < DEADLINE, "no `{text}` in:\n{}", self.log);
             pump(clients);
         }
@@ -164,13 +218,6 @@ impl Server {
     }
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 fn pump(clients: &mut [&mut App]) {
     for client in clients {
         client.update();
@@ -212,17 +259,8 @@ fn revoked_seats_stay_refused_after_a_restart_and_valid_ones_return() {
         "--revoke-token",
         &live_hex,
     ];
-    let mut child = files
-        .command(&edit)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
     // Keep the links alive while it runs.
-    while child.try_wait().unwrap().is_none() {
-        pump(&mut [&mut seat, &mut held]);
-    }
-    let out = child.wait_with_output().unwrap();
+    let out = Process::spawn(&mut files.command(&edit)).output(&mut [&mut seat, &mut held]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(text(&out), "Revocations file holds 3 entries\n");
     server.wait_for("Reloaded revocations: 1 ", &mut [&mut seat, &mut held]);
@@ -311,6 +349,16 @@ fn a_missing_or_damaged_file_refuses_startup_without_quoting_it() {
         }
         assert_eq!(read(&files.path("revoked.txt")), bad);
     }
+}
+
+/// A serving zone never exits by itself, so only the limit can end this one.
+#[test]
+fn a_child_that_outlives_its_limit_is_killed_and_reaped() {
+    let files = Files::new("revocation-deadline");
+    let bind = addr(free_port()).to_string();
+    let mut process = Process::spawn(&mut files.command(&["--bind", &bind]));
+    assert_eq!(process.wait(TICK * 30, &mut []), None);
+    assert!(process.0.try_wait().unwrap().is_some());
 }
 
 fn read(path: &Path) -> String {
