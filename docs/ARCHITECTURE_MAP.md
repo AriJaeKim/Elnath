@@ -222,12 +222,12 @@ graph TD
 | `crates/elnath_sim/src/terrain.rs` | elnath_sim | lib | 673 | 18 | 6 |
 | `crates/elnath_sim/src/xr_bridge.rs` | elnath_sim | lib | 98 | 4 | 1 |
 | `crates/elnath_sim/tests/atlas.rs` | elnath_sim | test | 1219 | 17 | 25 |
-| `crates/elnath_sim/tests/atlas_codec.rs` | elnath_sim | test | 405 | 14 | 5 |
+| `crates/elnath_sim/tests/atlas_codec.rs` | elnath_sim | test | 409 | 14 | 5 |
 | `crates/elnath_sim/tests/atlas_profile.rs` | elnath_sim | test | 256 | 3 | 4 |
 | `crates/elnath_sim/tests/crafting.rs` | elnath_sim | test | 1040 | 10 | 16 |
 | `crates/elnath_sim/tests/economy_stress.rs` | elnath_sim | test | 963 | 26 | 5 |
 | `crates/elnath_sim/tests/expedition.rs` | elnath_sim | test | 506 | 4 | 17 |
-| `crates/elnath_sim/tests/flooded_border.rs` | elnath_sim | test | 356 | 16 | 6 |
+| `crates/elnath_sim/tests/flooded_border.rs` | elnath_sim | test | 362 | 16 | 6 |
 | `crates/elnath_sim/tests/hitbox.rs` | elnath_sim | test | 656 | 9 | 9 |
 | `crates/elnath_sim/tests/inspection.rs` | elnath_sim | test | 171 | 0 | 3 |
 | `crates/elnath_sim/tests/living.rs` | elnath_sim | test | 559 | 12 | 5 |
@@ -5517,11 +5517,11 @@ Crates with no test functions: none.
 | `worker_timing_changes_nothing_in_seed_42` | `crates/elnath_sim/tests/atlas.rs:1181` | - | - |
 | `worker_timing_changes_nothing_in_seed_99` | `crates/elnath_sim/tests/atlas.rs:1186` | - | - |
 | `a_walk_from_the_generated_spawn_over_a_lake_seam_ends_on_the_shore` | `crates/elnath_sim/tests/atlas.rs:1193` | - | `Atlas::new`, `WorldBundle::new`, `generate` |
-| `seed_0_keeps_its_recorded_bytes_within_bounded_work` | `crates/elnath_sim/tests/atlas_codec.rs:265` | - | - |
-| `seed_8_keeps_its_recorded_bytes_within_bounded_work` | `crates/elnath_sim/tests/atlas_codec.rs:281` | - | - |
-| `seed_42_keeps_its_recorded_bytes_within_bounded_work` | `crates/elnath_sim/tests/atlas_codec.rs:297` | - | - |
-| `seed_99_keeps_its_recorded_bytes_within_bounded_work` | `crates/elnath_sim/tests/atlas_codec.rs:313` | - | - |
-| `profile_generated_atlas` | `crates/elnath_sim/tests/atlas_codec.rs:330` | - | `Atlas::digest_uncached`, `Atlas::restore`, `Atlas::visited`, `NpcReplay::report`, `Simulation::market` |
+| `seed_0_keeps_its_recorded_bytes_within_bounded_work` | `crates/elnath_sim/tests/atlas_codec.rs:269` | - | - |
+| `seed_8_keeps_its_recorded_bytes_within_bounded_work` | `crates/elnath_sim/tests/atlas_codec.rs:285` | - | - |
+| `seed_42_keeps_its_recorded_bytes_within_bounded_work` | `crates/elnath_sim/tests/atlas_codec.rs:301` | - | - |
+| `seed_99_keeps_its_recorded_bytes_within_bounded_work` | `crates/elnath_sim/tests/atlas_codec.rs:317` | - | - |
+| `profile_generated_atlas` | `crates/elnath_sim/tests/atlas_codec.rs:334` | - | `Atlas::digest_uncached`, `Atlas::restore`, `Atlas::visited`, `NpcReplay::report`, `Simulation::market` |
 | `profile_atlas` | `crates/elnath_sim/tests/atlas_profile.rs:62` | - | `Atlas::digest_uncached`, `Atlas::digest_with_stats`, `Atlas::region_deltas_json`, `Atlas::restore`, `Market::is_empty`, `NpcReplay::report` |
 | `reversals_reencode_only_the_two_crossed_regions` | `crates/elnath_sim/tests/atlas_profile.rs:156` | - | `Atlas::dormant_loaded`, `Atlas::restore`, `Atlas::unload_dormant` |
 | `refused_return_reuses_cached_region_json` | `crates/elnath_sim/tests/atlas_profile.rs:196` | - | `Atlas::digest_uncached`, `Atlas::new`, `Atlas::status`, `Atlas::unload_dormant`, `Market::is_empty`, `WorldBundle::new` |
@@ -5564,12 +5564,12 @@ Crates with no test functions: none.
 | `terminal_release_preview_is_read_only_and_waiting_ford_runner_keeps_the_stamp` | `crates/elnath_sim/tests/expedition.rs:431` | `elnath` | - |
 | `movement_is_bounded_actor_scoped_and_replayed` | `crates/elnath_sim/tests/expedition.rs:455` | - | `Game::valley`, `Journal::game`, `Journal::open`, `Valley::player` |
 | `potter_changes_goal_and_remembers_one_delivery_after_restart` | `crates/elnath_sim/tests/expedition.rs:483` | - | `Game::valley`, `Journal::game`, `Journal::open`, `Market::is_empty`, `Valley::potter` |
-| `real_flooded_seams_put_the_actor_on_the_nearest_dry_ground` | `crates/elnath_sim/tests/flooded_border.rs:197` | - | - |
-| `real_dry_seams_keep_the_exact_landing_point` | `crates/elnath_sim/tests/flooded_border.rs:250` | - | - |
-| `flooded_crossings_survive_saves_and_replay_to_the_same_digest` | `crates/elnath_sim/tests/flooded_border.rs:266` | - | `Market::is_empty`, `SessionJournal::load_verified`, `SessionJournal::new_atlas` |
-| `a_landing_inside_a_building_moves_beside_it_and_not_onto_the_roof` | `crates/elnath_sim/tests/flooded_border.rs:335` | - | - |
-| `a_wholly_flooded_edge_leads_to_the_nearest_dry_cell_inland` | `crates/elnath_sim/tests/flooded_border.rs:346` | - | - |
-| `a_region_without_dry_ground_can_still_be_crossed` | `crates/elnath_sim/tests/flooded_border.rs:354` | - | - |
+| `real_flooded_seams_put_the_actor_on_the_nearest_dry_ground` | `crates/elnath_sim/tests/flooded_border.rs:203` | - | - |
+| `real_dry_seams_keep_the_exact_landing_point` | `crates/elnath_sim/tests/flooded_border.rs:256` | - | - |
+| `flooded_crossings_survive_saves_and_replay_to_the_same_digest` | `crates/elnath_sim/tests/flooded_border.rs:272` | - | `Market::is_empty`, `SessionJournal::load_verified`, `SessionJournal::new_atlas` |
+| `a_landing_inside_a_building_moves_beside_it_and_not_onto_the_roof` | `crates/elnath_sim/tests/flooded_border.rs:341` | - | - |
+| `a_wholly_flooded_edge_leads_to_the_nearest_dry_cell_inland` | `crates/elnath_sim/tests/flooded_border.rs:352` | - | - |
+| `a_region_without_dry_ground_can_still_be_crossed` | `crates/elnath_sim/tests/flooded_border.rs:360` | - | - |
 | `greeting_helping_and_gifts_need_a_clear_view_of_the_resident` | `crates/elnath_sim/tests/hitbox.rs:148` | - | `Simulation::actor`, `Simulation::new`, `Simulation::residents` |
 | `swings_select_capsules_by_reach_angle_height_and_sight` | `crates/elnath_sim/tests/hitbox.rs:191` | - | `Simulation::actor`, `Simulation::new`, `Simulation::target_position` |
 | `corner_charges_never_embed_and_queries_repeat_across_runs_and_restores` | `crates/elnath_sim/tests/hitbox.rs:342` | - | `Simulation::actor`, `Simulation::new`, `Simulation::restore` |

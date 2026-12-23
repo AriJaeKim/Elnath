@@ -525,7 +525,7 @@ The server digests at 60 Hz and saves every 5 s, so the change favors the digest
 
 Some paths got slower. A save that follows a digest in the same tick encodes occupied regions again, so its median rose from 11.7 to 42.1 µs at 4 regions and from 45.2 to 133.2 µs at 16. Restore with terrain in memory rose from 1990.6 to 2422.9 µs at 16 regions and from 856.4 to 925.5 µs at 4, because it now does encoding that the next digest used to do. At 16 regions the first digest after restore fell by 708.7 µs, which covers the increase. Generating terrain dominates a full restore, and that showed no gain. Neither did the uncached digest or the one-region digest.
 
-Default tests in `atlas_codec` pin the save length, world digest, save hash, next-tick save hash and one region checkpoint hash for seeds 0, 8, 42 and 99. Grid routes and three-slot purchases moved the values. The encoder from before digests were streamed gives the same ones. The tests bound work by regions encoded and by heap requests, not by wall-clock time.
+Default tests in `atlas_codec` pin the save length, world digest, save hash, next-tick save hash and one region checkpoint hash for seeds 0, 8, 42 and 99. Grid routes and three-slot purchases moved the values, and the encoder from before digests were streamed gave the same ones. Dry border arrivals then moved seeds 42 and 99, whose third crossing lands in a lake. With the relocation bypassed, the earlier values of all four seeds return. The tests bound work by regions encoded and by heap requests, not by wall-clock time.
 
 ## Preview art
 

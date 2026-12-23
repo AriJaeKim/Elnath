@@ -181,8 +181,12 @@ fn restore(bytes: &[u8]) -> Atlas {
 
 /// The save's length, its digest, then hashes of the save, of the save one tick
 /// later and of the first region's own checkpoint at that tick. Resident grid
-/// routes and three-slot purchases moved them. The encoder from before digests
-/// were streamed (the parent of 48a0287) gives the same values.
+/// routes and three-slot purchases moved them, and the encoder from before
+/// digests were streamed (the parent of 48a0287) gave the same values. Seeds 42
+/// and 99 were recorded again when arrivals under water began to move to the
+/// shore: their third crossing lands in a lake, so all but the first region's
+/// checkpoint changed. Seeds 0 and 8 cross on dry ground only and keep every
+/// value.
 type Pins = (usize, [&'static str; 4]);
 
 /// Four visited regions, two of them occupied.
@@ -300,9 +304,9 @@ fn seed_42_keeps_its_recorded_bytes_within_bounded_work() {
         (
             35860,
             [
-                "043383244185e5db1483f7304b3f58169303d6ca2aca2edcdbdb70e01ae7166e",
-                "ba63d81e7a1f0b7c5dae9335d6f99909b7ae4de87db93eb22845a55ede101a97",
-                "b77dde3ff6f9eea74268b1619c2e32401a1e2d19135985511ad5f3703b0f1cdb",
+                "fbbc79744ff0813e35f7ea8ab1dfb69863954e343eb64e86686bcdb2a820f61b",
+                "13de5996e0ffff1e06b711005d868b1c502325f8483ed123a6848011b060f26f",
+                "9238bf80920fae009785a8289fa86b5d5f0f60b653a582ec3a03c7a9ef68d015",
                 "473a400c10e315dceb8feb403c5c96a7e4972273af10926353ae1785612bb848",
             ],
         ),
@@ -314,11 +318,11 @@ fn seed_99_keeps_its_recorded_bytes_within_bounded_work() {
     check_world(
         99,
         (
-            23896,
+            23897,
             [
-                "f2a87dec8f10c672cad3a8e442fa33a572fbf7da97c64e58f4b9f048defafc1c",
-                "5b0d94a754728c6fa8a98d34ba761ccf2821c90bfd2bef7cc4be132ce9dcff9f",
-                "12eaba1f21775c5a8c2a64982f3117e1d42ebdfc534e3b48ecf7bc8eff8e5999",
+                "52d4e0d9425f5922bddc22f6f24403cfb051167ee46eb244f965e8d5196e5746",
+                "7947b42c0231a116dde2c062ad73bd0ed3d971c15cbe94d18fad3c104995ed67",
+                "ec34f3ef327f8b5327763894e6a29ca69d893d0e8e27de16717a9582a0b2a02f",
                 "af31d2720e312f70474ab0ae5af91cda559f8c365357444d752c1a08b8148b4a",
             ],
         ),
