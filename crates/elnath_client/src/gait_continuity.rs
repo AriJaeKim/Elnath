@@ -12,6 +12,11 @@ const JUMP_QMM: i32 = 300;
 const FALL_QMM: i32 = 11;
 // The legs reach before contact, so the landing starts this many frames early.
 const REACH_FRAMES: usize = 10;
+// Settled frames recorded before the first hop.
+const LEAD: usize = 3;
+// Stride phases tried around one cycle.
+const PHASES: usize = 48;
+const GRADES: [f32; 3] = [0., 0.25, -0.25];
 
 struct Frame {
     joints: Vec<(&'static str, Quat)>,
@@ -140,25 +145,38 @@ impl Rig {
         delay: usize,
         hops: &[(i32, i32, usize)],
     ) -> (Vec<Frame>, usize) {
+        self.ride(delay, hops, |_| speed)
+    }
+
+    // `pace` gives the ground speed of every tick. Tick 0 is frame 3, the first
+    // of the hops.
+    fn ride(
+        &mut self,
+        delay: usize,
+        hops: &[(i32, i32, usize)],
+        pace: impl Fn(i32) -> f32,
+    ) -> (Vec<Frame>, usize) {
         let mut before = Vec3::ZERO;
-        let mut advance = |rig: &mut Self, v: Vec3, height: f32| {
+        let mut now = -(LEAD as i32 + 120 + delay as i32);
+        let mut advance = |rig: &mut Self, rise: f32, height: f32| {
+            let v = Vec3::new(0., rise, pace(now));
             rig.gait().advance(v, v - before, 0., height + 0.004, None);
             before = v;
+            now += 1;
         };
-        let run = Vec3::Z * speed;
         for _ in 0..120 + delay {
-            advance(self, run, 0.);
+            advance(self, 0., 0.);
         }
-        let mut tick = |rig: &mut Self, v: Vec3, height: f32| {
-            advance(rig, v, height);
+        let mut tick = |rig: &mut Self, rise: f32, height: f32| {
+            advance(rig, rise, height);
             rig.frame(height)
         };
-        let mut frames: Vec<_> = (0..3).map(|_| tick(self, run, 0.)).collect();
+        let mut frames: Vec<_> = (0..LEAD).map(|_| tick(self, 0., 0.)).collect();
         let mut landed = 0;
         for &(mut y, mut rise, rest) in hops {
             loop {
                 let next = (y + rise).max(0);
-                let v = run + Vec3::Y * (next - y) as f32 * 0.00025 / STEP_S;
+                let v = (next - y) as f32 * 0.00025 / STEP_S;
                 (y, rise) = (next, rise - FALL_QMM);
                 frames.push(tick(self, v, y as f32 * 0.00025));
                 if y == 0 {
@@ -166,7 +184,7 @@ impl Rig {
                 }
             }
             landed = frames.len() - 1;
-            frames.extend((0..rest).map(|_| tick(self, run, 0.)));
+            frames.extend((0..rest).map(|_| tick(self, 0., 0.)));
         }
         (frames, landed)
     }
@@ -363,5 +381,82 @@ fn drops_and_repeated_jumps_stay_smooth_and_planted() {
                 assert!(low > -0.003, "{what} sole sinks to {low}");
             }
         }
+    }
+}
+
+// The worst leg speed and jump, and the lowest sole, over the stride phases.
+// A jump on a slope covers every third phase, everything else all of them.
+fn ride_all(
+    grade: f32,
+    hops: &[(i32, i32, usize)],
+    pace: impl Fn(i32) -> f32,
+) -> ((f32, f32), f32) {
+    let (mut worst, mut low) = ((0_f32, 0_f32), f32::MAX);
+    let step = if grade != 0. && hops[0].1 != 0 { 3 } else { 1 };
+    for i in (0..PHASES).step_by(step) {
+        let mut rig = Rig::new(grade);
+        // Standing keeps the phase of its last step.
+        rig.gait().phase = TAU * i as f32 / PHASES as f32;
+        let (frames, landed) = rig.ride(0, hops, &pace);
+        let peak = peaks(&frames, &LEGS, STEP_S, false);
+        worst = (worst.0.max(peak.0), worst.1.max(peak.1));
+        low = frames[landed..].iter().map(Frame::low).fold(low, f32::min);
+    }
+    (worst, low)
+}
+
+// `moving` tells whether the input is held on a tick.
+fn paces_stay_smooth(name: &str, hop: (i32, i32, usize), moving: impl Fn(i32) -> bool) {
+    for speed in [WALK_MPS, RUN_MPS] {
+        for grade in GRADES {
+            let (worst, low) = ride_all(grade, &[hop], |t| if moving(t) { speed } else { 0. });
+            let what = format!("{name}, {speed} m/s, grade {grade}");
+            println!("{what} lowest sole {low:.4} m");
+            let limit = if grade == 0. { (22., 16.) } else { (27., 21.) };
+            within(&what, worst, limit);
+            assert!(low > -0.002, "{what} sole sinks to {low}");
+        }
+    }
+}
+
+// Ground only: a hop with no rise, then a second of standing or moving.
+const LEVEL: (i32, i32, usize) = (0, 0, 60);
+
+#[test]
+fn starting_from_a_stand_never_snaps_a_leg() {
+    paces_stay_smooth("start", LEVEL, |t| t >= 0);
+}
+
+#[test]
+fn stopping_never_snaps_a_leg() {
+    paces_stay_smooth("stop", LEVEL, |t| t < 0);
+}
+
+#[test]
+fn taps_never_snap_a_leg() {
+    paces_stay_smooth("1 tick tap", LEVEL, |t| t == 0);
+    paces_stay_smooth("6 tick tap", LEVEL, |t| (0..6).contains(&t));
+}
+
+#[test]
+fn a_brief_release_never_snaps_a_leg() {
+    paces_stay_smooth("8 tick release", LEVEL, |t| !(0..8).contains(&t));
+}
+
+#[test]
+fn releasing_movement_around_a_jump_stays_smooth_and_planted() {
+    for at in [-4, 0, 6, 50] {
+        paces_stay_smooth(&format!("jump, release at {at}"), (0, JUMP_QMM, 60), |t| {
+            t < at
+        });
+    }
+}
+
+#[test]
+fn pressing_movement_around_a_jump_stays_smooth_and_planted() {
+    for at in [-4, 0, 6, 50] {
+        paces_stay_smooth(&format!("jump, press at {at}"), (0, JUMP_QMM, 60), |t| {
+            t >= at
+        });
     }
 }
