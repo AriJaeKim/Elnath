@@ -202,6 +202,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Region prefetch cache in `Atlas` and `DistantRegionLod` in `elnath_worldgen`, both library only. A staged crossing calls the generator 0 times and keeps the digest and save bytes of on-demand generation.
   - [x] `Prefetcher` worker threads and the `RegionGenerator` erosion corner cache in `elnath_worldgen`, library only. Worker timing, order and panics leave digests, save bytes and crossings unchanged over seeds 7, 42 and 99.
   - [x] [Desktop horizon](SYSTEMS.md#implementation-boundaries). Two rings of neighbour regions with full-grid terrain and water, 16 m summaries beyond, and 8×8 hemi-octahedral tree impostors. It changes no journal, save or replay.
+  - [x] Distant ground, water and tree cards follow the hour, weather and F8 style through one shared uniform. Nights dim them, rain and storms bring the haze closer. Nothing within 68 m changes.
+  - [ ] Review distant land in motion for each hour, weather and style. Decide whether the painted sky needs overcast clouds and whether light and haze should ease between weathers.
   - [x] Solo crossings use the regions the horizon has finished. `Atlas` and `stream` generate nothing when it is warm. The journal, digest and save bytes match a run without it.
   - Prefetching in `ZoneServer` remains open. So does the physics and mesh work left in a crossing frame. Seat tokens now recover saved seats across server restarts.
   - Added deterministic checks for movement limits, corner collisions, interrupted tasks, full packs, first-contact gifts and malformed saves. Atlas replay matches across seeds 0, 42 and 9999, and across 120 border reversals with dormant eviction.

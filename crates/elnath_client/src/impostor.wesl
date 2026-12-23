@@ -14,6 +14,7 @@ const SPECIES = 2.0;
 // Per species: centre height and radius in metres at scale 1.
 struct Volumes {
     bounds: array<vec4<f32>, 2>,
+    air: Air,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> volumes: Volumes;
 // Premultiplied pigment and coverage.
@@ -115,6 +116,7 @@ fn fragment(in: Card) -> @location(0) vec4<f32> {
 
     let eye = view.world_position - in.point;
     let v = normalize(eye);
+    let distance_m = length(eye);
     let bent = nearest.rgb * 2.0 - 1.0;
     // Blended coverage can reach past the nearest frame. Face the camera there.
     var n = v;
@@ -128,7 +130,9 @@ fn fragment(in: Card) -> @location(0) vec4<f32> {
         shadow = fetch_directional_shadow(0u, world, n, (view.view_from_world * world).z, in.clip.xy);
     }
     let diffuse = dot(n, sun) + leaf_light(saturate(nearest.a / max(cover, 0.05)));
-    let color = tone(paint.rgb / paint.a * PIGMENT_GAIN, diffuse, n, v, shadow);
+    let soft = volumes.air.veil.z * remote(distance_m);
+    let color = tone(paint.rgb / paint.a * PIGMENT_GAIN, diffuse, n, v, shadow, soft);
     let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
-    return vec4<f32>(haze(color * mix(vec3<f32>(1.0), tint, 0.85), length(eye)), 1.0);
+    let lit = graded(color * mix(vec3<f32>(1.0), tint, 0.85), distance_m, volumes.air);
+    return vec4<f32>(haze(lit, distance_m, volumes.air), 1.0);
 }

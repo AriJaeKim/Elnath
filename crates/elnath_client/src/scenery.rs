@@ -348,9 +348,19 @@ fn cascades() -> CascadeShadowConfig {
     .build()
 }
 
+/// Share of the sky that is overcast.
+pub(crate) fn cloud(weather: Weather) -> f32 {
+    match weather {
+        Weather::Clear => 0.,
+        Weather::Breeze => 0.12,
+        Weather::Rain => 0.55,
+        Weather::Storm => 0.85,
+    }
+}
+
 // Linear RGB. The custom world shader also reads the camera fog colour,
 // so the painted sky and terrain share the VRMs' changing light.
-fn palette(clock: WorldClock) -> (Vec3, Vec3, f32) {
+pub(crate) fn palette(clock: WorldClock) -> (Vec3, Vec3, f32) {
     let (haze, sun, lux) = match clock.time {
         TimeOfDay::Dawn => (
             Vec3::new(0.78, 0.58, 0.74),
@@ -370,12 +380,7 @@ fn palette(clock: WorldClock) -> (Vec3, Vec3, f32) {
             3200.,
         ),
     };
-    let cloud = match clock.weather {
-        Weather::Clear => 0.,
-        Weather::Breeze => 0.12,
-        Weather::Rain => 0.55,
-        Weather::Storm => 0.85,
-    };
+    let cloud = cloud(clock.weather);
     let overcast = Vec3::new(0.28, 0.35, 0.49) * haze.max_element();
     (
         haze.lerp(overcast, cloud),

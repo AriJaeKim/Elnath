@@ -12,6 +12,7 @@ struct Paint {
     surface: u32,
     wet: f32,
     pattern: u32,
+    air: Air,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> paint: Paint;
 
@@ -23,6 +24,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xyz;
     let eye = view.world_position - p;
     let v = normalize(eye);
+    let distance_m = length(eye);
     // Neutral at clear midday. Keep shadow detail in the blue hour.
     let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
     if paint.surface == SKY {
@@ -47,9 +49,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else {
         var laid = vec4<f32>(0.0);
         if paint.surface == PAVERS && paint.pattern != 0u {
-            laid = joints(uv, paint.pattern, length(eye));
+            laid = joints(uv, paint.pattern, distance_m);
         }
-        color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv, laid);
+        let soft = paint.air.veil.z * remote(distance_m);
+        color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv, laid, soft);
     }
     var lit = color * mix(vec3<f32>(1.0), tint, 0.85);
     if paint.surface == PAVERS && paint.wet > 0.0 {
@@ -57,6 +60,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let sunlight = light / max(max(light.r, light.g), max(light.b, 0.001));
         lit = wet_stone(lit, p, n, v, sun, sunlight * shadow, paint.wet);
     }
+    // Lamps glow whatever the sun does, so they come after the grade.
+    lit = graded(lit, distance_m, paint.air);
     lit += lantern(in.position.xy, p, n) * (0.18 + color);
-    return vec4<f32>(haze(lit, length(eye)), 1.0);
+    return vec4<f32>(haze(lit, distance_m, paint.air), 1.0);
 }
