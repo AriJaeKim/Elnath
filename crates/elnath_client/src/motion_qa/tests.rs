@@ -376,7 +376,14 @@ fn clothing_near_a_bald_head_does_not_count_as_cover() {
         parts[1].role = role(name);
         ratios(&parts)
     };
-    for name in ["hair", "lilac", "headgear.boot", "headgear.gold"] {
+    for name in [
+        "hair",
+        "lilac",
+        "hair.lilac",
+        "headgear.ribbon",
+        "headgear.boot",
+        "headgear.gold",
+    ] {
         assert!(capped(name).iter().all(|r| r.1 == 1. && r.2), "{name}");
     }
     for name in [
@@ -388,6 +395,9 @@ fn clothing_near_a_bald_head_does_not_count_as_cover() {
         "tights",
         "jacket.teal",
         "jacket.hair",
+        "boot.hair",
+        "skirt.hair",
+        "headgear",
         "scarf.boot",
         "teal",
         "unknown",

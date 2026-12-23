@@ -115,20 +115,21 @@ const METAL: u32 = 14;
 const DETAIL: u32 = 15;
 
 /// Which parts motion QA reads as the head and as hair or headgear.
-/// `name` is the glTF material name. Its first token is the wardrobe layer.
+/// `name` is the glTF material name. Only the bare hair paints and the `hair.`
+/// and `headgear.` layers cover the scalp. A hair paint on clothing does not.
 pub(crate) fn scalp_role(name: &str, kind: Option<u32>) -> crate::motion_qa::scalp::Role {
     use crate::motion_qa::scalp::Role;
-    let layer = name.split('.').next().unwrap_or("").to_ascii_lowercase();
-    match (layer.as_str(), kind) {
-        (_, Some(FACE)) => Role::Head,
+    let name = name.to_ascii_lowercase();
+    let covers = matches!(name.as_str(), "hair" | "lilac")
+        || name.starts_with("hair.")
+        || name.starts_with("headgear.");
+    match kind {
+        Some(FACE) => Role::Head,
         // Alpha-tested custom layers stay MToon. Their holes are unknown here.
-        (_, None | Some(SKIN | IRIS | LASH | SCLERA | DETAIL | HULL)) => Role::Other,
-        ("headgear", _) => Role::Cover,
-        // Fur trim and the like is still clothing.
-        ("jacket" | "outerwear" | "scarf" | "accessories", _) => Role::Other,
-        (_, Some(HAIR)) => Role::Cover,
+        None | Some(SKIN | IRIS | LASH | SCLERA | DETAIL | HULL) => Role::Other,
+        Some(_) if covers => Role::Cover,
         // Clothing, boots and unknown paints must not hide a bald patch.
-        _ => Role::Other,
+        Some(_) => Role::Other,
     }
 }
 
