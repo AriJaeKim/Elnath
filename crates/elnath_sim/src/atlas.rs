@@ -3,8 +3,8 @@
 //! stands in it, and caught up in whole seconds when one returns. A save holds
 //! what the seed cannot regenerate and no terrain.
 use crate::{
-    Actor, BridgeState, Command, Crafter, ExpeditionPack, Hit, Outcome, PositionMm, RegionId,
-    RegionIntent, Simulation, Swing, Target, WorldBundle, WorldClock, digest,
+    Actor, BridgeState, Command, Crafter, ExpeditionPack, Hit, Outcome, PositionMm, Receipt,
+    RegionId, RegionIntent, Simulation, Swing, Target, WorldBundle, WorldClock, digest,
     expedition::{Expedition, Log},
     simulation::{MAX_ACTORS, RegionDelta},
     terrain::Body,
@@ -173,6 +173,12 @@ impl Atlas {
     pub fn expedition_pack(&self, slot: usize) -> Option<ExpeditionPack> {
         self.actors.get(slot)?;
         Some(self.expedition.pack(Actor::from_seat(slot)?))
+    }
+
+    /// The one command that repaired the road, with its receipt. A restored
+    /// atlas returns the same pair.
+    pub fn repair(&self) -> Option<(Command, Receipt)> {
+        self.expedition.repair()
     }
 
     pub fn expedition_revision(&self) -> usize {

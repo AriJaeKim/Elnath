@@ -2,88 +2,15 @@
 //! late observer and process restart. Only the clients submit gameplay.
 mod common;
 
-use common::{KEY, SEATS, Udp, addr, manual};
+use common::{KEY, SEATS, Udp, addr, manual, udp::turn};
 use elnath_net::*;
-use elnath_sim::{
-    Actor::*,
-    Atlas, ExpeditionPack,
-    Intent::{self, *},
-    RegionIntent, Repair,
-};
+use elnath_sim::{Actor::*, Atlas, Intent::*, RegionIntent, Repair};
 use lightyear::netcode::ConnectToken;
 
 const SEED: u64 = 8;
 const PLAYERS: usize = 3;
 
-fn turn(id: u64, action: Intent) -> RegionIntent {
-    RegionIntent::Expedition { id, action }
-}
-
 impl Udp {
-    fn connect(&mut self, slot: u16) -> usize {
-        let token =
-            SeatToken::issue(&SEATS, Some(slot), 41 + u64::from(slot), unix_now(), 3600).unwrap();
-        let who = self.join(&token.to_hex());
-        self.until("issued seat", |u| {
-            u.seated(who).is_some_and(|(s, _)| s == slot)
-        });
-        who
-    }
-
-    fn pause(&mut self, paused: bool) {
-        self.server
-            .world_mut()
-            .resource_mut::<ZoneServer>()
-            .pause(paused);
-    }
-
-    fn owner(&mut self, who: usize) -> OwnerState {
-        ZoneView::read(&mut self.clients[who]).owner.unwrap()
-    }
-
-    fn pack(&mut self, who: usize) -> ExpeditionPack {
-        self.owner(who).expedition.unwrap()
-    }
-
-    fn finish(&mut self, who: usize, seq: u32) -> Result<(), String> {
-        self.until("turn acknowledgement", |u| {
-            let state = u.owner(who);
-            state.seq == seq && state.remaining == 0
-        });
-        if let Some(error) = self.owner(who).rejected.filter(|r| r.seq == seq) {
-            return Err(error.reason);
-        }
-        Ok(())
-    }
-
-    fn play(&mut self, who: usize, id: u64, action: Intent) -> Result<(), String> {
-        let seq = submit(&mut self.clients[who], turn(id, action), 1).unwrap();
-        self.finish(who, seq)
-    }
-
-    fn converge(&mut self, players: &[(usize, usize)]) {
-        self.pause(true);
-        let atlas = self.zone().atlas();
-        let stamp = ZoneStamp {
-            bridge: atlas.bridge(),
-            tick: atlas.tick(),
-            digest: atlas.digest().unwrap(),
-        };
-        self.until("public board, digest and private inventories", |u| {
-            players.iter().all(|&(who, slot)| {
-                let view = ZoneView::read(&mut u.clients[who]);
-                view.stamp.as_ref() == Some(&stamp)
-                    && view.owner.is_some_and(|o| {
-                        usize::from(o.slot) == slot
-                            && Some(&o.inventory) == u.zone().sim(slot).unwrap().inventory(slot)
-                            && o.expedition == u.zone().atlas().expedition_pack(slot)
-                    })
-            })
-        });
-        assert_eq!(self.zone().fault(), None);
-        self.pause(false);
-    }
-
     fn verify_replay(&self, from: Atlas) {
         let replayed = replay(from, self.zone().frames()).unwrap();
         assert_eq!(
