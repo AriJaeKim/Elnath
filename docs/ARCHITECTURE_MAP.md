@@ -122,7 +122,7 @@ graph TD
 | `crates/elnath_client/tests/motion_qa.rs` | elnath_client | test | 342 | 5 | 8 |
 | `crates/elnath_client/tests/qa_suite.rs` | elnath_client | test | 92 | 1 | 2 |
 | `crates/elnath_core/src/character.rs` | elnath_core | lib | 277 | 15 | 2 |
-| `crates/elnath_core/src/content.rs` | elnath_core | lib | 650 | 14 | 10 |
+| `crates/elnath_core/src/content.rs` | elnath_core | lib | 685 | 16 | 10 |
 | `crates/elnath_core/src/craft.rs` | elnath_core | lib | 570 | 31 | 7 |
 | `crates/elnath_core/src/dialogue.rs` | elnath_core | lib | 41 | 0 | 0 |
 | `crates/elnath_core/src/lib.rs` | elnath_core | lib | 186 | 5 | 1 |
@@ -160,6 +160,7 @@ graph TD
 | `crates/elnath_sim/src/atlas.rs` | elnath_sim | lib | 756 | 40 | 2 |
 | `crates/elnath_sim/src/bin/elnath_journal.rs` | elnath_sim | bin | 39 | 2 | 0 |
 | `crates/elnath_sim/src/clock.rs` | elnath_sim | lib | 167 | 3 | 2 |
+| `crates/elnath_sim/src/content_ir.rs` | elnath_sim | lib | 312 | 6 | 9 |
 | `crates/elnath_sim/src/craft.rs` | elnath_sim | lib | 406 | 23 | 4 |
 | `crates/elnath_sim/src/decisions.rs` | elnath_sim | lib | 237 | 16 | 0 |
 | `crates/elnath_sim/src/dialogue.rs` | elnath_sim | lib | 93 | 3 | 0 |
@@ -169,11 +170,11 @@ graph TD
 | `crates/elnath_sim/src/hitbox.rs` | elnath_sim | lib | 296 | 8 | 6 |
 | `crates/elnath_sim/src/inspect.rs` | elnath_sim | lib | 513 | 12 | 3 |
 | `crates/elnath_sim/src/journal.rs` | elnath_sim | lib | 128 | 7 | 0 |
-| `crates/elnath_sim/src/lib.rs` | elnath_sim | lib | 507 | 25 | 1 |
+| `crates/elnath_sim/src/lib.rs` | elnath_sim | lib | 509 | 25 | 1 |
 | `crates/elnath_sim/src/main.rs` | elnath_sim | bin | 232 | 3 | 0 |
 | `crates/elnath_sim/src/market.rs` | elnath_sim | lib | 107 | 8 | 0 |
 | `crates/elnath_sim/src/obstacle.rs` | elnath_sim | lib | 264 | 13 | 4 |
-| `crates/elnath_sim/src/routine.rs` | elnath_sim | lib | 1134 | 23 | 13 |
+| `crates/elnath_sim/src/routine.rs` | elnath_sim | lib | 1128 | 23 | 13 |
 | `crates/elnath_sim/src/session.rs` | elnath_sim | lib | 336 | 18 | 0 |
 | `crates/elnath_sim/src/simulation.rs` | elnath_sim | lib | 1857 | 72 | 18 |
 | `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` | elnath_sim | lib | 313 | 8 | 1 |
@@ -188,7 +189,7 @@ graph TD
 | `crates/elnath_sim/tests/inspection.rs` | elnath_sim | test | 171 | 0 | 3 |
 | `crates/elnath_sim/tests/living.rs` | elnath_sim | test | 559 | 12 | 5 |
 | `crates/elnath_sim/tests/market.rs` | elnath_sim | test | 169 | 5 | 3 |
-| `crates/elnath_sim/tests/npc_replay.rs` | elnath_sim | test | 298 | 3 | 9 |
+| `crates/elnath_sim/tests/npc_replay.rs` | elnath_sim | test | 371 | 3 | 11 |
 | `crates/elnath_sim/tests/race.rs` | elnath_sim | test | 297 | 7 | 2 |
 | `crates/elnath_sim/tests/region_sim.rs` | elnath_sim | test | 764 | 7 | 20 |
 | `crates/elnath_sim/tests/session.rs` | elnath_sim | test | 409 | 2 | 10 |
@@ -351,8 +352,8 @@ graph TD
 - Re-export in `crates/elnath_core/src/lib.rs`: `pub use serde;`
 - Re-export in `crates/elnath_core/src/lib.rs`: `pub use stamina::*;`
 - Re-export in `crates/elnath_core/src/lib.rs`: `pub use xr::*;`
-- Public items: `const ACTIVITY_SECONDS` (`crates/elnath_core/src/content.rs:54`), `const ATHLETICS_MM_PER_XP` (`crates/elnath_core/src/craft.rs:11`), `enum Actor` (`crates/elnath_core/src/lib.rs:79`), `struct AnimePalette` (`crates/elnath_core/src/character.rs:66`), `enum Background` (`crates/elnath_core/src/region.rs:45`), `enum Biome` (`crates/elnath_core/src/region.rs:142`), `struct Building` (`crates/elnath_core/src/region.rs:113`), `enum BuildingKind` (`crates/elnath_core/src/region.rs:76`), `struct BuildingLayer` (`crates/elnath_core/src/region.rs:106`), `const CONTENT_IR_VERSION` (`crates/elnath_core/src/content.rs:51`), `const CRAFT_TICKS` (`crates/elnath_core/src/content.rs:53`), `struct CharacterProfile` (`crates/elnath_core/src/character.rs:95`), `struct Command` (`crates/elnath_core/src/lib.rs:126`), `struct Commission` (`crates/elnath_core/src/content.rs:92`), `struct CommissionTemplate` (`crates/elnath_core/src/content.rs:185`), `enum ContentError` (`crates/elnath_core/src/content.rs:271`), `struct ContentIr` (`crates/elnath_core/src/content.rs:137`), `struct ContentRecipe` (`crates/elnath_core/src/content.rs:164`), `struct ContentReport` (`crates/elnath_core/src/content.rs:263`), `struct CraftedProvenance` (`crates/elnath_core/src/craft.rs:262`), `const DODGE_COST` (`crates/elnath_core/src/stamina.rs:5`), `enum Dialogue` (`crates/elnath_core/src/dialogue.rs:5`), `const EXPEDITION_MM_PER_TICK` (`crates/elnath_core/src/lib.rs:27`), `const EXPEDITION_TICKS_PER_SECOND` (`crates/elnath_core/src/lib.rs:25`), `enum Effect` (`crates/elnath_core/src/lib.rs:140`), `const GOALS` (`crates/elnath_core/src/content.rs:65`), `enum Goal` (`crates/elnath_core/src/content.rs:57`), `const INVENTORY_SLOTS` (`crates/elnath_core/src/craft.rs:6`), `struct Ingredient` (`crates/elnath_core/src/content.rs:157`), `enum Inspection` (`crates/elnath_core/src/lib.rs:158`), `enum Intent` (`crates/elnath_core/src/lib.rs:98`), `struct Inventory` (`crates/elnath_core/src/craft.rs:365`), `struct Item` (`crates/elnath_core/src/craft.rs:302`), `enum ItemKind` (`crates/elnath_core/src/craft.rs:97`), `struct LotId` (`crates/elnath_core/src/region.rs:25`), `const MAX_POSE_POSITION_METERS` (`crates/elnath_core/src/xr.rs:8`), `const MAX_QUALITY` (`crates/elnath_core/src/craft.rs:12`), `const MAX_SKILL_LEVEL` (`crates/elnath_core/src/craft.rs:7`), `const MAX_STAMINA` (`crates/elnath_core/src/stamina.rs:4`), `const MAX_STREAK` (`crates/elnath_core/src/craft.rs:164`), `const MAX_XR_PACKET_BYTES` (`crates/elnath_core/src/xr.rs:6`), `const MM_PER_TICK` (`crates/elnath_core/src/lib.rs:22`), `enum Maker` (`crates/elnath_core/src/craft.rs:176`), `enum Memory` (`crates/elnath_core/src/region.rs:60`), `enum Motivation` (`crates/elnath_core/src/region.rs:52`), `struct Npc` (`crates/elnath_core/src/region.rs:67`), `enum NpcId` (`crates/elnath_core/src/region.rs:31`), `type Outcome` (`crates/elnath_core/src/lib.rs:147`), `struct Paving` (`crates/elnath_core/src/region.rs:125`), `enum Personality` (`crates/elnath_core/src/region.rs:37`), `enum Place` (`crates/elnath_core/src/lib.rs:150`), `struct PositionMm` (`crates/elnath_core/src/region.rs:6`), `struct Proportions` (`crates/elnath_core/src/character.rs:9`), `enum QualityTier` (`crates/elnath_core/src/craft.rs:167`), `const REGION_GENERATOR` (`crates/elnath_core/src/region.rs:161`), `const REGION_SCHEMA` (`crates/elnath_core/src/region.rs:160`), `struct Receipt` (`crates/elnath_core/src/lib.rs:133`), `struct Recipe` (`crates/elnath_core/src/craft.rs:109`), `struct Region` (`crates/elnath_core/src/region.rs:165`), `struct RegionId` (`crates/elnath_core/src/region.rs:18`), `struct Resident` (`crates/elnath_core/src/region.rs:84`), `struct ResidentArchetype` (`crates/elnath_core/src/content.rs:177`), `const STAMINA_REGEN_DELAY_TICKS` (`crates/elnath_core/src/stamina.rs:7`), `const STAMINA_REGEN_PER_TICK` (`crates/elnath_core/src/stamina.rs:10`), `struct ScatterZone` (`crates/elnath_core/src/region.rs:151`), `struct Settlement` (`crates/elnath_core/src/region.rs:132`), `enum Skill` (`crates/elnath_core/src/craft.rs:17`), `struct Skills` (`crates/elnath_core/src/craft.rs:29`), `struct SpringProfile` (`crates/elnath_core/src/character.rs:33`), `struct Stamina` (`crates/elnath_core/src/stamina.rs:15`), `const TICKS_PER_SECOND` (`crates/elnath_core/src/lib.rs:20`), `type Tint` (`crates/elnath_core/src/character.rs:5`), `struct ValleyMap` (`crates/elnath_core/src/lib.rs:38`), `struct WardrobeLayers` (`crates/elnath_core/src/character.rs:48`), `struct WorldBundle` (`crates/elnath_core/src/region.rs:183`), `const XR_BRIDGE_SCHEMA_VERSION` (`crates/elnath_core/src/xr.rs:5`), `enum XrAction` (`crates/elnath_core/src/xr.rs:108`), `struct XrPacket` (`crates/elnath_core/src/xr.rs:158`), `struct XrPose` (`crates/elnath_core/src/xr.rs:13`), `struct XrPoseFrame` (`crates/elnath_core/src/xr.rs:44`), `struct XrSemanticIntent` (`crates/elnath_core/src/xr.rs:124`), `enum XrTarget` (`crates/elnath_core/src/xr.rs:83`), `enum XrTurn` (`crates/elnath_core/src/xr.rs:101`)
-- Public functions: `Actor::from_seat` (`crates/elnath_core/src/lib.rs:85`), `Actor::other` (`crates/elnath_core/src/lib.rs:89`), `Background::trade_goal` (`crates/elnath_core/src/content.rs:111`), `CharacterProfile::clamp` (`crates/elnath_core/src/character.rs:170`), `CharacterProfile::for_home` (`crates/elnath_core/src/character.rs:175`), `CharacterProfile::from_seed` (`crates/elnath_core/src/character.rs:185`), `CharacterProfile::parse` (`crates/elnath_core/src/character.rs:167`), `Commission::accepts` (`crates/elnath_core/src/content.rs:104`), `Commission::actor_quality` (`crates/elnath_core/src/content.rs:98`), `Commission::daily` (`crates/elnath_core/src/content.rs:121`), `CraftedProvenance::tier` (`crates/elnath_core/src/craft.rs:273`), `Goal::activity` (`crates/elnath_core/src/content.rs:79`), `Goal::outdoors` (`crates/elnath_core/src/content.rs:75`), `Inventory::add` (`crates/elnath_core/src/craft.rs:378`), `Inventory::can_craft` (`crates/elnath_core/src/craft.rs:397`), `Inventory::craft` (`crates/elnath_core/src/craft.rs:403`), `Inventory::craft_in_streak` (`crates/elnath_core/src/craft.rs:413`), `Inventory::is_full` (`crates/elnath_core/src/craft.rs:374`), `Inventory::items` (`crates/elnath_core/src/craft.rs:370`), `Inventory::take` (`crates/elnath_core/src/craft.rs:386`), `Inventory::valid` (`crates/elnath_core/src/craft.rs:436`), `Item::crafted` (`crates/elnath_core/src/craft.rs:309`), `Item::raw` (`crates/elnath_core/src/craft.rs:329`), `Item::valid` (`crates/elnath_core/src/craft.rs:337`), `ItemKind::consumable` (`crates/elnath_core/src/craft.rs:123`), `ItemKind::gathered` (`crates/elnath_core/src/craft.rs:155`), `ItemKind::recipe` (`crates/elnath_core/src/craft.rs:128`), `PositionMm::is_origin` (`crates/elnath_core/src/region.rs:12`), `PositionMm::metres` (`crates/elnath_core/src/region.rs:9`), `Skills::level` (`crates/elnath_core/src/craft.rs:66`), `Skills::practise` (`crates/elnath_core/src/craft.rs:72`), `Skills::travel` (`crates/elnath_core/src/craft.rs:78`), `Skills::valid` (`crates/elnath_core/src/craft.rs:86`), `Skills::xp` (`crates/elnath_core/src/craft.rs:62`), `Stamina::current` (`crates/elnath_core/src/stamina.rs:31`), `Stamina::is_idle` (`crates/elnath_core/src/stamina.rs:40`), `Stamina::recover` (`crates/elnath_core/src/stamina.rs:52`), `Stamina::regen_delay` (`crates/elnath_core/src/stamina.rs:35`), `Stamina::spend` (`crates/elnath_core/src/stamina.rs:45`), `Stamina::valid` (`crates/elnath_core/src/stamina.rs:61`), `ValleyMap::approach_mm` (`crates/elnath_core/src/lib.rs:73`), `ValleyMap::parse` (`crates/elnath_core/src/lib.rs:54`), `WorldBundle::new` (`crates/elnath_core/src/region.rs:189`), `WorldBundle::verify` (`crates/elnath_core/src/region.rs:198`), `XrPacket::from_json` (`crates/elnath_core/src/xr.rs:177`), `XrPacket::to_json` (`crates/elnath_core/src/xr.rs:184`), `XrPacket::validate` (`crates/elnath_core/src/xr.rs:164`), `XrPose::validate` (`crates/elnath_core/src/xr.rs:21`), `XrPoseFrame::validate` (`crates/elnath_core/src/xr.rs:58`), `XrSemanticIntent::validate` (`crates/elnath_core/src/xr.rs:132`), `builtin_content_ir` (`crates/elnath_core/src/content.rs:192`), `deserialize` (`crates/elnath_core/src/craft.rs:49`), `digest` (`crates/elnath_core/src/lib.rs:30`), `quality` (`crates/elnath_core/src/craft.rs:92`), `serialize` (`crates/elnath_core/src/craft.rs:41`), `validate_content_ir` (`crates/elnath_core/src/content.rs:322`)
+- Public items: `const ACTIVITY_SECONDS` (`crates/elnath_core/src/content.rs:73`), `const ATHLETICS_MM_PER_XP` (`crates/elnath_core/src/craft.rs:11`), `enum Actor` (`crates/elnath_core/src/lib.rs:79`), `struct AnimePalette` (`crates/elnath_core/src/character.rs:66`), `enum Background` (`crates/elnath_core/src/region.rs:45`), `enum Biome` (`crates/elnath_core/src/region.rs:142`), `struct Building` (`crates/elnath_core/src/region.rs:113`), `enum BuildingKind` (`crates/elnath_core/src/region.rs:76`), `struct BuildingLayer` (`crates/elnath_core/src/region.rs:106`), `const CONTENT_IR_VERSION` (`crates/elnath_core/src/content.rs:70`), `const CRAFT_TICKS` (`crates/elnath_core/src/content.rs:72`), `struct CharacterProfile` (`crates/elnath_core/src/character.rs:95`), `struct Command` (`crates/elnath_core/src/lib.rs:126`), `struct Commission` (`crates/elnath_core/src/content.rs:111`), `struct CommissionTemplate` (`crates/elnath_core/src/content.rs:216`), `enum ContentError` (`crates/elnath_core/src/content.rs:303`), `struct ContentIr` (`crates/elnath_core/src/content.rs:168`), `struct ContentRecipe` (`crates/elnath_core/src/content.rs:195`), `struct ContentReport` (`crates/elnath_core/src/content.rs:295`), `struct CraftedProvenance` (`crates/elnath_core/src/craft.rs:262`), `const DODGE_COST` (`crates/elnath_core/src/stamina.rs:5`), `enum Dialogue` (`crates/elnath_core/src/dialogue.rs:5`), `const EXPEDITION_MM_PER_TICK` (`crates/elnath_core/src/lib.rs:27`), `const EXPEDITION_TICKS_PER_SECOND` (`crates/elnath_core/src/lib.rs:25`), `enum Effect` (`crates/elnath_core/src/lib.rs:140`), `const GOALS` (`crates/elnath_core/src/content.rs:84`), `enum Goal` (`crates/elnath_core/src/content.rs:76`), `const INVENTORY_SLOTS` (`crates/elnath_core/src/craft.rs:6`), `struct Ingredient` (`crates/elnath_core/src/content.rs:188`), `enum Inspection` (`crates/elnath_core/src/lib.rs:158`), `enum Intent` (`crates/elnath_core/src/lib.rs:98`), `struct Inventory` (`crates/elnath_core/src/craft.rs:365`), `struct Item` (`crates/elnath_core/src/craft.rs:302`), `enum ItemKind` (`crates/elnath_core/src/craft.rs:97`), `struct LotId` (`crates/elnath_core/src/region.rs:25`), `const MAX_POSE_POSITION_METERS` (`crates/elnath_core/src/xr.rs:8`), `const MAX_QUALITY` (`crates/elnath_core/src/craft.rs:12`), `const MAX_SKILL_LEVEL` (`crates/elnath_core/src/craft.rs:7`), `const MAX_STAMINA` (`crates/elnath_core/src/stamina.rs:4`), `const MAX_STREAK` (`crates/elnath_core/src/craft.rs:164`), `const MAX_XR_PACKET_BYTES` (`crates/elnath_core/src/xr.rs:6`), `const MM_PER_TICK` (`crates/elnath_core/src/lib.rs:22`), `enum Maker` (`crates/elnath_core/src/craft.rs:176`), `enum Memory` (`crates/elnath_core/src/region.rs:60`), `enum Motivation` (`crates/elnath_core/src/region.rs:52`), `struct Npc` (`crates/elnath_core/src/region.rs:67`), `enum NpcId` (`crates/elnath_core/src/region.rs:31`), `type Outcome` (`crates/elnath_core/src/lib.rs:147`), `struct Paving` (`crates/elnath_core/src/region.rs:125`), `enum Personality` (`crates/elnath_core/src/region.rs:37`), `enum Place` (`crates/elnath_core/src/lib.rs:150`), `struct PositionMm` (`crates/elnath_core/src/region.rs:6`), `struct Proportions` (`crates/elnath_core/src/character.rs:9`), `enum QualityTier` (`crates/elnath_core/src/craft.rs:167`), `const REGION_GENERATOR` (`crates/elnath_core/src/region.rs:161`), `const REGION_SCHEMA` (`crates/elnath_core/src/region.rs:160`), `struct Receipt` (`crates/elnath_core/src/lib.rs:133`), `struct Recipe` (`crates/elnath_core/src/craft.rs:109`), `struct Region` (`crates/elnath_core/src/region.rs:165`), `struct RegionId` (`crates/elnath_core/src/region.rs:18`), `struct Resident` (`crates/elnath_core/src/region.rs:84`), `struct ResidentArchetype` (`crates/elnath_core/src/content.rs:208`), `const STAMINA_REGEN_DELAY_TICKS` (`crates/elnath_core/src/stamina.rs:7`), `const STAMINA_REGEN_PER_TICK` (`crates/elnath_core/src/stamina.rs:10`), `struct ScatterZone` (`crates/elnath_core/src/region.rs:151`), `struct Settlement` (`crates/elnath_core/src/region.rs:132`), `enum Skill` (`crates/elnath_core/src/craft.rs:17`), `struct Skills` (`crates/elnath_core/src/craft.rs:29`), `struct SpringProfile` (`crates/elnath_core/src/character.rs:33`), `struct Stamina` (`crates/elnath_core/src/stamina.rs:15`), `const TICKS_PER_SECOND` (`crates/elnath_core/src/lib.rs:20`), `type Tint` (`crates/elnath_core/src/character.rs:5`), `struct ValleyMap` (`crates/elnath_core/src/lib.rs:38`), `struct WardrobeLayers` (`crates/elnath_core/src/character.rs:48`), `struct WorldBundle` (`crates/elnath_core/src/region.rs:183`), `const XR_BRIDGE_SCHEMA_VERSION` (`crates/elnath_core/src/xr.rs:5`), `enum XrAction` (`crates/elnath_core/src/xr.rs:108`), `struct XrPacket` (`crates/elnath_core/src/xr.rs:158`), `struct XrPose` (`crates/elnath_core/src/xr.rs:13`), `struct XrPoseFrame` (`crates/elnath_core/src/xr.rs:44`), `struct XrSemanticIntent` (`crates/elnath_core/src/xr.rs:124`), `enum XrTarget` (`crates/elnath_core/src/xr.rs:83`), `enum XrTurn` (`crates/elnath_core/src/xr.rs:101`)
+- Public functions: `Actor::from_seat` (`crates/elnath_core/src/lib.rs:85`), `Actor::other` (`crates/elnath_core/src/lib.rs:89`), `Background::trade_goal` (`crates/elnath_core/src/content.rs:130`), `CharacterProfile::clamp` (`crates/elnath_core/src/character.rs:170`), `CharacterProfile::for_home` (`crates/elnath_core/src/character.rs:175`), `CharacterProfile::from_seed` (`crates/elnath_core/src/character.rs:185`), `CharacterProfile::parse` (`crates/elnath_core/src/character.rs:167`), `Commission::accepts` (`crates/elnath_core/src/content.rs:123`), `Commission::actor_quality` (`crates/elnath_core/src/content.rs:117`), `Commission::daily` (`crates/elnath_core/src/content.rs:152`), `CraftedProvenance::tier` (`crates/elnath_core/src/craft.rs:273`), `Goal::activity` (`crates/elnath_core/src/content.rs:98`), `Goal::outdoors` (`crates/elnath_core/src/content.rs:94`), `Inventory::add` (`crates/elnath_core/src/craft.rs:378`), `Inventory::can_craft` (`crates/elnath_core/src/craft.rs:397`), `Inventory::craft` (`crates/elnath_core/src/craft.rs:403`), `Inventory::craft_in_streak` (`crates/elnath_core/src/craft.rs:413`), `Inventory::is_full` (`crates/elnath_core/src/craft.rs:374`), `Inventory::items` (`crates/elnath_core/src/craft.rs:370`), `Inventory::take` (`crates/elnath_core/src/craft.rs:386`), `Inventory::valid` (`crates/elnath_core/src/craft.rs:436`), `Item::crafted` (`crates/elnath_core/src/craft.rs:309`), `Item::raw` (`crates/elnath_core/src/craft.rs:329`), `Item::valid` (`crates/elnath_core/src/craft.rs:337`), `ItemKind::consumable` (`crates/elnath_core/src/craft.rs:123`), `ItemKind::gathered` (`crates/elnath_core/src/craft.rs:155`), `ItemKind::recipe` (`crates/elnath_core/src/craft.rs:128`), `Personality::preferred_goal` (`crates/elnath_core/src/content.rs:141`), `PositionMm::is_origin` (`crates/elnath_core/src/region.rs:12`), `PositionMm::metres` (`crates/elnath_core/src/region.rs:9`), `Skills::level` (`crates/elnath_core/src/craft.rs:66`), `Skills::practise` (`crates/elnath_core/src/craft.rs:72`), `Skills::travel` (`crates/elnath_core/src/craft.rs:78`), `Skills::valid` (`crates/elnath_core/src/craft.rs:86`), `Skills::xp` (`crates/elnath_core/src/craft.rs:62`), `Stamina::current` (`crates/elnath_core/src/stamina.rs:31`), `Stamina::is_idle` (`crates/elnath_core/src/stamina.rs:40`), `Stamina::recover` (`crates/elnath_core/src/stamina.rs:52`), `Stamina::regen_delay` (`crates/elnath_core/src/stamina.rs:35`), `Stamina::spend` (`crates/elnath_core/src/stamina.rs:45`), `Stamina::valid` (`crates/elnath_core/src/stamina.rs:61`), `ValleyMap::approach_mm` (`crates/elnath_core/src/lib.rs:73`), `ValleyMap::parse` (`crates/elnath_core/src/lib.rs:54`), `WorldBundle::new` (`crates/elnath_core/src/region.rs:189`), `WorldBundle::verify` (`crates/elnath_core/src/region.rs:198`), `XrPacket::from_json` (`crates/elnath_core/src/xr.rs:177`), `XrPacket::to_json` (`crates/elnath_core/src/xr.rs:184`), `XrPacket::validate` (`crates/elnath_core/src/xr.rs:164`), `XrPose::validate` (`crates/elnath_core/src/xr.rs:21`), `XrPoseFrame::validate` (`crates/elnath_core/src/xr.rs:58`), `XrSemanticIntent::validate` (`crates/elnath_core/src/xr.rs:132`), `builtin_content_ir` (`crates/elnath_core/src/content.rs:224`), `deserialize` (`crates/elnath_core/src/craft.rs:49`), `digest` (`crates/elnath_core/src/lib.rs:30`), `quality` (`crates/elnath_core/src/craft.rs:92`), `serialize` (`crates/elnath_core/src/craft.rs:41`), `validate_content_ir` (`crates/elnath_core/src/content.rs:354`)
 
 #### `elnath_net`
 
@@ -372,6 +373,7 @@ graph TD
 
 - Re-export in `crates/elnath_sim/src/decisions.rs`: `pub use NPC_DECISION_LOG_VERSION as NPC_DECISION_VERSION;`
 - Re-export in `crates/elnath_sim/src/lib.rs`: `pub use expedition::{BridgeState, ExpeditionPack};`
+- Re-export in `crates/elnath_sim/src/lib.rs`: `pub use content_ir::*;`
 - Re-export in `crates/elnath_sim/src/lib.rs`: `pub use decisions::*;`
 - Re-export in `crates/elnath_sim/src/lib.rs`: `pub use atlas::{ ATLAS_SCHEMA, Atlas, BORDER_REACH_MM, Crossing, DORMANT_LOADED_MAX, DigestStats, RegionCoord, RegionStatus, };`
 - Re-export in `crates/elnath_sim/src/lib.rs`: `pub use clock::{DAY_SECONDS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};`
@@ -388,8 +390,8 @@ graph TD
 - Re-export in `crates/elnath_sim/src/lib.rs`: `pub use terrain::{Body, MovementTerrain};`
 - Re-export in `crates/elnath_sim/src/lib.rs`: `pub use xr_bridge::XrIntentBridge;`
 - Re-export in `crates/elnath_sim/src/lib.rs`: `pub use elnath_core::*;`
-- Public items: `const ATLAS_SCHEMA` (`crates/elnath_sim/src/atlas.rs:16`), `struct ActionReceipt` (`crates/elnath_sim/src/inspect.rs:196`), `struct Atlas` (`crates/elnath_sim/src/atlas.rs:119`), `const BARTER_COST` (`crates/elnath_sim/src/craft.rs:16`), `const BARTER_TICKS` (`crates/elnath_sim/src/craft.rs:14`), `const BORDER_REACH_MM` (`crates/elnath_sim/src/atlas.rs:20`), `struct Body` (`crates/elnath_sim/src/terrain.rs:55`), `struct Bond` (`crates/elnath_sim/src/routine.rs:59`), `struct Boosts` (`crates/elnath_sim/src/craft.rs:34`), `struct Boundaries` (`crates/elnath_sim/src/social.rs:30`), `struct BridgeState` (`crates/elnath_sim/src/expedition.rs:10`), `const CAPSULE_HALF_SEGMENT_MM` (`crates/elnath_sim/src/hitbox.rs:11`), `const CAPSULE_RADIUS_MM` (`crates/elnath_sim/src/hitbox.rs:9`), `const CHECKPOINT_SCHEMA` (`crates/elnath_sim/src/simulation.rs:24`), `const CONFIDE_TRUST` (`crates/elnath_sim/src/social.rs:10`), `struct Crafter` (`crates/elnath_sim/src/craft.rs:56`), `struct Crossing` (`crates/elnath_sim/src/atlas.rs:38`), `const DAY_SECONDS` (`crates/elnath_sim/src/clock.rs:6`), `const DODGE_DISTANCE_MM` (`crates/elnath_sim/src/dodge.rs:7`), `const DODGE_RECOVERY_TICKS` (`crates/elnath_sim/src/dodge.rs:12`), `const DODGE_TICKS` (`crates/elnath_sim/src/dodge.rs:10`), `const DORMANT_LOADED_MAX` (`crates/elnath_sim/src/atlas.rs:23`), `struct DigestStats` (`crates/elnath_sim/src/atlas.rs:47`), `struct Dodge` (`crates/elnath_sim/src/dodge.rs:26`), `enum Entity` (`crates/elnath_sim/src/inspect.rs:18`), `struct EntityPage` (`crates/elnath_sim/src/inspect.rs:52`), `struct Episode` (`crates/elnath_sim/src/routine.rs:131`), `enum Event` (`crates/elnath_sim/src/routine.rs:72`), `struct ExpeditionPack` (`crates/elnath_sim/src/expedition.rs:35`), `const FRIEND_SECONDS` (`crates/elnath_sim/src/routine.rs:23`), `const FULL_CIRCLE_COS_PERMILLE` (`crates/elnath_sim/src/hitbox.rs:23`), `const GATHERING_MORALE` (`crates/elnath_sim/src/events.rs:15`), `const GOSSIP_DAYS` (`crates/elnath_sim/src/social.rs:16`), `struct Game` (`crates/elnath_sim/src/lib.rs:222`), `const HALF_CIRCLE_COS_PERMILLE` (`crates/elnath_sim/src/hitbox.rs:21`), `struct HeardFrom` (`crates/elnath_sim/src/social.rs:48`), `struct Hit` (`crates/elnath_sim/src/hitbox.rs:38`), `struct Journal` (`crates/elnath_sim/src/journal.rs:21`), `enum Kind` (`crates/elnath_sim/src/inspect.rs:162`), `struct ListingId` (`crates/elnath_sim/src/market.rs:10`), `enum LocalEvent` (`crates/elnath_sim/src/events.rs:19`), `struct LocalEvents` (`crates/elnath_sim/src/events.rs:29`), `struct LogFilter` (`crates/elnath_sim/src/inspect.rs:207`), `struct LogPage` (`crates/elnath_sim/src/inspect.rs:215`), `const MARKET_CAPACITY` (`crates/elnath_sim/src/market.rs:6`), `const MAX_BONDS` (`crates/elnath_sim/src/routine.rs:19`), `const MAX_EPISODES` (`crates/elnath_sim/src/routine.rs:21`), `const MAX_HEARSAY` (`crates/elnath_sim/src/social.rs:12`), `const MAX_HOPS` (`crates/elnath_sim/src/social.rs:14`), `const MAX_PAGE_LIMIT` (`crates/elnath_sim/src/inspect.rs:10`), `const MAX_PLAN_BYTES` (`crates/elnath_sim/src/inspect.rs:12`), `const MAX_PLAYTEST_ACTORS` (`crates/elnath_sim/src/inspect.rs:14`), `const MAX_PLAYTEST_TICKS` (`crates/elnath_sim/src/inspect.rs:11`), `const MAX_PROBES` (`crates/elnath_sim/src/inspect.rs:13`), `const MAX_REPUTATION` (`crates/elnath_sim/src/social.rs:8`), `const MAX_SWING_REACH_MM` (`crates/elnath_sim/src/hitbox.rs:13`), `const MAX_SWING_RISE_MM` (`crates/elnath_sim/src/hitbox.rs:15`), `const MAX_TRUST` (`crates/elnath_sim/src/social.rs:7`), `struct MovementTerrain` (`crates/elnath_sim/src/terrain.rs:69`), `const NARROW_SWING_COS_PERMILLE` (`crates/elnath_sim/src/hitbox.rs:17`), `const NOTEWORTHY_QUALITY` (`crates/elnath_sim/src/social.rs:18`), `const NPC_DECISION_LOG_VERSION` (`crates/elnath_sim/src/decisions.rs:10`), `struct NpcDecisionLog` (`crates/elnath_sim/src/decisions.rs:23`), `struct NpcDecisionRecord` (`crates/elnath_sim/src/decisions.rs:15`), `struct NpcDecisionReport` (`crates/elnath_sim/src/decisions.rs:38`), `enum NpcDecisionSource` (`crates/elnath_sim/src/decisions.rs:194`), `struct NpcReplay` (`crates/elnath_sim/src/decisions.rs:137`), `struct Player` (`crates/elnath_sim/src/lib.rs:72`), `struct PlaytestPlan` (`crates/elnath_sim/src/inspect.rs:300`), `struct PlaytestReport` (`crates/elnath_sim/src/inspect.rs:303`), `struct ReceiptLog` (`crates/elnath_sim/src/inspect.rs:225`), `type RegionCoord` (`crates/elnath_sim/src/atlas.rs:26`), `enum RegionIntent` (`crates/elnath_sim/src/simulation.rs:57`), `enum RegionStatus` (`crates/elnath_sim/src/atlas.rs:29`), `struct Relationship` (`crates/elnath_sim/src/routine.rs:36`), `enum Repair` (`crates/elnath_sim/src/lib.rs:102`), `struct Resident` (`crates/elnath_sim/src/simulation.rs:118`), `struct Routine` (`crates/elnath_sim/src/routine.rs:139`), `const SHORTAGE_GIFT_RELIEF` (`crates/elnath_sim/src/events.rs:13`), `const SHORTAGE_PER_RESIDENT` (`crates/elnath_sim/src/events.rs:9`), `const SHORTAGE_SECONDS` (`crates/elnath_sim/src/events.rs:11`), `const SHORTAGE_STORM_SECONDS` (`crates/elnath_sim/src/events.rs:7`), `struct SessionJournal` (`crates/elnath_sim/src/session.rs:142`), `struct Simulation` (`crates/elnath_sim/src/simulation.rs:271`), `struct Swing` (`crates/elnath_sim/src/hitbox.rs:48`), `enum Target` (`crates/elnath_sim/src/hitbox.rs:29`), `enum Task` (`crates/elnath_sim/src/craft.rs:19`), `enum TimeOfDay` (`crates/elnath_sim/src/clock.rs:16`), `const VERSION` (`crates/elnath_sim/src/inspect.rs:9`), `struct Valley` (`crates/elnath_sim/src/lib.rs:113`), `const WEATHER_PERIOD_SECONDS` (`crates/elnath_sim/src/clock.rs:8`), `const WIDE_SWING_COS_PERMILLE` (`crates/elnath_sim/src/hitbox.rs:19`), `enum Weather` (`crates/elnath_sim/src/clock.rs:26`), `enum Whereabouts` (`crates/elnath_sim/src/simulation.rs:104`), `struct WorldClock` (`crates/elnath_sim/src/clock.rs:42`), `struct XrIntentBridge` (`crates/elnath_sim/src/xr_bridge.rs:9`)
-- Public functions: `Atlas::actors` (`crates/elnath_sim/src/atlas.rs:212`), `Atlas::bridge` (`crates/elnath_sim/src/atlas.rs:169`), `Atlas::check` (`crates/elnath_sim/src/atlas.rs:182`), `Atlas::clock` (`crates/elnath_sim/src/atlas.rs:209`), `Atlas::digest` (`crates/elnath_sim/src/atlas.rs:589`), `Atlas::digest_uncached` (`crates/elnath_sim/src/atlas.rs:567`), `Atlas::digest_with_stats` (`crates/elnath_sim/src/atlas.rs:594`), `Atlas::dormant_loaded` (`crates/elnath_sim/src/atlas.rs:251`), `Atlas::expedition_pack` (`crates/elnath_sim/src/atlas.rs:173`), `Atlas::expedition_revision` (`crates/elnath_sim/src/atlas.rs:178`), `Atlas::has_line_of_sight` (`crates/elnath_sim/src/atlas.rs:260`), `Atlas::new` (`crates/elnath_sim/src/atlas.rs:137`), `Atlas::query_actors_in_arc` (`crates/elnath_sim/src/atlas.rs:275`), `Atlas::region` (`crates/elnath_sim/src/atlas.rs:233`), `Atlas::region_deltas_json` (`crates/elnath_sim/src/atlas.rs:561`), `Atlas::restore` (`crates/elnath_sim/src/atlas.rs:635`), `Atlas::save` (`crates/elnath_sim/src/atlas.rs:621`), `Atlas::seed` (`crates/elnath_sim/src/atlas.rs:201`), `Atlas::status` (`crates/elnath_sim/src/atlas.rs:239`), `Atlas::step` (`crates/elnath_sim/src/atlas.rs:372`), `Atlas::step_with_replies` (`crates/elnath_sim/src/atlas.rs:377`), `Atlas::tick` (`crates/elnath_sim/src/atlas.rs:205`), `Atlas::unload_dormant` (`crates/elnath_sim/src/atlas.rs:524`), `Atlas::visited` (`crates/elnath_sim/src/atlas.rs:247`), `Atlas::whereabouts` (`crates/elnath_sim/src/atlas.rs:216`), `Atlas::world_position` (`crates/elnath_sim/src/atlas.rs:221`), `BridgeState::distinct_maker` (`crates/elnath_sim/src/expedition.rs:25`), `BridgeState::fittings` (`crates/elnath_sim/src/expedition.rs:21`), `BridgeState::inspection_available` (`crates/elnath_sim/src/expedition.rs:17`), `Crafter::boosts` (`crates/elnath_sim/src/craft.rs:85`), `Crafter::dodge` (`crates/elnath_sim/src/craft.rs:93`), `Crafter::duration` (`crates/elnath_sim/src/craft.rs:154`), `Crafter::inventory` (`crates/elnath_sim/src/craft.rs:74`), `Crafter::skills` (`crates/elnath_sim/src/craft.rs:77`), `Crafter::stamina` (`crates/elnath_sim/src/craft.rs:89`), `Crafter::task` (`crates/elnath_sim/src/craft.rs:81`), `Dodge::direction` (`crates/elnath_sim/src/dodge.rs:41`), `Dodge::invulnerable_ticks` (`crates/elnath_sim/src/dodge.rs:50`), `Dodge::motion_ticks` (`crates/elnath_sim/src/dodge.rs:45`), `Dodge::remaining_ticks` (`crates/elnath_sim/src/dodge.rs:58`), `EntityPage::read` (`crates/elnath_sim/src/inspect.rs:84`), `Expedition::board` (`crates/elnath_sim/src/expedition.rs:86`), `Expedition::new` (`crates/elnath_sim/src/expedition.rs:73`), `Expedition::pack` (`crates/elnath_sim/src/expedition.rs:95`), `Expedition::restore` (`crates/elnath_sim/src/expedition.rs:169`), `Expedition::revision` (`crates/elnath_sim/src/expedition.rs:109`), `Expedition::snapshot` (`crates/elnath_sim/src/expedition.rs:113`), `Expedition::submit` (`crates/elnath_sim/src/expedition.rs:117`), `ExpeditionPack::next_id` (`crates/elnath_sim/src/expedition.rs:51`), `Footprint::distance` (`crates/elnath_sim/src/obstacle.rs:42`), `Game::new` (`crates/elnath_sim/src/lib.rs:229`), `Game::phase` (`crates/elnath_sim/src/lib.rs:257`), `Game::retry` (`crates/elnath_sim/src/lib.rs:283`), `Game::submit` (`crates/elnath_sim/src/lib.rs:297`), `Game::tide` (`crates/elnath_sim/src/lib.rs:263`), `Game::until_ebb` (`crates/elnath_sim/src/lib.rs:260`), `Game::valley` (`crates/elnath_sim/src/lib.rs:245`), `Journal::digest` (`crates/elnath_sim/src/journal.rs:100`), `Journal::game` (`crates/elnath_sim/src/journal.rs:97`), `Journal::open` (`crates/elnath_sim/src/journal.rs:45`), `Journal::play` (`crates/elnath_sim/src/journal.rs:103`), `ListingId::of` (`crates/elnath_sim/src/market.rs:16`), `LocalEvents::active` (`crates/elnath_sim/src/events.rs:41`), `LocalEvents::shortage` (`crates/elnath_sim/src/events.rs:50`), `Market::is_empty` (`crates/elnath_sim/src/market.rs:49`), `Market::items` (`crates/elnath_sim/src/market.rs:53`), `Market::position` (`crates/elnath_sim/src/market.rs:57`), `Market::stock` (`crates/elnath_sim/src/market.rs:69`), `Market::take` (`crates/elnath_sim/src/market.rs:63`), `Market::valid` (`crates/elnath_sim/src/market.rs:95`), `MovementTerrain::new` (`crates/elnath_sim/src/terrain.rs:72`), `MovementTerrain::predict` (`crates/elnath_sim/src/terrain.rs:76`), `NpcDecisionReport::fallbacks` (`crates/elnath_sim/src/decisions.rs:52`), `NpcReplay::from_json` (`crates/elnath_sim/src/decisions.rs:147`), `NpcReplay::report` (`crates/elnath_sim/src/decisions.rs:189`), `Obstacles::clear_of` (`crates/elnath_sim/src/obstacle.rs:103`), `Obstacles::embeds` (`crates/elnath_sim/src/obstacle.rs:135`), `Obstacles::near` (`crates/elnath_sim/src/obstacle.rs:148`), `Obstacles::overhangs` (`crates/elnath_sim/src/obstacle.rs:143`), `Obstacles::waypoint` (`crates/elnath_sim/src/obstacle.rs:114`), `Player::has_active_depot_trip` (`crates/elnath_sim/src/lib.rs:96`), `PlaytestPlan::builtin` (`crates/elnath_sim/src/inspect.rs:371`), `PlaytestPlan::parse` (`crates/elnath_sim/src/inspect.rs:319`), `PlaytestPlan::run_playtest` (`crates/elnath_sim/src/inspect.rs:420`), `ReceiptLog::query` (`crates/elnath_sim/src/inspect.rs:246`), `Relationship::met` (`crates/elnath_sim/src/routine.rs:52`), `Resident::gift_reply` (`crates/elnath_sim/src/dialogue.rs:73`), `Resident::home` (`crates/elnath_sim/src/simulation.rs:172`), `Resident::position` (`crates/elnath_sim/src/simulation.rs:168`), `Resident::skills` (`crates/elnath_sim/src/simulation.rs:181`), `Resident::workplace` (`crates/elnath_sim/src/simulation.rs:176`), `Routine::confidences` (`crates/elnath_sim/src/social.rs:118`), `Routine::friends` (`crates/elnath_sim/src/routine.rs:235`), `Routine::goodwill` (`crates/elnath_sim/src/social.rs:126`), `Routine::has_met` (`crates/elnath_sim/src/routine.rs:185`), `SessionJournal::atlas` (`crates/elnath_sim/src/session.rs:198`), `SessionJournal::digest` (`crates/elnath_sim/src/session.rs:219`), `SessionJournal::load_verified` (`crates/elnath_sim/src/session.rs:274`), `SessionJournal::new_atlas` (`crates/elnath_sim/src/session.rs:161`), `SessionJournal::new_region` (`crates/elnath_sim/src/session.rs:148`), `SessionJournal::region` (`crates/elnath_sim/src/session.rs:206`), `SessionJournal::save` (`crates/elnath_sim/src/session.rs:253`), `SessionJournal::step` (`crates/elnath_sim/src/session.rs:228`), `SessionJournal::tick` (`crates/elnath_sim/src/session.rs:213`), `Simulation::actor` (`crates/elnath_sim/src/simulation.rs:495`), `Simulation::actor_body` (`crates/elnath_sim/src/simulation.rs:492`), `Simulation::bench` (`crates/elnath_sim/src/simulation.rs:581`), `Simulation::boosts` (`crates/elnath_sim/src/simulation.rs:520`), `Simulation::check` (`crates/elnath_sim/src/simulation.rs:976`), `Simulation::clock` (`crates/elnath_sim/src/simulation.rs:484`), `Simulation::commission` (`crates/elnath_sim/src/simulation.rs:532`), `Simulation::digest` (`crates/elnath_sim/src/simulation.rs:602`), `Simulation::dodge` (`crates/elnath_sim/src/simulation.rs:528`), `Simulation::doorstep` (`crates/elnath_sim/src/simulation.rs:578`), `Simulation::has_line_of_sight` (`crates/elnath_sim/src/simulation.rs:641`), `Simulation::inventory` (`crates/elnath_sim/src/simulation.rs:552`), `Simulation::local_event` (`crates/elnath_sim/src/simulation.rs:509`), `Simulation::market` (`crates/elnath_sim/src/simulation.rs:548`), `Simulation::material` (`crates/elnath_sim/src/simulation.rs:568`), `Simulation::new` (`crates/elnath_sim/src/simulation.rs:386`), `Simulation::next_tick` (`crates/elnath_sim/src/simulation.rs:478`), `Simulation::plaza` (`crates/elnath_sim/src/simulation.rs:488`), `Simulation::plot` (`crates/elnath_sim/src/simulation.rs:585`), `Simulation::query_actors_in_arc` (`crates/elnath_sim/src/simulation.rs:650`), `Simulation::reply` (`crates/elnath_sim/src/dialogue.rs:16`), `Simulation::residents` (`crates/elnath_sim/src/simulation.rs:504`), `Simulation::restore` (`crates/elnath_sim/src/simulation.rs:684`), `Simulation::save` (`crates/elnath_sim/src/simulation.rs:680`), `Simulation::shared_news` (`crates/elnath_sim/src/dialogue.rs:8`), `Simulation::shortage` (`crates/elnath_sim/src/simulation.rs:513`), `Simulation::skills` (`crates/elnath_sim/src/simulation.rs:556`), `Simulation::slot` (`crates/elnath_sim/src/simulation.rs:516`), `Simulation::stall` (`crates/elnath_sim/src/simulation.rs:543`), `Simulation::stamina` (`crates/elnath_sim/src/simulation.rs:524`), `Simulation::step` (`crates/elnath_sim/src/simulation.rs:1035`), `Simulation::step_with_decisions` (`crates/elnath_sim/src/simulation.rs:1043`), `Simulation::target_position` (`crates/elnath_sim/src/simulation.rs:632`), `Simulation::task` (`crates/elnath_sim/src/simulation.rs:560`), `Simulation::task_ticks` (`crates/elnath_sim/src/simulation.rs:564`), `Simulation::tick` (`crates/elnath_sim/src/simulation.rs:474`), `Simulation::whereabouts` (`crates/elnath_sim/src/simulation.rs:588`), `Swing::validate` (`crates/elnath_sim/src/hitbox.rs:61`), `Terrain::contains` (`crates/elnath_sim/src/terrain.rs:114`), `Terrain::new` (`crates/elnath_sim/src/terrain.rs:159`), `Terrain::sight_line_clear` (`crates/elnath_sim/src/terrain.rs:279`), `Terrain::spawn` (`crates/elnath_sim/src/terrain.rs:261`), `Terrain::valid` (`crates/elnath_sim/src/terrain.rs:100`), `Terrain::walk` (`crates/elnath_sim/src/terrain.rs:341`), `Valley::carrier` (`crates/elnath_sim/src/lib.rs:126`), `Valley::claim` (`crates/elnath_sim/src/lib.rs:139`), `Valley::clock` (`crates/elnath_sim/src/lib.rs:133`), `Valley::delivery_intent` (`crates/elnath_sim/src/lib.rs:145`), `Valley::memory` (`crates/elnath_sim/src/lib.rs:170`), `Valley::pickup_intent` (`crates/elnath_sim/src/lib.rs:142`), `Valley::player` (`crates/elnath_sim/src/lib.rs:149`), `Valley::potter` (`crates/elnath_sim/src/lib.rs:153`), `Whereabouts::indoors` (`crates/elnath_sim/src/simulation.rs:112`), `WorldClock::at` (`crates/elnath_sim/src/clock.rs:63`), `WorldClock::at_second` (`crates/elnath_sim/src/clock.rs:68`), `XrIntentBridge::accept` (`crates/elnath_sim/src/xr_bridge.rs:45`), `XrIntentBridge::latest_pose` (`crates/elnath_sim/src/xr_bridge.rs:29`), `XrIntentBridge::new` (`crates/elnath_sim/src/xr_bridge.rs:17`), `XrIntentBridge::take_turn` (`crates/elnath_sim/src/xr_bridge.rs:35`), `noteworthy` (`crates/elnath_sim/src/social.rs:59`)
+- Public items: `const ATLAS_SCHEMA` (`crates/elnath_sim/src/atlas.rs:16`), `struct ActionReceipt` (`crates/elnath_sim/src/inspect.rs:196`), `struct Atlas` (`crates/elnath_sim/src/atlas.rs:119`), `const BARTER_COST` (`crates/elnath_sim/src/craft.rs:16`), `const BARTER_TICKS` (`crates/elnath_sim/src/craft.rs:14`), `const BORDER_REACH_MM` (`crates/elnath_sim/src/atlas.rs:20`), `struct Body` (`crates/elnath_sim/src/terrain.rs:55`), `struct Bond` (`crates/elnath_sim/src/routine.rs:59`), `struct Boosts` (`crates/elnath_sim/src/craft.rs:34`), `struct Boundaries` (`crates/elnath_sim/src/social.rs:30`), `struct BridgeState` (`crates/elnath_sim/src/expedition.rs:10`), `const CAPSULE_HALF_SEGMENT_MM` (`crates/elnath_sim/src/hitbox.rs:11`), `const CAPSULE_RADIUS_MM` (`crates/elnath_sim/src/hitbox.rs:9`), `const CHECKPOINT_SCHEMA` (`crates/elnath_sim/src/simulation.rs:24`), `const CONFIDE_TRUST` (`crates/elnath_sim/src/social.rs:10`), `const CONTENT_PACK_VERSION` (`crates/elnath_sim/src/content_ir.rs:8`), `struct ContentPack` (`crates/elnath_sim/src/content_ir.rs:30`), `enum ContentPackError` (`crates/elnath_sim/src/content_ir.rs:39`), `struct Crafter` (`crates/elnath_sim/src/craft.rs:56`), `struct Crossing` (`crates/elnath_sim/src/atlas.rs:38`), `const DAY_SECONDS` (`crates/elnath_sim/src/clock.rs:6`), `const DODGE_DISTANCE_MM` (`crates/elnath_sim/src/dodge.rs:7`), `const DODGE_RECOVERY_TICKS` (`crates/elnath_sim/src/dodge.rs:12`), `const DODGE_TICKS` (`crates/elnath_sim/src/dodge.rs:10`), `const DORMANT_LOADED_MAX` (`crates/elnath_sim/src/atlas.rs:23`), `struct DigestStats` (`crates/elnath_sim/src/atlas.rs:47`), `struct Dodge` (`crates/elnath_sim/src/dodge.rs:26`), `enum Entity` (`crates/elnath_sim/src/inspect.rs:18`), `struct EntityPage` (`crates/elnath_sim/src/inspect.rs:52`), `struct Episode` (`crates/elnath_sim/src/routine.rs:131`), `enum Event` (`crates/elnath_sim/src/routine.rs:72`), `struct ExpeditionPack` (`crates/elnath_sim/src/expedition.rs:35`), `const FRIEND_SECONDS` (`crates/elnath_sim/src/routine.rs:23`), `const FULL_CIRCLE_COS_PERMILLE` (`crates/elnath_sim/src/hitbox.rs:23`), `const GATHERING_MORALE` (`crates/elnath_sim/src/events.rs:15`), `const GOSSIP_DAYS` (`crates/elnath_sim/src/social.rs:16`), `struct Game` (`crates/elnath_sim/src/lib.rs:224`), `const HALF_CIRCLE_COS_PERMILLE` (`crates/elnath_sim/src/hitbox.rs:21`), `struct HeardFrom` (`crates/elnath_sim/src/social.rs:48`), `struct Hit` (`crates/elnath_sim/src/hitbox.rs:38`), `struct Journal` (`crates/elnath_sim/src/journal.rs:21`), `enum Kind` (`crates/elnath_sim/src/inspect.rs:162`), `struct ListingId` (`crates/elnath_sim/src/market.rs:10`), `enum LocalEvent` (`crates/elnath_sim/src/events.rs:19`), `struct LocalEvents` (`crates/elnath_sim/src/events.rs:29`), `struct LogFilter` (`crates/elnath_sim/src/inspect.rs:207`), `struct LogPage` (`crates/elnath_sim/src/inspect.rs:215`), `const MARKET_CAPACITY` (`crates/elnath_sim/src/market.rs:6`), `const MAX_BONDS` (`crates/elnath_sim/src/routine.rs:19`), `const MAX_EPISODES` (`crates/elnath_sim/src/routine.rs:21`), `const MAX_HEARSAY` (`crates/elnath_sim/src/social.rs:12`), `const MAX_HOPS` (`crates/elnath_sim/src/social.rs:14`), `const MAX_PAGE_LIMIT` (`crates/elnath_sim/src/inspect.rs:10`), `const MAX_PLAN_BYTES` (`crates/elnath_sim/src/inspect.rs:12`), `const MAX_PLAYTEST_ACTORS` (`crates/elnath_sim/src/inspect.rs:14`), `const MAX_PLAYTEST_TICKS` (`crates/elnath_sim/src/inspect.rs:11`), `const MAX_PROBES` (`crates/elnath_sim/src/inspect.rs:13`), `const MAX_REPUTATION` (`crates/elnath_sim/src/social.rs:8`), `const MAX_SWING_REACH_MM` (`crates/elnath_sim/src/hitbox.rs:13`), `const MAX_SWING_RISE_MM` (`crates/elnath_sim/src/hitbox.rs:15`), `const MAX_TRUST` (`crates/elnath_sim/src/social.rs:7`), `struct MovementTerrain` (`crates/elnath_sim/src/terrain.rs:69`), `const NARROW_SWING_COS_PERMILLE` (`crates/elnath_sim/src/hitbox.rs:17`), `const NOTEWORTHY_QUALITY` (`crates/elnath_sim/src/social.rs:18`), `const NPC_DECISION_LOG_VERSION` (`crates/elnath_sim/src/decisions.rs:10`), `struct NpcDecisionLog` (`crates/elnath_sim/src/decisions.rs:23`), `struct NpcDecisionRecord` (`crates/elnath_sim/src/decisions.rs:15`), `struct NpcDecisionReport` (`crates/elnath_sim/src/decisions.rs:38`), `enum NpcDecisionSource` (`crates/elnath_sim/src/decisions.rs:194`), `struct NpcFallback` (`crates/elnath_sim/src/content_ir.rs:20`), `struct NpcReplay` (`crates/elnath_sim/src/decisions.rs:137`), `struct Player` (`crates/elnath_sim/src/lib.rs:74`), `struct PlaytestPlan` (`crates/elnath_sim/src/inspect.rs:300`), `struct PlaytestReport` (`crates/elnath_sim/src/inspect.rs:303`), `struct ReceiptLog` (`crates/elnath_sim/src/inspect.rs:225`), `type RegionCoord` (`crates/elnath_sim/src/atlas.rs:26`), `enum RegionIntent` (`crates/elnath_sim/src/simulation.rs:57`), `enum RegionStatus` (`crates/elnath_sim/src/atlas.rs:29`), `struct Relationship` (`crates/elnath_sim/src/routine.rs:36`), `enum Repair` (`crates/elnath_sim/src/lib.rs:104`), `struct Resident` (`crates/elnath_sim/src/simulation.rs:118`), `struct Routine` (`crates/elnath_sim/src/routine.rs:139`), `const SHORTAGE_GIFT_RELIEF` (`crates/elnath_sim/src/events.rs:13`), `const SHORTAGE_PER_RESIDENT` (`crates/elnath_sim/src/events.rs:9`), `const SHORTAGE_SECONDS` (`crates/elnath_sim/src/events.rs:11`), `const SHORTAGE_STORM_SECONDS` (`crates/elnath_sim/src/events.rs:7`), `struct SessionJournal` (`crates/elnath_sim/src/session.rs:142`), `struct Simulation` (`crates/elnath_sim/src/simulation.rs:271`), `struct Swing` (`crates/elnath_sim/src/hitbox.rs:48`), `enum Target` (`crates/elnath_sim/src/hitbox.rs:29`), `enum Task` (`crates/elnath_sim/src/craft.rs:19`), `enum TimeOfDay` (`crates/elnath_sim/src/clock.rs:16`), `const VERSION` (`crates/elnath_sim/src/inspect.rs:9`), `struct Valley` (`crates/elnath_sim/src/lib.rs:115`), `const WEATHER_PERIOD_SECONDS` (`crates/elnath_sim/src/clock.rs:8`), `const WIDE_SWING_COS_PERMILLE` (`crates/elnath_sim/src/hitbox.rs:19`), `enum Weather` (`crates/elnath_sim/src/clock.rs:26`), `enum Whereabouts` (`crates/elnath_sim/src/simulation.rs:104`), `struct WorldClock` (`crates/elnath_sim/src/clock.rs:42`), `struct XrIntentBridge` (`crates/elnath_sim/src/xr_bridge.rs:9`)
+- Public functions: `Atlas::actors` (`crates/elnath_sim/src/atlas.rs:212`), `Atlas::bridge` (`crates/elnath_sim/src/atlas.rs:169`), `Atlas::check` (`crates/elnath_sim/src/atlas.rs:182`), `Atlas::clock` (`crates/elnath_sim/src/atlas.rs:209`), `Atlas::digest` (`crates/elnath_sim/src/atlas.rs:589`), `Atlas::digest_uncached` (`crates/elnath_sim/src/atlas.rs:567`), `Atlas::digest_with_stats` (`crates/elnath_sim/src/atlas.rs:594`), `Atlas::dormant_loaded` (`crates/elnath_sim/src/atlas.rs:251`), `Atlas::expedition_pack` (`crates/elnath_sim/src/atlas.rs:173`), `Atlas::expedition_revision` (`crates/elnath_sim/src/atlas.rs:178`), `Atlas::has_line_of_sight` (`crates/elnath_sim/src/atlas.rs:260`), `Atlas::new` (`crates/elnath_sim/src/atlas.rs:137`), `Atlas::query_actors_in_arc` (`crates/elnath_sim/src/atlas.rs:275`), `Atlas::region` (`crates/elnath_sim/src/atlas.rs:233`), `Atlas::region_deltas_json` (`crates/elnath_sim/src/atlas.rs:561`), `Atlas::restore` (`crates/elnath_sim/src/atlas.rs:635`), `Atlas::save` (`crates/elnath_sim/src/atlas.rs:621`), `Atlas::seed` (`crates/elnath_sim/src/atlas.rs:201`), `Atlas::status` (`crates/elnath_sim/src/atlas.rs:239`), `Atlas::step` (`crates/elnath_sim/src/atlas.rs:372`), `Atlas::step_with_replies` (`crates/elnath_sim/src/atlas.rs:377`), `Atlas::tick` (`crates/elnath_sim/src/atlas.rs:205`), `Atlas::unload_dormant` (`crates/elnath_sim/src/atlas.rs:524`), `Atlas::visited` (`crates/elnath_sim/src/atlas.rs:247`), `Atlas::whereabouts` (`crates/elnath_sim/src/atlas.rs:216`), `Atlas::world_position` (`crates/elnath_sim/src/atlas.rs:221`), `BridgeState::distinct_maker` (`crates/elnath_sim/src/expedition.rs:25`), `BridgeState::fittings` (`crates/elnath_sim/src/expedition.rs:21`), `BridgeState::inspection_available` (`crates/elnath_sim/src/expedition.rs:17`), `ContentPack::built_in` (`crates/elnath_sim/src/content_ir.rs:56`), `ContentPack::validate` (`crates/elnath_sim/src/content_ir.rs:76`), `Crafter::boosts` (`crates/elnath_sim/src/craft.rs:85`), `Crafter::dodge` (`crates/elnath_sim/src/craft.rs:93`), `Crafter::duration` (`crates/elnath_sim/src/craft.rs:154`), `Crafter::inventory` (`crates/elnath_sim/src/craft.rs:74`), `Crafter::skills` (`crates/elnath_sim/src/craft.rs:77`), `Crafter::stamina` (`crates/elnath_sim/src/craft.rs:89`), `Crafter::task` (`crates/elnath_sim/src/craft.rs:81`), `Dodge::direction` (`crates/elnath_sim/src/dodge.rs:41`), `Dodge::invulnerable_ticks` (`crates/elnath_sim/src/dodge.rs:50`), `Dodge::motion_ticks` (`crates/elnath_sim/src/dodge.rs:45`), `Dodge::remaining_ticks` (`crates/elnath_sim/src/dodge.rs:58`), `EntityPage::read` (`crates/elnath_sim/src/inspect.rs:84`), `Expedition::board` (`crates/elnath_sim/src/expedition.rs:86`), `Expedition::new` (`crates/elnath_sim/src/expedition.rs:73`), `Expedition::pack` (`crates/elnath_sim/src/expedition.rs:95`), `Expedition::restore` (`crates/elnath_sim/src/expedition.rs:169`), `Expedition::revision` (`crates/elnath_sim/src/expedition.rs:109`), `Expedition::snapshot` (`crates/elnath_sim/src/expedition.rs:113`), `Expedition::submit` (`crates/elnath_sim/src/expedition.rs:117`), `ExpeditionPack::next_id` (`crates/elnath_sim/src/expedition.rs:51`), `Footprint::distance` (`crates/elnath_sim/src/obstacle.rs:42`), `Game::new` (`crates/elnath_sim/src/lib.rs:231`), `Game::phase` (`crates/elnath_sim/src/lib.rs:259`), `Game::retry` (`crates/elnath_sim/src/lib.rs:285`), `Game::submit` (`crates/elnath_sim/src/lib.rs:299`), `Game::tide` (`crates/elnath_sim/src/lib.rs:265`), `Game::until_ebb` (`crates/elnath_sim/src/lib.rs:262`), `Game::valley` (`crates/elnath_sim/src/lib.rs:247`), `Journal::digest` (`crates/elnath_sim/src/journal.rs:100`), `Journal::game` (`crates/elnath_sim/src/journal.rs:97`), `Journal::open` (`crates/elnath_sim/src/journal.rs:45`), `Journal::play` (`crates/elnath_sim/src/journal.rs:103`), `ListingId::of` (`crates/elnath_sim/src/market.rs:16`), `LocalEvents::active` (`crates/elnath_sim/src/events.rs:41`), `LocalEvents::shortage` (`crates/elnath_sim/src/events.rs:50`), `Market::is_empty` (`crates/elnath_sim/src/market.rs:49`), `Market::items` (`crates/elnath_sim/src/market.rs:53`), `Market::position` (`crates/elnath_sim/src/market.rs:57`), `Market::stock` (`crates/elnath_sim/src/market.rs:69`), `Market::take` (`crates/elnath_sim/src/market.rs:63`), `Market::valid` (`crates/elnath_sim/src/market.rs:95`), `MovementTerrain::new` (`crates/elnath_sim/src/terrain.rs:72`), `MovementTerrain::predict` (`crates/elnath_sim/src/terrain.rs:76`), `NpcDecisionReport::fallbacks` (`crates/elnath_sim/src/decisions.rs:52`), `NpcReplay::from_json` (`crates/elnath_sim/src/decisions.rs:147`), `NpcReplay::report` (`crates/elnath_sim/src/decisions.rs:189`), `Obstacles::clear_of` (`crates/elnath_sim/src/obstacle.rs:103`), `Obstacles::embeds` (`crates/elnath_sim/src/obstacle.rs:135`), `Obstacles::near` (`crates/elnath_sim/src/obstacle.rs:148`), `Obstacles::overhangs` (`crates/elnath_sim/src/obstacle.rs:143`), `Obstacles::waypoint` (`crates/elnath_sim/src/obstacle.rs:114`), `Player::has_active_depot_trip` (`crates/elnath_sim/src/lib.rs:98`), `PlaytestPlan::builtin` (`crates/elnath_sim/src/inspect.rs:371`), `PlaytestPlan::parse` (`crates/elnath_sim/src/inspect.rs:319`), `PlaytestPlan::run_playtest` (`crates/elnath_sim/src/inspect.rs:420`), `ReceiptLog::query` (`crates/elnath_sim/src/inspect.rs:246`), `Relationship::met` (`crates/elnath_sim/src/routine.rs:52`), `Resident::gift_reply` (`crates/elnath_sim/src/dialogue.rs:73`), `Resident::home` (`crates/elnath_sim/src/simulation.rs:172`), `Resident::position` (`crates/elnath_sim/src/simulation.rs:168`), `Resident::skills` (`crates/elnath_sim/src/simulation.rs:181`), `Resident::workplace` (`crates/elnath_sim/src/simulation.rs:176`), `Routine::confidences` (`crates/elnath_sim/src/social.rs:118`), `Routine::friends` (`crates/elnath_sim/src/routine.rs:235`), `Routine::goodwill` (`crates/elnath_sim/src/social.rs:126`), `Routine::has_met` (`crates/elnath_sim/src/routine.rs:185`), `SessionJournal::atlas` (`crates/elnath_sim/src/session.rs:198`), `SessionJournal::digest` (`crates/elnath_sim/src/session.rs:219`), `SessionJournal::load_verified` (`crates/elnath_sim/src/session.rs:274`), `SessionJournal::new_atlas` (`crates/elnath_sim/src/session.rs:161`), `SessionJournal::new_region` (`crates/elnath_sim/src/session.rs:148`), `SessionJournal::region` (`crates/elnath_sim/src/session.rs:206`), `SessionJournal::save` (`crates/elnath_sim/src/session.rs:253`), `SessionJournal::step` (`crates/elnath_sim/src/session.rs:228`), `SessionJournal::tick` (`crates/elnath_sim/src/session.rs:213`), `Simulation::actor` (`crates/elnath_sim/src/simulation.rs:495`), `Simulation::actor_body` (`crates/elnath_sim/src/simulation.rs:492`), `Simulation::bench` (`crates/elnath_sim/src/simulation.rs:581`), `Simulation::boosts` (`crates/elnath_sim/src/simulation.rs:520`), `Simulation::check` (`crates/elnath_sim/src/simulation.rs:976`), `Simulation::clock` (`crates/elnath_sim/src/simulation.rs:484`), `Simulation::commission` (`crates/elnath_sim/src/simulation.rs:532`), `Simulation::digest` (`crates/elnath_sim/src/simulation.rs:602`), `Simulation::dodge` (`crates/elnath_sim/src/simulation.rs:528`), `Simulation::doorstep` (`crates/elnath_sim/src/simulation.rs:578`), `Simulation::has_line_of_sight` (`crates/elnath_sim/src/simulation.rs:641`), `Simulation::inventory` (`crates/elnath_sim/src/simulation.rs:552`), `Simulation::local_event` (`crates/elnath_sim/src/simulation.rs:509`), `Simulation::market` (`crates/elnath_sim/src/simulation.rs:548`), `Simulation::material` (`crates/elnath_sim/src/simulation.rs:568`), `Simulation::new` (`crates/elnath_sim/src/simulation.rs:386`), `Simulation::next_tick` (`crates/elnath_sim/src/simulation.rs:478`), `Simulation::plaza` (`crates/elnath_sim/src/simulation.rs:488`), `Simulation::plot` (`crates/elnath_sim/src/simulation.rs:585`), `Simulation::query_actors_in_arc` (`crates/elnath_sim/src/simulation.rs:650`), `Simulation::reply` (`crates/elnath_sim/src/dialogue.rs:16`), `Simulation::residents` (`crates/elnath_sim/src/simulation.rs:504`), `Simulation::restore` (`crates/elnath_sim/src/simulation.rs:684`), `Simulation::save` (`crates/elnath_sim/src/simulation.rs:680`), `Simulation::shared_news` (`crates/elnath_sim/src/dialogue.rs:8`), `Simulation::shortage` (`crates/elnath_sim/src/simulation.rs:513`), `Simulation::skills` (`crates/elnath_sim/src/simulation.rs:556`), `Simulation::slot` (`crates/elnath_sim/src/simulation.rs:516`), `Simulation::stall` (`crates/elnath_sim/src/simulation.rs:543`), `Simulation::stamina` (`crates/elnath_sim/src/simulation.rs:524`), `Simulation::step` (`crates/elnath_sim/src/simulation.rs:1035`), `Simulation::step_with_decisions` (`crates/elnath_sim/src/simulation.rs:1043`), `Simulation::target_position` (`crates/elnath_sim/src/simulation.rs:632`), `Simulation::task` (`crates/elnath_sim/src/simulation.rs:560`), `Simulation::task_ticks` (`crates/elnath_sim/src/simulation.rs:564`), `Simulation::tick` (`crates/elnath_sim/src/simulation.rs:474`), `Simulation::whereabouts` (`crates/elnath_sim/src/simulation.rs:588`), `Swing::validate` (`crates/elnath_sim/src/hitbox.rs:61`), `Terrain::contains` (`crates/elnath_sim/src/terrain.rs:114`), `Terrain::new` (`crates/elnath_sim/src/terrain.rs:159`), `Terrain::sight_line_clear` (`crates/elnath_sim/src/terrain.rs:279`), `Terrain::spawn` (`crates/elnath_sim/src/terrain.rs:261`), `Terrain::valid` (`crates/elnath_sim/src/terrain.rs:100`), `Terrain::walk` (`crates/elnath_sim/src/terrain.rs:341`), `Valley::carrier` (`crates/elnath_sim/src/lib.rs:128`), `Valley::claim` (`crates/elnath_sim/src/lib.rs:141`), `Valley::clock` (`crates/elnath_sim/src/lib.rs:135`), `Valley::delivery_intent` (`crates/elnath_sim/src/lib.rs:147`), `Valley::memory` (`crates/elnath_sim/src/lib.rs:172`), `Valley::pickup_intent` (`crates/elnath_sim/src/lib.rs:144`), `Valley::player` (`crates/elnath_sim/src/lib.rs:151`), `Valley::potter` (`crates/elnath_sim/src/lib.rs:155`), `Whereabouts::indoors` (`crates/elnath_sim/src/simulation.rs:112`), `WorldClock::at` (`crates/elnath_sim/src/clock.rs:63`), `WorldClock::at_second` (`crates/elnath_sim/src/clock.rs:68`), `XrIntentBridge::accept` (`crates/elnath_sim/src/xr_bridge.rs:45`), `XrIntentBridge::latest_pose` (`crates/elnath_sim/src/xr_bridge.rs:29`), `XrIntentBridge::new` (`crates/elnath_sim/src/xr_bridge.rs:17`), `XrIntentBridge::take_turn` (`crates/elnath_sim/src/xr_bridge.rs:35`), `noteworthy` (`crates/elnath_sim/src/social.rs:59`)
 
 #### `elnath_worldgen`
 
@@ -428,7 +430,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:162
       elnath_sim::unique_ownership  crates/elnath_sim/src/market.rs:30
       elnath_sim::Atlas::empty  crates/elnath_sim/src/atlas.rs:152
         elnath_sim::Expedition::new  crates/elnath_sim/src/expedition.rs:73
-          elnath_sim::Game::new  crates/elnath_sim/src/lib.rs:229
+          elnath_sim::Game::new  crates/elnath_sim/src/lib.rs:231
             elnath_core::ValleyMap::parse  crates/elnath_core/src/lib.rs:54
           elnath_core::digest  crates/elnath_core/src/lib.rs:30
       elnath_sim::RegionEntry::new  crates/elnath_sim/src/atlas.rs:61
@@ -457,13 +459,14 @@ elnath_client::main  crates/elnath_client/src/main.rs:162
             elnath_sim::Routine::default  crates/elnath_sim/src/routine.rs:159
             elnath_sim::Routine::decide  crates/elnath_sim/src/routine.rs:440
               elnath_sim::Routine::decide_amid  crates/elnath_sim/src/routine.rs:462
-                elnath_core::Goal::outdoors  crates/elnath_core/src/content.rs:75
+                elnath_core::Goal::outdoors  crates/elnath_core/src/content.rs:94
                 elnath_sim::Routine::remember  crates/elnath_sim/src/routine.rs:244
                   elnath_sim::Routine::regard  crates/elnath_sim/src/social.rs:101
                     elnath_sim::clamp_reputation  crates/elnath_sim/src/social.rs:94
                     elnath_sim::esteem  crates/elnath_sim/src/social.rs:78
                 elnath_sim::NpcDecisionSource::choose  crates/elnath_sim/src/decisions.rs:211
-                elnath_core::Background::trade_goal  crates/elnath_core/src/content.rs:111
+                elnath_core::Personality::preferred_goal  crates/elnath_core/src/content.rs:141
+                elnath_core::Background::trade_goal  crates/elnath_core/src/content.rs:130
                 elnath_sim::Routine::friends  crates/elnath_sim/src/routine.rs:235
                 elnath_sim::Routine::select  crates/elnath_sim/src/routine.rs:431
             elnath_sim::materials  crates/elnath_sim/src/simulation.rs:235
@@ -560,10 +563,10 @@ elnath_client::main  crates/elnath_client/src/main.rs:162
         elnath_client::Clock::advance_with  crates/elnath_client/src/secondary/clock.rs:76
           elnath_client::Clock::display  crates/elnath_client/src/secondary/clock.rs:161
           elnath_client::interpolate  crates/elnath_client/src/secondary/clock.rs:58
-          elnath_sim::step  crates/elnath_sim/src/lib.rs:199
-            elnath_sim::Valley::potter  crates/elnath_sim/src/lib.rs:153
+          elnath_sim::step  crates/elnath_sim/src/lib.rs:201
+            elnath_sim::Valley::potter  crates/elnath_sim/src/lib.rs:155
             elnath_sim::Routine::decide  crates/elnath_sim/src/routine.rs:440  (expanded above)
-            elnath_sim::region_tick  crates/elnath_sim/src/lib.rs:187
+            elnath_sim::region_tick  crates/elnath_sim/src/lib.rs:189
         elnath_client::targets  crates/elnath_client/src/secondary/corrective.rs:82
           elnath_client::rbf  crates/elnath_client/src/secondary/corrective.rs:77
             elnath_client::basis  crates/elnath_client/src/secondary/corrective.rs:65
@@ -1100,13 +1103,14 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_cli.rs:28
         elnath_sim::Routine::default  crates/elnath_sim/src/routine.rs:159
         elnath_sim::Routine::decide  crates/elnath_sim/src/routine.rs:440
           elnath_sim::Routine::decide_amid  crates/elnath_sim/src/routine.rs:462
-            elnath_core::Goal::outdoors  crates/elnath_core/src/content.rs:75
+            elnath_core::Goal::outdoors  crates/elnath_core/src/content.rs:94
             elnath_sim::Routine::remember  crates/elnath_sim/src/routine.rs:244
               elnath_sim::Routine::regard  crates/elnath_sim/src/social.rs:101
                 elnath_sim::clamp_reputation  crates/elnath_sim/src/social.rs:94
                 elnath_sim::esteem  crates/elnath_sim/src/social.rs:78
             elnath_sim::NpcDecisionSource::choose  crates/elnath_sim/src/decisions.rs:211
-            elnath_core::Background::trade_goal  crates/elnath_core/src/content.rs:111
+            elnath_core::Personality::preferred_goal  crates/elnath_core/src/content.rs:141
+            elnath_core::Background::trade_goal  crates/elnath_core/src/content.rs:130
             elnath_sim::Routine::friends  crates/elnath_sim/src/routine.rs:235
             elnath_sim::Routine::select  crates/elnath_sim/src/routine.rs:431
         elnath_sim::materials  crates/elnath_sim/src/simulation.rs:235
@@ -1184,8 +1188,8 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_cli.rs:28
             elnath_sim::Routine::acquaint  crates/elnath_sim/src/routine.rs:278  (expanded above)
             elnath_sim::Routine::remember  crates/elnath_sim/src/routine.rs:244  (expanded above)
             elnath_sim::Routine::select  crates/elnath_sim/src/routine.rs:431
-          elnath_core::Commission::accepts  crates/elnath_core/src/content.rs:104
-            elnath_core::Commission::actor_quality  crates/elnath_core/src/content.rs:98
+          elnath_core::Commission::accepts  crates/elnath_core/src/content.rs:123
+            elnath_core::Commission::actor_quality  crates/elnath_core/src/content.rs:117
           elnath_sim::Routine::fill  crates/elnath_sim/src/routine.rs:338
             elnath_sim::Routine::remember  crates/elnath_sim/src/routine.rs:244  (expanded above)
           elnath_sim::Crafter::commission_xp  crates/elnath_sim/src/craft.rs:148
@@ -1293,7 +1297,7 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:269
       elnath_sim::unique_ownership  crates/elnath_sim/src/market.rs:30
       elnath_sim::Atlas::empty  crates/elnath_sim/src/atlas.rs:152
         elnath_sim::Expedition::new  crates/elnath_sim/src/expedition.rs:73
-          elnath_sim::Game::new  crates/elnath_sim/src/lib.rs:229
+          elnath_sim::Game::new  crates/elnath_sim/src/lib.rs:231
             elnath_core::ValleyMap::parse  crates/elnath_core/src/lib.rs:54
           elnath_core::digest  crates/elnath_core/src/lib.rs:30
       elnath_sim::RegionEntry::new  crates/elnath_sim/src/atlas.rs:61
@@ -1322,13 +1326,14 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:269
             elnath_sim::Routine::default  crates/elnath_sim/src/routine.rs:159
             elnath_sim::Routine::decide  crates/elnath_sim/src/routine.rs:440
               elnath_sim::Routine::decide_amid  crates/elnath_sim/src/routine.rs:462
-                elnath_core::Goal::outdoors  crates/elnath_core/src/content.rs:75
+                elnath_core::Goal::outdoors  crates/elnath_core/src/content.rs:94
                 elnath_sim::Routine::remember  crates/elnath_sim/src/routine.rs:244
                   elnath_sim::Routine::regard  crates/elnath_sim/src/social.rs:101
                     elnath_sim::clamp_reputation  crates/elnath_sim/src/social.rs:94
                     elnath_sim::esteem  crates/elnath_sim/src/social.rs:78
                 elnath_sim::NpcDecisionSource::choose  crates/elnath_sim/src/decisions.rs:211
-                elnath_core::Background::trade_goal  crates/elnath_core/src/content.rs:111
+                elnath_core::Personality::preferred_goal  crates/elnath_core/src/content.rs:141
+                elnath_core::Background::trade_goal  crates/elnath_core/src/content.rs:130
                 elnath_sim::Routine::friends  crates/elnath_sim/src/routine.rs:235
                 elnath_sim::Routine::select  crates/elnath_sim/src/routine.rs:431
             elnath_sim::materials  crates/elnath_sim/src/simulation.rs:235
@@ -1373,13 +1378,13 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:269
       elnath_net::ZoneServer::publish  crates/elnath_net/src/server.rs:443
         elnath_sim::Atlas::bridge  crates/elnath_sim/src/atlas.rs:169
           elnath_sim::Expedition::board  crates/elnath_sim/src/expedition.rs:86
-            elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:245
-            elnath_sim::Valley::claim  crates/elnath_sim/src/lib.rs:139
-            elnath_sim::Game::until_ebb  crates/elnath_sim/src/lib.rs:260
-              elnath_sim::Game::map  crates/elnath_sim/src/lib.rs:248
-              elnath_sim::Game::phase  crates/elnath_sim/src/lib.rs:257
-                elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:245
-                elnath_sim::Game::map  crates/elnath_sim/src/lib.rs:248
+            elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:247
+            elnath_sim::Valley::claim  crates/elnath_sim/src/lib.rs:141
+            elnath_sim::Game::until_ebb  crates/elnath_sim/src/lib.rs:262
+              elnath_sim::Game::map  crates/elnath_sim/src/lib.rs:250
+              elnath_sim::Game::phase  crates/elnath_sim/src/lib.rs:259
+                elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:247
+                elnath_sim::Game::map  crates/elnath_sim/src/lib.rs:250
         elnath_sim::Market::is_empty  crates/elnath_sim/src/market.rs:49
         elnath_sim::Atlas::status  crates/elnath_sim/src/atlas.rs:239
         elnath_sim::Atlas::actors  crates/elnath_sim/src/atlas.rs:212
@@ -1405,9 +1410,9 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:269
         elnath_sim::Routine::has_met  crates/elnath_sim/src/routine.rs:185
         elnath_sim::Atlas::expedition_pack  crates/elnath_sim/src/atlas.rs:173
           elnath_sim::Expedition::pack  crates/elnath_sim/src/expedition.rs:95
-            elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:245
-            elnath_sim::Valley::player  crates/elnath_sim/src/lib.rs:149
-            elnath_sim::Game::last_id  crates/elnath_sim/src/lib.rs:293
+            elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:247
+            elnath_sim::Valley::player  crates/elnath_sim/src/lib.rs:151
+            elnath_sim::Game::last_id  crates/elnath_sim/src/lib.rs:295
           elnath_core::Actor::from_seat  crates/elnath_core/src/lib.rs:85
         elnath_net::ZoneServer::as_ref  crates/elnath_net/src/server.rs:142
       elnath_net::register  crates/elnath_net/src/metrics.rs:98
@@ -1476,44 +1481,44 @@ elnath_sim::main  crates/elnath_sim/src/main.rs:150
           elnath_core::digest  crates/elnath_core/src/lib.rs:30
     elnath_sim::Market::is_empty  crates/elnath_sim/src/market.rs:49
     elnath_sim::invalid  crates/elnath_sim/src/journal.rs:29
-    elnath_sim::Game::new  crates/elnath_sim/src/lib.rs:229
+    elnath_sim::Game::new  crates/elnath_sim/src/lib.rs:231
       elnath_core::ValleyMap::parse  crates/elnath_core/src/lib.rs:54
     elnath_core::digest  crates/elnath_core/src/lib.rs:30
     elnath_sim::Journal::evaluate  crates/elnath_sim/src/journal.rs:91
       elnath_sim::Game::turn_digest  crates/elnath_sim/src/journal.rs:34
         elnath_core::digest  crates/elnath_core/src/lib.rs:30
-        elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:245
+        elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:247
   elnath_sim::Journal::game  crates/elnath_sim/src/journal.rs:97
   elnath_sim::board  crates/elnath_sim/src/main.rs:8
-    elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:245
-    elnath_sim::Valley::player  crates/elnath_sim/src/lib.rs:149
+    elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:247
+    elnath_sim::Valley::player  crates/elnath_sim/src/lib.rs:151
     elnath_core::Actor::other  crates/elnath_core/src/lib.rs:89
-    elnath_sim::Valley::claim  crates/elnath_sim/src/lib.rs:139
-    elnath_sim::Game::tide  crates/elnath_sim/src/lib.rs:263
-      elnath_sim::Game::phase  crates/elnath_sim/src/lib.rs:257
-        elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:245
-        elnath_sim::Game::map  crates/elnath_sim/src/lib.rs:248
-      elnath_sim::Game::map  crates/elnath_sim/src/lib.rs:248
-    elnath_sim::Game::phase  crates/elnath_sim/src/lib.rs:257  (expanded above)
-    elnath_sim::Player::has_active_depot_trip  crates/elnath_sim/src/lib.rs:96
-    elnath_sim::Valley::carrier  crates/elnath_sim/src/lib.rs:126
+    elnath_sim::Valley::claim  crates/elnath_sim/src/lib.rs:141
+    elnath_sim::Game::tide  crates/elnath_sim/src/lib.rs:265
+      elnath_sim::Game::phase  crates/elnath_sim/src/lib.rs:259
+        elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:247
+        elnath_sim::Game::map  crates/elnath_sim/src/lib.rs:250
+      elnath_sim::Game::map  crates/elnath_sim/src/lib.rs:250
+    elnath_sim::Game::phase  crates/elnath_sim/src/lib.rs:259  (expanded above)
+    elnath_sim::Player::has_active_depot_trip  crates/elnath_sim/src/lib.rs:98
+    elnath_sim::Valley::carrier  crates/elnath_sim/src/lib.rs:128
   elnath_sim::Atlas::trim  crates/elnath_sim/src/atlas.rs:503
     elnath_sim::Simulation::delta  crates/elnath_sim/src/simulation.rs:807
   elnath_core::Actor::other  crates/elnath_core/src/lib.rs:89
-  elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:245
-  elnath_sim::Valley::player  crates/elnath_sim/src/lib.rs:149
-  elnath_sim::Valley::memory  crates/elnath_sim/src/lib.rs:170
-    elnath_sim::Valley::potter  crates/elnath_sim/src/lib.rs:153
-  elnath_core::Goal::activity  crates/elnath_core/src/content.rs:79
-  elnath_sim::Game::until_ebb  crates/elnath_sim/src/lib.rs:260
-    elnath_sim::Game::map  crates/elnath_sim/src/lib.rs:248
-    elnath_sim::Game::phase  crates/elnath_sim/src/lib.rs:257  (expanded above)
-  elnath_sim::Valley::carrier  crates/elnath_sim/src/lib.rs:126
-  elnath_sim::Valley::claim  crates/elnath_sim/src/lib.rs:139
+  elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:247
+  elnath_sim::Valley::player  crates/elnath_sim/src/lib.rs:151
+  elnath_sim::Valley::memory  crates/elnath_sim/src/lib.rs:172
+    elnath_sim::Valley::potter  crates/elnath_sim/src/lib.rs:155
+  elnath_core::Goal::activity  crates/elnath_core/src/content.rs:98
+  elnath_sim::Game::until_ebb  crates/elnath_sim/src/lib.rs:262
+    elnath_sim::Game::map  crates/elnath_sim/src/lib.rs:250
+    elnath_sim::Game::phase  crates/elnath_sim/src/lib.rs:259  (expanded above)
+  elnath_sim::Valley::carrier  crates/elnath_sim/src/lib.rs:128
+  elnath_sim::Valley::claim  crates/elnath_sim/src/lib.rs:141
   elnath_sim::parse  crates/elnath_sim/src/main.rs:115
-    elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:245
-    elnath_sim::Valley::pickup_intent  crates/elnath_sim/src/lib.rs:142
-    elnath_sim::Valley::delivery_intent  crates/elnath_sim/src/lib.rs:145
+    elnath_sim::Game::valley  crates/elnath_sim/src/lib.rs:247
+    elnath_sim::Valley::pickup_intent  crates/elnath_sim/src/lib.rs:144
+    elnath_sim::Valley::delivery_intent  crates/elnath_sim/src/lib.rs:147
   elnath_sim::Journal::play  crates/elnath_sim/src/journal.rs:103
     elnath_sim::invalid  crates/elnath_sim/src/journal.rs:29
     elnath_sim::Journal::evaluate  crates/elnath_sim/src/journal.rs:91  (expanded above)
@@ -1530,7 +1535,7 @@ elnath_sim::main  crates/elnath_sim/src/bin/elnath_journal.rs:31
       elnath_sim::Atlas::new  crates/elnath_sim/src/atlas.rs:137
         elnath_sim::Atlas::empty  crates/elnath_sim/src/atlas.rs:152
           elnath_sim::Expedition::new  crates/elnath_sim/src/expedition.rs:73
-            elnath_sim::Game::new  crates/elnath_sim/src/lib.rs:229
+            elnath_sim::Game::new  crates/elnath_sim/src/lib.rs:231
               elnath_core::ValleyMap::parse  crates/elnath_core/src/lib.rs:54
             elnath_core::digest  crates/elnath_core/src/lib.rs:30
         elnath_sim::Atlas::load  crates/elnath_sim/src/atlas.rs:304
@@ -1558,13 +1563,14 @@ elnath_sim::main  crates/elnath_sim/src/bin/elnath_journal.rs:31
               elnath_sim::Routine::default  crates/elnath_sim/src/routine.rs:159
               elnath_sim::Routine::decide  crates/elnath_sim/src/routine.rs:440
                 elnath_sim::Routine::decide_amid  crates/elnath_sim/src/routine.rs:462
-                  elnath_core::Goal::outdoors  crates/elnath_core/src/content.rs:75
+                  elnath_core::Goal::outdoors  crates/elnath_core/src/content.rs:94
                   elnath_sim::Routine::remember  crates/elnath_sim/src/routine.rs:244
                     elnath_sim::Routine::regard  crates/elnath_sim/src/social.rs:101
                       elnath_sim::clamp_reputation  crates/elnath_sim/src/social.rs:94
                       elnath_sim::esteem  crates/elnath_sim/src/social.rs:78
                   elnath_sim::NpcDecisionSource::choose  crates/elnath_sim/src/decisions.rs:211
-                  elnath_core::Background::trade_goal  crates/elnath_core/src/content.rs:111
+                  elnath_core::Personality::preferred_goal  crates/elnath_core/src/content.rs:141
+                  elnath_core::Background::trade_goal  crates/elnath_core/src/content.rs:130
                   elnath_sim::Routine::friends  crates/elnath_sim/src/routine.rs:235
                   elnath_sim::Routine::select  crates/elnath_sim/src/routine.rs:431
               elnath_sim::materials  crates/elnath_sim/src/simulation.rs:235
@@ -2142,20 +2148,22 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::CharacterProfile::clamp` | pub | `crates/elnath_core/src/character.rs:170` | - | - |
 | `elnath_core::CharacterProfile::for_home` | pub | `crates/elnath_core/src/character.rs:175` | `elnath_client::fit` | `crates/elnath_client/src/fitting.rs` (1) |
 | `elnath_core::CharacterProfile::from_seed` | pub | `crates/elnath_core/src/character.rs:185` | `elnath_client::Studio::preset`, `elnath_core::CharacterProfile::for_home` | `crates/elnath_client/src/customizer.rs` (1), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_core/src/character.rs` (1) |
-| `elnath_core::bounded` | private | `crates/elnath_core/src/content.rs:16` | - | - |
-| `elnath_core::Rows::expecting` | private | `crates/elnath_core/src/content.rs:25` | - | - |
-| `elnath_core::Rows::visit_seq` | private | `crates/elnath_core/src/content.rs:29` | - | - |
-| `elnath_core::content_id` | private | `crates/elnath_core/src/content.rs:43` | serde attribute at `crates/elnath_core/src/content.rs:165`, serde attribute at `crates/elnath_core/src/content.rs:186` | - |
-| `elnath_core::Goal::outdoors` | pub | `crates/elnath_core/src/content.rs:75` | `elnath_sim::Routine::decide_amid` | `crates/elnath_sim/src/routine.rs` (4), `crates/elnath_sim/tests/region_sim.rs` (1), `crates/elnath_sim/tests/worldgen_sim.rs` (1) |
-| `elnath_core::Goal::activity` | pub | `crates/elnath_core/src/content.rs:79` | `elnath_sim::main` | - |
-| `elnath_core::Commission::actor_quality` | pub | `crates/elnath_core/src/content.rs:98` | `elnath_core::Commission::accepts`, `elnath_sim::Event::valid` | - |
-| `elnath_core::Commission::accepts` | pub | `crates/elnath_core/src/content.rs:104` | `elnath_sim::Simulation::step_with_decisions` | `crates/elnath_client/src/live.rs` (1), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/tests/living.rs` (1) |
-| `elnath_core::Background::trade_goal` | pub | `crates/elnath_core/src/content.rs:111` | `elnath_core::builtin_content_ir`, `elnath_sim::Routine::decide_amid` | - |
-| `elnath_core::Commission::daily` | pub | `crates/elnath_core/src/content.rs:121` | `elnath_core::builtin_content_ir`, `elnath_sim::Routine::commission` | `crates/elnath_core/src/content.rs` (1) |
-| `elnath_core::builtin_content_ir` | pub | `crates/elnath_core/src/content.rs:192` | - | `crates/elnath_core/src/content.rs` (8) |
-| `elnath_core::unique` | private | `crates/elnath_core/src/content.rs:289` | `elnath_core::validate_content_ir` | - |
-| `elnath_core::names` | private | `crates/elnath_core/src/content.rs:303` | `elnath_core::validate_content_ir` | - |
-| `elnath_core::validate_content_ir` | pub | `crates/elnath_core/src/content.rs:322` | - | `crates/elnath_core/src/content.rs` (9) |
+| `elnath_core::bounded` | private | `crates/elnath_core/src/content.rs:17` | - | - |
+| `elnath_core::Rows::expecting` | private | `crates/elnath_core/src/content.rs:26` | - | - |
+| `elnath_core::Rows::visit_seq` | private | `crates/elnath_core/src/content.rs:30` | - | - |
+| `elnath_core::content_id` | private | `crates/elnath_core/src/content.rs:44` | serde attribute at `crates/elnath_core/src/content.rs:196`, serde attribute at `crates/elnath_core/src/content.rs:217` | - |
+| `elnath_core::strict_order` | private | `crates/elnath_core/src/content.rs:53` | serde attribute at `crates/elnath_core/src/content.rs:220` | - |
+| `elnath_core::Goal::outdoors` | pub | `crates/elnath_core/src/content.rs:94` | `elnath_sim::Routine::decide_amid` | `crates/elnath_sim/src/routine.rs` (4), `crates/elnath_sim/tests/region_sim.rs` (1), `crates/elnath_sim/tests/worldgen_sim.rs` (1) |
+| `elnath_core::Goal::activity` | pub | `crates/elnath_core/src/content.rs:98` | `elnath_sim::main` | - |
+| `elnath_core::Commission::actor_quality` | pub | `crates/elnath_core/src/content.rs:117` | `elnath_core::Commission::accepts`, `elnath_sim::Event::valid` | - |
+| `elnath_core::Commission::accepts` | pub | `crates/elnath_core/src/content.rs:123` | `elnath_sim::Simulation::step_with_decisions` | `crates/elnath_client/src/live.rs` (1), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/tests/living.rs` (1) |
+| `elnath_core::Background::trade_goal` | pub | `crates/elnath_core/src/content.rs:130` | `elnath_core::builtin_content_ir`, `elnath_sim::Routine::decide_amid` | - |
+| `elnath_core::Personality::preferred_goal` | pub | `crates/elnath_core/src/content.rs:141` | `elnath_sim::ContentPack::built_in`, `elnath_sim::Routine::decide_amid` | - |
+| `elnath_core::Commission::daily` | pub | `crates/elnath_core/src/content.rs:152` | `elnath_core::builtin_content_ir`, `elnath_sim::Routine::commission` | `crates/elnath_core/src/content.rs` (1) |
+| `elnath_core::builtin_content_ir` | pub | `crates/elnath_core/src/content.rs:224` | `elnath_sim::ContentPack::built_in` | `crates/elnath_core/src/content.rs` (8) |
+| `elnath_core::unique` | private | `crates/elnath_core/src/content.rs:321` | `elnath_core::validate_content_ir` | - |
+| `elnath_core::names` | private | `crates/elnath_core/src/content.rs:335` | `elnath_core::validate_content_ir` | - |
+| `elnath_core::validate_content_ir` | pub | `crates/elnath_core/src/content.rs:354` | `elnath_sim::ContentPack::validate` | `crates/elnath_core/src/content.rs` (9) |
 | `elnath_core::serialize` | pub | `crates/elnath_core/src/craft.rs:41` | - | - |
 | `elnath_core::deserialize` | pub | `crates/elnath_core/src/craft.rs:49` | `elnath_core::version_one` | - |
 | `elnath_core::Skills::xp` | pub | `crates/elnath_core/src/craft.rs:62` | `elnath_client::confirmed_work`, `elnath_client::finished`, `elnath_core::Skills::level`, `elnath_sim::Crafter::valid` | `crates/elnath_core/src/craft.rs` (2), `crates/elnath_sim/src/craft.rs` (1), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (3), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/crafting.rs` (9), `crates/elnath_sim/tests/living.rs` (1), `crates/elnath_sim/tests/worldgen_sim.rs` (1) |
@@ -2187,13 +2195,13 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::Inventory::craft` | pub | `crates/elnath_core/src/craft.rs:403` | - | `crates/elnath_client/src/live.rs` (1), `crates/elnath_core/src/craft.rs` (3) |
 | `elnath_core::Inventory::craft_in_streak` | pub | `crates/elnath_core/src/craft.rs:413` | `elnath_core::Inventory::craft`, `elnath_sim::Crafter::work` | - |
 | `elnath_core::Inventory::valid` | pub | `crates/elnath_core/src/craft.rs:436` | `elnath_client::Inventory::validate` | - |
-| `elnath_core::digest` | pub | `crates/elnath_core/src/lib.rs:30` | `elnath_core::WorldBundle::new`, `elnath_core::WorldBundle::verify`, `elnath_net::History::encode`, `elnath_net::ZoneView::digest`, `elnath_sim::Atlas::digest_uncached`, `elnath_sim::Atlas::restore`, `elnath_sim::Atlas::snapshot_hash`, `elnath_sim::Expedition::new`, `elnath_sim::Game::turn_digest`, `elnath_sim::Journal::open`, `elnath_sim::SessionJournal::digest`, `elnath_sim::Simulation::digest`, `elnath_sim::Simulation::restore`, `elnath_worldgen::NavBake::bake`, `elnath_worldgen::NavBake::reachability_report`, `elnath_worldgen::NavBake::verify` | `crates/elnath_core/src/content.rs` (1), `crates/elnath_core/src/lib.rs` (1), `crates/elnath_sim/src/atlas.rs` (2), `crates/elnath_sim/src/simulation.rs` (2), `crates/elnath_sim/tests/race.rs` (1), `crates/elnath_worldgen/tests/nav_bake.rs` (2), `crates/elnath_worldgen/tests/regions.rs` (1) |
+| `elnath_core::digest` | pub | `crates/elnath_core/src/lib.rs:30` | `elnath_core::WorldBundle::new`, `elnath_core::WorldBundle::verify`, `elnath_net::History::encode`, `elnath_net::ZoneView::digest`, `elnath_sim::Atlas::digest_uncached`, `elnath_sim::Atlas::restore`, `elnath_sim::Atlas::snapshot_hash`, `elnath_sim::Expedition::new`, `elnath_sim::Game::turn_digest`, `elnath_sim::Journal::open`, `elnath_sim::SessionJournal::digest`, `elnath_sim::Simulation::digest`, `elnath_sim::Simulation::restore`, `elnath_worldgen::NavBake::bake`, `elnath_worldgen::NavBake::reachability_report`, `elnath_worldgen::NavBake::verify` | `crates/elnath_core/src/content.rs` (1), `crates/elnath_core/src/lib.rs` (1), `crates/elnath_sim/src/atlas.rs` (2), `crates/elnath_sim/src/content_ir.rs` (1), `crates/elnath_sim/src/simulation.rs` (2), `crates/elnath_sim/tests/race.rs` (1), `crates/elnath_worldgen/tests/nav_bake.rs` (2), `crates/elnath_worldgen/tests/regions.rs` (1) |
 | `elnath_core::ValleyMap::parse` | pub | `crates/elnath_core/src/lib.rs:54` | `elnath_sim::Game::new` | `crates/elnath_sim/src/lib.rs` (1) |
 | `elnath_core::ValleyMap::approach_mm` | pub | `crates/elnath_core/src/lib.rs:73` | `elnath_sim::Game::apply` | - |
 | `elnath_core::Actor::from_seat` | pub | `crates/elnath_core/src/lib.rs:85` | `elnath_sim::Atlas::check`, `elnath_sim::Atlas::expedition_pack`, `elnath_sim::Atlas::step_with_replies` | - |
 | `elnath_core::Actor::other` | pub | `crates/elnath_core/src/lib.rs:89` | `elnath_sim::Game::apply`, `elnath_sim::board`, `elnath_sim::main` | `crates/elnath_sim/tests/race.rs` (1) |
 | `elnath_core::PositionMm::metres` | pub | `crates/elnath_core/src/region.rs:9` | `elnath_client::Controls::intent`, `elnath_client::Motion::feet`, `elnath_client::Valley::clear`, `elnath_client::density`, `elnath_client::facade_subject`, `elnath_client::lamp_sites`, `elnath_client::lamps`, `elnath_client::paved`, `elnath_client::plant`, `elnath_client::refresh`, `elnath_client::spawn`, `elnath_client::stream`, `elnath_client::verge`, `elnath_sim::Game::apply`, `elnath_sim::Terrain::new`, `elnath_sim::Terrain::sight_line_clear`, `elnath_sim::Terrain::spawn`, `elnath_sim::Terrain::surface_mm`, `elnath_sim::Terrain::walk` | `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/garden.rs` (1), `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/street.rs` (1), `crates/elnath_sim/src/terrain.rs` (1) |
-| `elnath_core::PositionMm::is_origin` | pub | `crates/elnath_core/src/region.rs:12` | serde attribute at `crates/elnath_sim/src/lib.rs:75` | - |
+| `elnath_core::PositionMm::is_origin` | pub | `crates/elnath_core/src/region.rs:12` | serde attribute at `crates/elnath_sim/src/lib.rs:77` | - |
 | `elnath_core::Resident::deref` | private | `crates/elnath_core/src/region.rs:98` | - | - |
 | `elnath_core::WorldBundle::new` | pub | `crates/elnath_core/src/region.rs:189` | `elnath_worldgen::generate` | `crates/elnath_net/tests/common/mod.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_sim/src/simulation.rs` (4), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/atlas_profile.rs` (1), `crates/elnath_sim/tests/crafting.rs` (1), `crates/elnath_sim/tests/hitbox.rs` (1), `crates/elnath_sim/tests/inspection.rs` (2), `crates/elnath_sim/tests/living.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (5), `crates/elnath_sim/tests/support/village.rs` (1), `crates/elnath_sim/tests/xr_bridge.rs` (1), `crates/elnath_worldgen/tests/nav_bake.rs` (2), `crates/elnath_worldgen/tests/regions.rs` (1) |
 | `elnath_core::WorldBundle::verify` | pub | `crates/elnath_core/src/region.rs:198` | `elnath_worldgen::NavBake::bake` | - |
@@ -2406,6 +2414,9 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::roll` | private | `crates/elnath_sim/src/clock.rs:51` | `elnath_sim::WorldClock::at_second` | - |
 | `elnath_sim::WorldClock::at` | pub | `crates/elnath_sim/src/clock.rs:63` | `elnath_client::Snapshot::clock`, `elnath_sim::Atlas::clock`, `elnath_sim::Simulation::adopt`, `elnath_sim::Simulation::fast_forward`, `elnath_sim::Simulation::new`, `elnath_sim::Simulation::rebuild`, `elnath_sim::Simulation::step_with_decisions` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/hud.rs` (2), `crates/elnath_client/src/paint.rs` (2), `crates/elnath_client/src/scenery.rs` (3), `crates/elnath_client/src/sound.rs` (2), `crates/elnath_sim/src/clock.rs` (2), `crates/elnath_sim/src/simulation.rs` (2), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/living.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (3), `crates/elnath_sim/tests/worldgen_sim.rs` (1) |
 | `elnath_sim::WorldClock::at_second` | pub | `crates/elnath_sim/src/clock.rs:68` | `elnath_sim::Valley::clock`, `elnath_sim::WorldClock::at` | `crates/elnath_client/src/hud.rs` (2), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_sim/src/clock.rs` (1) |
+| `elnath_sim::message_id` | private | `crates/elnath_sim/src/content_ir.rs:47` | `elnath_sim::ContentPack::validate` | - |
+| `elnath_sim::ContentPack::built_in` | pub | `crates/elnath_sim/src/content_ir.rs:56` | - | `crates/elnath_sim/src/content_ir.rs` (9) |
+| `elnath_sim::ContentPack::validate` | pub | `crates/elnath_sim/src/content_ir.rs:76` | - | - |
 | `elnath_sim::Boosts::empty` | private | `crates/elnath_sim/src/craft.rs:40` | serde attribute at `crates/elnath_sim/src/craft.rs:63` | - |
 | `elnath_sim::Boosts::charges` | private | `crates/elnath_sim/src/craft.rs:44` | `elnath_sim::Crafter::check_use`, `elnath_sim::Crafter::consume` | - |
 | `elnath_sim::Crafter::inventory` | pub | `crates/elnath_sim/src/craft.rs:74` | - | - |
@@ -2442,7 +2453,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::RowVisitor::visit_bool` | private | `crates/elnath_sim/src/decisions.rs:122` | - | - |
 | `elnath_sim::RowVisitor::visit_unit` | private | `crates/elnath_sim/src/decisions.rs:125` | - | - |
 | `elnath_sim::NpcReplay::from_json` | pub | `crates/elnath_sim/src/decisions.rs:147` | - | `crates/elnath_sim/tests/npc_replay.rs` (2) |
-| `elnath_sim::NpcReplay::report` | pub | `crates/elnath_sim/src/decisions.rs:189` | - | `crates/elnath_sim/tests/atlas_profile.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (8) |
+| `elnath_sim::NpcReplay::report` | pub | `crates/elnath_sim/src/decisions.rs:189` | - | `crates/elnath_sim/tests/atlas_profile.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (10) |
 | `elnath_sim::NpcDecisionSource::validate` | pub(crate) | `crates/elnath_sim/src/decisions.rs:201` | - | - |
 | `elnath_sim::NpcDecisionSource::choose` | pub(crate) | `crates/elnath_sim/src/decisions.rs:211` | `elnath_sim::Routine::decide_amid` | - |
 | `elnath_sim::Simulation::shared_news` | pub | `crates/elnath_sim/src/dialogue.rs:8` | `elnath_net::help_line`, `elnath_sim::Simulation::reply` | `crates/elnath_sim/tests/living.rs` (1) |
@@ -2498,37 +2509,37 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Journal::game` | pub | `crates/elnath_sim/src/journal.rs:97` | `elnath_sim::main` | `crates/elnath_sim/tests/expedition.rs` (5), `crates/elnath_sim/tests/region_sim.rs` (1) |
 | `elnath_sim::Journal::digest` | pub | `crates/elnath_sim/src/journal.rs:100` | - | - |
 | `elnath_sim::Journal::play` | pub | `crates/elnath_sim/src/journal.rs:103` | `elnath_sim::main` | `crates/elnath_sim/tests/region_sim.rs` (1) |
-| `elnath_sim::Player::arrive` | private | `crates/elnath_sim/src/lib.rs:91` | `elnath_sim::Game::apply` | - |
-| `elnath_sim::Player::has_active_depot_trip` | pub | `crates/elnath_sim/src/lib.rs:96` | `elnath_sim::Game::apply`, `elnath_sim::board` | - |
-| `elnath_sim::Valley::carrier` | pub | `crates/elnath_sim/src/lib.rs:126` | `elnath_sim::Expedition::submit`, `elnath_sim::Game::apply`, `elnath_sim::board`, `elnath_sim::main` | `crates/elnath_sim/tests/expedition.rs` (2), `crates/elnath_sim/tests/race.rs` (1) |
-| `elnath_sim::Valley::clock` | pub | `crates/elnath_sim/src/lib.rs:133` | - | - |
-| `elnath_sim::Valley::claim` | pub | `crates/elnath_sim/src/lib.rs:139` | `elnath_sim::Expedition::board`, `elnath_sim::Expedition::submit`, `elnath_sim::Game::apply`, `elnath_sim::board`, `elnath_sim::main` | `crates/elnath_sim/tests/expedition.rs` (2) |
-| `elnath_sim::Valley::pickup_intent` | pub | `crates/elnath_sim/src/lib.rs:142` | `elnath_sim::parse` | `crates/elnath_sim/tests/expedition.rs` (1) |
-| `elnath_sim::Valley::delivery_intent` | pub | `crates/elnath_sim/src/lib.rs:145` | `elnath_sim::parse` | - |
-| `elnath_sim::Valley::player` | pub | `crates/elnath_sim/src/lib.rs:149` | `elnath_sim::Expedition::pack`, `elnath_sim::Expedition::submit`, `elnath_sim::Game::apply`, `elnath_sim::board`, `elnath_sim::main` | `crates/elnath_sim/tests/expedition.rs` (8), `crates/elnath_sim/tests/race.rs` (1) |
-| `elnath_sim::Valley::potter` | pub | `crates/elnath_sim/src/lib.rs:153` | `elnath_sim::Valley::memory`, `elnath_sim::step` | `crates/elnath_sim/src/expedition.rs` (1), `crates/elnath_sim/tests/expedition.rs` (1), `crates/elnath_sim/tests/race.rs` (1) |
-| `elnath_sim::Valley::memory` | pub | `crates/elnath_sim/src/lib.rs:170` | `elnath_sim::main` | `crates/elnath_sim/tests/expedition.rs` (3) |
-| `elnath_sim::region_tick` | private | `crates/elnath_sim/src/lib.rs:187` | `elnath_sim::Game::apply`, `elnath_sim::step` | - |
-| `elnath_sim::step` | private | `crates/elnath_sim/src/lib.rs:199` | `elnath_client::Clock::advance_with` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_sim::Game::new` | pub | `crates/elnath_sim/src/lib.rs:229` | `elnath_sim::Expedition::new`, `elnath_sim::Journal::open` | `crates/elnath_net/tests/transactional_persistence.rs` (1), `crates/elnath_sim/tests/expedition.rs` (8), `crates/elnath_sim/tests/race.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (1) |
-| `elnath_sim::Game::valley` | pub | `crates/elnath_sim/src/lib.rs:245` | `elnath_sim::Expedition::board`, `elnath_sim::Expedition::pack`, `elnath_sim::Expedition::submit`, `elnath_sim::Game::apply`, `elnath_sim::Game::phase`, `elnath_sim::Game::turn_digest`, `elnath_sim::board`, `elnath_sim::main`, `elnath_sim::parse` | `crates/elnath_sim/src/expedition.rs` (1), `crates/elnath_sim/tests/expedition.rs` (13), `crates/elnath_sim/tests/race.rs` (3), `crates/elnath_sim/tests/region_sim.rs` (2) |
-| `elnath_sim::Game::map` | private | `crates/elnath_sim/src/lib.rs:248` | `elnath_sim::Game::apply`, `elnath_sim::Game::phase`, `elnath_sim::Game::tide`, `elnath_sim::Game::until_ebb` | - |
-| `elnath_sim::Game::state` | private | `crates/elnath_sim/src/lib.rs:251` | `elnath_sim::Game::apply`, `elnath_sim::Game::player_mut` | - |
-| `elnath_sim::Game::player_mut` | private | `crates/elnath_sim/src/lib.rs:254` | `elnath_sim::Game::apply` | - |
-| `elnath_sim::Game::phase` | pub | `crates/elnath_sim/src/lib.rs:257` | `elnath_sim::Game::apply`, `elnath_sim::Game::tide`, `elnath_sim::Game::until_ebb`, `elnath_sim::board` | `crates/elnath_sim/tests/expedition.rs` (2) |
-| `elnath_sim::Game::until_ebb` | pub | `crates/elnath_sim/src/lib.rs:260` | `elnath_sim::Expedition::board`, `elnath_sim::main` | - |
-| `elnath_sim::Game::tide` | pub | `crates/elnath_sim/src/lib.rs:263` | `elnath_sim::board` | - |
-| `elnath_sim::Game::advance` | private | `crates/elnath_sim/src/lib.rs:272` | `elnath_sim::Game::apply` | - |
-| `elnath_sim::Game::retry` | pub | `crates/elnath_sim/src/lib.rs:283` | `elnath_sim::Expedition::restore`, `elnath_sim::Expedition::submit`, `elnath_sim::Game::submit` | `crates/elnath_sim/tests/expedition.rs` (3), `crates/elnath_sim/tests/race.rs` (1) |
-| `elnath_sim::Game::last_id` | pub(crate) | `crates/elnath_sim/src/lib.rs:293` | `elnath_sim::Expedition::pack` | - |
-| `elnath_sim::Game::submit` | pub | `crates/elnath_sim/src/lib.rs:297` | - | - |
-| `elnath_sim::Game::apply` | private | `crates/elnath_sim/src/lib.rs:306` | `elnath_sim::Game::submit` | - |
+| `elnath_sim::Player::arrive` | private | `crates/elnath_sim/src/lib.rs:93` | `elnath_sim::Game::apply` | - |
+| `elnath_sim::Player::has_active_depot_trip` | pub | `crates/elnath_sim/src/lib.rs:98` | `elnath_sim::Game::apply`, `elnath_sim::board` | - |
+| `elnath_sim::Valley::carrier` | pub | `crates/elnath_sim/src/lib.rs:128` | `elnath_sim::Expedition::submit`, `elnath_sim::Game::apply`, `elnath_sim::board`, `elnath_sim::main` | `crates/elnath_sim/tests/expedition.rs` (2), `crates/elnath_sim/tests/race.rs` (1) |
+| `elnath_sim::Valley::clock` | pub | `crates/elnath_sim/src/lib.rs:135` | - | - |
+| `elnath_sim::Valley::claim` | pub | `crates/elnath_sim/src/lib.rs:141` | `elnath_sim::Expedition::board`, `elnath_sim::Expedition::submit`, `elnath_sim::Game::apply`, `elnath_sim::board`, `elnath_sim::main` | `crates/elnath_sim/tests/expedition.rs` (2) |
+| `elnath_sim::Valley::pickup_intent` | pub | `crates/elnath_sim/src/lib.rs:144` | `elnath_sim::parse` | `crates/elnath_sim/tests/expedition.rs` (1) |
+| `elnath_sim::Valley::delivery_intent` | pub | `crates/elnath_sim/src/lib.rs:147` | `elnath_sim::parse` | - |
+| `elnath_sim::Valley::player` | pub | `crates/elnath_sim/src/lib.rs:151` | `elnath_sim::Expedition::pack`, `elnath_sim::Expedition::submit`, `elnath_sim::Game::apply`, `elnath_sim::board`, `elnath_sim::main` | `crates/elnath_sim/tests/expedition.rs` (8), `crates/elnath_sim/tests/race.rs` (1) |
+| `elnath_sim::Valley::potter` | pub | `crates/elnath_sim/src/lib.rs:155` | `elnath_sim::Valley::memory`, `elnath_sim::step` | `crates/elnath_sim/src/expedition.rs` (1), `crates/elnath_sim/tests/expedition.rs` (1), `crates/elnath_sim/tests/race.rs` (1) |
+| `elnath_sim::Valley::memory` | pub | `crates/elnath_sim/src/lib.rs:172` | `elnath_sim::main` | `crates/elnath_sim/tests/expedition.rs` (3) |
+| `elnath_sim::region_tick` | private | `crates/elnath_sim/src/lib.rs:189` | `elnath_sim::Game::apply`, `elnath_sim::step` | - |
+| `elnath_sim::step` | private | `crates/elnath_sim/src/lib.rs:201` | `elnath_client::Clock::advance_with` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_sim::Game::new` | pub | `crates/elnath_sim/src/lib.rs:231` | `elnath_sim::Expedition::new`, `elnath_sim::Journal::open` | `crates/elnath_net/tests/transactional_persistence.rs` (1), `crates/elnath_sim/tests/expedition.rs` (8), `crates/elnath_sim/tests/race.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (1) |
+| `elnath_sim::Game::valley` | pub | `crates/elnath_sim/src/lib.rs:247` | `elnath_sim::Expedition::board`, `elnath_sim::Expedition::pack`, `elnath_sim::Expedition::submit`, `elnath_sim::Game::apply`, `elnath_sim::Game::phase`, `elnath_sim::Game::turn_digest`, `elnath_sim::board`, `elnath_sim::main`, `elnath_sim::parse` | `crates/elnath_sim/src/expedition.rs` (1), `crates/elnath_sim/tests/expedition.rs` (13), `crates/elnath_sim/tests/race.rs` (3), `crates/elnath_sim/tests/region_sim.rs` (2) |
+| `elnath_sim::Game::map` | private | `crates/elnath_sim/src/lib.rs:250` | `elnath_sim::Game::apply`, `elnath_sim::Game::phase`, `elnath_sim::Game::tide`, `elnath_sim::Game::until_ebb` | - |
+| `elnath_sim::Game::state` | private | `crates/elnath_sim/src/lib.rs:253` | `elnath_sim::Game::apply`, `elnath_sim::Game::player_mut` | - |
+| `elnath_sim::Game::player_mut` | private | `crates/elnath_sim/src/lib.rs:256` | `elnath_sim::Game::apply` | - |
+| `elnath_sim::Game::phase` | pub | `crates/elnath_sim/src/lib.rs:259` | `elnath_sim::Game::apply`, `elnath_sim::Game::tide`, `elnath_sim::Game::until_ebb`, `elnath_sim::board` | `crates/elnath_sim/tests/expedition.rs` (2) |
+| `elnath_sim::Game::until_ebb` | pub | `crates/elnath_sim/src/lib.rs:262` | `elnath_sim::Expedition::board`, `elnath_sim::main` | - |
+| `elnath_sim::Game::tide` | pub | `crates/elnath_sim/src/lib.rs:265` | `elnath_sim::board` | - |
+| `elnath_sim::Game::advance` | private | `crates/elnath_sim/src/lib.rs:274` | `elnath_sim::Game::apply` | - |
+| `elnath_sim::Game::retry` | pub | `crates/elnath_sim/src/lib.rs:285` | `elnath_sim::Expedition::restore`, `elnath_sim::Expedition::submit`, `elnath_sim::Game::submit` | `crates/elnath_sim/tests/expedition.rs` (3), `crates/elnath_sim/tests/race.rs` (1) |
+| `elnath_sim::Game::last_id` | pub(crate) | `crates/elnath_sim/src/lib.rs:295` | `elnath_sim::Expedition::pack` | - |
+| `elnath_sim::Game::submit` | pub | `crates/elnath_sim/src/lib.rs:299` | - | - |
+| `elnath_sim::Game::apply` | private | `crates/elnath_sim/src/lib.rs:308` | `elnath_sim::Game::submit` | - |
 | `elnath_sim::board` | private | `crates/elnath_sim/src/main.rs:8` | `elnath_sim::main` | - |
 | `elnath_sim::parse` | private | `crates/elnath_sim/src/main.rs:115` | `elnath_sim::main` | - |
 | `elnath_sim::main` | private | `crates/elnath_sim/src/main.rs:150` | - | `crates/elnath_sim/tests/expedition.rs` (1) |
 | `elnath_sim::ListingId::of` | pub | `crates/elnath_sim/src/market.rs:16` | `elnath_sim::Event::valid`, `elnath_sim::Market::position`, `elnath_sim::Market::valid`, `elnath_sim::Simulation::adopt`, `elnath_sim::Simulation::authentic`, `elnath_sim::Simulation::off_market`, `elnath_sim::Simulation::valid_memories` | `crates/elnath_net/tests/market.rs` (1), `crates/elnath_sim/src/atlas.rs` (1), `crates/elnath_sim/src/simulation.rs` (3), `crates/elnath_sim/tests/atlas.rs` (2), `crates/elnath_sim/tests/crafting.rs` (2) |
 | `elnath_sim::unique_ownership` | pub(crate) | `crates/elnath_sim/src/market.rs:30` | `elnath_sim::Atlas::restore`, `elnath_sim::Simulation::adopt` | - |
-| `elnath_sim::Market::is_empty` | pub | `crates/elnath_sim/src/market.rs:49` | `elnath_client::Options::parse`, `elnath_client::Performance::advance`, `elnath_client::Report::failure_summary`, `elnath_client::Site::bind`, `elnath_client::Speech::format`, `elnath_client::Sweep::check`, `elnath_client::capture`, `elnath_client::claim`, `elnath_client::custom_surface`, `elnath_client::decode`, `elnath_client::gather`, `elnath_client::prepare`, `elnath_client::record`, `elnath_client::refresh`, `elnath_client::stage_shot`, `elnath_client::water`, `elnath_net::FileTransactionalStore::sweep_orphans`, `elnath_net::RevocationList::check_token`, `elnath_net::ZoneServer::publish`, `elnath_net::enable_saves`, `elnath_net::path`, `elnath_net::replace`, `elnath_sim::Expedition::restore`, `elnath_sim::Journal::open`, `elnath_sim::PlaytestPlan::parse`, serde attribute at `crates/elnath_sim/src/simulation.rs:267`, serde attribute at `crates/elnath_sim/src/simulation.rs:307` | `crates/elnath_client/src/dialogue.rs` (2), `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/facade.rs` (2), `crates/elnath_client/src/holdout.rs` (2), `crates/elnath_client/src/hud.rs` (5), `crates/elnath_client/src/live.rs` (7), `crates/elnath_client/src/secondary/bind.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_net/src/movement.rs` (2), `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/inspect_cli.rs` (2), `crates/elnath_net/tests/market.rs` (1), `crates/elnath_net/tests/private_netcode_login.rs` (2), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/seeded_replay.rs` (1), `crates/elnath_net/tests/wan_load_stress.rs` (1), `crates/elnath_sim/src/craft.rs` (1), `crates/elnath_sim/src/routine.rs` (1), `crates/elnath_sim/src/social.rs` (1), `crates/elnath_sim/tests/atlas.rs` (2), `crates/elnath_sim/tests/atlas_profile.rs` (3), `crates/elnath_sim/tests/crafting.rs` (5), `crates/elnath_sim/tests/expedition.rs` (1), `crates/elnath_sim/tests/inspection.rs` (1), `crates/elnath_sim/tests/living.rs` (3), `crates/elnath_sim/tests/market.rs` (2), `crates/elnath_sim/tests/npc_replay.rs` (2), `crates/elnath_sim/tests/race.rs` (1), `crates/elnath_sim/tests/session.rs` (4), `crates/elnath_sim/tests/support/profile.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (3) |
+| `elnath_sim::Market::is_empty` | pub | `crates/elnath_sim/src/market.rs:49` | `elnath_client::Options::parse`, `elnath_client::Performance::advance`, `elnath_client::Report::failure_summary`, `elnath_client::Site::bind`, `elnath_client::Speech::format`, `elnath_client::Sweep::check`, `elnath_client::capture`, `elnath_client::claim`, `elnath_client::custom_surface`, `elnath_client::decode`, `elnath_client::gather`, `elnath_client::prepare`, `elnath_client::record`, `elnath_client::refresh`, `elnath_client::stage_shot`, `elnath_client::water`, `elnath_net::FileTransactionalStore::sweep_orphans`, `elnath_net::RevocationList::check_token`, `elnath_net::ZoneServer::publish`, `elnath_net::enable_saves`, `elnath_net::path`, `elnath_net::replace`, `elnath_sim::ContentPack::validate`, `elnath_sim::Expedition::restore`, `elnath_sim::Journal::open`, `elnath_sim::PlaytestPlan::parse`, serde attribute at `crates/elnath_sim/src/simulation.rs:267`, serde attribute at `crates/elnath_sim/src/simulation.rs:307` | `crates/elnath_client/src/dialogue.rs` (2), `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/facade.rs` (2), `crates/elnath_client/src/holdout.rs` (2), `crates/elnath_client/src/hud.rs` (5), `crates/elnath_client/src/live.rs` (7), `crates/elnath_client/src/secondary/bind.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_net/src/movement.rs` (2), `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/inspect_cli.rs` (2), `crates/elnath_net/tests/market.rs` (1), `crates/elnath_net/tests/private_netcode_login.rs` (2), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/seeded_replay.rs` (1), `crates/elnath_net/tests/wan_load_stress.rs` (1), `crates/elnath_sim/src/craft.rs` (1), `crates/elnath_sim/src/routine.rs` (1), `crates/elnath_sim/src/social.rs` (1), `crates/elnath_sim/tests/atlas.rs` (2), `crates/elnath_sim/tests/atlas_profile.rs` (3), `crates/elnath_sim/tests/crafting.rs` (5), `crates/elnath_sim/tests/expedition.rs` (1), `crates/elnath_sim/tests/inspection.rs` (1), `crates/elnath_sim/tests/living.rs` (3), `crates/elnath_sim/tests/market.rs` (2), `crates/elnath_sim/tests/npc_replay.rs` (2), `crates/elnath_sim/tests/race.rs` (1), `crates/elnath_sim/tests/session.rs` (4), `crates/elnath_sim/tests/support/profile.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (3) |
 | `elnath_sim::Market::items` | pub | `crates/elnath_sim/src/market.rs:53` | - | - |
 | `elnath_sim::Market::position` | pub | `crates/elnath_sim/src/market.rs:57` | `elnath_sim::Market::take`, `elnath_sim::Market::valid` | - |
 | `elnath_sim::Market::take` | pub | `crates/elnath_sim/src/market.rs:63` | - | - |
@@ -2776,7 +2787,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 - `elnath_client::spectrum` `crates/elnath_client/src/viseme.rs:38` (tests only: `crates/elnath_client/src/viseme.rs`)
 - `elnath_client::syllable` `crates/elnath_client/src/viseme.rs:127` (tests only: `crates/elnath_client/src/dialogue.rs`, `crates/elnath_client/src/viseme.rs`)
 - `elnath_core::CharacterProfile::clamp` `crates/elnath_core/src/character.rs:170` (no resolved caller)
-- `elnath_core::Commission::daily` `crates/elnath_core/src/content.rs:121` (tests only: `crates/elnath_core/src/content.rs`)
+- `elnath_core::Commission::daily` `crates/elnath_core/src/content.rs:152` (tests only: `crates/elnath_core/src/content.rs`)
 - `elnath_core::CraftedProvenance::tier` `crates/elnath_core/src/craft.rs:273` (tests only: `crates/elnath_sim/src/craft.rs`, `crates/elnath_sim/src/simulation/tests/economy_invariants.rs`, `crates/elnath_sim/tests/crafting.rs`)
 - `elnath_core::Inventory::craft` `crates/elnath_core/src/craft.rs:403` (tests only: `crates/elnath_client/src/live.rs`, `crates/elnath_core/src/craft.rs`)
 - `elnath_core::Inventory::items` `crates/elnath_core/src/craft.rs:370` (tests only: `crates/elnath_core/src/craft.rs`)
@@ -2795,10 +2806,10 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 - `elnath_core::XrPose::validate` `crates/elnath_core/src/xr.rs:21` (no resolved caller)
 - `elnath_core::XrPoseFrame::validate` `crates/elnath_core/src/xr.rs:58` (no resolved caller)
 - `elnath_core::XrSemanticIntent::validate` `crates/elnath_core/src/xr.rs:132` (no resolved caller)
-- `elnath_core::builtin_content_ir` `crates/elnath_core/src/content.rs:192` (tests only: `crates/elnath_core/src/content.rs`)
+- `elnath_core::builtin_content_ir` `crates/elnath_core/src/content.rs:224` (tests only: `crates/elnath_core/src/content.rs`)
 - `elnath_core::deserialize` `crates/elnath_core/src/craft.rs:49` (no resolved caller)
 - `elnath_core::serialize` `crates/elnath_core/src/craft.rs:41` (no resolved caller)
-- `elnath_core::validate_content_ir` `crates/elnath_core/src/content.rs:322` (tests only: `crates/elnath_core/src/content.rs`)
+- `elnath_core::validate_content_ir` `crates/elnath_core/src/content.rs:354` (tests only: `crates/elnath_core/src/content.rs`)
 - `elnath_net::FileTransactionalStore::open` `crates/elnath_net/src/persistence/tx_store.rs:228` (tests only: `crates/elnath_net/src/persistence/tx_store.rs`, `crates/elnath_net/tests/transactional_persistence.rs`)
 - `elnath_net::Meter::record` `crates/elnath_net/src/metrics.rs:50` (no resolved caller)
 - `elnath_net::Meter::snapshot` `crates/elnath_net/src/metrics.rs:56` (no resolved caller)
@@ -2859,6 +2870,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 - `elnath_sim::BridgeState::distinct_maker` `crates/elnath_sim/src/expedition.rs:25` (tests only: `crates/elnath_net/tests/bridge_state.rs`)
 - `elnath_sim::BridgeState::fittings` `crates/elnath_sim/src/expedition.rs:21` (tests only: `crates/elnath_net/tests/bridge_state.rs`, `crates/elnath_sim/src/expedition.rs`)
 - `elnath_sim::BridgeState::inspection_available` `crates/elnath_sim/src/expedition.rs:17` (tests only: `crates/elnath_net/tests/bridge_state.rs`)
+- `elnath_sim::ContentPack::built_in` `crates/elnath_sim/src/content_ir.rs:56` (tests only: `crates/elnath_sim/src/content_ir.rs`)
+- `elnath_sim::ContentPack::validate` `crates/elnath_sim/src/content_ir.rs:76` (no resolved caller)
 - `elnath_sim::Crafter::dodge` `crates/elnath_sim/src/craft.rs:93` (no resolved caller)
 - `elnath_sim::Crafter::inventory` `crates/elnath_sim/src/craft.rs:74` (no resolved caller)
 - `elnath_sim::Crafter::skills` `crates/elnath_sim/src/craft.rs:77` (no resolved caller)
@@ -2872,8 +2885,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 - `elnath_sim::Expedition::submit` `crates/elnath_sim/src/expedition.rs:117` (no resolved caller)
 - `elnath_sim::ExpeditionPack::next_id` `crates/elnath_sim/src/expedition.rs:51` (tests only: `crates/elnath_net/tests/bridge_state.rs`, `crates/elnath_net/tests/checkpoint_failure.rs`, `crates/elnath_sim/src/expedition.rs`)
 - `elnath_sim::Footprint::distance` `crates/elnath_sim/src/obstacle.rs:42` (no resolved caller)
-- `elnath_sim::Game::retry` `crates/elnath_sim/src/lib.rs:283` (tests only: `crates/elnath_sim/tests/expedition.rs`, `crates/elnath_sim/tests/race.rs`)
-- `elnath_sim::Game::submit` `crates/elnath_sim/src/lib.rs:297` (no resolved caller)
+- `elnath_sim::Game::retry` `crates/elnath_sim/src/lib.rs:285` (tests only: `crates/elnath_sim/tests/expedition.rs`, `crates/elnath_sim/tests/race.rs`)
+- `elnath_sim::Game::submit` `crates/elnath_sim/src/lib.rs:299` (no resolved caller)
 - `elnath_sim::Journal::digest` `crates/elnath_sim/src/journal.rs:100` (no resolved caller)
 - `elnath_sim::LocalEvents::shortage` `crates/elnath_sim/src/events.rs:50` (no resolved caller)
 - `elnath_sim::Market::items` `crates/elnath_sim/src/market.rs:53` (no resolved caller)
@@ -2915,7 +2928,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 - `elnath_sim::Swing::validate` `crates/elnath_sim/src/hitbox.rs:61` (no resolved caller)
 - `elnath_sim::Terrain::contains` `crates/elnath_sim/src/terrain.rs:114` (no resolved caller)
 - `elnath_sim::Terrain::valid` `crates/elnath_sim/src/terrain.rs:100` (no resolved caller)
-- `elnath_sim::Valley::clock` `crates/elnath_sim/src/lib.rs:133` (no resolved caller)
+- `elnath_sim::Valley::clock` `crates/elnath_sim/src/lib.rs:135` (no resolved caller)
 - `elnath_sim::Whereabouts::indoors` `crates/elnath_sim/src/simulation.rs:112` (tests only: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/worldgen_sim.rs`)
 - `elnath_sim::XrIntentBridge::accept` `crates/elnath_sim/src/xr_bridge.rs:45` (tests only: `crates/elnath_sim/tests/xr_bridge.rs`)
 - `elnath_sim::XrIntentBridge::latest_pose` `crates/elnath_sim/src/xr_bridge.rs:29` (tests only: `crates/elnath_sim/tests/xr_bridge.rs`)
@@ -2995,9 +3008,9 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net::Wan` | Resource | `crates/elnath_net/tests/wan_load_stress.rs:101` | - | - | `elnath_net::receive`, `elnath_net::send` |
 | `elnath_net::ZoneServer` | Resource | `crates/elnath_net/src/server.rs:121` | - | `elnath_net::log_metrics`, `elnath_net::log_refusals`, `elnath_net::stop_on_fault` | `elnath_net::inbound`, `elnath_net::outbound` |
 | `elnath_net::ZoneStamp` | Component | `crates/elnath_net/src/lib.rs:88` | - | - | - |
-| `elnath_sim::Map` | Resource | `crates/elnath_sim/src/lib.rs:69` | `elnath_sim::Game::new` | `elnath_sim::step` | - |
-| `elnath_sim::Travel` | Resource | `crates/elnath_sim/src/lib.rs:194` | `elnath_sim::Game::advance` | - | `elnath_sim::step` |
-| `elnath_sim::Valley` | Resource | `crates/elnath_sim/src/lib.rs:113` | `elnath_sim::Game::new` | - | `elnath_sim::step` |
+| `elnath_sim::Map` | Resource | `crates/elnath_sim/src/lib.rs:71` | `elnath_sim::Game::new` | `elnath_sim::step` | - |
+| `elnath_sim::Travel` | Resource | `crates/elnath_sim/src/lib.rs:196` | `elnath_sim::Game::advance` | - | `elnath_sim::step` |
+| `elnath_sim::Valley` | Resource | `crates/elnath_sim/src/lib.rs:115` | `elnath_sim::Game::new` | - | `elnath_sim::step` |
 
 ### Types with mutating methods
 
@@ -3055,12 +3068,12 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Crafter` | `crates/elnath_sim/src/craft.rs:56` | `inventory: Inventory`, `skills: Skills`, `task: Option<Task>`, `progress: u16`, `streak: Option<(ItemKind, u8)>`, `boosts: Boosts`, `stamina: Stamina`, `dodge: Option<Dodge>` | `commission_xp`, `consume`, `exert`, `give`, `pay`, `rest`, `travel`, `work` | `elnath_sim::State.crafters` |
 | `elnath_sim::Dodge` | `crates/elnath_sim/src/dodge.rs:26` | `direction: [i16; 2]`, `elapsed: u8` | `advance` | `elnath_sim::Crafter.dodge` |
 | `elnath_sim::Expedition` | `crates/elnath_sim/src/expedition.rs:66` | `turns: [u64; 2]`, `game: Game`, `log: Log` | `record`, `restore`, `submit` | `elnath_sim::Atlas.expedition` |
-| `elnath_sim::Game` | `crates/elnath_sim/src/lib.rs:222` | `world: World`, `interaction_zone: Collider`, `replies: BTreeMap<(Actor, u64), (Intent, Outcome)>` | `advance`, `apply`, `player_mut`, `state`, `submit` | `elnath_sim::Expedition.game`, `elnath_sim::Journal.game` |
+| `elnath_sim::Game` | `crates/elnath_sim/src/lib.rs:224` | `world: World`, `interaction_zone: Collider`, `replies: BTreeMap<(Actor, u64), (Intent, Outcome)>` | `advance`, `apply`, `player_mut`, `state`, `submit` | `elnath_sim::Expedition.game`, `elnath_sim::Journal.game` |
 | `elnath_sim::Journal` | `crates/elnath_sim/src/journal.rs:21` | `game: Game`, `file: File`, `digest: String`, `next: u64`, `failed: bool` | `evaluate`, `play` | - |
 | `elnath_sim::LocalEvents` | `crates/elnath_sim/src/events.rs:29` | `storm_seconds: u32`, `shortage: u16`, `shortage_until: u64`, `gathering: bool` | `advance`, `relieve` | `elnath_sim::RegionDelta.events`, `elnath_sim::State.events` |
 | `elnath_sim::Market` | `crates/elnath_sim/src/market.rs:46` | `0: Vec<Item>` | `stock`, `take` | `elnath_sim::RegionDelta.market`, `elnath_sim::State.market` |
 | `elnath_sim::NpcDecisionSource` | `crates/elnath_sim/src/decisions.rs:194` | - | `choose` | - |
-| `elnath_sim::Player` | `crates/elnath_sim/src/lib.rs:72` | `place: Place`, `offset: PositionMm`, `enrolled: bool`, `claimed: bool`, `ingredients: bool`, `seal: Option<Actor>`, `offer_until: Option<u64>`, `inspection: Inspection`, `stamp: Option<Actor>`, `abandoned_claim: Option<u64>` | `arrive` | `elnath_client::Cast.actors`, `elnath_sim::Valley.players` |
+| `elnath_sim::Player` | `crates/elnath_sim/src/lib.rs:74` | `place: Place`, `offset: PositionMm`, `enrolled: bool`, `claimed: bool`, `ingredients: bool`, `seal: Option<Actor>`, `offer_until: Option<u64>`, `inspection: Inspection`, `stamp: Option<Actor>`, `abandoned_claim: Option<u64>` | `arrive` | `elnath_client::Cast.actors`, `elnath_sim::Valley.players` |
 | `elnath_sim::ReceiptLog` | `crates/elnath_sim/src/inspect.rs:225` | `tick: u64`, `rows: Vec<ActionReceipt>` | `record` | `elnath_sim::PlaytestReport.receipts` |
 | `elnath_sim::Routine` | `crates/elnath_sim/src/routine.rs:139` | `goal: Goal`, `people: BTreeMap<usize, Relationship>`, `neighbours: BTreeMap<usize, Bond>`, `episodes: Vec<Episode>`, `heard: Vec<HeardFrom>`, `responding_to: Option<usize>`, `supplies: u16`, `goods_made: u32`, `completed: [u32; 5]`, `needs: [u16; 5]`, `active_seconds: u8`, `filled_day: Option<u64>` | `acquaint`, `chat`, `decide`, `decide_amid`, `establish_standing`, `fill`, `hear`, `meet`, `receive`, `regard`, `remember`, `select`, `sell` | `elnath_sim::Resident.routine`, `elnath_sim::ResidentDelta.routine`, `elnath_sim::Valley.potter_routine` |
 | `elnath_sim::SessionJournal` | `crates/elnath_sim/src/session.rs:142` | `recording: Recording`, `world: World` | `step` | - |
@@ -3078,7 +3091,9 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | argv | `elnath_sim::run` | `crates/elnath_sim/src/bin/elnath_journal.rs:7` | run time |
 | argv | `elnath_worldgen::main` | `crates/elnath_worldgen/src/main.rs:36` | run time |
 | embedded content | `assets/locales/en-US.ftl` | `crates/elnath_client/src/dialogue.rs:10` | compile time |
+| embedded content | `assets/locales/en-US.ftl` | `crates/elnath_sim/src/content_ir.rs:148` | compile time |
 | embedded content | `assets/locales/ja-JP.ftl` | `crates/elnath_client/src/dialogue.rs:11` | compile time |
+| embedded content | `assets/locales/ja-JP.ftl` | `crates/elnath_sim/src/content_ir.rs:149` | compile time |
 | embedded content | `assets/textures/clock.png` | `crates/elnath_client/src/hud.rs:310` | compile time |
 | embedded content | `assets/textures/controls.png` | `crates/elnath_client/src/hud.rs:375` | compile time |
 | embedded content | `assets/textures/leaves.png` | `crates/elnath_client/src/paint.rs:74` | compile time |
@@ -3091,7 +3106,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `assets/textures/stone.png` | `crates/elnath_client/src/paint.rs:82` | compile time |
 | embedded content | `assets/textures/timber.png` | `crates/elnath_client/src/paint.rs:66` | compile time |
 | embedded content | `assets/textures/water.png` | `crates/elnath_client/src/paint.rs:70` | compile time |
-| embedded content | `content/valley.json` | `crates/elnath_sim/src/lib.rs:66` | compile time |
+| embedded content | `content/valley.json` | `crates/elnath_sim/src/lib.rs:68` | compile time |
 | embedded content | `crates/elnath_client/src/forward.wesl` | `crates/elnath_client/src/paint.rs:46` | compile time |
 | embedded content | `crates/elnath_client/src/lantern.wgsl` | `crates/elnath_client/src/paint.rs:47` | compile time |
 | embedded content | `crates/elnath_client/src/lantern.wgsl` | `crates/elnath_client/src/silk.rs:31` | compile time |
@@ -3100,7 +3115,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:592` | compile time |
 | embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:643` | compile time |
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/paint.rs:49` | compile time |
-| embedded content | `crates/elnath_core/src/content_v1.json` | `crates/elnath_core/src/content.rs:490` | compile time |
+| embedded content | `crates/elnath_core/src/content_v1.json` | `crates/elnath_core/src/content.rs:525` | compile time |
 | embedded content | `crates/elnath_sim/src/atlas.rs` | `crates/elnath_client/src/dialogue.rs:369` | compile time |
 | file lock | `elnath_sim::Journal::open` | `crates/elnath_sim/src/journal.rs:55` | run time |
 | file open | `elnath_client::bounded` | `crates/elnath_client/src/secondary/bind.rs:491` | run time |
@@ -3198,6 +3213,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net` | `crates/elnath_net/tests/wan_load_stress.rs` | integration | 1 | `cargo test --locked -p elnath_net` |
 | `elnath_sim` | `crates/elnath_sim/src/atlas.rs` | unit | 2 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/clock.rs` | unit | 2 | `cargo test --locked -p elnath_sim` |
+| `elnath_sim` | `crates/elnath_sim/src/content_ir.rs` | unit | 9 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/craft.rs` | unit | 4 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/dodge.rs` | unit | 2 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/events.rs` | unit | 2 | `cargo test --locked -p elnath_sim` |
@@ -3220,7 +3236,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim` | `crates/elnath_sim/tests/inspection.rs` | integration | 3 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/tests/living.rs` | integration | 5 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/tests/market.rs` | integration | 3 | `cargo test --locked -p elnath_sim` |
-| `elnath_sim` | `crates/elnath_sim/tests/npc_replay.rs` | integration | 9 | `cargo test --locked -p elnath_sim` |
+| `elnath_sim` | `crates/elnath_sim/tests/npc_replay.rs` | integration | 11 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/tests/race.rs` | integration | 2 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/tests/region_sim.rs` | integration | 20 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/tests/session.rs` | integration | 10 | `cargo test --locked -p elnath_sim` |
@@ -3232,7 +3248,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/nav_bake.rs` | integration | 7 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 6 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 510.
+Total test functions: 521.
 
 Crates with no test functions: none.
 
@@ -3454,16 +3470,16 @@ Crates with no test functions: none.
 | `hidden_suite_matches_solo_replay` | `crates/elnath_client/tests/qa_suite.rs:69` | `elnath_client` | `Site::find`, `Studio::values` |
 | `validates_on_decode_and_edit` | `crates/elnath_core/src/character.rs:237` | - | `CharacterProfile::parse` |
 | `seed_varies_profiles_and_json_never_carries_local_assets` | `crates/elnath_core/src/character.rs:258` | - | `CharacterProfile::from_seed`, `CharacterProfile::parse` |
-| `builtin_catalog_round_trips_with_canonical_digest` | `crates/elnath_core/src/content.rs:472` | - | `ItemKind::recipe`, `builtin_content_ir`, `digest`, `validate_content_ir` |
-| `v1_fixture_has_no_implicit_migration` | `crates/elnath_core/src/content.rs:498` | - | `validate_content_ir` |
-| `dangling_ids_are_rejected_in_stable_order` | `crates/elnath_core/src/content.rs:522` | - | `builtin_content_ir`, `validate_content_ir` |
-| `duplicate_empty_ids_zero_values_and_unstamped_orders_fail` | `crates/elnath_core/src/content.rs:542` | - | `builtin_content_ir`, `validate_content_ir` |
-| `commissions_require_a_producer_in_this_catalog` | `crates/elnath_core/src/content.rs:567` | - | `builtin_content_ir`, `validate_content_ir` |
-| `recipe_inputs_use_quantity_instead_of_repeated_rows` | `crates/elnath_core/src/content.rs:578` | - | `builtin_content_ir`, `validate_content_ir` |
-| `identifiers_are_never_silently_trimmed` | `crates/elnath_core/src/content.rs:591` | - | `builtin_content_ir`, `validate_content_ir` |
-| `bounds_apply_during_json_decode_and_in_memory_validation` | `crates/elnath_core/src/content.rs:602` | - | `builtin_content_ir`, `validate_content_ir` |
-| `commission_wire_still_accepts_unknown_fields` | `crates/elnath_core/src/content.rs:621` | - | `Commission::daily` |
-| `cycle_needs_a_seed_and_dead_alternatives_are_reported` | `crates/elnath_core/src/content.rs:630` | - | `builtin_content_ir`, `validate_content_ir` |
+| `builtin_catalog_round_trips_with_canonical_digest` | `crates/elnath_core/src/content.rs:507` | - | `ItemKind::recipe`, `builtin_content_ir`, `digest`, `validate_content_ir` |
+| `v1_fixture_has_no_implicit_migration` | `crates/elnath_core/src/content.rs:533` | - | `validate_content_ir` |
+| `dangling_ids_are_rejected_in_stable_order` | `crates/elnath_core/src/content.rs:557` | - | `builtin_content_ir`, `validate_content_ir` |
+| `duplicate_empty_ids_zero_values_and_unstamped_orders_fail` | `crates/elnath_core/src/content.rs:577` | - | `builtin_content_ir`, `validate_content_ir` |
+| `commissions_require_a_producer_in_this_catalog` | `crates/elnath_core/src/content.rs:602` | - | `builtin_content_ir`, `validate_content_ir` |
+| `recipe_inputs_use_quantity_instead_of_repeated_rows` | `crates/elnath_core/src/content.rs:613` | - | `builtin_content_ir`, `validate_content_ir` |
+| `identifiers_are_never_silently_trimmed` | `crates/elnath_core/src/content.rs:626` | - | `builtin_content_ir`, `validate_content_ir` |
+| `bounds_apply_during_json_decode_and_in_memory_validation` | `crates/elnath_core/src/content.rs:637` | - | `builtin_content_ir`, `validate_content_ir` |
+| `commission_wire_still_accepts_unknown_fields` | `crates/elnath_core/src/content.rs:656` | - | `Commission::daily` |
+| `cycle_needs_a_seed_and_dead_alternatives_are_reported` | `crates/elnath_core/src/content.rs:665` | - | `builtin_content_ir`, `validate_content_ir` |
 | `practice_raises_levels_and_quality_to_a_cap` | `crates/elnath_core/src/craft.rs:446` | - | `Skills::level`, `Skills::practise`, `quality` |
 | `athletics_counts_ground_covered` | `crates/elnath_core/src/craft.rs:463` | - | `Skills::travel`, `Skills::xp` |
 | `crafting_consumes_materials_and_stamps_the_maker` | `crates/elnath_core/src/craft.rs:478` | - | `Inventory::add`, `Inventory::can_craft`, `Inventory::craft`, `Inventory::items`, `Item::raw` |
@@ -3546,6 +3562,15 @@ Crates with no test functions: none.
 | `canonical_save_matches_the_typed_tuple_even_after_pretty_printed_input` | `crates/elnath_sim/src/atlas.rs:742` | - | `Atlas::full_snapshot`, `Atlas::new`, `Atlas::restore`, `digest` |
 | `day_phases_follow_the_tick_and_repeat_each_day` | `crates/elnath_sim/src/clock.rs:107` | - | `WorldClock::at`, `WorldClock::at_second` |
 | `weather_is_reproducible_holds_for_a_period_and_drifts_one_step` | `crates/elnath_sim/src/clock.rs:136` | - | `WorldClock::at` |
+| `built_in_pack_validates_and_round_trips` | `crates/elnath_sim/src/content_ir.rs:135` | - | `ContentPack::built_in`, `digest` |
+| `built_in_greetings_exist_in_every_shipped_locale` | `crates/elnath_sim/src/content_ir.rs:146` | - | `ContentPack::built_in` |
+| `unknown_fields_are_rejected_at_every_level` | `crates/elnath_sim/src/content_ir.rs:159` | - | - |
+| `unsupported_pack_and_catalog_versions_are_rejected` | `crates/elnath_sim/src/content_ir.rs:179` | - | `ContentPack::built_in` |
+| `duplicate_ids_are_rejected` | `crates/elnath_sim/src/content_ir.rs:194` | - | `ContentPack::built_in` |
+| `every_personality_needs_a_usable_greeting` | `crates/elnath_sim/src/content_ir.rs:218` | - | `ContentPack::built_in` |
+| `circular_recipes_without_a_seed_are_rejected` | `crates/elnath_sim/src/content_ir.rs:234` | - | `ContentPack::built_in` |
+| `dangling_and_unreachable_commission_targets_are_rejected` | `crates/elnath_sim/src/content_ir.rs:253` | - | `ContentPack::built_in` |
+| `durations_and_quantities_are_bounded` | `crates/elnath_sim/src/content_ir.rs:282` | - | `ContentPack::built_in` |
 | `a_task_finishes_only_after_uninterrupted_work` | `crates/elnath_sim/src/craft.rs:322` | - | `Crafter::rest`, `Crafter::work`, `Item::raw`, `Market::is_empty`, `Skills::xp` |
 | `athletics_shortens_gathering` | `crates/elnath_sim/src/craft.rs:346` | - | `Crafter::duration`, `Skills::level` |
 | `maker_streak_awards_tiers_and_switching_recipes_resets_it` | `crates/elnath_sim/src/craft.rs:361` | - | `CraftedProvenance::tier`, `Crafter::give`, `Crafter::work`, `Inventory::add`, `Item::raw`, `ItemKind::recipe` |
@@ -3570,24 +3595,24 @@ Crates with no test functions: none.
 | `page_clamps_both_ends_and_handles_overflow` | `crates/elnath_sim/src/inspect.rs:465` | - | `page` |
 | `enforce_plan_budget_and_order_before_generating_a_world` | `crates/elnath_sim/src/inspect.rs:475` | - | `PlaytestPlan::parse` |
 | `reject_noncanonical_or_ambiguous_nested_steps` | `crates/elnath_sim/src/inspect.rs:497` | - | `PlaytestPlan::parse` |
-| `reject_incompatible_or_impassable_content` | `crates/elnath_sim/src/lib.rs:497` | - | `ValleyMap::parse` |
+| `reject_incompatible_or_impassable_content` | `crates/elnath_sim/src/lib.rs:499` | - | `ValleyMap::parse` |
 | `a_walk_straight_at_a_house_goes_around_it` | `crates/elnath_sim/src/obstacle.rs:191` | - | `Obstacles::waypoint`, `distance` |
 | `a_route_threads_a_row_of_houses` | `crates/elnath_sim/src/obstacle.rs:213` | - | - |
 | `standing_places_leave_buildings_by_the_nearest_side` | `crates/elnath_sim/src/obstacle.rs:223` | - | `Obstacles::clear_of`, `Obstacles::waypoint` |
 | `bodies_inside_walls_are_embedded_and_roofs_are_not` | `crates/elnath_sim/src/obstacle.rs:241` | - | `Obstacles::embeds`, `Obstacles::near`, `Obstacles::overhangs` |
-| `time_of_day_sets_the_daily_rhythm` | `crates/elnath_sim/src/routine.rs:645` | - | - |
-| `rain_moves_work_indoors_and_storms_forbid_outdoor_goals` | `crates/elnath_sim/src/routine.rs:660` | - | `Goal::outdoors`, `Routine::decide`, `Routine::default` |
-| `storm_interrupts_an_outdoor_activity_and_is_remembered_once_a_day` | `crates/elnath_sim/src/routine.rs:692` | - | `Goal::outdoors`, `Market::is_empty`, `Routine::decide`, `Routine::default` |
-| `a_response_that_ends_in_a_storm_earns_no_credit_and_sends_the_resident_in` | `crates/elnath_sim/src/routine.rs:719` | - | `Goal::outdoors`, `Routine::decide`, `Routine::default`, `Routine::meet` |
-| `first_contact_requires_a_greeting_favour_or_gift` | `crates/elnath_sim/src/routine.rs:762` | - | `Relationship::met` |
-| `commission_receipts_cannot_reopen_or_duplicate_a_daily_order` | `crates/elnath_sim/src/routine.rs:775` | - | `Routine::default`, `Routine::fill`, `Routine::receive`, `quality` |
-| `a_gift_is_remembered_with_its_maker_and_earns_trust` | `crates/elnath_sim/src/routine.rs:804` | - | `Item::raw`, `Routine::decide`, `Routine::default`, `Routine::receive`, `quality` |
-| `needs_above_the_cap_are_invalid` | `crates/elnath_sim/src/routine.rs:851` | - | `Routine::default` |
-| `secondary_trait_and_friends_change_the_choice` | `crates/elnath_sim/src/routine.rs:865` | - | `Routine::chat`, `Routine::decide`, `Routine::default`, `Routine::friends` |
-| `bonds_and_episodes_are_bounded` | `crates/elnath_sim/src/routine.rs:903` | - | `Routine::chat`, `Routine::default`, `Routine::remember` |
-| `settlement_events_shift_the_same_resident_to_another_goal` | `crates/elnath_sim/src/routine.rs:946` | - | `Goal::outdoors` |
-| `gifts_that_answer_an_event_earn_more` | `crates/elnath_sim/src/routine.rs:966` | - | `Item::raw`, `Routine::default`, `Routine::receive`, `quality` |
-| `standing_is_bounded_and_checked_on_restore` | `crates/elnath_sim/src/routine.rs:1011` | - | `Item::raw`, `Routine::chat`, `Routine::default`, `Routine::receive`, `Routine::regard` |
+| `time_of_day_sets_the_daily_rhythm` | `crates/elnath_sim/src/routine.rs:639` | - | - |
+| `rain_moves_work_indoors_and_storms_forbid_outdoor_goals` | `crates/elnath_sim/src/routine.rs:654` | - | `Goal::outdoors`, `Routine::decide`, `Routine::default` |
+| `storm_interrupts_an_outdoor_activity_and_is_remembered_once_a_day` | `crates/elnath_sim/src/routine.rs:686` | - | `Goal::outdoors`, `Market::is_empty`, `Routine::decide`, `Routine::default` |
+| `a_response_that_ends_in_a_storm_earns_no_credit_and_sends_the_resident_in` | `crates/elnath_sim/src/routine.rs:713` | - | `Goal::outdoors`, `Routine::decide`, `Routine::default`, `Routine::meet` |
+| `first_contact_requires_a_greeting_favour_or_gift` | `crates/elnath_sim/src/routine.rs:756` | - | `Relationship::met` |
+| `commission_receipts_cannot_reopen_or_duplicate_a_daily_order` | `crates/elnath_sim/src/routine.rs:769` | - | `Routine::default`, `Routine::fill`, `Routine::receive`, `quality` |
+| `a_gift_is_remembered_with_its_maker_and_earns_trust` | `crates/elnath_sim/src/routine.rs:798` | - | `Item::raw`, `Routine::decide`, `Routine::default`, `Routine::receive`, `quality` |
+| `needs_above_the_cap_are_invalid` | `crates/elnath_sim/src/routine.rs:845` | - | `Routine::default` |
+| `secondary_trait_and_friends_change_the_choice` | `crates/elnath_sim/src/routine.rs:859` | - | `Routine::chat`, `Routine::decide`, `Routine::default`, `Routine::friends` |
+| `bonds_and_episodes_are_bounded` | `crates/elnath_sim/src/routine.rs:897` | - | `Routine::chat`, `Routine::default`, `Routine::remember` |
+| `settlement_events_shift_the_same_resident_to_another_goal` | `crates/elnath_sim/src/routine.rs:940` | - | `Goal::outdoors` |
+| `gifts_that_answer_an_event_earn_more` | `crates/elnath_sim/src/routine.rs:960` | - | `Item::raw`, `Routine::default`, `Routine::receive`, `quality` |
+| `standing_is_bounded_and_checked_on_restore` | `crates/elnath_sim/src/routine.rs:1005` | - | `Item::raw`, `Routine::chat`, `Routine::default`, `Routine::receive`, `Routine::regard` |
 | `restore_rejects_forged_clock_schema_lots_and_bonds` | `crates/elnath_sim/src/simulation.rs:1271` | - | - |
 | `restore_rejects_stamina_and_dodges_no_run_could_reach` | `crates/elnath_sim/src/simulation.rs:1314` | - | - |
 | `restore_rejects_a_dodge_erased_before_its_recovery_ends` | `crates/elnath_sim/src/simulation.rs:1366` | - | `Simulation::new`, `Simulation::restore`, `Stamina::current`, `Stamina::regen_delay` |
@@ -3686,11 +3711,13 @@ Crates with no test functions: none.
 | `an_allowed_recorded_choice_changes_the_world` | `crates/elnath_sim/tests/npc_replay.rs:63` | - | `NpcDecisionReport::fallbacks`, `NpcReplay::report`, `Simulation::residents`, `Site::find` |
 | `recorded_goal_cannot_interrupt_an_activity` | `crates/elnath_sim/tests/npc_replay.rs:102` | - | `NpcDecisionReport::fallbacks`, `NpcReplay::report`, `Simulation::residents`, `Site::find` |
 | `bad_rows_fall_back_once_per_expected_choice_and_keep_valid_neighbours` | `crates/elnath_sim/tests/npc_replay.rs:136` | - | `NpcDecisionReport::fallbacks`, `NpcReplay::report` |
-| `corrupt_or_version_mismatched_logs_never_apply_choices` | `crates/elnath_sim/tests/npc_replay.rs:166` | - | `NpcDecisionReport::fallbacks`, `NpcReplay::report` |
-| `rejected_frame_consumes_nothing_and_storm_forbids_outdoor_goals` | `crates/elnath_sim/tests/npc_replay.rs:191` | - | `Market::is_empty`, `NpcReplay::from_json`, `NpcReplay::report`, `Simulation::new`, `Simulation::step_with_decisions`, `Site::find`, `WorldClock::at`, `generate` |
-| `duplicate_fields_in_either_order_discard_only_the_malformed_row` | `crates/elnath_sim/tests/npc_replay.rs:223` | - | `NpcDecisionReport::fallbacks`, `NpcReplay::report` |
-| `duplicate_envelope_fields_reject_the_whole_log` | `crates/elnath_sim/tests/npc_replay.rs:260` | - | `NpcReplay::report` |
-| `incompatible_recording_version_rejects_frame_before_mutation` | `crates/elnath_sim/tests/npc_replay.rs:279` | - | `Market::is_empty`, `Simulation::new`, `Simulation::step_with_decisions` |
+| `absent_stale_and_illegal_rows_fall_back_the_same_way_on_every_run` | `crates/elnath_sim/tests/npc_replay.rs:166` | - | `NpcReplay::report` |
+| `an_altered_log_with_gaps_repeats_its_own_world` | `crates/elnath_sim/tests/npc_replay.rs:214` | - | `NpcReplay::report` |
+| `corrupt_or_version_mismatched_logs_never_apply_choices` | `crates/elnath_sim/tests/npc_replay.rs:239` | - | `NpcDecisionReport::fallbacks`, `NpcReplay::report` |
+| `rejected_frame_consumes_nothing_and_storm_forbids_outdoor_goals` | `crates/elnath_sim/tests/npc_replay.rs:264` | - | `Market::is_empty`, `NpcReplay::from_json`, `NpcReplay::report`, `Simulation::new`, `Simulation::step_with_decisions`, `Site::find`, `WorldClock::at`, `generate` |
+| `duplicate_fields_in_either_order_discard_only_the_malformed_row` | `crates/elnath_sim/tests/npc_replay.rs:296` | - | `NpcDecisionReport::fallbacks`, `NpcReplay::report` |
+| `duplicate_envelope_fields_reject_the_whole_log` | `crates/elnath_sim/tests/npc_replay.rs:333` | - | `NpcReplay::report` |
+| `incompatible_recording_version_rejects_frame_before_mutation` | `crates/elnath_sim/tests/npc_replay.rs:352` | - | `Market::is_empty`, `Simulation::new`, `Simulation::step_with_decisions` |
 | `two_actor_commit_crash_and_retry` | `crates/elnath_sim/tests/race.rs:277` | - | - |
 | `shortest_counterexample_for_mutating_retry` | `crates/elnath_sim/tests/race.rs:292` | - | - |
 | `climb_jump_land_and_stop_at_walls` | `crates/elnath_sim/tests/region_sim.rs:57` | - | `Simulation::actor`, `Simulation::new` |
