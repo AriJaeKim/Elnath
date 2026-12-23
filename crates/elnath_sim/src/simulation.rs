@@ -706,7 +706,7 @@ impl Simulation {
         if state.region_hash != bundle.blake3 || digest(&state).ok() != Some(hash) {
             return Err("Checkpoint digest mismatch");
         }
-        // Not in `adopt`: a dormant region may have stopped before `from_day`.
+        // `Atlas` withholds the setting until a region's clock reaches `from_day`.
         if state.trust_decay.is_some_and(|d| !d.valid(state.clock.day)) {
             return Err("Invalid trust decay");
         }

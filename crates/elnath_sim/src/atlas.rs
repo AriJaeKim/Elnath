@@ -136,6 +136,13 @@ pub struct Atlas {
     barred: BTreeMap<RegionCoord, &'static str>,
 }
 
+/// The setting for a region at its own clock. A dormant region that stopped
+/// before `from_day` goes without until someone arrives, so its checkpoint
+/// never holds a day it has not reached.
+fn reached(decay: Option<TrustDecay>, sim: &Simulation) -> Option<TrustDecay> {
+    decay.filter(|decay| decay.from_day <= sim.clock().day)
+}
+
 impl Atlas {
     /// A new world with every actor at the settlement centre of region `[0, 0]`.
     /// `source` generates any region of the seed, as `elnath_worldgen::generate` does.
@@ -182,7 +189,7 @@ impl Atlas {
         self.trust_decay = Some(decay);
         for entry in self.regions.values_mut() {
             if let Slot::Loaded { sim, .. } = &mut entry.slot {
-                sim.set_trust_decay(self.trust_decay);
+                sim.set_trust_decay(reached(self.trust_decay, sim));
             }
         }
         // Region deltas do not hold the setting, so their cached JSON stands.
@@ -346,7 +353,7 @@ impl Atlas {
         };
         match built {
             Ok(mut sim) => {
-                sim.set_trust_decay(self.trust_decay);
+                sim.set_trust_decay(reached(self.trust_decay, &sim));
                 let (sim, occupants) = (Box::new(sim), 0);
                 let slot = Slot::Loaded { sim, occupants };
                 // Loading alone does not change a delta. Even a refused
@@ -503,7 +510,7 @@ impl Atlas {
         width: i32,
     ) -> Result<(), &'static str> {
         self.load(to)?;
-        let tick = self.tick;
+        let (tick, decay) = (self.tick, self.trust_decay);
         let crafter = self
             .region(from)
             .ok_or("Actor outside the world")?
@@ -517,6 +524,8 @@ impl Atlas {
         let body = arrival.entry(entry)?;
         // A dormant region catches up only when somebody actually arrives.
         let arrival = self.sim_mut(to).ok_or("Region not loaded")?;
+        // Catching up passes `from_day`, so the region needs the setting first.
+        arrival.set_trust_decay(decay);
         arrival.fast_forward(tick);
         arrival.admit(actor, body, crafter)?;
         if let Some(left) = self.sim_mut(from) {
@@ -833,6 +842,47 @@ mod tests {
         assert_eq!(expected.0, 48);
         assert_eq!(visit(true, true, false), expected);
         assert_eq!(visit(false, true, true), expected);
+    }
+
+    #[test]
+    fn dormant_region_checkpoint_round_trips_after_enabling_decay() {
+        let east = [1, 0];
+        let id = RegionId {
+            seed: 8,
+            x: 1,
+            z: 0,
+        };
+        let bundle = generate(id).unwrap();
+        let round_trips = |atlas: &Atlas| {
+            let region = atlas.region(east).unwrap();
+            let saved = region.save().unwrap();
+            let restored = Simulation::restore(&bundle, &saved).unwrap();
+            assert_eq!(restored.save().unwrap(), saved);
+            assert_eq!(restored.digest().unwrap(), region.digest().unwrap());
+            String::from_utf8(saved).unwrap().contains("trust_decay")
+        };
+        let mut atlas = Atlas::new(8, 1, generate).unwrap();
+        pass(&mut atlas, DAY + 600);
+        atlas.load(east).unwrap();
+        atlas.sim_mut(east).unwrap().fast_forward(DAY + 600);
+        pass(&mut atlas, 5 * DAY + 600);
+        let mut atlas = atlas.with_trust_decay(from(5)).unwrap();
+        // Stopped on day 1, so day 5 is still ahead of it.
+        assert!(!round_trips(&atlas));
+        // The same holds when it is brought back from its delta.
+        atlas.unload_dormant();
+        atlas.load(east).unwrap();
+        assert!(!round_trips(&atlas));
+        // The world keeps the exact setting.
+        let saved = atlas.save().unwrap();
+        let restored = Atlas::restore(generate, &saved).unwrap();
+        assert_eq!(restored.trust_decay(), Some(from(5)));
+        assert_eq!(restored.save().unwrap(), saved);
+        // Arriving catches the region up and hands it the setting.
+        let width = atlas.region([0, 0]).unwrap().width_mm();
+        let entry = [BORDER_REACH_MM, width / 2];
+        atlas.cross(0, [0, 0], east, entry, width).unwrap();
+        assert!(round_trips(&atlas));
     }
 
     #[test]
