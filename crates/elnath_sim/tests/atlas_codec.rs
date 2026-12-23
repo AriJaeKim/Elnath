@@ -181,7 +181,10 @@ fn restore(bytes: &[u8]) -> Atlas {
 
 /// Bytes recorded from commit 3e53781, before digests were streamed: the save's
 /// length, its digest, then hashes of the save, of the save one tick later and
-/// of the first region's own checkpoint at that tick.
+/// of the first region's own checkpoint at that tick. The first four values of
+/// seeds 42 and 99 were recorded again when arrivals under water began to move
+/// to the shore: their third crossing lands in a lake. Seeds 0 and 8 cross on
+/// dry ground only and keep every value.
 type Pins = (usize, [&'static str; 4]);
 
 /// Four visited regions, two of them occupied.
@@ -299,9 +302,9 @@ fn seed_42_keeps_its_recorded_bytes_within_bounded_work() {
         (
             34988,
             [
-                "da3ff477d9292d79efe4d369617ec4b8c2c21d1e8d5436770caa743c93fe6e3c",
-                "d6f43eddc9fa9709cdce290630d543fd4469ef49543f6e6e5daeafa7c838565b",
-                "1192472d6217fc40674f2d4719938794f71791a6bee8fa1cc9f4a7de61027435",
+                "8dc5d4ce78cc2467ee3b394dc3189a8a60ed1de4947ed71772aaebba3371b719",
+                "18c8f521d5201cce35d6e3da0a2144611ca2bcf9718ad02e5d2aaf0ff701eb2c",
+                "41c9b0c6c13500828cdef198dba7998921af8175d22a9536f14739922dd7ace6",
                 "d4754a016a8f1d34df2121402c2717cacc15b1771f3f311513fe6d0551b5d69c",
             ],
         ),
@@ -313,11 +316,11 @@ fn seed_99_keeps_its_recorded_bytes_within_bounded_work() {
     check_world(
         99,
         (
-            24177,
+            24178,
             [
-                "ceb17608c453ca28ba7c019096ee32091f18e3ed9d55e7ea2c1b81f4b4657f86",
-                "fb93403b074d2334b0e3b43bf6758885f9de3d6010f5791251d0ab955a14b035",
-                "1f2a1d043babbb96949a59eb8018fa1bee8820fc5f64af6b77a0501f547ce05b",
+                "c293813101581a9da1e92538716bbe339372e1e4dc5a83ec8edf2e23a02189ad",
+                "0f1f93501c568604117609964c929efb675d94873200f9c8fb3885e7eaf29275",
+                "322ad6a873e29d70b90b8722eb239b0af47eb6dd68e278d4535be6ee2b126577",
                 "dc09b92a5c627fa6e15a8bd4cb487f9465a71356a69583d6a80e58ed760e4cf0",
             ],
         ),

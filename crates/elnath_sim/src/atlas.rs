@@ -23,7 +23,8 @@ use std::{
 pub const ATLAS_SCHEMA: u32 = 1;
 /// An actor this close to a region edge who keeps moving outward crosses it and
 /// arrives this far inside the neighbour. A capsule stops 310 mm from the wall,
-/// so the crossing is a step of twice this distance in world space.
+/// so the crossing is a step of twice this distance in world space. Where that
+/// point is under water or in a building, they arrive on the nearest dry ground.
 pub const BORDER_REACH_MM: i32 = 400;
 /// Empty regions kept in memory so that stepping back over a border costs no
 /// generation. The longest-empty one beyond this is reduced to its delta.
@@ -729,7 +730,7 @@ impl Atlas {
         if arrival.width_mm() != width {
             return Err("Neighbouring regions differ in size");
         }
-        let body = arrival.entry(entry)?;
+        let body = arrival.arrival(entry, BORDER_REACH_MM)?;
         // A dormant region catches up only when somebody actually arrives.
         let arrival = self.sim_mut(to).ok_or("Region not loaded")?;
         arrival.fast_forward(tick);

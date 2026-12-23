@@ -19,6 +19,7 @@ mod market;
 mod obstacle;
 mod routine;
 mod session;
+mod shore;
 mod simulation;
 mod social;
 mod terrain;
