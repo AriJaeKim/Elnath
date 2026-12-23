@@ -71,6 +71,10 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware, and separate wool, silk, leather and metal responses.
   - [ ] Add sheer tights by denier with Fresnel skin show-through.
   - [ ] Weight cloth, hair and ribbon motion.
+    - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
+    - [x] Keep coat, apron and skirt spring chains off the thighs and pelvis under `--secondary xpbd`. Synthetic rigs only.
+    - [ ] Check both on a dressed local avatar with real coat or skirt chains, with a Vulkan capture and a human playtest.
+    - [ ] Order the sleeve and add sleep and distance hold for spring chains.
   - [ ] Raise atmosphere, lighting contrast, contact shadows and environment detail.
 - [x] Add [offline layer contact lint](SYSTEMS.md#layer-contact-lint) for separate meshes. Mocked CLI tests pass. A run with an external Sculta binary and fitted assets remains open.
 - [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**
@@ -88,6 +92,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Add the K character editor, v1 JSON profiles, stable resident variation, separate jacket, scarf and headgear primitives, and per-instance spring and color controls. Check the hidden Vulkan scene and fixed-tick replay.
   - [ ] Review layer seams, silhouette and spring response in motion across the slider range. Test a purpose-built matching overlay and named morphs on a second rig. Keep non-public assets outside Git.
   - [x] Add optional HDMF depth and corneal highlights to custom Silk irises using the existing MToon shift slot. Review mirrored eyes at profile angles on external rigs.
+  - [x] Add Hybrid (default), Endfield and ZZZ shading for Silk characters with `--render-style` and F8. Draw ink outlines only in ZZZ. Check parsing, cycling, late rigs, regional and cloth materials, and replay.
+  - [ ] Review the three render styles in motion under each weather and time preset. Decide whether to save the choice in a client settings file and whether MToon overlays and cutouts should follow it.
   - [x] Separate cloth from hair and paint the jaw, fringe, iris fibers, locks, highlight mask, weave and seams. Check the regenerated sheets against the bundled VRM and inspect material bindings in hidden Vulkan.
   - [ ] Review the animated highlight, eyelid shadow, seam readability and aliasing at portrait and chase distances in multiple lighting conditions.
   - Validate exported props with Khronos `glTF-Validator`.
@@ -103,7 +109,10 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Verify dense surface and garment separation, authored corrective channels and garment remapping. Compare matching poses at 30, 60 and 120 Hz and review silhouettes in motion.
   - [ ] Review residual overlap on interacting colliders, benchmark before changing defaults and keep explicit scarf cloth mapping separate.
   - [x] Blend VRM idle, walk and run from the player's and residents' motion. Bank into turns, tuck airborne and damp landings. Sample slopes under both shoes. Check solo gather, craft, greet and gift poses, replay equality and bundled humanoid bindings in the 12-shot suite.
+  - [x] Remove the knee kink at each support change and the one-frame landing snap. CPU tests limit joint speed and its change per frame in the walk and run loops, at 1 to 4.5 m/s on flat and 25% grades, and through jumps at 16 stride phases. See the [measurements](FEATURE_CATALOG.md#evidence-run).
+  - [ ] Capture the new stride and landing on the bundled rigs and review them by eye. Re-run the paired cloth and tissue captures, which follow the changed leg motion. Smooth running takeoff, where a leg still changes by 28.5 rad/s in one frame.
   - [x] Pilot three [Handcraft](https://github.com/kevintngo/handcraft) (MIT) gestures on both wrists and optional VRM fingers. Check solo pickup and hold against replay, craft and social samples, and both [exported rigs](../assets/avatars/README.md#hand-poses).
+  - [x] Add relaxed, grip, open and fist presets with separate left and right masks. Check joint limits, frame-rate independence, thumb clearance on both public rigs and replay equality on the CPU.
   - [ ] Inspect finger clearance, grip timing and release on both public rigs and an external avatar in motion. Check connected owner gestures. Prop alignment and sustained carrying remain open.
   - [ ] Measure foot drift and ankle clearance during starts, stops and turns on uneven terrain. Inspect connected gestures, a second standard VRM and extreme profile heights in motion. The lighting sweep freezes after gathering.
   - [ ] Review running, abrupt turns, jump landings and clipping on the moving rig. Compare ordinary skinning with soft-tissue contact at the palm and forearm during crate pickup, carrying and release. Test sleeve contact separately.
@@ -112,6 +121,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **Headless CLI Visual/Audio QA Harness (Argus Layer)**
   - [x] Hidden Vulkan visual pass via `elnath_client --qa-suite DIR`. Two gathers on seed 42, tick 180, five views under three lighting presets, 15 checked PNGs and a JSON report with digest, clock, avatar and scene counts. The opt-in GPU test compares a separate CPU replay.
   - [x] **Live & Wired**. `elnath_client --qa-holdout DIR` checks isolated silhouettes and crown exposure at tick 180. Each run captures tune (±30°, ±60°) and holdout (±45°) together and reports separate verdicts. The hidden Vulkan test checks six distinct PNGs and an independent CPU replay. Rear and profile views and human review remain open.
+  - [x] **Live & Wired**. `elnath_client --motion-qa DIR` ends with tune (±30°, ±60°) and withheld holdout (±45°) views, and checks joint pops, loop seams and scalp coverage. See [Systems](SYSTEMS.md).
+  - [ ] Smooth the knee kink at each support change and the arm and shin snap on landing, then tighten the leg and session limits in `motion_qa/continuity.rs`.
   - [x] CPU inspection via `elnath_cli --inspect-builtin` and `--inspect-playtest plan.json`. Paginated hierarchy, filtered action receipts and independent BLAKE3 replay check for one region over at most 3600 ticks. See [plan format](../README.md#inspect-a-cpu-playtest) and `crates/elnath_net/tests/inspect_cli.rs`.
   - [ ] Async playtest jobs and progress polling, windowless rendering and video/audio capture. `Baylel-Games/susuki` and `CoplayDev/unity-mcp` remain design references.
 - [ ] **Physics & Motion (`bevy_rapier3d 0.37.0`)**

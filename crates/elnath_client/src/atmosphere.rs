@@ -3,6 +3,7 @@ use crate::{Chase, Player, RegionVisual, Valley};
 use bevy::{light::NotShadowCaster, prelude::*};
 use elnath_core::BuildingKind;
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
+use std::f32::consts::TAU;
 
 #[derive(Resource)]
 pub(crate) struct Sky(pub WorldClock);
@@ -16,7 +17,157 @@ pub fn register(app: &mut App) {
                 .after(read_sky)
                 .after(crate::follow)
                 .after(crate::qa::stage_shot),
+        )
+        .init_resource::<WindPreset>()
+        .add_systems(PreUpdate, cycle_wind.after(bevy::input::InputSystems))
+        .add_systems(
+            Update,
+            (blow, crate::street::sway)
+                .chain()
+                .after(read_sky)
+                .after(crate::qa::stage_shot)
+                // Motion QA compares runs, so it keeps the fixed bias that
+                // every reader falls back to without the resource.
+                .run_if(not(resource_exists::<crate::motion_qa::Run>)),
         );
+}
+
+/// Wind for cloth, springs and banners. Presentation only: it is rebuilt from
+/// the weather every frame and never reaches the simulation, saves or replay.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EnvironmentWind {
+    /// Horizontal air velocity in m/s.
+    pub velocity: Vec3,
+    /// Wind push plus the constant downward settling of hair, in m/s^2.
+    pub acceleration: Vec3,
+}
+
+/// Linear drag that turns air speed into acceleration, in 1/s.
+const WIND_DRAG_PER_S: f32 = 0.6;
+const SETTLE_MPS2: f32 = -1.2;
+pub(crate) const MAX_WIND_MPS: f32 = 10.;
+/// Every gust and veer cycle divides this, so wrapping the clock is seamless.
+const GUST_WRAP_S: f64 = 120.;
+const WIND_EASE_S: f32 = 1.5;
+
+impl Default for EnvironmentWind {
+    /// The fixed bias the spring limits were tuned with.
+    fn default() -> Self {
+        let acceleration = Vec3::new(0.75, SETTLE_MPS2, 0.35);
+        Self {
+            velocity: acceleration.with_y(0.) / WIND_DRAG_PER_S,
+            acceleration,
+        }
+    }
+}
+
+impl EnvironmentWind {
+    /// Horizontal push in m/s^2, for solvers that already apply gravity.
+    pub(crate) fn push(&self) -> Vec3 {
+        self.acceleration.with_y(0.)
+    }
+
+    fn sample(level: WindLevel, elapsed_s: f64) -> Self {
+        let turn = (elapsed_s.rem_euclid(GUST_WRAP_S) / GUST_WRAP_S) as f32 * TAU;
+        let turn = if turn.is_finite() { turn } else { 0. };
+        // 13, 5 and 2 second waves. The weights sum to one.
+        let gust = 0.5 * (9. * turn).sin()
+            + 0.3 * (23. * turn + 1.3).sin()
+            + 0.2 * (53. * turn + 4.1).sin();
+        let veer = 0.3 * (5. * turn + 2.).sin();
+        let speed = (level.mean_mps * (1. + level.gust * gust)).clamp(0., MAX_WIND_MPS);
+        let heading = Self::default().velocity.normalize();
+        let velocity = Quat::from_rotation_y(veer) * heading * speed;
+        Self {
+            velocity,
+            acceleration: velocity * WIND_DRAG_PER_S + Vec3::Y * SETTLE_MPS2,
+        }
+    }
+}
+
+/// Mean air speed and the fraction of it that gusts add or remove.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindLevel {
+    mean_mps: f32,
+    gust: f32,
+}
+
+impl WindLevel {
+    fn new(mean_mps: f32, gust: f32) -> Self {
+        Self { mean_mps, gust }
+    }
+
+    fn of(weather: Weather) -> Self {
+        match weather {
+            Weather::Clear => Self::new(1.2, 0.2),
+            Weather::Breeze => Self::new(2.6, 0.3),
+            Weather::Rain => Self::new(4.2, 0.35),
+            Weather::Storm => Self::new(6.5, 0.4),
+        }
+    }
+
+    fn toward(self, goal: Self, dt_s: f32) -> Self {
+        let k = 1. - (-dt_s.max(0.) / WIND_EASE_S).exp();
+        Self {
+            mean_mps: self.mean_mps + (goal.mean_mps - self.mean_mps) * k,
+            gust: self.gust + (goal.gust - self.gust) * k,
+        }
+    }
+}
+
+/// F7 previews a wind without changing the weather.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WindPreset {
+    #[default]
+    Weather,
+    Calm,
+    Breeze,
+    Gale,
+}
+
+impl WindPreset {
+    fn next(self) -> Self {
+        match self {
+            Self::Weather => Self::Calm,
+            Self::Calm => Self::Breeze,
+            Self::Breeze => Self::Gale,
+            Self::Gale => Self::Weather,
+        }
+    }
+
+    fn level(self, weather: Weather) -> WindLevel {
+        match self {
+            Self::Weather => WindLevel::of(weather),
+            Self::Calm => WindLevel::new(0., 0.),
+            Self::Breeze => WindLevel::of(Weather::Breeze),
+            Self::Gale => WindLevel::of(Weather::Storm),
+        }
+    }
+}
+
+fn cycle_wind(keys: Res<ButtonInput<KeyCode>>, mut preset: ResMut<WindPreset>) {
+    if keys.just_pressed(KeyCode::F7) {
+        *preset = preset.next();
+        info!("Wind preview: {:?}", *preset);
+    }
+}
+
+fn blow(
+    mut commands: Commands,
+    sky: Res<Sky>,
+    time: Res<Time>,
+    preset: Res<WindPreset>,
+    suite: Option<Res<crate::qa::Suite>>,
+    mut level: Local<Option<WindLevel>>,
+) {
+    let goal = preset.level(sky.0.weather);
+    // Captures freeze time, so they take each weather's wind at once.
+    let now = match *level {
+        Some(old) if suite.is_none() => old.toward(goal, time.delta_secs()),
+        _ => goal,
+    };
+    *level = Some(now);
+    commands.insert_resource(EnvironmentWind::sample(now, time.elapsed_secs_f64()));
 }
 
 fn read_sky(
@@ -284,6 +435,80 @@ fn animate(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn wind_stays_bounded_and_rises_with_the_weather() {
+        // 240 s at 20 Hz covers two whole gust cycles.
+        let sweep = |level| (0..4800).map(move |i| EnvironmentWind::sample(level, i as f64 / 20.));
+        let mut calmer = (0., 0.);
+        for weather in [
+            Weather::Clear,
+            Weather::Breeze,
+            Weather::Rain,
+            Weather::Storm,
+        ] {
+            let level = WindLevel::of(weather);
+            let (mut sum, mut peak, mut low) = (0., 0_f32, f32::MAX);
+            let mut last: Option<Vec3> = None;
+            for wind in sweep(level) {
+                assert!(wind.velocity.is_finite() && wind.acceleration.is_finite());
+                assert_eq!((wind.velocity.y, wind.acceleration.y), (0., SETTLE_MPS2));
+                let speed = wind.velocity.length();
+                assert!(speed < MAX_WIND_MPS, "{weather:?} {speed}");
+                assert!(wind.push().length() < MAX_WIND_MPS * WIND_DRAG_PER_S);
+                if let Some(last) = last.replace(wind.velocity) {
+                    assert!(last.distance(wind.velocity) < 0.35, "{weather:?} jumped");
+                }
+                sum += speed;
+                peak = peak.max(speed);
+                low = low.min(speed);
+            }
+            let mean = sum / 4800.;
+            println!("{weather:?}: {low:.2} to {peak:.2}, mean {mean:.2} m/s");
+            assert!(
+                mean > calmer.0 * 1.3 && peak > calmer.1 * 1.3,
+                "{weather:?}"
+            );
+            assert!(low > 0. && peak > mean * 1.1, "{weather:?} never gusts");
+            calmer = (mean, peak);
+        }
+        for preset in [WindPreset::Calm, WindPreset::Breeze, WindPreset::Gale] {
+            let level = preset.level(Weather::Rain);
+            assert!(sweep(level).all(|w| w.velocity.length() < MAX_WIND_MPS));
+            assert_eq!(level, preset.level(Weather::Clear));
+        }
+        let calm = WindPreset::Calm.level(Weather::Storm);
+        assert!(sweep(calm).all(|w| w.push() == Vec3::ZERO));
+        for t in [f64::NAN, f64::INFINITY, -1e300, 1e300] {
+            let wind = EnvironmentWind::sample(WindLevel::of(Weather::Storm), t);
+            assert!(wind.velocity.is_finite() && wind.velocity.length() < MAX_WIND_MPS);
+        }
+        let wind = EnvironmentWind::default();
+        assert_eq!(wind.acceleration, Vec3::new(0.75, -1.2, 0.35));
+        assert!((wind.velocity * WIND_DRAG_PER_S).abs_diff_eq(wind.push(), 1e-6));
+    }
+
+    #[test]
+    fn wind_eases_between_weathers_and_f7_cycles_back_to_the_weather() {
+        let [clear, storm] = [Weather::Clear, Weather::Storm].map(WindLevel::of);
+        let first = clear.toward(storm, 1. / 60.);
+        assert!(first.mean_mps - clear.mean_mps < 0.1);
+        let settled = (0..600).fold(clear, |level, _| level.toward(storm, 1. / 60.));
+        assert!((settled.mean_mps - storm.mean_mps).abs() < 0.01);
+
+        let mut world = World::new();
+        world.init_resource::<WindPreset>();
+        let mut seen = vec![];
+        for _ in 0..4 {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::F7);
+            world.insert_resource(keys);
+            world.run_system_once(cycle_wind).unwrap();
+            seen.push(*world.resource::<WindPreset>());
+        }
+        let [calm, breeze] = [WindPreset::Calm, WindPreset::Breeze];
+        assert_eq!(seen, [calm, breeze, WindPreset::Gale, WindPreset::Weather]);
+    }
 
     #[test]
     fn weather_reuses_pool_and_fades_lights() {

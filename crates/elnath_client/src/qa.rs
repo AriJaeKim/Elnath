@@ -35,6 +35,8 @@ pub struct SceneStats {
     pub hair_materials: usize,
     pub eye_materials: usize,
     pub outline_materials: usize,
+    pub visible_outlines: usize,
+    pub render_style: &'static str,
     pub gpu_grass_blades: u64,
 }
 
@@ -141,7 +143,7 @@ impl Suite {
             return Err("incomplete QA sweep or unexpected replay tick".into());
         }
         Ok(serde_json::to_vec_pretty(&Report {
-            schema_version: 1,
+            schema_version: 2,
             seed: crate::REGION.seed,
             replay_digest: sim.digest()?,
             tick: sim.tick(),
@@ -260,6 +262,8 @@ mod tests {
             hair_materials: 5,
             eye_materials: 6,
             outline_materials: 7,
+            visible_outlines: 0,
+            render_style: "hybrid",
             gpu_grass_blades: 8,
         });
         let mut paths = std::collections::HashSet::new();
@@ -278,7 +282,7 @@ mod tests {
             sim.step(&[elnath_sim::RegionIntent::Move([0; 3])]).unwrap();
         }
         let report: serde_json::Value = serde_json::from_slice(&suite.json(&sim).unwrap()).unwrap();
-        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["schema_version"], 2);
         assert_eq!(report["seed"], 42);
         assert_eq!(report["avatar_path"], "hero.vrm");
         assert_eq!(report["replay_digest"], sim.digest().unwrap());
@@ -289,7 +293,8 @@ mod tests {
             json!({
                 "gaze_rigs": 1, "spring_roots": 2, "active_animation_players": 3,
                 "face_materials": 4, "hair_materials": 5, "eye_materials": 6,
-                "outline_materials": 7, "gpu_grass_blades": 8,
+                "outline_materials": 7, "visible_outlines": 0, "render_style": "hybrid",
+                "gpu_grass_blades": 8,
             })
         );
         let shots = report["shots"].as_array().unwrap();

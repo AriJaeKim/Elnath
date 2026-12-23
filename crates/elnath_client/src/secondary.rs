@@ -9,13 +9,16 @@ mod region;
 pub(crate) mod render;
 pub(crate) mod spring;
 mod threadfit;
-use crate::{live, online::Snapshot, silk::Aster};
+use crate::{atmosphere::EnvironmentWind, live, online::Snapshot, silk::Aster};
 use bevy::{app::AnimationSystems, prelude::*};
 use bevy_vrm1::prelude::{ChestBoneEntity, RestTransform, SpringJointProps, VrmSystemSets};
 
 pub(crate) const STEP_S: f32 = 1. / elnath_core::TICKS_PER_SECOND as f32;
 const MAX_OFFSET_M: f32 = 0.035;
 const MAX_WIND_MPS: f32 = 0.65;
+/// Stock springs read wind as gravity power. A gale adds about a quarter of a
+/// unit, well under the 0.65 a sprint can.
+const STOCK_WIND: f32 = 0.025;
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -128,6 +131,7 @@ pub(crate) fn solo(
 ) {
     for (actor, mut response) in &mut rigs {
         if let Ok((pose, transform, player)) = poses.get(actor.parent()) {
+            response.gait.dodging = player && journal.sim().dodge(0).is_some();
             response.sample(
                 (pose.current - pose.previous) / STEP_S,
                 pose.facing.unwrap_or(transform.rotation) * Vec3::Z,
@@ -230,12 +234,14 @@ fn load(
     rigs: Query<&Response>,
     mut joints: Query<(Entity, &mut SpringJointProps), Without<spring::Managed>>,
     mut saved: ResMut<Gravity>,
+    air: Option<Res<EnvironmentWind>>,
 ) {
+    let air = air.map_or(Vec3::ZERO, |w| w.velocity * STOCK_WIND);
     for (joint, mut props) in &mut joints {
         let Some(rig) = parents.iter_ancestors(joint).find_map(|e| rigs.get(e).ok()) else {
             continue;
         };
-        let wind = rig.wind();
+        let wind = rig.wind() + air;
         if wind.length_squared() < 1e-10 {
             continue;
         }
@@ -324,6 +330,43 @@ mod tests {
         );
         for _ in 0..2 {
             app.update();
+            assert_eq!(app.world().get::<SpringJointProps>(joint), Some(&props));
+        }
+    }
+
+    #[test]
+    fn stock_springs_feel_the_environment_wind_and_recover() {
+        #[derive(Resource, Default)]
+        struct Force(Vec3);
+
+        let mut app = App::new();
+        app.init_resource::<Time>().init_resource::<Force>();
+        register(&mut app);
+        let root = app.world_mut().spawn(Response::default()).id();
+        let props = SpringJointProps {
+            gravity_dir: Vec3::NEG_Y,
+            gravity_power: 0.1,
+            ..default()
+        };
+        let joint = app.world_mut().spawn((ChildOf(root), props)).id();
+        app.add_systems(
+            PostUpdate,
+            (|joint: Single<&SpringJointProps>, mut force: ResMut<Force>| {
+                force.0 = joint.gravity_dir * joint.gravity_power;
+            })
+            .in_set(VrmSystemSets::SpringBone),
+        );
+        app.update();
+        assert_eq!(app.world().resource::<Force>().0, Vec3::NEG_Y * 0.1);
+        for speed in [1.2, crate::atmosphere::MAX_WIND_MPS] {
+            app.insert_resource(EnvironmentWind {
+                velocity: Vec3::X * speed,
+                ..default()
+            });
+            app.update();
+            let push = app.world().resource::<Force>().0 + Vec3::Y * 0.1;
+            assert!(push.abs_diff_eq(Vec3::X * speed * STOCK_WIND, 1e-6));
+            assert!(push.length() < MAX_WIND_MPS);
             assert_eq!(app.world().get::<SpringJointProps>(joint), Some(&props));
         }
     }

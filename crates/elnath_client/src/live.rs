@@ -12,6 +12,7 @@ impl Plugin for RegionPlugin {
         crate::expression::register(app);
         crate::atmosphere::register(app);
         crate::sound::controls(app);
+        crate::silk::controls(app);
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
             .init_resource::<crate::customizer::Studio>()
             .add_systems(Startup, crate::customizer::spawn)
@@ -1201,7 +1202,7 @@ mod tests {
     }
 
     #[test]
-    fn pickup_and_carry_restore_the_clip_and_leave_replay_unchanged() {
+    fn hand_presets_restore_the_clip_and_leave_replay_unchanged() {
         use bevy_vrm1::prelude::*;
         let mut plain = client();
         let mut posed = client();
@@ -1240,7 +1241,9 @@ mod tests {
             RightMiddleProximalBoneEntity(middle),
         );
         let clip = Quat::from_rotation_x(0.11);
-        world.get_mut::<Transform>(left).unwrap().rotation = clip;
+        for wrist in [left, right] {
+            world.get_mut::<Transform>(wrist).unwrap().rotation = clip;
+        }
         world.spawn((
             ChildOf(player),
             Transform::default(),
@@ -1258,8 +1261,11 @@ mod tests {
             frame(app, 250);
             frame(app, 250);
         }
-        assert!(angle(&posed, index) > 0.5 && angle(&posed, middle) < 0.2);
-        assert!(angle(&posed, left) > 0.2 && angle(&posed, right) > 0.2);
+        // Gathering closes the reaching hand and leaves the other to the clip.
+        let bone = |app: &App, id| app.world().get::<Transform>(id).unwrap().rotation;
+        assert!(angle(&posed, index) > 0.8 && angle(&posed, middle) > 0.8);
+        assert!(bone(&posed, right).z > 0.05);
+        assert_eq!(bone(&posed, left), clip);
         assert_eq!(angle(&posed, untouched), 0.);
         for app in [&mut plain, &mut posed] {
             for _ in 0..2 {
@@ -1275,15 +1281,20 @@ mod tests {
             }
         }
         assert_eq!(sim(&posed).inventory(0).unwrap().items().len(), 1);
-        assert!(angle(&posed, middle) > 0.5);
+        // The carry then takes both hands.
+        assert!(angle(&posed, middle) > 0.8 && bone(&posed, left).z < -0.05);
         for app in [&mut plain, &mut posed] {
             for _ in 0..5 {
                 frame(app, 250);
             }
         }
-        assert_eq!(posed.world().get::<Transform>(left).unwrap().rotation, clip);
-        assert_eq!(angle(&posed, index), 0.);
-        // A greeting eases from the authored wrist into an open palm.
+        // Idle returns both wrists exactly. Unkeyed fingers keep a soft curl.
+        for wrist in [left, right] {
+            assert_eq!(bone(&posed, wrist), clip);
+        }
+        let relaxed = angle(&posed, middle);
+        assert!(relaxed > 0.2 && relaxed < 0.35);
+        // A greeting eases only the right hand from the clip to an open palm.
         posed.world_mut().write_message(crate::expression::Reply {
             slot: 0,
             line: String::new(),
@@ -1292,9 +1303,23 @@ mod tests {
         for app in [&mut plain, &mut posed] {
             frame(app, 34);
         }
-        let blended = posed.world().get::<Transform>(left).unwrap().rotation;
-        assert!(blended.x > 0. && blended.x < clip.x && blended.z > 0.);
-        assert!(angle(&posed, index) < 0.05);
+        let blended = bone(&posed, right);
+        assert!(blended.x > 0. && blended.x < clip.x && blended.z < 0.);
+        assert_eq!(bone(&posed, left), clip);
+        for app in [&mut plain, &mut posed] {
+            frame(app, 200);
+        }
+        assert!(angle(&posed, middle) < 0.15);
+        // A dodge under way in the simulation closes the fist.
+        for app in [&mut plain, &mut posed] {
+            app.world_mut()
+                .resource_mut::<RegionJournal>()
+                .submit(RegionIntent::Dodge([1, 0]))
+                .unwrap();
+            frame(app, 200);
+        }
+        assert!(sim(&posed).dodge(0).is_some());
+        assert!(angle(&posed, middle) > 1.3);
         assert_eq!(sim(&plain).digest().unwrap(), sim(&posed).digest().unwrap());
         assert_replay(&posed);
     }
@@ -1315,7 +1340,8 @@ mod tests {
             press(app, KeyCode::Space);
             frame(app, 17);
             press(app, KeyCode::KeyW);
-            for tick in 0..60 {
+            // Long enough to land and recover.
+            for tick in 0..120 {
                 frame(app, 17);
                 if tick == 15 && app.world().get::<Response>(rig).is_some() {
                     assert!(angle(app, knee) > 1.);
@@ -1332,6 +1358,54 @@ mod tests {
                 .length()
                 > 0.1
         );
+        assert_eq!(
+            sim(&plain).digest().unwrap(),
+            sim(&dressed).digest().unwrap()
+        );
+        assert_replay(&dressed);
+    }
+
+    #[test]
+    fn hem_contact_leaves_jump_and_walk_digest_unchanged() {
+        use crate::secondary::{Mode, spring};
+        let mut plain = client();
+        let mut dressed = client();
+        dressed.insert_resource(Mode::Xpbd);
+        spring::register(&mut dressed);
+        let world = dressed.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let rig = world
+            .spawn((
+                ChildOf(player),
+                crate::avatar::PlayerRig,
+                bevy_vrm1::prelude::Initialized,
+                Transform::default(),
+            ))
+            .id();
+        let hem = spring::test_hem(world, rig);
+        for app in [&mut plain, &mut dressed] {
+            press(app, KeyCode::Space);
+            frame(app, 17);
+            press(app, KeyCode::KeyW);
+        }
+        let mut pushes = 0;
+        for tick in 0..90 {
+            let lift = 84_f32.to_radians() * (tick as f32 * 0.1).sin().max(0.);
+            dressed
+                .world_mut()
+                .get_mut::<Transform>(hem.thighs[0])
+                .unwrap()
+                .rotation = Quat::from_rotation_x(-lift);
+            frame(&mut plain, 17);
+            frame(&mut dressed, 17);
+            let stats = &dressed.world().get::<spring::Owned>(rig).unwrap().stats;
+            assert!(!stats.invalid);
+            pushes += stats.hem_pushes;
+        }
+        assert!(pushes > 0, "the contact pass never ran");
         assert_eq!(
             sim(&plain).digest().unwrap(),
             sim(&dressed).digest().unwrap()
@@ -1374,6 +1448,61 @@ mod tests {
         press(&mut app, KeyCode::KeyM);
         frame(&mut app, 0);
         assert!(!app.world().resource::<Mix>().muted);
+        assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
+        assert_replay(&app);
+    }
+
+    #[test]
+    fn wind_and_expression_previews_leave_replay_unchanged() {
+        use crate::atmosphere::{EnvironmentWind, WindPreset};
+        let mut app = client();
+        let mut plain = client();
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let rig = world
+            .spawn((ChildOf(player), crate::avatar::PlayerRig))
+            .id();
+        world.entity_mut(rig).insert((
+            crate::expression::Performance::new(rig),
+            bevy_vrm1::prelude::ExpressionOverrides::default(),
+        ));
+        let resident = observe_face(&mut app, 0);
+        for session in [&mut app, &mut plain] {
+            press(session, KeyCode::KeyW);
+        }
+        let mut speeds = vec![];
+        for round in 0..3 {
+            for key in [KeyCode::F6, KeyCode::F7] {
+                press(&mut app, key);
+            }
+            for _ in 0..90 {
+                frame(&mut app, 17);
+                frame(&mut plain, 17);
+                // Edges only: the client harness doesn't clear them itself.
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                for key in [KeyCode::F6, KeyCode::F7] {
+                    keys.release(key);
+                    keys.clear_just_pressed(key);
+                }
+            }
+            let name = ["happy", "relaxed", "surprised"][round];
+            assert!(
+                weights(&app, rig).0[name] > 0.99,
+                "{name}: {:?}",
+                weights(&app, rig).0
+            );
+            for name in ["surprised", "angry", "sad"] {
+                assert!(!weights(&app, resident).0.contains_key(name));
+            }
+            let wind = *app.world().resource::<EnvironmentWind>();
+            assert!(wind.velocity.is_finite());
+            speeds.push(wind.velocity.length());
+        }
+        assert_eq!(*app.world().resource::<WindPreset>(), WindPreset::Gale);
+        assert!(speeds[0] < speeds[1] && speeds[1] < speeds[2], "{speeds:?}");
         assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
         assert_replay(&app);
     }
@@ -1573,6 +1702,42 @@ mod tests {
             sim(&baseline).digest().unwrap()
         );
         assert_replay(&edited);
+    }
+
+    #[test]
+    fn silk_style_cycling_does_not_change_journal_or_replay() {
+        use crate::silk::RenderStyleMode;
+        let mut styled = client();
+        let mut baseline = client();
+        for (key, mode) in [
+            (KeyCode::KeyW, RenderStyleMode::Endfield),
+            (KeyCode::KeyD, RenderStyleMode::Zzz),
+            (KeyCode::Space, RenderStyleMode::Hybrid),
+        ] {
+            press(&mut styled, KeyCode::F8);
+            for app in [&mut styled, &mut baseline] {
+                press(app, key);
+                frame(app, 250);
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .reset_all();
+                frame(app, 50);
+            }
+            assert_eq!(*styled.world().resource::<RenderStyleMode>(), mode);
+            assert_eq!(
+                *baseline.world().resource::<RenderStyleMode>(),
+                RenderStyleMode::Hybrid
+            );
+        }
+        assert!(lines(&mut styled).contains("F8 Style Hybrid"));
+        let [a, b] = [&styled, &baseline].map(|app| app.world().resource::<RegionJournal>());
+        assert!(a.changes.len() > 1);
+        assert_eq!(a.changes, b.changes);
+        assert_eq!(
+            sim(&styled).digest().unwrap(),
+            sim(&baseline).digest().unwrap()
+        );
+        assert_replay(&styled);
     }
 
     fn assert_replay(app: &App) {
@@ -1880,7 +2045,13 @@ mod tests {
         let lanterns = lamp_sites(valley, centre).len() + street::lights(&props).count();
 
         let mut in_view = 0;
-        let mut pieces = world.query::<(&Name, &Mesh3d, &Transform, Has<NotShadowCaster>)>();
+        let mut pieces = world.query::<(
+            &Name,
+            &Mesh3d,
+            &Transform,
+            Has<NotShadowCaster>,
+            Option<&street::Banner>,
+        )>();
         for kind in PropKind::ALL {
             let placed: Vec<_> = props.iter().filter(|prop| prop.kind == kind).collect();
             assert!(!placed.is_empty(), "{kind:?}");
@@ -1892,8 +2063,11 @@ mod tests {
                 spawned.iter().map(|(_, mesh, ..)| mesh.id()).collect();
             assert_eq!(meshes.len(), kind.model().len(), "{kind:?}");
             assert_eq!(spawned.len(), placed.len() * meshes.len(), "{kind:?}");
-            for (_, _, transform, unshadowed) in &spawned {
-                assert!(placed.iter().any(|prop| prop.pose() == **transform));
+            for (_, _, transform, unshadowed, banner) in &spawned {
+                // A banner swings about its placed pose. Nothing else moves.
+                assert_eq!(banner.is_some(), kind == PropKind::Banner);
+                let rest = banner.map_or(**transform, |banner| banner.0);
+                assert!(placed.iter().any(|prop| prop.pose() == rest));
                 // Lamps are all iron and glass.
                 assert_eq!(*unshadowed, kind == PropKind::Lamp);
             }

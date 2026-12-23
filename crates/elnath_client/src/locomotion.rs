@@ -22,6 +22,21 @@ const SOCIAL_S: f32 = 0.65;
 const RUN_MPS: f32 = elnath_sim::MM_PER_TICK as f32 * 0.001 / STEP_S;
 const WALK_MPS: f32 = 1.55;
 
+// Critically damped rates in rad/s. Each step reaches 80% of its target in
+// 3 divided by the rate: 91 ms into and out of flight, 125 ms into a crouch.
+const FLIGHT_RATE: f32 = 33.;
+const TUCK_RATE: f32 = 30.;
+const CROUCH_RATE: f32 = 24.;
+// The legs reach for the ground this long before a fall meets it.
+const REACH_S: f32 = 0.12;
+// Model metres of support difference over which the pelvis changes legs, for a
+// walk and the extra for a run.
+const HANDOVER_M: [f32; 2] = [0.06, 0.06];
+// Hip, knee and ankle pitch in flight: legs tucked, then reaching to land. The
+// second row is the lead of the left leg, mirrored for the right.
+const TUCK: [[f32; 3]; 2] = [[-0.68, 1.18, -0.22], [-0.28, 0.1, 0.]];
+const REACH: [[f32; 3]; 2] = [[-0.22, 0.42, -0.16], [-0.06, 0., 0.]];
+
 pub fn register(app: &mut App) {
     if app.world().contains_resource::<Assets<Mesh>>() {
         app.add_systems(Update, bind);
@@ -73,20 +88,42 @@ pub(crate) struct Gait {
     bank: f32,
     lean: f32,
     air: f32,
+    air_rate: f32,
+    tuck: f32,
+    tuck_rate: f32,
     flying: bool,
     impact: f32,
     crouch: f32,
+    crouch_rate: f32,
     work_s: f32,
     gather: f32,
     craft: f32,
     social_s: f32,
     offer: bool,
+    pub(crate) dodging: bool,
     hands: hand_pose::Layer,
 }
 
 fn smooth(x: f32) -> f32 {
     let t = x.clamp(0., 1.);
     t * t * (3. - 2. * t)
+}
+
+// Exact critically damped step. A held target gives no overshoot, and a target
+// that jumps changes the acceleration, never the velocity.
+fn settle(x: &mut f32, rate: &mut f32, target: f32, omega: f32) {
+    let offset = *x - target;
+    let slope = (*rate + omega * offset) * STEP_S;
+    let decay = (-omega * STEP_S).exp();
+    *x = target + (offset + slope) * decay;
+    *rate = (*rate - omega * slope) * decay;
+}
+
+// The smaller value, rounded where the two cross. Exact once they differ by
+// `width`, and never above the true minimum.
+fn soft_min(a: f32, b: f32, width: f32) -> f32 {
+    let overlap = (width - (a - b).abs()).max(0.);
+    a.min(b) - overlap * overlap / (4. * width.max(1e-6))
 }
 
 impl Gait {
@@ -110,8 +147,21 @@ impl Gait {
             self.impact = ((dv.y - velocity.y) / 4.5).clamp(0.35, 1.);
         }
         self.flying = airborne;
-        self.air += (f32::from(airborne) - self.air) * if airborne { 0.25 } else { 0.42 };
-        self.crouch += (self.impact - self.crouch) * 0.32;
+        let landing = velocity.y < 0. && clearance_m < -velocity.y * REACH_S;
+        let tucked = f32::from(airborne && !landing);
+        settle(
+            &mut self.air,
+            &mut self.air_rate,
+            f32::from(airborne),
+            FLIGHT_RATE,
+        );
+        settle(&mut self.tuck, &mut self.tuck_rate, tucked, TUCK_RATE);
+        settle(
+            &mut self.crouch,
+            &mut self.crouch_rate,
+            self.impact,
+            CROUCH_RATE,
+        );
         self.impact *= 0.86;
         let stride_m = self.stride_m();
         self.phase =
@@ -123,8 +173,16 @@ impl Gait {
         } else {
             0.
         };
-        self.hands
-            .advance_grip(work, self.work_s, self.social_s, self.offer);
+        let action = hand_pose::Action {
+            work,
+            work_s: self.work_s,
+            social_s: self.social_s,
+            offer: self.offer,
+            dodging: self.dodging,
+            flying: self.flying,
+            run: self.weights().1,
+        };
+        self.hands.advance(&action, STEP_S);
         let pulse = 0.78 - 0.22 * (TAU * self.work_s * 2.).cos();
         self.gather += (pulse * f32::from(work == Some(Task::Gather)) - self.gather) * 0.18;
         self.craft += (pulse * f32::from(matches!(work, Some(Task::Craft(_)))) - self.craft) * 0.18;
@@ -165,6 +223,11 @@ impl Gait {
         let distance = self.stride_m() * (contact * 0.5 - t + smooth(swing));
         let amplitude = walking * (1. - self.air);
         (distance * amplitude, (PI * swing).sin().powi(2) * amplitude)
+    }
+
+    fn flight_pose(&self, sign: f32) -> [f32; 3] {
+        let at = |pose: [[f32; 3]; 2], i: usize| pose[0][i] + sign * pose[1][i];
+        [0, 1, 2].map(|i| at(REACH, i) + (at(TUCK, i) - at(REACH, i)) * self.tuck)
     }
 
     fn weights(&self) -> (f32, f32) {
@@ -223,6 +286,99 @@ impl Skeleton {
             Some(globals.get(foot.entity).ok()?.transform_point(local))
         };
         Some([position(self.sides[0])?, position(self.sides[1])?])
+    }
+
+    pub(crate) fn head(&self) -> Entity {
+        self.head.entity
+    }
+
+    // Every joint `pose` writes except the optional fingers.
+    fn joints_mut(&mut self) -> Vec<(&'static str, &mut Joint)> {
+        let mut out = vec![
+            ("hips", &mut self.hips),
+            ("spine", &mut self.spine),
+            ("head", &mut self.head),
+        ];
+        out.extend(self.chest.as_mut().map(|chest| ("chest", chest)));
+        let [left, right] = &mut self.sides;
+        out.extend([
+            ("left_thigh", &mut left.thigh),
+            ("left_shin", &mut left.shin),
+            ("left_foot", &mut left.foot),
+            ("left_arm", &mut left.arm),
+            ("left_elbow", &mut left.elbow),
+            ("right_thigh", &mut right.thigh),
+            ("right_shin", &mut right.shin),
+            ("right_foot", &mut right.foot),
+            ("right_arm", &mut right.arm),
+            ("right_elbow", &mut right.elbow),
+        ]);
+        out
+    }
+
+    /// Named entities in a stable order for the motion QA trace.
+    pub(crate) fn joints(&self) -> Vec<(&'static str, Entity)> {
+        let mut copy = self.without_hands();
+        copy.joints_mut()
+            .into_iter()
+            .map(|(name, joint)| (name, joint.entity))
+            .collect()
+    }
+
+    fn without_hands(&self) -> Self {
+        Self {
+            hips: self.hips,
+            spine: self.spine,
+            chest: self.chest,
+            head: self.head,
+            sides: self.sides.map(|side| Side {
+                shadow: None,
+                ..side
+            }),
+            hands: default(),
+        }
+    }
+
+    /// Run the player's pose system over one steady gait cycle on flat ground.
+    /// The scratch world leaves the live scene untouched. The hidden input
+    /// script never walks long enough to complete a cycle.
+    pub(crate) fn gait_cycle(&self, run: bool) -> (Vec<Vec<(&'static str, Quat)>>, f32) {
+        let mut world = World::new();
+        world.insert_resource(Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 3, 1.),
+            houses: vec![],
+        });
+        world.init_resource::<ClipPose>();
+        let mut rig = self.without_hands();
+        for (_, joint) in rig.joints_mut() {
+            joint.entity = world.spawn(joint.rest).id();
+        }
+        let joints = rig.joints();
+        let speed = if run { RUN_MPS } else { WALK_MPS };
+        let gait = Gait { speed, ..default() };
+        let period_s = gait.stride_m() / speed;
+        // Whole frames close the cycle exactly at just under or over 60 Hz.
+        let frames = (period_s / STEP_S).round();
+        let actor = world.spawn(Transform::from_xyz(1., 0., 1.)).id();
+        let mut response = Response::default();
+        response.gait = gait;
+        let root = world
+            .spawn((ChildOf(actor), Transform::default(), response, rig))
+            .id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((restore_clip, pose).chain());
+        let cycle = (0..frames as u32)
+            .map(|i| {
+                world.get_mut::<Response>(root).unwrap().gait.phase = TAU * i as f32 / frames;
+                schedule.run(&mut world);
+                joints
+                    .iter()
+                    .map(|&(name, e)| (name, world.get::<Transform>(e).unwrap().rotation))
+                    .collect()
+            })
+            .collect();
+        (cycle, period_s / frames)
     }
 }
 
@@ -427,6 +583,15 @@ fn turn(axis: Vec3, angle: f32) -> Quat {
     }
 }
 
+// A zero weight or an invalid rotation keeps the sampled clip bit for bit.
+fn blend(sampled: Quat, target: Quat, weight: f32) -> Quat {
+    if weight > 0. && sampled.is_normalized() && target.is_normalized() {
+        sampled.slerp(target, weight.min(1.)).normalize()
+    } else {
+        sampled
+    }
+}
+
 fn pitch(angle: f32) -> Quat {
     turn(Vec3::X, angle)
 }
@@ -438,6 +603,8 @@ struct Step {
     upper: f32,
     lower: f32,
     forward: f32,
+    // Ankle height that leaves the leg straight at the bind pelvis height.
+    rest: f32,
     rise: f32,
     slope: f32,
     roll: f32,
@@ -448,6 +615,21 @@ impl Step {
     fn support(self) -> f32 {
         let length = self.upper + self.lower;
         self.rise + (length * length - self.forward.powi(2)).max(0.).sqrt() - length
+    }
+
+    // Move the ankle target, not the joints, toward a flight pose. The knee
+    // then stays solved for a foot that never dips under its planted height.
+    fn airborne(self, [hip, knee, ankle]: [f32; 3], air: f32) -> Self {
+        let mix = |ground: f32, flight: f32| ground + (flight - ground) * air;
+        let shin = hip + knee;
+        let forward = -self.upper * hip.sin() - self.lower * shin.sin();
+        let bent = self.upper * (1. - hip.cos()) + self.lower * (1. - shin.cos());
+        Self {
+            forward: mix(self.forward, forward),
+            rise: mix(self.rise, self.rest + bent),
+            slope: mix(self.slope, shin + ankle),
+            ..self
+        }
     }
 
     fn angles(self, pelvis: f32) -> [f32; 3] {
@@ -542,28 +724,33 @@ fn pose(
                 shadow.rotation = yaw * pitch(slope) * turn(Vec3::Z, roll);
                 shadow.scale = Vec3::new(0.115 * strength, 1., 0.205 * strength);
             }
+            let rest = upper + lower - (thigh.y - foot.y) - side.sole_y;
             Step {
                 upper,
                 lower,
                 forward: foot.z - thigh.z + advance,
-                rise: floor - side.sole_y + lift + upper + lower - (thigh.y - foot.y),
+                rest,
+                // Let go of the terrain in flight instead of chasing it.
+                rise: rest + floor * (1. - gait.air) + lift,
                 slope,
                 roll,
                 swing,
             }
         });
-        // Lower the shared pelvis enough for both legs to reach. Preserve
-        // jump height instead of chasing the floor during flight.
-        let support = steps[0].support().min(steps[1].support());
+        // Lower the shared pelvis enough for both legs to reach. A hard
+        // minimum would snap both knees as support changes sides.
+        let handover = stride * (HANDOVER_M[0] + HANDOVER_M[1] * run);
+        let support = soft_min(steps[0].support(), steps[1].support(), handover);
         let bob = stride * sin * sin * (0.025 + run * 0.027);
         let pelvis =
-            -0.56 * squat + (support - 0.003 - bob - 0.135 * gait.crouch) * (1. - gait.air);
+            -0.56 * squat + support - bob - (0.003 + 0.135 * gait.crouch) * (1. - gait.air);
         let social = (PI * gait.social_s / SOCIAL_S).sin().powi(2);
         let reach = if gait.offer { social } else { 0. };
         let nod = 0.21 * social + 0.14 * gait.gather + 0.09 * gait.craft;
         let lean =
             gait.lean + 0.17 * run + 0.18 * gait.crouch + 0.24 * gait.gather + 0.1 * gait.craft;
-        let moving = walking.max(gait.air).max(gait.crouch);
+        // A smooth union. Switching the largest weight kinks the arms.
+        let moving = 1. - (1. - walking) * (1. - gait.air) * (1. - gait.crouch);
         let mut apply = |joint: Joint, delta: Quat, weight: f32| {
             let Ok(mut bone) = bones.get_mut(joint.entity) else {
                 return;
@@ -571,13 +758,7 @@ fn pose(
             saved
                 .0
                 .push((joint.entity, bone.rotation, bone.translation));
-            let target = joint.rotated(delta);
-            if bone.rotation.is_normalized() && target.is_normalized() {
-                bone.rotation = bone
-                    .rotation
-                    .slerp(target, weight.clamp(0., 1.))
-                    .normalize();
-            }
+            bone.rotation = blend(bone.rotation, joint.rotated(delta), weight);
             if joint.entity == rig.hips.entity {
                 let offset = Vec3::new(sway, pelvis, 0.);
                 let parent = joint.model.compute_affine() * joint.rest.compute_affine().inverse();
@@ -604,19 +785,20 @@ fn pose(
             pitch(nod - lean * 0.48) * turn(Vec3::Y, twist),
             torso,
         );
-        rig.hands.blend_hands(&gait.hands, &mut apply);
         for (i, step) in steps.into_iter().enumerate() {
             let side = rig.sides[i];
             let sign = if i == 0 { 1. } else { -1. };
-            let [hip, knee, ankle] = step.angles(pelvis);
             let rest_pitch = |v: Vec3| (-v.z).atan2(-v.y);
             let upper = rest_pitch(side.shin.model.translation - side.thigh.model.translation);
             let lower = rest_pitch(side.foot.model.translation - side.shin.model.translation);
+            // Flight poses are turns from the bind pose. Solve in leg pitch.
+            let [hip, knee, ankle] = gait.flight_pose(sign);
+            let flight = [hip + upper, knee - upper + lower, ankle - lower];
+            let [hip, knee, ankle] = step.airborne(flight, gait.air).angles(pelvis);
             let (hip, knee, ankle) = (hip - upper, knee + upper - lower, ankle + lower);
-            let flight = |angle, target| angle + (target - angle) * gait.air;
             let lift = if i == 0 { high } else { 0. };
             let bend = squat + lift;
-            let hip = flight(hip, -0.68 - sign * 0.28) * (1. - bend) - 1.31 * squat - 1.922 * lift;
+            let hip = hip * (1. - bend) - 1.31 * squat - 1.922 * lift;
             apply(
                 side.thigh,
                 pitch(hip) * turn(Vec3::Z, -sign * 0.103 * squat),
@@ -624,13 +806,12 @@ fn pose(
             );
             apply(
                 side.shin,
-                pitch(flight(knee, 1.18 + sign * 0.1) * (1. - bend) + 1.85 * lift)
-                    * Quat::from_rotation_x(2.60 * squat),
+                pitch(knee * (1. - bend) + 1.85 * lift) * Quat::from_rotation_x(2.60 * squat),
                 1.,
             );
             apply(
                 side.foot,
-                pitch(flight(ankle, -0.22) * (1. - bend) - 1.29 * squat)
+                pitch(ankle * (1. - bend) - 1.29 * squat)
                     * turn(Vec3::Z, step.roll * (1. - gait.air)),
                 1.,
             );
@@ -661,6 +842,12 @@ fn pose(
                 arm_weight,
             );
         }
+        rig.hands.blend_hands(&gait.hands, |id, pose| {
+            if let Ok(mut bone) = bones.get_mut(id) {
+                saved.0.push((id, bone.rotation, bone.translation));
+                bone.rotation = pose(bone.rotation);
+            }
+        });
     }
 }
 
@@ -707,6 +894,10 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
         .id();
     [rig, head, arm, knee]
 }
+
+#[cfg(test)]
+#[path = "gait_continuity.rs"]
+mod gait_continuity;
 
 #[cfg(test)]
 mod tests {
@@ -852,11 +1043,16 @@ mod tests {
         }
         gait.advance(Vec3::ZERO, -prev, 0., 0.01, None);
         let first = gait.crouch;
-        assert!(!gait.flying && first > 0. && gait.air < 0.6);
+        assert!(!gait.flying && first > 0.);
+        // The blend keeps its velocity on contact, so it leaves slowly.
+        assert!((0.8..1.).contains(&gait.air));
         for i in 0..120 {
             gait.advance(Vec3::ZERO, Vec3::ZERO, 0., 0.01, None);
             if i == 2 {
                 assert!(gait.crouch > first);
+            }
+            if i == 5 {
+                assert!(gait.air < 0.15 && gait.crouch > 0.25, "{gait:?}");
             }
             assert!((0.0..=1.).contains(&gait.crouch));
         }
@@ -869,6 +1065,7 @@ mod tests {
             upper: 0.356,
             lower: 0.374,
             forward: 0.24,
+            rest: 0.,
             rise: 0.06,
             slope: -0.24,
             roll: 0.,
