@@ -306,6 +306,13 @@ cargo test --locked -p elnath_sim --test worldgen_invariants -- --nocapture
 
 The suite generates 72 regions twice and checks access to workshops, gathering plots and raw materials. On seeds 7 and 99 it also walks one player through nine regions. The fresh save must fit in 384 bytes with zero region deltas. The explored save must fit in 48 KiB with one active and eight dormant regions. The test prints elapsed time for the world digest, save and restore. Timings are diagnostic and include no disk I/O.
 
+```sh
+cargo test --locked -p elnath_sim --test seed_sweep
+cargo test --locked --release -p elnath_sim --test seed_sweep -- --ignored
+```
+
+The first command checks the home region of 64 world seeds: terrain, a dry spawn, the navigation grid, a short simulation and its checkpoint. The second runs two simulated days on each seed.
+
 ## Design
 
 - [Play through the expedition on paper](CORE_LOOP.md)
