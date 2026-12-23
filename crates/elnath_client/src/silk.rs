@@ -264,6 +264,29 @@ pub(crate) fn custom_colors(
     (source.base_color.to_linear(), shade, highlight)
 }
 
+/// First authored skin tint on a custom avatar, or the face's when no skin part
+/// has one. A near-white factor means the texture holds the color.
+pub(crate) fn skin_tint<'a>(
+    paints: impl IntoIterator<Item = (&'a str, LinearRgba)>,
+) -> Option<LinearRgba> {
+    const UNPAINTED: f32 = 0.9;
+    let mut face = None;
+    for (name, tint) in paints {
+        let rgb = Vec3::new(tint.red, tint.green, tint.blue);
+        if !rgb.is_finite() || rgb.min_element() >= UNPAINTED {
+            continue;
+        }
+        let rgb = rgb.clamp(Vec3::ZERO, Vec3::ONE);
+        let tint = LinearRgba::rgb(rgb.x, rgb.y, rgb.z);
+        match custom_surface(name).0 {
+            SKIN => return Some(tint),
+            FACE => face = face.or(Some(tint)),
+            _ => {}
+        }
+    }
+    face
+}
+
 type Outfits<'w, 's> = Query<'w, 's, Has<CustomAvatar>, Or<(With<Aster>, With<CustomAvatar>)>>;
 
 pub(crate) fn dress(
@@ -281,6 +304,7 @@ pub(crate) fn dress(
     } = fabrics;
     // Split primitives and both eyes can share one imported sheet.
     let mut eye_maps = std::collections::HashMap::new();
+    let mut skins = std::collections::HashMap::new();
     // Update existing outfits only at phase changes. Streamed rigs inherit
     // the current pair on creation, even when the clock hasn't changed.
     if rim.is_changed() {
@@ -344,6 +368,19 @@ pub(crate) fn dress(
         } else {
             source.shading_shift_texture.clone()
         };
+        // The scene spawns its parts together. `fit` repeats this once the rig
+        // is initialized and after palette edits.
+        let skin = custom.then(|| {
+            *skins.entry(root).or_insert_with(|| {
+                skin_tint(parts.iter().filter_map(|p| {
+                    let tint = sources.get(&p.material.0)?.base_color.to_linear();
+                    parents
+                        .iter_ancestors(p.entity)
+                        .any(|e| e == root)
+                        .then_some((p.name?.0.as_str(), tint))
+                }))
+            })
+        });
         let silk = materials.add(Silk {
             color,
             shade,
@@ -355,7 +392,7 @@ pub(crate) fn dress(
             vowels: Vec4::ZERO,
             expression: Vec4::ZERO,
             fabric: fabric(name, kind),
-            under: crate::fitting::under(AnimePalette::default().skin, custom),
+            under: crate::fitting::under(AnimePalette::default().skin, skin.flatten()),
             paint: source.base_color_texture.clone(),
             has_sweep: sweep.is_some().into(),
             sweep,
@@ -723,7 +760,7 @@ mod tests {
         assert_eq!(silk(tights).fabric, fabric("tights", TIGHTS));
         assert_eq!(
             silk(tights).under,
-            crate::fitting::under(AnimePalette::default().skin, true)
+            crate::fitting::under(AnimePalette::default().skin, None)
         );
         assert!(world.get::<MeshMaterial3d<Silk>>(sheer).is_none());
         assert!(world.get::<MeshMaterial3d<MToonMaterial>>(sheer).is_some());
@@ -731,6 +768,80 @@ mod tests {
             assert_eq!(silk(part).fabric, Vec4::ZERO);
             assert_eq!((silk(part).vowels, silk(part).expression), default());
         }
+    }
+
+    #[test]
+    fn custom_tights_take_a_warm_undertone_from_authored_skin_then_face() {
+        let undertone = |paints: &[(&str, Color)]| {
+            let mut app = dressing_app();
+            let world = app.world_mut();
+            let root = world.spawn(CustomAvatar).id();
+            // Another avatar's skin must not leak into this one.
+            let other = world.spawn(CustomAvatar).id();
+            let mut tights = None;
+            for (owner, name, base_color) in [(other, "skin", Color::srgb(0.1, 0.2, 0.9))]
+                .into_iter()
+                .chain([(root, "Sheer_Tights.001", Color::srgb(0.05, 0.05, 0.06))])
+                .chain(paints.iter().map(|&(name, color)| (root, name, color)))
+            {
+                let handle = world
+                    .resource_mut::<Assets<MToonMaterial>>()
+                    .add(MToonMaterial {
+                        base_color,
+                        ..default()
+                    });
+                let part = world.spawn((
+                    ChildOf(owner),
+                    GltfMaterialName(name.into()),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(handle),
+                ));
+                if hosiery(name) {
+                    tights = Some(part.id());
+                }
+            }
+            app.update();
+            let world = app.world();
+            let handle = world.get::<MeshMaterial3d<Silk>>(tights.unwrap()).unwrap();
+            let silk = world.resource::<Assets<Silk>>().get(&handle.0).unwrap();
+            assert_eq!(silk.kind, TIGHTS);
+            let under = silk.under;
+            assert!(under.is_finite());
+            assert!(under.cmpge(Vec4::ZERO).all() && under.cmple(Vec4::ONE).all());
+            assert!(under.x > under.y && under.y > under.z, "not warm: {under}");
+            assert_ne!(under.truncate(), Vec3::ONE);
+            under
+        };
+        let expect = |color: Color| {
+            let c = color.to_linear();
+            Vec4::new(c.red, c.green, c.blue, 1.)
+        };
+        let skin = Color::srgb(0.85, 0.62, 0.5);
+        let face = Color::srgb(0.95, 0.8, 0.72);
+        let fallback = crate::fitting::under(AnimePalette::default().skin, None);
+        // Skin wins in either spawn order. A textured white skin defers to the face.
+        assert_eq!(
+            undertone(&[("Face", face), ("BodySkin.002", skin)]),
+            expect(skin)
+        );
+        assert_eq!(undertone(&[("skin", skin), ("face", face)]), expect(skin));
+        assert_eq!(
+            undertone(&[("skin", Color::WHITE), ("face", face)]),
+            expect(face)
+        );
+        for paints in [
+            &[][..],
+            &[("skin", Color::WHITE), ("face", Color::WHITE)],
+            &[("hair", skin)],
+            &[("skin", Color::linear_rgb(f32::NAN, 0.5, 0.4))],
+        ] {
+            assert_eq!(undertone(paints), fallback);
+        }
+        assert_eq!(
+            undertone(&[("skin", Color::linear_rgb(1.4, 0.7, 0.5))]),
+            Vec4::new(1., 0.7, 0.5, 1.)
+        );
     }
 
     #[test]

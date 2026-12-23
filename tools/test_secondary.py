@@ -10,7 +10,7 @@ exporter = runpy.run_path(str(Path(__file__).with_name("export_secondary.py")))
 NAMES = exporter["NAMES"]
 
 
-def fixture(weights=None):
+def fixture(weights=None, extra=None):
     buf = bytearray()
     views, accessors = [], []
 
@@ -28,7 +28,14 @@ def fixture(weights=None):
     for i, name in enumerate(masks.values()):
         attrs[name] = add("SCALAR", "f", weights if i == 0 and weights else [.7,.3,0,.7])
     prim = dict(attributes=attrs, indices=add("SCALAR","I",[0,1,2,3,1,2]), material=0)
-    mesh = dict(primitives=[prim], extras=dict(softTissueMasks=masks))
+    prims = [prim]
+    if extra:
+        # A second primitive welded to vertices 1 and 0 of the first.
+        more = dict(POSITION=add("VEC3", "f", [1,0,0, 0,0,0, 0,2,0]))
+        for name in masks.values():
+            more[name] = add("SCALAR", "f", extra)
+        prims.append(dict(attributes=more, indices=add("SCALAR","I",[0,1,2]), material=1))
+    mesh = dict(primitives=prims, extras=dict(softTissueMasks=masks))
     bones = {k:dict(node=i) for i,k in enumerate(["chest","hips","leftUpperLeg","rightUpperLeg","spine"])}
     doc = dict(nodes=[{} for _ in bones]+[dict(mesh=0,skin=0)], meshes=[mesh],
                skins=[dict(joints=list(range(5)))], buffers=[dict(byteLength=len(buf))],
@@ -108,6 +115,35 @@ class Secondary(unittest.TestCase):
         on["regional"]["traces"]["690"]["gpu_gap_mm"] = -1.
         with self.assertRaisesRegex(ValueError, "penetration"):
             compare(on, capture(False))
+
+    def test_extra_primitives_follow_the_first_part_in_one_table(self):
+        legacy, first = exporter["export"](fixture())
+        self.assertNotIn("extra_parts", legacy)
+        manifest, table = exporter["export"](fixture(extra=[.3, .7, 0]))
+        self.assertEqual(manifest["regions"], legacy["regions"])
+        self.assertEqual(manifest["bytes"], len(table))
+        self.assertEqual(table[:len(first)], first)
+        [part] = manifest["extra_parts"]
+        self.assertEqual(set(part), {"vertex_sha256", "index_sha256", "node", "mesh",
+                                     "primitive", "skin", "material", "vertices"})
+        self.assertEqual((part["node"], part["primitive"], part["material"], part["vertices"]),
+                         (5, 1, 1, 3))
+        # Welded vertices repeat the first part's rows. Source indices restart.
+        size = 8 + 9*16
+        extra = table[len(first):]
+        self.assertEqual(struct.unpack_from("<II", extra), (0, 9))
+        self.assertEqual(extra[8:size], table[size+8:2*size])
+        self.assertEqual(struct.unpack_from("<II", extra, size), (1, 9))
+        self.assertEqual(extra[size+8:2*size], table[8:size])
+        self.assertEqual(extra[2*size:], struct.pack("<II", 2, 0))
+
+    def test_parts_reject_a_torn_seam(self):
+        with self.assertRaises(ValueError):
+            exporter["export"](fixture(extra=[.3, .05, 0]))
+
+    def test_some_part_must_cover_every_region(self):
+        with self.assertRaises(ValueError):
+            exporter["export"](fixture([0, 0, 0, 0]))
 
     def test_malformed_masks(self):
         for row in [[1,1,1], [1,0,0,.5], [1,float("nan"),1,1], [-1,0,1,-1], [2,1,1,2]]:

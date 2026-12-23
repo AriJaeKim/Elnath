@@ -41,13 +41,15 @@ fn multiply(a: LinearRgba, b: LinearRgba) -> LinearRgba {
     LinearRgba::rgb(a.red * b.red, a.green * b.green, a.blue * b.blue)
 }
 
-/// Skin seen through sheer fabric. The bundled rig multiplies its painted
-/// skin sheet, so it takes the same correction as its skin parts.
-pub(crate) fn under(skin: Tint, custom: bool) -> Vec4 {
-    let skin = if custom {
-        linear(skin)
-    } else {
-        multiply(linear(skin), linear(ASTER_SKIN))
+/// Skin seen through sheer fabric. `authored` is a custom avatar's own tint
+/// from `silk::skin_tint`. An edited palette replaces it, as it does on the
+/// skin parts. Skin painted only by its texture has no tint to read, so it
+/// takes the same warm correction as the bundled rig.
+pub(crate) fn under(skin: Tint, authored: Option<LinearRgba>) -> Vec4 {
+    let skin = match authored {
+        Some(tint) if skin == AnimePalette::default().skin => tint,
+        Some(_) => linear(skin),
+        None => multiply(linear(skin), linear(ASTER_SKIN)),
     };
     Vec4::new(skin.red, skin.green, skin.blue, 1.0)
 }
@@ -155,6 +157,15 @@ fn fit(
         };
         let body = profile.body;
         transform.scale = Vec3::splat(body.height);
+        let authored = silk::skin_tint(children.iter_descendants(root).filter_map(|e| {
+            let part = pieces.get(e).ok()?;
+            let source = part.original.map(|o| &o.0).or(part.toon.map(|h| &h.0));
+            let tint = source
+                .and_then(|h| assets.toon.get(h))
+                .map(|m| m.base_color.to_linear())
+                .or_else(|| part.regional?.original.map(|(base, ..)| base))?;
+            Some((part.name?.0.as_str(), tint))
+        }));
         for entity in children.iter_descendants(root) {
             let Ok(part) = pieces.get_mut(entity) else {
                 continue;
@@ -196,7 +207,7 @@ fn fit(
                 .or_else(|| part.regional.map(|r| &r.silk))
                 && let Some(mut mat) = assets.silk.get_mut(handle)
             {
-                mat.under = under(profile.palette.skin, mat.custom != 0);
+                mat.under = under(profile.palette.skin, authored.filter(|_| mat.custom != 0));
                 if mat.custom != 0 {
                     // Imported morphs already fit this rig. Never apply Aster joint offsets.
                     let original = part
@@ -388,7 +399,7 @@ mod tests {
                 .unwrap()
                 .under
         };
-        let authored_under = under(AnimePalette::default().skin, true);
+        let authored_under = Vec4::new(base.red, base.green, base.blue, 1.);
         assert_eq!(seen(world, part), authored_under);
         assert_eq!(material(world, hull).0, silk::HULL);
         let original = (silk::FACE, base, shade, Vec4::ZERO);
@@ -400,7 +411,7 @@ mod tests {
         app.update();
         assert_eq!(material(app.world(), part).1, linear([171, 103, 84]));
         assert_eq!(material(app.world(), part).3, Vec4::ZERO);
-        assert_eq!(seen(app.world(), part), under([171, 103, 84], true));
+        assert_eq!(seen(app.world(), part), under([171, 103, 84], Some(base)));
         app.world_mut().resource_mut::<Studio>().profile = default();
         app.update();
         assert_eq!(material(app.world(), part), original);
