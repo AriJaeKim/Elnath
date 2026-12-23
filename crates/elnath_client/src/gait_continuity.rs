@@ -10,15 +10,24 @@ const AT: Vec3 = Vec3::new(4., 0., 4.);
 // The simulation's own jump, in quarter millimetres a tick.
 const JUMP_QMM: i32 = 300;
 const FALL_QMM: i32 = 11;
+// The legs reach before contact, so the landing starts this many frames early.
+const REACH_FRAMES: usize = 10;
 
 struct Frame {
     joints: Vec<(&'static str, Quat)>,
-    // Height of each sole over the ground under the actor, in metres.
+    // Clearance of each sole square to the ground under it, in metres.
     soles: [f32; 2],
+}
+
+impl Frame {
+    fn low(&self) -> f32 {
+        self.soles[0].min(self.soles[1])
+    }
 }
 
 struct Rig {
     app: App,
+    grade: f32,
     actor: Entity,
     root: Entity,
 }
@@ -41,7 +50,12 @@ impl Rig {
         let world = app.world_mut();
         let actor = world.spawn(Transform::from_translation(AT)).id();
         let [root, ..] = test_rig(world, actor);
-        Self { app, actor, root }
+        Self {
+            app,
+            grade,
+            actor,
+            root,
+        }
     }
 
     fn gait(&mut self) -> &mut Gait {
@@ -85,7 +99,8 @@ impl Rig {
             let ankle = thigh + bone(rig.hips).translation - rig.hips.rest.translation
                 + hip * (shin - thigh)
                 + knee * (foot - shin);
-            height + (ankle + knee * bone(side.foot).rotation * Vec3::NEG_Y * foot.y).y
+            let sole = ankle + knee * bone(side.foot).rotation * Vec3::NEG_Y * foot.y;
+            (height + sole.y - self.grade * sole.z) / self.grade.hypot(1.)
         });
         assert!(
             joints
@@ -111,28 +126,48 @@ impl Rig {
     }
 
     // Settle at `speed`, wait `delay` ticks to vary the stride phase, then
-    // jump and recover. Returns the frames and the first grounded index.
+    // jump and recover. Returns the frames and the first grounded index. The
+    // first airborne frame is index 3.
     fn jump(&mut self, speed: f32, delay: usize) -> (Vec<Frame>, usize) {
+        self.hops(speed, delay, &[(0, JUMP_QMM, 90)])
+    }
+
+    // Each hop starts at a height with a rise, both in quarter millimetres,
+    // and rests on the ground for some ticks after it.
+    fn hops(
+        &mut self,
+        speed: f32,
+        delay: usize,
+        hops: &[(i32, i32, usize)],
+    ) -> (Vec<Frame>, usize) {
         let mut before = Vec3::ZERO;
-        let mut tick = |rig: &mut Self, v: Vec3, height: f32| {
+        let mut advance = |rig: &mut Self, v: Vec3, height: f32| {
             rig.gait().advance(v, v - before, 0., height + 0.004, None);
             before = v;
-            rig.frame(height)
         };
         let run = Vec3::Z * speed;
         for _ in 0..120 + delay {
-            tick(self, run, 0.);
+            advance(self, run, 0.);
         }
+        let mut tick = |rig: &mut Self, v: Vec3, height: f32| {
+            advance(rig, v, height);
+            rig.frame(height)
+        };
         let mut frames: Vec<_> = (0..3).map(|_| tick(self, run, 0.)).collect();
-        let (mut y, mut rise) = (0, JUMP_QMM);
-        while y > 0 || rise == JUMP_QMM {
-            let next = (y + rise).max(0);
-            let v = run + Vec3::Y * (next - y) as f32 * 0.00025 / STEP_S;
-            (y, rise) = (next, rise - FALL_QMM);
-            frames.push(tick(self, v, y as f32 * 0.00025));
+        let mut landed = 0;
+        for &(mut y, mut rise, rest) in hops {
+            loop {
+                let next = (y + rise).max(0);
+                let v = run + Vec3::Y * (next - y) as f32 * 0.00025 / STEP_S;
+                (y, rise) = (next, rise - FALL_QMM);
+                frames.push(tick(self, v, y as f32 * 0.00025));
+                if y == 0 {
+                    break;
+                }
+            }
+            landed = frames.len() - 1;
+            frames.extend((0..rest).map(|_| tick(self, run, 0.)));
         }
-        let landed = frames.len() - 1;
-        frames.extend((0..90).map(|_| tick(self, run, 0.)));
         (frames, landed)
     }
 }
@@ -174,8 +209,8 @@ fn within(what: &str, peak: (f32, f32), limit: (f32, f32)) {
 #[test]
 fn stride_loops_have_no_support_change_kink_or_seam() {
     for (name, speed, legs, body) in [
-        ("walk", WALK_MPS, (12., 8.), (3., 1.)),
-        ("run", RUN_MPS, (22., 14.), (9., 3.)),
+        ("walk", WALK_MPS, (10., 6.), (3., 1.)),
+        ("run", RUN_MPS, (17., 13.), (9., 3.)),
     ] {
         let (frames, dt) = Rig::new(0.).cycle(speed);
         for joint in LEGS {
@@ -219,47 +254,114 @@ fn every_speed_and_slope_keeps_the_stride_smooth_and_planted() {
             let mut rig = Rig::new(grade);
             let (frames, dt) = rig.cycle(speed);
             let peak = peaks(&frames, &LEGS, dt, true);
-            within(&format!("{speed} m/s, grade {grade}"), peak, (24., 18.));
-            if grade == 0. {
-                for frame in &frames {
-                    let low = frame.soles[0].min(frame.soles[1]);
-                    assert!(low > -0.002, "{speed} m/s sole at {low}");
-                }
+            within(&format!("{speed} m/s, grade {grade}"), peak, (21., 13.));
+            for frame in &frames {
+                let low = frame.low();
+                assert!(low > -0.002, "{speed} m/s, grade {grade} sole at {low}");
             }
         }
     }
 }
 
 #[test]
-fn landing_absorbs_without_a_snap_at_any_stride_phase() {
+fn jumps_leave_and_meet_flat_and_sloped_ground_without_a_snap() {
     for (name, speed) in [("idle", 0.), ("walk", WALK_MPS), ("run", RUN_MPS)] {
-        let mut worst = [(0_f32, 0_f32); 4];
-        let (mut low, mut contact) = (f32::MAX, 0_f32);
-        for delay in (0..48).step_by(3) {
-            let (frames, landed) = Rig::new(0.).jump(speed, delay);
-            // The legs reach before contact, so the landing starts there.
-            let (leap, landing) = frames.split_at(landed - 10);
-            for (worst, (frames, names)) in worst.iter_mut().zip([
-                (landing, &ARMS[..]),
-                (landing, &LEGS[..]),
-                (leap, &ARMS[..]),
-                (leap, &LEGS[..]),
-            ]) {
-                let peak = peaks(frames, names, STEP_S, false);
-                *worst = (worst.0.max(peak.0), worst.1.max(peak.1));
+        for grade in [0., 0.25, -0.25] {
+            let name = format!("{name}, grade {grade}");
+            let mut worst = [(0_f32, 0_f32); 4];
+            let (mut low, mut contact, mut recovery) = (f32::MAX, 0_f32, 0_f32);
+            // A standing jump has no stride phase to vary. The takeoff limits
+            // are the tightest, so flat ground covers every tick of the stride.
+            let phases = if speed == 0. { 1 } else { 48 };
+            for delay in (0..phases).step_by(if grade == 0. { 1 } else { 3 }) {
+                let (frames, landed) = Rig::new(grade).jump(speed, delay);
+                // A jump sample spans three frames. The two shared frames keep
+                // every sample at the split in one slice or the other.
+                let split = landed - REACH_FRAMES;
+                let (leap, landing) = (&frames[..split], &frames[split - 2..]);
+                for (worst, (names, landing_peak)) in worst.iter_mut().zip([
+                    (&ARMS[..], true),
+                    (&LEGS[..], true),
+                    (&ARMS[..], false),
+                    (&LEGS[..], false),
+                ]) {
+                    let peak = if landing_peak {
+                        peaks(landing, names, STEP_S, false)
+                    } else {
+                        // From the first airborne step. The stride before it
+                        // has its own test and is faster than the takeoff.
+                        (
+                            peaks(&leap[2..], names, STEP_S, false).0,
+                            peaks(&leap[1..], names, STEP_S, false).1,
+                        )
+                    };
+                    *worst = (worst.0.max(peak.0), worst.1.max(peak.1));
+                }
+                contact = contact.max(frames[landed].low());
+                for (i, frame) in frames[landed..].iter().enumerate() {
+                    low = low.min(frame.low());
+                    if i < 20 {
+                        recovery = recovery.max(frame.low());
+                    }
+                }
             }
-            for frame in &landing[10..] {
-                low = low.min(frame.soles[0]).min(frame.soles[1]);
-            }
-            let first = landing[10].soles;
-            contact = contact.max(first[0].min(first[1]));
+            // A run leaves the ground between steps. A landing may float no
+            // higher than that.
+            let float = if speed == 0. {
+                0.
+            } else {
+                let (stride, _) = Rig::new(grade).cycle(speed);
+                stride.iter().map(Frame::low).fold(0., f32::max)
+            };
+            println!(
+                "{name} soles: lowest {low:.4} m, contact {contact:.4} m, \
+                 recovery {recovery:.4} m, stride {float:.4} m"
+            );
+            let (takeoff, landing) = if grade == 0. {
+                ((14., 8.), (17., 13.))
+            } else {
+                ((17., 11.), (21., 11.))
+            };
+            within(&format!("{name} landing arm"), worst[0], (13., 7.));
+            within(&format!("{name} landing leg"), worst[1], landing);
+            within(&format!("{name} takeoff arm"), worst[2], (9., 6.));
+            within(&format!("{name} takeoff leg"), worst[3], takeoff);
+            assert!(low > -0.002, "{name} sole sinks to {low}");
+            assert!(contact < 0.017, "{name} lands {contact} over the ground");
+            assert!(
+                recovery < float.max(0.013) + 0.004,
+                "{name} floats at {recovery}"
+            );
         }
-        println!("{name} lowest sole {low:.4} m, highest at contact {contact:.4} m");
-        within(&format!("{name} landing arm"), worst[0], (14., 9.));
-        within(&format!("{name} landing leg"), worst[1], (20., 16.));
-        // Takeoff has no target of its own. This holds the measured result.
-        within(&format!("{name} takeoff arm"), worst[2], (16., 11.));
-        within(&format!("{name} takeoff leg"), worst[3], (26., 32.));
-        assert!(low > -0.002, "{name} sole sinks to {low}");
+    }
+}
+
+#[test]
+fn drops_and_repeated_jumps_stay_smooth_and_planted() {
+    for (name, hops) in [
+        ("small hop", &[(0, 120, 60)][..]),
+        ("0.12 m drop", &[(480, -FALL_QMM, 60)][..]),
+        ("1 m drop", &[(4000, -FALL_QMM, 60)][..]),
+        (
+            "instant re-jump",
+            &[(0, JUMP_QMM, 0), (0, JUMP_QMM, 60)][..],
+        ),
+        ("quick re-jump", &[(0, JUMP_QMM, 5), (0, JUMP_QMM, 60)][..]),
+    ] {
+        for speed in [0., WALK_MPS, RUN_MPS] {
+            for grade in [0., -0.25] {
+                let (mut worst, mut low) = ((0_f32, 0_f32), f32::MAX);
+                for delay in (0..if speed == 0. { 1 } else { 48 }).step_by(6) {
+                    let (frames, landed) = Rig::new(grade).hops(speed, delay, hops);
+                    let peak = peaks(&frames[1..], &LEGS, STEP_S, false);
+                    worst = (worst.0.max(peak.0), worst.1.max(peak.1));
+                    low = frames[landed..].iter().map(Frame::low).fold(low, f32::min);
+                }
+                let what = format!("{name}, {speed} m/s, grade {grade}");
+                println!("{what} lowest sole {low:.4} m");
+                within(&what, worst, (21., 13.));
+                assert!(low > -0.003, "{what} sole sinks to {low}");
+            }
+        }
     }
 }
