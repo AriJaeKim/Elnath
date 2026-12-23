@@ -602,7 +602,7 @@ pub(crate) mod tests {
     }
 
     /// The desktop scene seated on an in-process server around this atlas.
-    fn connect(atlas: Atlas, locale: &str) -> (App, App) {
+    pub(crate) fn connect(atlas: Atlas, locale: &str) -> (App, App) {
         use crate::online::{Snapshot, attach};
         use elnath_net as net;
         let mut server = net::server(atlas, net::LOOPBACK_KEY, net::LOOPBACK_SEAT_KEY, None);
