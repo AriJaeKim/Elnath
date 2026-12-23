@@ -1,9 +1,26 @@
 //! Village stock belongs to the region. A maker can finish at most one
 //! piece per decision tick, so a lot and tick identify a specific item.
-use crate::{Crafter, Item, ItemKind, LotId, Maker, NpcId, Resident, Skill};
+use crate::{
+    Crafter, DAY_SECONDS, Item, ItemKind, LotId, Maker, NpcId, Resident, Skill, TICKS_PER_SECOND,
+};
 use serde::{Deserialize, Serialize};
 
-pub const MARKET_CAPACITY: usize = 8;
+/// Pots and blades each have their own slots, so one trade cannot crowd out
+/// the other.
+pub const SLOTS_PER_KIND: usize = 8;
+pub const MARKET_CAPACITY: usize = 2 * SLOTS_PER_KIND;
+/// A full stall replaces a piece only after this many days unsold.
+pub const SHELF_LIFE_DAYS: u64 = 14;
+const SHELF_LIFE_TICKS: u64 = SHELF_LIFE_DAYS * DAY_SECONDS * TICKS_PER_SECOND as u64;
+
+/// What a trade brings to the stall.
+fn ware(trade: Skill) -> Option<ItemKind> {
+    match trade {
+        Skill::Smithing => Some(ItemKind::Blade),
+        Skill::Pottery => Some(ItemKind::Pot),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,24 +81,43 @@ impl Market {
         self.position(id).map(|index| self.0.remove(index))
     }
 
-    /// Renew the oldest listing when full. Work still trains the resident
-    /// even if yesterday's stock went unsold.
+    fn count(&self, kind: ItemKind) -> usize {
+        self.0.iter().filter(|item| item.kind == kind).count()
+    }
+
+    /// Whether a piece finished now would be displayed: its kind has a free
+    /// slot, or its oldest listing is past its shelf life. A resident whose
+    /// trade has no stall goods is never held back.
+    pub fn has_room(&self, trade: Skill, tick: u64) -> bool {
+        let Some(kind) = ware(trade) else {
+            return true;
+        };
+        // Oldest first, so the first of a kind is the oldest of that kind.
+        let oldest = self.0.iter().find(|item| item.kind == kind);
+        self.count(kind) < SLOTS_PER_KIND
+            || oldest
+                .and_then(|&item| ListingId::of(item))
+                .is_some_and(|id| tick.saturating_sub(id.tick) >= SHELF_LIFE_TICKS)
+    }
+
+    /// Display a finished piece. When its kind is full it takes the place of
+    /// the oldest one, which the caller has checked with [`Self::has_room`].
     pub fn stock(&mut self, resident: &Resident, trade: Skill, tick: u64) {
         let NpcId::Resident(lot) = resident.profile.id else {
             return;
         };
-        let kind = match trade {
-            Skill::Smithing => ItemKind::Blade,
-            Skill::Pottery => ItemKind::Pot,
-            _ => return,
+        let Some(kind) = ware(trade) else {
+            return;
         };
         let level = resident.skills().level(trade);
         let streak = resident
             .routine
             .goods_made
             .min(u32::from(crate::MAX_STREAK)) as u8;
-        if self.0.len() == MARKET_CAPACITY {
-            self.0.remove(0);
+        if self.count(kind) == SLOTS_PER_KIND
+            && let Some(oldest) = self.0.iter().position(|item| item.kind == kind)
+        {
+            self.0.remove(oldest);
         }
         self.0.push(Item::crafted(
             kind,
@@ -94,7 +130,12 @@ impl Market {
 
     pub fn valid(&self, tick: u64, authentic: impl Fn(Item) -> bool) -> bool {
         let mut previous = 0;
+        // Bound the list before the quadratic scan. Stalls saved with the older
+        // limit of eight in total also satisfy the limit per kind.
         self.0.len() <= MARKET_CAPACITY
+            && [ItemKind::Pot, ItemKind::Blade]
+                .into_iter()
+                .all(|kind| self.count(kind) <= SLOTS_PER_KIND)
             && self.0.iter().enumerate().all(|(i, &item)| {
                 let Some(id) = ListingId::of(item) else {
                     return false;

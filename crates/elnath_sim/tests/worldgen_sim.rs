@@ -145,7 +145,6 @@ fn generated_residents_commute_shelter_and_replay_at_60_hz() {
         let routine = &resident.routine;
         assert!(routine.completed[Goal::Work as usize] > 0, "{who}");
         assert!(routine.completed[Goal::Gather as usize] > 0, "{who}");
-        assert!(routine.goods_made > 0, "{who}");
 
         // Weather: under a roof for the storm, and it is remembered.
         assert_eq!(day.storm_seconds_outdoors, 0, "{who}");
@@ -179,9 +178,16 @@ fn generated_residents_commute_shelter_and_replay_at_60_hz() {
     for resident in sim.residents() {
         let skills = resident.skills();
         let trade = skills.xp(Skill::Pottery) + skills.xp(Skill::Smithing);
-        assert_eq!(trade, resident.routine.goods_made);
+        // Everyone works at their trade. Whoever finishes after neighbours have
+        // filled the stall trains without making a piece.
+        assert!(trade > 0 && trade >= resident.routine.goods_made);
         assert!(skills.xp(Skill::Foraging) > 0 && skills.xp(Skill::Athletics) > 0);
     }
+
+    // Nobody shopped, so every piece made on the first day is on the stall.
+    let made: u32 = sim.residents().iter().map(|r| r.routine.goods_made).sum();
+    assert!(made > 0);
+    assert_eq!(made as usize, sim.market().len());
 
     // A second world generated and simulated from scratch reaches the same state.
     let again = generate(ID).unwrap();

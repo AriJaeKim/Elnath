@@ -14,6 +14,9 @@ const GATHER_TICKS_PER_ATHLETICS_LEVEL: u16 = 6;
 pub const BARTER_TICKS: u16 = TICKS_PER_SECOND as u16;
 /// Raw materials paid for the one received.
 pub const BARTER_COST: usize = 2;
+/// Raw materials paid for one resident-made piece. Every recipe takes two, so
+/// skipping the gathering route, the workshop and the practice costs one more.
+pub const BUY_COST: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Task {
@@ -212,19 +215,39 @@ impl Crafter {
                     self.skills.practise(recipe.skill);
                 }
             }
-            Task::Barter {
-                mut payment,
-                wanted,
-            } => {
-                // Highest slot first so the other index stays put.
-                payment.sort_unstable_by(|a, b| b.cmp(a));
-                for slot in payment {
-                    self.inventory.take(slot).expect("validated payment");
-                }
+            Task::Barter { payment, wanted } => {
+                self.spend(payment);
                 self.inventory
                     .add(Item::raw(wanted))
                     .expect("payment freed two slots");
             }
+        }
+    }
+
+    /// Different slots, each holding a raw material.
+    pub(crate) fn check_payment(&self, payment: &[usize]) -> Result<(), &'static str> {
+        for (i, slot) in payment.iter().enumerate() {
+            if payment[..i].contains(slot) {
+                return Err("Payment takes different slots");
+            }
+            let paid = self
+                .inventory
+                .items()
+                .get(*slot)
+                .ok_or("No item in that slot")?;
+            if paid.provenance.is_some() {
+                return Err("Market requires a raw material");
+            }
+        }
+        Ok(())
+    }
+
+    /// Give up every slot of a checked payment, highest first so the other
+    /// indices stay put.
+    fn spend<const N: usize>(&mut self, mut payment: [usize; N]) {
+        payment.sort_unstable_by(|a, b| b.cmp(a));
+        for slot in payment {
+            self.inventory.take(slot).expect("validated payment");
         }
     }
 
@@ -234,33 +257,24 @@ impl Crafter {
         payment: [usize; BARTER_COST],
         wanted: ItemKind,
     ) -> Result<(), &'static str> {
-        if payment[0] == payment[1] {
-            return Err("Barter takes two different slots");
-        }
-        for slot in payment {
-            let paid = self
-                .inventory
-                .items()
-                .get(slot)
-                .ok_or("No item in that slot")?;
-            if paid.provenance.is_some() {
-                return Err("Market requires a raw material");
-            }
-            if wanted.recipe().is_some() || wanted == paid.kind {
-                return Err("Choose a different raw material");
-            }
+        self.check_payment(&payment)?;
+        let items = self.inventory.items();
+        if wanted.recipe().is_some() || payment.iter().any(|&slot| items[slot].kind == wanted) {
+            return Err("Choose a different raw material");
         }
         Ok(())
     }
 
-    /// Exchange exactly one validated payment. Taking it first leaves
-    /// space for the purchase even when every slot was occupied.
-    pub(crate) fn pay(&mut self, slot: usize, purchase: Item) -> Item {
-        let paid = self.inventory.take(slot).expect("validated payment");
+    /// Exchange one validated payment for a piece and return the material in
+    /// its first slot. Paying first leaves space for the purchase even when
+    /// every slot was occupied.
+    pub(crate) fn pay(&mut self, payment: [usize; BUY_COST], purchase: Item) -> ItemKind {
+        let first = self.inventory.items()[payment[0]].kind;
+        self.spend(payment);
         self.inventory
             .add(purchase)
-            .expect("payment freed one slot");
-        paid
+            .expect("payment freed three slots");
+        first
     }
 
     pub(crate) fn give(&mut self, slot: usize) -> Option<Item> {
@@ -389,6 +403,39 @@ mod tests {
         assert_eq!(make(&mut maker, Blade, 2800).tier(), Standard);
         assert_eq!(make(&mut maker, Blade, 3000).streak, 2);
         assert_eq!(make(&mut maker, Blade, 3200).tier(), Masterwork);
+    }
+
+    #[test]
+    fn buying_a_piece_costs_more_raw_materials_than_crafting_it() {
+        use ItemKind::*;
+        let mut recipes = 0;
+        for kind in [Reed, Clay, Ore, Pot, Blade, WayfarerRation, HerbalTonic] {
+            let Some(recipe) = kind.recipe() else {
+                continue;
+            };
+            recipes += 1;
+            assert!(BUY_COST > recipe.inputs.len(), "{kind:?}");
+        }
+        assert_eq!(recipes, 4);
+        // Three gathers cover it, and the pack holds more than one payment.
+        const { assert!(BUY_COST < crate::INVENTORY_SLOTS) };
+
+        let mut buyer = Crafter::default();
+        for raw in [Reed, Clay, Ore, Clay] {
+            buyer.inventory.add(Item::raw(raw)).unwrap();
+        }
+        let piece = Item::crafted(Pot, crate::Maker::Actor(0), 0, 0, 1);
+        // The slots come in any order. Only the unpaid one stays.
+        assert_eq!(buyer.check_payment(&[3, 0, 2]), Ok(()));
+        assert_eq!(buyer.pay([3, 0, 2], piece), Clay);
+        assert_eq!(buyer.inventory().items(), [Item::raw(Clay), piece]);
+        for (payment, error) in [
+            ([0, 0, 0], "Payment takes different slots"),
+            ([0, 1, 0], "Market requires a raw material"),
+            ([0, 2, 1], "No item in that slot"),
+        ] {
+            assert_eq!(buyer.check_payment(&payment), Err(error));
+        }
     }
 
     #[test]
