@@ -345,6 +345,7 @@ fn silk_material(world: &World, e: Entity) -> Option<Silk> {
         paint: source.base_color_texture.clone(),
         rim_key: rim.key,
         rim_fill: rim.fill,
+        style: *world.resource::<silk::RenderStyleMode>() as u32,
         ..default()
     })
 }
@@ -1130,6 +1131,7 @@ mod tests {
             .init_resource::<Studio>()
             .init_resource::<Wardrobe>()
             .init_resource::<crate::scenery::RimLight>()
+            .init_resource::<silk::RenderStyleMode>()
             .insert_resource(crate::Valley {
                 id: crate::REGION,
                 ground: bevy_symbios_ground::HeightMap::new(2, 2, 1.),
@@ -1239,6 +1241,27 @@ mod tests {
         app.update();
         assert_eq!(body(app.world(), part).base.color, initial);
         assert_eq!(body(app.world(), hull).base.kind, silk::HULL);
+    }
+
+    #[test]
+    fn plain_materials_take_the_render_style_and_regions_follow_it() {
+        let (mut app, owner, part, hull) = scene();
+        silk::controls(&mut app);
+        app.init_resource::<ButtonInput<KeyCode>>();
+        install_binding(app.world_mut(), owner, binding(owner, part)).unwrap();
+        app.insert_resource(silk::RenderStyleMode::Zzz);
+        app.update();
+        let style = silk::RenderStyleMode::Zzz as u32;
+        for e in [part, hull] {
+            assert_eq!(body(app.world(), e).base.style, style);
+        }
+        let world = app.world_mut();
+        world.init_resource::<Assets<StandardMaterial>>();
+        let plain = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let plain = world.spawn(MeshMaterial3d(plain)).id();
+        assert_eq!(silk_material(world, plain).unwrap().style, style);
     }
 
     #[test]

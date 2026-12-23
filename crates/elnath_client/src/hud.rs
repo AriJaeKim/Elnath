@@ -399,6 +399,25 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
                     width: 430.,
                 },
             ));
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(12),
+                    top: px(-56),
+                    padding: UiRect::axes(px(12), px(3)),
+                    ..default()
+                },
+                BackgroundColor(INK),
+                crate::silk::StyleLabel,
+                Text::default(),
+                TextFont::from_font_size(15.),
+                TextColor(AQUA),
+                TextLayout::no_wrap(),
+                Fit {
+                    size: 15.,
+                    width: 430.,
+                },
+            ));
             for (key, action, x, label, width) in [
                 ("WASD", "walk", 39, 99, 70),
                 ("< >", "orbit", 175, 221, 84),
@@ -1384,6 +1403,15 @@ mod tests {
                     .max_by_key(String::len)
                     .unwrap()
             };
+            let style = {
+                use crate::silk::RenderStyleMode::*;
+                let s = app.world().resource::<Speech>();
+                [Hybrid, Endfield, Zzz]
+                    .map(|mode| mode.label(s))
+                    .into_iter()
+                    .max_by_key(String::len)
+                    .unwrap()
+            };
             app.world_mut().resource_scope(|world, s: Mut<Speech>| {
                 for (field, mut text) in world.query::<(&Field, &mut Text)>().iter_mut(world) {
                     text.0 = widest(&s, field);
@@ -1393,6 +1421,12 @@ mod tests {
                     .iter_mut(world)
                 {
                     text.0.clone_from(&audio);
+                }
+                for mut text in world
+                    .query_filtered::<&mut Text, With<crate::silk::StyleLabel>>()
+                    .iter_mut(world)
+                {
+                    text.0.clone_from(&style);
                 }
             });
             let texts = placed(&mut app);
