@@ -292,7 +292,7 @@ Protocol 8 retains the 66-byte `SeatToken` layout in the netcode connect token's
 
 Protocol 8 changes no message layout. It numbers `Submit.seq` per seat instead of per link. `Seat` keeps the newest accepted number across disconnects and peers, and a client continues from the first `OwnerState.seq` on each link. Before this, a reconnect reset the seat to zero, so a committed `Gift`, `Barter`, `Buy` or `Craft` resent under its old number ran again. A protocol 7 client restarts at one after a reconnect and its inputs would be ignored without a message, so the handshake refuses it.
 
-- When a link drops, a hold that no tick has started gives its number back so a resend can run. A hold that ran for at least one tick is spent.
+- When a link drops, a hold that no tick has started gives its number back so a resend can run. A hold that ran for at least one tick is spent. A release is spent on arrival, so the holds it canceled cannot run later.
 - `client::resend` repeats the latest submission under its old number, only on the same slot. The desktop does not call it.
 - The number lives in `ZoneServer`, not in the save. Atlas schema 1 and existing saves are unchanged. After a server restart every seat counts from zero again, so a client must read its pack instead of resending. Only `Expedition` actions have an operation ID that survives a restart.
 - Reference decision: no dependency was added. The change extends the existing wrapping `newer` rule. A separate operation ID or a ring of recent IDs was not needed because each seat has one ordered sender.
