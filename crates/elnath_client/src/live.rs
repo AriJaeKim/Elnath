@@ -2058,7 +2058,9 @@ pub(crate) mod tests {
             output_scale: 80.,
         };
         world.entity_mut(rig).insert((
-            crate::expression::Performance::new(rig),
+            // Blinks are timed from this ID. The rig's own ID moves with every new
+            // resource, and some IDs never blink during the surprised preview.
+            crate::expression::Performance::new(Entity::PLACEHOLDER),
             bevy_vrm1::prelude::ExpressionOverrides::default(),
             LookAtProperties {
                 range_map_vertical_up: wide,
@@ -2372,6 +2374,7 @@ pub(crate) mod tests {
             atmosphere::{self, Air, Sky},
             horizon::{self, Horizon},
             impostor::Impostor,
+            scenery::Shade,
             silk::RenderStyleMode,
         };
         use elnath_sim::{TimeOfDay, Weather};
@@ -2385,7 +2388,8 @@ pub(crate) mod tests {
             .init_resource::<Assets<Impostor>>()
             .insert_resource(Horizon::with_workers(0));
         horizon::install(&mut graded);
-        // Stands in for hours of play by showing another sky every frame.
+        // Stands in for hours of play by showing another sky every frame, then
+        // holds the last one.
         let mut shown = 0;
         let pass = move |mut sky: ResMut<Sky>| {
             let times = [
@@ -2402,18 +2406,17 @@ pub(crate) mod tests {
             ];
             sky.0.time = times[shown % 4];
             sky.0.weather = skies[shown / 4 % 4];
-            shown += 1;
+            shown = (shown + 1).min(48);
         };
         graded.add_systems(
             Update,
-            pass.after(atmosphere::read_sky)
-                .before(horizon::match_sky)
-                .before(crate::scenery::lighting),
+            pass.after(atmosphere::read_sky).before(atmosphere::ease),
         );
         frame(&mut graded, 0);
         let mut airs: Vec<Air> = vec![];
-        for step in 0..48 {
-            if step % 16 == 0 {
+        // The light needs 36 of these 50 ms frames to settle.
+        for step in 0..48 + 40 {
+            if step < 48 && step % 16 == 0 {
                 press(&mut graded, KeyCode::F8);
             }
             let key = [KeyCode::KeyW, KeyCode::KeyD, KeyCode::Space][step % 3];
@@ -2426,16 +2429,21 @@ pub(crate) mod tests {
             }
             let world = graded.world();
             let style = *world.resource::<RenderStyleMode>();
-            let air = Air::at(world.resource::<Sky>().0, style);
+            // The hour and the style apply at once, the weather eases.
+            let (sky, shade) = (world.resource::<Sky>().0, *world.resource::<Shade>());
+            assert_eq!(shade.time, sky.time);
+            let settled = shade == Shade::from(sky);
+            assert!(settled || step < 48 + 36, "{step}");
+            let air = Air::at(shade, style);
             let paints = world.resource::<Assets<paint::Paint>>();
             assert!(paints.iter().all(|(_, paint)| paint.air == air));
             let cards = world.resource::<Assets<Impostor>>();
             assert!(cards.len() == 1 && cards.iter().all(|(_, cards)| cards.air == air));
-            if !airs.contains(&air) {
+            if step < 48 && !airs.contains(&air) {
                 airs.push(air);
             }
         }
-        // Four hours, four weathers and three styles were each on screen once.
+        // Every hour, turn of the weather and style gave the far land new light.
         assert_eq!(airs.len(), 48);
         let [a, b] = [&graded, &plain].map(|app| app.world().resource::<RegionJournal>());
         assert!(a.changes.len() > 2);
@@ -2443,6 +2451,94 @@ pub(crate) mod tests {
         assert_eq!(a.atlas.digest().unwrap(), b.atlas.digest().unwrap());
         assert_eq!(a.atlas.save().unwrap(), b.atlas.save().unwrap());
         assert_replay(&graded);
+    }
+
+    #[test]
+    fn a_weather_change_eases_the_light_and_leaves_replay_unchanged() {
+        use crate::scenery::Shade;
+        #[derive(Debug, PartialEq)]
+        struct Light {
+            fog: LinearRgba,
+            ambient: LinearRgba,
+            lux: f32,
+            drawn: [bevy::ecs::change_detection::Tick; 4],
+        }
+        let light = |app: &mut App| {
+            let world = app.world_mut();
+            let mut fog = world.query::<Ref<DistanceFog>>();
+            let mut sun = world.query::<Ref<DirectionalLight>>();
+            let (fog, sun) = (fog.single(world).unwrap(), sun.single(world).unwrap());
+            let ambient = world.get_resource_ref::<GlobalAmbientLight>().unwrap();
+            let rim = world.get_resource_ref::<scenery::RimLight>().unwrap();
+            Light {
+                fog: fog.color.to_linear(),
+                ambient: ambient.color.to_linear(),
+                lux: sun.illuminance,
+                drawn: [
+                    fog.last_changed(),
+                    sun.last_changed(),
+                    ambient.last_changed(),
+                    rim.last_changed(),
+                ],
+            }
+        };
+        let mut eased = client();
+        let mut snapped = client();
+        snapped.insert_resource(crate::smoke::Capture::marker());
+        let step = |apps: [&mut App; 2], i: usize, ms| {
+            let key = [KeyCode::KeyW, KeyCode::KeyD, KeyCode::KeyS, KeyCode::KeyA][i / 4 % 4];
+            for app in apps {
+                press(app, key);
+                frame(app, ms);
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .reset_all();
+            }
+        };
+        // Play on to a change of weather that the clock itself makes, away from
+        // a change of the hour.
+        let mut before = light(&mut eased);
+        let mut clock = sim(&eased).clock();
+        let mut turned = false;
+        for i in 0..4 * 240 {
+            step([&mut eased, &mut snapped], i, 250);
+            let now = sim(&eased).clock();
+            turned = now.weather != clock.weather && now.time == clock.time;
+            if turned {
+                break;
+            }
+            (before, clock) = (light(&mut eased), now);
+        }
+        assert!(turned, "a day of seed {} has no such change", REGION.seed);
+        let goal = light(&mut snapped);
+        let (low, high) = (before.lux.min(goal.lux), before.lux.max(goal.lux));
+        assert!(low < high);
+        let mut last = light(&mut eased);
+        assert!(last.lux > low && last.lux < high);
+        let mut frames = 1;
+        while *eased.world().resource::<Shade>() != Shade::from(sim(&eased).clock()) {
+            step([&mut eased, &mut snapped], frames, 50);
+            let now = light(&mut eased);
+            assert_ne!(now.fog, last.fog);
+            assert_eq!(now.fog, now.ambient);
+            assert!((now.lux - last.lux) * (goal.lux - before.lux) > 0.);
+            assert!((low..=high).contains(&now.lux));
+            last = now;
+            frames += 1;
+        }
+        assert_eq!(frames, 36);
+        // The same numbers a capture shows at once, and then no more writes.
+        assert_eq!((last.fog, last.lux), (goal.fog, goal.lux));
+        for i in 0..10 {
+            step([&mut eased, &mut snapped], i, 50);
+            assert_eq!(light(&mut eased), last);
+        }
+        let [a, b] = [&eased, &snapped].map(|app| app.world().resource::<RegionJournal>());
+        assert!(a.changes.len() > 2);
+        assert_eq!(a.changes, b.changes);
+        assert_eq!(a.atlas.digest().unwrap(), b.atlas.digest().unwrap());
+        assert_eq!(a.atlas.save().unwrap(), b.atlas.save().unwrap());
+        assert_replay(&eased);
     }
 
     pub(crate) fn assert_replay(app: &App) {

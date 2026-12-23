@@ -4,11 +4,11 @@
 //! a crossing the generation and changes no journal, save or replay.
 use crate::{
     RegionJournal, RegionVisual, Valley,
-    atmosphere::{self, Air, Sky},
+    atmosphere::{self, Air},
     garden,
     impostor::{self, Impostor},
     paint::Paint,
-    scenery,
+    scenery::{self, Shade},
     silk::RenderStyleMode,
 };
 use bevy::{
@@ -125,7 +125,7 @@ pub(crate) fn install(app: &mut App) {
     app.init_resource::<Horizon>()
         .add_systems(Startup, prepare)
         .add_systems(Update, (refresh, stage_neighbours).chain())
-        .add_systems(Update, match_sky.after(refresh).after(atmosphere::read_sky));
+        .add_systems(Update, match_sky.after(refresh).after(atmosphere::ease));
 }
 
 fn prepare(
@@ -237,13 +237,13 @@ fn stage_neighbours(horizon: Res<Horizon>, journal: Option<ResMut<RegionJournal>
 /// are touched, so the GPU gets uploads when the hour, weather or style changes
 /// and never a new mesh or pipeline.
 pub(crate) fn match_sky(
-    sky: Option<Res<Sky>>,
+    shade: Option<Res<Shade>>,
     style: Option<Res<RenderStyleMode>>,
     mut paints: ResMut<Assets<Paint>>,
     mut impostors: ResMut<Assets<Impostor>>,
 ) {
-    let Some(sky) = sky else { return };
-    let air = Air::at(sky.0, style.map(|style| *style).unwrap_or_default());
+    let Some(shade) = shade else { return };
+    let air = Air::at(*shade, style.map(|style| *style).unwrap_or_default());
     let stale = paints.iter().filter(|(_, paint)| paint.air != air);
     for id in stale.map(|(id, _)| id).collect::<Vec<_>>() {
         if let Some(mut paint) = paints.get_mut(id) {
@@ -836,7 +836,8 @@ mod tests {
                         weather,
                         ..WorldClock::at(42, 0)
                     };
-                    app.insert_resource(Sky(clock)).insert_resource(style);
+                    app.insert_resource(Shade::from(clock))
+                        .insert_resource(style);
                     app.update();
                     let air = Air::at(clock, style);
                     let world = app.world();

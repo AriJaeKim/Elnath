@@ -178,6 +178,19 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    /// The marker of a running capture, without a renderer behind it.
+    #[cfg(test)]
+    pub(crate) fn marker() -> Self {
+        Self {
+            failed: default(),
+            dir: PathBuf::new(),
+            frames: 0,
+            started: Instant::now(),
+            portrait: false,
+            preview_profile: false,
+        }
+    }
+
     pub(crate) fn check(&self) -> Result<(), &'static str> {
         if self.failed.load(Ordering::Relaxed) {
             Err("GPU pipeline compilation failed")
