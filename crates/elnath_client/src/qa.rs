@@ -64,6 +64,7 @@ struct Report<'a> {
 
 #[derive(Resource)]
 pub struct Suite {
+    pub sweep: Option<crate::holdout::Sweep>,
     avatar_path: PathBuf,
     pub scene: Option<SceneStats>,
     shots: Vec<Shot>,
@@ -72,6 +73,7 @@ pub struct Suite {
 impl Suite {
     pub fn new(avatar_path: PathBuf) -> Self {
         Self {
+            sweep: None,
             avatar_path,
             scene: None,
             shots: Vec::with_capacity(SHOTS),
@@ -79,6 +81,9 @@ impl Suite {
     }
 
     fn light(&self) -> (TimeOfDay, Weather, Vec3) {
+        if self.sweep.is_some() {
+            return LIGHTS[1];
+        }
         // The final readback may arrive before Update on the exit frame.
         LIGHTS[self.shots.len().min(SHOTS - 1) / VIEWS.len()]
     }
@@ -89,12 +94,30 @@ impl Suite {
     }
 
     fn view(&self) -> (&'static str, f32, Vec3) {
+        if let Some(sweep) = &self.sweep {
+            return ("holdout", 0.9, sweep.offset());
+        }
         VIEWS[self.shots.len() % VIEWS.len()]
     }
 
+    pub fn planned_pngs(&self) -> Vec<String> {
+        if self.sweep.is_some() {
+            return crate::holdout::planned_pngs();
+        }
+        LIGHTS
+            .into_iter()
+            .flat_map(|(time, weather, _)| {
+                VIEWS.map(|(view, _, _)| scene_filename(time, weather, view))
+            })
+            .collect()
+    }
+
     pub fn filename(&self) -> String {
+        if let Some(sweep) = &self.sweep {
+            return sweep.filename();
+        }
         let (time, weather) = self.lighting();
-        format!("elnath-qa-{time:?}-{weather:?}-{}.png", self.view().0)
+        scene_filename(time, weather, self.view().0)
     }
 
     pub fn record(&mut self, metrics: Metrics) -> bool {
@@ -124,6 +147,10 @@ impl Suite {
             shots: &self.shots,
         })?)
     }
+}
+
+fn scene_filename(time: TimeOfDay, weather: Weather, view: &str) -> String {
+    format!("elnath-qa-{time:?}-{weather:?}-{view}.png")
 }
 
 // Blink timers are staggered by entity ID. A frozen tick can otherwise hide

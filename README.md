@@ -53,6 +53,7 @@ cargo run --locked -p elnath_worldgen -- --nav 42 -1 0
 cargo run --locked -p elnath_client
 cargo run --locked -p elnath_client -- --smoke target/smoke
 cargo run --locked -p elnath_client -- --qa-suite target/qa
+cargo run --locked -p elnath_client -- --qa-holdout target/holdout
 cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 ```
 
@@ -113,9 +114,15 @@ Use `--qa-suite DIR` from the workspace root with a fresh output directory and a
 
 A successful run writes `qa_report.json` last. It includes the canonical simulation digest, clock and weather, avatar path, scene counts and relative PNG paths with sampled luminance mean and variance. The lighting presets affect rendering only. Use the digest for replay comparisons. GPU pixels can vary. A previous report, missing requested avatar, blank image or failed readback fails the run. Use `--avatar` only with trusted local files and keep the directory private because it includes the path and pictures. The suite excludes `--smoke`, `--save` and `--connect`.
 
+Use `--qa-holdout DIR` in a separate fresh directory for a hidden Vulkan turntable. It isolates the traveler on black at tick 180 under Midday/Clear. The crown check assumes the bundled traveler's dark hair and warm skin. All six views face the front hemisphere and leave the profile and rear crown unchecked. With `--avatar`, use only trusted local files and keep the directory private. The report omits the avatar path, but the PNGs show the model.
+
+Every complete run writes both `tune` (±30°, ±60°) and `holdout` (±45°) in `qa_report.json`. Each section lists PNGs, errors, mirrored comparisons and a verdict. The process exits nonzero if either fails. The report has `"mode": "qa-holdout"`. The original `--qa-suite` report has no `mode` field. Missing or unreadable frames prevent a complete report. All capture modes refuse existing planned files, including PNGs left by an interrupted run.
+
+Use only tune views for adjustments. Both results are visible together, so repeated inspection can bias validation. The first run exposed width ratios of 70% at ±60° and 71% at ±45° before a trailing ribbon led to the switch to median occupied width. Treat subsequent runs as regression checks. The 75% tune floor allows more variation from angle and accessories across two pairs. The 80% holdout floor asks for closer agreement at the intermediate angle. These are heuristic limits.
+
 With a local audio device, run `cargo test --locked -p elnath_client --bin elnath_client mixer_routes_and_mutes_live_sinks -- --ignored` to check the two looping sinks, commission chord and mute at zero volume.
 
-On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture` to compare the hidden run with a CPU replay and check all 12 images. It prints the temporary output path.
+On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture --test-threads=1` to check the 12 scene images and six isolated views against independent CPU replays. Each test prints its temporary output path.
 
 ### Join a local multiplayer village
 

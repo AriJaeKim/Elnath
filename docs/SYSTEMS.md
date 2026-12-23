@@ -363,6 +363,18 @@ The Argus visual pass reuses Bevy screenshot readback, `image` and the workspace
 
 `hidden_suite_matches_solo_replay` checks the bundled avatar, 12 distinct decoded frames and an independent CPU digest. It needs a Vulkan desktop and runs separately from the CPU gates. Pixel checks cannot establish framing, motion quality or shader fidelity.
 
+`smoke::check_output` checks every planned PNG and the applicable report before renderer startup. Exclusive creation protects each file if another writer arrives after that check. The schema 1 `--qa-suite` report omits `mode`. The schema 1 turntable report sets `"mode": "qa-holdout"`.
+
+`--qa-holdout DIR` reuses the frozen solo scene, camera staging and PNG round trip. Only this mode puts player meshes and the sun on a separate Bevy render layer, clears to black and disables grass and bloom. No new dependencies or reference assets enter the build. `holdout::Sweep` retains six decoded RGB frames until the last readback and rejects repeated pixels on the later shot. With `--avatar`, use trusted local files and keep outputs private. The report omits the source path, but the images expose the model.
+
+Each complete run writes both splits and exits nonzero if either fails. Missing frames or a wrong tick prevent a complete report. The split separates metrics but cannot enforce blindness. Both original width failures (70% at ±60° in tune and 71% at ±45° in holdout) were visible before a ribbon in the tune images prompted the metric change. Subsequent comparisons use a previously seen holdout.
+
+- Foreground has at least one encoded RGB channel above 12. Require 2% frame coverage, half the frame height, 5% of frame width and a clear border. Flag a second eight-connected island at 16 pixels or 0.2% of the silhouette, whichever is larger.
+- Paired area, median occupied width and height must each retain at least 75% of the larger value at ±30° and ±60°, and 80% at ±45°. The tune floor allows more variation across the shallow and steep views, including accessory occlusion. The single intermediate pair has a tighter validation margin. Both floors are fixed heuristics. Width uses the upper median of foreground counts across nonempty rows so a trailing ribbon cannot dominate the comparison. Raw bounds still detect clipping. Both splits require a horizontally mirrored Dice score of at least 55% (twice the intersection divided by the sum of the two areas).
+- For the bundled dark hair under Midday/Clear, skip thin tufts until a row in the top tenth spans at least 10% of silhouette height in foreground pixels. Sample the central 60% of each row over the next 5% of height. Require 32 samples. A connected warm patch must reach both 12 pixels and 5% of samples to flag exposure. The encoded RGB cutoffs in `holdout::crown` exclude pale glints and saturated trim. Similar hair and skin colors, hats and unusual proportions need manual review.
+
+All three yaw pairs sample the front hemisphere. Profile and rear crown coverage remain open. The ten `holdout.rs` tests use synthetic pixels on CPU. The opt-in `hidden_holdout_matches_solo_replay` checks the real Vulkan caller, six distinct decoded PNGs and a separate CPU replay. Neither check measures mesh topology or replaces a human playtest.
+
 ## Open issues
 
 | Issue | Evidence | Owner action needed |
