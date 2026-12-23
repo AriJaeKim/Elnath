@@ -44,6 +44,7 @@ impl Plugin for RegionPlugin {
             .add_systems(FixedUpdate, (advance, crate::stream).chain())
             .add_systems(FixedUpdate, crate::sound::dodges.after(advance))
             .add_systems(Update, interpolate.before(follow));
+            crate::tea::register(app);
         }
     }
 }
@@ -1594,6 +1595,325 @@ pub(crate) mod tests {
         assert!(speeds[0] < speeds[1] && speeds[1] < speeds[2], "{speeds:?}");
         assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
         assert_replay(&app);
+    }
+
+    fn traveler(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap()
+    }
+
+    /// The bundled traveler's arms on a rig bound the way an import is.
+    /// Returns the rig, then both upper arms, elbows, wrists and a finger.
+    fn tea_rig(app: &mut App) -> (Entity, [Entity; 7]) {
+        use bevy_vrm1::prelude::*;
+        crate::secondary::register(app);
+        let player = traveler(app);
+        let world = app.world_mut();
+        let mut joint = |x, y| {
+            let rest = Transform::from_xyz(x, y, 0.);
+            world
+                .spawn((rest, RestTransform(rest), RestGlobalTransform(rest.into())))
+                .id()
+        };
+        let [hips, spine, head] = [0.85, 1., 1.41].map(|y| joint(0., y));
+        let legs = (
+            LeftUpperLegBoneEntity(joint(0.08, 0.83)),
+            LeftLowerLegBoneEntity(joint(0.08, 0.47)),
+            LeftFootBoneEntity(joint(0.08, 0.1)),
+            RightUpperLegBoneEntity(joint(-0.08, 0.83)),
+            RightLowerLegBoneEntity(joint(-0.08, 0.47)),
+            RightFootBoneEntity(joint(-0.08, 0.1)),
+        );
+        let arms = [0.165, -0.165, 0.426, -0.426, 0.658, -0.658, -0.712].map(|x| joint(x, 1.26));
+        // A clip pose that is not the bind pose, so a lossy restore shows.
+        for bone in arms {
+            world.get_mut::<Transform>(bone).unwrap().rotation = Quat::from_rotation_x(0.11);
+        }
+        let rig = world
+            .spawn((
+                ChildOf(player),
+                Transform::default(),
+                crate::avatar::PlayerRig,
+                crate::secondary::Response::default(),
+                Initialized,
+                RestWorldTransform::default(),
+                HipsBoneEntity(hips),
+                SpineBoneEntity(spine),
+                HeadBoneEntity(head),
+                legs,
+                (
+                    LeftUpperArmBoneEntity(arms[0]),
+                    RightUpperArmBoneEntity(arms[1]),
+                    LeftLowerArmBoneEntity(arms[2]),
+                    RightLowerArmBoneEntity(arms[3]),
+                    LeftHandBoneEntity(arms[4]),
+                    RightHandBoneEntity(arms[5]),
+                    RightMiddleProximalBoneEntity(arms[6]),
+                ),
+            ))
+            .id();
+        world.entity_mut(rig).insert((
+            crate::expression::Performance::new(rig),
+            ExpressionOverrides::default(),
+        ));
+        (rig, arms)
+    }
+
+    fn sips(app: &mut App) -> usize {
+        app.world_mut()
+            .resource_mut::<Messages<crate::sound::Cue>>()
+            .drain()
+            .filter(|cue| *cue == crate::sound::Cue::TeaSip)
+            .count()
+    }
+
+    fn release_all(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    fn sipping(app: &App) -> bool {
+        app.world().resource::<crate::tea::TeaBreak>().weight() > 0.
+    }
+
+    fn arm_pose(app: &App, arms: [Entity; 7]) -> [Quat; 7] {
+        arms.map(|bone| app.world().get::<Transform>(bone).unwrap().rotation)
+    }
+
+    #[test]
+    fn tea_break_poses_clinks_and_leaves_replay_unchanged() {
+        use KeyCode::*;
+        let mut plain = client();
+        let mut app = client();
+        let (rig, arms) = tea_rig(&mut app);
+        for app in [&mut app, &mut plain] {
+            for _ in 0..4 {
+                frame(app, 250);
+            }
+        }
+        let clip = arm_pose(&app, arms);
+        sips(&mut app);
+        press(&mut app, KeyT);
+        let mut heard = 0;
+        let mut furthest = 0_f32;
+        // Three sips of 5.6 s. Zero and stalled frames are mixed in.
+        for i in 0..340 {
+            let ms = [50, 50, 0, 50, 50, 100][i % 6];
+            for app in [&mut app, &mut plain] {
+                frame(app, ms);
+            }
+            heard += sips(&mut app);
+            for (now, clip) in arm_pose(&app, arms).into_iter().zip(clip) {
+                assert!(now.is_finite() && now.is_normalized());
+                furthest = furthest.max(now.angle_between(clip));
+            }
+        }
+        assert_eq!(heard, 3);
+        assert!(furthest > 1.);
+        assert!((0.55..=0.6).contains(&weights(&app, rig).0["relaxed"]));
+        // The next walk ends it, and both sessions then act alike.
+        for app in [&mut app, &mut plain] {
+            press(app, KeyW);
+            frame(app, 250);
+            release_all(app);
+            hold(app, KeyF, 5);
+        }
+        assert!(!sipping(&app) && sips(&mut app) == 0);
+        assert_eq!(sim(&plain).inventory(0), sim(&app).inventory(0));
+        assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
+        let saves = [&plain, &app].map(|app| {
+            let journal = app.world().resource::<RegionJournal>();
+            (journal.changes.clone(), journal.atlas.save().unwrap())
+        });
+        assert_eq!(saves[0], saves[1]);
+        assert_replay(&app);
+    }
+
+    #[test]
+    fn every_action_ends_the_tea_break_on_its_own_frame() {
+        use KeyCode::*;
+        for key in [
+            KeyW, KeyA, KeyS, KeyD, Space, KeyE, KeyF, KeyC, KeyG, KeyU, KeyJ, KeyN, KeyH, KeyK,
+            KeyT,
+        ] {
+            let mut app = client();
+            let (rig, arms) = tea_rig(&mut app);
+            for _ in 0..8 {
+                frame(&mut app, 250);
+            }
+            let clip = arm_pose(&app, arms);
+            press(&mut app, KeyT);
+            for _ in 0..8 {
+                frame(&mut app, 250);
+            }
+            assert!(sipping(&app));
+            assert!(arm_pose(&app, arms)[1].angle_between(clip[1]) > 1.);
+            release_all(&mut app);
+            sips(&mut app);
+            // No fixed tick runs in this frame, so only the cancel moves a bone.
+            press(&mut app, key);
+            frame(&mut app, 0);
+            assert!(!sipping(&app), "{key:?}");
+            assert_eq!(arm_pose(&app, arms), clip, "{key:?}");
+            assert!(
+                !weights(&app, rig).0.contains_key("relaxed")
+                    || weights(&app, rig).0["relaxed"] == 0.
+            );
+            let world = app.world_mut();
+            assert!(
+                world
+                    .query::<(&Visibility, &Mesh3d)>()
+                    .iter(world)
+                    .filter(|(shown, _)| **shown == Visibility::Hidden)
+                    .count()
+                    >= 7
+            );
+            // The same press still reaches the simulation on the next tick.
+            let before = sim(&app).actor(0).unwrap();
+            frame(&mut app, 34);
+            let after = sim(&app).actor(0).unwrap();
+            match key {
+                Space => assert!(after.0[1] > before.0[1]),
+                KeyW | KeyA | KeyS | KeyD => assert_ne!(after, before, "{key:?}"),
+                KeyJ | KeyN => {
+                    let bout = app.world().resource::<crate::practice::Bout>();
+                    assert!(bout.blow().weight > 0., "{key:?}");
+                }
+                _ => {}
+            }
+            // A held action blocks a new break. T works once it is released.
+            if ![KeyK, KeyT].contains(&key) {
+                press(&mut app, KeyT);
+                frame(&mut app, 17);
+                assert!(!sipping(&app), "{key:?}");
+                release_all(&mut app);
+                press(&mut app, KeyT);
+                for _ in 0..2 {
+                    frame(&mut app, 17);
+                }
+                assert!(sipping(&app), "{key:?}");
+            }
+            assert_eq!(sips(&mut app), 0);
+            assert_replay(&app);
+        }
+    }
+
+    #[test]
+    fn the_open_customizer_blocks_the_tea_break() {
+        use KeyCode::*;
+        let mut app = client();
+        // K and T together, then T alone, both with the editor opening or open.
+        press(&mut app, KeyK);
+        press(&mut app, KeyT);
+        frame(&mut app, 50);
+        for _ in 0..3 {
+            release_all(&mut app);
+            press(&mut app, KeyT);
+            frame(&mut app, 50);
+            frame(&mut app, 50);
+            assert!(app.world().resource::<crate::customizer::Studio>().open);
+            assert!(!sipping(&app));
+        }
+        release_all(&mut app);
+        press(&mut app, KeyK);
+        frame(&mut app, 50);
+        release_all(&mut app);
+        press(&mut app, KeyT);
+        frame(&mut app, 50);
+        frame(&mut app, 50);
+        assert!(!app.world().resource::<crate::customizer::Studio>().open);
+        assert!(sipping(&app));
+    }
+
+    fn tables(app: &mut App) -> Vec<Vec3> {
+        let world = app.world_mut();
+        world
+            .query::<(&Name, &Transform)>()
+            .iter(world)
+            .filter(|(name, _)| name.as_str() == "tea table")
+            .map(|(_, at)| at.translation)
+            .collect()
+    }
+
+    #[test]
+    fn the_tea_table_stands_behind_the_opening_camera() {
+        let mut app = client();
+        let parts = tables(&mut app);
+        assert_eq!(parts.len(), 2);
+        let player = traveler(&mut app);
+        let feet = app.world().get::<Transform>(player).unwrap().translation;
+        let world = app.world_mut();
+        let camera = *world
+            .query_filtered::<&Transform, With<Chase>>()
+            .single(world)
+            .unwrap();
+        // The hidden smoke run frames a custom avatar and the portrait by hand.
+        let custom = feet + Vec3::new(0., 0.86, 2.7);
+        let turn = Quat::from_rotation_y(0.34);
+        let views = [
+            camera,
+            Transform::from_translation(custom + turn * Vec3::new(0., 0.12, 2.34))
+                .looking_at(custom, Vec3::Y),
+            Transform::from_translation(feet + turn * Vec3::new(0.1, 1.4, 0.54))
+                .looking_at(feet + Vec3::Y * 1.4, Vec3::Y),
+        ];
+        for view in views {
+            for corner in 0..8 {
+                let half = |bit: i32| if corner & bit == 0 { -0.38 } else { 0.38 };
+                let at = parts[0] + Vec3::new(half(1), 0.45 + half(2) * 1.2, half(4));
+                assert!(
+                    (at - view.translation).dot(*view.forward()) < 0.,
+                    "{view:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_tea_table_and_the_practice_dummy_stand_two_metres_apart() {
+        let mut app = client();
+        let table = tables(&mut app)[0].xz();
+        let bout = app.world().resource::<crate::practice::Bout>();
+        let gap = Vec3::from_array(bout.centre.metres()).xz().distance(table);
+        assert!((2.2..2.3).contains(&gap), "{gap}");
+    }
+
+    #[test]
+    fn connected_and_scripted_sessions_have_no_tea() {
+        let absent = |app: &mut App| {
+            press(app, KeyCode::KeyT);
+            frame(app, 250);
+            assert!(!app.world().contains_resource::<crate::tea::TeaBreak>());
+            assert!(tables(app).is_empty());
+            assert_eq!(sips(app), 0);
+        };
+        let atlas = || Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        absent(&mut connect(atlas(), "en-US").0);
+        // Both `--qa-suite` and `--qa-holdout` insert the suite.
+        let mut suite = scene();
+        suite
+            .insert_resource(RegionJournal::new(atlas()))
+            .insert_resource(crate::qa::Suite::new("unused.vrm".into()));
+        crate::tea::register(&mut suite);
+        absent_registration(&suite);
+        let dir = std::env::temp_dir().join(format!("elnath-tea-{}", std::process::id()));
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let run = crate::motion_qa::Run::new(&manifest, &dir, None, default());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut motion = scene();
+        motion
+            .insert_resource(RegionJournal::new(atlas()))
+            .insert_resource(run.unwrap());
+        crate::tea::register(&mut motion);
+        absent_registration(&motion);
+    }
+
+    fn absent_registration(app: &App) {
+        assert!(!app.world().contains_resource::<crate::tea::TeaBreak>());
     }
 
     #[test]
