@@ -554,6 +554,22 @@ pub(crate) mod tests {
         panic!("No visitor at the plaza: {}", lines(app));
     }
 
+    /// Stands still until every resident has walked out of gift reach.
+    fn wait_until_alone(app: &mut App) {
+        for _ in 0..120 {
+            if app
+                .world()
+                .resource::<RegionJournal>()
+                .nearest()
+                .is_none_or(|(_, d)| d > REACH_SQ_MM)
+            {
+                return;
+            }
+            frame(app, 250);
+        }
+        panic!("A resident stayed within reach: {}", lines(app));
+    }
+
     /// The desktop scene seated on an in-process server around this atlas.
     fn connect(atlas: Atlas, locale: &str) -> (App, App) {
         use crate::online::{Snapshot, attach};
@@ -2295,6 +2311,7 @@ pub(crate) mod tests {
         hold(&mut app, KeyF, 4);
         hold(&mut app, KeyW, 2);
         hold(&mut app, KeyD, 5);
+        wait_until_alone(&mut app);
         hold(&mut app, KeyG, 1);
         assert!(lines(&mut app).contains("Move within 2 m"));
         assert_eq!(sim(&app).inventory(0).unwrap().items()[1], blade);
