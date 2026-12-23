@@ -44,7 +44,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] **Deterministic Replay & Race Verification (bounded M0 tests)**
   - `two_actor_commit_crash_and_retry` exercises `Game::submit` and `Game::retry` across 125 states. `shortest_counterexample_for_mutating_retry` pins the first failing breadth-first trace.
   - `seeded_journals_match_full_and_checkpoint_replays` compares `Atlas::digest` across four seeds, repeated generation, `elnath_net::replay` and 16 mid-run restores.
-  - `race_model_check.rs` in `elnath_net` explores every order of late and lost messages, with at most one repeat and one crash between commit and reply. Seven two-actor races reach 70,681 states. Three tests pin the shortest failing trace.
+  - `race_model_check.rs` in `elnath_net` explores every delivery order with at most one repeat and one authority crash, or one client-link disconnect for region trades. Seven two-actor races reach 36,925 states. Four tests pin the shortest failing trace.
   - `two_actor_replay.rs` in `elnath_net` runs `Simulation` and `Atlas` on 24 seeds of 600 ticks each. A replay with saves and restores at 366 seeded ticks matches the unsplit run byte for byte.
   - [ ] Give region intents a durable operation ID. A client that resends `Gift` after a reconnect without reading its pack gives a second item. `a_commission_is_filled_once_but_a_blind_retry_gives_twice` pins this.
   - `terminal_and_journal_resume_each_others_commits` and `one_seat_solo_server_solo_preserves_digest` cover the separate journal and Atlas formats. Database crash durability remains open. See [mechanics regressions](FEATURE_CATALOG.md#mechanics-regressions).

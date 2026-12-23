@@ -1,6 +1,8 @@
 //! Breadth-first explorer for two clients talking to one authority. It owns the
 //! network and the crashes. An [`Authority`] runs production code for every
-//! frame, so nothing here predicts a game rule.
+//! frame, so nothing here predicts a game rule. One network rule is copied: the
+//! server's `Seat` is private, so [`Search::live`] mirrors how it drops a
+//! `Submit` whose `seq` is not newer than the last one it accepted.
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     hash::Hash,
@@ -82,7 +84,8 @@ pub struct Report {
     /// Frames run through production code. The rest reused a result.
     pub frames: usize,
     pub depth: usize,
-    /// Distinct action sequences from the start to a finished state.
+    /// Distinct action sequences from the start to a finished state, summed over
+    /// every ending.
     pub interleavings: u128,
     pub endings: BTreeSet<String>,
 }
@@ -95,9 +98,10 @@ enum Action {
     Reply(usize),
     /// The authority restarts. Every request and reply in flight is lost.
     Crash,
-    /// One client's link drops with everything on it.
+    /// One client's link drops with everything on it. The authority keeps running.
     Disconnect(usize),
-    /// The client has no reply and nothing in flight.
+    /// The client has no reply and nothing in flight. On a link this needs a
+    /// disconnect first.
     Retry(usize),
 }
 
@@ -107,6 +111,16 @@ struct Message {
     seq: u8,
     reply: bool,
     settled: bool,
+    /// The link refused every copy as stale and says nothing. The client cannot
+    /// tell, so only a disconnect lets it send again.
+    dropped: bool,
+}
+
+impl Message {
+    /// Nothing in flight, and the client has its reply or will never get one.
+    fn finished(&self) -> bool {
+        self.copies == 0 && !self.reply && (self.settled || self.dropped)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -194,14 +208,16 @@ impl<A: Authority> Search<'_, A> {
             if m.reply {
                 actions.push(Action::Reply(op));
             }
-            if !m.settled && m.copies == 0 && !m.reply {
+            if m.copies == 0 && !m.reply && !m.finished() {
                 actions.push(Action::Retry(op));
             }
         }
         if state.crashes > 0 {
+            // A link with a dropped message can still go down, which frees it.
             let in_flight = |actor: Option<usize>| {
-                (ops.iter().zip(&state.messages))
-                    .any(|(op, m)| actor.is_none_or(|a| a == op.actor) && (m.copies > 0 || m.reply))
+                (ops.iter().zip(&state.messages)).any(|(op, m)| {
+                    actor.is_none_or(|a| a == op.actor) && (m.copies > 0 || m.reply || m.dropped)
+                })
             };
             if durable {
                 if in_flight(None) {
@@ -232,9 +248,13 @@ impl<A: Authority> Search<'_, A> {
         match action {
             Action::Deliver(op) => {
                 let live = self.live(&state, op);
-                state.messages[op].copies -= 1;
+                let m = &mut state.messages[op];
+                m.copies -= 1;
                 if live {
                     self.deliver(&mut state, &[op])?;
+                } else {
+                    // A stale repeat of an accepted message still has its reply.
+                    m.dropped = m.copies == 0 && !m.reply && !m.settled;
                 }
             }
             Action::Together(a, b) => {
@@ -257,6 +277,7 @@ impl<A: Authority> Search<'_, A> {
                         m.copies = 0;
                         m.reply = false;
                         m.seq = 0;
+                        m.dropped = false;
                     }
                 }
                 if let Action::Disconnect(actor) = action {
@@ -358,21 +379,26 @@ pub fn explore<A: Authority>(authority: &A, budget: Budget) -> Result<Report, St
     let mut seen = HashMap::from([(start, 0)]);
     let mut queue = VecDeque::from([0]);
     let (mut ended, mut endings) = (BTreeSet::new(), BTreeSet::new());
+    let mut finished = BTreeSet::new();
     let mut transitions = 0;
     while let Some(at) = queue.pop_front() {
         if budget.cut == Some(depths[at]) {
             continue;
         }
         let actions = search.actions(&states[at]);
-        if actions.is_empty() {
+        // A dropped message may stay dropped, even while a disconnect is possible.
+        if states[at].messages[..ops.len()]
+            .iter()
+            .all(Message::finished)
+        {
+            finished.insert(at);
             let (node, done) = &search.nodes[states[at].node as usize];
-            if !states[at].messages[..ops.len()].iter().all(|m| m.settled) {
-                let trace = search.trace(&parents, at, None);
-                return Err(format!("{trace}: stuck without a reply"));
-            }
             if ended.insert(states[at].node) {
                 endings.insert(authority.ending(node, done));
             }
+        } else if actions.is_empty() {
+            let trace = search.trace(&parents, at, None);
+            return Err(format!("{trace}: stuck without a reply"));
         }
         for action in actions {
             transitions += 1;
@@ -404,14 +430,15 @@ pub fn explore<A: Authority>(authority: &A, budget: Budget) -> Result<Report, St
         nodes: search.nodes.len(),
         frames: search.memo.len(),
         depth: *depths.iter().max().unwrap(),
-        interleavings: count_paths(&edges)?,
+        interleavings: count_paths(&edges, &finished)?,
         endings,
     })
 }
 
-/// Paths from state 0 to a state with no successor, in topological order. Every
-/// action spends a message, a reply or a budget, so a cycle is a model bug.
-fn count_paths(edges: &[Vec<usize>]) -> Result<u128, String> {
+/// Total paths from state 0 to all finished states, in topological order. This is
+/// one sum over every ending, not a count per ending. Every action spends a
+/// message, a reply or a budget, so a cycle is a model bug.
+fn count_paths(edges: &[Vec<usize>], finished: &BTreeSet<usize>) -> Result<u128, String> {
     let mut incoming = vec![0_usize; edges.len()];
     for &to in edges.iter().flatten() {
         incoming[to] += 1;
@@ -421,7 +448,7 @@ fn count_paths(edges: &[Vec<usize>]) -> Result<u128, String> {
     let (mut ready, mut visited, mut total) = (vec![0], 0, 0_u128);
     while let Some(at) = ready.pop() {
         visited += 1;
-        if edges[at].is_empty() {
+        if finished.contains(&at) {
             total = total.checked_add(paths[at]).ok_or("path count overflow")?;
         }
         for &to in &edges[at] {

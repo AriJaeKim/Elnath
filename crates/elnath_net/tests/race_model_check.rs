@@ -1,7 +1,8 @@
 //! Exhaustive two-actor races over production code: the terminal [`Game`], the
 //! [`Atlas`] expedition, village [`Simulation`] trades and the delivery store.
-//! The network reorders, repeats and loses messages. The authority restarts
-//! between a commit and its reply. `explorer` owns that model.
+//! The network reorders and repeats messages. The authority restarts between a
+//! commit and its reply, or for region trades one client's link disconnects.
+//! `explorer` owns that model.
 mod common;
 #[path = "common/explorer.rs"]
 mod explorer;
@@ -358,6 +359,9 @@ struct Road {
     start: Vec<u8>,
     ops: Vec<Op>,
     commands: Vec<Command>,
+    /// Fault: a tick that repeats an operation also advances the world once more.
+    /// The expedition itself does not change.
+    drifts: bool,
 }
 
 /// B's operation in [`Road`].
@@ -402,6 +406,7 @@ impl Road {
             start: atlas.save().unwrap(),
             ops,
             commands,
+            drifts: false,
         }
     }
 
@@ -438,10 +443,15 @@ impl Authority for Road {
         ops: &[usize],
     ) -> Result<Frame<Vec<u8>>, String> {
         let mut atlas = Self::load(bytes);
-        let before = Self::view(&atlas);
         let mut inputs = [RegionIntent::Move([0; 3]); 2];
+        // The same tick with every repeated command left out.
+        let mut control = inputs;
         for &op in ops {
-            inputs[self.ops[op].actor] = region_intent(self.commands[op]);
+            let (slot, intent) = (self.ops[op].actor, region_intent(self.commands[op]));
+            inputs[slot] = intent;
+            if done[op].is_none() {
+                control[slot] = intent;
+            }
         }
         let mut seats: [Option<Outcome>; 2] = [None; 2];
         atlas.step_with_replies(&inputs, |slot, outcome| seats[slot] = Some(outcome))?;
@@ -452,14 +462,21 @@ impl Authority for Road {
             outcomes[op].get_or_insert_with(|| reply.clone());
             replies.push(reply);
         }
-        // World time also passes in a frame of duplicates. Drop that tick, so
-        // that only a change to the expedition counts as a new durable state.
-        let repeated = ops.iter().all(|&op| done[op].is_some());
-        let node = if repeated && Self::view(&atlas) == before {
-            bytes.clone()
-        } else {
-            atlas.save().map_err(|e| e.to_string())?
-        };
+        if self.drifts && inputs != control {
+            atlas.step(&[RegionIntent::Move([0; 3]); 2])?;
+        }
+        let mut node = atlas.save().map_err(|e| e.to_string())?;
+        if inputs != control {
+            let mut idle = Self::load(bytes);
+            idle.step(&control)?;
+            let same = idle.save().map_err(|e| e.to_string())? == node;
+            ensure(same, "a repeated command changed the saved world")?;
+        }
+        // World time also passes in a frame of duplicates. Drop that tick, now
+        // that the save is known to differ from `bytes` by an idle tick only.
+        if ops.iter().all(|&op| done[op].is_some()) {
+            node.clone_from(bytes);
+        }
         Ok(Frame {
             node,
             replies,
@@ -509,6 +526,19 @@ fn an_atlas_restart_keeps_every_expedition_receipt() {
         "held by B, offered false",
     ];
     check("atlas seal", &Road::new(), BUDGET, 4_546, &endings);
+}
+
+#[test]
+fn an_atlas_change_outside_the_expedition_is_reported() {
+    let mut world = Road::new();
+    world.drifts = true;
+    let budget = Budget {
+        duplicates: 0,
+        ..BUDGET
+    };
+    let expected = "[Deliver(A.cancel), Crash, Retry(A.cancel), Deliver(A.cancel)]: \
+                    a repeated command changed the saved world";
+    counterexample(&world, budget, 4, expected);
 }
 
 // --------------------------------------------------------------- Store
@@ -1054,8 +1084,12 @@ impl Authority for Village {
         });
         match self.trade {
             Trade::Market(listing) => {
-                let buyer = Self::sales(&sim, listing)[0].0;
-                format!("sold to {:?}", ACTORS[buyer])
+                let sale = match Self::sales(&sim, listing).first() {
+                    Some(&(buyer, _)) => format!("sold to {:?}", ACTORS[buyer]),
+                    None => "unsold".into(),
+                };
+                let clay = [0, 1].map(|slot| count(pack(&sim, slot), ItemKind::Clay));
+                format!("{sale}, clay {clay:?}")
             }
             Trade::Workshop => packs.join(" | "),
             Trade::Commission => {
@@ -1068,20 +1102,37 @@ impl Authority for Village {
 
 #[test]
 fn a_listing_sells_once_and_every_material_is_accounted_for() {
-    let endings = ["sold to A", "sold to B"];
-    check("market", &Village::market(), BUDGET, 38_259, &endings);
+    // A barter that overtakes its buy makes the link drop the buy, and the other
+    // way round after a reconnect. With one disconnect, only one of two dropped
+    // actions can be sent again.
+    let endings = [
+        "sold to A, clay [0, 1]",
+        "sold to A, clay [1, 0]",
+        "sold to A, clay [1, 1]",
+        "sold to B, clay [0, 1]",
+        "sold to B, clay [1, 0]",
+        "sold to B, clay [1, 1]",
+        "unsold, clay [1, 1]",
+    ];
+    check("market", &Village::market(), BUDGET, 14_867, &endings);
 }
 
 #[test]
 fn a_craft_uses_its_own_materials_once() {
-    // A craft that arrives before its clay is refused and leaves the clay.
+    // A craft that overtakes its barter is refused, and the link drops the barter.
+    // Clay without a pot needs a reconnect to send that barter again, so with one
+    // disconnect both actors cannot end that way.
     let endings = [
         "Pot | Pot",
         "Pot | Reed Clay",
+        "Pot | Reed Reed Reed",
         "Reed Clay | Pot",
-        "Reed Clay | Reed Clay",
+        "Reed Clay | Reed Reed Reed",
+        "Reed Reed Reed | Pot",
+        "Reed Reed Reed | Reed Clay",
+        "Reed Reed Reed | Reed Reed Reed",
     ];
-    check("workshop", &Village::workshop(), BUDGET, 21_113, &endings);
+    check("workshop", &Village::workshop(), BUDGET, 10_749, &endings);
 }
 
 #[test]
