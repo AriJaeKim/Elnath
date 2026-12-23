@@ -150,7 +150,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Add the opt-in `elnath_server --pg-schema <name>` startup check. It migrates and reads the world, then closes it.
   - [x] Test `PgStore` retry after a lost COMMIT reply and reopen after a disconnect, using a protocol fake that evaluates no SQL.
   - [ ] Run the eight [live tests](FEATURE_CATALOG.md#transactional-repair-fixture) against PostgreSQL 18.7. None has run yet.
-  - [ ] Commit zone repairs through `PgStore` on a thread outside the 60 Hz tick, then kill the zone after commit and verify both clients recover the same repair on reconnect.
+  - [x] Add `CommitWorker`, which runs either store on its own thread behind bounded queues, with bounded retries and shutdown. Tests only.
+  - [ ] Submit accepted zone repairs to `CommitWorker` from the 60 Hz tick, then kill the zone after commit and verify both clients recover the same repair on reconnect.
 
 ### M3 — Procedural World, Persistent NPCs & Economy
 - [ ] **Seeded World Generation & Open-World LOD**
