@@ -317,6 +317,7 @@ mod tests {
             .init_resource::<Assets<Silk>>()
             .init_resource::<Studio>()
             .init_resource::<crate::scenery::RimLight>()
+            .init_resource::<silk::RenderStyleMode>()
             .insert_resource(Valley {
                 id: crate::REGION,
                 ground: HeightMap::new(2, 2, 1.),
