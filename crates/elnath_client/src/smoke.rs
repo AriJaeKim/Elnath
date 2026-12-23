@@ -233,6 +233,7 @@ struct AvatarStatus<'w, 's> {
     materials: Res<'w, Assets<Silk>>,
     players: Query<'w, 's, &'static AnimationPlayer>,
     clips: Query<'w, 's, (), With<bevy_vrm1::prelude::Vrma>>,
+    horizon: Res<'w, crate::horizon::Horizon>,
 }
 
 fn capture(
@@ -268,9 +269,11 @@ fn capture(
         materials,
         players,
         clips,
+        horizon,
     } = avatars;
-    // Let the first commuters reach the plaza before framing the HUD.
-    if !waiting.is_empty() {
+    // Let the first commuters reach the plaza before framing the HUD, and the
+    // horizon arrive so that captures do not depend on worker timing.
+    if !waiting.is_empty() || !horizon.settled() {
         return;
     }
     if let Some(s) = &snapshot {
