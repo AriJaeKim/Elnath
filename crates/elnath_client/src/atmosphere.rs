@@ -1,20 +1,25 @@
 //! Local effects follow the same presentation clock as the sun, including frozen QA shots.
 use crate::{
-    Chase, Player, RegionVisual, Valley, scenery,
+    Chase, Player, RegionVisual, Valley,
+    scenery::{self, Shade},
     silk::RenderStyleMode,
+    sound::MAX_FADE_STEP,
     sway::{Hold, Sway},
 };
 use bevy::{light::NotShadowCaster, prelude::*, render::render_resource::ShaderType};
 use elnath_core::BuildingKind;
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+use std::{
+    f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU},
+    time::Duration,
+};
 
 #[derive(Resource)]
 pub(crate) struct Sky(pub WorldClock);
 
 pub fn register(app: &mut App) {
     app.add_systems(Update, illuminate.after(read_sky))
-        .add_systems(Update, read_sky.before(crate::scenery::lighting))
+        .add_systems(Update, (read_sky, ease).chain().before(scenery::lighting))
         .add_systems(
             Update,
             animate
@@ -66,9 +71,10 @@ impl Air {
         veil: Vec4::new(FAR_HAZE_M, FULL_HAZE, 0., 0.),
     };
 
-    pub(crate) fn at(clock: WorldClock, style: RenderStyleMode) -> Self {
-        let cloud = scenery::cloud(clock.weather);
-        let (_, _, lux) = scenery::palette(clock);
+    pub(crate) fn at(shade: impl Into<Shade>, style: RenderStyleMode) -> Self {
+        let shade = shade.into();
+        let cloud = shade.cloud;
+        let (_, _, lux) = scenery::palette(shade);
         // The fog tint already darkens the scene. The root keeps far ridges
         // readable at night instead of darkening them twice.
         let light = Vec3::ONE.lerp(OVERCAST_LIGHT, cloud) * (lux / NOON_LUX).sqrt();
@@ -248,6 +254,97 @@ pub(crate) fn read_sky(
         (clock.time, clock.weather) = suite.lighting();
     }
     commands.insert_resource(Sky(clock));
+}
+
+/// How long the light takes to reach a new weather. The weather loops in
+/// sound.rs need at most 1.79 s, so both finish together.
+const WEATHER_EASE: Duration = Duration::from_millis(1800);
+
+/// A weather change on its way across the sky.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Front {
+    /// The cloud share and rim gains when the change began, and now.
+    from: Vec3,
+    now: Vec3,
+    to: Weather,
+    passed: Duration,
+}
+
+impl Front {
+    fn goal(clock: WorldClock) -> Vec3 {
+        let Shade { cloud, rim, .. } = clock.into();
+        rim.extend(cloud)
+    }
+
+    fn settled(clock: WorldClock) -> Self {
+        let goal = Self::goal(clock);
+        Self {
+            from: goal,
+            now: goal,
+            to: clock.weather,
+            passed: WEATHER_EASE,
+        }
+    }
+
+    /// A weather that turns again before the ease ends starts from what is on
+    /// screen. A stalled frame counts as 50 ms, like the sound crossfade.
+    fn advance(&mut self, clock: WorldClock, elapsed: Duration) {
+        if self.to != clock.weather {
+            self.from = self.now;
+            self.to = clock.weather;
+            self.passed = Duration::ZERO;
+        }
+        self.passed = (self.passed + elapsed.min(MAX_FADE_STEP)).min(WEATHER_EASE);
+        if self.passed == WEATHER_EASE {
+            // Exactly the settled values, so nothing drifts or keeps uploading.
+            *self = Self::settled(clock);
+        } else {
+            let t = self.passed.div_duration_f32(WEATHER_EASE);
+            self.now = self.from.lerp(Self::goal(clock), t * t * (3. - 2. * t));
+        }
+    }
+
+    fn shade(&self, time: TimeOfDay) -> Shade {
+        Shade {
+            time,
+            cloud: self.now.z,
+            rim: self.now.truncate(),
+        }
+    }
+}
+
+type Captures<'w> = (
+    Option<Res<'w, crate::qa::Suite>>,
+    Option<Res<'w, crate::motion_qa::Run>>,
+    Option<Res<'w, crate::smoke::Capture>>,
+);
+
+/// Turns the clock into the light on screen. Only the weather eases. The hour
+/// applies at once, and every hidden capture shows its weather at once.
+/// `Shade` changes only while something on screen does.
+pub(crate) fn ease(
+    mut commands: Commands,
+    sky: Res<Sky>,
+    time: Res<Time>,
+    captures: Captures,
+    shade: Option<ResMut<Shade>>,
+    mut front: Local<Option<Front>>,
+) {
+    let clock = sky.0;
+    let live = matches!(captures, (None, None, None));
+    let now = match *front {
+        Some(mut front) if live => {
+            front.advance(clock, time.delta());
+            front
+        }
+        _ => Front::settled(clock),
+    };
+    *front = Some(now);
+    let next = now.shade(clock.time);
+    match shade {
+        Some(mut shade) => _ = shade.set_if_neq(next),
+        None => commands.insert_resource(next),
+    }
 }
 
 const DROPS: usize = 560;
@@ -838,6 +935,157 @@ mod tests {
         }
         let [calm, breeze] = [WindPreset::Calm, WindPreset::Breeze];
         assert_eq!(seen, [calm, breeze, WindPreset::Gale, WindPreset::Weather]);
+    }
+
+    const FRAME: Duration = Duration::from_nanos(16_666_667);
+
+    /// Every number the weather gives the renderer. The first 13 are shares
+    /// of full strength, the rest are the HDR rim, the saturation and the haze.
+    fn channels(shade: Shade, style: RenderStyleMode) -> Vec<f32> {
+        let (haze, sun, lux) = scenery::palette(shade);
+        let rim = scenery::RimLight::at(shade);
+        let air = Air::at(shade, style);
+        let share = [haze, sun, air.light.truncate()].map(|v| v.to_array());
+        let mut all = share.concat();
+        all.extend([lux / NOON_LUX, shade.cloud, air.veil.y]);
+        all.push(air.veil.x / FAR_HAZE_M);
+        all.extend(rim.fill.to_array());
+        all.extend(rim.key.to_array());
+        all.extend([air.light.w, air.veil.z]);
+        all
+    }
+
+    #[test]
+    fn weather_light_moves_one_way_between_every_pair_and_lands_exactly() {
+        let ticks = |step: Duration| WEATHER_EASE.as_nanos().div_ceil(step.as_nanos());
+        for (time, style) in TIMES.into_iter().flat_map(|t| STYLES.map(|s| (t, s))) {
+            for (from, to) in SKIES.into_iter().flat_map(|a| SKIES.map(|b| (a, b))) {
+                let [start, goal] = [from, to].map(|weather| Shade::from(phase(time, weather)));
+                let ends = [start, goal].map(|shade| channels(shade, style));
+                for elapsed in [
+                    Duration::ZERO,
+                    FRAME,
+                    Duration::from_secs(10),
+                    Duration::MAX,
+                ] {
+                    let label = format!("{time:?} {style:?} {from:?} to {to:?}, {elapsed:?}");
+                    let mut front = Front::settled(phase(time, from));
+                    let mut old = ends[0].clone();
+                    let mut arrived = (from == to).then_some(0);
+                    for tick in 1..=120 {
+                        front.advance(phase(time, to), elapsed);
+                        let new = channels(front.shade(time), style);
+                        assert!(new.iter().all(|v| v.is_finite()), "{label}");
+                        assert!(new[..13].iter().all(|v| (0. ..=1.).contains(v)), "{label}");
+                        for (i, (&new, &old)) in new.iter().zip(&old).enumerate() {
+                            let (a, b) = (ends[0][i], ends[1][i]);
+                            // Rounding can cost a few units in the last place.
+                            assert!((new - old) * (b - a).signum() >= -1e-6, "{label} {i}");
+                            assert!(new >= a.min(b) - 1e-6 && new <= a.max(b) + 1e-6);
+                            // Smoothstep peaks at 1.5 times the mean speed. The root in
+                            // the far light bends that by less than a third.
+                            let most = 2. * 50. / 1800. * (b - a).abs() + 1e-6;
+                            assert!((new - old).abs() <= most, "{label} {i}");
+                        }
+                        old = new;
+                        if front.shade(time) == goal {
+                            arrived.get_or_insert(tick);
+                        }
+                    }
+                    if elapsed.is_zero() {
+                        assert_eq!(front.shade(time), start, "{label}");
+                        continue;
+                    }
+                    // The exact settled values, and the state itself stops too.
+                    assert_eq!(front, Front::settled(phase(time, to)), "{label}");
+                    assert_eq!(old, ends[1], "{label}");
+                    if from != to {
+                        let step = elapsed.min(MAX_FADE_STEP);
+                        assert_eq!(arrived, Some(ticks(step)), "{label}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn weather_that_turns_again_continues_from_the_light_on_screen() {
+        let mut front = Front::settled(phase(TimeOfDay::Dusk, Weather::Clear));
+        let mut turning = 0;
+        for i in 0..400 {
+            let old = front.now;
+            front.advance(phase(TimeOfDay::Dusk, SKIES[i / 20 % 4]), FRAME);
+            assert!(front.now.distance(old) < 0.02, "{i}");
+            turning += usize::from(front.now != old);
+        }
+        assert!(turning > 300);
+        for _ in 0..120 {
+            front.advance(phase(TimeOfDay::Dusk, Weather::Rain), FRAME);
+        }
+        assert_eq!(front, Front::settled(phase(TimeOfDay::Dusk, Weather::Rain)));
+    }
+
+    fn easing_app() -> App {
+        let mut app = App::new();
+        let mut time = Time::<()>::default();
+        time.advance_by(FRAME);
+        app.insert_resource(time)
+            .insert_resource(Sky(phase(TimeOfDay::Dawn, Weather::Clear)))
+            .add_systems(Update, ease);
+        app
+    }
+
+    #[test]
+    fn settled_light_goes_quiet_and_the_hour_applies_at_once() {
+        let mut app = easing_app();
+        let mut show = |time, weather| {
+            app.insert_resource(Sky(phase(time, weather)));
+            app.update();
+            let shade = app.world().get_resource_ref::<Shade>().unwrap();
+            (*shade, shade.last_changed())
+        };
+        // The first frame shows its weather without a fade from another one.
+        let (first, tick) = show(TimeOfDay::Morning, Weather::Rain);
+        assert_eq!(first, phase(TimeOfDay::Morning, Weather::Rain).into());
+        for _ in 0..5 {
+            assert_eq!(show(TimeOfDay::Morning, Weather::Rain), (first, tick));
+        }
+        let (turning, _) = show(TimeOfDay::Morning, Weather::Storm);
+        assert!(turning.cloud > first.cloud && turning.cloud < first.cloud + 0.01);
+        // A new hour in the middle of the change keeps the weather easing.
+        let (dusk, _) = show(TimeOfDay::Dusk, Weather::Storm);
+        assert_eq!(dusk.time, TimeOfDay::Dusk);
+        assert!(dusk.cloud > turning.cloud && dusk.cloud < first.cloud + 0.01);
+        for _ in 0..110 {
+            show(TimeOfDay::Dusk, Weather::Storm);
+        }
+        let (last, tick) = show(TimeOfDay::Dusk, Weather::Storm);
+        assert_eq!(last, phase(TimeOfDay::Dusk, Weather::Storm).into());
+        for _ in 0..5 {
+            assert_eq!(show(TimeOfDay::Dusk, Weather::Storm), (last, tick));
+        }
+    }
+
+    #[test]
+    fn every_capture_mode_shows_its_weather_at_once() {
+        let mut suite = easing_app();
+        suite.insert_resource(crate::qa::Suite::new("unused.vrm".into()));
+        let dir = std::env::temp_dir().join(format!("elnath-ease-{}", std::process::id()));
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let run = crate::motion_qa::Run::new(&manifest, &dir, None, default());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut motion = easing_app();
+        motion.insert_resource(run.unwrap());
+        let mut smoke = easing_app();
+        smoke.insert_resource(crate::smoke::Capture::marker());
+        for app in [&mut suite, &mut motion, &mut smoke] {
+            for (time, weather) in TIMES.into_iter().flat_map(|t| SKIES.map(|w| (t, w))) {
+                app.insert_resource(Sky(phase(time, weather)));
+                app.update();
+                let shade = *app.world().resource::<Shade>();
+                assert_eq!(shade, phase(time, weather).into());
+            }
+        }
     }
 
     #[test]

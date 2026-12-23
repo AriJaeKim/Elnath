@@ -348,8 +348,35 @@ fn cascades() -> CascadeShadowConfig {
     .build()
 }
 
-/// Share of the sky that is overcast.
-pub(crate) fn cloud(weather: Weather) -> f32 {
+/// The hour and the weather as every light on screen shows them. The weather
+/// part eases, see [`crate::atmosphere::ease`]. Presentation only.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shade {
+    pub time: TimeOfDay,
+    /// Share of the sky that is overcast.
+    pub cloud: f32,
+    /// Rim gains of the shadow side and the sun side.
+    pub rim: Vec2,
+}
+
+impl From<WorldClock> for Shade {
+    fn from(clock: WorldClock) -> Self {
+        // Wet air lifts the sun side more than the shadow side.
+        let rim = match clock.weather {
+            Weather::Clear => Vec2::new(1., 1.),
+            Weather::Breeze => Vec2::new(1., 1.04),
+            Weather::Rain => Vec2::new(1.05, 1.22),
+            Weather::Storm => Vec2::new(0.92, 1.3),
+        };
+        Self {
+            time: clock.time,
+            cloud: cloud(clock.weather),
+            rim,
+        }
+    }
+}
+
+fn cloud(weather: Weather) -> f32 {
     match weather {
         Weather::Clear => 0.,
         Weather::Breeze => 0.12,
@@ -360,8 +387,9 @@ pub(crate) fn cloud(weather: Weather) -> f32 {
 
 // Linear RGB. The custom world shader also reads the camera fog colour,
 // so the painted sky and terrain share the VRMs' changing light.
-pub(crate) fn palette(clock: WorldClock) -> (Vec3, Vec3, f32) {
-    let (haze, sun, lux) = match clock.time {
+pub(crate) fn palette(shade: impl Into<Shade>) -> (Vec3, Vec3, f32) {
+    let Shade { time, cloud, .. } = shade.into();
+    let (haze, sun, lux) = match time {
         TimeOfDay::Dawn => (
             Vec3::new(0.78, 0.58, 0.74),
             Vec3::new(1., 0.73, 0.58),
@@ -380,7 +408,6 @@ pub(crate) fn palette(clock: WorldClock) -> (Vec3, Vec3, f32) {
             3200.,
         ),
     };
-    let cloud = cloud(clock.weather);
     let overcast = Vec3::new(0.28, 0.35, 0.49) * haze.max_element();
     (
         haze.lerp(overcast, cloud),
@@ -397,43 +424,33 @@ pub struct RimLight {
 }
 
 impl RimLight {
-    fn at(clock: WorldClock) -> Self {
-        let (fill, key) = match clock.time {
+    pub(crate) fn at(shade: impl Into<Shade>) -> Self {
+        let Shade { time, rim, .. } = shade.into();
+        let (fill, key) = match time {
             TimeOfDay::Dawn => ([0.62, 0.2, 0.36], [2.05, 1.02, 0.34]),
             TimeOfDay::Morning => ([0.2, 0.38, 0.92], [1.72, 1.26, 0.7]),
             TimeOfDay::Midday => ([0.07, 0.32, 0.86], [0.36, 1.52, 2.02]),
             TimeOfDay::Dusk => ([0.2, 0.07, 0.92], [2.02, 0.2, 1.02]),
             TimeOfDay::Night => ([0.08, 0.08, 0.42], [0.46, 0.72, 1.56]),
         };
-        // Wet air lifts the sun side more than the shadow side.
-        let (fill_gain, key_gain) = match clock.weather {
-            Weather::Clear => (1., 1.),
-            Weather::Breeze => (1., 1.04),
-            Weather::Rain => (1.05, 1.22),
-            Weather::Storm => (0.92, 1.3),
-        };
         Self {
-            fill: Vec3::from(fill) * fill_gain,
-            key: Vec3::from(key) * key_gain,
+            fill: Vec3::from(fill) * rim.x,
+            key: Vec3::from(key) * rim.y,
         }
     }
 }
 
 pub fn lighting(
-    sky: Res<crate::atmosphere::Sky>,
+    shade: Res<Shade>,
     (mut light, mut fog): (Single<&mut DirectionalLight>, Single<&mut DistanceFog>),
     mut ambient: ResMut<GlobalAmbientLight>,
-    mut previous: Local<Option<(TimeOfDay, Weather)>>,
     mut rim: ResMut<RimLight>,
 ) {
-    let clock = sky.0;
-    let phase = (clock.time, clock.weather);
-    if *previous == Some(phase) && !light.is_added() {
+    if !shade.is_changed() && !light.is_added() {
         return;
     }
-    *previous = Some(phase);
-    rim.set_if_neq(RimLight::at(clock));
-    let (haze, sun, lux) = palette(clock);
+    rim.set_if_neq(RimLight::at(*shade));
+    let (haze, sun, lux) = palette(*shade);
     fog.color = Color::linear_rgb(haze.x, haze.y, haze.z);
     light.color = Color::linear_rgb(sun.x, sun.y, sun.z);
     light.illuminance = lux;
