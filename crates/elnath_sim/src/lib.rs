@@ -15,6 +15,7 @@ mod journal;
 mod market;
 mod obstacle;
 mod routine;
+mod session;
 mod simulation;
 mod social;
 mod terrain;
@@ -39,6 +40,7 @@ pub use market::{ListingId, MARKET_CAPACITY};
 pub use routine::{
     Bond, Episode, Event, FRIEND_SECONDS, MAX_BONDS, MAX_EPISODES, Relationship, Routine,
 };
+pub use session::SessionJournal;
 pub use simulation::{CHECKPOINT_SCHEMA, RegionIntent, Resident, Simulation, Whereabouts};
 pub use social::{
     Boundaries, CONFIDE_TRUST, GOSSIP_DAYS, HeardFrom, MAX_HEARSAY, MAX_HOPS, MAX_REPUTATION,
