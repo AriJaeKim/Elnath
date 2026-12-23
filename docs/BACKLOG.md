@@ -55,7 +55,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 | Area | Gate Requirement |
 |---|---|
 | **Build & Replay** | Pinned CPU-only Rust dependency set, CI target, one-seed completion, snapshot/restore, and repeated canonical digest test. |
-| **Persistence** | Enforce uniqueness on `(actor, operation_id)` and consumed crate; commit credit, NPC memory, and bridge state atomically; verify crash-after-commit retry returns the same receipt. |
+| **Persistence** | Local fixture passes the [receipt, crate race and crash-retry checks](FEATURE_CATALOG.md#transactional-repair-fixture). Keep the expedition journal and Atlas files for play until the PostgreSQL adapter passes the same checks and a live restart. |
 | **Networking** | Two-client reconnect test on `Lightyear 0.31.0` + `bevy_replicon 0.45.11`, clear authority boundary (no client-predicted repair/rewards), tick time & bandwidth instrumentation. |
 | **Content & NPCs** | CPU experiment implemented. Core `content::tests` checks typed v1 JSON, references, reachability and version rejection. Sim `tests/npc_replay.rs` checks recorded goals, digest parity and counted authored fallback. Asset-pipeline JSON export, runtime content loading and external model decisions remain open. |
 | **Client & XR** | Desktop vertical slice verified. Isolate the XR experiment behind serialized intents and poses (`bevy_mod_openxr` currently targets Bevy 0.19 / wgpu 29). |
@@ -131,7 +131,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Replicate the flooded-road board and owner packs. A loopback UDP test races two claims, credits the seal maker and deliverer, drops the carrier before and after repair, then checks a late observer and a saved restart against atlas replay. The connected HUD reads the board.
   - Open work includes desktop expedition controls and bridge geometry, a login service with a private netcode key, token revocation, sustained WAN loss and load measurements, and human motion review at high refresh rates.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
-  - Single-transaction commits for crate, bridge, receipt, and NPC memories; study `Formance Ledger` posting/reversal patterns for economy invariants.
+  - [x] Exercise `TransactionalStore` with a file per world. Commit the crate, bridge, receipt, contributor credits, Potter memories and balanced postings together. Retry after writer exit, reject conflicting operations and reverse credits once.
+  - [x] Define the [PostgreSQL 18.7 schema](../crates/elnath_net/sql/0001_transactional_persistence.sql). Statically check receipt and crate uniqueness, complete repair records, append-only history, balance reconciliation and reversal locking.
+  - [ ] Implement the live PostgreSQL driver and zone adapter. Run the migration, race and reversal tests against PostgreSQL, then kill the zone after commit and verify both clients recover the same repair on reconnect.
 
 ### M3 — Procedural World, Persistent NPCs & Economy
 - [ ] **Seeded World Generation & Open-World LOD**

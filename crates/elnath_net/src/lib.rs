@@ -9,7 +9,7 @@ mod server;
 mod token;
 pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};
-pub use persistence::{enable_saves, load_atlas};
+pub use persistence::{enable_saves, load_atlas, tx_store};
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
 pub use server::{Frames, ZoneServer, replay, server};

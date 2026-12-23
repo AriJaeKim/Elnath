@@ -1,4 +1,6 @@
 //! Shared file boundary for the solo journal and the authoritative server.
+pub mod tx_store;
+
 use bevy_app::{App, AppExit, Last};
 use bevy_ecs::prelude::*;
 use elnath_core::TICKS_PER_SECOND;
@@ -8,6 +10,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const CHECKPOINT_TICKS: u64 = 5 * TICKS_PER_SECOND as u64;
@@ -28,22 +31,64 @@ pub fn load_atlas(
     Ok(Atlas::new(seed, actors, generate)?)
 }
 
-fn write(path: &Path, atlas: &Atlas) -> io::Result<()> {
-    let bytes = atlas.save()?;
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let mut file = fs::File::create_new(&tmp)?;
-    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    let result = written.and_then(|()| fs::rename(&tmp, path));
-    // Only clean up after our own create_new succeeded. A collision
-    // belongs to another attempt and must survive untouched.
-    if result.is_err()
-        && let Err(error) = fs::remove_file(&tmp)
-    {
-        eprintln!("Could not remove failed checkpoint {tmp:?}: {error}");
+#[derive(Debug)]
+enum ReplaceError {
+    BeforeCommit(io::Error),
+    CommittedButNotSynced(io::Error),
+}
+
+impl From<io::Error> for ReplaceError {
+    fn from(error: io::Error) -> Self {
+        Self::BeforeCommit(error)
     }
-    result
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> Result<(), ReplaceError> {
+    #[cfg(unix)]
+    let directory = {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        fs::File::open(parent.unwrap_or(Path::new(".")))?
+    };
+    replace_with(
+        path,
+        |file| file.write_all(bytes),
+        || {
+            #[cfg(unix)]
+            directory.sync_all()?;
+            Ok(())
+        },
+    )
+}
+
+/// The rename is the commit point. Never unlink the destination first, even
+/// on Windows. A sharing violation must leave the previous save in place.
+fn replace_with(
+    path: &Path,
+    write_bytes: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    sync_directory: impl FnOnce() -> io::Result<()>,
+) -> Result<(), ReplaceError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (tmp, mut file) = loop {
+        let mut tmp = path.as_os_str().to_owned();
+        let suffix = NEXT.fetch_add(1, Ordering::Relaxed);
+        tmp.push(format!(".{}.{suffix}.tmp", std::process::id()));
+        match fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let written = write_bytes(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written.and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(tmp);
+        return Err(error.into());
+    }
+    sync_directory().map_err(ReplaceError::CommittedButNotSynced)
+}
+
+fn write(path: &Path, atlas: &Atlas) -> Result<(), ReplaceError> {
+    replace(path, &atlas.save().map_err(io::Error::from)?)
 }
 
 #[derive(Resource)]
@@ -60,7 +105,9 @@ pub(crate) fn checkpoint_turn(world: &mut World, atlas: &Atlas) -> io::Result<()
     let Some(mut saves) = world.get_resource_mut::<Saves>() else {
         return Ok(());
     };
-    let result = write(&saves.path, atlas);
+    let result = write(&saves.path, atlas).map_err(|error| match error {
+        ReplaceError::BeforeCommit(e) | ReplaceError::CommittedButNotSynced(e) => e,
+    });
     saves.turn_lost |= result.is_err();
     result
 }
@@ -86,7 +133,17 @@ pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
                 return;
             }
             if let Err(error) = write(&saves.path, atlas) {
-                eprintln!("Could not save {}: {error}", saves.path.display());
+                match error {
+                    ReplaceError::BeforeCommit(e) => {
+                        eprintln!("Could not save {}: {e}", saves.path.display())
+                    }
+                    ReplaceError::CommittedButNotSynced(e) => {
+                        eprintln!(
+                            "Replaced {} but directory sync failed: {e}",
+                            saves.path.display()
+                        )
+                    }
+                }
                 exits.write(AppExit::error());
             }
             last = Some(atlas.tick());
@@ -99,26 +156,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failed_replace_cleans_only_the_temp_file_it_created() {
-        let path = std::env::temp_dir().join(format!("elnath-replace-{}", std::process::id()));
-        let atlas = load_atlas(None, 8, 1).unwrap();
-        // A directory at the destination makes the final rename fail.
-        fs::create_dir(&path).unwrap();
-        assert!(write(&path, &atlas).is_err());
-        fs::remove_dir(&path).unwrap();
-        write(&path, &atlas).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), atlas.save().unwrap());
-        fs::remove_file(&path).unwrap();
-
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut existing = fs::File::create_new(&tmp).unwrap();
-        existing.write_all(b"occupied").unwrap();
-        drop(existing);
-        assert_eq!(
-            write(&path, &atlas).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
+    fn partial_write_rolls_back_but_failed_directory_sync_has_committed() {
+        let dir = std::env::temp_dir().join(format!("elnath-sync-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("save");
+        replace(&path, b"old").unwrap();
+        let failed = replace_with(
+            &path,
+            |file| {
+                file.write_all(b"partial")?;
+                Err(io::Error::other("write failed"))
+            },
+            || panic!("must not sync after failed write"),
         );
-        assert_eq!(fs::read(&tmp).unwrap(), b"occupied");
-        fs::remove_file(tmp).unwrap();
+        assert!(matches!(failed, Err(ReplaceError::BeforeCommit(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        let committed = replace_with(
+            &path,
+            |file| file.write_all(b"new"),
+            || Err(io::Error::other("directory sync failed")),
+        );
+        assert!(matches!(
+            committed,
+            Err(ReplaceError::CommittedButNotSynced(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_replace_cleans_its_temporary_file_and_allows_retry() {
+        let dir = std::env::temp_dir().join(format!("elnath-replace-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("save");
+        fs::create_dir(&path).unwrap();
+        assert!(replace(&path, b"cannot replace directory").is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir(&path).unwrap();
+        replace(&path, b"first").unwrap();
+        replace(&path, b"next").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"next");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }
