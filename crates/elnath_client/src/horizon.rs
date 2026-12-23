@@ -1,8 +1,9 @@
 //! The two rings of regions around the active one, drawn but never simulated.
-//! Everything here is a function of the active region's ID, so the journal,
-//! saves and replay cannot see it.
+//! Everything here is a function of the active region's ID. In solo play the
+//! finished neighbours also fill the prefetch cache of the world, which spares
+//! a crossing the generation and changes no journal, save or replay.
 use crate::{
-    RegionVisual, Valley, garden,
+    RegionJournal, RegionVisual, Valley, garden,
     impostor::{self, Impostor},
     paint::Paint,
     scenery,
@@ -52,25 +53,43 @@ pub(crate) struct Horizon {
     prefetch: Mutex<Prefetcher>,
     tiles: BTreeMap<RegionId, VerifiedBundle>,
     settled: bool,
+    /// Calls of [`Horizon::tile`] that found nothing.
+    #[cfg(test)]
+    pub(crate) misses: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for Horizon {
     fn default() -> Self {
-        let generator = RegionGenerator::default();
-        let generate = move |id| generator.generate(id).map_err(|error| error.to_string());
-        Self {
-            prefetch: Mutex::new(Prefetcher::new(
-                CLIENT_PREFETCH_WORKERS,
-                MAX_IN_FLIGHT,
-                generate,
-            )),
-            tiles: BTreeMap::new(),
-            settled: false,
-        }
+        Self::with_workers(CLIENT_PREFETCH_WORKERS)
     }
 }
 
 impl Horizon {
+    /// With 0 workers nothing is ever generated ahead or drawn.
+    pub(crate) fn with_workers(workers: usize) -> Self {
+        let generator = RegionGenerator::default();
+        let generate = move |id| generator.generate(id).map_err(|error| error.to_string());
+        Self {
+            prefetch: Mutex::new(Prefetcher::new(workers, MAX_IN_FLIGHT, generate)),
+            tiles: BTreeMap::new(),
+            settled: false,
+            #[cfg(test)]
+            misses: default(),
+        }
+    }
+
+    /// A finished region, shared and not copied. `None` leaves the caller to
+    /// generate it.
+    pub(crate) fn tile(&self, id: RegionId) -> Option<VerifiedBundle> {
+        let tile = self.tiles.get(&id).cloned();
+        #[cfg(test)]
+        if tile.is_none() {
+            let order = std::sync::atomic::Ordering::Relaxed;
+            self.misses.fetch_add(1, order);
+        }
+        tile
+    }
+
     /// Nothing is left to wait for: every neighbour is drawn or cannot be made.
     pub(crate) fn settled(&self) -> bool {
         self.settled
@@ -102,7 +121,7 @@ impl Plugin for HorizonPlugin {
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<Horizon>()
         .add_systems(Startup, prepare)
-        .add_systems(Update, refresh);
+        .add_systems(Update, (refresh, stage_neighbours).chain());
 }
 
 fn prepare(
@@ -164,6 +183,7 @@ fn refresh(
         prefetch,
         tiles,
         settled,
+        ..
     } = &mut *horizon;
     let prefetch = prefetch.get_mut().unwrap_or_else(PoisonError::into_inner);
     let neighbours = neighbours(centre);
@@ -189,6 +209,23 @@ fn refresh(
         }
     }
     *settled = prefetch.in_flight() == 0;
+}
+
+/// Hands finished neighbours to the solo world before the player reaches a
+/// border. Runs after [`refresh`], so a region is staged in the frame it
+/// arrives. Connected play has no journal, and its server owns the world.
+fn stage_neighbours(horizon: Res<Horizon>, journal: Option<ResMut<RegionJournal>>) {
+    let Some(mut journal) = journal else {
+        return;
+    };
+    let ready: Vec<_> = journal
+        .missing_neighbours()
+        .iter()
+        .filter_map(|id| horizon.tiles.get(id).cloned())
+        .collect();
+    if !ready.is_empty() {
+        journal.stage(ready);
+    }
 }
 
 fn draw(
