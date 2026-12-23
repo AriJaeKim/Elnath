@@ -26,6 +26,9 @@ const WALK_MPS: f32 = 1.55;
 // 3 divided by the rate: 188 ms into flight, 100 ms out of it, 125 ms into a
 // crouch. The slow takeoff is what keeps a nearly straight knee under its limit.
 const TAKEOFF_RATE: f32 = 16.;
+// The ride speed. Input steps from rest to a run in one tick, and the legs
+// take up that speed without a jump in their own.
+const SPEED_RATE: f32 = 16.;
 const LANDING_RATE: f32 = 30.;
 const PLANT_RATE: f32 = 33.;
 const COAST_RATE: f32 = 16.;
@@ -93,6 +96,7 @@ pub(crate) fn react(
 pub(crate) struct Gait {
     phase: f32,
     speed: f32,
+    speed_rate: f32,
     bank: f32,
     lean: f32,
     air: f32,
@@ -161,7 +165,7 @@ impl Gait {
     ) {
         let speed = velocity.xz().length().min(RUN_MPS);
         let acceleration = speed - (velocity - dv).xz().length().min(RUN_MPS);
-        self.speed += (speed - self.speed) * 0.19;
+        settle(&mut self.speed, &mut self.speed_rate, speed, SPEED_RATE);
         self.lean = (self.lean * 0.87 + acceleration * 0.04).clamp(-0.09, 0.18);
         self.bank = (self.bank * 0.87 - yaw * 0.19 * speed / RUN_MPS).clamp(-0.19, 0.19);
         // Hysteresis keeps the jump at its apex and ignores capsule skin.
