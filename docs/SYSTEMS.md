@@ -345,6 +345,28 @@ Protocol 6 adds `RegionIntent::Expedition` to submitted and replayed frames, `Zo
 - `elnath_client --connect-token-file` checks the public envelope, protocol, expiry and a single IPv4 loopback destination. Lightyear exposes no address-list getter, so `loopback_connect_addr` reads the pinned public wire layout. Recheck this on upgrades. The client passes `Authentication::Token` to `join_udp` without either issuer key.
 - `tests/private_netcode_login.rs` checks real UDP handshakes, movement and replay. A wrong netcode key or altered private payload never reaches admission. A wrong seat signature reaches `ZoneServer::admit` and records `Refusal::Forged`. Refusals preserve the paused atlas and journal.
 
+### M3 trade between regions
+
+`crates/elnath_sim/tests/economy_stress.rs` covers what the headless economy audit leaves out: resident production, barter, stall purchases and border crossings. Two makers share three small regions: a waypost with reed and no residents, a kiln with a potter, and a smithy with a smith and a farmer. The seed picks personalities and each day's schedule. The test uses only the public `Atlas` API and changes no saved format. The sim has no coin, so the currency checks apply to raw materials, which pay for barter (two for one) and stall pieces (one each).
+
+- Conservation: a shadow pack predicts both inventories on every frame. Each day, sources minus sinks equals the items held per kind, each resident's gathered and paid-in supplies equal goods made plus supplies left, and XP equals the counted work. Packs stay within 16 slots, stalls within eight, trust within 100 and trade levels within their cap.
+- Bounded growth: orders, purchases and barter each happen at least once in any seven days. Player and resident output per day stays within 70 to 130% of the previous window.
+- Repeat runs: each seed runs twice. The second run also evicts dormant regions, saves and restores every 1,999 stepped ticks. All counters and digests match at every horizon.
+
+| Seed | Day | Items in / out | Ratio | Held | Masterwork / Legendary | Resident goods made / sold / pushed off |
+| --- | --- | --- | --- | --- | --- | --- |
+| 7 | 30 | 594 / 582 | 1.0206 | 12 | 11 / 5 | 538 / 60 / 464 |
+| 7 | 90 | 1,746 / 1,734 | 1.0069 | 12 | 34 / 12 | 1,675 / 180 / 1,482 |
+| 7 | 365 | 6,841 / 6,836 | 1.0007 | 5 | 128 / 56 | 6,809 / 730 / 6,065 |
+| 42 | 30 | 633 / 627 | 1.0096 | 6 | 10 / 1 | 540 / 60 / 468 |
+| 42 | 90 | 1,865 / 1,859 | 1.0032 | 6 | 28 / 4 | 1,685 / 180 / 1,492 |
+| 42 | 365 | 7,154 / 7,142 | 1.0017 | 12 | 103 / 52 | 6,914 / 730 / 6,170 |
+| 99 | 30 | 596 / 582 | 1.0241 | 14 | 10 / 0 | 455 / 60 / 383 |
+| 99 | 90 | 1,684 / 1,672 | 1.0072 | 12 | 25 / 16 | 1,390 / 180 / 1,196 |
+| 99 | 365 | 6,982 / 6,968 | 1.0020 | 14 | 119 / 63 | 5,669 / 730 / 4,925 |
+
+Limits: only the trips are stepped, about 63,000 to 69,000 ticks per 90 days. Once both makers are back in the empty waypost, the test skips the rest of the day by moving the clock in a resealed save, and settlements catch up through the normal `fast_forward` on entry. So every run restores a save once a day, and the second run adds restores in mid-task. The makers follow a fixed schedule that gives surplus away, so the flat stock shows that the rules allow a balance. It does not show that players would reach one, and it says nothing about prices.
+
 ### M3 Atlas profiling
 
 `ZoneServer::publish` in `elnath_net/src/server.rs` asks for one digest per new tick. In `elnath_sim/src/atlas.rs`, `Atlas::digest` shares the whole-world hash with `Atlas::save`. A hit visits zero regions. An accepted tick invalidates the hash and occupied deltas. Crossing invalidates the arrival before fast-forward and the departure before parking. Dropping terrain preserves the delta. Rejected input leaves the cache intact.
