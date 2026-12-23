@@ -7,6 +7,7 @@ use elnath_core::TICKS_PER_SECOND;
 use elnath_sim::Atlas;
 use elnath_worldgen::generate;
 use std::{
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -43,35 +44,46 @@ impl From<io::Error> for ReplaceError {
     }
 }
 
-fn replace(path: &Path, bytes: &[u8]) -> Result<(), ReplaceError> {
+/// Append a process ID and a process-wide counter to the destination name.
+type TempName = fn(&OsStr, u32, u64) -> OsString;
+
+/// Atlas saves have no orphan sweep. Transactional stores sweep theirs, so
+/// they use the unambiguous tx_store::temp_name instead.
+fn save_temp_name(base: &OsStr, pid: u32, counter: u64) -> OsString {
+    let mut name = base.to_owned();
+    name.push(format!(".{pid}.{counter}.tmp"));
+    name
+}
+
+fn replace(
+    path: &Path,
+    name_temp: TempName,
+    write_bytes: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> Result<(), ReplaceError> {
     #[cfg(unix)]
     let directory = {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
         fs::File::open(parent.unwrap_or(Path::new(".")))?
     };
-    replace_with(
-        path,
-        |file| file.write_all(bytes),
-        || {
-            #[cfg(unix)]
-            directory.sync_all()?;
-            Ok(())
-        },
-    )
+    replace_with(path, name_temp, write_bytes, || {
+        #[cfg(unix)]
+        directory.sync_all()?;
+        Ok(())
+    })
 }
 
 /// The rename is the commit point. Never unlink the destination first, even
 /// on Windows. A sharing violation must leave the previous save in place.
 fn replace_with(
     path: &Path,
+    name_temp: TempName,
     write_bytes: impl FnOnce(&mut fs::File) -> io::Result<()>,
     sync_directory: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), ReplaceError> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let (tmp, mut file) = loop {
-        let mut tmp = path.as_os_str().to_owned();
-        let suffix = NEXT.fetch_add(1, Ordering::Relaxed);
-        tmp.push(format!(".{}.{suffix}.tmp", std::process::id()));
+        let counter = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = name_temp(path.as_os_str(), std::process::id(), counter);
         match fs::File::create_new(&tmp) {
             Ok(file) => break (tmp, file),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -88,7 +100,8 @@ fn replace_with(
 }
 
 fn write(path: &Path, atlas: &Atlas) -> Result<(), ReplaceError> {
-    replace(path, &atlas.save().map_err(io::Error::from)?)
+    let bytes = atlas.save().map_err(io::Error::from)?;
+    replace(path, save_temp_name, |file| file.write_all(&bytes))
 }
 
 #[derive(Resource)]
@@ -160,9 +173,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("elnath-sync-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let path = dir.join("save");
-        replace(&path, b"old").unwrap();
+        replace(&path, save_temp_name, |file| file.write_all(b"old")).unwrap();
         let failed = replace_with(
             &path,
+            save_temp_name,
             |file| {
                 file.write_all(b"partial")?;
                 Err(io::Error::other("write failed"))
@@ -175,6 +189,7 @@ mod tests {
 
         let committed = replace_with(
             &path,
+            save_temp_name,
             |file| file.write_all(b"new"),
             || Err(io::Error::other("directory sync failed")),
         );
@@ -194,11 +209,15 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let path = dir.join("save");
         fs::create_dir(&path).unwrap();
-        assert!(replace(&path, b"cannot replace directory").is_err());
+        assert!(
+            replace(&path, save_temp_name, |file| file
+                .write_all(b"cannot replace directory"))
+            .is_err()
+        );
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir(&path).unwrap();
-        replace(&path, b"first").unwrap();
-        replace(&path, b"next").unwrap();
+        replace(&path, save_temp_name, |file| file.write_all(b"first")).unwrap();
+        replace(&path, save_temp_name, |file| file.write_all(b"next")).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"next");
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();

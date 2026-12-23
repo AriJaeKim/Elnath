@@ -6,13 +6,70 @@ use elnath_sim::Repair;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
 const SCHEMA: u8 = 1;
 const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
+/// Reserved in store names, so a temporary name maps to exactly one store.
+/// A file from before the reservation can still have such a name, so the
+/// name alone never proves that the file is disposable.
+const TEMP_MARK: &str = ".txtmp-";
+/// Starts every incomplete temporary file. A store starts with `["`, so no
+/// store, committed or damaged after its first byte, matches this header.
+const UNCOMMITTED: &[u8] = b"elnath-tx-store uncommitted\n";
+
+/// Write everything except the start of the store, which stays marked as
+/// uncommitted. The caller must seal the file before renaming it.
+fn stage(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(UNCOMMITTED)?;
+    file.write_all(&bytes[UNCOMMITTED.len()..])?;
+    file.sync_all()
+}
+
+/// Replace the marker with the real start. A crash between this and the
+/// rename leaves a file that looks like a store, so the sweep keeps it.
+fn seal(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.rewind()?;
+    file.write_all(&bytes[..UNCOMMITTED.len()])
+}
+
+/// An unreadable or short file is not provably ours, so it is not marked.
+fn is_uncommitted(path: &Path) -> bool {
+    let mut start = [0; UNCOMMITTED.len()];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok_and(|()| start == UNCOMMITTED)
+}
+
+/// `<name>.txtmp-<pid>-<counter>`. Also accepts a full path as the base.
+fn temp_name(base: &OsStr, pid: u32, counter: u64) -> OsString {
+    let mut name = base.to_owned();
+    name.push(format!("{TEMP_MARK}{pid}-{counter}"));
+    name
+}
+
+/// Accept only the exact output of temp_name for this store.
+fn is_temp_of(store: &OsStr, candidate: &OsStr) -> bool {
+    candidate
+        .as_encoded_bytes()
+        .strip_prefix(store.as_encoded_bytes())
+        .and_then(|tail| std::str::from_utf8(tail).ok())
+        .and_then(|tail| tail.strip_prefix(TEMP_MARK)?.split_once('-'))
+        .and_then(|(pid, counter)| Some((pid.parse().ok()?, counter.parse().ok()?)))
+        .is_some_and(|(pid, counter)| temp_name(store, pid, counter) == candidate)
+}
+
+/// Compare without case because Windows and macOS file names usually do.
+fn is_reserved(store: &OsStr) -> bool {
+    store
+        .as_encoded_bytes()
+        .windows(TEMP_MARK.len())
+        .any(|part| part.eq_ignore_ascii_case(TEMP_MARK.as_bytes()))
+}
 
 /// An accepted Game::submit result plus the stable crate identity. Releasing
 /// and reclaiming a crate changes the claim in the command, never crate_id.
@@ -48,6 +105,10 @@ pub struct Snapshot {
     pub bridges: BTreeMap<u64, Repair>,
     pub actor_credits: BTreeMap<Actor, u64>,
     pub potter_memories: BTreeMap<(u64, Actor), Memory>,
+    /// Ascending `tx_id`. Within a group the legs are the carrier, then the
+    /// maker if that is another actor, then `RepairFund`. A reversal repeats
+    /// the order of its original. Every backend must return this order, and
+    /// later commits only append to it.
     pub postings: Vec<Posting>,
 }
 
@@ -55,6 +116,13 @@ pub struct Snapshot {
 pub enum StoreError {
     /// This call did not replace the file.
     Io(io::Error),
+    /// The backend could not be reached and this call committed nothing.
+    /// Reserved for a networked store. The file store never returns it.
+    Unavailable,
+    /// The backend stopped answering during COMMIT, so the change may or may
+    /// not be durable. Retry with the identical input to learn the result.
+    /// Never compensate. Reserved for a networked store, like Unavailable.
+    OutcomeUnknown,
     /// The new history is visible, but its directory sync failed. Look up
     /// the operation before retrying. Never compensate as if it rolled back.
     CommittedButNotSynced(io::Error),
@@ -230,35 +298,31 @@ impl FileTransactionalStore {
             path: std::path::absolute(path)?,
             max_bytes: MAX_STORE_BYTES,
         };
+        // Check before read_locked creates the sibling lock file.
+        let invalid = |reason| io::Error::new(io::ErrorKind::InvalidInput, reason);
+        let Some(name) = store.path.file_name() else {
+            return Err(invalid("missing store file name").into());
+        };
+        if is_reserved(name) {
+            return Err(invalid("store file name contains the reserved .txtmp-").into());
+        }
         let (_lock, _) = store.read_locked()?;
-        store.sweep_orphans()?;
+        store.sweep_orphans(name)?;
         Ok(store)
     }
 
     // Under the sibling lock no other writer can be preparing this store.
-    // Match only our <name>.<pid>.<counter>.tmp files and the legacy
-    // <name>.<pid>.tmp form. Never follow a link or sweep another store.
-    fn sweep_orphans(&self) -> io::Result<()> {
-        let Some(name) = self.path.file_name() else {
-            return Err(io::Error::other("missing store file name"));
-        };
+    // Never follow a link. Require both our name and the uncommitted marker.
+    // Anything else, such as a store created before the name was reserved,
+    // stays in place even if it is damaged. Leave the older
+    // <name>.<pid>.<counter>.tmp files alone. Store `world` cannot tell its
+    // own from those of a store named `world.42`.
+    fn sweep_orphans(&self, name: &OsStr) -> io::Result<()> {
         for entry in fs::read_dir(self.path.with_file_name(""))? {
             let entry = entry?;
-            let file_name = entry.file_name();
-            let Some(suffix) = file_name
-                .as_encoded_bytes()
-                .strip_prefix(name.as_encoded_bytes())
-                .and_then(|s| s.strip_prefix(b"."))
-                .and_then(|s| s.strip_suffix(b".tmp"))
-            else {
-                continue;
-            };
-            let mut parts = suffix.split(|&b| b == b'.');
-            let decimal = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
-            if parts.next().is_some_and(decimal)
-                && parts.next().is_none_or(decimal)
-                && parts.next().is_none()
+            if is_temp_of(name, &entry.file_name())
                 && entry.file_type()?.is_file()
+                && is_uncommitted(&entry.path())
             {
                 fs::remove_file(entry.path())?;
             }
@@ -294,7 +358,10 @@ impl FileTransactionalStore {
         if bytes.len() as u64 > self.max_bytes {
             return Err(StoreError::StoreFull);
         }
-        super::replace(&self.path, &bytes)?;
+        super::replace(&self.path, temp_name, |file| {
+            stage(file, &bytes)?;
+            seal(file, &bytes)
+        })?;
         Ok(id)
     }
 }
@@ -344,6 +411,63 @@ mod tests {
                 maker: None,
                 tick: 100,
             },
+        }
+    }
+
+    #[test]
+    fn temporary_names_round_trip_and_have_one_owner() {
+        let [world, numbered] = ["world", "world.42"].map(OsStr::new);
+        for (pid, counter) in [(0, 0), (42, 7), (u32::MAX, u64::MAX)] {
+            for (owner, other) in [(world, numbered), (numbered, world)] {
+                let temp = temp_name(owner, pid, counter);
+                assert!(is_temp_of(owner, &temp));
+                assert!(!is_temp_of(other, &temp));
+                assert!(is_reserved(&temp));
+            }
+        }
+        for foreign in [
+            "world",
+            "world.42.0.tmp",
+            "world.42.tmp",
+            "world.txtmp-",
+            "world.txtmp-1",
+            "world.txtmp-1-",
+            "world.txtmp--1",
+            "world.txtmp-01-2",
+            "world.txtmp-+1-2",
+            "world.txtmp-1-2-3",
+            "world.txtmp-1-2.lock",
+            "world.txtmp-4294967296-0",
+            "World.txtmp-1-2",
+        ] {
+            assert!(!is_temp_of(world, OsStr::new(foreign)), "{foreign}");
+        }
+        assert!(is_reserved(OsStr::new("world.TxTmp-backup")));
+        assert!(!is_reserved(numbered));
+        assert!(!is_reserved(OsStr::new("world.txtmp")));
+    }
+
+    #[test]
+    fn only_a_staged_temporary_is_marked_uncommitted() {
+        let mut history = History::default();
+        let empty = history.encode().unwrap();
+        history.append(Change::Deliver(delivery())).unwrap();
+        for bytes in [empty, history.encode().unwrap()] {
+            let path = std::env::temp_dir().join(format!("elnath-staged-{}", std::process::id()));
+            let mut file = File::create_new(&path).unwrap();
+            assert!(!is_uncommitted(&path));
+            stage(&mut file, &bytes).unwrap();
+            assert!(is_uncommitted(&path));
+            let staged = fs::read(&path).unwrap();
+            assert!(matches!(
+                History::decode(&staged),
+                Err(StoreError::Malformed)
+            ));
+            seal(&mut file, &bytes).unwrap();
+            assert!(!is_uncommitted(&path));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            drop(file);
+            fs::remove_file(path).unwrap();
         }
     }
 
