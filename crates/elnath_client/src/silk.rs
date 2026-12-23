@@ -111,6 +111,8 @@ const TIGHTS: u32 = 11;
 const SATIN: u32 = 12;
 const LACE: u32 = 13;
 const METAL: u32 = 14;
+/// Shades like the default kind but takes no sun shadow.
+const DETAIL: u32 = 15;
 
 pub(crate) fn fabric(name: &str, kind: u32) -> Vec4 {
     let wool = name
@@ -228,7 +230,10 @@ fn custom_surface(name: &str) -> (u32, bool) {
         .unwrap_or("");
     let paint = paint.to_ascii_lowercase();
     match paint.as_str() {
-        "ice" | "lip" | "rose" | "catchlight" => (0, false),
+        "lip" | "catchlight" => (DETAIL, false),
+        // Palette controls treat this paint as a hair highlight.
+        "highlight" => (DETAIL, true),
+        "ice" | "rose" => (0, false),
         "carbon" | "cloth" | "fabric" | "garment" | "jacket" | "shirt" | "shorts" | "pants"
         | "skirt" | "dress" | "scarf" | "primary" | "secondary" => (CLOTH, true),
         _ => surface(&paint),
@@ -570,7 +575,9 @@ mod tests {
             ("Gold Jade.001", JEWEL, false),
             ("Sole", JEWEL, true),
             ("Carbon jacket.primary.002 cloth Shirt shorts", CLOTH, true),
-            ("lip.001 Rose ice.002 catchlight", 0, false),
+            ("lip.001 catchlight", DETAIL, false),
+            ("highlight", DETAIL, true),
+            ("Rose ice.002", 0, false),
             ("unknown", 0, true),
         ] {
             for name in names.split_whitespace() {
@@ -578,6 +585,51 @@ mod tests {
             }
         }
         assert_eq!(custom_surface(""), (0, true));
+    }
+
+    #[test]
+    fn sun_shadows_skip_facial_details_and_keep_body_and_outfit() {
+        let shader = include_str!("silk.wesl");
+        let value = |name: &str| -> u32 {
+            let literal = if name == "0u" {
+                name
+            } else {
+                let (_, rest) = shader.split_once(&format!("const {name}: u32 = ")).unwrap();
+                rest.split_once(';').unwrap().0
+            };
+            literal.strip_suffix('u').unwrap().parse().unwrap()
+        };
+        // Read the shader's own list so this can't drift from what it samples.
+        let (_, rest) = shader.split_once("let shadowed = ").unwrap();
+        let kinds: Vec<u32> = rest
+            .split_once(';')
+            .unwrap()
+            .0
+            .split("||")
+            .map(|term| value(term.trim().strip_prefix("silk.kind == ").unwrap()))
+            .collect();
+        for name in [
+            "catchlight",
+            "Catchlight.001",
+            "lip",
+            "highlight",
+            "face",
+            "iris",
+            "sclera",
+            "lash",
+            "brow",
+            "hair",
+        ] {
+            assert!(!kinds.contains(&custom_surface(name).0), "{name}");
+        }
+        assert!(!kinds.contains(&HULL));
+        assert_eq!(value("DETAIL"), DETAIL);
+        for name in [
+            "skin", "tights", "cloth", "satin", "lace", "metal", "leather", "gold", "rose",
+            "unknown",
+        ] {
+            assert!(kinds.contains(&custom_surface(name).0), "{name}");
+        }
     }
 
     /// CPU mirror of the tights coverage in silk.wesl.

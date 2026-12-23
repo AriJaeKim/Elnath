@@ -55,6 +55,7 @@ const TIGHTS: u32 = 11u;
 const SATIN: u32 = 12u;
 const LACE: u32 = 13u;
 const METAL: u32 = 14u;
+const DETAIL: u32 = 15u; // Default shading without sun shadow.
 const TAU: f32 = 6.2831853;
 
 struct Surface {
@@ -455,7 +456,8 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     if silk.kind == HULL {
         return silk.color;
     }
-    let n = normalize(select(in.normal, -in.normal, silk.kind == CLOTH && !front));
+    let sheet = silk.kind == CLOTH || silk.kind == TIGHTS || silk.kind == SATIN || silk.kind == LACE;
+    let n = normalize(select(in.normal, -in.normal, sheet && !front));
     let eye = normalize(view.world_position - in.point);
     let sun = lights.directional_lights[0].direction_to_light;
     let local = transpose(mat3x3<f32>(in.right, in.up, cross(in.right, in.up)));
@@ -563,8 +565,8 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         accent = 4.0 * silk.highlight.rgb * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic;
         key = 1.0;
     }
-    // Ground the body and outfit in sun shadow. Faces, eyes and lashes keep
-    // their painted light, and hair keeps its strand bands.
+    // Ground the body and outfit in sun shadow. Faces, eyes, lashes and
+    // facial details keep their painted light, and hair keeps its strand bands.
     let shadowed = silk.kind == 0u || silk.kind == CLOTH || silk.kind == LEATHER
         || silk.kind == SKIN || silk.kind == JEWEL || silk.kind == TIGHTS
         || silk.kind == SATIN || silk.kind == LACE || silk.kind == METAL;
