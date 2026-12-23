@@ -54,10 +54,10 @@ type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 type Shop = (RegionCoord, usize);
 
 /// SplitMix64 finalizer. Characters and schedules depend on nothing else.
-fn roll(seed: u64, day: u64, salt: u64) -> u64 {
+fn roll(seed: u64, day: u64, stream: u64) -> u64 {
     let mut z = seed
         .wrapping_add(day.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-        .wrapping_add(salt.wrapping_mul(0xD1B5_4A32_D192_ED03));
+        .wrapping_add(stream.wrapping_mul(0xD1B5_4A32_D192_ED03));
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
