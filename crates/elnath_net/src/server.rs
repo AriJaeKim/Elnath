@@ -76,7 +76,8 @@ struct Seat {
     /// Newest accepted submission. Kept across disconnects and peers so a
     /// resent submission stays a duplicate. Not saved with the atlas.
     seq: u32,
-    /// Newest submission a tick has started or refused.
+    /// Newest submission a tick has started or refused, or that released the
+    /// hold. A disconnect never gives back this number or an older one.
     started: u32,
     rejected: Option<Rejection>,
     sent: Option<OwnerState>,
@@ -108,6 +109,10 @@ impl Seat {
         self.seq = submit.seq;
         self.help = None;
         self.hold = (submit.ticks > 0).then_some(submit);
+        if self.hold.is_none() {
+            // A release takes effect now, so what it canceled stays canceled.
+            self.started = submit.seq;
+        }
     }
 
     /// Forget a dead link. A hold no tick has started never happened, so its
@@ -741,5 +746,13 @@ mod tests {
         seat.accept_submission(input(3, 0));
         seat.disconnect();
         assert_eq!((seat.seq, seat.hold), (3, None));
+        // Giving back a later hold does not give back what a release canceled.
+        seat.accept_submission(input(4, 9));
+        seat.accept_submission(input(5, 0));
+        seat.accept_submission(input(6, 9));
+        seat.disconnect();
+        assert_eq!((seat.seq, seat.hold), (5, None));
+        seat.accept_submission(input(4, 9));
+        assert_eq!((seat.seq, seat.hold), (5, None));
     }
 }
