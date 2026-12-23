@@ -39,9 +39,11 @@ fn traveler() -> Vec<Part> {
                 })
                 .collect();
             let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
-            let (kind, _) = crate::silk::surface(part.material().name().unwrap());
+            let material = part.material();
+            let name = material.name().unwrap();
+            let (kind, _) = crate::silk::surface(name);
             Part {
-                role: crate::silk::scalp_role(Some(kind)),
+                role: crate::silk::scalp_role(name, Some(kind)),
                 vertices,
                 triangles: indices.as_chunks::<3>().0.to_vec(),
             }
@@ -363,6 +365,89 @@ fn bundled_scalp_is_covered_until_hair_is_missing_or_shifted() {
         println!("shift {shift} {slipped:?}");
         assert!(slipped.iter().all(|r| !r.2), "{shift} {slipped:?}");
     }
+}
+
+#[test]
+fn clothing_near_a_bald_head_does_not_count_as_cover() {
+    let role = |name: &str| crate::silk::scalp_role(name, Some(crate::silk::surface(name).0));
+    // The same full cap, repainted. Only its material decides the role.
+    let capped = |name: &str| {
+        let mut parts = dome(|_| true);
+        parts[1].role = role(name);
+        ratios(&parts)
+    };
+    for name in ["hair", "lilac", "headgear.boot", "headgear.gold"] {
+        assert!(capped(name).iter().all(|r| r.1 == 1. && r.2), "{name}");
+    }
+    for name in [
+        "boot",
+        "leather",
+        "cotton",
+        "satin",
+        "gold",
+        "tights",
+        "jacket.teal",
+        "jacket.hair",
+        "scarf.boot",
+        "teal",
+        "unknown",
+        "",
+    ] {
+        assert!(capped(name).iter().all(|r| r.1 == 0. && !r.2), "{name}");
+    }
+
+    // A boot-painted shell around the traveler's bald head.
+    let mut bald = traveler();
+    bald.retain(|p| p.role != Role::Cover);
+    let mut boots = dome(|_| true).pop().unwrap();
+    boots.role = role("boot");
+    for v in &mut boots.vertices {
+        v.position = v.position * 2. + Vec3::Y * 1.55;
+    }
+    bald.push(boots);
+    assert!(ratios(&bald).iter().all(|r| r.1 == 0. && !r.2));
+    // The same mesh does hide the scalp once it is headgear.
+    bald.last_mut().unwrap().role = role("headgear.boot");
+    assert!(ratios(&bald).iter().all(|r| r.2));
+}
+
+#[test]
+fn bundled_gate_requires_three_measured_passes() {
+    let clip = || Some(check(&sine(120), DT_S, true, LIMIT));
+    let measured = || Joints {
+        session: clip(),
+        idle_loop: clip(),
+        walk_loop: clip(),
+        run_loop: clip(),
+    };
+    let full = sweep(traveler());
+    assert_eq!(regression(&full, &measured()), None);
+
+    let reason = regression(&Sweep::default(), &Joints::default()).unwrap();
+    for name in ["tune_pass", "holdout_pass", "joint_continuity_pass"] {
+        assert!(reason.contains(&format!("{name} unmeasured")), "{reason}");
+    }
+    // Each verdict must fail the gate alone.
+    let only = |name| Some(format!("motion regression: {name} unmeasured"));
+    let without = |split: &str| {
+        let mut sweep = sweep(traveler());
+        let yaw = crate::holdout::angles().position(|y| crate::holdout::split(y) == split);
+        sweep.0.remove(yaw.unwrap());
+        sweep
+    };
+    assert_eq!(regression(&without("tune"), &measured()), only("tune_pass"));
+    assert_eq!(
+        regression(&without("holdout"), &measured()),
+        only("holdout_pass")
+    );
+    let mut joints = measured();
+    joints.idle_loop = None;
+    assert_eq!(regression(&full, &joints), only("joint_continuity_pass"));
+
+    let mut parts = traveler();
+    parts.retain(|p| p.role != Role::Cover);
+    let reason = regression(&sweep(parts), &measured()).unwrap();
+    assert!(reason.contains("holdout_pass failed") && reason.contains("exposed scalp"));
 }
 
 #[test]
