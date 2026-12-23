@@ -164,7 +164,7 @@ Players start together. Walk a few steps to see each other. The server steps at 
 
 Both commands accept IPv4 loopback only. The development netcode key is public. Without `--token`, each desktop launch signs an open seat claim with the public loopback seat key, takes the first seat no player has held since the server started and prints a `--token` for that seat. Pass that token after a server restart to return to the same seat. With `--save`, the token restores your saved position, pack and skills whatever order players rejoin in. Launches without a token after a restart take seats in join order. A full or unavailable server, or one that refuses the token, times out after ten seconds. The server log prints the reason. The desktop predicts only its own movement and blends corrections up to 1 m. Other players and residents render about three ticks behind the server. Use matching protocol 7 client and server builds and reissue older seat tokens. Every 300 simulation ticks the server logs connected seats, step and publish duration in microseconds (p50, p95 and maximum over 60 ticks) and encrypted link bytes per second in each direction, excluding IP and UDP headers.
 
-To issue seats from a private key, write 64 hex digits to a file outside the checkout and pass it to the server. Tokens last 24 hours unless `--ttl-secs` says otherwise. Development tokens are refused by a server with a key file.
+To issue seats from a private key, write 64 hex digits to a file outside the checkout and pass it to the server. Tokens last 24 hours unless `--ttl-secs` says otherwise. Both key file flags reject the public loopback fixture. A server using private keys refuses development tokens.
 
 ```sh
 cargo run --locked -p elnath_net --bin elnath_server -- --issue 0 --client-id 1001 --seat-key-file ../seat.key
@@ -172,7 +172,15 @@ cargo run --locked -p elnath_net --bin elnath_server -- --seat-key-file ../seat.
 cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000 --token <hex>
 ```
 
-A token is a bearer credential for its seat until it expires. There is no revocation, and the netcode key is still the public development key.
+During rotation, serve with `--seat-key-file ../new.key --previous-seat-key-file ../seat.key` to accept tokens from both keys. Issue replacements with the new key. Omit the previous file on the next start to retire it. To reject tokens for one client issued before a cutoff, add `--revoke-client 1001:<unix-seconds>`. This cutoff rejects tokens with `issued_at < cutoff`.
+
+`--issue` writes only the hex token to stdout. It prints `issued_at=<seconds> expires_at=<seconds>` to stderr in Unix seconds. Issue the replacement first and use its `issued_at` as the client cutoff. A token issued in the same second remains eligible.
+
+The server accepts an issuer clock up to 60 seconds ahead (`ISSUE_SKEW_SECS`). To exclude every token already within that window, use the server's current Unix time plus 61 seconds as the cutoff and issue the replacement at or after that cutoff. Earlier replacements will also be refused.
+
+On reconnect, an open token requests the seat the client held in this server process. If the server API has set a cutoff for that seat and the token predates it, the server refuses the token even when another seat is free.
+
+These settings apply to new connections and must be supplied again after restart. Tokens are bearer credentials and the netcode key is still public. Keep the server on loopback.
 
 For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
 
