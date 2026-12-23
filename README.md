@@ -221,9 +221,9 @@ Stage new assets so Git lists them. Add a repository-relative key to [the manife
 
 ## Offline content and resident checks
 
-Run `cargo test --locked -p elnath_core content::` to validate the v1 catalog and `cargo test --locked -p elnath_sim --test npc_replay` to replay a seeded settlement. Both run on CPU.
+Run `cargo test --locked -p elnath_core content::` to validate the v1 catalog, `cargo test --locked -p elnath_sim --lib content_ir` to validate the content pack and `cargo test --locked -p elnath_sim --test npc_replay` to replay a seeded settlement. All run on CPU.
 
-`builtin_content_ir()` exports the built-in material, recipe, routine and daily order definitions in memory. Deserialize JSON into `ContentIr` and call `validate_content_ir` before using it. The graph check assumes repeatable gathering and crafting. A particular settlement may lack a workshop.
+`builtin_content_ir()` exports the built-in material, recipe, routine and daily order definitions in memory. Deserialize JSON into `ContentIr` and call `validate_content_ir` before using it. The graph check assumes repeatable gathering and crafting. A particular settlement may lack a workshop. `ContentPack::built_in()` wraps this catalog with one fallback goal and greeting ID per personality. Call `validate()` on a decoded pack.
 
 For an active region, pass `NpcDecisionSource::Record` to `Simulation::step_with_decisions` with a fresh `NpcDecisionLog`. Serialize it as JSON. Start with the same bundle, actor state and inputs, load `NpcReplay::from_json` and pass `NpcDecisionSource::Recorded` each tick. Check `report().fallbacks()` and the final `Simulation::digest()`. Missing or rejected choices use authored behavior. These library checks do not load assets or call a model.
 
