@@ -2,10 +2,15 @@
 //! border, an empty region catching up on return, and a save without terrain.
 use RegionIntent::*;
 use elnath_sim::*;
-use elnath_worldgen::generate;
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use elnath_worldgen::{CLIENT_PREFETCH_WORKERS, Prefetcher, RegionGenerator, generate};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
@@ -883,4 +888,267 @@ fn a_full_prefetch_cache_drops_the_region_staged_first() {
     }
     assert_eq!(calls(), before + 1);
     assert_same_world(&control, &atlas);
+}
+
+fn verified(bundle: WorldBundle) -> VerifiedBundle {
+    VerifiedBundle::new(bundle).unwrap()
+}
+
+#[test]
+fn a_full_cache_first_drops_regions_nobody_is_near() {
+    let (mut atlas, calls) = counted_world();
+    let digest = atlas.digest().unwrap();
+    let mut walk = Walk::along(1);
+    while atlas.prefetch_plan(HORIZON_MM).wanted.is_empty() {
+        assert_eq!(walk.step(&mut atlas), None);
+    }
+    assert_ne!(atlas.digest().unwrap(), digest);
+    let plan = atlas.prefetch_plan(HORIZON_MM);
+    assert_eq!(
+        (plan.wanted, plan.free),
+        (vec![id(EAST)], PREFETCH_CACHE_MAX)
+    );
+
+    // The one region an actor is near is staged first and outlives a full
+    // cache of others, which leave in the order they came.
+    let ground = bundle(HOME).region;
+    let filler = |i: i32| {
+        let mut region = ground.clone();
+        region.id = id([50 + i, 0]);
+        verified(WorldBundle::new(region).unwrap())
+    };
+    assert_eq!(
+        atlas.stage_ready(vec![verified(bundle(EAST))], HORIZON_MM),
+        1
+    );
+    for i in 0..2 * PREFETCH_CACHE_MAX as i32 {
+        assert_eq!(atlas.stage_ready(vec![filler(i)], HORIZON_MM), 1);
+        let oldest = (i + 2 - PREFETCH_CACHE_MAX as i32).max(0);
+        let expected = [EAST].into_iter().chain((oldest..=i).map(|i| [50 + i, 0]));
+        assert!(atlas.prefetched().eq(expected));
+        // Slots of regions nobody is near count as free.
+        let plan = atlas.prefetch_plan(HORIZON_MM);
+        assert_eq!((plan.wanted, plan.free), (vec![], PREFETCH_CACHE_MAX - 1));
+    }
+    let before = calls();
+    assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
+    assert_eq!(calls(), before);
+}
+
+#[test]
+fn a_plan_covers_every_actor_and_a_full_cache_keeps_the_nearest() {
+    let mut atlas = Atlas::new(SEED, 2, generate).unwrap();
+    assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
+    // Two regions side by side have ten missing neighbours, more than fit.
+    let missing: BTreeSet<_> = (0..2)
+        .flat_map(|actor| atlas.prefetch_candidates(actor, i32::MAX))
+        .collect();
+    assert_eq!(missing.len(), 10);
+    let plan = atlas.prefetch_plan(i32::MAX);
+    assert_eq!(plan.free, PREFETCH_CACHE_MAX);
+    assert_eq!(plan.wanted.len(), PREFETCH_CACHE_MAX);
+    assert_eq!(plan.wanted[0], atlas.prefetch_candidates(0, i32::MAX)[0]);
+
+    let made = missing.iter().rev();
+    let made = made.map(|&id| verified(generate(id).unwrap())).collect();
+    assert_eq!(atlas.stage_ready(made, i32::MAX), 10);
+    let kept: BTreeSet<_> = atlas.prefetched().map(id).collect();
+    assert_eq!(kept, plan.wanted.into_iter().collect());
+    let plan = atlas.prefetch_plan(i32::MAX);
+    assert_eq!((plan.wanted, plan.free), (vec![], 0));
+}
+
+#[test]
+fn a_finished_region_that_does_not_fit_is_dropped_and_not_planned_again() {
+    let (mut atlas, calls) = counted_world();
+    let foreign = generate(RegionId {
+        seed: SEED + 1,
+        ..id(EAST)
+    });
+    let foreign = verified(foreign.unwrap());
+    assert_eq!(atlas.stage_ready(vec![foreign], i32::MAX), 0);
+    assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
+    atlas.unload_dormant();
+    assert_eq!(atlas.prefetch_plan(HORIZON_MM).wanted, [id(HOME)]);
+
+    let mut altered = bundle(HOME).region;
+    altered.heights_mm[0] += 1;
+    let altered = verified(WorldBundle::new(altered).unwrap());
+    assert_eq!(atlas.stage_ready(vec![altered], HORIZON_MM), 0);
+    assert_eq!(atlas.prefetched().count(), 0);
+    // Asking again would only repeat the work. The crossing asks `source`.
+    assert_eq!(atlas.prefetch_plan(HORIZON_MM).wanted, []);
+    let before = calls();
+    assert_eq!(walk_out(&mut atlas, -1).outcome, Ok(()));
+    assert_eq!(calls(), before + 1);
+}
+
+/// When a finished region reaches the atlas. All but `Live` wait for the
+/// worker threads, so that a run repeats exactly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pace {
+    Off,
+    /// Staged in the tick that asked for it.
+    Immediate,
+    /// Staged this many ticks after it was asked for.
+    Delayed(u64),
+    /// Every neighbour asked for at once, then staged one every few ticks, last first.
+    Reordered,
+    /// The worker panics on the region to the east.
+    Panicking,
+    /// Staged whenever the threads happen to finish.
+    Live,
+}
+
+#[derive(Debug, PartialEq)]
+struct Trace {
+    crossings: Vec<(u64, Crossing)>,
+    digests: Vec<String>,
+    save: Vec<u8>,
+}
+
+struct Ahead {
+    pace: Pace,
+    prefetcher: Prefetcher,
+    /// Finished regions kept back, with the tick that asked for them.
+    held: Vec<(u64, VerifiedBundle)>,
+}
+
+impl Ahead {
+    fn new(pace: Pace) -> Self {
+        let workers = match pace {
+            Pace::Off => 0,
+            _ => CLIENT_PREFETCH_WORKERS,
+        };
+        let regions = RegionGenerator::default();
+        let prefetcher = Prefetcher::new(workers, PREFETCH_CACHE_MAX, move |id| {
+            assert!(
+                pace != Pace::Panicking || [id.x, id.z] != EAST,
+                "injected worker panic"
+            );
+            regions.generate(id)
+        });
+        Self {
+            pace,
+            prefetcher,
+            held: Vec::new(),
+        }
+    }
+
+    fn tick(&mut self, atlas: &mut Atlas) {
+        let horizon = match self.pace {
+            Pace::Reordered => i32::MAX,
+            _ => HORIZON_MM,
+        };
+        let now = atlas.tick();
+        let mut plan = atlas.prefetch_plan(horizon);
+        let held = |id: &RegionId| self.held.iter().any(|(_, made)| made.region.id == *id);
+        plan.wanted.retain(|id| !held(id));
+        let free = plan.free.saturating_sub(self.held.len());
+        self.prefetcher.request(&plan.wanted, free);
+        assert!(self.prefetcher.in_flight() <= PREFETCH_CACHE_MAX);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let made = self.prefetcher.drain();
+            self.held.extend(made.into_iter().map(|made| (now, made)));
+            if self.pace == Pace::Live || self.prefetcher.in_flight() == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "workers never finished");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let ready: Vec<_> = match self.pace {
+            Pace::Delayed(ticks) => {
+                let due = |(asked, _): &mut (u64, _)| *asked + ticks <= now;
+                self.held.extract_if(.., due).collect()
+            }
+            Pace::Reordered if now.is_multiple_of(10) => self.held.pop().into_iter().collect(),
+            Pace::Reordered => Vec::new(),
+            _ => std::mem::take(&mut self.held),
+        };
+        let ready = ready.into_iter().map(|(_, made)| made).collect();
+        atlas.stage_ready(ready, horizon);
+        assert!(atlas.prefetched().count() <= PREFETCH_CACHE_MAX);
+    }
+}
+
+/// East into a new region, on past the horizon, then back into the first one
+/// after it was reduced to its delta. Also returns how many regions the world
+/// had to generate itself.
+fn round_trip(seed: u64, pace: Pace) -> (Trace, usize) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let source = move |id| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        generate(id)
+    };
+    let mut atlas = Atlas::new(seed, 1, source).unwrap();
+    let mut ahead = Ahead::new(pace);
+    let (mut crossings, mut digests) = (Vec::new(), Vec::new());
+    let mut walk = Walk::along(1);
+    let mut turn = u64::MAX;
+    while crossings.len() < 2 {
+        assert!(atlas.tick() < 2 * WALK_LIMIT_TICKS, "seed {seed} is stuck");
+        ahead.tick(&mut atlas);
+        if let Some(crossing) = walk.step(&mut atlas) {
+            crossings.push((atlas.tick(), crossing));
+            turn = atlas.tick() + 3 * SECOND;
+        }
+        if atlas.tick() == turn {
+            atlas.unload_dormant();
+            walk = Walk::along(-1);
+        }
+        if atlas.tick().is_multiple_of(SECOND) {
+            digests.push(atlas.digest().unwrap());
+        }
+    }
+    digests.push(atlas.digest().unwrap());
+    let save = atlas.save().unwrap();
+    let trace = Trace {
+        crossings,
+        digests,
+        save,
+    };
+    (trace, calls.load(Ordering::Relaxed))
+}
+
+fn worker_timing_changes_nothing(seed: u64) {
+    let (expected, calls) = round_trip(seed, Pace::Off);
+    assert_eq!(calls, 3);
+    let route: Vec<_> = expected
+        .crossings
+        .iter()
+        .map(|(_, crossing)| (crossing.to, crossing.outcome))
+        .collect();
+    assert_eq!(route, [(EAST, Ok(())), (HOME, Ok(()))]);
+    for (pace, generated) in [
+        (Pace::Immediate, Some(1)),
+        (Pace::Delayed(20), Some(1)),
+        // Too late for either crossing, so the world generates both.
+        (Pace::Delayed(WALK_LIMIT_TICKS), Some(3)),
+        (Pace::Reordered, Some(1)),
+        (Pace::Panicking, Some(2)),
+        (Pace::Live, None),
+    ] {
+        let (trace, calls) = round_trip(seed, pace);
+        assert!(trace == expected, "seed {seed} differs with {pace:?}");
+        if let Some(generated) = generated {
+            assert_eq!(calls, generated, "seed {seed}, {pace:?}");
+        }
+    }
+}
+
+#[test]
+fn worker_timing_changes_nothing_in_seed_7() {
+    worker_timing_changes_nothing(7);
+}
+
+#[test]
+fn worker_timing_changes_nothing_in_seed_42() {
+    worker_timing_changes_nothing(42);
+}
+
+#[test]
+fn worker_timing_changes_nothing_in_seed_99() {
+    worker_timing_changes_nothing(99);
 }

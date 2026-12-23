@@ -1,5 +1,5 @@
 //! A region seen from far away: a few hundred numbers instead of a bundle.
-use super::{Ground, SIDE, SPACING_MM, settlement};
+use super::{CornerCache, Ground, SIDE, SPACING_MM, settlement};
 use elnath_core::{
     Biome, PositionMm, RegionId, WorldBundle,
     serde::{Deserialize, Serialize},
@@ -92,7 +92,7 @@ impl DistantRegionLod {
 /// without scatter or a bundle digest. Terrain erosion still runs in full. A
 /// region whose settlement cannot be built has no bundle and shows no plaza.
 pub fn generate_distant_lod(id: RegionId) -> DistantRegionLod {
-    let ground = Ground::new(id);
+    let ground = Ground::new(id, &CornerCache::new(0));
     let settlement = settlement::place(id, ground.seed, ground.site, &ground.terrain);
     let plaza = settlement.ok().and_then(|settlement| settlement.plaza);
     DistantRegionLod::sample(

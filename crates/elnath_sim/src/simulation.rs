@@ -2,7 +2,7 @@
 use crate::{
     Biome, BuildingKind, Event, Goal, Intent, Inventory, Item, ItemKind, ListingId, LocalEvent,
     LotId, MM_PER_TICK, NpcId, PositionMm, Region, Routine, Skill, Skills, TICKS_PER_SECOND,
-    WorldBundle, WorldClock,
+    VerifiedBundle, WorldBundle, WorldClock,
     craft::{BARTER_COST, Crafter, Task, ground_covered},
     digest,
     events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
@@ -384,7 +384,22 @@ fn converse(residents: &mut [Resident], gathered: &[usize], next: u64, clock: &W
 
 impl Simulation {
     pub fn new(bundle: &WorldBundle, actors: usize) -> Result<Self, &'static str> {
-        if !bundle.verify() || actors > MAX_ACTORS {
+        if !bundle.verify() {
+            return Err("Invalid region or population");
+        }
+        Self::build(bundle, actors)
+    }
+
+    /// [`Simulation::new`] without hashing a region that was already checked.
+    pub(crate) fn from_verified(
+        bundle: &VerifiedBundle,
+        actors: usize,
+    ) -> Result<Self, &'static str> {
+        Self::build(bundle, actors)
+    }
+
+    fn build(bundle: &WorldBundle, actors: usize) -> Result<Self, &'static str> {
+        if actors > MAX_ACTORS {
             return Err("Invalid region or population");
         }
         let terrain = Terrain::new(&bundle.region)?;
@@ -822,11 +837,11 @@ impl Simulation {
     /// Rebuild a region from its regenerated bundle and saved delta, with every
     /// actor parked. Rejects whatever `restore` would reject.
     pub(crate) fn rebuild(
-        bundle: &WorldBundle,
+        bundle: &VerifiedBundle,
         actors: usize,
         delta: RegionDelta,
     ) -> Result<Self, &'static str> {
-        let sim = Self::new(bundle, actors)?;
+        let sim = Self::from_verified(bundle, actors)?;
         // A changed generator must not put saved residents on different ground.
         if delta.region_hash != bundle.blake3 {
             return Err("Region differs from the one saved");

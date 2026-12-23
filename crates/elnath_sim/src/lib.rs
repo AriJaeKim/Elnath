@@ -23,7 +23,7 @@ mod terrain;
 mod xr_bridge;
 pub use atlas::{
     ATLAS_SCHEMA, Atlas, BORDER_REACH_MM, Crossing, DORMANT_LOADED_MAX, DigestStats,
-    PREFETCH_CACHE_MAX, RegionCoord, RegionStatus,
+    PREFETCH_CACHE_MAX, PrefetchPlan, RegionCoord, RegionStatus,
 };
 pub use clock::{DAY_SECONDS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
 pub use craft::{BARTER_COST, BARTER_TICKS, Boosts, Crafter, Task};
