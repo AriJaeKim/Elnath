@@ -4,16 +4,27 @@ use super::{
 };
 #[cfg(test)]
 use crate::REGION;
+use crate::dialogue::{Speech, tr};
 use bevy::prelude::*;
 use elnath_core::{
-    Background, INVENTORY_SLOTS, Item, ItemKind, Maker, Memory, Motivation, Skill, TICKS_PER_SECOND,
+    Background, BuildingKind, INVENTORY_SLOTS, Item, ItemKind, Maker, Memory, Motivation,
+    Personality, QualityTier, Skill, TICKS_PER_SECOND,
 };
-use elnath_sim::{DAY_SECONDS, Event, LocalEvent, RegionIntent, Routine, Task, WorldClock};
+use elnath_sim::{
+    DAY_SECONDS, Event, Goal, LocalEvent, RegionIntent, Routine, Task, TimeOfDay, Weather,
+    WorldClock,
+};
 
-fn maker_label(maker: Maker) -> String {
+fn maker_label(s: &Speech, maker: Maker) -> String {
     match maker {
         Maker::Actor(slot) => format!("#{slot}"),
-        Maker::Resident(_) => maker.to_string(),
+        Maker::Resident(lot) => tr!(
+            s,
+            "resident-maker",
+            x = lot.region.x.to_string(),
+            z = lot.region.z.to_string(),
+            slot = u32::from(lot.slot)
+        ),
     }
 }
 
@@ -26,27 +37,32 @@ pub struct Feedback {
 impl Feedback {
     pub fn show(&mut self, tick: u64, message: impl Into<String>) {
         self.message = message.into();
-        self.until_tick = tick + 3 * u64::from(TICKS_PER_SECOND);
+        self.until_tick = tick.saturating_add(3 * u64::from(TICKS_PER_SECOND));
     }
 
     pub fn speech(&mut self, tick: u64, speaker: &str, line: &str) {
         self.show(tick, format!("{speaker}   /   {line}"));
         let speech_ticks = (crate::viseme::duration(line) * TICKS_PER_SECOND as f32).ceil() as u64;
-        self.until_tick = self.until_tick.max(tick + speech_ticks);
+        self.until_tick = self.until_tick.max(tick.saturating_add(speech_ticks));
     }
 
-    pub fn product(&mut self, tick: u64, item: &Item) {
+    pub fn product(&mut self, tick: u64, item: &Item, speech: &Speech) {
         let message = match item.provenance {
-            None => format!("Gathered   +1 {:?}", item.kind),
-            Some(stamp) => format!(
-                "Crafted {:?} Q{} / Maker {} Lv{} / Tick {} / {:?} x{}",
-                item.kind,
-                stamp.quality,
-                maker_label(stamp.maker_id),
-                stamp.skill_level,
-                stamp.tick_crafted,
-                stamp.tier(),
-                stamp.streak
+            None => tr!(speech, "gathered", item = speech.item(item.kind)),
+            Some(stamp) => tr!(
+                speech,
+                "crafted",
+                item = speech.item(item.kind),
+                quality = stamp.quality,
+                maker = maker_label(speech, stamp.maker_id),
+                level = stamp.skill_level,
+                tick = stamp.tick_crafted.to_string(),
+                tier = speech.label(match stamp.tier() {
+                    QualityTier::Standard => "standard",
+                    QualityTier::Masterwork => "masterwork",
+                    QualityTier::Legendary => "legendary",
+                }),
+                streak = stamp.streak
             ),
         };
         self.show(tick, message);
@@ -129,6 +145,66 @@ pub(crate) fn line(
     )
 }
 
+/// Holds one row of a panel to a single line. Rows have fixed tops, so a
+/// wrapped translation would print over the row below it.
+#[derive(Component)]
+pub(crate) struct Fit {
+    size: f32,
+    width: f32,
+}
+
+impl Fit {
+    const SMALLEST: f32 = 8.;
+
+    /// The largest half-pixel size that fits, so few glyph atlases are built.
+    fn font_size(&self, text: &str) -> f32 {
+        // Fira Mono advances 0.6 em. Fallback glyphs can take a whole em.
+        let ems: f32 = text
+            .chars()
+            .map(|ch| if ch.is_ascii() { 0.6 } else { 1. })
+            .sum();
+        if ems * self.size <= self.width {
+            return self.size;
+        }
+        (self.width / ems * 2.).floor().max(2. * Self::SMALLEST) / 2.
+    }
+}
+
+pub fn fit(mut rows: Query<(&Text, &Fit, &mut TextFont), Changed<Text>>) {
+    for (text, row, mut font) in &mut rows {
+        let size = bevy::text::FontSize::Px(row.font_size(&text.0));
+        if font.font_size != size {
+            font.font_size = size;
+        }
+    }
+}
+
+fn row(
+    text: impl Into<String>,
+    size: f32,
+    color: Color,
+    [x, y]: [i32; 2],
+    width: i32,
+) -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(x),
+            top: px(y),
+            width: px(width),
+            ..default()
+        },
+        Text::new(text),
+        TextFont::from_font_size(size),
+        TextColor(color),
+        TextLayout::no_wrap(),
+        Fit {
+            size,
+            width: width as f32,
+        },
+    )
+}
+
 pub(crate) fn panel(
     width: i32,
     height: i32,
@@ -154,21 +230,21 @@ pub(crate) fn panel(
     )
 }
 
-pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands
         .spawn(panel(308, 203, 20, px(22), Val::Auto, LIME))
         .with_children(|p| {
-            p.spawn((line("", 16., LIME, 13, 8), Field::Pack));
-            p.spawn((line("", 15., Color::WHITE, 13, 32), Field::Materials));
+            p.spawn((row("", 16., LIME, [13, 8], 278), Field::Pack));
+            p.spawn((row("", 15., Color::WHITE, [13, 32], 278), Field::Materials));
             for (kind, x, y) in [
                 (ItemKind::Pot, 13, 55),
                 (ItemKind::Blade, 151, 55),
                 (ItemKind::HerbalTonic, 13, 75),
                 (ItemKind::WayfarerRation, 151, 75),
             ] {
-                p.spawn((line("", 14., AQUA, x, y), Field::Product(kind)));
+                p.spawn((row("", 14., AQUA, [x, y], 132), Field::Product(kind)));
             }
-            p.spawn(line("SKILLS   //   LEVEL", 14., LIME, 13, 104));
+            p.spawn(row(speech.label("skills"), 14., LIME, [13, 104], 278));
             for (skill, x, y) in [
                 (Skill::Foraging, 13, 108),
                 (Skill::Smithing, 151, 108),
@@ -177,7 +253,10 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 (Skill::Alchemy, 13, 152),
                 (Skill::Cooking, 151, 152),
             ] {
-                p.spawn((line("", 15., Color::WHITE, x, y + 20), Field::Level(skill)));
+                p.spawn((
+                    row("", 15., Color::WHITE, [x, y + 20], 132),
+                    Field::Level(skill),
+                ));
             }
         });
     commands
@@ -191,9 +270,9 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 ("+", Field::Boost, 100),
             ] {
                 p.spawn(line(key, 15., LIME, 10, y));
-                p.spawn((line("", 14., Color::WHITE, 32, y), field));
+                p.spawn((row("", 14., Color::WHITE, [32, y], 319), field));
             }
-            p.spawn(line("R     Cycle cottage recipes", 14., AQUA, 10, 123));
+            p.spawn(row(speech.label("recipes"), 14., AQUA, [10, 123], 341));
         });
     commands.spawn((
         Node {
@@ -207,6 +286,8 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         BackgroundColor(LIME),
         TextColor(INK),
         TextFont::from_font_size(15.),
+        // Unrecognized diagnostics can hold a word longer than the badge.
+        TextLayout::linebreak(LineBreak::WordOrCharacter),
         Text::default(),
         Field::Toast,
     ));
@@ -220,8 +301,8 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             Val::Auto,
         ))
         .with_children(|p| {
-            p.spawn((line("", 14., AQUA, 18, 55), Field::Region));
-            p.spawn((line("", 12., Color::WHITE, 18, 78), Field::Position));
+            p.spawn((row("", 14., AQUA, [18, 55], 278), Field::Region));
+            p.spawn((row("", 12., Color::WHITE, [18, 78], 278), Field::Position));
         });
     commands
         .spawn(plate(
@@ -233,7 +314,7 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             Val::Auto,
         ))
         .with_children(|p| {
-            p.spawn((line("", 12., Color::WHITE, 63, 11), Field::Clock));
+            p.spawn((row("", 12., Color::WHITE, [63, 11], 155), Field::Clock));
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -262,13 +343,13 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             Val::Auto,
         ))
         .with_children(|p| {
-            p.spawn(line("NEARBY", 17., INK, 52, 5));
-            p.spawn((line("", 14., LIME, 217, 12), Field::Prompt));
-            p.spawn((line("", 18., LIME, 19, 35), Field::Name));
-            p.spawn((line("", 14., AQUA, 19, 74), Field::Profile));
-            p.spawn((line("", 12.5, LIME, 19, 94), Field::Bond));
+            p.spawn(row(speech.label("nearby"), 17., INK, [52, 5], 159));
+            p.spawn((row("", 14., LIME, [217, 12], 119), Field::Prompt));
+            p.spawn((row("", 18., LIME, [19, 35], 317), Field::Name));
+            p.spawn((row("", 14., AQUA, [19, 74], 317), Field::Profile));
+            p.spawn((row("", 12.5, LIME, [19, 94], 317), Field::Bond));
             p.spawn((line("", 13., Color::WHITE, 19, 116), Field::Story));
-            p.spawn((line("", 14., LIME, 19, 178), Field::Order));
+            p.spawn((row("", 14., LIME, [19, 178], 317), Field::Order));
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -283,6 +364,7 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 BackgroundColor(INK),
                 TextColor(Color::WHITE),
                 TextFont::from_font_size(14.),
+                TextLayout::linebreak(LineBreak::WordOrCharacter),
                 Text::default(),
                 Field::Memories,
             ));
@@ -310,143 +392,231 @@ pub fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 Text::default(),
                 TextFont::from_font_size(15.),
                 TextColor(AQUA),
+                TextLayout::no_wrap(),
+                // Ends before the toast at 494 px, padding included.
+                Fit {
+                    size: 15.,
+                    width: 430.,
+                },
             ));
-            for (key, action, x, label) in [
-                ("WASD", "WALK", 39, 99),
-                ("< >", "ORBIT", 175, 221),
-                ("UP/DOWN", "ZOOM", 310, 393),
+            for (key, action, x, label, width) in [
+                ("WASD", "walk", 39, 99, 70),
+                ("< >", "orbit", 175, 221, 84),
+                ("UP/DOWN", "zoom", 310, 393, 55),
             ] {
                 p.spawn(line(key, 15., INK, x, 13));
-                p.spawn(line(action, 15., Color::WHITE, label, 13));
+                p.spawn(row(
+                    speech.label(action),
+                    15.,
+                    Color::WHITE,
+                    [label, 13],
+                    width,
+                ));
             }
         });
 }
 
-fn clock_label(clock: WorldClock) -> String {
+fn clock_label(s: &Speech, clock: WorldClock) -> String {
     let minutes = u64::from(clock.second_of_day) * 1440 / DAY_SECONDS;
-    format!(
-        "{:02}:{:02}  {:?} / {:?}",
-        minutes / 60,
-        minutes % 60,
-        clock.time,
-        clock.weather
+    tr!(
+        s,
+        "clock",
+        hour = format!("{:02}", minutes / 60),
+        minute = format!("{:02}", minutes % 60),
+        time = s.label(match clock.time {
+            TimeOfDay::Dawn => "dawn",
+            TimeOfDay::Morning => "morning",
+            TimeOfDay::Midday => "midday",
+            TimeOfDay::Dusk => "dusk",
+            TimeOfDay::Night => "night",
+        }),
+        weather = s.label(match clock.weather {
+            Weather::Clear => "clear",
+            Weather::Breeze => "breeze",
+            Weather::Rain => "rain",
+            Weather::Storm => "storm",
+        })
     )
 }
 
-fn event_label(event: Option<LocalEvent>, shortage: u16) -> String {
+fn event_label(s: &Speech, event: Option<LocalEvent>, shortage: u16) -> String {
     match event {
-        Some(LocalEvent::SupplyShortage) => format!("!  SUPPLY SHORTAGE   //   {shortage} needed"),
-        Some(LocalEvent::DuskGathering) => "DUSK GATHERING   //   Plaza".into(),
+        Some(LocalEvent::SupplyShortage) => tr!(s, "shortage", count = shortage),
+        Some(LocalEvent::DuskGathering) => s.label("gathering"),
         None => String::new(),
     }
 }
 
-fn standing(routine: &Routine, day: u64) -> String {
+fn standing(s: &Speech, routine: &Routine, day: u64) -> String {
     let Some(person) = routine.people.get(&0) else {
-        return "Trust -- / Reputation -- / Unmet".into();
+        return s.label("unmet");
     };
     let status = if !person.met() {
-        "Unmet"
+        "newcomer"
     } else if day < person.boundaries.space_until {
-        "Needs space"
+        "space"
     } else {
-        "Open to talk"
+        "open"
     };
-    format!(
-        "Trust {} / Reputation {:+} / {status}",
-        person.trust, person.reputation
+    tr!(
+        s,
+        "standing",
+        trust = person.trust,
+        rep = format!("{:+}", person.reputation),
+        status = s.label(status)
     )
 }
 
-fn memories(routine: &Routine, residents: &[elnath_sim::Resident]) -> String {
-    let name = |slot: usize| residents[slot].profile.name.as_str();
-    let player = |slot| {
+fn resident_name(residents: &[elnath_sim::Resident], slot: usize) -> &str {
+    residents.get(slot).map_or("?", |r| r.profile.name.as_str())
+}
+
+fn describe(s: &Speech, residents: &[elnath_sim::Resident], event: Event) -> String {
+    let player = |slot: usize| {
         if slot == 0 {
-            "you".into()
+            s.label("you")
         } else {
-            format!("player #{slot}")
+            tr!(s, "player", slot = slot.to_string())
         }
     };
-    let describe = |event| match event {
-        Event::MetPlayer(by) => format!("Met {}", player(by)),
-        Event::HelpedByPlayer(by) => format!("Helped by {}", player(by)),
-        Event::Befriended(slot) => format!("Befriended {}", name(slot)),
-        Event::ShelteredFromStorm => "Sheltered from the storm".into(),
-        Event::GatheredAtPlaza => "Joined the plaza gathering".into(),
+    match event {
+        Event::MetPlayer(by) => tr!(s, "met", who = player(by)),
+        Event::HelpedByPlayer(by) => tr!(s, "helped", who = player(by)),
+        Event::Befriended(slot) => tr!(s, "befriended", name = resident_name(residents, slot)),
+        Event::ShelteredFromStorm => s.label("sheltered"),
+        Event::GatheredAtPlaza => s.label("joined"),
         Event::FilledCommission { from, item } => {
-            let stamp = item.provenance.expect("validated commission");
-            format!(
-                "{} delivered {:?} Q{} by {}",
-                player(from),
-                item.kind,
-                stamp.quality,
-                maker_label(stamp.maker_id)
+            let stamp = item.provenance;
+            tr!(
+                s,
+                "delivered",
+                who = player(from),
+                item = s.item(item.kind),
+                quality = stamp.map_or_else(|| "--".into(), |v| v.quality.to_string()),
+                maker = stamp.map_or_else(|| "--".into(), |v| maker_label(s, v.maker_id))
             )
         }
         Event::SoldAtMarket { buyer, item, .. } => {
-            format!("Sold a {:?} to {}", item.kind, player(buyer))
+            tr!(s, "sold", item = s.item(item.kind), who = player(buyer))
         }
         Event::ReceivedGift { from, item } => {
-            format!("Got a {:?} from {}", item.kind, player(from))
+            tr!(s, "received", item = s.item(item.kind), who = player(from))
         }
-        Event::RelievedShortage => "Brought in supplies".into(),
-        Event::RelievedByPlayer(by) => format!("Got supplies from {}", player(by)),
-        Event::AskedForSpace(of) => format!("Asked {} for space", player(of)),
-    };
+        Event::RelievedShortage => s.label("restocked"),
+        Event::RelievedByPlayer(by) => tr!(s, "supplied", who = player(by)),
+        Event::AskedForSpace(of) => tr!(s, "asked", who = player(of)),
+    }
+}
+
+fn memories(s: &Speech, routine: &Routine, residents: &[elnath_sim::Resident]) -> String {
     // Episodes have no tick. Show the latest of each kind without guessing their order.
     let mut lines = Vec::new();
     if let Some(person) = routine.people.get(&0) {
-        lines.push(format!(
-            "Greetings {} / Favours {} / Gifts {}",
-            person.greetings, person.favours, person.gifts
+        lines.push(tr!(
+            s,
+            "history",
+            greetings = person.greetings,
+            favours = person.favours,
+            gifts = person.gifts
         ));
     }
     if let Some(episode) = routine.episodes.last() {
-        lines.push(format!("Firsthand   /   {}", describe(episode.event)));
+        lines.push(tr!(
+            s,
+            "firsthand",
+            event = describe(s, residents, episode.event)
+        ));
     }
     if let Some(news) = routine.confidences(0).last() {
-        lines.push(format!("Heard from {}", name(news.teller)));
-        lines.push(format!(
-            "{}   /   {}",
-            name(news.witness),
-            describe(news.episode.event)
+        lines.push(tr!(
+            s,
+            "heard",
+            name = resident_name(residents, news.teller)
+        ));
+        lines.push(tr!(
+            s,
+            "witnessed",
+            name = resident_name(residents, news.witness),
+            event = describe(s, residents, news.episode.event)
         ));
     }
     lines.join("\n")
 }
 
-fn bridge_label(board: elnath_sim::BridgeState) -> String {
+fn bridge_label(s: &Speech, board: elnath_sim::BridgeState) -> String {
     use elnath_sim::Repair;
     match board.repair {
         Repair::Open(receipt) => {
             let seal = board.distinct_maker().map_or_else(String::new, |maker| {
-                format!(" + P{} seal", maker as usize + 1)
+                let seal = tr!(s, "bridge-seal", player = (maker as usize + 1).to_string());
+                format!(" + {seal}")
             });
-            format!(
-                "Bridge open {}/2   /   P{} delivered{seal}   /   Inspection available",
-                board.fittings(),
-                receipt.carrier as usize + 1
+            tr!(
+                s,
+                "bridge-open",
+                fittings = board.fittings(),
+                carrier = (receipt.carrier as usize + 1).to_string(),
+                seal = seal
             )
         }
-        Repair::Carrying { carrier, .. } => format!(
-            "Bridge closed 0/2   /   P{} has the crate",
-            carrier as usize + 1
-        ),
-        Repair::Seeking => "Bridge closed 0/2".into(),
+        Repair::Carrying { carrier, .. } => {
+            tr!(
+                s,
+                "bridge-carrying",
+                carrier = (carrier as usize + 1).to_string()
+            )
+        }
+        Repair::Seeking => s.label("bridge-seeking"),
     }
+}
+
+fn skill_label(s: &Speech, skill: Skill, level: u8) -> String {
+    let key = match skill {
+        Skill::Foraging => "foraging",
+        Skill::Smithing => "smithing",
+        Skill::Pottery => "pottery",
+        Skill::Athletics => "athletics",
+        Skill::Alchemy => "alchemy",
+        Skill::Cooking => "cooking",
+    };
+    tr!(
+        s,
+        "level",
+        skill = format!("{:<10}", s.label(key)),
+        level = format!("{level:02}")
+    )
+}
+
+fn trait_label(s: &Speech, personality: Personality) -> String {
+    s.label(match personality {
+        Personality::Patient => "patient",
+        Personality::Curious => "curious",
+        Personality::Cautious => "cautious",
+        Personality::Sociable => "sociable",
+    })
+}
+
+fn progress(s: &Speech, task: Task, material: ItemKind, ticks: u16, total: u16) -> String {
+    let (key, kind) = match task {
+        Task::Gather => ("progress-gather", material),
+        Task::Craft(kind) => ("progress-craft", kind),
+        Task::Barter { wanted, .. } => ("progress-barter", wanted),
+    };
+    let percent = (100 * u32::from(ticks) / u32::from(total.max(1))).min(100);
+    tr!(s, key, item = s.item(kind), percent = percent)
 }
 
 pub fn refresh(
     journal: Option<Res<RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
     valley: Res<Valley>,
-    feedback: Res<Feedback>,
+    (feedback, s): (Res<Feedback>, Res<Speech>),
     controls: Res<Controls>,
     studio: Option<Res<crate::customizer::Studio>>,
     mut fields: Query<(&Field, &mut Text, &mut Node)>,
 ) {
-    let (player, pack, skills, material, task, tick, clock, event) = if let Some(s) = &snapshot {
-        let owner = &s.owner;
+    let (player, pack, skills, material, task, tick, clock, event) = if let Some(view) = &snapshot {
+        let owner = &view.owner;
         let task = owner.task.map(|(t, elapsed)| {
             let total = match t {
                 Task::Gather => owner.work_ticks[0],
@@ -455,23 +625,28 @@ pub fn refresh(
             };
             (t, elapsed, total)
         });
-        let others = s
+        let others = view
             .poses
             .keys()
             .filter(|w| matches!(w, elnath_net::Who::Actor(slot) if *slot != owner.slot))
             .count();
         (
-            s.me,
+            view.me,
             &owner.inventory,
             &owner.skills,
             owner.material,
             task,
-            s.tick,
-            s.clock(),
+            view.tick,
+            view.clock(),
             format!(
-                "ONLINE   /   Player {}   /   {others} nearby\n{}",
-                owner.slot + 1,
-                bridge_label(s.bridge)
+                "{}\n{}",
+                tr!(
+                    s,
+                    "online",
+                    player = u32::from(owner.slot) + 1,
+                    count = others.to_string()
+                ),
+                bridge_label(&s, view.bridge)
             ),
         )
     } else {
@@ -488,7 +663,7 @@ pub fn refresh(
             task,
             sim.tick(),
             sim.clock(),
-            event_label(sim.local_event(), sim.shortage()),
+            event_label(&s, sim.local_event(), sim.shortage()),
         )
     };
     let pos = Vec3::from_array(player.metres());
@@ -507,12 +682,18 @@ pub fn refresh(
     let count = |kind| items.iter().filter(|item| item.kind == kind).count();
     for (field, mut text, mut node) in &mut fields {
         let value = match (field, nearest) {
-            (Field::Pack, _) => format!("PACK   {:02} / {INVENTORY_SLOTS}   ///", items.len()),
-            (Field::Materials, _) => format!(
-                "Reed {:02}   Clay {:02}   Ore {:02}",
-                count(ItemKind::Reed),
-                count(ItemKind::Clay),
-                count(ItemKind::Ore)
+            (Field::Pack, _) => tr!(
+                s,
+                "pack",
+                count = format!("{:02}", items.len()),
+                slots = INVENTORY_SLOTS.to_string()
+            ),
+            (Field::Materials, _) => tr!(
+                s,
+                "materials",
+                reed = format!("{:02}", count(ItemKind::Reed)),
+                clay = format!("{:02}", count(ItemKind::Clay)),
+                ore = format!("{:02}", count(ItemKind::Ore))
             ),
             (Field::Product(kind), _) => {
                 let latest = items
@@ -520,35 +701,49 @@ pub fn refresh(
                     .rev()
                     .find(|item| item.kind == *kind)
                     .and_then(|item| item.provenance);
-                let quality =
-                    latest.map_or_else(|| "Q--".into(), |stamp| format!("Q{}", stamp.quality));
+                let quality = latest.map_or_else(|| "--".into(), |stamp| stamp.quality.to_string());
                 let label = match kind {
-                    ItemKind::HerbalTonic => "Tonic",
-                    ItemKind::WayfarerRation => "Ration",
-                    ItemKind::Blade => "Blade",
-                    _ => "Pot",
+                    ItemKind::HerbalTonic => s.label("short-tonic"),
+                    ItemKind::WayfarerRation => s.label("short-ration"),
+                    _ => s.item(*kind),
                 };
-                format!("{label} {:02}  {quality}", count(*kind))
+                tr!(
+                    s,
+                    "product",
+                    item = label,
+                    count = format!("{:02}", count(*kind)),
+                    quality = quality
+                )
             }
-            (Field::Level(skill), _) => {
-                format!("{:<10} {:02}", format!("{skill:?}"), skills.level(*skill))
-            }
-            (Field::Gather, _) => format!("Hold to gather {:?}", material),
+            (Field::Level(skill), _) => skill_label(&s, *skill, skills.level(*skill)),
+            (Field::Gather, _) => tr!(s, "gather", item = s.item(material)),
             (Field::Craft, _) => match workshop(&valley, player, controls.selection) {
                 Some((kind, distance_mm)) => {
                     let recipe = kind.recipe().unwrap();
                     let [a, b] = recipe.inputs;
                     if distance_mm <= STATION_HINT_MM {
-                        format!("Hold to craft {kind:?} / {a:?} + {b:?}")
+                        tr!(
+                            s,
+                            "craft",
+                            item = s.item(kind),
+                            a = s.item(a),
+                            b = s.item(b)
+                        )
                     } else {
-                        format!(
-                            "Craft {kind:?} / {:?} {:.1} m",
-                            recipe.station,
-                            distance_mm as f32 / 1000.
+                        let station = match recipe.station {
+                            BuildingKind::Cottage => "cottage",
+                            BuildingKind::Forge => "forge",
+                        };
+                        tr!(
+                            s,
+                            "craft-far",
+                            item = s.item(kind),
+                            station = s.label(station),
+                            distance = format!("{:.1}", distance_mm as f32 / 1000.)
                         )
                     }
                 }
-                None => "Find a cottage or forge".into(),
+                None => s.label("reason-find"),
             },
             (Field::Order, Some((npc, _, _))) => {
                 let order = if let Some(j) = &journal {
@@ -559,97 +754,120 @@ pub fn refresh(
                         .and_then(|(slot, _, _)| s.owner.commissions.get(slot).copied().flatten())
                 };
                 order.map_or_else(
-                    || "Order filled today".into(),
+                    || s.label("order-done"),
                     |order| {
-                        format!(
-                            "Order   /   {:?}  Q{}+   [G]",
-                            order.kind, order.minimum_quality
+                        tr!(
+                            s,
+                            "order",
+                            item = s.item(order.kind),
+                            quality = order.minimum_quality
                         )
                     },
                 )
             }
             (Field::Order, None) => String::new(),
-            (Field::Use, _) if studio.as_ref().is_some_and(|s| s.open) => {
-                "Previous customizer row".into()
-            }
+            (Field::Use, _) if studio.as_ref().is_some_and(|s| s.open) => s.label("previous-row"),
             (Field::Use, _) => match newest_dose(pack) {
-                Some(slot) => format!("Use {:?}", items[slot].kind),
-                None => "Use newest tonic or ration".into(),
+                Some(slot) => tr!(s, "use", item = s.item(items[slot].kind)),
+                None => s.label("use-newest"),
             },
-            (Field::Boost, _) => format!(
-                "Half time   /   Gather x{}   Craft x{}",
-                boosts.gathers, boosts.crafts
-            ),
+            (Field::Boost, _) => tr!(s, "boost", gathers = boosts.gathers, crafts = boosts.crafts),
             (Field::Gift, _) => match newest_craft(pack) {
-                Some(slot) => format!("Gift {:?} / within 2 m", items[slot].kind),
-                None => "Gift newest craft / within 2 m".into(),
+                Some(slot) => tr!(s, "give", item = s.item(items[slot].kind)),
+                None => s.label("give-newest"),
             },
             (Field::Toast, _) => {
                 if let Some((task, ticks, total)) = task {
-                    let action = match task {
-                        Task::Gather => format!("Gathering {:?}", material),
-                        Task::Craft(kind) => format!("Crafting {kind:?}"),
-                        Task::Barter { wanted, .. } => format!("Bartering for {wanted:?}"),
-                    };
-                    format!("{action}   {}%", 100 * ticks / total)
+                    progress(&s, task, material, ticks, total)
                 } else if tick < feedback.until_tick {
                     feedback.message.clone()
                 } else {
                     String::new()
                 }
             }
-            (Field::Clock, _) => clock_label(clock),
+            (Field::Clock, _) => clock_label(&s, clock),
             (Field::Event, _) => event.clone(),
-            (Field::Prompt, Some((_, d, action))) if d <= REACH_SQ_MM => match action {
-                RegionIntent::Greet(_) => "[E] Greet",
-                _ => "[E] Help",
-            }
-            .into(),
+            (Field::Prompt, Some((_, d, action))) if d <= REACH_SQ_MM => s.label(match action {
+                RegionIntent::Greet(_) => "prompt-greet",
+                _ => "prompt-help",
+            }),
             (Field::Prompt, _) => String::new(),
             (Field::Bond, _) => {
-                local.map_or_else(String::new, |(r, _)| standing(&r.routine, clock.day))
+                local.map_or_else(String::new, |(r, _)| standing(&s, &r.routine, clock.day))
             }
             (Field::Memories, _) => local.map_or_else(String::new, |(r, _)| {
-                memories(&r.routine, journal.as_ref().unwrap().sim().residents())
+                memories(&s, &r.routine, journal.as_ref().unwrap().sim().residents())
             }),
             (Field::Profile, Some((npc, _, _))) => {
-                let goal =
-                    local.map_or_else(String::new, |(r, _)| format!("{:?}  /  ", r.routine.goal));
-                format!("{goal}{:?}  /  {:?}", npc.personality, npc.secondary_trait)
+                let goal = local.map(|(r, _)| {
+                    s.label(match r.routine.goal {
+                        Goal::Work => "work",
+                        Goal::Gather => "collect",
+                        Goal::Socialize => "socialize",
+                        Goal::Explore => "explore",
+                        Goal::Rest => "rest",
+                    })
+                });
+                tr!(
+                    s,
+                    if goal.is_some() {
+                        "activity"
+                    } else {
+                        "profile"
+                    },
+                    goal = goal.unwrap_or_default(),
+                    primary = trait_label(&s, npc.personality),
+                    secondary = trait_label(&s, npc.secondary_trait)
+                )
             }
             (Field::Profile, None) => String::new(),
-            (Field::Region, _) => format!(
-                "REGION  {} , {}    SEED {}",
-                valley.id.x, valley.id.z, valley.id.seed
+            (Field::Region, _) => tr!(
+                s,
+                "region",
+                x = valley.id.x.to_string(),
+                z = valley.id.z.to_string(),
+                seed = valley.id.seed.to_string()
             ),
-            (Field::Position, _) => format!("X {:.1}  Y {:.1}  Z {:.1} m", pos.x, pos.y, pos.z),
+            (Field::Position, _) => tr!(
+                s,
+                "position",
+                x = format!("{:.1}", pos.x),
+                y = format!("{:.1}", pos.y),
+                z = format!("{:.1}", pos.z)
+            ),
             (Field::Name, Some((npc, d, _))) => {
                 let distance = (d as f32).sqrt() / 1000.;
                 let job = match npc.background {
-                    Background::HillFarmer => "Farmer",
-                    Background::TravellingSmith => "Smith",
-                    Background::RiverPotter => "Potter",
+                    Background::HillFarmer => "farmer",
+                    Background::TravellingSmith => "smith",
+                    Background::RiverPotter => "potter",
                 };
-                format!("{} / {job} / {distance:.1}m", npc.name)
+                tr!(
+                    s,
+                    "name",
+                    name = npc.name.as_str(),
+                    job = s.label(job),
+                    distance = format!("{distance:.1}")
+                )
             }
             (Field::Story, Some((npc, _, _))) => {
-                let goal = match npc.motivation {
-                    Motivation::FeedNeighbours => "Feed the neighbours",
-                    Motivation::TeachAnApprentice => "Teach an apprentice",
-                    Motivation::RestoreCrossing => "Restore the crossing",
-                    Motivation::KeepCrossingSafe => "Keep the crossing safe",
-                };
+                let goal = s.label(match npc.motivation {
+                    Motivation::FeedNeighbours => "feed",
+                    Motivation::TeachAnApprentice => "teach",
+                    Motivation::RestoreCrossing => "restore",
+                    Motivation::KeepCrossingSafe => "protect",
+                });
                 let memory = match npc.memories.last() {
-                    Some(Memory::Settled(lot)) => format!("Settled on lot {}", lot.slot + 1),
+                    Some(Memory::Settled(lot)) => tr!(s, "settled", lot = u16::from(lot.slot) + 1),
                     Some(Memory::WitnessedDelivery(receipt)) => {
-                        format!("Saw a delivery at tick {}", receipt.tick)
+                        tr!(s, "saw-delivery", tick = receipt.tick.to_string())
                     }
-                    None => "No memories yet".into(),
+                    None => s.label("no-memory"),
                 };
-                format!("{goal}\n{}\n{memory}", npc.daily_drive)
+                format!("{goal}\n{}\n{memory}", s.literal(&npc.daily_drive))
             }
-            (Field::Name, None) => "No one in reach".into(),
-            (Field::Story, None) => "Walk within 8 m of a resident".into(),
+            (Field::Name, None) => s.label("nobody"),
+            (Field::Story, None) => s.label("approach"),
         };
         if matches!(field, Field::Toast | Field::Event | Field::Memories) {
             let display = if value.is_empty() {
@@ -678,9 +896,9 @@ mod tests {
             region: REGION,
             slot: 2,
         });
-        assert_eq!(maker_label(Maker::Actor(0)), "#0");
+        assert_eq!(maker_label(&Speech::default(), Maker::Actor(0)), "#0");
         assert_eq!(
-            maker_label(maker),
+            maker_label(&Speech::default(), maker),
             format!("resident ({}, {}) #2", REGION.x, REGION.z)
         );
         let mut routine = Routine::default();
@@ -695,20 +913,130 @@ mod tests {
                 payment: ItemKind::Reed,
             },
         });
-        assert!(memories(&routine, &[]).contains("Sold a Pot to you"));
+        assert!(memories(&Speech::default(), &routine, &[]).contains("Sold a Pot to you"));
+    }
+
+    #[test]
+    fn both_huds_format_all_events_skills_standing_and_progress() {
+        let item = Item {
+            kind: ItemKind::Pot,
+            provenance: None,
+        };
+        for tag in ["en-US", "ja-JP"] {
+            let s = Speech::new(tag);
+            for event in [
+                Event::MetPlayer(0),
+                Event::HelpedByPlayer(1),
+                Event::Befriended(usize::MAX),
+                Event::ShelteredFromStorm,
+                Event::GatheredAtPlaza,
+                Event::ReceivedGift { from: 1, item },
+                Event::FilledCommission { from: 0, item },
+                Event::RelievedShortage,
+                Event::RelievedByPlayer(0),
+                Event::AskedForSpace(1),
+                Event::SoldAtMarket {
+                    buyer: 0,
+                    item,
+                    payment: ItemKind::Reed,
+                },
+            ] {
+                assert!(!describe(&s, &[], event).is_empty());
+            }
+            for skill in [
+                Skill::Foraging,
+                Skill::Smithing,
+                Skill::Pottery,
+                Skill::Athletics,
+                Skill::Alchemy,
+                Skill::Cooking,
+            ] {
+                assert!(skill_label(&s, skill, 5).ends_with("05"));
+            }
+            for time in [
+                TimeOfDay::Dawn,
+                TimeOfDay::Morning,
+                TimeOfDay::Midday,
+                TimeOfDay::Dusk,
+                TimeOfDay::Night,
+            ] {
+                for weather in [
+                    Weather::Clear,
+                    Weather::Breeze,
+                    Weather::Rain,
+                    Weather::Storm,
+                ] {
+                    let clock = WorldClock {
+                        time,
+                        weather,
+                        ..WorldClock::at(0, 0)
+                    };
+                    assert!(clock_label(&s, clock).starts_with("00:00"));
+                }
+            }
+            for event in [LocalEvent::SupplyShortage, LocalEvent::DuskGathering] {
+                assert!(!event_label(&s, Some(event), 1).is_empty());
+            }
+            let mut routine = Routine::default();
+            assert_eq!(standing(&s, &routine, 0), s.label("unmet"));
+            let person = routine.people.entry(0).or_default();
+            person.boundaries.space_until = 1;
+            assert!(standing(&s, &routine, 0).ends_with(&s.label("newcomer")));
+            routine.people.entry(0).or_default().greetings = 1;
+            assert!(standing(&s, &routine, 0).contains(&s.label("space")));
+            assert!(standing(&s, &routine, 1).contains(&s.label("open")));
+            assert!(progress(&s, Task::Gather, ItemKind::Reed, u16::MAX, 0).ends_with("100%"));
+            let barter = Task::Barter {
+                payment: [0, 1],
+                wanted: ItemKind::Pot,
+            };
+            assert!(progress(&s, barter, ItemKind::Clay, 2, 8).contains(&s.item(ItemKind::Pot)));
+            for kind in ItemKind::RECIPES {
+                assert!(progress(&s, Task::Craft(kind), ItemKind::Clay, 2, 8).ends_with("25%"));
+            }
+            let mut feedback = Feedback::default();
+            feedback.product(u64::MAX, &item, &s);
+            assert!(feedback.message.contains(&s.item(item.kind)));
+            for (level, streak) in [(0, 0), (3, 3), (5, 5)] {
+                let stamp = elnath_core::CraftedProvenance {
+                    maker_id: Maker::Actor(usize::MAX),
+                    tick_crafted: u64::MAX,
+                    quality: 100,
+                    skill_level: level,
+                    streak,
+                };
+                let craft = Item {
+                    provenance: Some(stamp),
+                    ..item
+                };
+                feedback.product(0, &craft, &s);
+                assert!(feedback.message.contains(&u64::MAX.to_string()));
+                assert!(
+                    describe(
+                        &s,
+                        &[],
+                        Event::FilledCommission {
+                            from: 0,
+                            item: craft
+                        }
+                    )
+                    .contains("Q100")
+                );
+            }
+        }
     }
 
     #[test]
     fn badge_tracks_shortage_gathering_and_quiet() {
         assert_eq!(
-            event_label(Some(LocalEvent::SupplyShortage), 17),
+            event_label(&Speech::default(), Some(LocalEvent::SupplyShortage), 17),
             "!  SUPPLY SHORTAGE   //   17 needed"
         );
         assert_eq!(
-            event_label(Some(LocalEvent::DuskGathering), 0),
+            event_label(&Speech::default(), Some(LocalEvent::DuskGathering), 0),
             "DUSK GATHERING   //   Plaza"
         );
-        assert!(event_label(None, 0).is_empty());
+        assert!(event_label(&Speech::default(), None, 0).is_empty());
     }
 
     #[test]
@@ -741,7 +1069,7 @@ mod tests {
             ..news
         });
         routine.people.entry(1).or_default().boundaries.confides = true;
-        assert!(memories(&routine, residents).is_empty());
+        assert!(memories(&Speech::default(), &routine, residents).is_empty());
         let player = routine.people.entry(0).or_default();
         player.trust = elnath_sim::CONFIDE_TRUST;
         player.boundaries.confides = true;
@@ -749,7 +1077,7 @@ mod tests {
             event: Event::MetPlayer(0),
             ..episode
         });
-        let text = memories(&routine, residents);
+        let text = memories(&Speech::default(), &routine, residents);
         assert!(text.contains("Firsthand   /   Met you"));
         assert!(text.contains(&format!("Heard from {}", residents[1].profile.name)));
         assert!(text.contains(&format!(
@@ -764,20 +1092,377 @@ mod tests {
         let mut routine = Routine::default();
         let person = routine.people.entry(0).or_default();
         person.reputation = 1;
-        assert_eq!(standing(&routine, 3), "Trust 0 / Reputation +1 / Unmet");
+        assert_eq!(
+            standing(&Speech::default(), &routine, 3),
+            "Trust 0 / Reputation +1 / Unmet"
+        );
         let person = routine.people.get_mut(&0).unwrap();
         person.greetings = 1;
         person.boundaries.space_until = 4;
-        assert!(standing(&routine, 3).contains("Needs space"));
-        assert!(standing(&routine, 4).contains("Open to talk"));
+        assert!(standing(&Speech::default(), &routine, 3).contains("Needs space"));
+        assert!(standing(&Speech::default(), &routine, 4).contains("Open to talk"));
     }
 
     #[test]
     fn clock_uses_region_weather_and_wraps_at_midnight() {
         let clock = WorldClock::at_second(REGION.seed, DAY_SECONDS);
         assert_eq!(
-            clock_label(clock),
+            clock_label(&Speech::default(), clock),
             format!("00:00  Dawn / {:?}", clock.weather)
         );
+    }
+
+    /// Bevy's real UI and text layout at the desktop window size, with no
+    /// window or renderer.
+    fn layout(speech: Speech) -> App {
+        use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            bevy::time::TimePlugin,
+            bevy::input::InputPlugin,
+            bevy::a11y::AccessibilityPlugin,
+            TransformPlugin,
+            WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            },
+            bevy::text::TextPlugin,
+            bevy::picking::DefaultPickingPlugins,
+            bevy::ui::UiPlugin,
+        ))
+        .init_asset::<Image>()
+        .init_asset::<TextureAtlasLayout>()
+        .init_resource::<crate::sound::Mix>()
+        .insert_resource(speech)
+        .add_systems(Startup, spawn)
+        .add_systems(Update, fit);
+        app.world_mut().spawn((
+            Camera2d,
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::new(1280, 720),
+                        scale_factor: 1.,
+                    }),
+                    ..default()
+                },
+                ..default()
+            },
+        ));
+        app.finish();
+        app.cleanup();
+        app.update();
+        app
+    }
+
+    /// The longest text the generated world can put in this field.
+    fn widest(s: &Speech, field: &Field) -> String {
+        let traits = [
+            Personality::Patient,
+            Personality::Curious,
+            Personality::Cautious,
+            Personality::Sociable,
+        ];
+        let options: Vec<String> = match field {
+            Field::Pack => vec![tr!(s, "pack", count = "16", slots = "16")],
+            Field::Materials => vec![tr!(s, "materials", reed = "16", clay = "16", ore = "16")],
+            Field::Product(kind) => {
+                let item = match kind {
+                    ItemKind::HerbalTonic => s.label("short-tonic"),
+                    ItemKind::WayfarerRation => s.label("short-ration"),
+                    _ => s.item(*kind),
+                };
+                vec![tr!(
+                    s,
+                    "product",
+                    item = item,
+                    count = "16",
+                    quality = "100"
+                )]
+            }
+            Field::Level(skill) => vec![skill_label(s, *skill, 5)],
+            Field::Gather => [ItemKind::Reed, ItemKind::Clay, ItemKind::Ore]
+                .map(|kind| tr!(s, "gather", item = s.item(kind)))
+                .into(),
+            Field::Craft => ItemKind::RECIPES
+                .into_iter()
+                .flat_map(|kind| {
+                    let recipe = kind.recipe().unwrap();
+                    let [a, b] = recipe.inputs.map(|kind| s.item(kind));
+                    let station = s.label(match recipe.station {
+                        BuildingKind::Cottage => "cottage",
+                        BuildingKind::Forge => "forge",
+                    });
+                    let item = s.item(kind);
+                    [
+                        tr!(s, "craft", item = item.clone(), a = a, b = b),
+                        tr!(
+                            s,
+                            "craft-far",
+                            item = item,
+                            station = station,
+                            distance = "63.9"
+                        ),
+                    ]
+                })
+                .chain([s.label("reason-find")])
+                .collect(),
+            Field::Gift => ItemKind::RECIPES
+                .map(|kind| tr!(s, "give", item = s.item(kind)))
+                .into_iter()
+                .chain([s.label("give-newest")])
+                .collect(),
+            Field::Use => [ItemKind::HerbalTonic, ItemKind::WayfarerRation]
+                .map(|kind| tr!(s, "use", item = s.item(kind)))
+                .into_iter()
+                .chain([s.label("use-newest"), s.label("previous-row")])
+                .collect(),
+            Field::Boost => vec![tr!(s, "boost", gathers = 3, crafts = 3)],
+            Field::Order => ItemKind::RECIPES
+                .map(|kind| tr!(s, "order", item = s.item(kind), quality = 100))
+                .into_iter()
+                .chain([s.label("order-done")])
+                .collect(),
+            Field::Region => vec![tr!(
+                s,
+                "region",
+                x = "-128",
+                z = "-128",
+                seed = u64::MAX.to_string()
+            )],
+            Field::Position => vec![tr!(s, "position", x = "63.9", y = "-12.9", z = "63.9")],
+            Field::Clock => {
+                let mut all = vec![];
+                for time in [
+                    TimeOfDay::Dawn,
+                    TimeOfDay::Morning,
+                    TimeOfDay::Midday,
+                    TimeOfDay::Dusk,
+                    TimeOfDay::Night,
+                ] {
+                    for weather in [
+                        Weather::Clear,
+                        Weather::Breeze,
+                        Weather::Rain,
+                        Weather::Storm,
+                    ] {
+                        all.push(clock_label(
+                            s,
+                            WorldClock {
+                                time,
+                                weather,
+                                ..WorldClock::at(0, 0)
+                            },
+                        ));
+                    }
+                }
+                all
+            }
+            Field::Event => vec![
+                event_label(s, Some(LocalEvent::SupplyShortage), 17),
+                event_label(s, Some(LocalEvent::DuskGathering), 0),
+            ],
+            Field::Prompt => ["prompt-greet", "prompt-help"]
+                .map(|key| s.label(key))
+                .into(),
+            Field::Name => ["farmer", "smith", "potter"]
+                .iter()
+                .map(|job| {
+                    tr!(
+                        s,
+                        "name",
+                        name = "Kaede Kawase",
+                        job = s.label(job),
+                        distance = "7.9"
+                    )
+                })
+                .collect(),
+            Field::Profile => {
+                let mut all = vec![];
+                for goal in ["work", "collect", "socialize", "explore", "rest"] {
+                    for a in traits {
+                        for b in traits.into_iter().filter(|&b| b != a) {
+                            all.push(tr!(
+                                s,
+                                "activity",
+                                goal = s.label(goal),
+                                primary = trait_label(s, a),
+                                secondary = trait_label(s, b)
+                            ));
+                        }
+                    }
+                }
+                all
+            }
+            Field::Bond => {
+                let mut routine = Routine::default();
+                let unmet = standing(s, &routine, 0);
+                let person = routine.people.entry(0).or_default();
+                person.trust = 100;
+                person.reputation = -20;
+                person.greetings = 1;
+                person.boundaries.space_until = 1;
+                vec![unmet, standing(s, &routine, 0), standing(s, &routine, 1)]
+            }
+            Field::Story => {
+                let longest =
+                    |lines: Vec<String>| lines.into_iter().max_by_key(String::len).unwrap();
+                let goal = longest(
+                    ["feed", "teach", "restore", "protect"]
+                        .map(|k| s.label(k))
+                        .into(),
+                );
+                let drive = longest(
+                    [
+                        "rim", "tools", "edge", "bell", "kiln", "crucible", "grain", "beans",
+                        "fruit",
+                    ]
+                    .map(|k| s.label(&format!("drive-{k}")))
+                    .into(),
+                );
+                let memory = longest(vec![
+                    tr!(s, "settled", lot = 16),
+                    tr!(s, "saw-delivery", tick = "99999999"),
+                    s.label("no-memory"),
+                ]);
+                vec![format!("{goal}\n{drive}\n{memory}")]
+            }
+            Field::Memories | Field::Toast => vec![s.label("approach")],
+        };
+        options
+            .into_iter()
+            .max_by_key(|text| text.chars().count())
+            .unwrap()
+    }
+
+    /// Every text under a plate or panel: parent, rectangle and content.
+    fn placed(app: &mut App) -> Vec<(Entity, Rect, f32, String)> {
+        for _ in 0..3 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let mut texts = world.query::<(
+            &ChildOf,
+            &Text,
+            &ComputedNode,
+            &bevy::ui::UiGlobalTransform,
+            &bevy::text::TextLayoutInfo,
+        )>();
+        texts
+            .iter(world)
+            .filter(|(_, text, ..)| !text.0.is_empty())
+            .map(|(parent, text, node, at, glyphs)| {
+                let inner = node.content_box();
+                let min = at.translation + inner.min;
+                let plate = world.get::<ComputedNode>(parent.parent()).unwrap();
+                let centre = world
+                    .get::<bevy::ui::UiGlobalTransform>(parent.parent())
+                    .unwrap()
+                    .translation;
+                (
+                    parent.parent(),
+                    Rect::from_corners(min, min + glyphs.size),
+                    centre.x + plate.size.x / 2.,
+                    text.0.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn longest_labels_stay_clear_of_their_neighbours() {
+        let mut faults = vec![];
+        for tag in ["en-US", "ja-JP"] {
+            let mut app = layout(Speech::new(tag));
+            let audio = {
+                let s = app.world().resource::<Speech>();
+                [s.label("audio-on"), s.label("audio-off")]
+                    .into_iter()
+                    .max_by_key(String::len)
+                    .unwrap()
+            };
+            app.world_mut().resource_scope(|world, s: Mut<Speech>| {
+                for (field, mut text) in world.query::<(&Field, &mut Text)>().iter_mut(world) {
+                    text.0 = widest(&s, field);
+                }
+                for mut text in world
+                    .query_filtered::<&mut Text, With<crate::sound::AudioLabel>>()
+                    .iter_mut(world)
+                {
+                    text.0.clone_from(&audio);
+                }
+            });
+            let texts = placed(&mut app);
+            assert!(texts.len() > 40, "{tag} laid out {}", texts.len());
+            for (i, (plate, area, edge, text)) in texts.iter().enumerate() {
+                assert!(area.width() > 1. && area.height() > 1., "{tag} {text}");
+                // The event badge is wider than its clock plate by design.
+                if area.max.x > *edge && !text.contains("//") {
+                    faults.push(format!("{tag} {text:?} leaves its plate"));
+                }
+                for (other, beside, _, neighbour) in &texts[i + 1..] {
+                    let shared = area.intersect(*beside);
+                    if other == plate && shared.width() > 1. && shared.height() > 1. {
+                        faults.push(format!("{tag} {text:?} covers {neighbour:?}"));
+                    }
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    #[test]
+    fn rows_shrink_by_character_and_keep_a_floor() {
+        let row = Fit {
+            size: 15.,
+            width: 278.,
+        };
+        assert_eq!(row.font_size(""), 15.);
+        assert_eq!(row.font_size("Reed 16   Clay 16   Ore 16"), 15.);
+        assert_eq!(row.font_size("Ashi 16   Nendo 16   Kouseki 16"), 14.5);
+        // Eighteen characters, but 54 bytes.
+        assert_eq!(row.font_size(&"\u{8449}".repeat(18)), 15.);
+        assert_eq!(row.font_size(&"\u{8449}".repeat(20)), 13.5);
+        assert_eq!(row.font_size(&"x".repeat(10_000)), Fit::SMALLEST);
+    }
+
+    #[test]
+    fn multibyte_and_unbroken_toasts_wrap_inside_the_badge() {
+        let mut app = layout(Speech::new("ja-JP"));
+        for message in [
+            "素材が足りません。葦と粘土を集めてから、もう一度小屋の前で作ってください。".repeat(3),
+            "ざいりょうがたりない".repeat(12),
+            "x".repeat(200),
+            "é🔨".repeat(60),
+        ] {
+            let mut feedback = Feedback::default();
+            feedback.show(0, message.as_str());
+            let world = app.world_mut();
+            for (field, mut text) in world.query::<(&Field, &mut Text)>().iter_mut(world) {
+                if matches!(field, Field::Toast) {
+                    text.0.clone_from(&feedback.message);
+                }
+            }
+            for _ in 0..3 {
+                app.update();
+            }
+            let world = app.world_mut();
+            let (_, text, node, glyphs) = world
+                .query::<(&Field, &Text, &ComputedNode, &bevy::text::TextLayoutInfo)>()
+                .iter(world)
+                .find(|(field, ..)| matches!(field, Field::Toast))
+                .unwrap();
+            assert_eq!(text.0, message);
+            assert!(node.size.x <= 442.5, "{} px badge", node.size.x);
+            assert!(
+                glyphs.size.x <= node.content_box().width() + 1.,
+                "{message}: {} px of text",
+                glyphs.size.x
+            );
+            assert!(glyphs.size.y > 30., "{message} stayed on one line");
+        }
     }
 }

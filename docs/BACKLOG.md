@@ -116,8 +116,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Wire swings to a combat or action-state caller (M1/M2). Decide whether actor capsules should push each other; today they are query hitboxes only.
   - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
-  - Solo E and G resolve personality, standing, commission, craft and shared news keys through embedded `en-US` and romanized `ja-JP` bundles. The HUD and VRM vowels share a line. Replay and quest logic consume no text.
-  - [ ] Native Japanese glyphs and pronunciation, remaining HUD labels, connected help and private news, and a human timing check.
+  - [x] Valley HUD, controls, solo E and G, and connected help and private news use embedded `en-US` and ASCII romaji `ja-JP`. The server selects one reply for the helping player. The HUD and VRM vowels share the localized line. Replay and quest logic consume no localized text.
+  - [ ] Bundle a font with native Japanese glyphs, check pronunciation and run a human timing and layout check in both modes.
 
 ### M2 — Authoritative Multiplayer & Durable World
 - [ ] **One-Zone Multiplayer (`Lightyear 0.31.0` + `bevy_replicon 0.45.11`)**
