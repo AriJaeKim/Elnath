@@ -414,11 +414,14 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         .as_deref()
         .map(open_pg_world)
         .transpose()?;
-    let atlas = elnath_net::load_atlas(
-        options.save.as_deref(),
-        seed.unwrap_or(8),
-        players.unwrap_or(8),
-    )?;
+    let (new_seed, new_players) = (seed.unwrap_or(8), players.unwrap_or(8));
+    let (atlas, save) = match &options.save {
+        Some(path) => {
+            let (atlas, save) = elnath_net::load_zone(path, new_seed, new_players)?;
+            (atlas, Some(save))
+        }
+        None => (elnath_net::load_atlas(None, new_seed, new_players)?, None),
+    };
     if !(1..=256).contains(&atlas.actors())
         || players.is_some_and(|n| n != atlas.actors())
         || seed.is_some_and(|s| s != atlas.seed())
@@ -427,11 +430,11 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     }
     let road_is_open = atlas.repair().is_some();
     let mut app = serving_app(atlas, seats, &options)?;
-    if options.save.is_some() || pg_world.is_some() {
+    if save.is_some() || pg_world.is_some() {
         app.add_plugins(bevy_app::TerminalCtrlCHandlerPlugin);
     }
-    if let Some(path) = options.save {
-        elnath_net::enable_saves::<ZoneServer>(&mut app, path);
+    if let Some(save) = save {
+        elnath_net::enable_zone_saves(&mut app, save);
     }
     if let Some((store, repairs)) = pg_world {
         if repairs > 0 && !road_is_open {

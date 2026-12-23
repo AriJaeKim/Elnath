@@ -186,5 +186,5 @@ fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
         elnath_sim::Inspection::Accepted
     );
     u.verify_replay(restored());
-    std::fs::remove_file(path).unwrap();
+    assert!(common::remove_zone_save(&path));
 }

@@ -121,6 +121,6 @@ fn failed_turn_checkpoint_faults_the_zone_and_keeps_the_last_durable_save() {
     drop(u);
     let saved = load_atlas(Some(&path), SEED, PLAYERS).unwrap();
     assert_eq!(saved.expedition_revision(), 2);
-    fs::remove_file(&path).unwrap();
+    assert!(common::remove_zone_save(&path));
     fs::remove_dir(&dir).unwrap();
 }

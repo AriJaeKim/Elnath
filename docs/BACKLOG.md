@@ -16,7 +16,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - The renderer combines the layered traveler, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
-- Protocol 8 numbers submissions per seat across reconnects, so a resent `Gift` cannot run twice. Messages and saves are unchanged. Protocol 7 and older builds are refused. Reissue their tokens.
+- Protocol 8 numbers submissions per seat across reconnects, so a resent `Gift` cannot run twice. A server with `--save` keeps the numbers across restarts in `<save>.seats`. Messages and the atlas save are unchanged. Protocol 7 and older builds are refused. Reissue their tokens.
 - Protocol 7 adds the market `Barter` and `Buy` intents and the timed barter task.
 - Protocol 6 adds the bridge board, expedition actions and private supplies with the last operation ID. No shipped client sends expedition actions yet. The 66-byte seat token layout stays the same. Reissue older tokens and upgrade both peers. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse beyond seat tokens, account identity and wider network conditions remain open.
 
@@ -53,7 +53,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
   - `race_model_check.rs` in `elnath_net` explores every delivery order with at most one repeat and one authority crash, or one client-link disconnect for region trades. Seven two-actor races and a resent gift reach 46,321 states. Four tests pin the shortest failing trace.
   - `two_actor_replay.rs` in `elnath_net` runs `Simulation` and `Atlas` on 24 seeds of 600 ticks each. A replay with saves and restores at 366 seeded ticks matches the unsplit run byte for byte.
   - [x] A `Gift` resent after a reconnect under its old number gives one item. Protocol 8 keeps the number per seat, and `a_commission_is_filled_once_and_a_resent_gift_gives_once` covers every delivery order with one repeat and one disconnect.
-  - [ ] Give region intents an operation ID that survives a server restart. A blind new submission is still a second gift, which `a_gift_submitted_again_under_a_new_number_gives_twice` pins.
+  - [x] Seat sequence numbers survive server restarts, so a region intent resent under its old number stays one action. See the M2 entry below. A blind new submission is still a second gift, which `a_gift_submitted_again_under_a_new_number_gives_twice` pins.
   - `terminal_and_journal_resume_each_others_commits` and `one_seat_solo_server_solo_preserves_digest` cover the separate journal and Atlas formats. Database crash durability remains open. See [mechanics regressions](FEATURE_CATALOG.md#mechanics-regressions).
 
 ---
@@ -167,7 +167,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Landed (`crates/elnath_net`): headless 60 Hz zone server, two clients, AOI cells, owner-only inventory, reconnect to the same seat, digest and journal-replay convergence, loopback UDP.
   - Tested eight extra same-ID reconnects during active holds and eight visibility boundary crossings. Duplicate and stale sequence numbers cannot replace a newer hold or undo a release. Seats remain reserved for the life of the server.
   - [x] Keep each seat's submission number across reconnects. `reconnect_gift.rs` commits a gift, loses the reply and resends it on two later links: one item leaves the pack and newer gifts still go through.
-  - [ ] Save each seat's newest submission number with the zone. A restarted server counts from zero, so a submission resent across a restart can run twice.
+  - [x] Save each seat's newest submission number with the zone. `elnath_server --save` keeps them in `<save>.seats`. `restart_gift.rs` loses the reply to a saved gift, restarts the zone and resends it: one item leaves the pack and the next gift goes through. `restart_gift_process.rs` does the same to a killed `elnath_server` and checks that it refuses a changed seat file. The desktop still has no caller for `resend`.
   - Stage 8B adds `elnath_server` and `elnath_client --connect` over local UDP. The desktop uses replicated poses, server-owned tasks and the existing VRM renderer. Solo remains the default.
   - [x] Predict only local movement in `--connect`, reconcile from ordered server checkpoints and interpolate other players and residents. Loopback checks cover delay, a dropped datagram and two players.
   - [x] Report rolling step and publish p50, p95 and maximum in microseconds, link bytes per second and connected seats through `ZoneServer::metrics` and the server log.
