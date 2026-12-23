@@ -1,6 +1,9 @@
 -- PostgreSQL 18.7. One world per schema, one crate per repair.
 -- This file has no transaction control. The migration runner must apply it
--- and record it in schema_migrations inside one transaction.
+-- and record it in schema_migrations inside one transaction. Before that it
+-- must put the existing world schema first in search_path. The statement below
+-- then narrows search_path until that transaction ends, so the runner must
+-- schema-qualify schema_migrations.
 --
 -- TransactionalStore::commit takes an approved Delivery from elnath_sim.
 -- BEGIN ISOLATION LEVEL SERIALIZABLE. Look up (actor_id, operation_id)
@@ -22,6 +25,11 @@
 -- restart with the idempotency lookup. Read snapshot() at one MVCC snapshot.
 -- Grant the adapter SELECT/INSERT on history and SELECT, UPDATE (balance)
 -- on actor_credits. Omit never-credited actors from the Rust snapshot.
+
+-- SET search_path FROM CURRENT copies this value into each trigger function.
+-- A writer in another schema cannot redirect the checks to other tables.
+-- PostgreSQL searches pg_temp first unless the path names it, so name it last.
+SELECT set_config('search_path', quote_ident(current_schema()) || ', pg_temp', true);
 
 CREATE DOMAIN uint64 AS numeric
     CHECK (VALUE BETWEEN 0 AND 18446744073709551615 AND VALUE = trunc(VALUE));
@@ -79,6 +87,9 @@ CREATE TABLE npc_memories (
     PRIMARY KEY (npc_id, crate_id, actor_id)
 );
 
+-- check_posting_group looks up each delivery's witnesses by these columns.
+CREATE INDEX npc_memories_tx_actor ON npc_memories (tx_id, actor_id);
+
 -- One asset (repair credit). Signed legs, one per account per transaction.
 CREATE TABLE ledger_postings (
     tx_id bigint NOT NULL REFERENCES ledger_transactions (tx_id),
@@ -94,7 +105,8 @@ CREATE INDEX ledger_postings_account ON ledger_postings (account) INCLUDE (amoun
 
 -- Reconcile only the account this row touched. The repair fund has no cached
 -- balance. A missing actor row also fails.
-CREATE FUNCTION check_balance() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION check_balance() RETURNS trigger LANGUAGE plpgsql
+    SET search_path FROM CURRENT AS $$
 DECLARE
     touched text;
 BEGIN
@@ -115,7 +127,8 @@ $$;
 
 -- A row CHECK cannot see the other legs. Validate the complete group at
 -- commit, including empty groups and attempted additions to previous groups.
-CREATE FUNCTION check_posting_group() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION check_posting_group() RETURNS trigger LANGUAGE plpgsql
+    SET search_path FROM CURRENT AS $$
 DECLARE
     original bigint;
     delivery operation_receipts%ROWTYPE;
@@ -180,7 +193,8 @@ CREATE CONSTRAINT TRIGGER posting_balance AFTER INSERT ON ledger_postings
 CREATE CONSTRAINT TRIGGER actor_balance AFTER INSERT OR UPDATE ON actor_credits
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_balance();
 
-CREATE FUNCTION forbid_ledger_edits() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION forbid_ledger_edits() RETURNS trigger LANGUAGE plpgsql
+    SET search_path FROM CURRENT AS $$
 BEGIN
     RAISE EXCEPTION 'Ledger history is append-only. Post a reversal instead.';
 END;

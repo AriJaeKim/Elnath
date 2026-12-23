@@ -370,6 +370,36 @@ fn malformed_file_survives_open_and_stale_writer() {
     }
 }
 
+/// The header of a temporary file whose writer exited before finishing it.
+const UNCOMMITTED: &[u8] = b"elnath-tx-store uncommitted\n[]";
+
+/// Versions before the name reservation could create such a store.
+#[test]
+fn opening_a_store_never_deletes_a_sibling_store_with_a_temporary_name() {
+    let file = FileHarness::new("legacy-sibling");
+    let source = file.0.with_file_name("source");
+    let sibling = file.0.with_file_name("world.txtmp-42-0");
+    let store = FileTransactionalStore::open(&source).unwrap();
+    store.commit(delivery(B, Some(A))).unwrap();
+    let valid = fs::read(&source).unwrap();
+    // A damaged, empty or unrelated file is not provably ours either.
+    for bytes in [&valid[..], &valid[..valid.len() / 2], b"", b"notes"] {
+        fs::write(&sibling, bytes).unwrap();
+        let world = file.open();
+        world.commit(delivery(A, None)).unwrap();
+        file.open();
+        assert_eq!(fs::read(&sibling).unwrap(), bytes);
+    }
+    // The surviving bytes are still a working store.
+    fs::write(&sibling, &valid).unwrap();
+    file.open();
+    fs::rename(&sibling, &source).unwrap();
+    assert_eq!(store.snapshot().unwrap().operations.len(), 1);
+    for path in [source.with_extension("lock"), source] {
+        fs::remove_file(path).unwrap();
+    }
+}
+
 #[test]
 fn reopen_sweeps_only_orphaned_store_temporaries() {
     let file = FileHarness::new("orphans");
@@ -386,7 +416,7 @@ fn reopen_sweeps_only_orphaned_store_temporaries() {
         dir.join("world2.txtmp-42-0"),
     ];
     for path in stale.iter().chain(&others) {
-        fs::write(path, b"incomplete").unwrap();
+        fs::write(path, UNCOMMITTED).unwrap();
     }
     let folder = dir.join("world.txtmp-1-2");
     fs::create_dir(&folder).unwrap();
@@ -396,7 +426,7 @@ fn reopen_sweeps_only_orphaned_store_temporaries() {
         assert!(!path.exists());
     }
     for path in others {
-        assert_eq!(fs::read(&path).unwrap(), b"incomplete");
+        assert_eq!(fs::read(&path).unwrap(), UNCOMMITTED);
         fs::remove_file(path).unwrap();
     }
     fs::remove_dir(folder).unwrap();
@@ -411,13 +441,13 @@ fn numbered_sibling_stores_never_sweep_each_other() {
     // An older world.42 writer used this name, which also fits store `world`.
     let legacy = file.0.with_file_name("world.42.0.tmp");
     for path in [&ours, &theirs, &legacy] {
-        fs::write(path, b"incomplete").unwrap();
+        fs::write(path, UNCOMMITTED).unwrap();
     }
     file.open();
     assert!(!ours.exists());
     assert!(theirs.exists() && legacy.exists());
 
-    fs::write(&ours, b"incomplete").unwrap();
+    fs::write(&ours, UNCOMMITTED).unwrap();
     FileTransactionalStore::open(&numbered).unwrap();
     assert!(!theirs.exists());
     assert!(ours.exists() && legacy.exists());
@@ -527,6 +557,27 @@ fn postgres_schema_has_transaction_keys_and_deferred_conservation() {
     assert!(ddl.contains(
         "CREATE INDEX ledger_postings_account ON ledger_postings (account) INCLUDE (amount);"
     ));
+    // The deferred witness check looks memories up by these two columns.
+    assert!(ddl.contains("CREATE INDEX npc_memories_tx_actor ON npc_memories (tx_id, actor_id);"));
+    // Every function must keep the world schema it was created in, with
+    // pg_temp last so a temporary table cannot shadow a world table.
+    let pin = ddl
+        .find(
+            "SELECT set_config('search_path', quote_ident(current_schema()) || ', pg_temp', true);",
+        )
+        .unwrap();
+    assert!(pin < ddl.find("CREATE ").unwrap());
+    let functions: Vec<_> = ddl.split("CREATE FUNCTION ").skip(1).collect();
+    assert_eq!(functions.len(), 3);
+    for definition in functions {
+        let (name, rest) = definition.split_once("()").unwrap();
+        assert!(
+            rest.starts_with(
+                " RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$"
+            ),
+            "{name}"
+        );
+    }
     let function = |name: &str| {
         ddl.split_once(&format!("CREATE FUNCTION {name}()"))
             .unwrap()
