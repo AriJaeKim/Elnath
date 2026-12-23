@@ -1,6 +1,6 @@
 # Aster and Breeze
 
-Original SFW fixtures for Elnath, revisions 1.2 and 1.3. Copyright 2026 Ariel.
+Original SFW fixtures for Elnath, revisions 1.4 and 1.5. Copyright 2026 Ariel.
 The [MIT license](../../LICENSE) covers the source, avatar and animation, including use, modification and redistribution with the license notice.
 The VRM metadata links the standard VRM license page and identifies MIT as the additional license.
 
@@ -8,13 +8,13 @@ The VRM metadata links the standard VRM license page and identifies MIT as the a
 
 | File | Content | SHA-256 |
 |---|---|---|
-| traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `b9228eea5dcbaaed8ff6fbd1709dc6c4ee6ab277a8231526b15e8d44d772bfbc` |
-| traveler-layered.vrm | Default desktop rig with removable jacket, scarf and headgear, using the same painted sheets | `25b3ba5c51850225e545646615a3f62ced62fde6d1520817b3156d3d05e7d7db` |
+| traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `30eea45c7d3b3147073435c85ce541f92d1380d8ca79ed9ab73d52eadb0bb731` |
+| traveler-layered.vrm | Default desktop rig with removable jacket, scarf and headgear, using the same painted sheets | `5dabf95f7536425eb87e3c12f4f8f75b513c263b8d33df0c0ebac10ec08f2b00` |
 | traveler.vrma | VRMA 1.0 looping idle pose | `bc9691792df2e71f5259c39d9bab76460a5b332bc13126f137bf0ae81e4c54af` |
 
 Aster wears a split courier jacket, high-tops, a utility belt and the original scarf colors. The generator rounds the face and hair profiles by subdivision. The eyes share the portrait scale with the head. The WESL shader assumes one rigid joint per vertex, translation-only inverse binds and a forward axis of +Z. The back ribbon and ponytail have separate springs. The jacket follows the skeleton. The desktop client adds chest expansion and landing compression and feeds movement into the two spring chains. These effects live outside the clip. The client animates blinking in the vertex shader. Other viewers get the idle clip and gaze bones without expression morphs.
 
-Both rigs have 23 joints and 59,072 triangles. The layered rig uses 26 materials instead of 15. Both use the same 3.2-second idle clip with 15 rotation channels and matching first and last keys.
+Both rigs have 53 joints and 74,816 triangles. The layered rig uses 26 materials instead of 15. Both use the same 3.2-second idle clip with 15 rotation channels and matching first and last keys.
 
 Use the local override in the [preview instructions](../../README.md#generate-and-preview-a-region) for other models. Keep these public fixtures unchanged when testing private files.
 
@@ -27,6 +27,12 @@ V1 takes one marked skinned mesh with a single indexed triangle primitive in met
 The manifest binds the avatar, position, index and table SHA-256 values to the skin, node, primitive and material. Each little-endian vertex row stores the first coincident source index and entry count as two uint32 values. Entries store a uint32 region index followed by float32 weight and two bilinear coordinates on the four free surface samples. Right-side samples and their bilinear coordinates are mirrored. Regenerate both files together after changing the exporter. Weights that round to zero in float32 are omitted. Avoid crossing left and right masks. In overlaps the larger side weight wins, and ties suppress both sides. Each region needs at least one surviving indexed vertex. Deep samples are fixed. V1 reserves empty contact and corrective lists. Limits are 250,000 vertices, 128 KiB of JSON, a 32 MiB table and a 256 MiB VRM. The reader accepts no sidecar file references.
 
 The generator separates the jacket body, scarf and head ornaments by material prefix. The fitted base, sleeves, boots and belt stay on. The outline is a child of its painted primitive and follows layer visibility.
+
+### Hand poses
+
+Each glove adds five optional three-joint chains under the hand. The thumb uses metacarpal, proximal and distal roles. Each other finger uses proximal, intermediate and distal roles. The original 23 joint indices and idle VRMA are unchanged. Run `python -B tools/test_textures.py` to check the exported chains, weights and inverse binds and compare all three rebuilt files against the hashes above.
+
+The [client layer](../../crates/elnath_client/src/hand_pose.rs) adapts the digit order and contact frames of Pinch, CarryBar and OfferRing from [Kevin Ngo’s Handcraft catalog](https://github.com/kevintngo/handcraft/blob/af2c578e6489afe88bf5dcc092a5da5cac11be68/library/catalog.json) at `af2c578e6489afe88bf5dcc092a5da5cac11be68` ([MIT notice](../../NOTICE)). Elnath authors the angles and retimes them for pickup, a short hold and social gestures. The VRMs contain no Handcraft meshes or clips. External rigs can omit any finger roles. Available wrist tracks still play.
 
 ### Local VRM conventions
 

@@ -844,6 +844,105 @@ mod tests {
     }
 
     #[test]
+    fn pickup_and_carry_restore_the_clip_and_leave_replay_unchanged() {
+        use bevy_vrm1::prelude::*;
+        let mut plain = client();
+        let mut posed = client();
+        crate::secondary::register(&mut posed);
+        let world = posed.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        // Exercise the production humanoid binding path with one fingerless
+        // wrist and a partial finger chain. No importer or GPU is needed.
+        let mut joint = |y| {
+            let rest = Transform::from_xyz(0., y, 0.);
+            world
+                .spawn((rest, RestTransform(rest), RestGlobalTransform(rest.into())))
+                .id()
+        };
+        let [hips, spine, head] = [joint(0.85), joint(1.), joint(1.4)];
+        let legs = (
+            LeftUpperLegBoneEntity(joint(0.83)),
+            LeftLowerLegBoneEntity(joint(0.47)),
+            LeftFootBoneEntity(joint(0.1)),
+            RightUpperLegBoneEntity(joint(0.83)),
+            RightLowerLegBoneEntity(joint(0.47)),
+            RightFootBoneEntity(joint(0.1)),
+        );
+        let [left, right, index, middle, untouched] = [(); 5].map(|_| joint(1.26));
+        let arms = (
+            LeftUpperArmBoneEntity(joint(1.26)),
+            LeftLowerArmBoneEntity(joint(1.26)),
+            LeftHandBoneEntity(left),
+            RightUpperArmBoneEntity(joint(1.26)),
+            RightLowerArmBoneEntity(joint(1.26)),
+            RightHandBoneEntity(right),
+            RightIndexProximalBoneEntity(index),
+            RightMiddleProximalBoneEntity(middle),
+        );
+        let clip = Quat::from_rotation_x(0.11);
+        world.get_mut::<Transform>(left).unwrap().rotation = clip;
+        world.spawn((
+            ChildOf(player),
+            Transform::default(),
+            crate::secondary::Response::default(),
+            Initialized,
+            RestWorldTransform::default(),
+            HipsBoneEntity(hips),
+            SpineBoneEntity(spine),
+            HeadBoneEntity(head),
+            legs,
+            arms,
+        ));
+        for app in [&mut plain, &mut posed] {
+            press(app, KeyCode::KeyF);
+            frame(app, 250);
+            frame(app, 250);
+        }
+        assert!(angle(&posed, index) > 0.5 && angle(&posed, middle) < 0.2);
+        assert!(angle(&posed, left) > 0.2 && angle(&posed, right) > 0.2);
+        assert_eq!(angle(&posed, untouched), 0.);
+        for app in [&mut plain, &mut posed] {
+            for _ in 0..2 {
+                frame(app, 250);
+            }
+            // Cross tick 60 even when the fixed duration rounds up by a ns.
+            frame(app, 17);
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::KeyF);
+            for _ in 0..2 {
+                frame(app, 250);
+            }
+        }
+        assert_eq!(sim(&posed).inventory(0).unwrap().items().len(), 1);
+        assert!(angle(&posed, middle) > 0.5);
+        for app in [&mut plain, &mut posed] {
+            for _ in 0..5 {
+                frame(app, 250);
+            }
+        }
+        assert_eq!(posed.world().get::<Transform>(left).unwrap().rotation, clip);
+        assert_eq!(angle(&posed, index), 0.);
+        // A greeting eases from the authored wrist into an open palm.
+        posed.world_mut().write_message(crate::expression::Reply {
+            slot: 0,
+            line: String::new(),
+            happy: false,
+        });
+        for app in [&mut plain, &mut posed] {
+            frame(app, 34);
+        }
+        let blended = posed.world().get::<Transform>(left).unwrap().rotation;
+        assert!(blended.x > 0. && blended.x < clip.x && blended.z > 0.);
+        assert!(angle(&posed, index) < 0.05);
+        assert_eq!(sim(&plain).digest().unwrap(), sim(&posed).digest().unwrap());
+        assert_replay(&posed);
+    }
+
+    #[test]
     fn locomotion_and_secondary_motion_leave_jump_and_walk_digest_unchanged() {
         use crate::secondary::{self, Response};
         let mut plain = client();
