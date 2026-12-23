@@ -26,16 +26,25 @@ const LIMIT: Duration = Duration::from_secs(60);
 const PAST_A_CHECKPOINT: u64 = 310;
 
 fn command(port: u16, save: &Path) -> process::Command {
+    command_for(port, save, SEED, 1)
+}
+
+fn command_for(port: u16, save: &Path, seed: u64, players: usize) -> process::Command {
     let mut command = process::Command::new(env!("CARGO_BIN_EXE_elnath_server"));
     command
         .args(["--bind", &format!("127.0.0.1:{port}")])
-        .args(["--seed", &SEED.to_string(), "--max-players", "1", "--save"])
+        .args(["--seed", &seed.to_string()])
+        .args(["--max-players", &players.to_string(), "--save"])
         .arg(save);
     command
 }
 
 fn serve(port: u16, save: &Path) -> Running {
-    let mut server = Running::spawn(&mut command(port, save));
+    serve_with(&mut command(port, save))
+}
+
+fn serve_with(command: &mut process::Command) -> Running {
+    let mut server = Running::spawn(command);
     let errors = drain(server.0.stderr.take().unwrap());
     let banner = lines_within(server.0.stdout.take().unwrap(), 1, LIMIT);
     if !banner
@@ -75,6 +84,21 @@ fn join(client: &mut App, port: u16) -> u32 {
     let owner = until(client, "a seat", |_, _| true).owner.unwrap();
     assert_eq!(owner.slot, 0);
     owner.seq
+}
+
+/// The seat file that a real server writes for a new world.
+fn foreign_seats(port: u16, save: &Path, seed: u64, players: usize) -> Vec<u8> {
+    let mut server = serve_with(&mut command_for(port, save, seed, players));
+    // The first tick saves, and the atlas is written last.
+    let deadline = Instant::now() + LIMIT;
+    while !save.exists() {
+        assert!(Instant::now() < deadline, "timed out waiting for a save");
+        thread::sleep(Duration::from_millis(20));
+    }
+    server.stop();
+    // It is well formed, and good beside its own atlas.
+    load_zone(save, seed, players).unwrap();
+    fs::read(seat_file(save)).unwrap()
 }
 
 fn tick(view: &ZoneView) -> u64 {
@@ -135,18 +159,27 @@ fn a_gift_resent_to_a_killed_and_restarted_server_binary_gives_one_item() {
     let atlas = load_atlas(Some(&save), SEED, 1).unwrap();
     assert_eq!((items(&atlas).len(), gifts(&atlas)), (3, 2));
 
-    // A changed seat file stops the server before it serves or writes.
+    // A changed seat file, or one from another world, stops the server before it
+    // serves or writes.
     let (atlas, good) = (fs::read(&save).unwrap(), fs::read(&seats).unwrap());
     let text = String::from_utf8(good.clone()).unwrap();
     let lower = text.replace(&format!("\"seq\":{second}"), "\"seq\":0");
     assert_ne!(lower, text);
-    for bad in [lower.as_bytes(), b"leak", b""] {
+    let seed = foreign_seats(port, &dir.join("seed.save"), SEED + 1, 1);
+    let players = foreign_seats(port, &dir.join("players.save"), SEED, 2);
+    for (bad, reason) in [
+        (lower.as_bytes(), "is damaged"),
+        (b"leak", "is damaged"),
+        (b"", "is damaged"),
+        (&seed, "belongs to another world"),
+        (&players, "belongs to another world"),
+    ] {
         fs::write(&seats, bad).unwrap();
         let (status, output, error) = output_within(&mut command(port, &save), LIMIT);
         assert_eq!(status.and_then(|s| s.code()), Some(1), "{status:?} {error}");
         assert_eq!(output, "");
         assert!(
-            error.contains("The seat number file beside the save is damaged"),
+            error.contains(&format!("The seat number file beside the save {reason}")),
             "{error}"
         );
         for hidden in ["leak", "zone.save", "checkpoints"] {
