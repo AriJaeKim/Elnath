@@ -357,6 +357,27 @@ pub(crate) struct Shade {
     pub cloud: f32,
     /// Rim gains of the shadow side and the sun side.
     pub rim: Vec2,
+    /// Strength of the rain streaks. Motes and petals make way for them.
+    pub rain: f32,
+    /// Rain sheen on paving, from 0 (dry) to 1 (storm).
+    pub wet: f32,
+    /// How fast the wind carries motes and slants the rain, in m/s.
+    pub drift_mps: f32,
+}
+
+impl Shade {
+    /// Everything the weather sets, `t` of the way to `goal`. The hour is the
+    /// goal's at once.
+    pub(crate) fn toward(self, goal: Self, t: f32) -> Self {
+        Self {
+            time: goal.time,
+            cloud: self.cloud.lerp(goal.cloud, t),
+            rim: self.rim.lerp(goal.rim, t),
+            rain: self.rain.lerp(goal.rain, t),
+            wet: self.wet.lerp(goal.wet, t),
+            drift_mps: self.drift_mps.lerp(goal.drift_mps, t),
+        }
+    }
 }
 
 impl From<WorldClock> for Shade {
@@ -368,10 +389,19 @@ impl From<WorldClock> for Shade {
             Weather::Rain => Vec2::new(1.05, 1.22),
             Weather::Storm => Vec2::new(0.92, 1.3),
         };
+        let (rain, wet, drift_mps) = match clock.weather {
+            Weather::Clear => (0., 0., 0.23),
+            Weather::Breeze => (0., 0., 0.95),
+            Weather::Rain => (1., 0.7, 1.55),
+            Weather::Storm => (1., 1., 3.6),
+        };
         Self {
             time: clock.time,
             cloud: cloud(clock.weather),
             rim,
+            rain,
+            wet,
+            drift_mps,
         }
     }
 }
