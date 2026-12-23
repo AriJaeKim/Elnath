@@ -10,7 +10,7 @@ const BLOCK_MM: i32 = 380;
 /// A walker this close to a detour corner has turned it.
 const AT_CORNER_MM: i64 = 40;
 /// A body centre closer to a wall than this, below the roof, is inside it.
-const EMBEDDED_MM: i64 = 290;
+pub(crate) const EMBEDDED_MM: i64 = 290;
 /// A body centre within this distance of a footprint may rest on its roof.
 const OVERHANG_MM: i64 = 280;
 /// A route goes around at most this many buildings before the next tick.
@@ -146,6 +146,11 @@ impl Obstacles {
         self.0
             .iter()
             .any(|f| y < f.roof_mm && f.distance([x, z]) < EMBEDDED_MM)
+    }
+
+    /// Whether the ground at `at` is at least `gap_mm` from every wall.
+    pub fn open(&self, at: Point, gap_mm: i64) -> bool {
+        self.0.iter().all(|f| f.distance(at) >= gap_mm)
     }
 
     /// Whether a body centre at `at` could rest on building `index`.

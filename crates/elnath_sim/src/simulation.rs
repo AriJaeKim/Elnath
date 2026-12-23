@@ -8,9 +8,10 @@ use crate::{
     events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
     hitbox::{self, Hit, Swing, Target},
     market::Market,
-    obstacle::{CLEARANCE_MM, Obstacles},
+    obstacle::{CLEARANCE_MM, EMBEDDED_MM, Obstacles},
     route::{Navigator, RouteMemo},
     seal,
+    shore::Shore,
     terrain::{Body, Terrain, validate_move},
 };
 use crate::{NpcDecisionSource, routine::DecisionTime};
@@ -336,6 +337,7 @@ pub struct Simulation {
     /// One per resident, in resident order. Never saved: see [`RouteMemo`].
     routes: Vec<RouteMemo>,
     materials: Vec<ItemKind>,
+    shore: Shore,
     side: i32,
     spacing_mm: i32,
     // Lookup only. Hash table iteration never orders decisions or serialization.
@@ -561,6 +563,7 @@ impl Simulation {
             plaza,
             places,
             materials: materials(&bundle.region),
+            shore: Shore::new(&bundle.region),
             side: i32::from(bundle.region.side),
             spacing_mm: bundle.region.spacing_mm as i32,
             slots,
@@ -976,8 +979,25 @@ impl Simulation {
         Ok(body)
     }
 
+    /// Where an actor crossing a border to `at` comes to stand. Dry ground
+    /// clear of buildings is taken as it is. From under water, inside a wall
+    /// or on a roof they move to the nearest ground that is dry and open,
+    /// `margin_mm` or more from the edges. A region without any keeps `at`,
+    /// so a lake that fills a region can still be crossed.
+    pub(crate) fn arrival(&self, at: [i32; 2], margin_mm: i32) -> Result<Body, &'static str> {
+        let obstacles = &self.terrain.obstacles;
+        if !self.shore.submerged(at) && obstacles.open(at, EMBEDDED_MM) {
+            return self.entry(at);
+        }
+        self.shore
+            .dry_near(at, margin_mm)
+            .filter(|&dry| obstacles.open(dry, i64::from(CLEARANCE_MM)))
+            .find_map(|dry| self.entry(dry).ok())
+            .map_or_else(|| self.entry(at), Ok)
+    }
+
     /// Stand an arriving actor in this region with what they carry and know.
-    /// `body` comes from [`Self::entry`] or a save.
+    /// `body` comes from [`Self::arrival`] or a save.
     pub(crate) fn admit(
         &mut self,
         slot: usize,
