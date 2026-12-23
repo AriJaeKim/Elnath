@@ -102,7 +102,11 @@ Use `cargo run --locked -p elnath_client -- --save ../valley.save` to start or r
 
 Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
 
-Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. Wind crossfades to rain as the weather changes. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
+Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. Wind and rain crossfade as the weather changes, with a level for each of the four weathers. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
+
+Press **F7** to preview the wind: calm, breeze, gale, then back to the weather. It moves hair, ribbons, fitted cloth and street banners on this client only. Press **F6** to step the traveler through happy, relaxed, surprised, angry, sad and neutral. The bundled traveler's painted face shows only happy and relaxed. A custom VRM shows the expressions it declares.
+
+Press F8 to cycle Silk character shading on opaque avatar surfaces (custom VRM alpha-cutout and blended layers retain MToon and any authored MToon outlines). The label above the sound label shows the current style. **Hybrid** is the default: semi-PBR skin and fabric, brighter cel-shaded hair and no Silk ink outlines. **Endfield** uses semi-PBR on opaque Silk surfaces except eyes, lashes and small facial details, without Silk outlines. **ZZZ** uses cel shading with Silk ink outlines. Pass `--render-style hybrid`, `endfield` or `zzz` to choose at startup. The choice only changes this window. It is never saved or sent to a server.
 
 Within two metres, press E to greet a resident and E again to help. A resident may ask for a commission or pass along plaza news once they trust you. G gives your newest craft. The HUD and the resident's mouth use the same reply. Pass `--locale ja-JP` for romanized Japanese dialogue and valley HUD labels in solo and connected play. Missing or unsupported locales use `en-US`.
 
@@ -139,7 +143,7 @@ Omitted fields use the original traveler defaults. Height clamps to 0.85-1.15, b
 
 Use `--qa-suite DIR` from the workspace root with a fresh output directory and a Vulkan desktop session. It hides the window and HUD, runs the two gathers on seed 42 and holds tick 180 for 15 PNGs. It pairs front, three-quarter, back-side, plaza and house facade views with Dawn/Breeze, Midday/Clear and Dusk/Rain lighting. The presets show drifting motes, rain streaks and dusk lanterns. They leave the world clock unchanged. The camera heights fit the bundled traveler. The suite keeps eyes open on the bundled rigs so a blink cannot hide the irises in every shot.
 
-A successful run writes `qa_report.json` last. It includes the canonical simulation digest, clock and weather, avatar path, scene counts and relative PNG paths with sampled luminance mean and variance. The lighting presets affect rendering only. Use the digest for replay comparisons. GPU pixels can vary. A previous report, missing requested avatar, blank image or failed readback fails the run. Use `--avatar` only with trusted local files and keep the directory private because it includes the path and pictures. The suite excludes `--smoke`, `--save` and `--connect`.
+A successful run writes `qa_report.json` last. The report is schema 2. It includes the canonical simulation digest, clock and weather, avatar path, scene counts, `render_style`, `visible_outlines` and relative PNG paths with sampled luminance mean and variance. The lighting presets affect rendering only. Use the digest for replay comparisons. GPU pixels can vary. A previous report, missing requested avatar, blank image or failed readback fails the run. Use `--avatar` only with trusted local files and keep the directory private because it includes the path and pictures. The suite excludes `--smoke`, `--save` and `--connect`.
 
 Use `--qa-holdout DIR` in a separate fresh directory for a hidden Vulkan turntable. It isolates the traveler on black at tick 180 under Midday/Clear. The crown check assumes the bundled traveler's dark hair and warm skin. All six views face the front hemisphere and leave the profile and rear crown unchecked. With `--avatar`, use only trusted local files and keep the directory private. The report omits the avatar path, but the PNGs show the model.
 
@@ -147,7 +151,7 @@ Every complete run writes both `tune` (±30°, ±60°) and `holdout` (±45°) in
 
 Use only tune views for adjustments. Both results are visible together, so repeated inspection can bias validation. The first run exposed width ratios of 70% at ±60° and 71% at ±45° before a trailing ribbon led to the switch to median occupied width. Treat subsequent runs as regression checks. The 75% tune floor allows more variation from angle and accessories across two pairs. The 80% holdout floor asks for closer agreement at the intermediate angle. These are heuristic limits.
 
-With a local audio device, run `cargo test --locked -p elnath_client --bin elnath_client mixer_routes_and_mutes_live_sinks -- --ignored` to check the two looping sinks, commission chord and mute at zero volume.
+With a local audio device, run `cargo test --locked -p elnath_client --bin elnath_client mixer_routes_and_mutes_live_sinks -- --ignored` to check the two looping sinks, commission chord, action cues and mute at zero volume.
 
 On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture --test-threads=1` to check the 15 scene images and six isolated views against independent CPU replays. Each test prints its temporary output path.
 
@@ -194,7 +198,7 @@ elnath_client --connect-token-file ../join.hex
 
 Give the client only the resulting bearer token. Keep it private. Omit `--seat` for an open seat. Standard error reports the seat's Unix issue and expiry times (`--ttl` defaults to 86400 seconds) and whether each key is `private` or `public-loopback`. Join before both the seat and the handshake token expire (`--connect-ttl` accepts 1 to 300 seconds, default 30). Reissue for a later join. Revocation is limited to the startup cutoff above. There is no network login service.
 
-To check a local PostgreSQL world at startup, set `ELNATH_DATABASE_URL` in the environment and add `--pg-schema <name>`. The server applies outstanding migrations, or exits if it cannot. It does not record repairs there yet, so keep using `--save`. The flag has not been tried against a real PostgreSQL server.
+To record the bridge repair in a local PostgreSQL world, set `ELNATH_DATABASE_URL` in the environment and add `--pg-schema <name>`. The server applies outstanding migrations, or exits if it cannot. It holds the repair only, so keep using `--save` for the zone. Clients can see a repair shortly before it is recorded. The server submits it again after a connection failure or restart. The flag has not been tried against a real PostgreSQL server.
 
 For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
 

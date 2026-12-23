@@ -2,7 +2,7 @@
 //! Props are scenery. They have no collision and never reach the simulation.
 use crate::{
     Valley,
-    atmosphere::lamp_sites,
+    atmosphere::{EnvironmentWind, lamp_sites},
     facade::{
         CURTAINS, Finish, IRON, Kit, Part, STONES, TRIM, WOOD, batch, cuboid, extrude, fan, lathe,
         two_storeys,
@@ -39,6 +39,38 @@ impl Prop {
     }
 }
 
+/// A hanging banner and the pose it takes in still air.
+#[derive(Component)]
+pub(crate) struct Banner(pub Transform);
+
+impl Banner {
+    /// Turns the banner about its bracket arm, which runs along local Z. The
+    /// distance from the wall never changes and the hem only rises.
+    fn swung(&self, velocity: Vec3, seconds: f32) -> Transform {
+        let rest = self.0;
+        let across = (rest.rotation.inverse() * velocity).x;
+        // Neighbours flutter out of step.
+        let phase = TAU * seconds / FLUTTER_S + rest.translation.x + rest.translation.z;
+        let strength = (velocity.length() / SWAY_MPS).min(1.);
+        let swing = (MAX_SWAY_RAD - FLUTTER_RAD) * (across / SWAY_MPS).tanh()
+            + FLUTTER_RAD * strength * phase.sin();
+        // Positive X at the hem, below the pivot, is a positive turn about Z.
+        let turn = Quat::from_rotation_z(swing);
+        let pivot = Vec3::Y * BRACKET_M;
+        rest * Transform::from_translation(pivot - turn * pivot).with_rotation(turn)
+    }
+}
+
+pub(crate) fn sway(
+    wind: Res<EnvironmentWind>,
+    time: Res<Time>,
+    mut banners: Query<(&Banner, &mut Transform)>,
+) {
+    for (banner, mut pose) in &mut banners {
+        *pose = banner.swung(wind.velocity, time.elapsed_secs_wrapped());
+    }
+}
+
 /// Most house and prop entities in camera range at once. A house shows either
 /// its near or its far set, with at most one entity per finish.
 const ENTITIES: usize = 120;
@@ -67,6 +99,13 @@ const BANNER_ALONG_MM: i32 = 1700;
 const FRONTAGE_MM: i32 = 7000;
 const HEM_M: f32 = 2.45;
 const BRACKET_M: f32 = 3.72;
+/// Swing of a banner about its bracket. The hem moves at most 0.21 m sideways.
+const MAX_SWAY_RAD: f32 = 0.16;
+/// Air speed across the cloth, in m/s, at which the swing nears its limit.
+const SWAY_MPS: f32 = 6.;
+const FLUTTER_RAD: f32 = 0.02;
+/// Divides the hourly wrap of `Time::elapsed_secs_wrapped`.
+const FLUTTER_S: f32 = 1.5;
 /// Centre of each planter: beside the 1.55 m steps, in front of the plinth.
 const PLANTER_M: Vec2 = Vec2::new(1., 0.62);
 
@@ -465,6 +504,92 @@ mod tests {
         let planter = points(PropKind::Planter);
         assert!(range(&planter, |p| p.x.abs())[0] >= HALF_STEPS_M.max(HALF_DOOR_M));
         assert!(range(&planter, |p| p.z)[0] > 0.13);
+    }
+
+    #[test]
+    fn banners_swing_downwind_and_stay_clear() {
+        let model = points(PropKind::Banner);
+        let hem = Vec3::new(0., HEM_M, 0.33);
+        for yaw in [-FRAC_PI_2, 0., 0.7, FRAC_PI_2] {
+            let prop = Prop {
+                kind: PropKind::Banner,
+                at: Vec3::new(12., 3., -7.),
+                yaw,
+            };
+            let rest = prop.pose();
+            let to_rest = rest.to_matrix().inverse();
+            let banner = Banner(rest);
+            assert!(
+                banner
+                    .swung(Vec3::ZERO, 0.4)
+                    .transform_point(hem)
+                    .abs_diff_eq(rest.transform_point(hem), 1e-5)
+            );
+            for angle in 0..16 {
+                let air = Quat::from_rotation_y(angle as f32 * TAU / 16.) * Vec3::X;
+                for speed in [0.5, 2.6, 6.5, 10., 1e6] {
+                    for tick in 0..24 {
+                        let pose = banner.swung(air * speed, tick as f32 / 16.);
+                        assert!(pose.is_finite());
+                        let turn = pose.rotation.angle_between(rest.rotation);
+                        assert!(turn <= MAX_SWAY_RAD + 1e-4, "{turn}");
+                        for &p in &model {
+                            let local = to_rest.transform_point3(pose.transform_point(p));
+                            assert!(local.y >= HEAD_ROOM_M, "{local}");
+                            assert!((local.z - p.z).abs() < 1e-4, "{local}");
+                        }
+                    }
+                }
+            }
+            // Averaged over one flutter, the hem moves with the wind.
+            for side in [-1., 1.] {
+                let air = rest.rotation * Vec3::X * side * 6.5;
+                let drift: f32 = (0..24)
+                    .map(|i| {
+                        let pose = banner.swung(air, i as f32 / 16.);
+                        (pose.transform_point(hem) - rest.transform_point(hem)).dot(air)
+                    })
+                    .sum();
+                assert!(drift > 0., "{yaw} {side}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_swing_misses_the_side_walls() {
+        // The cloth, its piping and a full swing either way.
+        let cloth = points(PropKind::Banner)
+            .into_iter()
+            .filter(|p| p.y < BRACKET_M - 0.02 && p.z > 0.1)
+            .collect::<Vec<_>>();
+        let near = range(&cloth, |p| p.z)[0];
+        let reach = (BRACKET_M - HEM_M) * MAX_SWAY_RAD.sin() + 0.02;
+        let mut walls = 0;
+        for bundle in bundles() {
+            let houses = &bundle.region.settlement.buildings;
+            for house in houses.iter().filter(|house| two_storeys(house)) {
+                walls += 2;
+                let half = house.size_mm[0] as f32 / 2000.;
+                for part in Facade::build(house).near {
+                    let vertices = vectors(&part.mesh, Mesh::ATTRIBUTE_POSITION);
+                    for face in vertices.as_chunks::<3>().0 {
+                        // Bounds of each triangle, folded onto one side wall.
+                        let [low, high] = range(face, |p| p.y);
+                        let [back, front] = range(face, |p| p.z - BANNER_ALONG_MM as f32 / 1000.);
+                        let out = range(face, |p| p.x.abs() - half)[1];
+                        let level = low < BRACKET_M - 0.1 && high > HEM_M;
+                        let beside = back < reach && front > -reach;
+                        assert!(
+                            !(level && beside) || out < near,
+                            "{} {face:?} {out}",
+                            part.name
+                        );
+                    }
+                }
+            }
+        }
+        assert!(walls > 0);
+        println!("{walls} side walls clear a {near:.3} m gap");
     }
 
     #[test]

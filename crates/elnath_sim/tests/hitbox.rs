@@ -1,6 +1,7 @@
 //! Hitbox and sight queries on the authoritative region scene: interactions
 //! need a clear view, swings select capsules by reach, angle, height and
 //! sight, and every query repeats across runs, checkpoints and Atlas borders.
+//! Strikes on the practice dummy and on dodging actors resolve in whole ticks.
 use RegionIntent::*;
 use elnath_sim::*;
 use elnath_worldgen::generate;
@@ -480,5 +481,176 @@ fn queries_repeat_across_atlas_crossings_and_ignore_parked_slots() {
             replay.unload_dormant();
         }
         assert_eq!(survey(&replay), log[tick + 1], "tick {tick}");
+    }
+}
+
+const DUMMY_AT: PositionMm = PositionMm([10_000, 850, 10_000]);
+
+/// `east` and `south` millimetres from the dummy.
+fn beside_dummy(east: i32, south: i32) -> PositionMm {
+    let [x, y, z] = DUMMY_AT.0;
+    PositionMm([x + east, y, z + south])
+}
+
+#[test]
+fn strikes_hit_in_front_and_miss_out_of_range_or_behind() {
+    let light = Strike::practice(StrikeWeight::Light, [1, 0]);
+    let hit = StrikeOutcome::Hit {
+        damage: 10,
+        hitstop_ticks: 3,
+    };
+    for (origin, expected) in [
+        (beside_dummy(-1_500, 0), hit),
+        // Reach counts to the capsule surface: 2.5 m and 300 mm.
+        (beside_dummy(-2_800, 0), hit),
+        (beside_dummy(-2_801, 0), StrikeOutcome::Missed),
+        // 60° off the facing, outside the 45° half-angle and its margin.
+        (beside_dummy(-1_000, 1_732), StrikeOutcome::Missed),
+        // The dummy is behind the attacker.
+        (beside_dummy(1_500, 0), StrikeOutcome::Missed),
+    ] {
+        let mut dummy = PracticeDummy::new(DUMMY_AT);
+        let untouched = dummy.digest().unwrap();
+        assert_eq!(dummy.take(origin, &light), Ok(expected), "{origin:?}");
+        assert_eq!(dummy.health(), DUMMY_HEALTH - expected.damage());
+        let changed = dummy.digest().unwrap() != untouched;
+        assert_eq!(changed, expected == hit, "{origin:?}");
+    }
+}
+
+#[test]
+fn a_guard_reduces_damage_and_hitstop_from_the_front() {
+    let heavy = Strike::practice(StrikeWeight::Heavy, [1, 0]);
+    let origin = beside_dummy(-1_500, 0);
+    let mut dummy = PracticeDummy::new(DUMMY_AT);
+    dummy.set_guard(Some([-1, 0])).unwrap();
+    let blocked = StrikeOutcome::Blocked {
+        damage: 3,
+        hitstop_ticks: 3,
+    };
+    assert_eq!(dummy.take(origin, &heavy), Ok(blocked));
+    assert_eq!(dummy.health(), DUMMY_HEALTH - 3);
+    assert_eq!(dummy.reaction().motion_ticks(), 9);
+    // Turned away, the same guard stops nothing.
+    dummy.set_guard(Some([1, 0])).unwrap();
+    let open = StrikeOutcome::Hit {
+        damage: 15,
+        hitstop_ticks: 6,
+    };
+    assert_eq!(dummy.take(origin, &heavy), Ok(open));
+}
+
+/// Strike a region actor on every tick of a real dodge and past its end.
+#[test]
+fn dodge_offsets_two_to_seven_evade_and_every_other_tick_is_hit() {
+    let mut sim = Simulation::new(&hamlet(), 2).unwrap();
+    let origin = sim.actor(0).unwrap();
+    let still = Move([0; 3]);
+    for weight in [StrikeWeight::Light, StrikeWeight::Heavy] {
+        for offset in 0..DODGE_TICKS + DODGE_RECOVERY_TICKS + 60 {
+            let input = if offset == 0 { Dodge([1, 0]) } else { still };
+            sim.step(&[still, input]).unwrap();
+            let centre = sim.actor(1).unwrap();
+            let target = Hurtbox {
+                centre,
+                defence: sim.dodge(1).map_or(Defence::Open, Defence::Dodge),
+            };
+            // Two dodges carry the target up to 3 m away.
+            let mut strike = Strike::practice(weight, [1, 0]);
+            strike.swing.reach_mm = 3_500;
+            let before = sim.digest().unwrap();
+            let outcome = strike.resolve(origin, &target).unwrap();
+            assert_eq!(sim.digest().unwrap(), before);
+            let expected = if (2..=7).contains(&offset) {
+                StrikeOutcome::Evaded
+            } else {
+                StrikeOutcome::Hit {
+                    damage: strike.damage,
+                    hitstop_ticks: weight.hitstop_ticks(),
+                }
+            };
+            assert_eq!(outcome, expected, "offset {offset}");
+            if outcome == StrikeOutcome::Evaded {
+                assert_eq!((outcome.damage(), outcome.hitstop_ticks()), (0, 0));
+            }
+            // Out of reach is a miss, invulnerable or not.
+            let far = PositionMm([centre.0[0] - 3_801, centre.0[1], centre.0[2]]);
+            let short = strike.resolve(far, &target);
+            assert_eq!(short, Ok(StrikeOutcome::Missed), "offset {offset}");
+        }
+    }
+}
+
+#[test]
+fn hitstop_holds_both_sides_for_its_ticks_before_they_move() {
+    for (weight, hitstop, flinch) in [(StrikeWeight::Light, 3, 9), (StrikeWeight::Heavy, 6, 18)] {
+        let mut dummy = PracticeDummy::new(DUMMY_AT);
+        let strike = Strike::practice(weight, [1, 0]);
+        let outcome = dummy.take(beside_dummy(-1_500, 0), &strike).unwrap();
+        let mut attacker = HitReaction::recovery(outcome);
+        for tick in 0..hitstop {
+            for side in [dummy.reaction(), attacker] {
+                assert_eq!(side.hitstop_ticks(), hitstop - tick);
+            }
+            dummy.step();
+            assert!(!attacker.advance(), "tick {tick}");
+            assert_eq!(dummy.reaction().motion_ticks(), flinch);
+            assert_eq!(attacker.motion_ticks(), 12);
+        }
+        // Both are released on the same tick.
+        for tick in 0..18_u8 {
+            let left = dummy.reaction().motion_ticks();
+            assert_eq!(left, flinch.saturating_sub(tick));
+            dummy.step();
+            assert_eq!(attacker.advance(), tick < 12);
+        }
+        assert_eq!(dummy.reaction(), HitReaction::default());
+        assert_eq!(attacker, HitReaction::default());
+    }
+    // A miss costs the attacker recovery only.
+    let missed = HitReaction::recovery(StrikeOutcome::Missed);
+    assert_eq!((missed.hitstop_ticks(), missed.motion_ticks()), (0, 12));
+}
+
+#[test]
+fn practice_bouts_repeat_across_runs_and_restores_at_every_tick() {
+    const TICKS: u32 = 120;
+    let origin = beside_dummy(-1_500, 0);
+    let run = |restore: &dyn Fn(u32) -> bool| -> Vec<String> {
+        let mut dummy = PracticeDummy::new(DUMMY_AT);
+        let mut attacker = HitReaction::default();
+        let mut log = Vec::new();
+        for tick in 0..TICKS {
+            dummy.step();
+            attacker.advance();
+            if tick == 45 {
+                dummy.set_guard(Some([-1, 0])).unwrap();
+            }
+            // Light and heavy in turn. The last overlaps the one before.
+            let weight = match tick {
+                0 | 45 | 90 => Some(StrikeWeight::Light),
+                20 | 65 | 92 => Some(StrikeWeight::Heavy),
+                _ => None,
+            };
+            if let Some(weight) = weight {
+                let strike = Strike::practice(weight, [1, 0]);
+                attacker = HitReaction::recovery(dummy.take(origin, &strike).unwrap());
+            }
+            log.push(format!("{} {attacker:?}", dummy.digest().unwrap()));
+            if restore(tick) {
+                dummy = PracticeDummy::restore(&dummy.save().unwrap()).unwrap();
+                attacker = serde_json::from_slice(&serde_json::to_vec(&attacker).unwrap()).unwrap();
+            }
+        }
+        // Two open hits of 10 and 15, then guarded chips of 2, 3, 2 and 3.
+        assert_eq!(dummy.health(), DUMMY_HEALTH - 25 - 10);
+        log
+    };
+    let first = run(&|_| false);
+    assert_eq!(first, run(&|_| false));
+    assert_eq!(first, run(&|_| true));
+    // One restore at each tick, inside and outside hitstop.
+    for at in 0..TICKS {
+        assert_eq!(first, run(&|tick| tick == at), "restore at {at}");
     }
 }
