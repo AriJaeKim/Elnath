@@ -1,6 +1,7 @@
 //! The authority. Nothing outside this module steps the zone's `Atlas`.
 use crate::persistence::{
     Checkpoint, checkpoint_turn, commit_worker::CommitWorker, repair_commits::RepairCommits,
+    seat_numbers::SeatNumbers,
 };
 use crate::{
     CommitStats, Key, Ordered, OwnerState, PROTOCOL_ID, Pose, Refusal, Rejection, RevocationList,
@@ -82,7 +83,7 @@ struct Seat {
     body: Option<Entity>,
     hold: Option<Submit>,
     /// Newest accepted submission. Kept across disconnects and peers so a
-    /// resent submission stays a duplicate. Not saved with the atlas.
+    /// resent submission stays a duplicate. Saved beside the atlas.
     seq: u32,
     /// Newest submission a tick has started or refused. A disconnect never
     /// gives back this number.
@@ -119,15 +120,23 @@ impl Seat {
         self.hold = (submit.ticks > 0).then_some(submit);
     }
 
-    /// Forget a dead link. A hold no tick has started never happened, so its
-    /// number is given back and the client can resend it. Only that one number:
-    /// whatever the hold replaced stays canceled.
-    fn disconnect(&mut self) {
-        if let Some(hold) = self.hold.take()
-            && hold.seq != self.started
-        {
-            self.seq = hold.seq.wrapping_sub(1);
+    /// The numbers that outlive this link and this process. A hold no tick has
+    /// started never happened, so its number is given back and the client can
+    /// resend it. Only that one number: whatever the hold replaced stays canceled.
+    fn numbers(&self) -> SeatNumbers {
+        SeatNumbers {
+            seq: match self.hold {
+                Some(hold) if hold.seq != self.started => hold.seq.wrapping_sub(1),
+                _ => self.seq,
+            },
+            started: self.started,
         }
+    }
+
+    /// Forget a dead link and its hold.
+    fn disconnect(&mut self) {
+        self.seq = self.numbers().seq;
+        self.hold = None;
         (self.link, self.sent, self.view) = (None, None, None);
     }
 }
@@ -165,15 +174,22 @@ pub struct ZoneServer {
     commits: Option<RepairCommits>,
 }
 
-impl AsRef<Atlas> for ZoneServer {
-    fn as_ref(&self) -> &Atlas {
-        &self.atlas
-    }
-}
-
 impl ZoneServer {
     pub fn atlas(&self) -> &Atlas {
         &self.atlas
+    }
+
+    /// What a checkpoint stores for each seat.
+    pub(crate) fn seat_numbers(&self) -> Vec<SeatNumbers> {
+        self.seats.iter().map(Seat::numbers).collect()
+    }
+
+    /// Continue the numbers of a saved zone. Call before any link is seated.
+    pub(crate) fn restore_seat_numbers(&mut self, numbers: &[SeatNumbers]) {
+        assert_eq!(numbers.len(), self.seats.len(), "one number pair per seat");
+        for (seat, saved) in self.seats.iter_mut().zip(numbers) {
+            (seat.seq, seat.started) = (saved.seq, saved.started);
+        }
     }
 
     pub fn metrics(&self) -> crate::ServerMetrics {
@@ -637,7 +653,7 @@ fn tick(world: &mut World) {
             let before = zone.atlas.expedition_revision();
             zone.step();
             if before != zone.atlas.expedition_revision() {
-                if let Err(error) = checkpoint_turn(world, &zone.atlas) {
+                if let Err(error) = checkpoint_turn(world, &zone) {
                     eprintln!("Could not save expedition: {error}");
                     zone.fault = Some("Expedition checkpoint failed");
                     world.write_message(AppExit::error());

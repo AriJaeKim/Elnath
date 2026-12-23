@@ -3,13 +3,16 @@ pub mod commit_worker;
 mod migrate;
 pub mod pg_store;
 pub(crate) mod repair_commits;
+pub(crate) mod seat_numbers;
 pub mod tx_store;
 
+use crate::ZoneServer;
 use bevy_app::{App, AppExit, Last};
 use bevy_ecs::prelude::*;
 use elnath_core::TICKS_PER_SECOND;
 use elnath_sim::Atlas;
 use elnath_worldgen::generate;
+use seat_numbers::{SeatFile, SeatNumbers};
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -26,14 +29,59 @@ pub fn load_atlas(
     seed: u64,
     actors: usize,
 ) -> Result<Atlas, Box<dyn std::error::Error>> {
-    if let Some(path) = path {
-        match fs::read(path) {
-            Ok(bytes) => return Ok(Atlas::restore(generate, &bytes)?),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
+    let bytes = path.map(read_save).transpose()?.flatten();
+    open_atlas(bytes.as_deref(), seed, actors)
+}
+
+/// None if there is no such file.
+fn read_save(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
-    Ok(Atlas::new(seed, actors, generate)?)
+}
+
+fn open_atlas(
+    bytes: Option<&[u8]>,
+    seed: u64,
+    actors: usize,
+) -> Result<Atlas, Box<dyn std::error::Error>> {
+    Ok(match bytes {
+        Some(bytes) => Atlas::restore(generate, bytes)?,
+        None => Atlas::new(seed, actors, generate)?,
+    })
+}
+
+/// A server's save path and the seat numbers that belong to the atlas there.
+#[derive(Debug)]
+pub struct ZoneSave {
+    path: PathBuf,
+    file: SeatFile,
+    numbers: Vec<SeatNumbers>,
+}
+
+/// `load_atlas` for a server, with the seat numbers in `<path>.seats`. Without
+/// that file every seat starts at zero. A damaged one is an error, because
+/// guessing the numbers could run a resent submission twice.
+pub fn load_zone(
+    path: &Path,
+    seed: u64,
+    actors: usize,
+) -> Result<(Atlas, ZoneSave), Box<dyn std::error::Error>> {
+    let bytes = read_save(path)?;
+    let atlas = open_atlas(bytes.as_deref(), seed, actors)?;
+    let (file, numbers) = SeatFile::open(path, bytes.as_deref(), atlas.actors())
+        .map_err(|error| error.to_string())?;
+    let path = path.to_owned();
+    Ok((
+        atlas,
+        ZoneSave {
+            path,
+            file,
+            numbers,
+        },
+    ))
 }
 
 /// Open the PostgreSQL world at `ELNATH_DATABASE_URL`, apply outstanding
@@ -115,28 +163,42 @@ fn replace_with(
     sync_directory().map_err(ReplaceError::CommittedButNotSynced)
 }
 
-fn write(path: &Path, atlas: &Atlas) -> Result<(), ReplaceError> {
-    let bytes = atlas.save().map_err(io::Error::from)?;
-    replace(path, save_temp_name, |file| file.write_all(&bytes))
-}
-
 #[derive(Resource)]
 struct Saves {
     path: PathBuf,
+    /// None for solo play, which has no seats.
+    seats: Option<SeatFile>,
     /// A turn checkpoint failed, so the atlas holds an unacknowledged turn.
     /// Never set by an exit code: Ctrl+C exits with 130 and must still save.
     turn_lost: bool,
 }
 
+impl Saves {
+    fn write(
+        &mut self,
+        atlas: &Atlas,
+        numbers: impl FnOnce() -> Vec<SeatNumbers>,
+    ) -> Result<(), ReplaceError> {
+        let bytes = atlas.save().map_err(io::Error::from)?;
+        let write_atlas = || replace(&self.path, save_temp_name, |file| file.write_all(&bytes));
+        match &mut self.seats {
+            Some(seats) => seats.commit(&bytes, numbers(), write_atlas),
+            None => write_atlas(),
+        }
+    }
+}
+
 /// Acknowledge a new expedition operation only after its atlas is durable.
 /// A failure stops every later save, which keeps the last durable file.
-pub(crate) fn checkpoint_turn(world: &mut World, atlas: &Atlas) -> io::Result<()> {
+pub(crate) fn checkpoint_turn(world: &mut World, zone: &ZoneServer) -> io::Result<()> {
     let Some(mut saves) = world.get_resource_mut::<Saves>() else {
         return Ok(());
     };
-    let result = write(&saves.path, atlas).map_err(|error| match error {
-        ReplaceError::BeforeCommit(e) | ReplaceError::CommittedButNotSynced(e) => e,
-    });
+    let result = saves
+        .write(zone.atlas(), || zone.seat_numbers())
+        .map_err(|error| match error {
+            ReplaceError::BeforeCommit(e) | ReplaceError::CommittedButNotSynced(e) => e,
+        });
     saves.turn_lost |= result.is_err();
     result
 }
@@ -145,27 +207,55 @@ pub(crate) fn checkpoint_turn(world: &mut World, atlas: &Atlas) -> io::Result<()
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Checkpoint;
 
-/// Checkpoint after fixed ticks and on exit, including the server's Ctrl+C.
-/// File I/O never supplies a simulation input.
+/// Checkpoint a solo journal after fixed ticks and on exit. File I/O never
+/// supplies a simulation input.
 pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
+    schedule(app, path, None, |journal: &T| journal.as_ref(), |_| vec![]);
+}
+
+/// Give the seats their numbers back, then checkpoint a server like a solo
+/// journal, including on Ctrl+C. `app` must serve the atlas loaded with `save`.
+pub fn enable_zone_saves(app: &mut App, save: ZoneSave) {
+    app.world_mut()
+        .resource_mut::<ZoneServer>()
+        .restore_seat_numbers(&save.numbers);
+    schedule(
+        app,
+        save.path,
+        Some(save.file),
+        ZoneServer::atlas,
+        ZoneServer::seat_numbers,
+    );
+}
+
+fn schedule<T: Resource>(
+    app: &mut App,
+    path: PathBuf,
+    seats: Option<SeatFile>,
+    atlas: fn(&T) -> &Atlas,
+    numbers: fn(&T) -> Vec<SeatNumbers>,
+) {
     app.insert_resource(Saves {
         path,
+        seats,
         turn_lost: false,
     });
     let mut last = None;
     app.add_systems(
         Last,
-        (move |authority: Res<T>, saves: Res<Saves>, mut exits: ResMut<Messages<AppExit>>| {
+        (move |authority: Res<T>,
+               mut saves: ResMut<Saves>,
+               mut exits: ResMut<Messages<AppExit>>| {
             if saves.turn_lost {
                 return;
             }
-            let atlas: &Atlas = (*authority).as_ref();
+            let atlas = atlas(&authority);
             if exits.is_empty()
                 && last.is_some_and(|tick| atlas.tick().saturating_sub(tick) < CHECKPOINT_TICKS)
             {
                 return;
             }
-            if let Err(error) = write(&saves.path, atlas) {
+            if let Err(error) = saves.write(atlas, || numbers(&authority)) {
                 match error {
                     ReplaceError::BeforeCommit(e) => {
                         eprintln!("Could not save {}: {e}", saves.path.display())
