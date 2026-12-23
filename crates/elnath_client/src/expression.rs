@@ -201,6 +201,7 @@ fn animate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
 
     #[test]
     fn cued_vowels_ignore_frame_history_and_release() {
@@ -289,7 +290,8 @@ mod tests {
             // The previous preview is gone, not held at zero.
             assert_eq!(weights.0.len(), 2, "{:?}", weights.0);
 
-            // Blinks and speech still run on top of the held face.
+            // Blinks and speech are still requested on top of the held face.
+            // The VRM's own overrides may suppress them later.
             face.blink_s = 0.;
             let voice = viseme::VoiceFrame::Cued([0.7, 0., 0., 0., 0.]);
             face.advance(0.08, Some(voice), &mut weights, true);
@@ -307,6 +309,147 @@ mod tests {
         }
         assert_eq!(weights.0.len(), 1);
         assert_eq!(weights.0["custom"], 0.);
+    }
+
+    fn setting(
+        category: &str,
+        is_binary: bool,
+        [override_blink, override_mouth]: [ExpressionOverrideType; 2],
+    ) -> ExpressionSetting {
+        // bevy_vrm1 does not export the category type, so reflection builds it.
+        let category = bevy::reflect::enums::DynamicEnum::new(category, ());
+        ExpressionSetting {
+            is_binary,
+            category: FromReflect::from_reflect(&category).unwrap(),
+            override_blink,
+            override_look_at: ExpressionOverrideType::None,
+            override_mouth,
+        }
+    }
+
+    /// A custom player whose `name` expression authors the given overrides.
+    fn authored_rig(
+        name: &str,
+        overrides: [ExpressionOverrideType; 2],
+        binary_blink: bool,
+    ) -> (World, Entity) {
+        let none = [ExpressionOverrideType::None; 2];
+        let mut settings = ExpressionSettings::default();
+        for preview in PREVIEWS {
+            let authored = if preview == name { overrides } else { none };
+            settings
+                .0
+                .insert(preview.into(), setting("Other", false, authored));
+        }
+        settings
+            .0
+            .insert("blink".into(), setting("Blink", binary_blink, none));
+        settings
+            .0
+            .insert("aa".into(), setting("Mouth", false, none));
+        let mut world = World::new();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::F6);
+        world.insert_resource(keys);
+        let root = world
+            .spawn((
+                crate::avatar::PlayerRig,
+                Performance::new(Entity::PLACEHOLDER),
+                ExpressionOverrides::default(),
+                VrmExpressionWeights::default(),
+                ExpressionMorphBinds::default(),
+                EffectiveExpressionWeights::default(),
+                settings,
+            ))
+            .id();
+        (world, root)
+    }
+
+    fn press_f6(world: &mut World) {
+        world.run_system_once(preview).unwrap();
+    }
+
+    /// Closes the eyes and voices "aa" for one frame, then runs the resolution
+    /// pass from bevy_vrm1. Returns the effective `name`, blink and "aa".
+    fn blink_and_speak(world: &mut World, root: Entity, name: &str) -> [f32; 3] {
+        let (mut face, mut weights) = world
+            .query::<(&mut Performance, &mut ExpressionOverrides)>()
+            .get_mut(world, root)
+            .unwrap();
+        face.blink_s = 0.;
+        let voice = viseme::VoiceFrame::Cued([0.7, 0., 0., 0., 0.]);
+        face.advance(0.08, Some(voice), &mut weights, true);
+        // The driver asks for both in full. Only the pass can suppress them.
+        assert_eq!((weights.0["blink"], weights.0["aa"]), (1., 0.7));
+        world.run_system_once(apply_expression_morph_binds).unwrap();
+        let effective = &world.get::<EffectiveExpressionWeights>(root).unwrap().0;
+        [name, "blink", "aa"].map(|name| effective[name])
+    }
+
+    fn settle(world: &mut World, root: Entity) {
+        let (mut face, mut weights) = world
+            .query::<(&mut Performance, &mut ExpressionOverrides)>()
+            .get_mut(world, root)
+            .unwrap();
+        for _ in 0..90 {
+            face.advance(1. / 60., None, &mut weights, true);
+        }
+    }
+
+    #[test]
+    fn authored_overrides_decide_whether_a_preview_keeps_blinks_and_lip_sync() {
+        use ExpressionOverrideType::{Blend, Block, None};
+        let passes = |mode, weight: f32| match mode {
+            None => 1.,
+            Block => 0.,
+            Blend => 1. - weight,
+        };
+        for (i, name) in PREVIEWS.into_iter().enumerate() {
+            for blink in [None, Block, Blend] {
+                for mouth in [None, Block, Blend] {
+                    let case = format!("{name} blink {blink:?} mouth {mouth:?}");
+                    let (mut world, root) = authored_rig(name, [blink, mouth], false);
+                    assert_eq!(blink_and_speak(&mut world, root, name), [0., 1., 0.7]);
+                    for _ in 0..=i {
+                        press_f6(&mut world);
+                    }
+
+                    // Easing in: block already suppresses, blend is partial.
+                    let [weight, closed, open] = blink_and_speak(&mut world, root, name);
+                    assert!((0.3..0.5).contains(&weight), "{case}: {weight}");
+                    assert!((closed - passes(blink, weight)).abs() < 1e-5, "{case}");
+                    assert!((open - 0.7 * passes(mouth, weight)).abs() < 1e-5, "{case}");
+
+                    // Held: blend suppresses almost as much as block.
+                    settle(&mut world, root);
+                    let [weight, closed, open] = blink_and_speak(&mut world, root, name);
+                    assert!(weight > 0.99, "{case}: {weight}");
+                    let kept = |mode| if mode == None { 1. } else { 0. };
+                    assert!((closed - kept(blink)).abs() < 0.01, "{case}: {closed}");
+                    assert!((open - 0.7 * kept(mouth)).abs() < 0.01, "{case}: {open}");
+
+                    // Leaving the preview gives both channels back.
+                    press_f6(&mut world);
+                    settle(&mut world, root);
+                    assert_eq!(
+                        blink_and_speak(&mut world, root, name),
+                        [0., 1., 0.7],
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_partly_blended_preview_drops_a_binary_blink() {
+        use ExpressionOverrideType::{Blend, None};
+        let (mut world, root) = authored_rig("happy", [Blend, None], true);
+        assert_eq!(blink_and_speak(&mut world, root, "happy"), [0., 1., 0.7]);
+        press_f6(&mut world);
+        let [weight, closed, open] = blink_and_speak(&mut world, root, "happy");
+        assert!((0.3..0.5).contains(&weight));
+        assert_eq!((closed, open), (0., 0.7));
     }
 
     #[test]

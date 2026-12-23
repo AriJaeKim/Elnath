@@ -99,7 +99,7 @@ const BANNER_ALONG_MM: i32 = 1700;
 const FRONTAGE_MM: i32 = 7000;
 const HEM_M: f32 = 2.45;
 const BRACKET_M: f32 = 3.72;
-/// Swing of a banner about its bracket. The hem moves at most 0.2 m sideways.
+/// Swing of a banner about its bracket. The hem moves at most 0.21 m sideways.
 const MAX_SWAY_RAD: f32 = 0.16;
 /// Air speed across the cloth, in m/s, at which the swing nears its limit.
 const SWAY_MPS: f32 = 6.;
