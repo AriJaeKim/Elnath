@@ -133,6 +133,28 @@ impl Joints {
     }
 }
 
+/// Why a bundled run must fail. Only three measured passes return `None`.
+fn regression(sweep: &angles::Sweep, joints: &Joints) -> Option<String> {
+    let mut found: Vec<_> = [
+        ("tune_pass", sweep.verdict(&crate::holdout::TUNE)),
+        ("holdout_pass", sweep.verdict(&crate::holdout::HOLDOUT)),
+        ("joint_continuity_pass", joints.verdict()),
+    ]
+    .into_iter()
+    .filter_map(|(name, verdict)| match verdict {
+        Some(true) => None,
+        Some(false) => Some(format!("{name} failed")),
+        None => Some(format!("{name} unmeasured")),
+    })
+    .collect();
+    if found.is_empty() {
+        return None;
+    }
+    found.extend(sweep.failures());
+    found.extend(joints.failures());
+    Some(format!("motion regression: {}", found.join("; ")))
+}
+
 type Error = Box<dyn std::error::Error>;
 
 fn sha256(path: &Path) -> std::io::Result<String> {
@@ -639,11 +661,10 @@ fn record(
         .map_or((None, false), |(_, _, _, rig, bundled)| (rig, bundled));
     let joints = run.continuity(rig);
     // Fit the limits to local rigs before letting them fail a contact capture.
-    let failure = result.err().map(|err| err.to_string()).or_else(|| {
-        let mut found = run.sweep.failures();
-        found.extend(joints.failures());
-        (bundled && !found.is_empty()).then(|| format!("motion regression: {}", found.join("; ")))
-    });
+    let failure = result
+        .err()
+        .map(|err| err.to_string())
+        .or_else(|| bundled.then(|| regression(&run.sweep, &joints)).flatten());
     if let Some(reason) = &failure {
         error!("Motion QA failed: {reason}");
     }

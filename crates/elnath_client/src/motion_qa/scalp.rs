@@ -5,6 +5,7 @@ use crate::{
 };
 use bevy::{
     ecs::system::SystemParam,
+    gltf::GltfMaterialName,
     mesh::{
         VertexAttributeValues,
         skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
@@ -28,7 +29,7 @@ pub(crate) const MIN_COVERAGE: f32 = 0.98;
 pub(crate) enum Role {
     Head,
     Cover,
-    /// Eyes, skin and ink outlines only contribute to the framing check.
+    /// Everything else, clothing included, only contributes to framing.
     Other,
 }
 
@@ -177,6 +178,7 @@ type Skinned<'w, 's> = Query<
         &'static InheritedVisibility,
         Option<&'static MeshMaterial3d<Silk>>,
         Option<&'static Source>,
+        Option<&'static GltfMaterialName>,
     ),
 >;
 
@@ -199,7 +201,7 @@ impl Meshes<'_, '_> {
     ) -> Option<Vec<Part>> {
         let mut out = Vec::new();
         for entity in self.children.iter_descendants(root) {
-            let Ok((mesh, skin, visible, paint, source)) = self.parts.get(entity) else {
+            let Ok((mesh, skin, visible, paint, source, name)) = self.parts.get(entity) else {
                 continue;
             };
             if !visible.get() {
@@ -265,7 +267,7 @@ impl Meshes<'_, '_> {
                 return None;
             }
             out.push(Part {
-                role: silk::scalp_role(kind),
+                role: silk::scalp_role(name.map_or("", |n| n.0.as_str()), kind),
                 vertices,
                 triangles,
             });
