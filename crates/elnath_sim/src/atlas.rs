@@ -186,7 +186,8 @@ pub struct Atlas {
 }
 
 impl Atlas {
-    /// A new world with every actor at the settlement centre of region `[0, 0]`.
+    /// A new world with every actor at the spawn of region `[0, 0]`: its settlement
+    /// centre, or the nearest open, dry ground. See [`Simulation::stall`].
     /// `source` generates any region of the seed, as `elnath_worldgen::generate` does.
     pub fn new<E>(
         seed: u64,
