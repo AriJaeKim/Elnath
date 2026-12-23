@@ -135,7 +135,7 @@ graph TD
 | `crates/elnath_net/src/server.rs` | elnath_net | lib | 623 | 27 | 1 |
 | `crates/elnath_net/src/token.rs` | elnath_net | lib | 392 | 19 | 5 |
 | `crates/elnath_net/tests/bridge_state.rs` | elnath_net | test | 263 | 9 | 1 |
-| `crates/elnath_net/tests/checkpoint_failure.rs` | elnath_net | test | 120 | 5 | 1 |
+| `crates/elnath_net/tests/checkpoint_failure.rs` | elnath_net | test | 126 | 5 | 1 |
 | `crates/elnath_net/tests/common/mod.rs` | elnath_net | test | 183 | 13 | 0 |
 | `crates/elnath_net/tests/convergence.rs` | elnath_net | test | 590 | 15 | 1 |
 | `crates/elnath_net/tests/inspect_cli.rs` | elnath_net | test | 128 | 2 | 3 |
@@ -1863,7 +1863,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net::ReplaceError::from` | private | `crates/elnath_net/src/persistence.rs:41` | - | - |
 | `elnath_net::replace` | private | `crates/elnath_net/src/persistence.rs:46` | `elnath_net::FileTransactionalStore::persist`, `elnath_net::write` | `crates/elnath_net/src/persistence.rs` (2) |
 | `elnath_net::replace_with` | private | `crates/elnath_net/src/persistence.rs:65` | `elnath_net::replace` | `crates/elnath_net/src/persistence.rs` (1) |
-| `elnath_net::write` | private | `crates/elnath_net/src/persistence.rs:90` | `elnath_net::checkpoint_turn`, `elnath_net::enable_saves` | `crates/elnath_net/src/bin/elnath_server.rs` (1), `crates/elnath_net/tests/checkpoint_failure.rs` (1), `crates/elnath_net/tests/inspect_cli.rs` (2), `crates/elnath_net/tests/persistence.rs` (2), `crates/elnath_net/tests/transactional_persistence.rs` (2) |
+| `elnath_net::write` | private | `crates/elnath_net/src/persistence.rs:90` | `elnath_net::checkpoint_turn`, `elnath_net::enable_saves` | `crates/elnath_net/src/bin/elnath_server.rs` (1), `crates/elnath_net/tests/inspect_cli.rs` (2), `crates/elnath_net/tests/persistence.rs` (2), `crates/elnath_net/tests/transactional_persistence.rs` (2) |
 | `elnath_net::checkpoint_turn` | pub(crate) | `crates/elnath_net/src/persistence.rs:104` | `elnath_net::tick` | - |
 | `elnath_net::enable_saves` | pub | `crates/elnath_net/src/persistence.rs:117` | - | - |
 | `elnath_net::StoreError::from` | private | `crates/elnath_net/src/persistence/tx_store.rs:70` | - | - |
@@ -2900,7 +2900,7 @@ Crates with no test functions: none.
 | `malformed_and_missing_encodings_are_refused` | `crates/elnath_net/src/token.rs:364` | - | `SeatToken::from_hex`, `SeatToken::from_user_data`, `SeatToken::to_hex`, `SeatToken::user_data` |
 | `seat_keys_parse_from_64_hex_digits` | `crates/elnath_net/src/token.rs:385` | - | `hex`, `parse_seat_key` |
 | `one_crate_two_credits_survive_lost_reply_late_join_and_restart` | `crates/elnath_net/tests/bridge_state.rs:98` | - | `Atlas::bridge`, `Atlas::expedition_revision`, `Atlas::generate`, `BridgeState::distinct_maker`, `BridgeState::fittings`, `BridgeState::inspection_available`, `ExpeditionPack::next_id`, `Market::is_empty`, `SeatToken::issue`, `SeatToken::user_data`, `ZoneServer::atlas`, `ZoneServer::connected`, `ZoneServer::refused`, `ZoneView::read`, `client`, `join_udp`, `leave`, `load_atlas`, `submit`, `unix_now` |
-| `failed_turn_checkpoint_faults_the_zone_and_keeps_the_last_durable_save` | `crates/elnath_net/tests/checkpoint_failure.rs:48` | - | `Atlas::expedition_revision`, `ZoneServer::atlas`, `ZoneServer::fault`, `load_atlas`, `unix_now`, `write` |
+| `failed_turn_checkpoint_faults_the_zone_and_keeps_the_last_durable_save` | `crates/elnath_net/tests/checkpoint_failure.rs:48` | - | `Atlas::expedition_revision`, `ZoneServer::atlas`, `ZoneServer::fault`, `load_atlas`, `unix_now` |
 | `two_clients_converge_on_the_authoritative_zone_through_a_reconnect` | `crates/elnath_net/tests/convergence.rs:264` | - | `Atlas::bridge`, `Atlas::region`, `Atlas::restore`, `Atlas::status`, `Market::is_empty`, `Simulation::actor`, `Simulation::residents`, `ZoneServer::as_ref`, `ZoneServer::atlas`, `ZoneServer::connected`, `ZoneServer::fault`, `ZoneServer::frames`, `ZoneServer::pause`, `ZoneServer::refusals`, `ZoneServer::refused`, `ZoneServer::sim`, `ZoneServer::visible_to`, `ZoneView::read`, `cell`, `client`, `join_local`, `leave`, `replay`, `server`, `submit` |
 | `builtin_replays_the_two_gather_fixture_on_stdout` | `crates/elnath_net/tests/inspect_cli.rs:20` | `elnath_cli` | - |
 | `custom_plan_matches_direct_steps_and_preserves_existing_output` | `crates/elnath_net/tests/inspect_cli.rs:45` | `elnath_cli` | `Market::is_empty`, `Simulation::actor`, `Simulation::new`, `generate`, `write` |

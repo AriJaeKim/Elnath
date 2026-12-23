@@ -46,11 +46,18 @@ fn acknowledged(u: &mut Udp, who: usize, seq: u32) {
 
 #[test]
 fn failed_turn_checkpoint_faults_the_zone_and_keeps_the_last_durable_save() {
-    let path = std::env::temp_dir().join(format!(
-        "elnath-checkpoint-{}-{}.save",
+    let dir = std::env::temp_dir().join(format!(
+        "elnath-checkpoint-{}-{}",
         std::process::id(),
         unix_now()
     ));
+    let aside = std::env::temp_dir().join(format!(
+        "elnath-checkpoint-aside-{}-{}",
+        std::process::id(),
+        unix_now()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("zone.save");
     let fresh = load_atlas(None, SEED, PLAYERS).unwrap();
     let mut u = Udp::start(fresh, Some(path.clone()));
     let a = join(&mut u);
@@ -58,12 +65,10 @@ fn failed_turn_checkpoint_faults_the_zone_and_keeps_the_last_durable_save() {
     acknowledged(&mut u, a, seq);
     assert_eq!(u.zone().atlas().expedition_revision(), 1);
 
-    // Occupy the checkpoint's temporary file so the real write fails while the
-    // save itself stays readable and replaceable.
-    let mut tmp = path.clone().into_os_string();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    fs::write(&tmp, b"occupied").unwrap();
+    // Move the parent directory aside so the real write fails while the last
+    // durable save stays intact and ready to restore.
     let durable = fs::read(&path).unwrap();
+    fs::rename(&dir, &aside).unwrap();
     let acknowledged_seq = owner(&mut u, a).seq;
     send(&mut u, a, Intent::Cache);
     let mut published = stamp(&mut u);
@@ -82,11 +87,11 @@ fn failed_turn_checkpoint_faults_the_zone_and_keeps_the_last_durable_save() {
     assert_eq!(u.zone().atlas().expedition_revision(), 2);
     assert!(u.zone().atlas().tick() > published.tick);
     assert_eq!(stamp(&mut u), published);
-    assert_eq!(fs::read(&path).unwrap(), durable);
 
-    // The path is writable again. No exit, including Ctrl+C, may save the
-    // unacknowledged turn.
-    fs::remove_file(&tmp).unwrap();
+    // Restore the directory so the path is writable again. No exit, including
+    // Ctrl+C, may save the unacknowledged turn.
+    fs::rename(&aside, &dir).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), durable);
     for exit in [AppExit::Success, AppExit::from_code(130), AppExit::error()] {
         u.server.world_mut().write_message(exit);
         for _ in 0..5 {
@@ -117,4 +122,5 @@ fn failed_turn_checkpoint_faults_the_zone_and_keeps_the_last_durable_save() {
     let saved = load_atlas(Some(&path), SEED, PLAYERS).unwrap();
     assert_eq!(saved.expedition_revision(), 2);
     fs::remove_file(&path).unwrap();
+    fs::remove_dir(&dir).unwrap();
 }
