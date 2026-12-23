@@ -113,6 +113,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Hitbox and sight layer in `elnath_sim` (`hitbox.rs`, `Terrain::sight_line_clear`). Upright actor capsules match the movement capsule. `Simulation::query_actors_in_arc` and `Atlas::query_actors_in_arc` select capsules by reach, half-angle, vertical band and sight in integer millimetres. `has_line_of_sight` casts against terrain, region walls and buildings through the existing Rapier query world. No state, checkpoint or journal change.
   - [x] Greet, help and gift require a clear view as well as 2 m reach (`Out of sight`). Solo and server reach it through `Simulation::check`.
   - [x] Fix two movement defects found by the new checks. Grounded slides along a wall lost up to 12.5% of their speed: Rapier 0.36.1 dropped the rest of a sweep after a wall hit, and centres were quantized back into the controller skin. A sweep from a wall's end-face plane could enter the wall at speeds far above the cap. Region movement replays recorded before this change diverge. Save formats are unchanged.
+  - [x] Headless stamina and directional dodge in `elnath_core` and `elnath_sim` (`RegionIntent::Dodge`). Tests only. Checkpoint and Atlas schemas are unchanged, and a world without a dodge keeps its bytes and digest.
+  - [ ] Bind dodge in the desktop and terminal clients, replicate stamina, and add client prediction, HUD and animation.
+  - [ ] Settle two dodge values (product decision): 30 or 60 Hz ticks for the burst, and the stamina recovery rate. The code uses 60 Hz and 6 per tick.
   - [ ] Wire swings to a combat or action-state caller (M1/M2). Decide whether actor capsules should push each other; today they are query hitboxes only.
   - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**

@@ -510,3 +510,255 @@ fn malformed_moves_never_advance_a_partial_frame() {
     }
     assert_eq!(sim.digest().unwrap(), before);
 }
+
+const EAST: RegionIntent = Dodge([1, 0]);
+const IDLE: RegionIntent = Move([0; 3]);
+
+fn stamina(sim: &Simulation) -> (u16, u8) {
+    let stamina = sim.stamina(0).unwrap();
+    (stamina.current(), stamina.regen_delay())
+}
+
+fn saved(sim: &Simulation) -> serde_json::Value {
+    serde_json::from_slice(&sim.save().unwrap()).unwrap()
+}
+
+/// Start a dodge and play it out, recovery included.
+fn dodge_out(sim: &mut Simulation, direction: [i16; 2]) {
+    sim.step(&[Dodge(direction)]).unwrap();
+    while sim.dodge(0).is_some() {
+        sim.step(&[]).unwrap();
+    }
+}
+
+#[test]
+fn a_dodge_spends_stamina_bursts_ahead_and_stamina_returns_after_the_delay() {
+    let mut sim = Simulation::new(&village(1), 1).unwrap();
+    let start = sim.actor(0).unwrap().0;
+    sim.step(&[EAST]).unwrap();
+    assert_eq!(stamina(&sim), (420, 30));
+    // Steering against the burst changes nothing until its ten ticks are over.
+    for _ in 1..DODGE_TICKS {
+        sim.step(&[Move([-75, 0, 0])]).unwrap();
+    }
+    let end = sim.actor(0).unwrap().0;
+    assert!((1_495..=1_500).contains(&(end[0] - start[0])), "{end:?}");
+    assert_eq!(end[2], start[2]);
+    // The first step lifts a fresh spawn out of the skin by a millimetre.
+    assert!((0..=1).contains(&(end[1] - start[1])), "{end:?}");
+    // Recovery refuses every action but walks as usual.
+    assert_eq!(sim.dodge(0).unwrap().remaining_ticks(), 12);
+    sim.step(&[Move([-75, 0, 0])]).unwrap();
+    let walked = end[0] - sim.actor(0).unwrap().0[0];
+    assert!((74..=76).contains(&walked), "{walked}");
+    for _ in 1..DODGE_RECOVERY_TICKS {
+        assert_eq!(sim.check(0, Gather), Err("Still dodging"));
+        sim.step(&[]).unwrap();
+    }
+    assert_eq!(sim.dodge(0), None);
+    assert_eq!(sim.check(0, Gather), Ok(()));
+    // Twenty-one ticks of the delay are gone. It ends nine ticks later.
+    assert_eq!(stamina(&sim), (420, 9));
+    for _ in 0..9 {
+        sim.step(&[]).unwrap();
+    }
+    assert_eq!(stamina(&sim), (420, 0));
+    for tick in 1..=40 {
+        sim.step(&[]).unwrap();
+        let expected = (420 + tick * STAMINA_REGEN_PER_TICK).min(MAX_STAMINA);
+        assert_eq!(stamina(&sim), (expected, 0));
+    }
+}
+
+#[test]
+fn refused_dodges_leave_the_whole_frame_unchanged() {
+    let mut sim = Simulation::new(&village(1), 2).unwrap();
+    let refuse = |sim: &mut Simulation, intent, reason| {
+        let before = sim.digest().unwrap();
+        assert_eq!(sim.check(0, intent), Err(reason));
+        // The second actor's valid dodge is dropped with the frame.
+        assert_eq!(sim.step(&[intent, EAST]), Err(reason));
+        assert_eq!(sim.digest().unwrap(), before);
+    };
+    refuse(&mut sim, Dodge([0, 0]), "Dodge needs a direction");
+    // No dodge from mid-air, on the way up or down.
+    sim.step(&[Move([0, 75, 0])]).unwrap();
+    let mut airborne = 0;
+    while sim.check(0, EAST).is_err() {
+        refuse(&mut sim, EAST, "Dodge needs footing");
+        sim.step(&[]).unwrap();
+        airborne += 1;
+    }
+    assert!((40..=72).contains(&airborne), "{airborne}");
+    // Neither another dodge nor any other action before the recovery ends.
+    for left in [420, 240, 60] {
+        sim.step(&[EAST]).unwrap();
+        while sim.dodge(0).is_some() {
+            for intent in [EAST, Gather, UseItem(0)] {
+                refuse(&mut sim, intent, "Still dodging");
+            }
+            sim.step(&[]).unwrap();
+        }
+        assert_eq!(stamina(&sim), (left, 9));
+    }
+    // 60 left: short of the cost until nine idle ticks and twenty more.
+    for _ in 0..9 + 20 {
+        refuse(&mut sim, EAST, "Not enough stamina");
+        sim.step(&[]).unwrap();
+    }
+    assert_eq!(stamina(&sim), (DODGE_COST, 0));
+    sim.step(&[EAST]).unwrap();
+    assert_eq!(stamina(&sim), (0, 30));
+}
+
+#[test]
+fn swings_miss_only_inside_the_invulnerable_window() {
+    let mut sim = Simulation::new(&village(1), 2).unwrap();
+    let swing = Swing {
+        facing: [1, 0],
+        reach_mm: 3_000,
+        cos_half_permille: FULL_CIRCLE_COS_PERMILLE,
+        rise_mm: 1_000,
+    };
+    let origin = sim.actor(0).unwrap();
+    let hit = |sim: &Simulation, slot| {
+        let hits = sim.query_actors_in_arc(origin, &swing, None).unwrap();
+        hits.iter().any(|hit| hit.target == Target::Actor(slot))
+    };
+    assert!(hit(&sim, 0) && hit(&sim, 1));
+    for offset in 0..DODGE_TICKS + DODGE_RECOVERY_TICKS {
+        sim.step(&[IDLE, if offset == 0 { EAST } else { IDLE }])
+            .unwrap();
+        let open = (2..=7).contains(&offset);
+        assert_eq!(hit(&sim, 1), !open, "offset {offset}");
+        let left = sim.dodge(1).map_or(0, |dodge| dodge.invulnerable_ticks());
+        assert_eq!(left, if open { 8 - offset } else { 0 }, "offset {offset}");
+        // The window covers the dodging actor alone.
+        assert!(hit(&sim, 0));
+    }
+}
+
+#[test]
+fn dodges_stop_at_a_thin_wall_slide_along_it_and_keep_their_footing() {
+    // A 200 mm wall: X 21_900 to 22_100, Z 7_000 to 13_000.
+    let mut region = village(1).region;
+    region.settlement.buildings[2].size_mm = [200, 3_000, 6_000];
+    let mut sim = Simulation::new(&WorldBundle::new(region).unwrap(), 1).unwrap();
+    for axis in [2, 0] {
+        for _ in 0..600 {
+            let away = [20_900, 0, 8_000][axis] - sim.actor(0).unwrap().0[axis];
+            let mut delta = [0; 3];
+            delta[axis] = away.clamp(-75, 75) as i16;
+            sim.step(&[Move(delta)]).unwrap();
+        }
+    }
+    let start = sim.actor(0).unwrap().0;
+    assert!((start[0] - 20_900).abs() < 5 && (start[2] - 8_000).abs() < 5);
+    let near_side = |sim: &Simulation| {
+        let at = sim.actor(0).unwrap().0;
+        assert!(at[0] <= 21_900 - CAPSULE_RADIUS_MM as i32, "{at:?}");
+        assert_eq!(saved(sim)[1]["actors"][0]["grounded"], true, "{at:?}");
+        at
+    };
+    // Square on: an open dodge would end 500 mm past the far face.
+    dodge_out(&mut sim, [1, 0]);
+    let stopped = near_side(&sim);
+    assert!(stopped[0] >= 21_580, "{stopped:?}");
+    assert!((stopped[2] - start[2]).abs() <= 2, "{stopped:?}");
+    // Oblique: the blocked half is lost and the half along the wall is kept.
+    sim.step(&[Dodge([1, 1])]).unwrap();
+    while sim.dodge(0).is_some() {
+        near_side(&sim);
+        sim.step(&[]).unwrap();
+    }
+    let slid = near_side(&sim)[2] - stopped[2];
+    assert!((1_000..=1_061).contains(&slid), "slid {slid}");
+}
+
+#[test]
+fn a_dodge_follows_a_slope_both_ways_and_stops_at_the_region_edge() {
+    let mut sim = Simulation::new(&valley(), 1).unwrap();
+    for direction in [[1, 0], [-1, 0], [1, 0], [1, 0], [1, 0]] {
+        let from = sim.actor(0).unwrap().0;
+        sim.step(&[Dodge(direction)]).unwrap();
+        while sim.dodge(0).is_some() {
+            assert_eq!(saved(&sim)[1]["actors"][0]["grounded"], true);
+            sim.step(&[]).unwrap();
+        }
+        let to = sim.actor(0).unwrap().0;
+        let run = to[0] - from[0];
+        assert_eq!(run.signum(), i32::from(direction[0]), "{from:?} {to:?}");
+        // One in ten, within the controller's skin.
+        assert!((to[1] - from[1] - run / 10).abs() <= 5, "{from:?} {to:?}");
+        assert!((300..=7_700).contains(&to[0]), "{to:?}");
+        for _ in 0..150 {
+            sim.step(&[]).unwrap();
+        }
+    }
+    assert!(sim.actor(0).unwrap().0[0] >= 7_600);
+}
+
+#[test]
+fn every_tick_of_a_dodge_restores_and_replays_to_the_same_digest() {
+    let bundle = village(1);
+    let script = |tick: u32| {
+        let first = match tick {
+            0 | 22 | 44 => Dodge([3, -4]),
+            _ => Move([20, 0, 60]),
+        };
+        // The second actor drops a gather halfway, dodges and starts over.
+        let second = match tick {
+            10 => Dodge([-1, 0]),
+            11..=31 => IDLE,
+            _ => Gather,
+        };
+        [first, second]
+    };
+    let mut live = Simulation::new(&bundle, 2).unwrap();
+    let mut replay = Simulation::new(&bundle, 2).unwrap();
+    let mut restored = Simulation::new(&bundle, 2).unwrap();
+    for tick in 0..240 {
+        for sim in [&mut live, &mut replay, &mut restored] {
+            sim.step(&script(tick)).unwrap();
+        }
+        let digest = live.digest().unwrap();
+        assert_eq!(replay.digest().unwrap(), digest, "tick {tick}");
+        assert_eq!(restored.digest().unwrap(), digest, "tick {tick}");
+        let bytes = live.save().unwrap();
+        restored = Simulation::restore(&bundle, &bytes).unwrap();
+        assert_eq!(restored.save().unwrap(), bytes, "tick {tick}");
+        assert_eq!(restored.dodge(0), live.dodge(0));
+        assert_eq!(restored.stamina(0), live.stamina(0));
+    }
+}
+
+#[test]
+fn saves_mention_stamina_only_while_it_is_spent() {
+    let bundle = village(1);
+    let mut sim = Simulation::new(&bundle, 2).unwrap();
+    let keys = |sim: &Simulation, slot: usize| {
+        let save = saved(sim);
+        let crafter = &save[1]["crafters"][slot];
+        assert_eq!(save[1]["schema"], CHECKPOINT_SCHEMA);
+        ["stamina", "dodge"].map(|key| crafter.get(key).is_some())
+    };
+    sim.step(&[Move([75, 0, 0]), Gather]).unwrap();
+    assert_eq!([keys(&sim, 0), keys(&sim, 1)], [[false; 2]; 2]);
+    sim.step(&[EAST]).unwrap();
+    assert_eq!([keys(&sim, 0), keys(&sim, 1)], [[true; 2], [false; 2]]);
+    for _ in 0..DODGE_TICKS + DODGE_RECOVERY_TICKS {
+        sim.step(&[]).unwrap();
+    }
+    assert_eq!(keys(&sim, 0), [true, false]);
+    for _ in 0..60 {
+        sim.step(&[]).unwrap();
+    }
+    assert_eq!(keys(&sim, 0), [false; 2]);
+    // The wire form is one named pair of integers.
+    let wire = serde_json::to_string(&Dodge([-3, 4])).unwrap();
+    assert_eq!(wire, r#"{"Dodge":[-3,4]}"#);
+    for bad in ["[1]", "[1,2,3]", "[0.5,0]", "[32768,0]", "null"] {
+        let bad = format!(r#"{{"Dodge":{bad}}}"#);
+        assert!(serde_json::from_str::<RegionIntent>(&bad).is_err(), "{bad}");
+    }
+}

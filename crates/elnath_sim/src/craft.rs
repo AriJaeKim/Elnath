@@ -1,6 +1,7 @@
-//! What one actor carries, has practised and is in the middle of making.
+//! What one actor carries, has practised and is in the middle of doing.
 use crate::{
-    CRAFT_TICKS, Inventory, Item, ItemKind, MAX_STREAK, PositionMm, Skill, Skills, TICKS_PER_SECOND,
+    CRAFT_TICKS, DODGE_COST, Dodge, Inventory, Item, ItemKind, MAX_STREAK, PositionMm, Skill,
+    Skills, Stamina, TICKS_PER_SECOND,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +61,12 @@ pub struct Crafter {
     streak: Option<(ItemKind, u8)>,
     #[serde(default, skip_serializing_if = "Boosts::empty")]
     boosts: Boosts,
+    // Kept here so both saves and a border crossing carry them. Omitted while
+    // full and idle, which leaves earlier saves and digests unchanged.
+    #[serde(default, skip_serializing_if = "Stamina::is_idle")]
+    stamina: Stamina,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dodge: Option<Dodge>,
 }
 
 impl Crafter {
@@ -76,6 +83,44 @@ impl Crafter {
 
     pub fn boosts(&self) -> Boosts {
         self.boosts
+    }
+
+    pub fn stamina(&self) -> Stamina {
+        self.stamina
+    }
+    /// The dodge under way, including its recovery.
+    pub fn dodge(&self) -> Option<Dodge> {
+        self.dodge
+    }
+    pub(crate) fn invulnerable(&self) -> bool {
+        self.dodge
+            .is_some_and(|dodge| dodge.invulnerable_ticks() > 0)
+    }
+
+    pub(crate) fn check_dodge(&self, direction: [i16; 2]) -> Result<(), &'static str> {
+        if direction == [0; 2] {
+            return Err("Dodge needs a direction");
+        }
+        let mut after = self.stamina;
+        after.spend(DODGE_COST)
+    }
+
+    /// One tick of stamina and of any dodge, starting one in the checked
+    /// direction `start`. Returns the motion of a dodge that owns this tick.
+    pub(crate) fn exert(&mut self, start: Option<[i16; 2]>) -> Option<[i16; 3]> {
+        match start {
+            Some(direction) => {
+                self.stamina.spend(DODGE_COST).expect("validated stamina");
+                self.dodge = Some(Dodge::new(direction));
+            }
+            None => self.stamina.recover(),
+        }
+        let dodge = self.dodge.as_mut()?;
+        let motion = dodge.advance();
+        if dodge.remaining_ticks() == 0 {
+            self.dodge = None;
+        }
+        motion
     }
 
     pub(crate) fn check_use(&self, slot: usize) -> Result<(), &'static str> {
@@ -230,6 +275,11 @@ impl Crafter {
             && self.skills.valid()
             && self.boosts.gathers <= DOSE
             && self.boosts.crafts <= DOSE
+            && self.stamina.valid()
+            // Dodging drops the task, and nothing starts one until it ends.
+            && self
+                .dodge
+                .is_none_or(|dodge| dodge.valid(self.stamina) && self.task.is_none())
             && self.streak.is_none_or(|(kind, n)| {
                 (1..=MAX_STREAK).contains(&n)
                     && kind

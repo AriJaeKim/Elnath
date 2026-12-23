@@ -1,0 +1,136 @@
+//! One dodge from its first tick of motion to the end of its recovery.
+use crate::{DODGE_COST, MAX_STAMINA, STAMINA_REGEN_DELAY_TICKS, Stamina};
+use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
+
+/// Horizontal length of an unobstructed dodge.
+pub const DODGE_DISTANCE_MM: i64 = 1_500;
+/// Ticks of motion. MECHANICS_LOCK counts ten. It leaves open whether they
+/// were meant at 30 Hz, so this takes them on the 60 Hz region tick.
+pub const DODGE_TICKS: u8 = 10;
+/// Ticks after the motion before the actor may dodge or act again.
+pub const DODGE_RECOVERY_TICKS: u8 = 12;
+/// Motion ticks, counted from zero, after which no swing touches the actor.
+const INVULNERABLE_OFFSETS: RangeInclusive<u8> = 2..=7;
+const TOTAL_TICKS: u8 = DODGE_TICKS + DODGE_RECOVERY_TICKS;
+// Stamina never returns mid-dodge, so a save's delay pins the tick it is on.
+const _: () = assert!(TOTAL_TICKS <= STAMINA_REGEN_DELAY_TICKS);
+
+/// A dodge in progress. Its direction is fixed when it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dodge {
+    /// X and Z. Only the direction counts, not the length.
+    direction: [i16; 2],
+    /// Ticks already simulated, counting the one that started it.
+    elapsed: u8,
+}
+
+impl Dodge {
+    pub(crate) fn new(direction: [i16; 2]) -> Self {
+        Self {
+            direction,
+            elapsed: 0,
+        }
+    }
+
+    pub fn direction(&self) -> [i16; 2] {
+        self.direction
+    }
+    /// Ticks of motion left.
+    pub fn motion_ticks(&self) -> u8 {
+        DODGE_TICKS.saturating_sub(self.elapsed)
+    }
+    /// Ticks for which swings still pass through the actor, counting the
+    /// current one. Zero before and after the window.
+    pub fn invulnerable_ticks(&self) -> u8 {
+        let (first, last) = (*INVULNERABLE_OFFSETS.start(), *INVULNERABLE_OFFSETS.end());
+        match self.elapsed.checked_sub(1) {
+            Some(offset) if offset >= first && offset <= last => last - offset + 1,
+            _ => 0,
+        }
+    }
+    /// Ticks until the actor may dodge or act again.
+    pub fn remaining_ticks(&self) -> u8 {
+        TOTAL_TICKS.saturating_sub(self.elapsed)
+    }
+
+    /// Simulate one tick. Returns the horizontal motion it asks for, or `None`
+    /// in recovery, where the actor walks as usual.
+    pub(crate) fn advance(&mut self) -> Option<[i16; 3]> {
+        let offset = self.elapsed;
+        self.elapsed += 1;
+        (offset < DODGE_TICKS).then(|| {
+            let (from, to) = (self.travelled(offset), self.travelled(offset + 1));
+            [(to[0] - from[0]) as i16, 0, (to[1] - from[1]) as i16]
+        })
+    }
+
+    /// Displacement after `ticks` of motion. Each tick moves by the difference,
+    /// so rounding never accumulates and no direction outruns the distance.
+    fn travelled(&self, ticks: u8) -> [i64; 2] {
+        const SCALE_BITS: u32 = 16;
+        let [x, z] = self.direction.map(i64::from);
+        let square = ((x * x + z * z) as u64) << (2 * SCALE_BITS);
+        let root = square.isqrt();
+        let length = (root + u64::from(root * root < square)) as i64;
+        let reach = (DODGE_DISTANCE_MM * i64::from(ticks)) << SCALE_BITS;
+        [x, z].map(|v| v * reach / (length * i64::from(DODGE_TICKS)))
+    }
+
+    /// Whether a saved dodge could be under way with this much stamina.
+    pub(crate) fn valid(&self, stamina: Stamina) -> bool {
+        self.direction != [0; 2]
+            && (1..TOTAL_TICKS).contains(&self.elapsed)
+            && stamina.regen_delay() == STAMINA_REGEN_DELAY_TICKS + 1 - self.elapsed
+            && stamina.current() <= MAX_STAMINA - DODGE_COST
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_direction_covers_the_distance_without_exceeding_it() {
+        let extremes = [i16::MIN, -75, -7, -1, 0, 1, 2, 31, 75, i16::MAX];
+        for x in extremes {
+            for z in extremes {
+                if [x, z] == [0; 2] {
+                    continue;
+                }
+                let mut dodge = Dodge::new([x, z]);
+                let mut total = [0_i64; 2];
+                for _ in 0..DODGE_TICKS {
+                    let [dx, dy, dz] = dodge.advance().unwrap().map(i64::from);
+                    assert_eq!(dy, 0);
+                    // 150 mm a tick, give or take the rounding of each axis.
+                    let step = (dx * dx + dz * dz).isqrt();
+                    assert!((148..=151).contains(&step), "{x} {z}: {step}");
+                    total = [total[0] + dx, total[1] + dz];
+                }
+                let square = total[0].pow(2) + total[1].pow(2);
+                let range = (DODGE_DISTANCE_MM - 2).pow(2)..=DODGE_DISTANCE_MM.pow(2);
+                assert!(range.contains(&square), "{x} {z}: {total:?}");
+                assert!(total[0].signum() * i64::from(x).signum() >= 0);
+                assert!(total[1].signum() * i64::from(z).signum() >= 0);
+                assert_eq!(dodge.advance(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn windows_open_and_close_on_the_locked_offsets() {
+        let mut dodge = Dodge::new([0, 1]);
+        let mut invulnerable = Vec::new();
+        for offset in 0..TOTAL_TICKS {
+            assert_eq!(dodge.advance().is_some(), offset < 10);
+            assert_eq!(dodge.remaining_ticks(), 21 - offset);
+            assert_eq!(dodge.motion_ticks(), 9_u8.saturating_sub(offset));
+            invulnerable.push(dodge.invulnerable_ticks());
+        }
+        let mut expected = vec![0; 22];
+        expected[2..=7].copy_from_slice(&[6, 5, 4, 3, 2, 1]);
+        assert_eq!(invulnerable, expected);
+    }
+}
