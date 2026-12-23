@@ -16,7 +16,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - The renderer combines the layered traveler, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
-- Protocol 7 adds the market `Barter` and `Buy` intents and the timed barter task. Protocol 6 and older builds are refused.
+- Protocol 8 numbers submissions per seat across reconnects, so a resent `Gift` cannot run twice. Messages and saves are unchanged. Protocol 7 and older builds are refused. Reissue their tokens.
+- Protocol 7 adds the market `Barter` and `Buy` intents and the timed barter task.
 - Protocol 6 adds the bridge board, expedition actions and private supplies with the last operation ID. No shipped client sends expedition actions yet. The 66-byte seat token layout stays the same. Reissue older tokens and upgrade both peers. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse beyond seat tokens, account identity and wider network conditions remain open.
 
 ### Atmosphere and sound
@@ -136,6 +137,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Movement prediction, remote interpolation, AOI cells, and reconnect convergence on authoritative inventory and bridge state.
   - Landed (`crates/elnath_net`): headless 60 Hz zone server, two clients, AOI cells, owner-only inventory, reconnect to the same seat, digest and journal-replay convergence, loopback UDP.
   - Tested eight extra same-ID reconnects during active holds and eight visibility boundary crossings. Duplicate and stale sequence numbers cannot replace a newer hold or undo a release. Seats remain reserved for the life of the server.
+  - [x] Keep each seat's submission number across reconnects. `reconnect_gift.rs` commits a gift, loses the reply and resends it on two later links: one item leaves the pack and newer gifts still go through.
+  - [ ] Save each seat's newest submission number with the zone. A restarted server counts from zero, so a submission resent across a restart can run twice.
   - Stage 8B adds `elnath_server` and `elnath_client --connect` over local UDP. The desktop uses replicated poses, server-owned tasks and the existing VRM renderer. Solo remains the default.
   - [x] Predict only local movement in `--connect`, reconcile from ordered server checkpoints and interpolate other players and residents. Loopback checks cover delay, a dropped datagram and two players.
   - [x] Report rolling step and publish p50, p95 and maximum in microseconds, link bytes per second and connected seats through `ZoneServer::metrics` and the server log.
