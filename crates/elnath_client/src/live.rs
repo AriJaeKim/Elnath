@@ -34,6 +34,7 @@ impl Plugin for RegionPlugin {
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
         } else {
+            crate::practice::register(app);
             app.add_systems(
                 FixedUpdate,
                 crate::locomotion::react
@@ -421,7 +422,7 @@ fn interpolate(time: Res<Time<Fixed>>, mut actors: Query<(&Motion, &mut Transfor
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Player, REGION, avatar, setup};
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
@@ -443,7 +444,7 @@ mod tests {
         app
     }
 
-    fn client() -> App {
+    pub(crate) fn client() -> App {
         let mut app = scene();
         app.insert_resource(RegionJournal::new(
             Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
@@ -453,7 +454,7 @@ mod tests {
         app
     }
 
-    fn frame(app: &mut App, ms: u64) {
+    pub(crate) fn frame(app: &mut App, ms: u64) {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             ms,
         )));
@@ -463,11 +464,11 @@ mod tests {
             .clear();
     }
 
-    fn sim(app: &App) -> &Simulation {
+    pub(crate) fn sim(app: &App) -> &Simulation {
         app.world().resource::<RegionJournal>().sim()
     }
 
-    fn press(app: &mut App, key: KeyCode) {
+    pub(crate) fn press(app: &mut App, key: KeyCode) {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(key);
@@ -484,7 +485,7 @@ mod tests {
         frame(app, 17);
     }
 
-    fn lines(app: &mut App) -> String {
+    pub(crate) fn lines(app: &mut App) -> String {
         let world = app.world_mut();
         world
             .query::<&Text>()
@@ -1785,7 +1786,7 @@ mod tests {
         assert_replay(&styled);
     }
 
-    fn assert_replay(app: &App) {
+    pub(crate) fn assert_replay(app: &App) {
         let journal = app.world().resource::<RegionJournal>();
         let mut replay = Atlas::new(journal.atlas.seed(), 1, elnath_worldgen::generate).unwrap();
         for tick in 0..journal.sim().tick() {

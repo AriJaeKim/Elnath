@@ -179,7 +179,7 @@ pub fn fit(mut rows: Query<(&Text, &Fit, &mut TextFont), Changed<Text>>) {
     }
 }
 
-fn row(
+pub(crate) fn row(
     text: impl Into<String>,
     size: f32,
     color: Color,

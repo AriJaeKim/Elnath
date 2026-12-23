@@ -90,6 +90,8 @@ The default solo desktop client runs seed 42 at (0, 0) at 60 simulation ticks pe
 
 Stand still and hold F to gather. Within 1.5 m of a cottage, press R to cycle between a pot (clay + reed), herbal tonic (reed + clay) and wayfarer ration (two reeds). A forge makes blades (ore + reed). Hold C to make one item. Walking or releasing early cancels progress. Repeat one recipe to earn Masterwork at level 3 with a streak of 3, then Legendary at level 5 with a streak of 5.
 
+A practice dummy stands 6.5 m behind the spawn point. Walk back with S, then turn to it with A. Face it within 2.5 m, then press **J** for a light strike (10 damage) or **N** for a heavy strike (15). **H** makes the dummy raise or lower its shield. The shield covers its front half and lets a quarter of the damage through, so walk behind it to land a full hit. Both sides freeze for a few ticks on contact. A panel shows the dummy's health out of 60 and the last result. At zero it falls, then stands up restored after two seconds. The dummy exists only in solo play on this client. Its health and guard are never saved.
+
 Press U to use the newest tonic or ration. A tonic halves gathering time for three harvests. A ration halves crafting time for three crafts. Finish each dose before taking another of that type.
 
 Check the nearest resident's order and minimum quality. Press G within 2 m to gift your newest craft. A matching gift fills the order once per resident per day, earns bonus trust, reputation and skill practice, and gives the resident a story to share at the plaza. Other gifts still leave your pack.
@@ -102,7 +104,7 @@ Use `cargo run --locked -p elnath_client -- --save ../valley.save` to start or r
 
 Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
 
-Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. Wind and rain crossfade as the weather changes, with a level for each of the four weathers. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
+Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. So does a light strike, a heavy strike or a blocked strike on the solo practice dummy. Wind and rain crossfade as the weather changes, with a level for each of the four weathers. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
 
 Press **F7** to preview the wind: calm, breeze, gale, then back to the weather. It moves hair, ribbons, fitted cloth and street banners on this client only. Press **F6** to step the traveler through happy, relaxed, surprised, angry, sad and neutral. The bundled traveler's painted face shows only happy and relaxed. A custom VRM shows the expressions it declares.
 
@@ -125,7 +127,7 @@ The smoke command uses a hidden window and needs a graphics device and a desktop
 
 ### Customize the traveler
 
-Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item. Use **U / I** to select a row and **J / L** to change it. The arrow keys still orbit and zoom. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
+Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item. Use **U / I** to select a row and **J / L** to change it. **J**, **N** and **H** do not reach the practice dummy. The arrow keys still orbit and zoom. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
 
 Load a local file with `cargo run --locked -p elnath_client -- --profile look.json`. For a hidden capture of the editor, add `--smoke` and an output directory. An example version 1 file follows.
 

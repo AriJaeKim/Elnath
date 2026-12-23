@@ -15,6 +15,7 @@ mod locomotion;
 mod motion_qa;
 mod online;
 mod paint;
+mod practice;
 mod qa;
 mod scenery;
 mod secondary;
