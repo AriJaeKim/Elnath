@@ -10,8 +10,8 @@ use bevy::{
     light::{CascadeShadowConfig, CascadeShadowConfigBuilder, NotShadowCaster},
     prelude::*,
 };
-use bevy_symbios_ground::HeightMapMeshBuilder;
-use elnath_core::Region;
+use bevy_symbios_ground::{HeightMap, HeightMapMeshBuilder};
+use elnath_core::{Biome, Region};
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
 use std::f32::consts::FRAC_PI_4;
 
@@ -102,6 +102,61 @@ fn piece(mesh: &Handle<Mesh>, mat: &Handle<Paint>, at: Vec3, size: Vec3) -> impl
     )
 }
 
+/// Linear ground colours in the channel order of [`Region::biome_weights`].
+const GROUND_RGB: [Vec3; 4] = [
+    Vec3::new(0.27, 0.53, 0.116),
+    Vec3::new(0.55, 0.37, 0.16),
+    Vec3::new(0.25, 0.28, 0.33),
+    Vec3::new(0.82, 0.92, 1.),
+];
+
+pub(crate) fn ground_rgb(biome: Biome) -> Vec3 {
+    GROUND_RGB[match biome {
+        Biome::Grass => 0,
+        Biome::Dirt => 1,
+        Biome::Rock => 2,
+        Biome::Snow => 3,
+    }]
+}
+
+pub(crate) fn height_map(region: &Region) -> HeightMap {
+    let side = usize::from(region.side);
+    let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
+    for (dst, mm) in ground.data_mut().iter_mut().zip(&region.heights_mm) {
+        *dst = *mm as f32 / 1000.;
+    }
+    ground
+}
+
+/// The whole 2 m grid. The active region and its eight neighbours share it, so
+/// their borders meet and a crossing does not change the ground's shape.
+pub(crate) fn terrain_mesh(region: &Region) -> Mesh {
+    let ground = height_map(region);
+    let centre = Vec3::from_array(region.settlement.centre.metres()).xz();
+    let mut terrain = HeightMapMeshBuilder::new().build(&ground);
+    let colors: Vec<_> = region
+        .biome_weights
+        .iter()
+        .enumerate()
+        .map(|(i, pixel)| {
+            let biome: Vec3 = pixel
+                .iter()
+                .zip(GROUND_RGB)
+                .map(|(&weight, rgb)| f32::from(weight) / 255. * rgb)
+                .sum();
+            let side = ground.width();
+            let p = Vec2::new((i % side) as f32, (i / side) as f32) * ground.scale() - centre;
+            let meadow = (25. - p.abs().max_element()).clamp(0., 5.) / 5.;
+            biome
+                .lerp(Vec3::new(0.24, 0.48, 0.099), meadow * 0.85)
+                .extend(1.)
+                .to_array()
+        })
+        .collect();
+    terrain.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    terrain
+}
+
 pub fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -111,31 +166,9 @@ pub fn spawn(
     region: &Region,
     paper: &Handle<StandardMaterial>,
 ) {
-    let mut terrain = HeightMapMeshBuilder::new().build(&valley.ground);
-    let colors: Vec<_> = region
-        .biome_weights
-        .iter()
-        .enumerate()
-        .map(|(i, pixel)| {
-            let [grass, dirt, rock, snow] = pixel.map(|v| f32::from(v) / 255.);
-            let biome = grass * Vec3::new(0.27, 0.53, 0.116)
-                + dirt * Vec3::new(0.55, 0.37, 0.16)
-                + rock * Vec3::new(0.25, 0.28, 0.33)
-                + snow * Vec3::new(0.82, 0.92, 1.);
-            let side = valley.ground.width();
-            let p = Vec2::new((i % side) as f32, (i / side) as f32) * valley.ground.scale()
-                - centre.xz();
-            let meadow = (25. - p.abs().max_element()).clamp(0., 5.) / 5.;
-            biome
-                .lerp(Vec3::new(0.24, 0.48, 0.099), meadow * 0.85)
-                .extend(1.)
-                .to_array()
-        })
-        .collect();
-    terrain.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     commands.spawn((
         crate::RegionVisual,
-        Mesh3d(meshes.add(terrain)),
+        Mesh3d(meshes.add(terrain_mesh(region))),
         MeshMaterial3d(materials.add(Paint::MEADOW)),
     ));
 
@@ -290,12 +323,16 @@ fn sky(
         cascades(),
     ));
 
-    let dome = meshes.add(Sphere::new(320.).mesh().uv(32, 16));
+    let dome = meshes.add(Sphere::new(SKY_RADIUS_M).mesh().uv(32, 16));
     commands.spawn((
         piece(&dome, &materials.add(Paint::SKY), centre, Vec3::ONE),
         NotShadowCaster,
     ));
 }
+
+// Encloses the far corners of the distant terrain, 543 m from a plaza at the
+// edge of its region, and stays inside the camera's 1000 m far plane.
+pub(crate) const SKY_RADIUS_M: f32 = 640.;
 
 // View-space metres. The first cascade covers the traveler at the default
 // boom and the nearby plaza. The last one ends just past the far fog.

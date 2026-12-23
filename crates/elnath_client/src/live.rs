@@ -2,7 +2,7 @@
 use crate::dialogue::{Conversation, Speech, tr};
 use crate::{Chase, Resident, Valley, follow, hud, paint, scenery};
 use bevy::{input::InputSystems, prelude::*};
-use elnath_core::{Inventory, ItemKind};
+use elnath_core::{Inventory, ItemKind, RegionId, VerifiedBundle};
 use elnath_sim::{Atlas, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND};
 
 pub struct RegionPlugin;
@@ -47,6 +47,10 @@ impl Plugin for RegionPlugin {
     }
 }
 
+/// One player has at most 8 missing neighbours, and the cache holds them all.
+/// No distance limit is needed.
+const EVERY_NEIGHBOUR_MM: i32 = i32::MAX;
+
 // In-memory journal for a solo session. A change applies until the next
 // entry. Neither the camera nor wall time is needed to replay these ticks.
 #[derive(Resource)]
@@ -82,6 +86,16 @@ impl RegionJournal {
             atlas,
             changes: Vec::new(),
         }
+    }
+
+    /// Neighbours of the player's region that a crossing would have to generate.
+    pub(crate) fn missing_neighbours(&self) -> Vec<RegionId> {
+        self.atlas.prefetch_plan(EVERY_NEIGHBOUR_MM).wanted
+    }
+
+    /// Fill the world's prefetch cache. No journal entry, save or digest changes.
+    pub(crate) fn stage(&mut self, ready: Vec<VerifiedBundle>) {
+        self.atlas.stage_ready(ready, EVERY_NEIGHBOUR_MM);
     }
 
     fn submit(
@@ -2055,6 +2069,112 @@ mod tests {
             sim(&app).residents()[slot].routine
         );
         assert_replay(&app);
+    }
+
+    #[test]
+    fn a_warm_horizon_spares_crossings_every_generation_and_changes_no_byte() {
+        use crate::horizon::{self, Horizon, HorizonVisual};
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering::Relaxed},
+            },
+            time::Instant,
+        };
+        const PATIENCE: Duration = Duration::from_secs(300);
+        // `None` installs no horizon. With 0 workers it stays cold.
+        let walk = |workers: Option<usize>| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&calls);
+            let source = move |id| {
+                counter.fetch_add(1, Relaxed);
+                elnath_worldgen::generate(id)
+            };
+            let mut app = scene();
+            app.insert_resource(RegionJournal::new(Atlas::new(8, 1, source).unwrap()))
+                .add_plugins(RegionPlugin);
+            if let Some(workers) = workers {
+                app.init_resource::<Assets<crate::impostor::Impostor>>()
+                    .insert_resource(Horizon::with_workers(workers));
+                horizon::install(&mut app);
+            }
+            // Regions generated so far on the frame that needed them, by the
+            // world and by `stream`. Without a horizon `stream` always does.
+            let generated = |app: &App| {
+                let horizon = app.world().get_resource::<Horizon>();
+                let streamed = horizon.map(|horizon| horizon.misses.load(Relaxed));
+                (calls.load(Relaxed), streamed)
+            };
+            // Wait without passing game time, so every walk gets equal ticks.
+            let settle = |app: &mut App| {
+                let started = Instant::now();
+                frame(app, 0);
+                while workers.is_some() && !app.world().resource::<Horizon>().settled() {
+                    assert!(started.elapsed() < PATIENCE, "the horizon never settled");
+                    std::thread::sleep(Duration::from_millis(5));
+                    frame(app, 0);
+                }
+                let world = app.world_mut();
+                let tiles = world.query::<&HorizonVisual>().iter(world).count();
+                assert_eq!(tiles > 0, workers.is_some_and(|workers| workers > 0));
+            };
+            settle(&mut app);
+            let mut counts = vec![generated(&app)];
+            let world = app.world_mut();
+            world.query::<&mut Chase>().single_mut(world).unwrap().yaw = 0.;
+            press(&mut app, KeyCode::KeyD);
+            for _ in 0..120 {
+                let before = sim(&app).actor(0).unwrap();
+                let started = Instant::now();
+                frame(&mut app, 250);
+                if app.world().resource::<Valley>().id.x == 1 {
+                    println!(
+                        "{workers:?} workers, crossing frame {:?}",
+                        started.elapsed()
+                    );
+                    break;
+                }
+                if sim(&app).actor(0).unwrap().0[0] == before.0[0] {
+                    app.world_mut()
+                        .resource_mut::<ButtonInput<KeyCode>>()
+                        .release(KeyCode::KeyD);
+                    hold(&mut app, KeyCode::KeyW, 6);
+                    press(&mut app, KeyCode::KeyD);
+                }
+            }
+            assert_eq!(app.world().resource::<Valley>().id.x, 1);
+            counts.push(generated(&app));
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::KeyD);
+            // The way back needs the terrain of a region reduced to its delta.
+            app.world_mut()
+                .resource_mut::<RegionJournal>()
+                .atlas
+                .unload_dormant();
+            settle(&mut app);
+            hold(&mut app, KeyCode::KeyA, 2);
+            assert_eq!(app.world().resource::<Valley>().id.x, 0);
+            counts.push(generated(&app));
+            assert_replay(&app);
+            let journal = app.world().resource::<RegionJournal>();
+            let trace = (
+                journal.changes.clone(),
+                journal.atlas.digest().unwrap(),
+                journal.atlas.save().unwrap(),
+            );
+            (trace, counts)
+        };
+        let (plain, counts) = walk(None);
+        assert!(plain.0.len() > 2);
+        assert_eq!(counts, [(1, None), (2, None), (3, None)]);
+        let (cold, counts) = walk(Some(0));
+        assert!(plain == cold);
+        assert_eq!(counts, [(1, Some(1)), (2, Some(2)), (3, Some(3))]);
+        // Only the start generates. Neither crossing does.
+        let (warm, counts) = walk(Some(elnath_worldgen::CLIENT_PREFETCH_WORKERS));
+        assert!(plain == warm);
+        assert_eq!(counts, [(1, Some(1)); 3]);
     }
 
     #[test]

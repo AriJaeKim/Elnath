@@ -296,6 +296,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         0x454C_4E41_5448_0004,
         0x454C_4E41_5448_0005,
         0x454C_4E41_5448_0006,
+        0x454C_4E41_5448_0007,
     ] {
         let mut legacy = manual(client());
         join_local(&mut legacy, &mut net.server, manual_token(version)).unwrap();
@@ -423,9 +424,14 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     let [x, _, z] = net.me(0);
     assert!((x - REED_BED[0]).abs() <= 40 && (z - REED_BED[1]).abs() <= 40);
 
-    // Reclaim the occupied seat repeatedly while an input is still held.
+    // Reclaim the occupied seat repeatedly while an input is still held. Its
+    // numbering continues, so each new submission is newer than the last link's.
     for _ in 0..8 {
-        assert_eq!(submit(&mut net.clients[0], Gather, MAX_HOLD_TICKS), Some(1));
+        let seq = net.owner(0).unwrap().seq + 1;
+        assert_eq!(
+            submit(&mut net.clients[0], Gather, MAX_HOLD_TICKS),
+            Some(seq)
+        );
         net.until("active hold", |net| {
             net.owner(0).is_some_and(|s| s.remaining > 0)
         });
@@ -434,7 +440,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         net.join(0);
         let [owner, other] = net.settled();
         let state = owner.owner.unwrap();
-        assert_eq!((state.slot, state.seq, state.remaining), (0, 0, 0));
+        assert_eq!((state.slot, state.seq, state.remaining), (0, seq, 0));
         assert_eq!(state.inventory, pot);
         assert_eq!(state.task, None);
         assert_eq!(other.owner.unwrap().slot, 1);
