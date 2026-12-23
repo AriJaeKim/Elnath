@@ -40,6 +40,8 @@ pub(crate) struct Stats {
     max_presented_residual_mm: f32,
     // Coat, apron and skirt spans against the fitted thigh, pelvis and torso.
     pub hem_pushes: usize,
+    // Fixed-step spans with no pose that clears the body inside every limit.
+    pub hem_limit_conflicts: usize,
     pub max_hem_residual_mm: f32,
     pub max_presented_hem_residual_mm: f32,
     min_unavoidable_overlap_mm: f32,
@@ -155,7 +157,7 @@ struct Pair {
     // Clearance over the covered chains at unit hip scale, if the authored
     // rest pose has any.
     cover_m: Option<f32>,
-    // Sine of the authored sideways lean out of the hem's outward plane.
+    // Authored sideways lean out of the hem's outward plane, in radians.
     lean: f32,
 }
 
@@ -535,7 +537,9 @@ fn fit_hems(
                 .collect();
             pair.lean = (tail - head)
                 .normalize_or_zero()
-                .dot(outward.cross(Vec3::Y).normalize_or_zero());
+                .dot(outward.cross(Vec3::Y).normalize_or_zero())
+                .clamp(-1., 1.)
+                .asin();
             pair.cover_m = [1., 0.5, 0.25]
                 .map(|k| k * HEM_LAYER_M)
                 .into_iter()
@@ -697,6 +701,49 @@ impl Pair {
         moved
     }
 
+    // The garment pass can swing a span past its cone or through the floor.
+    // Bring it back to the nearest pose that keeps both and still clears the
+    // body. If the limits conflict, give up the layer order first, then the
+    // cone, then the floor. The body never yields. Returns false on a conflict.
+    fn confine(&self, chain: &Chain, head: Vec3, rest: Vec3, hit: f32, point: &mut Vec3) -> bool {
+        let (Some(hem), Some(limits)) = (chain.hem.as_ref(), chain.limits) else {
+            return true;
+        };
+        let outward = hem.outward();
+        let in_cone = |p| limits.in_cone(head, rest, outward, p);
+        let on_floor = |p| limits.above_floor(hit, p);
+        if in_cone(*point) && on_floor(*point) {
+            return true;
+        }
+        let (shapes, count) = hem.fitted(&self.fit);
+        let clear = |mut p: Vec3| {
+            contact::span_clear(&shapes[..count], head, p, hit)
+                && !contact::rein(head, self.lean, hem.aim, &mut p)
+        };
+        let ordered = |mut p: Vec3| {
+            !self
+                .cover_m
+                .is_some_and(|m| contact::cover(&hem.under, head, m * hem.scale, hem.aim, &mut p))
+        };
+        let mut near = *point;
+        limits.project(head, rest, hit, self.chest_side, outward, &mut near);
+        contact::rein(head, self.lean, hem.aim, &mut near);
+        let mut seek = |ok: &dyn Fn(Vec3) -> bool| {
+            let found = contact::nearest_pose(head, self.lean, hem.aim, ok, &mut near);
+            if found {
+                *point = near;
+            }
+            found
+        };
+        if seek(&|p| on_floor(p) && in_cone(p) && clear(p) && ordered(p))
+            || seek(&|p| on_floor(p) && in_cone(p) && clear(p))
+        {
+            return true;
+        }
+        let _ = seek(&|p| on_floor(p) && clear(p)) || seek(&|p| in_cone(p) && clear(p));
+        false
+    }
+
     // When a moving surface pushes into another collider, the swept planes
     // can conflict even though the final pose has a feasible solution.
     // Resolve the final shapes without replaying the motion a second time.
@@ -755,6 +802,7 @@ impl Pair {
             }
             changed = true;
         }
+        self.confine(chain, head, rest, hit, point);
         changed
     }
 
@@ -832,6 +880,9 @@ impl Pair {
         }
         // The body is the last word. Authored residuals are reported below.
         self.clear_hem(hem, head, hit, &mut next);
+        if !self.confine(chain, head, rest, hit, &mut next) {
+            stats.hem_limit_conflicts += 1;
+        }
         if let Some(hem) = hem {
             stats.max_hem_residual_mm = stats
                 .max_hem_residual_mm
@@ -1743,6 +1794,112 @@ mod tests {
         assert!(stats.capsule_pushes > 0);
     }
 
+    // Drive one apron span against raised thighs, tilted parents and a high
+    // floor. A 2 degree search of the allowed poses, independent of the solver,
+    // decides whether the limits are compatible at all.
+    #[test]
+    fn hem_projection_keeps_cone_and_floor_without_entering_the_body() {
+        let (mut app, owner, _) = rig();
+        test_hem(app.world_mut(), owner);
+        let mut rig = prepare(app.world(), owner).unwrap();
+        let index = rig
+            .chains
+            .iter()
+            .position(|c| c.hem.as_ref().is_some_and(|h| h.outward.z > 0.9))
+            .unwrap();
+        let chain = &mut rig.chains[index];
+        let pair = rig
+            .nodes
+            .iter_mut()
+            .filter_map(|n| n.pair.as_mut())
+            .filter(|p| p.chain == index)
+            .nth(1)
+            .unwrap();
+        assert!(!pair.fit.is_empty());
+        let fit = pair.fit.clone();
+        let (hit, length) = (0.008, 0.1);
+        let props = SpringJointProps {
+            stiffness: 0.,
+            gravity_power: 0.,
+            ..default()
+        };
+        let direction = |[out, up]: [Vec3; 2], side: f32, angle: f32| {
+            let (side, angle) = (side.to_radians(), angle.to_radians());
+            out.cross(up) * side.sin() + (out * angle.sin() - up * angle.cos()) * side.cos()
+        };
+        let (mut repaired, mut impossible) = (0, 0);
+        for case in 0..5 * 5 * 3 * 24 {
+            let pitch = [0_f32, 25., 50., 70., 84.][case % 5].to_radians();
+            let tilt = [-20., 0., 30., 60., 90.][case / 5 % 5];
+            let clearance = [0.03, 0.06, 0.5][case / 25 % 3];
+            let swing = (case / 75) as f32 * 15.;
+            let head = Vec3::new(0.083, 0.84, 0.147);
+            let floor = head.y - clearance;
+            chain.limits = Limits::sample([
+                GlobalTransform::from_xyz(0., floor, 0.),
+                GlobalTransform::from_xyz(0., 0.85, 0.),
+                GlobalTransform::from_xyz(0., 1.17, 0.),
+            ]);
+            let hem = chain.hem.as_mut().unwrap();
+            let aim = hem.aim;
+            for (shape, x) in hem.shapes.iter_mut().zip([0.083, -0.083]) {
+                let hip = Vec3::new(x, 0.826, 0.);
+                let knee = hip + Quat::from_rotation_x(-pitch) * Vec3::NEG_Y * 0.356;
+                *shape = threadfit::thigh(hip, knee, 1.);
+            }
+            let limits = chain.limits.unwrap();
+            let hem = chain.hem.as_ref().unwrap();
+            let outward = hem.outward();
+            let rest = direction(aim, 0., tilt) * length;
+            let trial = head + direction(aim, 10., swing) * length;
+            // Kept apart from the solver's own tests on purpose.
+            let inside = |p: Vec3, slack: f32| {
+                limits.in_cone(head, rest, outward, p)
+                    && p.y >= floor + hit - 2e-6 + slack
+                    && hem.gap(&fit, head, p, hit) >= slack
+            };
+            let mut raw = trial;
+            limits.project(head, rest, hit, None, outward, &mut raw);
+            pair.clear_hem(Some(hem), head, hit, &mut raw);
+            let broken = !limits.in_cone(head, rest, outward, raw) || !limits.above_floor(hit, raw);
+
+            pair.history = Some(History {
+                prev: trial,
+                tail: trial,
+                world: trial,
+            });
+            let mut stats = Stats::default();
+            let solved = head
+                + pair
+                    .integrate(chain, head, rest, &props, hit, &mut stats)
+                    .unwrap();
+            let mut displayed = trial;
+            assert!(pair.project_display(chain, head, rest, hit, &mut displayed));
+            for p in [solved, displayed] {
+                assert!((p.distance(head) - length).abs() < 1e-6);
+            }
+            if stats.hem_limit_conflicts > 0 {
+                let missed = (-10..=10).any(|side| {
+                    (0..180).any(|turn| {
+                        let d = direction(aim, side as f32 * 1.9, turn as f32 * 2.);
+                        inside(head + d * length, 1e-4)
+                    })
+                });
+                assert!(!missed, "case {case} gave up on compatible limits");
+                impossible += 1;
+                continue;
+            }
+            repaired += usize::from(broken);
+            for (path, p) in [("solver", solved), ("display", displayed)] {
+                assert!(inside(p, 0.), "case {case}, {path}: {p}");
+                let gap = hem.gap(&fit, head, p, hit);
+                assert!(gap >= 0., "case {case}, {path}: {gap}");
+            }
+        }
+        println!("{repaired} poses repaired, {impossible} without a common pose");
+        assert!(repaired > 50, "only {repaired} projections broke a limit");
+    }
+
     #[derive(Clone, Copy, Debug)]
     enum Sweep {
         Walk,
@@ -1795,6 +1952,7 @@ mod tests {
         layer_mm: f32,
         pushes: usize,
         solver_mm: f32,
+        conflicts: usize,
         bits: Vec<[u32; 3]>,
     }
 
@@ -1832,6 +1990,7 @@ mod tests {
             assert!(!owned.stats.invalid);
             assert!(owned.stats.max_length_error_mm < 0.01);
             out.pushes += owned.stats.hem_pushes;
+            out.conflicts += owned.stats.hem_limit_conflicts;
             out.solver_mm = out.solver_mm.max(owned.stats.max_hem_residual_mm);
             let at = |e: Entity| {
                 let mut t = *world.get::<Transform>(e).unwrap();
@@ -1903,8 +2062,8 @@ mod tests {
         let after = hem_sweep(sweep, true);
         for (name, s) in [("before", &before), ("after", &after)] {
             println!(
-                "{sweep:?} {name}: thigh {:.4} mm, pelvis {:.4} mm, solver {:.4} mm, coat over apron {:.3} mm, pushes {}",
-                s.thigh_mm, s.pelvis_mm, s.solver_mm, s.layer_mm, s.pushes
+                "{sweep:?} {name}: thigh {:.4} mm, pelvis {:.4} mm, solver {:.4} mm, coat over apron {:.3} mm, pushes {}, limit conflicts {}",
+                s.thigh_mm, s.pelvis_mm, s.solver_mm, s.layer_mm, s.pushes, s.conflicts
             );
         }
         assert!(before.thigh_mm > 1., "{sweep:?} never reached the chains");
