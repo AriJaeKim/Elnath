@@ -9,8 +9,7 @@ pub(crate) type Joint = (&'static str, Quat);
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Limit {
     pub(crate) body: f32,
-    /// The gait straightens each knee as support changes sides. That kink
-    /// already exists, so legs only catch larger pops.
+    /// Legs swing faster than the body, so they need their own limit.
     pub(crate) legs: f32,
 }
 
@@ -26,20 +25,18 @@ pub(crate) struct Jumps {
 }
 
 pub(crate) const IDLE: Limit = Limit { body: 1., legs: 1. };
-pub(crate) const WALK: Limit = Limit {
-    body: 1.,
-    legs: 25.,
-};
+/// The bundled loops measure 0.3 and 4.7 rad/s in a walk, 1.9 and 11.2 in a run.
+pub(crate) const WALK: Limit = Limit { body: 1., legs: 8. };
 pub(crate) const RUN: Limit = Limit {
     body: 3.,
-    legs: 48.,
+    legs: 16.,
 };
-/// Input reversals and landing are quicker than any steady cycle. Landing
-/// changes the arms by 23.5 rad/s and the shins by 42.3 rad/s in one frame, so
-/// this only catches larger pops. The loops are the sensitive check.
+/// Input reversals are quicker than any steady cycle. The scripted session
+/// changes the arms by 11.5 rad/s in one frame, and a shin by 36.2 rad/s on the
+/// first step from standing. The loops are the sensitive check.
 pub(crate) const SESSION: Limit = Limit {
-    body: 28.,
-    legs: 50.,
+    body: 16.,
+    legs: 44.,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
