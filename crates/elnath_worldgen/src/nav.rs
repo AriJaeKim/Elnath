@@ -1,6 +1,6 @@
 //! Offline, sample-aligned navigation. Coordinates are [x, z], in grid steps.
 use elnath_core::{
-    LotId, Region, RegionId, WorldBundle, digest,
+    LotId, Region, RegionId, VerifiedBundle, WorldBundle, digest,
     serde::{Deserialize, Serialize},
 };
 use std::{cmp::Reverse, collections::BinaryHeap};
@@ -166,6 +166,11 @@ impl NavBake {
         Self::bake_with_clearance(bundle, CLEARANCE_MM)
     }
 
+    /// [`Self::bake`] without hashing a region that was already checked.
+    pub fn bake_verified(bundle: &VerifiedBundle) -> Result<Self, &'static str> {
+        Self::bake_checked(bundle, CLEARANCE_MM)
+    }
+
     /// Keep actors at least `clearance_mm` from building walls, from 1 to
     /// [`MAX_CLEARANCE_MM`]. Water and slope are judged at the samples alone.
     pub fn bake_with_clearance(
@@ -175,10 +180,14 @@ impl NavBake {
         if !(1..=MAX_CLEARANCE_MM).contains(&clearance_mm) {
             return Err("Unsupported actor clearance");
         }
-        let region = &bundle.region;
         if !WorldBundle::verify(bundle) {
             return Err("Invalid world bundle");
         }
+        Self::bake_checked(bundle, clearance_mm)
+    }
+
+    fn bake_checked(bundle: &WorldBundle, clearance_mm: u32) -> Result<Self, &'static str> {
+        let region = &bundle.region;
         let side = usize::from(region.side);
         let spacing_mm = region.spacing_mm;
         if !valid_grid(side, spacing_mm) {

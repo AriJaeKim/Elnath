@@ -110,10 +110,19 @@ impl Obstacles {
         at
     }
 
-    /// Where to walk next on the way from `from` to `to`.
+    /// Whether a straight walk from `a` to `b` keeps clear of every building.
+    pub fn clear(&self, a: Point, b: Point) -> bool {
+        !self.0.iter().any(|f| f.blocks(a, b))
+    }
+
+    /// Where a walker pressed against a wall steps clear before turning along it.
+    pub fn step_clear(&self, from: Point) -> Option<Point> {
+        self.0.iter().find_map(|f| f.eject(from, BLOCK_MM))
+    }
+
+    /// Where to walk next on the way from `from` to `to`, by corners alone.
     pub fn waypoint(&self, from: Point, to: Point) -> Point {
-        // Pressed against a wall: step clear before turning along it.
-        if let Some(out) = self.0.iter().find_map(|f| f.eject(from, BLOCK_MM)) {
+        if let Some(out) = self.step_clear(from) {
             return out;
         }
         let mut target = to;

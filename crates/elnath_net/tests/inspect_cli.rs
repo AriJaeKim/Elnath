@@ -25,9 +25,10 @@ fn builtin_replays_the_two_gather_fixture_on_stdout() {
     assert_eq!(report["seed"], 42);
     assert_eq!(report["tick"], 180);
     assert_eq!(report["replay_verified"], true);
+    // Moves with where residents stand, so it changed when they took grid routes.
     assert_eq!(
         report["state_hash"],
-        "79f07bed590ebc6592ede8dd5fe836cad14d844f844135827dcfd1f80240428a"
+        "6f4733141399b27506ee2102750ae55bd2f31baee4992e31e86b96f378f0cb7b"
     );
     assert_eq!(report["receipt_count"], 120);
     assert_eq!(report["by_kind"], json!({"gather":120}));
