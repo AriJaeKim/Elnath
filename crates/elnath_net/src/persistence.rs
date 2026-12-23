@@ -62,8 +62,9 @@ pub struct ZoneSave {
 }
 
 /// `load_atlas` for a server, with the seat numbers in `<path>.seats`. Without
-/// that file every seat starts at zero. A damaged one is an error, because
-/// guessing the numbers could run a resent submission twice.
+/// that file every seat starts at zero. A damaged one, or one of another seed or
+/// seat count beside an atlas, is an error, because guessing the numbers could
+/// run a resent submission twice.
 pub fn load_zone(
     path: &Path,
     seed: u64,
@@ -71,7 +72,7 @@ pub fn load_zone(
 ) -> Result<(Atlas, ZoneSave), Box<dyn std::error::Error>> {
     let bytes = read_save(path)?;
     let atlas = open_atlas(bytes.as_deref(), seed, actors)?;
-    let (file, numbers) = SeatFile::open(path, bytes.as_deref(), atlas.actors())
+    let (file, numbers) = SeatFile::open(path, bytes.as_deref(), atlas.seed(), atlas.actors())
         .map_err(|error| error.to_string())?;
     let path = path.to_owned();
     Ok((
