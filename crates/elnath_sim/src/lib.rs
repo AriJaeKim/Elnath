@@ -4,6 +4,8 @@ mod atlas;
 mod expedition;
 pub use expedition::{BridgeState, ExpeditionPack};
 mod clock;
+mod content_ir;
+pub use content_ir::*;
 mod craft;
 mod decisions;
 pub use decisions::*;
