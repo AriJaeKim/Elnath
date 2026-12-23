@@ -839,7 +839,7 @@ impl Village {
 
     /// Both actors want the only listing, and both turn two reeds into clay.
     fn market() -> Self {
-        Self::new(5, Identity::Link, |sim| {
+        Self::new(5, Identity::Seat, |sim| {
             wait_until(sim, |sim| !sim.market().is_empty());
             let listing = ListingId::of(sim.market()[0]).unwrap();
             let buy = RegionIntent::Buy {
@@ -852,7 +852,7 @@ impl Village {
 
     /// Each actor barters for clay, then crafts a pot at the same cottage.
     fn workshop() -> Self {
-        Self::new(3, Identity::Link, |_| {
+        Self::new(3, Identity::Seat, |_| {
             (Trade::Workshop, vec![("barter", CLAY), ("craft", POT)])
         })
     }
@@ -860,7 +860,7 @@ impl Village {
     /// Each actor holds several pots good enough for the potter's one open
     /// order, and gives the first of them.
     fn commission() -> Self {
-        Self::new(0, Identity::Link, |sim| {
+        Self::new(0, Identity::Seat, |sim| {
             let good = |sim: &Simulation, slot| {
                 let order = sim.commission(REN).unwrap();
                 let pots = pack(sim, slot).iter();
@@ -1102,7 +1102,7 @@ impl Authority for Village {
 
 #[test]
 fn a_listing_sells_once_and_every_material_is_accounted_for() {
-    // A barter that overtakes its buy makes the link drop the buy, and the other
+    // A barter that overtakes its buy makes the seat drop the buy, and the other
     // way round after a reconnect. With one disconnect, only one of two dropped
     // actions can be sent again.
     let endings = [
@@ -1114,12 +1114,12 @@ fn a_listing_sells_once_and_every_material_is_accounted_for() {
         "sold to B, clay [1, 1]",
         "unsold, clay [1, 1]",
     ];
-    check("market", &Village::market(), BUDGET, 14_867, &endings);
+    check("market", &Village::market(), BUDGET, 17_547, &endings);
 }
 
 #[test]
 fn a_craft_uses_its_own_materials_once() {
-    // A craft that overtakes its barter is refused, and the link drops the barter.
+    // A craft that overtakes its barter is refused, and the seat drops the barter.
     // Clay without a pot needs a reconnect to send that barter again, so with one
     // disconnect both actors cannot end that way.
     let endings = [
@@ -1132,19 +1132,28 @@ fn a_craft_uses_its_own_materials_once() {
         "Reed Reed Reed | Reed Clay",
         "Reed Reed Reed | Reed Reed Reed",
     ];
-    check("workshop", &Village::workshop(), BUDGET, 10_749, &endings);
+    check("workshop", &Village::workshop(), BUDGET, 17_093, &endings);
 }
 
 #[test]
-fn a_commission_is_filled_once_but_a_blind_retry_gives_twice() {
+fn a_commission_is_filled_once_and_a_resent_gift_gives_once() {
     let mut world = Village::commission();
     let endings = ["2 gifts, filled by A", "2 gifts, filled by B"];
     check("commission", &world, BUDGET, 237, &endings);
 
-    // Production behaviour, not an injected fault. A gift names a slot and a new
-    // link starts a new submission number, so a client that sends again without
-    // reading its pack gives away the next item.
-    world.identity = Identity::LinkBlind;
+    // A client that repeats its gift under the old number without reading its
+    // pack. The seat keeps that number across the disconnect, so the gift runs
+    // once whether or not the first copy arrived.
+    world.identity = Identity::SeatResend;
+    check("commission resend", &world, BUDGET, 372, &endings);
+}
+
+#[test]
+fn a_gift_submitted_again_under_a_new_number_gives_twice() {
+    // Production behaviour, not an injected fault. A new number is a new action,
+    // so a client must resend or read its pack instead of submitting again.
+    let mut world = Village::commission();
+    world.identity = Identity::SeatBlind;
     let budget = Budget {
         duplicates: 0,
         ..BUDGET
