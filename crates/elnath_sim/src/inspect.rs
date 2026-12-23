@@ -60,8 +60,9 @@ pub struct EntityPage {
     pub items: Vec<Entity>,
 }
 
-// Filter first, then count every match but materialize only the requested window.
-fn page<T>(
+/// Filter first, then count every match but materialize only the requested
+/// window. Returns the total, the next cursor and the items.
+pub fn page<T>(
     rows: impl Iterator<Item = T>,
     cursor: usize,
     limit: usize,

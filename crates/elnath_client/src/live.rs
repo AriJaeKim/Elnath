@@ -421,7 +421,7 @@ fn interpolate(time: Res<Time<Fixed>>, mut actors: Query<(&Motion, &mut Transfor
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Player, REGION, avatar, setup};
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
@@ -443,7 +443,7 @@ mod tests {
         app
     }
 
-    fn client() -> App {
+    pub(crate) fn client() -> App {
         let mut app = scene();
         app.insert_resource(RegionJournal::new(
             Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
@@ -453,7 +453,7 @@ mod tests {
         app
     }
 
-    fn frame(app: &mut App, ms: u64) {
+    pub(crate) fn frame(app: &mut App, ms: u64) {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             ms,
         )));
@@ -473,7 +473,7 @@ mod tests {
             .press(key);
     }
 
-    fn hold(app: &mut App, key: KeyCode, quarters: usize) {
+    pub(crate) fn hold(app: &mut App, key: KeyCode, quarters: usize) {
         press(app, key);
         for _ in 0..quarters {
             frame(app, 250);
@@ -1785,7 +1785,7 @@ mod tests {
         assert_replay(&styled);
     }
 
-    fn assert_replay(app: &App) {
+    pub(crate) fn assert_replay(app: &App) {
         let journal = app.world().resource::<RegionJournal>();
         let mut replay = Atlas::new(journal.atlas.seed(), 1, elnath_worldgen::generate).unwrap();
         for tick in 0..journal.sim().tick() {

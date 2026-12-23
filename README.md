@@ -151,6 +151,21 @@ Every complete run writes both `tune` (±30°, ±60°) and `holdout` (±45°) in
 
 Use only tune views for adjustments. Both results are visible together, so repeated inspection can bias validation. The first run exposed width ratios of 70% at ±60° and 71% at ±45° before a trailing ribbon led to the switch to median occupied width. Treat subsequent runs as regression checks. The 75% tune floor allows more variation from angle and accessories across two pairs. The 80% holdout floor asks for closer agreement at the intermediate angle. These are heuristic limits.
 
+#### Inspect the client scene
+
+Add `--inspect-json FILE.json` to any capture mode (`--smoke`, `--qa-suite`, `--qa-holdout` or `--motion-qa`) to write one bounded report when the capture exits, including after a failed capture. The file must not exist.
+
+```sh
+cargo run --locked -p elnath_client -- --qa-suite target/qa --inspect-json target/qa/scene.json --inspect-page 4:50:0 --inspect-events render:warn:0
+```
+
+- `--inspect-page DEPTH:SIZE:CURSOR` selects entity nodes. Depth clamps to 32 and size to 1 to 100. The default is `32:100:0`. Pass `nodes.next_cursor` as the cursor in a new run to continue. Null ends pagination.
+- `--inspect-events CATEGORY:SEVERITY:CURSOR` filters the last 256 log events, newest first. Categories are `all`, `simulation`, `capture`, `avatar`, `audio`, `render`, `asset` and `app`. Severity is a minimum: `debug`, `info`, `warn` or `error`. The page size also applies to events. `RUST_LOG` still decides what gets logged.
+- `state_hash` covers the simulation block: region, tick, clock, player, task and replay digests. Equal inputs give the same value on every run. `scene_hash` covers the avatar, cloth, weather and every node, whatever page was requested. Join pages from separate runs only when their `scene_hash` values match. GPU load timing can change it.
+- One run writes one page. At 100 nodes per page, the 4,004-node holdout scene takes 41 runs.
+- `presentation.cloth` counts regional skins and their garment solvers. Only a custom `--avatar` with a `.secondary.json` table has them. The bundled traveler reports zero skins, including with `--secondary xpbd`.
+- Reports are capped at 256 KiB. They omit component values, UI text and local avatar node names. Log messages lose paths, tokens, email addresses and long hex strings. The leading words of a bare filename with spaces can survive, so read a report before you share it. At `info`, the log includes the GPU, CPU, memory size and OS version.
+
 With a local audio device, run `cargo test --locked -p elnath_client --bin elnath_client mixer_routes_and_mutes_live_sinks -- --ignored` to check the two looping sinks, commission chord, action cues and mute at zero volume.
 
 On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture --test-threads=1` to check the 15 scene images and six isolated views against independent CPU replays. Each test prints its temporary output path.
