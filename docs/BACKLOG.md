@@ -128,6 +128,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Smooth the knee kink at each support change and the arm and shin snap on landing, then tighten the leg and session limits in `motion_qa/continuity.rs`.
   - [ ] Smooth starts and stops. The first step from standing turns a shin at 36.2 rad/s in one frame in motion QA, and at up to 41.8 on the CPU rig when starting at a run. A stop from a run changes a leg by 16.5 rad/s. Then lower the session leg limit of 44.
   - [x] CPU inspection via `elnath_cli --inspect-builtin` and `--inspect-playtest plan.json`. Paginated hierarchy, filtered action receipts and independent BLAKE3 replay check for one region over at most 3600 ticks. See [plan format](../README.md#inspect-a-cpu-playtest) and `crates/elnath_net/tests/inspect_cli.rs`.
+  - [x] **Live & Wired**. `--inspect-json FILE` on any capture mode writes a bounded client scene report: paginated ECS nodes, avatar, cloth, weather and clock state, filtered log events, and state and scene hashes. See [Systems](SYSTEMS.md#client-scene-inspection).
+  - [ ] Query a running client, so one session can read every page. Check cloth counters on a custom VRM with a regional table.
   - [ ] Async playtest jobs and progress polling, windowless rendering and video/audio capture. `Baylel-Games/susuki` and `CoplayDev/unity-mcp` remain design references.
 - [ ] **Physics & Motion (`bevy_rapier3d 0.37.0`)**
   - 3D movement, collision, and hitboxes under a single physics owner.

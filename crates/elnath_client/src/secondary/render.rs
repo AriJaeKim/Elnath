@@ -67,7 +67,7 @@ type Observed = ExtendedMaterial<Body, Probe>;
 
 #[derive(Component)]
 pub(crate) struct Skin {
-    pub(super) healthy: bool,
+    pub(crate) healthy: bool,
     parts: Vec<Entity>,
     cages: Vec<Cage>,
     clock: clock::Clock,
@@ -673,6 +673,11 @@ fn pulse(frame: u64) -> f32 {
 }
 
 impl Skin {
+    /// Solver counters for scene inspection. None without a garment layer.
+    pub(crate) fn cloth(&self) -> Option<impl serde::Serialize + use<>> {
+        self.garment.as_ref().map(|c| c.stats)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn update(
         &mut self,
@@ -1679,6 +1684,39 @@ mod tests {
             app.world().get::<Transform>(chest).unwrap().scale,
             Vec3::ONE
         );
+    }
+
+    #[test]
+    fn scene_inspection_counts_skins_and_garment_layers() {
+        let read = |app: &App| crate::introspect::cloth_block(app.world()).unwrap();
+        let (mut app, owner, part, _) = scene();
+        assert_eq!(read(&app)["skins"], 0);
+
+        // A new skin is unhealthy until its first solve. Without a garment
+        // layer it has no solver counters.
+        install_binding(app.world_mut(), owner, binding(owner, part)).unwrap();
+        let bare = read(&app);
+        assert_eq!(
+            (&bare["skins"], &bare["healthy_skins"]),
+            (&1.into(), &0.into())
+        );
+        assert_eq!(bare["garments"], serde_json::json!([]));
+
+        let mut garment = cloth::Cloth::install(app.world_mut(), owner);
+        garment.stats.body_hits = 7;
+        let mut skin = app.world_mut().get_mut::<Skin>(owner).unwrap();
+        skin.garment = Some(garment);
+        skin.healthy = true;
+        let dressed = read(&app);
+        assert_eq!(
+            (&dressed["skins"], &dressed["healthy_skins"]),
+            (&1.into(), &1.into())
+        );
+        assert_eq!(dressed["garments"].as_array().unwrap().len(), 1);
+        assert_eq!(dressed["garments"][0]["body_hits"], 7);
+
+        detach(app.world_mut(), owner);
+        assert_eq!(read(&app)["skins"], 0);
     }
 
     #[test]
