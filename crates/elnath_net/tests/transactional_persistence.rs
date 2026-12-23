@@ -2,8 +2,11 @@ use elnath_core::{
     Actor::{self, A, B},
     Command, Effect, Intent, Memory,
 };
-use elnath_net::tx_store::{
-    Account, Delivery, FileTransactionalStore, Snapshot, StoreError, TransactionalStore,
+use elnath_net::{
+    pg_store::{DATABASE_URL_ENV, PgOpenError, PgStore},
+    tx_store::{
+        Account, Delivery, FileTransactionalStore, Snapshot, StoreError, TransactionalStore,
+    },
 };
 use elnath_sim::{Game, Repair};
 use std::{
@@ -15,6 +18,7 @@ use std::{
     process,
     sync::Barrier,
     thread,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// One isolated world on one backend. The contract below only uses this trait
@@ -41,13 +45,18 @@ trait StoreHarness: Sized {
     }
 }
 
-/// Run every contract test against one harness. Invoke at the crate root.
+/// Run every contract test against one harness. Invoke at the crate root. The
+/// optional bracketed attribute applies to each test.
 macro_rules! store_contract {
     ($backend:ident, $harness:ty) => {
+        store_contract!($backend, $harness, [cfg(test)]);
+    };
+    ($backend:ident, $harness:ty, $attribute:tt) => {
         mod $backend {
             use super::*;
 
             #[test]
+            #$attribute
             fn crash_after_commit_before_reply() {
                 contract::crash_after_commit_before_reply::<$harness>(concat!(
                     stringify!($backend),
@@ -55,7 +64,7 @@ macro_rules! store_contract {
                 ));
             }
 
-            store_contract!(@each $harness,
+            store_contract!(@each $harness, $attribute,
                 two_actors_race_for_one_crate,
                 payload_conflict_precedes_crate_check_and_ids_are_actor_scoped,
                 reversal_conserves_credits_and_preserves_history,
@@ -63,9 +72,10 @@ macro_rules! store_contract {
             );
         }
     };
-    (@each $harness:ty, $($test:ident),+ $(,)?) => {
+    (@each $harness:ty, $attribute:tt, $($test:ident),+ $(,)?) => {
         $(
             #[test]
+            #$attribute
             fn $test() {
                 contract::$test::<$harness>();
             }
@@ -74,6 +84,11 @@ macro_rules! store_contract {
 }
 
 store_contract!(file_store, FileHarness);
+store_contract!(
+    postgres_store,
+    PgHarness,
+    [ignore = "live_postgres_when_configured runs this if ELNATH_DATABASE_URL is set"]
+);
 
 struct FileHarness(PathBuf);
 
@@ -121,6 +136,168 @@ impl Drop for FileHarness {
         let _ = fs::remove_file(self.0.with_extension("lock"));
         let _ = fs::remove_dir(self.0.parent().unwrap());
     }
+}
+
+/// A new schema in the database at ELNATH_DATABASE_URL, dropped afterwards.
+struct PgHarness(String);
+
+impl PgHarness {
+    /// A second session for inspecting and disturbing the world. PgStore has
+    /// already checked that the URL is local. Discard the driver's error,
+    /// which can name the user.
+    fn try_admin() -> Option<postgres::Client> {
+        let url = std::env::var(DATABASE_URL_ENV).ok()?;
+        postgres::Client::connect(&url, postgres::NoTls).ok()
+    }
+
+    fn admin(&self) -> postgres::Client {
+        Self::try_admin().expect("the test session could not connect")
+    }
+}
+
+impl StoreHarness for PgHarness {
+    type Store = PgStore;
+    type Image = Vec<Vec<String>>;
+
+    fn new(name: &str) -> Self {
+        // A crashed run can leave its schema behind and its PID can recur.
+        let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let schema = format!(
+            "elnath_test_{}_{}_{name}",
+            process::id(),
+            started.as_micros()
+        );
+        PgStore::open(&schema).unwrap();
+        Self(schema)
+    }
+
+    fn locator(&self) -> OsString {
+        self.0.clone().into()
+    }
+
+    fn connect(locator: &OsStr) -> Self::Store {
+        PgStore::open(locator.to_str().unwrap()).unwrap()
+    }
+
+    /// Every row of every table. A rollback can leave a gap in the identity
+    /// sequence, so that is not part of the contents.
+    fn image(&self) -> Self::Image {
+        let mut admin = self.admin();
+        [
+            "schema_migrations",
+            "ledger_transactions",
+            "operation_receipts",
+            "consumed_crates",
+            "bridge_state",
+            "actor_credits",
+            "npc_memories",
+            "ledger_postings",
+        ]
+        .map(|table| {
+            let sql = format!("SELECT t::text FROM {}.{table} AS t ORDER BY 1", self.0);
+            let rows = admin.query(&sql, &[]).unwrap();
+            rows.iter().map(|row| row.get(0)).collect()
+        })
+        .into()
+    }
+}
+
+impl Drop for PgHarness {
+    fn drop(&mut self) {
+        // A panic here during a failing test would abort the whole run.
+        if let Some(mut admin) = Self::try_admin() {
+            let _ = admin.batch_execute(&format!("DROP SCHEMA {} CASCADE", self.0));
+        }
+    }
+}
+
+/// `#[ignore]` is fixed at compile time, so this always-enabled test starts
+/// the ignored ones. Without a database it passes and proves nothing.
+#[test]
+fn live_postgres_when_configured() {
+    if std::env::var_os(DATABASE_URL_ENV).is_none() {
+        eprintln!("SKIPPED: {DATABASE_URL_ENV} is not set, so no SQL was run");
+        return;
+    }
+    let run = process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "postgres_store"])
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&run.stdout);
+    eprintln!("{output}{}", String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success());
+    // A renamed module would otherwise match no tests and still succeed.
+    assert!(output.contains("test result: ok. 8 passed"));
+}
+
+#[test]
+#[ignore = "live_postgres_when_configured runs this if ELNATH_DATABASE_URL is set"]
+fn postgres_store_reopens_without_changes_and_rejects_an_edited_migration() {
+    let world = PgHarness::new("migrate");
+    let original = world.image();
+    assert_eq!(original[0].len(), 1);
+    world.open();
+    assert_eq!(world.image(), original);
+    let mut admin = world.admin();
+    let table = format!("{}.schema_migrations", world.0);
+    admin
+        .batch_execute(&format!("UPDATE {table} SET checksum = 'edited'"))
+        .unwrap();
+    assert!(matches!(
+        PgStore::open(&world.0),
+        Err(PgOpenError::ChecksumMismatch(1))
+    ));
+    admin
+        .batch_execute(&format!("UPDATE {table} SET version = 99"))
+        .unwrap();
+    assert!(matches!(
+        PgStore::open(&world.0),
+        Err(PgOpenError::UnknownMigration(99))
+    ));
+}
+
+#[test]
+#[ignore = "live_postgres_when_configured runs this if ELNATH_DATABASE_URL is set"]
+fn postgres_store_reconnects_after_its_session_is_terminated() {
+    let world = PgHarness::new("reconnect");
+    let store = world.open();
+    let approved = delivery(B, Some(A));
+    store.commit(approved).unwrap();
+    let before = store.snapshot().unwrap();
+    // The store names its session after the schema.
+    let ended = world
+        .admin()
+        .execute(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+             WHERE application_name = $1",
+            &[&world.0],
+        )
+        .unwrap();
+    // The session that created the world may still be closing.
+    assert!(ended >= 1);
+    assert_eq!(store.snapshot().unwrap(), before);
+    assert_eq!(store.commit(approved).unwrap(), approved.receipt);
+}
+
+#[test]
+#[ignore = "live_postgres_when_configured runs this if ELNATH_DATABASE_URL is set"]
+fn postgres_store_times_out_on_a_held_lock_and_recovers() {
+    let world = PgHarness::new("timeout");
+    let store = world.open();
+    let original = world.image();
+    let approved = delivery(A, None);
+    let mut admin = world.admin();
+    let mut blocker = admin.transaction().unwrap();
+    blocker
+        .batch_execute(&format!("LOCK TABLE {}.ledger_transactions", world.0))
+        .unwrap();
+    assert!(matches!(
+        store.commit(approved),
+        Err(StoreError::Unavailable)
+    ));
+    blocker.rollback().unwrap();
+    assert_eq!(world.image(), original);
+    assert_eq!(store.commit(approved).unwrap(), approved.receipt);
 }
 
 // Get the approved packet from the actual simulation, including the tick,
@@ -201,7 +378,7 @@ mod contract {
         }
         let world = H::new("crash");
         let exit = process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test])
+            .args(["--exact", test, "--include-ignored"])
             .env(CHILD, world.locator())
             .output()
             .unwrap();

@@ -33,4 +33,6 @@ lightyear = { version = "=0.31.0", default-features = false, features = ["std", 
 bevy_replicon = { version = "=0.45.11", default-features = false, features = ["client", "server"] }
 # In 0.31 this feature exposes just the two non-consuming payload iterators.
 lightyear_link = { version = "=0.31.0", default-features = false, features = ["test_utils"] }
+# Synchronous PostgreSQL driver for tx_store. Loopback only, so no TLS crate yet.
+postgres = "=0.19.15"
 bevy_time = { version = "=0.20.1", default-features = false, features = ["std"] }
