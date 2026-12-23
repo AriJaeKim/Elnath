@@ -180,9 +180,9 @@ fn restore(bytes: &[u8]) -> Atlas {
 }
 
 /// The save's length, its digest, then hashes of the save, of the save one tick
-/// later and of the first region's own checkpoint at that tick. Resident grid
-/// routes and three-slot purchases moved them. The encoder from before digests
-/// were streamed (the parent of 48a0287) gives the same values.
+/// later and of the first region's own checkpoint at that tick. Practice without
+/// supplies and stall turns moved them last. Encoding the whole save first and
+/// hashing it in one go, as before digests were streamed, gives the same values.
 type Pins = (usize, [&'static str; 4]);
 
 /// Four visited regions, two of them occupied.
@@ -266,12 +266,12 @@ fn seed_0_keeps_its_recorded_bytes_within_bounded_work() {
     check_world(
         0,
         (
-            39767,
+            40128,
             [
-                "b4bece96101a97be690e345a9c1e4832ebd4632dec567493e6ab19d8d6dbbaf8",
-                "fe683e214726f19ad1f0c1b3e3e1d00d1fc69da1b48513aad40e0ab035f9149d",
-                "f91b440ef08832ba36c1ebde299193e378088c9a1074d6401886e029f55ffe15",
-                "8158fa23f14afc9401a21fbf4d940fe19d9c940eacb65ea55ae550c203186eb7",
+                "9c288aff5ed10eaeca116fe0d95d0fbeb2111d7d6bb92e653b94b79e2f0ac3ad",
+                "4f4a08446bc7e4e045f1a0b1c03da6bd4b4ca23f0bd18629b3a9301ae55ce247",
+                "b2e20e70d22a0575afc2c4a88351d915e8c0e5a80ed34cf8806dbfbe3da7aef4",
+                "eb4e94e92ade9b9ecffe379440c6203557b9a0a0c9b519367b53509d52d8e2cb",
             ],
         ),
     );
@@ -282,12 +282,12 @@ fn seed_8_keeps_its_recorded_bytes_within_bounded_work() {
     check_world(
         8,
         (
-            36060,
+            34819,
             [
-                "bf01ad600f5ee43ebcc6ec3a8710bfbfc64a7939c1aa2894a7bcec55a1fd6786",
-                "1b4d723daeea726fb011143c6f402dcdbea26313325fe90a7b5aadc73ba0ebae",
-                "da59bbdd829709ac6ac45e32fefa790a6316762e9c4e68381375bea16f27e353",
-                "1615743baaa101b5a5d5477c8fc3a810637b2bb1232df5ad5920d71841f1595e",
+                "82f19efc6cde1c965a95620d0ee0683169e710b65e242856d5e9126d70a808a1",
+                "ff6d15fde4d2cb3b01bebda443e7908a4c1dc98048f4bf5644be82de3b987d15",
+                "deb88163b51d23a9f88a0cf226c294427ecf3f79316ae65e79a44d1c85c96737",
+                "f72125746cdc2352221045f52603fece3a6f645e1d6ec2a48b85bc5d79436064",
             ],
         ),
     );
@@ -298,12 +298,12 @@ fn seed_42_keeps_its_recorded_bytes_within_bounded_work() {
     check_world(
         42,
         (
-            35860,
+            35340,
             [
-                "043383244185e5db1483f7304b3f58169303d6ca2aca2edcdbdb70e01ae7166e",
-                "ba63d81e7a1f0b7c5dae9335d6f99909b7ae4de87db93eb22845a55ede101a97",
-                "b77dde3ff6f9eea74268b1619c2e32401a1e2d19135985511ad5f3703b0f1cdb",
-                "473a400c10e315dceb8feb403c5c96a7e4972273af10926353ae1785612bb848",
+                "a6c1958463e0236e36b13f05b9743da691ff31ea7c07a34ab214bb59de17ff57",
+                "2b68467870e1464fbe34c4b66cc9947314020484c6e09ee491bc48885903ac2c",
+                "abacdbab04ace5da10ef04e1aec2d67673b8cc2acf544dd95218f1e2b5380d89",
+                "958b3bbd583abd96012ad44dd573201d01a14cfa434dc37501f91048636e3654",
             ],
         ),
     );
@@ -314,12 +314,12 @@ fn seed_99_keeps_its_recorded_bytes_within_bounded_work() {
     check_world(
         99,
         (
-            23896,
+            23609,
             [
-                "f2a87dec8f10c672cad3a8e442fa33a572fbf7da97c64e58f4b9f048defafc1c",
-                "5b0d94a754728c6fa8a98d34ba761ccf2821c90bfd2bef7cc4be132ce9dcff9f",
-                "12eaba1f21775c5a8c2a64982f3117e1d42ebdfc534e3b48ecf7bc8eff8e5999",
-                "af31d2720e312f70474ab0ae5af91cda559f8c365357444d752c1a08b8148b4a",
+                "1e170b61de2c839e939d091c45fa35e4168e24fbd10fc575a7e3950522b9abee",
+                "9de95a02b49813ccbd216bb95e02d7f4b8a051fe7dfe30471e06367afa2e6b16",
+                "a03379593dd67116f28c5ed8467ee7352daed96c07594dc16523b2600b35a0de",
+                "d67da282354356339c2d26bd536efdd381aff55494fc7410c5b710df8447b7c0",
             ],
         ),
     );

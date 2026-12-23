@@ -387,8 +387,31 @@ impl RegionDelta<'_> {
     }
 }
 
-/// One resident's once-a-second decision and the practice it earns. Returns
-/// whether the resident spent the last second standing at the plaza.
+/// Whether the stall would take a piece this resident finished now. See
+/// [`Market::has_turn`].
+fn stall_turn(
+    residents: &[Resident],
+    places: &[Places],
+    slot: usize,
+    tick: u64,
+    market: &Market,
+) -> bool {
+    let trade = places[slot].trade;
+    let made = |resident: &Resident| resident.routine.goods_made;
+    let peers = residents.iter().zip(places);
+    let output = peers.filter(|(_, at)| at.trade == trade);
+    market.has_turn(
+        trade,
+        tick,
+        made(&residents[slot]),
+        output.map(|(peer, _)| made(peer)),
+    )
+}
+
+/// One resident's once-a-second decision and the practice it earns. `room` is
+/// their [`stall_turn`]. Returns whether the resident spent the last second
+/// standing at the plaza.
+#[allow(clippy::too_many_arguments)]
 fn decide(
     resident: &mut Resident,
     trade: Skill,
@@ -397,6 +420,7 @@ fn decide(
     events: &mut LocalEvents,
     source: &mut NpcDecisionSource<'_>,
     market: &mut Market,
+    room: bool,
 ) -> bool {
     let DecisionTime {
         local,
@@ -407,7 +431,6 @@ fn decide(
     let gathered = arrived && routine.goal == Goal::Socialize && routine.responding_to.is_none();
     let profile = &resident.profile;
     let done = (routine.completed, routine.supplies, routine.goods_made);
-    let room = market.has_room(trade, next);
     let secondary = Some(profile.secondary_trait);
     routine.decide_amid(time, profile, secondary, arrived, room, source);
     if routine.completed[Goal::Gather as usize] != done.0[Goal::Gather as usize] {
@@ -417,8 +440,8 @@ fn decide(
             routine.remember(clock, Event::RelievedShortage);
         }
     }
-    // With no room at the stall the session is practice. Skills, supplies and
-    // the daily round keep their pace, and no finished piece is thrown away.
+    // Without a turn at the stall the session is practice. Skill and the daily
+    // round keep their pace, and neither material nor a finished piece is lost.
     let practised = routine.completed[Goal::Work as usize] != done.0[Goal::Work as usize];
     if routine.goods_made != done.2 {
         market.stock(resident, trade, next);
@@ -1041,10 +1064,11 @@ impl Simulation {
             events.advance(clock, second, goodwill, residents.len());
             let local = events.active();
             gathered.clear();
-            for (slot, (resident, places)) in residents.iter_mut().zip(&self.places).enumerate() {
+            for slot in 0..residents.len() {
+                let room = stall_turn(residents, &self.places, slot, next, market);
                 if decide(
-                    resident,
-                    places.trade,
+                    &mut residents[slot],
+                    self.places[slot].trade,
                     true,
                     DecisionTime {
                         local,
@@ -1054,6 +1078,7 @@ impl Simulation {
                     events,
                     &mut NpcDecisionSource::Authored,
                     market,
+                    room,
                 ) {
                     gathered.push(slot);
                 }
@@ -1269,7 +1294,9 @@ impl Simulation {
         // Residents who spent the last second standing together at the plaza.
         let mut gathered = Vec::new();
         let errands = self.places.iter().zip(&mut self.routes);
-        for (slot, (resident, (places, memo))) in residents.iter_mut().zip(errands).enumerate() {
+        for (slot, (places, memo)) in errands.enumerate() {
+            let room = deciding && stall_turn(residents, &self.places, slot, next, market);
+            let resident = &mut residents[slot];
             let mut delta = resident.steering(slot, places, &scene, memo);
             if deciding {
                 let arrived = delta == [0; 3];
@@ -1285,6 +1312,7 @@ impl Simulation {
                     events,
                     &mut source,
                     market,
+                    room,
                 ) {
                     gathered.push(slot);
                 }
