@@ -8,10 +8,11 @@ use std::{
     fmt, io,
     num::{NonZeroU32, NonZeroUsize},
     sync::{
-        Mutex, PoisonError,
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel},
     },
-    thread::{self, JoinHandle},
+    thread::{self, JoinHandle, Thread},
     time::{Duration, Instant},
 };
 
@@ -89,9 +90,10 @@ impl std::error::Error for SubmitError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerEnd {
-    /// Every accepted request ran and the store is closed.
+    /// Every accepted request ran, the store is closed and the thread has ended.
     Finished,
-    /// The thread is still inside the store. It stops after that request.
+    /// The thread was not seen to end in time and is now detached. A call that
+    /// is already inside the store may still commit, but no other call starts.
     TimedOut,
     /// The store panicked.
     Panicked,
@@ -105,9 +107,33 @@ pub struct ShutdownReport {
     pub end: WorkerEnd,
 }
 
+/// Tells the worker to make no more calls to `commit`, at the latest on drop.
+struct Cancel {
+    cancelled: Arc<AtomicBool>,
+    worker: Thread,
+}
+
+impl Cancel {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        // Ends a retry pause.
+        self.worker.unpark();
+    }
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 /// The tick thread's side. Only `spawn` and `shutdown` can block. Dropping this
-/// without `shutdown` discards the requests that the worker has not started.
+/// without `shutdown` discards the requests that the worker has not started and
+/// stops further retries.
 pub struct CommitWorker {
+    /// Fields drop in this order, so the worker is cancelled before its
+    /// channels disconnect.
+    cancel: Cancel,
     requests: SyncSender<CommitRequest>,
     /// `Receiver` is not `Sync`, which a Bevy resource has to be. Only
     /// `get_mut` is used, so this never locks.
@@ -125,10 +151,16 @@ impl CommitWorker {
     ) -> io::Result<Self> {
         let (requests, accepted) = sync_channel(config.queue.get());
         let (finished, completions) = sync_channel(config.queue.get());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let seen = cancelled.clone();
         let thread = thread::Builder::new()
             .name("elnath-commit".into())
-            .spawn(move || run(finished, accepted, store, config))?;
+            .spawn(move || run(finished, accepted, store, config, &seen))?;
         Ok(Self {
+            cancel: Cancel {
+                cancelled,
+                worker: thread.thread().clone(),
+            },
             requests,
             completions: Mutex::new(completions),
             pending: VecDeque::new(),
@@ -177,9 +209,11 @@ impl CommitWorker {
     /// Commit everything accepted so far, close the store and return the
     /// remaining outcomes. Waits at most about `timeout`. Requests still open
     /// by then are reported as `OutcomeUnknown`, because the worker may be
-    /// inside COMMIT. This blocks, so call it after the last tick.
+    /// inside COMMIT, and the worker makes no more calls to `commit`. This
+    /// blocks, so call it after the last tick.
     pub fn shutdown(self, timeout: Duration) -> ShutdownReport {
         let Self {
+            cancel,
             requests,
             mut completions,
             mut pending,
@@ -196,16 +230,36 @@ impl CommitWorker {
                     pending.pop_front();
                     outcomes.push(outcome);
                 }
-                Err(RecvTimeoutError::Timeout) => break WorkerEnd::TimedOut,
-                // The store is already closed, so join returns at once.
-                Err(RecvTimeoutError::Disconnected) => match thread.join() {
-                    Ok(()) => break WorkerEnd::Finished,
-                    Err(_) => break WorkerEnd::Panicked,
-                },
+                Err(RecvTimeoutError::Timeout) => {
+                    cancel.cancel();
+                    break WorkerEnd::TimedOut;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    break join_within(thread, timeout.saturating_sub(started.elapsed()));
+                }
             }
         };
         outcomes.extend(pending.into_iter().map(unknown));
         ShutdownReport { outcomes, end }
+    }
+}
+
+/// The store is already closed here, but thread-local destructors still run and
+/// can block. `is_finished` does not cover them, so a helper thread joins.
+fn join_within(thread: JoinHandle<()>, limit: Duration) -> WorkerEnd {
+    let (ended, end) = sync_channel(1);
+    let helper = thread::Builder::new()
+        .name("elnath-commit-join".into())
+        .spawn(move || {
+            let _ = ended.send(match thread.join() {
+                Ok(()) => WorkerEnd::Finished,
+                Err(_) => WorkerEnd::Panicked,
+            });
+        });
+    match helper {
+        Ok(_) => end.recv_timeout(limit).unwrap_or(WorkerEnd::TimedOut),
+        // Without a helper the end cannot be confirmed within the limit.
+        Err(_) => WorkerEnd::TimedOut,
     }
 }
 
@@ -231,13 +285,34 @@ fn run(
     requests: Receiver<CommitRequest>,
     store: impl TransactionalStore,
     config: CommitWorkerConfig,
+    cancelled: &AtomicBool,
 ) {
     for request in &requests {
-        // Fails only if the owner has given up. It already reported the rest
-        // as unknown, so do not start any more of them.
-        if completions.send(commit(&store, request, config)).is_err() {
+        // The owner has given up on every request that is still open.
+        if cancelled.load(Ordering::Acquire) {
             return;
         }
+        let outcome = commit(&store, request, config, cancelled);
+        if completions.send(outcome).is_err() {
+            return;
+        }
+    }
+}
+
+/// Wait before a retry. Returns false, without waiting any longer, once the
+/// worker is cancelled.
+fn pause(length: Duration, cancelled: &AtomicBool) -> bool {
+    let started = Instant::now();
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        let left = length.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return true;
+        }
+        // Can return early, so check both conditions again.
+        thread::park_timeout(left);
     }
 }
 
@@ -245,6 +320,7 @@ fn commit(
     store: &impl TransactionalStore,
     request: CommitRequest,
     config: CommitWorkerConfig,
+    cancelled: &AtomicBool,
 ) -> CommitOutcome {
     let mut attempts = 0;
     let mut maybe_committed = false;
@@ -256,8 +332,10 @@ fn commit(
         };
         maybe_committed |= matches!(error, StoreError::OutcomeUnknown);
         let transient = matches!(error, StoreError::OutcomeUnknown | StoreError::Unavailable);
-        if transient && attempts < config.max_attempts.get() {
-            thread::sleep(config.retry_pause.saturating_mul(attempts));
+        if transient
+            && attempts < config.max_attempts.get()
+            && pause(config.retry_pause.saturating_mul(attempts), cancelled)
+        {
             continue;
         }
         // `Unavailable` and most other errors only describe the last attempt.
@@ -293,8 +371,7 @@ mod tests {
     use super::*;
     use elnath_core::{Command, Intent};
     use std::sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::AtomicU32,
         mpsc::{self, Sender},
     };
 
@@ -552,6 +629,106 @@ mod tests {
         }
         // Ends when the worker drops the store.
         assert_eq!(commits.iter().count(), 0);
+    }
+
+    #[test]
+    fn a_cancelled_worker_commits_nothing_from_its_queue() {
+        let (requests, accepted) = sync_channel(2);
+        let (finished, completions) = sync_channel(2);
+        for id in [1, 2] {
+            requests.send(request(id)).unwrap();
+        }
+        drop(requests);
+        let store = Mock(|_| panic!("a cancelled worker called the store"));
+        // Both channels still work, so only the flag can stop it.
+        run(
+            finished,
+            accepted,
+            store,
+            config(2, 5),
+            &AtomicBool::new(true),
+        );
+        assert_eq!(completions.iter().count(), 0);
+    }
+
+    #[test]
+    fn cancelling_ends_a_retry_pause_without_another_commit() {
+        for dropped in [true, false] {
+            let (store, commits, release) = gated(|_| Err(StoreError::Unavailable));
+            let slow = CommitWorkerConfig {
+                retry_pause: LIMIT,
+                ..config(4, 5)
+            };
+            let mut worker = CommitWorker::spawn(store, slow).unwrap();
+            for id in [1, 2] {
+                worker.try_submit(request(id)).unwrap();
+            }
+            assert_eq!(commits.recv_timeout(LIMIT).unwrap(), 1);
+            release.send(()).unwrap();
+            // Lets the worker reach the pause. If it has not, this still passes.
+            thread::sleep(Duration::from_millis(50));
+            if dropped {
+                drop(worker);
+            } else {
+                let report = worker.shutdown(Duration::from_millis(10));
+                assert_eq!(report.end, WorkerEnd::TimedOut);
+                assert_eq!(ids(&report.outcomes), [1, 2]);
+                assert!(all_unknown(&report.outcomes));
+            }
+            // The store is dropped long before the pause would have ended.
+            assert_eq!(
+                commits.recv_timeout(LIMIT / 2),
+                Err(RecvTimeoutError::Disconnected)
+            );
+        }
+    }
+
+    #[test]
+    fn shutdown_does_not_wait_for_a_blocked_thread_local_destructor() {
+        struct Blocks {
+            entered: Arc<AtomicBool>,
+            release: Arc<AtomicBool>,
+        }
+        impl Drop for Blocks {
+            fn drop(&mut self) {
+                self.entered.store(true, Ordering::Release);
+                wait_for(&self.release);
+            }
+        }
+        // Polls, because channels may need thread-locals that are gone by then.
+        fn wait_for(flag: &AtomicBool) -> bool {
+            let started = Instant::now();
+            while !flag.load(Ordering::Acquire) && started.elapsed() < LIMIT {
+                thread::sleep(POLL);
+            }
+            flag.load(Ordering::Acquire)
+        }
+        thread_local! {
+            static BLOCKS: std::cell::RefCell<Option<Blocks>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        let entered = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let (on_entry, until) = (entered.clone(), release.clone());
+        let store = Mock(move |delivery: Delivery| {
+            BLOCKS.set(Some(Blocks {
+                entered: on_entry.clone(),
+                release: until.clone(),
+            }));
+            Ok(delivery.receipt)
+        });
+        let mut worker = CommitWorker::spawn(store, config(1, 1)).unwrap();
+        worker.try_submit(request(1)).unwrap();
+        assert!(drain(&mut worker, 1)[0].result.is_ok());
+        let started = Instant::now();
+        let report = worker.shutdown(Duration::from_millis(200));
+        let waited = started.elapsed();
+        let blocked = wait_for(&entered);
+        release.store(true, Ordering::Release);
+        assert!(blocked);
+        assert!(waited < LIMIT / 2, "{waited:?}");
+        assert_eq!(report.end, WorkerEnd::TimedOut);
+        assert!(report.outcomes.is_empty());
     }
 
     #[test]
