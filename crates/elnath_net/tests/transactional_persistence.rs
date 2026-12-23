@@ -956,6 +956,8 @@ fn pg_phase_refuses_to_run_without_its_own_fake_server() {
         hang_up_server()
     );
     let renamed = server.url().replace("leakdb", "elnath");
+    let truncated = &server.token()[..server.token().len() - 1];
+    let extended = format!("{}0", server.token());
     for (test, phase) in [
         (
             "pg_retry_after_an_unknown_outcome_replays_the_receipt_and_credits_once",
@@ -971,6 +973,8 @@ fn pg_phase_refuses_to_run_without_its_own_fake_server() {
             (server.url(), None),
             (server.url(), Some("")),
             (server.url(), Some(other.token())),
+            (server.url(), Some(truncated)),
+            (server.url(), Some(&extended)),
             (not_a_fake.clone(), Some(server.token())),
             (renamed.clone(), Some(server.token())),
         ] {
