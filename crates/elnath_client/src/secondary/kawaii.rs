@@ -1,6 +1,7 @@
 //! Stylized secondary-chain constraints. All lengths are in world metres.
 //! Use the VRM humanoid axes, never joint names or simulation inputs.
 use super::{clock, contact::Shape};
+use crate::atmosphere::EnvironmentWind;
 use bevy::prelude::*;
 
 const CONE_RAD: f32 = 65_f32.to_radians();
@@ -8,7 +9,6 @@ const CONE_RAD: f32 = 65_f32.to_radians();
 // not fold in under the pelvis. Lateral swing keeps the ordinary cone.
 const OUTWARD_CONE_RAD: f32 = 110_f32.to_radians();
 const INWARD_CONE_RAD: f32 = 25_f32.to_radians();
-const WIND_MPS2: Vec3 = Vec3::new(0.75, -1.2, 0.35);
 const DRAG_FLOOR: f32 = 0.08;
 const CHEST_DEADBAND_M: f32 = 0.02;
 // Metres of floor depth, or cosine of the cone angle.
@@ -19,6 +19,8 @@ pub(super) struct Limits {
     floor_y: f32,
     chest: Transform,
     pub torso: Shape,
+    /// Acceleration in m/s^2, separate from authored VRM gravity.
+    pub wind: Vec3,
 }
 
 impl Limits {
@@ -29,14 +31,14 @@ impl Limits {
             floor_y: root.translation().y,
             chest,
             torso,
+            wind: EnvironmentWind::default().acceleration,
         })
     }
 
     pub fn drift(self, velocity: Vec3, drag: f32, length: f32, dt: f32) -> Vec3 {
-        // Limit stored inertia after abrupt direction reversals. The bias
-        // is acceleration (m/s^2), separate from authored VRM gravity.
+        // Limit stored inertia after abrupt direction reversals.
         velocity.clamp_length_max(length * 0.6) * (1. - drag.max(DRAG_FLOOR))
-            + WIND_MPS2 * (dt * dt * self.chest.scale.y)
+            + self.wind * (dt * dt * self.chest.scale.y)
     }
 
     // Update once per fixed step. Interpolated displays reuse that decision.
@@ -171,6 +173,42 @@ mod tests {
             GlobalTransform::from_xyz(0., 1.2, 0.),
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn a_hanging_tail_leans_with_the_wind_inside_its_cone() {
+        const DT: f32 = 1. / 60.;
+        let head = Vec3::Y * 1.5;
+        let rest = Vec3::NEG_Y * 0.2;
+        let lean = |wind: Option<Vec3>| {
+            let mut limits = limits();
+            if let Some(wind) = wind {
+                limits.wind = wind;
+            }
+            let (mut prev, mut tail) = (head + rest, head + rest);
+            let mut peak = 0_f32;
+            for _ in 0..600 {
+                // The authored spring pull, as a stiffness of 60 s^-2.
+                let pull = (head + rest - tail) * (60. * DT * DT);
+                let mut next = tail + limits.drift(tail - prev, 0.4, 0.2, DT) + pull;
+                limits.project(head, rest, 0.01, None, &mut next);
+                assert!(next.is_finite());
+                assert!((next.distance(head) - 0.2).abs() < 1e-5);
+                assert!((next - head).angle_between(rest) <= CONE_RAD + 1e-3);
+                (prev, tail) = (tail, next);
+                peak = peak.max(tail.x - head.x);
+            }
+            (tail.x - head.x, peak)
+        };
+        let baseline = lean(None).0;
+        assert_eq!(baseline, lean(Some(Vec3::new(0.75, -1.2, 0.35))).0);
+        assert!(lean(Some(Vec3::NEG_Y * 1.2)).0.abs() < 1e-6);
+        let gale = lean(Some(Vec3::new(4., -1.2, 0.))).0;
+        assert!(
+            baseline > 0.005 && gale > baseline * 3.,
+            "{baseline} {gale}"
+        );
+        assert!(lean(Some(Vec3::X * 500.)).1 <= 0.2);
     }
 
     #[test]

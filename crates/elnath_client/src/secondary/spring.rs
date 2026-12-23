@@ -6,7 +6,7 @@ use super::{
     kawaii::Limits,
     threadfit,
 };
-use crate::{avatar::PlayerRig, online::Snapshot};
+use crate::{atmosphere::EnvironmentWind, avatar::PlayerRig, online::Snapshot};
 use bevy::{
     ecs::{lifecycle::HookContext, world::DeferredWorld},
     prelude::*,
@@ -61,6 +61,8 @@ pub(crate) struct Owned {
     order: Vec<usize>,
     clock: Clock,
     previous: Vec<Transform>,
+    // World acceleration for the stylized limits. None keeps their default.
+    wind: Option<Vec3>,
     pub stats: Stats,
 }
 
@@ -942,11 +944,13 @@ type Bones<'w, 's> = Query<
 fn solve(
     time: Res<Time>,
     snapshot: Option<Res<Snapshot>>,
+    wind: Option<Res<EnvironmentWind>>,
     mut rigs: Query<&mut Owned, With<Initialized>>,
     mut bones: Bones,
 ) {
     for mut rig in &mut rigs {
         rig.stats = default();
+        rig.wind = wind.as_ref().map(|w| w.acceleration);
         if rig
             .frame(
                 time.elapsed_secs_f64(),
@@ -1063,7 +1067,11 @@ impl Owned {
             globals.push(parent.mul_transform(local));
         }
         let limits = match self.body {
-            Some(ids) => Some(Limits::sample(ids.map(|i| globals[i]))?),
+            Some(ids) => {
+                let mut limits = Limits::sample(ids.map(|i| globals[i]))?;
+                limits.wind = self.wind.unwrap_or(limits.wind);
+                Some(limits)
+            }
             None => None,
         };
         let garment = match (self.body, &self.legs) {
@@ -1457,6 +1465,19 @@ mod tests {
         assert!((h.tail.x - 0.0127).abs() < 0.0005, "tail {:?}", h.tail);
         assert!(h.tail.z < 0.3 && h.tail.distance(h.prev) < 1e-4);
         assert_eq!(owned.chains[0].shapes.len(), 1);
+        // The live wind replaces the fixed bias: four times the push, four
+        // times the deflection.
+        let mut wind = EnvironmentWind::default();
+        wind.acceleration.x *= 4.;
+        app.insert_resource(wind);
+        for _ in 0..360 {
+            step(&mut app);
+            assert!(!app.world().get::<Owned>(owner).unwrap().stats.invalid);
+        }
+        let owned = app.world().get::<Owned>(owner).unwrap();
+        let pair = owned.nodes.iter().find_map(|n| n.pair.as_ref()).unwrap();
+        let tail = pair.history.as_ref().unwrap().tail;
+        assert!((tail.x - 0.0508).abs() < 0.002, "tail {tail:?}");
         *app.world_mut().get_mut::<GlobalTransform>(owner).unwrap() =
             GlobalTransform::from_xyz(20., 0., 0.);
         step(&mut app);
