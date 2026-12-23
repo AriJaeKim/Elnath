@@ -73,8 +73,9 @@ fn seams(wet: bool) -> Vec<Seam> {
 }
 
 impl Seam {
-    /// The generated world with the start beside this seam. `drained` empties
-    /// the far region of water and changes nothing else in it.
+    /// The generated world with the start beside this seam, on a sample without
+    /// water. `drained` empties the far region of water and changes nothing
+    /// else in it.
     fn source(
         self,
         drained: bool,
@@ -91,6 +92,11 @@ impl Seam {
                     _ => [along, START_MM],
                 };
                 region.settlement.centre = PositionMm([x, 0, z]);
+                // A flooded centre would spawn the actor on dry ground instead,
+                // away from this seam. Only the sample under it is drained.
+                let spacing = region.spacing_mm as i32;
+                let [column, row] = [x, z].map(|mm| ((mm + spacing / 2) / spacing) as usize);
+                region.water_mm[row * usize::from(region.side) + column] = None;
             } else if drained {
                 region.water_mm.fill(None);
             }
