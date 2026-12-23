@@ -27,12 +27,14 @@ use std::f32::consts::{PI, TAU};
 const KEY: KeyCode = KeyCode::KeyT;
 /// Everything the traveler can do instead of drinking. Held keys count, so a
 /// break cannot start during a walk or a task.
-const CANCEL: [KeyCode; 13] = [
+const CANCEL: [KeyCode; 15] = [
     KeyCode::KeyW,
     KeyCode::KeyA,
     KeyCode::KeyS,
     KeyCode::KeyD,
     KeyCode::Space,
+    KeyCode::ShiftLeft,
+    KeyCode::ShiftRight,
     KeyCode::KeyE,
     KeyCode::KeyF,
     KeyCode::KeyC,

@@ -454,10 +454,11 @@ mod tests {
     }
 
     #[test]
-    fn border_refusals_match_the_simulation_and_are_translated() {
+    fn border_and_dodge_refusals_match_the_simulation_and_are_translated() {
         let atlas = concat!(
             include_str!("../../elnath_sim/src/atlas.rs"),
             include_str!("../../elnath_sim/src/simulation.rs"),
+            include_str!("../../elnath_core/src/stamina.rs"),
         );
         let japanese = Speech::new("ja-JP");
         for reason in [
@@ -468,6 +469,9 @@ mod tests {
             "Region source returned another region",
             "Simulation clock exhausted",
             "Out of sight",
+            "Not enough stamina",
+            "Still dodging",
+            "Dodge needs footing",
         ] {
             assert!(atlas.contains(&format!("\"{reason}\"")), "{reason}");
             assert_eq!(Speech::default().literal(reason), reason);
