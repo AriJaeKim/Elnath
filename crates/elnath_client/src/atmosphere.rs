@@ -1,9 +1,12 @@
 //! Local effects follow the same presentation clock as the sun, including frozen QA shots.
-use crate::{Chase, Player, RegionVisual, Valley};
+use crate::{
+    Chase, Player, RegionVisual, Valley,
+    sway::{Hold, Sway},
+};
 use bevy::{light::NotShadowCaster, prelude::*};
 use elnath_core::BuildingKind;
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 #[derive(Resource)]
 pub(crate) struct Sky(pub WorldClock);
@@ -22,7 +25,7 @@ pub fn register(app: &mut App) {
         .add_systems(PreUpdate, cycle_wind.after(bevy::input::InputSystems))
         .add_systems(
             Update,
-            (blow, crate::street::sway)
+            (blow, crate::sway::swing)
                 .chain()
                 .after(read_sky)
                 .after(crate::qa::stage_shot)
@@ -32,7 +35,7 @@ pub fn register(app: &mut App) {
         );
 }
 
-/// Wind for cloth, springs and banners. Presentation only: it is rebuilt from
+/// Wind for cloth, springs and swaying scenery. Presentation only: it is rebuilt from
 /// the weather every frame and never reaches the simulation, saves or replay.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct EnvironmentWind {
@@ -49,6 +52,8 @@ pub(crate) const MAX_WIND_MPS: f32 = 10.;
 /// Every gust and veer cycle divides this, so wrapping the clock is seamless.
 const GUST_WRAP_S: f64 = 120.;
 const WIND_EASE_S: f32 = 1.5;
+/// The ease ends this close to its goal. Otherwise calm air never quite stills.
+const WIND_EASED_MPS: f32 = 0.01;
 
 impl Default for EnvironmentWind {
     /// The fixed bias the spring limits were tuned with.
@@ -107,6 +112,9 @@ impl WindLevel {
     }
 
     fn toward(self, goal: Self, dt_s: f32) -> Self {
+        if (goal.mean_mps - self.mean_mps).abs() < WIND_EASED_MPS {
+            return goal;
+        }
         let k = 1. - (-dt_s.max(0.) / WIND_EASE_S).exp();
         Self {
             mean_mps: self.mean_mps + (goal.mean_mps - self.mean_mps) * k,
@@ -215,11 +223,14 @@ pub(crate) fn lantern(lumens: f32) -> impl Bundle {
 pub(crate) const STREET_LUMENS: f32 = 4300.;
 const FORGE_LUMENS: f32 = 6400.;
 
-/// Ground points and lumens of the plaza and forge lamps.
-pub(crate) fn lamp_sites(valley: &Valley, centre: Vec3) -> Vec<(Vec3, f32)> {
+/// Post feet and lumens of the plaza and forge lamps. The arm points along +Z.
+pub(crate) fn lamp_sites(valley: &Valley, centre: Vec3) -> Vec<(Transform, f32)> {
     let plaza = [-1., 1.].map(|side| {
         let xz = centre.xz() + Vec2::new(3., 2.6) * side;
-        (valley.point(xz), STREET_LUMENS)
+        // Each arm reaches back toward the plaza.
+        let foot = Transform::from_translation(valley.point(xz))
+            .with_rotation(Quat::from_rotation_y(-side * FRAC_PI_2));
+        (foot, STREET_LUMENS)
     });
     let forges = valley
         .houses
@@ -227,10 +238,48 @@ pub(crate) fn lamp_sites(valley: &Valley, centre: Vec3) -> Vec<(Vec3, f32)> {
         .filter(|house| house.kind == BuildingKind::Forge)
         .map(|house| {
             let [width, _, depth] = house.size_mm.map(|mm| mm as f32 / 1000.);
-            let porch = Vec3::new(width * 0.32, 0., depth * 0.5 + 0.59);
-            (Vec3::from_array(house.base.metres()) + porch, FORGE_LUMENS)
+            let porch = Vec3::new(width * 0.32, 0., depth * 0.5 + FORGE_POST_M);
+            let foot = Vec3::from_array(house.base.metres()) + porch;
+            (Transform::from_translation(foot), FORGE_LUMENS)
         });
     plaza.into_iter().chain(forges).collect()
+}
+
+/// Forge posts stand this far from the wall, just outside the eave.
+const FORGE_POST_M: f32 = 0.75;
+/// The hook, from the foot of the post.
+const HOOK_M: Vec3 = Vec3::new(0., 3.13, 0.58);
+/// Centre of the paper box, and of its light.
+const PAPER_M: Vec3 = Vec3::new(0., 2.66, HOOK_M.z);
+
+/// One cube of a lamp, posed from the foot of its post.
+struct LampPart {
+    pose: Transform,
+    paper: bool,
+    /// Swings from the hook. The rest is the standing frame.
+    hangs: bool,
+}
+
+fn lamp_parts() -> [LampPart; 7] {
+    let part = |hangs, at, [x, y, z]: [f32; 3]| LampPart {
+        pose: Transform::from_translation(at).with_scale(Vec3::new(x, y, z)),
+        paper: false,
+        hangs,
+    };
+    let hung = |y: f32, size| part(true, HOOK_M.with_y(y), size);
+    let mut brace = part(false, Vec3::new(0., 3., 0.17), [0.045, 0.045, 0.42]);
+    brace.pose.rotation = Quat::from_rotation_x(-FRAC_PI_4);
+    let mut paper = hung(PAPER_M.y, [0.3, 0.44, 0.3]);
+    paper.paper = true;
+    [
+        part(false, Vec3::Y * 1.58, [0.095, 3.26, 0.095]),
+        part(false, Vec3::new(0., 3.17, 0.33), [0.06, 0.06, 0.66]),
+        brace,
+        hung(3.06, [0.025, 0.16, 0.025]),
+        hung(2.93, [0.46, 0.1, 0.46]),
+        paper,
+        hung(2.41, [0.38, 0.06, 0.38]),
+    ]
 }
 
 #[derive(Resource)]
@@ -289,26 +338,28 @@ pub fn spawn(
 
     let cube = meshes.add(Cuboid::default());
     let frame = materials.add(Color::srgb(0.23, 0.12, 0.15));
-    for (base, lumens) in lamp_sites(valley, centre) {
-        let at = base + Vec3::Y * 2.25;
-        commands.spawn((
-            RegionVisual,
-            lantern(lumens),
-            Transform::from_translation(at),
-        ));
-        for (offset, size, material) in [
-            (-1.25, Vec3::new(0.095, 2.1, 0.095), &frame),
-            (-0.24, Vec3::new(0.44, 0.08, 0.44), &frame),
-            (0., Vec3::new(0.33, 0.44, 0.33), &palette.paper),
-            (0.27, Vec3::new(0.53, 0.12, 0.53), &frame),
-        ] {
-            commands.spawn((
+    for (foot, lumens) in lamp_sites(valley, centre) {
+        let hook = foot.transform_point(HOOK_M);
+        let hung = |rest| Sway {
+            hold: Hold::Lantern,
+            rest,
+            pivot: hook,
+        };
+        let light = foot * Transform::from_translation(PAPER_M);
+        commands.spawn((RegionVisual, lantern(lumens), light, hung(light)));
+        for LampPart { pose, paper, hangs } in lamp_parts() {
+            let pose = foot * pose;
+            let material = if paper { &palette.paper } else { &frame };
+            let mut entity = commands.spawn((
                 RegionVisual,
                 NotShadowCaster,
                 Mesh3d(cube.clone()),
                 MeshMaterial3d(material.clone()),
-                Transform::from_translation(at + Vec3::Y * offset).with_scale(size),
+                pose,
             ));
+            if hangs {
+                entity.insert(hung(pose));
+            }
         }
     }
     let paper = palette.paper.clone();
@@ -494,7 +545,11 @@ mod tests {
         let first = clear.toward(storm, 1. / 60.);
         assert!(first.mean_mps - clear.mean_mps < 0.1);
         let settled = (0..600).fold(clear, |level, _| level.toward(storm, 1. / 60.));
-        assert!((settled.mean_mps - storm.mean_mps).abs() < 0.01);
+        assert_eq!(settled, storm);
+        let calm = WindPreset::Calm.level(Weather::Storm);
+        let stilled = (0..600).fold(storm, |level, _| level.toward(calm, 1. / 60.));
+        assert_eq!(stilled, calm);
+        assert_eq!(EnvironmentWind::sample(stilled, 7.).velocity, Vec3::ZERO);
 
         let mut world = World::new();
         world.init_resource::<WindPreset>();
@@ -508,6 +563,48 @@ mod tests {
         }
         let [calm, breeze] = [WindPreset::Calm, WindPreset::Breeze];
         assert_eq!(seen, [calm, breeze, WindPreset::Gale, WindPreset::Weather]);
+    }
+
+    #[test]
+    fn hanging_lanterns_clear_their_posts_walls_and_heads() {
+        use crate::facade::{EAVE_M, tests::HEAD_ROOM_M};
+        let corners = |pose: Transform| {
+            (0..8).map(move |i| {
+                let sign = |bit: i32| if i & bit == 0 { -0.5 } else { 0.5 };
+                pose.transform_point(Vec3::new(sign(1), sign(2), sign(4)))
+            })
+        };
+        let parts = lamp_parts();
+        let (hung, frame): (Vec<_>, Vec<_>) = parts.iter().partition(|part| part.hangs);
+        assert_eq!((hung.len(), frame.len()), (4, 3));
+        for at in frame.iter().flat_map(|part| corners(part.pose)) {
+            assert!(at.z + FORGE_POST_M > EAVE_M, "{at}");
+        }
+        // The post is the widest part of the frame below the arm.
+        let post = frame[0].pose.scale.z / 2.;
+        let mut gap = f32::MAX;
+        for part in hung {
+            let sway = Sway {
+                hold: Hold::Lantern,
+                rest: part.pose,
+                pivot: HOOK_M,
+            };
+            for i in 0..32 {
+                let air = Quat::from_rotation_y(i as f32 * TAU / 32.) * Vec3::X;
+                for (speed, tick) in [0., 2.6, 6.5, 10., 1e6]
+                    .into_iter()
+                    .flat_map(|speed| (0..60).map(move |tick| (speed, tick)))
+                {
+                    for at in corners(sway.pose(air * speed, tick as f32 / 8.)) {
+                        assert!(at.y >= HEAD_ROOM_M, "{at}");
+                        assert!(at.y <= HOOK_M.y + 0.02, "{at}");
+                        gap = gap.min(at.z - post);
+                    }
+                }
+            }
+        }
+        println!("a full swing stops {gap:.3} m from the post");
+        assert!(gap > 0.);
     }
 
     #[test]
