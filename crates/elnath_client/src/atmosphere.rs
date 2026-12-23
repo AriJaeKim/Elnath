@@ -1,9 +1,10 @@
 //! Local effects follow the same presentation clock as the sun, including frozen QA shots.
 use crate::{
-    Chase, Player, RegionVisual, Valley,
+    Chase, Player, RegionVisual, Valley, scenery,
+    silk::RenderStyleMode,
     sway::{Hold, Sway},
 };
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{light::NotShadowCaster, prelude::*, render::render_resource::ShaderType};
 use elnath_core::BuildingKind;
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
@@ -33,6 +34,61 @@ pub fn register(app: &mut App) {
                 // every reader falls back to without the resource.
                 .run_if(not(resource_exists::<crate::motion_qa::Run>)),
         );
+}
+
+/// How the hour, the weather and the F8 style reach ground, water and trees
+/// farther than 68 m from the camera. Presentation only. `Air` in world.wgsl
+/// has the same layout.
+#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Air {
+    /// Sunlight left on far surfaces in rgb, colour saturation in alpha.
+    light: Vec4,
+    /// Distance of full haze in metres, its strength, and how much wider the
+    /// steps between painted tones get. The last lane is unused.
+    veil: Vec4,
+}
+
+/// Full haze on a clear day. Matches FAR_HAZE_M and FULL_HAZE in world.wgsl.
+const FAR_HAZE_M: f32 = 260.;
+const FULL_HAZE: f32 = 0.94;
+/// How much closer and stronger full haze gets under a closed sky.
+const OVERCAST_HAZE_M: f32 = 150.;
+const OVERCAST_HAZE: f32 = 0.05;
+/// What a closed sky takes from the light on far surfaces, most of it red.
+const OVERCAST_LIGHT: Vec3 = Vec3::new(0.82, 0.92, 1.);
+/// The sun that leaves far surfaces as painted.
+const NOON_LUX: f32 = 15500.;
+
+impl Air {
+    /// A clear midday in the Hybrid style.
+    pub(crate) const NEUTRAL: Self = Self {
+        light: Vec4::ONE,
+        veil: Vec4::new(FAR_HAZE_M, FULL_HAZE, 0., 0.),
+    };
+
+    pub(crate) fn at(clock: WorldClock, style: RenderStyleMode) -> Self {
+        let cloud = scenery::cloud(clock.weather);
+        let (_, _, lux) = scenery::palette(clock);
+        // The fog tint already darkens the scene. The root keeps far ridges
+        // readable at night instead of darkening them twice.
+        let light = Vec3::ONE.lerp(OVERCAST_LIGHT, cloud) * (lux / NOON_LUX).sqrt();
+        // Saturation, haze distance and tone steps. No style pushes the haze
+        // out, because the drawn world ends just inside FAR_HAZE_M.
+        let (saturation, reach, soft) = match style {
+            RenderStyleMode::Hybrid => (1., 1., 0.),
+            RenderStyleMode::Endfield => (0.86, 0.8, 0.16),
+            RenderStyleMode::Zzz => (1.15, 1., -0.012),
+        };
+        Self {
+            light: light.clamp(Vec3::ZERO, Vec3::ONE).extend(saturation),
+            veil: Vec4::new(
+                (FAR_HAZE_M - OVERCAST_HAZE_M * cloud) * reach,
+                FULL_HAZE + OVERCAST_HAZE * cloud,
+                soft,
+                0.,
+            ),
+        }
+    }
 }
 
 /// Wind for cloth, springs and swaying scenery. Presentation only: it is rebuilt from
@@ -179,7 +235,7 @@ fn blow(
     commands.insert_resource(EnvironmentWind::sample(now, time.elapsed_secs_f64()));
 }
 
-fn read_sky(
+pub(crate) fn read_sky(
     mut commands: Commands,
     suite: Option<Res<crate::qa::Suite>>,
     journal: Option<Res<crate::RegionJournal>>,
@@ -487,6 +543,224 @@ fn animate(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    const TIMES: [TimeOfDay; 5] = [
+        TimeOfDay::Dawn,
+        TimeOfDay::Morning,
+        TimeOfDay::Midday,
+        TimeOfDay::Dusk,
+        TimeOfDay::Night,
+    ];
+    const SKIES: [Weather; 4] = [
+        Weather::Clear,
+        Weather::Breeze,
+        Weather::Rain,
+        Weather::Storm,
+    ];
+    const STYLES: [RenderStyleMode; 3] = [
+        RenderStyleMode::Hybrid,
+        RenderStyleMode::Endfield,
+        RenderStyleMode::Zzz,
+    ];
+    /// Camera distances in metres across both rings.
+    const FAR: [f32; 5] = [100., 128., 170., 210., 256.];
+    /// Lit linear colours: meadow, leaf, water, blossom and snow white.
+    const PAINTS: [Vec3; 5] = [
+        Vec3::new(0.36, 0.55, 0.14),
+        Vec3::new(0.08, 0.33, 0.1),
+        Vec3::new(0.01, 0.31, 0.66),
+        Vec3::new(0.95, 0.45, 0.6),
+        Vec3::ONE,
+    ];
+
+    fn phase(time: TimeOfDay, weather: Weather) -> WorldClock {
+        WorldClock {
+            time,
+            weather,
+            ..WorldClock::at(42, 0)
+        }
+    }
+
+    fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+        let t = ((x - low) / (high - low)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+
+    fn luminance(rgb: Vec3) -> f32 {
+        rgb.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+    }
+
+    /// The share of haze `haze` in world.wgsl mixes in.
+    fn veil(air: Air, distance_m: f32) -> f32 {
+        let near = distance_m.min(68.);
+        let mist = 1. - (-0.00044 * (near - 6.).max(0.).powi(2)).exp();
+        let far = smoothstep(68., air.veil.x, distance_m);
+        mist * FULL_HAZE + (air.veil.y - mist * FULL_HAZE) * far
+    }
+
+    /// Rust copy of the fog tint, `graded` and `haze` in the world shaders.
+    fn seen(lit: Vec3, clock: WorldClock, air: Air, distance_m: f32) -> Vec3 {
+        let fog = scenery::palette(clock).0;
+        let tint = fog / Vec3::new(0.54, 0.79, 1.);
+        let color = lit * Vec3::ONE.lerp(tint, 0.85);
+        let hue = Vec3::splat(luminance(color)).lerp(color, air.light.w);
+        let graded = hue.max(Vec3::ZERO) * air.light.truncate();
+        color
+            .lerp(graded, smoothstep(68., 128., distance_m))
+            .lerp(fog, veil(air, distance_m))
+    }
+
+    #[test]
+    fn far_air_constants_match_the_world_shader() {
+        let shader = include_str!("world.wgsl");
+        for line in [
+            "const NEAR_HAZE_M = 68.0;".to_owned(),
+            "const GRADED_M = 128.0;".to_owned(),
+            format!("const FAR_HAZE_M = {FAR_HAZE_M:.1};"),
+            format!("const FULL_HAZE = {FULL_HAZE};"),
+        ] {
+            assert!(shader.contains(&line), "{line}");
+        }
+        assert_eq!(
+            Air::at(
+                phase(TimeOfDay::Midday, Weather::Clear),
+                RenderStyleMode::Hybrid
+            ),
+            Air::NEUTRAL
+        );
+    }
+
+    #[test]
+    fn far_colors_stay_in_range_and_end_in_the_mist() {
+        for time in TIMES {
+            for weather in SKIES {
+                let clock = phase(time, weather);
+                let fog = scenery::palette(clock).0;
+                for style in STYLES {
+                    let air = Air::at(clock, style);
+                    let label = format!("{time:?} {weather:?} {style:?}");
+                    for v in air.light.truncate().to_array() {
+                        assert!(v > 0. && v <= 1., "{label} {air:?}");
+                    }
+                    assert!((0. ..=1.2).contains(&air.light.w), "{label}");
+                    // Full haze lies past the characters' fog and before the
+                    // drawn world can end.
+                    assert!(air.veil.x > 100. && air.veil.x <= FAR_HAZE_M);
+                    assert!((FULL_HAZE..1.).contains(&air.veil.y), "{label}");
+                    // Both painted steps keep a width and never cross.
+                    let step = |low: f32, high: f32| (low - air.veil.z, high + air.veil.z);
+                    let (shade, lit) = (step(0.08, 0.115), step(0.4, 0.44));
+                    assert!(shade.0 < shade.1 && lit.0 < lit.1);
+                    assert!(shade.0 < lit.0 && shade.1 < lit.1, "{label}");
+                    for paint in PAINTS {
+                        for distance_m in FAR {
+                            let color = seen(paint, clock, air, distance_m);
+                            assert!(color.is_finite(), "{label}");
+                            assert!(
+                                color.min_element() >= 0. && color.max_element() <= 1.,
+                                "{label} {distance_m} m {color}"
+                            );
+                        }
+                        let end = seen(paint, clock, air, FAR_HAZE_M);
+                        assert!((end - fog).abs().max_element() < 0.07, "{label} {end}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn distant_land_is_darkest_at_night() {
+        for weather in SKIES {
+            for style in STYLES {
+                for paint in PAINTS {
+                    for distance_m in FAR {
+                        let bright = |time| {
+                            let clock = phase(time, weather);
+                            luminance(seen(paint, clock, Air::at(clock, style), distance_m))
+                        };
+                        let night = bright(TimeOfDay::Night);
+                        for time in &TIMES[..4] {
+                            assert!(
+                                night < 0.6 * bright(*time),
+                                "{time:?} {weather:?} {style:?} {distance_m} m"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_grade_removes_the_glow_the_fog_tint_leaves_at_night() {
+        let clock = phase(TimeOfDay::Night, Weather::Clear);
+        let air = Air::at(clock, RenderStyleMode::Hybrid);
+        for paint in PAINTS {
+            for distance_m in FAR {
+                let ungraded = luminance(seen(paint, clock, Air::NEUTRAL, distance_m));
+                assert!(luminance(seen(paint, clock, air, distance_m)) < ungraded);
+            }
+        }
+    }
+
+    #[test]
+    fn worse_weather_thickens_the_haze_and_cools_the_light() {
+        for time in TIMES {
+            for style in STYLES {
+                let airs = SKIES.map(|weather| Air::at(phase(time, weather), style));
+                for (better, worse) in airs.iter().zip(&airs[1..]) {
+                    for distance_m in FAR {
+                        assert!(veil(*worse, distance_m) > veil(*better, distance_m));
+                    }
+                    assert!(worse.veil.x < better.veil.x);
+                    let blue = |air: &Air| air.light.z / air.light.x;
+                    assert!(blue(worse) > blue(better), "{time:?} {style:?}");
+                    let light = |air: &Air| luminance(air.light.truncate());
+                    assert!(light(worse) < light(better), "{time:?} {style:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_changes_inside_the_characters_own_fog() {
+        for time in TIMES {
+            for weather in SKIES {
+                let clock = phase(time, weather);
+                for style in STYLES {
+                    let air = Air::at(clock, style);
+                    for paint in PAINTS {
+                        for distance_m in [0., 6., 30., 68.] {
+                            assert_eq!(
+                                seen(paint, clock, air, distance_m),
+                                seen(paint, clock, Air::NEUTRAL, distance_m)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_style_grades_far_land_its_own_way() {
+        for time in TIMES {
+            for weather in SKIES {
+                let clock = phase(time, weather);
+                let [hybrid, endfield, zzz] = STYLES.map(|style| Air::at(clock, style));
+                // Endfield is soft, pale and close. ZZZ is crisp and vivid.
+                assert!(endfield.light.w < hybrid.light.w && hybrid.light.w < zzz.light.w);
+                assert!(endfield.veil.z > hybrid.veil.z && hybrid.veil.z > zzz.veil.z);
+                assert!(endfield.veil.x < hybrid.veil.x && hybrid.veil.x == zzz.veil.x);
+                // The hour and the weather mean the same light in each.
+                assert_eq!(endfield.light.truncate(), hybrid.light.truncate());
+                assert_eq!(zzz.light.truncate(), hybrid.light.truncate());
+                let meadow = [hybrid, endfield, zzz].map(|air| seen(PAINTS[0], clock, air, 128.));
+                assert!(meadow[0] != meadow[1] && meadow[1] != meadow[2] && meadow[0] != meadow[2]);
+            }
+        }
+    }
 
     #[test]
     fn wind_stays_bounded_and_rises_with_the_weather() {

@@ -1,6 +1,9 @@
 //! Distant trees as flat cards. Both species are drawn from 64 directions at
 //! startup, and the shader blends the three drawings nearest the camera.
-use crate::garden::{self, TreeSite};
+use crate::{
+    atmosphere::Air,
+    garden::{self, TreeSite},
+};
 use bevy::{
     asset::{RenderAssetUsages, uuid_handle},
     image::ImageSampler,
@@ -318,6 +321,9 @@ fn bake() -> Sheets {
 pub(crate) struct Impostor {
     #[uniform(0)]
     volumes: [Vec4; SPECIES],
+    // Kept current by horizon::match_sky.
+    #[uniform(0)]
+    pub(crate) air: Air,
     #[texture(1)]
     #[sampler(2)]
     pigment: Handle<Image>,
@@ -332,6 +338,7 @@ impl Impostor {
             volumes: sheets
                 .volumes
                 .map(|v| Vec4::new(v.centre_m, v.radius_m, 0., 0.)),
+            air: Air::NEUTRAL,
             pigment: images.add(sheets.pigment),
             normal: images.add(sheets.normal),
         }

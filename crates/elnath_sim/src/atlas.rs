@@ -186,7 +186,8 @@ pub struct Atlas {
 }
 
 impl Atlas {
-    /// A new world with every actor at the settlement centre of region `[0, 0]`.
+    /// A new world with every actor at the spawn of region `[0, 0]`: its settlement
+    /// centre, or the nearest open, dry ground. See [`Simulation::stall`].
     /// `source` generates any region of the seed, as `elnath_worldgen::generate` does.
     pub fn new<E>(
         seed: u64,
@@ -955,7 +956,7 @@ mod tests {
         atlas.tick = DAY_SECONDS * u64::from(TICKS_PER_SECOND);
         let tick = atlas.tick;
         atlas.sim_mut([0, 0]).unwrap().fast_forward(tick);
-        for _ in 0..TICKS_PER_SECOND {
+        for _ in 0..crate::BUY_COST as u32 * TICKS_PER_SECOND {
             atlas.step(&[Gather]).unwrap();
         }
         let before_market = atlas.full_snapshot().regions[0]
@@ -966,7 +967,7 @@ mod tests {
         let listing = ListingId::of(before_market.items()[0]).unwrap();
         atlas
             .step(&[Buy {
-                payment: 0,
+                payment: [0, 1, 2],
                 listing,
             }])
             .unwrap();

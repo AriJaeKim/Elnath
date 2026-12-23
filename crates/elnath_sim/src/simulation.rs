@@ -3,17 +3,19 @@ use crate::{
     Biome, BuildingKind, Event, Goal, Intent, Inventory, Item, ItemKind, ListingId, LocalEvent,
     LotId, MM_PER_TICK, NpcId, PositionMm, Region, Routine, Skill, Skills, TICKS_PER_SECOND,
     VerifiedBundle, WorldBundle, WorldClock,
-    craft::{BARTER_COST, Crafter, Task, ground_covered},
+    craft::{BARTER_COST, BUY_COST, Crafter, Task, ground_covered},
     digest,
     events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
     hitbox::{self, Hit, Swing, Target},
     market::Market,
     obstacle::{CLEARANCE_MM, Obstacles},
+    route::{Navigator, RouteMemo},
     seal,
     terrain::{Body, Terrain, validate_move},
 };
 use crate::{NpcDecisionSource, routine::DecisionTime};
 use elnath_core::Resident as Profile;
+use elnath_worldgen::NavBake;
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::HashMap};
 
@@ -78,9 +80,10 @@ pub enum RegionIntent {
         payment: [usize; BARTER_COST],
         wanted: ItemKind,
     },
-    /// Trade a specific raw slot for the exact piece displayed at the stall.
+    /// Trade three specific raw slots for the exact piece displayed at the
+    /// stall. The seller remembers the material in the first one.
     Buy {
-        payment: usize,
+        payment: [usize; BUY_COST],
         listing: ListingId,
     },
     /// Spend stamina on a short invulnerable burst toward this X/Z direction
@@ -142,6 +145,7 @@ struct Places {
 struct Scene<'a> {
     actors: &'a [Body],
     obstacles: &'a Obstacles,
+    navigator: &'a Navigator,
     plaza: PositionMm,
     width: i32,
     stride_mm: i64,
@@ -206,23 +210,36 @@ impl Resident {
         standing_place(scene.obstacles, scene.width, target)
     }
 
-    fn steering(&self, slot: usize, places: &Places, scene: &Scene) -> [i16; 3] {
+    fn steering(
+        &self,
+        slot: usize,
+        places: &Places,
+        scene: &Scene,
+        memo: &mut RouteMemo,
+    ) -> [i16; 3] {
         let from = xz(self.body.position);
         let goal = self.destination(slot, places, scene);
         if within(self.body.position, goal, ARRIVAL_MM) {
             return [0; 3];
         }
-        // Around any building in the way, one corner at a time.
-        let mut next = scene.obstacles.waypoint(from, goal);
+        // Along the navigation grid when something is in the way, or around
+        // buildings one corner at a time where the grid has no route.
+        let obstacles = scene.obstacles;
+        let mut next = obstacles
+            .step_clear(from)
+            .or_else(|| scene.navigator.next(obstacles, memo, from, goal))
+            .unwrap_or_else(|| obstacles.waypoint(from, goal));
         if next == from {
             next = goal;
         }
         let (dx, dz) = (i64::from(next[0] - from[0]), i64::from(next[1] - from[1]));
         let distance = (dx * dx + dz * dz).isqrt().max(1);
+        // Never past the waypoint: the way on may only open from there.
+        let stride_mm = scene.stride_mm.min(distance);
         [
-            (dx * scene.stride_mm / distance) as i16,
+            (dx * stride_mm / distance) as i16,
             0,
-            (dz * scene.stride_mm / distance) as i16,
+            (dz * stride_mm / distance) as i16,
         ]
     }
 }
@@ -230,6 +247,45 @@ impl Resident {
 /// The nearest place to `target` inside the terrain margin and clear of buildings.
 fn standing_place(obstacles: &Obstacles, width: i32, target: [i32; 2]) -> [i32; 2] {
     obstacles.clear_of(target.map(|v| v.clamp(EDGE_MARGIN_MM, width - EDGE_MARGIN_MM)))
+}
+
+/// Where new actors and the market stall stand: open ground nearest the
+/// settlement centre. The generator leaves the centre of a region without a
+/// settlement at its midpoint, which may be a lake. Then the nearest dry sample
+/// inside the border is used, gentle ground before steep. A region without one
+/// keeps its centre, and so does a centre off the terrain, which
+/// `Terrain::spawn` rejects.
+fn spawn_place(region: &Region, terrain: &Terrain) -> [i32; 2] {
+    let obstacles = &terrain.obstacles;
+    let centre = obstacles.clear_of(xz(region.settlement.centre));
+    if !terrain.contains(PositionMm([centre[0], 0, centre[1]])) {
+        return centre;
+    }
+    let side = usize::from(region.side);
+    let spacing = region.spacing_mm as i32;
+    let [x, z] = centre.map(|mm| ((mm + spacing / 2) / spacing) as usize);
+    if region.water_mm[z * side + x].is_none() {
+        return centre;
+    }
+    // The slope limit of the navigation grid.
+    let steep = |i: usize| {
+        [i - side, i - 1, i + 1, i + side]
+            .iter()
+            .any(|&j| region.heights_mm[i].abs_diff(region.heights_mm[j]) > region.spacing_mm / 2)
+    };
+    let inner = 1..side - 1;
+    inner
+        .clone()
+        .flat_map(|z| inner.clone().map(move |x| (z * side + x, [x, z])))
+        .filter(|&(i, _)| region.water_mm[i].is_none())
+        .map(|(i, at)| (i, at.map(|sample| sample as i32 * spacing)))
+        .filter(|&(_, at)| obstacles.clear_of(at) == at)
+        // The first row-major sample wins a tie.
+        .min_by_key(|&(i, [x, z])| {
+            let [dx, dz] = [x - centre[0], z - centre[1]].map(i64::from);
+            (steep(i), dx * dx + dz * dz)
+        })
+        .map_or(centre, |(_, at)| at)
 }
 
 /// The raw material found at each height sample, row-major like the region.
@@ -275,6 +331,10 @@ pub struct Simulation {
     plaza: PositionMm,
     /// One per resident, in resident order.
     places: Vec<Places>,
+    /// Baked from the bundle and never saved.
+    navigator: Navigator,
+    /// One per resident, in resident order. Never saved: see [`RouteMemo`].
+    routes: Vec<RouteMemo>,
     materials: Vec<ItemKind>,
     side: i32,
     spacing_mm: i32,
@@ -346,18 +406,24 @@ fn decide(
     let routine = &mut resident.routine;
     let gathered = arrived && routine.goal == Goal::Socialize && routine.responding_to.is_none();
     let profile = &resident.profile;
-    let done = (routine.completed[Goal::Gather as usize], routine.goods_made);
+    let done = (routine.completed, routine.supplies, routine.goods_made);
+    let room = market.has_room(trade, next);
     let secondary = Some(profile.secondary_trait);
-    routine.decide_amid(time, profile, secondary, arrived, source);
-    if routine.completed[Goal::Gather as usize] != done.0 {
+    routine.decide_amid(time, profile, secondary, arrived, room, source);
+    if routine.completed[Goal::Gather as usize] != done.0[Goal::Gather as usize] {
         resident.skills.practise(Skill::Foraging);
         if local == Some(LocalEvent::SupplyShortage) {
             events.relieve(1);
             routine.remember(clock, Event::RelievedShortage);
         }
     }
-    if routine.goods_made != done.1 {
+    // With no room at the stall the session is practice. Skills, supplies and
+    // the daily round keep their pace, and no finished piece is thrown away.
+    let practised = routine.completed[Goal::Work as usize] != done.0[Goal::Work as usize];
+    if routine.goods_made != done.2 {
         market.stock(resident, trade, next);
+    }
+    if practised && done.1 > 0 {
         resident.skills.practise(trade);
     }
     gathered
@@ -406,7 +472,7 @@ impl Simulation {
         if !bundle.verify() {
             return Err("Invalid region or population");
         }
-        Self::build(bundle, actors)
+        Self::build(bundle, actors, || NavBake::bake(bundle))
     }
 
     /// [`Simulation::new`] without hashing a region that was already checked.
@@ -414,10 +480,14 @@ impl Simulation {
         bundle: &VerifiedBundle,
         actors: usize,
     ) -> Result<Self, &'static str> {
-        Self::build(bundle, actors)
+        Self::build(bundle, actors, || NavBake::bake_verified(bundle))
     }
 
-    fn build(bundle: &WorldBundle, actors: usize) -> Result<Self, &'static str> {
+    fn build(
+        bundle: &WorldBundle,
+        actors: usize,
+        bake: impl FnOnce() -> Result<NavBake, &'static str>,
+    ) -> Result<Self, &'static str> {
         if actors > MAX_ACTORS {
             return Err("Invalid region or population");
         }
@@ -434,8 +504,7 @@ impl Simulation {
             return Err("Plaza outside terrain");
         }
         let (obstacles, width) = (&terrain.obstacles, terrain.width_mm);
-        // A settlement centre under a roof moves to the nearest open ground.
-        let [x, z] = obstacles.clear_of(xz(settlement.centre));
+        let [x, z] = spawn_place(&bundle.region, &terrain);
         let spawn = terrain.spawn(PositionMm([x, 0, z]))?;
         let mut lots = HashMap::<LotId, usize>::new();
         for (index, building) in settlement.buildings.iter().enumerate() {
@@ -481,8 +550,13 @@ impl Simulation {
             });
             places.push(spots);
         }
+        // Nobody to route in the wilderness. A grid the bake does not support
+        // leaves its residents on the corner detours.
+        let bake = (!residents.is_empty()).then(bake).and_then(Result::ok);
         Ok(Self {
             terrain,
+            navigator: Navigator::new(bake),
+            routes: residents.iter().map(|_| RouteMemo::default()).collect(),
             region: bundle.region.id,
             plaza,
             places,
@@ -572,8 +646,9 @@ impl Simulation {
         )
     }
 
-    /// The open ground at the settlement centre, also the fallback
-    /// exchange point in regions with no workshops.
+    /// Where new actors start: open ground at the settlement centre, or the
+    /// nearest dry ground if that is flooded. Also the fallback exchange point
+    /// in regions with no workshops.
     pub fn stall(&self) -> PositionMm {
         self.spawn.position
     }
@@ -988,6 +1063,7 @@ impl Simulation {
         let scene = Scene {
             actors,
             obstacles: &self.terrain.obstacles,
+            navigator: &self.navigator,
             plaza: self.plaza,
             width: self.terrain.width_mm,
             stride_mm: 0,
@@ -1042,14 +1118,7 @@ impl Simulation {
             }
             Buy { payment, listing } => {
                 Self::check_distance(actor, self.stall())?;
-                let paid = crafter
-                    .inventory()
-                    .items()
-                    .get(payment)
-                    .ok_or("No item in that slot")?;
-                if paid.provenance.is_some() {
-                    return Err("Market requires a raw material");
-                }
+                crafter.check_payment(&payment)?;
                 if self.state.market.position(listing).is_none() {
                     return Err("Unknown market listing");
                 }
@@ -1145,7 +1214,7 @@ impl Simulation {
                     if let Some(item) = market.take(listing) {
                         let paid = crafter.pay(payment, item);
                         let seller = self.slots[&NpcId::Resident(listing.maker)];
-                        residents[seller].routine.sell(i, item, paid.kind, clock);
+                        residents[seller].routine.sell(i, item, paid, clock);
                     }
                     [0; 3]
                 }
@@ -1184,6 +1253,7 @@ impl Simulation {
         let scene = Scene {
             actors,
             obstacles: &self.terrain.obstacles,
+            navigator: &self.navigator,
             plaza: self.plaza,
             width: self.terrain.width_mm,
             stride_mm: stride_mm(next),
@@ -1198,8 +1268,9 @@ impl Simulation {
         let local = events.active();
         // Residents who spent the last second standing together at the plaza.
         let mut gathered = Vec::new();
-        for (slot, (resident, places)) in residents.iter_mut().zip(&self.places).enumerate() {
-            let mut delta = resident.steering(slot, places, &scene);
+        let errands = self.places.iter().zip(&mut self.routes);
+        for (slot, (resident, (places, memo))) in residents.iter_mut().zip(errands).enumerate() {
+            let mut delta = resident.steering(slot, places, &scene, memo);
             if deciding {
                 let arrived = delta == [0; 3];
                 if decide(
@@ -1217,7 +1288,7 @@ impl Simulation {
                 ) {
                     gathered.push(slot);
                 }
-                delta = resident.steering(slot, places, &scene);
+                delta = resident.steering(slot, places, &scene, memo);
             }
             if delta != [0; 3] {
                 let from = resident.body.position;
@@ -1301,6 +1372,71 @@ mod tests {
         }
         edit(&mut sim.state);
         Simulation::restore(bundle, &sim.save().unwrap()).map(|_| ())
+    }
+
+    /// A 7 x 7 wilderness. `ground` marks each sample dry (`.`), steep (`^`,
+    /// dry but 3 m above its neighbours) or flooded (`~`).
+    fn wilderness(ground: [&str; 7]) -> WorldBundle {
+        let mut region = bundle().region.clone();
+        let cells: Vec<char> = ground.iter().flat_map(|row| row.chars()).collect();
+        let height = |cell: &char| match cell {
+            '.' => 8_000,
+            '^' => 11_000,
+            _ => 6_500,
+        };
+        region.side = 7;
+        region.heights_mm = cells.iter().map(height).collect();
+        region.water_mm = cells.iter().map(|c| (*c == '~').then_some(7_000)).collect();
+        region.biome_weights = vec![[255, 0, 0, 0]; cells.len()];
+        region.settlement.centre = PositionMm([12_000, 6_500, 12_000]);
+        region.settlement.buildings.clear();
+        WorldBundle::new(region).unwrap()
+    }
+
+    #[test]
+    fn a_flooded_centre_spawns_on_the_nearest_dry_gentle_ground() {
+        let spawn = |ground| {
+            let sim = Simulation::new(&wilderness(ground), 1).unwrap();
+            assert_eq!(sim.actor(0), Some(sim.stall()));
+            let PositionMm([x, _, z]) = sim.stall();
+            [x, z]
+        };
+        let lake = "~~~~~~~";
+        // A dry centre stays, even with a lake on every side.
+        let island = [lake, lake, lake, "~~~.~~~", lake, lake, lake];
+        assert_eq!(spawn(island), [12_000, 12_000]);
+        // Nearest wins, then the first in row-major order.
+        let shores = [
+            lake, "~.~~~~~", "~~~~~~~", ".~~~~.~", "~~~~~~~", "~~~.~~~", lake,
+        ];
+        assert_eq!(spawn(shores), [20_000, 12_000]);
+        // Gentle ground is preferred to a nearer steep sample.
+        let cliff = [lake, "~~~~~.~", lake, "~~~~^~~", lake, lake, lake];
+        assert_eq!(spawn(cliff), [20_000, 4_000]);
+        let only_cliff = [lake, lake, lake, "~~~~^~~", lake, lake, lake];
+        assert_eq!(spawn(only_cliff), [16_000, 12_000]);
+        // Border samples lie against the region wall, so they do not count.
+        let border = [".......", lake, lake, lake, lake, lake, lake];
+        assert_eq!(spawn(border), [12_000, 12_000]);
+    }
+
+    #[test]
+    fn a_settlement_centre_off_the_terrain_is_rejected() {
+        // The terrain is 24 m wide and flooded, with dry ground to move to.
+        let lake = "~~~~~~~";
+        let mut region = wilderness([lake, "~~.~~~~", lake, lake, lake, lake, lake]).region;
+        region.settlement.plaza = Some(Paving {
+            centre: PositionMm([12_000, 6_500, 12_000]),
+            size_xz_mm: [2_000; 2],
+        });
+        for off in [i32::MIN, -1, 24_001, i32::MAX] {
+            for centre in [[off, 0, 12_000], [12_000, 0, off]] {
+                region.settlement.centre = PositionMm(centre);
+                let bundle = WorldBundle::new(region.clone()).unwrap();
+                let error = Simulation::new(&bundle, 1).err();
+                assert_eq!(error, Some("Spawn outside terrain"), "{centre:?}");
+            }
+        }
     }
 
     #[test]
@@ -1592,15 +1728,19 @@ mod tests {
         lot.slot = 255;
         wrong.provenance.as_mut().unwrap().maker_id = crate::Maker::Resident(lot);
         assert_eq!(check(vec![wrong]), invalid);
-        let stock = (1..=crate::MARKET_CAPACITY + 1)
-            .map(|i| {
+        let mut pots = |count: usize| {
+            let stock = (1..=count).map(|i| {
                 let mut item = piece;
                 item.provenance.as_mut().unwrap().tick_crafted =
                     i as u64 * u64::from(TICKS_PER_SECOND);
                 item
-            })
-            .collect();
-        assert_eq!(check(stock), invalid);
+            });
+            check(stock.collect())
+        };
+        // Eight of one kind was also the most any stall held at the older limit.
+        assert_eq!(pots(crate::SLOTS_PER_KIND), Ok(()));
+        assert_eq!(pots(crate::SLOTS_PER_KIND + 1), invalid);
+        assert_eq!(pots(crate::MARKET_CAPACITY + 1), invalid);
     }
 
     #[test]
@@ -1608,12 +1748,12 @@ mod tests {
         let bundle = bundle();
         let mut sim = Simulation::new(&bundle, 2).unwrap();
         sim.fast_forward(crate::DAY_SECONDS * u64::from(TICKS_PER_SECOND));
-        for _ in 0..TICKS_PER_SECOND {
+        for _ in 0..BUY_COST as u32 * TICKS_PER_SECOND {
             sim.step(&[RegionIntent::Gather]).unwrap();
         }
         let listing = ListingId::of(sim.market()[0]).unwrap();
         sim.step(&[RegionIntent::Buy {
-            payment: 0,
+            payment: [0, 1, 2],
             listing,
         }])
         .unwrap();
@@ -1890,4 +2030,5 @@ mod tests {
     }
 
     mod economy_invariants;
+    mod stall_turnover;
 }
