@@ -323,15 +323,17 @@ Run `elnath_server` and `elnath_client --connect 127.0.0.1:5000` for one local L
 
 ## Transactional repair fixture
 
-Tests only. In `crates/elnath_net/tests/transactional_persistence.rs`, `delivery` submits flooded-road commands to `Game::submit` and passes its accepted receipt to `FileTransactionalStore`. No binary commits repairs through this store.
+Tests only. In `crates/elnath_net/tests/transactional_persistence.rs`, `delivery` submits flooded-road commands to `Game::submit` and passes its accepted receipt to a `TransactionalStore`. `store_contract!` runs the first three rows below, five tests in all, against any backend that implements `StoreHarness`. `FileHarness` is the only backend so far, so the tests run as `file_store::<name>`. The other rows are file-only or static schema checks. No binary commits repairs through this store.
 
 | Outcome | Caller | Evidence |
 |---|---|---|
-| A lost reply leaves one repair and one credit and Potter memory per contributor | `TransactionalStore::commit`, `snapshot` | `crash_after_commit_before_reply` exits the writer process, reopens, retries and compares the receipt, snapshot and file bytes. `solo_maker_has_one_credit_and_invalid_inputs_leave_no_footprint` checks both roles on one actor. |
-| Only one actor consumes a crate | Two independent store handles | `two_actors_race_for_one_crate` compares all bytes with a winner-only commit. `payload_conflict_precedes_crate_check_and_ids_are_actor_scoped` checks changed claims, crates and receipts. |
+| A lost reply leaves one repair and one credit and Potter memory per contributor | `TransactionalStore::commit`, `snapshot` | `crash_after_commit_before_reply` exits the writer process, reopens, retries and compares the receipt, snapshot and stored contents. `solo_maker_has_one_credit_and_invalid_inputs_leave_no_footprint` checks both roles on one actor. |
+| Only one actor consumes a crate | Two independent store handles | `two_actors_race_for_one_crate` compares the snapshot with a winner-only commit, ignoring gaps in transaction IDs. The file backend also compares all bytes. `payload_conflict_precedes_crate_check_and_ids_are_actor_scoped` checks changed claims, crates and receipts. |
 | Reversing credit preserves the bridge and witness records | `TransactionalStore::reverse` | `reversal_conserves_credits_and_preserves_history` checks each group's zero sum, exact opposite legs, repeat reversal and unchanged history. |
 | Corrupt history cannot be replaced by a stale writer | `FileTransactionalStore::open`, `commit`, `History::decode` | `malformed_file_survives_open_and_stale_writer` and unit test `resealed_unbalanced_or_duplicate_history_is_invalid` |
 | A full store or blocked replacement preserves the last commit | `FileTransactionalStore::commit`, `reverse`, `open` | `store_full_preserves_the_last_commit`, `windows_sharing_violation_preserves_bytes_and_removes_temporary` and `reopen_sweeps_only_orphaned_store_temporaries` |
+| Opening one store never removes another store's temporary file | `FileTransactionalStore::open` | `numbered_sibling_stores_never_sweep_each_other` opens `world` and `world.42` in both orders. `reserved_store_names_are_rejected_without_a_footprint` covers names containing `.txtmp-`. Unit test `temporary_names_round_trip_and_have_one_owner` covers the shared formatter and parser. |
+| The PostgreSQL schema keeps balances and history consistent | No caller. SQL text only | `postgres_schema_has_transaction_keys_and_deferred_conservation` checks keys, append-only triggers, the `(account)` index, the per-account `check_balance`, the `actor_credits` DELETE and TRUNCATE guards and the absence of transaction control. It does not run PostgreSQL. |
 
 The shared file replacement helper is **Live & Wired** through `elnath_server --save` → `enable_saves`. `server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files` exercises repeated saves. `failed_replace_cleans_its_temporary_file_and_allows_retry` covers failure cleanup. `partial_write_rolls_back_but_failed_directory_sync_has_committed` injects failures before and after rename. See [durability limits](SYSTEMS.md#repair-transactions).
 

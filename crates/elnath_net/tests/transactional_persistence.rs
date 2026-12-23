@@ -6,27 +6,116 @@ use elnath_net::tx_store::{
     Account, Delivery, FileTransactionalStore, Snapshot, StoreError, TransactionalStore,
 };
 use elnath_sim::{Game, Repair};
-use std::{fs, path::PathBuf, process, sync::Barrier, thread};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
+    fmt::Debug,
+    fs, io,
+    path::PathBuf,
+    process,
+    sync::Barrier,
+    thread,
+};
 
-struct Fixture(PathBuf);
+/// One isolated world on one backend. The contract below only uses this trait
+/// and TransactionalStore. Transaction IDs are ordered and never assumed dense
+/// because a rolled-back PostgreSQL transaction leaves an identity gap.
+trait StoreHarness: Sized {
+    type Store: TransactionalStore + Send;
+    type Image: PartialEq + Debug;
 
-impl Fixture {
+    /// Create an empty world. `name` is unique per test in this process.
+    fn new(name: &str) -> Self;
+    /// Enough for another process to connect to the same world.
+    fn locator(&self) -> OsString;
+    /// Open an independent handle, as a restarted server would.
+    fn connect(locator: &OsStr) -> Self::Store;
+    /// The raw durable contents. Equal images prove a call wrote nothing.
+    fn image(&self) -> Self::Image;
+    /// Compare raw contents with a world that ran only the winning commit.
+    /// Skip backends where a rollback leaves harmless traces.
+    fn assert_same_contents(&self, _control: &Self) {}
+
+    fn open(&self) -> Self::Store {
+        Self::connect(&self.locator())
+    }
+}
+
+/// Run every contract test against one harness. Invoke at the crate root.
+macro_rules! store_contract {
+    ($backend:ident, $harness:ty) => {
+        mod $backend {
+            use super::*;
+
+            #[test]
+            fn crash_after_commit_before_reply() {
+                contract::crash_after_commit_before_reply::<$harness>(concat!(
+                    stringify!($backend),
+                    "::crash_after_commit_before_reply"
+                ));
+            }
+
+            store_contract!(@each $harness,
+                two_actors_race_for_one_crate,
+                payload_conflict_precedes_crate_check_and_ids_are_actor_scoped,
+                reversal_conserves_credits_and_preserves_history,
+                solo_maker_has_one_credit_and_invalid_inputs_leave_no_footprint,
+            );
+        }
+    };
+    (@each $harness:ty, $($test:ident),+ $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                contract::$test::<$harness>();
+            }
+        )+
+    };
+}
+
+store_contract!(file_store, FileHarness);
+
+struct FileHarness(PathBuf);
+
+impl FileHarness {
+    fn bytes(&self) -> Vec<u8> {
+        self.image().unwrap()
+    }
+}
+
+impl StoreHarness for FileHarness {
+    type Store = FileTransactionalStore;
+    type Image = Option<Vec<u8>>;
+
     fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("elnath-tx-{}-{name}", process::id()));
         fs::create_dir(&dir).unwrap();
         Self(dir.join("world"))
     }
 
-    fn open(&self) -> FileTransactionalStore {
-        FileTransactionalStore::open(&self.0).unwrap()
+    fn locator(&self) -> OsString {
+        self.0.clone().into()
     }
 
-    fn bytes(&self) -> Vec<u8> {
-        fs::read(&self.0).unwrap()
+    fn connect(locator: &OsStr) -> Self::Store {
+        FileTransactionalStore::open(locator).unwrap()
+    }
+
+    /// None until the first commit creates the file.
+    fn image(&self) -> Self::Image {
+        match fs::read(&self.0) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    fn assert_same_contents(&self, control: &Self) {
+        assert_eq!(self.bytes(), control.bytes());
     }
 }
 
-impl Drop for Fixture {
+impl Drop for FileHarness {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
         let _ = fs::remove_file(self.0.with_extension("lock"));
@@ -82,172 +171,188 @@ fn delivery(carrier: Actor, maker: Option<Actor>) -> Delivery {
     }
 }
 
-#[test]
-fn crash_after_commit_before_reply() {
-    const CHILD: &str = "ELNATH_TX_CRASH_TEST_PATH";
-    let approved = delivery(B, Some(A));
-    if let Some(path) = std::env::var_os(CHILD) {
-        let store = FileTransactionalStore::open(path).unwrap();
-        store.commit(approved).unwrap();
-        // Terminate without sending the reply or running destructors.
-        process::exit(23);
-    }
-    let file = Fixture::new("crash");
-    let exit = process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "crash_after_commit_before_reply"])
-        .env(CHILD, &file.0)
-        .output()
-        .unwrap();
-    assert_eq!(exit.status.code(), Some(23), "{exit:?}");
-    let original = file.bytes();
-    let store = file.open();
-    let before = store.snapshot().unwrap();
-    assert_eq!(before.operations.len(), 1);
-    assert_eq!(before.consumed_crates.len(), 1);
-    assert_eq!(before.bridges[&17], Repair::Open(approved.receipt));
-    assert_eq!(before.potter_memories.len(), 2);
-    for actor in [A, B] {
-        assert_eq!(before.actor_credits[&actor], 1);
-        assert_eq!(
-            before.potter_memories[&(17, actor)],
-            Memory::WitnessedDelivery(approved.receipt)
-        );
-    }
-    assert_eq!(store.commit(approved).unwrap(), approved.receipt);
-    assert_eq!(store.snapshot().unwrap(), before);
-    assert_eq!(file.bytes(), original);
-}
+/// What every backend must guarantee.
+mod contract {
+    use super::*;
 
-#[test]
-fn two_actors_race_for_one_crate() {
-    let file = Fixture::new("race");
-    let barrier = Barrier::new(2);
-    let packets = [delivery(A, None), delivery(B, None)];
-    let results = thread::scope(|scope| {
-        let handles = packets.map(|packet| {
-            let store = file.open();
-            let gate = &barrier;
-            scope.spawn(move || {
-                gate.wait();
-                store.commit(packet)
-            })
+    /// Rank the transaction IDs so worlds with different gaps compare equal.
+    fn dense_ids(mut state: Snapshot) -> Snapshot {
+        let ids: BTreeSet<_> = state.postings.iter().map(|leg| leg.tx_id).collect();
+        let rank: BTreeMap<_, _> = ids.into_iter().zip(1..).collect();
+        for id in state.consumed_crates.values_mut() {
+            *id = rank[id];
+        }
+        for leg in &mut state.postings {
+            leg.tx_id = rank[&leg.tx_id];
+            leg.reversal_of = leg.reversal_of.map(|id| rank[&id]);
+        }
+        state
+    }
+
+    /// `test` is this test's full name, used to rerun it as the crashing writer.
+    pub fn crash_after_commit_before_reply<H: StoreHarness>(test: &str) {
+        const CHILD: &str = "ELNATH_TX_CRASH_TEST_LOCATOR";
+        let approved = delivery(B, Some(A));
+        if let Some(locator) = std::env::var_os(CHILD) {
+            let store = H::connect(&locator);
+            store.commit(approved).unwrap();
+            // Terminate without sending the reply or running destructors.
+            process::exit(23);
+        }
+        let world = H::new("crash");
+        let exit = process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(CHILD, world.locator())
+            .output()
+            .unwrap();
+        assert_eq!(exit.status.code(), Some(23), "{exit:?}");
+        let original = world.image();
+        let store = world.open();
+        let before = store.snapshot().unwrap();
+        assert_eq!(before.operations.len(), 1);
+        assert_eq!(before.consumed_crates.len(), 1);
+        assert_eq!(before.bridges[&17], Repair::Open(approved.receipt));
+        assert_eq!(before.potter_memories.len(), 2);
+        for actor in [A, B] {
+            assert_eq!(before.actor_credits[&actor], 1);
+            assert_eq!(
+                before.potter_memories[&(17, actor)],
+                Memory::WitnessedDelivery(approved.receipt)
+            );
+        }
+        assert_eq!(store.commit(approved).unwrap(), approved.receipt);
+        assert_eq!(store.snapshot().unwrap(), before);
+        assert_eq!(world.image(), original);
+    }
+
+    pub fn two_actors_race_for_one_crate<H: StoreHarness>() {
+        let world = H::new("race");
+        let barrier = Barrier::new(2);
+        let packets = [delivery(A, None), delivery(B, None)];
+        let results = thread::scope(|scope| {
+            let handles = packets.map(|packet| {
+                let store = world.open();
+                let gate = &barrier;
+                scope.spawn(move || {
+                    gate.wait();
+                    store.commit(packet)
+                })
+            });
+            handles.map(|h| h.join().unwrap())
         });
-        handles.map(|h| h.join().unwrap())
-    });
-    let winner = match results {
-        [Ok(r), Err(StoreError::CrateAlreadyConsumed)] if r == packets[0].receipt => packets[0],
-        [Err(StoreError::CrateAlreadyConsumed), Ok(r)] if r == packets[1].receipt => packets[1],
-        other => panic!("expected one commit and one rollback: {other:?}"),
-    };
-    let control = Fixture::new("winner");
-    control.open().commit(winner).unwrap();
-    assert_eq!(file.bytes(), control.bytes());
-    assert_eq!(
-        file.open().snapshot().unwrap(),
-        control.open().snapshot().unwrap()
-    );
-}
-
-#[test]
-fn payload_conflict_precedes_crate_check_and_ids_are_actor_scoped() {
-    let file = Fixture::new("conflict");
-    let store = file.open();
-    let approved = delivery(A, None);
-    store.commit(approved).unwrap();
-    let original = file.bytes();
-    let mut changed = approved;
-    changed.command.action = Intent::DeliverAt(2);
-    for conflicting in [
-        changed,
-        Delivery {
-            crate_id: 18,
-            ..approved
-        },
-        delivery(A, Some(A)),
-    ] {
-        assert!(matches!(
-            store.commit(conflicting),
-            Err(StoreError::PayloadConflict)
-        ));
-        assert_eq!(file.bytes(), original);
-    }
-    let mut next = delivery(B, None);
-    next.crate_id = 18;
-    store.commit(next).unwrap();
-    assert_eq!(file.open().snapshot().unwrap().operations.len(), 2);
-}
-
-#[test]
-fn reversal_conserves_credits_and_preserves_history() {
-    let file = Fixture::new("ledger");
-    let store = file.open();
-    let approved = delivery(B, Some(A));
-    store.commit(approved).unwrap();
-    let before = store.snapshot().unwrap();
-    let tx = before.consumed_crates[&17];
-    let reversal = store.reverse(tx).unwrap();
-    assert_ne!(tx, reversal);
-    let after = file.open().snapshot().unwrap();
-    assert_eq!(after.bridges, before.bridges);
-    assert_eq!(after.consumed_crates, before.consumed_crates);
-    assert_eq!(after.operations, before.operations);
-    assert_eq!(after.potter_memories, before.potter_memories);
-    assert_eq!(after.actor_credits, [(A, 0), (B, 0)].into());
-    assert_eq!(after.postings.len(), 6);
-    let (old, new) = after.postings.split_at(3);
-    assert_eq!(old, before.postings);
-    assert_eq!(old.iter().map(|p| p.amount).sum::<i64>(), 0);
-    assert_eq!(new.iter().map(|p| p.amount).sum::<i64>(), 0);
-    for leg in old {
-        assert_eq!(leg.tx_id, tx);
-        assert_eq!(leg.reversal_of, None);
+        let winner = match results {
+            [Ok(r), Err(StoreError::CrateAlreadyConsumed)] if r == packets[0].receipt => packets[0],
+            [Err(StoreError::CrateAlreadyConsumed), Ok(r)] if r == packets[1].receipt => packets[1],
+            other => panic!("expected one commit and one rollback: {other:?}"),
+        };
+        let control = H::new("winner");
+        control.open().commit(winner).unwrap();
+        world.assert_same_contents(&control);
         assert_eq!(
-            leg.amount,
-            if leg.account == Account::RepairFund {
-                -2
-            } else {
-                1
-            }
+            dense_ids(world.open().snapshot().unwrap()),
+            dense_ids(control.open().snapshot().unwrap())
         );
-        assert!(new.iter().any(|p| p.tx_id == reversal
-            && p.reversal_of == Some(tx)
-            && p.account == leg.account
-            && p.amount == -leg.amount));
     }
-    assert_eq!(file.open().reverse(tx).unwrap(), reversal);
-    assert_eq!(store.commit(approved).unwrap(), approved.receipt);
-    for bad in [0, reversal, u64::MAX] {
-        assert!(matches!(
-            store.reverse(bad),
-            Err(StoreError::InvalidReversal)
-        ));
-    }
-    assert_eq!(store.snapshot().unwrap(), after);
-}
 
-#[test]
-fn solo_maker_has_one_credit_and_invalid_inputs_leave_no_footprint() {
-    let file = Fixture::new("solo");
-    let store = file.open();
-    let approved = delivery(A, Some(A));
-    let mut bad = approved;
-    bad.command.actor = B;
-    assert!(matches!(
-        store.commit(bad),
-        Err(StoreError::InvalidDelivery)
-    ));
-    assert_eq!(store.snapshot().unwrap(), Snapshot::default());
-    assert!(!file.0.exists());
-    store.commit(approved).unwrap();
-    let state = store.snapshot().unwrap();
-    assert_eq!(state.actor_credits, [(A, 1)].into());
-    assert_eq!(state.potter_memories.len(), 1);
-    assert_eq!(state.postings.len(), 2);
+    pub fn payload_conflict_precedes_crate_check_and_ids_are_actor_scoped<H: StoreHarness>() {
+        let world = H::new("conflict");
+        let store = world.open();
+        let approved = delivery(A, None);
+        store.commit(approved).unwrap();
+        let original = world.image();
+        let mut changed = approved;
+        changed.command.action = Intent::DeliverAt(2);
+        for conflicting in [
+            changed,
+            Delivery {
+                crate_id: 18,
+                ..approved
+            },
+            delivery(A, Some(A)),
+        ] {
+            assert!(matches!(
+                store.commit(conflicting),
+                Err(StoreError::PayloadConflict)
+            ));
+            assert_eq!(world.image(), original);
+        }
+        let mut next = delivery(B, None);
+        next.crate_id = 18;
+        store.commit(next).unwrap();
+        assert_eq!(world.open().snapshot().unwrap().operations.len(), 2);
+    }
+
+    pub fn reversal_conserves_credits_and_preserves_history<H: StoreHarness>() {
+        let world = H::new("ledger");
+        let store = world.open();
+        let approved = delivery(B, Some(A));
+        store.commit(approved).unwrap();
+        let before = store.snapshot().unwrap();
+        let tx = before.consumed_crates[&17];
+        let reversal = store.reverse(tx).unwrap();
+        assert_ne!(tx, reversal);
+        let after = world.open().snapshot().unwrap();
+        assert_eq!(after.bridges, before.bridges);
+        assert_eq!(after.consumed_crates, before.consumed_crates);
+        assert_eq!(after.operations, before.operations);
+        assert_eq!(after.potter_memories, before.potter_memories);
+        assert_eq!(after.actor_credits, [(A, 0), (B, 0)].into());
+        assert_eq!(after.postings.len(), 6);
+        let (old, new) = after.postings.split_at(3);
+        assert_eq!(old, before.postings);
+        assert_eq!(old.iter().map(|p| p.amount).sum::<i64>(), 0);
+        assert_eq!(new.iter().map(|p| p.amount).sum::<i64>(), 0);
+        for leg in old {
+            assert_eq!(leg.tx_id, tx);
+            assert_eq!(leg.reversal_of, None);
+            assert_eq!(
+                leg.amount,
+                if leg.account == Account::RepairFund {
+                    -2
+                } else {
+                    1
+                }
+            );
+            assert!(new.iter().any(|p| p.tx_id == reversal
+                && p.reversal_of == Some(tx)
+                && p.account == leg.account
+                && p.amount == -leg.amount));
+        }
+        assert_eq!(world.open().reverse(tx).unwrap(), reversal);
+        assert_eq!(store.commit(approved).unwrap(), approved.receipt);
+        for bad in [0, reversal, u64::MAX] {
+            assert!(matches!(
+                store.reverse(bad),
+                Err(StoreError::InvalidReversal)
+            ));
+        }
+        assert_eq!(store.snapshot().unwrap(), after);
+    }
+
+    pub fn solo_maker_has_one_credit_and_invalid_inputs_leave_no_footprint<H: StoreHarness>() {
+        let world = H::new("solo");
+        let store = world.open();
+        let empty = world.image();
+        let approved = delivery(A, Some(A));
+        let mut bad = approved;
+        bad.command.actor = B;
+        assert!(matches!(
+            store.commit(bad),
+            Err(StoreError::InvalidDelivery)
+        ));
+        assert_eq!(store.snapshot().unwrap(), Snapshot::default());
+        assert_eq!(world.image(), empty);
+        store.commit(approved).unwrap();
+        let state = store.snapshot().unwrap();
+        assert_eq!(state.actor_credits, [(A, 1)].into());
+        assert_eq!(state.potter_memories.len(), 1);
+        assert_eq!(state.postings.len(), 2);
+    }
 }
 
 #[test]
 fn malformed_file_survives_open_and_stale_writer() {
-    let file = Fixture::new("damage");
+    let file = FileHarness::new("damage");
     let store = file.open();
     let approved = delivery(A, None);
     store.commit(approved).unwrap();
@@ -267,22 +372,23 @@ fn malformed_file_survives_open_and_stale_writer() {
 
 #[test]
 fn reopen_sweeps_only_orphaned_store_temporaries() {
-    let file = Fixture::new("orphans");
+    let file = FileHarness::new("orphans");
     let store = file.open();
     let approved = delivery(A, None);
     store.commit(approved).unwrap();
     let committed = file.bytes();
     let dir = file.0.parent().unwrap();
-    let stale = [dir.join("world.42.0.tmp"), dir.join("world.53.tmp")];
+    let stale = [dir.join("world.txtmp-42-0"), dir.join("world.txtmp-53-7")];
     let others = [
-        dir.join("world.backup.tmp"),
-        dir.join("world.other.42.0.tmp"),
-        dir.join("world2.42.0.tmp"),
+        dir.join("world.42.0.tmp"),
+        dir.join("world.txtmp-backup"),
+        dir.join("world.txtmp-42-0.bak"),
+        dir.join("world2.txtmp-42-0"),
     ];
     for path in stale.iter().chain(&others) {
         fs::write(path, b"incomplete").unwrap();
     }
-    let folder = dir.join("world.1.2.tmp");
+    let folder = dir.join("world.txtmp-1-2");
     fs::create_dir(&folder).unwrap();
     assert_eq!(file.open().commit(approved).unwrap(), approved.receipt);
     assert_eq!(file.bytes(), committed);
@@ -296,12 +402,52 @@ fn reopen_sweeps_only_orphaned_store_temporaries() {
     fs::remove_dir(folder).unwrap();
 }
 
+#[test]
+fn numbered_sibling_stores_never_sweep_each_other() {
+    let file = FileHarness::new("siblings");
+    let numbered = file.0.with_file_name("world.42");
+    let temp = |store: &str| file.0.with_file_name(format!("{store}.txtmp-7-0"));
+    let [ours, theirs] = ["world", "world.42"].map(temp);
+    // An older world.42 writer used this name, which also fits store `world`.
+    let legacy = file.0.with_file_name("world.42.0.tmp");
+    for path in [&ours, &theirs, &legacy] {
+        fs::write(path, b"incomplete").unwrap();
+    }
+    file.open();
+    assert!(!ours.exists());
+    assert!(theirs.exists() && legacy.exists());
+
+    fs::write(&ours, b"incomplete").unwrap();
+    FileTransactionalStore::open(&numbered).unwrap();
+    assert!(!theirs.exists());
+    assert!(ours.exists() && legacy.exists());
+
+    for path in [ours, legacy, file.0.with_file_name("world.42.lock")] {
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn reserved_store_names_are_rejected_without_a_footprint() {
+    let file = FileHarness::new("reserved");
+    for name in ["world.txtmp-1-2", "world.txtmp-", "a.TXTMP-b"] {
+        assert!(
+            matches!(
+                FileTransactionalStore::open(file.0.with_file_name(name)),
+                Err(StoreError::Io(e)) if e.kind() == io::ErrorKind::InvalidInput
+            ),
+            "{name}"
+        );
+    }
+    assert_eq!(fs::read_dir(file.0.parent().unwrap()).unwrap().count(), 0);
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_sharing_violation_preserves_bytes_and_removes_temporary() {
     use std::os::windows::fs::OpenOptionsExt;
 
-    let file = Fixture::new("sharing");
+    let file = FileHarness::new("sharing");
     let store = file.open();
     store.commit(delivery(A, None)).unwrap();
     let original = file.bytes();
@@ -328,6 +474,11 @@ fn postgres_schema_has_transaction_keys_and_deferred_conservation() {
         .flat_map(str::split_whitespace)
         .collect::<Vec<_>>()
         .join(" ");
+    // The migration runner owns the transaction. PL/pgSQL blocks open with a
+    // bare BEGIN, so only statements count here.
+    for control in ["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION"] {
+        assert!(!ddl.contains(control), "{control}");
+    }
     for (table, key) in [
         ("operation_receipts", "PRIMARY KEY (actor_id, operation_id)"),
         ("consumed_crates", "PRIMARY KEY (crate_id)"),
@@ -360,25 +511,60 @@ fn postgres_schema_has_transaction_keys_and_deferred_conservation() {
         }
     }
     assert!(ddl.contains("INSERT INTO actor_credits (actor_id, balance) VALUES ('A', 0), ('B', 0) ON CONFLICT DO NOTHING"));
-    let check = ddl
-        .split_once("CREATE FUNCTION check_posting_group()")
-        .unwrap()
-        .1
-        .split_once("END; $$;")
-        .unwrap()
-        .0;
+    // UPDATE stays allowed, so match every trigger on this table.
+    let guards: Vec<_> = ddl
+        .split(';')
+        .filter(|s| s.contains(" BEFORE ") && s.contains(" ON actor_credits "))
+        .map(|s| s.split_once(" BEFORE ").unwrap().1)
+        .collect();
+    assert_eq!(
+        guards,
+        [
+            "DELETE ON actor_credits FOR EACH ROW EXECUTE FUNCTION forbid_ledger_edits()",
+            "TRUNCATE ON actor_credits FOR EACH STATEMENT EXECUTE FUNCTION forbid_ledger_edits()",
+        ]
+    );
+    assert!(ddl.contains(
+        "CREATE INDEX ledger_postings_account ON ledger_postings (account) INCLUDE (amount);"
+    ));
+    let function = |name: &str| {
+        ddl.split_once(&format!("CREATE FUNCTION {name}()"))
+            .unwrap()
+            .1
+            .split_once("END; $$;")
+            .unwrap()
+            .0
+    };
+    let balance = function("check_balance");
+    for scoped in [
+        "IF TG_TABLE_NAME = 'ledger_postings' THEN touched := NEW.account; ELSE touched := NEW.actor_id; END IF;",
+        "(SELECT balance FROM actor_credits WHERE actor_id = touched) IS DISTINCT FROM (SELECT coalesce(sum(amount), 0) FROM ledger_postings WHERE account = touched)",
+    ] {
+        assert!(balance.contains(scoped), "{scoped}");
+    }
+    for event in [
+        "AFTER INSERT ON ledger_postings",
+        "AFTER INSERT OR UPDATE ON actor_credits",
+    ] {
+        assert!(
+            ddl.contains(&format!(
+                "{event} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_balance();"
+            )),
+            "{event}"
+        );
+    }
+    let check = function("check_posting_group");
+    assert!(!check.contains("c.balance"));
     for invariant in [
         "NOT EXISTS (SELECT 1 FROM consumed_crates WHERE tx_id = NEW.tx_id AND crate_id = delivery.crate_id)",
         "NOT EXISTS (SELECT 1 FROM bridge_state WHERE tx_id = NEW.tx_id)",
         "c.actor_id = delivery.actor_id OR c.actor_id IS NOT DISTINCT FROM delivery.maker",
         "<> EXISTS (SELECT 1 FROM npc_memories WHERE tx_id = NEW.tx_id AND actor_id = c.actor_id)",
-        "c.balance <> coalesce( (SELECT sum(amount) FROM ledger_postings WHERE account = c.actor_id), 0)",
     ] {
         assert!(check.contains(invariant), "{invariant}");
     }
-    assert!(ddl.contains("AFTER UPDATE ON actor_credits DEFERRABLE INITIALLY DEFERRED"));
     assert!(ddl.contains("AFTER INSERT ON npc_memories DEFERRABLE INITIALLY DEFERRED"));
     assert!(ddl.contains("UNIQUE (reversal_of, account)"));
     assert!(ddl.contains("sum(amount) <> 0"));
-    assert!(ddl.contains("AFTER INSERT ON ledger_postings DEFERRABLE INITIALLY DEFERRED"));
+    assert!(ddl.contains("AFTER INSERT ON ledger_postings DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_posting_group();"));
 }
