@@ -11,7 +11,7 @@ use crate::{
     customizer::Studio,
     fitting,
     scenery::RimLight,
-    silk::{CLOTH, Silk},
+    silk::{self, CLOTH, Silk},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -33,6 +33,44 @@ enum Layer {
     Jacket,
 }
 const LAYERS: [Layer; 4] = [Layer::Skirt, Layer::Scarf, Layer::Sleeve, Layer::Jacket];
+
+// How one layer drapes and follows. Every particle has the same unit mass,
+// so weight reads through these rather than through gravity.
+#[derive(Default, Clone, Copy)]
+struct Weave {
+    // Pull toward the fitted guide, in s^-2.
+    guide_k: f32,
+    // Fraction of the velocity kept after each fixed step.
+    damping: f32,
+    // XPBD compliance of the two-edge bend links, in m/N.
+    bend_alpha: f32,
+    // Free particle travel from its guide at unit hip scale.
+    max_offset_m: f32,
+}
+
+// Coat, pleated skirt and outerwear.
+const TAILORED: Weave = Weave {
+    guide_k: 120.,
+    damping: 0.90,
+    bend_alpha: 1.5e-4,
+    max_offset_m: 0.09,
+};
+// Scarf, ribbon and trim.
+const LIGHT: Weave = Weave {
+    guide_k: 196.,
+    damping: 0.96,
+    bend_alpha: 1.2e-3,
+    max_offset_m: 0.105,
+};
+
+impl Layer {
+    fn weave(self) -> Weave {
+        match self {
+            Self::Skirt | Self::Sleeve | Self::Jacket => TAILORED,
+            Self::Scarf => LIGHT,
+        }
+    }
+}
 
 struct Node {
     layer: Layer,
@@ -68,6 +106,8 @@ pub(super) struct Cloth {
     display: Vec<Vec3>,
     links: Vec<Link>,
     faces: Vec<[usize; 3]>,
+    // Indexed by Layer.
+    weaves: [Weave; LAYERS.len()],
     old: Option<Body>,
     // Layer anchors at the last fixed step, indexed by Layer.
     seats: [Transform; LAYERS.len()],
@@ -117,9 +157,17 @@ impl Cloth {
             ));
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.; 3]; count]);
             mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; count]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, Self::uvs(layer, count));
             let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
             let (color, shade, highlight) = fitting::colors(paint, profile.palette).unwrap();
+            let weave = if matches!(layer, Layer::Scarf | Layer::Jacket) {
+                "wool"
+            } else {
+                "cotton"
+            };
             let mat = world.resource_mut::<Assets<Silk>>().add(Silk {
+                fabric: silk::fabric(weave, CLOTH),
+                under: fitting::under(profile.palette.skin, false),
                 color,
                 shade,
                 highlight,
@@ -145,9 +193,34 @@ impl Cloth {
         c
     }
 
+    // The closed skirt mirrors U at half way, so its seam quad never sweeps
+    // the whole sheet backwards.
+    fn uvs(layer: Layer, count: usize) -> Vec<[f32; 2]> {
+        let cols = if layer == Layer::Skirt { COLS } else { 4 };
+        (0..count)
+            .map(|i| {
+                let x = (i % cols) as f32;
+                let u = if layer == Layer::Skirt {
+                    1. - (2. * x / cols as f32 - 1.).abs()
+                } else {
+                    x / (cols - 1) as f32
+                };
+                [u, (i / cols) as f32 / (ROWS - 1) as f32]
+            })
+            .collect()
+    }
+
     fn pattern() -> Self {
-        let mut c = Self::default();
+        Self::woven(LAYERS.map(Layer::weave))
+    }
+
+    fn woven(weaves: [Weave; LAYERS.len()]) -> Self {
+        let mut c = Self {
+            weaves,
+            ..default()
+        };
         for layer in LAYERS {
+            let bend_alpha = weaves[layer as usize].bend_alpha;
             let closed = layer == Layer::Skirt;
             let cols = if closed { COLS } else { 4 };
             let start = c.nodes.len();
@@ -201,7 +274,7 @@ impl Cloth {
                         link(i, at(x, y - 1), 0.000001);
                     }
                     if y > 1 {
-                        link(i, at(x, y - 2), 0.0006);
+                        link(i, at(x, y - 2), bend_alpha);
                     }
                     if closed || x + 1 < cols {
                         link(i, at(x + 1, y), 0.000003);
@@ -211,7 +284,7 @@ impl Cloth {
                         }
                     }
                     if closed || x + 2 < cols {
-                        link(i, at(x + 2, y), 0.0006);
+                        link(i, at(x + 2, y), bend_alpha);
                     }
                 }
             }
@@ -436,10 +509,11 @@ impl Cloth {
             n.target = target;
             n.p = carry(n.p);
             n.prev = carry(n.prev);
-            let v = (n.p - n.prev).clamp_length_max(0.035 * scale) * 0.94;
+            let weave = self.weaves[n.layer as usize];
+            let v = (n.p - n.prev).clamp_length_max(0.035 * scale) * weave.damping;
             n.prev = n.p;
             n.p = if n.free {
-                n.p + v + (Vec3::NEG_Y * 9.81 + (target - n.p) * 196.) * (H * H)
+                n.p + v + (Vec3::NEG_Y * 9.81 + (target - n.p) * weave.guide_k) * (H * H)
             } else {
                 Self::fit(&body, target)
             };
@@ -467,7 +541,8 @@ impl Cloth {
             for n in &mut self.nodes {
                 if n.free {
                     let target = n.target;
-                    n.p = target + (n.p - target).clamp_length_max(0.105 * scale);
+                    let reach = self.weaves[n.layer as usize].max_offset_m * scale;
+                    n.p = target + (n.p - target).clamp_length_max(reach);
                 }
             }
             if pass == 3 {
@@ -857,6 +932,187 @@ mod tests {
         }
     }
 
+    fn turned(a: &mut [Anchor; 21], by: Quat, about: Vec3) {
+        for n in a {
+            n.pose.translation = about + by * (n.pose.translation - about);
+            n.pose.rotation = by * n.pose.rotation;
+        }
+    }
+
+    // Twist and shift the chest and arms against the pelvis. Whole-body motion
+    // is carried rigidly, so only relative motion excites the panels.
+    fn sway(a: &mut [Anchor; 21], yaw: f32, shift_m: f32) {
+        let mut upper = *a;
+        let about = a[2].pose.translation;
+        turned(&mut upper, Quat::from_rotation_y(yaw), about);
+        for i in [0, 8, 9 + ELBOW, 9 + HAND, 15 + ELBOW, 15 + HAND] {
+            a[i] = upper[i];
+            a[i].pose.translation.x += shift_m;
+        }
+    }
+
+    fn stride(a: &mut [Anchor; 21], swing_rad: f32) {
+        for (side, sign) in [(9, 1.), (15, -1.)] {
+            let thigh = a[side].pose.translation;
+            let knee = thigh + Quat::from_rotation_x(-sign * swing_rad) * Vec3::NEG_Y * 0.4;
+            a[side + 1].pose.translation = knee;
+            a[side + 2].pose.translation = knee + Vec3::NEG_Y * 0.4;
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Sweep {
+        Walk,
+        Dance,
+        Jump,
+        Teleport,
+    }
+
+    fn swept(sweep: Sweep, t: f32) -> [Anchor; 21] {
+        use std::f32::consts::{PI, TAU};
+        let mut a = standing();
+        let mut travel = Vec3::ZERO;
+        match sweep {
+            Sweep::Walk | Sweep::Teleport => {
+                let phase = TAU * 0.9 * t;
+                stride(&mut a, 0.45 * phase.sin());
+                sway(&mut a, 0.12 * phase.sin(), 0.01 * phase.sin());
+                travel.z = 1.4 * t;
+                if matches!(sweep, Sweep::Teleport) && t >= 1. {
+                    travel.x = 5.;
+                }
+            }
+            Sweep::Dance => {
+                let phase = TAU * 1.6 * t;
+                stride(&mut a, 0.3 * (2. * phase).sin());
+                sway(&mut a, 0.7 * phase.sin(), 0.06 * (phase + 0.5 * PI).sin());
+                let hips = a[2].pose.translation;
+                turned(&mut a, Quat::from_rotation_y(2.5 * t), hips);
+                travel.x = 0.25 * (0.5 * phase).sin();
+            }
+            Sweep::Jump => {
+                // Crouch, 0.5 s airborne, then absorb the landing.
+                let air = ((t - 0.4) / 0.5).clamp(0., 1.);
+                travel.y = 0.3 * 4. * air * (1. - air);
+                let bend = |at: f32| (PI * ((t - at) / 0.4).clamp(0., 1.)).sin();
+                let crouch = bend(0.) + bend(0.9);
+                stride(&mut a, 0.8 * crouch);
+                a[0].pose.translation.y -= 0.07 * crouch;
+                a[8].pose.translation.y -= 0.035 * crouch;
+            }
+        }
+        for n in &mut a {
+            n.pose.translation += travel;
+        }
+        a
+    }
+
+    #[test]
+    fn walk_dance_jump_and_teleport_stay_finite_and_clear_at_144_hz() {
+        const HZ: u32 = 144;
+        const SECONDS: u32 = 2;
+        // Deepest particle shortfall against the 3 mm requested clearance.
+        // Measured: 0.0000 mm in all four sweeps, with a 2.25 mm face gap.
+        const MAX_RESIDUAL_MM: f32 = 0.01;
+        for sweep in [Sweep::Walk, Sweep::Dance, Sweep::Jump, Sweep::Teleport] {
+            let mut clock = super::super::clock::Clock::default();
+            let mut shown = Cloth::pattern();
+            let mut control = Cloth::pattern();
+            let (mut resets, mut min_gap) = (Vec::new(), f32::INFINITY);
+            for frame in 0..=SECONDS * HZ {
+                let t = f64::from(frame) / f64::from(HZ);
+                let a = swept(sweep, t as f32);
+                let batch = clock
+                    .advance_with(t, None, a.iter().map(|n| n.pose).collect(), |samples| {
+                        assert!(shown.step(samples));
+                        assert!(control.step(samples));
+                    })
+                    .unwrap();
+                if let Some(reason) = batch.reset {
+                    shown.reseed(&a);
+                    control.reseed(&a);
+                    resets.push(reason);
+                    assert!(shown.nodes.iter().all(|n| n.p == n.prev));
+                }
+                shown.prepare_display(&a, true);
+                min_gap = min_gap.min(shown.gap_mm.unwrap());
+                assert_eq!(history_bits(&shown), history_bits(&control));
+                assert!(shown.display.iter().all(|p| p.is_finite()));
+                assert!(
+                    shown
+                        .nodes
+                        .iter()
+                        .all(|n| n.p.is_finite() && ((n.p - n.prev) / H).is_finite())
+                );
+            }
+            let residual = shown.stats.residual_mm;
+            println!("{sweep:?}: residual {residual:.4} mm, min face gap {min_gap:.4} mm");
+            assert!(residual < MAX_RESIDUAL_MM, "{sweep:?} residual {residual}");
+            assert!(min_gap >= 0., "{sweep:?} face gap {min_gap}");
+            let expected: &[_] = if matches!(sweep, Sweep::Teleport) {
+                &["seed", "teleport"]
+            } else {
+                &["seed"]
+            };
+            assert_eq!(resets, expected);
+        }
+    }
+
+    // Twist, shift and lift a knee over 0.15 s, then hold. Returns the mean
+    // travel of each layer's free particles past where they come to rest.
+    fn overshoot_mm(mut c: Cloth) -> [f32; 4] {
+        const DRIVE_STEPS: u32 = 18;
+        const STEPS: u32 = 360;
+        let pose = |step: u32| {
+            let k = (step as f32 / DRIVE_STEPS as f32).min(1.);
+            let mut a = standing();
+            stride(&mut a, 0.7 * k);
+            sway(&mut a, 0.6 * k, 0.06 * k);
+            a
+        };
+        c.reseed(&pose(0));
+        let mut frames = Vec::new();
+        for step in 1..=STEPS {
+            assert!(c.step(&pose(step)));
+            frames.push(c.nodes.iter().map(|n| n.p).collect::<Vec<_>>());
+        }
+        let rest = &frames[frames.len() - 1];
+        let start = &frames[DRIVE_STEPS as usize - 1];
+        let mut sum = [0.; 4];
+        let mut count = [0.; 4];
+        for (i, n) in c.nodes.iter().enumerate().filter(|(_, n)| n.free) {
+            // Overshoot lies beyond rest, away from where the drive left it.
+            let beyond = (rest[i] - start[i]).normalize_or_zero();
+            let peak = frames[DRIVE_STEPS as usize..]
+                .iter()
+                .map(|f| (f[i] - rest[i]).dot(beyond))
+                .fold(0., f32::max);
+            sum[n.layer as usize] += peak * 1000.;
+            count[n.layer as usize] += 1.;
+        }
+        std::array::from_fn(|i| sum[i] / count[i])
+    }
+
+    #[test]
+    fn tailored_weave_settles_with_less_overshoot_than_light() {
+        // The same panels and excitation, so only the weave differs.
+        let heavy = overshoot_mm(Cloth::woven([TAILORED; 4]));
+        let light = overshoot_mm(Cloth::woven([LIGHT; 4]));
+        let shipped = overshoot_mm(Cloth::pattern());
+        println!("skirt, scarf, sleeve, jacket mm");
+        println!("heavy {heavy:?}\nlight {light:?}\nshipped {shipped:?}");
+        // Measured mean mm, skirt / scarf / sleeve / jacket:
+        // tailored 2.93 / 5.56 / 20.56 / 8.78, light 6.48 / 13.85 / 33.61 / 20.58.
+        for (h, l) in heavy.into_iter().zip(light) {
+            assert!(h < 0.7 * l, "{heavy:?} {light:?}");
+        }
+        // As shipped, the jacket settles closer than the scarf.
+        assert!(
+            shipped[Layer::Jacket as usize] < 0.7 * shipped[Layer::Scarf as usize],
+            "{shipped:?}"
+        );
+    }
+
     #[test]
     fn lifting_the_thigh_keeps_panels_clear_with_bounded_velocity_and_stretch() {
         let mut a = standing();
@@ -908,6 +1164,29 @@ mod tests {
                         .all(|s| s.gap(a_node.p, 0.) >= 0.)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn installed_panels_carry_one_uv_per_vertex() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<Silk>>();
+        world.init_resource::<Studio>();
+        world.init_resource::<RimLight>();
+        let owner = world.spawn_empty().id();
+        let cloth = Cloth::install(&mut world, owner);
+        assert_eq!(cloth.panels.len(), LAYERS.len());
+        for (handle, range) in &cloth.panels {
+            let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
+            assert_eq!(mesh.count_vertices(), range.len());
+            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!("missing UVs")
+            };
+            assert_eq!(uvs.len(), range.len());
+            assert!(uvs.iter().flatten().all(|x| (0.0..=1.0).contains(x)));
         }
     }
 

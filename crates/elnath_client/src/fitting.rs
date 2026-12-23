@@ -31,12 +31,25 @@ fn fit_spring(props: &mut SpringJointProps, rest: SpringJointProps, profile: &Ch
 #[derive(Component)]
 pub(crate) struct OriginalPaint(pub Handle<MToonMaterial>);
 
+const ASTER_SKIN: Tint = [255, 214, 183];
+
 fn linear([r, g, b]: Tint) -> LinearRgba {
     Color::srgb_u8(r, g, b).to_linear()
 }
 
 fn multiply(a: LinearRgba, b: LinearRgba) -> LinearRgba {
     LinearRgba::rgb(a.red * b.red, a.green * b.green, a.blue * b.blue)
+}
+
+/// Skin seen through sheer fabric. The bundled rig multiplies its painted
+/// skin sheet, so it takes the same correction as its skin parts.
+pub(crate) fn under(skin: Tint, custom: bool) -> Vec4 {
+    let skin = if custom {
+        linear(skin)
+    } else {
+        multiply(linear(skin), linear(ASTER_SKIN))
+    };
+    Vec4::new(skin.red, skin.green, skin.blue, 1.0)
 }
 
 pub(crate) fn colors(name: &str, p: AnimePalette) -> Option<(LinearRgba, LinearRgba, LinearRgba)> {
@@ -183,6 +196,7 @@ fn fit(
                 .or_else(|| part.regional.map(|r| &r.silk))
                 && let Some(mut mat) = assets.silk.get_mut(handle)
             {
+                mat.under = under(profile.palette.skin, mat.custom != 0);
                 if mat.custom != 0 {
                     // Imported morphs already fit this rig. Never apply Aster joint offsets.
                     let original = part
@@ -201,7 +215,7 @@ fn fit(
                 mat.limbs = Vec2::new(body.limbs, body.softness);
                 if let Some((base, shade, highlight)) = palette {
                     mat.color = if paint == "skin" {
-                        multiply(base, linear([255, 214, 183]))
+                        multiply(base, linear(ASTER_SKIN))
                     } else {
                         base
                     };
@@ -366,6 +380,16 @@ mod tests {
             let m = world.resource::<Assets<Silk>>().get(&handle.0).unwrap();
             (m.kind, m.color, m.shade, m.torso)
         };
+        let seen = |world: &World, e| {
+            let handle = world.get::<MeshMaterial3d<Silk>>(e).unwrap();
+            world
+                .resource::<Assets<Silk>>()
+                .get(&handle.0)
+                .unwrap()
+                .under
+        };
+        let authored_under = under(AnimePalette::default().skin, true);
+        assert_eq!(seen(world, part), authored_under);
         assert_eq!(material(world, hull).0, silk::HULL);
         let original = (silk::FACE, base, shade, Vec4::ZERO);
         assert_eq!(material(world, part), original);
@@ -376,9 +400,11 @@ mod tests {
         app.update();
         assert_eq!(material(app.world(), part).1, linear([171, 103, 84]));
         assert_eq!(material(app.world(), part).3, Vec4::ZERO);
+        assert_eq!(seen(app.world(), part), under([171, 103, 84], true));
         app.world_mut().resource_mut::<Studio>().profile = default();
         app.update();
         assert_eq!(material(app.world(), part), original);
+        assert_eq!(seen(app.world(), part), authored_under);
         assert_eq!(app.world().get::<Children>(part).unwrap().len(), 1);
     }
 

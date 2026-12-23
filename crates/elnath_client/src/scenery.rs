@@ -1,7 +1,17 @@
-use super::{Valley, paint::Paint};
-use bevy::{light::NotShadowCaster, prelude::*};
+use super::{
+    Valley,
+    atmosphere::{STREET_LUMENS, lantern},
+    facade::{Facade, Finish, Part},
+    paint::Paint,
+    street::{self, PropKind},
+};
+use bevy::{
+    camera::visibility::VisibilityRange,
+    light::{CascadeShadowConfig, CascadeShadowConfigBuilder, NotShadowCaster},
+    prelude::*,
+};
 use bevy_symbios_ground::HeightMapMeshBuilder;
-use elnath_core::{BuildingKind, Region};
+use elnath_core::Region;
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
 use std::f32::consts::FRAC_PI_4;
 
@@ -35,6 +45,54 @@ impl Paving {
     }
 }
 
+// UVs are metres from the slab centre. Y runs along the street so courses
+// cross it, whichever way the street lies.
+fn slab(size: Vec2) -> Mesh {
+    let mut mesh = Plane3d::default().mesh().size(size.x, size.y).build();
+    let uvs: Vec<_> = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|values| values.as_float3())
+        .expect("planes carry positions")
+        .iter()
+        .map(|&[x, _, z]| if size.x > size.y { [z, x] } else { [x, z] })
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh
+}
+
+// Camera distance in metres where a house drops its small trim.
+const FACADE_LOD_M: f32 = 30.;
+
+/// One material per finish. Vertex colours carry each tint, so every house
+/// and street prop shares them.
+struct Finishes {
+    stone: Handle<Paint>,
+    plaster: Handle<Paint>,
+    slate: Handle<Paint>,
+    plain: Handle<Paint>,
+    paper: Handle<StandardMaterial>,
+}
+
+impl Finishes {
+    fn wear(&self, entity: &mut EntityCommands, finish: Finish) {
+        let paint = match finish {
+            Finish::Stone => &self.stone,
+            Finish::Plaster => &self.plaster,
+            Finish::Slate => &self.slate,
+            Finish::Timber | Finish::Iron => &self.plain,
+            Finish::Glass => {
+                entity.insert((MeshMaterial3d(self.paper.clone()), NotShadowCaster));
+                return;
+            }
+        };
+        entity.insert(MeshMaterial3d(paint.clone()));
+        if finish == Finish::Iron {
+            // Balusters are thinner than a shadow texel and would shimmer.
+            entity.insert(NotShadowCaster);
+        }
+    }
+}
+
 fn piece(mesh: &Handle<Mesh>, mat: &Handle<Paint>, at: Vec3, size: Vec3) -> impl Bundle {
     (
         crate::RegionVisual,
@@ -51,6 +109,7 @@ pub fn spawn(
     valley: &Valley,
     centre: Vec3,
     region: &Region,
+    paper: &Handle<StandardMaterial>,
 ) {
     let mut terrain = HeightMapMeshBuilder::new().build(&valley.ground);
     let colors: Vec<_> = region
@@ -83,22 +142,12 @@ pub fn spawn(
     sky(commands, meshes, materials, centre);
 
     crate::garden::plant(commands, meshes, materials, valley, region);
-    let sandstone = materials.add(Paint::PAVERS.tinted(0xf9d8a3));
-    let thatch = materials.add(Paint::ROOF.tinted(0xd45743));
+    let [setts, radial] = [Paint::SETTS, Paint::RADIAL]
+        .map(|pattern| materials.add(Paint::PAVERS.patterned(pattern).tinted(0xf9d8a3)));
     let tile = materials.add(Paint::ROOF.tinted(0x247b93));
-    let plaster = materials.add(Paint::PLASTER.tinted(0xffe0b5));
-    let brick = materials.add(Paint::PAVERS.tinted(0xbf6a4d));
     let lane = materials.add(Paint::PAVERS.tinted(0xe7b97e));
-    let mut paint = |rgb| materials.add(Paint::solid(rgb));
-    let leaf = paint(0x4d9660);
-    let shutter = paint(0x248987);
-    let trim = paint(0xffcf7d);
-    let wood = paint(0x653446);
+    let amber = materials.add(Paint::solid(0xffc35d));
 
-    let slate = paint(0x414364);
-    let amber = paint(0xffc35d);
-
-    let plane = meshes.add(Plane3d::default().mesh().size(1., 1.));
     let mut surfaces = Paving::default();
     for (i, paving) in region
         .settlement
@@ -113,18 +162,13 @@ pub fn spawn(
         for (material, centre, size) in [
             (&lane, at, Vec2::new(w, d)),
             (
-                &sandstone,
+                if plaza { &radial } else { &setts },
                 at + Vec3::Y * 0.001,
                 Vec2::new(w - 0.32, d - 0.32),
             ),
         ] {
             surfaces.slab(centre, size);
-            commands.spawn(piece(
-                &plane,
-                material,
-                centre,
-                Vec3::new(size.x, 1., size.y),
-            ));
+            commands.spawn(piece(&meshes.add(slab(size)), material, centre, Vec3::ONE));
         }
         if plaza {
             // A shallow tiled pool sits flush with the walkable plaza.
@@ -154,163 +198,69 @@ pub fn spawn(
         }
     }
     commands.insert_resource(surfaces);
-    let cube = meshes.add(Cuboid::default());
-    let flowers = meshes.add(crate::garden::flower_box());
-    let bloom = materials.add(Paint::MEADOW);
-    let roof = meshes.add(crate::garden::gable());
+    let [stone, plaster, slate, plain] =
+        [Paint::PAVERS, Paint::PLASTER, Paint::ROOF, Paint::TIMBER]
+            .map(|paint| materials.add(paint));
+    let finishes = Finishes {
+        stone,
+        plaster,
+        slate,
+        plain,
+        paper: paper.clone(),
+    };
     for house in &valley.houses {
-        let base = Vec3::from_array(house.base.metres());
-        let Vec3 { x: w, y: _, z: d } = Vec3::from_array(house.size_mm.map(|mm| mm as f32 / 1000.));
-        let forge = house.kind == BuildingKind::Forge;
-        let tiles = if forge { &slate } else { &tile };
-        let mut h = 0.;
-        for layer in &house.layers {
-            let height = layer.height_mm as f32 / 1000.;
-            match layer.mesh.as_str() {
-                "thatched_gable" | "tile_roof" => {
-                    let mat = if layer.mesh == "tile_roof" {
-                        &tile
-                    } else {
-                        &thatch
-                    };
-                    commands.spawn((
-                        crate::RegionVisual,
-                        Mesh3d(roof.clone()),
-                        MeshMaterial3d(mat.clone()),
-                        Transform::from_translation(base + Vec3::Y * h).with_scale(Vec3::new(
-                            w + 1.25,
-                            height,
-                            d + 1.25,
-                        )),
-                    ));
-                }
-                _ => {
-                    let mat = if layer.mesh == "smithy" {
-                        &brick
-                    } else {
-                        &plaster
-                    };
-                    commands.spawn(piece(
-                        &cube,
-                        mat,
-                        base + Vec3::Y * (h + height / 2.),
-                        Vec3::new(w, height, d),
-                    ));
-                    commands.spawn(piece(
-                        &cube,
-                        &wood,
-                        base + Vec3::Y * h,
-                        Vec3::new(w + 0.08, 0.15, d + 0.08),
-                    ));
-                    h += height;
-                }
+        let base = Transform::from_translation(Vec3::from_array(house.base.metres()));
+        let Facade { near, far } = Facade::build(house);
+        for (parts, range) in [
+            (near, VisibilityRange::abrupt(0., FACADE_LOD_M)),
+            (far, VisibilityRange::abrupt(FACADE_LOD_M, f32::MAX)),
+        ] {
+            for part in parts {
+                let mut entity = commands.spawn((
+                    crate::RegionVisual,
+                    Name::new(part.name),
+                    Mesh3d(meshes.add(part.mesh)),
+                    base,
+                    range.clone(),
+                ));
+                finishes.wear(&mut entity, part.finish);
             }
         }
-        let peak = house.size_mm[1] as f32 / 1000.;
-        for sign in [-1., 1.] {
-            commands.spawn(piece(
-                &flowers,
-                &bloom,
-                base + Vec3::new(sign * w * 0.31, 0.78, d / 2. + 0.24),
-                Vec3::ONE,
-            ));
-            // Cross braces beneath the long eave.
-            let post = base + Vec3::new(sign * (w * 0.5 - 0.45), h - 0.38, d * 0.5 + 0.038);
-            commands.spawn((
-                crate::RegionVisual,
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(wood.clone()),
-                Transform::from_translation(post)
-                    .with_rotation(Quat::from_rotation_z(sign * 0.82))
-                    .with_scale(Vec3::new(0.13, 1.04, 0.083)),
-            ));
-        }
-        let mut block = |mat, x, y, z, width, height, depth| {
-            commands.spawn(piece(
-                &cube,
-                mat,
-                base + Vec3::new(x, y, z),
-                Vec3::new(width, height, depth),
-            ));
-        };
-        block(&wood, 0., peak, 0., 0.28, 0.2, d + 1.54);
-        block(&trim, 0., peak + 0.09, 0., 0.14, 0.046, d + 1.56);
-        block(
-            &wood,
-            0.,
-            (peak + h) * 0.5,
-            d / 2. + 0.63,
-            0.14,
-            peak - h,
-            0.1,
-        );
-        block(&slate, 0., -0.74, 0., w + 0.14, 2., d + 0.14);
-        block(&wood, 0., h - 0.08, 0., w + 0.78, 0.23, d + 0.78);
-        block(&wood, 0., 2.47, 0., w + 0.06, 0.16, d + 0.06);
-        block(&wood, 0., 1.1, d / 2., 1.32, 2.2, 0.19);
-        block(&brick, 0., 1.04, d / 2. + 0.1, 1., 2., 0.05);
-        block(&amber, 0.35, 1., d / 2. + 0.17, 0.09, 0.09, 0.09);
-        block(tiles, 0., 2.28, d / 2. + 0.29, 1.8, 0.16, 0.93);
-        block(&trim, 0., 2.21, d / 2. + 0.77, 1.82, 0.055, 0.05);
-        for side in [-1., 1.] {
-            block(&wood, side * 0.37, 0.57, d / 2. + 0.13, 0.23, 0.073, 0.044);
-            block(&wood, side * 0.37, 1.72, d / 2. + 0.13, 0.23, 0.073, 0.044);
-        }
-        let lamp_x = 0.84;
-        block(&wood, lamp_x, 2.02, d / 2. + 0.54, 0.045, 0.4, 0.045);
-        block(&wood, lamp_x, 1.91, d / 2. + 0.54, 0.28, 0.07, 0.28);
-        block(&amber, lamp_x, 1.73, d / 2. + 0.54, 0.22, 0.31, 0.22);
-        block(&wood, lamp_x, 1.55, d / 2. + 0.54, 0.26, 0.07, 0.26);
-        let porch = base + Vec3::Z * (d / 2. + 0.9);
-        let rise = (base.y + 0.26 - valley.point(porch.xz()).y).max(0.);
-        for step in 0..3 {
-            let top = 0.26 - step as f32 * rise / 3.;
-            block(
-                &wood,
-                0.,
-                top - 0.54,
-                d / 2. + 0.16 + 0.29 * step as f32,
-                1.55,
-                1.08,
-                0.3,
-            );
-        }
-        for sign in [-1., 1.] {
-            let x = sign * (w / 2. - 0.09);
-            for z in [-d / 2., d / 2.] {
-                block(&wood, x, h / 2., z, 0.23, h, 0.21);
-            }
-            for y in [1.46, 3.96] {
-                if y + 0.62 > h {
-                    continue;
-                }
-                let x = sign * w * 0.31;
-                for side in [-1., 1.] {
-                    block(
-                        &shutter,
-                        x + side * 0.666,
-                        y,
-                        d / 2. + 0.06,
-                        0.25,
-                        1.14,
-                        0.08,
-                    );
-                }
-                block(&leaf, x, y - 0.52, d / 2. + 0.18, 1.11, 0.14, 0.33);
-                block(&wood, x, y - 0.64, d / 2. + 0.17, 1.24, 0.16, 0.4);
-                block(&wood, x, y, d / 2., 1.07, 1.21, 0.15);
-                block(&amber, x, y, d / 2. + 0.08, 0.86, 0.99, 0.04);
-                block(&wood, x, y, d / 2. + 0.11, 0.07, 1., 0.04);
-                block(&wood, x, y, d / 2. + 0.11, 0.87, 0.07, 0.04);
-                block(&wood, sign * w / 2., y, 0., 0.14, 1.26, 2.2);
-                block(&amber, sign * (w / 2. + 0.08), y, 0., 0.06, 1., 1.94);
-                block(&wood, sign * (w / 2. + 0.12), y, 0., 0.05, 1., 0.1);
+    }
+    furnish(commands, meshes, &finishes, valley, region);
+}
+
+fn furnish(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    finishes: &Finishes,
+    valley: &Valley,
+    region: &Region,
+) {
+    let props = street::dress(valley, region);
+    for kind in PropKind::ALL {
+        let parts = kind.model().into_iter().map(|part| {
+            let Part { finish, mesh, .. } = part;
+            (finish, meshes.add(mesh))
+        });
+        for (finish, mesh) in parts {
+            for prop in props.iter().filter(|prop| prop.kind == kind) {
+                let mut entity = commands.spawn((
+                    crate::RegionVisual,
+                    Name::new(kind.name()),
+                    Mesh3d(mesh.clone()),
+                    prop.pose(),
+                ));
+                finishes.wear(&mut entity, finish);
             }
         }
-        if forge {
-            block(&brick, w * 0.28, h + 0.74, -1., 0.85, 3.3, 0.85);
-            block(&wood, w * 0.28, h + 2.4, -1., 1.1, 0.29, 1.1);
-        }
+    }
+    for at in street::lights(&props) {
+        commands.spawn((
+            crate::RegionVisual,
+            lantern(STREET_LUMENS),
+            Transform::from_translation(at),
+        ));
     }
 }
 
@@ -334,6 +284,7 @@ fn sky(
             ..default()
         },
         Transform::from_xyz(-5., 8., 4.).looking_at(Vec3::ZERO, Vec3::Y),
+        cascades(),
     ));
 
     let dome = meshes.add(Sphere::new(320.).mesh().uv(32, 16));
@@ -341,6 +292,20 @@ fn sky(
         piece(&dome, &materials.add(Paint::SKY), centre, Vec3::ONE),
         NotShadowCaster,
     ));
+}
+
+// View-space metres. The first cascade covers the traveler at the default
+// boom and the nearby plaza. The last one ends just past the far fog.
+const NEAR_SHADOW_M: f32 = 6.;
+const FAR_SHADOW_M: f32 = 80.;
+
+fn cascades() -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder {
+        first_cascade_far_bound: NEAR_SHADOW_M,
+        maximum_distance: FAR_SHADOW_M,
+        ..default()
+    }
+    .build()
 }
 
 // Linear RGB. The custom world shader also reads the camera fog colour,
@@ -389,19 +354,22 @@ pub struct RimLight {
 impl RimLight {
     fn at(clock: WorldClock) -> Self {
         let (fill, key) = match clock.time {
-            TimeOfDay::Dawn => ([1.12, 0.34, 0.23], [1.85, 0.92, 0.31]),
-            TimeOfDay::Morning => ([0.31, 0.58, 1.03], [1.51, 1.12, 0.65]),
-            TimeOfDay::Midday => ([0.11, 0.51, 1.14], [0.32, 1.35, 1.78]),
-            TimeOfDay::Dusk => ([0.32, 0.12, 1.18], [1.68, 0.18, 0.86]),
-            TimeOfDay::Night => ([0.16, 0.14, 0.61], [0.42, 0.63, 1.28]),
+            TimeOfDay::Dawn => ([0.62, 0.2, 0.36], [2.05, 1.02, 0.34]),
+            TimeOfDay::Morning => ([0.2, 0.38, 0.92], [1.72, 1.26, 0.7]),
+            TimeOfDay::Midday => ([0.07, 0.32, 0.86], [0.36, 1.52, 2.02]),
+            TimeOfDay::Dusk => ([0.2, 0.07, 0.92], [2.02, 0.2, 1.02]),
+            TimeOfDay::Night => ([0.08, 0.08, 0.42], [0.46, 0.72, 1.56]),
         };
-        let gain = match clock.weather {
-            Weather::Rain | Weather::Storm => 1.18,
-            Weather::Clear | Weather::Breeze => 1.,
+        // Wet air lifts the sun side more than the shadow side.
+        let (fill_gain, key_gain) = match clock.weather {
+            Weather::Clear => (1., 1.),
+            Weather::Breeze => (1., 1.04),
+            Weather::Rain => (1.05, 1.22),
+            Weather::Storm => (0.92, 1.3),
         };
         Self {
-            fill: Vec3::from(fill) * gain,
-            key: Vec3::from(key) * gain,
+            fill: Vec3::from(fill) * fill_gain,
+            key: Vec3::from(key) * key_gain,
         }
     }
 }
@@ -449,6 +417,24 @@ mod tests {
     }
 
     #[test]
+    fn paving_courses_cross_the_street_in_metres() {
+        for (size, end) in [
+            (Vec2::new(2.68, 36.), Vec2::new(1.34, 18.)),
+            (Vec2::new(36., 2.68), Vec2::new(1.34, 18.)),
+            (Vec2::splat(4.48), Vec2::splat(2.24)),
+        ] {
+            let mesh = slab(size);
+            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!("slabs carry UVs")
+            };
+            assert_eq!(uvs.len(), 4);
+            assert!(uvs.iter().all(|&uv| Vec2::from(uv).abs() == end));
+        }
+    }
+
+    #[test]
     fn rim_separates_sun_and_shadow_in_each_qa_preset() {
         let at = |time, weather| {
             RimLight::at(WorldClock {
@@ -465,6 +451,32 @@ mod tests {
         assert!(dusk.key.x > dusk.key.z && dusk.key.z > dusk.key.y);
         assert!(dusk.fill.z > dusk.fill.x && dusk.fill.x > dusk.fill.y);
         assert!(dusk.key.x > at(TimeOfDay::Dusk, Weather::Clear).key.x);
+    }
+
+    #[test]
+    fn every_phase_has_finite_distinct_rim_colors() {
+        for time in [
+            TimeOfDay::Dawn,
+            TimeOfDay::Morning,
+            TimeOfDay::Midday,
+            TimeOfDay::Dusk,
+            TimeOfDay::Night,
+        ] {
+            for weather in [
+                Weather::Clear,
+                Weather::Breeze,
+                Weather::Rain,
+                Weather::Storm,
+            ] {
+                let rim = RimLight::at(WorldClock {
+                    time,
+                    weather,
+                    ..WorldClock::at(42, 0)
+                });
+                assert!(rim.fill.is_finite() && rim.key.is_finite());
+                assert_ne!(rim.fill, rim.key);
+            }
+        }
     }
 
     #[test]

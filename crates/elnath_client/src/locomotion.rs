@@ -232,6 +232,15 @@ type Unbound = (With<Response>, With<Initialized>, Without<Skeleton>);
 // additional shadow-map casters. Local units follow the fitted VRM scale.
 struct ContactShadow(Handle<Mesh>, Handle<StandardMaterial>);
 
+// Unit-oval vertex tint. The feathered alpha sets the footprint, and a darker
+// core under the sole keeps the same peak opacity.
+fn contact_tone(p: Vec3) -> [f32; 4] {
+    let falloff = (1. - p.length_squared()).max(0.);
+    let core = (1. - p.length_squared() / 0.3).max(0.);
+    let tone = 1. - 0.55 * core;
+    [tone, tone, tone, falloff * falloff]
+}
+
 impl FromWorld for ContactShadow {
     fn from_world(world: &mut World) -> Self {
         let mut mesh = Plane3d::default()
@@ -245,10 +254,7 @@ impl FromWorld for ContactShadow {
             .as_float3()
             .unwrap()
             .iter()
-            .map(|&p| {
-                let falloff = (1. - Vec3::from(p).length_squared()).max(0.);
-                [1., 1., 1., falloff * falloff]
-            })
+            .map(|&p| contact_tone(Vec3::from(p)))
             .collect();
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
         Self(
@@ -705,6 +711,15 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_blob_has_a_darker_core_inside_the_same_feather() {
+        let [core, _, _, peak] = contact_tone(Vec3::ZERO);
+        let [mid, _, _, soft] = contact_tone(Vec3::X * 0.7);
+        assert_eq!((peak, mid), (1., 1.));
+        assert!(core < mid && soft < peak);
+        assert_eq!(contact_tone(Vec3::X)[3], 0.);
+    }
 
     #[test]
     fn fitted_soles_and_shadows_meet_the_paving() {

@@ -1,5 +1,5 @@
 //! Solo presentation overrides. No camera or preset enters the region journal.
-use crate::{Chase, Player, RegionJournal};
+use crate::{Chase, Player, RegionJournal, Valley};
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use elnath_sim::{Simulation, TimeOfDay, Weather, WorldClock};
 use serde::Serialize;
@@ -13,12 +13,16 @@ const LIGHTS: [(TimeOfDay, Weather, Vec3); 3] = [
     (TimeOfDay::Dusk, Weather::Rain, Vec3::new(6., 2., 1.)),
 ];
 
-// Name, focus height in metres, eye offset in the traveler's local space (+Z forward).
-const VIEWS: [(&str, f32, Vec3); 4] = [
+// Framed on a house by the plaza instead of the traveler.
+const FACADE: &str = "facade";
+
+// Name, focus height in metres, eye offset in the subject's local space (+Z forward).
+const VIEWS: [(&str, f32, Vec3); 5] = [
     ("plaza", 0.8, Vec3::new(-2.67, 8.5, 7.54)),
     ("front", 1.48, Vec3::new(0., 0.03, 0.68)),
     ("three-quarter", 0.89, Vec3::new(1.48, 0.18, 1.65)),
     ("back-side", 0.89, Vec3::new(-1.22, 0.18, -1.85)),
+    (FACADE, 2.1, Vec3::new(-5., -0.1, 8.)),
 ];
 const SHOTS: usize = VIEWS.len() * LIGHTS.len();
 
@@ -165,11 +169,29 @@ pub fn hold_eyes_open<T: Component>(
     }
 }
 
+// Houses never rotate and their doors face +Z. The lot north-east of the plaza
+// has no lamp or tree between its door and the street.
+fn facade_subject(valley: &Valley, traveler: Vec3) -> Transform {
+    let north_east = traveler + Vec3::new(1., 0., -1.);
+    valley
+        .houses
+        .iter()
+        .map(|house| Vec3::from_array(house.base.metres()))
+        .min_by(|a, b| {
+            let distance = |p: &Vec3| p.distance_squared(north_east);
+            distance(a).total_cmp(&distance(b))
+        })
+        .map_or(
+            Transform::from_translation(traveler),
+            Transform::from_translation,
+        )
+}
+
 type Sun = (With<DirectionalLight>, Without<Chase>, Without<Player>);
 
 pub fn stage_shot(
     suite: Res<Suite>,
-    journal: Res<RegionJournal>,
+    (journal, valley): (Res<RegionJournal>, Res<Valley>),
     (mut time, fixed): (ResMut<TimeUpdateStrategy>, Res<Time<Fixed>>),
     waiting: Query<(), With<crate::avatar::Waiting>>,
     player: Single<&Transform, With<Player>>,
@@ -184,10 +206,15 @@ pub fn stage_shot(
             fixed.timestep()
         },
     );
-    let (_, height, offset) = suite.view();
-    let target = player.translation + Vec3::Y * height;
+    let (view, height, offset) = suite.view();
+    let subject = if view == FACADE {
+        facade_subject(&valley, player.translation)
+    } else {
+        **player
+    };
+    let target = subject.translation + Vec3::Y * height;
     **camera =
-        Transform::from_translation(target + player.rotation * offset).looking_at(target, Vec3::Y);
+        Transform::from_translation(target + subject.rotation * offset).looking_at(target, Vec3::Y);
     **sun = Transform::from_translation(suite.light().2).looking_at(Vec3::ZERO, Vec3::Y);
 }
 
@@ -236,14 +263,14 @@ mod tests {
             gpu_grass_blades: 8,
         });
         let mut paths = std::collections::HashSet::new();
-        for index in 0..12 {
+        for index in 0..15 {
             assert!(paths.insert(suite.filename()));
             assert_eq!(
                 suite.record(Metrics {
                     mean_luminance: 100.,
                     luminance_variance: 20.
                 }),
-                index == 11
+                index == 14
             );
         }
         assert!(suite.json(&sim).is_err());
@@ -266,11 +293,11 @@ mod tests {
             })
         );
         let shots = report["shots"].as_array().unwrap();
-        assert_eq!(shots.len(), 12);
+        assert_eq!(shots.len(), 15);
         assert_eq!(
-            shots[11],
+            shots[14],
             json!({
-                "path": "elnath-qa-Dusk-Rain-back-side.png", "view": "back-side",
+                "path": "elnath-qa-Dusk-Rain-facade.png", "view": "facade",
                 "time": "Dusk", "weather": "Rain", "mean_luminance": 100., "luminance_variance": 20.,
             })
         );
