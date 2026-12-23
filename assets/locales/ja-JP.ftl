@@ -178,3 +178,15 @@ bridge-open = Hashi kaitsuu { $fittings }/2   /   P{ $carrier } ga todoketa{ $se
 bridge-seal = P{ $player } no shirushi
 bridge-carrying = Hashi heisa 0/2   /   P{ $carrier } ga nimotsu o hakonde iru
 bridge-seeking = Hashi heisa 0/2
+
+# Practice dummy, solo only
+dummy = RENSHUU NINGYOU   HP { $health }/{ $max }
+dummy-open = Kamae nashi
+dummy-guard = Shoumen o guard chuu
+dummy-down = Taoreta. Sugu okiagaru
+dummy-keys-open = J Jaku   N Kyou   H Guard on
+dummy-keys-guard = J Jaku   N Kyou   H Guard off
+strike-hit = Meichuu   -{ $damage }
+strike-guarded = Guard sareta   -{ $damage }
+strike-missed = Karaburi
+strike-evaded = Kawasareta

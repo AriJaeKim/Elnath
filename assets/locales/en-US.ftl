@@ -178,3 +178,15 @@ bridge-open = Bridge open { $fittings }/2   /   P{ $carrier } delivered{ $seal }
 bridge-seal = P{ $player } seal
 bridge-carrying = Bridge closed 0/2   /   P{ $carrier } has the crate
 bridge-seeking = Bridge closed 0/2
+
+# Practice dummy, solo only
+dummy = PRACTICE DUMMY   HP { $health }/{ $max }
+dummy-open = Open to strikes
+dummy-guard = Guarding its front
+dummy-down = Down. Stands up in a moment
+dummy-keys-open = J Light   N Heavy   H Dummy guard on
+dummy-keys-guard = J Light   N Heavy   H Dummy guard off
+strike-hit = Hit   -{ $damage }
+strike-guarded = Guarded   -{ $damage }
+strike-missed = Missed
+strike-evaded = Evaded
