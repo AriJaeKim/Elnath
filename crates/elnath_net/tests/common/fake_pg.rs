@@ -7,8 +7,10 @@ use std::{
     collections::BTreeMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    process,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const BOOL: u32 = 16;
@@ -17,6 +19,11 @@ const INT8: u32 = 20;
 const INT4: u32 = 23;
 const TEXT: u32 = 25;
 const VOID: u32 = 2278;
+
+/// Sent in place of a protocol version to ask a fake for its token. PostgreSQL
+/// refuses an unknown version before authentication, so asking changes nothing.
+const IDENTIFY: [u8; 4] = *b"FAKE";
+const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Values stay in the binary format the driver sent, so they can be echoed.
 type Row = Vec<Option<Vec<u8>>>;
@@ -42,6 +49,7 @@ struct State {
 
 pub struct FakePg {
     port: u16,
+    token: String,
     state: Arc<Mutex<State>>,
 }
 
@@ -55,22 +63,55 @@ impl FakePg {
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
+        let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let token = format!("fake-{}-{port}-{}", process::id(), started.as_nanos());
+        let identity = token.clone();
         // Runs until the test process exits.
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let state = shared.clone();
-                thread::spawn(move || Session::new(stream.unwrap(), state).serve());
+                let token = identity.clone();
+                thread::spawn(move || Session::new(stream.unwrap(), state).serve(&token));
             }
         });
-        Self { port, state }
+        Self { port, token, state }
     }
 
     /// The marker words let a test search output for leaked credentials.
     pub fn url(&self) -> String {
-        format!(
-            "postgres://leakuser:leakpass@127.0.0.1:{}/leakdb",
-            self.port
-        )
+        Self::url_at(self.port)
+    }
+
+    fn url_at(port: u16) -> String {
+        format!("postgres://leakuser:leakpass@127.0.0.1:{port}/leakdb")
+    }
+
+    /// Unique to this server and never written anywhere but to its children.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// Whether `url` leads to the running fake that owns `token`. Only the
+    /// server's own answer counts, because a variable can be inherited.
+    pub fn answers(url: &str, token: &str) -> bool {
+        let port = url
+            .rsplit_once('/')
+            .and_then(|(address, _)| address.rsplit_once(':'))
+            .and_then(|(_, port)| port.parse().ok());
+        let Some(port) = port.filter(|&port| url == Self::url_at(port)) else {
+            return false;
+        };
+        let ask = || {
+            let mut stream =
+                TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), IDENTIFY_TIMEOUT)?;
+            stream.set_read_timeout(Some(IDENTIFY_TIMEOUT))?;
+            stream.write_all(&8u32.to_be_bytes())?;
+            stream.write_all(&IDENTIFY)?;
+            let mut answer = vec![0; token.len()];
+            stream.read_exact(&mut answer)?;
+            std::io::Result::Ok(answer)
+        };
+        !token.is_empty() && ask().is_ok_and(|answer| answer == token.as_bytes())
     }
 
     /// Cut the `nth` store write from now, counting from 1. Migrations do not
@@ -211,8 +252,10 @@ impl Session {
     }
 
     /// Returning drops the connection and any uncommitted rows.
-    fn serve(mut self) {
-        if self.body().is_none() {
+    fn serve(mut self, token: &str) {
+        let Some(startup) = self.body() else { return };
+        if startup == IDENTIFY {
+            let _ = self.stream.write_all(token.as_bytes());
             return;
         }
         self.send(b'R', &[0; 4]);
