@@ -167,6 +167,9 @@ pub enum Kind {
     Craft,
     Gift,
     UseItem,
+    Expedition,
+    Barter,
+    Buy,
 }
 
 impl From<RegionIntent> for Kind {
@@ -179,6 +182,9 @@ impl From<RegionIntent> for Kind {
             RegionIntent::Craft(_) => Self::Craft,
             RegionIntent::Gift(..) => Self::Gift,
             RegionIntent::UseItem(_) => Self::UseItem,
+            RegionIntent::Expedition { .. } => Self::Expedition,
+            RegionIntent::Barter { .. } => Self::Barter,
+            RegionIntent::Buy { .. } => Self::Buy,
         }
     }
 }

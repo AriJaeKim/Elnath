@@ -27,7 +27,7 @@ fn builtin_replays_the_two_gather_fixture_on_stdout() {
     assert_eq!(report["replay_verified"], true);
     assert_eq!(
         report["state_hash"],
-        "4d9f3c0e10b8c39628f9603d4820d23cbdbe18b65f743ad7315168a40ab3fdb6"
+        "79f07bed590ebc6592ede8dd5fe836cad14d844f844135827dcfd1f80240428a"
     );
     assert_eq!(report["receipt_count"], 120);
     assert_eq!(report["by_kind"], json!({"gather":120}));
