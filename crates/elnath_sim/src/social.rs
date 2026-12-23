@@ -24,6 +24,50 @@ pub(crate) const PATIENCE_GREETINGS: u32 = 3;
 /// Good repute holds a resident's attention like a favour, per this many points.
 pub(crate) const REPUTATION_PER_FAVOUR: i32 = 2;
 
+/// How trust fades when nobody renews it. Every edge loses `per_day` as each day
+/// begins, never below `floor`. Standing, shared time and boundaries stay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustDecay {
+    pub per_day: u32,
+    /// At least [`CONFIDE_TRUST`], so fading alone never ends a confidence.
+    pub floor: u32,
+    /// The day this was turned on. The first loss is at the start of the next.
+    pub from_day: u64,
+}
+
+impl Default for TrustDecay {
+    fn default() -> Self {
+        Self {
+            per_day: 1,
+            floor: CONFIDE_TRUST,
+            from_day: 0,
+        }
+    }
+}
+
+impl TrustDecay {
+    /// Whether the rates are in range and it was turned on by `day`.
+    pub(crate) fn valid(&self, day: u64) -> bool {
+        (1..=MAX_TRUST).contains(&self.per_day)
+            && (CONFIDE_TRUST..=MAX_TRUST).contains(&self.floor)
+            && self.from_day <= day
+    }
+
+    /// The clock moves in whole seconds, so this holds once per day.
+    pub(crate) fn due(&self, clock: &WorldClock) -> bool {
+        clock.second_of_day == 0 && clock.day > self.from_day
+    }
+
+    pub(crate) fn faded(&self, trust: u32) -> u32 {
+        if trust <= self.floor {
+            trust
+        } else {
+            trust.saturating_sub(self.per_day).max(self.floor)
+        }
+    }
+}
+
 /// What a resident has decided to allow one person. Set by events, never inferred.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -254,6 +298,29 @@ mod tests {
             routines[a].chat(b, tick, &on(0));
             routines[b].chat(a, tick, &on(0));
         }
+    }
+
+    #[test]
+    fn decay_edges() {
+        for (trust, left) in [(0, 0), (1, 1), (2, 2), (3, 2), (100, 99)] {
+            let mut routine = Routine::default();
+            let person = routine.people.entry(0).or_default();
+            (person.trust, person.reputation) = (trust, -3);
+            let bond = routine.neighbours.entry(1).or_default();
+            (bond.trust, bond.reputation, bond.seconds) = (trust, 4, 70);
+            let mut expected = routine.clone();
+            expected.people.get_mut(&0).unwrap().trust = left;
+            expected.neighbours.get_mut(&1).unwrap().trust = left;
+            routine.decay_trust(TrustDecay::default());
+            // Nothing but the two trusts may change.
+            assert_eq!(routine, expected, "trust {trust}");
+        }
+        let steep = TrustDecay {
+            per_day: MAX_TRUST,
+            floor: 7,
+            from_day: 0,
+        };
+        assert_eq!([6, 7, 8, 100].map(|t| steep.faded(t)), [6, 7, 7, 7]);
     }
 
     #[test]

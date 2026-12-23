@@ -1,5 +1,8 @@
 //! Several generated regions of one seed as a single world: walking over a
 //! border, an empty region catching up on return, and a save without terrain.
+#[path = "support/village.rs"]
+#[allow(dead_code)]
+mod village;
 use RegionIntent::*;
 use elnath_sim::*;
 use elnath_worldgen::generate;
@@ -629,4 +632,39 @@ fn expedition_turns_wait_for_a_dodge_to_recover() {
         .unwrap();
     assert!(accepted);
     assert_eq!(atlas.expedition_revision(), revision + 1);
+}
+
+/// Both fixtures were written at 248fc13. The digests after a day boundary
+/// were recorded at b226356, the commit before trust decay was added.
+#[test]
+fn unconfigured_save_is_byte_identical() {
+    let region = include_bytes!("fixtures/248fc13-region.json");
+    let world = include_bytes!("fixtures/248fc13-atlas.json");
+    let hamlet = village::village(RegionId {
+        seed: 3,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let mut sim = Simulation::restore(&hamlet, region).unwrap();
+    let mut atlas = Atlas::restore(village::village, world).unwrap();
+    assert_eq!(sim.save().unwrap(), region);
+    assert_eq!(atlas.save().unwrap(), world);
+    while atlas.tick() <= DAY_SECONDS * SECOND {
+        sim.step(&[]).unwrap();
+        atlas.step(&[]).unwrap();
+    }
+    let trusted = |r: &Resident| r.routine.neighbours.values().any(|bond| bond.trust > 2);
+    assert!(sim.residents().iter().any(trusted));
+    assert_eq!(
+        sim.digest().unwrap(),
+        "051da9e621b80091901bef7da1904bd36208794a159115a5239b863e7a3d1f3a"
+    );
+    assert_eq!(
+        atlas.digest().unwrap(),
+        "3aab0e2bdf1c8d3244d89a65a6284d23d0bff6cb1d07578ef9b80e141dcdcb3a"
+    );
+    for bytes in [sim.save().unwrap(), atlas.save().unwrap()] {
+        assert!(!String::from_utf8(bytes).unwrap().contains("trust_decay"));
+    }
 }

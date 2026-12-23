@@ -9,6 +9,7 @@ use crate::{
     hitbox::{self, Hit, Swing, Target},
     market::Market,
     obstacle::{CLEARANCE_MM, Obstacles},
+    social::TrustDecay,
     terrain::{Body, Terrain, validate_move},
 };
 use crate::{NpcDecisionSource, routine::DecisionTime};
@@ -242,6 +243,17 @@ fn materials(region: &Region) -> Vec<ItemKind> {
     region.biome_weights.iter().map(dominant).collect()
 }
 
+/// Both ways of advancing the clock call this once for each second they reach,
+/// before the settlement's goodwill is summed. A gap of several days is never
+/// collapsed, since residents renew trust between its boundaries.
+fn fade_trust(decay: Option<TrustDecay>, clock: &WorldClock, residents: &mut [Resident]) {
+    if let Some(decay) = decay.filter(|decay| decay.due(clock)) {
+        for resident in residents {
+            resident.routine.decay_trust(decay);
+        }
+    }
+}
+
 /// Walking distance for the tick that ends at `next`. The walking speed is
 /// not a whole number of millimetres per 60 Hz tick, so strides alternate and
 /// add up to exactly [`WALK_MM_PER_SECOND`] over every second.
@@ -266,6 +278,9 @@ struct State {
     events: LocalEvents,
     #[serde(default, skip_serializing_if = "Market::is_empty")]
     market: Market,
+    // Omit when off so earlier saves keep their exact digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trust_decay: Option<TrustDecay>,
 }
 
 pub struct Simulation {
@@ -467,6 +482,7 @@ impl Simulation {
                 residents,
                 events: LocalEvents::default(),
                 market: Market::default(),
+                trust_decay: None,
             },
         })
     }
@@ -690,6 +706,10 @@ impl Simulation {
         if state.region_hash != bundle.blake3 || digest(&state).ok() != Some(hash) {
             return Err("Checkpoint digest mismatch");
         }
+        // Not in `adopt`: a dormant region may have stopped before `from_day`.
+        if state.trust_decay.is_some_and(|d| !d.valid(state.clock.day)) {
+            return Err("Invalid trust decay");
+        }
         Self::new(bundle, state.actors.len())?.adopt(state)
     }
 
@@ -851,6 +871,8 @@ impl Simulation {
             residents: residents.collect(),
             events: delta.events,
             market: delta.market,
+            // World-wide, so the atlas sets it after rebuilding a region.
+            trust_decay: None,
         };
         sim.adopt(state)
     }
@@ -896,6 +918,23 @@ impl Simulation {
         (body, crafter)
     }
 
+    /// Use the world's trust decay from the next day boundary on.
+    pub(crate) fn set_trust_decay(&mut self, decay: Option<TrustDecay>) {
+        self.state.trust_decay = decay;
+    }
+
+    /// Resident 0 trusts player 0 and neighbour 1 this much and confides in both.
+    #[cfg(test)]
+    pub(crate) fn befriend(&mut self, trust: u32) {
+        let routine = &mut self.state.residents[0].routine;
+        let person = routine.people.entry(0).or_default();
+        (person.greetings, person.trust) = (1, trust);
+        person.boundaries.confides = true;
+        let bond = routine.neighbours.entry(1).or_default();
+        bond.trust = trust;
+        bond.boundaries.confides = true;
+    }
+
     /// The saved body and crafter of an actor standing here.
     pub(crate) fn occupant(&self, slot: usize) -> (Body, &Crafter) {
         (self.state.actors[slot], &self.state.crafters[slot])
@@ -916,6 +955,7 @@ impl Simulation {
             residents,
             events,
             market,
+            trust_decay,
             ..
         } = &mut self.state;
         let elapsed = to.saturating_sub(*tick);
@@ -926,6 +966,7 @@ impl Simulation {
         for second in *tick / rate + 1..=to / rate {
             let next = second * rate;
             *clock = WorldClock::at(self.region.seed, next);
+            fade_trust(*trust_decay, clock, residents);
             let goodwill = residents.iter().map(|r| r.routine.goodwill()).sum();
             events.advance(clock, second, goodwill, residents.len());
             let local = events.active();
@@ -1069,6 +1110,7 @@ impl Simulation {
             residents,
             events,
             market,
+            trust_decay,
             ..
         } = &mut self.state;
         for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
@@ -1154,6 +1196,7 @@ impl Simulation {
         };
         if deciding {
             *clock = WorldClock::at(self.region.seed, next);
+            fade_trust(*trust_decay, clock, residents);
             let goodwill = residents.iter().map(|r| r.routine.goodwill()).sum();
             let second = next / u64::from(TICKS_PER_SECOND);
             events.advance(clock, second, goodwill, residents.len());
@@ -1201,8 +1244,8 @@ impl Simulation {
 mod tests {
     use super::*;
     use crate::{
-        Background, Bond, Building, BuildingKind, Memory, Motivation, Npc, Paving, Personality,
-        Region, RegionId, Settlement,
+        Background, Bond, Building, BuildingKind, CONFIDE_TRUST, Memory, Motivation, Npc, Paving,
+        Personality, Region, RegionId, Settlement,
     };
     use serde_json::{Value, json};
 
@@ -1256,6 +1299,172 @@ mod tests {
             },
         })
         .unwrap()
+    }
+
+    const DAY: u64 = crate::DAY_SECONDS * TICKS_PER_SECOND as u64;
+
+    /// A settlement that has lived to `tick`, where resident 0 then trusts
+    /// player 0 and neighbour 1 fifty points.
+    fn town(tick: u64) -> (WorldBundle, Simulation) {
+        let id = RegionId {
+            seed: 8,
+            x: 0,
+            z: 0,
+        };
+        let bundle = elnath_worldgen::generate(id).unwrap();
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        sim.set_trust_decay(Some(TrustDecay::default()));
+        sim.fast_forward(tick);
+        sim.befriend(50);
+        (bundle, sim)
+    }
+
+    fn copy(bundle: &WorldBundle, sim: &Simulation) -> Simulation {
+        Simulation::restore(bundle, &sim.save().unwrap()).unwrap()
+    }
+
+    /// Resident 0's trust in player 0 and neighbour 1, and seconds with the latter.
+    fn edges(sim: &Simulation) -> [u32; 3] {
+        let routine = &sim.residents()[0].routine;
+        let bond = &routine.neighbours[&1];
+        [routine.people[&0].trust, bond.trust, bond.seconds]
+    }
+
+    #[test]
+    fn boundary_fires_once() {
+        assert_eq!(DAY, 14_400);
+        let (bundle, start) = town(14_340);
+        let [.., together] = edges(&start);
+        let mut stepped = copy(&bundle, &start);
+        while stepped.tick() < 14_460 {
+            stepped.step(&[]).unwrap();
+            let trust = if stepped.tick() < 14_400 { 50 } else { 49 };
+            // Reloading on the boundary must not charge the day again.
+            if stepped.tick() == 14_400 {
+                stepped = copy(&bundle, &stepped);
+            }
+            let tick = stepped.tick();
+            assert_eq!(edges(&stepped), [trust, trust, together], "tick {tick}");
+        }
+        let mut skipped = copy(&bundle, &start);
+        for (tick, trust) in [(14_399, 50), (14_400, 49), (14_460, 49)] {
+            skipped.fast_forward(tick);
+            assert_eq!(edges(&skipped), [trust, trust, together], "tick {tick}");
+            skipped = copy(&bundle, &skipped);
+        }
+    }
+
+    #[test]
+    fn split_fast_forward_matches() {
+        let (bundle, start) = town(DAY / 2);
+        let end = start.tick() + 3 * DAY;
+        let mut whole = copy(&bundle, &start);
+        whole.fast_forward(end);
+        assert_eq!(edges(&whole)[0], 47);
+        let expected = whole.digest().unwrap();
+        for boundary in [DAY, 2 * DAY, 3 * DAY] {
+            for split in [
+                boundary - 60,
+                boundary - 1,
+                boundary,
+                boundary + 1,
+                boundary + 60,
+            ] {
+                let mut parts = copy(&bundle, &start);
+                parts.fast_forward(split);
+                parts.fast_forward(end);
+                assert_eq!(parts.digest().unwrap(), expected, "split at {split}");
+            }
+        }
+    }
+
+    #[test]
+    fn step_and_fast_forward_share_decay() {
+        let (bundle, start) = town(DAY - 60);
+        let (mut stepped, mut skipped) = (copy(&bundle, &start), copy(&bundle, &start));
+        while stepped.tick() < DAY + 60 {
+            stepped.step(&[]).unwrap();
+        }
+        skipped.fast_forward(DAY + 60);
+        let bonds = |sim: &Simulation| -> Vec<_> {
+            let routines = sim.residents().iter().map(|r| &r.routine);
+            routines
+                .map(|r| (r.people.clone(), r.neighbours.clone()))
+                .collect()
+        };
+        assert_eq!(bonds(&stepped), bonds(&skipped));
+        let together = |sim: &Simulation| -> Vec<u32> {
+            let residents = sim.residents().iter();
+            residents
+                .flat_map(|r| r.routine.neighbours.values().map(|bond| bond.seconds))
+                .collect()
+        };
+        // Nobody socialized, so the whole change is the decay.
+        assert_eq!(together(&stepped), together(&start));
+        assert_eq!(edges(&stepped)[..2], [49, 49]);
+    }
+
+    #[test]
+    fn floor_keeps_confidences() {
+        let (bundle, mut sim) = town(DAY / 2);
+        // Resident 1 trusts the player as much and has stopped confiding.
+        let guarded = sim.state.residents[1].routine.people.entry(0).or_default();
+        (guarded.greetings, guarded.trust) = (1, 50);
+        let confiding = |sim: &Simulation| {
+            let bonds = &sim.residents()[0].routine.neighbours;
+            bonds[&1].boundaries.confides
+        };
+        assert!(confiding(&sim));
+        for _ in 0..200 {
+            sim.fast_forward(sim.tick() + DAY);
+        }
+        assert_eq!(sim.clock().day, 200);
+        let person = |slot: usize| {
+            let person = &sim.residents()[slot].routine.people[&0];
+            (person.trust, person.boundaries.confides)
+        };
+        assert_eq!(person(0), (CONFIDE_TRUST, true));
+        assert_eq!(person(1), (CONFIDE_TRUST, false));
+        assert!(confiding(&sim));
+        let (tick, clock) = (sim.tick(), sim.clock());
+        let mut teller = sim.residents()[0].routine.clone();
+        // Lose the plaza's renewals too: the floor alone keeps the confidence.
+        for _ in 0..200 {
+            teller.decay_trust(TrustDecay::default());
+        }
+        assert_eq!(teller.neighbours[&1].trust, CONFIDE_TRUST);
+        teller.remember(&clock, Event::RelievedShortage);
+        assert!(teller.tell(0, 1, tick, &clock).is_some());
+        assert_eq!(copy(&bundle, &sim).digest().unwrap(), sim.digest().unwrap());
+    }
+
+    #[test]
+    fn restore_rejects_forged_trust_decay() {
+        let bundle = bundle();
+        let check = |per_day: u32, floor: u32, from_day: u64| {
+            forged(&bundle, |state| {
+                state.trust_decay = Some(TrustDecay {
+                    per_day,
+                    floor,
+                    from_day,
+                });
+            })
+        };
+        assert_eq!(check(1, 2, 0), Ok(()));
+        assert_eq!(check(100, 100, 0), Ok(()));
+        for (per_day, floor, from_day) in
+            [(0, 2, 0), (101, 2, 0), (1, 1, 0), (1, 101, 0), (1, 2, 1)]
+        {
+            let forged = check(per_day, floor, from_day);
+            assert_eq!(forged, Err("Invalid trust decay"));
+        }
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        sim.set_trust_decay(Some(TrustDecay::default()));
+        let text = String::from_utf8(sim.save().unwrap()).unwrap();
+        let extra = text.replace(r#""from_day":0"#, r#""from_day":0,"rate":1"#);
+        assert_ne!(extra, text);
+        let restored = Simulation::restore(&bundle, extra.as_bytes());
+        assert_eq!(restored.err(), Some("Invalid checkpoint"));
     }
 
     fn forged(bundle: &WorldBundle, edit: impl FnOnce(&mut State)) -> Result<(), &'static str> {

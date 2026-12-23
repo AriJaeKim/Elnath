@@ -7,6 +7,7 @@ use crate::{
     RegionIntent, Simulation, Swing, Target, WorldBundle, WorldClock, digest,
     expedition::{Expedition, Log},
     simulation::{MAX_ACTORS, RegionDelta},
+    social::TrustDecay,
     terrain::Body,
 };
 use serde::{Deserialize, Serialize};
@@ -112,6 +113,9 @@ struct Save<D = RegionDelta, C = Crafter> {
     // Omit untouched expeditions so schema-1 saves keep their exact digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expedition: Option<Log>,
+    // One setting for the whole world, so region deltas do not repeat it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trust_decay: Option<TrustDecay>,
 }
 
 type Source = Box<dyn Fn(RegionId) -> Option<WorldBundle> + Send + Sync>;
@@ -121,6 +125,7 @@ pub struct Atlas {
     tick: u64,
     source: Source,
     expedition: Expedition,
+    trust_decay: Option<TrustDecay>,
     regions: BTreeMap<RegionCoord, RegionEntry>,
     hash: OnceLock<String>,
     /// The region each actor stands in, by actor slot. Every region keeps a
@@ -156,6 +161,7 @@ impl Atlas {
     ) -> Result<Self, &'static str> {
         Ok(Self {
             expedition: Expedition::new()?,
+            trust_decay: None,
             seed,
             tick,
             source: Box::new(move |id| source(id).ok()),
@@ -164,6 +170,29 @@ impl Atlas {
             actors: Vec::new(),
             barred: BTreeMap::new(),
         })
+    }
+
+    /// Turn on trust decay for the whole world, for good. `from_day` must be
+    /// today, so a region that has been empty for days loses nothing for them.
+    pub fn with_trust_decay(mut self, decay: TrustDecay) -> Result<Self, &'static str> {
+        let today = self.clock().day;
+        if self.trust_decay.is_some() || decay.from_day != today || !decay.valid(today) {
+            return Err("Invalid trust decay");
+        }
+        self.trust_decay = Some(decay);
+        for entry in self.regions.values_mut() {
+            if let Slot::Loaded { sim, .. } = &mut entry.slot {
+                sim.set_trust_decay(self.trust_decay);
+            }
+        }
+        // Region deltas do not hold the setting, so their cached JSON stands.
+        self.hash.take();
+        Ok(self)
+    }
+
+    /// `None` unless [`Self::with_trust_decay`] turned it on, now or before a save.
+    pub fn trust_decay(&self) -> Option<TrustDecay> {
+        self.trust_decay
     }
 
     pub fn bridge(&self) -> BridgeState {
@@ -316,7 +345,8 @@ impl Atlas {
                 .and_then(|bundle| Simulation::new(&bundle, actors)),
         };
         match built {
-            Ok(sim) => {
+            Ok(mut sim) => {
+                sim.set_trust_decay(self.trust_decay);
                 let (sim, occupants) = (Box::new(sim), 0);
                 let slot = Slot::Loaded { sim, occupants };
                 // Loading alone does not change a delta. Even a refused
@@ -540,6 +570,7 @@ impl Atlas {
             tick: self.tick,
             actors: actors.collect(),
             expedition: self.expedition.snapshot(),
+            trust_decay: self.trust_decay,
             regions,
         }
     }
@@ -616,7 +647,8 @@ impl Atlas {
     /// The world as deltas: the seed, the tick, each actor's region, body,
     /// inventory and skills, and for each simulated region its last tick, its
     /// residents' routines, memories, standing and skills, and its events.
-    /// A played expedition adds its command log and final turn digest.
+    /// A played expedition adds its command log and final turn digest. Trust
+    /// decay adds its setting once it is turned on.
     /// There is no heightfield, water, biome, building or resident profile in it.
     pub fn save(&self) -> serde_json::Result<Vec<u8>> {
         let save = self.snapshot(self.encoded_regions(&mut DigestStats::default())?);
@@ -659,6 +691,13 @@ impl Atlas {
             return Err("Duplicate resident piece");
         }
         let mut atlas = Self::empty(save.seed, save.tick, source)?;
+        if save
+            .trust_decay
+            .is_some_and(|d| !d.valid(atlas.clock().day))
+        {
+            return Err("Invalid trust decay");
+        }
+        atlas.trust_decay = save.trust_decay;
         if let Some(log) = save.expedition {
             atlas.expedition.restore(log, save.actors.len())?;
         }
@@ -736,6 +775,101 @@ mod tests {
         // Reintroduce the pre-sale stock in the dormant delta.
         save.regions[0].1.market = before_market;
         assert_eq!(check(&save), Some("Duplicate resident piece"));
+    }
+
+    const DAY: u64 = DAY_SECONDS * TICKS_PER_SECOND as u64;
+
+    /// Bring the occupied home region and the world clock to `tick`.
+    fn pass(atlas: &mut Atlas, tick: u64) {
+        atlas.sim_mut([0, 0]).unwrap().fast_forward(tick);
+        atlas.tick = tick;
+    }
+
+    fn from(from_day: u64) -> TrustDecay {
+        TrustDecay {
+            from_day,
+            ..TrustDecay::default()
+        }
+    }
+
+    #[test]
+    fn enabling_is_not_retroactive() {
+        let visit = |stored: bool, enable: bool, reload: bool| {
+            let mut atlas = Atlas::new(8, 1, generate).unwrap();
+            let east = [1, 0];
+            pass(&mut atlas, DAY + 600);
+            atlas.load(east).unwrap();
+            let sim = atlas.sim_mut(east).unwrap();
+            sim.fast_forward(DAY + 600);
+            sim.befriend(50);
+            pass(&mut atlas, 5 * DAY + 600);
+            if stored {
+                atlas.unload_dormant();
+            }
+            if enable {
+                let before = atlas.digest().unwrap();
+                atlas = atlas.with_trust_decay(from(5)).unwrap();
+                assert_eq!(atlas.trust_decay(), Some(from(5)));
+                assert_ne!(atlas.digest().unwrap(), before);
+                assert_eq!(atlas.digest().unwrap(), atlas.digest_uncached().unwrap());
+            }
+            if reload {
+                let saved = atlas.save().unwrap();
+                atlas = Atlas::restore(generate, &saved).unwrap();
+                assert_eq!(atlas.save().unwrap(), saved);
+            }
+            pass(&mut atlas, 7 * DAY + 600);
+            let width = atlas.region([0, 0]).unwrap().width_mm();
+            let entry = [BORDER_REACH_MM, width / 2];
+            atlas.cross(0, [0, 0], east, entry, width).unwrap();
+            let arrived = atlas.region(east).unwrap();
+            assert_eq!(arrived.tick(), atlas.tick());
+            let trust = arrived.residents()[0].routine.people[&0].trust;
+            (trust, atlas.digest().unwrap())
+        };
+        assert_eq!(visit(false, false, false).0, 50);
+        // Empty since day 1, on from day 5, visited on day 7: days 6 and 7 only.
+        let expected = visit(false, true, false);
+        assert_eq!(expected.0, 48);
+        assert_eq!(visit(true, true, false), expected);
+        assert_eq!(visit(false, true, true), expected);
+    }
+
+    #[test]
+    fn trust_decay_starts_today_once_and_forged_settings_are_rejected() {
+        let build = || {
+            let mut atlas = Atlas::new(8, 1, generate).unwrap();
+            pass(&mut atlas, 5 * DAY);
+            atlas
+        };
+        let invalid = Some("Invalid trust decay");
+        for from_day in [4, 6] {
+            assert_eq!(build().with_trust_decay(from(from_day)).err(), invalid);
+        }
+        let atlas = build().with_trust_decay(from(5)).unwrap();
+        let mut save = atlas.full_snapshot();
+        let mut check = |per_day, floor, from_day| {
+            save.trust_decay = Some(TrustDecay {
+                per_day,
+                floor,
+                from_day,
+            });
+            let bytes = serde_json::to_vec(&(digest(&save).unwrap(), &save)).unwrap();
+            Atlas::restore(generate, &bytes).err()
+        };
+        assert_eq!(check(1, 2, 5), None);
+        assert_eq!(check(100, 100, 0), None);
+        for (per_day, floor, from_day) in
+            [(0, 2, 5), (101, 2, 5), (1, 1, 5), (1, 101, 5), (1, 2, 6)]
+        {
+            assert_eq!(check(per_day, floor, from_day), invalid);
+        }
+        let text = String::from_utf8(atlas.save().unwrap()).unwrap();
+        let extra = text.replace(r#""from_day":5"#, r#""from_day":5,"rate":1"#);
+        assert_ne!(extra, text);
+        let restored = Atlas::restore(generate, extra.as_bytes());
+        assert_eq!(restored.err(), Some("Invalid atlas save"));
+        assert_eq!(atlas.with_trust_decay(from(5)).err(), invalid);
     }
 
     #[test]

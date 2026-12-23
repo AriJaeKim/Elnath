@@ -1,6 +1,6 @@
 use crate::social::{
     Boundaries, CONFIDE_TRUST, HeardFrom, MAX_REPUTATION, MAX_TRUST, PATIENCE_GREETINGS,
-    REPUTATION_PER_FAVOUR, TRUST_SECONDS,
+    REPUTATION_PER_FAVOUR, TRUST_SECONDS, TrustDecay,
 };
 use crate::{
     ACTIVITY_SECONDS, Background, Commission, GOALS, Goal, Item, ItemKind, LocalEvent, Memory,
@@ -229,6 +229,16 @@ impl Routine {
             }
         }
         last.is_none() || last == self.filled_day
+    }
+
+    /// One day's loss of trust in every player and neighbour. Reputation,
+    /// shared seconds and boundaries are left alone.
+    pub(crate) fn decay_trust(&mut self, decay: TrustDecay) {
+        let people = self.people.values_mut().map(|person| &mut person.trust);
+        let neighbours = self.neighbours.values_mut().map(|bond| &mut bond.trust);
+        for trust in people.chain(neighbours) {
+            *trust = decay.faded(*trust);
+        }
     }
 
     /// Neighbours with at least [`FRIEND_SECONDS`] of shared plaza time.

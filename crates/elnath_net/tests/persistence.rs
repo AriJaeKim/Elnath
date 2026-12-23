@@ -2,7 +2,8 @@
 use bevy_app::AppExit;
 use bevy_time::TimeUpdateStrategy;
 use elnath_net::{
-    LOOPBACK_KEY, LOOPBACK_SEAT_KEY, TICK, ZoneServer, enable_saves, load_atlas, server,
+    LOOPBACK_KEY, LOOPBACK_SEAT_KEY, TICK, ZoneServer, enable_saves, load_atlas,
+    load_atlas_with_trust_decay, server,
 };
 use std::fs;
 
@@ -32,6 +33,26 @@ fn one_seat_solo_server_solo_preserves_digest() {
     let uninterrupted = elnath_net::replay(solo, zone.frames()).unwrap();
     assert_eq!(resumed.digest().unwrap(), uninterrupted.digest().unwrap());
     assert_eq!(resumed.save().unwrap(), zone.atlas().save().unwrap());
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn trust_decay_is_opt_in_and_a_saved_setting_survives_either_loader() {
+    let path = std::env::temp_dir().join(format!("elnath-decay-{}.save", std::process::id()));
+    assert!(!path.exists());
+    let plain = load_atlas(Some(&path), 42, 1).unwrap();
+    assert_eq!(plain.trust_decay(), None);
+    fs::write(&path, plain.save().unwrap()).unwrap();
+    let enabled = load_atlas_with_trust_decay(Some(&path), 42, 1).unwrap();
+    let decay = enabled.trust_decay().unwrap();
+    assert_eq!((decay.per_day, decay.floor, decay.from_day), (1, 2, 0));
+    // The setting is the only difference, and it is saved with the world.
+    assert_ne!(enabled.digest().unwrap(), plain.digest().unwrap());
+    let saved = enabled.save().unwrap();
+    fs::write(&path, &saved).unwrap();
+    for load in [load_atlas, load_atlas_with_trust_decay] {
+        assert_eq!(load(Some(&path), 42, 1).unwrap().save().unwrap(), saved);
+    }
     fs::remove_file(path).unwrap();
 }
 

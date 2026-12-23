@@ -4,7 +4,7 @@ pub mod tx_store;
 use bevy_app::{App, AppExit, Last};
 use bevy_ecs::prelude::*;
 use elnath_core::TICKS_PER_SECOND;
-use elnath_sim::Atlas;
+use elnath_sim::{Atlas, TrustDecay};
 use elnath_worldgen::generate;
 use std::{
     fs,
@@ -29,6 +29,25 @@ pub fn load_atlas(
         }
     }
     Ok(Atlas::new(seed, actors, generate)?)
+}
+
+/// [`load_atlas`] with trust decay at the approved rates. A new world or a save
+/// without it starts today. A save that has it keeps its own setting. Builds
+/// from before trust decay refuse the resulting saves.
+pub fn load_atlas_with_trust_decay(
+    path: Option<&Path>,
+    seed: u64,
+    actors: usize,
+) -> Result<Atlas, Box<dyn std::error::Error>> {
+    let atlas = load_atlas(path, seed, actors)?;
+    if atlas.trust_decay().is_some() {
+        return Ok(atlas);
+    }
+    let from_day = atlas.clock().day;
+    Ok(atlas.with_trust_decay(TrustDecay {
+        from_day,
+        ..TrustDecay::default()
+    })?)
 }
 
 #[derive(Debug)]

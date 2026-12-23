@@ -46,7 +46,7 @@ pub use session::SessionJournal;
 pub use simulation::{CHECKPOINT_SCHEMA, RegionIntent, Resident, Simulation, Whereabouts};
 pub use social::{
     Boundaries, CONFIDE_TRUST, GOSSIP_DAYS, HeardFrom, MAX_HEARSAY, MAX_HOPS, MAX_REPUTATION,
-    MAX_TRUST, NOTEWORTHY_QUALITY, noteworthy,
+    MAX_TRUST, NOTEWORTHY_QUALITY, TrustDecay, noteworthy,
 };
 pub use terrain::{Body, MovementTerrain};
 pub use xr_bridge::XrIntentBridge;
