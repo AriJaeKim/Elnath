@@ -15,6 +15,8 @@ fn capture(mode: &str) -> (std::path::PathBuf, serde_json::Value) {
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .arg(mode)
         .arg(&dir)
+        .arg("--inspect-json")
+        .arg(dir.join("scene.json"))
         .status()
         .unwrap();
     assert!(status.success());
@@ -41,6 +43,27 @@ fn capture(mode: &str) -> (std::path::PathBuf, serde_json::Value) {
     if mode == "--qa-suite" {
         assert_eq!(report["world_clock"], serde_json::json!(sim.clock()));
     }
+    let text = fs::read_to_string(dir.join("scene.json")).unwrap();
+    let scene: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(scene["outcome"], "success");
+    assert_eq!(scene["simulation"]["tick"], report["tick"]);
+    assert_eq!(
+        scene["simulation"]["replay_digest"],
+        report["replay_digest"]
+    );
+    assert_eq!(scene["presentation"]["avatar"]["source"], "bundled");
+    assert_eq!(scene["presentation"]["avatar"]["initialized"], true);
+    assert_eq!(scene["nodes"]["items"].as_array().unwrap().len(), 100);
+    assert!(scene["events"]["total"].as_u64().unwrap() > 0);
+    // The output path and any other absolute path stay out.
+    let dir_name = dir.file_name().unwrap().to_str().unwrap();
+    assert!(!text.contains(dir_name) && !text.contains(":\\") && !text.contains(":/"));
+    println!(
+        "Inspected {} bytes, state {}, scene {}",
+        text.len(),
+        scene["state_hash"],
+        scene["scene_hash"]
+    );
     (dir, report)
 }
 

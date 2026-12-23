@@ -349,7 +349,8 @@ pub(crate) fn register(app: &mut App) {
             crate::holdout::isolate.run_if(|run: Res<Run>| run.model.is_some()),
         ),
     )
-    .add_systems(Last, record);
+    // The exit set reads the exit this may request.
+    .add_systems(Last, record.before(bevy::app::OnAppExitSystems));
 }
 
 // Only after the clock has frozen. The input script and samples never see it.
