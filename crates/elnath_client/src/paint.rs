@@ -1,4 +1,5 @@
 //! World surfaces share Bevy's forward vertex stage and sun shadow atlas.
+use crate::atmosphere::Air;
 use bevy::{
     asset::uuid_handle,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
@@ -112,6 +113,9 @@ pub struct Paint {
     // Joint layout on paving, from the pattern constants below.
     #[uniform(0)]
     pattern: u32,
+    // Kept current by horizon::match_sky.
+    #[uniform(0)]
+    pub(crate) air: Air,
     #[texture(1)]
     #[sampler(2)]
     texture: Handle<Image>,
@@ -148,6 +152,7 @@ impl Paint {
             surface,
             wet: 0.,
             pattern: 0,
+            air: Air::NEUTRAL,
             // The sky does not sample its binding. Share timber's placeholder.
             texture: Handle::Uuid(
                 bevy::asset::uuid::Uuid::from_u128(
