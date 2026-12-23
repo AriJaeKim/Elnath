@@ -29,9 +29,17 @@ fn wash(p: vec2<f32>) -> f32 {
                mix(hash(i + vec2<f32>(0,1)), hash(i + 1.0), t.x), t.y);
 }
 
+// Mist thickens over the active region, then eases to full strength across the
+// distant terrain so each ring stays paler than the one in front of it.
+const NEAR_HAZE_M = 68.0;
+const FAR_HAZE_M = 260.0;
+const FULL_HAZE = 0.94;
+
 fn haze(color: vec3<f32>, distance_m: f32) -> vec3<f32> {
-    let mist = 1.0 - exp(-0.00044 * pow(max(distance_m - 6.0, 0.0), 2.0));
-    return mix(color, fog.base_color.rgb, mist * 0.94);
+    let near = min(distance_m, NEAR_HAZE_M);
+    let mist = 1.0 - exp(-0.00044 * pow(max(near - 6.0, 0.0), 2.0));
+    let veil = mix(mist * FULL_HAZE, FULL_HAZE, smoothstep(NEAR_HAZE_M, FAR_HAZE_M, distance_m));
+    return mix(color, fog.base_color.rgb, veil);
 }
 
 fn sky(ray: vec3<f32>) -> vec3<f32> {
@@ -130,6 +138,14 @@ fn joints(q: vec2<f32>, pattern: u32, distance_m: f32) -> vec4<f32> {
     return vec4<f32>(mix(vec3<f32>(0.93), slab, near), 1.0);
 }
 
+const PIGMENT_GAIN = 1.39;
+const LEAF_CUT = 0.42;
+
+// How far a leaf's painted value shifts its diffuse light.
+fn leaf_light(value: f32) -> f32 {
+    return (value - 0.46) * 0.56;
+}
+
 fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
        sun: vec3<f32>, shadow: f32, card: vec2<f32>,
        laid: vec4<f32>) -> vec3<f32> {
@@ -145,20 +161,26 @@ fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
         uv = vec2<f32>(p.z * 0.35, -p.y * 0.59);
     }
     let stroke = textureSample(sheet,brush,uv);
-    if surface == LEAVES && stroke.a < 0.42 {
+    if surface == LEAVES && stroke.a < LEAF_CUT {
         discard;
     }
     // Patterned paving replaces the sheet, whose own joints would show through.
     let texel = mix(stroke.rgb, STONE_MEAN * laid.rgb, laid.a);
-    var pigment = base * texel * 1.39;
+    var pigment = base * texel * PIGMENT_GAIN;
     var diffuse = dot(n,sun);
     if surface == LEAVES {
-        diffuse += (stroke.g - 0.46) * 0.56;
+        diffuse += leaf_light(stroke.g);
     } else if surface == MEADOW {
         let meadow = wash(p.xz * 0.32) + 0.26 * wash(p.xz * 5.0);
         pigment *= 0.83 + 0.24 * smoothstep(0.42,0.64,meadow);
         pigment += vec3<f32>(0.1,0.078,0.0) * step(0.83,meadow);
     }
+    return tone(pigment, diffuse, n, v, shadow);
+}
+
+// Three painted tones, then a warm rim and a plum outline. Tree impostors bake
+// their pigment and light it here as well.
+fn tone(pigment: vec3<f32>, diffuse: f32, n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
     let shade = pigment * vec3<f32>(0.44,0.49,0.78) + vec3<f32>(0.027,0.032,0.093);
     let mid = pigment * vec3<f32>(0.84,0.82,0.95) + vec3<f32>(0.018,0.02,0.052);
     let lit = pigment * vec3<f32>(1.22,1.09,0.89);

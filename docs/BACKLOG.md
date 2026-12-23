@@ -156,7 +156,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 ### M3 — Procedural World, Persistent NPCs & Economy
 - [ ] **Seeded World Generation & Open-World LOD**
   - [x] Offline nav bake **Live & Wired** through `elnath_worldgen --nav SEED [X Z]`. The CPU tests check doors, workbenches, border access and matching seams across ten seeds and three regions per seed.
-  - Seeded heightfields and settlement grading feed the bake. Remaining work includes authored constraints, runtime path-following, typed JSON Content IR, distant-terrain LOD and octahedral impostors for distant forests/foliage.
+  - Seeded heightfields and settlement grading feed the bake. Remaining work includes authored constraints, runtime path-following, typed JSON Content IR, and houses, roads and grass in neighbour regions.
 - [ ] **Persistent NPCs & Local Model Integration**
   - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).
   - Stage 5A connects `elnath_client` to the 60 Hz generated-region simulation with interpolated movement, jumping, resident routines, greeting and help, relationship HUD and clock-driven lighting. Stage 9B checkpoints the resulting state. The client supplies authored replies. Model-driven choices remain open.
@@ -174,7 +174,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] [World digest and checkpoint profiling](SYSTEMS.md#m3-atlas-profiling). `profile_atlas` covers 1, 9, 25 and 64 visited regions. Server stamps and solo/server saves reuse canonical region JSON. The harness checks cache work and digest parity. Restore still validates every delta's encoding.
   - [x] Region prefetch cache in `Atlas` and `DistantRegionLod` in `elnath_worldgen`, both library only. A staged crossing calls the generator 0 times and keeps the digest and save bytes of on-demand generation.
   - [x] `Prefetcher` worker threads and the `RegionGenerator` erosion corner cache in `elnath_worldgen`, library only. Worker timing, order and panics leave digests, save bytes and crossings unchanged over seeds 7, 42 and 99.
-  - Calling `Prefetcher` from `RegionJournal` and `ZoneServer`, and drawing distant summaries, remain open. Seat tokens now recover saved seats across server restarts.
+  - [x] [Desktop horizon](SYSTEMS.md#implementation-boundaries). Two rings of neighbour regions with full-grid terrain and water, 16 m summaries beyond, and 8×8 hemi-octahedral tree impostors. It reads the current region ID only and changes no journal, save or replay.
+  - Calling `Prefetcher` from `RegionJournal` and `ZoneServer` remains open. Seat tokens now recover saved seats across server restarts.
   - Added deterministic checks for movement limits, corner collisions, interrupted tasks, full packs, first-contact gifts and malformed saves. Atlas replay matches across seeds 0, 42 and 9999, and across 120 border reversals with dormant eviction.
 - [ ] **Economy Simulation & Invariant Stress-Testing**
   - [x] CPU-only `economy_horizons` covers two player packs, cottage crafting, boosts, daily commission races and gifts over 30/90/365 days. The stdlib `tools/economy_audit.py` checks the Rust ledger and reports cumulative ratios and net items per day.
@@ -216,7 +217,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - `maxliebscher/animaJS` (MIT) — Procedural wildlife gait-curve reference (263 animated animals with filmed foot-contact markers).
 - `asugan/aseprite-mcp-rust` (MIT) — Pixel-art / 2D UI icon & item authoring tool.
 - `fanhhh1103/nano-banana-3-live2d-rig` (MIT) — 2D portrait rigging/extraction reference.
-- **Rendering techniques:** Octahedral impostors for distant forests; layered indie lighting/color-palette specs; real-time tiny neural post-process stylization (`wgpu` compute).
+- **Rendering techniques:** Octahedral impostors for distant forests (built for trees in `impostor.rs`); layered indie lighting/color-palette specs; real-time tiny neural post-process stylization (`wgpu` compute).
 
 ### NPCs, Voice, Economy & Compliance
 - `nokeepai/Qwen4-35B-A3B-Unbound-GGUF` (Apache-2.0) — Candidate local model for creative NPC dialogue/RP prototyping.

@@ -89,7 +89,8 @@ fn fluted(i: usize) -> Vec3 {
     Vec3::new(theta.sin(), 0., theta.cos()) * if i.is_multiple_of(2) { 1. } else { 0.81 }
 }
 
-fn tree(evergreen: bool) -> (Mesh, Mesh) {
+/// Trunk and crown, rooted at the origin.
+pub(crate) fn tree(evergreen: bool) -> (Mesh, Mesh) {
     let mut brush = Brush::default();
     let bark = 0x67394a;
     let trunk = |t: f32| Vec3::new(0.26 * (t * 5.).sin(), t * 4.1 - 0.15, 0.18 * t * t);
@@ -223,7 +224,7 @@ pub(crate) fn posy() -> Mesh {
     clump.finish()
 }
 
-fn water(region: &Region) -> Option<Mesh> {
+pub(crate) fn water(region: &Region) -> Option<Mesh> {
     let mut brush = Brush::default();
     let side = usize::from(region.side);
     let step = region.spacing_mm as f32 / 1000.;
@@ -251,6 +252,18 @@ fn water(region: &Region) -> Option<Mesh> {
         }
     }
     (!brush.positions.is_empty()).then(|| brush.finish())
+}
+
+/// One flat sheet across a distant region. It is deep everywhere, so the shader
+/// draws no shoreline foam along the region's edges.
+pub(crate) fn lake(span_m: f32, level_m: f32) -> Mesh {
+    const DEEP_M: f32 = 0.83;
+    let mut lake = Brush::default();
+    let [a, b, c, d] = [[0., 0.], [0., 1.], [1., 1.], [1., 0.]]
+        .map(|[x, z]| Vec3::new(x * span_m, level_m, z * span_m));
+    lake.surface([a, b, d], [DEEP_M; 3]);
+    lake.surface([d, b, c], [DEEP_M; 3]);
+    lake.finish()
 }
 
 pub fn pool(radius: f32) -> Mesh {
@@ -374,6 +387,68 @@ pub(crate) fn verge(valley: &Valley, region: &Region) -> Vec<Verge> {
     plants
 }
 
+/// One tree in region coordinates, in metres and radians.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TreeSite {
+    pub at: Vec3,
+    pub scale: f32,
+    pub yaw: f32,
+    pub evergreen: bool,
+}
+
+impl TreeSite {
+    fn new(at: Vec3, scale: f32, evergreen: bool) -> Self {
+        Self {
+            at,
+            scale,
+            yaw: yaw(at),
+            evergreen,
+        }
+    }
+
+    pub(crate) fn pose(&self) -> Transform {
+        Transform::from_translation(self.at)
+            .with_rotation(Quat::from_rotation_y(self.yaw))
+            .with_scale(Vec3::splat(self.scale))
+    }
+}
+
+fn yaw(at: Vec3) -> f32 {
+    at.x + at.z * 0.72
+}
+
+/// Scale of the scatter site at index `i` in its zone.
+fn varied(scale: f32, i: usize) -> f32 {
+    scale * (0.85 + (i % 7) as f32 * 0.06)
+}
+
+/// Every tree in the region: scattered first, then the ones along its streets.
+/// The active region and the horizon both plant from this list.
+pub(crate) fn tree_sites(region: &Region) -> Vec<TreeSite> {
+    let mut trees = vec![];
+    for zone in &region.scatter {
+        for (i, site) in zone.foliage_sites.iter().enumerate() {
+            let (scale, evergreen) = match zone.biome {
+                Biome::Snow => (0.73, true),
+                Biome::Grass if i % 5 == 0 => (1.1, false),
+                _ => continue,
+            };
+            trees.push(TreeSite::new(
+                site.metres().into(),
+                varied(scale, i),
+                evergreen,
+            ));
+        }
+    }
+    trees.extend(
+        verge(&Valley::new(region), region)
+            .iter()
+            .filter(|plant| plant.tree)
+            .map(|plant| TreeSite::new(plant.at, 0.73, !plant.right)),
+    );
+    trees
+}
+
 pub fn plant(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -405,42 +480,45 @@ pub fn plant(
     let mut log = Brush::default();
     log.tier(-Vec3::X, Vec3::X, 0.2, 0.17, 0x724440);
     let wood = meshes.add(log.finish());
-    let mut place = |mesh: &Handle<Mesh>, at: Vec3, scale: Vec3, mat: &Handle<Paint>| {
-        let pose = Transform::from_translation(at)
-            .with_rotation(Quat::from_rotation_y(at.x + at.z * 0.72))
-            .with_scale(scale);
-        let mat = if mesh == &blossom || mesh == &fir {
-            let branch = if mesh == &fir { &stem } else { &trunk };
+    // Trees come from the shared list. The rest of the scatter is only drawn here.
+    for site in tree_sites(region) {
+        let (branch, crown) = if site.evergreen {
+            (&stem, &fir)
+        } else {
+            (&trunk, &blossom)
+        };
+        for (mesh, mat) in [(branch, &bark), (crown, &leaves)] {
             commands.spawn((
                 crate::RegionVisual,
-                Mesh3d(branch.clone()),
-                MeshMaterial3d(bark.clone()),
-                pose,
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(mat.clone()),
+                site.pose(),
             ));
-            &leaves
-        } else {
-            mat
-        };
+        }
+    }
+    let mut place = |mesh: &Handle<Mesh>, at: Vec3, scale: Vec3, mat: &Handle<Paint>| {
         commands.spawn((
             crate::RegionVisual,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),
-            pose,
+            Transform::from_translation(at)
+                .with_rotation(Quat::from_rotation_y(yaw(at)))
+                .with_scale(scale),
         ));
     };
     for zone in &region.scatter {
         for (i, site) in zone.foliage_sites.iter().enumerate() {
             let (mesh, scale) = match zone.biome {
-                Biome::Snow => (&fir, 0.73),
+                Biome::Snow => continue,
+                Biome::Grass if i % 5 == 0 => continue,
                 Biome::Rock => (&sage, 0.45),
                 Biome::Dirt => (&sage, 0.84),
-                Biome::Grass if i % 5 == 0 => (&blossom, 1.1),
                 Biome::Grass => (&grass, 1.),
             };
             place(
                 mesh,
                 site.metres().into(),
-                Vec3::splat(scale * (0.85 + (i % 7) as f32 * 0.06)),
+                Vec3::splat(varied(scale, i)),
                 &paint,
             );
         }
@@ -459,16 +537,8 @@ pub fn plant(
         }
     }
     // The generator deliberately excludes the village apron from scatter.
-    for Verge { at, tree, right } in verge(valley, region) {
+    for Verge { at, .. } in verge(valley, region) {
         place(&grass, at, Vec3::splat(0.79), &paint);
-        if tree {
-            place(
-                if right { &blossom } else { &fir },
-                at,
-                Vec3::splat(0.73),
-                &paint,
-            );
-        }
     }
 }
 

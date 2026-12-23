@@ -406,7 +406,6 @@ mod tests {
         EAVE_M, Facade,
         tests::{HEAD_ROOM_M, TOLERANCE_M, bundles, vectors, volume},
     };
-    use bevy_symbios_ground::HeightMap;
     use elnath_sim::Simulation;
 
     const PLACE_GAP_M: f32 = 0.6;
@@ -415,16 +414,7 @@ mod tests {
     const LANE_HALF_M: f32 = 1.5;
 
     fn settled(region: &Region) -> Valley {
-        let side = usize::from(region.side);
-        let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
-        for (dst, mm) in ground.data_mut().iter_mut().zip(&region.heights_mm) {
-            *dst = *mm as f32 / 1000.;
-        }
-        Valley {
-            id: region.id,
-            ground,
-            houses: region.settlement.buildings.clone(),
-        }
+        Valley::new(region)
     }
 
     fn points(kind: PropKind) -> Vec<Vec3> {
