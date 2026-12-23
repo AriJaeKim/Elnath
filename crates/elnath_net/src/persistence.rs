@@ -34,6 +34,18 @@ pub fn load_atlas(
     Ok(Atlas::new(seed, actors, generate)?)
 }
 
+/// Open the PostgreSQL world at `ELNATH_DATABASE_URL`, apply outstanding
+/// migrations and read everything back, so that a server with unreadable rows
+/// refuses to start. It blocks, so call it before the zone starts ticking.
+pub fn open_pg_world(
+    schema: &str,
+) -> Result<(pg_store::PgStore, tx_store::Snapshot), pg_store::PgOpenError> {
+    use tx_store::TransactionalStore;
+    let store = pg_store::PgStore::open(schema)?;
+    let recorded = store.snapshot().map_err(pg_store::PgOpenError::Store)?;
+    Ok((store, recorded))
+}
+
 #[derive(Debug)]
 enum ReplaceError {
     BeforeCommit(io::Error),

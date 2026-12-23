@@ -147,8 +147,10 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Exercise `TransactionalStore` with a file per world. Commit the crate, bridge, receipt, contributor credits, Potter memories and balanced postings together. Retry after writer exit, reject conflicting operations and reverse credits once.
   - [x] Define the [PostgreSQL 18.7 schema](../crates/elnath_net/sql/0001_transactional_persistence.sql). Statically check receipt and crate uniqueness, complete repair records, append-only history, balance reconciliation and reversal locking.
   - [x] Implement `PgStore` and the migration runner on `postgres` 0.19.15, limited to loopback without TLS. CPU tests cover the URL, redaction, error, retry and checksum rules.
+  - [x] Add the opt-in `elnath_server --pg-schema <name>` startup check. It migrates and reads the world, then closes it.
+  - [x] Test `PgStore` retry after a lost COMMIT reply and reopen after a disconnect, using a protocol fake that evaluates no SQL.
   - [ ] Run the eight [live tests](FEATURE_CATALOG.md#transactional-repair-fixture) against PostgreSQL 18.7. None has run yet.
-  - [ ] Implement the zone adapter, then kill the zone after commit and verify both clients recover the same repair on reconnect.
+  - [ ] Commit zone repairs through `PgStore` on a thread outside the 60 Hz tick, then kill the zone after commit and verify both clients recover the same repair on reconnect.
 
 ### M3 — Procedural World, Persistent NPCs & Economy
 - [ ] **Seeded World Generation & Open-World LOD**

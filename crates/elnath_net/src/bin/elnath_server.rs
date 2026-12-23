@@ -9,7 +9,7 @@ use elnath_net::{
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--netcode-key-file <path>] [--seat-key-file <path> [--previous-seat-key-file <path>]] [--revoke-client <id>:<not-before-unix-secs>]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]\n       elnath_server --issue-connect --addr <127.0.0.1:port> --client-id <u64> [--seat <n>] [--ttl <secs>] [--connect-ttl <1..300>] [--netcode-key-file <path>] [--seat-key-file <path>]";
+const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--pg-schema <name>] [--netcode-key-file <path>] [--seat-key-file <path> [--previous-seat-key-file <path>]] [--revoke-client <id>:<not-before-unix-secs>]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]\n       elnath_server --issue-connect --addr <127.0.0.1:port> --client-id <u64> [--seat <n>] [--ttl <secs>] [--connect-ttl <1..300>] [--netcode-key-file <path>] [--seat-key-file <path>]";
 
 /// Print one seat or connect token and exit instead of serving.
 #[derive(Debug, PartialEq)]
@@ -26,6 +26,9 @@ struct Options {
     seed: Option<u64>,
     players: Option<usize>,
     save: Option<PathBuf>,
+    /// Checked by `open_pg_world`, whose error explains the rule. The database
+    /// URL comes only from the environment.
+    pg_schema: Option<String>,
     seat_key: Option<PathBuf>,
     previous_seat_key: Option<PathBuf>,
     revoke_client: Option<(u64, u64)>,
@@ -39,7 +42,7 @@ fn path(value: String) -> Option<PathBuf> {
 
 fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
     let (mut bind, mut seed, mut players) = (None, None, None);
-    let (mut save, mut seat_key) = (None, None);
+    let (mut save, mut pg_schema, mut seat_key) = (None, None, None);
     let (mut previous_seat_key, mut revoke_client) = (None, None);
     let (mut issue, mut client_id, mut ttl) = (None, None, None);
     let (mut netcode_key, mut seat, mut addr, mut connect_ttl) = (None, None, None, None);
@@ -65,6 +68,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
             }
             "--connect-ttl" if connect_ttl.is_none() => connect_ttl = Some(value.parse().ok()?),
             "--save" if save.is_none() => save = Some(path(value)?),
+            "--pg-schema" if pg_schema.is_none() => pg_schema = Some(value),
             "--seat-key-file" if seat_key.is_none() => seat_key = Some(path(value)?),
             "--previous-seat-key-file" if previous_seat_key.is_none() => {
                 previous_seat_key = Some(path(value)?)
@@ -115,6 +119,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
             || seed.is_some()
             || players.is_some()
             || save.is_some()
+            || pg_schema.is_some()
             || previous_seat_key.is_some()
             || revoke_client.is_some()
         {
@@ -138,6 +143,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
             bind,
             seed,
             save,
+            pg_schema,
             players,
             seat_key,
             previous_seat_key,
@@ -259,6 +265,17 @@ fn stop_on_fault(zone: Res<ZoneServer>, mut exit: MessageWriter<AppExit>) {
     }
 }
 
+/// Close the session again, because no zone code commits repairs to it yet.
+fn check_pg_world(schema: &str) -> Result<String, String> {
+    let (_store, recorded) =
+        elnath_net::open_pg_world(schema).map_err(|error| error.to_string())?;
+    Ok(format!(
+        "PostgreSQL world {schema} is ready with {} recorded repairs. \
+         This server does not record repairs there yet. Only --save keeps the zone",
+        recorded.bridges.len()
+    ))
+}
+
 fn issue_metadata(token: &SeatToken) -> String {
     format!(
         "issued_at={} expires_at={}",
@@ -302,6 +319,9 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         }
         return Ok(AppExit::Success);
     }
+    if let Some(schema) = &options.pg_schema {
+        println!("{}", check_pg_world(schema)?);
+    }
     let atlas = elnath_net::load_atlas(
         options.save.as_deref(),
         seed.unwrap_or(8),
@@ -344,6 +364,11 @@ mod tests {
             options("--save world.save").unwrap().save,
             Some("world.save".into())
         );
+        // PostgreSQL is opt-in and does not replace the zone checkpoint.
+        assert_eq!(options("--save w").unwrap().pg_schema, None);
+        let both = options("--pg-schema world_7 --save w").unwrap();
+        assert_eq!(both.pg_schema.as_deref(), Some("world_7"));
+        assert_eq!(both.save, Some("w".into()));
         assert_eq!(
             options("--seat-key-file seats.key").unwrap().seat_key,
             Some("seats.key".into())
@@ -351,6 +376,9 @@ mod tests {
         for bad in [
             "--save",
             "--save a --save b",
+            "--pg-schema",
+            "--pg-schema a --pg-schema b",
+            "--database-url postgres://127.0.0.1/d",
             "--seed",
             "--bind 0.0.0.0:5000",
             "--bind 127.0.0.1:0",
@@ -401,6 +429,7 @@ mod tests {
             "--issue 0 --client-id x",
             "--issue 0 --client-id 1 --ttl-secs 0",
             "--issue 0 --client-id 1 --save w",
+            "--issue 0 --client-id 1 --pg-schema w",
             "--issue 0 --client-id 1 --bind 127.0.0.1:5000",
             "--client-id 1",
             "--ttl-secs 60",
