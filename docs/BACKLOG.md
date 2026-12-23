@@ -135,7 +135,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Headless stamina and directional dodge in `elnath_core` and `elnath_sim` (`RegionIntent::Dodge`). Tests only. Checkpoint and Atlas schemas are unchanged, and a world without a dodge keeps its bytes and digest.
   - [ ] Bump `PROTOCOL_ID` first, then bind dodge in the desktop and terminal clients, replicate stamina, and add client prediction, HUD and animation.
   - [ ] Settle two dodge values (product decision): 30 or 60 Hz ticks for the burst, and the stamina recovery rate. The code uses 60 Hz and 6 per tick.
-  - [x] Headless strike outcomes in `hitbox.rs`: hit, miss, dodge evasion at offsets 2–7, front guard, 3 and 6 tick hitstop, and a practice dummy with its own save. Tests only. Region checkpoints and replay digests are unchanged.
+  - [x] Headless strike outcomes in `hitbox.rs`: hit, miss, dodge evasion at offsets 2–7, guard over the front 180° (side-on inclusive), 3 and 6 tick hitstop, and a practice dummy with its own save. Tests only. Region checkpoints and replay digests are unchanged.
   - [ ] Settle guard and hitstop values (product decision). The code uses a quarter of the damage and half the hitstop and flinch, 3 and 6 hitstop ticks and 9 and 18 flinch ticks.
   - [ ] Wire strikes to a combat or action-state caller (M1/M2) with startup, active ticks, sight and one hit per activation. Decide whether actor capsules should push each other; today they are query hitboxes only.
   - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.
