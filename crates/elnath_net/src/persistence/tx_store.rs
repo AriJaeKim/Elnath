@@ -1,7 +1,7 @@
 //! Durable results for a single world's flooded-road repairs. Only the
 //! authority supplies deliveries. This is neither a command handler nor a
 //! replacement for the simulation journal or the Atlas checkpoint.
-use elnath_core::{Actor, Command, Intent, Memory, Receipt, digest};
+use elnath_core::{Actor, Command, Intent, Memory, Receipt};
 use elnath_sim::Repair;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -279,9 +279,19 @@ impl History {
         Ok(tx_id)
     }
 
+    /// `["<BLAKE3 hex>",<payload>]`. Serialize the payload once, straight into
+    /// the file buffer, then hash it there and fill in the reserved digest.
     fn encode(&self) -> io::Result<Vec<u8>> {
+        const HEX: usize = 2 * blake3::OUT_LEN;
+        let mut bytes = Vec::new();
+        write!(bytes, "[\"{:0HEX$}\",", 0)?;
+        let payload = bytes.len();
         let data = (SCHEMA, &self.changes, &self.state.postings);
-        Ok(serde_json::to_vec(&(digest(&data)?, data))?)
+        serde_json::to_writer(&mut bytes, &data)?;
+        let hash = blake3::hash(&bytes[payload..]).to_hex();
+        bytes[2..2 + HEX].copy_from_slice(hash.as_bytes());
+        bytes.push(b']');
+        Ok(bytes)
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, StoreError> {
@@ -415,6 +425,8 @@ impl TransactionalStore for FileTransactionalStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod encoding;
 
     fn delivery() -> Delivery {
         Delivery {

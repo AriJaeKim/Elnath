@@ -31,12 +31,12 @@ pub(crate) const RUN: Limit = Limit {
     body: 3.,
     legs: 16.,
 };
-/// Input reversals are quicker than any steady cycle. The scripted session
-/// changes the arms by 11.5 rad/s in one frame, and a shin by 36.2 rad/s on the
-/// first step from standing. The loops are the sensitive check.
+/// Starts, stops and reversals are quicker than any steady cycle. The scripted
+/// session changes the spine by 8.4 rad/s in one frame and a shin by 13.7. The
+/// CPU rig reaches 19.3 in the legs when it starts to run on a 25% grade.
 pub(crate) const SESSION: Limit = Limit {
-    body: 16.,
-    legs: 44.,
+    body: 12.,
+    legs: 20.,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

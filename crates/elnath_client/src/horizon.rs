@@ -138,7 +138,7 @@ fn prepare(
         leaves: paints.add(Paint::LEAVES),
         cards: impostors.add(Impostor::bake(&mut images)),
         trees: [false, true].map(|evergreen| {
-            let (trunk, crown) = garden::tree(evergreen);
+            let (trunk, crown) = garden::tree(evergreen).still();
             [meshes.add(trunk), meshes.add(crown)]
         }),
     });
@@ -596,7 +596,7 @@ mod tests {
                 region,
             );
             world.flush();
-            let crowns = [false, true].map(|kind| garden::tree(kind).1);
+            let crowns = [false, true].map(|kind| garden::tree(kind).still().1);
             let mut planted: Vec<_> = world
                 .query::<(&Mesh3d, &Transform)>()
                 .iter(&world)

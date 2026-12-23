@@ -248,7 +248,7 @@ fn bake() -> Sheets {
         vec![Texel::default(); side * side * SPECIES]
     });
     let volumes = [false, true].map(|evergreen| {
-        let (trunk, crown) = garden::tree(evergreen);
+        let (trunk, crown) = garden::tree(evergreen).still();
         let (trunk, crown) = (corners(&trunk), corners(&crown));
         let volume = Volume::around(trunk.iter().chain(&crown).map(|corner| corner.at));
         for row in 0..GRID {

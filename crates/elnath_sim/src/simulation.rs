@@ -9,12 +9,13 @@ use crate::{
     hitbox::{self, Hit, Swing, Target},
     market::Market,
     obstacle::{CLEARANCE_MM, Obstacles},
+    seal,
     terrain::{Body, Terrain, validate_move},
 };
 use crate::{NpcDecisionSource, routine::DecisionTime};
 use elnath_core::Resident as Profile;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 /// Schema 5 adds directed trust, reputation and boundaries, hearsay and the
 /// settlement's event state. Schema 4 added each actor's inventory, skills and
@@ -287,8 +288,8 @@ pub struct Simulation {
 /// A resident's saved state without the profile and lots the seed regenerates.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ResidentDelta {
-    routine: Routine,
+pub(crate) struct ResidentDelta<'a> {
+    routine: Cow<'a, Routine>,
     skills: Skills,
     body: Body,
 }
@@ -296,16 +297,34 @@ pub(crate) struct ResidentDelta {
 /// Everything one region holds that its seed does not: its last simulated
 /// tick, each resident's routine, skills and body, and the settlement's
 /// events. No terrain, profile or lot is in here, only the digest of the
-/// bundle this state was simulated on.
+/// bundle this state was simulated on. It borrows from a loaded region and
+/// owns what a save or an unloaded region holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RegionDelta {
-    pub region_hash: String,
+pub(crate) struct RegionDelta<'a> {
+    pub region_hash: Cow<'a, str>,
     pub tick: u64,
-    residents: Vec<ResidentDelta>,
-    events: LocalEvents,
+    residents: Vec<ResidentDelta<'a>>,
+    events: Cow<'a, LocalEvents>,
     #[serde(default, skip_serializing_if = "Market::is_empty")]
-    pub(crate) market: Market,
+    pub(crate) market: Cow<'a, Market>,
+}
+
+impl RegionDelta<'_> {
+    pub fn into_owned(self) -> RegionDelta<'static> {
+        let residents = self.residents.into_iter().map(|resident| ResidentDelta {
+            routine: Cow::Owned(resident.routine.into_owned()),
+            skills: resident.skills,
+            body: resident.body,
+        });
+        RegionDelta {
+            region_hash: Cow::Owned(self.region_hash.into_owned()),
+            tick: self.tick,
+            residents: residents.collect(),
+            events: Cow::Owned(self.events.into_owned()),
+            market: Cow::Owned(self.market.into_owned()),
+        }
+    }
 }
 
 /// One resident's once-a-second decision and the practice it earns. Returns
@@ -693,7 +712,7 @@ impl Simulation {
 
     /// A local checkpoint. The original verified region supplies the static collision scene.
     pub fn save(&self) -> serde_json::Result<Vec<u8>> {
-        serde_json::to_vec(&(self.digest()?, &self.state))
+        seal(&self.state, 0).map(|(_, bytes)| bytes)
     }
 
     pub fn restore(bundle: &WorldBundle, bytes: &[u8]) -> Result<Self, &'static str> {
@@ -819,18 +838,18 @@ impl Simulation {
     }
 
     /// What the seed cannot regenerate. Actors are saved by the atlas.
-    pub(crate) fn delta(&self) -> RegionDelta {
+    pub(crate) fn delta(&self) -> RegionDelta<'_> {
         let residents = self.state.residents.iter().map(|resident| ResidentDelta {
-            routine: resident.routine.clone(),
+            routine: Cow::Borrowed(&resident.routine),
             skills: resident.skills,
             body: resident.body,
         });
         RegionDelta {
-            region_hash: self.state.region_hash.clone(),
+            region_hash: Cow::Borrowed(&self.state.region_hash),
             tick: self.state.tick,
             residents: residents.collect(),
-            events: self.state.events.clone(),
-            market: self.state.market.clone(),
+            events: Cow::Borrowed(&self.state.events),
+            market: Cow::Borrowed(&self.state.market),
         }
     }
 
@@ -839,7 +858,7 @@ impl Simulation {
     pub(crate) fn rebuild(
         bundle: &VerifiedBundle,
         actors: usize,
-        delta: RegionDelta,
+        delta: RegionDelta<'_>,
     ) -> Result<Self, &'static str> {
         let sim = Self::from_verified(bundle, actors)?;
         // A changed generator must not put saved residents on different ground.
@@ -851,21 +870,23 @@ impl Simulation {
         }
         let residents = sim.state.residents.iter().zip(delta.residents);
         let residents = residents.map(|(initial, saved)| Resident {
-            routine: saved.routine,
+            routine: saved.routine.into_owned(),
             skills: saved.skills,
             body: saved.body,
-            ..initial.clone()
+            profile: initial.profile.clone(),
+            home: initial.home,
+            workplace: initial.workplace,
         });
         let state = State {
             schema: CHECKPOINT_SCHEMA,
-            region_hash: delta.region_hash,
+            region_hash: delta.region_hash.into_owned(),
             tick: delta.tick,
             clock: WorldClock::at(sim.region.seed, delta.tick),
             actors: sim.state.actors.clone(),
             crafters: sim.state.crafters.clone(),
             residents: residents.collect(),
-            events: delta.events,
-            market: delta.market,
+            events: delta.events.into_owned(),
+            market: delta.market.into_owned(),
         };
         sim.adopt(state)
     }

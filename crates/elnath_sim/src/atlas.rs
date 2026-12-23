@@ -7,12 +7,14 @@ use crate::{
     RegionId, RegionIntent, Simulation, Swing, Target, VerifiedBundle, WorldBundle, WorldClock,
     digest,
     expedition::{Expedition, Log},
+    seal,
     simulation::{MAX_ACTORS, RegionDelta},
     terrain::Body,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::OnceLock,
@@ -28,6 +30,9 @@ pub const BORDER_REACH_MM: i32 = 400;
 pub const DORMANT_LOADED_MAX: usize = 8;
 /// Regions staged ahead of a crossing.
 pub const PREFETCH_CACHE_MAX: usize = 8;
+
+/// Size hint for an occupied region, whose JSON length is not known yet.
+const TYPICAL_REGION_BYTES: usize = 16 * 1024;
 
 /// Region column and row, `[x, z]`, as in [`RegionId`].
 pub type RegionCoord = [i32; 2];
@@ -59,9 +64,18 @@ pub struct DigestStats {
 
 // Only JSON produced from a typed delta is cached. Never splice input bytes
 // into the canonical encoding. Evicting terrain preserves this exact delta.
+// An occupied region changes every tick, so its JSON is encoded in place.
 struct RegionEntry {
     slot: Slot,
     json: OnceLock<Box<RawValue>>,
+}
+
+/// One region of a save. Both forms encode to the same bytes.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum RegionJson<'a> {
+    Cached(&'a RawValue),
+    Typed(RegionDelta<'a>),
 }
 
 impl RegionEntry {
@@ -72,19 +86,26 @@ impl RegionEntry {
         }
     }
 
-    fn encoded(&self, stats: &mut DigestStats) -> serde_json::Result<Option<&RawValue>> {
+    fn encoded(&self, stats: &mut DigestStats) -> serde_json::Result<Option<RegionJson<'_>>> {
         if let Some(json) = self.json.get() {
             stats.reused_regions += 1;
-            return Ok(Some(json));
+            return Ok(Some(RegionJson::Cached(json)));
         }
         let json = match &self.slot {
             Slot::Loaded { sim, .. } if sim.tick() == 0 => return Ok(None),
+            Slot::Loaded {
+                sim,
+                occupants: 1..,
+            } => {
+                stats.encoded_regions += 1;
+                return Ok(Some(RegionJson::Typed(sim.delta())));
+            }
             Slot::Loaded { sim, .. } => to_raw_value(&sim.delta())?,
             Slot::Stored(delta) if delta.tick == 0 => return Ok(None),
             Slot::Stored(delta) => to_raw_value(delta)?,
         };
         stats.encoded_regions += 1;
-        Ok(Some(self.json.get_or_init(|| json)))
+        Ok(Some(RegionJson::Cached(self.json.get_or_init(|| json))))
     }
 }
 
@@ -95,7 +116,7 @@ enum Slot {
         occupants: usize,
     },
     /// Dormant, reduced to its delta. Checked against the regenerated region on return.
-    Stored(RegionDelta),
+    Stored(RegionDelta<'static>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,11 +127,21 @@ struct ActorSave<C> {
     crafter: C,
 }
 
+impl ActorSave<Crafter> {
+    fn by_ref(&self) -> ActorSave<&Crafter> {
+        ActorSave {
+            region: self.region,
+            body: self.body,
+            crafter: &self.crafter,
+        }
+    }
+}
+
 /// The whole world as deltas. Regions are in coordinate order. A region that
 /// was never simulated is left out, since the seed alone rebuilds it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Save<D = RegionDelta, C = Crafter> {
+struct Save<'a, D = RegionDelta<'static>, C = Crafter> {
     schema: u32,
     seed: u64,
     tick: u64,
@@ -118,7 +149,7 @@ struct Save<D = RegionDelta, C = Crafter> {
     regions: Vec<(RegionCoord, D)>,
     // Omit untouched expeditions so schema-1 saves keep their exact digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    expedition: Option<Log>,
+    expedition: Option<Cow<'a, Log>>,
 }
 
 /// What a caller should generate next, from [`Atlas::prefetch_plan`].
@@ -729,7 +760,7 @@ impl Atlas {
             if let Some(entry) = self.regions.get_mut(&at)
                 && let Slot::Loaded { sim, .. } = &entry.slot
             {
-                entry.slot = Slot::Stored(sim.delta());
+                entry.slot = Slot::Stored(sim.delta().into_owned());
             }
         }
     }
@@ -739,7 +770,7 @@ impl Atlas {
         self.trim(0);
     }
 
-    fn snapshot<D>(&self, regions: Vec<(RegionCoord, D)>) -> Save<D, &Crafter> {
+    fn snapshot<D>(&self, regions: Vec<(RegionCoord, D)>) -> Save<'_, D, &Crafter> {
         let actors = self.actors.iter().enumerate().filter_map(|(actor, &at)| {
             let (body, crafter) = self.region(at)?.occupant(actor);
             Some(ActorSave {
@@ -753,7 +784,7 @@ impl Atlas {
             seed: self.seed,
             tick: self.tick,
             actors: actors.collect(),
-            expedition: self.expedition.snapshot(),
+            expedition: self.expedition.snapshot().map(Cow::Borrowed),
             regions,
         }
     }
@@ -761,7 +792,7 @@ impl Atlas {
     fn encoded_regions(
         &self,
         stats: &mut DigestStats,
-    ) -> serde_json::Result<Vec<(RegionCoord, &RawValue)>> {
+    ) -> serde_json::Result<Vec<(RegionCoord, RegionJson<'_>)>> {
         let mut regions = Vec::with_capacity(self.regions.len());
         for (&at, entry) in &self.regions {
             if let Some(json) = entry.encoded(stats)? {
@@ -776,26 +807,18 @@ impl Atlas {
         serde_json::to_vec(&self.encoded_regions(&mut DigestStats::default())?)
     }
 
-    /// Reference path for replay audits and benchmarks. Materialize and hash
-    /// every typed delta without reading or populating either cache.
+    /// Reference path for replay audits and benchmarks. Encode and hash every
+    /// typed delta without reading or populating either cache.
     pub fn digest_uncached(&self) -> serde_json::Result<String> {
         digest(&self.full_snapshot())
     }
 
-    fn full_snapshot(&self) -> Save<RegionDelta, &Crafter> {
+    fn full_snapshot(&self) -> Save<'_, RegionDelta<'_>, &Crafter> {
         let regions = self.regions.iter().map(|(&at, entry)| match &entry.slot {
             Slot::Loaded { sim, .. } => (at, sim.delta()),
             Slot::Stored(delta) => (at, delta.clone()),
         });
         self.snapshot(regions.filter(|(_, delta)| delta.tick > 0).collect())
-    }
-
-    fn snapshot_hash(&self, save: &impl Serialize) -> serde_json::Result<&str> {
-        if let Some(hash) = self.hash.get() {
-            return Ok(hash);
-        }
-        let hash = digest(save)?;
-        Ok(self.hash.get_or_init(|| hash))
     }
 
     /// Hash of the save's content. It does not depend on which dormant
@@ -811,20 +834,8 @@ impl Atlas {
             stats.atlas_hit = true;
             return Ok((hash.clone(), stats));
         }
-        // With one active region there is no dormant JSON to reuse. Avoid
-        // constructing and validating a RawValue that expires next tick.
-        if self.regions.len() == 1
-            && self
-                .regions
-                .values()
-                .all(|entry| entry.json.get().is_none())
-        {
-            let save = self.full_snapshot();
-            stats.encoded_regions = save.regions.len();
-            return Ok((self.snapshot_hash(&save)?.to_owned(), stats));
-        }
-        let save = self.snapshot(self.encoded_regions(&mut stats)?);
-        Ok((self.snapshot_hash(&save)?.to_owned(), stats))
+        let hash = digest(&self.snapshot(self.encoded_regions(&mut stats)?))?;
+        Ok((self.hash.get_or_init(|| hash).clone(), stats))
     }
 
     /// The world as deltas: the seed, the tick, each actor's region, body,
@@ -834,11 +845,21 @@ impl Atlas {
     /// There is no heightfield, water, biome, building or resident profile in it.
     pub fn save(&self) -> serde_json::Result<Vec<u8>> {
         let save = self.snapshot(self.encoded_regions(&mut DigestStats::default())?);
-        let hash = self.snapshot_hash(&save)?;
-        let delta_bytes: usize = save.regions.iter().map(|(_, json)| json.get().len()).sum();
+        let delta_bytes = save.regions.iter().map(|(_, region)| match region {
+            RegionJson::Cached(json) => json.get().len(),
+            RegionJson::Typed(_) => TYPICAL_REGION_BYTES,
+        });
         // Leave room for coordinates, the envelope and typical actor records.
-        let mut bytes =
-            Vec::with_capacity(delta_bytes + 32 * save.regions.len() + 512 * (1 + self.actors()));
+        let capacity = delta_bytes.sum::<usize>()
+            + 32 * save.regions.len()
+            + 64 * self.expedition.revision()
+            + 512 * (1 + self.actors());
+        let Some(hash) = self.hash.get() else {
+            let (hash, bytes) = seal(&save, capacity)?;
+            self.hash.get_or_init(|| hash);
+            return Ok(bytes);
+        };
+        let mut bytes = Vec::with_capacity(capacity);
         serde_json::to_writer(&mut bytes, &(hash, save))?;
         Ok(bytes)
     }
@@ -855,9 +876,26 @@ impl Atlas {
         if save.schema != ATLAS_SCHEMA {
             return Err("Unsupported atlas schema");
         }
-        if digest(&save).as_ref().ok() != Some(&hash) {
+        // Hash the typed content again, never the input bytes, so that a
+        // noncanonical encoding cannot vouch for itself. Each region keeps
+        // the JSON made here until it next changes.
+        let regions = save.regions.iter();
+        let encoded = regions
+            .map(|(at, delta)| Ok((*at, to_raw_value(delta)?)))
+            .collect::<serde_json::Result<Vec<_>>>()
+            .map_err(|_| "Atlas digest mismatch")?;
+        let canonical = Save {
+            schema: save.schema,
+            seed: save.seed,
+            tick: save.tick,
+            actors: save.actors.iter().map(ActorSave::by_ref).collect(),
+            regions: encoded,
+            expedition: save.expedition.as_deref().map(Cow::Borrowed),
+        };
+        if digest(&canonical).as_ref().ok() != Some(&hash) {
             return Err("Atlas digest mismatch");
         }
+        let encoded = canonical.regions;
         let ordered = save.regions.windows(2).all(|pair| pair[0].0 < pair[1].0);
         let simulated =
             |(_, delta): &(RegionCoord, RegionDelta)| delta.tick > 0 && delta.tick <= save.tick;
@@ -868,19 +906,25 @@ impl Atlas {
         // and the active actors are admitted to their individual regions.
         if !crate::market::unique_ownership(
             save.actors.iter().map(|actor| &actor.crafter),
-            save.regions.iter().map(|(_, delta)| &delta.market),
+            save.regions.iter().map(|(_, delta)| &*delta.market),
         ) {
             return Err("Duplicate resident piece");
         }
         let mut atlas = Self::empty(save.seed, save.tick, source)?;
         if let Some(log) = save.expedition {
-            atlas.expedition.restore(log, save.actors.len())?;
+            atlas
+                .expedition
+                .restore(log.into_owned(), save.actors.len())?;
         }
         atlas.actors = save.actors.iter().map(|actor| actor.region).collect();
         atlas.regions = save
             .regions
             .into_iter()
-            .map(|(at, delta)| (at, RegionEntry::new(Slot::Stored(delta))))
+            .zip(encoded)
+            .map(|((at, delta), (_, json))| {
+                let (slot, json) = (Slot::Stored(delta), OnceLock::from(json));
+                (at, RegionEntry { slot, json })
+            })
             .collect();
         for (actor, saved) in save.actors.into_iter().enumerate() {
             let at = saved.region;
@@ -914,7 +958,11 @@ mod tests {
         for _ in 0..TICKS_PER_SECOND {
             atlas.step(&[Gather]).unwrap();
         }
-        let before_market = atlas.full_snapshot().regions[0].1.market.clone();
+        let before_market = atlas.full_snapshot().regions[0]
+            .1
+            .market
+            .clone()
+            .into_owned();
         let listing = ListingId::of(before_market.items()[0]).unwrap();
         atlas
             .step(&[Buy {
@@ -938,7 +986,7 @@ mod tests {
             Some(RegionStatus::Dormant { .. })
         ));
         let mut save = atlas.full_snapshot();
-        let check = |save: &Save<RegionDelta, &Crafter>| {
+        let check = |save: &Save<'_, RegionDelta<'_>, &Crafter>| {
             let bytes = serde_json::to_vec(&(digest(save).unwrap(), save)).unwrap();
             Atlas::restore(generate, &bytes).err()
         };
@@ -948,7 +996,7 @@ mod tests {
         assert_eq!(check(&save), Some("Duplicate resident piece"));
         save.actors[1].crafter = original;
         // Reintroduce the pre-sale stock in the dormant delta.
-        save.regions[0].1.market = before_market;
+        save.regions[0].1.market = Cow::Owned(before_market);
         assert_eq!(check(&save), Some("Duplicate resident piece"));
     }
 
