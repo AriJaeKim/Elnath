@@ -15,7 +15,7 @@ pub use login::{
 };
 pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};
-pub use persistence::{enable_saves, load_atlas, open_pg_world, pg_store, tx_store};
+pub use persistence::{commit_worker, enable_saves, load_atlas, open_pg_world, pg_store, tx_store};
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
 pub use server::{Frames, ZoneServer, replay, server};

@@ -3,6 +3,7 @@ use elnath_core::{
     Command, Effect, Intent, Memory,
 };
 use elnath_net::{
+    commit_worker::{CommitOutcome, CommitRequest, CommitWorker, CommitWorkerConfig, WorkerEnd},
     pg_store::{DATABASE_URL_ENV, PgOpenError, PgStore},
     tx_store::{
         Account, Delivery, FileTransactionalStore, Snapshot, StoreError, TransactionalStore,
@@ -1139,6 +1140,157 @@ fn pg_reopen_after_a_mid_transaction_disconnect_keeps_only_committed_state() {
     assert_eq!(server.rows("schema_migrations"), 1);
     assert_eq!(server.rows("operation_receipts"), 2);
     assert_eq!(server.rows("ledger_postings"), 5);
+}
+
+/// Only a failing test waits this long.
+const WORKER_LIMIT: Duration = Duration::from_secs(20);
+
+fn worker(store: impl TransactionalStore + Send + 'static) -> CommitWorker {
+    CommitWorker::spawn(store, CommitWorkerConfig::default()).unwrap()
+}
+
+/// Submit without waiting, as the tick would.
+fn submit_all(worker: &mut CommitWorker, deliveries: &[Delivery]) {
+    for &delivery in deliveries {
+        worker.try_submit(CommitRequest { delivery }).unwrap();
+    }
+}
+
+/// Poll as the tick would until every accepted request has its outcome.
+fn poll_all(worker: &mut CommitWorker) -> Vec<CommitOutcome> {
+    let deadline = Instant::now() + WORKER_LIMIT;
+    let mut outcomes = Vec::new();
+    while worker.pending() > 0 {
+        assert!(Instant::now() < deadline, "{outcomes:?}");
+        outcomes.extend(worker.drain_results());
+        thread::sleep(EXIT_POLL);
+    }
+    outcomes
+}
+
+/// Every delivery succeeded, in order, with its own receipt.
+fn assert_committed(outcomes: &[CommitOutcome], deliveries: &[Delivery], attempts: &[u32]) {
+    assert_eq!(outcomes.len(), deliveries.len(), "{outcomes:?}");
+    for ((outcome, delivery), attempts) in outcomes.iter().zip(deliveries).zip(attempts) {
+        assert_eq!(outcome.request.delivery, *delivery);
+        assert_eq!(*outcome.result.as_ref().unwrap(), delivery.receipt);
+        assert_eq!(outcome.attempts, *attempts, "{outcome:?}");
+    }
+}
+
+#[test]
+fn commit_worker_round_trips_a_file_store_and_reports_refusals() {
+    let file = FileHarness::new("worker");
+    let packets = [delivery(B, Some(A)), second_delivery()];
+    let mut worker = worker(file.open());
+    submit_all(&mut worker, &packets);
+    assert_committed(&poll_all(&mut worker), &packets, &[1, 1]);
+    assert_eq!(
+        contract::dense_ids(file.open().snapshot().unwrap()),
+        expected("worker-control", &packets)
+    );
+    let committed = file.bytes();
+    // An exact repeat replays its receipt. The others are refused once, and a
+    // refusal does not stop the requests after it.
+    submit_all(
+        &mut worker,
+        &[
+            Delivery {
+                crate_id: 99,
+                ..packets[0]
+            },
+            delivery(A, None),
+            packets[0],
+        ],
+    );
+    let outcomes = poll_all(&mut worker);
+    assert!(matches!(
+        outcomes[0].result,
+        Err(StoreError::PayloadConflict)
+    ));
+    assert!(matches!(
+        outcomes[1].result,
+        Err(StoreError::CrateAlreadyConsumed)
+    ));
+    assert!(outcomes.iter().all(|outcome| outcome.attempts == 1));
+    assert_committed(&outcomes[2..], &packets[..1], &[1]);
+    let report = worker.shutdown(WORKER_LIMIT);
+    assert_eq!(report.end, WorkerEnd::Finished);
+    assert!(report.outcomes.is_empty());
+    assert_eq!(file.bytes(), committed);
+}
+
+#[test]
+fn commit_worker_shutdown_flushes_pending_commits_before_reopen() {
+    let file = FileHarness::new("worker-flush");
+    let approved = delivery(A, None);
+    let packets: Vec<_> = (0..20)
+        .map(|offset| {
+            let mut next = approved;
+            next.command.id += offset;
+            next.crate_id += offset;
+            next
+        })
+        .collect();
+    let mut worker = worker(file.open());
+    submit_all(&mut worker, &packets);
+    let report = worker.shutdown(WORKER_LIMIT);
+    assert_eq!(report.end, WorkerEnd::Finished);
+    assert_committed(&report.outcomes, &packets, &[1; 20]);
+    // Same bytes as committing directly, and no temporary file.
+    let control = FileHarness::new("worker-flush-control");
+    let direct = control.open();
+    for &packet in &packets {
+        direct.commit(packet).unwrap();
+    }
+    file.assert_same_contents(&control);
+    assert_eq!(fs::read_dir(file.0.parent().unwrap()).unwrap().count(), 2);
+    let reopened = file.open();
+    assert_eq!(reopened.snapshot().unwrap(), direct.snapshot().unwrap());
+    assert_eq!(reopened.commit(packets[0]).unwrap(), packets[0].receipt);
+}
+
+#[test]
+fn commit_worker_retries_pg_store_disconnects_into_exactly_one_commit() {
+    const TEST: &str = "commit_worker_retries_pg_store_disconnects_into_exactly_one_commit";
+    let packets = [delivery(B, Some(A)), second_delivery()];
+    if let Some(phase) = phase() {
+        let mut worker = worker(PgStore::open(WORLD).unwrap());
+        submit_all(&mut worker, &packets);
+        if phase == "disconnected" {
+            // The worker alone retries the first commit.
+            assert_committed(&poll_all(&mut worker), &packets, &[2, 1]);
+            assert_eq!(worker.shutdown(WORKER_LIMIT).end, WorkerEnd::Finished);
+        } else {
+            let report = worker.shutdown(WORKER_LIMIT);
+            assert_eq!(report.end, WorkerEnd::Finished);
+            assert_committed(&report.outcomes, &packets, &[1, 1]);
+        }
+        let store = PgStore::open(WORLD).unwrap();
+        assert_recorded(&store, &format!("worker-{phase}"), &packets);
+        return;
+    }
+    // AfterCommit surfaces as OutcomeUnknown, BeforeCommit as Unavailable.
+    for cut in [Cut::AfterCommit, Cut::BeforeCommit] {
+        let server = FakePg::start();
+        server.cut_write(1, cut);
+        run_phase(TEST, "disconnected", &server);
+        assert!(!server.cut_is_pending());
+        for (table, rows) in [
+            ("ledger_transactions", 2),
+            ("operation_receipts", 2),
+            ("consumed_crates", 2),
+            ("actor_credits", 3),
+            ("npc_memories", 3),
+            ("ledger_postings", 5),
+        ] {
+            assert_eq!(server.rows(table), rows, "{table} {cut:?}");
+        }
+        // A restarted server submits both again and writes nothing.
+        let committed = server.image();
+        run_phase(TEST, "restarted", &server);
+        assert_eq!(server.image(), committed);
+    }
 }
 
 /// `elnath_server` with a save path that only a serving zone would create.
