@@ -27,6 +27,7 @@ mod smoke;
 mod sound;
 mod street;
 mod sway;
+mod tea;
 mod viseme;
 mod voice;
 
