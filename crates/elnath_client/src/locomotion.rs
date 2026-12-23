@@ -26,6 +26,9 @@ const WALK_MPS: f32 = 1.55;
 // 3 divided by the rate: 188 ms into flight, 100 ms out of it, 125 ms into a
 // crouch. The slow takeoff is what keeps a nearly straight knee under its limit.
 const TAKEOFF_RATE: f32 = 16.;
+// The ride speed. Input steps from rest to a run in one tick, and the legs
+// take up that speed without a jump in their own.
+const SPEED_RATE: f32 = 16.;
 const LANDING_RATE: f32 = 30.;
 const PLANT_RATE: f32 = 33.;
 const COAST_RATE: f32 = 16.;
@@ -93,6 +96,7 @@ pub(crate) fn react(
 pub(crate) struct Gait {
     phase: f32,
     speed: f32,
+    speed_rate: f32,
     bank: f32,
     lean: f32,
     air: f32,
@@ -117,6 +121,7 @@ pub(crate) struct Gait {
     social_s: f32,
     offer: bool,
     pub(crate) dodging: bool,
+    pub(crate) blow: crate::practice::Blow,
     hands: hand_pose::Layer,
 }
 
@@ -161,7 +166,7 @@ impl Gait {
     ) {
         let speed = velocity.xz().length().min(RUN_MPS);
         let acceleration = speed - (velocity - dv).xz().length().min(RUN_MPS);
-        self.speed += (speed - self.speed) * 0.19;
+        settle(&mut self.speed, &mut self.speed_rate, speed, SPEED_RATE);
         self.lean = (self.lean * 0.87 + acceleration * 0.04).clamp(-0.09, 0.18);
         self.bank = (self.bank * 0.87 - yaw * 0.19 * speed / RUN_MPS).clamp(-0.19, 0.19);
         // Hysteresis keeps the jump at its apex and ignores capsule skin.
@@ -217,6 +222,7 @@ impl Gait {
             social_s: self.social_s,
             offer: self.offer,
             dodging: self.dodging,
+            striking: self.blow.weight > 0.,
             flying: self.flying,
             run: self.weights().1,
         };
@@ -891,8 +897,12 @@ fn pose(
         let social = (PI * gait.social_s / SOCIAL_S).sin().powi(2);
         let reach = if gait.offer { social } else { 0. };
         let nod = 0.21 * social + 0.14 * gait.gather + 0.09 * gait.craft;
-        let lean =
-            gait.lean + 0.17 * run + 0.18 * gait.crouch + 0.24 * gait.gather + 0.1 * gait.craft;
+        let lean = gait.lean
+            + 0.17 * run
+            + 0.18 * gait.crouch
+            + 0.24 * gait.gather
+            + 0.1 * gait.craft
+            + 0.12 * gait.blow.weight;
         // A smooth union. Switching the largest weight kinks the arms.
         let moving = 1. - (1. - walking) * (1. - gait.air) * (1. - gait.crouch);
         let mut apply = |joint: Joint, delta: Quat, weight: f32| {
@@ -913,7 +923,11 @@ fn pose(
             }
         };
         apply(rig.hips, turn(Vec3::Y, twist), 1.);
-        let torso = moving.max(gait.gather).max(gait.craft).max(social);
+        let torso = moving
+            .max(gait.gather)
+            .max(gait.craft)
+            .max(social)
+            .max(gait.blow.weight);
         let chest_share = if rig.chest.is_some() { 0.45 } else { 0. };
         let bend = |weight| {
             turn(Vec3::Z, gait.bank * weight)
@@ -962,10 +976,13 @@ fn pose(
             let lift = action + 0.74 * gait.craft;
             let spread = 1.34 - 0.07 * run - 0.53 * gait.air;
             let raise = if i == 0 { arm_raise } else { 0. };
-            let arm_weight = moving.max(lift).max(gait.craft).max(raise);
+            // The right arm strikes. Its weight is separate because the lift
+            // passes one radian.
+            let blow = if i == 1 { gait.blow } else { default() };
+            let arm_weight = moving.max(lift).max(gait.craft).max(raise).max(blow.weight);
             apply(
                 side.arm,
-                pitch(swing - lift - 0.28 * gait.air)
+                pitch(swing * (1. - blow.weight) - lift - blow.lift - 0.28 * gait.air)
                     * turn(Vec3::Y, -sign * 1.3 * raise)
                     * turn(Vec3::Z, -sign * spread * (1. - raise)),
                 arm_weight,

@@ -1,5 +1,9 @@
 //! Shared, vertex-painted meshes for grounded scatter and flowering street trees.
-use super::{Valley, paint::Paint};
+use super::{
+    Valley,
+    paint::Paint,
+    sway::{Hold, Sway},
+};
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 use elnath_core::{Biome, Region};
 use std::f32::consts::TAU;
@@ -89,14 +93,49 @@ fn fluted(i: usize) -> Vec3 {
     Vec3::new(theta.sin(), 0., theta.cos()) * if i.is_multiple_of(2) { 1. } else { 0.81 }
 }
 
-/// Trunk and crown, rooted at the origin.
-pub(crate) fn tree(evergreen: bool) -> (Mesh, Mesh) {
+/// Centre of a trunk at `t`, from 0 at the foot to 1 at the top.
+fn trunk(t: f32) -> Vec3 {
+    Vec3::new(0.26 * (t * 5.).sin(), t * 4.1 - 0.15, 0.18 * t * t)
+}
+
+const TRUNK_TIERS: usize = 8;
+/// The trunk stands still up to this tier. Everything above it turns as one.
+const JOINT_TIER: usize = 3;
+const JOINT_T: f32 = JOINT_TIER as f32 / TRUNK_TIERS as f32;
+/// Bark inside the lower trunk that covers the crease of a turned joint.
+const SLEEVE_M: f32 = 0.1;
+
+/// One tree rooted at the origin, in the parts that move separately.
+pub(crate) struct Tree {
+    trunk: Mesh,
+    boughs: Mesh,
+    crown: Mesh,
+}
+
+impl Tree {
+    /// All the bark as one mesh, and the crown, for trees that stand still.
+    pub(crate) fn still(mut self) -> (Mesh, Mesh) {
+        let joined = self.trunk.merge(&self.boughs);
+        joined.expect("both bark meshes have the same attributes");
+        (self.trunk, self.crown)
+    }
+}
+
+pub(crate) fn tree(evergreen: bool) -> Tree {
+    let mut lower = Brush::default();
     let mut brush = Brush::default();
     let bark = 0x67394a;
-    let trunk = |t: f32| Vec3::new(0.26 * (t * 5.).sin(), t * 4.1 - 0.15, 0.18 * t * t);
-    for i in 0..8 {
-        let t = i as f32 / 8.;
-        brush.tier(
+    let joint = trunk(JOINT_T);
+    let down = (trunk(JOINT_T - 0.125) - joint).normalize() * SLEEVE_M;
+    brush.tier(joint + down, joint, 0.185, 0.27 - JOINT_T * 0.19, bark);
+    for i in 0..TRUNK_TIERS {
+        let t = i as f32 / TRUNK_TIERS as f32;
+        let part = if i < JOINT_TIER {
+            &mut lower
+        } else {
+            &mut brush
+        };
+        part.tier(
             trunk(t),
             trunk(t + 0.125),
             0.27 - t * 0.19,
@@ -158,13 +197,18 @@ pub(crate) fn tree(evergreen: bool) -> (Mesh, Mesh) {
             }
         }
     }
-    (
-        brush.finish(),
-        crown
+    Tree {
+        trunk: lower.finish(),
+        boughs: brush.finish(),
+        crown: crown
             .finish()
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs),
-    )
+    }
 }
+
+/// Depth of a tuft's roots. The outer blades stand 0.8 m from the pivot, so
+/// shallower ones would lift out of the ground on the windward side.
+const ROOT_M: f32 = 0.15;
 
 fn tuft(palette: [u32; 3]) -> Mesh {
     let mut brush = Brush::default();
@@ -176,6 +220,8 @@ fn tuft(palette: [u32; 3]) -> Mesh {
         let tip = foot + lean * 0.21 + Vec3::Y * (0.18 + 0.041 * (i % 7) as f32);
         let knee = foot.lerp(tip, 0.57) - lean * 0.062;
         let (a, b) = (knee - edge * 0.61, knee + edge * 0.61);
+        // Carry the lower blade on down along its own line.
+        let foot = foot + (foot - knee) * (ROOT_M + foot.y) / (knee.y - foot.y);
         brush.triangle([foot - edge, foot + edge, a], palette[i % 3]);
         brush.triangle([a, foot + edge, b], palette[i % 3]);
         brush.triangle([a, b, tip], palette[2]);
@@ -467,12 +513,10 @@ pub fn plant(
     let paint = materials.add(Paint::MEADOW);
     let leaves = materials.add(Paint::LEAVES);
     let bark = materials.add(Paint::TIMBER);
-    let (trunk, blossom) = tree(false);
-    let (stem, fir) = tree(true);
-    let trunk = meshes.add(trunk);
-    let stem = meshes.add(stem);
-    let blossom = meshes.add(blossom);
-    let fir = meshes.add(fir);
+    let [blossom, fir] = [false, true].map(|evergreen| {
+        let tree = tree(evergreen);
+        [tree.trunk, tree.boughs, tree.crown].map(|mesh| meshes.add(mesh))
+    });
     let grass = meshes.add(tuft([0x388354, 0x83b938, 0xbeda55]));
     let sage = meshes.add(tuft([0x297663, 0x5aa981, 0x9bce89]));
     let stone = meshes.add(Sphere::new(1.).mesh().ico(0).unwrap());
@@ -480,31 +524,36 @@ pub fn plant(
     let mut log = Brush::default();
     log.tier(-Vec3::X, Vec3::X, 0.2, 0.17, 0x724440);
     let wood = meshes.add(log.finish());
-    // Trees come from the shared list. The rest of the scatter is only drawn here.
-    for site in tree_sites(region) {
-        let (branch, crown) = if site.evergreen {
-            (&stem, &fir)
-        } else {
-            (&trunk, &blossom)
-        };
-        for (mesh, mat) in [(branch, &bark), (crown, &leaves)] {
-            commands.spawn((
-                crate::RegionVisual,
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(mat.clone()),
-                site.pose(),
-            ));
-        }
-    }
-    let mut place = |mesh: &Handle<Mesh>, at: Vec3, scale: Vec3, mat: &Handle<Paint>| {
-        commands.spawn((
+    let stand = |at: Vec3, scale: Vec3| {
+        Transform::from_translation(at)
+            .with_rotation(Quat::from_rotation_y(yaw(at)))
+            .with_scale(scale)
+    };
+    let place = |commands: &mut Commands, mesh: &Handle<Mesh>, mat: &Handle<Paint>, pose| {
+        let piece = (
             crate::RegionVisual,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),
-            Transform::from_translation(at)
-                .with_rotation(Quat::from_rotation_y(yaw(at)))
-                .with_scale(scale),
-        ));
+            pose,
+        );
+        commands.spawn(piece).id()
+    };
+    // Trees come from the shared list. The rest of the scatter is only drawn here.
+    for site in tree_sites(region) {
+        let [trunk, boughs, crown] = if site.evergreen { &fir } else { &blossom };
+        let pose = site.pose();
+        place(commands, trunk, &bark, pose);
+        for (mesh, mat) in [(boughs, &bark), (crown, &leaves)] {
+            let id = place(commands, mesh, mat, pose);
+            let sway = Sway::new(Hold::Crown, pose, self::trunk(JOINT_T));
+            commands.entity(id).insert(sway);
+        }
+    }
+    let sprout = |commands: &mut Commands, mesh: &Handle<Mesh>, at: Vec3, scale: f32| {
+        let pose = stand(at, Vec3::splat(scale));
+        let id = place(commands, mesh, &paint, pose);
+        let sway = Sway::new(Hold::Tuft, pose, Vec3::ZERO);
+        commands.entity(id).insert(sway);
     };
     for zone in &region.scatter {
         for (i, site) in zone.foliage_sites.iter().enumerate() {
@@ -515,30 +564,25 @@ pub fn plant(
                 Biome::Dirt => (&sage, 0.84),
                 Biome::Grass => (&grass, 1.),
             };
-            place(
-                mesh,
-                site.metres().into(),
-                Vec3::splat(varied(scale, i)),
-                &paint,
-            );
+            sprout(commands, mesh, site.metres().into(), varied(scale, i));
         }
         for site in &zone.prop_sites {
             let p = Vec3::from_array(site.metres());
             if zone.prop == "fallen_log" {
-                place(&wood, p + Vec3::Y * 0.15, Vec3::ONE, &bark);
+                place(commands, &wood, &bark, stand(p + Vec3::Y * 0.15, Vec3::ONE));
             } else {
                 let scale = match zone.biome {
                     Biome::Snow => Vec3::new(0.27, 1.05, 0.27),
                     Biome::Rock => Vec3::new(1., 0.74, 0.85),
                     _ => Vec3::new(0.36, 0.19, 0.28),
                 };
-                place(&stone, p, scale, &rock);
+                place(commands, &stone, &rock, stand(p, scale));
             }
         }
     }
     // The generator deliberately excludes the village apron from scatter.
     for Verge { at, .. } in verge(valley, region) {
-        place(&grass, at, Vec3::splat(0.79), &paint);
+        sprout(commands, &grass, at, 0.79);
     }
 }
 
@@ -547,19 +591,20 @@ mod tests {
     use super::*;
     #[test]
     fn shared_meshes_have_finite_unit_normals_and_complete_colors() {
-        let (trunk, blossom) = tree(false);
-        let (stem, fir) = tree(true);
-        for canopy in [&blossom, &fir] {
+        let [blossom, fir] = [false, true].map(tree);
+        for canopy in [&blossom.crown, &fir.crown] {
             assert_eq!(
                 canopy.attribute(Mesh::ATTRIBUTE_UV_0).unwrap().len(),
                 canopy.count_vertices()
             );
         }
         for mesh in [
-            trunk,
-            blossom,
-            stem,
-            fir,
+            blossom.trunk,
+            blossom.boughs,
+            blossom.crown,
+            fir.trunk,
+            fir.boughs,
+            fir.crown,
             flower_box(),
             tuft([0x629650; 3]),
             pool(1.76),
@@ -574,6 +619,56 @@ mod tests {
             assert_eq!(normals.len(), count);
             assert!(normals.iter().all(|&n| Vec3::from_array(n).is_normalized()));
             assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap().len(), count);
+        }
+    }
+
+    fn points(mesh: &Mesh) -> Vec<Vec3> {
+        let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+        let positions = positions.as_float3().unwrap();
+        positions.iter().copied().map(Vec3::from_array).collect()
+    }
+
+    /// Full leans in every direction, as rotations.
+    fn leans(hold: Hold) -> impl Iterator<Item = Quat> {
+        (0..32).map(move |i| {
+            let axis = Quat::from_rotation_y(i as f32 * std::f32::consts::TAU / 32.) * Vec3::X;
+            Quat::from_axis_angle(axis, hold.limit_rad())
+        })
+    }
+
+    #[test]
+    fn a_full_lean_never_lifts_tuft_roots_out_of_the_ground() {
+        let tuft = points(&tuft([0x629650; 3]));
+        // The buried end of each blade is its lowest pair of corners.
+        let roots: Vec<_> = tuft.iter().filter(|p| p.y < -ROOT_M + 0.01).collect();
+        assert!(roots.len() >= 6, "{}", roots.len());
+        let top = leans(Hold::Tuft)
+            .flat_map(|lean| roots.iter().map(move |&&root| (lean * root).y))
+            .fold(f32::MIN, f32::max);
+        println!("highest root at a full lean: {top:.3} m");
+        assert!(top < 0.);
+    }
+
+    #[test]
+    fn boughs_turn_on_the_trunk_without_opening_it() {
+        for evergreen in [false, true] {
+            let tree = tree(evergreen);
+            let joint = trunk(JOINT_T);
+            // The trunk ends at the joint and the boughs reach down into it.
+            let top = points(&tree.trunk).iter().fold(f32::MIN, |y, p| y.max(p.y));
+            assert!((top - joint.y).abs() < 0.1, "{top}");
+            let boughs = points(&tree.boughs);
+            let sleeve: Vec<_> = boughs.iter().filter(|p| p.y < joint.y - 0.05).collect();
+            assert!(!sleeve.is_empty());
+            // Leaves stay above the joint, so none sweep through the ground.
+            let low = points(&tree.crown).iter().fold(f32::MAX, |y, p| y.min(p.y));
+            assert!(low > joint.y, "{low}");
+            for lean in leans(Hold::Crown) {
+                for &&p in &sleeve {
+                    let below = joint + lean * (p - joint);
+                    assert!(below.y < joint.y, "{below}");
+                }
+            }
         }
     }
 

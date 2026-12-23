@@ -12,11 +12,13 @@ mod holdout;
 mod horizon;
 mod hud;
 mod impostor;
+mod introspect;
 mod live;
 mod locomotion;
 mod motion_qa;
 mod online;
 mod paint;
+mod practice;
 mod qa;
 mod scenery;
 mod secondary;
@@ -24,6 +26,7 @@ mod silk;
 mod smoke;
 mod sound;
 mod street;
+mod sway;
 mod viseme;
 mod voice;
 
@@ -68,6 +71,9 @@ struct Options {
     connect: Option<std::net::SocketAddrV4>,
     token: Option<elnath_net::SeatToken>,
     connect_token: Option<elnath_net::ConnectToken>,
+    inspect: Option<PathBuf>,
+    inspect_page: Option<introspect::Query>,
+    inspect_events: Option<introspect::Filter>,
 }
 impl Options {
     fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Self> {
@@ -124,6 +130,15 @@ impl Options {
                 );
             } else if flag == "--token" && options.token.is_none() {
                 options.token = Some(elnath_net::SeatToken::from_hex(value.to_str()?).ok()?);
+            } else if flag == "--inspect-json"
+                && options.inspect.is_none()
+                && value.extension()?.eq_ignore_ascii_case("json")
+            {
+                options.inspect = Some(value);
+            } else if flag == "--inspect-page" && options.inspect_page.is_none() {
+                options.inspect_page = Some(introspect::Query::parse(value.to_str()?)?);
+            } else if flag == "--inspect-events" && options.inspect_events.is_none() {
+                options.inspect_events = Some(introspect::Filter::parse(value.to_str()?)?);
             } else if flag == "--voice-pcm" && options.voice.is_none() {
                 options.voice = Some(value);
             } else if flag == "--voice-cues" && options.voice_cues.is_none() {
@@ -159,6 +174,9 @@ impl Options {
             || options.expect_inventory.is_some() && !options.motion_qa
             || qa && options.save.is_some()
             || options.token.is_some() && options.connect.is_none()
+            || options.inspect.is_some() && options.output.is_none()
+            || (options.inspect_page.is_some() || options.inspect_events.is_some())
+                && options.inspect.is_none()
             || options.voice_cues.is_some() && options.voice.is_none()))
         .then_some(options)
     }
@@ -183,10 +201,13 @@ fn main() -> AppExit {
         connect,
         token,
         connect_token,
+        inspect,
+        inspect_page,
+        inspect_events,
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --connect-token-file <path> | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--render-style hybrid|endfield|zzz] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS]]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --connect-token-file <path> | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--render-style hybrid|endfield|zzz] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS] [--inspect-json <file.json> [--inspect-page DEPTH:SIZE:CURSOR] [--inspect-events CATEGORY:SEVERITY:CURSOR]]]"
         );
         return AppExit::error();
     };
@@ -289,8 +310,24 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     }
+    if let Some(path) = inspect {
+        if let Err(err) = introspect::check_output(&path) {
+            eprintln!("Cannot inspect to {}: {err}", path.display());
+            return AppExit::error();
+        }
+        introspect::register(
+            &mut app,
+            path,
+            inspect_page.unwrap_or_default(),
+            inspect_events.unwrap_or_default(),
+        );
+    }
     app.add_plugins((
         DefaultPlugins
+            .set(bevy::log::LogPlugin {
+                custom_layer: introspect::recorder,
+                ..default()
+            })
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Elnath".into(),
@@ -623,6 +660,42 @@ mod tests {
             &["--connect", "127.0.0.1:5000", "--qa-suite", "one"],
         ] {
             assert!(parse(args).is_none(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn inspection_requires_a_capture_and_one_json_file() {
+        let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
+        for mode in ["--smoke", "--qa-suite", "--qa-holdout", "--motion-qa"] {
+            let options = parse(&[mode, "out", "--inspect-json", "scene.json"]).unwrap();
+            assert_eq!(options.inspect, Some("scene.json".into()));
+        }
+        let options = parse(&[
+            "--inspect-events",
+            "render:warn:0",
+            "--inspect-page",
+            "2:10:20",
+            "--inspect-json",
+            "a.json",
+            "--smoke",
+            "out",
+        ])
+        .unwrap();
+        assert_eq!(options.inspect_page, introspect::Query::parse("2:10:20"));
+        assert!(options.inspect_events.is_some());
+        for args in [
+            "--inspect-json a.json",
+            "--smoke out --inspect-json",
+            "--smoke out --inspect-json a.txt",
+            "--smoke out --inspect-page 1:1:0",
+            "--smoke out --inspect-events all:info:0",
+            "--smoke out --inspect-json a.json --inspect-page 1",
+            "--smoke out --inspect-json a.json --inspect-json b.json",
+        ] {
+            assert!(
+                parse(&args.split(' ').collect::<Vec<_>>()).is_none(),
+                "{args}"
+            );
         }
     }
 

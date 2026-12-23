@@ -3,16 +3,17 @@ use bevy_app::{AppExit, ScheduleRunnerPlugin, Update};
 use bevy_ecs::prelude::*;
 use elnath_net::{
     DEFAULT_TOKEN_TTL_SECS, Key, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, LoginIssuer,
-    NETCODE_TOKEN_EXPIRE_SECS, SeatKey, SeatToken, TICK, ZoneServer,
+    MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, Refusal, RevocationList, SeatKey,
+    SeatKeyRing, SeatToken, TICK, ZoneServer,
     commit_worker::{CommitWorker, CommitWorkerConfig},
-    load_netcode_key_file, load_seat_key_file,
+    enable_revocation_reload, load_netcode_key_file, load_revocations, load_seat_key_file,
     pg_store::PgStore,
-    server, unix_now,
+    server, unix_now, update_revocations,
 };
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--pg-schema <name>] [--netcode-key-file <path>] [--seat-key-file <path> [--previous-seat-key-file <path>]] [--revoke-client <id>:<not-before-unix-secs>]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]\n       elnath_server --issue-connect --addr <127.0.0.1:port> --client-id <u64> [--seat <n>] [--ttl <secs>] [--connect-ttl <1..300>] [--netcode-key-file <path>] [--seat-key-file <path>]";
+const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--pg-schema <name>] [--netcode-key-file <path>] [--seat-key-file <path> [--previous-seat-key-file <path>]] [--revocations <path>] [--revoke-client <id>:<not-before-unix-secs>] [--revoke-token <hex>]\n       elnath_server --revoke-only --revocations <path> [--revoke-client <id>:<not-before-unix-secs>] [--revoke-token <hex>] [--seat-key-file <path> [--previous-seat-key-file <path>]]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]\n       elnath_server --issue-connect --addr <127.0.0.1:port> --client-id <u64> [--seat <n>] [--ttl <secs>] [--connect-ttl <1..300>] [--netcode-key-file <path>] [--seat-key-file <path>]";
 
 /// Print one seat or connect token and exit instead of serving.
 #[derive(Debug, PartialEq)]
@@ -35,6 +36,11 @@ struct Options {
     seat_key: Option<PathBuf>,
     previous_seat_key: Option<PathBuf>,
     revoke_client: Option<(u64, u64)>,
+    revoke_token: Option<SeatToken>,
+    /// Durable policy, loaded before serving and polled while serving.
+    revocations: Option<PathBuf>,
+    /// Record the revocations in the file and exit instead of serving.
+    revoke_only: bool,
     netcode_key: Option<PathBuf>,
     issue: Option<Issue>,
 }
@@ -49,8 +55,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
     let (mut previous_seat_key, mut revoke_client) = (None, None);
     let (mut issue, mut client_id, mut ttl) = (None, None, None);
     let (mut netcode_key, mut seat, mut addr, mut connect_ttl) = (None, None, None, None);
-    let mut issue_connect = false;
+    let (mut revoke_token, mut revocations) = (None, None);
+    let (mut issue_connect, mut revoke_only) = (false, false);
     while let Some(flag) = args.next() {
+        if flag == "--revoke-only" && !revoke_only {
+            revoke_only = true;
+            continue;
+        }
         if flag == "--issue-connect" && !issue_connect {
             issue_connect = true;
             continue;
@@ -80,6 +91,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
                 let (id, cutoff) = value.split_once(':')?;
                 revoke_client = Some((id.parse().ok()?, cutoff.parse().ok()?));
             }
+            "--revoke-token" if revoke_token.is_none() => {
+                revoke_token = Some(SeatToken::from_hex(&value).ok()?)
+            }
+            "--revocations" if revocations.is_none() => revocations = Some(path(value)?),
             "--bind" if bind.is_none() => bind = Some(value.parse().ok()?),
             "--seed" if seed.is_none() => seed = Some(value.parse().ok()?),
             "--max-players" if players.is_none() => players = Some(value.parse().ok()?),
@@ -125,6 +140,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
             || pg_schema.is_some()
             || previous_seat_key.is_some()
             || revoke_client.is_some()
+            || revoke_token.is_some()
+            || revocations.is_some()
+            || revoke_only
         {
             return None;
         }
@@ -140,6 +158,18 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
         }
         None
     };
+    if revoke_only
+        && (revocations.is_none()
+            || (revoke_client.is_none() && revoke_token.is_none())
+            || bind.is_some()
+            || seed.is_some()
+            || players.is_some()
+            || save.is_some()
+            || pg_schema.is_some()
+            || netcode_key.is_some())
+    {
+        return None;
+    }
     let bind = bind.unwrap_or_else(|| SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 5000));
     (bind.ip().is_loopback() && bind.port() != 0 && (1..=256).contains(&players.unwrap_or(8)))
         .then_some(Options {
@@ -151,6 +181,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
             seat_key,
             previous_seat_key,
             revoke_client,
+            revoke_token,
+            revocations,
+            revoke_only,
             netcode_key,
             issue,
         })
@@ -193,17 +226,63 @@ fn admission_summary(options: &Options, has_previous: bool) -> String {
     )
 }
 
+/// The previous key if one is configured and differs from the primary.
+fn read_previous_key(primary: SeatKey, options: &Options) -> Result<Option<SeatKey>, String> {
+    let path = options.previous_seat_key.as_deref();
+    let previous = path.map(|path| read_seat_key(Some(path))).transpose()?;
+    Ok(previous.filter(|key| *key != primary))
+}
+
+/// Load the durable policy and add this command line's revocations to it. With
+/// a file, they are on disk before this returns.
+fn revocation_policy(
+    options: &Options,
+    primary: SeatKey,
+    previous: Option<SeatKey>,
+) -> Result<RevocationList, String> {
+    let now = unix_now();
+    if let Some(token) = &options.revoke_token {
+        let mut keys = SeatKeyRing::new(previous.unwrap_or(primary));
+        keys.rotate(primary, true);
+        // A mistyped token has another digest and would revoke nothing.
+        if keys.verify(token, token.client_id, now) == Err(Refusal::Forged) {
+            return Err(format!("--revoke-token: {}", Refusal::Forged));
+        }
+    }
+    let edit = |list: &mut RevocationList| -> Result<(), &'static str> {
+        if list.len() == MAX_REVOCATION_ENTRIES {
+            list.prune_expired(now);
+        }
+        if let Some(token) = &options.revoke_token {
+            list.revoke_exact(token)?;
+        }
+        if let Some((id, cutoff)) = options.revoke_client {
+            list.set_client_cutoff(id, cutoff)?;
+        }
+        Ok(())
+    };
+    let edits = options.revoke_token.is_some() || options.revoke_client.is_some();
+    match options.revocations.as_deref() {
+        Some(path) if edits => update_revocations(path, edit),
+        Some(path) => load_revocations(path),
+        None => {
+            let mut list = RevocationList::default();
+            edit(&mut list)?;
+            Ok(list)
+        }
+    }
+}
+
 fn serving_app(
     atlas: elnath_sim::Atlas,
     primary: SeatKey,
     options: &Options,
 ) -> Result<bevy_app::App, Box<dyn std::error::Error>> {
-    let initial = match options.previous_seat_key.as_deref() {
-        Some(path) => read_seat_key(Some(path))?,
-        None => primary,
-    };
-    let has_previous = initial != primary;
+    let previous = read_previous_key(primary, options)?;
+    let has_previous = previous.is_some();
     let key = read_netcode_key(options.netcode_key.as_deref())?;
+    let policy = revocation_policy(options, primary, previous)?;
+    let initial = previous.unwrap_or(primary);
     let mut app = server(atlas, key, initial, Some(options.bind.into()));
     // Configure admission before the first update can process any links.
     if has_previous {
@@ -211,14 +290,15 @@ fn serving_app(
             .resource_mut::<ZoneServer>()
             .rotate_seat_key(primary, true);
     }
-    if let Some((id, cutoff)) = options.revoke_client {
-        app.world_mut()
-            .resource_mut::<ZoneServer>()
-            .revoke_client(id, cutoff)?;
+    app.world_mut()
+        .resource_mut::<ZoneServer>()
+        .merge_revocations(&policy)?;
+    if let Some(path) = &options.revocations {
+        enable_revocation_reload(&mut app, path.clone());
     }
     let atlas = app.world().resource::<ZoneServer>().atlas();
     println!(
-        "Elnath UDP {}, seed {}, {} seats, 60 Hz, netcode: {}, {}",
+        "Elnath UDP {}, seed {}, {} seats, 60 Hz, netcode: {}, {}, revocations={}",
         options.bind,
         atlas.seed(),
         atlas.actors(),
@@ -227,7 +307,8 @@ fn serving_app(
         } else {
             "public loopback key"
         },
-        admission_summary(options, has_previous)
+        admission_summary(options, has_previous),
+        policy.len()
     );
     Ok(app)
 }
@@ -320,6 +401,12 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
             println!("{}", token.to_hex());
             eprintln!("{}", issue_metadata(&token));
         }
+        return Ok(AppExit::Success);
+    }
+    if options.revoke_only {
+        let previous = read_previous_key(seats, &options)?;
+        let policy = revocation_policy(&options, seats, previous)?;
+        println!("Revocations file holds {} entries", policy.len());
         return Ok(AppExit::Success);
     }
     let pg_world = options
@@ -477,6 +564,76 @@ mod tests {
         ] {
             assert!(options(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn revocation_options_need_a_file_for_offline_edits_and_a_well_formed_token() {
+        let token = SeatToken::issue(&[7; 32], Some(1), 42, 100, 60).unwrap();
+        let hex = token.to_hex();
+        let serve = options(&format!("--revocations r --revoke-token {hex} --save w")).unwrap();
+        assert_eq!(serve.revocations, Some("r".into()));
+        assert_eq!(serve.revoke_token, Some(token));
+        assert!(!serve.revoke_only);
+        let edit = "--revoke-only --revocations r --revoke-client 1:2";
+        assert!(options(edit).unwrap().revoke_only);
+        for bad in [
+            "--revocations".into(),
+            "--revocations a --revocations b".into(),
+            "--revoke-token".into(),
+            format!("--revoke-token {}", &hex[2..]),
+            format!("--revoke-token {hex} --revoke-token {hex}"),
+            "--revoke-only".into(),
+            "--revoke-only --revocations r".into(),
+            "--revoke-only --revoke-client 1:2".into(),
+            format!("{edit} --revoke-only"),
+            format!("{edit} --save w"),
+            format!("{edit} --bind 127.0.0.1:5000"),
+            format!("{edit} --netcode-key-file k"),
+            format!("{edit} --issue 0 --client-id 1"),
+            "--issue 0 --client-id 1 --revocations r".into(),
+            format!("--issue 0 --client-id 1 --revoke-token {hex}"),
+        ] {
+            assert!(options(&bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn offline_revocation_checks_the_signature_and_reclaims_expired_entries() {
+        let path = std::env::temp_dir().join(format!("elnath-policy-{}.txt", std::process::id()));
+        let primary = [7; 32];
+        let now = unix_now();
+        let args = |key: &SeatKey| {
+            let mut args = options("--revocations r").unwrap();
+            args.revocations = Some(path.clone());
+            args.revoke_token = Some(SeatToken::issue(key, Some(0), 42, now, 60).unwrap());
+            args
+        };
+        // A token no configured key signed is a typo, not a revocation.
+        let error = revocation_policy(&args(&[8; 32]), primary, None).err();
+        assert!(error.unwrap().contains("signature does not match"));
+        assert!(!path.exists());
+        let previous = Some([8; 32]);
+        let list = revocation_policy(&args(&[8; 32]), primary, previous).unwrap();
+        assert_eq!(list.len(), 1);
+        update_revocations(&path, |list| {
+            for id in 1..MAX_REVOCATION_ENTRIES as u64 - 1 {
+                list.set_client_cutoff(id, now)?;
+            }
+            list.revoke_exact(&SeatToken::issue(&primary, None, 9, 1, 1).unwrap())
+        })
+        .unwrap();
+        // Full, but one exact entry has expired.
+        let list = revocation_policy(&args(&primary), primary, None).unwrap();
+        assert_eq!(list.len(), MAX_REVOCATION_ENTRIES);
+        let mut full = args(&primary);
+        full.revoke_client = Some((u64::MAX, now));
+        let error = revocation_policy(&full, primary, None).err();
+        assert!(error.unwrap().contains("full"));
+        assert!(load_revocations(&path).unwrap() == list);
+        std::fs::remove_file(&path).unwrap();
+        let mut lock = path.into_os_string();
+        lock.push(".lock");
+        std::fs::remove_file(lock).unwrap();
     }
 
     #[test]

@@ -90,6 +90,8 @@ The default solo desktop client runs seed 42 at (0, 0) at 60 simulation ticks pe
 
 Stand still and hold F to gather. Within 1.5 m of a cottage, press R to cycle between a pot (clay + reed), herbal tonic (reed + clay) and wayfarer ration (two reeds). A forge makes blades (ore + reed). Hold C to make one item. Walking or releasing early cancels progress. Repeat one recipe to earn Masterwork at level 3 with a streak of 3, then Legendary at level 5 with a streak of 5.
 
+A practice dummy stands 6.5 m behind the spawn point. Walk back with S, then turn to it with A. Face it within 2.5 m, then press **J** for a light strike (10 damage) or **N** for a heavy strike (15). **H** makes the dummy raise or lower its shield. The shield covers its front half and lets a quarter of the damage through, so walk behind it to land a full hit. Both sides freeze for a few ticks on contact. A panel shows the dummy's health out of 60 and the last result. At zero it falls, then stands up restored after two seconds. The dummy exists only in solo play on this client. Its health and guard are never saved.
+
 Press U to use the newest tonic or ration. A tonic halves gathering time for three harvests. A ration halves crafting time for three crafts. Finish each dose before taking another of that type.
 
 Check the nearest resident's order and minimum quality. Press G within 2 m to gift your newest craft. A matching gift fills the order once per resident per day, earns bonus trust, reputation and skill practice, and gives the resident a story to share at the plaza. Other gifts still leave your pack.
@@ -102,13 +104,13 @@ Use `cargo run --locked -p elnath_client -- --save ../valley.save` to start or r
 
 Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
 
-Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. Wind and rain crossfade as the weather changes, with a level for each of the four weathers. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
+Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. So does a light strike, a heavy strike or a blocked strike on the solo practice dummy. Wind and rain crossfade as the weather changes, with a level for each of the four weathers. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
 
-Press **F7** to preview the wind: calm, breeze, gale, then back to the weather. It moves hair, ribbons, fitted cloth and street banners on this client only. Press **F6** to step the traveler through happy, relaxed, surprised, angry, sad and neutral. The bundled traveler's painted face shows only happy and relaxed. A custom VRM shows the expressions it declares.
+Press **F7** to preview the wind: calm, breeze, gale, then back to the weather. It moves hair, ribbons, fitted cloth, trees, bushes, hanging lanterns and street banners on this client only. Press **F6** to step the traveler through happy, relaxed, surprised, angry, sad and neutral. The bundled traveler's painted face shows only happy and relaxed. A custom VRM shows the expressions it declares.
 
 Press F8 to cycle Silk character shading on opaque avatar surfaces (custom VRM alpha-cutout and blended layers retain MToon and any authored MToon outlines). The label above the sound label shows the current style. **Hybrid** is the default: semi-PBR skin and fabric, brighter cel-shaded hair and no Silk ink outlines. **Endfield** uses semi-PBR on opaque Silk surfaces except eyes, lashes and small facial details, without Silk outlines. **ZZZ** uses cel shading with Silk ink outlines. Pass `--render-style hybrid`, `endfield` or `zzz` to choose at startup. The choice only changes this window. It is never saved or sent to a server.
 
-Within two metres, press E to greet a resident and E again to help. A resident may ask for a commission or pass along plaza news once they trust you. G gives your newest craft. The HUD and the resident's mouth use the same reply. Pass `--locale ja-JP` for romanized Japanese dialogue and valley HUD labels in solo and connected play. Missing or unsupported locales use `en-US`.
+Within two metres, press E to greet a resident and E again to help. A resident may ask for a commission or pass along plaza news once they trust you. G gives your newest craft. The HUD and the resident's mouth use the same reply. Pass `--locale ja-JP` for romanized Japanese dialogue, valley HUD and customizer labels in solo and connected play. Missing or unsupported locales use `en-US`, as does any single line the chosen locale lacks.
 
 For the traveler, pass `--voice-pcm <file.pcm>` to play one raw mono 16 kHz signed 16-bit little-endian clip (25 ms to 60 seconds, no WAV header). With an audio output device, mouth shapes follow the playback position. Smoke mode mutes playback. No microphone, speech synthesis, upload or voice replication is involved.
 
@@ -125,7 +127,7 @@ The smoke command uses a hidden window and needs a graphics device and a desktop
 
 ### Customize the traveler
 
-Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item. Use **U / I** to select a row and **J / L** to change it. The arrow keys still orbit and zoom. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
+Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item. Use **U / I** to select a row and **J / L** to change it. **J**, **N** and **H** do not reach the practice dummy. The arrow keys still orbit and zoom. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
 
 Load a local file with `cargo run --locked -p elnath_client -- --profile look.json`. For a hidden capture of the editor, add `--smoke` and an output directory. An example version 1 file follows.
 
@@ -150,6 +152,21 @@ Use `--qa-holdout DIR` in a separate fresh directory for a hidden Vulkan turntab
 Every complete run writes both `tune` (±30°, ±60°) and `holdout` (±45°) in `qa_report.json`. Each section lists PNGs, errors, mirrored comparisons and a verdict. The process exits nonzero if either fails. The report has `"mode": "qa-holdout"`. The original `--qa-suite` report has no `mode` field. Missing or unreadable frames prevent a complete report. All capture modes refuse existing planned files, including PNGs left by an interrupted run.
 
 Use only tune views for adjustments. Both results are visible together, so repeated inspection can bias validation. The first run exposed width ratios of 70% at ±60° and 71% at ±45° before a trailing ribbon led to the switch to median occupied width. Treat subsequent runs as regression checks. The 75% tune floor allows more variation from angle and accessories across two pairs. The 80% holdout floor asks for closer agreement at the intermediate angle. These are heuristic limits.
+
+#### Inspect the client scene
+
+Add `--inspect-json FILE.json` to any capture mode (`--smoke`, `--qa-suite`, `--qa-holdout` or `--motion-qa`) to write one bounded report when the capture exits, including after a failed capture. The file must not exist.
+
+```sh
+cargo run --locked -p elnath_client -- --qa-suite target/qa --inspect-json target/qa/scene.json --inspect-page 4:50:0 --inspect-events render:warn:0
+```
+
+- `--inspect-page DEPTH:SIZE:CURSOR` selects entity nodes. Depth clamps to 32 and size to 1 to 100. The default is `32:100:0`. Pass `nodes.next_cursor` as the cursor in a new run to continue. Null ends pagination.
+- `--inspect-events CATEGORY:SEVERITY:CURSOR` filters the last 256 log events, newest first. Categories are `all`, `simulation`, `capture`, `avatar`, `audio`, `render`, `asset` and `app`. Severity is a minimum: `debug`, `info`, `warn` or `error`. The page size also applies to events. `RUST_LOG` still decides what gets logged.
+- `state_hash` covers the simulation block: region, tick, clock, player, task and replay digests. Equal inputs give the same value on every run. `scene_hash` covers the avatar, cloth, weather and every node, whatever page was requested. Join pages from separate runs only when their `scene_hash` values match. GPU load timing can change it.
+- One run writes one page. At 100 nodes per page, the 4,004-node holdout scene takes 41 runs.
+- `presentation.cloth` counts regional skins and their garment solvers. Only a custom `--avatar` with a `.secondary.json` table has them. The bundled traveler reports zero skins, including with `--secondary xpbd`.
+- Reports are capped at 256 KiB. They omit component values, UI text and local avatar node names. Log messages lose paths, tokens, email addresses and long hex strings. The leading words of a bare filename with spaces can survive, so read a report before you share it. At `info`, the log includes the GPU, CPU, memory size and OS version.
 
 With a local audio device, run `cargo test --locked -p elnath_client --bin elnath_client mixer_routes_and_mutes_live_sinks -- --ignored` to check the two looping sinks, commission chord, action cues and mute at zero volume.
 
@@ -176,7 +193,7 @@ cargo run --locked -p elnath_net --bin elnath_server -- --seat-key-file ../seat.
 cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000 --token <hex>
 ```
 
-During rotation, serve with `--seat-key-file ../new.key --previous-seat-key-file ../seat.key` to accept tokens from both keys. Issue replacements with the new key. Omit the previous file on the next start to retire it. To reject tokens for one client issued before a cutoff, add `--revoke-client 1001:<unix-seconds>`. This cutoff rejects tokens with `issued_at < cutoff`.
+During rotation, serve with `--seat-key-file ../new.key --previous-seat-key-file ../seat.key` to accept tokens from both keys. Issue replacements with the new key. Omit the previous file on the next start to retire it. To reject tokens for one client issued before a cutoff, add `--revoke-client 1001:<unix-seconds>`. This cutoff rejects tokens with `issued_at < cutoff`. To reject one exact token, add `--revoke-token <hex>`.
 
 `--issue` writes only the hex token to stdout. It prints `issued_at=<seconds> expires_at=<seconds>` to stderr in Unix seconds. Issue the replacement first and use its `issued_at` as the client cutoff. A token issued in the same second remains eligible.
 
@@ -184,7 +201,21 @@ The server accepts an issuer clock up to 60 seconds ahead (`ISSUE_SKEW_SECS`). T
 
 On reconnect, an open token requests the seat the client held in this server process. If the server API has set a cutoff for that seat and the token predates it, the server refuses the token even when another seat is free.
 
-These settings apply to new connections and must be supplied again after restart. Tokens are bearer credentials. Keep the server on loopback.
+These settings apply to new connections. Key files must be supplied again after a restart, and so must revocations unless they are in a file. To keep them, serve with `--revocations <path>`. Any `--revoke-*` flag alongside it is written to that file before the server accepts a connection. To revoke while the server runs, use a second shell:
+
+```sh
+elnath_server --revoke-only --revocations ../revoked.txt --seat-key-file ../seat.key --revoke-token <hex>
+elnath_server --revoke-only --revocations ../revoked.txt --revoke-client 1001:<unix-seconds>
+elnath_server --seat-key-file ../seat.key --save ../zone.save --revocations ../revoked.txt
+```
+
+The first `--revoke-*` flag creates the file. Without one, a missing file stops startup, so a mistyped path cannot admit revoked tokens. A running server checks the file about once a second and adds new entries. A player who is already connected keeps playing until they disconnect. Deleting a line takes effect at the next start. If the file becomes unreadable, the server logs that and keeps its current policy.
+
+`--revoke-token` checks the token against `--seat-key-file` (and `--previous-seat-key-file` if given) and refuses one that neither key signed. The command line, with the token in it, may be visible to other local users and kept in shell history.
+
+The file is UTF-8 text, at most 4,096 entries, starting with the line `elnath-revocations v1`. Each further line is `token <digest> <expiry>`, `client <id> <cutoff>` or `seat <index> <cutoff>`, with no comments or blank lines. Tokens are stored as BLAKE3 digests that cannot be used to connect. A sibling `.lock` file serializes writers and can stay in place.
+
+Tokens are bearer credentials. Keep the server on loopback.
 
 The seat-only commands above use the public development netcode key. To require a private handshake, prepare two independent random keys (64 hex digits each) outside the checkout. Keep both files with the server and issuer. Omitted key flags select public fixtures. The netcode file rejects the all-zero key.
 
@@ -196,7 +227,7 @@ elnath_server --issue-connect --addr 127.0.0.1:5000 --client-id 1001 --seat 0 --
 elnath_client --connect-token-file ../join.hex
 ```
 
-Give the client only the resulting bearer token. Keep it private. Omit `--seat` for an open seat. Standard error reports the seat's Unix issue and expiry times (`--ttl` defaults to 86400 seconds) and whether each key is `private` or `public-loopback`. Join before both the seat and the handshake token expire (`--connect-ttl` accepts 1 to 300 seconds, default 30). Reissue for a later join. Revocation is limited to the startup cutoff above. There is no network login service.
+Give the client only the resulting bearer token. Keep it private. Omit `--seat` for an open seat. Standard error reports the seat's Unix issue and expiry times (`--ttl` defaults to 86400 seconds) and whether each key is `private` or `public-loopback`. Join before both the seat and the handshake token expire (`--connect-ttl` accepts 1 to 300 seconds, default 30). Reissue for a later join. The same `--revocations` file applies to these tokens. Use a `--revoke-client` cutoff for them, because `--revoke-token` takes the hex printed by `--issue`. There is no network login service.
 
 To record the bridge repair in a local PostgreSQL world, set `ELNATH_DATABASE_URL` in the environment and add `--pg-schema <name>`. The server applies outstanding migrations, or exits if it cannot. It holds the repair only, so keep using `--save` for the zone. Clients can see a repair shortly before it is recorded. The server submits it again after a connection failure or restart. The flag has not been tried against a real PostgreSQL server.
 

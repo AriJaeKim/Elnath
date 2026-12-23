@@ -161,6 +161,9 @@ reason-outside = Pureiyaa ga sekai no soto ni iru
 reason-unloaded = Chiiki ga yomikomarete inai
 reason-region = Chiiki o tsukurenakatta
 reason-size = Tonari no chiiki no ookisa ga chigau
+reason-sight = Koko kara wa mienai
+reason-source = Betsu no chiiki ga todoita
+reason-clock = Sekai no jikan ga owatta
 drive-rim = Tsugi no watashi made ni sharin no waku no tsukurikata o oshieru.
 drive-tools = Ie no dougu o tsugu hito o sodateru.
 drive-edge = Deshi to kireaji ga tsuzuku ken o tsukuru.
@@ -178,3 +181,36 @@ bridge-open = Hashi kaitsuu { $fittings }/2   /   P{ $carrier } ga todoketa{ $se
 bridge-seal = P{ $player } no shirushi
 bridge-carrying = Hashi heisa 0/2   /   P{ $carrier } ga nimotsu o hakonde iru
 bridge-seeking = Hashi heisa 0/2
+
+# Character customizer
+studio-title = KYARAKUTAA  //  HENSHUU
+studio-keys = K TOJIRU   U/I ERABU   J/L KAERU
+studio-start = MOTO
+studio-on = ARI
+studio-off = NASHI
+studio-preset = Kata
+studio-palette = Haishoku
+studio-height = Shinchou
+studio-shoulders = Katahaba
+studio-hips = Koshi
+studio-waist = Uesuto
+studio-chest = Mune
+studio-limbs = Teashi
+studio-softness = Yawarakasa
+studio-stiffness = Katasa
+studio-drag = Teikou
+studio-jacket = Jaketto
+studio-scarf = Sukaafu
+studio-headgear = Kaburimono
+
+# Practice dummy, solo only
+dummy = RENSHUU NINGYOU   HP { $health }/{ $max }
+dummy-open = Kamae nashi
+dummy-guard = Shoumen o guard chuu
+dummy-down = Taoreta. Sugu okiagaru
+dummy-keys-open = J Jaku   N Kyou   H Guard on
+dummy-keys-guard = J Jaku   N Kyou   H Guard off
+strike-hit = Meichuu   -{ $damage }
+strike-guarded = Guard sareta   -{ $damage }
+strike-missed = Karaburi
+strike-evaded = Kawasareta

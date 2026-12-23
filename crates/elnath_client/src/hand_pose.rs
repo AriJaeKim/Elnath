@@ -182,6 +182,7 @@ pub(super) struct Action {
     pub(super) social_s: f32,
     pub(super) offer: bool,
     pub(super) dodging: bool,
+    pub(super) striking: bool,
     pub(super) flying: bool,
     pub(super) run: f32,
 }
@@ -220,6 +221,9 @@ impl Layer {
         let held = if self.carry_s > 0. { Grip } else { Relaxed };
         if action.dodging {
             [Fist; 2]
+        } else if action.striking {
+            // Only the right arm strikes.
+            [held, Fist]
         } else if action.social_s > 0. {
             // A gift takes both hands. A greeting leaves the left one busy.
             [if action.offer { OpenWave } else { held }, OpenWave]
