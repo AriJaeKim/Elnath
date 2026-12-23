@@ -86,7 +86,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Paint the village, water, leaf cards and traveler. Display nearby profiles and the shared clock on angled HUD plates. Hidden Vulkan capture covers the plaza. Human motion review remains open.
   - [x] Fit the courier rig, shade it with a head-local face sweep, eye reflections, strand highlights and distance-scaled outlines. Render wind grass and HDR bloom in the region. Hidden Vulkan capture checks materials and blade counts. Human review of movement, grass contact and silhouettes in varied weather remains open.
   - [x] Route local PCM and solo resident replies through five VRM vowel weights. Animate blinks and mood on the public traveler. Check the warmer face sweep, hair ring, eyes and tinted outlines in hidden plaza and speaking portrait captures.
-  - [x] Drive traveler vowels from optional `--voice-cues` JSON beside `--voice-pcm`. [DanielSWolf/rhubarb-lip-sync](https://github.com/DanielSWolf/rhubarb-lip-sync) (MIT) runs offline as an external CLI with no runtime dependency. CPU tests cover cue playback and spectrum fallback. The generator has mocked coverage.
+  - [x] Drive traveler vowels from optional `--voice-cues` JSON beside `--voice-pcm`. [DanielSWolf/rhubarb-lip-sync](https://github.com/DanielSWolf/rhubarb-lip-sync) (MIT) runs offline as an external CLI with no runtime dependency. CPU tests cover the shape table, smoothness, rejection, spectrum fallback and an unchanged replay digest. The generator has mocked coverage.
   - [ ] Generate cues with the external binary and compare playback against the same recording without cues. Check pauses and rapid consonants with a listener.
   - [x] Compare all 12 `--qa-suite` stills on the layered traveler. Drive rim color from time and weather, soften the face sweep, separate upper-eye and hair highlights, and taper outlines toward plaza distance. Hold bundled eyes open for this sweep only.
   - [x] Sculpt both public faces, seat the eyes in the sockets and blend cheek normals. Use the bridge and underside to shape the two-channel face shadow. Check exported geometry and the layered traveler under Dawn, Midday and Dusk/Rain.
@@ -143,6 +143,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
   - [x] Valley HUD, controls, solo E and G, and connected help and private news use embedded `en-US` and ASCII romaji `ja-JP`. The server selects one reply for the helping player. The HUD and VRM vowels share the localized line. Replay and quest logic consume no localized text.
+  - [x] Translate the K customizer and the remaining refusals the desktop controls can reach. Lines missing from `ja-JP` read in English.
+  - [ ] Add refusal messages for dodge, barter, market and expedition when the desktop client gets those controls.
   - [ ] Bundle a font with native Japanese glyphs, check pronunciation and run a human timing and layout check in both modes.
 
 ### M2 — Authoritative Multiplayer & Durable World

@@ -179,7 +179,7 @@ pub fn fit(mut rows: Query<(&Text, &Fit, &mut TextFont), Changed<Text>>) {
     }
 }
 
-fn row(
+pub(crate) fn row(
     text: impl Into<String>,
     size: f32,
     color: Color,
@@ -1155,9 +1155,10 @@ mod tests {
         .init_asset::<Image>()
         .init_asset::<TextureAtlasLayout>()
         .init_resource::<crate::sound::Mix>()
+        .init_resource::<crate::customizer::Studio>()
         .insert_resource(speech)
-        .add_systems(Startup, spawn)
-        .add_systems(Update, fit);
+        .add_systems(Startup, (spawn, crate::customizer::spawn))
+        .add_systems(Update, (fit, crate::customizer::edit));
         app.world_mut().spawn((
             Camera2d,
             Camera {
@@ -1396,6 +1397,9 @@ mod tests {
         let mut faults = vec![];
         for tag in ["en-US", "ja-JP"] {
             let mut app = layout(Speech::new(tag));
+            app.world_mut()
+                .resource_mut::<crate::customizer::Studio>()
+                .open = true;
             let audio = {
                 let s = app.world().resource::<Speech>();
                 [s.label("audio-on"), s.label("audio-off")]
