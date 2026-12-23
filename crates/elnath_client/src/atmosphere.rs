@@ -22,8 +22,8 @@ pub fn register(app: &mut App) {
         .add_systems(Update, (read_sky, ease).chain().before(scenery::lighting))
         .add_systems(
             Update,
-            animate
-                .after(read_sky)
+            (fade_flecks, animate)
+                .after(ease)
                 .after(crate::follow)
                 .after(crate::qa::stage_shot),
         )
@@ -256,28 +256,23 @@ pub(crate) fn read_sky(
     commands.insert_resource(Sky(clock));
 }
 
-/// How long the light takes to reach a new weather. The weather loops in
-/// sound.rs need at most 1.79 s, so both finish together.
+/// How long the light, the rain and wet paving take to reach a new weather.
+/// The weather loops in sound.rs need at most 1.79 s, so they finish together.
 const WEATHER_EASE: Duration = Duration::from_millis(1800);
 
 /// A weather change on its way across the sky.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Front {
-    /// The cloud share and rim gains when the change began, and now.
-    from: Vec3,
-    now: Vec3,
+    /// What the weather looked like when the change began, and now.
+    from: Shade,
+    now: Shade,
     to: Weather,
     passed: Duration,
 }
 
 impl Front {
-    fn goal(clock: WorldClock) -> Vec3 {
-        let Shade { cloud, rim, .. } = clock.into();
-        rim.extend(cloud)
-    }
-
     fn settled(clock: WorldClock) -> Self {
-        let goal = Self::goal(clock);
+        let goal = clock.into();
         Self {
             from: goal,
             now: goal,
@@ -300,15 +295,7 @@ impl Front {
             *self = Self::settled(clock);
         } else {
             let t = self.passed.div_duration_f32(WEATHER_EASE);
-            self.now = self.from.lerp(Self::goal(clock), t * t * (3. - 2. * t));
-        }
-    }
-
-    fn shade(&self, time: TimeOfDay) -> Shade {
-        Shade {
-            time,
-            cloud: self.now.z,
-            rim: self.now.truncate(),
+            self.now = self.from.toward(clock.into(), t * t * (3. - 2. * t));
         }
     }
 }
@@ -318,6 +305,10 @@ type Captures<'w> = (
     Option<Res<'w, crate::motion_qa::Run>>,
     Option<Res<'w, crate::smoke::Capture>>,
 );
+
+fn live(captures: &Captures) -> bool {
+    matches!(captures, (None, None, None))
+}
 
 /// Turns the clock into the light on screen. Only the weather eases. The hour
 /// applies at once, and every hidden capture shows its weather at once.
@@ -331,16 +322,15 @@ pub(crate) fn ease(
     mut front: Local<Option<Front>>,
 ) {
     let clock = sky.0;
-    let live = matches!(captures, (None, None, None));
     let now = match *front {
-        Some(mut front) if live => {
+        Some(mut front) if live(&captures) => {
             front.advance(clock, time.delta());
             front
         }
         _ => Front::settled(clock),
     };
     *front = Some(now);
-    let next = now.shade(clock.time);
+    let next = now.now;
     match shade {
         Some(mut shade) => _ = shade.set_if_neq(next),
         None => commands.insert_resource(next),
@@ -350,6 +340,10 @@ pub(crate) fn ease(
 const DROPS: usize = 560;
 const MOTES: usize = 86;
 const EXTENT_M: f32 = 16.;
+/// Flecks at full strength. `fade_flecks` scales only the alpha.
+const RAIN: LinearRgba = LinearRgba::new(0.62, 0.87, 1.3, 0.44);
+const GOLD: LinearRgba = LinearRgba::new(2.4, 1.65, 0.46, 0.82);
+const ROSE: LinearRgba = LinearRgba::new(1.9, 0.62, 0.59, 0.9);
 
 #[derive(Component)]
 pub(crate) struct Particle {
@@ -452,18 +446,18 @@ pub fn spawn(
     valley: &Valley,
     centre: Vec3,
 ) -> Handle<StandardMaterial> {
-    let mut pigment = |color| {
+    let mut pigment = |color: LinearRgba| {
         materials.add(StandardMaterial {
-            base_color: color,
+            base_color: color.into(),
             unlit: true,
             alpha_mode: AlphaMode::Blend,
             ..default()
         })
     };
     let palette = Palette {
-        rain: pigment(Color::linear_rgba(0.62, 0.87, 1.3, 0.44)),
-        gold: pigment(Color::linear_rgba(2.4, 1.65, 0.46, 0.82)),
-        rose: pigment(Color::linear_rgba(1.9, 0.62, 0.59, 0.9)),
+        rain: pigment(RAIN),
+        gold: pigment(GOLD),
+        rose: pigment(ROSE),
         paper: materials.add(StandardMaterial {
             base_color: Color::srgb(0.95, 0.56, 0.21),
             ..default()
@@ -564,34 +558,74 @@ type Flecks<'w, 's> = Query<
     (Without<Player>, Without<Chase>),
 >;
 
+/// Strength of the motes, and of the streaks that take over their pool slots.
+/// Motes are gone before those streaks start, so no fleck jumps between them.
+fn swap(rain: f32) -> (f32, f32) {
+    ((1. - 2. * rain).max(0.), (2. * rain - 1.).max(0.))
+}
+
+/// Fades the shared fleck materials with the weather, including new ones after
+/// a border crossing. Settled weather writes nothing.
+fn fade_flecks(
+    shade: Res<Shade>,
+    palette: Res<Palette>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let (motes, _) = swap(shade.rain);
+    for (id, full, strength) in [
+        (&palette.rain, RAIN, shade.rain),
+        (&palette.gold, GOLD, motes),
+        (&palette.rose, ROSE, motes),
+    ] {
+        let color = Color::from(full.with_alpha(full.alpha * strength));
+        if materials.get(id).is_some_and(|m| m.base_color != color)
+            && let Some(mut material) = materials.get_mut(id)
+        {
+            material.base_color = color;
+        }
+    }
+}
+
 fn animate(
-    sky: Res<Sky>,
-    time: Res<Time>,
+    shade: Res<Shade>,
+    (time, captures): (Res<Time>, Captures),
     palette: Res<Palette>,
     player: Single<&Transform, With<Player>>,
     camera: Single<&Transform, With<Chase>>,
     mut particles: Flecks,
+    mut blown_m: Local<f32>,
 ) {
-    let rain = sky.0.weather >= Weather::Rain;
-    let wind = match sky.0.weather {
-        Weather::Clear => 0.23,
-        Weather::Breeze => 0.95,
-        Weather::Rain => 1.55,
-        Weather::Storm => 3.6,
-    };
+    let wind = shade.drift_mps;
+    let (motes, late) = swap(shade.rain);
     let t = time.elapsed_secs_wrapped();
+    // Speed times elapsed time would throw every fleck when the wind changes,
+    // so live play adds up the way. Captures need the same pose on every run.
+    *blown_m = if live(&captures) {
+        (*blown_m + wind * time.delta_secs()).rem_euclid(EXTENT_M)
+    } else {
+        wind * t
+    };
     let anchor = player.translation;
     for (particle, mut pose, mut visible, mut material) in &mut particles {
-        if !rain && particle.index >= MOTES {
+        let shared = particle.index < MOTES;
+        let mote = shared && motes > 0.;
+        let strength = if mote {
+            1.
+        } else if shared {
+            late
+        } else {
+            f32::from(shade.rain > 0.)
+        };
+        if strength == 0. {
             visible.set_if_neq(Visibility::Hidden);
             continue;
         }
         let seed = particle.seed;
         let phase = seed.z * 31. + t * (1.2 + seed.y);
-        let (drift, rotation, size, tint) = if rain {
+        let (drift, rotation, size, tint) = if !mote {
             let velocity = Vec3::new(wind, -9. - 4. * seed.x, 0.42);
             (
-                velocity * t,
+                (velocity * t).with_x(*blown_m),
                 Quat::from_rotation_arc(Vec3::NEG_Y, velocity.normalize()),
                 Vec3::new(0.015, 0.28 + seed.z * 0.21, 0.015),
                 &palette.rain,
@@ -600,7 +634,7 @@ fn animate(
             let petal = particle.index % 3 == 0;
             (
                 Vec3::new(
-                    wind * t + 0.32 * phase.sin(),
+                    *blown_m + 0.32 * phase.sin(),
                     -0.28 * t + 0.31 * phase.cos(),
                     phase.sin() * 0.43,
                 ),
@@ -618,8 +652,9 @@ fn animate(
         let low = anchor - Vec3::new(EXTENT_M * 0.5, 1., EXTENT_M * 0.5);
         let point = low + (seed * span + drift - low).rem_euclid(span);
         let edge = (point - anchor).xz().length();
-        let scale =
-            (8. - edge).clamp(0., 1.) * (point.distance(camera.translation) - 0.85).clamp(0., 1.);
+        let scale = strength
+            * (8. - edge).clamp(0., 1.)
+            * (point.distance(camera.translation) - 0.85).clamp(0., 1.);
         if scale <= 0.01 {
             visible.set_if_neq(Visibility::Hidden);
             continue;
@@ -636,9 +671,23 @@ fn animate(
     }
 }
 
+/// How strongly rain streaks, pollen and petals show, as shares of full strength.
+#[cfg(test)]
+pub(crate) fn fleck_shares(app: &App) -> [f32; 3] {
+    let palette = app.world().resource::<Palette>();
+    let materials = app.world().resource::<Assets<StandardMaterial>>();
+    [
+        (&palette.rain, RAIN),
+        (&palette.gold, GOLD),
+        (&palette.rose, ROSE),
+    ]
+    .map(|(id, full)| materials.get(id).unwrap().base_color.alpha() / full.alpha)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paint::Paint;
     use bevy::ecs::system::RunSystemOnce;
 
     const TIMES: [TimeOfDay; 5] = [
@@ -939,19 +988,26 @@ mod tests {
 
     const FRAME: Duration = Duration::from_nanos(16_666_667);
 
-    /// Every number the weather gives the renderer. The first 13 are shares
-    /// of full strength, the rest are the HDR rim, the saturation and the haze.
+    /// Every number the weather gives the renderer. The first 15 are shares
+    /// of full strength, the rest are the HDR rim, the saturation, the haze and
+    /// the wind on the flecks.
     fn channels(shade: Shade, style: RenderStyleMode) -> Vec<f32> {
         let (haze, sun, lux) = scenery::palette(shade);
         let rim = scenery::RimLight::at(shade);
         let air = Air::at(shade, style);
         let share = [haze, sun, air.light.truncate()].map(|v| v.to_array());
         let mut all = share.concat();
-        all.extend([lux / NOON_LUX, shade.cloud, air.veil.y]);
+        all.extend([
+            lux / NOON_LUX,
+            shade.cloud,
+            shade.rain,
+            shade.wet,
+            air.veil.y,
+        ]);
         all.push(air.veil.x / FAR_HAZE_M);
         all.extend(rim.fill.to_array());
         all.extend(rim.key.to_array());
-        all.extend([air.light.w, air.veil.z]);
+        all.extend([air.light.w, air.veil.z, shade.drift_mps]);
         all
     }
 
@@ -974,9 +1030,9 @@ mod tests {
                     let mut arrived = (from == to).then_some(0);
                     for tick in 1..=120 {
                         front.advance(phase(time, to), elapsed);
-                        let new = channels(front.shade(time), style);
+                        let new = channels(front.now, style);
                         assert!(new.iter().all(|v| v.is_finite()), "{label}");
-                        assert!(new[..13].iter().all(|v| (0. ..=1.).contains(v)), "{label}");
+                        assert!(new[..15].iter().all(|v| (0. ..=1.).contains(v)), "{label}");
                         for (i, (&new, &old)) in new.iter().zip(&old).enumerate() {
                             let (a, b) = (ends[0][i], ends[1][i]);
                             // Rounding can cost a few units in the last place.
@@ -988,12 +1044,12 @@ mod tests {
                             assert!((new - old).abs() <= most, "{label} {i}");
                         }
                         old = new;
-                        if front.shade(time) == goal {
+                        if front.now == goal {
                             arrived.get_or_insert(tick);
                         }
                     }
                     if elapsed.is_zero() {
-                        assert_eq!(front.shade(time), start, "{label}");
+                        assert_eq!(front.now, start, "{label}");
                         continue;
                     }
                     // The exact settled values, and the state itself stops too.
@@ -1015,7 +1071,8 @@ mod tests {
         for i in 0..400 {
             let old = front.now;
             front.advance(phase(TimeOfDay::Dusk, SKIES[i / 20 % 4]), FRAME);
-            assert!(front.now.distance(old) < 0.02, "{i}");
+            assert!((front.now.cloud - old.cloud).abs() < 0.02, "{i}");
+            assert!((front.now.wet - old.wet).abs() < 0.02, "{i}");
             turning += usize::from(front.now != old);
         }
         assert!(turning > 300);
@@ -1130,12 +1187,13 @@ mod tests {
         assert!(gap > 0.);
     }
 
-    #[test]
-    fn weather_reuses_pool_and_fades_lights() {
+    /// The fleck pool, a paved slab and a traveler, without a renderer.
+    fn pool_app() -> App {
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Paint>>()
             .add_systems(
                 Startup,
                 |mut commands: Commands,
@@ -1158,6 +1216,236 @@ mod tests {
                     ));
                 },
             );
+        app.world_mut()
+            .resource_mut::<Assets<Paint>>()
+            .add(Paint::PAVERS);
+        app
+    }
+
+    /// `pool_app` with the systems that show the weather, in play order.
+    fn weather_app() -> App {
+        let mut app = pool_app();
+        app.add_systems(
+            Update,
+            (ease, fade_flecks, animate, crate::paint::soak).chain(),
+        );
+        app
+    }
+
+    /// Shows `weather` at `elapsed_s`, one frame of `delta` after the last.
+    fn show(app: &mut App, weather: Weather, elapsed_s: f32, delta: Duration) {
+        let mut time = Time::<()>::default();
+        time.advance_by(Duration::from_secs_f32(elapsed_s));
+        time.advance_by(delta);
+        app.insert_resource(time)
+            .insert_resource(Sky(phase(TimeOfDay::Dusk, weather)));
+        app.update();
+    }
+
+    /// Rain streaks, pollen, petals and wet paving, as shares of full strength.
+    fn shares(app: &App) -> [f32; 4] {
+        let paints = app.world().resource::<Assets<Paint>>();
+        let mut wet = paints.iter().map(|(_, paint)| paint.wet());
+        let [rain, gold, rose] = fleck_shares(app);
+        [rain, gold, rose, wet.next().unwrap()]
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Fleck {
+        index: usize,
+        pose: Transform,
+        streak: bool,
+    }
+
+    /// The flecks on screen in pool order.
+    fn drawn(app: &mut App) -> Vec<Fleck> {
+        let rain = app.world().resource::<Palette>().rain.clone();
+        let world = app.world_mut();
+        let mut pool = world.query::<(
+            &Particle,
+            &Transform,
+            &Visibility,
+            &MeshMaterial3d<StandardMaterial>,
+        )>();
+        let mut drawn: Vec<_> = pool
+            .iter(world)
+            .filter(|(_, _, visible, _)| **visible != Visibility::Hidden)
+            .map(|(particle, pose, _, material)| Fleck {
+                index: particle.index,
+                pose: *pose,
+                streak: material.0 == rain,
+            })
+            .collect();
+        drawn.sort_by_key(|fleck| fleck.index);
+        drawn
+    }
+
+    /// Settled strengths of the streaks, pollen, petals and paving sheen.
+    fn full(weather: Weather) -> [f32; 4] {
+        match weather {
+            Weather::Clear | Weather::Breeze => [0., 1., 1., 0.],
+            Weather::Rain => [1., 0., 0., 0.7],
+            Weather::Storm => [1., 0., 0., 1.],
+        }
+    }
+
+    #[test]
+    fn rain_motes_and_wet_paving_move_one_way_between_every_pair_and_land_exactly() {
+        let mut app = weather_app();
+        for (from, to) in SKIES.into_iter().flat_map(|a| SKIES.map(|b| (a, b))) {
+            for (elapsed, ticks) in [
+                (Duration::ZERO, 5),
+                (FRAME, 108),
+                (Duration::from_secs(10), 36),
+                (Duration::MAX, 36),
+            ] {
+                let label = format!("{from:?} to {to:?}, {elapsed:?}");
+                // A capture shows the first weather at once.
+                app.insert_resource(crate::smoke::Capture::marker());
+                show(&mut app, from, 0., FRAME);
+                app.world_mut().remove_resource::<crate::smoke::Capture>();
+                let (start, goal) = (full(from), full(to));
+                assert_eq!(shares(&app), start, "{label}");
+                let mut old = start;
+                for tick in 1..=ticks {
+                    show(&mut app, to, 0., elapsed);
+                    let new = shares(&app);
+                    for i in 0..4 {
+                        assert!((0. ..=1.).contains(&new[i]), "{label} {i}");
+                        let way = (goal[i] - start[i]).signum();
+                        assert!((new[i] - old[i]) * way >= 0., "{label} {i}");
+                        // Motes fade twice as fast, in the first half only.
+                        let most = 4. * 50. / 1800. * (goal[i] - start[i]).abs();
+                        assert!((new[i] - old[i]).abs() <= most, "{label} {i}");
+                    }
+                    if start != goal && !elapsed.is_zero() {
+                        assert_eq!(new == goal, tick == ticks, "{label} {tick}");
+                    }
+                    for fleck in drawn(&mut app) {
+                        assert!(fleck.pose.is_finite(), "{label}");
+                        // A pool slot is a mote or a streak, never both.
+                        let shared = fleck.index < MOTES;
+                        assert_eq!(fleck.streak, !(shared && new[1] > 0.), "{label}");
+                        assert!(!fleck.streak || new[0] > 0., "{label}");
+                    }
+                    old = new;
+                }
+                let landed = if elapsed.is_zero() { start } else { goal };
+                assert_eq!(old, landed, "{label}");
+                // Bevy's hourly wrap overflows at this elapsed time, which puts
+                // every fleck at the hidden edge of the field.
+                let seen = !drawn(&mut app).is_empty();
+                assert!(seen || elapsed == Duration::MAX, "{label}");
+            }
+        }
+        for i in 0..=1000 {
+            let (motes, late) = swap(i as f32 / 1000.);
+            assert!(motes.min(late) == 0. && motes.max(late) <= 1.);
+        }
+        assert_eq!([swap(0.), swap(1.)], [(1., 0.), (0., 1.)]);
+    }
+
+    #[test]
+    fn settled_rain_and_paving_stop_uploading() {
+        let mut app = weather_app();
+        // Whether the fleck and the paving materials were written this frame.
+        let mut written = |weather| {
+            let ticks = |app: &App| {
+                let world = app.world();
+                (
+                    world
+                        .resource_ref::<Assets<StandardMaterial>>()
+                        .last_changed(),
+                    world.resource_ref::<Assets<Paint>>().last_changed(),
+                )
+            };
+            let old = ticks(&app);
+            show(&mut app, weather, 0., FRAME);
+            let new = ticks(&app);
+            (new.0 != old.0, new.1 != old.1)
+        };
+        written(Weather::Clear);
+        for weather in [Weather::Rain, Weather::Storm, Weather::Clear] {
+            assert!(written(weather).1, "{weather:?}");
+            for _ in 0..107 {
+                written(weather);
+            }
+            for _ in 0..5 {
+                assert_eq!(written(weather), (false, false), "{weather:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn flecks_keep_their_speed_when_the_wind_changes_late_in_a_session() {
+        let mut app = weather_app();
+        let dt = FRAME.as_secs_f32();
+        let mut frame = 0;
+        let (mut old, mut compared) = (vec![], 0);
+        for weather in [
+            Weather::Clear,
+            Weather::Breeze,
+            Weather::Rain,
+            Weather::Storm,
+            Weather::Clear,
+        ] {
+            for _ in 0..120 {
+                show(&mut app, weather, 3000. + frame as f32 * dt, FRAME);
+                frame += 1;
+                let new = drawn(&mut app);
+                for fleck in &new {
+                    let Some(was) = old.iter().find(|was: &&Fleck| was.index == fleck.index) else {
+                        continue;
+                    };
+                    if was.streak != fleck.streak {
+                        continue;
+                    }
+                    // The field repeats every EXTENT_M. Motes also bob sideways.
+                    let moved = fleck.pose.translation.x - was.pose.translation.x;
+                    let moved = (moved + EXTENT_M / 2.).rem_euclid(EXTENT_M) - EXTENT_M / 2.;
+                    assert!(moved.abs() < (3.6 + 0.32 * 2.2) * dt + 0.01, "{weather:?}");
+                    compared += 1;
+                }
+                old = new;
+            }
+        }
+        assert!(compared > 10_000);
+    }
+
+    #[test]
+    fn captures_pose_every_fleck_from_the_clock_alone() {
+        const AT_S: f32 = 3.;
+        let mut played = weather_app();
+        for i in 0..200 {
+            show(&mut played, SKIES[i / 50], i as f32 / 60., FRAME);
+        }
+        played.insert_resource(crate::smoke::Capture::marker());
+        for (weather, wind) in SKIES.into_iter().zip([0.23, 0.95, 1.55, 3.6]) {
+            let mut fresh = weather_app();
+            fresh.insert_resource(crate::smoke::Capture::marker());
+            for app in [&mut played, &mut fresh] {
+                show(app, weather, AT_S, Duration::ZERO);
+                assert_eq!(shares(app), full(weather));
+            }
+            let flecks = drawn(&mut fresh);
+            assert_eq!(drawn(&mut played), flecks);
+            // The poses that captures had before the weather eased.
+            let world = fresh.world_mut();
+            let mut pool = world.query::<&Particle>();
+            let seeds: Vec<_> = pool.iter(world).map(|p| (p.index, p.seed)).collect();
+            for fleck in flecks {
+                let (_, seed) = seeds.iter().find(|(i, _)| *i == fleck.index).unwrap();
+                let bob = 0.32 * (seed.z * 31. + AT_S * (1.2 + seed.y)).sin();
+                let drift = wind * AT_S + if fleck.streak { 0. } else { bob };
+                let x = (seed.x * EXTENT_M + drift).rem_euclid(EXTENT_M);
+                assert!((fleck.pose.translation.x - x).abs() < 1e-4, "{weather:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn weather_reuses_pool_and_fades_lights() {
+        let mut app = pool_app();
         app.update();
         let world = app.world_mut();
         for weather in [
@@ -1174,6 +1462,7 @@ mod tests {
                 TimeOfDay::Morning
             };
             world.insert_resource(Sky(clock));
+            world.insert_resource(Shade::from(clock));
             world.run_system_once(animate).unwrap();
             world.run_system_once(illuminate).unwrap();
             let mut particles = world.query_filtered::<(&Transform, &Visibility), With<Particle>>();

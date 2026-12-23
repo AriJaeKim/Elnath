@@ -1,5 +1,5 @@
 //! World surfaces share Bevy's forward vertex stage and sun shadow atlas.
-use crate::atmosphere::Air;
+use crate::{atmosphere::Air, scenery::Shade};
 use bevy::{
     asset::uuid_handle,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
@@ -11,7 +11,6 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use elnath_sim::Weather;
 
 const WORLD: Handle<Shader> = uuid_handle!("e42ce018-d111-4fb7-8358-6b35bb31997f");
 
@@ -179,19 +178,17 @@ impl Paint {
     }
 }
 
-fn wetness(weather: Weather) -> f32 {
-    match weather {
-        Weather::Clear | Weather::Breeze => 0.,
-        Weather::Rain => 0.7,
-        Weather::Storm => 1.,
+#[cfg(test)]
+impl Paint {
+    pub(crate) fn wet(&self) -> f32 {
+        self.wet
     }
 }
 
 // Also catches paving streamed in after the weather last changed. Only touch
 // stale materials so unchanged ones aren't uploaded again.
-pub fn soak(sky: Option<Res<crate::atmosphere::Sky>>, mut materials: ResMut<Assets<Paint>>) {
-    let Some(sky) = sky else { return };
-    let wet = wetness(sky.0.weather);
+pub(crate) fn soak(shade: Res<Shade>, mut materials: ResMut<Assets<Paint>>) {
+    let wet = shade.wet;
     let stale: Vec<_> = materials
         .iter()
         .filter(|(_, paint)| paint.surface == Paint::PAVERS.surface && paint.wet != wet)
@@ -236,13 +233,17 @@ impl Material for Paint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use elnath_sim::WorldClock;
+    use elnath_sim::{Weather, WorldClock};
+
+    fn sky(weather: Weather) -> Shade {
+        let clock = WorldClock::at(42, 0);
+        WorldClock { weather, ..clock }.into()
+    }
 
     #[test]
     fn rain_wets_streamed_paving_and_clear_skies_dry_it() {
         let mut app = App::new();
         app.init_resource::<Assets<Paint>>()
-            .insert_resource(crate::atmosphere::Sky(WorldClock::at(42, 0)))
             .add_systems(Update, soak);
         let mut materials = app.world_mut().resource_mut::<Assets<Paint>>();
         let paving = materials.add(Paint::PAVERS.tinted(0xf9d8a3));
@@ -253,10 +254,7 @@ mod tests {
             Weather::Storm,
             Weather::Breeze,
         ] {
-            app.world_mut()
-                .resource_mut::<crate::atmosphere::Sky>()
-                .0
-                .weather = weather;
+            app.insert_resource(sky(weather));
             app.update();
             let materials = app.world().resource::<Assets<Paint>>();
             let wet = materials.get(&paving).unwrap().wet;
@@ -273,7 +271,6 @@ mod tests {
     fn patterned_paving_still_soaks() {
         let mut app = App::new();
         app.init_resource::<Assets<Paint>>()
-            .insert_resource(crate::atmosphere::Sky(WorldClock::at(42, 0)))
             .add_systems(Update, soak);
         let mut materials = app.world_mut().resource_mut::<Assets<Paint>>();
         let paving = [Paint::SETTS, Paint::RADIAL].map(|pattern| {
@@ -285,10 +282,7 @@ mod tests {
             (Weather::Rain, 0.7),
             (Weather::Clear, 0.),
         ] {
-            app.world_mut()
-                .resource_mut::<crate::atmosphere::Sky>()
-                .0
-                .weather = weather;
+            app.insert_resource(sky(weather));
             app.update();
             let materials = app.world().resource::<Assets<Paint>>();
             for (id, pattern) in &paving {
