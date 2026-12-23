@@ -18,6 +18,8 @@ DEFAULTS = {
 NAMES = [k + s for k in DEFAULTS for s in ([""] if k == "belly" else [".L", ".R"])]
 MAX_VERTICES = 250_000
 MAX_BYTES = 32 << 20
+# bind::regional reads no more than this.
+MAX_MANIFEST_BYTES = 128 * 1024
 
 
 def require(ok):
@@ -123,18 +125,23 @@ def export(data):
         return blob[start+offset:start+offset+size]
 
     nodes = doc["nodes"]
+    total = 0
 
     def load(node, index, primitive, semantics):
+        nonlocal total
         require(primitive.get("mode", 4) == 4)
         attrs = primitive["attributes"]
         vertices = read(attrs["POSITION"], "VEC3", 5126, 12)
         indices = read(primitive["indices"], "SCALAR", 5125, 4)
-        require(0 < len(vertices) <= MAX_VERTICES*12 and len(indices) % 12 == 0)
+        rows = [read(attrs[semantics[k]], "SCALAR", 5126, 4) for k in NAMES]
+        # `read` returns views. Check every size before unpacking to Python
+        # objects, since repeated mesh references cost the file almost nothing.
+        total += len(vertices) // 12
+        require(0 < total <= MAX_VERTICES and len(indices) % 12 == 0
+                and all(len(row)*3 == len(vertices) for row in rows))
         points = list(struct.iter_unpack("<fff", vertices))
         require(all(i < len(points) for i, in struct.iter_unpack("<I", indices)))
-        masks = [[w for w, in struct.iter_unpack("<f", read(attrs[semantics[k]], "SCALAR", 5126, 4))]
-                 for k in NAMES]
-        require(all(len(row) == len(points) for row in masks))
+        masks = [[w for w, in struct.iter_unpack("<f", row)] for row in rows]
         return dict(vertex_sha256=digest(vertices), index_sha256=digest(indices), node=node,
                     mesh=nodes[node]["mesh"], primitive=index, skin=nodes[node]["skin"],
                     material=primitive["material"], vertices=len(points)), points, masks
@@ -149,8 +156,7 @@ def export(data):
     require(lead is not None)
     parts.insert(0, parts.pop(lead))
     ref, points, masks = parts[0]
-    require(sum(part["vertices"] for part, _, _ in parts) <= MAX_VERTICES
-            and all(part["skin"] == ref["skin"] for part, _, _ in parts))
+    require(all(part["skin"] == ref["skin"] for part, _, _ in parts))
     bones = doc["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]
     parents = {c:i for i, obj in enumerate(nodes) for c in obj.get("children", [])}
     cages = [cage(k, points, row, bones, nodes, parents) for k, row in zip(NAMES, masks)]
@@ -167,6 +173,15 @@ def export(data):
     return manifest, table
 
 
+def save(avatar, manifest, table):
+    # Check before touching either file, so a rejected export keeps the old pair.
+    encoded = json.dumps(manifest, indent=2, allow_nan=False).encode()
+    if len(encoded) > MAX_MANIFEST_BYTES:
+        raise ValueError(f"manifest is {len(encoded)} bytes, over the {MAX_MANIFEST_BYTES} byte limit")
+    avatar.with_suffix(".secondary.bin").write_bytes(table)
+    avatar.with_suffix(".secondary.json").write_bytes(encoded)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("avatar", type=Path)
@@ -175,9 +190,7 @@ if __name__ == "__main__":
     manifest, binary = export(args.avatar.read_bytes())
     if args.cloth:
         manifest["cloth"] = True
-    encoded = json.dumps(manifest, indent=2, allow_nan=False)
-    args.avatar.with_suffix(".secondary.bin").write_bytes(binary)
-    args.avatar.with_suffix(".secondary.json").write_text(encoded, encoding="utf-8")
+    save(args.avatar, manifest, binary)
     bound = [manifest, *manifest.get("extra_parts", [])]
     print(len(manifest["regions"]), "regions,", len(bound), "parts,",
           sum(part["vertices"] for part in bound), "vertices,", len(binary), "bytes")

@@ -103,7 +103,7 @@ graph TD
 | `crates/elnath_client/src/qa.rs` | elnath_client | lib | 307 | 12 | 2 |
 | `crates/elnath_client/src/scenery.rs` | elnath_client | lib | 511 | 12 | 5 |
 | `crates/elnath_client/src/secondary.rs` | elnath_client | lib | 330 | 10 | 3 |
-| `crates/elnath_client/src/secondary/bind.rs` | elnath_client | lib | 1052 | 27 | 7 |
+| `crates/elnath_client/src/secondary/bind.rs` | elnath_client | lib | 1091 | 28 | 8 |
 | `crates/elnath_client/src/secondary/clock.rs` | elnath_client | lib | 249 | 7 | 4 |
 | `crates/elnath_client/src/secondary/cloth.rs` | elnath_client | lib | 1219 | 26 | 10 |
 | `crates/elnath_client/src/secondary/contact.rs` | elnath_client | lib | 1131 | 32 | 17 |
@@ -745,19 +745,19 @@ elnath_client::main  crates/elnath_client/src/main.rs:162
         elnath_client::Wardrobe::player_path  crates/elnath_client/src/avatar.rs:91
         elnath_client::install  crates/elnath_client/src/secondary/render.rs:351
           elnath_client::Wardrobe::player_path  crates/elnath_client/src/avatar.rs:91
-          elnath_client::regional  crates/elnath_client/src/secondary/bind.rs:668
+          elnath_client::regional  crates/elnath_client/src/secondary/bind.rs:670
             elnath_client::bounded  crates/elnath_client/src/secondary/bind.rs:509
             elnath_client::sha  crates/elnath_client/src/secondary/bind.rs:524
-              elnath_client::hex_digest  crates/elnath_client/src/secondary/bind.rs:776
+              elnath_client::hex_digest  crates/elnath_client/src/secondary/bind.rs:778
             elnath_client::authored  crates/elnath_client/src/secondary/bind.rs:582
               elnath_sim::Simulation::material  crates/elnath_sim/src/simulation.rs:568
               elnath_client::Skin::update  crates/elnath_client/src/secondary/render.rs:659  (expanded above)
-              elnath_client::hex_digest  crates/elnath_client/src/secondary/bind.rs:776
+              elnath_client::hex_digest  crates/elnath_client/src/secondary/bind.rs:778
             elnath_client::decode  crates/elnath_client/src/secondary/bind.rs:532
               elnath_sim::Simulation::entry  crates/elnath_sim/src/simulation.rs:860  (expanded above)
               elnath_sim::Market::is_empty  crates/elnath_sim/src/market.rs:49
             elnath_client::Cage::new  crates/elnath_client/src/secondary/region.rs:146
-            elnath_client::rendered  crates/elnath_client/src/secondary/bind.rs:617
+            elnath_client::rendered  crates/elnath_client/src/secondary/bind.rs:619
               elnath_worldgen::Site::find  crates/elnath_worldgen/src/settlement.rs:42  (expanded above)
           elnath_client::install_binding  crates/elnath_client/src/secondary/render.rs:409
             elnath_client::surfaces  crates/elnath_client/src/secondary/render.rs:377
@@ -1677,7 +1677,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Studio::adjust` | private | `crates/elnath_client/src/customizer.rs:50` | `elnath_client::edit` | `crates/elnath_client/src/customizer.rs` (1) |
 | `elnath_client::Studio::values` | private | `crates/elnath_client/src/customizer.rs:80` | `elnath_client::Metrics::check`, `elnath_client::edit` | `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1) |
 | `elnath_client::spawn` | pub | `crates/elnath_client/src/customizer.rs:134` | - | - |
-| `elnath_client::edit` | pub | `crates/elnath_client/src/customizer.rs:180` | `elnath_client::RegionPlugin::build` | `crates/elnath_client/src/secondary/bind.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1) |
+| `elnath_client::edit` | pub | `crates/elnath_client/src/customizer.rs:180` | `elnath_client::RegionPlugin::build` | `crates/elnath_client/src/secondary/bind.rs` (2), `crates/elnath_client/tests/motion_qa.rs` (1) |
 | `elnath_client::Speech::default` | private | `crates/elnath_client/src/dialogue.rs:31` | - | `crates/elnath_client/src/dialogue.rs` (2), `crates/elnath_client/src/hud.rs` (5) |
 | `elnath_client::load` | private | `crates/elnath_client/src/dialogue.rs:37` | `elnath_client::Speech::new` | `crates/elnath_client/src/dialogue.rs` (2) |
 | `elnath_client::Speech::new` | pub | `crates/elnath_client/src/dialogue.rs:57` | `elnath_client::Speech::default`, `elnath_client::main` | `crates/elnath_client/src/dialogue.rs` (5), `crates/elnath_client/src/hud.rs` (3), `crates/elnath_client/src/live.rs` (3) |
@@ -1950,12 +1950,12 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Inventory::validate` | private | `crates/elnath_client/src/secondary/bind.rs:157` | - | - |
 | `elnath_client::nonnegative` | private | `crates/elnath_client/src/secondary/bind.rs:288` | `elnath_client::Inventory::validate` | - |
 | `elnath_client::bounded` | private | `crates/elnath_client/src/secondary/bind.rs:509` | `elnath_client::regional` | - |
-| `elnath_client::sha` | private | `crates/elnath_client/src/secondary/bind.rs:524` | `elnath_client::regional` | `crates/elnath_client/src/secondary/bind.rs` (1) |
+| `elnath_client::sha` | private | `crates/elnath_client/src/secondary/bind.rs:524` | `elnath_client::regional` | `crates/elnath_client/src/secondary/bind.rs` (2) |
 | `elnath_client::decode` | private | `crates/elnath_client/src/secondary/bind.rs:532` | `elnath_client::regional` | `crates/elnath_client/src/secondary/bind.rs` (2) |
 | `elnath_client::authored` | private | `crates/elnath_client/src/secondary/bind.rs:582` | `elnath_client::regional` | - |
-| `elnath_client::rendered` | private | `crates/elnath_client/src/secondary/bind.rs:617` | `elnath_client::regional` | - |
-| `elnath_client::regional` | pub(super) | `crates/elnath_client/src/secondary/bind.rs:668` | `elnath_client::install` | `crates/elnath_client/src/secondary/render.rs` (2) |
-| `elnath_client::hex_digest` | private | `crates/elnath_client/src/secondary/bind.rs:776` | `elnath_client::authored`, `elnath_client::sha` | - |
+| `elnath_client::rendered` | private | `crates/elnath_client/src/secondary/bind.rs:619` | `elnath_client::regional` | - |
+| `elnath_client::regional` | pub(super) | `crates/elnath_client/src/secondary/bind.rs:670` | `elnath_client::install` | `crates/elnath_client/src/secondary/bind.rs` (1), `crates/elnath_client/src/secondary/render.rs` (2) |
+| `elnath_client::hex_digest` | private | `crates/elnath_client/src/secondary/bind.rs:778` | `elnath_client::authored`, `elnath_client::sha` | - |
 | `elnath_client::basis` | pub(super) | `crates/elnath_client/src/secondary/clock.rs:38` | `elnath_client::Limits::sample`, `elnath_client::Owned::frame`, `elnath_client::Rig::sample`, `elnath_client::Skin::update` | - |
 | `elnath_client::valid` | pub(super) | `crates/elnath_client/src/secondary/clock.rs:51` | `elnath_client::Owned::evaluate`, `elnath_client::Owned::frame`, `elnath_client::basis` | - |
 | `elnath_client::interpolate` | pub(super) | `crates/elnath_client/src/secondary/clock.rs:58` | `elnath_client::Clock::advance_with`, `elnath_client::Owned::frame` | - |
@@ -3161,7 +3161,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/src/qa.rs` | unit | 2 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/scenery.rs` | unit | 5 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/secondary.rs` | unit | 3 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/secondary/bind.rs` | unit | 7 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/secondary/bind.rs` | unit | 8 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/secondary/clock.rs` | unit | 4 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/secondary/cloth.rs` | unit | 10 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/secondary/contact.rs` | unit | 17 | `cargo test --locked -p elnath_client` |
@@ -3246,7 +3246,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/nav_bake.rs` | integration | 7 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 6 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 514.
+Total test functions: 515.
 
 Crates with no test functions: none.
 
@@ -3359,8 +3359,9 @@ Crates with no test functions: none.
 | `skipped_joint_and_two_shapes_on_one_node_keep_order_and_unused_group` | `crates/elnath_client/src/secondary/bind.rs:372` | - | - |
 | `empty_optional_lists_differ_from_malformed_or_missing_references` | `crates/elnath_client/src/secondary/bind.rs:383` | - | - |
 | `reject_bad_values_and_indices_without_partial_binding` | `crates/elnath_client/src/secondary/bind.rs:402` | - | `Market::is_empty` |
-| `remap_rejects_cracks_bad_weights_and_lengths` | `crates/elnath_client/src/secondary/bind.rs:1015` | - | `decode` |
-| `part_tables_restart_source_indices_and_agree_on_shared_vertices` | `crates/elnath_client/src/secondary/bind.rs:1041` | - | `decode` |
+| `remap_rejects_cracks_bad_weights_and_lengths` | `crates/elnath_client/src/secondary/bind.rs:1022` | - | `decode` |
+| `a_part_that_is_not_a_triangle_list_rejects_the_whole_sidecar` | `crates/elnath_client/src/secondary/bind.rs:1048` | - | `regional`, `sha` |
+| `part_tables_restart_source_indices_and_agree_on_shared_vertices` | `crates/elnath_client/src/secondary/bind.rs:1080` | - | `decode` |
 | `timestamped_translation_and_shortest_arc_survive_pause` | `crates/elnath_client/src/secondary/clock.rs:174` | - | - |
 | `authored_step_count_is_independent_of_present_rate` | `crates/elnath_client/src/secondary/clock.rs:195` | - | - |
 | `hitch_caps_steps_without_losing_history_or_carrying_debt` | `crates/elnath_client/src/secondary/clock.rs:212` | - | - |
