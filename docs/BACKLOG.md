@@ -59,7 +59,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 | **Networking** | Two-client reconnect test on `Lightyear 0.31.0` + `bevy_replicon 0.45.11`, clear authority boundary (no client-predicted repair/rewards), tick time & bandwidth instrumentation. |
 | **Content & NPCs** | CPU experiment implemented. Core `content::tests` checks typed v1 JSON, references, reachability and version rejection. Sim `tests/npc_replay.rs` checks recorded goals, digest parity and counted authored fallback. Asset-pipeline JSON export, runtime content loading and external model decisions remain open. |
 | **Client & XR** | Desktop vertical slice verified. The isolated schema 1 XR bridge has 12 headless tests covering validation, replay, saves and per-actor snap turns that consume no simulation tick. Keep desktop input as the fallback. Defer live OpenXR hardware integration until Bevy 0.20 / wgpu 30 support lands (`bevy_mod_openxr` 0.6.0 targets Bevy 0.19 / wgpu 29). Stereo rendering and tracked interaction remain unverified. |
-| **License and asset provenance audit** | [Automated checks](SYSTEMS.md#license-and-asset-provenance) passed locally for 862 packages and 26 files. CI checks declarations and hashes. Keep Lightyear's optional `leafwing` feature off. Block unapproved dependencies and assets until reviewed or replaced. Review authorship and notices before distribution. |
+| **License and asset provenance audit** | [Automated checks](SYSTEMS.md#license-and-asset-provenance) passed locally for 884 packages and 26 files. CI checks declarations and hashes. Keep Lightyear's optional `leafwing` feature off. Block unapproved dependencies and assets until reviewed or replaced. Review authorship and notices before distribution. |
 
 ---
 
@@ -146,7 +146,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
   - [x] Exercise `TransactionalStore` with a file per world. Commit the crate, bridge, receipt, contributor credits, Potter memories and balanced postings together. Retry after writer exit, reject conflicting operations and reverse credits once.
   - [x] Define the [PostgreSQL 18.7 schema](../crates/elnath_net/sql/0001_transactional_persistence.sql). Statically check receipt and crate uniqueness, complete repair records, append-only history, balance reconciliation and reversal locking.
-  - [ ] Implement the live PostgreSQL driver and zone adapter. Run the migration, race and reversal tests against PostgreSQL, then kill the zone after commit and verify both clients recover the same repair on reconnect.
+  - [x] Implement `PgStore` and the migration runner on `postgres` 0.19.15, limited to loopback without TLS. CPU tests cover the URL, redaction, error, retry and checksum rules.
+  - [ ] Run the eight [live tests](FEATURE_CATALOG.md#transactional-repair-fixture) against PostgreSQL 18.7. None has run yet.
+  - [ ] Implement the zone adapter, then kill the zone after commit and verify both clients recover the same repair on reconnect.
 
 ### M3 — Procedural World, Persistent NPCs & Economy
 - [ ] **Seeded World Generation & Open-World LOD**

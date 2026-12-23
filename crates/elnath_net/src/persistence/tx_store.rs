@@ -81,6 +81,27 @@ pub struct Delivery {
     pub receipt: Receipt,
 }
 
+impl Delivery {
+    pub(super) fn validate(&self) -> Result<(), StoreError> {
+        if matches!(
+            self.command.action,
+            Intent::Deliver | Intent::DeliverAt(1..)
+        ) && self.command.actor == self.receipt.carrier
+        {
+            Ok(())
+        } else {
+            Err(StoreError::InvalidDelivery)
+        }
+    }
+
+    /// The carrier, then the maker if that is another actor. Each earns one
+    /// credit and one Potter memory.
+    pub(super) fn contributors(&self) -> impl Iterator<Item = Actor> + use<> {
+        let Receipt { carrier, maker, .. } = self.receipt;
+        std::iter::once(carrier).chain(maker.filter(move |&a| a != carrier))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Account {
     RepairFund,
@@ -116,13 +137,16 @@ pub struct Snapshot {
 pub enum StoreError {
     /// This call did not replace the file.
     Io(io::Error),
-    /// The backend could not be reached and this call committed nothing.
-    /// Reserved for a networked store. The file store never returns it.
+    /// The backend was unreachable, timed out or stayed contended, and this
+    /// call committed nothing. The file store never returns it.
     Unavailable,
     /// The backend stopped answering during COMMIT, so the change may or may
     /// not be durable. Retry with the identical input to learn the result.
-    /// Never compensate. Reserved for a networked store, like Unavailable.
+    /// Never compensate. The file store never returns it.
     OutcomeUnknown,
+    /// The backend refused with this SQLSTATE and committed nothing. Retrying
+    /// will not help. The file store never returns it.
+    Rejected(String),
     /// The new history is visible, but its directory sync failed. Look up
     /// the operation before retrying. Never compensate as if it rolled back.
     CommittedButNotSynced(io::Error),
@@ -194,11 +218,7 @@ impl History {
                     crate_id,
                     receipt,
                 } = delivery;
-                if !matches!(command.action, Intent::Deliver | Intent::DeliverAt(1..))
-                    || command.actor != receipt.carrier
-                {
-                    return Err(StoreError::InvalidDelivery);
-                }
+                delivery.validate()?;
                 if self
                     .state
                     .operations
@@ -227,10 +247,8 @@ impl History {
                 (delivery, Some(original))
             }
         };
-        let Receipt { carrier, maker, .. } = delivery.receipt;
-        let contributors = std::iter::once(carrier).chain(maker.filter(|&a| a != carrier));
         let mut fund = 0;
-        for actor in contributors {
+        for actor in delivery.contributors() {
             let balance = self.state.actor_credits.entry(actor).or_default();
             let amount = if reversal_of.is_some() {
                 *balance = balance.checked_sub(1).ok_or(StoreError::InvalidReversal)?;
