@@ -1,0 +1,749 @@
+//! A solo tea break. Presentation only: nothing here reaches the simulation,
+//! the journal, a save or a server. `live::sample` reads the same keys on the
+//! same frame, so cancelling never delays the action that caused it.
+use crate::{
+    Chase, RegionVisual, Valley,
+    avatar::PlayerRig,
+    customizer::Studio,
+    expression::Performance,
+    facade::{Finish, IRON, Kit, Part, TRIM, batch, cuboid, lathe, turned},
+    garden::Brush,
+    live::RegionJournal,
+    locomotion::{Skeleton, smooth},
+    paint::Paint,
+    sound::Cue,
+};
+use bevy::{
+    asset::RenderAssetUsages,
+    camera::visibility::VisibilitySystems,
+    input::InputSystems,
+    light::{NotShadowCaster, NotShadowReceiver},
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use std::f32::consts::{PI, TAU};
+
+const KEY: KeyCode = KeyCode::KeyT;
+/// Everything the traveler can do instead of drinking. Held keys count, so a
+/// break cannot start during a walk or a task.
+const CANCEL: [KeyCode; 10] = [
+    KeyCode::KeyW,
+    KeyCode::KeyA,
+    KeyCode::KeyS,
+    KeyCode::KeyD,
+    KeyCode::Space,
+    KeyCode::KeyE,
+    KeyCode::KeyF,
+    KeyCode::KeyC,
+    KeyCode::KeyG,
+    KeyCode::KeyU,
+];
+
+/// Seconds for the arms to leave the idle clip.
+const SETTLE_S: f32 = 0.7;
+// One sip in seconds: rest, raise, drink, lower, rest.
+const RAISE_AT_S: f32 = 0.9;
+const RAISE_S: f32 = 1.3;
+const DRINK_S: f32 = 1.2;
+const LOWER_AT_S: f32 = RAISE_AT_S + RAISE_S + DRINK_S;
+const LOWER_S: f32 = 1.2;
+/// The cup meets its saucer, which is what `Cue::TeaSip` sounds like.
+const CLINK_S: f32 = LOWER_AT_S + LOWER_S;
+const CYCLE_S: f32 = 5.6;
+/// A stalled frame advances this far at most, so it cannot skip a sip.
+const MAX_STEP_S: f32 = 0.25;
+const CALM: f32 = 0.6;
+
+const PUFFS: u8 = 5;
+const PUFF_S: f32 = 1.9;
+const PUFF_RISE_M: f32 = 0.17;
+
+/// From the settlement centre: beside the south street, under a cottage eave.
+/// The opening camera looks the other way.
+const TABLE_M: Vec2 = Vec2::new(2.9, 6.);
+const TABLE_RADIUS_M: f32 = 0.38;
+const TABLE_TOP_M: f32 = 0.72;
+
+const PORCELAIN: u32 = 0xfff6e8;
+const GLAZE: u32 = 0x3f7f9c;
+const TEA: u32 = 0xb5652a;
+const CUP_RIM_M: f32 = 0.056;
+/// The cup's foot above the saucer's.
+const SEAT_M: f32 = 0.01;
+
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TeaBreak {
+    // Seconds since the start, and into the current sip. None is idle.
+    clock: Option<[f32; 2]>,
+}
+
+impl TeaBreak {
+    fn start(&mut self) {
+        self.clock = Some([0.; 2]);
+    }
+
+    /// Advances the clock. True on the step where the cup lands.
+    fn step(&mut self, dt_s: f32) -> bool {
+        let Some([age, sip]) = &mut self.clock else {
+            return false;
+        };
+        let dt = if dt_s.is_finite() {
+            dt_s.clamp(0., MAX_STEP_S)
+        } else {
+            0.
+        };
+        let before = *sip;
+        *age = (*age + dt).min(SETTLE_S);
+        *sip += dt;
+        let landed = before < CLINK_S && *sip >= CLINK_S;
+        if *sip >= CYCLE_S {
+            *sip -= CYCLE_S;
+        }
+        landed
+    }
+
+    /// How far the arms have left the clip. Zero whenever idle.
+    pub(crate) fn weight(&self) -> f32 {
+        self.clock.map_or(0., |[age, _]| smooth(age / SETTLE_S))
+    }
+
+    /// 0 with the cup on its saucer, 1 at the mouth.
+    pub(crate) fn lift(&self) -> f32 {
+        self.clock.map_or(0., |[_, sip]| {
+            smooth((sip - RAISE_AT_S) / RAISE_S) * (1. - smooth((sip - LOWER_AT_S) / LOWER_S))
+        })
+    }
+
+    fn tilt(&self) -> f32 {
+        self.clock.map_or(0., |[_, sip]| {
+            let drink = ((sip - RAISE_AT_S - RAISE_S) / DRINK_S).clamp(0., 1.);
+            0.5 * (PI * drink).sin().powi(2)
+        })
+    }
+}
+
+/// Bind positions of one arm in model space, and the head above it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Arm {
+    pub shoulder: Vec3,
+    pub elbow: Vec3,
+    pub wrist: Vec3,
+    pub head: Vec3,
+}
+
+impl Arm {
+    /// Model-space turns of the shoulder, elbow and wrist from the bind pose.
+    /// The left arm carries the saucer and the right one the cup. None when
+    /// the arm has no length to solve with.
+    pub(crate) fn hold(&self, right: bool, lift: f32) -> Option<[Quat; 3]> {
+        let [upper, lower] = [self.elbow - self.shoulder, self.wrist - self.elbow];
+        let [u, l] = [upper.length(), lower.length()];
+        let reach = u + l;
+        if !(u > 0.01 && l > 0.01 && reach.is_finite() && self.head.is_finite()) {
+            return None;
+        }
+        let [upper, lower] = [upper / u, lower / l];
+        let out = if right { -1. } else { 1. };
+        // Wrist targets in arm lengths, so any avatar's hands meet its mouth.
+        let from = |y: f32, at: [f32; 3]| {
+            Vec3::new(self.head.x, y, self.head.z) + Vec3::from(at) * Vec3::new(out, 1., 1.) * reach
+        };
+        let target = if right {
+            from(self.shoulder.y, [0.142, -0.325, 0.446])
+                .lerp(from(self.head.y, [0.14, -0.1, 0.345]), lift.clamp(0., 1.))
+        } else {
+            from(self.shoulder.y, [0.18, -0.365, 0.487])
+        };
+        let to = target - self.shoulder;
+        let aim = to.try_normalize()?;
+        let d = to
+            .length()
+            .clamp((u - l).abs() + 0.01 * reach, 0.98 * reach);
+        // The elbow hangs down and away from the ribs.
+        let pole = Vec3::new(out, -1.1, -0.45);
+        let side = (pole - aim * pole.dot(aim)).try_normalize()?;
+        let cos = ((u * u + d * d - l * l) / (2. * u * d)).clamp(-1., 1.);
+        let elbow = aim * (u * cos) + side * (u * (1. - cos * cos).sqrt());
+        let shoulder = Quat::from_rotation_arc(upper, elbow / u);
+        let fore = shoulder.inverse() * (aim * d - elbow).try_normalize()?;
+        // Half in the forearm and half in the wrist turns the left palm up.
+        let twist = Quat::from_axis_angle(lower, if right { 0. } else { -0.65 });
+        let turns = [
+            shoulder,
+            Quat::from_rotation_arc(lower, fore) * twist,
+            twist,
+        ];
+        turns.iter().all(|q| q.is_normalized()).then_some(turns)
+    }
+}
+
+#[derive(Component, Clone, Copy)]
+enum Ware {
+    Cup,
+    Saucer,
+    Puff(u8),
+}
+
+/// Solo play only. The scripted suites compare frames, so they get no table.
+pub(crate) fn register(app: &mut App) {
+    let world = app.world();
+    if world.contains_resource::<crate::qa::Suite>()
+        || world.contains_resource::<crate::motion_qa::Run>()
+    {
+        return;
+    }
+    app.init_resource::<TeaBreak>()
+        .add_systems(Startup, unpack)
+        .add_systems(PreUpdate, drink.after(InputSystems))
+        .add_systems(Update, lay)
+        .add_systems(
+            PostUpdate,
+            serve
+                .after(TransformSystems::Propagate)
+                .before(VisibilitySystems::VisibilityPropagate),
+        );
+}
+
+fn drink(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    studio: Res<Studio>,
+    mut tea: ResMut<TeaBreak>,
+    mut cues: MessageWriter<Cue>,
+    mut faces: Query<&mut Performance, With<PlayerRig>>,
+) {
+    // K opens the editor later in this frame.
+    let busy =
+        studio.open || keys.just_pressed(KeyCode::KeyK) || keys.any_pressed(CANCEL.iter().copied());
+    if busy || (keys.just_pressed(KEY) && tea.clock.is_some()) {
+        tea.set_if_neq(TeaBreak::default());
+    } else if keys.just_pressed(KEY) {
+        tea.start();
+    } else if tea.clock.is_some() && tea.step(time.delta_secs()) {
+        cues.write(Cue::TeaSip);
+    }
+    for mut face in &mut faces {
+        face.calm = CALM * tea.weight();
+    }
+}
+
+fn cup(kit: &mut Kit) {
+    use Finish::Plaster;
+    let bowl = [
+        (0., 0.),
+        (0.02, 0.),
+        (0.022, 0.008),
+        (0.036, 0.028),
+        (0.043, CUP_RIM_M),
+        (0.039, CUP_RIM_M),
+        (0.036, 0.046),
+        (0., 0.046),
+    ];
+    kit.shape("cup", Plaster, |brush| {
+        turned(brush, &bowl, Vec3::ZERO, PORCELAIN, 16);
+        for (at, size) in [
+            ([-0.048, 0.043, 0.], [0.026, 0.006, 0.007]),
+            ([-0.06, 0.031, 0.], [0.006, 0.03, 0.007]),
+            ([-0.046, 0.018, 0.], [0.032, 0.006, 0.007]),
+        ] {
+            cuboid(
+                brush,
+                Transform::from_translation(at.into()),
+                size.into(),
+                GLAZE,
+            );
+        }
+        let tea = [(0., 0.044), (0.0352, 0.044), (0.0352, 0.0465), (0., 0.0465)];
+        turned(brush, &tea, Vec3::ZERO, TEA, 16);
+        let band = [(0., 0.026), (0.0358, 0.026), (0.0378, 0.032), (0., 0.032)];
+        turned(brush, &band, Vec3::ZERO, GLAZE, 16);
+    });
+}
+
+fn saucer(kit: &mut Kit) {
+    let dish = [
+        (0., 0.),
+        (0.034, 0.),
+        (0.068, 0.012),
+        (0.066, 0.015),
+        (0.034, SEAT_M),
+        (0., SEAT_M),
+    ];
+    kit.shape("saucer", Finish::Plaster, |brush| {
+        turned(brush, &dish, Vec3::ZERO, PORCELAIN, 20);
+    });
+}
+
+fn teapot(brush: &mut Brush) {
+    let body = [
+        (0., 0.),
+        (0.05, 0.),
+        (0.052, 0.01),
+        (0.083, 0.045),
+        (0.086, 0.07),
+        (0.066, 0.108),
+        (0.042, 0.12),
+        (0., 0.12),
+    ];
+    let lid = [
+        (0., 0.116),
+        (0.047, 0.116),
+        (0.045, 0.124),
+        (0.014, 0.137),
+        (0.008, 0.144),
+        (0.014, 0.155),
+        (0., 0.162),
+    ];
+    let band = [(0., 0.055), (0.0868, 0.055), (0.0875, 0.066), (0., 0.066)];
+    for (profile, rgb) in [(&body[..], PORCELAIN), (&lid, GLAZE), (&band, GLAZE)] {
+        turned(brush, profile, Vec3::ZERO, rgb, 18);
+    }
+    let bars = [
+        // Spout, then the handle opposite.
+        ([0.093, 0.062, 0.], -0.75, [0.026, 0.07, 0.024], PORCELAIN),
+        ([0.127, 0.1, 0.], -0.4, [0.017, 0.045, 0.017], PORCELAIN),
+        ([-0.094, 0.1, 0.], 1.4, [0.013, 0.055, 0.016], GLAZE),
+        ([-0.121, 0.069, 0.], 0.1, [0.013, 0.066, 0.016], GLAZE),
+        ([-0.1, 0.034, 0.], -1.1, [0.013, 0.053, 0.016], GLAZE),
+    ];
+    for (at, lean, size, rgb) in bars {
+        let pose =
+            Transform::from_translation(at.into()).with_rotation(Quat::from_rotation_z(lean));
+        cuboid(brush, pose, size.into(), rgb);
+    }
+}
+
+fn moved(part: Part, by: Transform) -> Part {
+    Part {
+        mesh: part.mesh.transformed_by(by),
+        ..part
+    }
+}
+
+/// The table in metres, one part per finish.
+fn table() -> Vec<Part> {
+    let mut kit = Kit::default();
+    let (top, radius) = (TABLE_TOP_M, TABLE_RADIUS_M);
+    kit.shape("tea table", Finish::Iron, |brush| {
+        // The foot runs below ground so a slope never opens a gap under it.
+        let post = [
+            (0., -0.2),
+            (0.16, -0.2),
+            (0.16, 0.025),
+            (0.06, 0.06),
+            (0.028, 0.12),
+            (0.028, 0.32),
+            (0.045, 0.35),
+            (0.028, 0.38),
+            (0.028, 0.62),
+            (0.13, top - 0.03),
+            (0., top - 0.03),
+        ];
+        lathe(brush, &post, Vec3::ZERO, IRON);
+        for (inset, low, high, rgb) in [(0., 0.03, 0.006, IRON), (0.012, 0.012, 0.003, TRIM)] {
+            let r = radius - inset;
+            let sheet = [
+                (0., top - low),
+                (r, top - low),
+                (r, top - high),
+                (0., top - high),
+            ];
+            turned(brush, &sheet, Vec3::ZERO, rgb, 28);
+        }
+    });
+    kit.shape("tea cloth", Finish::Plaster, |brush| {
+        let r = radius - 0.035;
+        let cloth = [(0., top - 0.02), (r, top - 0.02), (r, top), (0., top)];
+        turned(brush, &cloth, Vec3::ZERO, PORCELAIN, 28);
+    });
+    let set = |at: [f32; 3], yaw: f32| {
+        Transform::from_translation(Vec3::Y * top + Vec3::from(at))
+            .with_rotation(Quat::from_rotation_y(yaw))
+    };
+    let mut ware = Kit::default();
+    ware.shape("teapot", Finish::Plaster, teapot);
+    kit.0.extend(
+        ware.0
+            .into_iter()
+            .map(|p| moved(p, set([0.06, 0., -0.09], 0.5))),
+    );
+    for (at, yaw) in [([-0.14, 0., 0.12], 0.4), ([0.17, 0., 0.15], 2.6)] {
+        for (model, lift) in [(saucer as fn(&mut Kit), 0.), (cup, SEAT_M)] {
+            let mut ware = Kit::default();
+            model(&mut ware);
+            let pose = set([at[0], lift, at[2]], yaw);
+            kit.0.extend(ware.0.into_iter().map(|p| moved(p, pose)));
+        }
+    }
+    batch(kit.0.iter())
+}
+
+/// None where a house would stand over the table.
+fn site(valley: &Valley, centre: Vec2) -> Option<Vec3> {
+    let xz = centre + TABLE_M;
+    valley.clear(xz).then(|| valley.point(xz))
+}
+
+/// `stream` despawns the last region's table along with its other visuals.
+fn lay(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut paints: ResMut<Assets<Paint>>,
+    valley: Option<Res<Valley>>,
+    journal: Res<RegionJournal>,
+) {
+    let Some(valley) = valley.filter(|valley| valley.is_changed()) else {
+        return;
+    };
+    let centre = Vec3::from_array(journal.sim().plaza().metres()).xz();
+    let Some(at) = site(&valley, centre) else {
+        return;
+    };
+    for part in table() {
+        let paint = if part.finish == Finish::Iron {
+            Paint::TIMBER
+        } else {
+            Paint::PLASTER
+        };
+        commands.spawn((
+            RegionVisual,
+            Name::new("tea table"),
+            Mesh3d(meshes.add(part.mesh)),
+            MeshMaterial3d(paints.add(paint)),
+            Transform::from_translation(at),
+        ));
+    }
+}
+
+// A disc that fades to nothing at its rim, so a puff has no outline.
+fn puff() -> Mesh {
+    const RIM: u32 = 20;
+    let rim = (0..RIM).map(|i| Vec2::from_angle(TAU * i as f32 / RIM as f32).extend(0.));
+    let positions: Vec<_> = std::iter::once(Vec3::ZERO).chain(rim).collect();
+    let mut colors = vec![[1., 1., 1., 0.]; positions.len()];
+    colors[0][3] = 1.;
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![Vec3::Z; positions.len()])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(
+        (0..RIM)
+            .flat_map(|i| [0, i + 1, (i + 1) % RIM + 1])
+            .collect(),
+    ))
+}
+
+/// The traveler's own cup, hidden until a break starts.
+fn unpack(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut paints: ResMut<Assets<Paint>>,
+    mut standard: ResMut<Assets<StandardMaterial>>,
+) {
+    let glaze = paints.add(Paint::PLASTER);
+    for (ware, model) in [(Ware::Cup, cup as fn(&mut Kit)), (Ware::Saucer, saucer)] {
+        let mut kit = Kit::default();
+        model(&mut kit);
+        for part in batch(kit.0.iter()) {
+            commands.spawn((
+                ware,
+                Mesh3d(meshes.add(part.mesh)),
+                MeshMaterial3d(glaze.clone()),
+                Transform::default(),
+                Visibility::Hidden,
+            ));
+        }
+    }
+    let disc = meshes.add(puff());
+    let steam = standard.add(StandardMaterial {
+        base_color: Color::linear_rgba(1., 0.98, 0.94, 0.3),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        ..default()
+    });
+    for i in 0..PUFFS {
+        commands.spawn((
+            Ware::Puff(i),
+            Mesh3d(disc.clone()),
+            MeshMaterial3d(steam.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+            NotShadowCaster,
+            NotShadowReceiver,
+        ));
+    }
+}
+
+// Runs on propagated transforms so the cup stays in the hand on every frame.
+// These roots have no parent or children, so both transforms are set together.
+fn serve(
+    time: Res<Time>,
+    tea: Res<TeaBreak>,
+    rigs: Query<(Entity, &Skeleton), With<PlayerRig>>,
+    camera: Query<&Transform, (With<Chase>, Without<Ware>)>,
+    globals: Query<&GlobalTransform, Without<Ware>>,
+    mut wares: Query<(&Ware, &mut Transform, &mut GlobalTransform, &mut Visibility)>,
+) {
+    let weight = tea.weight();
+    let held = (weight > 0.)
+        .then(|| {
+            let (root, rig) = rigs.iter().next()?;
+            let root = globals.get(root).ok()?.compute_transform();
+            let scale = root.scale.y;
+            let mut palms = [Vec3::ZERO; 2];
+            for (palm, joints) in palms.iter_mut().zip(rig.forearms()?) {
+                let [elbow, wrist] = joints.map(|e| globals.get(e).map(|g| g.translation()));
+                let (elbow, wrist) = (elbow.ok()?, wrist.ok()?);
+                *palm = wrist + (wrist - elbow).try_normalize()? * 0.075 * scale;
+            }
+            let saucer = palms[0] + Vec3::Y * 0.02 * scale;
+            let seat = saucer + Vec3::Y * SEAT_M * scale;
+            // Exactly on the saucer at rest and in the hand once raised.
+            let cup = seat.lerp(palms[1] - Vec3::Y * 0.02 * scale, tea.lift());
+            (saucer.is_finite() && cup.is_finite()).then_some((root.rotation, scale, saucer, cup))
+        })
+        .flatten();
+    let facing = camera.iter().next().map_or(Quat::IDENTITY, |c| c.rotation);
+    for (ware, mut local, mut global, mut shown) in &mut wares {
+        let Some((yaw, scale, saucer, cup)) = held else {
+            shown.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let size = Vec3::splat(scale * weight);
+        *local = match *ware {
+            Ware::Saucer => Transform::from_translation(saucer)
+                .with_rotation(yaw)
+                .with_scale(size),
+            // The rim tips back toward the mouth.
+            Ware::Cup => Transform::from_translation(cup)
+                .with_rotation(yaw * Quat::from_rotation_x(-tea.tilt()))
+                .with_scale(size),
+            Ware::Puff(i) => {
+                let slot = f32::from(i) / f32::from(PUFFS);
+                let age = (time.elapsed_secs_wrapped() / PUFF_S + slot).fract();
+                let drift = 0.012 * (TAU * (age * 0.8 + slot * 3.)).sin();
+                let at = Vec3::new(drift, CUP_RIM_M + PUFF_RISE_M * age, 0.);
+                let grown = (PI * age).sin() * (0.014 + 0.022 * age);
+                Transform::from_translation(cup + yaw * at * scale)
+                    .with_rotation(facing)
+                    .with_scale(size * grown.max(0.001))
+            }
+        };
+        *global = GlobalTransform::from(*local);
+        shown.set_if_neq(Visibility::Inherited);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facade::tests::{vectors, volume};
+    use elnath_sim::Simulation;
+
+    const DT_S: f32 = 1. / 60.;
+
+    fn started() -> TeaBreak {
+        let mut tea = TeaBreak::default();
+        tea.start();
+        tea
+    }
+
+    // Bind positions from the bundled traveler.
+    fn arm(right: bool, size: f32) -> Arm {
+        let out = if right { -size } else { size };
+        Arm {
+            shoulder: Vec3::new(0.165 * out, 1.26 * size, 0.),
+            elbow: Vec3::new(0.426 * out, 1.26 * size, 0.),
+            wrist: Vec3::new(0.658 * out, 1.26 * size, 0.),
+            head: Vec3::Y * 1.41 * size,
+        }
+    }
+
+    fn posed(arm: &Arm, [shoulder, elbow, _]: [Quat; 3]) -> [Vec3; 2] {
+        let bend = arm.shoulder + shoulder * (arm.elbow - arm.shoulder);
+        [bend, bend + shoulder * elbow * (arm.wrist - arm.elbow)]
+    }
+
+    #[test]
+    fn one_clink_per_sip_at_any_step() {
+        for hz in [30, 60, 144] {
+            let mut tea = started();
+            let sips = (0..(CYCLE_S * 3.) as usize * hz + hz)
+                .filter(|_| tea.step(1. / hz as f32))
+                .count();
+            assert_eq!(sips, 3, "{hz} Hz");
+        }
+        // A stall cannot skip or double a clink. Bad steps do not move time.
+        let mut tea = started();
+        let mut steps = 0;
+        while !tea.step(f32::MAX) {
+            steps += 1;
+            assert!(steps < 100);
+        }
+        assert_eq!(steps, (CLINK_S / MAX_STEP_S).ceil() as usize - 1);
+        let still = tea;
+        for dt in [0., -1., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!tea.step(dt));
+            assert_eq!(tea, still, "{dt}");
+        }
+        let mut idle = TeaBreak::default();
+        assert!(!idle.step(9.));
+        assert_eq!([idle.weight(), idle.lift(), idle.tilt()], [0.; 3]);
+    }
+
+    #[test]
+    fn the_cup_rises_smoothly_and_is_down_at_the_clink() {
+        let mut tea = started();
+        assert_eq!([tea.weight(), tea.lift()], [0.; 2]);
+        let (mut last, mut peak) = ([0.; 2], 0_f32);
+        for _ in 0..(CYCLE_S * 2. / DT_S) as usize {
+            let landed = tea.step(DT_S);
+            let now = [tea.weight(), tea.lift()];
+            for (a, b) in now.into_iter().zip(last) {
+                assert!((0. ..=1.).contains(&a) && (a - b).abs() < 0.04);
+            }
+            assert!((0. ..=0.5).contains(&tea.tilt()));
+            // It only tips at the mouth.
+            assert!(tea.tilt() < 1e-6 || tea.lift() > 0.99);
+            assert!(!landed || tea.lift() < 1e-3);
+            peak = peak.max(tea.lift());
+            last = now;
+        }
+        assert!(peak > 0.999 && last[0] == 1.);
+    }
+
+    #[test]
+    fn both_hands_meet_their_targets_on_every_size_of_rig() {
+        for size in [0.6, 1., 1.4] {
+            let mouth = Vec3::new(0., 1.45, 0.11) * size;
+            let [right, left] = [arm(true, size), arm(false, size)];
+            let hand = |arm: &Arm, right, lift| posed(arm, arm.hold(right, lift).unwrap());
+            let [low, high] = [0., 1.].map(|lift| hand(&right, true, lift));
+            let [_, plate] = hand(&left, false, 0.);
+            assert!(high[1].distance(mouth) < 0.15 * size, "{high:?}");
+            assert!(high[1].z > 0.12 * size, "{high:?}");
+            assert!(low[1].distance(plate) < 0.2 * size, "{low:?} {plate}");
+            assert!(high[1].y - low[1].y > 0.2 * size);
+            let mut last = low;
+            for i in 0..=50 {
+                let next = hand(&right, true, i as f32 / 50.);
+                // Neither joint snaps, enters the chest or rises past the chin.
+                for (a, b) in next.into_iter().zip(last) {
+                    assert!(a.distance(b) < 0.025 * size);
+                }
+                assert!(next[0].x < -0.16 * size, "{next:?}");
+                assert!(
+                    next[0].y < 1.26 * size && next[1].z > 0.1 * size,
+                    "{next:?}"
+                );
+                last = next;
+            }
+            assert_eq!(hand(&left, false, 0.), hand(&left, false, 1.));
+        }
+    }
+
+    #[test]
+    fn arms_without_a_usable_length_keep_the_clip() {
+        let good = arm(true, 1.);
+        for bad in [
+            Arm {
+                elbow: good.shoulder,
+                ..good
+            },
+            Arm {
+                wrist: good.elbow,
+                ..good
+            },
+            Arm {
+                wrist: Vec3::NAN,
+                ..good
+            },
+            Arm {
+                head: Vec3::INFINITY,
+                ..good
+            },
+        ] {
+            assert!(bad.hold(true, 1.).is_none(), "{bad:?}");
+        }
+        for lift in [-9., 0., 0.5, 1., 9.] {
+            for q in good.hold(true, lift).unwrap() {
+                assert!(q.is_finite() && q.is_normalized());
+            }
+        }
+    }
+
+    #[test]
+    fn tea_things_are_closed_and_hold_their_dimensions() {
+        let parts = table();
+        assert_eq!(parts.len(), 2);
+        let mut high = 0_f32;
+        for part in &parts {
+            assert!(volume(&part.mesh).unwrap() > 0., "{}", part.name);
+            for p in vectors(&part.mesh, Mesh::ATTRIBUTE_POSITION) {
+                assert!(
+                    p.is_finite() && p.xz().length() <= TABLE_RADIUS_M + 1e-4,
+                    "{p}"
+                );
+                high = high.max(p.y);
+            }
+        }
+        assert!((0.85..0.9).contains(&high), "{high}");
+        let steam = puff();
+        let points = vectors(&steam, Mesh::ATTRIBUTE_POSITION);
+        for index in steam.indices().unwrap().iter() {
+            assert!(points[index].length() <= 1.001);
+        }
+    }
+
+    #[test]
+    fn the_table_blocks_no_route_and_touches_no_prop() {
+        let mut placed = 0;
+        for (seed, x, z) in [(42, 0, 0), (42, 1, 0), (42, 0, 1), (7, 0, 0), (99, 0, 0)] {
+            let id = elnath_core::RegionId { seed, x, z };
+            let bundle = elnath_worldgen::generate(id).unwrap();
+            let region = bundle.region.clone();
+            let valley = Valley::new(&region);
+            let sim = Simulation::new(&bundle, 1).unwrap();
+            let centre = Vec3::from_array(sim.plaza().metres()).xz();
+            let Some(at) = site(&valley, centre) else {
+                assert_ne!(id, crate::REGION);
+                continue;
+            };
+            placed += 1;
+            let gap = |p: Vec2| p.distance(at.xz()) - TABLE_RADIUS_M;
+            for road in region
+                .settlement
+                .roads
+                .iter()
+                .chain(&region.settlement.plaza)
+            {
+                let half = Vec2::from(road.size_xz_mm.map(|mm| mm as f32 / 2000.));
+                let from = (at.xz() - Vec3::from_array(road.centre.metres()).xz()).abs() - half;
+                assert!(from.max_element() > TABLE_RADIUS_M, "{id:?} {road:?}");
+            }
+            for slot in 0..sim.residents().len() {
+                for place in [sim.doorstep(slot), sim.bench(slot), sim.plot(slot)] {
+                    let [x, z] = place.unwrap();
+                    let place = Vec2::new(x as f32, z as f32) / 1000.;
+                    assert!(gap(place) > 0.6, "{id:?} {slot} {}", gap(place));
+                }
+            }
+            for prop in crate::street::dress(&valley, &region) {
+                assert!(gap(prop.at.xz()) > 0.3, "{id:?} {prop:?}");
+            }
+            for plant in crate::garden::verge(&valley, &region) {
+                let room = if plant.tree { 0.8 } else { 0.2 };
+                assert!(gap(plant.at.xz()) > room, "{id:?} {}", gap(plant.at.xz()));
+            }
+            for tree in crate::garden::tree_sites(&region) {
+                assert!(gap(tree.at.xz()) > 0.8, "{id:?} {}", gap(tree.at.xz()));
+            }
+        }
+        assert!(placed > 0);
+        println!("{placed} regions have a table");
+    }
+}

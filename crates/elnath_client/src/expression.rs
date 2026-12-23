@@ -27,6 +27,8 @@ pub struct Performance {
     // Index into PREVIEWS. None is neutral.
     preview: Option<usize>,
     previews: [f32; PREVIEWS.len()],
+    /// Least weight of "relaxed", already eased. Leaves the F6 choice alone.
+    pub(crate) calm: f32,
 }
 
 impl Performance {
@@ -42,6 +44,7 @@ impl Performance {
             mouth: [0.; 5],
             preview: None,
             previews: default(),
+            calm: 0.,
         };
         face.schedule_blink();
         face
@@ -131,9 +134,9 @@ impl Performance {
         }
         set("blink", self.blink(dt_s));
         let mood = if self.happy {
-            [self.mood, 0.]
+            [self.mood, self.calm]
         } else {
-            [0., self.mood]
+            [0., self.mood.max(self.calm)]
         };
         for (i, name) in PREVIEWS.into_iter().enumerate() {
             let mood = mood.get(i).copied().unwrap_or_default();
