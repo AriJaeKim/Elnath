@@ -110,7 +110,7 @@ Press **T** in solo play to drink tea. The traveler sips from a cup every few se
 
 Press **F7** to preview the wind: calm, breeze, gale, then back to the weather. It moves hair, ribbons, fitted cloth, trees, bushes, hanging lanterns and street banners on this client only. Press **F6** to step the traveler through happy, relaxed, surprised, angry, sad and neutral. The bundled traveler's painted face shows only happy and relaxed. A custom VRM shows the expressions it declares.
 
-Press F8 to cycle Silk character shading on opaque avatar surfaces (custom VRM alpha-cutout and blended layers retain MToon and any authored MToon outlines). The label above the sound label shows the current style. **Hybrid** is the default: semi-PBR skin and fabric, brighter cel-shaded hair and no Silk ink outlines. **Endfield** uses semi-PBR on opaque Silk surfaces except eyes, lashes and small facial details, without Silk outlines. **ZZZ** uses cel shading with Silk ink outlines. Pass `--render-style hybrid`, `endfield` or `zzz` to choose at startup. The choice only changes this window. It is never saved or sent to a server.
+Press F8 to cycle Silk character shading on opaque avatar surfaces (custom VRM alpha-cutout and blended layers retain MToon and any authored MToon outlines). The label above the sound label shows the current style. **Hybrid** is the default: semi-PBR skin and fabric, brighter cel-shaded hair and no Silk ink outlines. **Endfield** uses semi-PBR on opaque Silk surfaces except eyes, lashes and small facial details, without Silk outlines. **ZZZ** uses cel shading with Silk ink outlines. Pass `--render-style hybrid`, `endfield` or `zzz` to choose at startup. Ground, water and trees more than 68 m away follow the style too: softer and paler in Endfield, crisper and more vivid in ZZZ. The choice only changes this window. It is never saved or sent to a server.
 
 Within two metres, press E to greet a resident and E again to help. A resident may ask for a commission or pass along plaza news once they trust you. G gives your newest craft. The HUD and the resident's mouth use the same reply. Pass `--locale ja-JP` for romanized Japanese dialogue, valley HUD and customizer labels in solo and connected play. Missing or unsupported locales use `en-US`, as does any single line the chosen locale lacks.
 
@@ -185,7 +185,7 @@ cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000
 
 Players start together. Walk a few steps to see each other. The server steps at 60 Hz and supplies the region seed, nearby poses, pack, skills and task progress. Use the solo controls. The online HUD shows the assigned player number and nearby player count. In connected play, E delivers the resident's reply privately to the player who helped. The standing and memory panels and local event badge are solo only. Other players use the bundled traveler. Custom avatars stay local.
 
-Both commands accept IPv4 loopback only. The development netcode key is public. Without `--token`, each desktop launch signs an open seat claim with the public loopback seat key, takes the first seat no player has held since the server started and prints a `--token` for that seat. Pass that token after a server restart to return to the same seat. With `--save`, the token restores your saved position, pack and skills whatever order players rejoin in. Launches without a token after a restart take seats in join order. A full or unavailable server, or one that refuses the token, times out after ten seconds. The server logs seat refusals. Failed netcode handshakes never reach seat admission. The desktop predicts only its own movement and blends corrections up to 1 m. Other players and residents render about three ticks behind the server. Use matching protocol 8 client and server builds and reissue older seat tokens. Every 300 simulation ticks the server logs connected seats, step and publish duration in microseconds (p50, p95 and maximum over 60 ticks) and encrypted link bytes per second in each direction, excluding IP and UDP headers.
+Both commands accept IPv4 loopback only. The development netcode key is public. Without `--token`, each desktop launch signs an open seat claim with the public loopback seat key, takes the first seat no player has held since the server started and prints a `--token` for that seat. Pass that token after a server restart to return to the same seat. With `--save`, the token restores your saved position, pack and skills whatever order players rejoin in. Launches without a token after a restart take seats in join order. A full or unavailable server, or one that refuses the token, times out after ten seconds. The server logs seat refusals. Failed netcode handshakes never reach seat admission. The desktop predicts only its own movement and blends corrections up to 1 m. Other players and residents render about three ticks behind the server. Use matching protocol 9 client and server builds and reissue older seat tokens. Every 300 simulation ticks the server logs connected seats, step and publish duration in microseconds (p50, p95 and maximum over 60 ticks) and encrypted link bytes per second in each direction, excluding IP and UDP headers.
 
 To issue seats from a private key, write 64 hex digits to a file outside the checkout and pass it to the server. Tokens last 24 hours unless `--ttl-secs` says otherwise. Both key file flags reject the public loopback fixture. A server using private keys refuses development tokens.
 
@@ -307,6 +307,13 @@ cargo test --locked -p elnath_sim --test worldgen_invariants -- --nocapture
 ```
 
 The suite generates 72 regions twice and checks access to workshops, gathering plots and raw materials. On seeds 7 and 99 it also walks one player through nine regions. The fresh save must fit in 384 bytes with zero region deltas. The explored save must fit in 48 KiB with one active and eight dormant regions. The test prints elapsed time for the world digest, save and restore. Timings are diagnostic and include no disk I/O.
+
+```sh
+cargo test --locked -p elnath_sim --test seed_sweep
+cargo test --locked --release -p elnath_sim --test seed_sweep -- --ignored
+```
+
+The first command checks the home region of 64 world seeds: terrain, a dry spawn, the navigation grid, a short simulation and its checkpoint. The second runs two simulated days on each seed.
 
 ## Design
 

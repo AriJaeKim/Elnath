@@ -1,23 +1,23 @@
 //! Exhaustive two-actor races over production code: the terminal [`Game`], the
-//! [`Atlas`] expedition, village [`Simulation`] trades and the delivery store.
+//! [`Atlas`] expedition, village trades in an [`Atlas`] and the delivery store.
 //! The network reorders and repeats messages. The authority restarts between a
-//! commit and its reply, or for region trades one client's link disconnects.
-//! `explorer` owns that model.
+//! commit and its reply. For region trades one client's link disconnects, or the
+//! whole server restarts from its last save. `explorer` owns that model.
 mod common;
 #[path = "common/explorer.rs"]
 mod explorer;
 
-use common::{HOME, hamlet, source};
+use common::{hamlet, source};
 use elnath_net::tx_store::{
     Account, Delivery, FileTransactionalStore, StoreError, TransactionalStore,
 };
 use elnath_sim::{
     Actor::{self, A, B},
-    Atlas, BridgeState, Command, DAY_SECONDS, Effect, Event, ExpeditionPack, Game, Intent, Item,
-    ItemKind, ListingId, Maker, Memory, Outcome, Receipt, RegionIntent, Repair, Simulation, Skill,
-    TICKS_PER_SECOND, Task, WorldBundle, digest,
+    Atlas, BARTER_COST, BUY_COST, BridgeState, Command, DAY_SECONDS, Effect, Event, ExpeditionPack,
+    Game, Intent, Item, ItemKind, ListingId, Maker, Memory, Outcome, Receipt, RegionIntent, Repair,
+    Simulation, Skill, TICKS_PER_SECOND, Task, digest,
 };
-use explorer::{Authority, Budget, Frame, Identity, Op, Outcomes, explore};
+use explorer::{Authority, Budget, Frame, Identity, Op, Outcomes, Report, explore};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -25,6 +25,7 @@ use std::{
     hash::{Hash, Hasher},
     path::PathBuf,
     process,
+    sync::LazyLock,
 };
 
 const ACTORS: [Actor; 2] = [A, B];
@@ -34,9 +35,21 @@ const FIRST_ID: u64 = 50;
 const BUDGET: Budget = Budget {
     crashes: 1,
     duplicates: 1,
+    restarts: 0,
+    checkpoints: 0,
+    saves_on_exit: false,
     states: 60_000,
     depth: 40,
     cut: None,
+};
+
+/// The server is killed once, before or after its one checkpoint.
+const RESTART: Budget = Budget {
+    crashes: 0,
+    duplicates: 0,
+    restarts: 1,
+    checkpoints: 1,
+    ..BUDGET
 };
 
 fn ensure(holds: bool, reason: &str) -> Result<(), String> {
@@ -61,23 +74,33 @@ fn commands(plan: &[(Actor, &'static str, Intent)]) -> (Vec<Op>, Vec<Command>) {
 
 /// Explore, then pin the search size and the exact set of endings. A smaller
 /// search or a winner that can no longer win is a failure, not a pass.
-fn check(name: &str, world: &impl Authority, budget: Budget, states: usize, endings: &[&str]) {
+fn check(
+    name: &str,
+    world: &impl Authority,
+    budget: Budget,
+    states: usize,
+    endings: &[&str],
+) -> Report {
     let clock = std::time::Instant::now();
     let found = explore(world, budget).unwrap_or_else(|trace| panic!("{name}: {trace}"));
     println!(
         "{name}: {} states, {} transitions, {} interleavings, depth {}, \
-         {} durable states, {} production frames, {:?}",
+         {} durable states, {} production frames, \
+         restarts {} kept and {} rolled back, {:?}",
         found.states,
         found.transitions,
         found.interleavings,
         found.depth,
         found.nodes,
         found.frames,
+        found.kept,
+        found.rolled_back,
         clock.elapsed(),
     );
     let reached: Vec<_> = found.endings.iter().map(String::as_str).collect();
     assert_eq!(reached, endings, "{name}");
     assert_eq!(found.states, states, "{name} explored a different space");
+    found
 }
 
 /// The same shortest trace on every run, and nothing wrong one action earlier.
@@ -314,14 +337,14 @@ impl Authority for Valley {
         Ok(())
     }
 
-    fn ending(&self, trip: &Trip, _: &Outcomes) -> String {
-        match trip.repair {
+    fn ending(&self, trip: &Trip, _: &Outcomes) -> Result<String, String> {
+        Ok(match trip.repair {
             Repair::Seeking => "unclaimed".into(),
             Repair::Carrying { carrier, .. } => format!("carried by {carrier:?}"),
             Repair::Open(Receipt { carrier, maker, .. }) => {
                 format!("delivered by {carrier:?}, seal {maker:?}")
             }
-        }
+        })
     }
 }
 
@@ -367,6 +390,11 @@ struct Road {
 /// B's operation in [`Road`].
 const TAKE: usize = 2;
 
+/// A server started from this atlas save.
+fn load(bytes: &[u8]) -> Atlas {
+    Atlas::restore(source, bytes).unwrap()
+}
+
 fn region_intent(command: Command) -> RegionIntent {
     RegionIntent::Expedition {
         id: command.id,
@@ -410,10 +438,6 @@ impl Road {
         }
     }
 
-    fn load(bytes: &[u8]) -> Atlas {
-        Atlas::restore(source, bytes).unwrap()
-    }
-
     fn view(atlas: &Atlas) -> (BridgeState, [Option<ExpeditionPack>; 2], usize) {
         let packs = [0, 1].map(|slot| atlas.expedition_pack(slot));
         (atlas.bridge(), packs, atlas.expedition_revision())
@@ -442,7 +466,7 @@ impl Authority for Road {
         done: &Outcomes,
         ops: &[usize],
     ) -> Result<Frame<Vec<u8>>, String> {
-        let mut atlas = Self::load(bytes);
+        let mut atlas = load(bytes);
         let mut inputs = [RegionIntent::Move([0; 3]); 2];
         // The same tick with every repeated command left out.
         let mut control = inputs;
@@ -467,7 +491,7 @@ impl Authority for Road {
         }
         let mut node = atlas.save().map_err(|e| e.to_string())?;
         if inputs != control {
-            let mut idle = Self::load(bytes);
+            let mut idle = load(bytes);
             idle.step(&control)?;
             let same = idle.save().map_err(|e| e.to_string())? == node;
             ensure(same, "a repeated command changed the saved world")?;
@@ -485,7 +509,7 @@ impl Authority for Road {
     }
 
     fn audit(&self, bytes: &Vec<u8>, done: &Outcomes) -> Result<(), String> {
-        let atlas = Self::load(bytes);
+        let atlas = load(bytes);
         ensure(atlas.save().unwrap() == *bytes, "restore changed the save")?;
         let (bridge, packs, revision) = Self::view(&atlas);
         let turns = Self::SETUP.len() + done.iter().flatten().count();
@@ -510,11 +534,11 @@ impl Authority for Road {
         )
     }
 
-    fn ending(&self, bytes: &Vec<u8>, _: &Outcomes) -> String {
-        let (_, [a, b], _) = Self::view(&Self::load(bytes));
+    fn ending(&self, bytes: &Vec<u8>, _: &Outcomes) -> Result<String, String> {
+        let (_, [a, b], _) = Self::view(&load(bytes));
         let offered = a.unwrap().offering;
         let holder = if b.unwrap().seal.is_some() { B } else { A };
-        format!("held by {holder:?}, offered {offered}")
+        Ok(format!("held by {holder:?}, offered {offered}"))
     }
 }
 
@@ -713,13 +737,13 @@ impl Authority for Ledger {
         Ok(())
     }
 
-    fn ending(&self, bytes: &Vec<u8>, _: &Outcomes) -> String {
+    fn ending(&self, bytes: &Vec<u8>, _: &Outcomes) -> Result<String, String> {
         let snapshot = self.open(bytes).snapshot().unwrap();
         let owner = |id| match snapshot.bridges.get(&id) {
             Some(Repair::Open(receipt)) => format!("{:?}", receipt.carrier),
             other => format!("{other:?}"),
         };
-        format!("17 {}, 18 {}", owner(17), owner(18))
+        Ok(format!("17 {}, 18 {}", owner(17), owner(18)))
     }
 }
 
@@ -750,14 +774,26 @@ fn a_double_credit_behind_a_correct_receipt_is_reported() {
 
 /// Region trades. They carry no operation ID and leave no stored reply, so the
 /// owner's pack is the only receipt.
+#[derive(Clone)]
 struct Village {
-    bundle: WorldBundle,
     start: Vec<u8>,
     packs: [Vec<Item>; 2],
     ops: Vec<Op>,
     intents: Vec<RegionIntent>,
     identity: Identity,
     trade: Trade,
+    seats: SavedSeats,
+}
+
+/// What a restarted server gets back from `<save>.seats`.
+#[derive(Clone, Copy)]
+enum SavedSeats {
+    /// The numbers saved with the atlas.
+    Paired,
+    /// Fault: nothing, as before the file existed.
+    Missing,
+    /// Fault: the newest numbers, whichever atlas they belong to.
+    Unpaired,
 }
 
 #[derive(Clone, Copy)]
@@ -779,6 +815,11 @@ fn count(items: &[Item], kind: ItemKind) -> usize {
     items.iter().filter(|item| item.kind == kind).count()
 }
 
+/// Nobody leaves the hamlet.
+fn home(atlas: &Atlas) -> &Simulation {
+    atlas.region([0, 0]).unwrap()
+}
+
 fn pack(sim: &Simulation, slot: usize) -> &[Item] {
     sim.inventory(slot).unwrap().items()
 }
@@ -794,31 +835,32 @@ fn duration(sim: &Simulation, slot: usize, intent: RegionIntent) -> u16 {
 }
 
 /// Both actors hold the same task to its end.
-fn both(sim: &mut Simulation, intent: RegionIntent) {
-    for _ in 0..duration(sim, 0, intent) {
-        sim.step(&[intent; 2]).unwrap();
+fn both(atlas: &mut Atlas, intent: RegionIntent) {
+    for _ in 0..duration(home(atlas), 0, intent) {
+        atlas.step(&[intent; 2]).unwrap();
     }
 }
 
-fn wait_until(sim: &mut Simulation, ready: impl Fn(&Simulation) -> bool) {
-    while !ready(sim) {
-        assert!(sim.tick() < DAY_SECONDS * u64::from(TICKS_PER_SECOND));
-        sim.step(&[]).unwrap();
+fn wait_until(atlas: &mut Atlas, ready: impl Fn(&Simulation) -> bool) {
+    while !ready(home(atlas)) {
+        assert!(atlas.tick() < DAY_SECONDS * u64::from(TICKS_PER_SECOND));
+        atlas.step(&[]).unwrap();
     }
 }
 
+/// Each village takes about a second to prepare in a debug build, so the tests in
+/// one process share it.
 impl Village {
     fn new(
         reeds: usize,
         identity: Identity,
-        setup: impl FnOnce(&mut Simulation) -> (Trade, Vec<(&'static str, RegionIntent)>),
+        setup: impl FnOnce(&mut Atlas) -> (Trade, Vec<(&'static str, RegionIntent)>),
     ) -> Self {
-        let bundle = source(HOME).unwrap();
-        let mut sim = Simulation::new(&bundle, 2).unwrap();
+        let mut atlas = hamlet(2);
         for _ in 0..reeds {
-            both(&mut sim, RegionIntent::Gather);
+            both(&mut atlas, RegionIntent::Gather);
         }
-        let (trade, plan) = setup(&mut sim);
+        let (trade, plan) = setup(&mut atlas);
         let (ops, intents) = [0, 1]
             .into_iter()
             .flat_map(|actor| {
@@ -827,23 +869,30 @@ impl Village {
             })
             .unzip();
         Self {
-            start: sim.save().unwrap(),
-            packs: [0, 1].map(|slot| pack(&sim, slot).to_vec()),
-            bundle,
+            start: atlas.save().unwrap(),
+            packs: [0, 1].map(|slot| pack(home(&atlas), slot).to_vec()),
             ops,
             intents,
             identity,
             trade,
+            seats: SavedSeats::Paired,
         }
     }
 
-    /// Both actors want the only listing, and both turn two reeds into clay.
+    /// Both actors want the only listing, and both turn two reeds into clay. The
+    /// reeds would also cover a second barter, so a repeat could not hide behind
+    /// an empty pack.
     fn market() -> Self {
-        Self::new(5, Identity::Seat, |sim| {
-            wait_until(sim, |sim| !sim.market().is_empty());
-            let listing = ListingId::of(sim.market()[0]).unwrap();
+        static WORLD: LazyLock<Village> = LazyLock::new(Village::build_market);
+        WORLD.clone()
+    }
+
+    fn build_market() -> Self {
+        Self::new(BUY_COST + 2 * BARTER_COST, Identity::Seat, |atlas| {
+            wait_until(atlas, |sim| !sim.market().is_empty());
+            let listing = ListingId::of(home(atlas).market()[0]).unwrap();
             let buy = RegionIntent::Buy {
-                payment: 0,
+                payment: [0, 1, 2],
                 listing,
             };
             (Trade::Market(listing), vec![("buy", buy), ("barter", CLAY)])
@@ -852,6 +901,11 @@ impl Village {
 
     /// Each actor barters for clay, then crafts a pot at the same cottage.
     fn workshop() -> Self {
+        static WORLD: LazyLock<Village> = LazyLock::new(Village::build_workshop);
+        WORLD.clone()
+    }
+
+    fn build_workshop() -> Self {
         Self::new(3, Identity::Seat, |_| {
             (Trade::Workshop, vec![("barter", CLAY), ("craft", POT)])
         })
@@ -860,34 +914,36 @@ impl Village {
     /// Each actor holds several pots good enough for the potter's one open
     /// order, and gives the first of them.
     fn commission() -> Self {
-        Self::new(0, Identity::Seat, |sim| {
+        static WORLD: LazyLock<Village> = LazyLock::new(Village::build_commission);
+        WORLD.clone()
+    }
+
+    fn build_commission() -> Self {
+        Self::new(0, Identity::Seat, |atlas| {
             let good = |sim: &Simulation, slot| {
                 let order = sim.commission(REN).unwrap();
                 let pots = pack(sim, slot).iter();
                 pots.filter(|&&pot| order.accepts(pot)).count() >= 2
             };
-            while !(good(sim, 0) && good(sim, 1)) {
-                let pots = pack(sim, 0).len();
+            while !(good(home(atlas), 0) && good(home(atlas), 1)) {
+                let pots = pack(home(atlas), 0).len();
                 for _ in 0..3 {
-                    both(sim, RegionIntent::Gather);
+                    both(atlas, RegionIntent::Gather);
                 }
                 let payment = [pots, pots + 1];
                 let wanted = ItemKind::Clay;
-                both(sim, RegionIntent::Barter { payment, wanted });
-                both(sim, POT);
+                both(atlas, RegionIntent::Barter { payment, wanted });
+                both(atlas, POT);
             }
+            let sim = home(atlas);
             let order = sim.commission(REN).unwrap();
             let slot = pack(sim, 0).iter().position(|&pot| order.accepts(pot));
             let gift = RegionIntent::Gift(sim.residents()[REN].profile.id, slot.unwrap());
-            wait_until(sim, |sim| {
+            wait_until(atlas, |sim| {
                 [0, 1].iter().all(|&s| sim.check(s, gift).is_ok())
             });
             (Trade::Commission, vec![("gift", gift)])
         })
-    }
-
-    fn load(&self, bytes: &[u8]) -> Simulation {
-        Simulation::restore(&self.bundle, bytes).unwrap()
     }
 
     /// What the owner can tell from the pack alone.
@@ -965,17 +1021,17 @@ impl Authority for Village {
         ops: &[usize],
     ) -> Result<Frame<Vec<u8>>, String> {
         const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
-        let mut sim = self.load(bytes);
+        let mut atlas = load(bytes);
         let mut holds = [(IDLE, 0); 2];
         for &op in ops {
             let (slot, intent) = (self.ops[op].actor, self.intents[op]);
-            holds[slot] = (intent, duration(&sim, slot, intent));
+            holds[slot] = (intent, duration(home(&atlas), slot, intent));
         }
         let mut stepped = false;
         loop {
             let inputs = [0, 1].map(|slot| {
                 let (intent, left) = &mut holds[slot];
-                if *left == 0 || sim.check(slot, *intent).is_err() {
+                if *left == 0 || atlas.check(slot, *intent).is_err() {
                     *left = 0;
                     return IDLE;
                 }
@@ -985,17 +1041,17 @@ impl Authority for Village {
             if inputs == [IDLE; 2] {
                 break;
             }
-            sim.step(&inputs)?;
+            atlas.step(&inputs)?;
             stepped = true;
         }
         let outcomes = std::array::from_fn(|op| {
             (op < self.ops.len())
-                .then(|| self.evidence(&sim, op))
+                .then(|| self.evidence(home(&atlas), op))
                 .flatten()
         });
         Ok(Frame {
             node: if stepped {
-                sim.save().map_err(|e| e.to_string())?
+                atlas.save().map_err(|e| e.to_string())?
             } else {
                 bytes.clone()
             },
@@ -1005,15 +1061,16 @@ impl Authority for Village {
     }
 
     fn audit(&self, bytes: &Vec<u8>, _: &Outcomes) -> Result<(), String> {
-        let sim = self.load(bytes);
-        ensure(sim.save().unwrap() == *bytes, "restore changed the save")?;
+        let atlas = load(bytes);
+        ensure(atlas.save().unwrap() == *bytes, "restore changed the save")?;
+        let sim = home(&atlas);
         match self.trade {
             Trade::Market(listing) => {
                 let is_piece = |item: &&Item| ListingId::of(**item) == Some(listing);
-                let sales = Self::sales(&sim, listing);
+                let sales = Self::sales(sim, listing);
                 let mut copies = sim.market().iter().filter(is_piece).count();
                 for (slot, before) in self.packs.iter().enumerate() {
-                    let pack = pack(&sim, slot);
+                    let pack = pack(sim, slot);
                     let bought = pack.iter().filter(is_piece).count();
                     let clay = count(pack, ItemKind::Clay);
                     let reeds = count(pack, ItemKind::Reed);
@@ -1022,7 +1079,7 @@ impl Authority for Village {
                     ensure(clay <= 1, "one barter paid out twice")?;
                     ensure(paid == bought, "a sale without its piece")?;
                     ensure(pack.len() == reeds + clay + bought, "an unexplained item")?;
-                    let spent = before.len() == reeds + 2 * clay + bought;
+                    let spent = before.len() == reeds + BARTER_COST * clay + BUY_COST * bought;
                     ensure(spent, "materials were lost or created")?;
                 }
                 ensure(copies == 1, "the listing is not in exactly one place")?;
@@ -1030,7 +1087,7 @@ impl Authority for Village {
             }
             Trade::Workshop => {
                 for slot in [0, 1] {
-                    let pack = pack(&sim, slot);
+                    let pack = pack(sim, slot);
                     let [reeds, clay, pots] = [ItemKind::Reed, ItemKind::Clay, ItemKind::Pot]
                         .map(|kind| count(pack, kind));
                     let whole = [(3, 0, 0), (1, 1, 0), (0, 0, 1)].contains(&(reeds, clay, pots));
@@ -1045,7 +1102,7 @@ impl Authority for Village {
                 Ok(())
             }
             Trade::Commission => {
-                let [given, filled] = Self::gifts(&sim);
+                let [given, filled] = Self::gifts(sim);
                 let first = !given.is_empty();
                 ensure(
                     filled.len() == usize::from(first),
@@ -1062,7 +1119,7 @@ impl Authority for Village {
                 let known = &sim.residents()[REN].routine.people;
                 for (slot, before) in self.packs.iter().enumerate() {
                     let gifts = given.iter().filter(|gift| gift.0 == slot);
-                    let kept = pack(&sim, slot).iter().copied();
+                    let kept = pack(sim, slot).iter().copied();
                     let mut after: Vec<_> = kept.chain(gifts.clone().map(|g| g.1)).collect();
                     after.sort_by_key(|item| item.provenance.unwrap().tick_crafted);
                     ensure(after == *before, "a pot was lost or copied")?;
@@ -1074,28 +1131,39 @@ impl Authority for Village {
         }
     }
 
-    fn ending(&self, bytes: &Vec<u8>, _: &Outcomes) -> String {
-        let sim = self.load(bytes);
+    fn ending(&self, bytes: &Vec<u8>, _: &Outcomes) -> Result<String, String> {
+        let atlas = load(bytes);
+        let sim = home(&atlas);
         let packs = [0, 1].map(|slot| {
-            let kinds: Vec<_> = (pack(&sim, slot).iter())
+            let kinds: Vec<_> = (pack(sim, slot).iter())
                 .map(|item| format!("{:?}", item.kind))
                 .collect();
             kinds.join(" ")
         });
-        match self.trade {
+        Ok(match self.trade {
             Trade::Market(listing) => {
-                let sale = match Self::sales(&sim, listing).first() {
+                let sale = match Self::sales(sim, listing).first() {
                     Some(&(buyer, _)) => format!("sold to {:?}", ACTORS[buyer]),
                     None => "unsold".into(),
                 };
-                let clay = [0, 1].map(|slot| count(pack(&sim, slot), ItemKind::Clay));
+                let clay = [0, 1].map(|slot| count(pack(sim, slot), ItemKind::Clay));
                 format!("{sale}, clay {clay:?}")
             }
             Trade::Workshop => packs.join(" | "),
             Trade::Commission => {
-                let [given, filled] = Self::gifts(&sim);
+                let [given, filled] = Self::gifts(sim);
+                let givers = |slot| given.iter().filter(|gift| gift.0 == slot).count();
+                ensure([0, 1].map(givers) == [1, 1], "a gift was lost")?;
                 format!("{} gifts, filled by {:?}", given.len(), ACTORS[filled[0].0])
             }
+        })
+    }
+
+    fn restored_seats(&self, saved: [u8; 2], newest: [u8; 2]) -> [u8; 2] {
+        match self.seats {
+            SavedSeats::Paired => saved,
+            SavedSeats::Missing => [0; 2],
+            SavedSeats::Unpaired => newest,
         }
     }
 }
@@ -1161,4 +1229,121 @@ fn a_gift_submitted_again_under_a_new_number_gives_twice() {
     let expected = "[Deliver(A.gift), Disconnect(A), Retry(A.gift), Deliver(A.gift)]: \
                     one submission applied twice";
     counterexample(&world, budget, 4, expected);
+}
+
+/// A client that repeats its gift under the old number after every restart.
+fn resent_gifts() -> Village {
+    Village {
+        identity: Identity::SeatResend,
+        ..Village::commission()
+    }
+}
+
+const FILLED: [&str; 2] = ["2 gifts, filled by A", "2 gifts, filled by B"];
+
+#[test]
+fn a_saved_gift_resent_after_a_server_restart_gives_nothing_more() {
+    // Every restart begins from a save that holds each gift given so far.
+    let budget = Budget {
+        duplicates: 1,
+        checkpoints: 0,
+        saves_on_exit: true,
+        ..RESTART
+    };
+    let found = check("saved gift", &resent_gifts(), budget, 413, &FILLED);
+    assert_eq!((found.kept, found.rolled_back), (64, 0));
+}
+
+#[test]
+fn an_unsaved_gift_resent_after_a_server_crash_is_given_once() {
+    // No checkpoint, so every restart undoes each gift given so far.
+    let budget = Budget {
+        duplicates: 1,
+        checkpoints: 0,
+        ..RESTART
+    };
+    let found = check("unsaved gift", &resent_gifts(), budget, 179, &FILLED);
+    assert_eq!((found.kept, found.rolled_back), (0, 64));
+}
+
+#[test]
+fn a_commission_is_filled_once_across_disconnects_and_server_restarts() {
+    // Checkpoints fall anywhere, so one restart can keep A's gift and undo B's.
+    let budget = Budget {
+        crashes: 1,
+        duplicates: 1,
+        restarts: 2,
+        checkpoints: 2,
+        ..RESTART
+    };
+    let mut world = resent_gifts();
+    let found = check("resend, two restarts", &world, budget, 3_647, &FILLED);
+    assert_eq!((found.kept, found.rolled_back), (2_067, 1_185));
+
+    // A client that reads its pack and submits again under a fresh number.
+    world.identity = Identity::Seat;
+    let found = check("fresh number, two restarts", &world, budget, 2_401, &FILLED);
+    assert_eq!((found.kept, found.rolled_back), (1_304, 796));
+}
+
+#[test]
+fn a_listing_sells_once_across_a_server_restart() {
+    // Unlike one disconnect, a restart frees the dropped actions of both actors, so
+    // both can lose the barter that their buy overtakes.
+    let endings = [
+        "sold to A, clay [0, 0]",
+        "sold to A, clay [0, 1]",
+        "sold to A, clay [1, 0]",
+        "sold to A, clay [1, 1]",
+        "sold to B, clay [0, 0]",
+        "sold to B, clay [0, 1]",
+        "sold to B, clay [1, 0]",
+        "sold to B, clay [1, 1]",
+        "unsold, clay [1, 1]",
+    ];
+    let world = Village::market();
+    let found = check("market restart", &world, RESTART, 7_321, &endings);
+    assert_eq!((found.kept, found.rolled_back), (940, 916));
+}
+
+#[test]
+fn a_craft_uses_its_own_materials_once_across_a_server_restart() {
+    // Both can end with unused clay, because a restart frees both barters.
+    let endings = [
+        "Pot | Pot",
+        "Pot | Reed Clay",
+        "Pot | Reed Reed Reed",
+        "Reed Clay | Pot",
+        "Reed Clay | Reed Clay",
+        "Reed Clay | Reed Reed Reed",
+        "Reed Reed Reed | Pot",
+        "Reed Reed Reed | Reed Clay",
+        "Reed Reed Reed | Reed Reed Reed",
+    ];
+    let world = Village::workshop();
+    let found = check("workshop restart", &world, RESTART, 9_649, &endings);
+    assert_eq!((found.kept, found.rolled_back), (868, 868));
+}
+
+#[test]
+fn a_restart_without_the_seat_file_gives_a_saved_gift_twice() {
+    let world = Village {
+        seats: SavedSeats::Missing,
+        ..resent_gifts()
+    };
+    let expected = "[Deliver(A.gift), Checkpoint, ServerRestart, Reconnect(A), \
+                    Retry(A.gift), Deliver(A.gift)]: one submission applied twice";
+    counterexample(&world, RESTART, 6, expected);
+}
+
+#[test]
+fn a_restart_with_numbers_newer_than_the_atlas_loses_a_gift() {
+    let world = Village {
+        seats: SavedSeats::Unpaired,
+        ..resent_gifts()
+    };
+    let expected = "[Together(A.gift, B.gift), ServerRestart, \
+                    Reconnect(A), Retry(A.gift), Deliver(A.gift), \
+                    Reconnect(B), Retry(B.gift), Deliver(B.gift)]: a gift was lost";
+    counterexample(&world, RESTART, 8, expected);
 }
