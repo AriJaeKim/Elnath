@@ -146,6 +146,18 @@ Callers: `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/craft
 | Generated region driven for one day | `generate` → `Simulation::new` → 14,400 × `Simulation::step` | `generated_residents_commute_shelter_and_replay_at_60_hz` (seed 8, nine lots) | One seed. Residents only, no player actors. |
 | CPU benchmark | `examples/bench_sim.rs` | Compiled by clippy `--all-targets`. Not executed in this run. | |
 
+## Argus CPU playtests
+
+**Live & Wired** through `cargo run --locked -p elnath_net --bin elnath_cli -- --inspect-builtin` or `--inspect-playtest plan.json [--out report.json]`. The agent can page through region entities, filter accepted action receipts and compare the final state against an independent replay. [Plan and limits](../README.md#inspect-a-cpu-playtest).
+
+| Behavior | Evidence |
+|---|---|
+| Seed 42, two gathers, 120 receipts and tick 180 digest `4d9f3c0e10b8c39628f9603d4820d23cbdbe18b65f743ad7315168a40ab3fdb6` | `builtin_replays_the_two_gather_fixture_on_stdout` in `crates/elnath_net/tests/inspect_cli.rs` |
+| Custom JSON, exclusive output, schema and semantic errors | `custom_plan_matches_direct_steps_and_preserves_existing_output` and `invalid_plans_fail_without_a_partial_report` in the same subprocess suite |
+| Read-only snapshots, filtered receipt pages, divergent replay rejection | `crates/elnath_sim/tests/inspection.rs` compares save bytes and hashes at ticks 0, 1, 30 and 60, tests two actors and changes the second generated region to force a mismatch |
+
+The synchronous operator covers one fresh region. It has no GPU or windowless video/audio capture, asynchronous jobs, saved-session inspection or network log access. The existing hidden Vulkan suite is separate.
+
 ## World features (`elnath_worldgen`, `elnath_client`)
 
 | Feature | Entry | Evidence | Status |

@@ -45,6 +45,33 @@ Only the carrier can give up the crate. Type `release` to preview the change, th
 
 Quitting keeps the crate with its carrier. Releasing it ends that trip and keeps any used seal spent. The potter credits only the final delivery and the maker of a seal used on that trip.
 
+## Inspect a CPU playtest
+
+Run the seed 42 two-gather fixture or save the example below as `plan.json`. Each command runs two fresh simulations of region (0, 0) and compares their final BLAKE3 digests. The operator uses no desktop, network or save file.
+
+```sh
+cargo run --locked -p elnath_net --bin elnath_cli -- --inspect-builtin
+cargo run --locked -p elnath_net --bin elnath_cli -- --inspect-playtest plan.json --out report.json
+```
+
+```json
+{
+  "seed": 8,
+  "max_ticks": 3,
+  "steps": [{"tick": 2, "inputs": [{"Move": [30, 0, 0]}]}],
+  "hierarchy_ticks": [0, 3],
+  "log_ticks": [1, 3],
+  "filter": {"actor": 0, "kind": "move", "min_tick": 1, "max_tick": 3},
+  "cursor": 0,
+  "limit": 2
+}
+```
+
+- Supply `seed` (unsigned 64-bit), `max_ticks` (1 to 3600 at 60 Hz) and `steps` in a JSON object up to 256 KiB. Optional `actors` is 1 to 4, default 1. Step ticks strictly increase from 1 through the tick budget. Each step supplies one or more `RegionIntent` values in actor slot order. Missing ticks and trailing actors idle. To hold a task, repeat the input on consecutive ticks.
+- Each probe list is optional and strictly increasing, with at most 32 probes combined. Tick 0 observes spawn. Later probes follow the committed tick. Hierarchy pages show region metadata, actors, residents, buildings and active commissions in slot order. Logs contain one receipt per explicit accepted input, ordered by tick then actor. Optional filters combine inclusive tick bounds, actor slot and kind (`move`, `greet`, `help`, `gather`, `craft`, `gift`, `use_item`).
+- All pages use the same zero-based `cursor` (default 0) and `limit` (default 100, clamped to 1 to 100). Repeat the plan with a page's `next_cursor` to continue. Past the end, `items` is empty. A null `next_cursor` ends pagination.
+- Version 1 JSON includes `tick`, `state_hash`, `replay_verified`, `receipt_count`, `by_kind`, `hierarchy` and `logs`. Omit `--out` for stdout. File output requires a new path. Duplicate keys, unknown fields, invalid inputs, replay mismatch or file errors exit nonzero.
+
 ## Generate and preview a region
 
 ```sh
@@ -154,7 +181,7 @@ For a hidden capture, add `--smoke target/online` to the player command. It gath
 | `elnath_core` | IDs, intents, receipts, NPC records, region schema and hashing. BLAKE3 1.8.9, Serde 1.0.230 and serde_json 1.0.157 |
 | `elnath_sim` | Headless CLI, fixed ticks and journal. bevy_app and bevy_ecs 0.20.1, bevy_rapier3d 0.37.0 with only `dim3` and `enhanced-determinism` (Rapier 0.36.1), shared Serde and serde_json |
 | `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
-| `elnath_net` | Headless `elnath_server` and shared zone client library. lightyear 0.31.0 with Elnath movement prediction and interpolation, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1, BLAKE3 1.8.9 for seat token MACs |
+| `elnath_net` | Headless `elnath_server`, offline `elnath_cli` and shared zone client library. lightyear 0.31.0 with Elnath movement prediction and interpolation, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1, BLAKE3 1.8.9 for seat token MACs |
 | `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification, shared Serde and serde_json for the QA report and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
 
 ## License and asset audit

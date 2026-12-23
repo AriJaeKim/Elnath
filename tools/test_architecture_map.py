@@ -49,6 +49,8 @@ class CommittedMap(unittest.TestCase):
         for heading in ("## 2. Entry points", "## 3. Call paths", "## 4. State ownership", "## 5. Tests"):
             self.assertIn(heading, text)
         self.assertIn("elnath_sim::main  crates/elnath_sim/src/main.rs", text)
+        for binary in ("elnath_cli", "elnath_server"):
+            self.assertIn(f"`cargo run --locked -p elnath_net --bin {binary}`", text)
 
 
 class CheckMode(unittest.TestCase):

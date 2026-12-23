@@ -619,7 +619,8 @@ def render(ws: Workspace) -> str:
             for fn in ws.fns:
                 if fn.file == path and fn.qual == "main":
                     mains.append((bin_name, fn))
-                    rows.append([f"`{bin_name}`", f"`{c.name}`", fn.where, f"`cargo run --locked -p {c.name}`"])
+                    target = f" --bin {bin_name}" if len(c.bins) > 1 else ""
+                    rows.append([f"`{bin_name}`", f"`{c.name}`", fn.where, f"`cargo run --locked -p {c.name}{target}`"])
     out += table(["Binary", "Crate", "`main`", "Run"], rows)
 
     out += ["### Bevy systems", ""]
