@@ -9,7 +9,9 @@ mod fallback;
 mod fitting;
 mod garden;
 mod holdout;
+mod horizon;
 mod hud;
+mod impostor;
 mod live;
 mod locomotion;
 mod motion_qa;
@@ -37,7 +39,7 @@ use bevy::{
 };
 use bevy_symbios_ground::HeightMap;
 use bevy_vrm1::prelude::{VrmPlugin, VrmaPlugin};
-use elnath_core::{Building, RegionId};
+use elnath_core::{Building, Region, RegionId};
 use live::{Motion, RegionJournal};
 use std::path::PathBuf;
 
@@ -331,7 +333,7 @@ fn main() -> AppExit {
         app.insert_resource(WinitSettings::continuous())
             .add_plugins(smoke::Smoke(dir, preview_profile));
     }
-    app.add_plugins(live::RegionPlugin)
+    app.add_plugins((live::RegionPlugin, horizon::HorizonPlugin))
         .add_systems(Startup, (setup, stream).chain())
         .run()
 }
@@ -344,6 +346,14 @@ struct Valley {
 }
 
 impl Valley {
+    fn new(region: &Region) -> Self {
+        Self {
+            id: region.id,
+            ground: scenery::height_map(region),
+            houses: region.settlement.buildings.clone(),
+        }
+    }
+
     fn point(&self, xz: Vec2) -> Vec3 {
         Vec3::new(xz.x, self.ground.get_height_at(xz.x, xz.y), xz.y)
     }
@@ -461,24 +471,15 @@ fn stream(
         commands.entity(entity).despawn();
     }
     let bundle = elnath_worldgen::generate(id).expect("valid zone region");
-    let mut region = bundle.region;
+    let region = bundle.region;
     if let Some(snapshot) = snapshot.as_ref() {
         // Rebuild collision data and discard pose history across world seams.
         let prediction = elnath_net::Prediction::new(&region, &snapshot.owner)
             .expect("valid zone collision terrain");
         commands.insert_resource(online::Presentation::new(prediction));
     }
-    let side = usize::from(region.side);
-    let mut ground = HeightMap::new(side, side, region.spacing_mm as f32 / 1000.);
-    for (dst, mm) in ground.data_mut().iter_mut().zip(&region.heights_mm) {
-        *dst = *mm as f32 / 1000.;
-    }
     let centre = Vec3::from_array(region.settlement.centre.metres());
-    let valley = Valley {
-        id,
-        ground,
-        houses: std::mem::take(&mut region.settlement.buildings),
-    };
+    let valley = Valley::new(&region);
     let paper = atmosphere::spawn(&mut commands, &mut meshes, &mut standard, &valley, centre);
     grass.plant(&mut commands, &valley, &region);
     scenery::spawn(
