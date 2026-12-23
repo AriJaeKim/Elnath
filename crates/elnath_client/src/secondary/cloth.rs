@@ -217,7 +217,7 @@ impl Cloth {
             };
             let mat = world.resource_mut::<Assets<Silk>>().add(Silk {
                 fabric: silk::fabric(weave, CLOTH),
-                under: fitting::under(profile.palette.skin, false),
+                under: fitting::under(profile.palette.skin, None),
                 color,
                 shade,
                 highlight,
