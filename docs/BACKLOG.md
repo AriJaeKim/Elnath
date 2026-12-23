@@ -24,6 +24,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Follow the desktop traveler with petals and pollen or rain. Replace effects on Atlas crossings. Fade plaza and forge lanterns at dusk and light painted surfaces and bundled characters.
 - [x] Generate local PCM for movement, completed work, commissions and weather. M toggles sound and updates the controls strip. Keep capture mode silent and verify replay separately.
 - [x] Generate dodge, light strike, heavy strike, guard and tea clips. Fade the loops between all four weathers and on M without a volume jump.
+- [x] Sway trees, bushes, plaza and forge lanterns and street banners with the weather wind and the F7 preview. Hang the plaza and forge lanterns from an arm. Keep every pose bounded, at rest in calm air and out of replay.
+- [ ] Playtest the sway in calm, breeze and gale. Measure frame time with 808 swaying entities. Consider separate branch motion, moving porch lanterns, and F7 for meadow grass, petals, rain and the wind sound.
 - [ ] Write the strike and guard cues from combat and the tea cue from tea drinking. Dodge plays by itself once a solo input sends `RegionIntent::Dodge`. Connected play needs replicated dodge state.
 - [ ] Playtest foot contact, the five action cues and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
 

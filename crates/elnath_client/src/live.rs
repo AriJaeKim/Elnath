@@ -1566,6 +1566,86 @@ mod tests {
     }
 
     #[test]
+    fn foliage_and_lanterns_follow_f7_without_touching_replay() {
+        use crate::{
+            atmosphere::{Lantern, WindPreset},
+            sway::{Hold, Sway},
+        };
+        const HOLDS: [Hold; 4] = [Hold::Crown, Hold::Tuft, Hold::Lantern, Hold::Banner];
+        // Mean turn from rest in radians, by hold.
+        let turns = |app: &mut App| {
+            let world = app.world_mut();
+            let mut sums = [(0., 0); 4];
+            for (sway, pose) in world.query::<(&Sway, &Transform)>().iter(world) {
+                let turn = pose.rotation * sway.rest.rotation.inverse();
+                let turn = 2. * turn.xyz().length().atan2(turn.w.abs());
+                assert!(turn <= sway.hold.limit_rad() + 1e-4, "{:?}", sway.hold);
+                let sum = &mut sums[HOLDS.iter().position(|&hold| hold == sway.hold).unwrap()];
+                *sum = (sum.0 + turn, sum.1 + 1);
+            }
+            sums.map(|(sum, count)| {
+                assert!(count > 0);
+                (sum / count as f32, count)
+            })
+        };
+        let mut app = client();
+        let mut plain = client();
+        for session in [&mut app, &mut plain] {
+            press(session, KeyCode::KeyW);
+        }
+        let mut levels = vec![];
+        for preset in [
+            WindPreset::Calm,
+            WindPreset::Breeze,
+            WindPreset::Gale,
+            WindPreset::Weather,
+            WindPreset::Calm,
+        ] {
+            press(&mut app, KeyCode::F7);
+            let mut mean = [0.; 4];
+            // Ease in, then measure for one second. Air takes longer to go
+            // fully still than to change strength.
+            let ease = if preset == WindPreset::Calm { 600 } else { 120 };
+            for i in 0..ease + 60 {
+                frame(&mut app, 17);
+                frame(&mut plain, 17);
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .release(KeyCode::F7);
+                if i >= ease {
+                    let now = turns(&mut app).map(|(turn, _)| turn / 60.);
+                    mean = std::array::from_fn(|k| mean[k] + now[k]);
+                }
+            }
+            assert_eq!(*app.world().resource::<WindPreset>(), preset);
+            levels.push(mean);
+        }
+        println!(
+            "swaying: {:?}",
+            std::array::from_fn::<_, 4, _>(|k| (HOLDS[k], turns(&mut app)[k].1))
+        );
+        for (k, hold) in HOLDS.into_iter().enumerate() {
+            let [calm, breeze, gale, _, settled] = [0, 1, 2, 3, 4].map(|i| levels[i][k]);
+            println!("{hold:?}: breeze {breeze:.4}, gale {gale:.4} rad");
+            assert_eq!([calm, settled], [0.; 2], "{hold:?}");
+            assert!(breeze > 0.002 && gale > breeze * 1.4, "{hold:?}");
+        }
+        // Calm puts every piece back on its exact rest pose.
+        let world = app.world_mut();
+        for (sway, pose) in world.query::<(&Sway, &Transform)>().iter(world) {
+            assert_eq!(*pose, sway.rest);
+        }
+        // Each light hangs with its lantern.
+        let mut lights = world.query_filtered::<Option<&Sway>, With<Lantern>>();
+        let hung = lights.iter(world).flatten().count();
+        let lanterns = turns(&mut app)[2].1;
+        assert!(hung > 0);
+        assert_eq!(lanterns, hung * 5);
+        assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
+        assert_replay(&app);
+    }
+
+    #[test]
     fn each_dodge_is_heard_once_and_leaves_replay_unchanged() {
         use crate::sound::Cue;
         use elnath_sim::{DODGE_RECOVERY_TICKS, DODGE_TICKS};
@@ -2245,7 +2325,7 @@ mod tests {
             &Mesh3d,
             &Transform,
             Has<NotShadowCaster>,
-            Option<&street::Banner>,
+            Option<&crate::sway::Sway>,
         )>();
         for kind in PropKind::ALL {
             let placed: Vec<_> = props.iter().filter(|prop| prop.kind == kind).collect();
@@ -2258,10 +2338,10 @@ mod tests {
                 spawned.iter().map(|(_, mesh, ..)| mesh.id()).collect();
             assert_eq!(meshes.len(), kind.model().len(), "{kind:?}");
             assert_eq!(spawned.len(), placed.len() * meshes.len(), "{kind:?}");
-            for (_, _, transform, unshadowed, banner) in &spawned {
+            for (_, _, transform, unshadowed, sway) in &spawned {
                 // A banner swings about its placed pose. Nothing else moves.
-                assert_eq!(banner.is_some(), kind == PropKind::Banner);
-                let rest = banner.map_or(**transform, |banner| banner.0);
+                assert_eq!(sway.is_some(), kind == PropKind::Banner);
+                let rest = sway.map_or(**transform, |sway| sway.rest);
                 assert!(placed.iter().any(|prop| prop.pose() == rest));
                 // Lamps are all iron and glass.
                 assert_eq!(*unshadowed, kind == PropKind::Lamp);

@@ -22,6 +22,7 @@ mod silk;
 mod smoke;
 mod sound;
 mod street;
+mod sway;
 mod viseme;
 mod voice;
 
