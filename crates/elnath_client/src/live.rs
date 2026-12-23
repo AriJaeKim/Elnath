@@ -2030,6 +2030,85 @@ pub(crate) mod tests {
         assert_replay(&styled);
     }
 
+    #[test]
+    fn far_sky_and_style_changes_do_not_reach_the_journal_or_replay() {
+        use crate::{
+            atmosphere::{self, Air, Sky},
+            horizon::{self, Horizon},
+            impostor::Impostor,
+            silk::RenderStyleMode,
+        };
+        use elnath_sim::{TimeOfDay, Weather};
+        let mut plain = client();
+        let mut graded = scene();
+        graded
+            .insert_resource(RegionJournal::new(
+                Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
+            ))
+            .add_plugins(RegionPlugin)
+            .init_resource::<Assets<Impostor>>()
+            .insert_resource(Horizon::with_workers(0));
+        horizon::install(&mut graded);
+        // Stands in for hours of play by showing another sky every frame.
+        let mut shown = 0;
+        let pass = move |mut sky: ResMut<Sky>| {
+            let times = [
+                TimeOfDay::Dawn,
+                TimeOfDay::Midday,
+                TimeOfDay::Dusk,
+                TimeOfDay::Night,
+            ];
+            let skies = [
+                Weather::Clear,
+                Weather::Breeze,
+                Weather::Rain,
+                Weather::Storm,
+            ];
+            sky.0.time = times[shown % 4];
+            sky.0.weather = skies[shown / 4 % 4];
+            shown += 1;
+        };
+        graded.add_systems(
+            Update,
+            pass.after(atmosphere::read_sky)
+                .before(horizon::match_sky)
+                .before(crate::scenery::lighting),
+        );
+        frame(&mut graded, 0);
+        let mut airs: Vec<Air> = vec![];
+        for step in 0..48 {
+            if step % 16 == 0 {
+                press(&mut graded, KeyCode::F8);
+            }
+            let key = [KeyCode::KeyW, KeyCode::KeyD, KeyCode::Space][step % 3];
+            for app in [&mut graded, &mut plain] {
+                press(app, key);
+                frame(app, 50);
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .reset_all();
+            }
+            let world = graded.world();
+            let style = *world.resource::<RenderStyleMode>();
+            let air = Air::at(world.resource::<Sky>().0, style);
+            let paints = world.resource::<Assets<paint::Paint>>();
+            assert!(paints.iter().all(|(_, paint)| paint.air == air));
+            let cards = world.resource::<Assets<Impostor>>();
+            assert!(cards.len() == 1 && cards.iter().all(|(_, cards)| cards.air == air));
+            if !airs.contains(&air) {
+                airs.push(air);
+            }
+        }
+        // Four hours, four weathers and three styles were each on screen once.
+        assert_eq!(airs.len(), 48);
+        let [a, b] = [&graded, &plain].map(|app| app.world().resource::<RegionJournal>());
+        assert!(a.changes.len() > 2);
+        assert_eq!(a.changes, b.changes);
+        assert_eq!(a.atlas.digest().unwrap(), b.atlas.digest().unwrap());
+        assert_eq!(a.atlas.save().unwrap(), b.atlas.save().unwrap());
+        assert_replay(&graded);
+    }
+
     pub(crate) fn assert_replay(app: &App) {
         let journal = app.world().resource::<RegionJournal>();
         let mut replay = Atlas::new(journal.atlas.seed(), 1, elnath_worldgen::generate).unwrap();
