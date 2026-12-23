@@ -180,6 +180,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **Seeded World Generation & Open-World LOD**
   - [x] Offline nav bake **Live & Wired** through `elnath_worldgen --nav SEED [X Z]`. The CPU tests check doors, workbenches, border access and matching seams across ten seeds and three regions per seed.
   - Seeded heightfields and settlement grading feed the bake. Remaining work includes authored constraints, runtime path-following, typed JSON Content IR, and houses, roads and grass in neighbour regions.
+  - [x] Actor clearance from 1 to 1,999 mm and millimetre routes with an expansion budget. Library and tests only. See the [navigation notes](SYSTEMS.md#content-and-resident-planning-gate).
+  - [ ] Route residents with `NavBake::find_path_mm`. Choose endpoint samples and check the legs to them, retry or fall back on `None`, and version the replay change. Water and slope clearance for wide actors, diagonal steps, path smoothing and cross-region routes are also open.
 - [ ] **Persistent NPCs & Local Model Integration**
   - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).
   - Stage 5A connects `elnath_client` to the 60 Hz generated-region simulation with interpolated movement, jumping, resident routines, greeting and help, relationship HUD and clock-driven lighting. Stage 9B checkpoints the resulting state. The client supplies authored replies. Model-driven choices remain open.
