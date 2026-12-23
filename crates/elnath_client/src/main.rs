@@ -457,7 +457,7 @@ fn stream(
     (mut meshes, mut materials, grass, mut standard): RegionAssets,
     dressing: online::Dressing,
     snapshot: Option<Res<online::Snapshot>>,
-    journal: Option<Res<RegionJournal>>,
+    (journal, horizon): (Option<Res<RegionJournal>>, Option<Res<horizon::Horizon>>),
     current: Option<Res<Valley>>,
     old: Query<Entity, With<RegionVisual>>,
 ) {
@@ -470,25 +470,32 @@ fn stream(
     for entity in &old {
         commands.entity(entity).despawn();
     }
-    let bundle = elnath_worldgen::generate(id).expect("valid zone region");
-    let region = bundle.region;
+    // The horizon usually holds the region already. Either way it is the same.
+    let ready = horizon.and_then(|horizon| horizon.tile(id));
+    let generated;
+    let region = if let Some(bundle) = &ready {
+        &bundle.region
+    } else {
+        generated = elnath_worldgen::generate(id).expect("valid zone region");
+        &generated.region
+    };
     if let Some(snapshot) = snapshot.as_ref() {
         // Rebuild collision data and discard pose history across world seams.
-        let prediction = elnath_net::Prediction::new(&region, &snapshot.owner)
+        let prediction = elnath_net::Prediction::new(region, &snapshot.owner)
             .expect("valid zone collision terrain");
         commands.insert_resource(online::Presentation::new(prediction));
     }
     let centre = Vec3::from_array(region.settlement.centre.metres());
-    let valley = Valley::new(&region);
+    let valley = Valley::new(region);
     let paper = atmosphere::spawn(&mut commands, &mut meshes, &mut standard, &valley, centre);
-    grass.plant(&mut commands, &valley, &region);
+    grass.plant(&mut commands, &valley, region);
     scenery::spawn(
         &mut commands,
         &mut meshes,
         &mut materials,
         &valley,
         centre,
-        &region,
+        region,
         &paper,
     );
     if let Some(journal) = journal {
