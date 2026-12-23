@@ -85,7 +85,7 @@ graph TD
 | `crates/elnath_client/src/avatar.rs` | elnath_client | lib | 314 | 8 | 3 |
 | `crates/elnath_client/src/customizer.rs` | elnath_client | lib | 249 | 7 | 2 |
 | `crates/elnath_client/src/dialogue.rs` | elnath_client | lib | 399 | 10 | 5 |
-| `crates/elnath_client/src/expression.rs` | elnath_client | lib | 343 | 9 | 6 |
+| `crates/elnath_client/src/expression.rs` | elnath_client | lib | 486 | 14 | 8 |
 | `crates/elnath_client/src/facade.rs` | elnath_client | lib | 1625 | 47 | 9 |
 | `crates/elnath_client/src/fallback.rs` | elnath_client | lib | 146 | 2 | 0 |
 | `crates/elnath_client/src/fitting.rs` | elnath_client | lib | 503 | 9 | 3 |
@@ -1692,7 +1692,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Speech::resolve` | pub | `crates/elnath_client/src/dialogue.rs:118` | - | - |
 | `elnath_client::Conversation::rejection` | pub | `crates/elnath_client/src/dialogue.rs:197` | `elnath_client::advance`, `elnath_client::receive`, `elnath_client::send` | - |
 | `elnath_client::Conversation::present_reply` | pub | `crates/elnath_client/src/dialogue.rs:201` | `elnath_client::advance`, `elnath_client::present_help`, `elnath_client::receive` | - |
-| `elnath_client::Performance::new` | pub | `crates/elnath_client/src/expression.rs:33` | `elnath_client::DressingRoom::dress`, `elnath_client::Model::spawn` | `crates/elnath_client/src/expression.rs` (6), `crates/elnath_client/src/live.rs` (3) |
+| `elnath_client::Performance::new` | pub | `crates/elnath_client/src/expression.rs:33` | `elnath_client::DressingRoom::dress`, `elnath_client::Model::spawn` | `crates/elnath_client/src/expression.rs` (7), `crates/elnath_client/src/live.rs` (3) |
 | `elnath_client::Performance::say` | pub | `crates/elnath_client/src/expression.rs:50` | `elnath_client::animate`, `elnath_client::save` | `crates/elnath_client/src/expression.rs` (2), `crates/elnath_client/src/live.rs` (1) |
 | `elnath_client::Performance::cycle` | private | `crates/elnath_client/src/expression.rs:58` | `elnath_client::preview` | `crates/elnath_client/src/expression.rs` (2) |
 | `elnath_client::Performance::schedule_blink` | private | `crates/elnath_client/src/expression.rs:64` | `elnath_client::Performance::blink`, `elnath_client::Performance::new` | - |
@@ -3152,7 +3152,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/src/avatar.rs` | unit | 3 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/customizer.rs` | unit | 2 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/dialogue.rs` | unit | 5 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/expression.rs` | unit | 6 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/expression.rs` | unit | 8 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/facade.rs` | unit | 9 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/fitting.rs` | unit | 3 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/garden.rs` | unit | 3 | `cargo test --locked -p elnath_client` |
@@ -3252,7 +3252,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/nav_bake.rs` | integration | 7 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 6 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 520.
+Total test functions: 522.
 
 Crates with no test functions: none.
 
@@ -3271,12 +3271,14 @@ Crates with no test functions: none.
 | `missing_or_damaged_dialogue_degrades_without_a_panic` | `crates/elnath_client/src/dialogue.rs:328` | - | `Speech::format`, `Speech::label`, `Speech::literal`, `Speech::new`, `duration`, `load`, `syllable` |
 | `border_refusals_match_the_simulation_and_are_translated` | `crates/elnath_client/src/dialogue.rs:368` | - | `Speech::default`, `Speech::literal`, `Speech::new` |
 | `locale_flag_normalizes_and_falls_back_to_english` | `crates/elnath_client/src/dialogue.rs:384` | - | `Speech::new` |
-| `cued_vowels_ignore_frame_history_and_release` | `crates/elnath_client/src/expression.rs:206` | - | `Performance::new` |
-| `a_long_reply_keeps_its_final_vowel_and_then_releases` | `crates/elnath_client/src/expression.rs:231` | - | `Market::is_empty`, `Performance::new`, `Performance::say` |
-| `custom_blink_and_voice_release_authored_tracks` | `crates/elnath_client/src/expression.rs:248` | - | `Performance::new` |
-| `preview_cycles_one_expression_at_a_time_and_releases_a_custom_rig` | `crates/elnath_client/src/expression.rs:270` | - | `Performance::cycle`, `Performance::new`, `Studio::values` |
-| `a_reply_does_not_weaken_a_preview_and_bundled_rigs_drop_unused_channels` | `crates/elnath_client/src/expression.rs:313` | - | `Performance::cycle`, `Performance::new`, `Performance::say` |
-| `staggered_blinks_close_hold_and_reopen` | `crates/elnath_client/src/expression.rs:331` | - | `Performance::blink`, `Performance::new` |
+| `cued_vowels_ignore_frame_history_and_release` | `crates/elnath_client/src/expression.rs:207` | - | `Performance::new` |
+| `a_long_reply_keeps_its_final_vowel_and_then_releases` | `crates/elnath_client/src/expression.rs:232` | - | `Market::is_empty`, `Performance::new`, `Performance::say` |
+| `custom_blink_and_voice_release_authored_tracks` | `crates/elnath_client/src/expression.rs:249` | - | `Performance::new` |
+| `preview_cycles_one_expression_at_a_time_and_releases_a_custom_rig` | `crates/elnath_client/src/expression.rs:271` | - | `Performance::cycle`, `Performance::new`, `Studio::values` |
+| `authored_overrides_decide_whether_a_preview_keeps_blinks_and_lip_sync` | `crates/elnath_client/src/expression.rs:400` | - | - |
+| `a_partly_blended_preview_drops_a_binary_blink` | `crates/elnath_client/src/expression.rs:445` | - | - |
+| `a_reply_does_not_weaken_a_preview_and_bundled_rigs_drop_unused_channels` | `crates/elnath_client/src/expression.rs:456` | - | `Performance::cycle`, `Performance::new`, `Performance::say` |
+| `staggered_blinks_close_hold_and_reopen` | `crates/elnath_client/src/expression.rs:474` | - | `Performance::blink`, `Performance::new` |
 | `facade_normals_are_unit_and_finite` | `crates/elnath_client/src/facade.rs:1335` | - | `Atlas::cross`, `Facade::build` |
 | `facade_parts_are_watertight` | `crates/elnath_client/src/facade.rs:1362` | - | `Brush::finish`, `Brush::triangle`, `pieces` |
 | `facade_walls_match_the_collider` | `crates/elnath_client/src/facade.rs:1378` | - | `PositionMm::metres`, `pieces` |
