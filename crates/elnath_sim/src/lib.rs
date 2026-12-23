@@ -17,6 +17,7 @@ pub mod inspect;
 mod journal;
 mod market;
 mod obstacle;
+mod route;
 mod routine;
 mod session;
 mod simulation;

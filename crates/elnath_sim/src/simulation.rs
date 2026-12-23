@@ -9,10 +9,12 @@ use crate::{
     hitbox::{self, Hit, Swing, Target},
     market::Market,
     obstacle::{CLEARANCE_MM, Obstacles},
+    route::{Navigator, RouteMemo},
     terrain::{Body, Terrain, validate_move},
 };
 use crate::{NpcDecisionSource, routine::DecisionTime};
 use elnath_core::Resident as Profile;
+use elnath_worldgen::NavBake;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -141,6 +143,7 @@ struct Places {
 struct Scene<'a> {
     actors: &'a [Body],
     obstacles: &'a Obstacles,
+    navigator: &'a Navigator,
     plaza: PositionMm,
     width: i32,
     stride_mm: i64,
@@ -205,23 +208,36 @@ impl Resident {
         standing_place(scene.obstacles, scene.width, target)
     }
 
-    fn steering(&self, slot: usize, places: &Places, scene: &Scene) -> [i16; 3] {
+    fn steering(
+        &self,
+        slot: usize,
+        places: &Places,
+        scene: &Scene,
+        memo: &mut RouteMemo,
+    ) -> [i16; 3] {
         let from = xz(self.body.position);
         let goal = self.destination(slot, places, scene);
         if within(self.body.position, goal, ARRIVAL_MM) {
             return [0; 3];
         }
-        // Around any building in the way, one corner at a time.
-        let mut next = scene.obstacles.waypoint(from, goal);
+        // Along the navigation grid when something is in the way, or around
+        // buildings one corner at a time where the grid has no route.
+        let obstacles = scene.obstacles;
+        let mut next = obstacles
+            .step_clear(from)
+            .or_else(|| scene.navigator.next(obstacles, memo, from, goal))
+            .unwrap_or_else(|| obstacles.waypoint(from, goal));
         if next == from {
             next = goal;
         }
         let (dx, dz) = (i64::from(next[0] - from[0]), i64::from(next[1] - from[1]));
         let distance = (dx * dx + dz * dz).isqrt().max(1);
+        // Never past the waypoint: the way on may only open from there.
+        let stride_mm = scene.stride_mm.min(distance);
         [
-            (dx * scene.stride_mm / distance) as i16,
+            (dx * stride_mm / distance) as i16,
             0,
-            (dz * scene.stride_mm / distance) as i16,
+            (dz * stride_mm / distance) as i16,
         ]
     }
 }
@@ -274,6 +290,10 @@ pub struct Simulation {
     plaza: PositionMm,
     /// One per resident, in resident order.
     places: Vec<Places>,
+    /// Baked from the bundle and never saved.
+    navigator: Navigator,
+    /// One per resident, in resident order. Never saved: see [`RouteMemo`].
+    routes: Vec<RouteMemo>,
     materials: Vec<ItemKind>,
     side: i32,
     spacing_mm: i32,
@@ -387,7 +407,7 @@ impl Simulation {
         if !bundle.verify() {
             return Err("Invalid region or population");
         }
-        Self::build(bundle, actors)
+        Self::build(bundle, actors, || NavBake::bake(bundle))
     }
 
     /// [`Simulation::new`] without hashing a region that was already checked.
@@ -395,10 +415,14 @@ impl Simulation {
         bundle: &VerifiedBundle,
         actors: usize,
     ) -> Result<Self, &'static str> {
-        Self::build(bundle, actors)
+        Self::build(bundle, actors, || NavBake::bake_verified(bundle))
     }
 
-    fn build(bundle: &WorldBundle, actors: usize) -> Result<Self, &'static str> {
+    fn build(
+        bundle: &WorldBundle,
+        actors: usize,
+        bake: impl FnOnce() -> Result<NavBake, &'static str>,
+    ) -> Result<Self, &'static str> {
         if actors > MAX_ACTORS {
             return Err("Invalid region or population");
         }
@@ -462,8 +486,13 @@ impl Simulation {
             });
             places.push(spots);
         }
+        // Nobody to route in the wilderness. A grid the bake does not support
+        // leaves its residents on the corner detours.
+        let bake = (!residents.is_empty()).then(bake).and_then(Result::ok);
         Ok(Self {
             terrain,
+            navigator: Navigator::new(bake),
+            routes: residents.iter().map(|_| RouteMemo::default()).collect(),
             region: bundle.region.id,
             plaza,
             places,
@@ -967,6 +996,7 @@ impl Simulation {
         let scene = Scene {
             actors,
             obstacles: &self.terrain.obstacles,
+            navigator: &self.navigator,
             plaza: self.plaza,
             width: self.terrain.width_mm,
             stride_mm: 0,
@@ -1163,6 +1193,7 @@ impl Simulation {
         let scene = Scene {
             actors,
             obstacles: &self.terrain.obstacles,
+            navigator: &self.navigator,
             plaza: self.plaza,
             width: self.terrain.width_mm,
             stride_mm: stride_mm(next),
@@ -1177,8 +1208,9 @@ impl Simulation {
         let local = events.active();
         // Residents who spent the last second standing together at the plaza.
         let mut gathered = Vec::new();
-        for (slot, (resident, places)) in residents.iter_mut().zip(&self.places).enumerate() {
-            let mut delta = resident.steering(slot, places, &scene);
+        let errands = self.places.iter().zip(&mut self.routes);
+        for (slot, (resident, (places, memo))) in residents.iter_mut().zip(errands).enumerate() {
+            let mut delta = resident.steering(slot, places, &scene, memo);
             if deciding {
                 let arrived = delta == [0; 3];
                 if decide(
@@ -1196,7 +1228,7 @@ impl Simulation {
                 ) {
                     gathered.push(slot);
                 }
-                delta = resident.steering(slot, places, &scene);
+                delta = resident.steering(slot, places, &scene, memo);
             }
             if delta != [0; 3] {
                 let from = resident.body.position;
