@@ -249,6 +249,45 @@ fn standing_place(obstacles: &Obstacles, width: i32, target: [i32; 2]) -> [i32; 
     obstacles.clear_of(target.map(|v| v.clamp(EDGE_MARGIN_MM, width - EDGE_MARGIN_MM)))
 }
 
+/// Where new actors and the market stall stand: open ground nearest the
+/// settlement centre. The generator leaves the centre of a region without a
+/// settlement at its midpoint, which may be a lake. Then the nearest dry sample
+/// inside the border is used, gentle ground before steep. A region without one
+/// keeps its centre, and so does a centre off the terrain, which
+/// `Terrain::spawn` rejects.
+fn spawn_place(region: &Region, terrain: &Terrain) -> [i32; 2] {
+    let obstacles = &terrain.obstacles;
+    let centre = obstacles.clear_of(xz(region.settlement.centre));
+    if !terrain.contains(PositionMm([centre[0], 0, centre[1]])) {
+        return centre;
+    }
+    let side = usize::from(region.side);
+    let spacing = region.spacing_mm as i32;
+    let [x, z] = centre.map(|mm| ((mm + spacing / 2) / spacing) as usize);
+    if region.water_mm[z * side + x].is_none() {
+        return centre;
+    }
+    // The slope limit of the navigation grid.
+    let steep = |i: usize| {
+        [i - side, i - 1, i + 1, i + side]
+            .iter()
+            .any(|&j| region.heights_mm[i].abs_diff(region.heights_mm[j]) > region.spacing_mm / 2)
+    };
+    let inner = 1..side - 1;
+    inner
+        .clone()
+        .flat_map(|z| inner.clone().map(move |x| (z * side + x, [x, z])))
+        .filter(|&(i, _)| region.water_mm[i].is_none())
+        .map(|(i, at)| (i, at.map(|sample| sample as i32 * spacing)))
+        .filter(|&(_, at)| obstacles.clear_of(at) == at)
+        // The first row-major sample wins a tie.
+        .min_by_key(|&(i, [x, z])| {
+            let [dx, dz] = [x - centre[0], z - centre[1]].map(i64::from);
+            (steep(i), dx * dx + dz * dz)
+        })
+        .map_or(centre, |(_, at)| at)
+}
+
 /// The raw material found at each height sample, row-major like the region.
 fn materials(region: &Region) -> Vec<ItemKind> {
     const BIOMES: [Biome; 4] = [Biome::Grass, Biome::Dirt, Biome::Rock, Biome::Snow];
@@ -465,8 +504,7 @@ impl Simulation {
             return Err("Plaza outside terrain");
         }
         let (obstacles, width) = (&terrain.obstacles, terrain.width_mm);
-        // A settlement centre under a roof moves to the nearest open ground.
-        let [x, z] = obstacles.clear_of(xz(settlement.centre));
+        let [x, z] = spawn_place(&bundle.region, &terrain);
         let spawn = terrain.spawn(PositionMm([x, 0, z]))?;
         let mut lots = HashMap::<LotId, usize>::new();
         for (index, building) in settlement.buildings.iter().enumerate() {
@@ -608,8 +646,9 @@ impl Simulation {
         )
     }
 
-    /// The open ground at the settlement centre, also the fallback
-    /// exchange point in regions with no workshops.
+    /// Where new actors start: open ground at the settlement centre, or the
+    /// nearest dry ground if that is flooded. Also the fallback exchange point
+    /// in regions with no workshops.
     pub fn stall(&self) -> PositionMm {
         self.spawn.position
     }
@@ -1333,6 +1372,71 @@ mod tests {
         }
         edit(&mut sim.state);
         Simulation::restore(bundle, &sim.save().unwrap()).map(|_| ())
+    }
+
+    /// A 7 x 7 wilderness. `ground` marks each sample dry (`.`), steep (`^`,
+    /// dry but 3 m above its neighbours) or flooded (`~`).
+    fn wilderness(ground: [&str; 7]) -> WorldBundle {
+        let mut region = bundle().region.clone();
+        let cells: Vec<char> = ground.iter().flat_map(|row| row.chars()).collect();
+        let height = |cell: &char| match cell {
+            '.' => 8_000,
+            '^' => 11_000,
+            _ => 6_500,
+        };
+        region.side = 7;
+        region.heights_mm = cells.iter().map(height).collect();
+        region.water_mm = cells.iter().map(|c| (*c == '~').then_some(7_000)).collect();
+        region.biome_weights = vec![[255, 0, 0, 0]; cells.len()];
+        region.settlement.centre = PositionMm([12_000, 6_500, 12_000]);
+        region.settlement.buildings.clear();
+        WorldBundle::new(region).unwrap()
+    }
+
+    #[test]
+    fn a_flooded_centre_spawns_on_the_nearest_dry_gentle_ground() {
+        let spawn = |ground| {
+            let sim = Simulation::new(&wilderness(ground), 1).unwrap();
+            assert_eq!(sim.actor(0), Some(sim.stall()));
+            let PositionMm([x, _, z]) = sim.stall();
+            [x, z]
+        };
+        let lake = "~~~~~~~";
+        // A dry centre stays, even with a lake on every side.
+        let island = [lake, lake, lake, "~~~.~~~", lake, lake, lake];
+        assert_eq!(spawn(island), [12_000, 12_000]);
+        // Nearest wins, then the first in row-major order.
+        let shores = [
+            lake, "~.~~~~~", "~~~~~~~", ".~~~~.~", "~~~~~~~", "~~~.~~~", lake,
+        ];
+        assert_eq!(spawn(shores), [20_000, 12_000]);
+        // Gentle ground is preferred to a nearer steep sample.
+        let cliff = [lake, "~~~~~.~", lake, "~~~~^~~", lake, lake, lake];
+        assert_eq!(spawn(cliff), [20_000, 4_000]);
+        let only_cliff = [lake, lake, lake, "~~~~^~~", lake, lake, lake];
+        assert_eq!(spawn(only_cliff), [16_000, 12_000]);
+        // Border samples lie against the region wall, so they do not count.
+        let border = [".......", lake, lake, lake, lake, lake, lake];
+        assert_eq!(spawn(border), [12_000, 12_000]);
+    }
+
+    #[test]
+    fn a_settlement_centre_off_the_terrain_is_rejected() {
+        // The terrain is 24 m wide and flooded, with dry ground to move to.
+        let lake = "~~~~~~~";
+        let mut region = wilderness([lake, "~~.~~~~", lake, lake, lake, lake, lake]).region;
+        region.settlement.plaza = Some(Paving {
+            centre: PositionMm([12_000, 6_500, 12_000]),
+            size_xz_mm: [2_000; 2],
+        });
+        for off in [i32::MIN, -1, 24_001, i32::MAX] {
+            for centre in [[off, 0, 12_000], [12_000, 0, off]] {
+                region.settlement.centre = PositionMm(centre);
+                let bundle = WorldBundle::new(region.clone()).unwrap();
+                let error = Simulation::new(&bundle, 1).err();
+                assert_eq!(error, Some("Spawn outside terrain"), "{centre:?}");
+            }
+        }
     }
 
     #[test]
