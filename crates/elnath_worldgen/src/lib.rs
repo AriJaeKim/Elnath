@@ -1,23 +1,27 @@
 //! Independent 128 m regions with a shared world-space height and water field.
 mod lod;
 mod nav;
+mod prefetch;
 mod residents;
 mod settlement;
 mod terrain;
 pub use lod::{
     DistantRegionLod, LOD_CELLS, LOD_SIDE, LOD_SPACING_MM, LOD_STRIDE, generate_distant_lod,
 };
-
 pub use nav::{LotReachability, NAV_SCHEMA, NavBake, NavCell, ReachabilityReport};
+pub use prefetch::{CLIENT_PREFETCH_WORKERS, Prefetcher, SERVER_PREFETCH_WORKERS};
 
 use elnath_core::{
     Biome, PositionMm, REGION_GENERATOR, REGION_SCHEMA, Region, RegionId, ScatterZone, WorldBundle,
 };
 use symbios_ground::{HeightMap, SplatMapper, SplatRule, derive_tile_seed};
+use terrain::CornerCache;
 
 const SIDE: usize = 65;
 const SPACING_MM: u32 = 2000;
 const WATER_MM: i32 = 7000;
+/// Corner windows kept by a [`RegionGenerator`], about 38 kB each.
+pub const CORNER_CACHE_MAX: usize = 64;
 
 fn position(x: usize, y_mm: i32, z: usize) -> PositionMm {
     PositionMm([
@@ -38,8 +42,8 @@ struct Ground {
 }
 
 impl Ground {
-    fn new(id: RegionId) -> Self {
-        let mut terrain = terrain::elevation(id);
+    fn new(id: RegionId, corners: &CornerCache) -> Self {
+        let mut terrain = terrain::elevation(id, corners);
         let seed = derive_tile_seed(id.seed, id.x, id.z);
         let site = settlement::grade(&mut terrain, seed);
         // Grading precedes all derived rasters, including the normals used for splatting.
@@ -71,7 +75,40 @@ impl Ground {
     }
 }
 
+/// Generates any region from its ID alone.
 pub fn generate(id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>> {
+    generate_with(id, &CornerCache::new(0))
+}
+
+/// [`generate`] with a memory of recent erosion. Side by side, two regions share
+/// two of their four corner windows. Output is bit-identical. Threads can share one.
+pub struct RegionGenerator {
+    corners: CornerCache,
+}
+
+impl RegionGenerator {
+    /// Keeps up to `corners` eroded windows. 0 keeps none.
+    pub fn new(corners: usize) -> Self {
+        Self {
+            corners: CornerCache::new(corners),
+        }
+    }
+
+    pub fn generate(&self, id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>> {
+        generate_with(id, &self.corners)
+    }
+}
+
+impl Default for RegionGenerator {
+    fn default() -> Self {
+        Self::new(CORNER_CACHE_MAX)
+    }
+}
+
+fn generate_with(
+    id: RegionId,
+    corners: &CornerCache,
+) -> Result<WorldBundle, Box<dyn std::error::Error>> {
     let Ground {
         terrain,
         seed,
@@ -79,7 +116,7 @@ pub fn generate(id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>>
         heights_mm,
         water_mm,
         biome_weights,
-    } = Ground::new(id);
+    } = Ground::new(id, corners);
     let settlement = settlement::place(id, seed, site, &terrain)?;
     let mut scatter: Vec<_> = [
         (Biome::Grass, "meadow_grass", "fallen_log"),

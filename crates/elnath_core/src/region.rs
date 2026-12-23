@@ -1,5 +1,6 @@
 use crate::{Receipt, digest};
 use serde::{Deserialize, Serialize};
+use std::{ops::Deref, sync::Arc};
 
 /// Right-handed, Y up. Region positions are relative to the low X/Z corner.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,7 +15,7 @@ impl PositionMm {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RegionId {
     pub seed: u64,
     pub x: i32,
@@ -210,5 +211,25 @@ impl WorldBundle {
                 .all(|(surface, ground)| surface.is_none_or(|y| y > *ground))
             && r.biome_weights.len() == len
             && digest(r).is_ok_and(|hash| hash == self.blake3)
+    }
+}
+
+/// A bundle that passed [`WorldBundle::verify`] and cannot change since. Whoever
+/// holds one need not hash the region again, so a worker thread can pay for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedBundle(Arc<WorldBundle>);
+
+impl VerifiedBundle {
+    /// Hashes the region. `None` if it is damaged or of another version.
+    pub fn new(bundle: WorldBundle) -> Option<Self> {
+        bundle.verify().then(|| Self(Arc::new(bundle)))
+    }
+}
+
+impl Deref for VerifiedBundle {
+    type Target = WorldBundle;
+
+    fn deref(&self) -> &WorldBundle {
+        &self.0
     }
 }
