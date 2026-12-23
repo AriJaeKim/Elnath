@@ -695,8 +695,8 @@ mod tests {
         for _ in 0..TICKS_PER_SECOND {
             atlas.step(&[Gather]).unwrap();
         }
-        let before = atlas.full_snapshot();
-        let listing = ListingId::of(before.regions[0].1.market.items()[0]).unwrap();
+        let before_market = atlas.full_snapshot().regions[0].1.market.clone();
+        let listing = ListingId::of(before_market.items()[0]).unwrap();
         atlas
             .step(&[Buy {
                 payment: 0,
@@ -729,7 +729,7 @@ mod tests {
         assert_eq!(check(&save), Some("Duplicate resident piece"));
         save.actors[1].crafter = original;
         // Reintroduce the pre-sale stock in the dormant delta.
-        save.regions[0].1.market = before.regions[0].1.market.clone();
+        save.regions[0].1.market = before_market;
         assert_eq!(check(&save), Some("Duplicate resident piece"));
     }
 
