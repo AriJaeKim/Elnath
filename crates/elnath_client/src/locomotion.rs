@@ -22,6 +22,21 @@ const SOCIAL_S: f32 = 0.65;
 const RUN_MPS: f32 = elnath_sim::MM_PER_TICK as f32 * 0.001 / STEP_S;
 const WALK_MPS: f32 = 1.55;
 
+// Critically damped rates in rad/s. Each step reaches 80% of its target in
+// 3 divided by the rate: 91 ms into and out of flight, 125 ms into a crouch.
+const FLIGHT_RATE: f32 = 33.;
+const TUCK_RATE: f32 = 30.;
+const CROUCH_RATE: f32 = 24.;
+// The legs reach for the ground this long before a fall meets it.
+const REACH_S: f32 = 0.12;
+// Model metres of support difference over which the pelvis changes legs, for a
+// walk and the extra for a run.
+const HANDOVER_M: [f32; 2] = [0.06, 0.06];
+// Hip, knee and ankle pitch in flight: legs tucked, then reaching to land. The
+// second row is the lead of the left leg, mirrored for the right.
+const TUCK: [[f32; 3]; 2] = [[-0.68, 1.18, -0.22], [-0.28, 0.1, 0.]];
+const REACH: [[f32; 3]; 2] = [[-0.22, 0.42, -0.16], [-0.06, 0., 0.]];
+
 pub fn register(app: &mut App) {
     if app.world().contains_resource::<Assets<Mesh>>() {
         app.add_systems(Update, bind);
@@ -73,9 +88,13 @@ pub(crate) struct Gait {
     bank: f32,
     lean: f32,
     air: f32,
+    air_rate: f32,
+    tuck: f32,
+    tuck_rate: f32,
     flying: bool,
     impact: f32,
     crouch: f32,
+    crouch_rate: f32,
     work_s: f32,
     gather: f32,
     craft: f32,
@@ -88,6 +107,23 @@ pub(crate) struct Gait {
 fn smooth(x: f32) -> f32 {
     let t = x.clamp(0., 1.);
     t * t * (3. - 2. * t)
+}
+
+// Exact critically damped step. A held target gives no overshoot, and a target
+// that jumps changes the acceleration, never the velocity.
+fn settle(x: &mut f32, rate: &mut f32, target: f32, omega: f32) {
+    let offset = *x - target;
+    let slope = (*rate + omega * offset) * STEP_S;
+    let decay = (-omega * STEP_S).exp();
+    *x = target + (offset + slope) * decay;
+    *rate = (*rate - omega * slope) * decay;
+}
+
+// The smaller value, rounded where the two cross. Exact once they differ by
+// `width`, and never above the true minimum.
+fn soft_min(a: f32, b: f32, width: f32) -> f32 {
+    let overlap = (width - (a - b).abs()).max(0.);
+    a.min(b) - overlap * overlap / (4. * width.max(1e-6))
 }
 
 impl Gait {
@@ -111,8 +147,21 @@ impl Gait {
             self.impact = ((dv.y - velocity.y) / 4.5).clamp(0.35, 1.);
         }
         self.flying = airborne;
-        self.air += (f32::from(airborne) - self.air) * if airborne { 0.25 } else { 0.42 };
-        self.crouch += (self.impact - self.crouch) * 0.32;
+        let landing = velocity.y < 0. && clearance_m < -velocity.y * REACH_S;
+        let tucked = f32::from(airborne && !landing);
+        settle(
+            &mut self.air,
+            &mut self.air_rate,
+            f32::from(airborne),
+            FLIGHT_RATE,
+        );
+        settle(&mut self.tuck, &mut self.tuck_rate, tucked, TUCK_RATE);
+        settle(
+            &mut self.crouch,
+            &mut self.crouch_rate,
+            self.impact,
+            CROUCH_RATE,
+        );
         self.impact *= 0.86;
         let stride_m = self.stride_m();
         self.phase =
@@ -174,6 +223,11 @@ impl Gait {
         let distance = self.stride_m() * (contact * 0.5 - t + smooth(swing));
         let amplitude = walking * (1. - self.air);
         (distance * amplitude, (PI * swing).sin().powi(2) * amplitude)
+    }
+
+    fn flight_pose(&self, sign: f32) -> [f32; 3] {
+        let at = |pose: [[f32; 3]; 2], i: usize| pose[0][i] + sign * pose[1][i];
+        [0, 1, 2].map(|i| at(REACH, i) + (at(TUCK, i) - at(REACH, i)) * self.tuck)
     }
 
     fn weights(&self) -> (f32, f32) {
@@ -456,6 +510,8 @@ struct Step {
     upper: f32,
     lower: f32,
     forward: f32,
+    // Ankle height that leaves the leg straight at the bind pelvis height.
+    rest: f32,
     rise: f32,
     slope: f32,
     roll: f32,
@@ -466,6 +522,21 @@ impl Step {
     fn support(self) -> f32 {
         let length = self.upper + self.lower;
         self.rise + (length * length - self.forward.powi(2)).max(0.).sqrt() - length
+    }
+
+    // Move the ankle target, not the joints, toward a flight pose. The knee
+    // then stays solved for a foot that never dips under its planted height.
+    fn airborne(self, [hip, knee, ankle]: [f32; 3], air: f32) -> Self {
+        let mix = |ground: f32, flight: f32| ground + (flight - ground) * air;
+        let shin = hip + knee;
+        let forward = -self.upper * hip.sin() - self.lower * shin.sin();
+        let bent = self.upper * (1. - hip.cos()) + self.lower * (1. - shin.cos());
+        Self {
+            forward: mix(self.forward, forward),
+            rise: mix(self.rise, self.rest + bent),
+            slope: mix(self.slope, shin + ankle),
+            ..self
+        }
     }
 
     fn angles(self, pelvis: f32) -> [f32; 3] {
@@ -560,28 +631,33 @@ fn pose(
                 shadow.rotation = yaw * pitch(slope) * turn(Vec3::Z, roll);
                 shadow.scale = Vec3::new(0.115 * strength, 1., 0.205 * strength);
             }
+            let rest = upper + lower - (thigh.y - foot.y) - side.sole_y;
             Step {
                 upper,
                 lower,
                 forward: foot.z - thigh.z + advance,
-                rise: floor - side.sole_y + lift + upper + lower - (thigh.y - foot.y),
+                rest,
+                // Let go of the terrain in flight instead of chasing it.
+                rise: rest + floor * (1. - gait.air) + lift,
                 slope,
                 roll,
                 swing,
             }
         });
-        // Lower the shared pelvis enough for both legs to reach. Preserve
-        // jump height instead of chasing the floor during flight.
-        let support = steps[0].support().min(steps[1].support());
+        // Lower the shared pelvis enough for both legs to reach. A hard
+        // minimum would snap both knees as support changes sides.
+        let handover = stride * (HANDOVER_M[0] + HANDOVER_M[1] * run);
+        let support = soft_min(steps[0].support(), steps[1].support(), handover);
         let bob = stride * sin * sin * (0.025 + run * 0.027);
         let pelvis =
-            -0.56 * squat + (support - 0.003 - bob - 0.135 * gait.crouch) * (1. - gait.air);
+            -0.56 * squat + support - bob - (0.003 + 0.135 * gait.crouch) * (1. - gait.air);
         let social = (PI * gait.social_s / SOCIAL_S).sin().powi(2);
         let reach = if gait.offer { social } else { 0. };
         let nod = 0.21 * social + 0.14 * gait.gather + 0.09 * gait.craft;
         let lean =
             gait.lean + 0.17 * run + 0.18 * gait.crouch + 0.24 * gait.gather + 0.1 * gait.craft;
-        let moving = walking.max(gait.air).max(gait.crouch);
+        // A smooth union. Switching the largest weight kinks the arms.
+        let moving = 1. - (1. - walking) * (1. - gait.air) * (1. - gait.crouch);
         let mut apply = |joint: Joint, delta: Quat, weight: f32| {
             let Ok(mut bone) = bones.get_mut(joint.entity) else {
                 return;
@@ -619,15 +695,17 @@ fn pose(
         for (i, step) in steps.into_iter().enumerate() {
             let side = rig.sides[i];
             let sign = if i == 0 { 1. } else { -1. };
-            let [hip, knee, ankle] = step.angles(pelvis);
             let rest_pitch = |v: Vec3| (-v.z).atan2(-v.y);
             let upper = rest_pitch(side.shin.model.translation - side.thigh.model.translation);
             let lower = rest_pitch(side.foot.model.translation - side.shin.model.translation);
+            // Flight poses are turns from the bind pose. Solve in leg pitch.
+            let [hip, knee, ankle] = gait.flight_pose(sign);
+            let flight = [hip + upper, knee - upper + lower, ankle - lower];
+            let [hip, knee, ankle] = step.airborne(flight, gait.air).angles(pelvis);
             let (hip, knee, ankle) = (hip - upper, knee + upper - lower, ankle + lower);
-            let flight = |angle, target| angle + (target - angle) * gait.air;
             let lift = if i == 0 { high } else { 0. };
             let bend = squat + lift;
-            let hip = flight(hip, -0.68 - sign * 0.28) * (1. - bend) - 1.31 * squat - 1.922 * lift;
+            let hip = hip * (1. - bend) - 1.31 * squat - 1.922 * lift;
             apply(
                 side.thigh,
                 pitch(hip) * turn(Vec3::Z, -sign * 0.103 * squat),
@@ -635,13 +713,12 @@ fn pose(
             );
             apply(
                 side.shin,
-                pitch(flight(knee, 1.18 + sign * 0.1) * (1. - bend) + 1.85 * lift)
-                    * Quat::from_rotation_x(2.60 * squat),
+                pitch(knee * (1. - bend) + 1.85 * lift) * Quat::from_rotation_x(2.60 * squat),
                 1.,
             );
             apply(
                 side.foot,
-                pitch(flight(ankle, -0.22) * (1. - bend) - 1.29 * squat)
+                pitch(ankle * (1. - bend) - 1.29 * squat)
                     * turn(Vec3::Z, step.roll * (1. - gait.air)),
                 1.,
             );
@@ -724,6 +801,10 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
         .id();
     [rig, head, arm, knee]
 }
+
+#[cfg(test)]
+#[path = "gait_continuity.rs"]
+mod gait_continuity;
 
 #[cfg(test)]
 mod tests {
@@ -869,11 +950,16 @@ mod tests {
         }
         gait.advance(Vec3::ZERO, -prev, 0., 0.01, None);
         let first = gait.crouch;
-        assert!(!gait.flying && first > 0. && gait.air < 0.6);
+        assert!(!gait.flying && first > 0.);
+        // The blend keeps its velocity on contact, so it leaves slowly.
+        assert!((0.8..1.).contains(&gait.air));
         for i in 0..120 {
             gait.advance(Vec3::ZERO, Vec3::ZERO, 0., 0.01, None);
             if i == 2 {
                 assert!(gait.crouch > first);
+            }
+            if i == 5 {
+                assert!(gait.air < 0.15 && gait.crouch > 0.25, "{gait:?}");
             }
             assert!((0.0..=1.).contains(&gait.crouch));
         }
@@ -886,6 +972,7 @@ mod tests {
             upper: 0.356,
             lower: 0.374,
             forward: 0.24,
+            rest: 0.,
             rise: 0.06,
             slope: -0.24,
             roll: 0.,
