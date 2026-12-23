@@ -1,0 +1,391 @@
+//! Durable results for a single world's flooded-road repairs. Only the
+//! authority supplies deliveries. This is neither a command handler nor a
+//! replacement for the simulation journal or the Atlas checkpoint.
+use elnath_core::{Actor, Command, Intent, Memory, Receipt, digest};
+use elnath_sim::Repair;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+const SCHEMA: u8 = 1;
+const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// An accepted Game::submit result plus the stable crate identity. Releasing
+/// and reclaiming a crate changes the claim in the command, never crate_id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delivery {
+    pub command: Command,
+    pub crate_id: u64,
+    pub receipt: Receipt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Account {
+    RepairFund,
+    Contributor(Actor),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Posting {
+    pub tx_id: u64,
+    pub account: Account,
+    pub amount: i64,
+    pub reversal_of: Option<u64>,
+}
+
+/// All projections refer to the same commit. One crate identifies one repair.
+/// A bridge absent from this index has no committed opening.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub operations: BTreeMap<(Actor, u64), Delivery>,
+    pub consumed_crates: BTreeMap<u64, u64>,
+    pub bridges: BTreeMap<u64, Repair>,
+    pub actor_credits: BTreeMap<Actor, u64>,
+    pub potter_memories: BTreeMap<(u64, Actor), Memory>,
+    pub postings: Vec<Posting>,
+}
+
+#[derive(Debug)]
+pub enum StoreError {
+    /// This call did not replace the file.
+    Io(io::Error),
+    /// The new history is visible, but its directory sync failed. Look up
+    /// the operation before retrying. Never compensate as if it rolled back.
+    CommittedButNotSynced(io::Error),
+    Malformed,
+    StoreFull,
+    InvalidDelivery,
+    PayloadConflict,
+    CrateAlreadyConsumed,
+    InvalidReversal,
+}
+
+impl From<io::Error> for StoreError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<super::ReplaceError> for StoreError {
+    fn from(error: super::ReplaceError) -> Self {
+        match error {
+            super::ReplaceError::BeforeCommit(e) => Self::Io(e),
+            super::ReplaceError::CommittedButNotSynced(e) => Self::CommittedButNotSynced(e),
+        }
+    }
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+/// See sql/0001_transactional_persistence.sql. Each call observes a single
+/// revision. On uncertain I/O outcomes retry with the identical input.
+pub trait TransactionalStore {
+    /// Compare the whole approved delivery before testing crate ownership.
+    fn commit(&self, delivery: Delivery) -> Result<Receipt, StoreError>;
+    /// Reverse credits only. The original tx_id is the idempotency key.
+    /// Returns the new posting group's ID, including on repeated calls.
+    fn reverse(&self, tx_id: u64) -> Result<u64, StoreError>;
+    fn snapshot(&self) -> Result<Snapshot, StoreError>;
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum Change {
+    Deliver(Delivery),
+    Reverse(u64),
+}
+
+/// The ordered changes and their exact legs are durable. Derive all indexes
+/// from them on open and reject histories that cannot produce those legs.
+#[derive(Default)]
+struct History {
+    changes: Vec<Change>,
+    reversals: BTreeMap<u64, u64>,
+    state: Snapshot,
+}
+
+impl History {
+    // Only called on a private, disposable copy under the file lock.
+    fn append(&mut self, change: Change) -> Result<u64, StoreError> {
+        let tx_id = self.changes.len() as u64 + 1;
+        let (delivery, reversal_of) = match change {
+            Change::Deliver(delivery) => {
+                let Delivery {
+                    command,
+                    crate_id,
+                    receipt,
+                } = delivery;
+                if !matches!(command.action, Intent::Deliver | Intent::DeliverAt(1..))
+                    || command.actor != receipt.carrier
+                {
+                    return Err(StoreError::InvalidDelivery);
+                }
+                if self
+                    .state
+                    .operations
+                    .insert((command.actor, command.id), delivery)
+                    .is_some()
+                {
+                    return Err(StoreError::PayloadConflict);
+                }
+                if self.state.consumed_crates.insert(crate_id, tx_id).is_some() {
+                    return Err(StoreError::CrateAlreadyConsumed);
+                }
+                self.state.bridges.insert(crate_id, Repair::Open(receipt));
+                (delivery, None)
+            }
+            Change::Reverse(original) => {
+                let index = usize::try_from(original)
+                    .ok()
+                    .and_then(|i| i.checked_sub(1));
+                let Some(&Change::Deliver(delivery)) = index.and_then(|i| self.changes.get(i))
+                else {
+                    return Err(StoreError::InvalidReversal);
+                };
+                if self.reversals.insert(original, tx_id).is_some() {
+                    return Err(StoreError::InvalidReversal);
+                }
+                (delivery, Some(original))
+            }
+        };
+        let Receipt { carrier, maker, .. } = delivery.receipt;
+        let contributors = std::iter::once(carrier).chain(maker.filter(|&a| a != carrier));
+        let mut fund = 0;
+        for actor in contributors {
+            let balance = self.state.actor_credits.entry(actor).or_default();
+            let amount = if reversal_of.is_some() {
+                *balance = balance.checked_sub(1).ok_or(StoreError::InvalidReversal)?;
+                -1
+            } else {
+                self.state.potter_memories.insert(
+                    (delivery.crate_id, actor),
+                    Memory::WitnessedDelivery(delivery.receipt),
+                );
+                *balance = balance.checked_add(1).ok_or(StoreError::StoreFull)?;
+                1
+            };
+            self.state.postings.push(Posting {
+                tx_id,
+                account: Account::Contributor(actor),
+                amount,
+                reversal_of,
+            });
+            fund -= amount;
+        }
+        self.state.postings.push(Posting {
+            tx_id,
+            account: Account::RepairFund,
+            amount: fund,
+            reversal_of,
+        });
+        self.changes.push(change);
+        Ok(tx_id)
+    }
+
+    fn encode(&self) -> io::Result<Vec<u8>> {
+        let data = (SCHEMA, &self.changes, &self.state.postings);
+        Ok(serde_json::to_vec(&(digest(&data)?, data))?)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StoreError> {
+        let (_, (schema, changes, _)): (String, (u8, Vec<Change>, Vec<Posting>)) =
+            serde_json::from_slice(bytes).map_err(|_| StoreError::Malformed)?;
+        if schema != SCHEMA {
+            return Err(StoreError::Malformed);
+        }
+        let mut history = Self::default();
+        for change in changes {
+            history.append(change).map_err(|_| StoreError::Malformed)?;
+        }
+        // Require the canonical encoding including the BLAKE3 digest. This
+        // also detects missing legs, extra fields and duplicate operations.
+        if history.encode()? != bytes {
+            return Err(StoreError::Malformed);
+        }
+        Ok(history)
+    }
+}
+
+/// Local bounded fixture. All writers must use the same path and leave the
+/// sibling .lock file in place. Locking the replaced inode would lose races.
+pub struct FileTransactionalStore {
+    path: PathBuf,
+    max_bytes: u64,
+}
+
+impl FileTransactionalStore {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let store = Self {
+            path: std::path::absolute(path)?,
+            max_bytes: MAX_STORE_BYTES,
+        };
+        let (_lock, _) = store.read_locked()?;
+        store.sweep_orphans()?;
+        Ok(store)
+    }
+
+    // Under the sibling lock no other writer can be preparing this store.
+    // Match only our <name>.<pid>.<counter>.tmp files and the legacy
+    // <name>.<pid>.tmp form. Never follow a link or sweep another store.
+    fn sweep_orphans(&self) -> io::Result<()> {
+        let Some(name) = self.path.file_name() else {
+            return Err(io::Error::other("missing store file name"));
+        };
+        for entry in fs::read_dir(self.path.with_file_name(""))? {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            let Some(suffix) = file_name
+                .as_encoded_bytes()
+                .strip_prefix(name.as_encoded_bytes())
+                .and_then(|s| s.strip_prefix(b"."))
+                .and_then(|s| s.strip_suffix(b".tmp"))
+            else {
+                continue;
+            };
+            let mut parts = suffix.split(|&b| b == b'.');
+            let decimal = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+            if parts.next().is_some_and(decimal)
+                && parts.next().is_none_or(decimal)
+                && parts.next().is_none()
+                && entry.file_type()?.is_file()
+            {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_locked(&self) -> Result<(File, History), StoreError> {
+        let mut name = self.path.as_os_str().to_owned();
+        name.push(".lock");
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(name)?;
+        lock.lock()?;
+        let mut bytes = Vec::new();
+        match File::open(&self.path) {
+            Ok(file) => file.take(self.max_bytes + 1).read_to_end(&mut bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((lock, History::default())),
+            Err(e) => return Err(e.into()),
+        };
+        if bytes.len() as u64 > self.max_bytes {
+            return Err(StoreError::Malformed);
+        }
+        Ok((lock, History::decode(&bytes)?))
+    }
+
+    fn persist(&self, mut history: History, change: Change) -> Result<u64, StoreError> {
+        let id = history.append(change)?;
+        let bytes = history.encode()?;
+        if bytes.len() as u64 > self.max_bytes {
+            return Err(StoreError::StoreFull);
+        }
+        super::replace(&self.path, &bytes)?;
+        Ok(id)
+    }
+}
+
+impl TransactionalStore for FileTransactionalStore {
+    fn commit(&self, delivery: Delivery) -> Result<Receipt, StoreError> {
+        let (_lock, history) = self.read_locked()?;
+        let key = (delivery.command.actor, delivery.command.id);
+        if let Some(prior) = history.state.operations.get(&key) {
+            return if *prior == delivery {
+                Ok(prior.receipt)
+            } else {
+                Err(StoreError::PayloadConflict)
+            };
+        }
+        self.persist(history, Change::Deliver(delivery))?;
+        Ok(delivery.receipt)
+    }
+
+    fn reverse(&self, tx_id: u64) -> Result<u64, StoreError> {
+        let (_lock, history) = self.read_locked()?;
+        if let Some(&id) = history.reversals.get(&tx_id) {
+            return Ok(id);
+        }
+        self.persist(history, Change::Reverse(tx_id))
+    }
+
+    fn snapshot(&self) -> Result<Snapshot, StoreError> {
+        Ok(self.read_locked()?.1.state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn delivery() -> Delivery {
+        Delivery {
+            command: Command {
+                actor: Actor::A,
+                id: 1,
+                action: Intent::Deliver,
+            },
+            crate_id: 1,
+            receipt: Receipt {
+                carrier: Actor::A,
+                maker: None,
+                tick: 100,
+            },
+        }
+    }
+
+    #[test]
+    fn store_full_preserves_the_last_commit() {
+        let dir = std::env::temp_dir().join(format!("elnath-full-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("world");
+        let mut store = FileTransactionalStore::open(&path).unwrap();
+        let first = delivery();
+        store.commit(first).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        // Exercise the exact boundary without allocating a 16 MiB fixture.
+        store.max_bytes = bytes.len() as u64;
+        let mut second = first;
+        second.command.id += 1;
+        second.crate_id += 1;
+        assert!(matches!(store.commit(second), Err(StoreError::StoreFull)));
+        assert!(matches!(store.reverse(1), Err(StoreError::StoreFull)));
+        assert_eq!(store.commit(first).unwrap(), first.receipt);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_file(path.with_extension("lock")).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn resealed_unbalanced_or_duplicate_history_is_invalid() {
+        let change = Change::Deliver(delivery());
+        let mut history = History::default();
+        history.append(change).unwrap();
+        history.state.postings[0].amount += 1;
+        assert!(matches!(
+            History::decode(&history.encode().unwrap()),
+            Err(StoreError::Malformed)
+        ));
+        history.state.postings[0].amount -= 1;
+        history.changes.push(change);
+        assert!(matches!(
+            History::decode(&history.encode().unwrap()),
+            Err(StoreError::Malformed)
+        ));
+    }
+}
