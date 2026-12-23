@@ -905,7 +905,7 @@ pub fn refresh(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use elnath_sim::{Episode, HeardFrom, Simulation};
 
@@ -1133,7 +1133,7 @@ mod tests {
 
     /// Bevy's real UI and text layout at the desktop window size, with no
     /// window or renderer.
-    fn layout(speech: Speech) -> App {
+    pub(crate) fn layout(speech: Speech) -> App {
         use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
         let mut app = App::new();
         app.add_plugins((
@@ -1359,7 +1359,7 @@ mod tests {
     }
 
     /// Every text under a plate or panel: parent, rectangle and content.
-    fn placed(app: &mut App) -> Vec<(Entity, Rect, f32, String)> {
+    pub(crate) fn placed(app: &mut App) -> Vec<(Entity, Rect, f32, String)> {
         for _ in 0..3 {
             app.update();
         }

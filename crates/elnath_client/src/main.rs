@@ -25,6 +25,7 @@ mod secondary;
 mod silk;
 mod smoke;
 mod sound;
+mod stamina;
 mod street;
 mod sway;
 mod tea;
