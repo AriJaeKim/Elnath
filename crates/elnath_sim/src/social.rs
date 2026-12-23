@@ -67,7 +67,10 @@ pub fn noteworthy(event: Event) -> bool {
         | Event::AskedForSpace(_)
         | Event::ShelteredFromStorm
         | Event::RelievedShortage => true,
-        Event::MetPlayer(_) | Event::Befriended(_) | Event::GatheredAtPlaza => false,
+        Event::SoldAtMarket { .. }
+        | Event::MetPlayer(_)
+        | Event::Befriended(_)
+        | Event::GatheredAtPlaza => false,
     }
 }
 
@@ -79,6 +82,7 @@ pub(crate) fn esteem(event: Event, actor: usize) -> i32 {
             let made = item.provenance.is_some_and(|made| made.maker_id == actor);
             i32::from(from == actor) + i32::from(made)
         }
+        Event::SoldAtMarket { buyer, .. } if buyer == actor => 1,
         Event::FilledCommission { from, .. } if from == actor => 2,
         Event::HelpedByPlayer(by) if by == actor => 1,
         Event::RelievedByPlayer(by) if by == actor => 2,
@@ -93,7 +97,7 @@ pub(crate) fn clamp_reputation(value: i32) -> i32 {
 
 impl Routine {
     /// Revise what this resident thinks of every player the event involves.
-    /// Players they have not met are judged at the first meeting.
+    /// Hearsay sets initial standing at the first meeting or purchase.
     pub(crate) fn regard(&mut self, event: Event) {
         for (&actor, person) in &mut self.people {
             person.reputation = clamp_reputation(person.reputation + esteem(event, actor));
@@ -236,7 +240,7 @@ mod tests {
             kind: ItemKind::Pot,
             provenance: Some(CraftedProvenance {
                 streak: 0,
-                maker_id,
+                maker_id: crate::Maker::Actor(maker_id),
                 tick_crafted: 1,
                 quality,
                 skill_level: 1,

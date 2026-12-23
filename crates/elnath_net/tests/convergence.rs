@@ -280,7 +280,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     }
     net.pump(SETTLE);
 
-    // Neither v4 nor v5 can take a seat in a v6 zone, and a v6
+    // No v4, v5 or v6 build can take a seat in a v7 zone, and a v7
     // connection without a seat token is refused once it connects.
     net.server
         .world_mut()
@@ -292,7 +292,11 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         private_key: KEY,
         protocol_id,
     };
-    for version in [0x454C_4E41_5448_0004, 0x454C_4E41_5448_0005] {
+    for version in [
+        0x454C_4E41_5448_0004,
+        0x454C_4E41_5448_0005,
+        0x454C_4E41_5448_0006,
+    ] {
         let mut legacy = manual(client());
         join_local(&mut legacy, &mut net.server, manual_token(version)).unwrap();
         for _ in 0..60 {

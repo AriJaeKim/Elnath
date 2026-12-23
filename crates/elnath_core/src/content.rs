@@ -95,11 +95,15 @@ pub struct Commission {
 }
 
 impl Commission {
+    pub fn actor_quality(item: Item) -> Option<u8> {
+        item.provenance
+            .filter(|stamp| matches!(stamp.maker_id, crate::Maker::Actor(_)))
+            .map(|stamp| stamp.quality)
+    }
+
     pub fn accepts(self, item: Item) -> bool {
         self.kind == item.kind
-            && item
-                .provenance
-                .is_some_and(|stamp| stamp.quality >= self.minimum_quality)
+            && Self::actor_quality(item).is_some_and(|quality| quality >= self.minimum_quality)
     }
 }
 

@@ -3,8 +3,8 @@ use crate::social::{
     REPUTATION_PER_FAVOUR, TRUST_SECONDS,
 };
 use crate::{
-    ACTIVITY_SECONDS, Background, Commission, GOALS, Goal, Item, LocalEvent, Memory, Motivation,
-    Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather, WorldClock,
+    ACTIVITY_SECONDS, Background, Commission, GOALS, Goal, Item, ItemKind, LocalEvent, Memory,
+    Motivation, Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather, WorldClock,
 };
 use crate::{NpcDecisionRecord, NpcDecisionSource};
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,13 @@ pub struct Relationship {
     pub pestered: u32,
 }
 
+impl Relationship {
+    /// A stall purchase can establish reputation before any direct contact.
+    pub fn met(&self) -> bool {
+        self.greetings > 0 || self.favours > 0 || self.gifts > 0
+    }
+}
+
 /// What one resident knows of another, keyed by resident slot.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bond {
@@ -83,6 +90,11 @@ pub enum Event {
         from: usize,
         item: Item,
     },
+    SoldAtMarket {
+        buyer: usize,
+        item: Item,
+        payment: ItemKind,
+    },
 }
 
 impl Event {
@@ -94,7 +106,19 @@ impl Event {
             | Self::AskedForSpace(i) => i < actors,
             Self::Befriended(i) => i < residents,
             Self::FilledCommission { from, item } => {
-                from < actors && item.provenance.is_some() && item.valid(actors, tick)
+                from < actors
+                    && Commission::actor_quality(item).is_some()
+                    && item.valid(actors, tick)
+            }
+            Self::SoldAtMarket {
+                buyer,
+                item,
+                payment,
+            } => {
+                buyer < actors
+                    && payment.recipe().is_none()
+                    && crate::ListingId::of(item).is_some()
+                    && item.valid(actors, tick)
             }
             Self::ReceivedGift { from, item } => from < actors && item.valid(actors, tick),
             Self::ShelteredFromStorm | Self::GatheredAtPlaza | Self::RelievedShortage => true,
@@ -158,6 +182,10 @@ pub(crate) struct DecisionTime<'a> {
 }
 
 impl Routine {
+    pub fn has_met(&self, actor: usize) -> bool {
+        self.people.get(&actor).is_some_and(Relationship::met)
+    }
+
     pub(crate) fn valid(&self, actors: usize, residents: usize, tick: u64, day: u64) -> bool {
         self.filled_day.is_none_or(|filled| filled <= day)
             && self.valid_receipts()
@@ -170,9 +198,7 @@ impl Routine {
                     && (-MAX_REPUTATION..=MAX_REPUTATION).contains(&p.reputation)
                     && p.boundaries.valid(p.trust, day)
             })
-            && self
-                .responding_to
-                .is_none_or(|i| self.people.contains_key(&i))
+            && self.responding_to.is_none_or(|i| self.has_met(i))
             && self.neighbours.len() <= MAX_BONDS
             && self.neighbours.iter().all(|(&i, b)| {
                 i < residents
@@ -235,8 +261,8 @@ impl Routine {
         });
     }
 
-    /// A first meeting. What neighbours said of the player is already believed.
-    fn acquaint(&mut self, actor: usize, clock: &WorldClock) {
+    /// Trade can establish standing before the first in-person meeting.
+    fn establish_standing(&mut self, actor: usize) {
         if !self.people.contains_key(&actor) {
             let reputation = self.preceded(actor);
             self.people.insert(
@@ -246,6 +272,12 @@ impl Routine {
                     ..Relationship::default()
                 },
             );
+        }
+    }
+
+    fn acquaint(&mut self, actor: usize, clock: &WorldClock) {
+        self.establish_standing(actor);
+        if !self.has_met(actor) {
             self.remember(clock, Event::MetPlayer(actor));
         }
     }
@@ -309,6 +341,21 @@ impl Routine {
         person.trust = (person.trust + 2).min(MAX_TRUST);
         person.boundaries.confides = person.trust >= CONFIDE_TRUST;
         self.remember(clock, Event::FilledCommission { from, item });
+    }
+
+    /// A sale is neither a gift nor a commission. The raw payment
+    /// replenishes the workshop and the seller remembers the buyer.
+    pub(crate) fn sell(&mut self, buyer: usize, item: Item, payment: ItemKind, clock: &WorldClock) {
+        self.establish_standing(buyer);
+        self.supplies = self.supplies.saturating_add(1);
+        self.remember(
+            clock,
+            Event::SoldAtMarket {
+                buyer,
+                item,
+                payment,
+            },
+        );
     }
 
     /// Accept a gift. The episode keeps the item and its maker history. A gift
@@ -712,6 +759,19 @@ mod tests {
     }
 
     #[test]
+    fn first_contact_requires_a_greeting_favour_or_gift() {
+        let mut person = Relationship {
+            reputation: 1,
+            ..Relationship::default()
+        };
+        assert!(!person.met());
+        for (greetings, favours, gifts) in [(1, 0, 0), (0, 1, 0), (0, 0, 1), (u32::MAX, 1, 0)] {
+            (person.greetings, person.favours, person.gifts) = (greetings, favours, gifts);
+            assert!(person.met());
+        }
+    }
+
+    #[test]
     fn commission_receipts_cannot_reopen_or_duplicate_a_daily_order() {
         let mut routine = Routine::default();
         let day = clock(TimeOfDay::Dusk, Weather::Clear);
@@ -719,7 +779,7 @@ mod tests {
             kind: ItemKind::Pot,
             provenance: Some(CraftedProvenance {
                 streak: 5,
-                maker_id: 0,
+                maker_id: elnath_core::Maker::Actor(0),
                 tick_crafted: 30,
                 quality: quality(2),
                 skill_level: 2,
@@ -748,7 +808,7 @@ mod tests {
             kind: ItemKind::Blade,
             provenance: Some(CraftedProvenance {
                 streak: 0,
-                maker_id: 1,
+                maker_id: elnath_core::Maker::Actor(1),
                 tick_crafted: 30,
                 quality: quality(2),
                 skill_level: 2,
@@ -911,7 +971,7 @@ mod tests {
             kind: ItemKind::Pot,
             provenance: Some(CraftedProvenance {
                 streak: 0,
-                maker_id: 0,
+                maker_id: elnath_core::Maker::Actor(0),
                 tick_crafted: 30,
                 quality: quality(0),
                 skill_level: 0,

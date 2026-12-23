@@ -11,7 +11,7 @@ impl Simulation {
         let slot = self.slot(id)?;
         let resident = &self.residents()[slot];
         let routine = &resident.routine;
-        let person = routine.people.get(&actor)?;
+        let person = routine.people.get(&actor).filter(|person| person.met())?;
         if person.boundaries.space_until > self.clock().day {
             return None;
         }
@@ -28,10 +28,12 @@ impl Simulation {
             let witness = self.residents().get(news.witness)?.profile.name.as_str();
             match news.episode.event {
                 Event::ReceivedGift { item, .. } | Event::FilledCommission { item, .. } => {
-                    if let Some(stamp) = item.provenance {
+                    if let Some(stamp) = item.provenance
+                        && let crate::Maker::Actor(maker) = stamp.maker_id
+                    {
                         return Some(NewsCraft {
                             witness,
-                            maker: stamp.maker_id,
+                            maker,
                             quality: stamp.quality,
                         });
                     }

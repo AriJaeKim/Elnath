@@ -6,9 +6,16 @@ use super::{
 use crate::REGION;
 use bevy::prelude::*;
 use elnath_core::{
-    Background, INVENTORY_SLOTS, Item, ItemKind, Memory, Motivation, Skill, TICKS_PER_SECOND,
+    Background, INVENTORY_SLOTS, Item, ItemKind, Maker, Memory, Motivation, Skill, TICKS_PER_SECOND,
 };
 use elnath_sim::{DAY_SECONDS, Event, LocalEvent, RegionIntent, Routine, Task, WorldClock};
+
+fn maker_label(maker: Maker) -> String {
+    match maker {
+        Maker::Actor(slot) => format!("#{slot}"),
+        Maker::Resident(_) => maker.to_string(),
+    }
+}
 
 #[derive(Resource, Default)]
 pub struct Feedback {
@@ -32,10 +39,10 @@ impl Feedback {
         let message = match item.provenance {
             None => format!("Gathered   +1 {:?}", item.kind),
             Some(stamp) => format!(
-                "Crafted {:?} Q{} / Maker #{} Lv{} / Tick {} / {:?} x{}",
+                "Crafted {:?} Q{} / Maker {} Lv{} / Tick {} / {:?} x{}",
                 item.kind,
                 stamp.quality,
-                stamp.maker_id,
+                maker_label(stamp.maker_id),
                 stamp.skill_level,
                 stamp.tick_crafted,
                 stamp.tier(),
@@ -338,7 +345,9 @@ fn standing(routine: &Routine, day: u64) -> String {
     let Some(person) = routine.people.get(&0) else {
         return "Trust -- / Reputation -- / Unmet".into();
     };
-    let status = if day < person.boundaries.space_until {
+    let status = if !person.met() {
+        "Unmet"
+    } else if day < person.boundaries.space_until {
         "Needs space"
     } else {
         "Open to talk"
@@ -367,12 +376,15 @@ fn memories(routine: &Routine, residents: &[elnath_sim::Resident]) -> String {
         Event::FilledCommission { from, item } => {
             let stamp = item.provenance.expect("validated commission");
             format!(
-                "{} delivered {:?} Q{} by #{}",
+                "{} delivered {:?} Q{} by {}",
                 player(from),
                 item.kind,
                 stamp.quality,
-                stamp.maker_id
+                maker_label(stamp.maker_id)
             )
+        }
+        Event::SoldAtMarket { buyer, item, .. } => {
+            format!("Sold a {:?} to {}", item.kind, player(buyer))
         }
         Event::ReceivedGift { from, item } => {
             format!("Got a {:?} from {}", item.kind, player(from))
@@ -435,9 +447,14 @@ pub fn refresh(
 ) {
     let (player, pack, skills, material, task, tick, clock, event) = if let Some(s) = &snapshot {
         let owner = &s.owner;
-        let task = owner
-            .task
-            .map(|(t, elapsed)| (t, elapsed, owner.work_ticks[usize::from(t != Task::Gather)]));
+        let task = owner.task.map(|(t, elapsed)| {
+            let total = match t {
+                Task::Gather => owner.work_ticks[0],
+                Task::Craft(_) => owner.work_ticks[1],
+                Task::Barter { .. } => elnath_sim::BARTER_TICKS,
+            };
+            (t, elapsed, total)
+        });
         let others = s
             .poses
             .keys()
@@ -572,6 +589,7 @@ pub fn refresh(
                     let action = match task {
                         Task::Gather => format!("Gathering {:?}", material),
                         Task::Craft(kind) => format!("Crafting {kind:?}"),
+                        Task::Barter { wanted, .. } => format!("Bartering for {wanted:?}"),
                     };
                     format!("{action}   {}%", 100 * ticks / total)
                 } else if tick < feedback.until_tick {
@@ -655,6 +673,32 @@ mod tests {
     use elnath_sim::{Episode, HeardFrom, Simulation};
 
     #[test]
+    fn market_labels_keep_one_slot_marker_and_name_the_buyer() {
+        let maker = Maker::Resident(elnath_core::LotId {
+            region: REGION,
+            slot: 2,
+        });
+        assert_eq!(maker_label(Maker::Actor(0)), "#0");
+        assert_eq!(
+            maker_label(maker),
+            format!("resident ({}, {}) #2", REGION.x, REGION.z)
+        );
+        let mut routine = Routine::default();
+        let clock = WorldClock::at_second(REGION.seed, 0);
+        routine.episodes.push(Episode {
+            day: clock.day,
+            time: clock.time,
+            weather: clock.weather,
+            event: Event::SoldAtMarket {
+                buyer: 0,
+                item: Item::crafted(ItemKind::Pot, maker, 60, 0, 1),
+                payment: ItemKind::Reed,
+            },
+        });
+        assert!(memories(&routine, &[]).contains("Sold a Pot to you"));
+    }
+
+    #[test]
     fn badge_tracks_shortage_gathering_and_quiet() {
         assert_eq!(
             event_label(Some(LocalEvent::SupplyShortage), 17),
@@ -718,7 +762,12 @@ mod tests {
     #[test]
     fn space_ends_on_the_first_allowed_day() {
         let mut routine = Routine::default();
-        routine.people.entry(0).or_default().boundaries.space_until = 4;
+        let person = routine.people.entry(0).or_default();
+        person.reputation = 1;
+        assert_eq!(standing(&routine, 3), "Trust 0 / Reputation +1 / Unmet");
+        let person = routine.people.get_mut(&0).unwrap();
+        person.greetings = 1;
+        person.boundaries.space_until = 4;
         assert!(standing(&routine, 3).contains("Needs space"));
         assert!(standing(&routine, 4).contains("Open to talk"));
     }
