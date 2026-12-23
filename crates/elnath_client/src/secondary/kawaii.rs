@@ -191,7 +191,7 @@ mod tests {
                 // The authored spring pull, as a stiffness of 60 s^-2.
                 let pull = (head + rest - tail) * (60. * DT * DT);
                 let mut next = tail + limits.drift(tail - prev, 0.4, 0.2, DT) + pull;
-                limits.project(head, rest, 0.01, None, &mut next);
+                limits.project(head, rest, 0.01, None, None, &mut next);
                 assert!(next.is_finite());
                 assert!((next.distance(head) - 0.2).abs() < 1e-5);
                 assert!((next - head).angle_between(rest) <= CONE_RAD + 1e-3);
