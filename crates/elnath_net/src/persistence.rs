@@ -115,6 +115,20 @@ fn replace_with(
     sync_directory().map_err(ReplaceError::CommittedButNotSynced)
 }
 
+/// The atlas save's atomic replacement for other small operator files.
+pub(crate) fn replace_file(
+    path: &Path,
+    write_bytes: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    replace(path, save_temp_name, write_bytes).map_err(|error| match error {
+        ReplaceError::BeforeCommit(e) => e,
+        ReplaceError::CommittedButNotSynced(e) => io::Error::new(
+            e.kind(),
+            format!("replaced, but directory sync failed: {e}"),
+        ),
+    })
+}
+
 fn write(path: &Path, atlas: &Atlas) -> Result<(), ReplaceError> {
     let bytes = atlas.save().map_err(io::Error::from)?;
     replace(path, save_temp_name, |file| file.write_all(&bytes))

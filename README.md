@@ -176,7 +176,7 @@ cargo run --locked -p elnath_net --bin elnath_server -- --seat-key-file ../seat.
 cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000 --token <hex>
 ```
 
-During rotation, serve with `--seat-key-file ../new.key --previous-seat-key-file ../seat.key` to accept tokens from both keys. Issue replacements with the new key. Omit the previous file on the next start to retire it. To reject tokens for one client issued before a cutoff, add `--revoke-client 1001:<unix-seconds>`. This cutoff rejects tokens with `issued_at < cutoff`.
+During rotation, serve with `--seat-key-file ../new.key --previous-seat-key-file ../seat.key` to accept tokens from both keys. Issue replacements with the new key. Omit the previous file on the next start to retire it. To reject tokens for one client issued before a cutoff, add `--revoke-client 1001:<unix-seconds>`. This cutoff rejects tokens with `issued_at < cutoff`. To reject one exact token, add `--revoke-token <hex>`.
 
 `--issue` writes only the hex token to stdout. It prints `issued_at=<seconds> expires_at=<seconds>` to stderr in Unix seconds. Issue the replacement first and use its `issued_at` as the client cutoff. A token issued in the same second remains eligible.
 
@@ -184,7 +184,21 @@ The server accepts an issuer clock up to 60 seconds ahead (`ISSUE_SKEW_SECS`). T
 
 On reconnect, an open token requests the seat the client held in this server process. If the server API has set a cutoff for that seat and the token predates it, the server refuses the token even when another seat is free.
 
-These settings apply to new connections and must be supplied again after restart. Tokens are bearer credentials. Keep the server on loopback.
+These settings apply to new connections. Key files must be supplied again after a restart, and so must revocations unless they are in a file. To keep them, serve with `--revocations <path>`. Any `--revoke-*` flag alongside it is written to that file before the server accepts a connection. To revoke while the server runs, use a second shell:
+
+```sh
+elnath_server --revoke-only --revocations ../revoked.txt --seat-key-file ../seat.key --revoke-token <hex>
+elnath_server --revoke-only --revocations ../revoked.txt --revoke-client 1001:<unix-seconds>
+elnath_server --seat-key-file ../seat.key --save ../zone.save --revocations ../revoked.txt
+```
+
+The first `--revoke-*` flag creates the file. Without one, a missing file stops startup, so a mistyped path cannot admit revoked tokens. A running server checks the file about once a second and adds new entries. A player who is already connected keeps playing until they disconnect. Deleting a line takes effect at the next start. If the file becomes unreadable, the server logs that and keeps its current policy.
+
+`--revoke-token` checks the token against `--seat-key-file` (and `--previous-seat-key-file` if given) and refuses one that neither key signed. The command line, with the token in it, may be visible to other local users and kept in shell history.
+
+The file is UTF-8 text, at most 4,096 entries, starting with the line `elnath-revocations v1`. Each further line is `token <digest> <expiry>`, `client <id> <cutoff>` or `seat <index> <cutoff>`, with no comments or blank lines. Tokens are stored as BLAKE3 digests that cannot be used to connect. A sibling `.lock` file serializes writers and can stay in place.
+
+Tokens are bearer credentials. Keep the server on loopback.
 
 The seat-only commands above use the public development netcode key. To require a private handshake, prepare two independent random keys (64 hex digits each) outside the checkout. Keep both files with the server and issuer. Omitted key flags select public fixtures. The netcode file rejects the all-zero key.
 
@@ -196,7 +210,7 @@ elnath_server --issue-connect --addr 127.0.0.1:5000 --client-id 1001 --seat 0 --
 elnath_client --connect-token-file ../join.hex
 ```
 
-Give the client only the resulting bearer token. Keep it private. Omit `--seat` for an open seat. Standard error reports the seat's Unix issue and expiry times (`--ttl` defaults to 86400 seconds) and whether each key is `private` or `public-loopback`. Join before both the seat and the handshake token expire (`--connect-ttl` accepts 1 to 300 seconds, default 30). Reissue for a later join. Revocation is limited to the startup cutoff above. There is no network login service.
+Give the client only the resulting bearer token. Keep it private. Omit `--seat` for an open seat. Standard error reports the seat's Unix issue and expiry times (`--ttl` defaults to 86400 seconds) and whether each key is `private` or `public-loopback`. Join before both the seat and the handshake token expire (`--connect-ttl` accepts 1 to 300 seconds, default 30). Reissue for a later join. The same `--revocations` file applies to these tokens. Use a `--revoke-client` cutoff for them, because `--revoke-token` takes the hex printed by `--issue`. There is no network login service.
 
 To record the bridge repair in a local PostgreSQL world, set `ELNATH_DATABASE_URL` in the environment and add `--pg-schema <name>`. The server applies outstanding migrations, or exits if it cannot. It holds the repair only, so keep using `--save` for the zone. Clients can see a repair shortly before it is recorded. The server submits it again after a connection failure or restart. The flag has not been tried against a real PostgreSQL server.
 

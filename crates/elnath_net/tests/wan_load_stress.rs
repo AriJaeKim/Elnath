@@ -1,7 +1,8 @@
 //! Four real Lightyear clients on in-process links. One scenario per binary,
 //! as in convergence.rs. Only the packet schedule and app clocks are simulated.
-//! Loss is periodic (one packet in eight). Jitter is seeded independently
-//! per seat and direction and delays surviving packets by 0 to 4 ticks.
+//! The first scenario drops one packet in eight and delays the rest by 0 to 4
+//! ticks. The sustained profiles drop packets at random. Every stream is seeded
+//! independently per seat and direction.
 mod common;
 
 use bevy_app::{App, PostUpdate, PreUpdate};
@@ -11,6 +12,7 @@ use elnath_net::*;
 use elnath_sim::{ItemKind, RegionIntent::*, TICKS_PER_SECOND, Task};
 use lightyear::prelude::{ConnectionSystems, Link, LinkSystems, client::Remote};
 use lightyear_link::{RecvPayload, SendPayload};
+use std::collections::BTreeMap;
 
 const PLAYERS: usize = 4;
 const SECOND: usize = TICKS_PER_SECOND as usize;
@@ -19,13 +21,26 @@ const RECOVERY_TICKS: usize = 5 * SECOND;
 const BLACKOUT_TICKS: usize = 24;
 // Regression ceiling per seat, per direction, including retransmissions.
 const BUDGET_BYTES_PER_SECOND: u64 = 128 * 1024;
+const SUSTAINED_TICKS: usize = 3 * SECOND;
+const SOAK_TICKS: usize = 60 * SECOND;
+// Caps in ticks, not wall time.
+const ACK_CAP: usize = SECOND;
+const REJOIN_CAP: usize = 3 * SECOND / 2;
 
 #[derive(Clone, Copy, Default)]
 enum Mode {
     #[default]
     Clean,
     Impaired,
+    Sustained(Profile),
     Blackout,
+}
+
+/// Random loss, and a uniform delay of 0 to `jitter` ticks.
+#[derive(Clone, Copy)]
+struct Profile {
+    loss_percent: usize,
+    jitter: usize,
 }
 
 #[derive(Default)]
@@ -44,6 +59,14 @@ struct Pipe<P> {
 }
 
 impl<P: AsRef<[u8]> + Default> Pipe<P> {
+    /// xorshift32, an independent stream per seat and direction.
+    fn random(&mut self) -> usize {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed as usize
+    }
+
     fn advance(&mut self, mode: Mode, packets: impl Iterator<Item = P>) -> Vec<P> {
         self.tick += 1;
         let mut ready = Vec::new();
@@ -51,18 +74,18 @@ impl<P: AsRef<[u8]> + Default> Pipe<P> {
             match mode {
                 Mode::Clean => ready.push(packet),
                 Mode::Blackout => self.blocked += 1,
-                Mode::Impaired => {
+                Mode::Impaired | Mode::Sustained(_) => {
                     self.bytes += packet.as_ref().len() as u64;
                     self.seen += 1;
-                    if self.seen.is_multiple_of(8) {
+                    let (lost, jitter) = match mode {
+                        Mode::Sustained(p) => (self.random() % 100 < p.loss_percent, p.jitter),
+                        _ => (self.seen.is_multiple_of(8), 4),
+                    };
+                    if lost {
                         self.dropped += 1;
                         continue;
                     }
-                    // xorshift32, independent stream per seat and direction.
-                    self.seed ^= self.seed << 13;
-                    self.seed ^= self.seed >> 17;
-                    self.seed ^= self.seed << 5;
-                    let delay = self.seed as usize % 5;
+                    let delay = self.random() % (jitter + 1);
                     self.pending.push((self.tick + delay, self.seen, packet));
                 }
             }
@@ -104,6 +127,15 @@ struct Wan {
     up: Pipe<SendPayload>,
 }
 
+impl Wan {
+    fn new(slot: usize) -> Self {
+        let mut wan = Self::default();
+        wan.down.seed = 0x51ab_3000 + slot as u32;
+        wan.up.seed = 0xaced_4000 + slot as u32;
+        wan
+    }
+}
+
 fn receive(mut links: Query<&mut Link>, mut wan: ResMut<Wan>) {
     let mode = wan.mode;
     for mut link in &mut links {
@@ -127,7 +159,240 @@ struct Load {
     clients: [App; PLAYERS],
 }
 
+/// One seat's place in the sustained scenario.
+#[derive(Clone, Copy)]
+enum Phase {
+    Playing,
+    Leaving(usize),
+    Joining(usize),
+}
+
 impl Load {
+    fn new() -> Self {
+        Self {
+            server: manual(server(hamlet(PLAYERS), KEY, SEATS, None)),
+            clients: std::array::from_fn(|slot| {
+                let mut app = manual(client());
+                app.insert_resource(Wan::new(slot))
+                    .add_systems(
+                        PreUpdate,
+                        receive
+                            .after(LinkSystems::Receive)
+                            .before(ConnectionSystems::Receive),
+                    )
+                    .add_systems(
+                        PostUpdate,
+                        send.after(ConnectionSystems::Send)
+                            .before(LinkSystems::Send),
+                    );
+                app
+            }),
+        }
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        for client in &mut self.clients {
+            client.world_mut().resource_mut::<Wan>().mode = mode;
+        }
+    }
+
+    /// Hold random loss and jitter for the whole run while every seat walks
+    /// back and forth and two seats leave and rejoin through the bad link.
+    fn sustained(&mut self, profile: Profile, total: usize, history: &mut BTreeMap<u64, String>) {
+        for (slot, client) in self.clients.iter_mut().enumerate() {
+            client.insert_resource(Wan::new(slot));
+        }
+        self.set_mode(Mode::Sustained(profile));
+        let mut windows: Vec<ServerMetrics> = Vec::new();
+        let mut phase = [Phase::Playing; PLAYERS];
+        let mut newest = [0; PLAYERS];
+        let mut checked = [0; PLAYERS];
+        // The submission each seat waits on, and the frame it was sent.
+        let mut sent: [Option<(u32, usize)>; PLAYERS] = [None; PLAYERS];
+        let mut holds = [0; PLAYERS];
+        let (mut acks, mut rejoins) = (Vec::new(), Vec::new());
+        for frame in 0..total {
+            if let Some(slot) = [(total / 5, 1), (total / 2, 2)]
+                .iter()
+                .find_map(|&(at, slot)| (at == frame).then_some(slot))
+            {
+                leave(&mut self.clients[slot]);
+                (phase[slot], sent[slot]) = (Phase::Leaving(frame), None);
+            }
+            for slot in 0..PLAYERS {
+                match phase[slot] {
+                    Phase::Leaving(at) if !self.zone().connected(slot) => {
+                        // Packets of the closed link must not reach the new one.
+                        let mut wan = self.clients[slot].world_mut().resource_mut::<Wan>();
+                        wan.down.pending.clear();
+                        wan.up.pending.clear();
+                        let auth = token(slot as u64 + 1, 4000);
+                        join_local(&mut self.clients[slot], &mut self.server, auth).unwrap();
+                        phase[slot] = Phase::Joining(at);
+                    }
+                    Phase::Joining(at) => {
+                        let owner = self.clients[slot].world().resource::<Owner>();
+                        if let Some(state) = &owner.state {
+                            assert_eq!((state.slot, state.seq), (slot as u16, 0));
+                            rejoins.push(frame - at);
+                            (phase[slot], newest[slot]) = (Phase::Playing, 0);
+                        } else {
+                            assert!(frame - at <= REJOIN_CAP, "seat {slot} could not rejoin");
+                        }
+                    }
+                    Phase::Playing => {
+                        let owner = self.owner(slot);
+                        assert_eq!(owner.rejected, None);
+                        let (seq, idle) = (owner.seq, owner.remaining == 0);
+                        if let Some((expected, at)) = sent[slot] {
+                            if seq != expected {
+                                assert!(frame - at <= ACK_CAP, "seat {slot} lost a submission");
+                                continue;
+                            }
+                            if holds[slot] % 2 == 1 {
+                                acks.push(frame - at);
+                                holds[slot] += 1;
+                            }
+                        }
+                        if idle {
+                            let dz = if holds[slot] % 4 == 0 { 75 } else { -75 };
+                            let seq = submit(&mut self.clients[slot], Move([0, 0, dz]), 20);
+                            sent[slot] = Some((seq.unwrap(), frame));
+                            holds[slot] += 1;
+                        }
+                    }
+                    Phase::Leaving(at) => {
+                        assert!(frame - at <= REJOIN_CAP, "seat {slot} never left");
+                    }
+                }
+            }
+            self.pump(1);
+            let atlas = self.zone().atlas();
+            history.insert(atlas.tick(), atlas.digest().unwrap());
+            for slot in 0..PLAYERS {
+                if !matches!(phase[slot], Phase::Playing) {
+                    continue;
+                }
+                // Loss may delay a client, but every state it shows is one the
+                // server really had, in order.
+                let Some(stamp) = ZoneView::read(&mut self.clients[slot]).stamp else {
+                    // Owner state can arrive before the first stamp of a new link.
+                    assert_eq!(newest[slot], 0, "seat {slot} lost its stamp");
+                    continue;
+                };
+                assert!(stamp.tick >= newest[slot], "seat {slot} went back in time");
+                if let Some(digest) = history.get(&stamp.tick) {
+                    assert_eq!(digest, &stamp.digest, "seat {slot} at tick {}", stamp.tick);
+                    checked[slot] += usize::from(stamp.tick > newest[slot]);
+                }
+                newest[slot] = stamp.tick;
+            }
+            if (frame + 1).is_multiple_of(SECOND) {
+                let m = self.zone().metrics();
+                assert_eq!(m.samples, SECOND);
+                assert!(m.p50_us <= m.p95_us && m.p95_us <= m.max_us);
+                for rate in [m.sent_bytes_per_second, m.received_bytes_per_second] {
+                    assert!((1..=BUDGET_BYTES_PER_SECOND * PLAYERS as u64).contains(&rate));
+                }
+                windows.push(m);
+                for client in &mut self.clients {
+                    let mut wan = client.world_mut().resource_mut::<Wan>();
+                    wan.down.finish_second();
+                    wan.up.finish_second();
+                }
+            }
+        }
+        self.set_mode(Mode::Clean);
+        for _ in 0..ACK_CAP {
+            let settled = |slot: usize| {
+                let owner = self.owner(slot);
+                owner.seq == sent[slot].unwrap().0 && owner.remaining == 0
+            };
+            if (0..PLAYERS).all(settled) {
+                break;
+            }
+            self.pump(1);
+        }
+        self.pump(profile.jitter);
+        self.check_seats(&[]);
+
+        // Jitter lets newer stamps overtake older ones, which are then skipped.
+        assert!(checked.iter().all(|&n| n >= total / 4), "{checked:?}");
+        assert_eq!(rejoins.len(), 2);
+        acks.sort_unstable();
+        assert!(
+            acks.len() >= total / SECOND * PLAYERS,
+            "{} acks",
+            acks.len()
+        );
+        let (mut seen, mut dropped, mut reordered, mut peak) = (0, 0, 0, 0);
+        for client in &self.clients {
+            let wan = client.world().resource::<Wan>();
+            assert!(wan.down.pending.is_empty() && wan.up.pending.is_empty());
+            seen += wan.down.seen + wan.up.seen;
+            dropped += wan.down.dropped + wan.up.dropped;
+            reordered += wan.down.reordered + wan.up.reordered;
+            peak = peak
+                .max(wan.down.peak_bytes_per_second)
+                .max(wan.up.peak_bytes_per_second);
+        }
+        assert!(
+            seen >= 4 * total && reordered > 0,
+            "{seen} seen, {reordered} reordered"
+        );
+        let nominal = profile.loss_percent * seen;
+        assert!((nominal / 2..=nominal * 3 / 2).contains(&(100 * dropped)));
+        // These are host times, so a busy host can stall any one window. Judge
+        // the best one: half its ticks must meet the 60 Hz deadline and p95 may
+        // take four. A server that is always late still fails.
+        let best = |f: fn(&ServerMetrics) -> u64| windows.iter().map(f).min().unwrap();
+        let (p50, p95, max) = (best(|m| m.p50_us), best(|m| m.p95_us), best(|m| m.max_us));
+        let tick_us = TICK.as_micros() as u64;
+        assert!(
+            p50 <= tick_us && p95 <= 4 * tick_us,
+            "p50 {p50} p95 {p95} us, tick {tick_us} us"
+        );
+        eprintln!(
+            "{}% loss, 0-{} tick jitter, {total} ticks: {seen} packets, {dropped} \
+             dropped, {reordered} reordered, peak {peak} B/s per seat direction; ack ticks p50 {} \
+             p95 {} max {}; rejoin ticks {rejoins:?}; best window us p50 {p50} p95 {p95} max \
+             {max}, worst p95 {} max {}; server B/s tx {} rx {}; stamps {checked:?}",
+            profile.loss_percent,
+            profile.jitter,
+            acks[acks.len() / 2],
+            acks[acks.len() * 95 / 100],
+            acks[acks.len() - 1],
+            windows.iter().map(|m| m.p95_us).max().unwrap(),
+            windows.iter().map(|m| m.max_us).max().unwrap(),
+            windows
+                .iter()
+                .map(|m| m.sent_bytes_per_second)
+                .max()
+                .unwrap(),
+            windows
+                .iter()
+                .map(|m| m.received_bytes_per_second)
+                .max()
+                .unwrap(),
+        );
+    }
+
+    /// Step the journal again and compare every tick, not only the last one.
+    fn replay_matches(&self, history: &BTreeMap<u64, String>) {
+        let mut atlas = hamlet(PLAYERS);
+        let mut matched = 0;
+        for (ticks, inputs) in self.zone().frames() {
+            for _ in 0..*ticks {
+                atlas.step(inputs).unwrap();
+                if let Some(digest) = history.get(&atlas.tick()) {
+                    assert_eq!(&atlas.digest().unwrap(), digest, "tick {}", atlas.tick());
+                    matched += 1;
+                }
+            }
+        }
+        assert_eq!(matched, history.len());
+    }
+
     fn zone(&self) -> &ZoneServer {
         self.server.world().resource()
     }
@@ -201,9 +466,7 @@ impl Load {
     }
 
     fn impaired(&mut self) {
-        for client in &mut self.clients {
-            client.world_mut().resource_mut::<Wan>().mode = Mode::Impaired;
-        }
+        self.set_mode(Mode::Impaired);
         let start = self.zone().atlas().tick();
         // Two travelers head across opposite borders. A third stops two
         // cells south of the potter, still in the home region.
@@ -227,9 +490,7 @@ impl Load {
             if frame == LOAD_TICKS {
                 assert_eq!(self.zone().atlas().tick() - start, LOAD_TICKS as u64);
                 eprintln!("{LOAD_TICKS} impaired ticks: {:?}", self.zone().metrics());
-                for client in &mut self.clients {
-                    client.world_mut().resource_mut::<Wan>().mode = Mode::Clean;
-                }
+                self.set_mode(Mode::Clean);
             }
             let owner = self.owner(0);
             if owner.seq == seq && owner.remaining == 0 {
@@ -368,30 +629,37 @@ impl Load {
     }
 }
 
+// One default test: Lightyear apps do not share a process across test threads.
 #[test]
 fn sustained_loss_jitter_blackouts_and_seat_churn() {
-    let mut load = Load {
-        server: manual(server(hamlet(PLAYERS), KEY, SEATS, None)),
-        clients: std::array::from_fn(|slot| {
-            let mut app = manual(client());
-            let mut wan = Wan::default();
-            wan.down.seed = 0x51ab_3000 + slot as u32;
-            wan.up.seed = 0xaced_4000 + slot as u32;
-            app.insert_resource(wan)
-                .add_systems(
-                    PreUpdate,
-                    receive
-                        .after(LinkSystems::Receive)
-                        .before(ConnectionSystems::Receive),
-                )
-                .add_systems(
-                    PostUpdate,
-                    send.after(ConnectionSystems::Send)
-                        .before(LinkSystems::Send),
-                );
-            app
-        }),
-    };
+    periodic_loss_blackouts_and_churn();
+    profiles(SUSTAINED_TICKS);
+}
+
+/// Run alone: `cargo test -p elnath_net --test wan_load_stress -- --ignored`.
+#[test]
+#[ignore = "two simulated minutes of sustained loss"]
+fn one_minute_soak_at_each_loss_rate() {
+    profiles(SOAK_TICKS);
+}
+
+fn profiles(ticks: usize) {
+    let (mut load, mut history) = (Load::new(), BTreeMap::new());
+    load.join(&[0, 1, 2, 3]);
+    for (loss_percent, jitter) in [(5, 3), (10, 6)] {
+        let profile = Profile {
+            loss_percent,
+            jitter,
+        };
+        load.sustained(profile, ticks, &mut history);
+    }
+    load.verify();
+    load.replay_matches(&history);
+    assert_eq!(history.len(), 2 * ticks);
+}
+
+fn periodic_loss_blackouts_and_churn() {
+    let mut load = Load::new();
     load.join(&[0, 1, 2, 3]);
     load.impaired();
     load.blackout(&[0, 1]);

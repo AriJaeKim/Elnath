@@ -291,7 +291,7 @@ impl SeatKeyRing {
 /// Shared by exact tokens, client cutoffs and seat cutoffs.
 pub const MAX_REVOCATION_ENTRIES: usize = 4096;
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Target {
     Token([u8; 32]),
     Client(u64),
@@ -300,12 +300,81 @@ enum Target {
 
 /// Admission policy only. Values are expiry times for exact tokens, or
 /// inclusive minimum issue times for clients and seats, all in Unix seconds.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct RevocationList {
     entries: BTreeMap<Target, u64>,
 }
 
+const REVOCATION_HEADER: &str = "elnath-revocations v1";
+
 impl RevocationList {
+    /// The header, then the longest entry (`token`, digest, 20 digits) per line.
+    pub(crate) const MAX_FILE_BYTES: usize =
+        REVOCATION_HEADER.len() + 2 + MAX_REVOCATION_ENTRIES * (6 + 64 + 1 + 20 + 2);
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Add every entry of `other`, keeping the later time of any pair, or
+    /// change nothing if the union would not fit. Returns entries added or raised.
+    pub fn merge(&mut self, other: &Self) -> Result<usize, &'static str> {
+        let mut merged = self.clone();
+        for (target, &time) in &other.entries {
+            merged.record_revocation(target.clone(), time)?;
+        }
+        let changed = merged
+            .entries
+            .iter()
+            .filter(|(target, time)| self.entries.get(target) != Some(time))
+            .count();
+        *self = merged;
+        Ok(changed)
+    }
+
+    /// One entry per line: `token <digest> <expiry>`, `client <id> <cutoff>`
+    /// or `seat <index> <cutoff>`. Exact tokens appear only as digests.
+    pub fn encode(&self) -> String {
+        let mut text = format!("{REVOCATION_HEADER}\n");
+        for (target, time) in &self.entries {
+            text += &match target {
+                Target::Token(digest) => format!("token {} {time}\n", hex(digest)),
+                Target::Client(id) => format!("client {id} {time}\n"),
+                Target::Seat(seat) => format!("seat {seat} {time}\n"),
+            };
+        }
+        text
+    }
+
+    /// Accept only what `encode` writes, with LF or CRLF endings and entries in
+    /// any order. Errors give a line number and never quote the text.
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text")?;
+        let text = text.strip_suffix('\n').ok_or("incomplete last line")?;
+        let mut lines = text
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .zip(1..);
+        if lines.next().map(|(line, _)| line) != Some(REVOCATION_HEADER) {
+            return Err(format!("line 1: expected `{REVOCATION_HEADER}`"));
+        }
+        let mut list = Self::default();
+        for (line, number) in lines {
+            let (target, time) =
+                revocation(line).ok_or_else(|| format!("line {number}: malformed entry"))?;
+            if list.entries.contains_key(&target) {
+                return Err(format!("line {number}: repeated entry"));
+            }
+            list.record_revocation(target, time)
+                .map_err(|e| format!("line {number}: {e}"))?;
+        }
+        Ok(list)
+    }
+
     fn record_revocation(&mut self, target: Target, time: u64) -> Result<(), &'static str> {
         if let Some(current) = self.entries.get_mut(&target) {
             *current = (*current).max(time);
@@ -372,6 +441,25 @@ impl RevocationList {
         }
         Ok(())
     }
+}
+
+/// Parse one canonical entry: lowercase hex, plain decimals, single spaces.
+fn revocation(line: &str) -> Option<(Target, u64)> {
+    fn decimal<T: std::str::FromStr + ToString>(text: &str) -> Option<T> {
+        text.parse().ok().filter(|n: &T| n.to_string() == text)
+    }
+    let (kind, rest) = line.split_once(' ')?;
+    let (id, time) = rest.split_once(' ')?;
+    let target = match kind {
+        "token" => {
+            let digest: [u8; 32] = unhex(id)?.try_into().ok()?;
+            (hex(&digest) == id).then_some(Target::Token(digest))?
+        }
+        "client" => Target::Client(decimal(id)?),
+        "seat" => Target::Seat(decimal(id)?),
+        _ => return None,
+    };
+    Some((target, decimal(time)?))
 }
 
 /// Seconds since the Unix epoch, or 0 if the clock is before it.
@@ -597,6 +685,93 @@ mod tests {
         let seat = SeatToken::issue(&KEY, Some(5), u64::MAX, NOW - 1, 3600).unwrap();
         assert_eq!(list.check_token(&client), Err(Refusal::Revoked));
         assert_eq!(list.check_token(&seat), Err(Refusal::Revoked));
+    }
+
+    #[test]
+    fn revocation_text_round_trips_and_refuses_anything_not_canonical() {
+        let mut list = RevocationList::default();
+        list.revoke_exact(&token()).unwrap();
+        list.set_client_cutoff(u64::MAX, NOW).unwrap();
+        list.set_seat_cutoff(OPEN_SEAT, 0).unwrap();
+        let text = list.encode();
+        let digest = hex(&token().fingerprint());
+        assert_eq!(
+            text,
+            format!(
+                "elnath-revocations v1\ntoken {digest} {}\nclient {} {NOW}\nseat 65535 0\n",
+                NOW + 3_600,
+                u64::MAX
+            )
+        );
+        for same in [text.clone(), text.replace('\n', "\r\n")] {
+            assert!(RevocationList::decode(same.as_bytes()) == Ok(list.clone()));
+        }
+        let empty = RevocationList::decode(b"elnath-revocations v1\n").unwrap();
+        assert!(empty.is_empty());
+        for (bad, reason) in [
+            ("", "incomplete last line"),
+            ("elnath-revocations v1", "incomplete last line"),
+            ("elnath-revocations v2\n", "line 1"),
+            ("\u{feff}elnath-revocations v1\n", "line 1"),
+        ] {
+            let error = RevocationList::decode(bad.as_bytes()).err().unwrap();
+            assert!(error.contains(reason), "{bad:?}: {error}");
+        }
+        assert!(RevocationList::decode(b"elnath-revocations v1\n\xff\n").is_err());
+        for bad in [
+            "".into(),
+            "client 42".into(),
+            "client 42 1 1".into(),
+            "client  42 1".into(),
+            "client +42 1".into(),
+            "client 042 1".into(),
+            "client 42 1 ".into(),
+            "client 42 18446744073709551616".into(),
+            "client -1 1".into(),
+            "seat 65536 1".into(),
+            "Client 42 1".into(),
+            "# note".into(),
+            format!("token {} 1", digest.to_uppercase()),
+            format!("token {} 1", &digest[2..]),
+            format!("token {} 1", token().to_hex()),
+        ] {
+            let error = RevocationList::decode(format!("{text}{bad}\n").as_bytes())
+                .err()
+                .unwrap();
+            assert_eq!(error, "line 5: malformed entry", "{bad:?}");
+        }
+        let twice = format!("{text}seat 65535 9\n");
+        assert_eq!(
+            RevocationList::decode(twice.as_bytes()).err().unwrap(),
+            "line 5: repeated entry"
+        );
+        let mut long = String::from("elnath-revocations v1\n");
+        for id in 0..=MAX_REVOCATION_ENTRIES {
+            long += &format!("client {id} 1\n");
+        }
+        let error = RevocationList::decode(long.as_bytes()).err().unwrap();
+        assert!(error.contains("line 4098") && error.contains("full"));
+    }
+
+    #[test]
+    fn merging_only_raises_and_is_all_or_nothing_at_capacity() {
+        let mut list = RevocationList::default();
+        list.set_client_cutoff(1, 10).unwrap();
+        list.set_client_cutoff(2, 10).unwrap();
+        let mut other = RevocationList::default();
+        for (id, cutoff) in [(1, 9), (2, 11), (3, 1)] {
+            other.set_client_cutoff(id, cutoff).unwrap();
+        }
+        assert_eq!(list.merge(&other), Ok(2));
+        assert_eq!(list.merge(&other), Ok(0));
+        let expected = "elnath-revocations v1\nclient 1 10\nclient 2 11\nclient 3 1\n";
+        assert_eq!(list.encode(), expected);
+        let mut full = RevocationList::default();
+        for id in 0..(MAX_REVOCATION_ENTRIES - 1) as u64 {
+            full.set_client_cutoff(1000 + id, 1).unwrap();
+        }
+        assert!(list.merge(&full).is_err());
+        assert_eq!(list.encode(), expected);
     }
 
     #[test]
