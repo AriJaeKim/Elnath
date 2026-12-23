@@ -3,7 +3,7 @@
 use crate::garden::{Brush, flower_box};
 use bevy::prelude::*;
 use elnath_core::{Building, BuildingKind, LotId};
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Finish {
@@ -62,21 +62,27 @@ impl Facade {
 
 // Silhouette and large colour blocks. Everything else is under a few pixels
 // beyond the LOD switch.
-const DISTANT: [&str; 14] = [
+const DISTANT: [&str; 20] = [
     "wall",
     "plinth",
     "quoins",
     "corner posts",
+    "string course",
     "cornice",
     "eave plate",
     "roof",
     "gable",
+    "gablet",
     "ridge",
+    "finials",
     "chimney",
     "steps",
+    "door",
     "porch hood",
     "shutters",
     "window panes",
+    "oriel",
+    "balcony deck",
 ];
 
 fn batch<'a>(parts: impl Iterator<Item = &'a Part> + Clone) -> Vec<Part> {
@@ -111,18 +117,32 @@ const LEAF: u32 = 0x4d9660;
 const SHUTTER: u32 = 0x248987;
 const TILE: u32 = 0x247b93;
 const SLATE: u32 = 0x414364;
+const SLATES: [u32; 3] = [SLATE, 0x4b4c6e, 0x393c5a];
 const FASCIA: u32 = 0x784d69;
 const GABLE: u32 = 0xffdfba;
 const IRON: u32 = 0x3d3750;
 const PLASTERS: [u32; 3] = [0xffe0b5, 0xf6dcc4, 0xf3e4c0];
 const STONES: [u32; 3] = [0xd9d0cf, 0xcfc8d0, 0xded2c4];
+const ROOM: u32 = 0x8a5a4e;
+const CURTAINS: [u32; 3] = [0x8f3f55, 0x2f6f78, 0x6f5590];
 
 /// The roof reaches this far past the walls. Nothing else may project further.
 const EAVE_M: f32 = 0.625;
 const STEP_TOP_M: f32 = 0.26;
 const PLINTH_LEDGE_M: f32 = 0.14;
 const PLINTH_TOP_M: f32 = 0.26;
-const WINDOW_SILLS_M: [f32; 2] = [1.46, 3.96];
+/// Walls at least this tall get a second storey above the string course.
+const TWO_STOREY_M: f32 = 4.3;
+const STRING_M: f32 = 2.4;
+const CORNICE_DROP_M: f32 = 0.355;
+/// Depth of the wall skin, and so of the room behind each window.
+const ROOM_M: f32 = 0.35;
+const ARC_SEGMENTS: usize = 8;
+const ORIEL_M: f32 = 0.45;
+const DECK_TOP_M: f32 = 2.6;
+const BALCONY_M: f32 = 0.6;
+const RAIL_M: f32 = 0.95;
+const BALUSTER_PITCH_M: f32 = 0.11;
 
 // Stable across builds and platforms, unlike the standard hasher.
 fn variant(id: LotId) -> u64 {
@@ -137,6 +157,11 @@ fn variant(id: LotId) -> u64 {
         let mixed = (hash ^ word).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         mixed ^ (mixed >> 29)
     })
+}
+
+// Reduce before narrowing so 32-bit and 64-bit builds pick the same entry.
+fn choose<T: Copy>(options: [T; 3], seed: u64, shift: u32) -> T {
+    options[((seed >> shift) % options.len() as u64) as usize]
 }
 
 /// Extrudes a counter-clockwise XY outline from `z[0]` to `z[1]`.
@@ -177,6 +202,51 @@ fn fan(points: usize) -> Vec<[usize; 3]> {
     (1..points - 1).map(|i| [0, i, i + 1]).collect()
 }
 
+/// Closes the strip between two left-to-right polylines of equal length.
+fn strip(
+    brush: &mut Brush,
+    upper: &[Vec2],
+    lower: &[Vec2],
+    z: [f32; 2],
+    pose: Transform,
+    rgb: u32,
+) {
+    let n = upper.len();
+    let outline: Vec<Vec2> = upper.iter().rev().chain(lower).copied().collect();
+    let caps: Vec<_> = (0..n - 1)
+        .flat_map(|i| [[n + i, n + i + 1, n - 2 - i], [n + i, n - 2 - i, n - 1 - i]])
+        .collect();
+    extrude(brush, &outline, &caps, z, pose, |_| rgb);
+}
+
+/// Extrudes a plan of (x, outward) points, clockwise from above-left, between heights.
+fn prism(brush: &mut Brush, plan: &[Vec2], y: [f32; 2], pose: Transform, rgb: u32) {
+    let outline: Vec<Vec2> = plan.iter().map(|p| Vec2::new(p.x, -p.y)).collect();
+    let upright = pose * Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2));
+    extrude(brush, &outline, &fan(outline.len()), y, upright, |_| rgb);
+}
+
+/// Turns a (radius, height) profile that starts and ends on the axis.
+fn lathe(brush: &mut Brush, profile: &[(f32, f32)], at: Vec3, rgb: u32) {
+    const SIDES: usize = 6;
+    let point = |(radius, y): (f32, f32), side: usize| {
+        let (sin, cos) = (TAU * (side % SIDES) as f32 / SIDES as f32).sin_cos();
+        at + Vec3::new(radius * sin, y, radius * cos)
+    };
+    for ring in profile.windows(2) {
+        for side in 0..SIDES {
+            let [a, b] = [side, side + 1].map(|side| point(ring[0], side));
+            let [d, c] = [side, side + 1].map(|side| point(ring[1], side));
+            if ring[0].0 > 0. {
+                brush.triangle([a, b, c], rgb);
+            }
+            if ring[1].0 > 0. {
+                brush.triangle([a, c, d], rgb);
+            }
+        }
+    }
+}
+
 fn cuboid(brush: &mut Brush, pose: Transform, size: Vec3, rgb: u32) {
     let Vec3 { x, y, z } = size / 2.;
     let outline = [
@@ -207,6 +277,24 @@ impl Kit {
         });
     }
 
+    fn shape(&mut self, name: &'static str, finish: Finish, draw: impl FnOnce(&mut Brush)) {
+        let mut brush = Brush::default();
+        draw(&mut brush);
+        self.add(name, finish, brush.finish());
+    }
+
+    /// A box placed in wall-local metres.
+    fn solid(
+        &mut self,
+        (name, finish, rgb): (&'static str, Finish, u32),
+        wall: Transform,
+        at: [f32; 3],
+        size: [f32; 3],
+    ) {
+        let pose = wall * Transform::from_translation(at.into());
+        self.shape(name, finish, |brush| cuboid(brush, pose, size.into(), rgb));
+    }
+
     fn block(&mut self, name: &'static str, finish: Finish, rgb: u32, at: Vec3, size: Vec3) {
         let mut brush = Brush::default();
         cuboid(&mut brush, Transform::from_translation(at), size, rgb);
@@ -235,30 +323,151 @@ fn is_roof(layer: &str) -> bool {
     matches!(layer, "thatched_gable" | "tile_roof")
 }
 
+/// An arched opening in wall-local metres: x along the wall, y up, z outward.
+#[derive(Clone, Copy)]
+struct Opening {
+    x: f32,
+    half: f32,
+    sill: f32,
+    top: f32,
+}
+
+impl Opening {
+    fn rise(self) -> f32 {
+        self.half.min(0.45 * (self.top - self.sill))
+    }
+
+    fn spring(self) -> f32 {
+        self.top - self.rise()
+    }
+
+    /// Arch points from left to right, moved outward by `grow`.
+    fn arc(self, grow: f32) -> [Vec2; ARC_SEGMENTS + 1] {
+        std::array::from_fn(|i| {
+            let (sin, cos) = (PI * i as f32 / ARC_SEGMENTS as f32).sin_cos();
+            Vec2::new(
+                self.x - (self.half + grow) * cos,
+                self.spring() + (self.rise() + grow) * sin,
+            )
+        })
+    }
+
+    /// The arch with both jambs carried down to the sill.
+    fn outline(self, grow: f32) -> Vec<Vec2> {
+        let reach = self.half + grow;
+        let foot = |side: f32| Vec2::new(self.x + side * reach, self.sill);
+        [foot(-1.)]
+            .into_iter()
+            .chain(self.arc(grow))
+            .chain([foot(1.)])
+            .collect()
+    }
+}
+
+fn wall_height(building: &Building) -> f32 {
+    building
+        .layers
+        .iter()
+        .filter(|layer| !is_roof(&layer.mesh))
+        .map(|layer| layer.height_mm as f32 / 1000.)
+        .sum()
+}
+
+fn two_storeys(building: &Building) -> bool {
+    building.kind == BuildingKind::Forge || wall_height(building) >= TWO_STOREY_M
+}
+
 fn pieces(building: &Building) -> Vec<Part> {
     use Finish::*;
     let [w, peak, d] = building.size_mm.map(|mm| mm as f32 / 1000.);
     let walls = Vec2::new(w, d);
     let seed = variant(building.id);
-    let pick = |palette: [u32; 3], shift: u32| palette[(seed >> shift) as usize % palette.len()];
-    let stone = pick(STONES, 8);
+    let stone = choose(STONES, seed, 8);
+    let forge = building.kind == BuildingKind::Forge;
+    let two = two_storeys(building);
+    let h = wall_height(building);
+    let cornice = h - CORNICE_DROP_M;
     let mut kit = Kit::default();
 
-    let mut h = 0.;
-    for layer in building.layers.iter().filter(|layer| !is_roof(&layer.mesh)) {
-        let top = h + layer.height_mm as f32 / 1000.;
-        let (finish, rgb) = if layer.mesh == "smithy" {
-            (Stone, BRICK)
-        } else {
-            (Plaster, pick(PLASTERS, 16))
-        };
-        kit.band(("wall", finish, rgb), walls, 0., [h, top]);
-        if h > 0. {
-            kit.band(("belts", Timber, WOOD), walls, 0.04, [h - 0.075, h + 0.075]);
-        }
-        h = top;
+    // Shutters reach 0.791 m from a window's centre. Keep them off the quoins.
+    let window_x = (w * 0.31).min(w / 2. - 1.045);
+    let front = Transform::from_xyz(0., 0., d / 2.);
+    let low = |x, half| Opening {
+        x,
+        half,
+        sill: 0.96,
+        top: 2.06,
+    };
+    // Keystones end 0.03 m below the cornice. Taller walls centre the window.
+    let head_room = cornice - 0.2 - 2.9;
+    let sill = 2.9 + (head_room - 1.8).max(0.) / 2.;
+    let high = |x, half| Opening {
+        x,
+        half,
+        sill,
+        top: sill + head_room.min(1.8),
+    };
+    let oriel_side = choose([1., -1., 1.], seed, 24);
+    let french = Opening {
+        x: 0.,
+        half: 0.4,
+        sill: DECK_TOP_M,
+        top: high(0., 0.4).top.min(DECK_TOP_M + 2.1),
+    };
+
+    let plaster = (Plaster, choose(PLASTERS, seed, 16));
+    let ground = if forge { (Stone, BRICK) } else { plaster };
+    shell(
+        &mut kit,
+        walls,
+        [0., if two { STRING_M } else { h }],
+        ground,
+        &[low(-window_x, 0.43), low(window_x, 0.43)],
+        low(0., 0.62),
+    );
+    for x in [-window_x, window_x] {
+        window(&mut kit, front, low(x, 0.43), stone, seed);
+        shutters(&mut kit, front, low(x, 0.43));
+        flowers(&mut kit, front, x);
     }
-    kit.band(("belts", Timber, WOOD), walls, 0.03, [2.39, 2.55]);
+    for wall in sides(w) {
+        window(&mut kit, wall, low(0., 0.62), stone, seed >> 3);
+    }
+    if two {
+        let plain = high(-oriel_side * window_x, 0.43);
+        let mut openings = [plain, french];
+        openings.sort_by(|a, b| a.x.total_cmp(&b.x));
+        shell(
+            &mut kit,
+            walls,
+            [STRING_M, h],
+            plaster,
+            &openings,
+            high(0., 0.62),
+        );
+        window(&mut kit, front, plain, stone, seed >> 5);
+        shutters(&mut kit, front, plain);
+        for wall in sides(w) {
+            window(&mut kit, wall, high(0., 0.62), stone, seed >> 7);
+        }
+        kit.band(
+            ("string course", Stone, stone),
+            walls,
+            0.1,
+            [STRING_M - 0.06, STRING_M + 0.06],
+        );
+        let bay = front * Transform::from_xyz(oriel_side * window_x, 0., 0.);
+        oriel(&mut kit, bay, high(0., 0.28), h, stone, seed);
+        balcony(&mut kit, front, french, stone, seed);
+    } else {
+        kit.band(("belts", Timber, WOOD), walls, 0.03, [2.39, 2.55]);
+        for sign in [-1., 1.] {
+            let pose = Transform::from_xyz(sign * (w / 2. - 0.45), h - 0.54, d / 2. + 0.038)
+                .with_rotation(Quat::from_rotation_z(sign * 0.82));
+            kit.solid(("braces", Timber, WOOD), pose, [0.; 3], [0.13, 1.04, 0.083]);
+        }
+    }
+
     kit.band(
         ("plinth", Stone, stone),
         walls,
@@ -272,7 +481,6 @@ fn pieces(building: &Building) -> Vec<Part> {
         [PLINTH_LEDGE_M, PLINTH_TOP_M],
     );
     // Two stone courses step out to carry the timber eave plate.
-    let cornice = h - 0.355;
     kit.band(
         ("cornice", Stone, stone),
         walls,
@@ -300,39 +508,15 @@ fn pieces(building: &Building) -> Vec<Part> {
             Vec3::new(0.23, h, 0.21),
         );
     }
-
-    // Shutters reach 0.791 m from a window's centre. Keep them off the quoins.
-    let window_x = (w * 0.31).min(w / 2. - 1.045);
     let reach = (w / 2. - window_x - 0.8).min(0.42);
     kit.add(
         "quoins",
         Stone,
         quoins(walls, reach, [PLINTH_LEDGE_M, cornice], seed),
     );
-    roof(&mut kit, walls, [h, peak]);
-    door(&mut kit, d, building.kind == BuildingKind::Forge, stone);
-    for y in WINDOW_SILLS_M {
-        if y + 0.62 <= h {
-            windows(&mut kit, walls, window_x, y);
-        }
-    }
-    for sign in [-1., 1.] {
-        kit.add(
-            "flower box blooms",
-            Timber,
-            flower_box().translated_by(Vec3::new(sign * window_x, 0.78, d / 2. + 0.24)),
-        );
-        let mut brace = Brush::default();
-        cuboid(
-            &mut brace,
-            Transform::from_xyz(sign * (w / 2. - 0.45), h - 0.54, d / 2. + 0.038)
-                .with_rotation(Quat::from_rotation_z(sign * 0.82)),
-            Vec3::new(0.13, 1.04, 0.083),
-            WOOD,
-        );
-        kit.add("braces", Timber, brace.finish());
-    }
-    if building.kind == BuildingKind::Forge {
+    roof(&mut kit, walls, [h, peak], !two);
+    door(&mut kit, d, forge, stone);
+    if forge {
         let stack = Vec3::new(w * 0.28, h, -1.);
         for (rgb, lift, size) in [
             (BRICK, 0.74, Vec3::new(0.85, 3.3, 0.85)),
@@ -342,6 +526,364 @@ fn pieces(building: &Building) -> Vec<Part> {
         }
     }
     kit.0
+}
+
+fn sides(w: f32) -> [Transform; 2] {
+    [-1., 1.].map(|sign| {
+        Transform::from_xyz(sign * w / 2., 0., 0.)
+            .with_rotation(Quat::from_rotation_y(sign * FRAC_PI_2))
+    })
+}
+
+/// One storey: a solid core inside a skin with the openings cut through it.
+fn shell(
+    kit: &mut Kit,
+    walls: Vec2,
+    y: [f32; 2],
+    (finish, rgb): (Finish, u32),
+    front: &[Opening],
+    side: Opening,
+) {
+    let look = ("wall", finish, rgb);
+    let (half, inner) = (walls.y / 2., walls.y / 2. - ROOM_M);
+    kit.solid(
+        look,
+        Transform::IDENTITY,
+        [0., (y[0] + y[1]) / 2., -ROOM_M / 2.],
+        [walls.x - 2. * ROOM_M, y[1] - y[0], walls.y - ROOM_M],
+    );
+    // The front skin spans the corners, so the side skins stop behind it.
+    let [left, right] = sides(walls.x);
+    for (wall, run, openings) in [
+        (
+            Transform::from_xyz(0., 0., half),
+            [-walls.x / 2., walls.x / 2.],
+            front,
+        ),
+        (left, [-half, inner], &[side]),
+        (right, [-inner, half], &[side]),
+    ] {
+        let mut fill = |x: [f32; 2], y: [f32; 2]| {
+            kit.solid(
+                look,
+                wall,
+                [(x[0] + x[1]) / 2., (y[0] + y[1]) / 2., -ROOM_M / 2.],
+                [x[1] - x[0], y[1] - y[0], ROOM_M],
+            );
+        };
+        let mut from = run[0];
+        for opening in openings {
+            let jambs = [opening.x - opening.half, opening.x + opening.half];
+            fill([from, jambs[0]], y);
+            fill(jambs, [y[0], opening.sill]);
+            from = jambs[1];
+        }
+        fill([from, run[1]], y);
+        for opening in openings {
+            let arc = opening.arc(0.);
+            kit.shape("wall", finish, |brush| {
+                strip(
+                    brush,
+                    &arc.map(|p| p.with_y(y[1])),
+                    &arc,
+                    [-ROOM_M, 0.],
+                    wall,
+                    rgb,
+                );
+            });
+        }
+    }
+}
+
+/// A furnished window with its stone surround, sill and keystone.
+fn window(kit: &mut Kit, wall: Transform, opening: Opening, stone: u32, seed: u64) {
+    room(kit, wall, opening, Some(seed), seed);
+    surround(kit, wall, opening, stone);
+    kit.solid(
+        ("window sills", Finish::Stone, stone),
+        wall,
+        [opening.x, opening.sill - 0.05, 0.03],
+        [2. * opening.half + 0.3, 0.1, 0.2],
+    );
+}
+
+fn surround(kit: &mut Kit, wall: Transform, opening: Opening, stone: u32) {
+    kit.shape("surrounds", Finish::Stone, |brush| {
+        strip(
+            brush,
+            &opening.outline(0.1),
+            &opening.outline(0.),
+            [-0.02, 0.07],
+            wall,
+            stone,
+        );
+    });
+    kit.solid(
+        ("keystones", Finish::Stone, stone),
+        wall,
+        [opening.x, opening.top + 0.07, 0.03],
+        [0.13, 0.2, 0.17],
+    );
+}
+
+// The lamp paper is opaque, so it hangs at the back of the room. Curtains,
+// shelves and glazing bars stand in front of it as silhouettes.
+fn room(kit: &mut Kit, wall: Transform, opening: Opening, shelf: Option<u64>, seed: u64) {
+    use Finish::*;
+    let Opening { x, half, sill, top } = opening;
+    let spring = opening.spring();
+    let mut solid = |name, rgb, [dx, y, z]: [f32; 3], size| {
+        kit.solid((name, Timber, rgb), wall, [x + dx, y, z], size);
+    };
+    solid(
+        "room back",
+        ROOM,
+        [0., (sill + top) / 2., 0.01 - ROOM_M],
+        [2. * half, top - sill, 0.02],
+    );
+    solid(
+        "room floor",
+        WOOD,
+        [0., sill + 0.01, -ROOM_M / 2.],
+        [2. * half, 0.02, ROOM_M - 0.04],
+    );
+    solid(
+        "curtain rails",
+        WOOD,
+        [0., spring, -0.17],
+        [2. * half, 0.05, 0.05],
+    );
+    for (dx, y, size) in [
+        (0., (sill + top) / 2., [0.05, top - sill, 0.05]),
+        (0., spring, [2. * half, 0.05, 0.05]),
+    ] {
+        solid("glazing bars", WOOD, [dx, y, -0.035], size);
+    }
+    if half > 0.5 {
+        for dx in [-half / 2., half / 2.] {
+            solid(
+                "glazing bars",
+                WOOD,
+                [dx, (sill + spring) / 2., -0.035],
+                [0.04, spring - sill, 0.04],
+            );
+        }
+    }
+    if let Some(items) = shelf {
+        let board = sill + 0.4 * (spring - sill);
+        solid(
+            "shelves",
+            WOOD,
+            [0., board, -0.25],
+            [2. * half - 0.02, 0.03, 0.09],
+        );
+        for (i, rgb) in [SHUTTER, BRICK, LEAF].into_iter().enumerate() {
+            let height = choose([0.09, 0.14, 0.19], items, 8 * i as u32 + 11);
+            solid(
+                "shelves",
+                rgb,
+                [
+                    (i as f32 - 1.) * half * 0.42,
+                    board + 0.01 + height / 2.,
+                    -0.25,
+                ],
+                [0.09, height, 0.07],
+            );
+        }
+    }
+    let cloth = choose(CURTAINS, seed, 32);
+    for side in [-1., 1.] {
+        let mut drape = [(0.68, sill), (1., sill), (1., spring), (0.45, spring)]
+            .map(|(reach, y)| Vec2::new(x + side * half * reach, y));
+        if side < 0. {
+            drape.reverse();
+        }
+        kit.shape("curtains", Timber, |brush| {
+            extrude(brush, &drape, &fan(4), [-0.19, -0.15], wall, |_| cloth);
+        });
+    }
+    let inset = Opening {
+        sill: sill + 0.06,
+        ..opening
+    };
+    let mut pane = inset.outline(-0.05);
+    pane.reverse();
+    kit.shape("window panes", Glass, |brush| {
+        extrude(
+            brush,
+            &pane,
+            &fan(pane.len()),
+            [0.02 - ROOM_M, 0.04 - ROOM_M],
+            wall,
+            // The material holds the paper colour.
+            |_| 0xffffff,
+        );
+    });
+}
+
+fn shutters(kit: &mut Kit, wall: Transform, opening: Opening) {
+    for side in [-0.666, 0.666] {
+        kit.solid(
+            ("shutters", Finish::Timber, SHUTTER),
+            wall,
+            [opening.x + side, (opening.sill + opening.top) / 2., 0.06],
+            [0.25, opening.top - opening.sill, 0.08],
+        );
+    }
+}
+
+fn flowers(kit: &mut Kit, wall: Transform, x: f32) {
+    use Finish::Timber;
+    kit.solid(
+        ("flower box leaves", Timber, LEAF),
+        wall,
+        [x, 0.94, 0.18],
+        [1.11, 0.14, 0.33],
+    );
+    kit.solid(
+        ("flower box", Timber, WOOD),
+        wall,
+        [x, 0.82, 0.17],
+        [1.24, 0.16, 0.4],
+    );
+    let at = wall.transform_point(Vec3::new(x, 0.78, 0.24));
+    kit.add("flower box blooms", Timber, flower_box().translated_by(at));
+}
+
+/// A canted bay on stepped corbels that rises into the gable overhang.
+/// `bay` is centred on the wall face and `opening` is its front light.
+fn oriel(kit: &mut Kit, bay: Transform, opening: Opening, h: f32, stone: u32, seed: u64) {
+    use Finish::*;
+    const BODY_M: f32 = ORIEL_M - 0.03;
+    let plan = |back: f32, front: f32, depth: f32| {
+        [(-back, 0.), (-front, depth), (front, depth), (back, 0.)].map(Vec2::from)
+    };
+    let slab = plan(0.62, 0.38, ORIEL_M);
+    let body = plan(0.59, 0.36, BODY_M);
+    let head = opening.top + 0.06;
+    let mut tier = |finish, rgb, plan: &[Vec2], y| {
+        kit.shape("oriel", finish, |brush| prism(brush, plan, y, bay, rgb));
+    };
+    tier(Stone, stone, &slab.map(|p| p * 0.4), [2.46, 2.58]);
+    tier(Stone, stone, &slab.map(|p| p * 0.7), [2.58, 2.7]);
+    tier(Stone, stone, &slab, [2.7, 2.8]);
+    // The sill course doubles as the room floor.
+    if opening.sill - 0.06 > 2.8 + 0.01 {
+        tier(Timber, WOOD, &body, [2.8, opening.sill - 0.06]);
+    }
+    tier(Stone, stone, &slab, [opening.sill - 0.06, opening.sill]);
+    tier(Stone, stone, &slab, [head, head + 0.07]);
+    tier(Timber, WOOD, &body, [head + 0.07, h - 0.1]);
+
+    let light = [opening.sill, head];
+    let arc = opening.arc(0.);
+    kit.shape("oriel", Timber, |brush| {
+        strip(
+            brush,
+            &arc.map(|p| p.with_y(head)),
+            &arc,
+            [BODY_M - 0.06, BODY_M],
+            bay,
+            WOOD,
+        );
+    });
+    for side in [-1., 1.] {
+        kit.solid(
+            ("oriel", Timber, WOOD),
+            bay,
+            [
+                side * (opening.half + 0.36) / 2.,
+                (light[0] + light[1]) / 2.,
+                BODY_M - 0.03,
+            ],
+            [0.36 - opening.half, light[1] - light[0], 0.06],
+        );
+        // Canted lights run from the wall to the front post. `along` is a
+        // fraction of that run and `depth` is metres in from its face.
+        let (from, to) = (Vec2::new(-0.575, 0.02), Vec2::new(-0.345, 0.4));
+        let inward = -(to - from).normalize().perp();
+        let mut cant = |name, finish, rgb, along: [f32; 2], depth: [f32; 2], y| {
+            let corner = |t: f32, m: f32| {
+                let p = from.lerp(to, t) + inward * m;
+                Vec2::new(-side * p.x, p.y)
+            };
+            let mut plan = [
+                corner(along[0], depth[0]),
+                corner(along[1], depth[0]),
+                corner(along[1], depth[1]),
+                corner(along[0], depth[1]),
+            ];
+            if side > 0. {
+                plan.reverse();
+            }
+            kit.shape(name, finish, |brush| prism(brush, &plan, y, bay, rgb));
+        };
+        cant("oriel", Timber, WOOD, [0., 0.12], [-0.015, 0.04], light);
+        cant("oriel", Timber, WOOD, [0.88, 1.], [-0.015, 0.04], light);
+        let spring = opening.spring();
+        cant(
+            "glazing bars",
+            Timber,
+            WOOD,
+            [0.06, 0.94],
+            [-0.01, 0.03],
+            [spring - 0.025, spring + 0.025],
+        );
+        cant(
+            "window panes",
+            Glass,
+            0xffffff,
+            [0.06, 0.94],
+            [0.005, 0.02],
+            light,
+        );
+    }
+    // Oblique views pass the room's back board, so light the whole bay.
+    kit.solid(
+        ("window panes", Glass, 0xffffff),
+        bay,
+        [0., (light[0] + light[1]) / 2., 0.02],
+        [1.1, light[1] - light[0], 0.02],
+    );
+    let glazed = bay * Transform::from_xyz(0., 0., BODY_M);
+    room(kit, glazed, opening, Some(seed >> 2), seed >> 9);
+}
+
+fn balcony(kit: &mut Kit, wall: Transform, door: Opening, stone: u32, seed: u64) {
+    const HALF_M: f32 = 0.64;
+    const POST_M: f32 = 0.03;
+    room(kit, wall, door, None, seed);
+    surround(kit, wall, door, stone);
+    kit.solid(
+        ("balcony deck", Finish::Stone, stone),
+        wall,
+        [0., DECK_TOP_M - 0.05, BALCONY_M / 2. - 0.01],
+        [2. * HALF_M + 0.02, 0.1, BALCONY_M + 0.02],
+    );
+    let mut iron = |at: [f32; 3], size| {
+        let at = [at[0], DECK_TOP_M + at[1], at[2]];
+        kit.solid(("balcony rail", Finish::Iron, IRON), wall, at, size);
+    };
+    let outer = BALCONY_M - POST_M / 2.;
+    let flank = HALF_M - POST_M / 2.;
+    for y in [0.07, RAIL_M - 0.15, RAIL_M - 0.02] {
+        iron([0., y, outer], [2. * HALF_M, 0.04, POST_M]);
+        for side in [-flank, flank] {
+            iron([side, y, BALCONY_M / 2.], [POST_M, 0.04, BALCONY_M]);
+        }
+    }
+    let mut upright = |x, z, width| {
+        iron([x, RAIL_M / 2., z], [width, RAIL_M, width]);
+    };
+    for side in [-flank, flank] {
+        upright(side, outer, POST_M);
+        for i in 1..=4 {
+            upright(side, outer - i as f32 * BALUSTER_PITCH_M, 0.016);
+        }
+    }
+    for i in -5..=5 {
+        upright(i as f32 * BALUSTER_PITCH_M, outer, 0.016);
+    }
 }
 
 fn corners() -> [(f32, f32); 4] {
@@ -366,7 +908,7 @@ fn quoins(walls: Vec2, reach: f32, [lo, hi]: [f32; 2], seed: u64) -> Mesh {
             };
             let size = inset + Vec2::splat(PROUD_M);
             let centre = walls / 2. + Vec2::splat(PROUD_M) - size / 2.;
-            let tone = (seed >> ((corner * 11 + course * 5) % 61)) as usize % STONES.len();
+            let tone = choose(STONES, seed, ((corner * 11 + course * 5) % 61) as u32);
             cuboid(
                 &mut brush,
                 Transform::from_xyz(
@@ -375,7 +917,7 @@ fn quoins(walls: Vec2, reach: f32, [lo, hi]: [f32; 2], seed: u64) -> Mesh {
                     z * centre.y,
                 ),
                 Vec3::new(size.x, pitch - JOINT_M, size.y),
-                STONES[tone],
+                tone,
             );
         }
     }
@@ -383,7 +925,7 @@ fn quoins(walls: Vec2, reach: f32, [lo, hi]: [f32; 2], seed: u64) -> Mesh {
 }
 
 // A low, swept eave and a folded ridge. The same profile scales to each lot.
-fn roof(kit: &mut Kit, walls: Vec2, [h, peak]: [f32; 2]) {
+fn roof(kit: &mut Kit, walls: Vec2, [h, peak]: [f32; 2], attic: bool) {
     use Finish::*;
     let height = peak - h;
     let span = walls + Vec2::splat(2. * EAVE_M);
@@ -411,6 +953,11 @@ fn roof(kit: &mut Kit, walls: Vec2, [h, peak]: [f32; 2]) {
         |normal| if normal.y > 0.15 { SLATE } else { FASCIA },
     );
     kit.add("roof", Slate, shell.finish());
+    slates(
+        kit,
+        [(0.5, 0.), (0.31, 0.24), (0., 1.)].map(|(x, y)| at(x, y)),
+        half,
+    );
 
     // The gable wall tucks into the slab and its underside closes the soffit.
     let inset = 0.5 - 0.04 / span.x;
@@ -451,8 +998,35 @@ fn roof(kit: &mut Kit, walls: Vec2, [h, peak]: [f32; 2]) {
         Vec3::Y * (peak + 0.09),
         Vec3::new(0.14, 0.046, 2. * half + 1.25),
     );
+    for sign in [-1., 1.] {
+        let foot = Vec3::new(0., peak + 0.08, sign * (half + 0.5));
+        kit.shape("finials", Timber, |brush| {
+            lathe(
+                brush,
+                &[
+                    (0., 0.),
+                    (0.075, 0.),
+                    (0.05, 0.08),
+                    (0.025, 0.13),
+                    (0.075, 0.23),
+                    (0.025, 0.33),
+                    (0.035, 0.37),
+                    (0., 0.62),
+                ],
+                foot,
+                IRON,
+            );
+        });
+    }
+    if attic {
+        gablet(kit, Transform::from_xyz(0., h, half + 0.5), height);
+    }
     let under_ridge = peak - SLAB * height;
     for sign in [-1., 1.] {
+        // The gablet takes the front post's place.
+        if attic && sign > 0. {
+            continue;
+        }
         kit.block(
             "king post",
             Timber,
@@ -461,6 +1035,113 @@ fn roof(kit: &mut Kit, walls: Vec2, [h, peak]: [f32; 2]) {
             Vec3::new(0.14, under_ridge - h, 0.1),
         );
     }
+}
+
+// Lapped courses. Each is a wedge with its thick edge downhill.
+fn slates(kit: &mut Kit, slope: [Vec2; 3], half: f32) {
+    const PITCH_M: f32 = 0.3;
+    let reach = half + EAVE_M - 0.012;
+    let mut brush = Brush::default();
+    for run in slope.windows(2) {
+        let along = (run[1] - run[0]).normalize();
+        let up = -along.perp();
+        let length = run[0].distance(run[1]);
+        let courses = (length / PITCH_M).round().max(1.) as usize;
+        let pitch = length / courses as f32;
+        for course in 0..courses {
+            let foot = pitch * course as f32;
+            // Keep the first course's thick edge inside the eave.
+            let foot = foot + if course == 0 { 0.04 } else { 0. };
+            let at = |along_m: f32, up_m: f32| run[0] + along * along_m + up * up_m;
+            let wedge = [
+                at(foot, -0.02),
+                at(foot, 0.03),
+                at(pitch * (course + 1) as f32, -0.004),
+            ];
+            let tint = SLATES[course % SLATES.len()];
+            let mirrored = [2, 1, 0].map(|i: usize| wedge[i] * Vec2::new(-1., 1.));
+            for outline in [wedge, mirrored] {
+                extrude(
+                    &mut brush,
+                    &outline,
+                    &fan(3),
+                    [-reach, reach],
+                    Transform::IDENTITY,
+                    |_| tint,
+                );
+            }
+        }
+    }
+    kit.add("slate courses", Finish::Slate, brush.finish());
+}
+
+/// A small gabled attic light on the street pediment. `face` is the
+/// pediment's front plane at the eave, and `height` is eave to ridge.
+fn gablet(kit: &mut Kit, face: Transform, height: f32) {
+    use Finish::*;
+    let point = |(x, y): (f32, f32)| Vec2::new(x, y * height);
+    let body = [
+        (-0.4, 0.04),
+        (0.4, 0.04),
+        (0.4, 0.42),
+        (0., 0.81),
+        (-0.4, 0.42),
+    ]
+    .map(point);
+    kit.shape("gablet", Plaster, |brush| {
+        extrude(brush, &body, &fan(5), [-0.05, 0.05], face, |_| GABLE);
+    });
+    kit.shape("gablet", Slate, |brush| {
+        strip(
+            brush,
+            &[(-0.5, 0.37), (0., 0.85), (0.5, 0.37)].map(point),
+            &[(-0.5, 0.31), (0., 0.79), (0.5, 0.31)].map(point),
+            [-0.05, 0.115],
+            face,
+            TILE,
+        );
+    });
+    let light = Opening {
+        x: 0.,
+        half: 0.17,
+        sill: 0.14 * height,
+        top: 0.58 * height,
+    };
+    kit.shape("gablet", Timber, |brush| {
+        strip(
+            brush,
+            &light.outline(0.05),
+            &light.outline(0.),
+            [0.04, 0.09],
+            face,
+            WOOD,
+        );
+    });
+    kit.solid(
+        ("gablet", Timber, WOOD),
+        face,
+        [0., light.sill - 0.02, 0.07],
+        [0.5, 0.05, 0.08],
+    );
+    let mut pane = light.outline(0.);
+    pane.reverse();
+    kit.shape("window panes", Glass, |brush| {
+        extrude(brush, &pane, &fan(pane.len()), [0.04, 0.06], face, |_| {
+            0xffffff
+        });
+    });
+    kit.solid(
+        ("glazing bars", Timber, WOOD),
+        face,
+        [0., (light.sill + light.top) / 2., 0.065],
+        [0.03, light.top - light.sill, 0.03],
+    );
+    kit.solid(
+        ("glazing bars", Timber, WOOD),
+        face,
+        [0., light.spring(), 0.065],
+        [0.34, 0.03, 0.03],
+    );
 }
 
 fn door(kit: &mut Kit, d: f32, forge: bool, stone: u32) {
@@ -488,7 +1169,7 @@ fn door(kit: &mut Kit, d: f32, forge: bool, stone: u32) {
     for (finish, rgb, y, size) in [
         (Iron, IRON, 2.02, [0.045, 0.4, 0.045]),
         (Iron, IRON, 1.91, [0.28, 0.07, 0.28]),
-        (Glass, AMBER, 1.73, [0.22, 0.31, 0.22]),
+        (Glass, 0xffffff, 1.73, [0.22, 0.31, 0.22]),
         (Iron, IRON, 1.55, [0.26, 0.07, 0.26]),
     ] {
         block("porch lamp", finish, rgb, [0.84, y, 0.54], size);
@@ -517,66 +1198,6 @@ fn door(kit: &mut Kit, d: f32, forge: bool, stone: u32) {
         |_| if forge { SLATE } else { TILE },
     );
     kit.add("porch hood", Slate, hood.finish());
-}
-
-fn windows(kit: &mut Kit, walls: Vec2, window_x: f32, y: f32) {
-    use Finish::*;
-    let front = walls.y / 2.;
-    for sign in [-1., 1.] {
-        let x = sign * window_x;
-        let mut block = |name, finish, rgb, [dx, dy, z]: [f32; 3], size: [f32; 3]| {
-            let at = Vec3::new(x + dx, y + dy, front + z);
-            kit.block(name, finish, rgb, at, size.into());
-        };
-        for side in [-0.666, 0.666] {
-            block(
-                "shutters",
-                Timber,
-                SHUTTER,
-                [side, 0., 0.06],
-                [0.25, 1.14, 0.08],
-            );
-        }
-        block(
-            "flower box leaves",
-            Timber,
-            LEAF,
-            [0., -0.52, 0.18],
-            [1.11, 0.14, 0.33],
-        );
-        block(
-            "flower box",
-            Timber,
-            WOOD,
-            [0., -0.64, 0.17],
-            [1.24, 0.16, 0.4],
-        );
-        block(
-            "window frames",
-            Timber,
-            WOOD,
-            [0., 0., 0.],
-            [1.07, 1.21, 0.15],
-        );
-        block(
-            "window panes",
-            Glass,
-            AMBER,
-            [0., 0., 0.08],
-            [0.86, 0.99, 0.04],
-        );
-        block("mullions", Timber, WOOD, [0., 0., 0.11], [0.07, 1., 0.04]);
-        block("mullions", Timber, WOOD, [0., 0., 0.11], [0.87, 0.07, 0.04]);
-        // The side elevation has one wide pane per storey.
-        for (name, finish, rgb, proud, size) in [
-            ("window frames", Timber, WOOD, 0., [0.14, 1.26, 2.2]),
-            ("window panes", Glass, AMBER, 0.08, [0.06, 1., 1.94]),
-            ("mullions", Timber, WOOD, 0.12, [0.05, 1., 0.1]),
-        ] {
-            let at = Vec3::new(sign * (walls.x / 2. + proud), y, 0.);
-            kit.block(name, finish, rgb, at, size.into());
-        }
-    }
 }
 
 #[cfg(test)]
@@ -727,10 +1348,9 @@ mod tests {
     fn facade_parts_are_watertight() {
         for house in houses() {
             for part in pieces(house) {
+                // Panes are thin closed solids, so glass gets no exemption.
                 match volume(&part.mesh) {
                     Ok(volume) => assert!(volume > 0., "{} is inside out", part.name),
-                    // Later kits may use single-sided panes.
-                    Err(_) if part.finish == Finish::Glass => {}
                     Err(edge) => panic!("{:?} {} is open at {edge}", house.id, part.name),
                 }
             }
@@ -754,6 +1374,105 @@ mod tests {
             }
             assert!((lo - (base - half)).abs().max_element() <= 1e-3);
             assert!((hi - (base + half)).abs().max_element() <= 1e-3);
+        }
+    }
+
+    fn bounds(part: &Part) -> [Vec3; 2] {
+        triangles(&part.mesh)
+            .as_flattened()
+            .iter()
+            .fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[lo, hi], &p| {
+                [lo.min(p), hi.max(p)]
+            })
+    }
+
+    #[test]
+    fn tall_walls_get_two_storeys_and_low_ones_an_attic() {
+        let mut seen = HashMap::new();
+        for house in houses() {
+            let h = wall_height(house);
+            let two = two_storeys(house);
+            assert_eq!(two, h >= 4.3 || house.kind == BuildingKind::Forge);
+            *seen.entry((format!("{:?}", house.kind), two)).or_insert(0) += 1;
+            let parts = pieces(house);
+            let named = |name: &str| -> Vec<[Vec3; 2]> {
+                let parts = parts.iter().filter(|part| part.name == name);
+                parts.map(bounds).collect()
+            };
+            assert_eq!(named("gablet").is_empty(), two);
+            assert_eq!(named("oriel").is_empty(), !two);
+            assert_eq!(named("window sills").len(), if two { 7 } else { 4 });
+            assert_eq!(named("room floor").len(), if two { 9 } else { 4 });
+            for name in ["surrounds", "keystones", "shutters", "room back", "shelves"] {
+                for [_, hi] in named(name) {
+                    assert!(hi.y <= h - CORNICE_DROP_M, "{name} meets the cornice");
+                }
+            }
+            let front = house.size_mm[2] as f32 / 2000.;
+            if !two {
+                assert!(named("string course").is_empty() && named("balcony rail").is_empty());
+                continue;
+            }
+            let near = |a: f32, b: f32| (a - b).abs() <= TOLERANCE_M;
+            let [[lo, hi]] = named("string course")[..] else {
+                panic!("one string course")
+            };
+            assert!(near((lo.y + hi.y) / 2., 2.4));
+            let bay = named("oriel");
+            let reach = bay.iter().map(|b| b[1].z).fold(0., f32::max);
+            assert!(near(reach - front, 0.45) && bay.iter().all(|b| b[0].y >= HEAD_ROOM_M));
+
+            let [[_, deck]] = named("balcony deck")[..] else {
+                panic!("one deck")
+            };
+            assert!(near(deck.z - front, 0.6));
+            let rail = named("balcony rail");
+            assert!(near(
+                rail.iter().map(|b| b[1].y).fold(0., f32::max) - deck.y,
+                0.95
+            ));
+            // Uprights along the street edge, without the two corner posts.
+            let mut posts: Vec<_> = rail
+                .iter()
+                .filter(|[lo, hi]| hi.x - lo.x < 0.02 && near((lo.z + hi.z) / 2., deck.z - 0.015))
+                .map(|[lo, hi]| (lo.x + hi.x) / 2.)
+                .collect();
+            posts.sort_by(f32::total_cmp);
+            assert_eq!(posts.len(), 11);
+            assert!(posts.windows(2).all(|x| near(x[1] - x[0], 0.11)));
+        }
+        println!("{seen:?}");
+        assert_eq!(seen.len(), 3, "both cottage heights and the forge");
+    }
+
+    #[test]
+    fn windows_open_into_lit_rooms() {
+        for house in houses() {
+            let parts = pieces(house);
+            let solid: Vec<_> = parts
+                .iter()
+                .filter(|part| part.name == "wall")
+                .map(bounds)
+                .collect();
+            let half = Vec2::new(house.size_mm[0] as f32, house.size_mm[2] as f32) / 2000.;
+            for floor in parts.iter().filter(|part| part.name == "room floor") {
+                let [lo, hi] = bounds(floor);
+                // Head height above the boards, below every arch.
+                let eye = ((lo + hi) / 2.).with_y(hi.y + 0.15);
+                let inside = |[lo, hi]: &[Vec3; 2]| eye.cmpgt(*lo).all() && eye.cmplt(*hi).all();
+                assert!(!solid.iter().any(inside), "a wall fills the room at {eye}");
+                // Oriel rooms project past the wall. The rest sit behind it.
+                let depth = (half - eye.xz().abs()).min_element();
+                assert!(depth > 0.1 || eye.z > half.y, "{depth} deep at {eye}");
+                let lit = parts.iter().filter(|part| part.name == "window panes");
+                assert!(
+                    lit.map(bounds).any(|[lo, hi]| {
+                        let gap = (lo - eye).max(eye - hi).max(Vec3::ZERO);
+                        gap.length() < ROOM_M / 2.
+                    }),
+                    "no light behind {eye}"
+                );
+            }
         }
     }
 

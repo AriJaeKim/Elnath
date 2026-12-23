@@ -478,7 +478,7 @@ fn stream(
         ground,
         houses: std::mem::take(&mut region.settlement.buildings),
     };
-    atmosphere::spawn(&mut commands, &mut meshes, &mut standard, &valley, centre);
+    let paper = atmosphere::spawn(&mut commands, &mut meshes, &mut standard, &valley, centre);
     grass.plant(&mut commands, &valley, &region);
     scenery::spawn(
         &mut commands,
@@ -487,6 +487,7 @@ fn stream(
         &valley,
         centre,
         &region,
+        &paper,
     );
     if let Some(journal) = journal {
         let sim = journal.sim();

@@ -6,6 +6,15 @@ const MEADOW = 4u;
 const PAVERS = 5u;
 const ROOF = 6u;
 
+// Paving patterns: 0 is the painted sheet and 1 is staggered setts.
+const RADIAL = 2u;
+const COURSE_M = 0.2;
+const STONE_M = 0.29;
+const JOINT_M = 0.012;
+const JOINT_FADE_M = vec2<f32>(12.0, 25.0);
+// Average linear colour of stone.png.
+const STONE_MEAN = vec3<f32>(0.619, 0.589, 0.583);
+
 fn hash(p: vec2<f32>) -> f32 {
     var q = fract(p.xyx * vec3<f32>(0.1031, 0.1030, 0.0973));
     q += dot(q, q.yzx + 33.33);
@@ -83,8 +92,47 @@ fn wet_stone(color: vec3<f32>, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
         + sunlight * (0.45 * glint * film);
 }
 
+// Stone tint in rgb and how far it replaces the painted sheet in alpha.
+// `q` is metres from the slab centre, with y along the street. The pixel
+// footprint comes from `q` because the angle and stone index jump at seams.
+fn joints(q: vec2<f32>, pattern: u32, distance_m: f32) -> vec4<f32> {
+    var across = q.y;
+    if pattern == RADIAL {
+        across = length(q);
+    }
+    let row = floor(across / COURSE_M);
+    let bond = 0.5 * abs(row % 2.0);
+    var along = q.x / STONE_M + bond;
+    var stone_m = STONE_M;
+    var stone = floor(along);
+    if pattern == RADIAL {
+        // A whole number of stones closes every ring.
+        let turn = 6.2831853;
+        let count = max(6.0, round(turn * (row + 0.5) * COURSE_M / STONE_M));
+        along = (atan2(q.y, q.x) / turn + 0.5) * count + bond;
+        stone_m = turn * across / count;
+        stone = floor(along) % count;
+    }
+    let u = fract(along);
+    let v = fract(across / COURSE_M);
+    let gap = min(min(u, 1.0 - u) * stone_m, min(v, 1.0 - v) * COURSE_M);
+    let footprint = fwidth(q);
+    let pixel = max(max(footprint.x, footprint.y), 0.0005);
+    // Joints blend into the average tone as they shrink below a pixel, and
+    // always by 25 m.
+    let near = (1.0 - smoothstep(JOINT_M, 4.0 * JOINT_M, pixel))
+             * (1.0 - smoothstep(JOINT_FADE_M.x, JOINT_FADE_M.y, distance_m));
+    let mortar = 1.0 - smoothstep(JOINT_M - 0.5 * pixel, JOINT_M + 0.5 * pixel + 0.004, gap);
+    let tone = 0.86 + 0.24 * hash(vec2<f32>(stone, row) + 0.5);
+    let warm = mix(vec3<f32>(0.97, 0.98, 1.04), vec3<f32>(1.04, 1.0, 0.94),
+                   hash(vec2<f32>(row, stone) + 7.5));
+    let slab = mix(tone * warm, vec3<f32>(0.5, 0.44, 0.52), mortar);
+    return vec4<f32>(mix(vec3<f32>(0.93), slab, near), 1.0);
+}
+
 fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
-       sun: vec3<f32>, shadow: f32, card: vec2<f32>) -> vec3<f32> {
+       sun: vec3<f32>, shadow: f32, card: vec2<f32>,
+       laid: vec4<f32>) -> vec3<f32> {
     // Project vertical faces along their dominant axis, keeping a common
     // scale across adjacent pieces. Roof rows follow the sloping eaves.
     let wall = vec2<f32>(select(p.x,p.z,abs(n.x)>abs(n.z)), -p.y);
@@ -100,7 +148,9 @@ fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
     if surface == LEAVES && stroke.a < 0.42 {
         discard;
     }
-    var pigment = base * stroke.rgb * 1.39;
+    // Patterned paving replaces the sheet, whose own joints would show through.
+    let texel = mix(stroke.rgb, STONE_MEAN * laid.rgb, laid.a);
+    var pigment = base * texel * 1.39;
     var diffuse = dot(n,sun);
     if surface == LEAVES {
         diffuse += (stroke.g - 0.46) * 0.56;

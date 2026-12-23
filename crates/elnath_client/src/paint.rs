@@ -109,6 +109,9 @@ pub struct Paint {
     // Rain sheen on paving, from 0 (dry) to 1 (storm).
     #[uniform(0)]
     wet: f32,
+    // Joint layout on paving, from the pattern constants below.
+    #[uniform(0)]
+    pattern: u32,
     #[texture(1)]
     #[sampler(2)]
     texture: Handle<Image>,
@@ -134,11 +137,17 @@ impl Paint {
 
     pub const PLASTER: Self = Self::surface(7);
 
+    // Matches joints() in world.wgsl, which reads mesh UVs in metres from the
+    // slab centre. Zero keeps the painted sheet.
+    pub const SETTS: u32 = 1;
+    pub const RADIAL: u32 = 2;
+
     const fn surface(surface: u32) -> Self {
         Self {
             color: LinearRgba::WHITE,
             surface,
             wet: 0.,
+            pattern: 0,
             // The sky does not sample its binding. Share timber's placeholder.
             texture: Handle::Uuid(
                 bevy::asset::uuid::Uuid::from_u128(
@@ -154,8 +163,14 @@ impl Paint {
         Self {
             surface: self.surface,
             texture: self.texture,
+            pattern: self.pattern,
             ..Self::solid(rgb)
         }
+    }
+
+    /// Lays joints over paving. The surface stays `PAVERS`, so rain still wets it.
+    pub fn patterned(self, pattern: u32) -> Self {
+        Self { pattern, ..self }
     }
 }
 
@@ -246,6 +261,37 @@ mod tests {
                 assert_eq!(wet, 0.);
             }
             assert_eq!(materials.get(&timber).unwrap().wet, 0.);
+        }
+    }
+
+    #[test]
+    fn patterned_paving_still_soaks() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Paint>>()
+            .insert_resource(crate::atmosphere::Sky(WorldClock::at(42, 0)))
+            .add_systems(Update, soak);
+        let mut materials = app.world_mut().resource_mut::<Assets<Paint>>();
+        let paving = [Paint::SETTS, Paint::RADIAL].map(|pattern| {
+            let paint = Paint::PAVERS.patterned(pattern).tinted(0xf9d8a3);
+            (materials.add(paint), pattern)
+        });
+        for (weather, wet) in [
+            (Weather::Storm, 1.),
+            (Weather::Rain, 0.7),
+            (Weather::Clear, 0.),
+        ] {
+            app.world_mut()
+                .resource_mut::<crate::atmosphere::Sky>()
+                .0
+                .weather = weather;
+            app.update();
+            let materials = app.world().resource::<Assets<Paint>>();
+            for (id, pattern) in &paving {
+                let paint = materials.get(id).unwrap();
+                assert_eq!(paint.surface, Paint::PAVERS.surface);
+                assert_eq!(paint.pattern, *pattern);
+                assert_eq!(paint.wet, wet);
+            }
         }
     }
 }

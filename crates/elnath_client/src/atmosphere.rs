@@ -55,13 +55,14 @@ struct Palette {
     paper: Handle<StandardMaterial>,
 }
 
+/// Returns the lamp paper. Anything else wearing it glows with the lanterns.
 pub fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     valley: &Valley,
     centre: Vec3,
-) {
+) -> Handle<StandardMaterial> {
     let mut pigment = |color| {
         materials.add(StandardMaterial {
             base_color: color,
@@ -144,7 +145,9 @@ pub fn spawn(
             );
         }
     }
+    let paper = palette.paper.clone();
     commands.insert_resource(palette);
+    paper
 }
 
 fn fade(time: TimeOfDay, previous: Option<f32>, dt: f32) -> f32 {

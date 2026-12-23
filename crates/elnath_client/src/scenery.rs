@@ -43,6 +43,21 @@ impl Paving {
     }
 }
 
+// UVs are metres from the slab centre. Y runs along the street so courses
+// cross it, whichever way the street lies.
+fn slab(size: Vec2) -> Mesh {
+    let mut mesh = Plane3d::default().mesh().size(size.x, size.y).build();
+    let uvs: Vec<_> = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|values| values.as_float3())
+        .expect("planes carry positions")
+        .iter()
+        .map(|&[x, _, z]| if size.x > size.y { [z, x] } else { [x, z] })
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh
+}
+
 // Camera distance in metres where a house drops its small trim.
 const FACADE_LOD_M: f32 = 48.;
 
@@ -62,6 +77,7 @@ pub fn spawn(
     valley: &Valley,
     centre: Vec3,
     region: &Region,
+    paper: &Handle<StandardMaterial>,
 ) {
     let mut terrain = HeightMapMeshBuilder::new().build(&valley.ground);
     let colors: Vec<_> = region
@@ -94,12 +110,12 @@ pub fn spawn(
     sky(commands, meshes, materials, centre);
 
     crate::garden::plant(commands, meshes, materials, valley, region);
-    let sandstone = materials.add(Paint::PAVERS.tinted(0xf9d8a3));
+    let [setts, radial] = [Paint::SETTS, Paint::RADIAL]
+        .map(|pattern| materials.add(Paint::PAVERS.patterned(pattern).tinted(0xf9d8a3)));
     let tile = materials.add(Paint::ROOF.tinted(0x247b93));
     let lane = materials.add(Paint::PAVERS.tinted(0xe7b97e));
     let amber = materials.add(Paint::solid(0xffc35d));
 
-    let plane = meshes.add(Plane3d::default().mesh().size(1., 1.));
     let mut surfaces = Paving::default();
     for (i, paving) in region
         .settlement
@@ -114,18 +130,13 @@ pub fn spawn(
         for (material, centre, size) in [
             (&lane, at, Vec2::new(w, d)),
             (
-                &sandstone,
+                if plaza { &radial } else { &setts },
                 at + Vec3::Y * 0.001,
                 Vec2::new(w - 0.32, d - 0.32),
             ),
         ] {
             surfaces.slab(centre, size);
-            commands.spawn(piece(
-                &plane,
-                material,
-                centre,
-                Vec3::new(size.x, 1., size.y),
-            ));
+            commands.spawn(piece(&meshes.add(slab(size)), material, centre, Vec3::ONE));
         }
         if plaza {
             // A shallow tiled pool sits flush with the walkable plaza.
@@ -155,15 +166,10 @@ pub fn spawn(
         }
     }
     commands.insert_resource(surfaces);
-    let finishes = Finish::ALL.map(|finish| {
-        // Vertex colours carry each tint, so houses share six materials.
-        materials.add(match finish {
-            Finish::Stone => Paint::PAVERS,
-            Finish::Plaster => Paint::PLASTER,
-            Finish::Slate => Paint::ROOF,
-            Finish::Timber | Finish::Iron | Finish::Glass => Paint::TIMBER,
-        })
-    });
+    // Vertex colours carry each tint, so houses share one material per finish.
+    let [stone, plaster, slate, plain] =
+        [Paint::PAVERS, Paint::PLASTER, Paint::ROOF, Paint::TIMBER]
+            .map(|paint| materials.add(paint));
     for house in &valley.houses {
         let base = Transform::from_translation(Vec3::from_array(house.base.metres()));
         let Facade { near, far } = Facade::build(house);
@@ -172,14 +178,28 @@ pub fn spawn(
             (far, VisibilityRange::abrupt(FACADE_LOD_M, f32::MAX)),
         ] {
             for part in parts {
-                commands.spawn((
+                let mut entity = commands.spawn((
                     crate::RegionVisual,
                     Name::new(part.name),
                     Mesh3d(meshes.add(part.mesh)),
-                    MeshMaterial3d(finishes[part.finish as usize].clone()),
                     base,
                     range.clone(),
                 ));
+                let paint = match part.finish {
+                    Finish::Stone => &stone,
+                    Finish::Plaster => &plaster,
+                    Finish::Slate => &slate,
+                    Finish::Timber | Finish::Iron => &plain,
+                    Finish::Glass => {
+                        entity.insert(MeshMaterial3d(paper.clone()));
+                        continue;
+                    }
+                };
+                entity.insert(MeshMaterial3d(paint.clone()));
+                if part.finish == Finish::Iron {
+                    // Balusters are thinner than a shadow texel and would shimmer.
+                    entity.insert(NotShadowCaster);
+                }
             }
         }
     }
@@ -335,6 +355,24 @@ mod tests {
         assert_eq!(at(4.5), 0.012);
         assert_eq!(at(5.1), 0.);
         assert_eq!(paving.height(Vec2::ZERO, 0.1), 0.1);
+    }
+
+    #[test]
+    fn paving_courses_cross_the_street_in_metres() {
+        for (size, end) in [
+            (Vec2::new(2.68, 36.), Vec2::new(1.34, 18.)),
+            (Vec2::new(36., 2.68), Vec2::new(1.34, 18.)),
+            (Vec2::splat(4.48), Vec2::splat(2.24)),
+        ] {
+            let mesh = slab(size);
+            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!("slabs carry UVs")
+            };
+            assert_eq!(uvs.len(), 4);
+            assert!(uvs.iter().all(|&uv| Vec2::from(uv).abs() == end));
+        }
     }
 
     #[test]

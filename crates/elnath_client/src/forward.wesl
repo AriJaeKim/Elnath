@@ -11,6 +11,7 @@ struct Paint {
     color: vec4<f32>,
     surface: u32,
     wet: f32,
+    pattern: u32,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> paint: Paint;
 
@@ -44,7 +45,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if paint.surface == WATER {
         color = water(p.xz, vertex.r, globals.time, shadow);
     } else {
-        color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv);
+        var laid = vec4<f32>(0.0);
+        if paint.surface == PAVERS && paint.pattern != 0u {
+            laid = joints(uv, paint.pattern, length(eye));
+        }
+        color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv, laid);
     }
     var lit = color * mix(vec3<f32>(1.0), tint, 0.85);
     if paint.surface == PAVERS && paint.wet > 0.0 {
