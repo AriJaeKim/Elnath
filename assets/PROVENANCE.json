@@ -1,6 +1,6 @@
 {
   "assets/avatars/README.md": {
-    "sha256": "a2bbc19af2edfdf7beed03aef2fda9e2bb39babb441311b2f5b369a68af82cbc",
+    "sha256": "1aff7a97a8c7958f5a01763163b0a7ff28cd8d3d7973d41e6146674707c5bedc",
     "license": "MIT",
     "origin": "Original Elnath avatars documentation",
     "author": "Ariel"
@@ -27,13 +27,13 @@
     "generator": "tools/generate_traveler.py"
   },
   "assets/locales/en-US.ftl": {
-    "sha256": "dad333c86f7f41441a7c746d0e1f725815c36b3965f42016036e4e4206453282",
+    "sha256": "9878a288a241d9ca3cfdb9df9d553dc4c13a7019b5fcc6012337a0928d3b9b49",
     "license": "MIT",
     "origin": "Original Elnath en-US dialogue and item strings",
     "author": "Ariel"
   },
   "assets/locales/ja-JP.ftl": {
-    "sha256": "ecdc262a68b24504045f85f8f7379c56fa08181bd9ede276e4c395cd71c82479",
+    "sha256": "d44cb32698945652af7b0cad8c7fec6840c6522ae8c76ca2fb373dad4cf66441",
     "license": "MIT",
     "origin": "Original Elnath ja-JP dialogue and item strings",
     "author": "Ariel"

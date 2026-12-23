@@ -6,10 +6,27 @@ use image::RgbImage;
 use serde::Serialize;
 
 const LAYER: usize = 1;
-const TUNE: [i32; 4] = [-60, -30, 30, 60];
-const HOLDOUT: [i32; 2] = [-45, 45];
+pub(crate) const TUNE: [i32; 4] = [-60, -30, 30, 60];
+pub(crate) const HOLDOUT: [i32; 2] = [-45, 45];
 const COUNT: usize = TUNE.len() + HOLDOUT.len();
 const MIN_MIRROR_DICE_PCT: u32 = 55;
+
+// Motion QA orbits the same angles in the same order.
+pub(crate) fn angles() -> impl Iterator<Item = i32> {
+    TUNE.into_iter().chain(HOLDOUT)
+}
+
+pub(crate) fn offset(yaw_deg: i32) -> Vec3 {
+    Quat::from_rotation_y((yaw_deg as f32).to_radians()) * Vec3::Z * 2.35
+}
+
+pub(crate) fn split(yaw_deg: i32) -> &'static str {
+    if TUNE.contains(&yaw_deg) {
+        "tune"
+    } else {
+        "holdout"
+    }
+}
 
 pub fn backdrop(
     mut commands: Commands,
@@ -47,14 +64,11 @@ pub struct Sweep {
 impl Sweep {
     fn yaw(&self) -> i32 {
         // Update may run again after the final readback.
-        TUNE.into_iter()
-            .chain(HOLDOUT)
-            .nth(self.frames.len().min(COUNT - 1))
-            .unwrap()
+        angles().nth(self.frames.len().min(COUNT - 1)).unwrap()
     }
 
     pub fn offset(&self) -> Vec3 {
-        Quat::from_rotation_y((self.yaw() as f32).to_radians()) * Vec3::Z * 2.35
+        offset(self.yaw())
     }
 
     pub fn filename(&self) -> String {
@@ -128,16 +142,11 @@ impl Sweep {
 }
 
 pub fn planned_pngs() -> Vec<String> {
-    TUNE.into_iter().chain(HOLDOUT).map(filename).collect()
+    angles().map(filename).collect()
 }
 
-fn filename(yaw: i32) -> String {
-    let split = if TUNE.contains(&yaw) {
-        "tune"
-    } else {
-        "holdout"
-    };
-    format!("{split}-yaw{yaw:+}.png")
+pub(crate) fn filename(yaw: i32) -> String {
+    format!("{}-yaw{yaw:+}.png", split(yaw))
 }
 
 #[derive(Serialize)]

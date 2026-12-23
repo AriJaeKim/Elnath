@@ -46,6 +46,119 @@ pub fn register(app: &mut App) {
         );
 }
 
+/// Character shading for this client only. It never reaches a save or a journal.
+/// Discriminants match the style constants in silk.wesl.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum RenderStyleMode {
+    /// Semi-PBR skin and fabric with cel-shaded hair.
+    #[default]
+    Hybrid = 0,
+    /// Semi-PBR on every surface except painted eyes and facial details.
+    Endfield = 1,
+    /// Stepped cel shading with ink outlines.
+    Zzz = 2,
+}
+
+impl RenderStyleMode {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "hybrid" => Some(Self::Hybrid),
+            "endfield" => Some(Self::Endfield),
+            "zzz" => Some(Self::Zzz),
+            _ => None,
+        }
+    }
+
+    /// The command line value, also used in QA reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Hybrid => "hybrid",
+            Self::Endfield => "endfield",
+            Self::Zzz => "zzz",
+        }
+    }
+
+    pub(crate) fn label(self, speech: &crate::dialogue::Speech) -> String {
+        speech.label(match self {
+            Self::Hybrid => "style-hybrid",
+            Self::Endfield => "style-endfield",
+            Self::Zzz => "style-zzz",
+        })
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Hybrid => Self::Endfield,
+            Self::Endfield => Self::Zzz,
+            Self::Zzz => Self::Hybrid,
+        }
+    }
+
+    pub fn outlines(self) -> bool {
+        self == Self::Zzz
+    }
+
+    // Inherit when shown, so a hull still follows its wardrobe layer.
+    fn hull_visibility(self) -> Visibility {
+        if self.outlines() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    }
+}
+
+/// An outline mesh. It stays spawned in every style and is hidden outside ZZZ.
+#[derive(Component)]
+pub struct InkHull;
+
+#[derive(Component)]
+pub(crate) struct StyleLabel;
+
+/// Keep a mode chosen on the command line. F8 cycles it in solo and online play.
+pub fn controls(app: &mut App) {
+    app.init_resource::<crate::dialogue::Speech>()
+        .init_resource::<RenderStyleMode>()
+        .add_systems(PreUpdate, cycle.after(bevy::input::InputSystems))
+        .add_systems(
+            Update,
+            restyle.run_if(resource_exists_and_changed::<RenderStyleMode>),
+        );
+}
+
+fn cycle(
+    speech: Res<crate::dialogue::Speech>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut mode: ResMut<RenderStyleMode>,
+    mut labels: Query<&mut Text, With<StyleLabel>>,
+) {
+    if keys.just_pressed(KeyCode::F8) {
+        *mode = mode.next();
+    }
+    if mode.is_changed() || speech.is_changed() {
+        for mut label in &mut labels {
+            label.0 = mode.label(&speech);
+        }
+    }
+}
+
+// Rigs and cloth that arrive later take the current mode when they are built.
+fn restyle(
+    mode: Res<RenderStyleMode>,
+    materials: Option<ResMut<Assets<Silk>>>,
+    mut hulls: Query<&mut Visibility, With<InkHull>>,
+) {
+    if let Some(mut materials) = materials {
+        for (_, material) in materials.iter_mut() {
+            material.style = *mode as u32;
+        }
+    }
+    for mut visibility in &mut hulls {
+        *visibility = mode.hull_visibility();
+    }
+}
+
 #[derive(Component)]
 pub struct Aster;
 
@@ -78,6 +191,8 @@ pub struct Silk {
     pub has_sweep: u32,
     #[uniform(0)]
     pub outline_width_m: f32,
+    #[uniform(0)]
+    pub style: u32,
     #[uniform(0)]
     pub vowels: Vec4,
     #[uniform(0)]
@@ -113,6 +228,25 @@ const LACE: u32 = 13;
 const METAL: u32 = 14;
 /// Shades like the default kind but takes no sun shadow.
 const DETAIL: u32 = 15;
+
+/// Which parts motion QA reads as the head and as hair or headgear.
+/// `name` is the glTF material name. Only the bare hair paints and the `hair.`
+/// and `headgear.` layers cover the scalp. A hair paint on clothing does not.
+pub(crate) fn scalp_role(name: &str, kind: Option<u32>) -> crate::motion_qa::scalp::Role {
+    use crate::motion_qa::scalp::Role;
+    let name = name.to_ascii_lowercase();
+    let covers = matches!(name.as_str(), "hair" | "lilac")
+        || name.starts_with("hair.")
+        || name.starts_with("headgear.");
+    match kind {
+        Some(FACE) => Role::Head,
+        // Alpha-tested custom layers stay MToon. Their holes are unknown here.
+        None | Some(SKIN | IRIS | LASH | SCLERA | DETAIL | HULL) => Role::Other,
+        Some(_) if covers => Role::Cover,
+        // Clothing, boots and unknown paints must not hide a bald patch.
+        Some(_) => Role::Other,
+    }
+}
 
 pub(crate) fn fabric(name: &str, kind: u32) -> Vec4 {
     let wool = name
@@ -195,7 +329,7 @@ fn hosiery(name: &str) -> bool {
     name.contains("tights") || name.contains("hosiery")
 }
 
-fn surface(name: &str) -> (u32, bool) {
+pub(crate) fn surface(name: &str) -> (u32, bool) {
     if hosiery(name) {
         return (TIGHTS, true);
     }
@@ -264,6 +398,29 @@ pub(crate) fn custom_colors(
     (source.base_color.to_linear(), shade, highlight)
 }
 
+/// First authored skin tint on a custom avatar, or the face's when no skin part
+/// has one. A near-white factor means the texture holds the color.
+pub(crate) fn skin_tint<'a>(
+    paints: impl IntoIterator<Item = (&'a str, LinearRgba)>,
+) -> Option<LinearRgba> {
+    const UNPAINTED: f32 = 0.9;
+    let mut face = None;
+    for (name, tint) in paints {
+        let rgb = Vec3::new(tint.red, tint.green, tint.blue);
+        if !rgb.is_finite() || rgb.min_element() >= UNPAINTED {
+            continue;
+        }
+        let rgb = rgb.clamp(Vec3::ZERO, Vec3::ONE);
+        let tint = LinearRgba::rgb(rgb.x, rgb.y, rgb.z);
+        match custom_surface(name).0 {
+            SKIN => return Some(tint),
+            FACE => face = face.or(Some(tint)),
+            _ => {}
+        }
+    }
+    face
+}
+
 type Outfits<'w, 's> = Query<'w, 's, Has<CustomAvatar>, Or<(With<Aster>, With<CustomAvatar>)>>;
 
 pub(crate) fn dress(
@@ -273,6 +430,7 @@ pub(crate) fn dress(
     parts: Query<Part, Added<MeshMaterial3d<MToonMaterial>>>,
     fabrics: Fabrics,
     rim: Res<crate::scenery::RimLight>,
+    mode: Res<RenderStyleMode>,
 ) {
     let Fabrics {
         sources,
@@ -281,6 +439,7 @@ pub(crate) fn dress(
     } = fabrics;
     // Split primitives and both eyes can share one imported sheet.
     let mut eye_maps = std::collections::HashMap::new();
+    let mut skins = std::collections::HashMap::new();
     // Update existing outfits only at phase changes. Streamed rigs inherit
     // the current pair on creation, even when the clock hasn't changed.
     if rim.is_changed() {
@@ -344,18 +503,32 @@ pub(crate) fn dress(
         } else {
             source.shading_shift_texture.clone()
         };
+        // The scene spawns its parts together. `fit` repeats this once the rig
+        // is initialized and after palette edits.
+        let skin = custom.then(|| {
+            *skins.entry(root).or_insert_with(|| {
+                skin_tint(parts.iter().filter_map(|p| {
+                    let tint = sources.get(&p.material.0)?.base_color.to_linear();
+                    parents
+                        .iter_ancestors(p.entity)
+                        .any(|e| e == root)
+                        .then_some((p.name?.0.as_str(), tint))
+                }))
+            })
+        });
         let silk = materials.add(Silk {
             color,
             shade,
             highlight,
             custom: custom.into(),
             kind,
+            style: *mode as u32,
             rim_fill: rim.fill,
             rim_key: rim.key,
             vowels: Vec4::ZERO,
             expression: Vec4::ZERO,
             fabric: fabric(name, kind),
-            under: crate::fitting::under(AnimePalette::default().skin, custom),
+            under: crate::fitting::under(AnimePalette::default().skin, skin.flatten()),
             paint: source.base_color_texture.clone(),
             has_sweep: sweep.is_some().into(),
             sweep,
@@ -373,6 +546,7 @@ pub(crate) fn dress(
             let tint = source.base_color.to_linear();
             let ink = materials.add(Silk {
                 kind: HULL,
+                style: *mode as u32,
                 custom: custom.into(),
                 outline_width_m: source.outline.width_factor,
                 color: if kind == FACE {
@@ -387,6 +561,8 @@ pub(crate) fn dress(
                 ..default()
             });
             let mut hull = commands.spawn((
+                InkHull,
+                mode.hull_visibility(),
                 ChildOf(part.entity),
                 part.mesh.clone(),
                 part.skin.clone(),
@@ -446,8 +622,202 @@ mod tests {
             .init_resource::<Assets<Image>>()
             .init_resource::<Assets<Silk>>()
             .init_resource::<crate::scenery::RimLight>()
-            .add_systems(Update, dress);
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(PostUpdate, dress);
+        controls(&mut app);
         app
+    }
+
+    fn spawn_rig(app: &mut App) -> [Entity; 2] {
+        let world = app.world_mut();
+        let root = world.spawn(Aster).id();
+        // Irises never carry a hull. Skin always does on the bundled rig.
+        ["skin", "iris"].map(|name| {
+            let handle = world
+                .resource_mut::<Assets<MToonMaterial>>()
+                .add(MToonMaterial::default());
+            world
+                .spawn((
+                    ChildOf(root),
+                    Visibility::Inherited,
+                    GltfMaterialName(name.into()),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(handle),
+                ))
+                .id()
+        })
+    }
+
+    fn assert_style(app: &mut App, mode: RenderStyleMode, rigs: usize) {
+        let world = app.world_mut();
+        assert_eq!(*world.resource::<RenderStyleMode>(), mode);
+        let materials = world.resource::<Assets<Silk>>();
+        assert_eq!(materials.len(), 3 * rigs);
+        assert!(materials.iter().all(|(_, m)| m.style == mode as u32));
+        let expected = if mode == RenderStyleMode::Zzz {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        let mut hulls = world.query_filtered::<&Visibility, With<InkHull>>();
+        assert_eq!(hulls.iter(world).count(), rigs);
+        assert!(hulls.iter(world).all(|v| *v == expected), "{mode:?}");
+        // The painted surface stays visible in every mode.
+        let mut surfaces =
+            world.query_filtered::<&Visibility, (With<MeshMaterial3d<Silk>>, Without<InkHull>)>();
+        assert_eq!(surfaces.iter(world).count(), 2 * rigs);
+        assert!(surfaces.iter(world).all(|v| *v == Visibility::Inherited));
+    }
+
+    #[test]
+    fn style_names_parse_strictly_and_default_to_hybrid() {
+        use RenderStyleMode::*;
+        assert_eq!(RenderStyleMode::default(), Hybrid);
+        for (name, mode, outlines) in [
+            ("hybrid", Hybrid, false),
+            ("endfield", Endfield, false),
+            ("zzz", Zzz, true),
+        ] {
+            assert_eq!(RenderStyleMode::parse(name), Some(mode));
+            assert_eq!(mode.name(), name);
+            assert_eq!(mode.outlines(), outlines);
+        }
+        for name in ["", "ZZZ", "Hybrid", "endfield ", "cel", "0"] {
+            assert_eq!(RenderStyleMode::parse(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn style_constants_match_the_shader() {
+        use RenderStyleMode::*;
+        let shader = include_str!("silk.wesl");
+        for (name, mode) in [("HYBRID", Hybrid), ("ENDFIELD", Endfield), ("ZZZ", Zzz)] {
+            let line = format!("const {name}: u32 = {}u;", mode as u32);
+            assert!(shader.contains(&line), "{line}");
+        }
+    }
+
+    #[test]
+    fn style_hotkey_cycles_uniforms_and_hulls_on_old_and_new_rigs() {
+        use RenderStyleMode::*;
+        let mut app = dressing_app();
+        let label = app.world_mut().spawn((StyleLabel, Text::default())).id();
+        spawn_rig(&mut app);
+        app.update();
+        assert_style(&mut app, Hybrid, 1);
+        for (rigs, mode, text) in [
+            (2, Endfield, "F8 Style Endfield"),
+            (3, Zzz, "F8 Style ZZZ"),
+            (4, Hybrid, "F8 Style Hybrid"),
+        ] {
+            // One rig streams in on the frame of the switch.
+            spawn_rig(&mut app);
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(KeyCode::F8);
+            app.update();
+            assert_style(&mut app, mode, rigs);
+            assert_eq!(app.world().get::<Text>(label).unwrap().0, text);
+            // Holding the key must not keep cycling.
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+            app.update();
+            assert_style(&mut app, mode, rigs);
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+        }
+    }
+
+    #[test]
+    fn style_from_the_command_line_survives_registration() {
+        for mode in [
+            RenderStyleMode::Hybrid,
+            RenderStyleMode::Endfield,
+            RenderStyleMode::Zzz,
+        ] {
+            let mut app = App::new();
+            app.insert_resource(mode);
+            controls(&mut app);
+            assert_eq!(*app.world().resource::<RenderStyleMode>(), mode);
+        }
+    }
+
+    #[test]
+    fn style_block_precedes_sun_shadow() {
+        let shader = include_str!("silk.wesl");
+        let (before, after) = shader.split_once("let shadowed = ").unwrap();
+        assert_eq!(before.matches("let semi_pbr = ").count(), 1);
+        assert_eq!(before.matches("if semi_pbr {").count(), 1);
+        // Nothing may replace the key or accent once the sun shadow is applied.
+        let (_, after) = after.split_once("key *= sunlight;").unwrap();
+        assert!(after.contains("accent *= mix(0.35, 1.0, sunlight);"));
+        for write in ["key = ", "accent = ", "accent += "] {
+            assert!(!after.contains(write), "{write}");
+        }
+        assert!(after.contains("* select(1.0, 0.45, semi_pbr);"));
+    }
+
+    #[test]
+    fn semi_pbr_excludes_eyes_lashes_and_details() {
+        let shader = include_str!("silk.wesl");
+        let (_, rest) = shader.split_once("let semi_pbr = ").unwrap();
+        let rule = rest.split_once(';').unwrap().0;
+        let terms: Vec<_> = rule.split("&&").map(str::trim).collect();
+        assert_eq!(
+            terms,
+            [
+                "silk.style != ZZZ",
+                "silk.kind != IRIS",
+                "silk.kind != SCLERA",
+                "silk.kind != LASH",
+                "silk.kind != DETAIL",
+                "(silk.kind != HAIR || silk.style == ENDFIELD)",
+            ]
+        );
+    }
+
+    #[test]
+    fn silk_uniform_size_is_unchanged_by_style() {
+        use bevy::render::render_resource::ShaderType;
+        let shader = include_str!("silk.wesl");
+        let (_, rest) = shader.split_once("struct Silk {").unwrap();
+        let fields: Vec<(&str, &str)> = rest
+            .split_once('}')
+            .unwrap()
+            .0
+            .lines()
+            .filter_map(|line| line.trim().split_once(','))
+            .map(|(field, _)| field.split_once(": ").unwrap())
+            .collect();
+        // Uniform layout rules for the types this struct uses.
+        let layout = |skip: &str| {
+            let mut at = 0_u64;
+            let mut offsets = std::collections::HashMap::new();
+            for (name, kind) in fields.iter().filter(|(name, _)| *name != skip) {
+                let (align, size) = match *kind {
+                    "u32" | "f32" => (4, 4),
+                    "vec2<f32>" => (8, 8),
+                    "vec3<f32>" => (16, 12),
+                    "vec4<f32>" => (16, 16),
+                    other => panic!("{other}"),
+                };
+                at = at.next_multiple_of(align);
+                offsets.insert(*name, at);
+                at += size;
+            }
+            (at.next_multiple_of(16), offsets)
+        };
+        let (size, offsets) = layout("");
+        let (before, mut kept) = layout("style");
+        assert_eq!((size, before), (192, 192));
+        // `style` sits in padding, so no other field moves.
+        assert_eq!(kept.insert("style", 120), None);
+        assert_eq!(offsets, kept);
+        // The struct Bevy derives for the buffer upload agrees with the shader.
+        assert_eq!(
+            _SilkAsBindGroupUniformStructBindGroup0::min_size().get(),
+            size
+        );
     }
 
     #[test]
@@ -723,7 +1093,7 @@ mod tests {
         assert_eq!(silk(tights).fabric, fabric("tights", TIGHTS));
         assert_eq!(
             silk(tights).under,
-            crate::fitting::under(AnimePalette::default().skin, true)
+            crate::fitting::under(AnimePalette::default().skin, None)
         );
         assert!(world.get::<MeshMaterial3d<Silk>>(sheer).is_none());
         assert!(world.get::<MeshMaterial3d<MToonMaterial>>(sheer).is_some());
@@ -731,6 +1101,80 @@ mod tests {
             assert_eq!(silk(part).fabric, Vec4::ZERO);
             assert_eq!((silk(part).vowels, silk(part).expression), default());
         }
+    }
+
+    #[test]
+    fn custom_tights_take_a_warm_undertone_from_authored_skin_then_face() {
+        let undertone = |paints: &[(&str, Color)]| {
+            let mut app = dressing_app();
+            let world = app.world_mut();
+            let root = world.spawn(CustomAvatar).id();
+            // Another avatar's skin must not leak into this one.
+            let other = world.spawn(CustomAvatar).id();
+            let mut tights = None;
+            for (owner, name, base_color) in [(other, "skin", Color::srgb(0.1, 0.2, 0.9))]
+                .into_iter()
+                .chain([(root, "Sheer_Tights.001", Color::srgb(0.05, 0.05, 0.06))])
+                .chain(paints.iter().map(|&(name, color)| (root, name, color)))
+            {
+                let handle = world
+                    .resource_mut::<Assets<MToonMaterial>>()
+                    .add(MToonMaterial {
+                        base_color,
+                        ..default()
+                    });
+                let part = world.spawn((
+                    ChildOf(owner),
+                    GltfMaterialName(name.into()),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(handle),
+                ));
+                if hosiery(name) {
+                    tights = Some(part.id());
+                }
+            }
+            app.update();
+            let world = app.world();
+            let handle = world.get::<MeshMaterial3d<Silk>>(tights.unwrap()).unwrap();
+            let silk = world.resource::<Assets<Silk>>().get(&handle.0).unwrap();
+            assert_eq!(silk.kind, TIGHTS);
+            let under = silk.under;
+            assert!(under.is_finite());
+            assert!(under.cmpge(Vec4::ZERO).all() && under.cmple(Vec4::ONE).all());
+            assert!(under.x > under.y && under.y > under.z, "not warm: {under}");
+            assert_ne!(under.truncate(), Vec3::ONE);
+            under
+        };
+        let expect = |color: Color| {
+            let c = color.to_linear();
+            Vec4::new(c.red, c.green, c.blue, 1.)
+        };
+        let skin = Color::srgb(0.85, 0.62, 0.5);
+        let face = Color::srgb(0.95, 0.8, 0.72);
+        let fallback = crate::fitting::under(AnimePalette::default().skin, None);
+        // Skin wins in either spawn order. A textured white skin defers to the face.
+        assert_eq!(
+            undertone(&[("Face", face), ("BodySkin.002", skin)]),
+            expect(skin)
+        );
+        assert_eq!(undertone(&[("skin", skin), ("face", face)]), expect(skin));
+        assert_eq!(
+            undertone(&[("skin", Color::WHITE), ("face", face)]),
+            expect(face)
+        );
+        for paints in [
+            &[][..],
+            &[("skin", Color::WHITE), ("face", Color::WHITE)],
+            &[("hair", skin)],
+            &[("skin", Color::linear_rgb(f32::NAN, 0.5, 0.4))],
+        ] {
+            assert_eq!(undertone(paints), fallback);
+        }
+        assert_eq!(
+            undertone(&[("skin", Color::linear_rgb(1.4, 0.7, 0.5))]),
+            Vec4::new(1., 0.7, 0.5, 1.)
+        );
     }
 
     #[test]

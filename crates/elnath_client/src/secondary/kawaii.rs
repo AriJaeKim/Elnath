@@ -1,18 +1,26 @@
 //! Stylized secondary-chain constraints. All lengths are in world metres.
 //! Use the VRM humanoid axes, never joint names or simulation inputs.
 use super::{clock, contact::Shape};
+use crate::atmosphere::EnvironmentWind;
 use bevy::prelude::*;
 
 const CONE_RAD: f32 = 65_f32.to_radians();
-const WIND_MPS2: Vec3 = Vec3::new(0.75, -1.2, 0.35);
+// A coat, apron or skirt span may ride up over a raised thigh but should
+// not fold in under the pelvis. Lateral swing keeps the ordinary cone.
+const OUTWARD_CONE_RAD: f32 = 110_f32.to_radians();
+const INWARD_CONE_RAD: f32 = 25_f32.to_radians();
 const DRAG_FLOOR: f32 = 0.08;
 const CHEST_DEADBAND_M: f32 = 0.02;
+// Metres of floor depth, or cosine of the cone angle.
+const LIMIT_SLACK: f32 = 2e-6;
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
     floor_y: f32,
     chest: Transform,
     pub torso: Shape,
+    /// Acceleration in m/s^2, separate from authored VRM gravity.
+    pub wind: Vec3,
 }
 
 impl Limits {
@@ -23,14 +31,14 @@ impl Limits {
             floor_y: root.translation().y,
             chest,
             torso,
+            wind: EnvironmentWind::default().acceleration,
         })
     }
 
     pub fn drift(self, velocity: Vec3, drag: f32, length: f32, dt: f32) -> Vec3 {
-        // Limit stored inertia after abrupt direction reversals. The bias
-        // is acceleration (m/s^2), separate from authored VRM gravity.
+        // Limit stored inertia after abrupt direction reversals.
         velocity.clamp_length_max(length * 0.6) * (1. - drag.max(DRAG_FLOOR))
-            + WIND_MPS2 * (dt * dt * self.chest.scale.y)
+            + self.wind * (dt * dt * self.chest.scale.y)
     }
 
     // Update once per fixed step. Interpolated displays reuse that decision.
@@ -44,14 +52,24 @@ impl Limits {
         if depth < 0. { -1. } else { 1. }
     }
 
-    pub fn project(self, head: Vec3, rest: Vec3, hit: f32, side: Option<f32>, point: &mut Vec3) {
+    // `outward` is the rest side of a hem chain and makes its cone directional.
+    pub fn project(
+        self,
+        head: Vec3,
+        rest: Vec3,
+        hit: f32,
+        side: Option<f32>,
+        outward: Option<Vec3>,
+        point: &mut Vec3,
+    ) {
         let Some(axis) = rest.try_normalize() else {
             return;
         };
         let length = rest.length();
         let dir = (*point - head).try_normalize().unwrap_or(axis);
-        let mut offset = if dir.dot(axis) < CONE_RAD.cos() {
-            length * (axis * CONE_RAD.cos() + tangent(axis, dir) * CONE_RAD.sin())
+        let cone = outward.map_or(CONE_RAD, |out| cone(axis, dir, out));
+        let mut offset = if dir.dot(axis) < cone.cos() {
+            length * (axis * cone.cos() + tangent(axis, dir) * cone.sin())
         } else {
             length * dir
         };
@@ -65,6 +83,7 @@ impl Limits {
             let normal = chest.rotation * Vec3::Z * side;
             plane(
                 axis,
+                cone,
                 length,
                 normal,
                 0.075 * scale + hit - (head - chest.translation).dot(normal),
@@ -73,12 +92,27 @@ impl Limits {
         }
         plane(
             axis,
+            cone,
             length,
             Vec3::Y,
             self.floor_y + hit - head.y,
             &mut offset,
         );
         *point = head + offset;
+    }
+
+    // The checks `project` satisfies when its limits are compatible. The slack
+    // only covers float error in a pose that already lies on the boundary.
+    pub fn in_cone(self, head: Vec3, rest: Vec3, outward: Option<Vec3>, point: Vec3) -> bool {
+        let (Some(axis), Some(dir)) = (rest.try_normalize(), (point - head).try_normalize()) else {
+            return true;
+        };
+        let cone = outward.map_or(CONE_RAD, |out| cone(axis, dir, out));
+        dir.dot(axis) >= cone.cos() - LIMIT_SLACK
+    }
+
+    pub fn above_floor(self, hit: f32, point: Vec3) -> bool {
+        point.y >= self.floor_y + hit - LIMIT_SLACK
     }
 }
 
@@ -90,10 +124,22 @@ fn tangent(normal: Vec3, dir: Vec3) -> Vec3 {
         .unwrap_or_else(|| normal.any_orthonormal_vector())
 }
 
+// Half-angle for the azimuth `dir` leans toward, continuous all the way round.
+fn cone(axis: Vec3, dir: Vec3, outward: Vec3) -> f32 {
+    let lean = axis.cross(dir).cross(axis).normalize_or_zero();
+    let side = lean.dot(axis.cross(outward).cross(axis).normalize_or_zero());
+    let edge = if side > 0. {
+        OUTWARD_CONE_RAD
+    } else {
+        INWARD_CONE_RAD
+    };
+    CONE_RAD + (edge - CONE_RAD) * side.abs()
+}
+
 // The length sphere cuts the plane in a circle. On that circle the cone
 // bounds the component along the projected rest axis. Keep the nearest
 // feasible azimuth, or maximize alignment when the constraints conflict.
-fn plane(axis: Vec3, length: f32, normal: Vec3, distance: f32, offset: &mut Vec3) {
+fn plane(axis: Vec3, cone: f32, length: f32, normal: Vec3, distance: f32, offset: &mut Vec3) {
     if normal.dot(*offset) >= distance {
         return;
     }
@@ -101,7 +147,7 @@ fn plane(axis: Vec3, length: f32, normal: Vec3, distance: f32, offset: &mut Vec3
     let center = normal * h;
     let radius = (length * length - h * h).max(0.).sqrt();
     let mut radial = tangent(normal, *offset) * radius;
-    let required = length * CONE_RAD.cos() - axis.dot(center);
+    let required = length * cone.cos() - axis.dot(center);
     if radial.dot(axis) < required {
         let in_plane = normal.cross(axis).cross(normal);
         if let Some(along) = in_plane.try_normalize() {
@@ -130,18 +176,68 @@ mod tests {
     }
 
     #[test]
+    fn a_hanging_tail_leans_with_the_wind_inside_its_cone() {
+        const DT: f32 = 1. / 60.;
+        let head = Vec3::Y * 1.5;
+        let rest = Vec3::NEG_Y * 0.2;
+        let lean = |wind: Option<Vec3>| {
+            let mut limits = limits();
+            if let Some(wind) = wind {
+                limits.wind = wind;
+            }
+            let (mut prev, mut tail) = (head + rest, head + rest);
+            let mut peak = 0_f32;
+            for _ in 0..600 {
+                // The authored spring pull, as a stiffness of 60 s^-2.
+                let pull = (head + rest - tail) * (60. * DT * DT);
+                let mut next = tail + limits.drift(tail - prev, 0.4, 0.2, DT) + pull;
+                limits.project(head, rest, 0.01, None, None, &mut next);
+                assert!(next.is_finite());
+                assert!((next.distance(head) - 0.2).abs() < 1e-5);
+                assert!((next - head).angle_between(rest) <= CONE_RAD + 1e-3);
+                (prev, tail) = (tail, next);
+                peak = peak.max(tail.x - head.x);
+            }
+            (tail.x - head.x, peak)
+        };
+        let baseline = lean(None).0;
+        assert_eq!(baseline, lean(Some(Vec3::new(0.75, -1.2, 0.35))).0);
+        assert!(lean(Some(Vec3::NEG_Y * 1.2)).0.abs() < 1e-6);
+        let gale = lean(Some(Vec3::new(4., -1.2, 0.))).0;
+        assert!(
+            baseline > 0.005 && gale > baseline * 3.,
+            "{baseline} {gale}"
+        );
+        assert!(lean(Some(Vec3::X * 500.)).1 <= 0.2);
+    }
+
+    #[test]
     fn cone_handles_an_antiparallel_tail() {
         let head = Vec3::Y * 2.;
         let mut p = head - Vec3::X;
-        limits().project(head, Vec3::X, 0., None, &mut p);
+        limits().project(head, Vec3::X, 0., None, None, &mut p);
         assert!((p.distance(head) - 1.).abs() < 1e-6);
         assert!((p - head).angle_between(Vec3::X) <= CONE_RAD + 1e-6);
     }
 
     #[test]
+    fn a_hem_cone_opens_outward_and_closes_inward() {
+        let head = Vec3::Y * 2.;
+        let angle = |lean: Vec3| {
+            let mut p = head + Vec3::Y + lean * 0.4;
+            limits().project(head, Vec3::NEG_Y, 0., None, Some(Vec3::Z), &mut p);
+            assert!((p.distance(head) - 1.).abs() < 1e-6);
+            (p - head).angle_between(Vec3::NEG_Y).to_degrees()
+        };
+        for (lean, expected) in [(Vec3::Z, 110.), (Vec3::X, 65.), (Vec3::NEG_Z, 25.)] {
+            assert!((angle(lean) - expected).abs() < 1e-3, "{lean}");
+        }
+    }
+
+    #[test]
     fn zero_span_is_a_noop() {
         let mut point = Vec3::X;
-        limits().project(Vec3::ZERO, Vec3::ZERO, 0., None, &mut point);
+        limits().project(Vec3::ZERO, Vec3::ZERO, 0., None, None, &mut point);
         assert_eq!(point, Vec3::X);
     }
 
@@ -160,7 +256,7 @@ mod tests {
             let head = Vec3::new(0., 1.3, z);
             side = Some(l.chest_side(head, side));
             let mut p = Vec3::new(0., 1.1, 0.);
-            l.project(head, p - head, 0., side, &mut p);
+            l.project(head, p - head, 0., side, None, &mut p);
             assert!(expected * p.z >= 0.07499);
         }
     }
@@ -169,14 +265,14 @@ mod tests {
     fn floor_and_chest_planes_keep_span_and_side() {
         let head = Vec3::new(1., 0.1, 0.);
         let mut p = head - Vec3::Y * 0.2;
-        limits().project(head, Vec3::NEG_Y * 0.2, 0.01, None, &mut p);
+        limits().project(head, Vec3::NEG_Y * 0.2, 0.01, None, None, &mut p);
         assert!((p.y - 0.01).abs() < 1e-6 && (p.distance(head) - 0.2).abs() < 1e-6);
         for side in [-1., 1.] {
             let head = Vec3::new(0., 1.3, 0.1 * side);
             let mut p = Vec3::new(0., 1.1, 0.);
             let rest = p - head;
             let l = limits();
-            l.project(head, rest, 0.01, Some(side), &mut p);
+            l.project(head, rest, 0.01, Some(side), None, &mut p);
             assert!(p.z * side >= 0.08499);
             let mut n = Vec3::ZERO;
             for _ in 0..4 {
