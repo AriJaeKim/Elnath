@@ -587,9 +587,16 @@ mod tests {
         assert_eq!(token().verify(&other, 42, NOW), Err(Refusal::Forged));
         let old = SeatToken::sign(&KEY, PROTOCOL_ID - 1, Some(5), 42, NOW, NOW + 10);
         assert_eq!(old.verify(&KEY, 42, NOW), Err(Refusal::WrongProtocol));
-        // The build that numbered submissions per link shipped protocol 7.
-        let v7 = SeatToken::sign(&KEY, 0x454C_4E41_5448_0007, Some(5), 42, NOW, NOW + 10);
-        assert_eq!(v7.verify(&KEY, 42, NOW), Err(Refusal::WrongProtocol));
+        // Protocol 6 had no market, protocol 7 numbered submissions per link and
+        // protocol 8 paid one slot for a piece.
+        for version in [
+            0x454C_4E41_5448_0006,
+            0x454C_4E41_5448_0007,
+            0x454C_4E41_5448_0008,
+        ] {
+            let shipped = SeatToken::sign(&KEY, version, Some(5), 42, NOW, NOW + 10);
+            assert_eq!(shipped.verify(&KEY, 42, NOW), Err(Refusal::WrongProtocol));
+        }
     }
 
     #[test]
