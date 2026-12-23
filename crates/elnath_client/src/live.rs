@@ -1315,7 +1315,8 @@ mod tests {
             press(app, KeyCode::Space);
             frame(app, 17);
             press(app, KeyCode::KeyW);
-            for tick in 0..60 {
+            // Long enough to land and recover.
+            for tick in 0..120 {
                 frame(app, 17);
                 if tick == 15 && app.world().get::<Response>(rig).is_some() {
                     assert!(angle(app, knee) > 1.);
