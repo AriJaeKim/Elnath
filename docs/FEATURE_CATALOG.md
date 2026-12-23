@@ -233,6 +233,23 @@ The synchronous operator covers one fresh region. It has no GPU or windowless vi
 - `Simulation::material` clamps extreme coordinates. Tick advancement fails cleanly at exhaustion. See `extreme_material_queries_clamp_to_the_nearest_sample` and `dormant_catch_up_never_rewinds_and_handles_the_last_second`.
 - `Seat::accept_submission` and `Prediction::reconcile` use the same wrapping sequence rule. See `duplicate_and_stale_submissions_cannot_change_a_hold_or_undo_release`, `submission_sequence_wraps_on_the_same_link` and `delayed_ack_replays_only_newer_steps_and_blends_small_errors`.
 
+## Headless input journals
+
+Run from the workspace with a dedicated output path. Recording replaces the destination.
+
+```text
+cargo run --locked -p elnath_sim --bin elnath_journal -- record-sample target/sample.json
+cargo run --locked -p elnath_sim --bin elnath_journal -- verify target/sample.json
+```
+
+| Feature | Entry | Evidence | Status |
+|---|---|---|---|
+| Record and verify a two-actor sample | `elnath_journal` → `SessionJournal::save` and `load_verified` | `cli_records_verifies_and_reports_tampering` checks identical tick and digest output, exit 0 on success and exit 1 with a diagnostic on tampering | **Live & Wired** in the headless CLI. Verification uses the built-in generator, `elnath_worldgen::generate`, a normal dependency of `elnath_sim`. |
+| Reject an edited recording | `load_verified` → `SessionJournal::digest` over the recording and final state | `one_byte_move_tamper_with_identical_final_state_fails_verification` changes one digit of a `Move` that reaches the same state, in Region and Atlas modes. `redundant_entry_with_original_digest_fails_verification` splits a hold without changing the digest, in both modes | **Live & Wired** through `elnath_journal verify`. The digest is unkeyed, so someone who recomputes it can still forge a file. |
+| Replay accepted inputs from tick zero | `SessionJournal::new_region` or `new_atlas` → `step` → `save` → `load_verified` | `region_preserves_slot_order_and_checkpoint_bytes`, `generated_atlas_replays_two_active_regions` and `legendary_delivery_and_both_doses_survive_two_dormant_borders` compare checkpoint bytes and digests after replay | Tests only. No shipped player command records a session; `elnath_journal record-sample` writes only its fixed sample. The commission fixture supplies its own village generator. |
+
+Desktop `--record-journal`, automatic runtime recording to disk and starting a recording from a restored checkpoint remain open. The terminal expedition keeps its own journal.
+
 ## Multi-region world (`elnath_sim::Atlas`)
 
 Stage 9B. Solo uses `RegionJournal` and the server uses `ZoneServer`. Both use the same atlas frame logic. Connected clients read snapshots. Terminal play uses the same expedition rules with a separate journal. The original five Stage 9A tests in `crates/elnath_sim/tests/atlas.rs` exercise seed 8. The caller tests below also cover scene replacement, room isolation, replay and file I/O.
@@ -314,7 +331,7 @@ The shared file replacement helper is **Live & Wired** through `elnath_server --
 
 | Gap | Detail |
 |---|---|
-| Region limits | One visible region. Generation and file writes are synchronous. Unclaimed and disconnected actor slots still occupy their regions. The atlas has a fixed actor count, with a parked body for absent slots in other loaded regions. The file preserves state and omits session input history, peer IDs and link state. |
+| Region limits | One visible region. Generation and file writes are synchronous. Unclaimed and disconnected actor slots still occupy their regions. The atlas has a fixed actor count, with a parked body for absent slots in other loaded regions. The `--save` checkpoint omits input history, peer IDs and link state. |
 | Weather is cosmetic outside resident choices | Rain streaks do not affect terrain, tides or player movement. |
 | No interiors or general pathfinding | Buildings are solid boxes. Residents route around them corner to corner and stand outside the walls. Characters do not collide with each other; capsules are only hitboxes for queries. |
 | Raw materials are not guaranteed near a settlement | Seed 8 has reeds, clay and ore within 40 m of its centre (`generated_residents_commute_shelter_and_replay_at_60_hz`). The client route test gathers all three in seed 42. Other seeds are unknown. |

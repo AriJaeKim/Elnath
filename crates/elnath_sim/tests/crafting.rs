@@ -898,9 +898,9 @@ fn atlas_preserves_cooking_streak_and_active_ration() {
 #[test]
 fn legendary_delivery_and_both_doses_survive_two_dormant_borders() {
     use ItemKind::*;
-    let mut atlas = Atlas::new(3, 1, village).unwrap();
-    let home = |a: &Atlas| a.region([0, 0]).unwrap().actor(0).unwrap();
-    let walk = |a: &mut Atlas, target| {
+    let mut atlas = SessionJournal::new_atlas(3, 1, village).unwrap();
+    let home = |a: &SessionJournal| a.region([0, 0]).unwrap().actor(0).unwrap();
+    let walk = |a: &mut SessionJournal, target| {
         for _ in 0..600 {
             let Some(input) = toward(a.region([0, 0]).unwrap(), target) else {
                 return;
@@ -909,7 +909,7 @@ fn legendary_delivery_and_both_doses_survive_two_dormant_borders() {
         }
         panic!("stuck at {:?} going to {target:?}", home(a));
     };
-    let work = |a: &mut Atlas, task| {
+    let work = |a: &mut SessionJournal, task| {
         let intent = match task {
             Task::Gather => Gather,
             Task::Craft(k) => Craft(k),
@@ -919,7 +919,7 @@ fn legendary_delivery_and_both_doses_survive_two_dormant_borders() {
             a.step(&[intent]).unwrap();
         }
     };
-    let make = |a: &mut Atlas, kind: ItemKind| {
+    let make = |a: &mut SessionJournal, kind: ItemKind| {
         for raw in kind.recipe().unwrap().inputs {
             walk(a, if raw == Clay { CLAY_PIT } else { REED_BED });
             work(a, Task::Gather);
@@ -927,7 +927,7 @@ fn legendary_delivery_and_both_doses_survive_two_dormant_borders() {
         work(a, Task::Craft(kind));
     };
     let ren = potter();
-    let deliver = |a: &mut Atlas| {
+    let deliver = |a: &mut SessionJournal| {
         for _ in 0..600 {
             let sim = a.region([0, 0]).unwrap();
             let [x, _, z] = sim.residents()[0].position().0;
@@ -973,13 +973,13 @@ fn legendary_delivery_and_both_doses_survive_two_dormant_borders() {
     for _ in 0..660 {
         atlas.step(&[Move([0, 0, 75])]).unwrap();
     }
-    assert_eq!(atlas.whereabouts(0).unwrap().0, [0, 2]);
+    assert_eq!(atlas.atlas().unwrap().whereabouts(0).unwrap().0, [0, 2]);
     let stopped = atlas.region([0, 0]).unwrap().tick();
     for _ in 0..5 * SECOND {
         atlas.step(&[]).unwrap();
     }
     assert_eq!(atlas.region([0, 0]).unwrap().tick(), stopped);
-    let bytes = atlas.save().unwrap();
+    let bytes = atlas.atlas().unwrap().save().unwrap();
     let mut replay = Atlas::restore(village, &bytes).unwrap();
     assert!(replay.region([0, 0]).is_none());
     assert_eq!(replay.save().unwrap(), bytes);
@@ -989,7 +989,8 @@ fn legendary_delivery_and_both_doses_survive_two_dormant_borders() {
         let resumed = replay.step(&input).unwrap();
         assert_eq!(crossings, resumed);
         if !crossings.is_empty() {
-            assert_eq!(atlas.digest().unwrap(), replay.digest().unwrap());
+            let live = atlas.atlas().unwrap();
+            assert_eq!(live.digest().unwrap(), replay.digest().unwrap());
         }
     }
     let sim = replay.region([0, 0]).unwrap();
@@ -1014,5 +1015,14 @@ fn legendary_delivery_and_both_doses_survive_two_dormant_borders() {
         .collect();
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].provenance.unwrap().quality, 58);
-    assert_eq!(atlas.save().unwrap(), replay.save().unwrap());
+    let expected = atlas.atlas().unwrap().save().unwrap();
+    assert_eq!(expected, replay.save().unwrap());
+
+    // Replay the complete commission and border trip from inputs alone.
+    let path = std::env::temp_dir().join(format!("elnath-commission-{}.json", std::process::id()));
+    atlas.save(&path).unwrap();
+    let session = SessionJournal::load_verified(&path, village).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(session.digest().unwrap(), atlas.digest().unwrap());
+    assert_eq!(session.atlas().unwrap().save().unwrap(), expected);
 }
