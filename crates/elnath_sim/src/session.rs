@@ -1,10 +1,15 @@
 //! Tick-zero recordings. A change applies to the whole frame until the next
 //! change, just as the solo journal holds an intent. Actor IDs are frame indices.
 use crate::{Atlas, Crossing, RegionCoord, RegionId, RegionIntent, Simulation, WorldBundle};
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+};
 use std::{
+    fmt,
     fs::{self, File},
     io::{self, Read, Write},
+    marker::PhantomData,
     path::Path,
 };
 
@@ -38,6 +43,7 @@ struct Recording {
     initial_region: RegionCoord,
     actors: usize,
     final_tick: u64,
+    #[serde(deserialize_with = "entry_objects")]
     entries: Vec<Entry>,
 }
 
@@ -46,6 +52,32 @@ struct Recording {
 struct Document<T> {
     session: T,
     expected_digest: String,
+}
+
+/// Derived structs also accept positional arrays. The schema allows only objects.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+fn entry_objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Entry>, D::Error> {
+    let entries = Vec::<Object<Entry>>::deserialize(deserializer)?;
+    Ok(entries.into_iter().map(|Object(entry)| entry).collect())
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -101,7 +133,7 @@ impl Recording {
 
 enum World {
     Region(Box<Simulation>),
-    Atlas(Atlas),
+    Atlas(Box<Atlas>),
 }
 
 /// The recording owns its authority. Only successful steps enter history.
@@ -138,7 +170,7 @@ impl SessionJournal {
             seed,
             [0, 0],
             actors,
-            World::Atlas(atlas),
+            World::Atlas(Box::new(atlas)),
         ))
     }
 
@@ -250,10 +282,10 @@ impl SessionJournal {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(invalid("Oversized session journal"));
         }
-        let Document {
-            session: log,
+        let Object(Document {
+            session: Object(log),
             expected_digest,
-        }: Document<Recording> = serde_json::from_slice(&bytes)?;
+        }): Object<Document<Object<Recording>>> = serde_json::from_slice(&bytes)?;
         log.validate()?;
         // Digests are written in lowercase and compared as text.
         if expected_digest.len() != 64

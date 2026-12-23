@@ -341,3 +341,50 @@ fn cli_records_verifies_and_reports_tampering() {
     );
     fs::remove_file(file).unwrap();
 }
+
+/// Serde's derived structs accept arrays in field order. Those decode to the
+/// same recording and digest, so only an explicit object check rejects them.
+#[test]
+fn positional_arrays_cannot_stand_in_for_schema_objects() {
+    let file = path("positional");
+    let mut session = SessionJournal::new_atlas(8, 1, generate).unwrap();
+    session.step(&[Gather]).unwrap();
+    session.save(&file).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for (pointer, fields) in [
+        ("", &["session", "expected_digest"][..]),
+        (
+            "/session",
+            &[
+                "schema",
+                "mode",
+                "seed",
+                "initial_region",
+                "actors",
+                "final_tick",
+                "entries",
+            ],
+        ),
+        ("/session/entries/0", &["tick", "inputs"]),
+    ] {
+        let mut doc = saved.clone();
+        let target = doc.pointer_mut(pointer).unwrap();
+        assert_eq!(target.as_object().unwrap().len(), fields.len());
+        *target = fields.iter().map(|field| target[*field].clone()).collect();
+        if pointer == "/session/entries/0" {
+            assert_eq!(*target, json!([0, ["Gather"]]));
+        }
+        fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let error = SessionJournal::load_verified(&file, |_| -> Result<_, ()> {
+            panic!("generated before validation")
+        })
+        .err()
+        .expect(pointer)
+        .to_string();
+        assert!(
+            error.contains("expected a JSON object"),
+            "{pointer:?}: {error}"
+        );
+    }
+    fs::remove_file(file).unwrap();
+}
