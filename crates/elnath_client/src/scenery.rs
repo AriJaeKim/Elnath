@@ -251,8 +251,8 @@ fn furnish(
                     Mesh3d(mesh.clone()),
                     prop.pose(),
                 ));
-                if kind == PropKind::Banner {
-                    entity.insert(street::Banner(prop.pose()));
+                if let Some(sway) = prop.sway() {
+                    entity.insert(sway);
                 }
                 finishes.wear(&mut entity, finish);
             }
