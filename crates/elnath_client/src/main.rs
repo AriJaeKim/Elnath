@@ -55,6 +55,7 @@ struct Options {
     expect_inventory: Option<[usize; 3]>,
     avatar: Option<PathBuf>,
     voice: Option<PathBuf>,
+    voice_cues: Option<PathBuf>,
     profile: Option<PathBuf>,
     overlay: Option<PathBuf>,
     connect: Option<std::net::SocketAddrV4>,
@@ -105,6 +106,8 @@ impl Options {
                 options.token = Some(elnath_net::SeatToken::from_hex(value.to_str()?).ok()?);
             } else if flag == "--voice-pcm" && options.voice.is_none() {
                 options.voice = Some(value);
+            } else if flag == "--voice-cues" && options.voice_cues.is_none() {
+                options.voice_cues = Some(value);
             } else if flag == "--profile"
                 && options.profile.is_none()
                 && value.extension()?.eq_ignore_ascii_case("json")
@@ -129,7 +132,8 @@ impl Options {
         (!(solo_only && options.connect.is_some()
             || options.expect_inventory.is_some() && !options.motion_qa
             || qa && options.save.is_some()
-            || options.token.is_some() && options.connect.is_none()))
+            || options.token.is_some() && options.connect.is_none()
+            || options.voice_cues.is_some() && options.voice.is_none()))
         .then_some(options)
     }
 }
@@ -145,6 +149,7 @@ fn main() -> AppExit {
         expect_inventory,
         avatar,
         voice,
+        voice_cues,
         profile,
         overlay,
         connect,
@@ -152,7 +157,7 @@ fn main() -> AppExit {
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm>] [--secondary stock|xpbd] [--smoke <output_dir> | --qa-suite <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS]]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--smoke <output_dir> | --qa-suite <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS]]"
         );
         return AppExit::error();
     };
@@ -278,7 +283,8 @@ fn main() -> AppExit {
     }
     sound::register(&mut app, output.is_some());
     if let Some(path) = voice
-        && let Err(reason) = voice::register(&mut app, &path, output.is_some())
+        && let Err(reason) =
+            voice::register(&mut app, &path, voice_cues.as_deref(), output.is_some())
     {
         eprintln!("Voice playback unavailable: {reason}");
         return AppExit::error();
@@ -556,6 +562,14 @@ mod tests {
             PathBuf::from("line.pcm")
         );
         assert!(parse(&["--voice-pcm", "a", "--voice-pcm", "b"]).is_none());
+        assert!(parse(&["--voice-cues", "a.json"]).is_none());
+        assert!(parse(&["--voice-pcm", "a", "--voice-cues", "b", "--voice-cues", "c"]).is_none());
+        assert_eq!(
+            parse(&["--voice-cues", "a.json", "--voice-pcm", "a.pcm"])
+                .unwrap()
+                .voice_cues,
+            Some(PathBuf::from("a.json"))
+        );
         let remote = parse(&["--connect", "127.0.0.1:5000", "--smoke", "out"]).unwrap();
         assert_eq!(remote.connect.unwrap().port(), 5000);
         assert!(parse(&["--connect", "localhost"]).is_none());
