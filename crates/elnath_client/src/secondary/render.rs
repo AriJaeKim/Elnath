@@ -2,6 +2,7 @@
 use super::{bind, clock, cloth, contact, corrective, region::Cage};
 use crate::{
     RegionJournal,
+    atmosphere::EnvironmentWind,
     avatar::{PlayerRig, Wardrobe},
     motion_qa::Run,
     online::Snapshot,
@@ -545,6 +546,7 @@ fn install_binding(world: &mut World, owner: Entity, mut binding: bind::Binding)
 fn animate(
     time: Res<Time>,
     snapshot: Option<Res<Snapshot>>,
+    wind: Option<Res<EnvironmentWind>>,
     journal: Option<Res<RegionJournal>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut skins: Query<(Entity, &mut Skin, &super::Response)>,
@@ -556,6 +558,9 @@ fn animate(
 ) {
     for (owner, mut skin, response) in &mut skins {
         let frame = journal.as_ref().map_or(0, |j| j.sim().tick());
+        if let Some(c) = &mut skin.garment {
+            c.wind = wind.as_ref().map_or(Vec3::ZERO, |w| w.push());
+        }
         let result = skin.update(
             time.elapsed_secs_f64(),
             snapshot.as_ref().map(|s| s.tick),

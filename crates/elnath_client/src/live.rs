@@ -1379,6 +1379,61 @@ mod tests {
     }
 
     #[test]
+    fn wind_and_expression_previews_leave_replay_unchanged() {
+        use crate::atmosphere::{EnvironmentWind, WindPreset};
+        let mut app = client();
+        let mut plain = client();
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let rig = world
+            .spawn((ChildOf(player), crate::avatar::PlayerRig))
+            .id();
+        world.entity_mut(rig).insert((
+            crate::expression::Performance::new(rig),
+            bevy_vrm1::prelude::ExpressionOverrides::default(),
+        ));
+        let resident = observe_face(&mut app, 0);
+        for session in [&mut app, &mut plain] {
+            press(session, KeyCode::KeyW);
+        }
+        let mut speeds = vec![];
+        for round in 0..3 {
+            for key in [KeyCode::F6, KeyCode::F7] {
+                press(&mut app, key);
+            }
+            for _ in 0..90 {
+                frame(&mut app, 17);
+                frame(&mut plain, 17);
+                // Edges only: the client harness doesn't clear them itself.
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                for key in [KeyCode::F6, KeyCode::F7] {
+                    keys.release(key);
+                    keys.clear_just_pressed(key);
+                }
+            }
+            let name = ["happy", "relaxed", "surprised"][round];
+            assert!(
+                weights(&app, rig).0[name] > 0.99,
+                "{name}: {:?}",
+                weights(&app, rig).0
+            );
+            for name in ["surprised", "angry", "sad"] {
+                assert!(!weights(&app, resident).0.contains_key(name));
+            }
+            let wind = *app.world().resource::<EnvironmentWind>();
+            assert!(wind.velocity.is_finite());
+            speeds.push(wind.velocity.length());
+        }
+        assert_eq!(*app.world().resource::<WindPreset>(), WindPreset::Gale);
+        assert!(speeds[0] < speeds[1] && speeds[1] < speeds[2], "{speeds:?}");
+        assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
+        assert_replay(&app);
+    }
+
+    #[test]
     fn fixed_ticks_buffer_jump_interpolate_every_root_and_replay() {
         let mut app = client();
         let start = sim(&app).actor(0).unwrap();
@@ -1880,7 +1935,13 @@ mod tests {
         let lanterns = lamp_sites(valley, centre).len() + street::lights(&props).count();
 
         let mut in_view = 0;
-        let mut pieces = world.query::<(&Name, &Mesh3d, &Transform, Has<NotShadowCaster>)>();
+        let mut pieces = world.query::<(
+            &Name,
+            &Mesh3d,
+            &Transform,
+            Has<NotShadowCaster>,
+            Option<&street::Banner>,
+        )>();
         for kind in PropKind::ALL {
             let placed: Vec<_> = props.iter().filter(|prop| prop.kind == kind).collect();
             assert!(!placed.is_empty(), "{kind:?}");
@@ -1892,8 +1953,11 @@ mod tests {
                 spawned.iter().map(|(_, mesh, ..)| mesh.id()).collect();
             assert_eq!(meshes.len(), kind.model().len(), "{kind:?}");
             assert_eq!(spawned.len(), placed.len() * meshes.len(), "{kind:?}");
-            for (_, _, transform, unshadowed) in &spawned {
-                assert!(placed.iter().any(|prop| prop.pose() == **transform));
+            for (_, _, transform, unshadowed, banner) in &spawned {
+                // A banner swings about its placed pose. Nothing else moves.
+                assert_eq!(banner.is_some(), kind == PropKind::Banner);
+                let rest = banner.map_or(**transform, |banner| banner.0);
+                assert!(placed.iter().any(|prop| prop.pose() == rest));
                 // Lamps are all iron and glass.
                 assert_eq!(*unshadowed, kind == PropKind::Lamp);
             }
