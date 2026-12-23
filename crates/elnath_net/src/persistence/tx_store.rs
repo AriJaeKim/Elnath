@@ -8,14 +8,42 @@ use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
 const SCHEMA: u8 = 1;
 const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
-/// Reserved in store names, so a temporary file has exactly one owner.
+/// Reserved in store names, so a temporary name maps to exactly one store.
+/// A file from before the reservation can still have such a name, so the
+/// name alone never proves that the file is disposable.
 const TEMP_MARK: &str = ".txtmp-";
+/// Starts every incomplete temporary file. A store starts with `["`, so no
+/// store, committed or damaged after its first byte, matches this header.
+const UNCOMMITTED: &[u8] = b"elnath-tx-store uncommitted\n";
+
+/// Write everything except the start of the store, which stays marked as
+/// uncommitted. The caller must seal the file before renaming it.
+fn stage(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(UNCOMMITTED)?;
+    file.write_all(&bytes[UNCOMMITTED.len()..])?;
+    file.sync_all()
+}
+
+/// Replace the marker with the real start. A crash between this and the
+/// rename leaves a file that looks like a store, so the sweep keeps it.
+fn seal(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.rewind()?;
+    file.write_all(&bytes[..UNCOMMITTED.len()])
+}
+
+/// An unreadable or short file is not provably ours, so it is not marked.
+fn is_uncommitted(path: &Path) -> bool {
+    let mut start = [0; UNCOMMITTED.len()];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok_and(|()| start == UNCOMMITTED)
+}
 
 /// `<name>.txtmp-<pid>-<counter>`. Also accepts a full path as the base.
 fn temp_name(base: &OsStr, pid: u32, counter: u64) -> OsString {
@@ -77,6 +105,10 @@ pub struct Snapshot {
     pub bridges: BTreeMap<u64, Repair>,
     pub actor_credits: BTreeMap<Actor, u64>,
     pub potter_memories: BTreeMap<(u64, Actor), Memory>,
+    /// Ascending `tx_id`. Within a group the legs are the carrier, then the
+    /// maker if that is another actor, then `RepairFund`. A reversal repeats
+    /// the order of its original. Every backend must return this order, and
+    /// later commits only append to it.
     pub postings: Vec<Posting>,
 }
 
@@ -280,13 +312,18 @@ impl FileTransactionalStore {
     }
 
     // Under the sibling lock no other writer can be preparing this store.
-    // Never follow a link or sweep another store. Leave the older
+    // Never follow a link. Require both our name and the uncommitted marker.
+    // Anything else, such as a store created before the name was reserved,
+    // stays in place even if it is damaged. Leave the older
     // <name>.<pid>.<counter>.tmp files alone. Store `world` cannot tell its
     // own from those of a store named `world.42`.
     fn sweep_orphans(&self, name: &OsStr) -> io::Result<()> {
         for entry in fs::read_dir(self.path.with_file_name(""))? {
             let entry = entry?;
-            if is_temp_of(name, &entry.file_name()) && entry.file_type()?.is_file() {
+            if is_temp_of(name, &entry.file_name())
+                && entry.file_type()?.is_file()
+                && is_uncommitted(&entry.path())
+            {
                 fs::remove_file(entry.path())?;
             }
         }
@@ -321,7 +358,10 @@ impl FileTransactionalStore {
         if bytes.len() as u64 > self.max_bytes {
             return Err(StoreError::StoreFull);
         }
-        super::replace(&self.path, temp_name, &bytes)?;
+        super::replace(&self.path, temp_name, |file| {
+            stage(file, &bytes)?;
+            seal(file, &bytes)
+        })?;
         Ok(id)
     }
 }
@@ -405,6 +445,30 @@ mod tests {
         assert!(is_reserved(OsStr::new("world.TxTmp-backup")));
         assert!(!is_reserved(numbered));
         assert!(!is_reserved(OsStr::new("world.txtmp")));
+    }
+
+    #[test]
+    fn only_a_staged_temporary_is_marked_uncommitted() {
+        let mut history = History::default();
+        let empty = history.encode().unwrap();
+        history.append(Change::Deliver(delivery())).unwrap();
+        for bytes in [empty, history.encode().unwrap()] {
+            let path = std::env::temp_dir().join(format!("elnath-staged-{}", std::process::id()));
+            let mut file = File::create_new(&path).unwrap();
+            assert!(!is_uncommitted(&path));
+            stage(&mut file, &bytes).unwrap();
+            assert!(is_uncommitted(&path));
+            let staged = fs::read(&path).unwrap();
+            assert!(matches!(
+                History::decode(&staged),
+                Err(StoreError::Malformed)
+            ));
+            seal(&mut file, &bytes).unwrap();
+            assert!(!is_uncommitted(&path));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            drop(file);
+            fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]
