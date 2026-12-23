@@ -102,7 +102,7 @@ Use `cargo run --locked -p elnath_client -- --save ../valley.save` to start or r
 
 Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
 
-Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. Wind crossfades to rain as the weather changes. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
+Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. Wind and rain crossfade as the weather changes, with a level for each of the four weathers. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
 
 Within two metres, press E to greet a resident and E again to help. A resident may ask for a commission or pass along plaza news once they trust you. G gives your newest craft. The HUD and the resident's mouth use the same reply. Pass `--locale ja-JP` for romanized Japanese dialogue and valley HUD labels in solo and connected play. Missing or unsupported locales use `en-US`.
 
@@ -147,7 +147,7 @@ Every complete run writes both `tune` (±30°, ±60°) and `holdout` (±45°) in
 
 Use only tune views for adjustments. Both results are visible together, so repeated inspection can bias validation. The first run exposed width ratios of 70% at ±60° and 71% at ±45° before a trailing ribbon led to the switch to median occupied width. Treat subsequent runs as regression checks. The 75% tune floor allows more variation from angle and accessories across two pairs. The 80% holdout floor asks for closer agreement at the intermediate angle. These are heuristic limits.
 
-With a local audio device, run `cargo test --locked -p elnath_client --bin elnath_client mixer_routes_and_mutes_live_sinks -- --ignored` to check the two looping sinks, commission chord and mute at zero volume.
+With a local audio device, run `cargo test --locked -p elnath_client --bin elnath_client mixer_routes_and_mutes_live_sinks -- --ignored` to check the two looping sinks, commission chord, action cues and mute at zero volume.
 
 On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture --test-threads=1` to check the 15 scene images and six isolated views against independent CPU replays. Each test prints its temporary output path.
 
