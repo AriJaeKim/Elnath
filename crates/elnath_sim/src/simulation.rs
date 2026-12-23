@@ -1363,6 +1363,33 @@ mod tests {
     }
 
     #[test]
+    fn restore_rejects_a_dodge_erased_before_its_recovery_ends() {
+        let bundle = bundle();
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        sim.step(&[RegionIntent::Dodge([1, 0])]).unwrap();
+        let erased = |sim: &Simulation| {
+            let stamina = serde_json::to_value(sim.stamina(0).unwrap()).unwrap();
+            resealed(&bundle, |state| {
+                state["crafters"][0]["stamina"] = stamina;
+                state["crafters"][0]["dodge"] = Value::Null;
+            })
+        };
+        let stamina = sim.stamina(0).unwrap();
+        assert_eq!((stamina.current(), stamina.regen_delay()), (420, 30));
+        let mut refused = 0;
+        while sim.dodge(0).is_some() {
+            assert_eq!(erased(&sim), Err("Invalid checkpoint population"));
+            sim.step(&[]).unwrap();
+            refused += 1;
+        }
+        assert_eq!(refused, 21);
+        // The first tick after a real recovery holds the longest legal delay.
+        assert_eq!(sim.stamina(0).unwrap().regen_delay(), 9);
+        assert_eq!(erased(&sim), Ok(()));
+        Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+    }
+
+    #[test]
     fn restore_rejects_unsupported_grounded_bodies_and_needs_above_the_cap() {
         let bundle = bundle();
         let invalid = Err("Invalid checkpoint population");

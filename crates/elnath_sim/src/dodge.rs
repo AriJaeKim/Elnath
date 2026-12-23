@@ -15,6 +15,10 @@ const INVULNERABLE_OFFSETS: RangeInclusive<u8> = 2..=7;
 const TOTAL_TICKS: u8 = DODGE_TICKS + DODGE_RECOVERY_TICKS;
 // Stamina never returns mid-dodge, so a save's delay pins the tick it is on.
 const _: () = assert!(TOTAL_TICKS <= STAMINA_REGEN_DELAY_TICKS);
+/// The longest delay an actor can hold with no dodge under way. The tick that
+/// starts a dodge pays without recovering, so one tick fewer has counted down.
+/// Another way to spend stamina would have to raise this.
+pub(crate) const MAX_DELAY_AFTER_DODGE: u8 = STAMINA_REGEN_DELAY_TICKS - (TOTAL_TICKS - 1);
 
 /// A dodge in progress. Its direction is fixed when it starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

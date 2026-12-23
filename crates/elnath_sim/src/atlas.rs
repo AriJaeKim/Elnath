@@ -186,6 +186,11 @@ impl Atlas {
             if at != [0, 0] {
                 return Err("Return to the flooded road region");
             }
+            // The region never sees this intent, so its dodge rule applies here.
+            let region = self.region(at).ok_or("Actor outside the world")?;
+            if region.dodge(slot).is_some() {
+                return Err("Still dodging");
+            }
             return Ok(());
         }
         self.region(at)

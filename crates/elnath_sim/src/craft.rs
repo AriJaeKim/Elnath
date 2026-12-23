@@ -1,4 +1,5 @@
 //! What one actor carries, has practised and is in the middle of doing.
+use crate::dodge::MAX_DELAY_AFTER_DODGE;
 use crate::{
     CRAFT_TICKS, DODGE_COST, Dodge, Inventory, Item, ItemKind, MAX_STREAK, PositionMm, Skill,
     Skills, Stamina, TICKS_PER_SECOND,
@@ -276,10 +277,12 @@ impl Crafter {
             && self.boosts.gathers <= DOSE
             && self.boosts.crafts <= DOSE
             && self.stamina.valid()
-            // Dodging drops the task, and nothing starts one until it ends.
-            && self
-                .dodge
-                .is_none_or(|dodge| dodge.valid(self.stamina) && self.task.is_none())
+            && match self.dodge {
+                // Dodging drops the task, and nothing starts one until it ends.
+                Some(dodge) => dodge.valid(self.stamina) && self.task.is_none(),
+                // A longer delay means a dodge was erased before its recovery.
+                None => self.stamina.regen_delay() <= MAX_DELAY_AFTER_DODGE,
+            }
             && self.streak.is_none_or(|(kind, n)| {
                 (1..=MAX_STREAK).contains(&n)
                     && kind
