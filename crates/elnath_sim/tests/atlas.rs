@@ -962,6 +962,35 @@ fn a_plan_covers_every_actor_and_a_full_cache_keeps_the_nearest() {
 }
 
 #[test]
+fn a_plan_for_some_actors_leaves_the_cache_to_their_neighbours() {
+    let mut atlas = Atlas::new(SEED, 2, generate).unwrap();
+    assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
+    // Actor 1 still stands in the first region, the second is in memory.
+    let mine = atlas.prefetch_candidates(1, i32::MAX);
+    assert_eq!(mine.len(), 7);
+    let plan = atlas.prefetch_plan_for([1], i32::MAX);
+    assert_eq!((&plan.wanted, plan.free), (&mine, PREFETCH_CACHE_MAX));
+    let nobody = atlas.prefetch_plan_for([], i32::MAX);
+    assert_eq!((nobody.wanted, nobody.free), (vec![], PREFETCH_CACHE_MAX));
+    assert_eq!(atlas.prefetch_plan_for([2], i32::MAX).wanted, []);
+    let everyone = atlas.prefetch_plan(i32::MAX);
+    assert_eq!(atlas.prefetch_plan_for(0..2, i32::MAX), everyone);
+
+    // Of ten staged regions the seven of actor 1 stay. Actor 0 is nearer to
+    // some of the others, which a plan for everyone would keep instead.
+    let other = atlas.prefetch_candidates(0, i32::MAX);
+    let all: BTreeSet<_> = mine.iter().chain(&other).copied().collect();
+    let made = all.iter().map(|&id| verified(generate(id).unwrap()));
+    assert_eq!(atlas.stage_ready_for(made.collect(), [1], i32::MAX), 10);
+    let kept: BTreeSet<_> = atlas.prefetched().map(id).collect();
+    assert_eq!(kept.len(), PREFETCH_CACHE_MAX);
+    assert!(mine.iter().all(|id| kept.contains(id)));
+    assert!(!everyone.wanted.iter().all(|id| kept.contains(id)));
+    let plan = atlas.prefetch_plan_for([1], i32::MAX);
+    assert_eq!((plan.wanted, plan.free), (vec![], 1));
+}
+
+#[test]
 fn a_finished_region_that_does_not_fit_is_dropped_and_not_planned_again() {
     let (mut atlas, calls) = counted_world();
     let foreign = generate(RegionId {

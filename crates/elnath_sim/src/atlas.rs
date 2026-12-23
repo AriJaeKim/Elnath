@@ -374,7 +374,19 @@ impl Atlas {
     /// [`PREFETCH_CACHE_MAX`] nearest count, so a plan never asks for a region
     /// that would push out a nearer one. This changes nothing in the world.
     pub fn prefetch_plan(&self, horizon_mm: i32) -> PrefetchPlan {
-        let mut near = self.missing(horizon_mm);
+        self.prefetch_plan_for(0..self.actors.len(), horizon_mm)
+    }
+
+    /// [`Atlas::prefetch_plan`] for some of the actors, such as those with a
+    /// connected player. The others cannot walk up to a border, so their
+    /// neighbours would only take places in the cache. Unknown actors are
+    /// skipped.
+    pub fn prefetch_plan_for(
+        &self,
+        actors: impl IntoIterator<Item = usize>,
+        horizon_mm: i32,
+    ) -> PrefetchPlan {
+        let mut near = self.missing(actors, horizon_mm);
         near.truncate(PREFETCH_CACHE_MAX);
         let missing = near.len();
         near.retain(|&at| !self.is_staged(at));
@@ -421,10 +433,14 @@ impl Atlas {
         near.into_iter().map(|(_, at)| at).collect()
     }
 
-    /// Regions some actor approaches that a crossing would have to generate,
-    /// staged or not, nearest first.
-    fn missing(&self, horizon_mm: i32) -> Vec<RegionCoord> {
-        let mut near = self.approached(0..self.actors.len(), horizon_mm);
+    /// Regions one of `actors` approaches that a crossing would have to
+    /// generate, staged or not, nearest first.
+    fn missing(
+        &self,
+        actors: impl IntoIterator<Item = usize>,
+        horizon_mm: i32,
+    ) -> Vec<RegionCoord> {
+        let mut near = self.approached(actors, horizon_mm);
         near.retain(|at| self.needs(*at) && !self.mismatched.contains(at));
         near
     }
@@ -477,7 +493,18 @@ impl Atlas {
     ///
     /// As with [`Atlas::stage_prefetched`], the world, its saves and its
     /// digests do not change, and the bundles must come from the same generator.
-    pub fn stage_ready(&mut self, mut ready: Vec<VerifiedBundle>, horizon_mm: i32) -> usize {
+    pub fn stage_ready(&mut self, ready: Vec<VerifiedBundle>, horizon_mm: i32) -> usize {
+        self.stage_ready_for(ready, 0..self.actors.len(), horizon_mm)
+    }
+
+    /// [`Atlas::stage_ready`] for a plan of [`Atlas::prefetch_plan_for`]. Pass
+    /// both the same actors, or a full cache may drop what the plan asked for.
+    pub fn stage_ready_for(
+        &mut self,
+        mut ready: Vec<VerifiedBundle>,
+        actors: impl IntoIterator<Item = usize>,
+        horizon_mm: i32,
+    ) -> usize {
         if ready.is_empty() {
             return 0;
         }
@@ -491,7 +518,7 @@ impl Atlas {
             }
         }
         if self.staged.len() > PREFETCH_CACHE_MAX {
-            let near = self.missing(horizon_mm);
+            let near = self.missing(actors, horizon_mm);
             let rank = |bundle: &VerifiedBundle| {
                 let RegionId { x, z, .. } = bundle.region.id;
                 let place = near.iter().position(|&at| at == [x, z]);
