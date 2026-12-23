@@ -18,8 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fmt::Debug,
-    fs,
-    io::{self, BufRead, BufReader, Read},
+    fs, io,
     path::PathBuf,
     process,
     sync::{Barrier, mpsc},
@@ -28,7 +27,10 @@ use std::{
 };
 
 mod common;
-use common::{Udp, addr, udp::turn};
+use common::{Udp, addr, remove_zone_save, udp::turn};
+#[path = "common/child.rs"]
+mod child;
+use child::{EXIT_POLL, Running, drain, lines_until, lines_within, output_within};
 #[path = "common/fake_pg.rs"]
 mod fake_pg;
 use fake_pg::{Cut, FakePg};
@@ -144,7 +146,8 @@ impl StoreHarness for FileHarness {
 
 impl Drop for FileHarness {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        // The zone tests use this path for an atlas.
+        remove_zone_save(&self.0);
         let _ = fs::remove_file(self.0.with_extension("lock"));
         let _ = fs::remove_dir(self.0.parent().unwrap());
     }
@@ -834,7 +837,6 @@ const WORLD: &str = "world";
 const PHASE_LIMIT: Duration = Duration::from_secs(30);
 /// Above the store's 5 s connect and statement limits.
 const SERVER_LIMIT: Duration = Duration::from_secs(10);
-const EXIT_POLL: Duration = Duration::from_millis(10);
 
 /// The phase to run, or None in the parent. Phases write to a fixed schema, so
 /// refuse one unless the database is the parent's own fake. A phase and a URL
@@ -846,95 +848,6 @@ fn phase() -> Option<String> {
     });
     assert!(isolated, "{PHASE} is set without its parent's fake server");
     Some(phase.into_string().unwrap())
-}
-
-/// A child process that is killed and reaped however its test ends.
-struct Running(process::Child);
-
-impl Running {
-    fn spawn(command: &mut process::Command) -> Self {
-        let command = command
-            .stdin(process::Stdio::null())
-            .stdout(process::Stdio::piped())
-            .stderr(process::Stdio::piped());
-        Self(command.spawn().unwrap())
-    }
-
-    fn stop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-/// Read to the end on another thread, so a full pipe cannot block the child.
-fn drain(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stream.read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
-    })
-}
-
-/// `Command::output` with a limit. The status is None if the child was killed
-/// for exceeding it.
-fn output_within(
-    command: &mut process::Command,
-    limit: Duration,
-) -> (Option<process::ExitStatus>, String, String) {
-    let deadline = Instant::now() + limit;
-    let mut child = Running::spawn(command);
-    let stdout = drain(child.0.stdout.take().unwrap());
-    let stderr = drain(child.0.stderr.take().unwrap());
-    let status = loop {
-        let status = child.0.try_wait().unwrap();
-        if status.is_some() || Instant::now() >= deadline {
-            break status;
-        }
-        thread::sleep(EXIT_POLL);
-    };
-    child.stop();
-    (status, stdout.join().unwrap(), stderr.join().unwrap())
-}
-
-/// The first `count` lines of a child's output, or fewer if it closes its
-/// output or the limit passes first. The caller still has to stop the child.
-fn lines_within(stream: impl Read + Send + 'static, count: usize, limit: Duration) -> Vec<String> {
-    let mut left = count;
-    lines_until(stream, limit, |_| {
-        left -= 1;
-        left == 0
-    })
-}
-
-/// A child's output up to the first line that is `last`, with the same limits.
-fn lines_until(
-    stream: impl Read + Send + 'static,
-    limit: Duration,
-    mut last: impl FnMut(&str) -> bool,
-) -> Vec<String> {
-    let deadline = Instant::now() + limit;
-    let (sender, lines) = mpsc::channel();
-    // Ends when the child's output does.
-    thread::spawn(move || {
-        for line in BufReader::new(stream).lines().map_while(Result::ok) {
-            let _ = sender.send(line);
-        }
-    });
-    let mut seen = Vec::new();
-    while let Ok(line) = lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        let end = last(&line);
-        seen.push(line);
-        if end {
-            break;
-        }
-    }
-    seen
 }
 
 fn phase_command(test: &str, phase: &str, url: &str) -> process::Command {
@@ -1348,7 +1261,7 @@ impl ServerCli {
     /// The server must exit by itself before serving. Returns its error text.
     fn refused(mut self) -> String {
         let (status, output, error) = output_within(&mut self.command, SERVER_LIMIT);
-        let saved = fs::remove_file(&self.save).is_ok();
+        let saved = remove_zone_save(&self.save);
         assert_eq!(
             status.and_then(|status| status.code()),
             Some(1),
@@ -1418,7 +1331,7 @@ fn server_migrates_an_opted_in_pg_world_once_and_then_serves() {
         let banner = lines_within(zone.0.stdout.take().unwrap(), 2, SERVER_LIMIT);
         zone.stop();
         let error = stderr.join().unwrap();
-        let _ = fs::remove_file(&cli.save);
+        remove_zone_save(&cli.save);
         let [world, serving] = &banner[..] else {
             panic!("{banner:?} {error}");
         };
@@ -1797,5 +1710,5 @@ fn a_killed_server_binary_restores_two_clients_and_their_one_recorded_repair() {
     let saved = load_atlas(Some(&cli.save), 8, 2).unwrap();
     assert_eq!(saved.repair(), Some((road.command, road.receipt)));
     assert_eq!(saved.expedition_revision(), REPAIR.len());
-    fs::remove_file(&cli.save).unwrap();
+    assert!(remove_zone_save(&cli.save));
 }

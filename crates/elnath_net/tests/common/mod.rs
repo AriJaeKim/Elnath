@@ -5,7 +5,11 @@ use bevy_app::App;
 use bevy_time::TimeUpdateStrategy;
 use elnath_net::*;
 use elnath_sim::*;
-use std::net::SocketAddr;
+use std::{
+    fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 #[allow(unused_imports)]
 pub use udp::Udp;
 
@@ -86,6 +90,18 @@ pub fn source(id: RegionId) -> Result<WorldBundle, &'static str> {
         },
     })
     .map_err(|_| "invalid hamlet")
+}
+
+/// Where a server keeps the seat numbers of this save.
+pub fn seat_file(save: &Path) -> PathBuf {
+    let mut path = save.as_os_str().to_owned();
+    path.push(".seats");
+    path.into()
+}
+
+/// Delete a server's save. False if neither of its files was there.
+pub fn remove_zone_save(save: &Path) -> bool {
+    [save, &seat_file(save)].map(|path| fs::remove_file(path).is_ok()) != [false; 2]
 }
 
 /// Advance by exactly one tick per `update`, whatever the wall clock says.
