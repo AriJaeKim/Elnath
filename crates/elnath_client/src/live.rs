@@ -1496,7 +1496,7 @@ mod tests {
             actor
                 .get_mut::<crate::expression::Performance>()
                 .unwrap()
-                .advance(0.017, Some(pose), &mut weights, false);
+                .advance(0.017, Some(pose), &mut weights, None, false);
             for (peak, name) in heard.iter_mut().zip(crate::viseme::NAMES) {
                 *peak = peak.max(weights.0[name]);
             }
