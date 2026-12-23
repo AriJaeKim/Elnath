@@ -90,6 +90,8 @@ The default solo desktop client runs seed 42 at (0, 0) at 60 simulation ticks pe
 
 Stand still and hold F to gather. Within 1.5 m of a cottage, press R to cycle between a pot (clay + reed), herbal tonic (reed + clay) and wayfarer ration (two reeds). A forge makes blades (ore + reed). Hold C to make one item. Walking or releasing early cancels progress. Repeat one recipe to earn Masterwork at level 3 with a streak of 3, then Legendary at level 5 with a streak of 5.
 
+In solo play, press either **Shift** to dodge up to 1.5 m along your walk, or straight ahead when standing. It works only on the ground. A dodge costs 180 of 600 stamina and takes about 0.4 seconds. You can walk through its second half, but do nothing else until it ends. The bar above the work panel shows what is left. Stamina starts refilling half a second after the last dodge. Shift does nothing in connected play yet.
+
 A practice dummy stands 6.5 m behind the spawn point. Walk back with S, then turn to it with A. Face it within 2.5 m, then press **J** for a light strike (10 damage) or **N** for a heavy strike (15). **H** makes the dummy raise or lower its shield. The shield covers its front half and lets a quarter of the damage through, so walk behind it to land a full hit. Both sides freeze for a few ticks on contact. A panel shows the dummy's health out of 60 and the last result. At zero it falls, then stands up restored after two seconds. The dummy exists only in solo play on this client. Its health and guard are never saved.
 
 Press U to use the newest tonic or ration. A tonic halves gathering time for three harvests. A ration halves crafting time for three crafts. Finish each dose before taking another of that type.
@@ -127,7 +129,7 @@ The smoke command uses a hidden window and needs a graphics device and a desktop
 
 ### Customize the traveler
 
-Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item. Use **U / I** to select a row and **J / L** to change it. **J**, **N** and **H** do not reach the practice dummy. The arrow keys still orbit and zoom. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
+Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item and **Shift** cannot dodge. Use **U / I** to select a row and **J / L** to change it. **J**, **N** and **H** do not reach the practice dummy. The arrow keys still orbit and zoom. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
 
 Load a local file with `cargo run --locked -p elnath_client -- --profile look.json`. For a hidden capture of the editor, add `--smoke` and an output directory. An example version 1 file follows.
 

@@ -164,6 +164,9 @@ reason-size = Tonari no chiiki no ookisa ga chigau
 reason-sight = Koko kara wa mienai
 reason-source = Betsu no chiiki ga todoita
 reason-clock = Sekai no jikan ga owatta
+reason-stamina = Sutamina ga tarinai
+reason-dodging = Mada kaihi-chuu
+reason-footing = Ashiba ga nai to kaihi dekinai
 drive-rim = Tsugi no watashi made ni sharin no waku no tsukurikata o oshieru.
 drive-tools = Ie no dougu o tsugu hito o sodateru.
 drive-edge = Deshi to kireaji ga tsuzuku ken o tsukuru.
@@ -214,3 +217,8 @@ strike-hit = Meichuu   -{ $damage }
 strike-guarded = Guard sareta   -{ $damage }
 strike-missed = Karaburi
 strike-evaded = Kawasareta
+
+# Stamina bar, solo only
+stamina = SUTAMINA   { $current }/{ $max }
+stamina-keys = SHIFT Kaihi
+stamina-low = Iki o totonoeyou

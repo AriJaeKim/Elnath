@@ -35,6 +35,7 @@ impl Plugin for RegionPlugin {
             crate::online::register(app);
         } else {
             crate::practice::register(app);
+            crate::stamina::register(app);
             app.add_systems(
                 FixedUpdate,
                 crate::locomotion::react
@@ -179,6 +180,8 @@ pub(crate) struct Controls {
     interact: bool,
     gift: bool,
     use_item: bool,
+    /// Only solo `advance` reads it. Connected clients send no dodge.
+    dodge: bool,
     pub selection: usize,
     work: Option<KeyCode>,
 }
@@ -202,7 +205,9 @@ pub(crate) fn sample(
     controls.interact |= keys.just_pressed(KeyE);
     controls.gift |= keys.just_pressed(KeyG);
     // U navigates the editor while open. K toggles it later in Update.
-    controls.use_item |= !studio.open && !keys.just_pressed(KeyK) && keys.just_pressed(KeyU);
+    let editing = studio.open || keys.just_pressed(KeyK);
+    controls.use_item |= !editing && keys.just_pressed(KeyU);
+    controls.dodge |= !editing && keys.any_just_pressed([ShiftLeft, ShiftRight]);
     if keys.just_pressed(KeyR) {
         controls.selection = controls.selection.wrapping_add(1);
     }
@@ -308,8 +313,29 @@ pub(crate) fn advance(
     mut conversation: Conversation,
     mut sounds: MessageWriter<crate::sound::Cue>,
     valley: Res<Valley>,
-    mut actors: Query<(&mut Motion, Option<&Resident>)>,
+    mut actors: Query<(&mut Motion, &Transform, Option<&Resident>)>,
 ) {
+    let facing = actors
+        .iter()
+        .find(|(.., resident)| resident.is_none())
+        .map_or(Vec3::Z, |(motion, transform, _)| {
+            motion.facing.unwrap_or(transform.rotation) * Vec3::Z
+        });
+    // Along the walk input, or ahead when standing. A refusal only says why:
+    // the tick goes on to the other input, so walking never stutters.
+    let dodge = std::mem::take(&mut controls.dodge)
+        .then(|| match controls.direction {
+            Vec2::ZERO => facing,
+            Vec2 { x, y } => Vec3::new(x, 0., y),
+        })
+        .map(|heading| RegionIntent::Dodge(crate::practice::permille(heading)))
+        .filter(|&dodge| match journal.atlas.check(0, dodge) {
+            Ok(()) => true,
+            Err(reason) => {
+                conversation.rejection(journal.sim().tick(), reason);
+                false
+            }
+        });
     let input = InputState {
         at: journal.sim().actor(0).unwrap(),
         pack: journal.sim().inventory(0).unwrap(),
@@ -318,7 +344,11 @@ pub(crate) fn advance(
             .filter(|&(_, d)| d <= REACH_SQ_MM)
             .map(|(r, _)| (r.profile.id, interaction(r))),
     };
-    let result = controls.intent(input, &valley).and_then(|intent| {
+    let chosen = match dodge {
+        Some(dodge) => Ok(dodge),
+        None => controls.intent(input, &valley),
+    };
+    let result = chosen.and_then(|intent| {
         let gift = match intent {
             RegionIntent::Gift(_, slot) | RegionIntent::UseItem(slot) => {
                 Some(journal.sim().inventory(0).unwrap().items()[slot])
@@ -399,7 +429,7 @@ pub(crate) fn advance(
     let sim = journal.sim();
     let player = sim.actor(0).unwrap();
     let arrived = journal.region() != valley.id;
-    for (mut motion, resident) in &mut actors {
+    for (mut motion, _, resident) in &mut actors {
         if arrived {
             if resident.is_none() {
                 *motion = Motion::new(player);
@@ -462,7 +492,7 @@ pub(crate) mod tests {
         client_in("en-US")
     }
 
-    fn client_in(locale: &str) -> App {
+    pub(crate) fn client_in(locale: &str) -> App {
         let mut app = scene();
         app.insert_resource(RegionJournal::new(
             Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
@@ -628,6 +658,21 @@ pub(crate) mod tests {
             step(app);
         }
         toasts
+    }
+
+    #[test]
+    fn connected_shift_sends_nothing_and_shows_no_bar() {
+        let atlas = Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        let (mut app, mut server) = connect(atlas, "en-US");
+        for key in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+            let toasts = connected_hold(&mut app, &mut server, key, 40);
+            assert!(toasts.is_empty(), "{toasts:?}");
+        }
+        let zone = server.world().resource::<elnath_net::ZoneServer>();
+        let seat = zone.sim(0).unwrap();
+        assert!(seat.dodge(0).is_none());
+        assert!(seat.stamina(0).unwrap().is_idle());
+        assert!(!lines(&mut app).contains("STAMINA"));
     }
 
     #[test]
@@ -1668,12 +1713,8 @@ pub(crate) mod tests {
         // Observe one idle tick, or the first dodge looks like a resumed one.
         frame(&mut app, 17);
         let mut dodges = 0;
-        // No key sends a dodge yet, so submit the intent an input would.
         for expected in 1..=2 {
-            app.world_mut()
-                .resource_mut::<RegionJournal>()
-                .submit(RegionIntent::Dodge([1000, 0]))
-                .unwrap();
+            press(&mut app, KeyCode::ShiftLeft);
             for _ in 0..=DODGE_TICKS + DODGE_RECOVERY_TICKS {
                 frame(&mut app, 17);
                 dodges += app
@@ -1683,8 +1724,12 @@ pub(crate) mod tests {
                     .filter(|cue| *cue == Cue::Dodge)
                     .count();
             }
+            // Holding the key is still one dodge.
             assert!(sim(&app).dodge(0).is_none());
             assert_eq!(dodges, expected);
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::ShiftLeft);
         }
         // The same intents without the client or its sound reach the same digest.
         assert_replay(&app);

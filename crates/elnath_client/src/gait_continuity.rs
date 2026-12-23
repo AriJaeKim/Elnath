@@ -35,6 +35,8 @@ struct Rig {
     grade: f32,
     actor: Entity,
     root: Entity,
+    // Dash pose from tick 0 of a ride until this one.
+    dash_ticks: i32,
 }
 
 impl Rig {
@@ -60,6 +62,7 @@ impl Rig {
             grade,
             actor,
             root,
+            dash_ticks: 0,
         }
     }
 
@@ -160,6 +163,7 @@ impl Rig {
         let mut now = -(LEAD as i32 + 120 + delay as i32);
         let mut advance = |rig: &mut Self, rise: f32, height: f32| {
             let v = Vec3::new(0., rise, pace(now));
+            rig.gait().dashing = (0..rig.dash_ticks).contains(&now);
             rig.gait().advance(v, v - before, 0., height + 0.004, None);
             before = v;
             now += 1;
@@ -458,5 +462,70 @@ fn pressing_movement_around_a_jump_stays_smooth_and_planted() {
         paces_stay_smooth(&format!("jump, press at {at}"), (0, JUMP_QMM, 60), |t| {
             t >= at
         });
+    }
+}
+
+// Without the dash the same burst drops the test rig's arms from its T-pose
+// faster than any limit here, so a stand compares with that instead.
+#[test]
+fn a_dodge_leans_and_returns_without_a_snap() {
+    const BURST: i32 = elnath_sim::DODGE_TICKS as i32;
+    const TRUNK: [&str; 3] = ["hips", "spine", "head"];
+    let dodge_mps = elnath_sim::DODGE_DISTANCE_MM as f32 / 1000. / (BURST as f32 * STEP_S);
+    let worse = |a: (f32, f32), b: (f32, f32)| (a.0.max(b.0), a.1.max(b.1));
+    for (name, speed) in [("stand", 0.), ("walk", WALK_MPS), ("run", RUN_MPS)] {
+        for grade in GRADES {
+            // Legs, arms and trunk, each without and with the dash.
+            let mut worst = [[(0_f32, 0_f32); 2]; 3];
+            let mut low = f32::MAX;
+            for i in 0..PHASES {
+                let rides = [0, BURST].map(|dash_ticks| {
+                    let mut rig = Rig::new(grade);
+                    rig.dash_ticks = dash_ticks;
+                    rig.gait().phase = TAU * i as f32 / PHASES as f32;
+                    let pace = |t| {
+                        if (0..BURST).contains(&t) {
+                            dodge_mps
+                        } else {
+                            speed
+                        }
+                    };
+                    rig.ride(0, &[LEVEL], pace).0
+                });
+                let [plain, dash] = &rides;
+                let apart = |frame: usize, joint: usize| {
+                    let [a, b] = [plain, dash].map(|ride| ride[frame].joints[joint].1);
+                    a.angle_between(b)
+                };
+                // Joint 1 is the spine, 6 and 11 the arms. One arm may already
+                // swing back. The pose is gone within a second.
+                let peak = LEAD + BURST as usize - 1;
+                assert!(apart(peak, 1) > 0.15, "{name} spine {}", apart(peak, 1));
+                let arms = apart(peak, 6).max(apart(peak, 11));
+                assert!(arms > 0.4, "{name} arms {arms}");
+                assert!(plain[LEAD - 1].joints == dash[LEAD - 1].joints);
+                assert!((0..13).all(|joint| apart(dash.len() - 1, joint) < 0.002));
+                for (worst, names) in worst.iter_mut().zip([&LEGS[..], &ARMS, &TRUNK]) {
+                    for (worst, ride) in worst.iter_mut().zip(&rides) {
+                        *worst = worse(*worst, peaks(ride, names, STEP_S, false));
+                    }
+                }
+                low = dash.iter().map(Frame::low).fold(low, f32::min);
+            }
+            let what = format!("dodge from {name}, grade {grade}");
+            println!("{what} lowest sole {low:.4} m");
+            for ((part, limit), [plain, dash]) in [
+                ("leg", (27., 21.)),
+                ("arm", (13., 7.)),
+                ("trunk", (12., 12.)),
+            ]
+            .into_iter()
+            .zip(worst)
+            {
+                println!("{what} {part} without the dash {plain:.1?}");
+                within(&format!("{what} {part}"), dash, worse(limit, plain));
+            }
+            assert!(low > -0.003, "{what} sole sinks to {low}");
+        }
     }
 }
