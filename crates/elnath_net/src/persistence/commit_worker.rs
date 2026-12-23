@@ -21,6 +21,8 @@ const DEFAULT_QUEUE: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 const DEFAULT_MAX_ATTEMPTS: NonZeroU32 = NonZeroU32::new(5).unwrap();
 /// Multiplied by the number of failed attempts.
 const DEFAULT_RETRY_PAUSE: Duration = Duration::from_millis(100);
+/// One year. Caps the shutdown timeout so that its deadline cannot overflow.
+const MAX_SHUTDOWN: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 #[derive(Clone, Copy, Debug)]
 pub struct CommitWorkerConfig {
@@ -219,13 +221,13 @@ impl CommitWorker {
             mut pending,
             thread,
         } = self;
-        let started = Instant::now();
+        let deadline = Instant::now() + timeout.min(MAX_SHUTDOWN);
         // Ends the worker's loop once the queue is empty.
         drop(requests);
         let completions = receiver(&mut completions);
         let mut outcomes = Vec::new();
         let end = loop {
-            match completions.recv_timeout(timeout.saturating_sub(started.elapsed())) {
+            match completions.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(outcome) => {
                     pending.pop_front();
                     outcomes.push(outcome);
@@ -235,7 +237,7 @@ impl CommitWorker {
                     break WorkerEnd::TimedOut;
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    break join_within(thread, timeout.saturating_sub(started.elapsed()));
+                    break join_by(thread, deadline);
                 }
             }
         };
@@ -246,7 +248,7 @@ impl CommitWorker {
 
 /// The store is already closed here, but thread-local destructors still run and
 /// can block. `is_finished` does not cover them, so a helper thread joins.
-fn join_within(thread: JoinHandle<()>, limit: Duration) -> WorkerEnd {
+fn join_by(thread: JoinHandle<()>, deadline: Instant) -> WorkerEnd {
     let (ended, end) = sync_channel(1);
     let helper = thread::Builder::new()
         .name("elnath-commit-join".into())
@@ -257,8 +259,11 @@ fn join_within(thread: JoinHandle<()>, limit: Duration) -> WorkerEnd {
             });
         });
     match helper {
-        Ok(_) => end.recv_timeout(limit).unwrap_or(WorkerEnd::TimedOut),
-        // Without a helper the end cannot be confirmed within the limit.
+        // Measured only now, because starting the helper also takes time.
+        Ok(_) => end
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or(WorkerEnd::TimedOut),
+        // Without a helper the end cannot be confirmed by the deadline.
         Err(_) => WorkerEnd::TimedOut,
     }
 }
@@ -729,6 +734,13 @@ mod tests {
         assert!(waited < LIMIT / 2, "{waited:?}");
         assert_eq!(report.end, WorkerEnd::TimedOut);
         assert!(report.outcomes.is_empty());
+    }
+
+    #[test]
+    fn the_longest_timeout_does_not_overflow_the_deadline() {
+        let store = Mock(|delivery: Delivery| Ok(delivery.receipt));
+        let worker = CommitWorker::spawn(store, config(1, 1)).unwrap();
+        assert_eq!(worker.shutdown(Duration::MAX).end, WorkerEnd::Finished);
     }
 
     #[test]
