@@ -1,6 +1,24 @@
 //! Original two-formant spectral classifier. No device, renderer or simulation clock.
 use std::f32::consts::TAU;
 
+#[path = "lipsync_cues.rs"]
+mod lipsync_cues;
+pub use lipsync_cues::CueTrack;
+
+#[derive(Clone, Copy)]
+pub enum VoiceFrame {
+    Spectrum(Weights),
+    Cued(Weights),
+}
+
+impl VoiceFrame {
+    pub fn weights(self) -> Weights {
+        match self {
+            Self::Spectrum(w) | Self::Cued(w) => w,
+        }
+    }
+}
+
 pub const RATE_HZ: usize = 16_000;
 pub const FRAME: usize = RATE_HZ / 40; // 25 ms
 pub const NAMES: [&str; 5] = ["aa", "ih", "ou", "ee", "oh"];
