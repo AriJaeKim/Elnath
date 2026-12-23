@@ -31,6 +31,9 @@ const LAYER_ROUNDS: usize = 8;
 // An anchor within this much of where the quiet window opened has not moved.
 const STILL_SHIFT_M: f32 = 0.0005;
 const STILL_TURN_RAD: f32 = 0.002;
+// Wind drift since then that wakes the cloth, so gusts keep moving a standing
+// character. The lightest gust cycle spans about 0.3 m/s^2.
+const STILL_WIND_MPS2: f32 = 0.05;
 // Half a second for the weave to settle by itself, then bleed the rest off
 // and freeze once no particle moves more than 2.4 mm/s for 12 steps.
 const SETTLE_STEPS: u32 = 60;
@@ -152,6 +155,8 @@ pub(super) struct Cloth {
     clearance_m: [f32; LAYERS.len()],
     // Anchor poses at the start of the current quiet window.
     still: Vec<Anchor>,
+    // Wind when that window opened, in m/s^2.
+    still_wind: Vec3,
     quiet: u32,
     calm: u32,
     far: bool,
@@ -378,13 +383,14 @@ impl Cloth {
         self.stats.asleep = false;
     }
 
-    // Count steps since the anchors last left the quiet window. Comparing
+    // Count steps since the anchors or the wind last left the quiet window. Comparing
     // with where the window opened means a slow creep still wakes the cloth.
     fn watch(&mut self, a: &[Anchor]) {
         let shift = STILL_SHIFT_M * a[2].pose.scale.y;
         // 1 - |cos(angle / 2)| for a small angle.
         let turn = STILL_TURN_RAD * STILL_TURN_RAD / 8.;
         let still = self.still.len() == a.len()
+            && self.still_wind.distance(self.wind) <= STILL_WIND_MPS2
             && self.still.iter().zip(a).all(|(from, to)| {
                 from.pose.translation.distance(to.pose.translation) <= shift
                     && 1. - from.pose.rotation.dot(to.pose.rotation).abs() <= turn
@@ -395,6 +401,7 @@ impl Cloth {
         } else {
             self.wake();
             self.still.extend_from_slice(a);
+            self.still_wind = self.wind;
         }
     }
 
@@ -1714,6 +1721,32 @@ mod tests {
         assert!(woke);
         assert!(c.step(&swept(Sweep::KneeLift, 0.3)));
         assert!(!c.stats.asleep && rest != history_bits(&c));
+    }
+
+    #[test]
+    fn steady_wind_lets_cloth_sleep_and_a_gust_wakes_it() {
+        const STEPS: u32 = 1200;
+        let a = standing();
+        let mut c = Cloth::pattern();
+        c.reseed(&a);
+        c.wind = Vec3::X;
+        for _ in 0..STEPS {
+            assert!(c.step(&a));
+        }
+        assert!(c.stats.asleep);
+        let rest = history_bits(&c);
+        // A slow gust adds up against the wind that opened the window.
+        let mut woke = false;
+        for step in 1..=STEPS {
+            c.wind.x = 1. + 3. * step as f32 / STEPS as f32;
+            assert!(c.step(&a));
+            woke |= !c.stats.asleep;
+        }
+        assert!(woke && rest != history_bits(&c));
+        for _ in 0..STEPS {
+            assert!(c.step(&a));
+        }
+        assert!(c.stats.asleep);
     }
 
     #[test]
