@@ -32,8 +32,8 @@ pub(crate) const RUN: Limit = Limit {
     legs: 16.,
 };
 /// Starts, stops and reversals are quicker than any steady cycle. The scripted
-/// session changes the spine by 8.4 rad/s in one frame and a shin by 13.7. The
-/// CPU rig reaches 19.3 in the legs when it starts to run on a 25% grade.
+/// session changes the body by 8.4 rad/s in one frame and a leg by 11.3. The
+/// CPU rig reaches 16.8 in the legs when it starts to run on a 25% grade.
 pub(crate) const SESSION: Limit = Limit {
     body: 12.,
     legs: 20.,
