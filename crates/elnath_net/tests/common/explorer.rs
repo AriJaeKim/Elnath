@@ -16,11 +16,15 @@ const ACTORS: usize = 2;
 pub enum Identity {
     /// `(actor, operation_id)` with a stored reply. It survives a restart.
     Operation,
-    /// The link's submission number (`Submit::seq`). A new link starts over, so
-    /// the client compares its own pack before it sends again.
-    Link,
-    /// As `Link`, but the client sends again without looking.
-    LinkBlind,
+    /// The seat's submission number (`Submit::seq`), which outlives a link. The
+    /// client compares its own pack before it submits again under a new number.
+    Seat,
+    /// As `Seat`, but the client repeats its latest submission under the old
+    /// number without looking, like `elnath_net::resend`. It remembers only that
+    /// one, so each actor may have one operation.
+    SeatResend,
+    /// As `Seat`, but the client submits again under a new number without looking.
+    SeatBlind,
 }
 
 pub struct Op {
@@ -29,7 +33,7 @@ pub struct Op {
 }
 
 /// What each operation is known to have done. [`Identity::Operation`] keeps its
-/// first reply, refusals included. A link keeps what the owner's pack shows, so a
+/// first reply, refusals included. A seat keeps what the owner's pack shows, so a
 /// refused submission stays `None`.
 pub type Outcomes = [Option<String>; MAX_OPS];
 
@@ -111,8 +115,8 @@ struct Message {
     seq: u8,
     reply: bool,
     settled: bool,
-    /// The link refused every copy as stale and says nothing. The client cannot
-    /// tell, so only a disconnect lets it send again.
+    /// The seat ignored every copy as stale and sent no reply. Only a disconnect
+    /// lets the client send again.
     dropped: bool,
 }
 
@@ -127,7 +131,7 @@ impl Message {
 struct State {
     node: u32,
     messages: [Message; MAX_OPS],
-    /// Newest submission number each link accepted, and the next to send.
+    /// Newest submission number each seat accepted, and the next to send.
     seen: [u8; ACTORS],
     next: [u8; ACTORS],
     crashes: u8,
@@ -234,7 +238,7 @@ impl<A: Authority> Search<'_, A> {
         actions
     }
 
-    /// In flight, and not older than a submission this link already accepted.
+    /// In flight, and newer than every submission this seat already accepted.
     fn live(&self, state: &State, op: usize) -> bool {
         let m = state.messages[op];
         m.copies > 0
@@ -276,24 +280,27 @@ impl<A: Authority> Search<'_, A> {
                     if !matches!(action, Action::Disconnect(gone) if gone != actor) {
                         m.copies = 0;
                         m.reply = false;
-                        m.seq = 0;
+                        // A resend needs the old number. Others get a new one.
+                        if identity != Identity::SeatResend {
+                            m.seq = 0;
+                        }
                         m.dropped = false;
                     }
                 }
                 if let Action::Disconnect(actor) = action {
-                    state.seen[actor] = 0;
-                    state.next[actor] = 1;
+                    // The seat keeps its number, and the new link counts on from it.
+                    state.next[actor] = state.seen[actor] + 1;
                 }
             }
             Action::Retry(op) => {
                 let took_effect = self.nodes[state.node as usize].1[op].is_some();
-                if identity == Identity::Link && took_effect {
+                if identity == Identity::Seat && took_effect {
                     // `Authority::frame` derives this from the owner's own pack.
                     state.messages[op].settled = true;
                     return Ok(state);
                 }
                 state.messages[op].copies = 1;
-                if identity != Identity::Operation {
+                if matches!(identity, Identity::Seat | Identity::SeatBlind) {
                     let next = &mut state.next[ops[op].actor];
                     state.messages[op].seq = *next;
                     *next += 1;
@@ -349,6 +356,10 @@ impl<A: Authority> Search<'_, A> {
 pub fn explore<A: Authority>(authority: &A, budget: Budget) -> Result<Report, String> {
     let ops = authority.ops();
     assert!(ops.len() <= MAX_OPS && ops.iter().all(|op| op.actor < ACTORS));
+    if authority.identity() == Identity::SeatResend {
+        let sent = |actor| ops.iter().filter(|op| op.actor == actor).count();
+        assert!((0..ACTORS).all(|actor| sent(actor) <= 1));
+    }
     let mut search = Search {
         authority,
         nodes: Vec::new(),
