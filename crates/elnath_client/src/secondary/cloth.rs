@@ -178,6 +178,7 @@ impl Cloth {
         let profile = world.resource::<Studio>().profile.clone();
         let rim = world.resource::<RimLight>();
         let (rim_fill, rim_key) = (rim.fill, rim.key);
+        let style = *world.resource::<silk::RenderStyleMode>() as u32;
         for (layer, group_name, paint, visible) in [
             (Layer::Skirt, "outerwear", "primary", profile.layers.jacket),
             (Layer::Scarf, "scarf", "secondary", profile.layers.scarf),
@@ -223,6 +224,7 @@ impl Cloth {
                 rim_fill,
                 rim_key,
                 kind: CLOTH,
+                style,
                 ..default()
             });
             world.spawn((
@@ -1497,9 +1499,15 @@ mod tests {
         world.init_resource::<Assets<Silk>>();
         world.init_resource::<Studio>();
         world.init_resource::<RimLight>();
+        world.insert_resource(silk::RenderStyleMode::Zzz);
         let owner = world.spawn_empty().id();
         let cloth = Cloth::install(&mut world, owner);
         assert_eq!(cloth.panels.len(), LAYERS.len());
+        let materials = world.resource::<Assets<Silk>>();
+        assert_eq!(materials.len(), LAYERS.len());
+        for (_, material) in materials.iter() {
+            assert_eq!(material.style, silk::RenderStyleMode::Zzz as u32);
+        }
         for (handle, range) in &cloth.panels {
             let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
             assert_eq!(mesh.count_vertices(), range.len());
