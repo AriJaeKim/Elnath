@@ -124,7 +124,8 @@ impl WindLevel {
 }
 
 /// F7 previews a wind without changing the weather.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum WindPreset {
     #[default]
     Weather,
