@@ -16,6 +16,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - The renderer combines the layered traveler, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
+- Protocol 7 adds the market `Barter` and `Buy` intents and the timed barter task. Protocol 6 and older builds are refused.
 - Protocol 6 adds the bridge board, expedition actions and private supplies with the last operation ID. No shipped client sends expedition actions yet. The 66-byte seat token layout stays the same. Reissue older tokens and upgrade both peers. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse beyond seat tokens, account identity and wider network conditions remain open.
 
 ### Atmosphere and sound
@@ -27,7 +28,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 ### Break Mechanics Round 2
 
 - [x] Restore a two-border trip with a filled order, both active boosts and Masterwork and Legendary pottery. Reject duplicate retained receipts and inconsistent completion markers.
-- [x] Exercise both connected clients across three protocol 6 crossings under packet loss and reordering. Verify same-ID reconnect with a dose and an open order, convergence, replay and telemetry. Reject a stale progress update within one hold.
+- [x] Exercise both connected clients across three protocol 7 crossings under packet loss and reordering. Verify same-ID reconnect with a dose and an open order, convergence, replay and telemetry. Reject a stale progress update within one hold.
 - [x] Exercise rapid K panel edits, speech, jump recovery, direction changes and spring response together in the CPU scene. Ignore an unavailable resident slot during fitting.
 - [ ] Check live speech timing and clothing through turns and landings with a human player. Measure WAN recovery separately from the deterministic link test.
 
@@ -134,8 +135,10 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).
   - Stage 5A connects `elnath_client` to the 60 Hz generated-region simulation with interpolated movement, jumping, resident routines, greeting and help, relationship HUD and clock-driven lighting. The session journal stays in memory. Stage 9B persists the resulting state. The client now supplies authored replies. Persisting input history and model-driven choices remain open.
   - Stage 6A makes buildings solid in the region simulation and adds gathering, two crafting recipes with maker history, gifting with resident gift memories and trust, and four skills, all in checkpoint schema 4.
-  - Stage 6B connects F, C and G to the region journal. The desktop HUD shows progress, inventory, latest quality by craft, four skill levels, maker stamps and gift feedback. A seed 42 keyboard test covers both recipes, gift memory and replay. Resident-made items remain open.
-  - [x] Crafting and commissions. Cottage recipe cycling, Cooking and Alchemy, three-use boosts, maker streaks, Masterwork and Legendary stamps, daily resident orders and plaza retellings run through the 60 Hz simulation. The desktop shows the nearest order and remaining boosts. Checkpoint and Atlas tests cover saved progress. Manual item selection and markets remain open.
+  - Stage 6B connects F, C and G to the region journal. The desktop HUD shows progress, inventory, latest quality by craft, four skill levels, maker stamps and gift feedback. A seed 42 keyboard test covers both recipes, gift memory and replay.
+  - [x] Crafting and commissions. Cottage recipe cycling, Cooking and Alchemy, three-use boosts, maker streaks, Masterwork and Legendary stamps, daily resident orders and plaza retellings run through the 60 Hz simulation. The desktop shows the nearest order and remaining boosts. Checkpoint and Atlas tests cover saved progress.
+  - [x] Village stall in the headless region API. Workshop completions stock up to eight resident-stamped pots and blades. Select a raw payment slot and a listing, barter two raw materials for one missing material over 60 uninterrupted ticks or gift a specific inventory slot. Tests complete all four recipes in 20 regions across ten seeds and cover a wilderness crossing, simultaneous buyers, dormant stock, seated purchases, replay and pre-market saves.
+  - [ ] Desktop market browsing, manual slot controls, connected listing updates and a playtest of the full shopping and delivery loop. Wilderness regions have a material exchange at spawn but no local workshops or commissions.
   - Stage 7A adds directed standing, requests for space, plaza gossip and settlement events to the region simulation. Stage 7B shows the active event under the clock and the nearest resident's standing, latest firsthand memory and latest shared news. The desktop E key switches to help after meeting, so repeated greetings require a journal test.
   - Stage 9A adds `elnath_sim::Atlas`: regions of one seed generated on demand, border crossing, empty regions that stop ticking and fast-forward at 1 Hz on return, and a save of deltas without terrain.
   - Stage 9B connects solo and server journals to Atlas. Both desktop modes swap scenery, residents and HUD coordinates on arrival. Server rooms separate regions and local cells. Optional `--save` checkpoints region deltas for solo and server. Tests cover crossing, return, replay, crafted inventory, gift memory and same-cell isolation across regions.

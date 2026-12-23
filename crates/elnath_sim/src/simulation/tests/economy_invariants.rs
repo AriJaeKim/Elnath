@@ -2,7 +2,7 @@
 use crate::{
     Background, Boosts, DAY_SECONDS, Event, INVENTORY_SLOTS, ItemKind,
     ItemKind::{HerbalTonic, Pot, Reed, WayfarerRation},
-    MAX_EPISODES, MAX_QUALITY, MAX_SKILL_LEVEL, MAX_STREAK, PositionMm, QualityTier,
+    MAX_EPISODES, MAX_QUALITY, MAX_SKILL_LEVEL, MAX_STREAK, Maker, PositionMm, QualityTier,
     RegionIntent::{self, Craft, Gather, Gift, Move, UseItem},
     Simulation, Skill, Skills, TICKS_PER_SECOND, Task, WorldBundle,
 };
@@ -84,6 +84,7 @@ impl Audit {
         let (input, product) = match task {
             Task::Gather => (Gather, self.sim.material(self.sim.actor(0).unwrap())),
             Task::Craft(kind) => (Craft(kind), kind),
+            Task::Barter { .. } => unreachable!("the audit never barters"),
         };
         let before = [*self.sim.skills(0).unwrap(), *self.sim.skills(1).unwrap()];
         let ticks = self.sim.task_ticks(0, task).unwrap();
@@ -115,6 +116,7 @@ impl Audit {
                 };
                 self.streak = Some((kind, count));
             }
+            Task::Barter { .. } => unreachable!("the audit never barters"),
         }
         self.expected.push(product);
         self.reconcile();
@@ -125,7 +127,10 @@ impl Audit {
             if let Task::Craft(_) = task {
                 let item = self.sim.inventory(actor).unwrap().items().last().unwrap();
                 let stamp = item.provenance.unwrap();
-                assert_eq!((stamp.maker_id, stamp.tick_crafted), (actor, tick));
+                assert_eq!(
+                    (stamp.maker_id, stamp.tick_crafted),
+                    (Maker::Actor(actor), tick)
+                );
                 assert_eq!(stamp.skill_level, old.level(skill));
                 assert_eq!(Some((product, stamp.streak)), self.streak);
                 assert!(stamp.quality <= MAX_QUALITY);

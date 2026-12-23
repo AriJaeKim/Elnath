@@ -83,6 +83,51 @@ fn completed(region: &Simulation) -> u32 {
 }
 
 #[test]
+fn resident_goods_keep_the_home_lot_across_an_atlas_border_and_restore() {
+    let mut atlas = world();
+    for _ in 0..SECOND {
+        atlas.step(&[Gather]).unwrap();
+    }
+    let home = |atlas: &Atlas| atlas.region(HOME).unwrap().market().first().copied();
+    while home(&atlas).is_none() && atlas.tick() < DAY_SECONDS * SECOND {
+        atlas.step(&[]).unwrap();
+    }
+    let piece = home(&atlas).expect("a completed workshop job");
+    let listing = ListingId::of(piece).unwrap();
+    assert_eq!(
+        listing.maker.region,
+        RegionId {
+            seed: SEED,
+            x: 0,
+            z: 0
+        }
+    );
+    let buy = Buy {
+        payment: 0,
+        listing,
+    };
+    let saved = atlas.save().unwrap();
+    let mut replay = Atlas::restore(generate, &saved).unwrap();
+    for run in [&mut atlas, &mut replay] {
+        run.step(&[buy]).unwrap();
+        let before = run.digest().unwrap();
+        assert!(run.step(&[buy]).is_err());
+        assert_eq!(run.digest().unwrap(), before);
+        assert_eq!(walk_out(run, 1).outcome, Ok(()));
+        run.unload_dormant();
+    }
+    let bytes = atlas.save().unwrap();
+    assert_eq!(bytes, replay.save().unwrap());
+    let restored = Atlas::restore(generate, &bytes).unwrap();
+    assert_eq!(restored.digest().unwrap(), atlas.digest().unwrap());
+    assert_eq!(restored.save().unwrap(), bytes);
+    assert_eq!(
+        restored.region(EAST).unwrap().inventory(0).unwrap().items(),
+        [piece]
+    );
+}
+
+#[test]
 fn an_actor_walks_over_the_border_onto_the_shared_seam() {
     // Both regions sample the same heights along the border they share.
     let (west, east) = (
@@ -204,6 +249,12 @@ fn an_empty_region_sleeps_and_catches_up_when_someone_returns() {
     assert!(awake.clock().day > day_before);
     // Residents kept their routines through the missed day.
     assert!(completed(awake) > done_before);
+    assert_eq!(awake.market().len(), MARKET_CAPACITY);
+    for &item in awake.market() {
+        let id = ListingId::of(item).unwrap();
+        assert!(id.tick > since && id.tick <= atlas.tick());
+        assert!(awake.slot(NpcId::Resident(id.maker)).is_some());
+    }
     for (slot, resident) in awake.residents().iter().enumerate() {
         let done: u32 = resident.routine.completed.iter().sum();
         assert!(done > 0, "slot {slot} did nothing while away");
@@ -229,6 +280,7 @@ fn an_empty_region_sleeps_and_catches_up_when_someone_returns() {
     walk_out(&mut rebuilt, -1);
     idle(&mut rebuilt, 5 * SECOND);
     assert_eq!(atlas.digest().unwrap(), rebuilt.digest().unwrap());
+    assert_eq!(atlas.save().unwrap(), rebuilt.save().unwrap());
 }
 
 #[test]
