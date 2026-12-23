@@ -541,15 +541,9 @@ impl Routine {
         } else {
             scores[Work as usize] += 8;
         }
-        let preference = |trait_: Personality| match trait_ {
-            Personality::Patient => Work,
-            Personality::Curious => Explore,
-            Personality::Cautious => Rest,
-            Personality::Sociable => Socialize,
-        };
-        scores[preference(npc.personality) as usize] += 9;
+        scores[npc.personality.preferred_goal() as usize] += 9;
         if let Some(trait_) = secondary {
-            scores[preference(trait_) as usize] += 4;
+            scores[trait_.preferred_goal() as usize] += 4;
         }
         scores[npc.background.trade_goal() as usize] += 6;
         let purpose = match npc.motivation {

@@ -24,7 +24,7 @@ impl Udp {
 #[test]
 fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
     assert_eq!(SEAT_TOKEN_BYTES, 66);
-    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_0007);
+    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_0008);
     let path = std::env::temp_dir().join(format!(
         "elnath-bridge-{}-{}.save",
         std::process::id(),
@@ -36,14 +36,14 @@ fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
     // The inner seat token is valid for this zone. Only the outer netcode
     // version differs, so the handshake must stop before seat admission.
     let seat = SeatToken::issue(&SEATS, Some(0), 40, unix_now(), 3600).unwrap();
-    let legacy = ConnectToken::build(addr(u.port), 0x454C_4E41_5448_0006, seat.client_id, KEY)
+    let legacy = ConnectToken::build(addr(u.port), 0x454C_4E41_5448_0007, seat.client_id, KEY)
         .user_data(seat.user_data())
         .generate()
         .unwrap();
     let mut old = manual(client());
     join_udp(&mut old, Authentication::Token(legacy)).unwrap();
     let start = u.zone().atlas().tick();
-    u.until("protocol 6 handshake window", |u| {
+    u.until("protocol 7 handshake window", |u| {
         old.update();
         u.zone().atlas().tick() >= start + 60
     });

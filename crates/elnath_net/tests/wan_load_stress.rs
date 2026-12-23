@@ -151,8 +151,9 @@ impl Load {
         }
     }
 
-    fn join(&mut self, slots: &[usize]) {
-        for &slot in slots {
+    /// Each slot with the newest submission its seat has accepted.
+    fn join(&mut self, seats: &[(usize, u32)]) {
+        for &(slot, _) in seats {
             join_local(
                 &mut self.clients[slot],
                 &mut self.server,
@@ -162,11 +163,11 @@ impl Load {
         }
         self.pump(20);
         self.check_seats(&[]);
-        for &slot in slots {
+        for &(slot, seq) in seats {
             let state = self.owner(slot);
             assert_eq!(
                 (state.slot, state.seq, state.remaining),
-                (slot as u16, 0, 0)
+                (slot as u16, seq, 0)
             );
         }
     }
@@ -289,9 +290,13 @@ impl Load {
     }
 
     fn blackout(&mut self, slots: &[usize]) {
-        for &slot in slots {
-            submit(&mut self.clients[slot], Gather, MAX_HOLD_TICKS).unwrap();
-        }
+        let gathers: Vec<_> = slots
+            .iter()
+            .map(|&slot| {
+                let seq = submit(&mut self.clients[slot], Gather, MAX_HOLD_TICKS);
+                (slot, seq.unwrap())
+            })
+            .collect();
         self.pump(10);
         for &slot in slots {
             assert!(self.owner(slot).remaining > BLACKOUT_TICKS as u16);
@@ -321,7 +326,8 @@ impl Load {
         for &slot in slots {
             assert_eq!(self.zone().sim(slot).unwrap().task(slot), None);
         }
-        self.join(slots);
+        // The lost release never reached the seat. Its numbering resumes there.
+        self.join(&gathers);
     }
 
     fn verify(&mut self) {
@@ -392,7 +398,7 @@ fn sustained_loss_jitter_blackouts_and_seat_churn() {
             app
         }),
     };
-    load.join(&[0, 1, 2, 3]);
+    load.join(&[0, 1, 2, 3].map(|slot| (slot, 0)));
     load.impaired();
     load.blackout(&[0, 1]);
     load.blackout(&[2, 3]);

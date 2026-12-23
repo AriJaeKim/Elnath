@@ -16,7 +16,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - The renderer combines the layered traveler, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
-- Protocol 7 adds the market `Barter` and `Buy` intents and the timed barter task. Protocol 6 and older builds are refused.
+- Protocol 8 numbers submissions per seat across reconnects, so a resent `Gift` cannot run twice. Messages and saves are unchanged. Protocol 7 and older builds are refused. Reissue their tokens.
+- Protocol 7 adds the market `Barter` and `Buy` intents and the timed barter task.
 - Protocol 6 adds the bridge board, expedition actions and private supplies with the last operation ID. No shipped client sends expedition actions yet. The 66-byte seat token layout stays the same. Reissue older tokens and upgrade both peers. On a crossing the client rebuilds prediction and drops old interpolation samples. Session reuse beyond seat tokens, account identity and wider network conditions remain open.
 
 ### Atmosphere and sound
@@ -48,6 +49,10 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] **Deterministic Replay & Race Verification (bounded M0 tests)**
   - `two_actor_commit_crash_and_retry` exercises `Game::submit` and `Game::retry` across 125 states. `shortest_counterexample_for_mutating_retry` pins the first failing breadth-first trace.
   - `seeded_journals_match_full_and_checkpoint_replays` compares `Atlas::digest` across four seeds, repeated generation, `elnath_net::replay` and 16 mid-run restores.
+  - `race_model_check.rs` in `elnath_net` explores every delivery order with at most one repeat and one authority crash, or one client-link disconnect for region trades. Seven two-actor races and a resent gift reach 46,321 states. Four tests pin the shortest failing trace.
+  - `two_actor_replay.rs` in `elnath_net` runs `Simulation` and `Atlas` on 24 seeds of 600 ticks each. A replay with saves and restores at 366 seeded ticks matches the unsplit run byte for byte.
+  - [x] A `Gift` resent after a reconnect under its old number gives one item. Protocol 8 keeps the number per seat, and `a_commission_is_filled_once_and_a_resent_gift_gives_once` covers every delivery order with one repeat and one disconnect.
+  - [ ] Give region intents an operation ID that survives a server restart. A blind new submission is still a second gift, which `a_gift_submitted_again_under_a_new_number_gives_twice` pins.
   - `terminal_and_journal_resume_each_others_commits` and `one_seat_solo_server_solo_preserves_digest` cover the separate journal and Atlas formats. Database crash durability remains open. See [mechanics regressions](FEATURE_CATALOG.md#mechanics-regressions).
 
 ---
@@ -61,7 +66,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 | **Build & Replay** | Pinned CPU-only Rust dependency set, CI target, one-seed completion, snapshot/restore, and repeated canonical digest test. |
 | **Persistence** | Local fixture passes the [receipt, crate race and crash-retry checks](FEATURE_CATALOG.md#transactional-repair-fixture). Keep the expedition journal and Atlas files for play until the PostgreSQL adapter passes the same checks and a live restart. |
 | **Networking** | Two-client reconnect test on `Lightyear 0.31.0` + `bevy_replicon 0.45.11`, clear authority boundary (no client-predicted repair/rewards), tick time & bandwidth instrumentation. |
-| **Content & NPCs** | CPU experiment implemented. Core `content::tests` checks typed v1 JSON, references, reachability and version rejection. Sim `tests/npc_replay.rs` checks recorded goals, digest parity and counted authored fallback. Asset-pipeline JSON export, runtime content loading and external model decisions remain open. |
+| **Content & NPCs** | CPU experiment implemented. Core `content::tests` checks typed v1 JSON, references, reachability and version rejection. Sim `content_ir::tests` checks the pack that adds authored goals and greeting IDs per personality. Sim `tests/npc_replay.rs` checks recorded goals, digest parity and counted authored fallback. Asset-pipeline JSON export, runtime content loading and external model decisions remain open. |
 | **Client & XR** | Desktop vertical slice verified. The isolated schema 1 XR bridge has 12 headless tests covering validation, replay, saves and per-actor snap turns that consume no simulation tick. Keep desktop input as the fallback. Defer live OpenXR hardware integration until Bevy 0.20 / wgpu 30 support lands (`bevy_mod_openxr` 0.6.0 targets Bevy 0.19 / wgpu 29). Stereo rendering and tracked interaction remain unverified. |
 | **License and asset provenance audit** | [Automated checks](SYSTEMS.md#license-and-asset-provenance) passed locally for 884 packages and 26 files. CI checks declarations and hashes. Keep Lightyear's optional `leafwing` feature off. Block unapproved dependencies and assets until reviewed or replaced. Review authorship and notices before distribution. |
 
@@ -156,6 +161,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Movement prediction, remote interpolation, AOI cells, and reconnect convergence on authoritative inventory and bridge state.
   - Landed (`crates/elnath_net`): headless 60 Hz zone server, two clients, AOI cells, owner-only inventory, reconnect to the same seat, digest and journal-replay convergence, loopback UDP.
   - Tested eight extra same-ID reconnects during active holds and eight visibility boundary crossings. Duplicate and stale sequence numbers cannot replace a newer hold or undo a release. Seats remain reserved for the life of the server.
+  - [x] Keep each seat's submission number across reconnects. `reconnect_gift.rs` commits a gift, loses the reply and resends it on two later links: one item leaves the pack and newer gifts still go through.
+  - [ ] Save each seat's newest submission number with the zone. A restarted server counts from zero, so a submission resent across a restart can run twice.
   - Stage 8B adds `elnath_server` and `elnath_client --connect` over local UDP. The desktop uses replicated poses, server-owned tasks and the existing VRM renderer. Solo remains the default.
   - [x] Predict only local movement in `--connect`, reconcile from ordered server checkpoints and interpolate other players and residents. Loopback checks cover delay, a dropped datagram and two players.
   - [x] Report rolling step and publish p50, p95 and maximum in microseconds, link bytes per second and connected seats through `ZoneServer::metrics` and the server log.
@@ -180,7 +187,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 ### M3 — Procedural World, Persistent NPCs & Economy
 - [ ] **Seeded World Generation & Open-World LOD**
   - [x] Offline nav bake **Live & Wired** through `elnath_worldgen --nav SEED [X Z]`. The CPU tests check doors, workbenches, border access and matching seams across ten seeds and three regions per seed.
-  - Seeded heightfields and settlement grading feed the bake. Remaining work includes authored constraints, runtime path-following, typed JSON Content IR, distant-terrain LOD and octahedral impostors for distant forests/foliage.
+  - Seeded heightfields and settlement grading feed the bake. Remaining work includes authored constraints, runtime path-following, typed JSON Content IR, and houses, roads and grass in neighbour regions.
+  - [x] Actor clearance from 1 to 1,999 mm and millimetre routes with an expansion budget. Library and tests only. See the [navigation notes](SYSTEMS.md#content-and-resident-planning-gate).
+  - [ ] Route residents with `NavBake::find_path_mm`. Choose endpoint samples and check the legs to them, retry or fall back on `None`, and version the replay change. Water and slope clearance for wide actors, diagonal steps, path smoothing and cross-region routes are also open.
 - [ ] **Persistent NPCs & Local Model Integration**
   - Individual state, sparse relationships, event memories, utility decisions, and staged small-model dialogue/decisions (with authored fallback and offline replay).
   - Stage 5A connects `elnath_client` to the 60 Hz generated-region simulation with interpolated movement, jumping, resident routines, greeting and help, relationship HUD and clock-driven lighting. Stage 9B checkpoints the resulting state. The client supplies authored replies. Model-driven choices remain open.
@@ -197,10 +206,16 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] M3 Atlas profiling. Seeds 7 and 99 exercise crafted inventory and gift memory across dormant eviction, restore and continued play. Fresh saves were 316 bytes each. After nine regions they were 44,651 and 29,234 bytes respectively. The suite reports digest, save and restore times without a wall-clock gate.
   - [x] [World digest and checkpoint profiling](SYSTEMS.md#m3-atlas-profiling). `profile_atlas` covers 1, 9, 25 and 64 visited regions, and `profile_generated_atlas` covers 1, 4 and 16 generated regions in release mode. Digests now stream into BLAKE3 and a save encodes its payload once. Median digest after a tick at 16 regions fell from 337.2 to 144.7 µs and save after a tick from 294.8 to 189.6 µs. Save bytes and digests are unchanged for seeds 0, 8, 42 and 99. A save right after a digest rose from 45.2 to 133.2 µs and restore with terrain in memory from 1990.6 to 2422.9 µs.
   - [ ] A changed world still hashes its full payload, so digest cost grows with visited regions. Hashing per region would change the digest format and needs a versioned save. `History::encode` in `elnath_net/src/persistence/tx_store.rs` still encodes its payload twice.
-  - Background generation, distant terrain and LOD remain open. Seat tokens now recover saved seats across server restarts.
+  - [x] Region prefetch cache in `Atlas` and `DistantRegionLod` in `elnath_worldgen`, both library only. A staged crossing calls the generator 0 times and keeps the digest and save bytes of on-demand generation.
+  - [x] `Prefetcher` worker threads and the `RegionGenerator` erosion corner cache in `elnath_worldgen`, library only. Worker timing, order and panics leave digests, save bytes and crossings unchanged over seeds 7, 42 and 99.
+  - [x] [Desktop horizon](SYSTEMS.md#implementation-boundaries). Two rings of neighbour regions with full-grid terrain and water, 16 m summaries beyond, and 8×8 hemi-octahedral tree impostors. It changes no journal, save or replay.
+  - [x] Solo crossings use the regions the horizon has finished. `Atlas` and `stream` generate nothing when it is warm. The journal, digest and save bytes match a run without it.
+  - Prefetching in `ZoneServer` remains open. So does the physics and mesh work left in a crossing frame. Seat tokens now recover saved seats across server restarts.
   - Added deterministic checks for movement limits, corner collisions, interrupted tasks, full packs, first-contact gifts and malformed saves. Atlas replay matches across seeds 0, 42 and 9999, and across 120 border reversals with dormant eviction.
 - [ ] **Economy Simulation & Invariant Stress-Testing**
   - [x] CPU-only `economy_horizons` covers two player packs, cottage crafting, boosts, daily commission races and gifts over 30/90/365 days. The stdlib `tools/economy_audit.py` checks the Rust ledger and reports cumulative ratios and net items per day.
+  - [x] `tests/economy_stress.rs` runs daily trade between three regions on seeds 7, 42 and 99: gathering, crafting, boosts, orders, barter, stall purchases, gifts and border crossings. The 30/90-day test runs by default. The 365-day sweep is `#[ignore]`. [Results and limits](SYSTEMS.md#m3-trade-between-regions).
+  - [ ] Balance findings from that sweep, for a design decision. Residents make about 16 to 19 pieces a day and at day 365, 87 to 89% have been pushed off the eight-slot stall unsold. A stall piece costs one raw material, while crafting one takes two and 120 ticks. All six maker-resident trust scores reach the cap of 100 by day 78 and have no further use for gifts or orders.
   - [ ] Player-to-player markets, currency and gold sinks, wider populations and interactive `marimo` + `plotly` inflation curves. Item accumulation alone does not establish price stability.
 
 ---
@@ -239,7 +254,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - `maxliebscher/animaJS` (MIT) — Procedural wildlife gait-curve reference (263 animated animals with filmed foot-contact markers).
 - `asugan/aseprite-mcp-rust` (MIT) — Pixel-art / 2D UI icon & item authoring tool.
 - `fanhhh1103/nano-banana-3-live2d-rig` (MIT) — 2D portrait rigging/extraction reference.
-- **Rendering techniques:** Octahedral impostors for distant forests; layered indie lighting/color-palette specs; real-time tiny neural post-process stylization (`wgpu` compute).
+- **Rendering techniques:** Octahedral impostors for distant forests (built for trees in `impostor.rs`); layered indie lighting/color-palette specs; real-time tiny neural post-process stylization (`wgpu` compute).
 
 ### NPCs, Voice, Economy & Compliance
 - `nokeepai/Qwen4-35B-A3B-Unbound-GGUF` (Apache-2.0) — Candidate local model for creative NPC dialogue/RP prototyping.

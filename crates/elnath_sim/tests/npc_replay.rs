@@ -163,6 +163,79 @@ fn bad_rows_fall_back_once_per_expected_choice_and_keep_valid_neighbours() {
 }
 
 #[test]
+fn absent_stale_and_illegal_rows_fall_back_the_same_way_on_every_run() {
+    const SECONDS: u64 = 12;
+    let bundle = settlement();
+    let (authored, log) = record(&bundle, SECONDS);
+    let expected = log.records.len() as u64;
+    let mut wire = serde_json::to_value(&log).unwrap();
+    let rows = wire["records"].as_array_mut().unwrap();
+    // One in three choices is lost, off the decision tick or names no goal.
+    let (mut lost, mut stale, mut illegal) = (0, 0, 0);
+    let mut row_number = 0;
+    rows.retain_mut(|row| {
+        row_number += 1;
+        match row_number % 9 {
+            0 => {
+                lost += 1;
+                return false;
+            }
+            3 => {
+                stale += 1;
+                row["tick"] = json!(row["tick"].as_u64().unwrap() - 1);
+            }
+            6 => {
+                illegal += 1;
+                row["goal"] = json!("Fly");
+            }
+            _ => {}
+        }
+        true
+    });
+    assert!(lost > 0 && stale > 0 && illegal > 0);
+    let bytes = serde_json::to_vec(&wire).unwrap();
+    for _ in 0..3 {
+        let (offline, replay) = replay(&bundle, &bytes, SECONDS);
+        assert_eq!(offline.digest().unwrap(), authored.digest().unwrap());
+        assert_eq!(
+            *replay.report(),
+            NpcDecisionReport {
+                applied: expected - lost - stale - illegal,
+                missing: lost + stale,
+                rejected: illegal,
+                incompatible: 0,
+                invalid_rows: stale,
+            }
+        );
+    }
+}
+
+#[test]
+fn an_altered_log_with_gaps_repeats_its_own_world() {
+    const SECONDS: u64 = 12;
+    let bundle = settlement();
+    let (authored, mut log) = record(&bundle, SECONDS);
+    // Ask everyone to rest and drop every fourth row. Commitments still
+    // reject some requests, so applied and fallback choices mix.
+    let mut row_number = 0;
+    log.records.retain_mut(|row| {
+        row.goal = Goal::Rest;
+        row_number += 1;
+        row_number % 4 != 0
+    });
+    let bytes = serde_json::to_vec(&log).unwrap();
+    let (first, tally) = replay(&bundle, &bytes, SECONDS);
+    let report = tally.report();
+    assert!(report.applied > 0 && report.missing > 0 && report.rejected > 0);
+    assert_ne!(first.digest().unwrap(), authored.digest().unwrap());
+    for _ in 0..2 {
+        let (again, repeated) = replay(&bundle, &bytes, SECONDS);
+        assert_eq!(again.digest().unwrap(), first.digest().unwrap());
+        assert_eq!(repeated.report(), report);
+    }
+}
+
+#[test]
 fn corrupt_or_version_mismatched_logs_never_apply_choices() {
     let bundle = settlement();
     let (authored, mut log) = record(&bundle, 1);

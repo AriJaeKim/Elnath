@@ -1,6 +1,7 @@
 //! Versioned offline catalog. Enum IDs share their wire names with the region simulation.
 use crate::{
-    Background, Biome, BuildingKind, Item, ItemKind, MAX_QUALITY, Skill, TICKS_PER_SECOND, quality,
+    Background, Biome, BuildingKind, INVENTORY_SLOTS, Item, ItemKind, MAX_QUALITY, Personality,
+    Skill, TICKS_PER_SECOND, quality,
 };
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,24 @@ fn content_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error
         return Err(de::Error::custom("Content ID too long"));
     }
     Ok(id)
+}
+
+/// [`Commission`] tolerates extra fields elsewhere. A catalog does not.
+fn strict_order<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Commission, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Order {
+        kind: ItemKind,
+        minimum_quality: u8,
+    }
+    let Order {
+        kind,
+        minimum_quality,
+    } = Order::deserialize(d)?;
+    Ok(Commission {
+        kind,
+        minimum_quality,
+    })
 }
 
 pub const CONTENT_IR_VERSION: u32 = 1;
@@ -113,6 +132,18 @@ impl Background {
             Self::RiverPotter => Goal::Gather,
             Self::HillFarmer => Goal::Work,
             Self::TravellingSmith => Goal::Explore,
+        }
+    }
+}
+
+impl Personality {
+    /// The goal this trait favours in a resident's authored choice.
+    pub fn preferred_goal(self) -> Goal {
+        match self {
+            Self::Patient => Goal::Work,
+            Self::Curious => Goal::Explore,
+            Self::Cautious => Goal::Rest,
+            Self::Sociable => Goal::Socialize,
         }
     }
 }
@@ -186,6 +217,7 @@ pub struct CommissionTemplate {
     #[serde(deserialize_with = "content_id")]
     pub id: String,
     pub role: Background,
+    #[serde(deserialize_with = "strict_order")]
     pub order: Commission,
 }
 
@@ -390,9 +422,12 @@ pub fn validate_content_ir(ir: &ContentIr) -> Result<ContentReport, Vec<ContentE
             errors.push(UnknownSkill(recipe.skill));
         }
         let mut inputs = HashSet::new();
+        // Each item takes one slot, so nobody could carry a larger recipe.
+        let carried: usize = recipe.inputs.iter().map(|i| usize::from(i.quantity)).sum();
         if recipe.duration_ticks == 0
             || recipe.inputs.is_empty()
-            || recipe.output.quantity == 0
+            || carried > INVENTORY_SLOTS
+            || !(1..=INVENTORY_SLOTS).contains(&usize::from(recipe.output.quantity))
             || recipe
                 .inputs
                 .iter()
