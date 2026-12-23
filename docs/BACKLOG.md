@@ -28,7 +28,9 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Sway trees, bushes, plaza and forge lanterns and street banners with the weather wind and the F7 preview. Hang the plaza and forge lanterns from an arm. Keep every pose bounded, at rest in calm air and out of replay.
 - [ ] Playtest the sway in calm, breeze and gale. Measure frame time with 808 swaying entities. Consider separate branch motion, moving porch lanterns, and F7 for meadow grass, petals, rain and the wind sound.
 - [x] Write the strike and guard cues from the solo practice dummy.
-- [ ] Write the tea cue from tea drinking, and the strike and guard cues from region-actor combat. Dodge plays by itself once a solo input sends `RegionIntent::Dodge`. Connected play needs replicated dodge state.
+- [x] Drink tea in solo play with T. The traveler raises a cup, the steam rises and the cup clinks once per sip. Any move, jump or action key ends it on the same frame.
+- [ ] Replicate the tea break in connected play. Bend the traveler's sleeve cleanly at the raised elbow and close the fingers on the cup handle.
+- [ ] Write the strike and guard cues from region-actor combat. Dodge plays by itself once a solo input sends `RegionIntent::Dodge`. Connected play needs replicated dodge state.
 - [ ] Playtest foot contact, the five action cues and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
 
 ### Break Mechanics Round 2

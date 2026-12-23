@@ -82,7 +82,7 @@ struct Attacker {
 #[derive(Resource)]
 pub(crate) struct Bout {
     region: RegionId,
-    centre: PositionMm,
+    pub(crate) centre: PositionMm,
     /// Which way the dummy looks, and so guards.
     front: Vec3,
     dummy: PracticeDummy,

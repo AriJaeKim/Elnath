@@ -228,13 +228,17 @@ fn prism(brush: &mut Brush, plan: &[Vec2], y: [f32; 2], pose: Transform, rgb: u3
 
 /// Turns a (radius, height) profile that starts and ends on the axis.
 pub(crate) fn lathe(brush: &mut Brush, profile: &[(f32, f32)], at: Vec3, rgb: u32) {
-    const SIDES: usize = 6;
+    turned(brush, profile, at, rgb, 6);
+}
+
+/// `lathe` with a chosen number of sides, for pieces seen up close.
+pub(crate) fn turned(brush: &mut Brush, profile: &[(f32, f32)], at: Vec3, rgb: u32, sides: usize) {
     let point = |(radius, y): (f32, f32), side: usize| {
-        let (sin, cos) = (TAU * (side % SIDES) as f32 / SIDES as f32).sin_cos();
+        let (sin, cos) = (TAU * (side % sides) as f32 / sides as f32).sin_cos();
         at + Vec3::new(radius * sin, y, radius * cos)
     };
     for ring in profile.windows(2) {
-        for side in 0..SIDES {
+        for side in 0..sides {
             let [a, b] = [side, side + 1].map(|side| point(ring[0], side));
             let [d, c] = [side, side + 1].map(|side| point(ring[1], side));
             if ring[0].0 > 0. {
