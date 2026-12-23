@@ -1,9 +1,12 @@
 //! The authority. Nothing outside this module steps the zone's `Atlas`.
-use crate::{
-    Key, Ordered, OwnerState, PROTOCOL_ID, Pose, Refusal, Rejection, RevocationList, SeatKey,
-    SeatKeyRing, SeatToken, Submit, TICK, Who, ZoneStamp, cell, in_interest, protocol,
+use crate::persistence::{
+    Checkpoint, checkpoint_turn, commit_worker::CommitWorker, repair_commits::RepairCommits,
 };
-use bevy_app::{App, FixedUpdate, Update};
+use crate::{
+    CommitStats, Key, Ordered, OwnerState, PROTOCOL_ID, Pose, Refusal, Rejection, RevocationList,
+    SeatKey, SeatKeyRing, SeatToken, Submit, TICK, Who, ZoneStamp, cell, in_interest, protocol,
+};
+use bevy_app::{App, AppExit, FixedUpdate, Last, Update};
 use bevy_ecs::prelude::*;
 use elnath_core::{ItemKind, PositionMm, RegionId};
 use elnath_sim::{Atlas, RegionCoord, RegionIntent, Simulation, Task};
@@ -12,6 +15,11 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
+use std::time::Duration;
+
+/// How long an exiting server waits for the store. Covers one connection
+/// attempt and one statement of `PgStore`, 5 s each.
+const COMMIT_FLUSH_LIMIT: Duration = Duration::from_secs(10);
 
 fn help_line(
     sim: &Simulation,
@@ -136,6 +144,8 @@ pub struct ZoneServer {
     revocations: RevocationList,
     refusals: VecDeque<(PeerId, Refusal)>,
     refused: u64,
+    /// None unless `commit_repairs` was called.
+    commits: Option<RepairCommits>,
 }
 
 impl AsRef<Atlas> for ZoneServer {
@@ -212,6 +222,10 @@ impl ZoneServer {
     /// Links refused a seat since startup.
     pub fn refused(&self) -> u64 {
         self.refused
+    }
+    /// None unless `commit_repairs` was called.
+    pub fn commit_stats(&self) -> Option<CommitStats> {
+        self.commits.as_ref().map(RepairCommits::stats)
     }
     /// The bodies the area-of-interest rule sends to this slot's client.
     pub fn visible_to(&self, slot: usize) -> BTreeMap<Who, PositionMm> {
@@ -595,17 +609,24 @@ fn links(world: &mut World) {
 
 fn tick(world: &mut World) {
     world.resource_scope(|world, mut zone: Mut<ZoneServer>| {
+        let start = std::time::Instant::now();
+        if let Some(commits) = &mut zone.commits {
+            commits.poll();
+        }
         if !zone.paused && zone.fault.is_none() {
-            let start = std::time::Instant::now();
             let before = zone.atlas.expedition_revision();
             zone.step();
-            if before != zone.atlas.expedition_revision()
-                && let Err(error) = crate::persistence::checkpoint_turn(world, &zone.atlas)
-            {
-                eprintln!("Could not save expedition: {error}");
-                zone.fault = Some("Expedition checkpoint failed");
-                world.write_message(bevy_app::AppExit::error());
-                return;
+            if before != zone.atlas.expedition_revision() {
+                if let Err(error) = checkpoint_turn(world, &zone.atlas) {
+                    eprintln!("Could not save expedition: {error}");
+                    zone.fault = Some("Expedition checkpoint failed");
+                    world.write_message(AppExit::error());
+                    return;
+                }
+                let ZoneServer { atlas, commits, .. } = &mut *zone;
+                if let Some(commits) = commits {
+                    commits.note(atlas);
+                }
             }
             zone.publish(world);
             zone.meter.record(start.elapsed());
@@ -613,6 +634,35 @@ fn tick(world: &mut World) {
             zone.publish(world);
         }
     });
+}
+
+/// Record the zone's repair in the worker's store, starting with one that the
+/// restored atlas already holds. Prints the counts when they change. On exit it
+/// waits up to `COMMIT_FLUSH_LIMIT` for the store, after the atlas is saved.
+pub fn commit_repairs(app: &mut App, worker: CommitWorker) {
+    let mut zone = app.world_mut().resource_mut::<ZoneServer>();
+    let mut commits = RepairCommits::new(worker);
+    commits.note(&zone.atlas);
+    zone.commits = Some(commits);
+    app.add_systems(Last, report_commits.after(Checkpoint));
+}
+
+fn report_commits(
+    mut zone: ResMut<ZoneServer>,
+    exits: Res<Messages<AppExit>>,
+    mut reported: Local<CommitStats>,
+) {
+    let Some(commits) = &mut zone.commits else {
+        return;
+    };
+    if !exits.is_empty() {
+        commits.shutdown(COMMIT_FLUSH_LIMIT);
+    }
+    let stats = commits.stats();
+    if stats != *reported {
+        println!("{stats}");
+        *reported = stats;
+    }
 }
 
 /// A headless zone server around `atlas`, one seat per actor slot. `key` is the
@@ -665,6 +715,7 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         revocations: RevocationList::default(),
         refusals: VecDeque::new(),
         refused: 0,
+        commits: None,
     };
     zone.publish(world);
     crate::metrics::register(&mut app);

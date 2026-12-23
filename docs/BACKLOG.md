@@ -23,7 +23,9 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - [x] Follow the desktop traveler with petals and pollen or rain. Replace effects on Atlas crossings. Fade plaza and forge lanterns at dusk and light painted surfaces and bundled characters.
 - [x] Generate local PCM for movement, completed work, commissions and weather. M toggles sound and updates the controls strip. Keep capture mode silent and verify replay separately.
-- [ ] Playtest foot contact and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
+- [x] Generate dodge, light strike, heavy strike, guard and tea clips. Fade the loops between all four weathers and on M without a volume jump.
+- [ ] Write the strike and guard cues from combat and the tea cue from tea drinking. Dodge plays by itself once a solo input sends `RegionIntent::Dodge`. Connected play needs replicated dodge state.
+- [ ] Playtest foot contact, the five action cues and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
 
 ### Break Mechanics Round 2
 
@@ -133,7 +135,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Headless stamina and directional dodge in `elnath_core` and `elnath_sim` (`RegionIntent::Dodge`). Tests only. Checkpoint and Atlas schemas are unchanged, and a world without a dodge keeps its bytes and digest.
   - [ ] Bump `PROTOCOL_ID` first, then bind dodge in the desktop and terminal clients, replicate stamina, and add client prediction, HUD and animation.
   - [ ] Settle two dodge values (product decision): 30 or 60 Hz ticks for the burst, and the stamina recovery rate. The code uses 60 Hz and 6 per tick.
-  - [ ] Wire swings to a combat or action-state caller (M1/M2). Decide whether actor capsules should push each other; today they are query hitboxes only.
+  - [x] Headless strike outcomes in `hitbox.rs`: hit, miss, dodge evasion at offsets 2–7, guard over the front 180° (side-on inclusive), 3 and 6 tick hitstop, and a practice dummy with its own save. Tests only. Region checkpoints and replay digests are unchanged.
+  - [ ] Settle guard and hitstop values (product decision). The code uses a quarter of the damage and half the hitstop and flinch, 3 and 6 hitstop ticks and 9 and 18 flinch ticks.
+  - [ ] Wire strikes to a combat or action-state caller (M1/M2) with startup, active ticks, sight and one hit per activation. Decide whether actor capsules should push each other; today they are query hitboxes only.
   - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
   - [x] Valley HUD, controls, solo E and G, and connected help and private news use embedded `en-US` and ASCII romaji `ja-JP`. The server selects one reply for the helping player. The HUD and VRM vowels share the localized line. Replay and quest logic consume no localized text.
@@ -158,11 +162,12 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Exercise `TransactionalStore` with a file per world. Commit the crate, bridge, receipt, contributor credits, Potter memories and balanced postings together. Retry after writer exit, reject conflicting operations and reverse credits once.
   - [x] Define the [PostgreSQL 18.7 schema](../crates/elnath_net/sql/0001_transactional_persistence.sql). Statically check receipt and crate uniqueness, complete repair records, append-only history, balance reconciliation and reversal locking.
   - [x] Implement `PgStore` and the migration runner on `postgres` 0.19.15, limited to loopback without TLS. CPU tests cover the URL, redaction, error, retry and checksum rules.
-  - [x] Add the opt-in `elnath_server --pg-schema <name>` startup check. It migrates and reads the world, then closes it.
+  - [x] Add the opt-in `elnath_server --pg-schema <name>` startup check. It migrates and reads the world before the zone starts.
   - [x] Test `PgStore` retry after a lost COMMIT reply and reopen after a disconnect, using a protocol fake that evaluates no SQL.
   - [ ] Run the eight [live tests](FEATURE_CATALOG.md#transactional-repair-fixture) against PostgreSQL 18.7. None has run yet.
-  - [x] Add `CommitWorker`, which runs either store on its own thread behind bounded queues, with bounded retries and shutdown. Tests only.
-  - [ ] Submit accepted zone repairs to `CommitWorker` from the 60 Hz tick, then kill the zone after commit and verify both clients recover the same repair on reconnect.
+  - [x] Add `CommitWorker`, which runs either store on its own thread behind bounded queues, with bounded retries and shutdown.
+  - [x] Submit the zone's repair to `CommitWorker` from the 60 Hz tick with `--pg-schema`. Kill the zone before and after the commit and verify that both clients recover the same repair on reconnect. Tested against the protocol fake only.
+  - [ ] Repeat the zone restart test against PostgreSQL 18.7.
 
 ### M3 — Procedural World, Persistent NPCs & Economy
 - [ ] **Seeded World Generation & Open-World LOD**
