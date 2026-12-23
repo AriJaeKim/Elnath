@@ -319,13 +319,14 @@ impl Atlas {
 
     /// Neighbours whose border is within `horizon_mm` of an actor, nearest
     /// first. A diagonal neighbour is as far as the further of its two borders.
-    /// Regions in memory, already staged or barred are left out. A dormant
+    /// Regions in memory, already staged or barred are left out, as are those
+    /// whose staged terrain did not match their delta. A dormant
     /// region reduced to its delta is listed, since returning needs its terrain.
     /// An unknown actor has none. Regions a caller is still generating are
     /// listed again until they are staged.
     pub fn prefetch_candidates(&self, actor: usize, horizon_mm: i32) -> Vec<RegionId> {
         let mut near = self.approached([actor], horizon_mm);
-        near.retain(|&at| self.wants(at));
+        near.retain(|&at| self.wants(at) && !self.mismatched.contains(&at));
         near.into_iter().map(|at| self.id(at)).collect()
     }
 
