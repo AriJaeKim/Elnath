@@ -3,7 +3,7 @@
 //! a failure can change a world. Dropping a region here costs time alone.
 use elnath_core::{RegionId, VerifiedBundle, WorldBundle};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     fmt::Display,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -15,6 +15,8 @@ use std::{
 
 pub const SERVER_PREFETCH_WORKERS: usize = 1;
 pub const CLIENT_PREFETCH_WORKERS: usize = 2;
+/// Failed regions remembered. The one that failed first is forgotten beyond this.
+const MAX_FAILED: usize = 64;
 
 type Finished = (RegionId, Option<VerifiedBundle>);
 
@@ -33,8 +35,10 @@ pub struct Prefetcher {
     finished: Receiver<Finished>,
     capacity: usize,
     in_flight: BTreeSet<RegionId>,
-    /// Not asked for again. The generator is a pure function of the ID.
-    failed: BTreeSet<RegionId>,
+    /// The last [`MAX_FAILED`] regions that failed, oldest first. They are not
+    /// asked for again, since the generator is a pure function of the ID. A
+    /// forgotten one costs a repeated attempt and nothing else.
+    failed: VecDeque<RegionId>,
 }
 
 impl Prefetcher {
@@ -67,12 +71,12 @@ impl Prefetcher {
             finished,
             capacity,
             in_flight: BTreeSet::new(),
-            failed: BTreeSet::new(),
+            failed: VecDeque::new(),
         }
     }
 
     /// Queue regions in the given order until `free` are in flight, counting
-    /// earlier requests. Skips those in flight and those that failed before.
+    /// earlier requests. Skips those in flight and the last ones that failed.
     /// Returns how many were queued.
     pub fn request(&mut self, wanted: &[RegionId], free: usize) -> usize {
         let Some(requests) = &self.requests else {
@@ -111,7 +115,7 @@ impl Prefetcher {
                     self.in_flight.remove(&id);
                     match bundle {
                         Some(bundle) => ready.push(bundle),
-                        None => _ = self.failed.insert(id),
+                        None => self.remember_failure(id),
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -128,6 +132,14 @@ impl Prefetcher {
     /// Regions requested and not yet drained.
     pub fn in_flight(&self) -> usize {
         self.in_flight.len()
+    }
+
+    /// `id` is not in `failed` yet, since `request` skips those that are.
+    fn remember_failure(&mut self, id: RegionId) {
+        if self.failed.len() == MAX_FAILED {
+            self.failed.pop_front();
+        }
+        self.failed.push_back(id);
     }
 
     /// No worker is left, so nothing in flight will finish.
@@ -171,4 +183,48 @@ fn make<E: Display>(
         return Err("the generator returned another region".into());
     }
     VerifiedBundle::new(bundle).ok_or_else(|| "the region failed verification".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    fn id(x: usize) -> RegionId {
+        let x = i32::try_from(x).unwrap();
+        RegionId { seed: 7, x, z: 0 }
+    }
+
+    /// Request one region and wait for it to fail. False if it was skipped.
+    fn fail(prefetcher: &mut Prefetcher, id: RegionId) -> bool {
+        let queued = prefetcher.request(&[id], 1) == 1;
+        let start = Instant::now();
+        while prefetcher.in_flight() > 0 {
+            assert!(prefetcher.drain().is_empty());
+            assert!(start.elapsed() < PATIENCE, "the worker never finished");
+            thread::sleep(Duration::from_millis(1));
+        }
+        queued
+    }
+
+    #[test]
+    fn failed_regions_are_bounded_and_the_oldest_is_forgotten_first() {
+        let mut prefetcher = Prefetcher::new(1, 1, |_| Err::<WorldBundle, _>("injected failure"));
+        for x in 0..MAX_FAILED * 3 {
+            assert!(fail(&mut prefetcher, id(x)));
+            assert_eq!(prefetcher.failed.len(), MAX_FAILED.min(x + 1));
+        }
+        let kept = MAX_FAILED * 2..MAX_FAILED * 3;
+        assert!(prefetcher.failed.iter().copied().eq(kept.clone().map(id)));
+        for x in kept {
+            assert!(!fail(&mut prefetcher, id(x)));
+        }
+        // A forgotten region is tried again and pushes out the oldest one left.
+        assert!(fail(&mut prefetcher, id(0)));
+        assert_eq!(prefetcher.failed.len(), MAX_FAILED);
+        assert_eq!(prefetcher.failed.front(), Some(&id(MAX_FAILED * 2 + 1)));
+        assert_eq!(prefetcher.failed.back(), Some(&id(0)));
+    }
 }

@@ -970,6 +970,7 @@ fn a_finished_region_that_does_not_fit_is_dropped_and_not_planned_again() {
     assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
     atlas.unload_dormant();
     assert_eq!(atlas.prefetch_plan(HORIZON_MM).wanted, [id(HOME)]);
+    assert_eq!(atlas.prefetch_candidates(0, HORIZON_MM), [id(HOME)]);
 
     let mut altered = bundle(HOME).region;
     altered.heights_mm[0] += 1;
@@ -978,6 +979,7 @@ fn a_finished_region_that_does_not_fit_is_dropped_and_not_planned_again() {
     assert_eq!(atlas.prefetched().count(), 0);
     // Asking again would only repeat the work. The crossing asks `source`.
     assert_eq!(atlas.prefetch_plan(HORIZON_MM).wanted, []);
+    assert_eq!(atlas.prefetch_candidates(0, HORIZON_MM), []);
     let before = calls();
     assert_eq!(walk_out(&mut atlas, -1).outcome, Ok(()));
     assert_eq!(calls(), before + 1);
