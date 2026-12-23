@@ -117,6 +117,7 @@ fn private_udp_rejects_bad_handshakes_then_seats_moves_and_converges() {
     });
     server.world_mut().resource_mut::<ZoneServer>().pause(true);
     let stamp = ZoneStamp {
+        bridge: zone(&server).atlas().bridge(),
         tick: zone(&server).atlas().tick(),
         digest: zone(&server).atlas().digest().unwrap(),
     };
