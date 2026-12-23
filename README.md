@@ -104,6 +104,8 @@ Run from the workspace root to load the [original MIT traveler](assets/avatars/R
 
 Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. Wind crossfades to rain as the weather changes. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
 
+Press **F7** to preview the wind: calm, breeze, gale, then back to the weather. It moves hair, ribbons, fitted cloth and street banners on this client only. Press **F6** to step the traveler through happy, relaxed, surprised, angry, sad and neutral. The bundled traveler's painted face shows only happy and relaxed. A custom VRM shows the expressions it declares.
+
 Within two metres, press E to greet a resident and E again to help. A resident may ask for a commission or pass along plaza news once they trust you. G gives your newest craft. The HUD and the resident's mouth use the same reply. Pass `--locale ja-JP` for romanized Japanese dialogue and valley HUD labels in solo and connected play. Missing or unsupported locales use `en-US`.
 
 For the traveler, pass `--voice-pcm <file.pcm>` to play one raw mono 16 kHz signed 16-bit little-endian clip (25 ms to 60 seconds, no WAV header). With an audio output device, mouth shapes follow the playback position. Smoke mode mutes playback. No microphone, speech synthesis, upload or voice replication is involved.

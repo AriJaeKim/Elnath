@@ -10,6 +10,10 @@ pub struct Reply {
     pub happy: bool,
 }
 
+/// F6 steps through these, then back to neutral.
+const PREVIEWS: [&str; 5] = ["happy", "relaxed", "surprised", "angry", "sad"];
+const PREVIEW_EASE_S: f32 = 0.16;
+
 #[derive(Component)]
 pub struct Performance {
     seed: u32,
@@ -20,6 +24,9 @@ pub struct Performance {
     happy: bool,
     mood: f32,
     mouth: viseme::Weights,
+    // Index into PREVIEWS. None is neutral.
+    preview: Option<usize>,
+    previews: [f32; PREVIEWS.len()],
 }
 
 impl Performance {
@@ -33,6 +40,8 @@ impl Performance {
             happy: false,
             mood: 0.,
             mouth: [0.; 5],
+            preview: None,
+            previews: default(),
         };
         face.schedule_blink();
         face
@@ -43,6 +52,13 @@ impl Performance {
         line.clone_into(&mut self.line);
         self.duration_s = viseme::duration(line);
         self.happy = happy;
+    }
+
+    /// Shows the next preview, or returns to neutral after the last one.
+    fn cycle(&mut self) -> &'static str {
+        let next = self.preview.map_or(0, |i| i + 1);
+        self.preview = (next < PREVIEWS.len()).then_some(next);
+        self.preview.map_or("neutral", |i| PREVIEWS[i])
     }
 
     fn schedule_blink(&mut self) {
@@ -89,10 +105,20 @@ impl Performance {
             self.mood = 0.;
             self.line.clear();
         }
+        let ease = 1. - (-dt_s / PREVIEW_EASE_S).exp();
+        for (i, weight) in self.previews.iter_mut().enumerate() {
+            let goal = f32::from(self.preview == Some(i));
+            *weight += (goal - *weight) * ease;
+            if goal == 0. && *weight < 0.001 {
+                *weight = 0.;
+            }
+        }
         let mut set = |name: &str, value: f32| {
             // A zero override masks a VRMA track. Release idle channels after
             // a blink or voice clip without touching unrelated expressions.
-            if custom && value < 0.001 && !(audio.is_some() && viseme::NAMES.contains(&name)) {
+            // Only a preview writes the last three, so every rig drops them.
+            let release = custom || PREVIEWS[2..].contains(&name);
+            if release && value < 0.001 && !(audio.is_some() && viseme::NAMES.contains(&name)) {
                 weights.0.remove(name);
             } else if let Some(slot) = weights.0.get_mut(name) {
                 *slot = value;
@@ -104,13 +130,35 @@ impl Performance {
             set(name, value);
         }
         set("blink", self.blink(dt_s));
-        set("happy", if self.happy { self.mood } else { 0. });
-        set("relaxed", if self.happy { 0. } else { self.mood });
+        let mood = if self.happy {
+            [self.mood, 0.]
+        } else {
+            [0., self.mood]
+        };
+        for (i, name) in PREVIEWS.into_iter().enumerate() {
+            let mood = mood.get(i).copied().unwrap_or_default();
+            set(name, self.previews[i].max(mood));
+        }
     }
 }
 
 pub fn register(app: &mut App) {
-    app.add_message::<Reply>().add_systems(Update, animate);
+    app.add_message::<Reply>()
+        .add_systems(PreUpdate, preview.after(bevy::input::InputSystems))
+        .add_systems(Update, animate);
+}
+
+fn preview(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut faces: Query<&mut Performance, With<crate::avatar::PlayerRig>>,
+) {
+    if keys.is_some_and(|keys| keys.just_pressed(KeyCode::F6)) {
+        for mut face in &mut faces {
+            // Outside the macro, which skips its arguments when logs are off.
+            let name = face.cycle();
+            info!("Traveler expression preview: {name}");
+        }
+    }
 }
 
 type FaceRig = (
@@ -216,6 +264,67 @@ mod tests {
         }
         assert_eq!(weights.0.len(), 1);
         assert_eq!(weights.0["custom"], 0.);
+    }
+
+    #[test]
+    fn preview_cycles_one_expression_at_a_time_and_releases_a_custom_rig() {
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        weights.0.insert("custom".into(), 0.);
+        for name in PREVIEWS {
+            let before = weights.0.clone();
+            assert_eq!(face.cycle(), name);
+            // The first frame blends, so a press never pops the face.
+            face.blink_s = -10.;
+            face.advance(1. / 60., None, &mut weights, true);
+            assert!((0.05..0.2).contains(&weights.0[name]));
+            for (old, value) in before.iter().filter(|(_, v)| **v > 0.5) {
+                assert!((0.8..*value).contains(&weights.0[old]), "{old}");
+            }
+            for _ in 0..90 {
+                face.advance(1. / 60., None, &mut weights, true);
+                assert!(weights.0.values().all(|v| (0. ..=1.).contains(v)));
+            }
+            assert!(weights.0[name] > 0.99);
+            // The previous preview is gone, not held at zero.
+            assert_eq!(weights.0.len(), 2, "{:?}", weights.0);
+
+            // Blinks and speech still run on top of the held face.
+            face.blink_s = 0.;
+            let voice = viseme::VoiceFrame::Cued([0.7, 0., 0., 0., 0.]);
+            face.advance(0.08, Some(voice), &mut weights, true);
+            assert_eq!((weights.0["blink"], weights.0["aa"]), (1., 0.7));
+            assert!(weights.0[name] > 0.99);
+            face.blink_s = -10.;
+            for _ in 0..90 {
+                face.advance(1. / 60., None, &mut weights, true);
+            }
+            assert_eq!(weights.0.len(), 2, "{:?}", weights.0);
+        }
+        assert_eq!(face.cycle(), "neutral");
+        for _ in 0..90 {
+            face.advance(1. / 60., None, &mut weights, true);
+        }
+        assert_eq!(weights.0.len(), 1);
+        assert_eq!(weights.0["custom"], 0.);
+    }
+
+    #[test]
+    fn a_reply_does_not_weaken_a_preview_and_bundled_rigs_drop_unused_channels() {
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        face.cycle();
+        for _ in 0..90 {
+            face.advance(1. / 60., None, &mut weights, false);
+        }
+        face.say("Aaaaaaaaaaaaaaaaaaaa", true);
+        for _ in 0..30 {
+            face.advance(1. / 60., None, &mut weights, false);
+            assert!(weights.0["happy"] > 0.99);
+        }
+        for name in &PREVIEWS[2..] {
+            assert!(!weights.0.contains_key(*name));
+        }
     }
 
     #[test]

@@ -113,6 +113,8 @@ pub(super) struct Cloth {
     seats: [Transform; LAYERS.len()],
     pub stats: Stats,
     pub gap_mm: Option<f32>,
+    /// World acceleration in m/s^2, on top of gravity.
+    pub wind: Vec3,
     panels: Vec<(Handle<Mesh>, std::ops::Range<usize>)>,
     pub entity: Option<Entity>,
 }
@@ -513,7 +515,8 @@ impl Cloth {
             let v = (n.p - n.prev).clamp_length_max(0.035 * scale) * weave.damping;
             n.prev = n.p;
             n.p = if n.free {
-                n.p + v + (Vec3::NEG_Y * 9.81 + (target - n.p) * weave.guide_k) * (H * H)
+                let force = Vec3::NEG_Y * 9.81 + self.wind + (target - n.p) * weave.guide_k;
+                n.p + v + force * (H * H)
             } else {
                 Self::fit(&body, target)
             };
@@ -1055,6 +1058,66 @@ mod tests {
                 &["seed"]
             };
             assert_eq!(resets, expected);
+        }
+    }
+
+    #[test]
+    fn gusts_move_every_layer_without_losing_clearance() {
+        const HZ: u32 = 144;
+        const SECONDS: u32 = 4;
+        const MAX_RESIDUAL_MM: f32 = 0.01;
+        const DOWNWIND: Vec3 = Vec3::new(0.906, 0., 0.423);
+        let storm_mps2 = |t: f32| DOWNWIND * (3.9 + 1.5 * (4. * t).sin());
+        // Mean downwind travel of each layer's free particles, in mm.
+        let blown = |wind: fn(f32) -> Vec3, sweep: Option<Sweep>| {
+            let mut clock = super::super::clock::Clock::default();
+            let mut c = Cloth::pattern();
+            let mut still = Cloth::pattern();
+            let (mut sum, mut count, mut peak) = ([0.; 4], [0.; 4], 0_f32);
+            for frame in 0..=SECONDS * HZ {
+                let t = f64::from(frame) / f64::from(HZ);
+                let a = sweep.map_or_else(standing, |sweep| swept(sweep, t as f32));
+                c.wind = wind(t as f32);
+                let batch = clock
+                    .advance_with(t, None, a.iter().map(|n| n.pose).collect(), |samples| {
+                        assert!(c.step(samples) && still.step(samples));
+                    })
+                    .unwrap();
+                if batch.reset.is_some() {
+                    c.reseed(&a);
+                    still.reseed(&a);
+                }
+                c.prepare_display(&a, true);
+                assert!(c.gap_mm.unwrap() >= 0., "face gap {:?}", c.gap_mm);
+                assert!(c.display.iter().all(|p| p.is_finite()));
+                for (n, calm) in c.nodes.iter().zip(&still.nodes) {
+                    assert!(n.p.is_finite() && n.prev.is_finite());
+                    if n.free && t > 1. {
+                        let travel = (n.p - calm.p) * 1000.;
+                        sum[n.layer as usize] += travel.dot(DOWNWIND);
+                        count[n.layer as usize] += 1.;
+                        peak = peak.max(travel.length());
+                    }
+                }
+            }
+            let residual = c.stats.residual_mm;
+            assert!(residual < MAX_RESIDUAL_MM, "residual {residual}");
+            (
+                std::array::from_fn::<f32, 4, _>(|i| sum[i] / count[i]),
+                peak,
+            )
+        };
+        assert_eq!(blown(|_| Vec3::ZERO, None), ([0.; 4], 0.));
+        let (breeze, _) = blown(|t| DOWNWIND * (1.5 + 0.4 * (4. * t).sin()), None);
+        let (storm, _) = blown(storm_mps2, None);
+        println!("mean downwind travel, mm: breeze {breeze:.2?}, storm {storm:.2?}");
+        for (breeze, storm) in breeze.into_iter().zip(storm) {
+            assert!(breeze > 0.5 && storm > breeze * 1.5, "{breeze} {storm}");
+        }
+        for sweep in [Sweep::Walk, Sweep::Dance, Sweep::Jump, Sweep::Teleport] {
+            let (_, peak) = blown(storm_mps2, Some(sweep));
+            // Twice the loosest travel cap: both runs stay within it.
+            assert!(peak <= 210., "{sweep:?} {peak}");
         }
     }
 
