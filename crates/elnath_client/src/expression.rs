@@ -79,7 +79,7 @@ impl Performance {
         closed
     }
 
-    fn advance(
+    pub(crate) fn advance(
         &mut self,
         dt_s: f32,
         audio: Option<viseme::VoiceFrame>,
