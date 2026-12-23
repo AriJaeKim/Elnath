@@ -154,6 +154,28 @@ fn check_bundled(mode: &str) {
             .all(|v| v == 0)
     );
     assert_eq!(report["png_sha256"].as_object().unwrap().len(), 3);
+    assert_eq!(report["regressions_fail_run"], true);
+    assert_eq!(
+        report["tune_angles_deg"],
+        serde_json::json!([-60, -30, 30, 60])
+    );
+    assert_eq!(report["holdout_angles_deg"], serde_json::json!([-45, 45]));
+    assert_eq!(report["tune_pass"], true);
+    assert_eq!(report["holdout_pass"], true);
+    let angles = report["angles"].as_array().unwrap();
+    assert_eq!(angles.len(), 6);
+    for angle in angles {
+        let png = angle["png"].as_str().unwrap();
+        assert!(out.join(png).is_file(), "{png}");
+        assert_eq!(angle["framing"]["passed"], true);
+        assert!(angle["scalp"]["visible_vertices"].as_u64().unwrap() > 0);
+        println!("{angle}");
+    }
+    assert_eq!(report["joint_continuity_pass"], true);
+    for (clip, frames) in [("session", 1200), ("idle_loop", 192)] {
+        assert_eq!(report["joint_continuity"][clip]["frames"], frames);
+    }
+    println!("{}", report["joint_continuity"]);
     let samples = report["samples"].as_array().unwrap();
     assert_eq!(samples.len(), 1200);
     assert_ne!(samples[0]["joints_m"], samples[130]["joints_m"]);
