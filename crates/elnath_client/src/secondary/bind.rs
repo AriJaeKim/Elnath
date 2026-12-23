@@ -436,6 +436,22 @@ mod tests {
     }
 }
 
+/// One indexed triangle primitive, authenticated by its own geometry hashes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartRef {
+    vertex_sha256: String,
+    index_sha256: String,
+    node: usize,
+    mesh: usize,
+    primitive: usize,
+    skin: usize,
+    material: usize,
+    vertices: usize,
+}
+
+const MAX_VERTICES: usize = 250_000;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -452,6 +468,10 @@ struct Manifest {
     vertices: usize,
     bytes: usize,
     regions: [Region; 9],
+    /// More primitives on the same skin. Their rows follow the first part's in
+    /// the table, in this order. The first part keeps the peaks and probes.
+    #[serde(default)]
+    extra_parts: Vec<PartRef>,
     #[serde(default)]
     cloth: bool,
     contact_pairs: [(); 0],
@@ -470,13 +490,18 @@ pub(super) const NAMES: [&str; 9] = [
     "belly",
 ];
 
-pub(super) struct Binding {
-    pub cloth: bool,
-    pub part: Entity,
-    pub cages: Vec<Cage>,
+pub(super) struct Part {
+    pub entity: Entity,
     pub positions: Vec<Vec3>,
     pub neighbors: Vec<[usize; 2]>,
     pub weights: Vec<Vec<Vec4>>,
+}
+
+pub(super) struct Binding {
+    pub cloth: bool,
+    pub part: Part,
+    pub extras: Vec<Part>,
+    pub cages: Vec<Cage>,
     pub table_sha256: String,
     pub manifest_sha256: String,
 }
@@ -500,59 +525,177 @@ fn sha(bytes: impl AsRef<[u8]>) -> String {
     hex_digest(Sha256::new_with_prefix(bytes))
 }
 
-fn decode(mut data: &[u8], positions: &[[f32; 3]]) -> Option<HashMap<[u32; 3], Vec<Vec4>>> {
+type Rows = HashMap<[u32; 3], Vec<Vec4>>;
+
+// Source indices are local to each part. Rows are shared, so a vertex welded
+// across two parts must carry the same weights in both.
+fn decode<P: AsRef<[[f32; 3]]>>(mut data: &[u8], parts: &[P]) -> Option<Rows> {
     use std::io::Read;
     let mut word = || {
         let mut bytes = [0; 4];
         data.read_exact(&mut bytes).ok()?;
         Some(u32::from_le_bytes(bytes))
     };
-    let mut canonical = HashMap::new();
-    let mut rows = HashMap::new();
-    for (i, &p) in positions.iter().enumerate() {
-        if !Vec3::from(p).is_finite() {
-            return None;
-        }
-        let key = p.map(|v| if v == 0. { 0 } else { v.to_bits() });
-        let source = word()? as usize;
-        let n = word()? as usize;
-        if *canonical.entry(key).or_insert(i) != source || n > 9 {
-            return None;
-        }
-        let mut row = Vec::with_capacity(n);
-        let mut sum = 0_f64;
-        let mut next = 0;
-        for _ in 0..n {
-            let id = word()?;
-            let w = f32::from_bits(word()?);
-            let u = f32::from_bits(word()?);
-            let v = f32::from_bits(word()?);
-            if id < next
-                || id >= 9
-                || !(0. ..=1.).contains(&u)
-                || !(0. ..=1.).contains(&v)
-                || !(w > 0. && w <= 1.)
-            {
+    let mut rows = Rows::new();
+    for positions in parts {
+        let mut canonical = HashMap::new();
+        for (i, &p) in positions.as_ref().iter().enumerate() {
+            if !Vec3::from(p).is_finite() {
                 return None;
             }
-            next = id + 1;
-            sum += f64::from(w);
-            row.push(Vec4::new(id as f32, w, u, v));
+            let key = p.map(|v| if v == 0. { 0 } else { v.to_bits() });
+            let source = word()? as usize;
+            let n = word()? as usize;
+            if *canonical.entry(key).or_insert(i) != source || n > 9 {
+                return None;
+            }
+            let mut row = Vec::with_capacity(n);
+            let mut sum = 0_f64;
+            let mut next = 0;
+            for _ in 0..n {
+                let id = word()?;
+                let w = f32::from_bits(word()?);
+                let u = f32::from_bits(word()?);
+                let v = f32::from_bits(word()?);
+                if id < next
+                    || id >= 9
+                    || !(0. ..=1.).contains(&u)
+                    || !(0. ..=1.).contains(&v)
+                    || !(w > 0. && w <= 1.)
+                {
+                    return None;
+                }
+                next = id + 1;
+                sum += f64::from(w);
+                row.push(Vec4::new(id as f32, w, u, v));
+            }
+            if sum > 1.0000001 || rows.get(&key).is_some_and(|old| *old != row) {
+                return None;
+            }
+            rows.insert(key, row);
         }
-        if sum > 1.0000001 || rows.get(&key).is_some_and(|old| *old != row) {
-            return None;
-        }
-        rows.insert(key, row);
     }
     data.is_empty().then_some(rows)
+}
+
+// Read the authored geometry and check it against the manifest.
+fn authored(src: &bevy::gltf::gltf::Gltf, blob: &[u8], part: &PartRef) -> Option<Vec<[f32; 3]>> {
+    let node = src.nodes().nth(part.node)?;
+    let mesh = node.mesh()?;
+    let primitive = mesh.primitives().nth(part.primitive)?;
+    // `rendered` groups indices in threes, which only a triangle list allows.
+    if primitive.mode() != bevy::gltf::gltf::mesh::Mode::Triangles
+        || node.skin()?.index() != part.skin
+        || mesh.index() != part.mesh
+        || primitive.material().index() != Some(part.material)
+    {
+        return None;
+    }
+    let reader = primitive.reader(|b| (b.index() == 0 && b.length() <= blob.len()).then_some(blob));
+    let reader_positions = reader.read_positions()?;
+    if reader_positions.len() != part.vertices {
+        return None;
+    }
+    let positions: Vec<_> = reader_positions.collect();
+    let mut vertices = Sha256::new();
+    for p in &positions {
+        for value in p {
+            vertices.update(value.to_le_bytes());
+        }
+    }
+    let mut indices = Sha256::new();
+    for i in reader.read_indices()?.into_u32() {
+        if i as usize >= part.vertices {
+            return None;
+        }
+        indices.update(i.to_le_bytes());
+    }
+    (hex_digest(vertices) == part.vertex_sha256 && hex_digest(indices) == part.index_sha256)
+        .then_some(positions)
+}
+
+// The VRM first-person split compacts the body in triangle order. `decode`
+// checked every exact coincident source for identical seam weights.
+fn rendered(
+    world: &World,
+    asset: &Gltf,
+    node: Entity,
+    part: &PartRef,
+    rows: &Rows,
+) -> Option<Part> {
+    let handle = &world
+        .resource::<Assets<bevy::gltf::GltfMesh>>()
+        .get(asset.meshes.get(part.mesh)?)?
+        .primitives
+        .get(part.primitive)?
+        .mesh;
+    let entity = world
+        .get::<Children>(node)?
+        .iter()
+        .find(|&e| world.get::<Mesh3d>(e).is_some_and(|h| h.0 == *handle))?;
+    world.get::<bevy::mesh::skinning::SkinnedMesh>(entity)?;
+    let mesh = world.resource::<Assets<Mesh>>().get(handle)?;
+    let positions: Vec<Vec3> = mesh
+        .try_attribute(Mesh::ATTRIBUTE_POSITION)
+        .ok()?
+        .as_float3()?
+        .iter()
+        .copied()
+        .map(Vec3::from)
+        .collect();
+    let weights = positions
+        .iter()
+        .map(|v| {
+            rows.get(&v.to_array().map(|x| if x == 0. { 0 } else { x.to_bits() }))
+                .cloned()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut neighbors: Vec<_> = (0..positions.len()).map(|i| [i, i]).collect();
+    let mut indices = mesh.try_indices().ok()?.iter();
+    while let Some(a) = indices.next() {
+        let b = indices.next()?;
+        let c = indices.next()?;
+        for (i, j, k) in [(a, b, c), (b, c, a), (c, a, b)] {
+            *neighbors.get_mut(i)? = [j, k];
+        }
+    }
+    Some(Part {
+        entity,
+        positions,
+        neighbors,
+        weights,
+    })
 }
 
 pub(super) fn regional(world: &World, owner: Entity, path: &Path) -> Option<Binding> {
     let manifest = bounded(&path.with_extension("secondary.json"), 128 << 10)?;
     let m: Manifest = serde_json::from_slice(&manifest).ok()?;
     let ([], []) = (m.contact_pairs, m.corrective_deltas);
-    if m.version != 1 || !(1..=250_000).contains(&m.vertices) || m.bytes > 32 << 20 {
+    if m.version != 1 || m.bytes > 32 << 20 {
         return None;
+    }
+    let mut parts = vec![PartRef {
+        vertex_sha256: m.vertex_sha256,
+        index_sha256: m.index_sha256,
+        node: m.node,
+        mesh: m.mesh,
+        primitive: m.primitive,
+        skin: m.skin,
+        material: m.material,
+        vertices: m.vertices,
+    }];
+    parts.extend(m.extra_parts);
+    let mut total = 0;
+    let mut seen = HashSet::new();
+    for part in &parts {
+        // Kernel distances compare bind-space points, so parts share one skin.
+        if !(1..=MAX_VERTICES - total).contains(&part.vertices)
+            || part.skin != m.skin
+            || !seen.insert((part.node, part.primitive))
+        {
+            return None;
+        }
+        total += part.vertices;
     }
     // bevy_vrm1 retains the JSON but drops the binary chunk after import.
     // Reopen only this same bounded file and authenticate the bytes we read.
@@ -573,38 +716,11 @@ pub(super) fn regional(world: &World, owner: Entity, path: &Path) -> Option<Bind
         .resource::<Assets<Gltf>>()
         .get(&world.get::<VrmHandle>(owner)?.0)?;
     let src = asset.source.as_ref()?;
-    let node = src.nodes().nth(m.node)?;
-    let skin = node.skin()?;
-    let mesh = node.mesh()?;
-    let primitive = mesh.primitives().nth(m.primitive)?;
-    if skin.index() != m.skin
-        || mesh.index() != m.mesh
-        || primitive.material().index() != Some(m.material)
-    {
-        return None;
-    }
-    let reader = primitive.reader(|b| (b.index() == 0 && b.length() <= blob.len()).then_some(blob));
-    let reader_positions = reader.read_positions()?;
-    if reader_positions.len() != m.vertices {
-        return None;
-    }
-    let positions: Vec<_> = reader_positions.collect();
-    let mut vertices = Sha256::new();
-    for p in &positions {
-        for value in p {
-            vertices.update(value.to_le_bytes());
-        }
-    }
-    let mut indices = Sha256::new();
-    for i in reader.read_indices()?.into_u32() {
-        if i as usize >= m.vertices {
-            return None;
-        }
-        indices.update(i.to_le_bytes());
-    }
-    if hex_digest(vertices) != m.vertex_sha256 || hex_digest(indices) != m.index_sha256 {
-        return None;
-    }
+    let skin = src.skins().nth(m.skin)?;
+    let positions = parts
+        .iter()
+        .map(|part| authored(src, blob, part))
+        .collect::<Option<Vec<_>>>()?;
     let rows = decode(&data, &positions)?;
     let mut nodes = HashMap::new();
     let mut pending = vec![owner];
@@ -643,51 +759,17 @@ pub(super) fn regional(world: &World, owner: Entity, path: &Path) -> Option<Bind
         let entity = *nodes.get(&r.anchor)?;
         cages.push(Cage::new(r, entity));
     }
-    // The VRM first-person split compacts the body in triangle order. Every
-    // exact coincident source was checked for identical seam weights above.
-    let handle = &world
-        .resource::<Assets<bevy::gltf::GltfMesh>>()
-        .get(asset.meshes.get(m.mesh)?)?
-        .primitives
-        .get(m.primitive)?
-        .mesh;
-    let part = world
-        .get::<Children>(*nodes.get(&m.node)?)?
+    // Any bad part rejects the whole sidecar. Half a bound outfit would tear.
+    let mut bound = parts
         .iter()
-        .find(|&e| world.get::<Mesh3d>(e).is_some_and(|h| h.0 == *handle))?;
-    world.get::<bevy::mesh::skinning::SkinnedMesh>(part)?;
-    let rendered = world.resource::<Assets<Mesh>>().get(handle)?;
-    let positions: Vec<Vec3> = rendered
-        .try_attribute(Mesh::ATTRIBUTE_POSITION)
-        .ok()?
-        .as_float3()?
-        .iter()
-        .copied()
-        .map(Vec3::from)
-        .collect();
-    let weights = positions
-        .iter()
-        .map(|v| {
-            rows.get(&v.to_array().map(|x| if x == 0. { 0 } else { x.to_bits() }))
-                .cloned()
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let mut neighbors: Vec<_> = (0..positions.len()).map(|i| [i, i]).collect();
-    let mut indices = rendered.try_indices().ok()?.iter();
-    while let Some(a) = indices.next() {
-        let b = indices.next()?;
-        let c = indices.next()?;
-        for (i, j, k) in [(a, b, c), (b, c, a), (c, a, b)] {
-            *neighbors.get_mut(i)? = [j, k];
-        }
-    }
+        .map(|part| rendered(world, asset, *nodes.get(&part.node)?, part, &rows))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter();
     Some(Binding {
         cloth: m.cloth,
-        part,
+        part: bound.next()?,
+        extras: bound.collect(),
         cages,
-        positions,
-        neighbors,
-        weights,
         table_sha256: m.table_sha256,
         manifest_sha256: sha(&manifest),
     })
@@ -703,8 +785,231 @@ fn hex_digest(hash: Sha256) -> String {
 }
 
 #[cfg(test)]
-mod sidecar_tests {
+pub(super) mod sidecar_tests {
     use super::*;
+    use bevy::{
+        gltf::{GltfMaterialName, GltfMesh, GltfPrimitive},
+        mesh::{Indices, skinning::SkinnedMesh},
+    };
+    use serde_json::json;
+
+    const A: [f32; 3] = [0.03, 1., 0.];
+    const B: [f32; 3] = [-0.03, 1., 0.];
+    /// Skin, then two primitives of one outfit mesh. All three share the
+    /// masked vertices A and B at different indices.
+    pub const PARTS: [[[f32; 3]; 3]; 3] = [
+        [A, B, [0., 1.1, 0.]],
+        [B, A, [0., 0.9, 0.05]],
+        [[0., 1.2, 0.], B, A],
+    ];
+
+    fn region_rows(p: [f32; 3]) -> Vec<(u32, [f32; 3])> {
+        let ids = match p {
+            A => vec![0, 2, 4, 6, 8],
+            B => vec![1, 3, 5, 7],
+            _ => vec![],
+        };
+        ids.into_iter()
+            .map(|r| (r, [0.1 + r as f32 * 0.01, 0.3, 0.8]))
+            .collect()
+    }
+
+    fn position_bytes(part: usize) -> Vec<u8> {
+        PARTS[part]
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect()
+    }
+
+    fn index_bytes() -> Vec<u8> {
+        [0_u32, 1, 2]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect()
+    }
+
+    fn glb() -> Vec<u8> {
+        glb_with(|_| {})
+    }
+
+    fn glb_with(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let mut blob = Vec::new();
+        let mut views = vec![];
+        let mut accessors = vec![];
+        for part in 0..3 {
+            for (bytes, kind, component) in [
+                (position_bytes(part), "VEC3", 5126),
+                (index_bytes(), "SCALAR", 5125),
+            ] {
+                accessors.push(json!({"bufferView":views.len(),"componentType":component,"count":3,"type":kind}));
+                views.push(json!({"buffer":0,"byteOffset":blob.len(),"byteLength":bytes.len()}));
+                blob.extend(bytes);
+            }
+        }
+        let primitive =
+            |i: usize| json!({"attributes":{"POSITION":2*i},"indices":2*i+1,"material":i});
+        let bone = |node: usize| json!({"node":node});
+        let mut nodes = vec![json!({}); 5];
+        nodes.push(json!({"mesh":0,"skin":0}));
+        nodes.push(json!({"mesh":1,"skin":0}));
+        // Same joints, separate skin. A part may not switch to it.
+        let skin = json!({"joints":[0,1,2,3,4]});
+        let mut doc = json!({"asset":{"version":"2.0"},"nodes":nodes,"skins":[skin,skin],
+            "meshes":[{"primitives":[primitive(0)]},{"primitives":[primitive(1),primitive(2)]}],
+            "materials":[{},{},{}],"accessors":accessors,"bufferViews":views,
+            "buffers":[{"byteLength":blob.len()}],"extensionsUsed":["VRMC_vrm"],
+            "extensions":{"VRMC_vrm":{"humanoid":{"humanBones":{"chest":bone(0),"hips":bone(1),
+                "leftUpperLeg":bone(2),"rightUpperLeg":bone(3),"spine":bone(4)}}}}});
+        edit(&mut doc);
+        let mut doc = doc.to_string().into_bytes();
+        doc.resize(doc.len().next_multiple_of(4), b' ');
+        let word = |n: usize| (n as u32).to_le_bytes();
+        let mut glb = b"glTF".to_vec();
+        glb.extend([word(2), word(28 + doc.len() + blob.len()), word(doc.len())].concat());
+        glb.extend(b"JSON");
+        glb.extend(&doc);
+        glb.extend(word(blob.len()));
+        glb.extend(b"BIN\0");
+        glb.extend(blob);
+        glb
+    }
+
+    /// Write the avatar and its sidecar. Without extras the manifest has
+    /// exactly the keys that v1 files had before `extra_parts`.
+    pub fn write(path: &Path, extras: usize, edit: impl FnOnce(&mut Value)) {
+        let avatar = glb();
+        let mut table = Vec::new();
+        for positions in &PARTS[..=extras] {
+            for (i, &p) in positions.iter().enumerate() {
+                let row = region_rows(p);
+                table.extend([i as u32, row.len() as u32].map(u32::to_le_bytes).concat());
+                for (id, values) in row {
+                    table.extend(id.to_le_bytes());
+                    table.extend(values.map(f32::to_le_bytes).concat());
+                }
+            }
+        }
+        let part = |i: usize| {
+            json!({"vertex_sha256":sha(position_bytes(i)),"index_sha256":sha(index_bytes()),
+                "node":5+i.min(1),"mesh":i.min(1),"primitive":i.saturating_sub(1),
+                "skin":0,"material":i,"vertices":3})
+        };
+        let regions: Vec<_> = NAMES
+            .iter()
+            .zip([0, 0, 1, 1, 2, 3, 2, 3, 4])
+            .map(|(name, anchor)| {
+                let mut region =
+                    serde_json::to_value(super::super::region::tests::sample()).unwrap();
+                region["name"] = json!(name);
+                region["anchor"] = json!(anchor);
+                region
+            })
+            .collect();
+        let mut manifest = part(0);
+        for (key, value) in [
+            ("version", json!(1)),
+            ("avatar_sha256", json!(sha(&avatar))),
+            ("table_sha256", json!(sha(&table))),
+            ("bytes", json!(table.len())),
+            ("regions", json!(regions)),
+            ("contact_pairs", json!([])),
+            ("corrective_deltas", json!([])),
+        ] {
+            manifest[key] = value;
+        }
+        if extras > 0 {
+            manifest["extra_parts"] = (1..=extras).map(part).collect();
+        }
+        edit(&mut manifest);
+        std::fs::write(path, avatar).unwrap();
+        std::fs::write(path.with_extension("secondary.bin"), table).unwrap();
+        std::fs::write(path.with_extension("secondary.json"), manifest.to_string()).unwrap();
+    }
+
+    /// Spawn what the importer would: five joints and the three primitives.
+    pub fn spawn(world: &mut World, owner: Entity) -> ([Entity; 5], [Entity; 3]) {
+        world.init_resource::<Assets<Gltf>>();
+        world.init_resource::<Assets<GltfMesh>>();
+        let meshes = PARTS.map(|positions| {
+            world.resource_mut::<Assets<Mesh>>().add(
+                Mesh::new(
+                    bevy::mesh::PrimitiveTopology::TriangleList,
+                    bevy::asset::RenderAssetUsages::default(),
+                )
+                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions.to_vec())
+                .with_inserted_indices(Indices::U32(vec![0, 1, 2])),
+            )
+        });
+        let primitive = |mesh: usize, index: usize| GltfPrimitive {
+            index,
+            parent_mesh_index: mesh,
+            name: String::new(),
+            mesh: meshes[mesh + index].clone(),
+            material: None,
+            extras: None,
+            material_extras: None,
+        };
+        let meshes_by_node = [
+            vec![primitive(0, 0)],
+            vec![primitive(1, 0), primitive(1, 1)],
+        ];
+        let imported = meshes_by_node.map(|primitives| {
+            world.resource_mut::<Assets<GltfMesh>>().add(GltfMesh {
+                index: primitives[0].parent_mesh_index,
+                name: String::new(),
+                primitives,
+                extras: None,
+            })
+        });
+        let source = bevy::gltf::gltf::Gltf::from_slice_without_validation(&glb()).unwrap();
+        let avatar = world.resource_mut::<Assets<Gltf>>().add(Gltf {
+            scenes: vec![],
+            named_scenes: default(),
+            meshes: imported.to_vec(),
+            named_meshes: default(),
+            materials: vec![],
+            named_materials: default(),
+            nodes: vec![],
+            named_nodes: default(),
+            skins: vec![],
+            named_skins: default(),
+            default_scene: None,
+            animations: vec![],
+            named_animations: default(),
+            source: Some(source),
+        });
+        world.entity_mut(owner).insert(VrmHandle(avatar));
+        let nodes: [Entity; 7] = std::array::from_fn(|i| {
+            world
+                .spawn((
+                    ChildOf(owner),
+                    VrmNodeIndex(i),
+                    Transform::default(),
+                    GlobalTransform::default(),
+                ))
+                .id()
+        });
+        let parts = std::array::from_fn(|i| {
+            let mut source = MToonMaterial {
+                base_color: Color::srgb(0.8, 0.6, 0.4),
+                ..default()
+            };
+            source.outline.mode = OutlineWidthMode::WorldCoordinates;
+            source.outline.width_factor = 0.00055;
+            let material = world.resource_mut::<Assets<MToonMaterial>>().add(source);
+            world
+                .spawn((
+                    ChildOf(nodes[5 + i.min(1)]),
+                    GltfMaterialName(["skin", "tights", "cotton"][i].into()),
+                    Mesh3d(meshes[i].clone()),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(material),
+                ))
+                .id()
+        });
+        (std::array::from_fn(|i| nodes[i]), parts)
+    }
 
     fn row(source: u32, w: f32) -> Vec<u8> {
         [source, 1, 0, w.to_bits(), 0, 0]
@@ -717,7 +1022,7 @@ mod sidecar_tests {
     fn remap_rejects_cracks_bad_weights_and_lengths() {
         let seam = [[0.; 3]; 2];
         let data = [row(0, 0.8), row(0, 0.8)].concat();
-        assert_eq!(decode(&data, &seam).unwrap().len(), 1);
+        assert_eq!(decode(&data, &[seam]).unwrap().len(), 1);
         for second in [
             row(1, 0.8),
             row(0, 0.7),
@@ -725,10 +1030,10 @@ mod sidecar_tests {
             row(0, 1.1),
             row(0, -0.5),
         ] {
-            assert!(decode(&[row(0, 0.8), second].concat(), &seam).is_none());
+            assert!(decode(&[row(0, 0.8), second].concat(), &[seam]).is_none());
         }
-        assert!(decode(&data[1..], &seam).is_none());
-        assert!(decode(&data, &seam[..1]).is_none());
+        assert!(decode(&data[1..], &[seam]).is_none());
+        assert!(decode(&data, &[&seam[..1]]).is_none());
         let mut overflow = row(0, 0.8);
         overflow[4] = 2;
         overflow.extend(
@@ -736,6 +1041,51 @@ mod sidecar_tests {
                 .into_iter()
                 .flat_map(u32::to_le_bytes),
         );
-        assert!(decode(&overflow, &seam[..1]).is_none());
+        assert!(decode(&overflow, &[&seam[..1]]).is_none());
+    }
+
+    #[test]
+    fn a_part_that_is_not_a_triangle_list_rejects_the_whole_sidecar() {
+        let dir = std::env::temp_dir().join(format!("elnath-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("avatar.vrm");
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<MToonMaterial>>();
+        let owner = world.spawn_empty().id();
+        spawn(&mut world, owner);
+        // Index counts and hashes stay valid, so only the mode can reject.
+        let mut load = |part: usize, mode: u32| {
+            let avatar = glb_with(|doc| {
+                doc["meshes"][part.min(1)]["primitives"][part.saturating_sub(1)]["mode"] =
+                    json!(mode);
+            });
+            write(&path, 2, |m| m["avatar_sha256"] = json!(sha(&avatar)));
+            std::fs::write(&path, &avatar).unwrap();
+            let source = bevy::gltf::gltf::Gltf::from_slice_without_validation(&avatar).unwrap();
+            let handle = world.get::<VrmHandle>(owner).unwrap().0.clone();
+            let mut assets = world.resource_mut::<Assets<Gltf>>();
+            assets.get_mut(&handle).unwrap().source = Some(source);
+            regional(&world, owner, &path).is_some()
+        };
+        let bound: Vec<_> = (0..3)
+            .flat_map(|part| (0..7).map(move |mode| (part, mode)))
+            .filter(|&(part, mode)| load(part, mode))
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(bound, [(0, 4), (1, 4), (2, 4)]);
+    }
+
+    #[test]
+    fn part_tables_restart_source_indices_and_agree_on_shared_vertices() {
+        let first = [[1., 0., 0.], [0.; 3]];
+        let second = [[0.; 3], [0., 1., 0.]];
+        let shared = [row(0, 0.8), row(1, 0.5), row(0, 0.5), row(1, 0.3)].concat();
+        assert_eq!(decode(&shared, &[first, second]).unwrap().len(), 3);
+        // The second part's origin disagrees with the first, then is absent.
+        let torn = [row(0, 0.8), row(1, 0.5), row(0, 0.4), row(1, 0.3)].concat();
+        assert!(decode(&torn, &[first, second]).is_none());
+        assert!(decode(&shared[..48], &[first, second]).is_none());
+        assert!(decode(&shared, &[first]).is_none());
     }
 }
