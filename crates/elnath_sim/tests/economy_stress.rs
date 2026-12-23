@@ -3,7 +3,8 @@
 //! Two makers set out every day from an empty waypost to a kiln or a smithy.
 //! They gather, barter, craft, fill orders, buy from the stall, use boosts and
 //! give the surplus away. The sim has no coin: raw materials are the money, at
-//! two for one in barter and one for a finished piece at the stall.
+//! two for one in barter and three for a finished piece at the stall. While its
+//! stall is full, a workshop practises: it uses up supplies but makes nothing.
 //!
 //! A shadow pack predicts every frame, and one ledger per resident is checked
 //! against the workshop supplies they keep. The simulation's own seeded
@@ -303,13 +304,15 @@ fn choose(
                 }
             }),
             Job::Buy => sim.market().last().map(|&newest| {
-                match pack.iter().position(|item| item.provenance.is_none()) {
-                    Some(payment) => Buy {
-                        payment,
+                let mut raw = (0..pack.len()).filter(|&slot| pack[slot].provenance.is_none());
+                let payment = [(); BUY_COST].map(|()| raw.next());
+                match payment {
+                    [Some(a), Some(b), Some(c)] => Buy {
+                        payment: [a, b, c],
                         listing: ListingId::of(newest).unwrap(),
                     },
-                    None if pack.len() == INVENTORY_SLOTS => Gift(id(0), 0),
-                    None => Gather,
+                    _ if pack.len() == INVENTORY_SLOTS => Gift(id(0), surplus(pack)),
+                    _ => Gather,
                 }
             }),
             Job::Dose => (0..pack.len())
@@ -404,8 +407,10 @@ struct Books {
 struct Row {
     ledger: Ledger,
     held: usize,
-    /// Pots and blades finished by residents, and those still on the stalls.
+    /// Pots and blades finished by residents, sessions that used up a supply for
+    /// practice alone, and pieces still on the stalls.
     made: u64,
+    practised: u64,
     listed: u64,
     /// Unworked supplies in the residents' stores.
     supplies: Vec<u16>,
@@ -534,11 +539,15 @@ impl World {
                     sold.push(listing);
                     let mut stall = sim.market().iter();
                     let piece = *stall.find(|&&i| ListingId::of(i) == Some(listing)).unwrap();
-                    ledger.paid[pack.remove(payment).kind as usize] += 1;
+                    let mut slots = payment;
+                    slots.sort_unstable();
+                    for slot in slots.into_iter().rev() {
+                        ledger.paid[pack.remove(slot).kind as usize] += 1;
+                    }
                     pack.push(piece);
                     ledger.bought[piece.kind as usize] += 1;
                     let seller = sim.slot(NpcId::Resident(listing.maker)).unwrap();
-                    *self.books.restocked.entry((at, seller)).or_default() += 1;
+                    *self.books.restocked.entry((at, seller)).or_default() += BUY_COST as u64;
                     *self.books.bought.entry(at).or_default() += 1;
                     event = Some(1);
                     self.jobs[maker].pop_front();
@@ -654,7 +663,10 @@ impl World {
             sum(&self.ledger.bartered_out),
             BARTER_COST as u64 * sum(&self.ledger.bartered_in)
         );
-        assert_eq!(sum(&self.ledger.paid), sum(&self.ledger.bought));
+        assert_eq!(
+            sum(&self.ledger.paid),
+            BUY_COST as u64 * sum(&self.ledger.bought)
+        );
 
         for (maker, actor) in save.actors.iter().enumerate() {
             let [gathered, practice, given] = self.tally[maker];
@@ -669,21 +681,36 @@ impl World {
             assert_eq!(known.map(|p| u64::from(p.gifts)).sum::<u64>(), given);
         }
 
-        let (mut made, mut listed) = (0, 0);
+        let (mut made, mut practised, mut listed) = (0, 0, 0);
         let (mut supplies, mut trust) = (Vec::new(), Vec::new());
         for (at, region) in &save.regions {
             assert!(region.market.len() <= MARKET_CAPACITY);
+            for ware in [ItemKind::Pot, ItemKind::Blade] {
+                let shown = region.market.iter().filter(|item| item.kind == ware);
+                assert!(shown.count() <= SLOTS_PER_KIND);
+            }
             let mut finished = 0;
+            let mut trades = BTreeSet::new();
             for (slot, resident) in region.residents.iter().enumerate() {
                 let routine = &resident.routine;
                 let shop = (*at, slot);
-                // Supplies gathered or paid in are in store or were worked up.
+                // Supplies gathered or paid in are in store or went into one work
+                // session each. A session trains, and makes at most one piece.
                 let restocked = self.books.restocked.get(&shop).copied().unwrap_or(0);
+                let xp = |skill| u64::from(resident.skills.xp(skill));
+                let sessions = xp(Skill::Pottery) + xp(Skill::Smithing);
                 assert_eq!(
                     u64::from(routine.completed[Goal::Gather as usize]) + restocked,
-                    u64::from(routine.goods_made) + u64::from(routine.supplies),
+                    sessions + u64::from(routine.supplies),
                     "{shop:?}"
                 );
+                let practice = sessions.checked_sub(u64::from(routine.goods_made));
+                practised += practice.expect("a piece made without a supply");
+                for skill in [Skill::Pottery, Skill::Smithing] {
+                    if xp(skill) > 0 {
+                        trades.insert(skill as usize);
+                    }
+                }
                 finished += u64::from(routine.goods_made);
                 supplies.push(routine.supplies);
                 for (&maker, person) in &routine.people {
@@ -705,7 +732,12 @@ impl World {
             }
             // Whatever was neither sold nor is on the stall was pushed off it.
             let gone = self.books.bought.get(at).copied().unwrap_or(0);
-            assert!(gone + region.market.len() as u64 <= finished, "{at:?}");
+            let expired = finished.checked_sub(gone + region.market.len() as u64);
+            // Pieces pushed off within one shelf life were all listed before it
+            // began, so each kind loses at most a full set of slots in that time.
+            let most = trades.len() * SLOTS_PER_KIND;
+            let limit = most as u64 * (day / SHELF_LIFE_DAYS);
+            assert!(expired.unwrap() <= limit, "{at:?} {expired:?} of {limit}");
             made += finished;
             listed += region.market.len() as u64;
         }
@@ -719,6 +751,7 @@ impl World {
             ledger: self.ledger.clone(),
             held: packs().count(),
             made,
+            practised,
             listed,
             supplies,
             trust,
@@ -793,7 +826,7 @@ fn check_curve(seed: u64, horizons: &[u64], rows: &[Row]) {
         println!(
             "seed {seed} day {days}: in {:?} out {:?} faucet/sink {faucet}/{sink}={:.4} held {} \
              net/day {:.3} master/legend {}/{} resident made/sold/listed/expired {}/{sold}/{}/{} \
-             supplies {:?} trust {:?} capped {:?} dry {:?} crossings {} ticks {} fullest {} {}",
+             ={:.1}% practised {} supplies {:?} trust {:?} capped {:?} dry {:?} crossings {} ticks {} fullest {} {}",
             row.ledger.sources().map(sum),
             row.ledger.sinks().map(sum),
             faucet as f64 / sink as f64,
@@ -804,6 +837,8 @@ fn check_curve(seed: u64, horizons: &[u64], rows: &[Row]) {
             row.made,
             row.listed,
             row.made - sold - row.listed,
+            100.0 * (row.made - sold - row.listed) as f64 / row.made as f64,
+            row.practised,
             row.supplies,
             row.trust,
             row.trust_capped_day,

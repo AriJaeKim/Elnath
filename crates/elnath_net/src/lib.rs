@@ -41,11 +41,12 @@ pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
-/// Version 8 keeps the version 7 messages but numbers submissions per seat
-/// instead of per link. An older client restarts at one after a reconnect, so
-/// its inputs would be ignored. The version refuses it at the handshake.
+/// Version 9 pays for a market piece with three slots instead of one.
+/// Version 8 kept the version 7 messages but numbered submissions per seat
+/// instead of per link. A version 7 client restarts at one after a reconnect,
+/// so its inputs would be ignored. The handshake refuses every older version.
 /// The seat token layout is unchanged, but tokens bind to this protocol.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0008;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0009;
 
 // Submission numbers wrap. Half the range is ambiguous and never newer.
 fn newer(seq: u32, previous: u32) -> bool {
