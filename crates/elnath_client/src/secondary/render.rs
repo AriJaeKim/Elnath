@@ -552,9 +552,21 @@ fn animate(
     mut gates: Query<&mut Visibility>,
     mut margins: Query<&mut Padding>,
     globals: Query<&GlobalTransform>,
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     mut metrics: Option<ResMut<Metrics>>,
 ) {
     for (owner, mut skin, response) in &mut skins {
+        if let Some(c) = &mut skin.garment {
+            // QA always measures the full solver.
+            let distance = globals.get(owner).ok().and_then(|root| {
+                cameras
+                    .iter()
+                    .filter(|(camera, _)| camera.is_active)
+                    .map(|(_, eye)| eye.translation().distance(root.translation()))
+                    .min_by(f32::total_cmp)
+            });
+            c.set_camera_distance(distance.filter(|_| metrics.is_none()));
+        }
         let frame = journal.as_ref().map_or(0, |j| j.sim().tick());
         let result = skin.update(
             time.elapsed_secs_f64(),
