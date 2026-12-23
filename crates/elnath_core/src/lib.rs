@@ -6,11 +6,13 @@ mod craft;
 mod dialogue;
 pub use dialogue::Dialogue;
 mod region;
+mod xr;
 pub use character::*;
 pub use craft::*;
 pub use region::*;
 pub use serde;
 use serde::{Deserialize, Serialize};
+pub use xr::*;
 
 /// Authoritative fixed tick of the region simulation.
 pub const TICKS_PER_SECOND: u32 = 60;
