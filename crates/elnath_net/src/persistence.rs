@@ -1,4 +1,6 @@
 //! Shared file boundary for the solo journal and the authoritative server.
+mod migrate;
+pub mod pg_store;
 pub mod tx_store;
 
 use bevy_app::{App, AppExit, Last};
