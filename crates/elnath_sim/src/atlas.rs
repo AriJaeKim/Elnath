@@ -4,7 +4,7 @@
 //! what the seed cannot regenerate and no terrain.
 use crate::{
     Actor, BridgeState, Command, Crafter, ExpeditionPack, Hit, Outcome, PositionMm, RegionId,
-    RegionIntent, Simulation, Swing, Target, WorldBundle, WorldClock, digest,
+    RegionIntent, Simulation, Swing, Target, VerifiedBundle, WorldBundle, WorldClock, digest,
     expedition::{Expedition, Log},
     simulation::{MAX_ACTORS, RegionDelta},
     terrain::Body,
@@ -12,7 +12,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::OnceLock,
 };
 
@@ -24,7 +25,7 @@ pub const BORDER_REACH_MM: i32 = 400;
 /// Empty regions kept in memory so that stepping back over a border costs no
 /// generation. The longest-empty one beyond this is reduced to its delta.
 pub const DORMANT_LOADED_MAX: usize = 8;
-/// Regions staged ahead of a crossing. The one staged first is dropped beyond this.
+/// Regions staged ahead of a crossing.
 pub const PREFETCH_CACHE_MAX: usize = 8;
 
 /// Region column and row, `[x, z]`, as in [`RegionId`].
@@ -119,6 +120,16 @@ struct Save<D = RegionDelta, C = Crafter> {
     expedition: Option<Log>,
 }
 
+/// What a caller should generate next, from [`Atlas::prefetch_plan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefetchPlan {
+    /// Regions worth generating, the nearest border first.
+    pub wanted: Vec<RegionId>,
+    /// Cache slots not held by a region an actor is near. Keep no more
+    /// requests than this unfinished, counting those from earlier plans.
+    pub free: usize,
+}
+
 type Source = Box<dyn Fn(RegionId) -> Option<WorldBundle> + Send + Sync>;
 
 pub struct Atlas {
@@ -136,7 +147,10 @@ pub struct Atlas {
     barred: BTreeMap<RegionCoord, &'static str>,
     /// Regions generated ahead of a crossing, oldest first. This is memory
     /// only: no save or digest reads it.
-    staged: VecDeque<WorldBundle>,
+    staged: VecDeque<VerifiedBundle>,
+    /// Dormant regions whose staged terrain did not match their delta. They are
+    /// left out of plans, not barred: a crossing still asks `source`. Memory only.
+    mismatched: BTreeSet<RegionCoord>,
 }
 
 impl Atlas {
@@ -172,6 +186,7 @@ impl Atlas {
             actors: Vec::new(),
             barred: BTreeMap::new(),
             staged: VecDeque::new(),
+            mismatched: BTreeSet::new(),
         })
     }
 
@@ -309,55 +324,152 @@ impl Atlas {
     /// An unknown actor has none. Regions a caller is still generating are
     /// listed again until they are staged.
     pub fn prefetch_candidates(&self, actor: usize, horizon_mm: i32) -> Vec<RegionId> {
-        let Some((from, position)) = self.whereabouts(actor) else {
-            return Vec::new();
-        };
-        let width = self.region(from).map_or(0, Simulation::width_mm);
-        let [x, _, z] = position.0;
-        // Per axis: each neighbouring step and the distance to its border.
-        let axis = |at: i32| [(-1, at), (0, 0), (1, width - at)];
-        let mut near = Vec::new();
-        for (step_x, gap_x) in axis(x) {
-            for (step_z, gap_z) in axis(z) {
-                let gap = gap_x.max(gap_z);
-                let (Some(x), Some(z)) = (from[0].checked_add(step_x), from[1].checked_add(step_z))
-                else {
-                    continue;
-                };
-                let at = [x, z];
-                if at != from && gap <= horizon_mm && self.wants(at) {
-                    near.push((gap, at));
+        let mut near = self.approached([actor], horizon_mm);
+        near.retain(|&at| self.wants(at));
+        near.into_iter().map(|at| self.id(at)).collect()
+    }
+
+    /// The regions to generate next for every actor together. Only the
+    /// [`PREFETCH_CACHE_MAX`] nearest count, so a plan never asks for a region
+    /// that would push out a nearer one. This changes nothing in the world.
+    pub fn prefetch_plan(&self, horizon_mm: i32) -> PrefetchPlan {
+        let mut near = self.missing(horizon_mm);
+        near.truncate(PREFETCH_CACHE_MAX);
+        let missing = near.len();
+        near.retain(|&at| !self.is_staged(at));
+        PrefetchPlan {
+            free: PREFETCH_CACHE_MAX - (missing - near.len()),
+            wanted: near.into_iter().map(|at| self.id(at)).collect(),
+        }
+    }
+
+    /// Neighbours within `horizon_mm` of any of `actors`, nearest first, then
+    /// in coordinate order.
+    fn approached(
+        &self,
+        actors: impl IntoIterator<Item = usize>,
+        horizon_mm: i32,
+    ) -> Vec<RegionCoord> {
+        let mut gaps = BTreeMap::<RegionCoord, i32>::new();
+        for actor in actors {
+            let Some((from, position)) = self.whereabouts(actor) else {
+                continue;
+            };
+            let width = self.region(from).map_or(0, Simulation::width_mm);
+            let [x, _, z] = position.0;
+            // Per axis: each neighbouring step and the distance to its border.
+            let axis = |at: i32| [(-1, at), (0, 0), (1, width - at)];
+            for (step_x, gap_x) in axis(x) {
+                for (step_z, gap_z) in axis(z) {
+                    let gap = gap_x.max(gap_z);
+                    let (Some(x), Some(z)) =
+                        (from[0].checked_add(step_x), from[1].checked_add(step_z))
+                    else {
+                        continue;
+                    };
+                    let at = [x, z];
+                    if at != from && gap <= horizon_mm {
+                        let nearest = gaps.entry(at).or_insert(gap);
+                        *nearest = gap.min(*nearest);
+                    }
                 }
             }
         }
+        let mut near: Vec<_> = gaps.into_iter().map(|(at, gap)| (gap, at)).collect();
         near.sort_unstable();
-        let seed = self.seed;
-        near.into_iter()
-            .map(|(_, [x, z])| RegionId { seed, x, z })
-            .collect()
+        near.into_iter().map(|(_, at)| at).collect()
+    }
+
+    /// Regions some actor approaches that a crossing would have to generate,
+    /// staged or not, nearest first.
+    fn missing(&self, horizon_mm: i32) -> Vec<RegionCoord> {
+        let mut near = self.approached(0..self.actors.len(), horizon_mm);
+        near.retain(|at| self.needs(*at) && !self.mismatched.contains(at));
+        near
+    }
+
+    fn id(&self, [x, z]: RegionCoord) -> RegionId {
+        RegionId {
+            seed: self.seed,
+            x,
+            z,
+        }
+    }
+
+    fn is_staged(&self, at: RegionCoord) -> bool {
+        self.prefetched().any(|staged| staged == at)
+    }
+
+    /// Whether a crossing into this region would need its terrain.
+    fn needs(&self, at: RegionCoord) -> bool {
+        self.region(at).is_none() && !self.barred.contains_key(&at)
     }
 
     /// Whether staging this region could spare a later generation.
     fn wants(&self, at: RegionCoord) -> bool {
-        self.region(at).is_none()
-            && !self.barred.contains_key(&at)
-            && !self.prefetched().any(|staged| staged == at)
+        self.needs(at) && !self.is_staged(at)
     }
 
     /// Keep a region generated elsewhere, such as on a worker thread, for the
     /// crossing that needs it. `Ok(false)` drops one that is in memory, already
     /// staged or barred. An error names a bundle that does not belong here.
-    /// The world, its saves and its digests do not change.
+    /// The world, its saves and its digests do not change. This hashes the
+    /// bundle, and a full cache drops the region staged first. A caller with
+    /// verified bundles and a horizon uses [`Atlas::stage_ready`] instead.
     ///
     /// The bundle must come from the same generator as this atlas's `source`.
     /// Its digest proves it is intact, not where it was made.
     pub fn stage_prefetched(&mut self, bundle: WorldBundle) -> Result<bool, String> {
+        let bundle = VerifiedBundle::new(bundle).ok_or("Region bundle failed verification")?;
+        let staged = self.stage(bundle)?;
+        if self.staged.len() > PREFETCH_CACHE_MAX {
+            self.staged.pop_front();
+        }
+        Ok(staged)
+    }
+
+    /// Stage finished regions without hashing them again, in [`RegionId`] order
+    /// whatever order they finished in. Returns how many are new. One that is no
+    /// longer needed is dropped, and one that does not belong here is logged and
+    /// dropped. A full cache first drops regions no actor is near, the one
+    /// staged first leading, then the farthest of the rest.
+    ///
+    /// As with [`Atlas::stage_prefetched`], the world, its saves and its
+    /// digests do not change, and the bundles must come from the same generator.
+    pub fn stage_ready(&mut self, mut ready: Vec<VerifiedBundle>, horizon_mm: i32) -> usize {
+        if ready.is_empty() {
+            return 0;
+        }
+        ready.sort_by_key(|bundle| bundle.region.id);
+        let mut new = 0;
+        for bundle in ready {
+            let id = bundle.region.id;
+            match self.stage(bundle) {
+                Ok(staged) => new += usize::from(staged),
+                Err(reason) => eprintln!("prefetched region {id:?} dropped: {reason}"),
+            }
+        }
+        if self.staged.len() > PREFETCH_CACHE_MAX {
+            let near = self.missing(horizon_mm);
+            let rank = |bundle: &VerifiedBundle| {
+                let RegionId { x, z, .. } = bundle.region.id;
+                let place = near.iter().position(|&at| at == [x, z]);
+                place.unwrap_or(usize::MAX)
+            };
+            while self.staged.len() > PREFETCH_CACHE_MAX {
+                let ranks = self.staged.iter().map(rank).enumerate();
+                let worst = ranks.max_by_key(|&(age, rank)| (rank, Reverse(age)));
+                self.staged.remove(worst.map_or(0, |(age, _)| age));
+            }
+        }
+        new
+    }
+
+    /// Append a region to the cache, which the caller then cuts back to size.
+    fn stage(&mut self, bundle: VerifiedBundle) -> Result<bool, String> {
         let RegionId { seed, x, z } = bundle.region.id;
         if seed != self.seed {
             return Err(format!("Region of seed {seed} in a world of {}", self.seed));
-        }
-        if !bundle.verify() {
-            return Err("Region bundle failed verification".into());
         }
         let at = [x, z];
         if !self.wants(at) {
@@ -367,17 +479,16 @@ impl Atlas {
         if let Some(Slot::Stored(delta)) = self.regions.get(&at).map(|entry| &entry.slot)
             && delta.region_hash != bundle.blake3
         {
+            self.mismatched.insert(at);
             return Err("Region differs from the one saved".into());
-        }
-        if self.staged.len() == PREFETCH_CACHE_MAX {
-            self.staged.pop_front();
         }
         self.staged.push_back(bundle);
         Ok(true)
     }
 
-    /// A region's terrain, from the prefetch cache if it was staged.
-    fn obtain(&mut self, at: RegionCoord) -> Result<WorldBundle, &'static str> {
+    /// A region's terrain, from the prefetch cache if it was staged. Only a
+    /// region generated here is hashed here.
+    fn obtain(&mut self, at: RegionCoord) -> Result<VerifiedBundle, &'static str> {
         let staged = self.prefetched().position(|staged| staged == at);
         match staged.and_then(|index| self.staged.remove(index)) {
             Some(bundle) => Ok(bundle),
@@ -385,17 +496,13 @@ impl Atlas {
         }
     }
 
-    fn generate(&self, [x, z]: RegionCoord) -> Result<WorldBundle, &'static str> {
-        let id = RegionId {
-            seed: self.seed,
-            x,
-            z,
-        };
+    fn generate(&self, at: RegionCoord) -> Result<VerifiedBundle, &'static str> {
+        let id = self.id(at);
         let bundle = (self.source)(id).ok_or("Region generation failed")?;
         if bundle.region.id != id {
             return Err("Region source returned another region");
         }
-        Ok(bundle)
+        VerifiedBundle::new(bundle).ok_or("Invalid region or population")
     }
 
     /// Bring a region into memory at the tick it last stopped, or at tick 0 if new.
@@ -410,11 +517,12 @@ impl Atlas {
         let built = self.obtain(at).and_then(|bundle| {
             match self.regions.get(&at).map(|entry| &entry.slot) {
                 Some(Slot::Stored(delta)) => Simulation::rebuild(&bundle, actors, delta.clone()),
-                _ => Simulation::new(&bundle, actors),
+                _ => Simulation::from_verified(&bundle, actors),
             }
         });
         match built {
             Ok(sim) => {
+                self.mismatched.remove(&at);
                 let (sim, occupants) = (Box::new(sim), 0);
                 let slot = Slot::Loaded { sim, occupants };
                 // Loading alone does not change a delta. Even a refused
