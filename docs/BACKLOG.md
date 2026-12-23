@@ -171,6 +171,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Added deterministic checks for movement limits, corner collisions, interrupted tasks, full packs, first-contact gifts and malformed saves. Atlas replay matches across seeds 0, 42 and 9999, and across 120 border reversals with dormant eviction.
 - [ ] **Economy Simulation & Invariant Stress-Testing**
   - [x] CPU-only `economy_horizons` covers two player packs, cottage crafting, boosts, daily commission races and gifts over 30/90/365 days. The stdlib `tools/economy_audit.py` checks the Rust ledger and reports cumulative ratios and net items per day.
+  - [x] `tests/economy_stress.rs` runs daily trade between three regions on seeds 7, 42 and 99: gathering, crafting, boosts, orders, barter, stall purchases, gifts and border crossings. The 30/90-day test runs by default. The 365-day sweep is `#[ignore]`. [Results and limits](SYSTEMS.md#m3-trade-between-regions).
+  - [ ] Balance findings from that sweep, for a design decision. Residents make about 16 to 19 pieces a day and 87 to 89% are pushed off the eight-slot stall unsold. A stall piece costs one raw material, while crafting one takes two and 120 ticks. All six maker-resident trust scores reach the cap of 100 by day 78 and have no further use for gifts or orders.
   - [ ] Player-to-player markets, currency and gold sinks, wider populations and interactive `marimo` + `plotly` inflation curves. Item accumulation alone does not establish price stability.
 
 ---
