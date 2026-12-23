@@ -14,7 +14,8 @@ pub use persistence::{enable_saves, load_atlas, tx_store};
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
 pub use server::{Frames, ZoneServer, replay, server};
 pub use token::{
-    DEFAULT_TOKEN_TTL_SECS, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY, Refusal, SEAT_TOKEN_BYTES, SeatKey,
+    DEFAULT_TOKEN_TTL_SECS, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY, MAX_ACCEPTED_SEAT_KEYS,
+    MAX_REVOCATION_ENTRIES, Refusal, RevocationList, SEAT_TOKEN_BYTES, SeatKey, SeatKeyRing,
     SeatToken, credentials, loopback_token, parse_seat_key, unix_now,
 };
 

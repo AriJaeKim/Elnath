@@ -1,14 +1,14 @@
 //! Issued seat tokens. An issuer holding the zone's seat key signs which seat
 //! one netcode client id may take, for how long and on which protocol. The
 //! token rides in the netcode connect token's user data. The zone seats a
-//! link only after `SeatToken::verify` passes, so the seat is decided by the
-//! issuer, never by join order or by a bare client claim.
+//! link only after verification and revocation checks pass.
 //!
 //! The MAC is BLAKE3 in keyed mode over a domain tag and the 34 field bytes.
 //! Wall-clock time is read only to admit a link, never by the simulation.
 use crate::PROTOCOL_ID;
 use lightyear::netcode::{ConnectToken, Key, USER_DATA_BYTES};
 use lightyear::prelude::Authentication;
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -48,6 +48,7 @@ pub enum Refusal {
     WrongClient,
     NotYetValid,
     Expired,
+    Revoked,
     /// The named seat does not exist in this zone.
     NoSuchSeat,
     /// Another connected link holds the named seat.
@@ -66,6 +67,7 @@ impl std::fmt::Display for Refusal {
             Self::WrongClient => "seat token issued to another client id",
             Self::NotYetValid => "seat token issued in the future",
             Self::Expired => "seat token expired",
+            Self::Revoked => "seat token revoked",
             Self::NoSuchSeat => "no such seat in this zone",
             Self::SeatTaken => "seat held by another connected client",
             Self::ZoneFull => "no unclaimed seat",
@@ -144,10 +146,30 @@ impl SeatToken {
         out
     }
 
+    /// Digest of the entire wire token. Revocation records need no bearer credential.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        *blake3::hash(&self.to_bytes()).as_bytes()
+    }
+
     /// Check the signature first, then protocol, client id and validity window.
     pub fn verify(&self, key: &SeatKey, client_id: u64, now: u64) -> Result<(), Refusal> {
-        // `blake3::Hash` equality is constant time.
-        if mac(key, &self.fields()) != blake3::Hash::from(self.mac) {
+        self.verify_keys(std::iter::once(key), client_id, now)
+    }
+
+    fn verify_keys<'a>(
+        &self,
+        keys: impl Iterator<Item = &'a SeatKey>,
+        client_id: u64,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let fields = self.fields();
+        let signature = blake3::Hash::from(self.mac);
+        // Hash equality is constant time. Check every key even after a match.
+        let mut valid = false;
+        for key in keys {
+            valid |= mac(key, &fields) == signature;
+        }
+        if !valid {
             return Err(Refusal::Forged);
         }
         if self.protocol != PROTOCOL_ID {
@@ -220,6 +242,136 @@ fn mac(key: &SeatKey, fields: &[u8; FIELD_BYTES]) -> blake3::Hash {
     hasher.update(DOMAIN);
     hasher.update(fields);
     hasher.finalize()
+}
+
+/// Includes the primary key. A retaining rotation evicts the oldest key first.
+pub const MAX_ACCEPTED_SEAT_KEYS: usize = 3;
+
+/// The primary verification key and previous keys in order of rotation.
+pub struct SeatKeyRing {
+    primary: SeatKey,
+    previous: Vec<SeatKey>,
+}
+
+impl SeatKeyRing {
+    pub fn new(primary: SeatKey) -> Self {
+        Self {
+            primary,
+            previous: Vec::new(),
+        }
+    }
+
+    pub fn verify(&self, token: &SeatToken, client_id: u64, now_secs: u64) -> Result<(), Refusal> {
+        token.verify_keys(
+            std::iter::once(&self.primary).chain(&self.previous),
+            client_id,
+            now_secs,
+        )
+    }
+
+    /// A non-retaining rotation retires every other key immediately.
+    pub fn rotate(&mut self, new_primary: SeatKey, retain_previous: bool) {
+        let old = std::mem::replace(&mut self.primary, new_primary);
+        if !retain_previous {
+            self.retire_previous();
+        } else if old != new_primary {
+            self.previous.retain(|key| *key != new_primary);
+            if self.previous.len() == MAX_ACCEPTED_SEAT_KEYS - 1 {
+                self.previous.remove(0);
+            }
+            self.previous.push(old);
+        }
+    }
+
+    pub fn retire_previous(&mut self) {
+        self.previous.clear();
+    }
+}
+
+/// Shared by exact tokens, client cutoffs and seat cutoffs.
+pub const MAX_REVOCATION_ENTRIES: usize = 4096;
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Target {
+    Token([u8; 32]),
+    Client(u64),
+    Seat(u16),
+}
+
+/// Admission policy only. Values are expiry times for exact tokens, or
+/// inclusive minimum issue times for clients and seats, all in Unix seconds.
+#[derive(Default)]
+pub struct RevocationList {
+    entries: BTreeMap<Target, u64>,
+}
+
+impl RevocationList {
+    fn record_revocation(&mut self, target: Target, time: u64) -> Result<(), &'static str> {
+        if let Some(current) = self.entries.get_mut(&target) {
+            *current = (*current).max(time);
+        } else if self.entries.len() >= MAX_REVOCATION_ENTRIES {
+            return Err("seat token revocation list is full");
+        } else {
+            self.entries.insert(target, time);
+        }
+        Ok(())
+    }
+
+    pub fn revoke_exact(&mut self, token: &SeatToken) -> Result<(), &'static str> {
+        self.record_revocation(Target::Token(token.fingerprint()), token.expires_at)
+    }
+
+    pub fn set_client_cutoff(
+        &mut self,
+        client_id: u64,
+        not_before: u64,
+    ) -> Result<(), &'static str> {
+        self.record_revocation(Target::Client(client_id), not_before)
+    }
+
+    pub fn set_seat_cutoff(&mut self, seat: u16, not_before: u64) -> Result<(), &'static str> {
+        self.record_revocation(Target::Seat(seat), not_before)
+    }
+
+    /// Cutoffs must survive indefinitely because token lifetimes have no upper bound.
+    /// Pruning exact entries assumes a nondecreasing wall clock. A clock rollback
+    /// before `expires_at` can make a pruned token eligible again.
+    pub fn prune_expired(&mut self, now_secs: u64) {
+        self.entries
+            .retain(|target, time| !matches!(target, Target::Token(_)) || *time > now_secs);
+    }
+
+    /// Check a verified token before looking up its seat.
+    pub fn check_token(&self, token: &SeatToken) -> Result<(), Refusal> {
+        if self.entries.is_empty() {
+            return Ok(());
+        }
+        if self
+            .entries
+            .contains_key(&Target::Token(token.fingerprint()))
+            || self.predates_cutoff(Target::Client(token.client_id), token.issued_at)
+        {
+            return Err(Refusal::Revoked);
+        }
+        if let Some(seat) = token.seat {
+            self.check_seat(seat, token.issued_at)?;
+        }
+        Ok(())
+    }
+
+    fn predates_cutoff(&self, target: Target, issued_at: u64) -> bool {
+        self.entries
+            .get(&target)
+            .is_some_and(|&cutoff| issued_at < cutoff)
+    }
+
+    /// Open claims only acquire a concrete seat during admission.
+    pub(crate) fn check_seat(&self, seat: u16, issued_at: u64) -> Result<(), Refusal> {
+        if self.predates_cutoff(Target::Seat(seat), issued_at) {
+            return Err(Refusal::Revoked);
+        }
+        Ok(())
+    }
 }
 
 /// Seconds since the Unix epoch, or 0 if the clock is before it.
@@ -379,6 +531,89 @@ mod tests {
         }
         assert_eq!(SeatToken::from_hex(&format!(" {hex}\n")), Ok(token));
         assert_eq!(SeatToken::from_hex(&hex.to_uppercase()), Ok(token));
+    }
+
+    #[test]
+    fn exact_revocation_distinguishes_reissues_for_the_same_client() {
+        let mut list = RevocationList::default();
+        let original = token();
+        let replacement = SeatToken::issue(&KEY, original.seat, 42, NOW, 3601).unwrap();
+        assert_eq!(SEAT_TOKEN_BYTES, 66);
+        assert_eq!(DOMAIN, b"elnath seat token v1");
+        list.revoke_exact(&original).unwrap();
+        let decoded = SeatToken::from_bytes(&original.to_bytes()).unwrap();
+        assert_eq!(list.check_token(&decoded), Err(Refusal::Revoked));
+        assert_eq!(list.check_token(&replacement), Ok(()));
+    }
+
+    #[test]
+    fn client_and_seat_cutoffs_are_inclusive_and_never_move_backwards() {
+        let mut list = RevocationList::default();
+        list.set_client_cutoff(42, NOW).unwrap();
+        list.set_seat_cutoff(5, NOW).unwrap();
+        list.set_client_cutoff(42, NOW - 1).unwrap();
+        list.set_seat_cutoff(5, NOW - 1).unwrap();
+        let check = |id, seat, at| {
+            let t = SeatToken::issue(&KEY, seat, id, at, 60).unwrap();
+            t.verify(&KEY, id, NOW).unwrap();
+            list.check_token(&t)
+        };
+        for (id, seat) in [(42, None), (42, Some(6)), (43, Some(5))] {
+            assert_eq!(check(id, seat, NOW - 1), Err(Refusal::Revoked));
+            assert_eq!(check(id, seat, NOW), Ok(()));
+            assert_eq!(check(id, seat, NOW + 1), Ok(()));
+        }
+        assert_eq!(check(43, Some(6), NOW - 1), Ok(()));
+    }
+
+    #[test]
+    fn capacity_is_shared_and_pruning_preserves_cutoffs() {
+        let mut list = RevocationList::default();
+        let original = token();
+        list.revoke_exact(&original).unwrap();
+        list.set_seat_cutoff(5, NOW).unwrap();
+        for id in 0..(MAX_REVOCATION_ENTRIES - 2) as u64 {
+            list.set_client_cutoff(id, NOW).unwrap();
+        }
+        list.revoke_exact(&original).unwrap();
+        list.set_client_cutoff(0, NOW + 1).unwrap();
+        list.prune_expired(original.expires_at - 1);
+        assert!(list.set_seat_cutoff(6, NOW).is_err());
+        assert_eq!(list.check_token(&original), Err(Refusal::Revoked));
+        list.prune_expired(original.expires_at);
+        list.set_seat_cutoff(6, NOW).unwrap();
+        assert!(list.revoke_exact(&original).is_err());
+        assert_eq!(list.check_token(&original), Ok(()));
+        let client = SeatToken::issue(&KEY, None, 0, NOW, 3600).unwrap();
+        let seat = SeatToken::issue(&KEY, Some(5), u64::MAX, NOW - 1, 3600).unwrap();
+        assert_eq!(list.check_token(&client), Err(Refusal::Revoked));
+        assert_eq!(list.check_token(&seat), Err(Refusal::Revoked));
+    }
+
+    #[test]
+    fn rotations_keep_only_recent_distinct_keys_until_retirement() {
+        let mut ring = SeatKeyRing::new(KEY);
+        let signed = |n| SeatToken::issue(&[n; 32], None, 42, NOW, 60).unwrap();
+        let forged = Err(Refusal::Forged);
+        assert_eq!(ring.verify(&signed(4), 42, NOW), forged);
+        for n in [4, 5, 5] {
+            ring.rotate([n; 32], true);
+        }
+        for n in 3..=5 {
+            assert_eq!(ring.verify(&signed(n), 42, NOW), Ok(()));
+        }
+        ring.rotate([6; 32], true);
+        assert_eq!(ring.verify(&token(), 42, NOW), forged);
+        assert_eq!(ring.verify(&signed(4), 42, NOW + 60), Err(Refusal::Expired));
+        ring.rotate([4; 32], true);
+        assert_eq!(ring.verify(&signed(5), 42, NOW), Ok(()));
+        ring.retire_previous();
+        assert_eq!(ring.verify(&signed(5), 42, NOW), forged);
+        assert_eq!(ring.verify(&signed(6), 42, NOW), forged);
+        assert_eq!(ring.verify(&signed(4), 42, NOW), Ok(()));
+        ring.rotate(KEY, false);
+        assert_eq!(ring.verify(&signed(4), 42, NOW), forged);
+        assert_eq!(ring.verify(&token(), 42, NOW), Ok(()));
     }
 
     #[test]
