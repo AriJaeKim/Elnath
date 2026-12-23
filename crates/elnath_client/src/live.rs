@@ -1340,6 +1340,54 @@ mod tests {
     }
 
     #[test]
+    fn hem_contact_leaves_jump_and_walk_digest_unchanged() {
+        use crate::secondary::{Mode, spring};
+        let mut plain = client();
+        let mut dressed = client();
+        dressed.insert_resource(Mode::Xpbd);
+        spring::register(&mut dressed);
+        let world = dressed.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let rig = world
+            .spawn((
+                ChildOf(player),
+                crate::avatar::PlayerRig,
+                bevy_vrm1::prelude::Initialized,
+                Transform::default(),
+            ))
+            .id();
+        let hem = spring::test_hem(world, rig);
+        for app in [&mut plain, &mut dressed] {
+            press(app, KeyCode::Space);
+            frame(app, 17);
+            press(app, KeyCode::KeyW);
+        }
+        let mut pushes = 0;
+        for tick in 0..90 {
+            let lift = 84_f32.to_radians() * (tick as f32 * 0.1).sin().max(0.);
+            dressed
+                .world_mut()
+                .get_mut::<Transform>(hem.thighs[0])
+                .unwrap()
+                .rotation = Quat::from_rotation_x(-lift);
+            frame(&mut plain, 17);
+            frame(&mut dressed, 17);
+            let stats = &dressed.world().get::<spring::Owned>(rig).unwrap().stats;
+            assert!(!stats.invalid);
+            pushes += stats.hem_pushes;
+        }
+        assert!(pushes > 0, "the contact pass never ran");
+        assert_eq!(
+            sim(&plain).digest().unwrap(),
+            sim(&dressed).digest().unwrap()
+        );
+        assert_replay(&dressed);
+    }
+
+    #[test]
     fn mute_and_stride_cues_leave_replay_unchanged() {
         use crate::sound::{Cue, Mix};
         let mut app = client();

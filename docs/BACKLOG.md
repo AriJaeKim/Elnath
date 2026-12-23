@@ -71,6 +71,10 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware, and separate wool, silk, leather and metal responses.
   - [ ] Add sheer tights by denier with Fresnel skin show-through.
   - [ ] Weight cloth, hair and ribbon motion.
+    - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
+    - [x] Keep coat, apron and skirt spring chains off the thighs and pelvis under `--secondary xpbd`. Synthetic rigs only.
+    - [ ] Check both on a dressed local avatar with real coat or skirt chains, with a Vulkan capture and a human playtest.
+    - [ ] Order the sleeve and add sleep and distance hold for spring chains.
   - [ ] Raise atmosphere, lighting contrast, contact shadows and environment detail.
 - [x] Add [offline layer contact lint](SYSTEMS.md#layer-contact-lint) for separate meshes. Mocked CLI tests pass. A run with an external Sculta binary and fitted assets remains open.
 - [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**

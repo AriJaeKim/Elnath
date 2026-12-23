@@ -4,6 +4,7 @@ use super::{
     clock::{self, Clock},
     contact::{self, Shape},
     kawaii::Limits,
+    threadfit,
 };
 use crate::{avatar::PlayerRig, online::Snapshot};
 use bevy::{
@@ -15,6 +16,11 @@ use std::collections::HashMap;
 
 const VRM_STEP_S: f32 = 1. / 60.;
 const PASSES: usize = 4;
+// Rest spacing that makes one hem chain an outer layer of another on the same
+// side of the pelvis, and the extra standoff each outer layer keeps.
+const HEM_RANK_GAP_M: f32 = 0.008;
+const HEM_LAYER_M: f32 = 0.004;
+const HEM_MAX_LAYER: u8 = 2;
 
 #[derive(Component)]
 pub(crate) struct Managed;
@@ -32,6 +38,10 @@ pub(crate) struct Stats {
     nonuniform_scale: bool,
     max_residual_mm: f32,
     max_presented_residual_mm: f32,
+    // Coat, apron and skirt spans against the fitted thigh, pelvis and torso.
+    pub hem_pushes: usize,
+    pub max_hem_residual_mm: f32,
+    pub max_presented_hem_residual_mm: f32,
     min_unavoidable_overlap_mm: f32,
     pub max_length_error_mm: f32,
     pub invalid: bool,
@@ -44,6 +54,9 @@ pub(crate) struct Owned {
     chains: Vec<Chain>,
     anchors: Vec<Entity>,
     body: Option<[usize; 3]>,
+    legs: Option<Legs>,
+    // Solve order: parents first, and inner hem chains before outer ones.
+    order: Vec<usize>,
     clock: Clock,
     previous: Vec<Transform>,
     pub stats: Stats,
@@ -58,7 +71,62 @@ struct Node {
     saved_translation: Option<Vec3>,
 }
 
+// Thigh and knee node per side, and the inverse rest rotation of the hips.
+struct Legs {
+    joints: [usize; 4],
+    unrest: Quat,
+}
+
+// Left and right thigh, pelvis, torso.
+type Garment = [Shape; 4];
+
+impl Legs {
+    fn garment(
+        &self,
+        body: [usize; 3],
+        global: impl Fn(usize) -> Option<GlobalTransform>,
+    ) -> Option<(Garment, Transform)> {
+        let mut hips = clock::basis(global(body[1])?)?;
+        hips.rotation = (hips.rotation * self.unrest).normalize();
+        let [left, left_knee, right, right_knee] = self.joints;
+        let thigh = |hip, knee| {
+            Some(threadfit::thigh(
+                global(hip)?.translation(),
+                global(knee)?.translation(),
+                hips.scale.y,
+            ))
+        };
+        let limits = Limits::sample([global(body[0])?, global(body[1])?, global(body[2])?])?;
+        Some((
+            [
+                thigh(left, left_knee)?,
+                thigh(right, right_knee)?,
+                threadfit::pelvis(hips),
+                limits.torso,
+            ],
+            hips,
+        ))
+    }
+}
+
+// A chain that hangs from the trunk past the hip joints. Coats, aprons and
+// skirts qualify by pose, never by joint name.
+struct Hem {
+    // Rest side of the pelvis in the avatar's own axes. Zero on the midline.
+    outward: Vec3,
+    layer: u8,
+    shapes: Garment,
+    // World outward and up for the latest sample.
+    aim: [Vec3; 2],
+    scale: f32,
+    // Head and tail nodes of every span this chain lies over, and where the
+    // current evaluation already put them.
+    covers: Vec<[usize; 2]>,
+    under: Vec<[Vec3; 2]>,
+}
+
 struct Chain {
+    hem: Option<Hem>,
     root: SpringRoot,
     center: Option<usize>,
     colliders: Vec<usize>,
@@ -81,15 +149,24 @@ struct Pair {
     current: Quat,
     length_m: f32,
     normals: Vec<Vec3>,
+    // Garment capsule index and radius at unit hip scale. The authored rest
+    // pose is the fitting room: a capsule never grows past the resting span.
+    fit: Vec<(usize, f32)>,
+    // Clearance over the covered chains at unit hip scale, if the authored
+    // rest pose has any.
+    cover_m: Option<f32>,
+    // Sine of the authored sideways lean out of the hem's outward plane.
+    lean: f32,
 }
 
+#[derive(Clone, Copy)]
 struct History {
     prev: Vec3,
     tail: Vec3,
     world: Vec3,
 }
 
-pub(super) fn register(app: &mut App) {
+pub(crate) fn register(app: &mut App) {
     app.add_systems(PreUpdate, restore_animation)
         .add_systems(
             PostUpdate,
@@ -179,6 +256,20 @@ fn prepare(world: &World, owner: Entity) -> Option<Owned> {
         ]),
         _ => None,
     };
+    let legs = match (
+        world.get::<LeftUpperLegBoneEntity>(owner),
+        world.get::<LeftLowerLegBoneEntity>(owner),
+        world.get::<RightUpperLegBoneEntity>(owner),
+        world.get::<RightLowerLegBoneEntity>(owner),
+    ) {
+        (Some(a), Some(b), Some(c), Some(d)) => Some([
+            layout.include(world, a.0, owner)?,
+            layout.include(world, b.0, owner)?,
+            layout.include(world, c.0, owner)?,
+            layout.include(world, d.0, owner)?,
+        ]),
+        _ => None,
+    };
     let mut chains = Vec::new();
     for (index, joints) in inventory.joints.iter().enumerate() {
         let root = world.get::<SpringRoot>(*joints.first()?)?;
@@ -236,6 +327,9 @@ fn prepare(world: &World, owner: Entity) -> Option<Owned> {
                     Vec3::ZERO;
                     root.colliders.len() + usize::from(body.is_some() && torso_contact)
                 ],
+                fit: vec![],
+                cover_m: None,
+                lean: 0.,
             });
         }
         let center = match root.center_node.0 {
@@ -248,6 +342,7 @@ fn prepare(world: &World, owner: Entity) -> Option<Owned> {
             .map(|&(e, _)| layout.include(world, e, owner))
             .collect::<Option<_>>()?;
         chains.push(Chain {
+            hem: None,
             root: default(),
             center,
             colliders,
@@ -280,13 +375,177 @@ fn prepare(world: &World, owner: Entity) -> Option<Owned> {
         LeftFootBoneEntity,
         RightFootBoneEntity
     );
+    let legs = body.zip(legs).and_then(|(body, legs)| {
+        fit_hems(world, owner, &mut layout.nodes, &mut chains, body, legs)
+    });
+    let mut rank = vec![0; layout.nodes.len()];
+    for (i, node) in layout.nodes.iter().enumerate() {
+        let own = node
+            .pair
+            .as_ref()
+            .and_then(|p| chains[p.chain].hem.as_ref())
+            .map_or(0, |hem| hem.layer);
+        rank[i] = node.parent.map_or(own, |p| own.max(rank[p]));
+    }
+    let mut order: Vec<_> = (0..rank.len()).collect();
+    order.sort_by_key(|&i| rank[i]);
     Some(Owned {
+        order,
         nodes: layout.nodes,
         body,
+        legs,
         chains,
         anchors,
         ..default()
     })
+}
+
+// Trunk-mounted, and not carried by a limb or the neck.
+fn hangs_from_trunk(world: &World, owner: Entity, nodes: &[Node], joint: usize) -> bool {
+    macro_rules! any {
+        ($e:ident: $($bone:ty),*) => {
+            false $(|| world.get::<$bone>(owner).is_some_and(|b| b.0 == $e))*
+        };
+    }
+    let mut cursor = Some(joint);
+    while let Some(i) = cursor {
+        let e = nodes[i].entity;
+        if any!(
+            e: NeckBoneEntity,
+            HeadBoneEntity,
+            LeftShoulderBoneEntity,
+            RightShoulderBoneEntity,
+            LeftUpperArmBoneEntity,
+            RightUpperArmBoneEntity,
+            LeftLowerLegBoneEntity,
+            RightLowerLegBoneEntity
+        ) {
+            return false;
+        }
+        if any!(e: HipsBoneEntity) {
+            return true;
+        }
+        cursor = nodes[i].parent;
+    }
+    false
+}
+
+// Fit the garment capsules to the authored rest pose in the avatar's own
+// axes. Without usable leg bones every chain keeps its authored contacts.
+fn fit_hems(
+    world: &World,
+    owner: Entity,
+    nodes: &mut [Node],
+    chains: &mut [Chain],
+    body: [usize; 3],
+    joints: [usize; 4],
+) -> Option<Legs> {
+    let mut rest = Vec::<GlobalTransform>::with_capacity(nodes.len());
+    for node in nodes.iter() {
+        rest.push(match node.parent {
+            None => GlobalTransform::IDENTITY,
+            Some(p) => rest[p].mul_transform(
+                world
+                    .get::<RestTransform>(node.entity)
+                    .map_or(*world.get::<Transform>(node.entity)?, |t| t.0),
+            ),
+        });
+    }
+    let mut legs = Legs {
+        joints,
+        unrest: Quat::IDENTITY,
+    };
+    legs.unrest = clock::basis(rest[body[1]])?.rotation.inverse();
+    let (garment, hips) = legs.garment(body, |i| rest.get(i).copied())?;
+    let scale = hips.scale.y;
+    let crotch = garment[0].a.y.min(garment[1].a.y);
+
+    // Outward side and radius of every hem chain, from its lowest joint.
+    let mut hems: Vec<(usize, Vec3, f32)> = Vec::new();
+    for (index, _) in chains.iter().enumerate() {
+        let mut spans = nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| Some((i, n.pair.as_ref().filter(|p| p.chain == index)?)));
+        let Some((head, first)) = spans.next() else {
+            continue;
+        };
+        let tail = |p: &Pair| p.path.last().map(|&i| rest[i].translation());
+        let low = spans
+            .map(|(_, p)| p)
+            .chain([first])
+            .filter_map(tail)
+            .min_by(|a, b| a.y.total_cmp(&b.y))?;
+        if low.y < crotch && hangs_from_trunk(world, owner, nodes, head) {
+            let side = (low - hips.translation).with_y(0.);
+            let radius = side.length();
+            let outward = if radius > 0.02 * scale {
+                side / radius
+            } else {
+                Vec3::ZERO
+            };
+            hems.push((index, outward, radius));
+        }
+    }
+    hems.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
+    let mut layers = vec![0_u8; hems.len()];
+    let mut covers = vec![Vec::new(); hems.len()];
+    for i in 0..hems.len() {
+        for j in 0..i {
+            if hems[i].1.dot(hems[j].1) > 0.985 && hems[i].2 - hems[j].2 > HEM_RANK_GAP_M * scale {
+                layers[i] = layers[i].max(layers[j] + 1);
+                covers[i].extend(nodes.iter().enumerate().filter_map(|(head, n)| {
+                    let pair = n.pair.as_ref().filter(|p| p.chain == hems[j].0)?;
+                    Some([head, *pair.path.last()?])
+                }));
+            }
+        }
+    }
+    for ((&(index, outward, _), layer), covers) in hems.iter().zip(layers).zip(covers) {
+        let under: Vec<_> = covers
+            .iter()
+            .map(|span: &[usize; 2]| span.map(|i| rest[i].translation()))
+            .collect();
+        chains[index].hem = Some(Hem {
+            layer,
+            covers,
+            under: under.clone(),
+            outward,
+            shapes: garment,
+            aim: [outward, Vec3::Y],
+            scale,
+        });
+        for (i, node) in nodes.iter_mut().enumerate() {
+            let entity = node.entity;
+            let Some(pair) = node.pair.as_mut().filter(|p| p.chain == index) else {
+                continue;
+            };
+            let head = rest[i].translation();
+            let tail = rest[*pair.path.last()?].translation();
+            let hit = world.get::<SpringJointProps>(entity)?.hit_radius * contact::scale(rest[i]).0;
+            pair.fit = garment
+                .iter()
+                .enumerate()
+                .filter_map(|(k, shape)| {
+                    let wanted =
+                        shape.radius + f32::from(layer.min(HEM_MAX_LAYER)) * HEM_LAYER_M * scale;
+                    let radius = wanted.min(shape.axis_gap(head, tail) - hit - 1e-4 * scale);
+                    (radius > 0.02 * scale).then_some((k, radius / scale))
+                })
+                .collect();
+            pair.lean = (tail - head)
+                .normalize_or_zero()
+                .dot(outward.cross(Vec3::Y).normalize_or_zero());
+            pair.cover_m = [1., 0.5, 0.25]
+                .map(|k| k * HEM_LAYER_M)
+                .into_iter()
+                .find(|&m| {
+                    let gap = m * scale;
+                    !contact::cover(&under, head, gap, [outward, Vec3::Y], &mut tail.clone())
+                });
+        }
+    }
+    Some(legs)
 }
 
 fn claim(world: &mut World, owner: Entity) {
@@ -359,6 +618,38 @@ fn restore_animation(mut rigs: Query<&mut Owned>, mut bones: Query<&mut Transfor
     }
 }
 
+impl Hem {
+    fn fit(garment: Garment, scale: f32, fit: &[(usize, f32)]) -> (Garment, usize) {
+        let mut shapes = garment;
+        for (slot, &(k, radius)) in fit.iter().enumerate() {
+            shapes[slot] = Shape {
+                radius: radius * scale,
+                ..garment[k]
+            };
+        }
+        (shapes, fit.len())
+    }
+
+    fn fitted(&self, fit: &[(usize, f32)]) -> (Garment, usize) {
+        Self::fit(self.shapes, self.scale, fit)
+    }
+
+    fn gap(&self, fit: &[(usize, f32)], head: Vec3, tail: Vec3, hit: f32) -> f32 {
+        let (shapes, count) = self.fitted(fit);
+        contact::span_gap(&shapes[..count], head, tail, hit)
+    }
+
+    fn pose(&mut self, shapes: Garment, hips: Transform) {
+        self.shapes = shapes;
+        self.scale = hips.scale.y;
+        self.aim = [hips.rotation * self.outward, hips.rotation * Vec3::Y];
+    }
+
+    fn outward(&self) -> Option<Vec3> {
+        (self.outward != Vec3::ZERO).then_some(self.aim[0])
+    }
+}
+
 impl Chain {
     fn sample(&mut self, globals: &[GlobalTransform], stats: &mut Stats, display: bool) {
         let shapes = if display {
@@ -382,6 +673,30 @@ impl Chain {
 }
 
 impl Pair {
+    // Swing the span off the fitted garment capsules, and over the chains it
+    // covers. Both only ever lift outward first, so the body stays the last
+    // word without undoing the order. Returns true if the span moved.
+    fn clear_hem(&self, hem: Option<&Hem>, head: Vec3, hit: f32, point: &mut Vec3) -> bool {
+        let Some(hem) = hem else {
+            return false;
+        };
+        let (shapes, count) = hem.fitted(&self.fit);
+        let shapes = &shapes[..count];
+        let mut moved = contact::rein(head, self.lean, hem.aim, point);
+        moved |= contact::swing_clear(shapes, head, hit, hem.aim, point);
+        for _ in 0..PASSES {
+            let covered = self
+                .cover_m
+                .is_some_and(|m| contact::cover(&hem.under, head, m * hem.scale, hem.aim, point));
+            if !covered {
+                break;
+            }
+            moved = true;
+            contact::swing_clear(shapes, head, hit, hem.aim, point);
+        }
+        moved
+    }
+
     // When a moving surface pushes into another collider, the swept planes
     // can conflict even though the final pose has a feasible solution.
     // Resolve the final shapes without replaying the motion a second time.
@@ -427,11 +742,20 @@ impl Pair {
         hit: f32,
         point: &mut Vec3,
     ) -> bool {
+        let hem = chain.hem.as_ref();
         if let Some(limits) = chain.limits {
-            limits.project(head, rest, hit, self.chest_side, point);
+            let outward = hem.and_then(Hem::outward);
+            limits.project(head, rest, hit, self.chest_side, outward, point);
         }
-        Self::settle(&chain.presented, &self.normals, head, rest, hit, point)
-            || chain.limits.is_some()
+        let mut changed = chain.limits.is_some();
+        for _ in 0..PASSES {
+            changed |= Self::settle(&chain.presented, &self.normals, head, rest, hit, point);
+            if !self.clear_hem(hem, head, hit, point) {
+                break;
+            }
+            changed = true;
+        }
+        changed
     }
 
     fn integrate(
@@ -446,7 +770,7 @@ impl Pair {
         let inverse = chain.space.affine().inverse();
         let direction = rest.try_normalize()?;
         let seed = inverse.transform_point3(head + rest);
-        let history = self.history.get_or_insert(History {
+        let history = *self.history.get_or_insert(History {
             prev: seed,
             tail: seed,
             world: head + rest,
@@ -467,10 +791,12 @@ impl Pair {
             return None;
         }
         let mut next = head + (trial - head).try_normalize().unwrap_or(direction) * rest.length();
+        let hem = chain.hem.as_ref();
+        let outward = hem.and_then(Hem::outward);
         for _ in 0..PASSES {
             let mut changed = false;
             if let Some(limits) = chain.limits {
-                limits.project(head, rest, hit, self.chest_side, &mut next);
+                limits.project(head, rest, hit, self.chest_side, outward, &mut next);
             }
             for (i, &shape) in chain.shapes.iter().enumerate() {
                 let normal = &mut self.normals[i];
@@ -492,6 +818,10 @@ impl Pair {
                     }
                 }
             }
+            if self.clear_hem(hem, head, hit, &mut next) {
+                changed = true;
+                stats.hem_pushes += 1;
+            }
             if !changed {
                 break;
             }
@@ -500,6 +830,13 @@ impl Pair {
         if chain.shapes.iter().any(|s| s.gap(next, hit) < -1e-5) {
             Self::settle(&chain.shapes, &self.normals, head, rest, hit, &mut next);
         }
+        // The body is the last word. Authored residuals are reported below.
+        self.clear_hem(hem, head, hit, &mut next);
+        if let Some(hem) = hem {
+            stats.max_hem_residual_mm = stats
+                .max_hem_residual_mm
+                .max(-1000. * hem.gap(&self.fit, head, next, hit));
+        }
         for shape in &chain.shapes {
             stats.max_residual_mm = stats.max_residual_mm.max(-1000. * shape.gap(next, hit));
         }
@@ -507,11 +844,11 @@ impl Pair {
         if !tail.is_finite() {
             return None;
         }
-        *history = History {
+        self.history = Some(History {
             prev: history.tail,
             tail,
             world: next,
-        };
+        });
         Some(next - head)
     }
 }
@@ -653,8 +990,15 @@ impl Owned {
             Some(ids) => Some(Limits::sample(ids.map(|i| globals[i]))?),
             None => None,
         };
+        let garment = match (self.body, &self.legs) {
+            (Some(body), Some(legs)) => Some(legs.garment(body, |i| globals.get(i).copied())?),
+            _ => None,
+        };
         for chain in &mut self.chains {
             chain.limits = limits;
+            if let (Some(hem), Some((shapes, hips))) = (&mut chain.hem, garment) {
+                hem.pose(shapes, hips);
+            }
             chain.sample(&globals, &mut self.stats, display.is_some());
         }
         // Measure the fitted spans before rotating any ancestor. Under
@@ -669,7 +1013,8 @@ impl Owned {
             }
         }
         let mut output = source.to_vec();
-        for (i, node) in self.nodes.iter_mut().enumerate() {
+        for &i in &self.order {
+            let node = &mut self.nodes[i];
             let parent = node.parent.map(|p| globals[p]).unwrap_or_default();
             let base = parent.mul_transform(output[i]);
             if let Some(pair) = &mut node.pair {
@@ -679,7 +1024,13 @@ impl Owned {
                     .fold(base, |t, &j| t.mul_transform(source[j]));
                 let head = base.translation();
                 let rest = (end.translation() - head).try_normalize()? * pair.length_m;
-                let chain = &self.chains[pair.chain];
+                let chain = &mut self.chains[pair.chain];
+                if let Some(hem) = &mut chain.hem {
+                    hem.under.clear();
+                    let at = |i: usize| globals[i].translation();
+                    hem.under.extend(hem.covers.iter().map(|s| s.map(at)));
+                }
+                let chain = &*chain;
                 let props = bones.get(node.entity).ok()?.2?;
                 let (scale, approx) = contact::scale(base);
                 self.stats.nonuniform_scale |= approx;
@@ -767,6 +1118,12 @@ impl Owned {
         props: &Query<&SpringJointProps>,
     ) -> Option<Stats> {
         let mut stats = self.stats.clone();
+        let garment = match (self.body, &self.legs) {
+            (Some(body), Some(legs)) => Some(legs.garment(body, |i| {
+                globals.get(self.nodes.get(i)?.entity).ok().copied()
+            })?),
+            _ => None,
+        };
         for node in &self.nodes {
             if let Some(pair) = &node.pair {
                 let tail = self.nodes[*pair.path.last()?].entity;
@@ -786,6 +1143,12 @@ impl Owned {
                     stats.max_presented_residual_mm =
                         stats.max_presented_residual_mm.max(-1000. * gap);
                 }
+                if let Some((shapes, hips)) = garment {
+                    let (shapes, count) = Hem::fit(shapes, hips.scale.y, &pair.fit);
+                    let gap = contact::span_gap(&shapes[..count], head.translation(), point, hit);
+                    stats.max_presented_hem_residual_mm =
+                        stats.max_presented_hem_residual_mm.max(-1000. * gap);
+                }
                 if !length.is_finite() {
                     return None;
                 }
@@ -795,6 +1158,76 @@ impl Owned {
             }
         }
         Some(stats)
+    }
+}
+
+// Hips, chest, thigh and shin joints, then the front apron, front coat and
+// back coat chains. Joint names never matter, only where the chains hang.
+#[cfg(test)]
+pub(crate) struct TestHem {
+    pub hips: Entity,
+    pub chest: Entity,
+    pub thighs: [Entity; 2],
+    pub shins: [Entity; 2],
+    // (side, layer, joints)
+    pub chains: Vec<(f32, u8, Vec<Entity>)>,
+}
+
+#[cfg(test)]
+pub(crate) fn test_hem(world: &mut World, owner: Entity) -> TestHem {
+    let mut bone = |parent, x, y, z| {
+        world
+            .spawn((ChildOf(parent), Transform::from_xyz(x, y, z)))
+            .id()
+    };
+    let hips = bone(owner, 0., 0.85, 0.);
+    let chest = bone(hips, 0., 0.32, 0.);
+    let head = bone(chest, 0., 0.2, 0.);
+    let thighs = [0.083, -0.083].map(|x| bone(hips, x, -0.024, 0.));
+    let shins = thighs.map(|e| bone(e, 0., -0.356, 0.));
+    let mut chains = Vec::new();
+    for (side, layer, z) in [(1., 0, 0.145), (1., 1, 0.17), (-1., 1, -0.17)] {
+        for x in [-0.083, 0., 0.083] {
+            let mut joints = vec![bone(hips, x, 0.1, z)];
+            for _ in 0..5 {
+                joints.push(bone(*joints.last().unwrap(), 0., -0.1, 0.004 * side));
+            }
+            chains.push((side, layer, joints));
+        }
+    }
+    let mut inventory = Inventory::default();
+    for (_, _, joints) in &chains {
+        for &e in joints {
+            world.entity_mut(e).insert(SpringJointProps {
+                stiffness: 0.6,
+                drag_force: 0.4,
+                gravity_dir: Vec3::NEG_Y,
+                gravity_power: 0.3,
+                hit_radius: 0.008,
+            });
+        }
+        let mut root = SpringRoot::default();
+        root.joints.0 = joints.clone();
+        world.entity_mut(joints[0]).insert(root);
+        inventory.chains += 1;
+        inventory.joints.push(joints.clone());
+    }
+    world.entity_mut(owner).insert((
+        HipsBoneEntity(hips),
+        ChestBoneEntity(chest),
+        HeadBoneEntity(head),
+        LeftUpperLegBoneEntity(thighs[0]),
+        RightUpperLegBoneEntity(thighs[1]),
+        LeftLowerLegBoneEntity(shins[0]),
+        RightLowerLegBoneEntity(shins[1]),
+        inventory,
+    ));
+    TestHem {
+        hips,
+        chest,
+        thighs,
+        shins,
+        chains,
     }
 }
 
@@ -1308,5 +1741,201 @@ mod tests {
         assert!(on.x > 0.14 && shape.gap(on, 0.) > -1e-5);
         assert!((on.length() - 1.).abs() < 1e-6);
         assert!(stats.capsule_pushes > 0);
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Sweep {
+        Walk,
+        Dance,
+        Jump,
+        KneeLift,
+    }
+
+    // Avatar root, then forward pitch per thigh and chest yaw.
+    fn posed(sweep: Sweep, t: f32) -> (Transform, [f32; 2], f32) {
+        use std::f32::consts::{PI, TAU};
+        let mut root = Transform::default();
+        match sweep {
+            Sweep::Walk => {
+                let swing = (TAU * 0.9 * t).sin();
+                root.translation.z = 1.4 * t;
+                (root, [0.45 * swing, -0.45 * swing], 0.12 * swing)
+            }
+            Sweep::Dance => {
+                let phase = TAU * 1.6 * t;
+                root.translation.x = 0.25 * (0.5 * phase).sin();
+                root.rotation = Quat::from_rotation_y(2.5 * t);
+                let kick = 0.6 * (2. * phase).sin();
+                (root, [kick, -kick], 0.7 * phase.sin())
+            }
+            Sweep::Jump => {
+                let air = ((t - 0.4) / 0.5).clamp(0., 1.);
+                let bend = |at: f32| (PI * ((t - at) / 0.4).clamp(0., 1.)).sin();
+                let crouch = bend(0.) + bend(0.9);
+                root.translation.y = 1.2 * air * (1. - air) - 0.2 * crouch;
+                (root, [1.1 * crouch, 1.0 * crouch], 0.)
+            }
+            Sweep::KneeLift => {
+                let pitch = [0.1, 1.1].map(|start| {
+                    let ramp = |at: f32| ((t - at) / 0.25).clamp(0., 1.);
+                    let k = ramp(start) - ramp(start + 0.6);
+                    84_f32.to_radians() * k * k * (3. - 2. * k)
+                });
+                (root, pitch, 0.)
+            }
+        }
+    }
+
+    #[derive(Debug, Default, Clone, PartialEq)]
+    struct Swept {
+        // Deepest span sample inside a thigh or the pelvis, mm.
+        thigh_mm: f32,
+        pelvis_mm: f32,
+        // Closest the coat came to the outside of the apron, mm.
+        layer_mm: f32,
+        pushes: usize,
+        solver_mm: f32,
+        bits: Vec<[u32; 3]>,
+    }
+
+    // Measures presented joints with plain forward kinematics and 33 samples
+    // per span, not with the solver's own distance test.
+    fn hem_sweep(sweep: Sweep, contact: bool) -> Swept {
+        let (mut app, owner, _) = rig();
+        let hem = test_hem(app.world_mut(), owner);
+        let mut out = Swept {
+            layer_mm: f32::INFINITY,
+            ..default()
+        };
+        for frame in 0..=120 {
+            let (root, pitch, yaw) = posed(sweep, frame as f32 / 60.);
+            let world = app.world_mut();
+            *world.get_mut::<GlobalTransform>(owner).unwrap() = root.into();
+            for (e, p) in hem.thighs.into_iter().zip(pitch) {
+                world.get_mut::<Transform>(e).unwrap().rotation = Quat::from_rotation_x(-p);
+            }
+            world.get_mut::<Transform>(hem.chest).unwrap().rotation = Quat::from_rotation_y(yaw);
+            step(&mut app);
+            if frame == 0 {
+                let mut owned = app.world_mut().get_mut::<Owned>(owner).unwrap();
+                assert_eq!(owned.chains.iter().filter(|c| c.hem.is_some()).count(), 9);
+                assert_eq!(owned.stats.hem_pushes, 0, "the rest pose was moved");
+                if !contact {
+                    owned.legs = None;
+                    for chain in &mut owned.chains {
+                        chain.hem = None;
+                    }
+                }
+            }
+            let world = app.world();
+            let owned = world.get::<Owned>(owner).unwrap();
+            assert!(!owned.stats.invalid);
+            assert!(owned.stats.max_length_error_mm < 0.01);
+            out.pushes += owned.stats.hem_pushes;
+            out.solver_mm = out.solver_mm.max(owned.stats.max_hem_residual_mm);
+            let at = |e: Entity| {
+                let mut t = *world.get::<Transform>(e).unwrap();
+                let mut parent = world.get::<ChildOf>(e).unwrap().parent();
+                while parent != owner {
+                    t = *world.get::<Transform>(parent).unwrap() * t;
+                    parent = world.get::<ChildOf>(parent).unwrap().parent();
+                }
+                (root * t).translation
+            };
+            let hips = root * *world.get::<Transform>(hem.hips).unwrap();
+            let thighs = [0, 1].map(|i| threadfit::thigh(at(hem.thighs[i]), at(hem.shins[i]), 1.));
+            let pelvis = threadfit::pelvis(hips);
+            let lines: Vec<Vec<Vec3>> = hem
+                .chains
+                .iter()
+                .map(|(_, _, joints)| {
+                    let points: Vec<_> = joints.iter().map(|&e| at(e)).collect();
+                    points
+                        .windows(2)
+                        .flat_map(|w| (0..=32).map(|i| w[0].lerp(w[1], i as f32 / 32.)))
+                        .collect()
+                })
+                .collect();
+            for p in lines.iter().flatten() {
+                assert!(p.is_finite());
+                for s in thighs {
+                    out.thigh_mm = out.thigh_mm.max(-1000. * s.gap(*p, 0.008));
+                }
+                out.pelvis_mm = out.pelvis_mm.max(-1000. * pelvis.gap(*p, 0.008));
+            }
+            // Front apron chain i lies under front coat chain i + 3. Order is
+            // judged across the strip, seen from the coat's authored azimuth.
+            for i in 0..3 {
+                let azimuth = Vec3::new([-0.083, 0., 0.083][i], 0., 0.19);
+                let across = hips.rotation * Vec3::Y.cross(azimuth).normalize();
+                for q in &lines[i + 3] {
+                    let (gap, sign) = lines[i]
+                        .chunks(33)
+                        .map(|span| {
+                            let near = Shape::segment(span[0], span[32], 0.).closest(*q);
+                            let along = span[32] - span[0];
+                            let mut side = (*q - near).dot(along.cross(across));
+                            // Past the free end there is no apron to be behind.
+                            if span[32] == *lines[i].last().unwrap()
+                                && (*q - span[32]).dot(along) > 0.
+                            {
+                                side = 1.;
+                            }
+                            (q.distance(near), side.signum())
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .unwrap();
+                    out.layer_mm = out.layer_mm.min(1000. * gap * sign);
+                }
+            }
+            out.bits.extend(
+                lines
+                    .iter()
+                    .flatten()
+                    .map(|p| p.to_array().map(f32::to_bits)),
+            );
+        }
+        out
+    }
+
+    fn check_hem(sweep: Sweep) {
+        let before = hem_sweep(sweep, false);
+        let after = hem_sweep(sweep, true);
+        for (name, s) in [("before", &before), ("after", &after)] {
+            println!(
+                "{sweep:?} {name}: thigh {:.4} mm, pelvis {:.4} mm, solver {:.4} mm, coat over apron {:.3} mm, pushes {}",
+                s.thigh_mm, s.pelvis_mm, s.solver_mm, s.layer_mm, s.pushes
+            );
+        }
+        assert!(before.thigh_mm > 1., "{sweep:?} never reached the chains");
+        assert!(after.pushes > 0);
+        assert_eq!(after.thigh_mm, 0., "{sweep:?} thigh");
+        assert_eq!(after.pelvis_mm, 0., "{sweep:?} pelvis");
+        assert_eq!(after.solver_mm, 0., "{sweep:?} solver");
+        assert!(after.layer_mm > 0., "{sweep:?} coat {} mm", after.layer_mm);
+        assert!(
+            after == hem_sweep(sweep, true),
+            "{sweep:?} is not repeatable"
+        );
+    }
+
+    #[test]
+    fn hem_chains_clear_the_thighs_through_a_walk() {
+        check_hem(Sweep::Walk);
+    }
+
+    #[test]
+    fn hem_chains_clear_the_thighs_through_a_dance() {
+        check_hem(Sweep::Dance);
+    }
+
+    #[test]
+    fn hem_chains_clear_the_thighs_through_a_jump() {
+        check_hem(Sweep::Jump);
+    }
+
+    #[test]
+    fn hem_chains_clear_the_thighs_through_an_84_degree_knee_lift() {
+        check_hem(Sweep::KneeLift);
     }
 }

@@ -24,6 +24,23 @@ const H: f32 = 1. / 120.;
 const THICKNESS: f32 = 0.003;
 const ROWS: usize = 8;
 const PANELS: usize = 8;
+// How far behind an inner face an outer one still counts as slipped through.
+// The far side of the skirt is about 0.3 m away.
+const LAYER_REACH_M: f32 = 0.06;
+const LAYER_ROUNDS: usize = 8;
+// An anchor within this much of where the quiet window opened has not moved.
+const STILL_SHIFT_M: f32 = 0.0005;
+const STILL_TURN_RAD: f32 = 0.002;
+// Half a second for the weave to settle by itself, then bleed the rest off
+// and freeze once no particle moves more than 2.4 mm/s for 12 steps.
+const SETTLE_STEPS: u32 = 60;
+const SETTLE_KEEP: f32 = 0.8;
+const CALM_STEPS: u32 = 12;
+const CALM_TRAVEL_M: f32 = 2e-5;
+// Camera distance past which the panels hold their fitted rest drape, and the
+// nearer one that resumes the solver.
+const HOLD_FAR_M: f32 = 11.;
+const HOLD_NEAR_M: f32 = 10.;
 const COLS: usize = PANELS * 3;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layer {
@@ -70,6 +87,26 @@ impl Layer {
             Self::Scarf => LIGHT,
         }
     }
+
+    // Clearance kept outside the skirt. Zero leaves a layer unordered: the
+    // skirt is the inner layer, and the sleeve follows a wrist that can
+    // press either side of it.
+    fn clearance_m(self) -> f32 {
+        match self {
+            Self::Skirt | Self::Sleeve => 0.,
+            Self::Jacket => 0.004,
+            Self::Scarf => 0.003,
+        }
+    }
+
+    fn outward(self, local: Vec3) -> Vec3 {
+        match self {
+            Self::Skirt => Vec3::new(local.x, 0., local.z).normalize_or_zero(),
+            Self::Sleeve => Vec3::X,
+            Self::Jacket => Vec3::Z,
+            Self::Scarf => Vec3::NEG_Z,
+        }
+    }
 }
 
 struct Node {
@@ -94,6 +131,10 @@ pub(super) struct Stats {
     pub min_cloth_body_gap_mm: Option<f32>,
     pub body_hits: u32,
     pub self_hits: u32,
+    // Outer faces moved back outside the skirt, and the closest they came.
+    pub layer_hits: u32,
+    pub min_layer_gap_mm: Option<f32>,
+    pub asleep: bool,
     pub peak_mm: [f32; 4],
     pub residual_mm: f32,
     pub pinned_mm: [f32; 4],
@@ -108,6 +149,12 @@ pub(super) struct Cloth {
     faces: Vec<[usize; 3]>,
     // Indexed by Layer.
     weaves: [Weave; LAYERS.len()],
+    clearance_m: [f32; LAYERS.len()],
+    // Anchor poses at the start of the current quiet window.
+    still: Vec<Anchor>,
+    quiet: u32,
+    calm: u32,
+    far: bool,
     old: Option<Body>,
     // Layer anchors at the last fixed step, indexed by Layer.
     seats: [Transform; LAYERS.len()],
@@ -217,6 +264,7 @@ impl Cloth {
     fn woven(weaves: [Weave; LAYERS.len()]) -> Self {
         let mut c = Self {
             weaves,
+            clearance_m: LAYERS.map(Layer::clearance_m),
             ..default()
         };
         for layer in LAYERS {
@@ -316,9 +364,44 @@ impl Cloth {
 
     pub fn reset(&mut self) {
         self.old = None;
+        self.wake();
+    }
+
+    fn wake(&mut self) {
+        self.still.clear();
+        self.quiet = 0;
+        self.calm = 0;
+        self.stats.asleep = false;
+    }
+
+    // Count steps since the anchors last left the quiet window. Comparing
+    // with where the window opened means a slow creep still wakes the cloth.
+    fn watch(&mut self, a: &[Anchor]) {
+        let shift = STILL_SHIFT_M * a[2].pose.scale.y;
+        // 1 - |cos(angle / 2)| for a small angle.
+        let turn = STILL_TURN_RAD * STILL_TURN_RAD / 8.;
+        let still = self.still.len() == a.len()
+            && self.still.iter().zip(a).all(|(from, to)| {
+                from.pose.translation.distance(to.pose.translation) <= shift
+                    && 1. - from.pose.rotation.dot(to.pose.rotation).abs() <= turn
+                    && (from.pose.scale - to.pose.scale).abs().max_element() <= 1e-4
+            });
+        if still {
+            self.quiet = self.quiet.saturating_add(1);
+        } else {
+            self.wake();
+            self.still.extend_from_slice(a);
+        }
+    }
+
+    // Distance to the nearest camera, or None to always solve in full.
+    pub fn set_camera_distance(&mut self, distance_m: Option<f32>) {
+        let limit = if self.far { HOLD_NEAR_M } else { HOLD_FAR_M };
+        self.far = distance_m.is_some_and(|d| d > limit);
     }
 
     pub fn reseed(&mut self, a: &[Anchor]) {
+        self.wake();
         let body = threadfit::envelope(a);
         for n in &mut self.nodes {
             n.target = Self::guide(n, a);
@@ -339,7 +422,9 @@ impl Cloth {
         let hits = self.project_faces(body, true);
         self.stats.body_hits += hits;
         for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
-            n.p = p;
+            // Faces stop at three quarters of the margin. Finish corners
+            // that a second capsule left a few hundredths short.
+            n.p = Self::fit(body, p);
         }
     }
 
@@ -349,6 +434,15 @@ impl Cloth {
     // positions back to its history.
     pub fn prepare_display(&mut self, a: &[Anchor], measure: bool) {
         let body = threadfit::envelope(a);
+        if self.far {
+            // One static fit per frame instead of up to four solver steps.
+            // It also leaves the history at rest for when the camera returns.
+            self.reseed(a);
+            if measure {
+                self.measure(&body);
+            }
+            return;
+        }
         let carry = LAYERS.map(|layer| {
             let from = self.seats[layer as usize];
             let to = Self::seat(layer, a);
@@ -395,31 +489,24 @@ impl Cloth {
             // Try the nearest surface twice, then escape trapped contacts
             // once before relaxing. End with contact alone taking priority.
             let wrap = pass == 2 || pass > RELAX_PASSES;
-            for &ids in &self.faces {
-                let points = ids.map(|i| self.display[i]);
-                if let Some((_, index, normal)) = threadfit::closest(points, body, THICKNESS * 0.75)
-                {
-                    let s = body.shapes[index];
-                    let n = &self.nodes[ids[0]];
-                    let outward = match n.layer {
-                        Layer::Skirt => Vec3::new(n.local.x, 0., n.local.z).normalize_or_zero(),
-                        Layer::Sleeve => Vec3::X,
-                        Layer::Jacket => Vec3::Z,
-                        Layer::Scarf => Vec3::NEG_Z,
-                    };
-                    let normal = threadfit::support(
-                        body,
-                        index,
-                        normal,
-                        outward,
-                        n.layer == Layer::Skirt,
-                        wrap,
-                    );
-                    let end = (s.b - s.a).dot(normal).max(0.) + s.radius + THICKNESS;
-                    for i in ids {
-                        let p = &mut self.display[i];
-                        *p += normal * (end - (*p - s.a).dot(normal)).max(0.);
-                    }
+            for face in 0..self.faces.len() {
+                if self.clear_face(face, body, wrap) {
+                    clear = false;
+                    hits += 1;
+                }
+            }
+            clear &= !self.order_layers(body.hips.scale.y);
+            if clear {
+                return hits;
+            }
+        }
+        // The skirt is final now. Move only the outer layers until they clear
+        // both it and the body.
+        for _ in 0..LAYER_ROUNDS {
+            let mut clear = !self.order_layers(body.hips.scale.y);
+            for face in 0..self.faces.len() {
+                let layer = self.nodes[self.faces[face][0]].layer;
+                if self.clearance_m[layer as usize] > 0. && self.clear_face(face, body, false) {
                     clear = false;
                     hits += 1;
                 }
@@ -429,6 +516,107 @@ impl Cloth {
             }
         }
         hits
+    }
+
+    fn clear_face(&mut self, face: usize, body: &Body, wrap: bool) -> bool {
+        let ids = self.faces[face];
+        let points = ids.map(|i| self.display[i]);
+        let Some((_, index, normal)) = threadfit::closest(points, body, THICKNESS * 0.75) else {
+            return false;
+        };
+        let s = body.shapes[index];
+        let n = &self.nodes[ids[0]];
+        let normal = threadfit::support(
+            body,
+            index,
+            normal,
+            n.layer.outward(n.local),
+            n.layer == Layer::Skirt,
+            wrap,
+        );
+        let end = (s.b - s.a).dot(normal).max(0.) + s.radius + THICKNESS;
+        for i in ids {
+            let p = &mut self.display[i];
+            *p += normal * (end - (*p - s.a).dot(normal)).max(0.);
+        }
+        true
+    }
+
+    // Every skirt face near an ordered outer face, as (outer, inner). Bounds
+    // reject almost all of them while the layers hang apart.
+    fn layer_pairs(&self, reach: f32) -> Vec<([usize; 3], [usize; 3])> {
+        let bounds = |ids: &[usize; 3]| {
+            let [a, b, c] = ids.map(|i| self.display[i]);
+            (a.min(b).min(c), a.max(b).max(c))
+        };
+        let layer = |ids: &[usize; 3]| self.nodes[ids[0]].layer;
+        let mut pairs = Vec::new();
+        for ordered in LAYERS {
+            if self.clearance_m[ordered as usize] <= 0. {
+                continue;
+            }
+            let outer = || self.faces.iter().filter(|f| layer(f) == ordered);
+            let (lo, hi) = outer()
+                .map(bounds)
+                .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), (a, b)| {
+                    (lo.min(a), hi.max(b))
+                });
+            let (lo, hi) = (lo - reach, hi + reach);
+            for inner in self.faces.iter().filter(|f| layer(f) == Layer::Skirt) {
+                let (a, b) = bounds(inner);
+                if a.cmpgt(hi).any() || b.cmplt(lo).any() {
+                    continue;
+                }
+                pairs.extend(outer().filter_map(|face| {
+                    let (c, d) = bounds(face);
+                    let apart = (c - reach).cmpgt(b).any() || (d + reach).cmplt(a).any();
+                    (!apart).then_some((*face, *inner))
+                }));
+            }
+        }
+        pairs
+    }
+
+    // Move an outer face outward over the skirt. The skirt never yields, so
+    // its own body contact stands.
+    fn order_layers(&mut self, scale: f32) -> bool {
+        let reach = LAYER_REACH_M * scale;
+        let mut hits = 0;
+        for (outer, inner) in self.layer_pairs(reach) {
+            let limit = self.clearance_m[self.nodes[outer[0]].layer as usize];
+            let skirt = inner.map(|i| self.display[i]);
+            // Accept half the clearance. Aiming for all of it keeps contacts
+            // from flickering at the threshold.
+            let Some((_, axis)) =
+                threadfit::layer_gap(skirt, outer.map(|i| self.display[i]), limit * 0.5, reach)
+            else {
+                continue;
+            };
+            let end = skirt
+                .iter()
+                .map(|p| p.dot(axis))
+                .fold(f32::NEG_INFINITY, f32::max)
+                + limit;
+            for i in outer {
+                let p = &mut self.display[i];
+                *p += axis * (end - p.dot(axis)).max(0.);
+            }
+            hits += 1;
+        }
+        self.stats.layer_hits += hits;
+        hits > 0
+    }
+
+    // None while no ordered pair is within reach.
+    fn layer_gap_mm(&self, scale: f32) -> Option<f32> {
+        let reach = LAYER_REACH_M * scale;
+        self.layer_pairs(reach)
+            .into_iter()
+            .filter_map(|(outer, inner)| {
+                let [inner, outer] = [inner, outer].map(|f| f.map(|i| self.display[i]));
+                Some(threadfit::layer_gap(inner, outer, reach, reach)?.0 * 1000.)
+            })
+            .min_by(f32::total_cmp)
     }
 
     fn measure(&mut self, body: &Body) {
@@ -445,6 +633,10 @@ impl Cloth {
                 .min_cloth_body_gap_mm
                 .map_or(mm, |old| old.min(mm)),
         );
+        if let Some(gap) = self.layer_gap_mm(body.hips.scale.y) {
+            let least = self.stats.min_layer_gap_mm.map_or(gap, |old| old.min(gap));
+            self.stats.min_layer_gap_mm = Some(least);
+        }
     }
 
     // Fit the garment guides to the current body before pinning. Overlapping
@@ -496,21 +688,37 @@ impl Cloth {
     }
 
     pub fn step(&mut self, a: &[Anchor]) -> bool {
-        let body = threadfit::envelope(a);
+        if self.far {
+            return true;
+        }
         if self.old.is_none() {
             self.reseed(a);
         }
+        self.watch(a);
+        if self.stats.asleep {
+            self.stats.steps += 1;
+            return true;
+        }
+        // Settle against the pose that opened the quiet window, so jitter
+        // below the threshold cannot keep feeding the weave. The display
+        // still carries every node to the exact source pose.
+        let still = (self.quiet > SETTLE_STEPS).then(|| self.still.clone());
+        let settling = still.is_some();
+        let a = still.as_deref().unwrap_or(a);
+        let body = threadfit::envelope(a);
         let scale = a[2].pose.scale.y;
         let mut old = self.old.unwrap_or(body);
         let carry = old.transport(body.hips);
         self.stats.steps += 1;
+        let settle = if settling { SETTLE_KEEP } else { 1. };
+        let before: Vec<_> = self.nodes.iter().map(|n| n.p).collect();
         for n in &mut self.nodes {
             let target = Self::guide(n, a);
             n.target = target;
             n.p = carry(n.p);
             n.prev = carry(n.prev);
             let weave = self.weaves[n.layer as usize];
-            let v = (n.p - n.prev).clamp_length_max(0.035 * scale) * weave.damping;
+            let v = (n.p - n.prev).clamp_length_max(0.035 * scale) * weave.damping * settle;
             n.prev = n.p;
             n.p = if n.free {
                 n.p + v + (Vec3::NEG_Y * 9.81 + (target - n.p) * weave.guide_k) * (H * H)
@@ -582,6 +790,23 @@ impl Cloth {
                 };
                 layer[n.layer as usize] = layer[n.layer as usize].max(deficit);
             }
+        }
+        let travel = self
+            .nodes
+            .iter()
+            .zip(before)
+            .map(|(n, p)| n.p.distance(p))
+            .fold(0., f32::max);
+        self.calm = if settling && travel <= CALM_TRAVEL_M * scale {
+            self.calm + 1
+        } else {
+            0
+        };
+        if self.calm >= CALM_STEPS {
+            for n in &mut self.nodes {
+                n.prev = n.p;
+            }
+            self.stats.asleep = true;
         }
         true
     }
@@ -965,6 +1190,7 @@ mod tests {
         Walk,
         Dance,
         Jump,
+        KneeLift,
         Teleport,
     }
 
@@ -1000,6 +1226,18 @@ mod tests {
                 a[0].pose.translation.y -= 0.07 * crouch;
                 a[8].pose.translation.y -= 0.035 * crouch;
             }
+            Sweep::KneeLift => {
+                // Each knee up to 84 degrees in 0.25 s, held, then lowered.
+                for (side, start) in [(9, 0.1), (15, 1.1)] {
+                    let ramp = |at: f32| ((t - at) / 0.25).clamp(0., 1.);
+                    let k = ramp(start) - ramp(start + 0.6);
+                    let pitch = 84_f32.to_radians() * k * k * (3. - 2. * k);
+                    let knee = a[side].pose.translation
+                        + Quat::from_rotation_x(-pitch) * Vec3::NEG_Y * 0.4;
+                    a[side + 1].pose.translation = knee;
+                    a[side + 2].pose.translation = knee + Vec3::NEG_Y * 0.4;
+                }
+            }
         }
         for n in &mut a {
             n.pose.translation += travel;
@@ -1007,55 +1245,77 @@ mod tests {
         a
     }
 
-    #[test]
-    fn walk_dance_jump_and_teleport_stay_finite_and_clear_at_144_hz() {
+    fn stays_finite_and_clear_at_144_hz(sweep: Sweep) {
         const HZ: u32 = 144;
         const SECONDS: u32 = 2;
         // Deepest particle shortfall against the 3 mm requested clearance.
-        // Measured: 0.0000 mm in all four sweeps, with a 2.25 mm face gap.
+        // Measured: 0.0000 mm in all five sweeps, with a 2.25 mm face gap.
         const MAX_RESIDUAL_MM: f32 = 0.01;
-        for sweep in [Sweep::Walk, Sweep::Dance, Sweep::Jump, Sweep::Teleport] {
-            let mut clock = super::super::clock::Clock::default();
-            let mut shown = Cloth::pattern();
-            let mut control = Cloth::pattern();
-            let (mut resets, mut min_gap) = (Vec::new(), f32::INFINITY);
-            for frame in 0..=SECONDS * HZ {
-                let t = f64::from(frame) / f64::from(HZ);
-                let a = swept(sweep, t as f32);
-                let batch = clock
-                    .advance_with(t, None, a.iter().map(|n| n.pose).collect(), |samples| {
-                        assert!(shown.step(samples));
-                        assert!(control.step(samples));
-                    })
-                    .unwrap();
-                if let Some(reason) = batch.reset {
-                    shown.reseed(&a);
-                    control.reseed(&a);
-                    resets.push(reason);
-                    assert!(shown.nodes.iter().all(|n| n.p == n.prev));
-                }
-                shown.prepare_display(&a, true);
-                min_gap = min_gap.min(shown.gap_mm.unwrap());
-                assert_eq!(history_bits(&shown), history_bits(&control));
-                assert!(shown.display.iter().all(|p| p.is_finite()));
-                assert!(
-                    shown
-                        .nodes
-                        .iter()
-                        .all(|n| n.p.is_finite() && ((n.p - n.prev) / H).is_finite())
-                );
+        let mut clock = super::super::clock::Clock::default();
+        let mut shown = Cloth::pattern();
+        let mut control = Cloth::pattern();
+        let (mut resets, mut min_gap) = (Vec::new(), f32::INFINITY);
+        for frame in 0..=SECONDS * HZ {
+            let t = f64::from(frame) / f64::from(HZ);
+            let a = swept(sweep, t as f32);
+            let batch = clock
+                .advance_with(t, None, a.iter().map(|n| n.pose).collect(), |samples| {
+                    assert!(shown.step(samples));
+                    assert!(control.step(samples));
+                })
+                .unwrap();
+            if let Some(reason) = batch.reset {
+                shown.reseed(&a);
+                control.reseed(&a);
+                resets.push(reason);
+                assert!(shown.nodes.iter().all(|n| n.p == n.prev));
             }
-            let residual = shown.stats.residual_mm;
-            println!("{sweep:?}: residual {residual:.4} mm, min face gap {min_gap:.4} mm");
-            assert!(residual < MAX_RESIDUAL_MM, "{sweep:?} residual {residual}");
-            assert!(min_gap >= 0., "{sweep:?} face gap {min_gap}");
-            let expected: &[_] = if matches!(sweep, Sweep::Teleport) {
-                &["seed", "teleport"]
-            } else {
-                &["seed"]
-            };
-            assert_eq!(resets, expected);
+            shown.prepare_display(&a, true);
+            min_gap = min_gap.min(shown.gap_mm.unwrap());
+            assert_eq!(history_bits(&shown), history_bits(&control));
+            assert!(shown.display.iter().all(|p| p.is_finite()));
+            assert!(
+                shown
+                    .nodes
+                    .iter()
+                    .all(|n| n.p.is_finite() && ((n.p - n.prev) / H).is_finite())
+            );
         }
+        let residual = shown.stats.residual_mm;
+        println!("{sweep:?}: residual {residual:.4} mm, min face gap {min_gap:.4} mm");
+        assert!(residual < MAX_RESIDUAL_MM, "{sweep:?} residual {residual}");
+        assert!(min_gap >= 0., "{sweep:?} face gap {min_gap}");
+        let expected: &[_] = if matches!(sweep, Sweep::Teleport) {
+            &["seed", "teleport"]
+        } else {
+            &["seed"]
+        };
+        assert_eq!(resets, expected);
+    }
+
+    #[test]
+    fn walk_stays_finite_and_clear_at_144_hz() {
+        stays_finite_and_clear_at_144_hz(Sweep::Walk);
+    }
+
+    #[test]
+    fn dance_stays_finite_and_clear_at_144_hz() {
+        stays_finite_and_clear_at_144_hz(Sweep::Dance);
+    }
+
+    #[test]
+    fn jump_stays_finite_and_clear_at_144_hz() {
+        stays_finite_and_clear_at_144_hz(Sweep::Jump);
+    }
+
+    #[test]
+    fn an_84_degree_knee_lift_stays_finite_and_clear_at_144_hz() {
+        stays_finite_and_clear_at_144_hz(Sweep::KneeLift);
+    }
+
+    #[test]
+    fn teleport_stays_finite_and_clear_at_144_hz() {
+        stays_finite_and_clear_at_144_hz(Sweep::Teleport);
     }
 
     // Twist, shift and lift a knee over 0.15 s, then hold. Returns the mean
@@ -1215,5 +1475,206 @@ mod tests {
             gap_y >= THICKNESS - 1e-4,
             "expected parallel edges separated to >= {THICKNESS}, got {gap_y}"
         );
+    }
+
+    // An order check that shares nothing with the solver's: count skirt and
+    // outer edges that pierce the other layer, and outer vertices behind the
+    // skirt face they project onto. Also returns the closest signed vertex.
+    fn crossings(c: &Cloth) -> (u32, f32) {
+        let at = |f: &[usize; 3]| f.map(|i| c.display[i]);
+        let of = |f: &&[usize; 3], outer: bool| {
+            let layer = c.nodes[f[0]].layer;
+            if outer {
+                matches!(layer, Layer::Jacket | Layer::Scarf)
+            } else {
+                layer == Layer::Skirt
+            }
+        };
+        // Moller and Trumbore.
+        let pierces = |p: Vec3, q: Vec3, [a, b, d]: [Vec3; 3]| {
+            let (dir, e, f) = (q - p, b - a, d - a);
+            let h = dir.cross(f);
+            let det = e.dot(h);
+            if det.abs() < 1e-12 {
+                return false;
+            }
+            let s = p - a;
+            let u = s.dot(h) / det;
+            let q = s.cross(e);
+            let v = dir.dot(q) / det;
+            let t = f.dot(q) / det;
+            u >= 0. && v >= 0. && u + v <= 1. && (0. ..=1.).contains(&t)
+        };
+        let (mut bad, mut near) = (0, f32::INFINITY);
+        for inner in c.faces.iter().filter(|f| of(f, false)).map(at) {
+            let [a, b, d] = inner;
+            let normal = (b - a).cross(d - a).normalize();
+            for outer in c.faces.iter().filter(|f| of(f, true)).map(at) {
+                for i in 0..3 {
+                    let j = (i + 1) % 3;
+                    bad += u32::from(pierces(outer[i], outer[j], inner));
+                    bad += u32::from(pierces(inner[i], inner[j], outer));
+                    let p = outer[i];
+                    let height = (p - a).dot(normal);
+                    let foot = p - normal * height;
+                    let inside = [(a, b), (b, d), (d, a)]
+                        .into_iter()
+                        .all(|(s, e)| (e - s).cross(foot - s).dot(normal) >= 0.);
+                    if inside && height.abs() < 0.05 {
+                        near = near.min(height * 1000.);
+                        bad += u32::from(height <= 0.);
+                    }
+                }
+            }
+        }
+        (bad, near)
+    }
+
+    // Crossings, closest layer gap, closest body gap and contact residual, mm.
+    fn layered(sweep: Sweep, ordered: bool) -> (u32, f32, f32, f32) {
+        const HZ: u32 = 60;
+        let mut clock = super::super::clock::Clock::default();
+        let mut c = Cloth::pattern();
+        if !ordered {
+            c.clearance_m = [0.; LAYERS.len()];
+        }
+        let (mut bad, mut near, mut body) = (0, f32::INFINITY, f32::INFINITY);
+        for frame in 0..=2 * HZ {
+            let t = f64::from(frame) / f64::from(HZ);
+            let a = swept(sweep, t as f32);
+            let batch = clock
+                .advance_with(t, None, a.iter().map(|n| n.pose).collect(), |samples| {
+                    assert!(c.step(samples));
+                })
+                .unwrap();
+            if batch.reset.is_some() {
+                c.reseed(&a);
+            }
+            c.prepare_display(&a, true);
+            assert!(c.display.iter().all(|p| p.is_finite()));
+            let (b, n) = crossings(&c);
+            bad += b;
+            near = near.min(n);
+            body = body.min(c.gap_mm.unwrap());
+        }
+        if ordered {
+            near = near.min(c.stats.min_layer_gap_mm.unwrap_or(f32::INFINITY));
+        }
+        (bad, near, body, c.stats.residual_mm)
+    }
+
+    // `meets` marks the sweeps that bring the layers together at all.
+    fn stays_outside_the_skirt(sweep: Sweep, meets: bool) {
+        let before = layered(sweep, false);
+        let after = layered(sweep, true);
+        println!("{sweep:?}: crossings, layer, body, residual mm {before:?} -> {after:?}");
+        assert_eq!(before.0 > 0, meets, "{sweep:?} unordered crossings");
+        assert_eq!(after.0, 0, "{sweep:?} crossings");
+        assert!(after.1 > 0., "{sweep:?} layer gap {} mm", after.1);
+        assert!(after.2 >= 0., "{sweep:?} body gap {} mm", after.2);
+        assert!(after.3 < 0.01, "{sweep:?} residual {} mm", after.3);
+    }
+
+    #[test]
+    fn jacket_and_scarf_stay_outside_the_skirt_through_a_walk() {
+        stays_outside_the_skirt(Sweep::Walk, false);
+    }
+
+    #[test]
+    fn jacket_and_scarf_stay_outside_the_skirt_through_a_dance() {
+        stays_outside_the_skirt(Sweep::Dance, false);
+    }
+
+    #[test]
+    fn jacket_and_scarf_stay_outside_the_skirt_through_a_jump() {
+        stays_outside_the_skirt(Sweep::Jump, true);
+    }
+
+    #[test]
+    fn jacket_and_scarf_stay_outside_the_skirt_through_an_84_degree_knee_lift() {
+        stays_outside_the_skirt(Sweep::KneeLift, true);
+    }
+
+    #[test]
+    fn standing_still_sleeps_without_drift_and_wakes_on_motion() {
+        let mut c = Cloth::pattern();
+        for step in 0..120 {
+            assert!(c.step(&swept(Sweep::Dance, step as f32 * H)));
+        }
+        assert!(!c.stats.asleep);
+        let still = |step: u32, amount: f32| {
+            let mut a = standing();
+            for (i, n) in a.iter_mut().enumerate() {
+                n.pose.translation.x += amount * (step as f32 * 0.7 + i as f32).sin();
+            }
+            a
+        };
+        // Sensor-level jitter below the threshold must not hold it awake.
+        c.reseed(&still(0, 0.));
+        let mut asleep = None;
+        for step in 0..1200 {
+            assert!(c.step(&still(step, 0.0002)));
+            if c.stats.asleep {
+                asleep = Some(step);
+                break;
+            }
+        }
+        println!("asleep after {asleep:?} steps");
+        assert!(asleep.unwrap() > SETTLE_STEPS);
+        assert!(c.nodes.iter().all(|n| n.p == n.prev));
+        let (rest, steps) = (history_bits(&c), c.stats.steps);
+        for step in 0..1200 {
+            assert!(c.step(&still(step, 0.0002)));
+        }
+        assert_eq!(rest, history_bits(&c));
+        assert_eq!(c.stats.steps, steps + 1200);
+        c.prepare_display(&still(0, 0.), true);
+        assert!(c.gap_mm.unwrap() >= 0. && crossings(&c).0 == 0);
+        // A slow creep adds up against the window's first pose.
+        let mut creep = standing();
+        let mut woke = false;
+        for _ in 0..200 {
+            for n in &mut creep {
+                n.pose.translation.z += 1e-5;
+            }
+            assert!(c.step(&creep));
+            woke |= !c.stats.asleep;
+        }
+        assert!(woke);
+        assert!(c.step(&swept(Sweep::KneeLift, 0.3)));
+        assert!(!c.stats.asleep && rest != history_bits(&c));
+    }
+
+    #[test]
+    fn a_far_camera_holds_the_fitted_drape_and_a_near_one_resumes() {
+        let mut c = Cloth::pattern();
+        c.reseed(&standing());
+        c.set_camera_distance(Some(HOLD_FAR_M - 0.1));
+        assert!(c.step(&standing()) && c.stats.steps == 1);
+        c.set_camera_distance(Some(HOLD_FAR_M + 0.1));
+        for i in 0..60 {
+            let a = swept(Sweep::KneeLift, i as f32 / 60.);
+            assert!(c.step(&a));
+            c.prepare_display(&a, true);
+            assert!(c.gap_mm.unwrap() >= 0., "frame {i}: {:?}", c.gap_mm);
+            assert_eq!(crossings(&c).0, 0, "frame {i}");
+        }
+        assert_eq!(c.stats.steps, 1);
+        // The held drape is the same one a fresh reset would show.
+        let a = standing();
+        c.prepare_display(&a, false);
+        let mut fresh = Cloth::pattern();
+        fresh.reseed(&a);
+        assert_eq!(history_bits(&c), history_bits(&fresh));
+        assert!(c.display.iter().zip(&fresh.nodes).all(|(p, n)| *p == n.p));
+        // Between the two thresholds the state does not flicker.
+        c.set_camera_distance(Some(HOLD_NEAR_M + 0.5));
+        assert!(c.step(&a) && c.stats.steps == 1);
+        c.set_camera_distance(Some(HOLD_NEAR_M - 0.1));
+        assert!(c.step(&a) && c.stats.steps == 2);
+        assert!(c.nodes.iter().all(|n| n.p.distance(n.prev) < 0.002));
+        c.set_camera_distance(Some(HOLD_FAR_M + 0.1));
+        c.set_camera_distance(None);
+        assert!(c.step(&a) && c.stats.steps == 3);
     }
 }

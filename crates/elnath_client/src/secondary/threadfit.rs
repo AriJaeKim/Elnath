@@ -6,21 +6,38 @@ use super::{
 };
 use bevy::prelude::*;
 
+// Garment envelope at unit hip scale, shared by the panels and spring chains.
+const THIGH_M: f32 = 0.094;
+const PELVIS_M: f32 = 0.126;
+const PELVIS_HALF_M: f32 = 0.064;
+
+pub(super) fn thigh(hip: Vec3, knee: Vec3, scale: f32) -> Shape {
+    Shape::segment(hip, knee, THIGH_M * scale)
+}
+
+pub(super) fn pelvis(hips: Transform) -> Shape {
+    let scale = hips.scale.y;
+    let across = hips.rotation * Vec3::X * PELVIS_HALF_M * scale;
+    Shape::segment(
+        hips.translation - across,
+        hips.translation + across,
+        PELVIS_M * scale,
+    )
+}
+
 // Garments enclose the limb. Tissue uses narrower, opposing contact patches.
 pub(super) fn envelope(a: &[Anchor]) -> Body {
     let mut body = Body::new(a);
     let scale = body.hips.scale.y;
-    let hips = body.hips.translation;
-    let across = body.hips.rotation * Vec3::X * 0.064 * scale;
     for side in 0..2 {
         let base = 9 + SIDE * side;
-        body.shapes[side * 4 + 2] = Shape::segment(
+        body.shapes[side * 4 + 2] = thigh(
             a[base + THIGH].pose.translation,
             a[base + SHIN].pose.translation,
-            0.094 * scale,
+            scale,
         );
     }
-    body.shapes[8] = Shape::segment(hips - across, hips + across, 0.126 * scale);
+    body.shapes[8] = pelvis(body.hips);
     let chest = a[0].pose;
     body.shapes[9] = Shape::segment(
         a[8].pose.translation,
@@ -159,6 +176,76 @@ pub(super) fn support(
     }
 }
 
+// Signed clearance of an outer garment face over an inner one, with the axis
+// that restores it. The inner winding faces away from the body, so it also
+// tells a face hanging outside from one that already slipped behind. Returns
+// None for pairs that are clear by `limit`, side by side, or more than
+// `reach` behind, which is the far side of the garment.
+pub(super) fn layer_gap(
+    inner: [Vec3; 3],
+    outer: [Vec3; 3],
+    limit: f32,
+    reach: f32,
+) -> Option<(f32, Vec3)> {
+    let edges = |t: [Vec3; 3]| [t[1] - t[0], t[2] - t[1], t[0] - t[2]];
+    let (inner_edges, outer_edges) = (edges(inner), edges(outer));
+    let out = inner_edges[0].cross(inner_edges[1]).try_normalize()?;
+    let span = |t: [Vec3; 3], axis: Vec3| {
+        let d = Vec3::from(t.map(|p| p.dot(axis)));
+        (d.min_element(), d.max_element())
+    };
+    let above = |axis: Vec3| span(outer, axis).0 - span(inner, axis).1;
+    let depth = -above(out);
+    if -depth >= limit || span(inner, out).0 - span(outer, out).1 > reach {
+        return None;
+    }
+    // The best separation of either sign, and the best one that leaves the
+    // outer face outside.
+    let mut near = (f32::NEG_INFINITY, out);
+    let mut lift = (-depth, out);
+    let mut test = |v: Vec3| {
+        let Some(axis) = v.try_normalize() else {
+            return;
+        };
+        for axis in [axis, -axis] {
+            let gap = above(axis);
+            if gap > near.0 {
+                near = (gap, axis);
+            }
+            if gap > lift.0 && axis.dot(out) > 0.1 {
+                lift = (gap, axis);
+            }
+        }
+    };
+    let outer_normal = outer_edges[0].cross(outer_edges[1]);
+    test(out);
+    test(outer_normal);
+    for a in inner_edges {
+        test(a.cross(out));
+        for b in outer_edges {
+            test(a.cross(b));
+        }
+    }
+    for b in outer_edges {
+        test(b.cross(outer_normal));
+    }
+    let beside = inner_edges
+        .into_iter()
+        .chain(outer_edges)
+        .filter_map(|e| e.cross(out).try_normalize())
+        .any(|axis| above(axis) >= 0. || above(-axis) >= 0.);
+    if near.0 >= 0. && (beside || near.1.dot(out) > 0.) {
+        // On the right side already. Only the clearance can be short.
+        let axis = if near.1.dot(out) > -0.1 {
+            near.1
+        } else {
+            lift.1
+        };
+        return (near.0 < limit).then_some((near.0, axis));
+    }
+    Some((if near.0 >= 0. { -depth } else { near.0 }, lift.1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +264,40 @@ mod tests {
         assert!((separation(above, leg, f32::INFINITY).0 - 0.005).abs() < 1e-6);
         let edge = Shape::segment(Vec3::new(-1., 0., -0.25), Vec3::new(1., 0., -0.25), 0.06);
         assert!((separation(tri, edge, f32::INFINITY).0 + 0.01).abs() < 1e-6);
+    }
+
+    #[test]
+    fn layer_order_tells_outside_from_behind_and_crossing() {
+        let inner = [Vec3::ZERO, Vec3::X, Vec3::Y].map(|p| p * 0.05);
+        let at = |z: f32| inner.map(|p| p + Vec3::Z * z);
+        let gap = |outer| layer_gap(inner, outer, 0.004, 0.06);
+        assert!(gap(at(0.005)).is_none());
+        let (thin, axis) = gap(at(0.001)).unwrap();
+        assert!((thin - 0.001).abs() < 1e-6 && axis.dot(Vec3::Z) > 0.999);
+        let (behind, axis) = gap(at(-0.02)).unwrap();
+        assert!((behind + 0.02).abs() < 1e-6 && axis.dot(Vec3::Z) > 0.999);
+        // The opposite panel of a closed skirt is not a crossing.
+        assert!(gap(at(-0.07)).is_none());
+        // Nor is a face beside the footprint, at any depth. A wide limit
+        // reports how far apart the two are.
+        let beside = at(-0.02).map(|p| p + Vec3::X * 0.08);
+        let (apart, _) = layer_gap(inner, beside, 0.06, 0.06).unwrap();
+        assert!(apart > 0.02, "{apart}");
+        assert!(gap(at(-0.02).map(|p| p + Vec3::X * 0.08)).is_none());
+        let through = [
+            Vec3::new(0.01, 0.01, -0.01),
+            Vec3::new(0.012, 0.01, 0.02),
+            Vec3::new(0.01, 0.014, 0.02),
+        ];
+        let (crossed, axis) = gap(through).unwrap();
+        assert!(crossed < 0. && axis.dot(Vec3::Z) > 0.1);
+        // One support-plane push along the axis restores the clearance.
+        let end = inner
+            .map(|p| p.dot(axis))
+            .into_iter()
+            .fold(f32::MIN, f32::max)
+            + 0.004;
+        let fixed = through.map(|p| p + axis * (end - p.dot(axis)).max(0.));
+        assert!(gap(fixed).is_none_or(|(g, _)| g > 0.0039));
     }
 }
