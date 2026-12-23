@@ -224,6 +224,99 @@ impl Skeleton {
         };
         Some([position(self.sides[0])?, position(self.sides[1])?])
     }
+
+    pub(crate) fn head(&self) -> Entity {
+        self.head.entity
+    }
+
+    // Every joint `pose` writes except the optional fingers.
+    fn joints_mut(&mut self) -> Vec<(&'static str, &mut Joint)> {
+        let mut out = vec![
+            ("hips", &mut self.hips),
+            ("spine", &mut self.spine),
+            ("head", &mut self.head),
+        ];
+        out.extend(self.chest.as_mut().map(|chest| ("chest", chest)));
+        let [left, right] = &mut self.sides;
+        out.extend([
+            ("left_thigh", &mut left.thigh),
+            ("left_shin", &mut left.shin),
+            ("left_foot", &mut left.foot),
+            ("left_arm", &mut left.arm),
+            ("left_elbow", &mut left.elbow),
+            ("right_thigh", &mut right.thigh),
+            ("right_shin", &mut right.shin),
+            ("right_foot", &mut right.foot),
+            ("right_arm", &mut right.arm),
+            ("right_elbow", &mut right.elbow),
+        ]);
+        out
+    }
+
+    /// Named entities in a stable order for the motion QA trace.
+    pub(crate) fn joints(&self) -> Vec<(&'static str, Entity)> {
+        let mut copy = self.without_hands();
+        copy.joints_mut()
+            .into_iter()
+            .map(|(name, joint)| (name, joint.entity))
+            .collect()
+    }
+
+    fn without_hands(&self) -> Self {
+        Self {
+            hips: self.hips,
+            spine: self.spine,
+            chest: self.chest,
+            head: self.head,
+            sides: self.sides.map(|side| Side {
+                shadow: None,
+                ..side
+            }),
+            hands: default(),
+        }
+    }
+
+    /// Run the player's pose system over one steady gait cycle on flat ground.
+    /// The scratch world leaves the live scene untouched. The hidden input
+    /// script never walks long enough to complete a cycle.
+    pub(crate) fn gait_cycle(&self, run: bool) -> (Vec<Vec<(&'static str, Quat)>>, f32) {
+        let mut world = World::new();
+        world.insert_resource(Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 3, 1.),
+            houses: vec![],
+        });
+        world.init_resource::<ClipPose>();
+        let mut rig = self.without_hands();
+        for (_, joint) in rig.joints_mut() {
+            joint.entity = world.spawn(joint.rest).id();
+        }
+        let joints = rig.joints();
+        let speed = if run { RUN_MPS } else { WALK_MPS };
+        let gait = Gait { speed, ..default() };
+        let period_s = gait.stride_m() / speed;
+        // Whole frames close the cycle exactly at just under or over 60 Hz.
+        let frames = (period_s / STEP_S).round();
+        let actor = world.spawn(Transform::from_xyz(1., 0., 1.)).id();
+        let mut response = Response::default();
+        response.gait = gait;
+        let root = world
+            .spawn((ChildOf(actor), Transform::default(), response, rig))
+            .id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((restore_clip, pose).chain());
+        let cycle = (0..frames as u32)
+            .map(|i| {
+                world.get_mut::<Response>(root).unwrap().gait.phase = TAU * i as f32 / frames;
+                schedule.run(&mut world);
+                joints
+                    .iter()
+                    .map(|&(name, e)| (name, world.get::<Transform>(e).unwrap().rotation))
+                    .collect()
+            })
+            .collect();
+        (cycle, period_s / frames)
+    }
 }
 
 type Unbound = (With<Response>, With<Initialized>, Without<Skeleton>);
