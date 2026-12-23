@@ -133,7 +133,7 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| lerp(a[i], b[i], t))
 }
 
-fn smooth(x: f32) -> f32 {
+pub(crate) fn smooth(x: f32) -> f32 {
     let t = x.clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
@@ -306,6 +306,7 @@ struct Side {
     shadow: Option<Entity>,
     arm: Joint,
     elbow: Joint,
+    wrist: Option<Joint>,
 }
 
 #[derive(Component)]
@@ -333,6 +334,28 @@ impl Skeleton {
 
     pub(crate) fn head(&self) -> Entity {
         self.head.entity
+    }
+
+    /// Elbow and wrist of the left arm, then the right.
+    pub(crate) fn forearms(&self) -> Option<[[Entity; 2]; 2]> {
+        let [left, right] = self
+            .sides
+            .map(|side| Some([side.elbow.entity, side.wrist?.entity]));
+        Some([left?, right?])
+    }
+
+    fn tea_arms(&self, lift: f32) -> Option<[[Quat; 3]; 2]> {
+        let arm = |i: usize| {
+            let side = self.sides[i];
+            crate::tea::Arm {
+                shoulder: side.arm.model.translation,
+                elbow: side.elbow.model.translation,
+                wrist: side.wrist?.model.translation,
+                head: self.head.model.translation,
+            }
+            .hold(i == 1, lift)
+        };
+        Some([arm(0)?, arm(1)?])
     }
 
     // Every joint `pose` writes except the optional fingers.
@@ -565,6 +588,7 @@ fn bind(
                         shadow: None,
                         arm: bone!(LeftUpperArmBoneEntity),
                         elbow: bone!(LeftLowerArmBoneEntity),
+                        wrist: root.get::<LeftHandBoneEntity>().and_then(|h| joint(h.0)),
                     },
                     Side {
                         thigh: bone!(RightUpperLegBoneEntity),
@@ -574,6 +598,7 @@ fn bind(
                         shadow: None,
                         arm: bone!(RightUpperArmBoneEntity),
                         elbow: bone!(RightLowerArmBoneEntity),
+                        wrist: root.get::<RightHandBoneEntity>().and_then(|h| joint(h.0)),
                     },
                 ],
             })
@@ -610,7 +635,8 @@ fn bind(
 struct ClipPose(Vec<(Entity, Quat, Vec3)>);
 
 fn restore_clip(mut saved: ResMut<ClipPose>, mut bones: Query<&mut Transform>) {
-    for (id, rotation, translation) in saved.0.drain(..) {
+    // Newest first, so a joint posed twice ends on its sampled value.
+    for (id, rotation, translation) in saved.0.drain(..).rev() {
         if let Ok(mut bone) = bones.get_mut(id) {
             bone.rotation = rotation;
             bone.translation = translation;
@@ -740,7 +766,10 @@ impl Leg {
 fn pose(
     valley: Option<Res<Valley>>,
     paving: Option<Res<crate::scenery::Paving>>,
-    qa: Option<Res<crate::secondary::render::Metrics>>,
+    (qa, tea): (
+        Option<Res<crate::secondary::render::Metrics>>,
+        Option<Res<crate::tea::TeaBreak>>,
+    ),
     journal: Option<Res<crate::RegionJournal>>,
     rigs: Query<(
         Entity,
@@ -905,6 +934,11 @@ fn pose(
             + 0.12 * gait.blow.weight;
         // A smooth union. Switching the largest weight kinks the arms.
         let moving = 1. - (1. - walking) * (1. - gait.air) * (1. - gait.crouch);
+        // Fades under a landing or a stride that is still coasting to rest.
+        let tea = tea.as_ref().filter(|_| player).and_then(|tea| {
+            let weight = tea.weight() * (1. - moving) * (1. - gait.blow.weight);
+            (weight > 0.).then_some((weight, rig.tea_arms(tea.lift())?))
+        });
         let mut apply = |joint: Joint, delta: Quat, weight: f32| {
             let Ok(mut bone) = bones.get_mut(joint.entity) else {
                 return;
@@ -996,8 +1030,13 @@ fn pose(
                 ),
                 arm_weight,
             );
+            if let Some((weight, arms)) = tea {
+                apply(side.arm, arms[i][0], weight);
+                apply(side.elbow, arms[i][1], weight);
+            }
         }
-        rig.hands.blend_hands(&gait.hands, |id, pose| {
+        let tea = tea.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
+        rig.hands.blend_hands(&gait.hands, tea, |id, pose| {
             if let Ok(mut bone) = bones.get_mut(id) {
                 saved.0.push((id, bone.rotation, bone.translation));
                 bone.rotation = pose(bone.rotation);
@@ -1032,6 +1071,7 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
             shadow: None,
             arm: joint(1.26),
             elbow: joint(1.26),
+            wrist: None,
         }),
     };
     let [head, arm, knee] = [

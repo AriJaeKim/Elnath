@@ -147,6 +147,8 @@ pub struct Performance {
     // Index into PREVIEWS. None is neutral.
     preview: Option<usize>,
     previews: [f32; PREVIEWS.len()],
+    /// Least weight of "relaxed", already eased. Leaves the F6 choice alone.
+    pub(crate) calm: f32,
 }
 
 impl Performance {
@@ -162,6 +164,7 @@ impl Performance {
             mouth: [0.; 5],
             preview: None,
             previews: default(),
+            calm: 0.,
         };
         face.schedule_blink();
         face
@@ -237,6 +240,7 @@ impl Performance {
         let mood = if self.happy { HAPPY } else { RELAXED };
         let mut emotions = self.previews;
         emotions[mood] = emotions[mood].max(self.mood);
+        emotions[RELAXED] = emotions[RELAXED].max(self.calm);
         let asked = Face {
             emotions,
             blink: self.blink(dt_s),
@@ -949,6 +953,29 @@ mod tests {
         for name in &PREVIEWS[2..] {
             assert!(!weights.0.contains_key(*name));
         }
+    }
+
+    #[test]
+    fn a_tea_break_shares_the_face_with_an_opposed_preview() {
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        face.calm = 0.6;
+        face.advance(0., None, &mut weights, None, false);
+        assert_eq!(weights.0["relaxed"], 0.6);
+        for _ in 0..=ANGRY {
+            face.cycle();
+        }
+        for _ in 0..240 {
+            face.advance(1. / 60., None, &mut weights, None, false);
+        }
+        let shared = feeling([(RELAXED, 0.6), (ANGRY, 1.)]).arbitrate(None);
+        for i in [RELAXED, ANGRY] {
+            assert!((weights.0[PREVIEWS[i]] - shared.emotions[i]).abs() < 0.001);
+        }
+        face.calm = 0.;
+        face.advance(0., None, &mut weights, None, false);
+        assert_eq!(weights.0["relaxed"], 0.);
+        assert!(weights.0["angry"] > 0.99);
     }
 
     #[test]
