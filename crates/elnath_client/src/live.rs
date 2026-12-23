@@ -34,6 +34,7 @@ impl Plugin for RegionPlugin {
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
         } else {
+            crate::practice::register(app);
             app.add_systems(
                 FixedUpdate,
                 crate::locomotion::react
@@ -436,7 +437,7 @@ fn interpolate(time: Res<Time<Fixed>>, mut actors: Query<(&Motion, &mut Transfor
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Player, REGION, avatar, setup};
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
@@ -458,17 +459,22 @@ mod tests {
         app
     }
 
-    fn client() -> App {
+    pub(crate) fn client() -> App {
+        client_in("en-US")
+    }
+
+    fn client_in(locale: &str) -> App {
         let mut app = scene();
         app.insert_resource(RegionJournal::new(
             Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
         ))
+        .insert_resource(Speech::new(locale))
         .add_plugins(RegionPlugin);
         frame(&mut app, 0);
         app
     }
 
-    fn frame(app: &mut App, ms: u64) {
+    pub(crate) fn frame(app: &mut App, ms: u64) {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             ms,
         )));
@@ -478,17 +484,17 @@ mod tests {
             .clear();
     }
 
-    fn sim(app: &App) -> &Simulation {
+    pub(crate) fn sim(app: &App) -> &Simulation {
         app.world().resource::<RegionJournal>().sim()
     }
 
-    fn press(app: &mut App, key: KeyCode) {
+    pub(crate) fn press(app: &mut App, key: KeyCode) {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(key);
     }
 
-    fn hold(app: &mut App, key: KeyCode, quarters: usize) {
+    pub(crate) fn hold(app: &mut App, key: KeyCode, quarters: usize) {
         press(app, key);
         for _ in 0..quarters {
             frame(app, 250);
@@ -499,7 +505,7 @@ mod tests {
         frame(app, 17);
     }
 
-    fn lines(app: &mut App) -> String {
+    pub(crate) fn lines(app: &mut App) -> String {
         let world = app.world_mut();
         world
             .query::<&Text>()
@@ -1468,6 +1474,58 @@ mod tests {
         assert_replay(&app);
     }
 
+    // The headless scene has no audio sink, so the game clock stands in for
+    // its position. The track, face and session are the ones players use.
+    #[test]
+    fn authored_mouth_cues_leave_replay_unchanged() {
+        use crate::viseme::{CueTrack, VoiceFrame};
+        let track = CueTrack::read(
+            r#"{"metadata":{"duration":1.7},"mouthCues":[
+                {"start":0,"end":0.4,"value":"D"},{"start":0.4,"end":0.8,"value":"F"},
+                {"start":0.8,"end":1.2,"value":"A"},{"start":1.2,"end":1.7,"value":"E"}]}"#
+                .as_bytes(),
+        )
+        .unwrap();
+        let mut app = client();
+        let mut plain = client();
+        let face = observe_face(&mut app, 0);
+        let mut heard = [0_f32; 5];
+        for session in [&mut app, &mut plain] {
+            press(session, KeyCode::KeyW);
+        }
+        for step in 0..100 {
+            if step == 50 {
+                for session in [&mut app, &mut plain] {
+                    session
+                        .world_mut()
+                        .resource_mut::<ButtonInput<KeyCode>>()
+                        .release(KeyCode::KeyW);
+                }
+            }
+            frame(&mut plain, 17);
+            frame(&mut app, 17);
+            let pose = VoiceFrame::Cued(track.at(f64::from(step) * 0.017));
+            let mut actor = app.world_mut().entity_mut(face);
+            let mut weights = actor
+                .take::<bevy_vrm1::prelude::ExpressionOverrides>()
+                .unwrap();
+            actor
+                .get_mut::<crate::expression::Performance>()
+                .unwrap()
+                .advance(0.017, Some(pose), &mut weights, None, false);
+            for (peak, name) in heard.iter_mut().zip(crate::viseme::NAMES) {
+                *peak = peak.max(weights.0[name]);
+            }
+            actor.insert(weights);
+        }
+        assert_eq!(heard, [1., 0., 0.95, 0., 0.9]);
+        let [a, b] = [&app, &plain].map(|app| app.world().resource::<RegionJournal>());
+        assert!(a.changes.len() > 1);
+        assert_eq!(a.changes, b.changes);
+        assert_eq!(sim(&app).digest().unwrap(), sim(&plain).digest().unwrap());
+        assert_replay(&app);
+    }
+
     #[test]
     fn wind_and_expression_previews_leave_replay_unchanged() {
         use crate::atmosphere::{EnvironmentWind, WindPreset};
@@ -1663,7 +1721,8 @@ mod tests {
     fn every_action_ends_the_tea_break_on_its_own_frame() {
         use KeyCode::*;
         for key in [
-            KeyW, KeyA, KeyS, KeyD, Space, KeyE, KeyF, KeyC, KeyG, KeyU, KeyK, KeyT,
+            KeyW, KeyA, KeyS, KeyD, Space, KeyE, KeyF, KeyC, KeyG, KeyU, KeyJ, KeyN, KeyH, KeyK,
+            KeyT,
         ] {
             let mut app = client();
             let (rig, arms) = tea_rig(&mut app);
@@ -1704,6 +1763,10 @@ mod tests {
             match key {
                 Space => assert!(after.0[1] > before.0[1]),
                 KeyW | KeyA | KeyS | KeyD => assert_ne!(after, before, "{key:?}"),
+                KeyJ | KeyN => {
+                    let bout = app.world().resource::<crate::practice::Bout>();
+                    assert!(bout.blow().weight > 0., "{key:?}");
+                }
                 _ => {}
             }
             // A held action blocks a new break. T works once it is released.
@@ -1795,6 +1858,15 @@ mod tests {
     }
 
     #[test]
+    fn the_tea_table_and_the_practice_dummy_stand_two_metres_apart() {
+        let mut app = client();
+        let table = tables(&mut app)[0].xz();
+        let bout = app.world().resource::<crate::practice::Bout>();
+        let gap = Vec3::from_array(bout.centre.metres()).xz().distance(table);
+        assert!((2.2..2.3).contains(&gap), "{gap}");
+    }
+
+    #[test]
     fn connected_and_scripted_sessions_have_no_tea() {
         let absent = |app: &mut App| {
             press(app, KeyCode::KeyT);
@@ -1826,6 +1898,86 @@ mod tests {
 
     fn absent_registration(app: &App) {
         assert!(!app.world().contains_resource::<crate::tea::TeaBreak>());
+    }
+
+    #[test]
+    fn foliage_and_lanterns_follow_f7_without_touching_replay() {
+        use crate::{
+            atmosphere::{Lantern, WindPreset},
+            sway::{Hold, Sway},
+        };
+        const HOLDS: [Hold; 4] = [Hold::Crown, Hold::Tuft, Hold::Lantern, Hold::Banner];
+        // Mean turn from rest in radians, by hold.
+        let turns = |app: &mut App| {
+            let world = app.world_mut();
+            let mut sums = [(0., 0); 4];
+            for (sway, pose) in world.query::<(&Sway, &Transform)>().iter(world) {
+                let turn = pose.rotation * sway.rest.rotation.inverse();
+                let turn = 2. * turn.xyz().length().atan2(turn.w.abs());
+                assert!(turn <= sway.hold.limit_rad() + 1e-4, "{:?}", sway.hold);
+                let sum = &mut sums[HOLDS.iter().position(|&hold| hold == sway.hold).unwrap()];
+                *sum = (sum.0 + turn, sum.1 + 1);
+            }
+            sums.map(|(sum, count)| {
+                assert!(count > 0);
+                (sum / count as f32, count)
+            })
+        };
+        let mut app = client();
+        let mut plain = client();
+        for session in [&mut app, &mut plain] {
+            press(session, KeyCode::KeyW);
+        }
+        let mut levels = vec![];
+        for preset in [
+            WindPreset::Calm,
+            WindPreset::Breeze,
+            WindPreset::Gale,
+            WindPreset::Weather,
+            WindPreset::Calm,
+        ] {
+            press(&mut app, KeyCode::F7);
+            let mut mean = [0.; 4];
+            // Ease in, then measure for one second. Air takes longer to go
+            // fully still than to change strength.
+            let ease = if preset == WindPreset::Calm { 600 } else { 120 };
+            for i in 0..ease + 60 {
+                frame(&mut app, 17);
+                frame(&mut plain, 17);
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .release(KeyCode::F7);
+                if i >= ease {
+                    let now = turns(&mut app).map(|(turn, _)| turn / 60.);
+                    mean = std::array::from_fn(|k| mean[k] + now[k]);
+                }
+            }
+            assert_eq!(*app.world().resource::<WindPreset>(), preset);
+            levels.push(mean);
+        }
+        println!(
+            "swaying: {:?}",
+            std::array::from_fn::<_, 4, _>(|k| (HOLDS[k], turns(&mut app)[k].1))
+        );
+        for (k, hold) in HOLDS.into_iter().enumerate() {
+            let [calm, breeze, gale, _, settled] = [0, 1, 2, 3, 4].map(|i| levels[i][k]);
+            println!("{hold:?}: breeze {breeze:.4}, gale {gale:.4} rad");
+            assert_eq!([calm, settled], [0.; 2], "{hold:?}");
+            assert!(breeze > 0.002 && gale > breeze * 1.4, "{hold:?}");
+        }
+        // Calm puts every piece back on its exact rest pose.
+        let world = app.world_mut();
+        for (sway, pose) in world.query::<(&Sway, &Transform)>().iter(world) {
+            assert_eq!(*pose, sway.rest);
+        }
+        // Each light hangs with its lantern.
+        let mut lights = world.query_filtered::<Option<&Sway>, With<Lantern>>();
+        let hung = lights.iter(world).flatten().count();
+        let lanterns = turns(&mut app)[2].1;
+        assert!(hung > 0);
+        assert_eq!(lanterns, hung * 5);
+        assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
+        assert_replay(&app);
     }
 
     #[test]
@@ -1870,6 +2022,66 @@ mod tests {
             assert!(cues.drain().all(|cue| cue != Cue::Dodge));
         }
         assert!(sim(&resumed).dodge(0).is_some());
+    }
+
+    #[test]
+    fn arbitrated_faces_and_bounded_gaze_leave_replay_unchanged() {
+        use bevy_vrm1::prelude::{LookAtProperties, RangeMap};
+        let mut app = client();
+        let mut plain = client();
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let rig = world
+            .spawn((ChildOf(player), crate::avatar::PlayerRig))
+            .id();
+        let wide = RangeMap {
+            input_max_value: 0.,
+            output_scale: 80.,
+        };
+        world.entity_mut(rig).insert((
+            crate::expression::Performance::new(rig),
+            bevy_vrm1::prelude::ExpressionOverrides::default(),
+            LookAtProperties {
+                range_map_vertical_up: wide,
+                ..default()
+            },
+        ));
+        for session in [&mut app, &mut plain] {
+            press(session, KeyCode::KeyW);
+        }
+        let mut contested = [false; 3];
+        for _ in 0..5 {
+            press(&mut app, KeyCode::F6);
+            // A smiling line runs into every preview.
+            app.world_mut()
+                .get_mut::<crate::expression::Performance>(rig)
+                .unwrap()
+                .say("Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
+            for _ in 0..240 {
+                frame(&mut app, 17);
+                frame(&mut plain, 17);
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.release(KeyCode::F6);
+                keys.clear_just_pressed(KeyCode::F6);
+                let face = &weights(&app, rig).0;
+                assert!(face.values().all(|w| (0. ..=1.).contains(w)), "{face:?}");
+                let of = |name: &str| face.get(name).copied().unwrap_or_default();
+                let moods = ["happy", "relaxed", "surprised", "angry", "sad"].map(of);
+                assert!(moods.iter().sum::<f32>() <= 1.00001, "{face:?}");
+                assert!(of("blink") + of("surprised") <= 1.00001, "{face:?}");
+                contested[0] |= of("blink") > 0.5 && face.contains_key("surprised");
+                contested[1] |= of("happy") > 0.01 && of("angry") > 0.5;
+                contested[2] |= of("happy") > 0.9 && of("aa") > 0.3;
+            }
+        }
+        assert_eq!(contested, [true; 3]);
+        let gaze = app.world().get::<LookAtProperties>(rig).unwrap();
+        assert_eq!(gaze.range_map_vertical_up, RangeMap::default());
+        assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
+        assert_replay(&app);
     }
 
     #[test]
@@ -2070,6 +2282,39 @@ mod tests {
     }
 
     #[test]
+    fn customizer_speaks_the_chosen_locale() {
+        let play = |locale| {
+            let mut app = client_in(locale);
+            press(&mut app, KeyCode::KeyK);
+            frame(&mut app, 50);
+            let world = app.world_mut();
+            let panel = world
+                .query_filtered::<&Children, With<crate::customizer::Panel>>()
+                .single(world)
+                .unwrap()
+                .to_vec();
+            let text = panel
+                .into_iter()
+                .filter_map(|id| Some(world.get::<Text>(id)?.0.clone()))
+                .collect::<Vec<_>>();
+            assert_replay(&app);
+            (text, sim(&app).digest().unwrap())
+        };
+        let (en, before) = play("en-US");
+        let (ja, after) = play("ja-JP");
+        assert_eq!(en[0], "CHARACTER  //  CUSTOMIZER");
+        assert_eq!(en[1], "K CLOSE    U/I SELECT    J/L EDIT");
+        assert_eq!(en[2], ">   Preset        /   START");
+        assert_eq!(ja[2], ">   Kata          /    MOTO");
+        assert_eq!(en.len(), 16);
+        assert_eq!(en.len(), ja.len());
+        for (en, ja) in en.iter().zip(&ja) {
+            assert_ne!(en, ja);
+        }
+        assert_eq!(before, after);
+    }
+
+    #[test]
     fn silk_style_cycling_does_not_change_journal_or_replay() {
         use crate::silk::RenderStyleMode;
         let mut styled = client();
@@ -2105,7 +2350,7 @@ mod tests {
         assert_replay(&styled);
     }
 
-    fn assert_replay(app: &App) {
+    pub(crate) fn assert_replay(app: &App) {
         let journal = app.world().resource::<RegionJournal>();
         let mut replay = Atlas::new(journal.atlas.seed(), 1, elnath_worldgen::generate).unwrap();
         for tick in 0..journal.sim().tick() {
@@ -2521,7 +2766,7 @@ mod tests {
             &Mesh3d,
             &Transform,
             Has<NotShadowCaster>,
-            Option<&street::Banner>,
+            Option<&crate::sway::Sway>,
         )>();
         for kind in PropKind::ALL {
             let placed: Vec<_> = props.iter().filter(|prop| prop.kind == kind).collect();
@@ -2534,10 +2779,10 @@ mod tests {
                 spawned.iter().map(|(_, mesh, ..)| mesh.id()).collect();
             assert_eq!(meshes.len(), kind.model().len(), "{kind:?}");
             assert_eq!(spawned.len(), placed.len() * meshes.len(), "{kind:?}");
-            for (_, _, transform, unshadowed, banner) in &spawned {
+            for (_, _, transform, unshadowed, sway) in &spawned {
                 // A banner swings about its placed pose. Nothing else moves.
-                assert_eq!(banner.is_some(), kind == PropKind::Banner);
-                let rest = banner.map_or(**transform, |banner| banner.0);
+                assert_eq!(sway.is_some(), kind == PropKind::Banner);
+                let rest = sway.map_or(**transform, |sway| sway.rest);
                 assert!(placed.iter().any(|prop| prop.pose() == rest));
                 // Lamps are all iron and glass.
                 assert_eq!(*unshadowed, kind == PropKind::Lamp);
@@ -2611,13 +2856,7 @@ mod tests {
     #[test]
     fn localized_speech_changes_hud_and_visemes_but_not_replay() {
         let play = |locale| {
-            let mut app = scene();
-            app.insert_resource(RegionJournal::new(
-                Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
-            ))
-            .insert_resource(Speech::new(locale))
-            .add_plugins(RegionPlugin);
-            frame(&mut app, 0);
+            let mut app = client_in(locale);
             let text = lines(&mut app);
             if locale == "ja-JP" {
                 for word in [
