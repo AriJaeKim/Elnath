@@ -182,7 +182,8 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
         let shoulder = 1.0 - smoothstep(0.0, 0.1, abs(rest.y - 1.26));
         rest.x *= 1.0 + dot(silk.torso.xyz, vec3<f32>(shoulder, hip, waist)) * 0.09;
         rest.z *= 1.0 + chest * silk.torso.w * 0.13 + silk.limbs.y * (waist + hip) * 0.08;
-    } else if (joint >= 6u && joint <= 8u) || (joint >= 13u && joint <= 15u) {
+    } else if (joint >= 6u && joint <= 8u) || (joint >= 13u && joint <= 15u)
+            || (joint >= 23u && joint <= 52u) {
         rest.y += (rest.y - 1.26) * silk.limbs.x * 0.12;
         rest.z *= 1.0 + silk.limbs.x * 0.12;
     } else if (joint >= 9u && joint <= 10u) || (joint >= 16u && joint <= 17u) {

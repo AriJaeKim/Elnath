@@ -15,6 +15,10 @@ use bevy_vrm1::prelude::*;
 use elnath_sim::Task;
 use std::f32::consts::{PI, TAU};
 
+#[path = "hand_pose.rs"]
+mod hand_pose;
+
+const SOCIAL_S: f32 = 0.65;
 const RUN_MPS: f32 = elnath_sim::MM_PER_TICK as f32 * 0.001 / STEP_S;
 const WALK_MPS: f32 = 1.55;
 
@@ -34,16 +38,28 @@ pub fn register(app: &mut App) {
 
 pub(crate) fn react(
     mut cues: MessageReader<Reply>,
+    mut products: MessageReader<crate::sound::Cue>,
     actors: Query<(Has<Player>, Option<&Resident>)>,
     mut rigs: Query<(&ChildOf, &mut Response)>,
 ) {
+    // A second reader of confirmed results, independent of audio playback.
+    use crate::sound::Cue;
+    for product in products.read() {
+        if matches!(product, Cue::Gather | Cue::Forge) {
+            for (parent, mut response) in &mut rigs {
+                if matches!(actors.get(parent.parent()), Ok((true, _))) {
+                    response.gait.hands.carry();
+                }
+            }
+        }
+    }
     for cue in cues.read() {
         for (parent, mut response) in &mut rigs {
             let Ok((player, resident)) = actors.get(parent.parent()) else {
                 continue;
             };
             if player || resident.is_some_and(|r| r.slot == cue.slot) {
-                response.gait.social_s = 0.65;
+                response.gait.social_s = SOCIAL_S;
                 response.gait.offer = player && cue.happy;
             }
         }
@@ -65,6 +81,7 @@ pub(crate) struct Gait {
     craft: f32,
     social_s: f32,
     offer: bool,
+    hands: hand_pose::Layer,
 }
 
 fn smooth(x: f32) -> f32 {
@@ -106,6 +123,8 @@ impl Gait {
         } else {
             0.
         };
+        self.hands
+            .advance_grip(work, self.work_s, self.social_s, self.offer);
         let pulse = 0.78 - 0.22 * (TAU * self.work_s * 2.).cos();
         self.gather += (pulse * f32::from(work == Some(Task::Gather)) - self.gather) * 0.18;
         self.craft += (pulse * f32::from(matches!(work, Some(Task::Craft(_)))) - self.craft) * 0.18;
@@ -190,6 +209,7 @@ pub(crate) struct Skeleton {
     chest: Option<Joint>,
     head: Joint,
     sides: [Side; 2],
+    hands: hand_pose::Hands,
 }
 
 impl Skeleton {
@@ -330,6 +350,7 @@ fn bind(
                 spine: bone!(SpineBoneEntity),
                 chest: root.get::<ChestBoneEntity>().and_then(|c| joint(c.0)),
                 head: bone!(HeadBoneEntity),
+                hands: hand_pose::Hands::bind(&root, joint),
                 sides: [
                     Side {
                         thigh: bone!(LeftUpperLegBoneEntity),
@@ -531,7 +552,7 @@ fn pose(
         let bob = stride * sin * sin * (0.025 + run * 0.027);
         let pelvis =
             -0.56 * squat + (support - 0.003 - bob - 0.135 * gait.crouch) * (1. - gait.air);
-        let social = (PI * gait.social_s / 0.65).sin().powi(2);
+        let social = (PI * gait.social_s / SOCIAL_S).sin().powi(2);
         let reach = if gait.offer { social } else { 0. };
         let nod = 0.21 * social + 0.14 * gait.gather + 0.09 * gait.craft;
         let lean =
@@ -577,6 +598,7 @@ fn pose(
             pitch(nod - lean * 0.48) * turn(Vec3::Y, twist),
             torso,
         );
+        rig.hands.blend_hands(&gait.hands, &mut apply);
         for (i, step) in steps.into_iter().enumerate() {
             let side = rig.sides[i];
             let sign = if i == 0 { 1. } else { -1. };
@@ -653,6 +675,7 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
         spine: joint(1.),
         chest: None,
         head: joint(1.4),
+        hands: default(),
         sides: [0, 1].map(|_| Side {
             thigh: joint(0.83),
             shin: joint(0.47),

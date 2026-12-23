@@ -111,7 +111,7 @@ def sculpt(point, normal, forward):
     return (x, y, z), (nx/length, ny/length, nz/length)
 
 
-def shape(joint, paint, rings, arm=0, n=16, layer=""):
+def shape(joint, paint, rings, arm=0, n=16, layer="", ring_joints=None):
     """Sweep ellipse sections from bottom to top, or shoulder to cuff."""
     # Two rounds of corner cutting round the profile without overshooting
     # tapered tips. Retain the exact ends to keep seams and hems registered.
@@ -137,6 +137,7 @@ def shape(joint, paint, rings, arm=0, n=16, layer=""):
     points, normals, joints, indices, uvs = parts[layer if layered else "", paint]
     start = len(points)
     for i, (y, x, z, w, d) in enumerate(rings):
+        skin = ids[ring_joints[i] if ring_joints else joint]
         lo, hi = rings[max(i-1, 0)], rings[min(i+1, len(rings)-1)]
         # Duplicate the hidden seam so the final triangle never interpolates
         # across the entire painted sheet.
@@ -164,7 +165,7 @@ def shape(joint, paint, rings, arm=0, n=16, layer=""):
             else:
                 points.append(p)
             normals.append(normal)
-            joints.append((ids[joint], 0, 0, 0))
+            joints.append((skin, 0, 0, 0))
             height = (y-rings[0][0])/(rings[-1][0]-rings[0][0])
             if paint == "iris":
                 uvs.append((.5 + (p[0]-x)/.054, 1-height))
@@ -321,10 +322,27 @@ def limbs(side, s):
     sleeve("LowerArm","ink",(.589,.048,0),(.645,.046,0))
     sleeve("LowerArm","jade",(.604,.049,0),(.615,.049,0))
     sleeve("Hand","ink",(.637,.03,0),(.686,.036,0),(.722,.031,0),(.733,.014,0))
-    for k in range(4):
+    # Keep the old glove outline. Subdivide one straight section per digit
+    # so every phalanx has its own weighted ring and a tip beyond the pivot.
+    def finger(name, base, knuckle, tip):
+        thumb = name == "Thumb"
+        links = ("Metacarpal", "Proximal", "Distal") if thumb else ("Proximal", "Intermediate", "Distal")
+        chain = [side+name+link for link in links]
+        a, b = (knuckle, tip) if thumb else (base, knuckle)
+        mid = tuple(x*.45+y*.55 for x, y in zip(a, b))
+        profile = [base, knuckle, mid, tip] if thumb else [base, mid, knuckle, tip]
+        parent = side+"Hand"
+        for joint, (x, _, z) in zip(chain, profile):
+            bone(joint, parent, s*x, 1.26, z)
+            parent = joint
+        shape(side+"Hand", "ink", [(x,0,z,w,w*.97) for x,w,z in profile],
+              arm=s, ring_joints=[*chain, chain[-1]])
+
+    for k, name in enumerate(("Little", "Ring", "Middle", "Index")):
         z = (k-1.5)*.015
-        sleeve("Hand","ink",(.712,.009,z),(.751-.006*abs(k-1),.008,z+.003),(.764-.008*abs(k-1),.001,z))
-    sleeve("Hand","ink",(.67,.011,.023),(.696,.012,.041),(.726,.003,.044))
+        finger(name, (.712,.009,z), (.751-.006*abs(k-1),.008,z+.003),
+               (.764-.008*abs(k-1),.001,z))
+    finger("Thumb", (.67,.011,.023), (.696,.012,.041), (.726,.003,.044))
 
 
 def eyes(side, sign):
@@ -500,7 +518,12 @@ def export(clip):
         doc["animations"] = [dict(name="Breeze", channels=channels, samplers=samplers)]
     else:
         build_model()
-        meta = dict(name="Aster", authors=["Elnath contributors"], version="1.3" if layered else "1.2",
+        # Append optional finger roles only to the model. The idle VRMA
+        # retains its original skeleton and all original channel indices.
+        model_bones = dict(humanoid["humanBones"])
+        model_bones.update({key: dict(node=index) for key, index in ids.items()
+                            if key.startswith(("left", "right"))})
+        meta = dict(name="Aster", authors=["Elnath contributors"], version="1.5" if layered else "1.4",
                     licenseUrl="https://vrm.dev/licenses/1.0/", otherLicenseUrl="https://spdx.org/licenses/MIT.html",
                     avatarPermission="everyone", commercialUsage="corporation", allowRedistribution=True,
                     modification="allowModificationRedistribution", creditNotation="required")
@@ -509,7 +532,7 @@ def export(clip):
                    for root, stiffness in [("ribbon", 1.8), ("ponytail", 3.1)]]
         toon = "VRMC_materials_mtoon"
         doc.update(extensionsUsed=["VRMC_vrm", "VRMC_springBone", toon],
-                   extensions=dict(VRMC_vrm=dict(specVersion="1.0", humanoid=humanoid, meta=meta,
+                   extensions=dict(VRMC_vrm=dict(specVersion="1.0", humanoid=dict(humanBones=model_bones), meta=meta,
                                                  lookAt=dict(type="bone", offsetFromHeadBone=[0, .11, .11])),
                                    VRMC_springBone=dict(specVersion="1.0", springs=springs)))
         inverse = [(1,0,0,0, 0,1,0,0, 0,0,1,0, -x,-y,-z,1) for x,y,z in origins]
