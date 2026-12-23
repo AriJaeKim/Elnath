@@ -4,6 +4,7 @@ mod avatar;
 mod customizer;
 mod dialogue;
 mod expression;
+mod facade;
 mod fallback;
 mod fitting;
 mod garden;

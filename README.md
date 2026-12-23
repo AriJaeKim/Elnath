@@ -137,7 +137,7 @@ Load a local file with `cargo run --locked -p elnath_client -- --profile look.js
 
 Omitted fields use the original traveler defaults. Height clamps to 0.85-1.15, body weights to 0-1 and spring multipliers to 0.25-2. Palette values are three sRGB bytes. Unknown fields and versions fail to load. Use `--overlay` only for a trusted local garment outside Git. See [layer and morph conventions](assets/avatars/README.md#local-vrm-conventions). Profiles never carry file paths or change movement, body collisions or replay.
 
-Use `--qa-suite DIR` from the workspace root with a fresh output directory and a Vulkan desktop session. It hides the window and HUD, runs the two gathers on seed 42 and holds tick 180 for 12 PNGs. It pairs front, three-quarter, back-side and plaza views with Dawn/Breeze, Midday/Clear and Dusk/Rain lighting. The presets show drifting motes, rain streaks and dusk lanterns. They leave the world clock unchanged. The camera heights fit the bundled traveler. The suite keeps eyes open on the bundled rigs so a blink cannot hide the irises in every shot.
+Use `--qa-suite DIR` from the workspace root with a fresh output directory and a Vulkan desktop session. It hides the window and HUD, runs the two gathers on seed 42 and holds tick 180 for 15 PNGs. It pairs front, three-quarter, back-side, plaza and house facade views with Dawn/Breeze, Midday/Clear and Dusk/Rain lighting. The presets show drifting motes, rain streaks and dusk lanterns. They leave the world clock unchanged. The camera heights fit the bundled traveler. The suite keeps eyes open on the bundled rigs so a blink cannot hide the irises in every shot.
 
 A successful run writes `qa_report.json` last. It includes the canonical simulation digest, clock and weather, avatar path, scene counts and relative PNG paths with sampled luminance mean and variance. The lighting presets affect rendering only. Use the digest for replay comparisons. GPU pixels can vary. A previous report, missing requested avatar, blank image or failed readback fails the run. Use `--avatar` only with trusted local files and keep the directory private because it includes the path and pictures. The suite excludes `--smoke`, `--save` and `--connect`.
 
@@ -149,7 +149,7 @@ Use only tune views for adjustments. Both results are visible together, so repea
 
 With a local audio device, run `cargo test --locked -p elnath_client --bin elnath_client mixer_routes_and_mutes_live_sinks -- --ignored` to check the two looping sinks, commission chord and mute at zero volume.
 
-On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture --test-threads=1` to check the 12 scene images and six isolated views against independent CPU replays. Each test prints its temporary output path.
+On a Vulkan runner, use `cargo test --locked -p elnath_client --test qa_suite -- --ignored --nocapture --test-threads=1` to check the 15 scene images and six isolated views against independent CPU replays. Each test prints its temporary output path.
 
 ### Join a local multiplayer village
 

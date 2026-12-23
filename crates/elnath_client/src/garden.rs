@@ -5,14 +5,14 @@ use elnath_core::{Biome, Region};
 use std::f32::consts::TAU;
 
 #[derive(Default)]
-struct Brush {
+pub(crate) struct Brush {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
 }
 
 impl Brush {
-    fn triangle(&mut self, points: [Vec3; 3], rgb: u32) {
+    pub(crate) fn triangle(&mut self, points: [Vec3; 3], rgb: u32) {
         let [_, r, g, b] = rgb.to_be_bytes();
         self.face(points);
 
@@ -31,7 +31,7 @@ impl Brush {
         self.colors.extend(depths.map(|depth| [depth, 0., 0., 1.]));
     }
 
-    fn finish(self) -> Mesh {
+    pub(crate) fn finish(self) -> Mesh {
         Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -44,11 +44,7 @@ impl Brush {
     // Tapered branch or petal. The end rings are perpendicular to the stem.
     fn tier(&mut self, a: Vec3, b: Vec3, lo: f32, hi: f32, rgb: u32) {
         let axis = Quat::from_rotation_arc(Vec3::Y, (b - a).normalize());
-        let rim = |i: usize| {
-            let theta = TAU * (i % 14) as f32 / 14.;
-            axis * Vec3::new(theta.sin(), 0., theta.cos())
-                * if i.is_multiple_of(2) { 1. } else { 0.81 }
-        };
+        let rim = |i: usize| axis * fluted(i);
         for i in 0..14 {
             let (u, v) = (rim(i), rim(i + 1));
             self.triangle([a + u * lo, a + v * lo, b + u * hi], rgb);
@@ -57,27 +53,20 @@ impl Brush {
             }
         }
     }
-}
 
-// A low, swept eave and a folded ridge. The same profile scales to each lot.
-pub fn gable() -> Mesh {
-    let mut roof = Brush::default();
-    for sign in [-1., 1.] {
-        let profile = [(0., 1.), (0.31, 0.24), (0.5, 0.), (0.5, -0.11)];
-        for pair in profile.windows(2) {
-            let edge = |(x, y)| Vec3::new(sign * x, y, 0.);
-            let a = edge(pair[0]);
-            let b = edge(pair[1]);
-            let z = Vec3::Z * 0.5 * sign;
-            let color = if b.y < 0. { 0x784d69 } else { 0xffffff };
-            roof.triangle([a - z, a + z, b - z], color);
-            roof.triangle([b - z, a + z, b + z], color);
-            for end in [-z, z] {
-                roof.triangle([end - Vec3::Y * 0.11, a + end, b + end], 0xffdfba);
-            }
+    // Closes the lower ring of an upright tier.
+    fn base(&mut self, centre: Vec3, radius: f32, rgb: u32) {
+        for i in 0..14 {
+            let [u, v] = [i, i + 1].map(|k| centre + fluted(k) * radius);
+            self.triangle([centre, v, u], rgb);
         }
     }
-    roof.finish()
+}
+
+// Unit ring of 14 points around +Y with alternate points drawn in.
+fn fluted(i: usize) -> Vec3 {
+    let theta = TAU * (i % 14) as f32 / 14.;
+    Vec3::new(theta.sin(), 0., theta.cos()) * if i.is_multiple_of(2) { 1. } else { 0.81 }
 }
 
 fn tree(evergreen: bool) -> (Mesh, Mesh) {
@@ -187,18 +176,28 @@ fn tuft(palette: [u32; 3]) -> Mesh {
     brush.finish()
 }
 
-pub fn flower_box() -> Mesh {
+// Every leaf and bloom is a closed solid so the box can join a facade batch.
+pub(crate) fn flower_box() -> Mesh {
+    const LEAF: u32 = 0x398058;
     let mut box_mesh = Brush::default();
     for i in 0..15 {
         let x = i as f32 * 0.075 - 0.53;
         let foot = Vec3::X * x;
         let tip = foot + Vec3::new(0.02, 0.21 + 0.07 * (14. * x).cos(), 0.08);
-        box_mesh.triangle(
-            [foot - Vec3::X * 0.09, foot + Vec3::X * 0.09, tip],
-            0x398058,
-        );
+        let (left, right) = (foot - Vec3::X * 0.09, foot + Vec3::X * 0.09);
+        let back = foot - Vec3::Z * 0.02;
+        for face in [
+            [left, right, tip],
+            [right, back, tip],
+            [back, left, tip],
+            [left, back, right],
+        ] {
+            box_mesh.triangle(face, LEAF);
+        }
         let color = [0xff4571, 0xffedbb, 0xff82ac][i % 3];
-        box_mesh.tier(tip - Vec3::Y * 0.065, tip, 0.03, 0.084, color);
+        let cup = tip - Vec3::Y * 0.065;
+        box_mesh.base(cup, 0.03, color);
+        box_mesh.tier(cup, tip, 0.03, 0.084, color);
         box_mesh.tier(tip, tip + Vec3::Y * 0.076, 0.084, 0., color);
     }
     box_mesh.finish()
@@ -454,7 +453,6 @@ mod tests {
             blossom,
             stem,
             fir,
-            gable(),
             flower_box(),
             tuft([0x629650; 3]),
             pool(1.76),

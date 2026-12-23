@@ -73,10 +73,10 @@ fn hidden_suite_matches_solo_replay() {
         assert!(value.as_u64().unwrap() > 0);
     }
     let shots = report["shots"].as_array().unwrap();
-    assert_eq!(shots.len(), 12);
+    assert_eq!(shots.len(), 15);
     let mut images = HashSet::new();
     for light in ["Dawn-Breeze", "Midday-Clear", "Dusk-Rain"] {
-        for view in ["front", "three-quarter", "back-side", "plaza"] {
+        for view in ["front", "three-quarter", "back-side", "plaza", "facade"] {
             let file = format!("elnath-qa-{light}-{view}.png");
             let shot = shots.iter().find(|shot| shot["path"] == file).unwrap();
             assert!(shot["mean_luminance"].as_f64().unwrap() > 1.);
