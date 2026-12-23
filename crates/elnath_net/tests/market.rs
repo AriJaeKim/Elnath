@@ -5,7 +5,7 @@ use bevy_replicon::postcard;
 use common::{HOME, KEY, SEATS, hamlet, manual, token};
 use elnath_net::*;
 use elnath_sim::{
-    DAY_SECONDS, ItemKind, ListingId, LotId, Maker, RegionIntent::*, TICKS_PER_SECOND,
+    BUY_COST, DAY_SECONDS, ItemKind, ListingId, LotId, Maker, RegionIntent::*, TICKS_PER_SECOND,
 };
 
 #[test]
@@ -33,7 +33,7 @@ fn seated_purchase_converges_with_both_maker_types_in_owner_state() {
     for (intent, seconds) in [
         (Gather, 2),
         (Craft(ItemKind::WayfarerRation), 2),
-        (Gather, 1),
+        (Gather, BUY_COST as u64),
     ] {
         for _ in 0..seconds * second {
             atlas.step(&[intent]).unwrap();
@@ -59,7 +59,7 @@ fn seated_purchase_converges_with_both_maker_types_in_owner_state() {
     let seq = submit(
         &mut client,
         Buy {
-            payment: 1,
+            payment: [1, 2, 3],
             listing,
         },
         1,

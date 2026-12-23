@@ -248,7 +248,7 @@ impl<W: World> Run<'_, W> {
             options.extend(residents.iter().map(|&id| Gift(id, at)));
         }
         options.extend(listing.map(|listing| Buy {
-            payment: 0,
+            payment: [0, 1, 2],
             listing,
         }));
         options.extend(RECIPES.map(Craft));

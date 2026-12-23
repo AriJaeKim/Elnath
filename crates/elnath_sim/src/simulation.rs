@@ -3,7 +3,7 @@ use crate::{
     Biome, BuildingKind, Event, Goal, Intent, Inventory, Item, ItemKind, ListingId, LocalEvent,
     LotId, MM_PER_TICK, NpcId, PositionMm, Region, Routine, Skill, Skills, TICKS_PER_SECOND,
     VerifiedBundle, WorldBundle, WorldClock,
-    craft::{BARTER_COST, Crafter, Task, ground_covered},
+    craft::{BARTER_COST, BUY_COST, Crafter, Task, ground_covered},
     digest,
     events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
     hitbox::{self, Hit, Swing, Target},
@@ -80,9 +80,10 @@ pub enum RegionIntent {
         payment: [usize; BARTER_COST],
         wanted: ItemKind,
     },
-    /// Trade a specific raw slot for the exact piece displayed at the stall.
+    /// Trade three specific raw slots for the exact piece displayed at the
+    /// stall. The seller remembers the material in the first one.
     Buy {
-        payment: usize,
+        payment: [usize; BUY_COST],
         listing: ListingId,
     },
     /// Spend stamina on a short invulnerable burst toward this X/Z direction
@@ -366,18 +367,24 @@ fn decide(
     let routine = &mut resident.routine;
     let gathered = arrived && routine.goal == Goal::Socialize && routine.responding_to.is_none();
     let profile = &resident.profile;
-    let done = (routine.completed[Goal::Gather as usize], routine.goods_made);
+    let done = (routine.completed, routine.supplies, routine.goods_made);
+    let room = market.has_room(trade, next);
     let secondary = Some(profile.secondary_trait);
-    routine.decide_amid(time, profile, secondary, arrived, source);
-    if routine.completed[Goal::Gather as usize] != done.0 {
+    routine.decide_amid(time, profile, secondary, arrived, room, source);
+    if routine.completed[Goal::Gather as usize] != done.0[Goal::Gather as usize] {
         resident.skills.practise(Skill::Foraging);
         if local == Some(LocalEvent::SupplyShortage) {
             events.relieve(1);
             routine.remember(clock, Event::RelievedShortage);
         }
     }
-    if routine.goods_made != done.1 {
+    // With no room at the stall the session is practice. Skills, supplies and
+    // the daily round keep their pace, and no finished piece is thrown away.
+    let practised = routine.completed[Goal::Work as usize] != done.0[Goal::Work as usize];
+    if routine.goods_made != done.2 {
         market.stock(resident, trade, next);
+    }
+    if practised && done.1 > 0 {
         resident.skills.practise(trade);
     }
     gathered
@@ -1072,14 +1079,7 @@ impl Simulation {
             }
             Buy { payment, listing } => {
                 Self::check_distance(actor, self.stall())?;
-                let paid = crafter
-                    .inventory()
-                    .items()
-                    .get(payment)
-                    .ok_or("No item in that slot")?;
-                if paid.provenance.is_some() {
-                    return Err("Market requires a raw material");
-                }
+                crafter.check_payment(&payment)?;
                 if self.state.market.position(listing).is_none() {
                     return Err("Unknown market listing");
                 }
@@ -1175,7 +1175,7 @@ impl Simulation {
                     if let Some(item) = market.take(listing) {
                         let paid = crafter.pay(payment, item);
                         let seller = self.slots[&NpcId::Resident(listing.maker)];
-                        residents[seller].routine.sell(i, item, paid.kind, clock);
+                        residents[seller].routine.sell(i, item, paid, clock);
                     }
                     [0; 3]
                 }
@@ -1624,15 +1624,19 @@ mod tests {
         lot.slot = 255;
         wrong.provenance.as_mut().unwrap().maker_id = crate::Maker::Resident(lot);
         assert_eq!(check(vec![wrong]), invalid);
-        let stock = (1..=crate::MARKET_CAPACITY + 1)
-            .map(|i| {
+        let mut pots = |count: usize| {
+            let stock = (1..=count).map(|i| {
                 let mut item = piece;
                 item.provenance.as_mut().unwrap().tick_crafted =
                     i as u64 * u64::from(TICKS_PER_SECOND);
                 item
-            })
-            .collect();
-        assert_eq!(check(stock), invalid);
+            });
+            check(stock.collect())
+        };
+        // Eight of one kind was also the most any stall held at the older limit.
+        assert_eq!(pots(crate::SLOTS_PER_KIND), Ok(()));
+        assert_eq!(pots(crate::SLOTS_PER_KIND + 1), invalid);
+        assert_eq!(pots(crate::MARKET_CAPACITY + 1), invalid);
     }
 
     #[test]
@@ -1640,12 +1644,12 @@ mod tests {
         let bundle = bundle();
         let mut sim = Simulation::new(&bundle, 2).unwrap();
         sim.fast_forward(crate::DAY_SECONDS * u64::from(TICKS_PER_SECOND));
-        for _ in 0..TICKS_PER_SECOND {
+        for _ in 0..BUY_COST as u32 * TICKS_PER_SECOND {
             sim.step(&[RegionIntent::Gather]).unwrap();
         }
         let listing = ListingId::of(sim.market()[0]).unwrap();
         sim.step(&[RegionIntent::Buy {
-            payment: 0,
+            payment: [0, 1, 2],
             listing,
         }])
         .unwrap();
@@ -1922,4 +1926,5 @@ mod tests {
     }
 
     mod economy_invariants;
+    mod stall_turnover;
 }
