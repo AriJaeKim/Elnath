@@ -3,11 +3,15 @@ use elnath_core::{
     Command, Effect, Intent, Memory,
 };
 use elnath_net::{
+    CommitStats, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, SeatToken, ZoneView, client, commit_repairs,
     commit_worker::{CommitOutcome, CommitRequest, CommitWorker, CommitWorkerConfig, WorkerEnd},
+    credentials, join_udp, load_atlas,
     pg_store::{DATABASE_URL_ENV, PgOpenError, PgStore},
+    replay, submit,
     tx_store::{
         Account, Delivery, FileTransactionalStore, Snapshot, StoreError, TransactionalStore,
     },
+    unix_now,
 };
 use elnath_sim::{Game, Repair};
 use std::{
@@ -23,6 +27,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod common;
+use common::{Udp, addr, udp::turn};
 #[path = "common/fake_pg.rs"]
 mod fake_pg;
 use fake_pg::{Cut, FakePg};
@@ -899,6 +905,19 @@ fn output_within(
 /// The first `count` lines of a child's output, or fewer if it closes its
 /// output or the limit passes first. The caller still has to stop the child.
 fn lines_within(stream: impl Read + Send + 'static, count: usize, limit: Duration) -> Vec<String> {
+    let mut left = count;
+    lines_until(stream, limit, |_| {
+        left -= 1;
+        left == 0
+    })
+}
+
+/// A child's output up to the first line that is `last`, with the same limits.
+fn lines_until(
+    stream: impl Read + Send + 'static,
+    limit: Duration,
+    mut last: impl FnMut(&str) -> bool,
+) -> Vec<String> {
     let deadline = Instant::now() + limit;
     let (sender, lines) = mpsc::channel();
     // Ends when the child's output does.
@@ -907,12 +926,15 @@ fn lines_within(stream: impl Read + Send + 'static, count: usize, limit: Duratio
             let _ = sender.send(line);
         }
     });
-    (0..count)
-        .map_while(|_| {
-            let left = deadline.saturating_duration_since(Instant::now());
-            lines.recv_timeout(left).ok()
-        })
-        .collect()
+    let mut seen = Vec::new();
+    while let Ok(line) = lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        let end = last(&line);
+        seen.push(line);
+        if end {
+            break;
+        }
+    }
+    seen
 }
 
 fn phase_command(test: &str, phase: &str, url: &str) -> process::Command {
@@ -1296,6 +1318,7 @@ fn commit_worker_retries_pg_store_disconnects_into_exactly_one_commit() {
 /// `elnath_server` with a save path that only a serving zone would create.
 struct ServerCli {
     command: process::Command,
+    port: u16,
     save: PathBuf,
 }
 
@@ -1308,14 +1331,18 @@ impl ServerCli {
             .port();
         let mut command = process::Command::new(env!("CARGO_BIN_EXE_elnath_server"));
         command
-            .args(["--bind", &format!("127.0.0.1:{port}"), "--max-players", "1"])
+            .args(["--bind", &format!("127.0.0.1:{port}"), "--max-players", "2"])
             .args(["--pg-schema", schema, "--save"])
             .arg(&save)
             .env_remove(DATABASE_URL_ENV);
         if let Some(url) = url {
             command.env(DATABASE_URL_ENV, url);
         }
-        Self { command, save }
+        Self {
+            command,
+            port,
+            save,
+        }
     }
 
     /// The server must exit by itself before serving. Returns its error text.
@@ -1405,4 +1432,370 @@ fn server_migrates_an_opted_in_pg_world_once_and_then_serves() {
         // Opening alone records nothing.
         assert_eq!(server.rows("ledger_transactions"), 0);
     }
+}
+
+/// Both clients repair the road for `road_delivery`. Operation IDs count from 1
+/// over both of them, and the last one belongs to the delivery.
+const REPAIR: [(Actor, Intent); 12] = {
+    use Intent::*;
+    [
+        (B, Join),
+        (A, Join),
+        (A, Cache),
+        (A, Craft),
+        (A, Offer),
+        (B, Take),
+        (B, Ford),
+        (B, Wait(90)),
+        (B, Wade),
+        (B, Pickup),
+        (B, Home),
+        (B, Deliver),
+    ]
+};
+
+/// What a zone has to record after `REPAIR`, worked out without a zone. The
+/// zone numbers its only crate 1.
+fn road_delivery() -> Delivery {
+    Delivery {
+        crate_id: 1,
+        ..delivery(B, Some(A))
+    }
+}
+
+/// Client and seat of `actor`, its operation ID and its action.
+fn repair_script() -> impl Iterator<Item = (usize, u64, Intent)> {
+    let last = road_delivery().command.id;
+    (1..).zip(REPAIR).map(move |(id, (actor, action))| {
+        let id = if action == Intent::Deliver { last } else { id };
+        (usize::from(actor == B), id, action)
+    })
+}
+
+/// Holds the zone's commit until the test lets it go, either before the inner
+/// store sees it or after it is durable.
+struct Held {
+    store: PgStore,
+    durable_first: bool,
+    reached: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+}
+
+impl TransactionalStore for Held {
+    fn commit(&self, delivery: Delivery) -> Result<elnath_core::Receipt, StoreError> {
+        let early = self.durable_first.then(|| self.store.commit(delivery));
+        self.reached.send(()).unwrap();
+        self.release.recv().unwrap();
+        early.unwrap_or_else(|| self.store.commit(delivery))
+    }
+    fn reverse(&self, _: u64) -> Result<u64, StoreError> {
+        unreachable!("the zone only commits")
+    }
+    fn snapshot(&self) -> Result<Snapshot, StoreError> {
+        unreachable!("the zone only commits")
+    }
+}
+
+fn commit_stats(u: &Udp) -> CommitStats {
+    u.zone().commit_stats().unwrap()
+}
+
+/// Play the whole repair in one zone, then end it as `end` says.
+fn zone_before_the_kill(end: &str, save: &std::path::Path) {
+    let fresh = || load_atlas(None, 8, 2).unwrap();
+    let mut u = Udp::start(fresh(), Some(save.into()));
+    let store = PgStore::open(WORLD).unwrap();
+    let (reached, held) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let worker = if end == "disconnected" {
+        worker(store)
+    } else {
+        worker(Held {
+            store,
+            durable_first: end == "killed-after-commit",
+            reached,
+            release: released,
+        })
+    };
+    commit_repairs(&mut u.server, worker);
+    let clients = [u.connect(0), u.connect(1)];
+    assert_eq!(commit_stats(&u), CommitStats::default());
+    for (who, id, action) in repair_script() {
+        u.play(clients[who], id, action).unwrap();
+    }
+    let road = road_delivery();
+    assert_eq!(
+        u.zone().atlas().repair(),
+        Some((road.command, road.receipt))
+    );
+    if end == "disconnected" {
+        // The worker alone gets over the lost reply.
+        u.until("confirmed repair", |u| commit_stats(u).recorded == 1);
+        assert_eq!(commit_stats(&u).retries, 0);
+    } else {
+        // The store is stuck, but the zone keeps its clock and its clients.
+        u.until("commit in the store", |_| held.try_recv().is_ok());
+        let tick = u.zone().atlas().tick();
+        u.until("ticks during the commit", |u| {
+            u.zone().atlas().tick() >= tick + 60
+        });
+        let stats = commit_stats(&u);
+        assert_eq!((stats.recorded, stats.waiting), (0, 1));
+    }
+    u.converge(&[(clients[0], 0), (clients[1], 1)]);
+    let replayed = replay(fresh(), u.zone().frames()).unwrap();
+    assert_eq!(
+        replayed.digest().unwrap(),
+        u.zone().atlas().digest().unwrap()
+    );
+    if end == "shut-down" {
+        u.server
+            .world_mut()
+            .write_message(bevy_app::AppExit::Success);
+        let store = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            release.send(()).unwrap();
+        });
+        // This update saves the atlas, then waits for the store.
+        u.server.update();
+        store.join().unwrap();
+        let stats = commit_stats(&u);
+        assert_eq!((stats.recorded, stats.waiting), (1, 0));
+        assert_eq!(stats.end, Some(WorkerEnd::Finished));
+    }
+    // Stop without running destructors, so nothing else is flushed or joined.
+    println!("1 passed");
+    process::exit(0);
+}
+
+fn zone_after_the_kill(end: &str, save: &std::path::Path) {
+    let restored = || load_atlas(Some(save), 8, 2).unwrap();
+    let road = road_delivery();
+    let start = restored();
+    assert_eq!(start.repair(), Some((road.command, road.receipt)));
+    let bridge = start.bridge();
+    assert_eq!(bridge.repair, Repair::Open(road.receipt));
+    let revision = start.expedition_revision();
+    assert_eq!(revision, REPAIR.len());
+    let mut u = Udp::start(restored(), None);
+    commit_repairs(&mut u.server, worker(PgStore::open(WORLD).unwrap()));
+    // The restored repair is waiting before the first tick.
+    assert_eq!(commit_stats(&u).waiting, 1);
+    let (b, a) = (u.connect(1), u.connect(0));
+    u.until("confirmed repair", |u| commit_stats(u).recorded == 1);
+    u.converge(&[(a, 0), (b, 1)]);
+    assert_eq!(u.zone().atlas().bridge(), bridge);
+    // The returning carrier learns its last operation and repeats it.
+    assert_eq!(u.pack(b).last_id, Some(road.command.id));
+    u.play(b, road.command.id, Intent::Deliver).unwrap();
+    assert_eq!(u.zone().atlas().expedition_revision(), revision);
+    // Later deliveries get the same receipt and are not repairs.
+    for who in [a, b] {
+        let next = u.pack(who).next_id().unwrap();
+        u.play(who, next, Intent::Deliver).unwrap();
+    }
+    assert_eq!(u.zone().atlas().expedition_revision(), revision + 2);
+    u.converge(&[(a, 0), (b, 1)]);
+    assert_eq!(u.zone().atlas().bridge(), bridge);
+    let recorded = CommitStats {
+        recorded: 1,
+        ..CommitStats::default()
+    };
+    assert_eq!(commit_stats(&u), recorded);
+    let replayed = replay(restored(), u.zone().frames()).unwrap();
+    assert_eq!(
+        replayed.digest().unwrap(),
+        u.zone().atlas().digest().unwrap()
+    );
+    let store = PgStore::open(WORLD).unwrap();
+    assert_recorded(&store, &format!("zone-{end}"), &[road]);
+}
+
+/// The rows of one repair with one maker and one carrier.
+fn assert_one_repair(server: &FakePg) {
+    for (table, rows) in [
+        ("schema_migrations", 1),
+        ("ledger_transactions", 1),
+        ("operation_receipts", 1),
+        ("consumed_crates", 1),
+        ("actor_credits", 2),
+        ("npc_memories", 2),
+        ("ledger_postings", 3),
+    ] {
+        assert_eq!(server.rows(table), rows, "{table}");
+    }
+}
+
+/// Networked zones run in child processes. The parent owns the database and
+/// the save, which outlive them.
+#[test]
+fn two_clients_keep_one_recorded_repair_when_their_zone_stops_at_any_point() {
+    const TEST: &str = "two_clients_keep_one_recorded_repair_when_their_zone_stops_at_any_point";
+    if let Some(phase) = phase() {
+        let mut words = phase.splitn(3, ' ');
+        let mut word = || words.next().unwrap();
+        let (step, end, save) = (word(), word(), word());
+        return match step {
+            "play" => zone_before_the_kill(end, save.as_ref()),
+            _ => zone_after_the_kill(end, save.as_ref()),
+        };
+    }
+    thread::scope(|scope| {
+        for (end, durable) in [
+            ("killed-before-commit", false),
+            ("killed-after-commit", true),
+            ("disconnected", true),
+            ("shut-down", true),
+        ] {
+            scope.spawn(move || {
+                let server = FakePg::start();
+                if end == "disconnected" {
+                    server.cut_write(1, Cut::AfterCommit);
+                }
+                let save = FileHarness::new(end);
+                let path = save.0.to_str().unwrap();
+                run_phase(TEST, &format!("play {end} {path}"), &server);
+                assert!(!server.cut_is_pending());
+                if durable {
+                    assert_one_repair(&server);
+                } else {
+                    assert_eq!(server.rows("ledger_transactions"), 0);
+                }
+                let stopped = server.image();
+                run_phase(TEST, &format!("restart {end} {path}"), &server);
+                assert_one_repair(&server);
+                assert_eq!(server.image() == stopped, durable);
+            });
+        }
+    });
+}
+
+/// Two clients of a server in another process, in real time.
+struct Players([bevy_app::App; 2]);
+
+impl Players {
+    fn connect(port: u16) -> Self {
+        let mut players = Self([0, 1].map(|slot| {
+            let token = SeatToken::issue(
+                &LOOPBACK_SEAT_KEY,
+                Some(slot),
+                41 + u64::from(slot),
+                unix_now(),
+                3600,
+            )
+            .unwrap();
+            let mut app = client();
+            app.finish();
+            app.cleanup();
+            join_udp(
+                &mut app,
+                credentials(addr(port), LOOPBACK_KEY, &token).unwrap(),
+            )
+            .unwrap();
+            app
+        }));
+        players.until("both seats", |views| {
+            (0..).zip(views).all(|(slot, view)| {
+                view.owner.as_ref().is_some_and(|o| o.slot == slot) && view.stamp.is_some()
+            })
+        });
+        players
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&[ZoneView; 2]) -> bool) -> [ZoneView; 2] {
+        let deadline = Instant::now() + SERVER_LIMIT;
+        loop {
+            let views = self.0.each_mut().map(|app| {
+                app.update();
+                ZoneView::read(app)
+            });
+            if done(&views) {
+                return views;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn play(&mut self, who: usize, id: u64, action: Intent) {
+        let seq = submit(&mut self.0[who], turn(id, action), 1).unwrap();
+        let views = self.until("turn acknowledgement", |views| {
+            let state = views[who].owner.as_ref().unwrap();
+            state.seq == seq && state.remaining == 0
+        });
+        let rejected = &views[who].owner.as_ref().unwrap().rejected;
+        assert!(
+            rejected.as_ref().is_none_or(|r| r.seq != seq),
+            "{action:?} {rejected:?}"
+        );
+    }
+
+    /// Both clients hold the server's state for the same tick, and its road is
+    /// open with this delivery.
+    fn agree_on(&mut self, road: Delivery) {
+        self.until("the same open road on both clients", |[a, b]| {
+            a.stamp == b.stamp
+                && a.stamp
+                    .as_ref()
+                    .is_some_and(|stamp| stamp.bridge.repair == Repair::Open(road.receipt))
+        });
+    }
+}
+
+#[test]
+fn a_killed_server_binary_restores_two_clients_and_their_one_recorded_repair() {
+    let road = road_delivery();
+    let server = FakePg::start();
+    // The server loses the reply to its first commit as well.
+    server.cut_write(1, Cut::AfterCommit);
+    let mut cli = ServerCli::new("two-clients", WORLD, Some(&server.url()));
+
+    let mut zone = Running::spawn(&mut cli.command);
+    let output = [
+        drain(zone.0.stdout.take().unwrap()),
+        drain(zone.0.stderr.take().unwrap()),
+    ];
+    let mut players = Players::connect(cli.port);
+    for (who, id, action) in repair_script() {
+        players.play(who, id, action);
+    }
+    players.agree_on(road);
+    players.until("durable repair", |_| server.rows("operation_receipts") == 1);
+    zone.stop();
+    drop(players);
+    let output = output.map(|stream| stream.join().unwrap()).concat();
+    assert!(!output.contains("leak"), "{output}");
+    assert!(!server.cut_is_pending());
+    assert_one_repair(&server);
+    let killed = server.image();
+
+    let mut zone = Running::spawn(&mut cli.command);
+    let stderr = drain(zone.0.stderr.take().unwrap());
+    // The restored repair is submitted again and recognized.
+    let confirmed = "Repair commits: recorded=1 refused=0 waiting=0 retries=0";
+    let banner = lines_until(zone.0.stdout.take().unwrap(), SERVER_LIMIT, |line| {
+        line == confirmed
+    });
+    assert!(
+        banner.last().is_some_and(|line| line == confirmed)
+            && banner[0].starts_with("PostgreSQL world world is ready with 1 recorded repairs."),
+        "{banner:?}"
+    );
+    let mut players = Players::connect(cli.port);
+    players.agree_on(road);
+    let [_, b] = players.until("the carrier's pack", |[_, b]| {
+        b.owner.as_ref().is_some_and(|o| o.expedition.is_some())
+    });
+    let pack = b.owner.unwrap().expedition.unwrap();
+    assert_eq!(pack.last_id, Some(road.command.id));
+    players.play(1, road.command.id, Intent::Deliver);
+    players.agree_on(road);
+    zone.stop();
+    let stderr = stderr.join().unwrap();
+    assert!(!format!("{banner:?}{stderr}").contains("leak"));
+    assert_eq!(server.image(), killed);
+    let saved = load_atlas(Some(&cli.save), 8, 2).unwrap();
+    assert_eq!(saved.repair(), Some((road.command, road.receipt)));
+    assert_eq!(saved.expedition_revision(), REPAIR.len());
+    fs::remove_file(&cli.save).unwrap();
 }

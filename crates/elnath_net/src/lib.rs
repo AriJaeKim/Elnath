@@ -15,10 +15,13 @@ pub use login::{
 };
 pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};
-pub use persistence::{commit_worker, enable_saves, load_atlas, open_pg_world, pg_store, tx_store};
+pub use persistence::{
+    commit_worker, enable_saves, load_atlas, open_pg_world, pg_store, repair_commits::CommitStats,
+    tx_store,
+};
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
-pub use server::{Frames, ZoneServer, replay, server};
+pub use server::{Frames, ZoneServer, commit_repairs, replay, server};
 pub use token::{
     DEFAULT_TOKEN_TTL_SECS, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY, MAX_ACCEPTED_SEAT_KEYS,
     MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, Refusal, RevocationList, SEAT_TOKEN_BYTES,
