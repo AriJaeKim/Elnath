@@ -12,6 +12,7 @@ impl Plugin for RegionPlugin {
         crate::expression::register(app);
         crate::atmosphere::register(app);
         crate::sound::controls(app);
+        crate::silk::controls(app);
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
             .init_resource::<crate::customizer::Studio>()
             .add_systems(Startup, crate::customizer::spawn)
@@ -1573,6 +1574,42 @@ mod tests {
             sim(&baseline).digest().unwrap()
         );
         assert_replay(&edited);
+    }
+
+    #[test]
+    fn silk_style_cycling_does_not_change_journal_or_replay() {
+        use crate::silk::RenderStyleMode;
+        let mut styled = client();
+        let mut baseline = client();
+        for (key, mode) in [
+            (KeyCode::KeyW, RenderStyleMode::Endfield),
+            (KeyCode::KeyD, RenderStyleMode::Zzz),
+            (KeyCode::Space, RenderStyleMode::Hybrid),
+        ] {
+            press(&mut styled, KeyCode::F8);
+            for app in [&mut styled, &mut baseline] {
+                press(app, key);
+                frame(app, 250);
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .reset_all();
+                frame(app, 50);
+            }
+            assert_eq!(*styled.world().resource::<RenderStyleMode>(), mode);
+            assert_eq!(
+                *baseline.world().resource::<RenderStyleMode>(),
+                RenderStyleMode::Hybrid
+            );
+        }
+        assert!(lines(&mut styled).contains("F8 Style Hybrid"));
+        let [a, b] = [&styled, &baseline].map(|app| app.world().resource::<RegionJournal>());
+        assert!(a.changes.len() > 1);
+        assert_eq!(a.changes, b.changes);
+        assert_eq!(
+            sim(&styled).digest().unwrap(),
+            sim(&baseline).digest().unwrap()
+        );
+        assert_replay(&styled);
     }
 
     fn assert_replay(app: &App) {
