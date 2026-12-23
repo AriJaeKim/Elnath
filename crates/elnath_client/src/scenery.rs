@@ -1,5 +1,8 @@
 use super::{Valley, paint::Paint};
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{
+    light::{CascadeShadowConfig, CascadeShadowConfigBuilder, NotShadowCaster},
+    prelude::*,
+};
 use bevy_symbios_ground::HeightMapMeshBuilder;
 use elnath_core::{BuildingKind, Region};
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
@@ -334,6 +337,7 @@ fn sky(
             ..default()
         },
         Transform::from_xyz(-5., 8., 4.).looking_at(Vec3::ZERO, Vec3::Y),
+        cascades(),
     ));
 
     let dome = meshes.add(Sphere::new(320.).mesh().uv(32, 16));
@@ -341,6 +345,20 @@ fn sky(
         piece(&dome, &materials.add(Paint::SKY), centre, Vec3::ONE),
         NotShadowCaster,
     ));
+}
+
+// View-space metres. The first cascade covers the traveler at the default
+// boom and the nearby plaza. The last one ends just past the far fog.
+const NEAR_SHADOW_M: f32 = 6.;
+const FAR_SHADOW_M: f32 = 80.;
+
+fn cascades() -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder {
+        first_cascade_far_bound: NEAR_SHADOW_M,
+        maximum_distance: FAR_SHADOW_M,
+        ..default()
+    }
+    .build()
 }
 
 // Linear RGB. The custom world shader also reads the camera fog colour,
@@ -389,19 +407,22 @@ pub struct RimLight {
 impl RimLight {
     fn at(clock: WorldClock) -> Self {
         let (fill, key) = match clock.time {
-            TimeOfDay::Dawn => ([1.12, 0.34, 0.23], [1.85, 0.92, 0.31]),
-            TimeOfDay::Morning => ([0.31, 0.58, 1.03], [1.51, 1.12, 0.65]),
-            TimeOfDay::Midday => ([0.11, 0.51, 1.14], [0.32, 1.35, 1.78]),
-            TimeOfDay::Dusk => ([0.32, 0.12, 1.18], [1.68, 0.18, 0.86]),
-            TimeOfDay::Night => ([0.16, 0.14, 0.61], [0.42, 0.63, 1.28]),
+            TimeOfDay::Dawn => ([0.62, 0.2, 0.36], [2.05, 1.02, 0.34]),
+            TimeOfDay::Morning => ([0.2, 0.38, 0.92], [1.72, 1.26, 0.7]),
+            TimeOfDay::Midday => ([0.07, 0.32, 0.86], [0.36, 1.52, 2.02]),
+            TimeOfDay::Dusk => ([0.2, 0.07, 0.92], [2.02, 0.2, 1.02]),
+            TimeOfDay::Night => ([0.08, 0.08, 0.42], [0.46, 0.72, 1.56]),
         };
-        let gain = match clock.weather {
-            Weather::Rain | Weather::Storm => 1.18,
-            Weather::Clear | Weather::Breeze => 1.,
+        // Wet air lifts the sun side more than the shadow side.
+        let (fill_gain, key_gain) = match clock.weather {
+            Weather::Clear => (1., 1.),
+            Weather::Breeze => (1., 1.04),
+            Weather::Rain => (1.05, 1.22),
+            Weather::Storm => (0.92, 1.3),
         };
         Self {
-            fill: Vec3::from(fill) * gain,
-            key: Vec3::from(key) * gain,
+            fill: Vec3::from(fill) * fill_gain,
+            key: Vec3::from(key) * key_gain,
         }
     }
 }
@@ -465,6 +486,32 @@ mod tests {
         assert!(dusk.key.x > dusk.key.z && dusk.key.z > dusk.key.y);
         assert!(dusk.fill.z > dusk.fill.x && dusk.fill.x > dusk.fill.y);
         assert!(dusk.key.x > at(TimeOfDay::Dusk, Weather::Clear).key.x);
+    }
+
+    #[test]
+    fn every_phase_has_finite_distinct_rim_colors() {
+        for time in [
+            TimeOfDay::Dawn,
+            TimeOfDay::Morning,
+            TimeOfDay::Midday,
+            TimeOfDay::Dusk,
+            TimeOfDay::Night,
+        ] {
+            for weather in [
+                Weather::Clear,
+                Weather::Breeze,
+                Weather::Rain,
+                Weather::Storm,
+            ] {
+                let rim = RimLight::at(WorldClock {
+                    time,
+                    weather,
+                    ..WorldClock::at(42, 0)
+                });
+                assert!(rim.fill.is_finite() && rim.key.is_finite());
+                assert_ne!(rim.fill, rim.key);
+            }
+        }
     }
 
     #[test]

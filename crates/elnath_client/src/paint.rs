@@ -10,6 +10,7 @@ use bevy::{
     },
     shader::ShaderRef,
 };
+use elnath_sim::Weather;
 
 const WORLD: Handle<Shader> = uuid_handle!("e42ce018-d111-4fb7-8358-6b35bb31997f");
 
@@ -105,6 +106,9 @@ pub struct Paint {
     color: LinearRgba,
     #[uniform(0)]
     surface: u32,
+    // Rain sheen on paving, from 0 (dry) to 1 (storm).
+    #[uniform(0)]
+    wet: f32,
     #[texture(1)]
     #[sampler(2)]
     texture: Handle<Image>,
@@ -134,6 +138,7 @@ impl Paint {
         Self {
             color: LinearRgba::WHITE,
             surface,
+            wet: 0.,
             // The sky does not sample its binding. Share timber's placeholder.
             texture: Handle::Uuid(
                 bevy::asset::uuid::Uuid::from_u128(
@@ -150,6 +155,31 @@ impl Paint {
             surface: self.surface,
             texture: self.texture,
             ..Self::solid(rgb)
+        }
+    }
+}
+
+fn wetness(weather: Weather) -> f32 {
+    match weather {
+        Weather::Clear | Weather::Breeze => 0.,
+        Weather::Rain => 0.7,
+        Weather::Storm => 1.,
+    }
+}
+
+// Also catches paving streamed in after the weather last changed. Only touch
+// stale materials so unchanged ones aren't uploaded again.
+pub fn soak(sky: Option<Res<crate::atmosphere::Sky>>, mut materials: ResMut<Assets<Paint>>) {
+    let Some(sky) = sky else { return };
+    let wet = wetness(sky.0.weather);
+    let stale: Vec<_> = materials
+        .iter()
+        .filter(|(_, paint)| paint.surface == Paint::PAVERS.surface && paint.wet != wet)
+        .map(|(id, _)| id)
+        .collect();
+    for id in stale {
+        if let Some(mut paint) = materials.get_mut(id) {
+            paint.wet = wet;
         }
     }
 }
@@ -180,5 +210,42 @@ impl Material for Paint {
         // The dome is seen from inside, and grass blades have two visible sides.
         descriptor.primitive.cull_mode = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elnath_sim::WorldClock;
+
+    #[test]
+    fn rain_wets_streamed_paving_and_clear_skies_dry_it() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Paint>>()
+            .insert_resource(crate::atmosphere::Sky(WorldClock::at(42, 0)))
+            .add_systems(Update, soak);
+        let mut materials = app.world_mut().resource_mut::<Assets<Paint>>();
+        let paving = materials.add(Paint::PAVERS.tinted(0xf9d8a3));
+        let timber = materials.add(Paint::TIMBER);
+        for weather in [
+            Weather::Clear,
+            Weather::Rain,
+            Weather::Storm,
+            Weather::Breeze,
+        ] {
+            app.world_mut()
+                .resource_mut::<crate::atmosphere::Sky>()
+                .0
+                .weather = weather;
+            app.update();
+            let materials = app.world().resource::<Assets<Paint>>();
+            let wet = materials.get(&paving).unwrap().wet;
+            if matches!(weather, Weather::Rain | Weather::Storm) {
+                assert!(wet > 0.);
+            } else {
+                assert_eq!(wet, 0.);
+            }
+            assert_eq!(materials.get(&timber).unwrap().wet, 0.);
+        }
     }
 }

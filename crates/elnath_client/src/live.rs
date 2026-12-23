@@ -1,6 +1,6 @@
 //! Only fixed ticks change the region. A render frame may contain zero or many.
 use crate::dialogue::{Conversation, Speech, tr};
-use crate::{Chase, Resident, Valley, follow, hud, scenery};
+use crate::{Chase, Resident, Valley, follow, hud, paint, scenery};
 use bevy::{input::InputSystems, prelude::*};
 use elnath_core::{Inventory, ItemKind};
 use elnath_sim::{Atlas, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND};
@@ -24,7 +24,7 @@ impl Plugin for RegionPlugin {
             .add_systems(Update, follow)
             .add_systems(
                 Update,
-                ((hud::refresh, hud::fit).chain(), scenery::lighting),
+                ((hud::refresh, hud::fit).chain(), scenery::lighting, paint::soak),
             );
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
@@ -417,7 +417,7 @@ fn interpolate(time: Res<Time<Fixed>>, mut actors: Query<(&Motion, &mut Transfor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Player, REGION, avatar, paint, setup};
+    use crate::{Player, REGION, avatar, setup};
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use std::time::Duration;
 

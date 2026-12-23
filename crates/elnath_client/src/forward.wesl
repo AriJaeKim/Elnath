@@ -10,6 +10,7 @@ import bevy_pbr::render::{
 struct Paint {
     color: vec4<f32>,
     surface: u32,
+    wet: f32,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> paint: Paint;
 
@@ -45,7 +46,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else {
         color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv);
     }
-    let lit = color * mix(vec3<f32>(1.0), tint, 0.85)
-        + lantern(in.position.xy, p, n) * (0.18 + color);
+    var lit = color * mix(vec3<f32>(1.0), tint, 0.85);
+    if paint.surface == PAVERS && paint.wet > 0.0 {
+        let light = lights.directional_lights[0].color.rgb;
+        let sunlight = light / max(max(light.r, light.g), max(light.b, 0.001));
+        lit = wet_stone(lit, p, n, v, sun, sunlight * shadow, paint.wet);
+    }
+    lit += lantern(in.position.xy, p, n) * (0.18 + color);
     return vec4<f32>(haze(lit, length(eye)), 1.0);
 }

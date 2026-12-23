@@ -71,6 +71,18 @@ fn water(p: vec2<f32>, depth: f32, time: f32, shadow: f32) -> vec3<f32> {
     return mix(color,vec3<f32>(0.87,1.05,1.1),max(foam,max(glint * 0.57,tide.b * 0.78)));
 }
 
+// A thin water film on level stone darkens it, mirrors the sky at grazing
+// angles and catches a narrow sun streak. No scene reflections.
+fn wet_stone(color: vec3<f32>, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
+             sun: vec3<f32>, sunlight: vec3<f32>, wet: f32) -> vec3<f32> {
+    let film = wet * smoothstep(0.7, 0.95, n.y) * (0.6 + 0.4 * wash(p.xz * 0.9));
+    let fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(n, v)), 5.0);
+    let glint = pow(saturate(dot(n, normalize(sun + v))), 90.0);
+    let damp = color * (1.0 - 0.2 * film);
+    return mix(damp, fog.base_color.rgb, film * min(fresnel * 2.0, 0.6))
+        + sunlight * (0.45 * glint * film);
+}
+
 fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
        sun: vec3<f32>, shadow: f32, card: vec2<f32>) -> vec3<f32> {
     // Project vertical faces along their dominant axis, keeping a common

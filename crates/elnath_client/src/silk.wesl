@@ -8,6 +8,8 @@ import bevy_pbr::render::{
     mesh_view_bindings::clustered_lights,
     forward_io::{Vertex, decompress_vertex},
     mesh_view_bindings::{view, lights, fog},
+    shadows::fetch_directional_shadow,
+    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
 };
 import bevy_pbr::render::{
     mesh_functions::get_world_from_local,
@@ -62,6 +64,8 @@ struct Surface {
     @location(2) uv: vec2<f32>,
     @location(3) right: vec3<f32>,
     @location(4) up: vec3<f32>,
+    // Where the shadow pass draws this vertex, without the body sliders.
+    @location(5) caster: vec3<f32>,
 }
 
 @if(REGIONAL)
@@ -241,7 +245,10 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
     let uv = v.uv;
     @else
     let uv = vec2<f32>(0.5);
-    return Surface(clip, p, n, uv, normalize(pose[0].xyz), normalize(pose[1].xyz));
+    // The shadow map holds the unsized body. Look it up there so a slimmed
+    // surface can't fall inside its own shadow.
+    let caster = p + (pose * vec4<f32>(v.position - rest, 0.0)).xyz;
+    return Surface(clip, p, n, uv, normalize(pose[0].xyz), normalize(pose[1].xyz), caster);
 }
 
 // Return diffuse coverage and a separate thin scattering band. Fill and
@@ -555,6 +562,18 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         base *= mix(vec3<f32>(0.53, 0.50, 0.78), vec3<f32>(1.15, 1.29, 1.36), smoothstep(0.21, 0.59, uv.y));
         accent = 4.0 * silk.highlight.rgb * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic;
         key = 1.0;
+    }
+    // Ground the body and outfit in sun shadow. Faces, eyes and lashes keep
+    // their painted light, and hair keeps its strand bands.
+    let shadowed = silk.kind == 0u || silk.kind == CLOTH || silk.kind == LEATHER
+        || silk.kind == SKIN || silk.kind == JEWEL || silk.kind == TIGHTS
+        || silk.kind == SATIN || silk.kind == LACE || silk.kind == METAL;
+    if shadowed && (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+        let caster = vec4<f32>(in.caster, 1.0);
+        let view_z = (view.view_from_world * caster).z;
+        let sunlight = fetch_directional_shadow(0u, caster, n, view_z, in.clip.xy);
+        key *= sunlight;
+        accent *= mix(0.35, 1.0, sunlight);
     }
     let grazing = 1.0 - saturate(dot(n, eye));
     let aa = min(0.16, 0.5 * fwidth(grazing));
