@@ -114,6 +114,17 @@ const METAL: u32 = 14;
 /// Shades like the default kind but takes no sun shadow.
 const DETAIL: u32 = 15;
 
+/// Which parts motion QA reads as the head and as hair or headgear.
+pub(crate) fn scalp_role(kind: Option<u32>) -> crate::motion_qa::scalp::Role {
+    use crate::motion_qa::scalp::Role;
+    match kind {
+        Some(FACE) => Role::Head,
+        // Alpha-tested custom layers stay MToon. Their holes are unknown here.
+        None | Some(SKIN | IRIS | LASH | SCLERA | DETAIL | HULL) => Role::Other,
+        Some(_) => Role::Cover,
+    }
+}
+
 pub(crate) fn fabric(name: &str, kind: u32) -> Vec4 {
     let wool = name
         .split('.')
@@ -195,7 +206,7 @@ fn hosiery(name: &str) -> bool {
     name.contains("tights") || name.contains("hosiery")
 }
 
-fn surface(name: &str) -> (u32, bool) {
+pub(crate) fn surface(name: &str) -> (u32, bool) {
     if hosiery(name) {
         return (TIGHTS, true);
     }
