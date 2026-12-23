@@ -198,7 +198,7 @@ elnath_client --connect-token-file ../join.hex
 
 Give the client only the resulting bearer token. Keep it private. Omit `--seat` for an open seat. Standard error reports the seat's Unix issue and expiry times (`--ttl` defaults to 86400 seconds) and whether each key is `private` or `public-loopback`. Join before both the seat and the handshake token expire (`--connect-ttl` accepts 1 to 300 seconds, default 30). Reissue for a later join. Revocation is limited to the startup cutoff above. There is no network login service.
 
-To check a local PostgreSQL world at startup, set `ELNATH_DATABASE_URL` in the environment and add `--pg-schema <name>`. The server applies outstanding migrations, or exits if it cannot. It does not record repairs there yet, so keep using `--save`. The flag has not been tried against a real PostgreSQL server.
+To record the bridge repair in a local PostgreSQL world, set `ELNATH_DATABASE_URL` in the environment and add `--pg-schema <name>`. The server applies outstanding migrations, or exits if it cannot. It holds the repair only, so keep using `--save` for the zone. Clients can see a repair shortly before it is recorded. The server submits it again after a connection failure or restart. The flag has not been tried against a real PostgreSQL server.
 
 For a hidden capture, add `--smoke target/online` to the player command. It gathers once, waits for the server inventory and visible player VRMs, then verifies `target/online/elnath.png`.
 

@@ -3,8 +3,11 @@ use bevy_app::{AppExit, ScheduleRunnerPlugin, Update};
 use bevy_ecs::prelude::*;
 use elnath_net::{
     DEFAULT_TOKEN_TTL_SECS, Key, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, LoginIssuer,
-    NETCODE_TOKEN_EXPIRE_SECS, SeatKey, SeatToken, TICK, ZoneServer, load_netcode_key_file,
-    load_seat_key_file, server, unix_now,
+    NETCODE_TOKEN_EXPIRE_SECS, SeatKey, SeatToken, TICK, ZoneServer,
+    commit_worker::{CommitWorker, CommitWorkerConfig},
+    load_netcode_key_file, load_seat_key_file,
+    pg_store::PgStore,
+    server, unix_now,
 };
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
@@ -265,15 +268,15 @@ fn stop_on_fault(zone: Res<ZoneServer>, mut exit: MessageWriter<AppExit>) {
     }
 }
 
-/// Close the session again, because no zone code commits repairs to it yet.
-fn check_pg_world(schema: &str) -> Result<String, String> {
-    let (_store, recorded) =
-        elnath_net::open_pg_world(schema).map_err(|error| error.to_string())?;
-    Ok(format!(
-        "PostgreSQL world {schema} is ready with {} recorded repairs. \
-         This server does not record repairs there yet. Only --save keeps the zone",
-        recorded.bridges.len()
-    ))
+/// Returns the store for the commit worker and how many repairs it holds.
+fn open_pg_world(schema: &str) -> Result<(PgStore, usize), String> {
+    let (store, recorded) = elnath_net::open_pg_world(schema).map_err(|error| error.to_string())?;
+    let repairs = recorded.bridges.len();
+    println!(
+        "PostgreSQL world {schema} is ready with {repairs} recorded repairs. \
+         This server commits its repair there. Only --save keeps the zone"
+    );
+    Ok((store, repairs))
 }
 
 fn issue_metadata(token: &SeatToken) -> String {
@@ -319,9 +322,11 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         }
         return Ok(AppExit::Success);
     }
-    if let Some(schema) = &options.pg_schema {
-        println!("{}", check_pg_world(schema)?);
-    }
+    let pg_world = options
+        .pg_schema
+        .as_deref()
+        .map(open_pg_world)
+        .transpose()?;
     let atlas = elnath_net::load_atlas(
         options.save.as_deref(),
         seed.unwrap_or(8),
@@ -333,10 +338,23 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     {
         return Err("Atlas seed or player count incompatible with server options".into());
     }
+    let road_is_open = atlas.repair().is_some();
     let mut app = serving_app(atlas, seats, &options)?;
-    if let Some(path) = options.save {
+    if options.save.is_some() || pg_world.is_some() {
         app.add_plugins(bevy_app::TerminalCtrlCHandlerPlugin);
+    }
+    if let Some(path) = options.save {
         elnath_net::enable_saves::<ZoneServer>(&mut app, path);
+    }
+    if let Some((store, repairs)) = pg_world {
+        if repairs > 0 && !road_is_open {
+            eprintln!(
+                "The PostgreSQL world holds a repair that this zone does not have. \
+                 It will refuse a different one. Check --save and --pg-schema"
+            );
+        }
+        let worker = CommitWorker::spawn(store, CommitWorkerConfig::default())?;
+        elnath_net::commit_repairs(&mut app, worker);
     }
     Ok(app
         .add_plugins(ScheduleRunnerPlugin::run_loop(TICK))
