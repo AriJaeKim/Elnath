@@ -1,6 +1,6 @@
 //! A client holds no simulation. It submits intents and reads what the server
 //! replicates to it.
-use crate::{Ordered, OwnerState, Pose, Submit, TICK, Who, ZoneServer, ZoneStamp, protocol};
+use crate::{Ordered, OwnerState, Pose, Submit, TICK, Who, ZoneServer, ZoneStamp, newer, protocol};
 use bevy_app::{App, Update};
 use bevy_ecs::prelude::*;
 use elnath_core::PositionMm;
@@ -17,12 +17,17 @@ use std::net::{Ipv4Addr, SocketAddr};
 pub struct Owner {
     pub state: Option<OwnerState>,
     link: Option<Entity>,
-    seq: u32,
+    /// This link's slot and newest submission number. The server's first
+    /// message sets both.
+    seat: Option<(u16, u32)>,
+    /// The latest submission and the slot it was for. Outlives its link.
+    last: Option<(u16, Submit)>,
 }
 
 fn receive(mut owner: ResMut<Owner>, mut inbox: Query<&mut MessageReceiver<OwnerState>>) {
     for mut inbox in &mut inbox {
         if let Some(state) = inbox.receive().last() {
+            owner.seat.get_or_insert((state.slot, state.seq));
             owner.state = Some(state);
         }
     }
@@ -50,8 +55,10 @@ fn connect(client: &mut App, auth: Authentication, io: impl Bundle) -> Result<()
     }
     let link = world.spawn((netcode, ReplicationReceiver, io)).id();
     world.trigger(Connect { entity: link });
-    *world.resource_mut::<Owner>() = Owner {
+    let mut owner = world.resource_mut::<Owner>();
+    *owner = Owner {
         link: Some(link),
+        last: owner.last,
         ..Default::default()
     };
     Ok(())
@@ -86,16 +93,42 @@ pub fn leave(client: &mut App) {
 }
 
 /// Ask the server to apply `intent` for `ticks` ticks, replacing any earlier
-/// submission. Returns the sequence number `OwnerState` will echo.
+/// submission. Returns the sequence number `OwnerState` will echo, or `None`
+/// before the server's first message on this link.
 pub fn submit(client: &mut App, intent: RegionIntent, ticks: u16) -> Option<u32> {
+    let (_, seq) = client.world().resource::<Owner>().seat?;
+    let seq = seq.wrapping_add(1);
+    send(client, Submit { seq, intent, ticks })
+}
+
+/// Repeat the latest submission under its old number after a reconnect whose
+/// reply was lost. The server ignores it if it already ran. Returns `None`
+/// before the server's first message, without a submission, or on another slot.
+///
+/// Only for the same server process. A restarted server has forgotten the
+/// numbers, so it would run the submission again.
+pub fn resend(client: &mut App) -> Option<u32> {
+    let owner = client.world().resource::<Owner>();
+    let ((slot, _), (sent_to, submit)) = (owner.seat?, owner.last?);
+    if slot != sent_to {
+        return None;
+    }
+    send(client, submit)
+}
+
+fn send(client: &mut App, submit: Submit) -> Option<u32> {
     let world = client.world_mut();
-    let link = world.resource::<Owner>().link?;
-    let seq = world.resource::<Owner>().seq.wrapping_add(1);
+    let owner = world.resource::<Owner>();
+    let (link, (slot, newest)) = (owner.link?, owner.seat?);
     world
         .get_mut::<MessageSender<Submit>>(link)?
-        .send::<Ordered>(Submit { seq, intent, ticks });
-    world.resource_mut::<Owner>().seq = seq;
-    Some(seq)
+        .send::<Ordered>(submit);
+    let mut owner = world.resource_mut::<Owner>();
+    if newer(submit.seq, newest) {
+        owner.seat = Some((slot, submit.seq));
+    }
+    owner.last = Some((slot, submit));
+    Some(submit.seq)
 }
 
 /// Everything this client currently knows about the zone.
@@ -154,11 +187,44 @@ mod tests {
             .id();
         app.insert_resource(Owner {
             link: Some(link),
-            seq: u32::MAX - 1,
-            state: None,
+            seat: Some((0, u32::MAX - 1)),
+            ..Default::default()
         });
         for seq in [u32::MAX, 0, 1] {
             assert_eq!(submit(&mut app, RegionIntent::Gather, 1), Some(seq));
         }
+    }
+
+    #[test]
+    fn a_new_link_waits_for_its_seat_and_resends_only_to_the_same_slot() {
+        let mut app = App::new();
+        let link = app
+            .world_mut()
+            .spawn(MessageSender::<Submit>::default())
+            .id();
+        let intent = RegionIntent::Gather;
+        let ticks = 1;
+        let last = Some((
+            0,
+            Submit {
+                seq: 5,
+                intent,
+                ticks,
+            },
+        ));
+        let mut rejoin = |seat| {
+            app.insert_resource(Owner {
+                link: Some(link),
+                last,
+                seat,
+                state: None,
+            });
+            [resend(&mut app), submit(&mut app, intent, ticks)]
+        };
+        assert_eq!(rejoin(None), [None, None]);
+        // The server had started it, or never saw it. Either way six is next.
+        assert_eq!(rejoin(Some((0, 5))), [Some(5), Some(6)]);
+        assert_eq!(rejoin(Some((0, 4))), [Some(5), Some(6)]);
+        assert_eq!(rejoin(Some((1, 2))), [None, Some(3)]);
     }
 }
