@@ -76,6 +76,11 @@ pub struct Suite {
     shots: Vec<Shot>,
 }
 
+/// `--qa-suite`, `--qa-holdout` and `--motion-qa` show no HUD and no dummy.
+pub(crate) fn staged(world: &World) -> bool {
+    world.contains_resource::<Suite>() || world.contains_resource::<crate::motion_qa::Run>()
+}
+
 impl Suite {
     pub fn new(avatar_path: PathBuf) -> Self {
         Self {

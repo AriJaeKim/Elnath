@@ -164,6 +164,9 @@ reason-size = Neighbouring regions differ in size
 reason-sight = Out of sight
 reason-source = Region source returned another region
 reason-clock = Simulation clock exhausted
+reason-stamina = Not enough stamina
+reason-dodging = Still dodging
+reason-footing = Dodge needs footing
 drive-rim = Teach a new hand to forge a wheel rim before the next crossing.
 drive-tools = Train a successor who can keep the family tools in use.
 drive-edge = Help an apprentice make a blade that holds its edge.
@@ -214,3 +217,8 @@ strike-hit = Hit   -{ $damage }
 strike-guarded = Guarded   -{ $damage }
 strike-missed = Missed
 strike-evaded = Evaded
+
+# Stamina bar, solo only
+stamina = STAMINA   { $current }/{ $max }
+stamina-keys = SHIFT Dodge
+stamina-low = Catch your breath

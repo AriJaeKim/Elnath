@@ -28,7 +28,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Sway trees, bushes, plaza and forge lanterns and street banners with the weather wind and the F7 preview. Hang the plaza and forge lanterns from an arm. Keep every pose bounded, at rest in calm air and out of replay.
 - [ ] Playtest the sway in calm, breeze and gale. Measure frame time with 808 swaying entities. Consider separate branch motion, moving porch lanterns, and F7 for meadow grass, petals, rain and the wind sound.
 - [x] Write the strike and guard cues from the solo practice dummy.
-- [ ] Write the tea cue from tea drinking, and the strike and guard cues from region-actor combat. Dodge plays by itself once a solo input sends `RegionIntent::Dodge`. Connected play needs replicated dodge state.
+- [ ] Write the tea cue from tea drinking, and the strike and guard cues from region-actor combat. Dodge plays on Shift in solo play. Connected play needs replicated dodge state.
 - [ ] Playtest foot contact, the five action cues and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
 
 ### Break Mechanics Round 2
@@ -146,8 +146,11 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Hitbox and sight layer in `elnath_sim` (`hitbox.rs`, `Terrain::sight_line_clear`). Upright actor capsules match the movement capsule. `Simulation::query_actors_in_arc` and `Atlas::query_actors_in_arc` select capsules by reach, half-angle, vertical band and sight in integer millimetres. `has_line_of_sight` casts against terrain, region walls and buildings through the existing Rapier query world. No state, checkpoint or journal change.
   - [x] Greet, help and gift require a clear view as well as 2 m reach (`Out of sight`). Solo and server reach it through `Simulation::check`.
   - [x] Fix two movement defects found by the new checks. Grounded slides along a wall lost up to 12.5% of their speed: Rapier 0.36.1 dropped the rest of a sweep after a wall hit, and centres were quantized back into the controller skin. A sweep from a wall's end-face plane could enter the wall at speeds far above the cap. Region movement replays recorded before this change diverge. Save formats are unchanged.
-  - [x] Headless stamina and directional dodge in `elnath_core` and `elnath_sim` (`RegionIntent::Dodge`). Tests only. Checkpoint and Atlas schemas are unchanged, and a world without a dodge keeps its bytes and digest.
-  - [ ] Bump `PROTOCOL_ID` first, then bind dodge in the desktop and terminal clients, replicate stamina, and add client prediction, HUD and animation.
+  - [x] Headless stamina and directional dodge in `elnath_core` and `elnath_sim` (`RegionIntent::Dodge`). Checkpoint and Atlas schemas are unchanged, and a world without a dodge keeps its bytes and digest.
+  - [x] Solo desktop dodge on Shift with a dash pose, the whoosh, translated refusals and a stamina bar.
+  - [ ] Connected dodge: replicate dodge state and stamina with a `PROTOCOL_ID` bump first, then bind Shift in `online.rs`, add client prediction and show the bar, pose and cue.
+  - [ ] Bind dodge in the terminal client.
+  - [ ] Have a person review the solo dodge: dash pose, cue timing and bar legibility.
   - [ ] Settle two dodge values (product decision): 30 or 60 Hz ticks for the burst, and the stamina recovery rate. The code uses 60 Hz and 6 per tick.
   - [x] Headless strike outcomes in `hitbox.rs`: hit, miss, dodge evasion at offsets 2–7, guard over the front 180° (side-on inclusive), 3 and 6 tick hitstop, and a practice dummy with its own save. Region checkpoints and replay digests are unchanged.
   - [ ] Settle guard and hitstop values (product decision). The code uses a quarter of the damage and half the hitstop and flinch, 3 and 6 hitstop ticks and 9 and 18 flinch ticks.
@@ -158,7 +161,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
   - [x] Valley HUD, controls, solo E and G, and connected help and private news use embedded `en-US` and ASCII romaji `ja-JP`. The server selects one reply for the helping player. The HUD and VRM vowels share the localized line. Replay and quest logic consume no localized text.
   - [x] Translate the K customizer and the remaining refusals the desktop controls can reach. Lines missing from `ja-JP` read in English.
-  - [ ] Add refusal messages for dodge, barter, market and expedition when the desktop client gets those controls.
+  - [ ] Add refusal messages for barter, market and expedition when the desktop client gets those controls.
   - [ ] Bundle a font with native Japanese glyphs, check pronunciation and run a human timing and layout check in both modes.
 
 ### M2 — Authoritative Multiplayer & Durable World

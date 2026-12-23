@@ -98,7 +98,7 @@ pub(crate) struct Bout {
     near: bool,
 }
 
-fn permille(facing: Vec3) -> [i16; 2] {
+pub(crate) fn permille(facing: Vec3) -> [i16; 2] {
     let facing = facing.xz().normalize_or(Vec2::Y) * 1000.;
     [facing.x.round() as i16, facing.y.round() as i16]
 }
@@ -295,10 +295,7 @@ impl Bout {
 /// Solo sessions only. The staged QA suites move their cameras all around the
 /// traveler, so they run without a dummy.
 pub(crate) fn register(app: &mut App) {
-    let world = app.world();
-    if world.contains_resource::<crate::qa::Suite>()
-        || world.contains_resource::<crate::motion_qa::Run>()
-    {
+    if crate::qa::staged(app.world()) {
         return;
     }
     app.init_resource::<Input>()
