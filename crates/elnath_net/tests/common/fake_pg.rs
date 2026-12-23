@@ -24,6 +24,8 @@ const VOID: u32 = 2278;
 /// refuses an unknown version before authentication, so asking changes nothing.
 const IDENTIFY: [u8; 4] = *b"FAKE";
 const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bytes read past the expected token, to notice a longer answer.
+const IDENTIFY_SLACK: u64 = 64;
 
 /// Values stay in the binary format the driver sent, so they can be echoed.
 type Row = Vec<Option<Vec<u8>>>;
@@ -107,8 +109,10 @@ impl FakePg {
             stream.set_read_timeout(Some(IDENTIFY_TIMEOUT))?;
             stream.write_all(&8u32.to_be_bytes())?;
             stream.write_all(&IDENTIFY)?;
-            let mut answer = vec![0; token.len()];
-            stream.read_exact(&mut answer)?;
+            // Read to the end, so a prefix of the real token is not a match.
+            let mut answer = Vec::new();
+            let limit = token.len() as u64 + IDENTIFY_SLACK;
+            stream.take(limit).read_to_end(&mut answer)?;
             std::io::Result::Ok(answer)
         };
         !token.is_empty() && ask().is_ok_and(|answer| answer == token.as_bytes())

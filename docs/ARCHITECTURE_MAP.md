@@ -145,7 +145,7 @@ graph TD
 | `crates/elnath_net/src/token.rs` | elnath_net | lib | 636 | 34 | 9 |
 | `crates/elnath_net/tests/bridge_state.rs` | elnath_net | test | 263 | 9 | 1 |
 | `crates/elnath_net/tests/checkpoint_failure.rs` | elnath_net | test | 126 | 5 | 1 |
-| `crates/elnath_net/tests/common/fake_pg.rs` | elnath_net | test | 491 | 26 | 0 |
+| `crates/elnath_net/tests/common/fake_pg.rs` | elnath_net | test | 495 | 26 | 0 |
 | `crates/elnath_net/tests/common/mod.rs` | elnath_net | test | 114 | 6 | 0 |
 | `crates/elnath_net/tests/common/udp.rs` | elnath_net | test | 98 | 9 | 0 |
 | `crates/elnath_net/tests/convergence.rs` | elnath_net | test | 606 | 15 | 1 |
@@ -158,7 +158,7 @@ graph TD
 | `crates/elnath_net/tests/seat_revocation.rs` | elnath_net | test | 165 | 4 | 1 |
 | `crates/elnath_net/tests/seat_tokens.rs` | elnath_net | test | 210 | 9 | 1 |
 | `crates/elnath_net/tests/seeded_replay.rs` | elnath_net | test | 198 | 9 | 1 |
-| `crates/elnath_net/tests/transactional_persistence.rs` | elnath_net | test | 1252 | 43 | 17 |
+| `crates/elnath_net/tests/transactional_persistence.rs` | elnath_net | test | 1256 | 43 | 17 |
 | `crates/elnath_net/tests/udp.rs` | elnath_net | test | 244 | 4 | 1 |
 | `crates/elnath_net/tests/wan_load_stress.rs` | elnath_net | test | 415 | 14 | 1 |
 | `crates/elnath_sim/src/atlas.rs` | elnath_sim | lib | 756 | 40 | 2 |
@@ -3874,11 +3874,11 @@ Crates with no test functions: none.
 | `windows_sharing_violation_preserves_bytes_and_removes_temporary` | `crates/elnath_net/tests/transactional_persistence.rs:675` | - | - |
 | `postgres_schema_has_transaction_keys_and_deferred_conservation` | `crates/elnath_net/tests/transactional_persistence.rs:696` | - | `Site::find` |
 | `pg_phase_refuses_to_run_without_its_own_fake_server` | `crates/elnath_net/tests/transactional_persistence.rs:951` | - | `Market::is_empty` |
-| `a_server_stalled_at_startup_is_stopped_at_the_limit` | `crates/elnath_net/tests/transactional_persistence.rs:996` | `elnath_server` | `Market::is_empty` |
-| `pg_retry_after_an_unknown_outcome_replays_the_receipt_and_credits_once` | `crates/elnath_net/tests/transactional_persistence.rs:1040` | - | `PgStore::open` |
-| `pg_reopen_after_a_mid_transaction_disconnect_keeps_only_committed_state` | `crates/elnath_net/tests/transactional_persistence.rs:1080` | - | `PgStore::open` |
-| `server_rejects_a_bad_pg_schema_or_database_url_without_leaking_it` | `crates/elnath_net/tests/transactional_persistence.rs:1181` | `elnath_server` | `SchemaName::as_str` |
-| `server_migrates_an_opted_in_pg_world_once_and_then_serves` | `crates/elnath_net/tests/transactional_persistence.rs:1227` | `elnath_server` | - |
+| `a_server_stalled_at_startup_is_stopped_at_the_limit` | `crates/elnath_net/tests/transactional_persistence.rs:1000` | `elnath_server` | `Market::is_empty` |
+| `pg_retry_after_an_unknown_outcome_replays_the_receipt_and_credits_once` | `crates/elnath_net/tests/transactional_persistence.rs:1044` | - | `PgStore::open` |
+| `pg_reopen_after_a_mid_transaction_disconnect_keeps_only_committed_state` | `crates/elnath_net/tests/transactional_persistence.rs:1084` | - | `PgStore::open` |
+| `server_rejects_a_bad_pg_schema_or_database_url_without_leaking_it` | `crates/elnath_net/tests/transactional_persistence.rs:1185` | `elnath_server` | `SchemaName::as_str` |
+| `server_migrates_an_opted_in_pg_world_once_and_then_serves` | `crates/elnath_net/tests/transactional_persistence.rs:1231` | `elnath_server` | - |
 | `a_client_joins_moves_and_converges_over_loopback_udp` | `crates/elnath_net/tests/udp.rs:58` | - | `Atlas::bridge`, `Prediction::new`, `Prediction::submitted`, `Simulation::actor`, `Simulation::material`, `ZoneServer::as_ref`, `ZoneServer::connected`, `ZoneServer::fault`, `ZoneServer::frames`, `ZoneServer::metrics`, `ZoneServer::pause`, `ZoneServer::sim`, `ZoneServer::visible_to`, `ZoneView::me`, `ZoneView::read`, `client`, `join_udp`, `leave`, `replay`, `server`, `submit` |
 | `sustained_loss_jitter_blackouts_and_seat_churn` | `crates/elnath_net/tests/wan_load_stress.rs:372` | - | `client`, `leave`, `server` |
 | `atlas_rejects_duplicate_pieces_across_actors_and_dormant_stock` | `crates/elnath_sim/src/atlas.rs:695` | - | `Atlas::full_snapshot`, `Atlas::new`, `Atlas::restore`, `Atlas::sim_mut`, `Atlas::status`, `ListingId::of`, `Simulation::fast_forward`, `digest` |
