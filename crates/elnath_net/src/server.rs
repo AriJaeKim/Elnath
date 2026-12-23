@@ -203,6 +203,12 @@ impl ZoneServer {
         self.revocations.set_seat_cutoff(seat, not_before)
     }
 
+    /// Add a loaded policy. Existing entries are kept or raised, never removed.
+    /// Returns how many entries changed, or refuses the whole list if full.
+    pub fn merge_revocations(&mut self, list: &RevocationList) -> Result<usize, &'static str> {
+        self.revocations.merge(list)
+    }
+
     pub fn prune_expired_revocations(&mut self) {
         self.revocations.prune_expired(crate::unix_now());
     }
