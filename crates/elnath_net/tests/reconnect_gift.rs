@@ -206,33 +206,48 @@ fn a_gift_resent_after_a_lost_reply_gives_one_item() {
     assert_eq!((owner.seq, owner.rejected), (fourth, None));
     assert_eq!(owner.inventory.items(), &all[4..]);
 
-    // A gift canceled before a tick stays canceled, even when a later hold
-    // gives its number back.
+    // A gift canceled before a tick stays canceled, by a release or by the next
+    // hold, even when that hold gives its own number back.
     let idle = Move([0; 3]);
-    let started = submit(&mut net.client, idle, 1).unwrap();
-    net.run();
-    let canceled = submit(&mut net.client, Gift(ren, 0), 1).unwrap();
-    let release = submit(&mut net.client, idle, 0).unwrap();
-    let queued = submit(&mut net.client, idle, 1).unwrap();
-    assert_eq!([canceled, release, queued], [1, 2, 3].map(|n| started + n));
-    net.pump(SETTLE);
-    let owner = net.owner().unwrap();
-    assert_eq!((owner.seq, owner.remaining), (queued, 1));
-    assert_eq!(net.reconnect().seq, release);
-    let world = net.client.world_mut();
-    world
-        .query::<&mut MessageSender<Submit>>()
-        .single_mut(world)
-        .unwrap()
-        .send::<Replay>(Submit {
-            seq: canceled,
-            intent: Gift(ren, 0),
-            ticks: 1,
-        });
-    net.pump(SETTLE);
-    net.run();
-    assert_eq!((net.items(), net.gifts()), (all[4..].to_vec(), 4));
-    assert_eq!(net.owner().unwrap().seq, release);
+    for released in [true, false] {
+        let started = submit(&mut net.client, idle, 1).unwrap();
+        net.run();
+        let canceled = submit(&mut net.client, Gift(ren, 0), 1).unwrap();
+        assert_eq!(canceled, started + 1);
+        if released {
+            submit(&mut net.client, idle, 0).unwrap();
+        }
+        let queued = submit(&mut net.client, idle, 1).unwrap();
+        assert_eq!(queued, canceled + 1 + u32::from(released));
+        net.pump(SETTLE);
+        let owner = net.owner().unwrap();
+        assert_eq!((owner.seq, owner.remaining), (queued, 1));
+        assert_eq!(net.reconnect().seq, queued - 1);
+        let world = net.client.world_mut();
+        world
+            .query::<&mut MessageSender<Submit>>()
+            .single_mut(world)
+            .unwrap()
+            .send::<Replay>(Submit {
+                seq: canceled,
+                intent: Gift(ren, 0),
+                ticks: 1,
+            });
+        net.pump(SETTLE);
+        net.run();
+        assert_eq!((net.items(), net.gifts()), (all[4..].to_vec(), 4));
+        assert_eq!(net.owner().unwrap().seq, queued - 1);
+
+        // The dropped hold itself can still be sent again, and runs.
+        assert_eq!(resend(&mut net.client), Some(queued));
+        net.pump(SETTLE);
+        let owner = net.owner().unwrap();
+        assert_eq!((owner.seq, owner.remaining), (queued, 1));
+        net.run();
+        let owner = net.owner().unwrap();
+        assert_eq!((owner.seq, owner.remaining), (queued, 0));
+        assert_eq!(owner.rejected, None);
+    }
 
     // The journal holds each gift once.
     let zone = net.zone();

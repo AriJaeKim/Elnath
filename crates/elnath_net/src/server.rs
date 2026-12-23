@@ -76,8 +76,8 @@ struct Seat {
     /// Newest accepted submission. Kept across disconnects and peers so a
     /// resent submission stays a duplicate. Not saved with the atlas.
     seq: u32,
-    /// Newest submission a tick has started or refused, or that released the
-    /// hold. A disconnect never gives back this number or an older one.
+    /// Newest submission a tick has started or refused. A disconnect never
+    /// gives back this number.
     started: u32,
     rejected: Option<Rejection>,
     sent: Option<OwnerState>,
@@ -109,17 +109,16 @@ impl Seat {
         self.seq = submit.seq;
         self.help = None;
         self.hold = (submit.ticks > 0).then_some(submit);
-        if self.hold.is_none() {
-            // A release takes effect now, so what it canceled stays canceled.
-            self.started = submit.seq;
-        }
     }
 
     /// Forget a dead link. A hold no tick has started never happened, so its
-    /// number is given back and the client can resend it.
+    /// number is given back and the client can resend it. Only that one number:
+    /// whatever the hold replaced stays canceled.
     fn disconnect(&mut self) {
-        if self.hold.take().is_some() {
-            self.seq = self.started;
+        if let Some(hold) = self.hold.take()
+            && hold.seq != self.started
+        {
+            self.seq = hold.seq.wrapping_sub(1);
         }
         (self.link, self.sent, self.view) = (None, None, None);
     }
@@ -754,5 +753,19 @@ mod tests {
         assert_eq!((seat.seq, seat.hold), (5, None));
         seat.accept_submission(input(4, 9));
         assert_eq!((seat.seq, seat.hold), (5, None));
+        // Nor what the hold itself replaced before a tick.
+        seat.accept_submission(input(6, 9));
+        seat.accept_submission(input(7, 9));
+        seat.disconnect();
+        assert_eq!((seat.seq, seat.hold), (6, None));
+        seat.accept_submission(input(6, 9));
+        assert_eq!((seat.seq, seat.hold), (6, None));
+        seat.accept_submission(input(7, 9));
+        assert_eq!(seat.hold, Some(input(7, 9)));
+        // The number before zero is the largest one.
+        (seat.seq, seat.started, seat.hold) = (u32::MAX, u32::MAX - 1, None);
+        seat.accept_submission(input(0, 9));
+        seat.disconnect();
+        assert_eq!((seat.seq, seat.hold), (u32::MAX, None));
     }
 }
