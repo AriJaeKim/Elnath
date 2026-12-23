@@ -218,6 +218,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] `Prefetcher` worker threads and the `RegionGenerator` erosion corner cache in `elnath_worldgen`, library only. Worker timing, order and panics leave digests, save bytes and crossings unchanged over seeds 7, 42 and 99.
   - [x] [Desktop horizon](SYSTEMS.md#implementation-boundaries). Two rings of neighbour regions with full-grid terrain and water, 16 m summaries beyond, and 8×8 hemi-octahedral tree impostors. It changes no journal, save or replay.
   - [x] Solo crossings use the regions the horizon has finished. `Atlas` and `stream` generate nothing when it is warm. The journal, digest and save bytes match a run without it.
+  - [x] Dry arrival at region borders. A crossing that would end under water or in a building ends on the nearest dry, open ground. Dry crossings keep their exact position. See the [border arrival notes](SYSTEMS.md#implementation-boundaries).
+  - [ ] Flooded seams can move an actor up to 40 m in one step. Swimming, wading or a visible cue at the border is a design decision. A session or journal recorded over a flooded seam before this change replays to a different state.
   - Prefetching in `ZoneServer` remains open. So does the physics and mesh work left in a crossing frame. Seat tokens now recover saved seats across server restarts.
   - Added deterministic checks for movement limits, corner collisions, interrupted tasks, full packs, first-contact gifts and malformed saves. Atlas replay matches across seeds 0, 42 and 9999, and across 120 border reversals with dormant eviction.
 - [ ] **Economy Simulation & Invariant Stress-Testing**

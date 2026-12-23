@@ -1154,3 +1154,34 @@ fn worker_timing_changes_nothing_in_seed_42() {
 fn worker_timing_changes_nothing_in_seed_99() {
     worker_timing_changes_nothing(99);
 }
+
+/// The only change is the water: the same walk over a drained seam lands in the
+/// lake bed, so the water alone moves the arrival.
+#[test]
+fn a_walk_from_the_generated_spawn_over_a_lake_seam_ends_on_the_shore() {
+    let cross = |drained: bool| {
+        let mut atlas = Atlas::new(5, 1, move |id| {
+            let mut region = generate(id).unwrap().region;
+            if drained && id.x == 1 {
+                region.water_mm.fill(None);
+            }
+            WorldBundle::new(region)
+        })
+        .unwrap();
+        assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
+        let (at, position) = atlas.whereabouts(0).unwrap();
+        assert_eq!(at, EAST);
+        position.0
+    };
+    let (bed, shore) = (cross(true), cross(false));
+    let id = RegionId {
+        seed: 5,
+        x: 1,
+        z: 0,
+    };
+    let level = generate(id).unwrap().region.water_mm;
+    let level = level.into_iter().flatten().max().unwrap();
+    // Positions are capsule centres, 860 mm above flat ground.
+    assert!(bed[1] < level && bed[0] == BORDER_REACH_MM, "{bed:?}");
+    assert!(shore[1] >= level + 859, "{shore:?}");
+}
