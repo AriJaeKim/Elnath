@@ -184,7 +184,7 @@ fn ambience(weather: Weather) -> Vec2 {
 const CROSSFADE_PER_S: f32 = 0.7;
 const MUTE_FADE_PER_S: f32 = 5.;
 /// A stalled frame advances the fades by no more than this, so gain never jumps.
-const MAX_FADE_STEP: Duration = Duration::from_millis(50);
+pub(crate) const MAX_FADE_STEP: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
 struct Fade {

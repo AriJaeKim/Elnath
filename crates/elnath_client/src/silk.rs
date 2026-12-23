@@ -440,8 +440,8 @@ pub(crate) fn dress(
     // Split primitives and both eyes can share one imported sheet.
     let mut eye_maps = std::collections::HashMap::new();
     let mut skins = std::collections::HashMap::new();
-    // Update existing outfits only at phase changes. Streamed rigs inherit
-    // the current pair on creation, even when the clock hasn't changed.
+    // Update existing outfits only while the hour or weather changes. Streamed
+    // rigs inherit the current pair on creation, even in a steady sky.
     if rim.is_changed() {
         for (_, material) in materials.iter_mut() {
             material.rim_fill = rim.fill;
