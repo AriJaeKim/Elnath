@@ -84,6 +84,10 @@ pub fn register(app: &mut App, custom: Option<&Path>, overlay: Option<&Path>) {
 pub struct Waiting;
 
 impl Wardrobe {
+    pub fn uses_bundled_player(&self) -> bool {
+        self.traveler.is_none() && self.public.is_some()
+    }
+
     pub fn player_path(&self) -> Option<&Path> {
         self.traveler
             .as_ref()

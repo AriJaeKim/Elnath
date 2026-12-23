@@ -3,9 +3,7 @@ use elnath_core::RegionId;
 use elnath_sim::{RegionIntent, Simulation};
 use std::{collections::HashSet, fs, path::Path, process::Command, time::SystemTime};
 
-#[test]
-#[ignore = "requires Vulkan, a desktop session and the bundled VRM"]
-fn hidden_suite_matches_solo_replay() {
+fn capture(mode: &str) -> (std::path::PathBuf, serde_json::Value) {
     let nonce = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
@@ -15,7 +13,7 @@ fn hidden_suite_matches_solo_replay() {
     println!("QA artifacts in {}", dir.display());
     let status = Command::new(env!("CARGO_BIN_EXE_elnath_client"))
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .arg("--qa-suite")
+        .arg(mode)
         .arg(&dir)
         .status()
         .unwrap();
@@ -39,8 +37,37 @@ fn hidden_suite_matches_solo_replay() {
         .unwrap();
     }
     assert_eq!(report["tick"], sim.tick());
-    assert_eq!(report["world_clock"], serde_json::json!(sim.clock()));
     assert_eq!(report["replay_digest"], sim.digest().unwrap());
+    if mode == "--qa-suite" {
+        assert_eq!(report["world_clock"], serde_json::json!(sim.clock()));
+    }
+    (dir, report)
+}
+
+#[test]
+#[ignore = "requires Vulkan, a desktop session and the bundled VRM"]
+fn hidden_holdout_matches_solo_replay() {
+    let (dir, report) = capture("--qa-holdout");
+    let mut pixels = HashSet::new();
+    for (split, angles) in [("tune", &[-60, -30, 30, 60][..]), ("holdout", &[-45, 45])] {
+        assert_eq!(report[split]["passed"], true);
+        let shots = report[split]["shots"].as_array().unwrap();
+        assert_eq!(shots.len(), angles.len());
+        for (shot, yaw) in shots.iter().zip(angles) {
+            assert_eq!(shot["yaw_deg"], *yaw);
+            let name = format!("{split}-yaw{yaw:+}.png");
+            assert_eq!(shot["path"], name);
+            let frame = image::open(dir.join(name)).unwrap().into_rgb8();
+            assert_eq!(frame.dimensions(), (1280, 720));
+            assert!(pixels.insert(frame.into_raw()));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan, a desktop session and the bundled VRM"]
+fn hidden_suite_matches_solo_replay() {
+    let (dir, report) = capture("--qa-suite");
     assert_eq!(report["avatar_path"], "assets/avatars/traveler-layered.vrm");
     for value in report["scene"].as_object().unwrap().values() {
         assert!(value.as_u64().unwrap() > 0);
