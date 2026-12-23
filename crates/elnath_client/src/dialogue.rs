@@ -13,7 +13,8 @@ const LOCALES: [(&str, &str); 2] = [
 
 #[derive(Resource)]
 pub struct Speech {
-    bundle: FluentBundle<FluentResource>,
+    /// The chosen locale, then English for anything it lacks.
+    bundles: Vec<FluentBundle<FluentResource>>,
     literals: HashMap<&'static str, &'static str>,
 }
 
@@ -61,10 +62,24 @@ impl Speech {
             .copied()
             .find(|(tag, _)| requested.as_ref().is_some_and(|id| id == tag))
             .unwrap_or(LOCALES[0]);
-        let (bundle, faults) = load(tag, source);
-        for fault in faults {
-            error!("Damaged dialogue: {fault}");
+        let mut sources = vec![(tag, source)];
+        if tag != LOCALES[0].0 {
+            sources.push(LOCALES[0]);
         }
+        Self::from_sources(&sources)
+    }
+
+    fn from_sources(sources: &[(&str, &str)]) -> Self {
+        let bundles = sources
+            .iter()
+            .map(|(tag, source)| {
+                let (bundle, faults) = load(tag, source);
+                for fault in faults {
+                    error!("Damaged dialogue: {fault}");
+                }
+                bundle
+            })
+            .collect();
         // Existing diagnostics and generated drives are English in the
         // simulation. Index their single-line literals only for display.
         let literals = LOCALES[0]
@@ -75,7 +90,7 @@ impl Speech {
                 (id.starts_with("reason-") || id.starts_with("drive-")).then_some((value, id))
             })
             .collect();
-        Self { bundle, literals }
+        Self { bundles, literals }
     }
 
     pub fn literal(&self, source: &str) -> String {
@@ -100,19 +115,37 @@ impl Speech {
         })
     }
 
-    /// Presentation never stops play. A missing message shows as `{key}` and a
-    /// missing variable as Fluent's own `{$name}`. No shipped line has a brace.
+    /// Presentation never stops play. English covers a message the locale lacks
+    /// or cannot complete. Missing everywhere, a message shows as `{key}` and a
+    /// variable as Fluent's own `{$name}`. No shipped line has a brace.
     pub fn format(&self, key: &str, args: &FluentArgs) -> String {
-        let Some(pattern) = self.bundle.get_message(key).and_then(|m| m.value()) else {
-            warn_once!("Missing dialogue: {key}");
-            return format!("{{{key}}}");
-        };
-        let mut errors = vec![];
-        let line = self.bundle.format_pattern(pattern, Some(args), &mut errors);
-        if !errors.is_empty() {
-            warn_once!("Incomplete dialogue {key}: {errors:?}");
+        let (line, faults) = self.render(key, args);
+        if !faults.is_empty() {
+            warn_once!("Dialogue {key}: {}", faults.join(", "));
         }
-        line.into_owned()
+        line
+    }
+
+    /// The first complete line, or else the first partial one, with every fault
+    /// met on the way.
+    fn render(&self, key: &str, args: &FluentArgs) -> (String, Vec<String>) {
+        let mut faults = vec![];
+        let mut partial = None;
+        for bundle in &self.bundles {
+            let tag = &bundle.locales[0];
+            let Some(pattern) = bundle.get_message(key).and_then(|m| m.value()) else {
+                faults.push(format!("missing in {tag}"));
+                continue;
+            };
+            let mut errors = vec![];
+            let line = bundle.format_pattern(pattern, Some(args), &mut errors);
+            if errors.is_empty() {
+                return (line.into_owned(), faults);
+            }
+            faults.extend(errors.iter().map(|error| format!("{tag}: {error}")));
+            partial.get_or_insert_with(|| line.into_owned());
+        }
+        (partial.unwrap_or_else(|| format!("{{{key}}}")), faults)
     }
 
     pub fn resolve(&self, dialogue: Dialogue) -> String {
@@ -244,7 +277,8 @@ mod tests {
             assert_eq!(keys(source), english);
             let speech = Speech::new(tag);
             for id in &english {
-                let value = speech.format(id, &args);
+                let (value, faults) = speech.render(id, &args);
+                assert!(faults.is_empty(), "{tag} {id}: {faults:?}");
                 assert!(!value.trim().is_empty() && value.is_ascii(), "{tag} {id}");
                 assert!(!value.contains('{'), "{tag} {id}: {value}");
             }
@@ -264,7 +298,7 @@ mod tests {
         let witness = "Ren";
         for (tag, _) in LOCALES {
             let speech = Speech::new(tag);
-            assert_eq!(speech.bundle.locales[0].to_string(), tag);
+            assert_eq!(speech.bundles[0].locales[0].to_string(), tag);
             for line in [
                 Greeting(Personality::Patient),
                 Greeting(Personality::Curious),
@@ -357,7 +391,7 @@ mod tests {
         let (bundle, faults) = load("not a tag", "a = \u{3042}\n= broken\na = twice\nb = ok\n");
         assert_eq!(faults.len(), 3, "{faults:?}");
         let speech = Speech {
-            bundle,
+            bundles: vec![bundle],
             literals: default(),
         };
         assert_eq!(speech.label("a"), "\u{3042}");
@@ -365,14 +399,75 @@ mod tests {
     }
 
     #[test]
+    fn a_gap_in_one_locale_reads_in_english() {
+        let partial = "thanks = \u{3042}\u{308a}\u{304c}\u{3068}\u{3046}\n\
+                       pack = { nowhere } { $count }\nhelp = { $count ->\n";
+        let speech = Speech::from_sources(&[("ja-JP", partial), LOCALES[0]]);
+        let args = FluentArgs::new();
+        // Native script loads as it is and needs no fallback.
+        assert_eq!(
+            speech.render("thanks", &args),
+            ("\u{3042}\u{308a}\u{304c}\u{3068}\u{3046}".into(), vec![])
+        );
+        // Absent, then present with a dangling reference.
+        assert_eq!(
+            speech.render("nearby", &args),
+            ("NEARBY".into(), vec!["missing in ja-JP".into()])
+        );
+        let mut pack = FluentArgs::new();
+        pack.set("count", 3);
+        pack.set("slots", 16);
+        let (line, faults) = speech.render("pack", &pack);
+        assert_eq!(line, "PACK   3 / 16   ///");
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(speech.resolve(Help { favours: 1 }), "I owe you a favour!");
+        assert_eq!(speech.literal("Inventory full"), "Inventory full");
+        // Neither language can complete these, so the chosen locale's text stays.
+        assert_eq!(speech.label("pack"), "{nowhere} {$count}");
+        let (line, faults) = speech.render("no-such-key", &args);
+        assert_eq!(line, "{no-such-key}");
+        assert_eq!(faults, ["missing in ja-JP", "missing in en-US"]);
+        // English never consults another locale.
+        assert_eq!(Speech::new("en-US").bundles.len(), 1);
+    }
+
+    #[test]
+    fn translations_take_the_same_variables() {
+        use std::collections::{BTreeMap, BTreeSet};
+        let variables = |source: &'static str| {
+            let mut found = BTreeMap::<_, BTreeSet<_>>::new();
+            let mut id = "";
+            for line in source.lines().filter(|line| !line.starts_with('#')) {
+                if line.starts_with(char::is_alphabetic) {
+                    id = line.split_once('=').unwrap().0.trim();
+                }
+                for tail in line.split('$').skip(1) {
+                    let end = tail.find(|ch: char| !ch.is_ascii_alphanumeric());
+                    found.entry(id).or_default().insert(&tail[..end.unwrap()]);
+                }
+            }
+            found
+        };
+        let english = variables(LOCALES[0].1);
+        assert!(english["help"].contains("count") && english["pack"].len() == 2);
+        assert_eq!(english, variables(LOCALES[1].1));
+    }
+
+    #[test]
     fn border_refusals_match_the_simulation_and_are_translated() {
-        let atlas = include_str!("../../elnath_sim/src/atlas.rs");
+        let atlas = concat!(
+            include_str!("../../elnath_sim/src/atlas.rs"),
+            include_str!("../../elnath_sim/src/simulation.rs"),
+        );
         let japanese = Speech::new("ja-JP");
         for reason in [
             "Actor outside the world",
             "Region not loaded",
             "Region generation failed",
             "Neighbouring regions differ in size",
+            "Region source returned another region",
+            "Simulation clock exhausted",
+            "Out of sight",
         ] {
             assert!(atlas.contains(&format!("\"{reason}\"")), "{reason}");
             assert_eq!(Speech::default().literal(reason), reason);

@@ -1,5 +1,6 @@
 //! Local appearance editor. I/J/L and U leave camera and journal inputs alone.
-use crate::hud::{AQUA, INK, LIME, line, panel};
+use crate::dialogue::Speech;
+use crate::hud::{AQUA, INK, LIME, panel, row};
 use bevy::prelude::*;
 use elnath_core::CharacterProfile;
 use std::path::Path;
@@ -77,18 +78,18 @@ impl Studio {
         }
         self.profile.clamp();
     }
-    fn values(&self) -> [String; LABELS.len()] {
+    fn values(&self, speech: &Speech) -> [String; LABELS.len()] {
         let p = &self.profile;
         let b = p.body;
         let style = |i: u8| {
             if i == 0 {
-                "START".into()
+                speech.label("studio-start")
             } else {
                 format!("{i:02}")
             }
         };
         let pct = |n: f32| format!("{:.0}%", n * 100.);
-        let layer = |on: bool| if on { "ON".into() } else { "OFF".into() };
+        let layer = |on| speech.label(if on { "studio-on" } else { "studio-off" });
         [
             style(self.preset),
             style(self.palette),
@@ -109,20 +110,20 @@ impl Studio {
 }
 
 const LABELS: [&str; 14] = [
-    "Preset",
-    "Palette",
-    "Height",
-    "Shoulders",
-    "Hips",
-    "Waist",
-    "Chest",
-    "Limbs",
-    "Softness",
-    "Stiffness",
-    "Drag",
-    "Jacket",
-    "Scarf",
-    "Headgear",
+    "studio-preset",
+    "studio-palette",
+    "studio-height",
+    "studio-shoulders",
+    "studio-hips",
+    "studio-waist",
+    "studio-chest",
+    "studio-limbs",
+    "studio-softness",
+    "studio-stiffness",
+    "studio-drag",
+    "studio-jacket",
+    "studio-scarf",
+    "studio-headgear",
 ];
 #[derive(Component)]
 pub struct Panel;
@@ -131,7 +132,7 @@ pub struct Row(usize);
 #[derive(Component)]
 pub struct Swatch(usize);
 
-pub fn spawn(mut commands: Commands) {
+pub fn spawn(speech: Res<Speech>, mut commands: Commands) {
     commands
         .spawn((
             panel(366, 688, 16, px(16), Val::Auto, LIME),
@@ -140,8 +141,8 @@ pub fn spawn(mut commands: Commands) {
             Visibility::Hidden,
         ))
         .with_children(|parent| {
-            parent.spawn(line("CHARACTER  //  CUSTOMIZER", 20., LIME, 17, 16));
-            parent.spawn(line("K CLOSE    U/I SELECT    J/L EDIT", 14., AQUA, 18, 50));
+            parent.spawn(row(speech.label("studio-title"), 20., LIME, [17, 16], 332));
+            parent.spawn(row(speech.label("studio-keys"), 14., AQUA, [18, 50], 331));
             for i in 0..5 {
                 parent.spawn((
                     Node {
@@ -178,6 +179,7 @@ pub fn spawn(mut commands: Commands) {
 }
 
 pub fn edit(
+    speech: Res<Speech>,
     keys: Res<ButtonInput<KeyCode>>,
     mut studio: ResMut<Studio>,
     mut panel: Single<&mut Visibility, With<Panel>>,
@@ -208,7 +210,7 @@ pub fn edit(
     if !studio.is_changed() {
         return;
     }
-    let values = studio.values();
+    let values = studio.values(&speech);
     for (Row(i), mut text, mut color, mut bg) in &mut rows {
         let selected = studio.row == *i;
         bg.0 = if selected {
@@ -218,7 +220,8 @@ pub fn edit(
         };
         color.0 = if selected { INK } else { Color::WHITE };
         let marker = if selected { ">" } else { " " };
-        text.0 = format!("{marker}   {:<12}  /   {:>5}", LABELS[*i], values[*i]);
+        let label = speech.label(LABELS[*i]);
+        text.0 = format!("{marker}   {label:<12}  /   {:>5}", values[*i]);
     }
     let p = studio.profile.palette;
     for (Swatch(i), mut bg) in &mut swatches {
@@ -233,6 +236,20 @@ mod tests {
     #[test]
     fn overlay_must_be_outside_git() {
         assert!(load(None, Some(Path::new("../../assets/avatars/traveler.vrm"))).is_err());
+    }
+    #[test]
+    fn every_locale_keeps_the_columns_aligned() {
+        for tag in ["en-US", "ja-JP"] {
+            let speech = Speech::new(tag);
+            for key in LABELS {
+                let label = speech.label(key);
+                assert!(label.chars().count() <= 12, "{tag} {label}");
+            }
+            for key in ["studio-start", "studio-on", "studio-off"] {
+                let value = speech.label(key);
+                assert!(value.chars().count() <= 5, "{tag} {value}");
+            }
+        }
     }
     #[test]
     fn all_rows_edit_and_start_restores_launch_profile() {

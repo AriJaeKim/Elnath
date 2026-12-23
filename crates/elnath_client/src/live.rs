@@ -443,10 +443,15 @@ mod tests {
     }
 
     fn client() -> App {
+        client_in("en-US")
+    }
+
+    fn client_in(locale: &str) -> App {
         let mut app = scene();
         app.insert_resource(RegionJournal::new(
             Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
         ))
+        .insert_resource(Speech::new(locale))
         .add_plugins(RegionPlugin);
         frame(&mut app, 0);
         app
@@ -1452,6 +1457,58 @@ mod tests {
         assert_replay(&app);
     }
 
+    // The headless scene has no audio sink, so the game clock stands in for
+    // its position. The track, face and session are the ones players use.
+    #[test]
+    fn authored_mouth_cues_leave_replay_unchanged() {
+        use crate::viseme::{CueTrack, VoiceFrame};
+        let track = CueTrack::read(
+            r#"{"metadata":{"duration":1.7},"mouthCues":[
+                {"start":0,"end":0.4,"value":"D"},{"start":0.4,"end":0.8,"value":"F"},
+                {"start":0.8,"end":1.2,"value":"A"},{"start":1.2,"end":1.7,"value":"E"}]}"#
+                .as_bytes(),
+        )
+        .unwrap();
+        let mut app = client();
+        let mut plain = client();
+        let face = observe_face(&mut app, 0);
+        let mut heard = [0_f32; 5];
+        for session in [&mut app, &mut plain] {
+            press(session, KeyCode::KeyW);
+        }
+        for step in 0..100 {
+            if step == 50 {
+                for session in [&mut app, &mut plain] {
+                    session
+                        .world_mut()
+                        .resource_mut::<ButtonInput<KeyCode>>()
+                        .release(KeyCode::KeyW);
+                }
+            }
+            frame(&mut plain, 17);
+            frame(&mut app, 17);
+            let pose = VoiceFrame::Cued(track.at(f64::from(step) * 0.017));
+            let mut actor = app.world_mut().entity_mut(face);
+            let mut weights = actor
+                .take::<bevy_vrm1::prelude::ExpressionOverrides>()
+                .unwrap();
+            actor
+                .get_mut::<crate::expression::Performance>()
+                .unwrap()
+                .advance(0.017, Some(pose), &mut weights, false);
+            for (peak, name) in heard.iter_mut().zip(crate::viseme::NAMES) {
+                *peak = peak.max(weights.0[name]);
+            }
+            actor.insert(weights);
+        }
+        assert_eq!(heard, [1., 0., 0.95, 0., 0.9]);
+        let [a, b] = [&app, &plain].map(|app| app.world().resource::<RegionJournal>());
+        assert!(a.changes.len() > 1);
+        assert_eq!(a.changes, b.changes);
+        assert_eq!(sim(&app).digest().unwrap(), sim(&plain).digest().unwrap());
+        assert_replay(&app);
+    }
+
     #[test]
     fn wind_and_expression_previews_leave_replay_unchanged() {
         use crate::atmosphere::{EnvironmentWind, WindPreset};
@@ -1702,6 +1759,39 @@ mod tests {
             sim(&baseline).digest().unwrap()
         );
         assert_replay(&edited);
+    }
+
+    #[test]
+    fn customizer_speaks_the_chosen_locale() {
+        let play = |locale| {
+            let mut app = client_in(locale);
+            press(&mut app, KeyCode::KeyK);
+            frame(&mut app, 50);
+            let world = app.world_mut();
+            let panel = world
+                .query_filtered::<&Children, With<crate::customizer::Panel>>()
+                .single(world)
+                .unwrap()
+                .to_vec();
+            let text = panel
+                .into_iter()
+                .filter_map(|id| Some(world.get::<Text>(id)?.0.clone()))
+                .collect::<Vec<_>>();
+            assert_replay(&app);
+            (text, sim(&app).digest().unwrap())
+        };
+        let (en, before) = play("en-US");
+        let (ja, after) = play("ja-JP");
+        assert_eq!(en[0], "CHARACTER  //  CUSTOMIZER");
+        assert_eq!(en[1], "K CLOSE    U/I SELECT    J/L EDIT");
+        assert_eq!(en[2], ">   Preset        /   START");
+        assert_eq!(ja[2], ">   Kata          /    MOTO");
+        assert_eq!(en.len(), 16);
+        assert_eq!(en.len(), ja.len());
+        for (en, ja) in en.iter().zip(&ja) {
+            assert_ne!(en, ja);
+        }
+        assert_eq!(before, after);
     }
 
     #[test]
@@ -2140,13 +2230,7 @@ mod tests {
     #[test]
     fn localized_speech_changes_hud_and_visemes_but_not_replay() {
         let play = |locale| {
-            let mut app = scene();
-            app.insert_resource(RegionJournal::new(
-                Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
-            ))
-            .insert_resource(Speech::new(locale))
-            .add_plugins(RegionPlugin);
-            frame(&mut app, 0);
+            let mut app = client_in(locale);
             let text = lines(&mut app);
             if locale == "ja-JP" {
                 for word in [

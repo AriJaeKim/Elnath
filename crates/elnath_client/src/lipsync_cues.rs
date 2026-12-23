@@ -166,6 +166,71 @@ mod tests {
     }
 
     #[test]
+    fn each_rhubarb_shape_has_one_vrm_pose() {
+        // VRM order: aa, ih, ou, ee, oh.
+        for (symbol, weights) in [
+            ("A", [0.; 5]),
+            ("B", [0., 0.25, 0., 0.15, 0.]),
+            ("C", [0.2, 0.15, 0., 0.55, 0.]),
+            ("D", [1., 0., 0., 0., 0.]),
+            ("E", [0., 0., 0., 0., 0.9]),
+            ("F", [0., 0., 0.95, 0., 0.]),
+            ("G", [0., 0.15, 0., 0., 0.]),
+            ("H", [0.35, 0.4, 0., 0., 0.]),
+            ("X", [0.; 5]),
+        ] {
+            let track = parse(&format!(r#"{{"start":0.1,"end":0.3,"value":"{symbol}"}}"#));
+            assert_eq!(track.unwrap().at(0.2), weights, "{symbol}");
+        }
+        for other in ["", "a", "I", "AA", " A"] {
+            let cue = format!(r#"{{"start":0,"end":1,"value":"{other}"}}"#);
+            assert!(parse(&cue).is_err(), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn command_line_output_plays_without_jumps() {
+        // The layout Rhubarb writes with `-f json`, including its two decimals.
+        let track = CueTrack::read(
+            r#"{
+  "metadata": {
+    "soundFile": "C:\\voice\\line.wav",
+    "duration": 1.27
+  },
+  "mouthCues": [
+    { "start": 0.00, "end": 0.05, "value": "X" },
+    { "start": 0.05, "end": 0.27, "value": "D" },
+    { "start": 0.27, "end": 0.31, "value": "A" },
+    { "start": 0.31, "end": 0.43, "value": "F" },
+    { "start": 0.43, "end": 0.47, "value": "D" },
+    { "start": 0.47, "end": 0.56, "value": "B" },
+    { "start": 0.56, "end": 1.00, "value": "E" },
+    { "start": 1.00, "end": 1.27, "value": "X" }
+  ]
+}"#
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(track.duration, Duration::from_millis(1270));
+        assert_eq!(track.at(0.16), pose("D").unwrap());
+        assert_eq!(track.at(0.29), SILENT);
+        assert_eq!(track.at(0.37), pose("F").unwrap());
+        assert_eq!(track.at(0.8), pose("E").unwrap());
+        // Smoothstep peaks at 1.5 / ramp. The shortest ramp here is 20 ms, and
+        // touching cues cover half their difference on each side.
+        let limit = 1.5 / 20. * 0.5 + 1e-4;
+        let mut last = track.at(0.);
+        for ms in 1..=1270 {
+            let next = track.at(f64::from(ms) / 1000.);
+            for (a, b) in last.into_iter().zip(next) {
+                assert!((a - b).abs() <= limit, "{ms} ms: {a} to {b}");
+            }
+            last = next;
+        }
+        assert_eq!(last, SILENT);
+    }
+
+    #[test]
     fn all_shapes_stay_in_vowel_budget() {
         let mut seen = [false; 5];
         for symbol in ["A", "B", "C", "D", "E", "F", "G", "H", "X"] {
@@ -194,6 +259,9 @@ mod tests {
             r#"{"start":0,"end":0,"value":"Z"}"#,
             r#"{"start":0,"end":1,"value":true}"#,
             r#"{"start":0,"end":0.5,"value":"A"},{"start":0.4,"end":1,"value":"X"}"#,
+            r#"{"start":0.5,"end":0.6,"value":"A"},{"start":0.1,"end":0.2,"value":"X"}"#,
+            r#"{"start":"0","end":1,"value":"A"}"#,
+            r#"{"start":0,"value":"A"}"#,
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
