@@ -1,0 +1,785 @@
+//! The two rings of regions around the active one, drawn but never simulated.
+//! Everything here is a function of the active region's ID. In solo play the
+//! finished neighbours also fill the prefetch cache of the world, which spares
+//! a crossing the generation and changes no journal, save or replay.
+use crate::{
+    RegionJournal, RegionVisual, Valley, garden,
+    impostor::{self, Impostor},
+    paint::Paint,
+    scenery,
+};
+use bevy::{
+    camera::visibility::{NoFrustumCulling, VisibilityRange},
+    light::NotShadowCaster,
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+    prelude::*,
+};
+use bevy_symbios_ground::{HeightMap, HeightMapMeshBuilder};
+use elnath_core::{Region, RegionId, VerifiedBundle};
+use elnath_worldgen::{
+    CLIENT_PREFETCH_WORKERS, DistantRegionLod, LOD_CELLS, LOD_SIDE, LOD_SPACING_MM, LOD_STRIDE,
+    Prefetcher, RegionGenerator,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Mutex, PoisonError},
+};
+
+/// Regions drawn on each side of the active one. The inner ring has the full
+/// ground, the outer one its 16 m summary.
+const RINGS: i32 = 2;
+/// The drawn rings and the active region, which is a neighbour after a crossing.
+const MAX_TILES: usize = ((2 * RINGS + 1) * (2 * RINGS + 1)) as usize;
+/// Short, so that a crossing soon asks for the new neighbours.
+const MAX_IN_FLIGHT: usize = 2 * CLIENT_PREFETCH_WORKERS;
+const LOD_SPACING_M: f32 = LOD_SPACING_MM as f32 / 1000.;
+const REGION_M: f32 = LOD_CELLS as f32 * LOD_SPACING_M;
+/// Camera distance where a real tree and its card swap.
+const REAL_TREE_M: f32 = 40.;
+/// How far outside the active region trees can come within [`REAL_TREE_M`]. The
+/// camera trails the traveler by up to 12 m or so.
+const REAL_TREE_MARGIN_M: f32 = 52.;
+/// How far skirts reach below the deepest gap they cover.
+const SKIRT_MARGIN_M: f32 = 0.5;
+
+/// Marks everything drawn for one neighbour. Such entities are also
+/// [`RegionVisual`]s, so a crossing removes them with the rest of the scene.
+#[derive(Component)]
+pub(crate) struct HorizonVisual(RegionId);
+
+#[derive(Resource)]
+pub(crate) struct Horizon {
+    /// Its receiver is not `Sync`. Only [`refresh`] uses it, and never waits.
+    prefetch: Mutex<Prefetcher>,
+    tiles: BTreeMap<RegionId, VerifiedBundle>,
+    settled: bool,
+    /// Calls of [`Horizon::tile`] that found nothing.
+    #[cfg(test)]
+    pub(crate) misses: std::sync::atomic::AtomicUsize,
+}
+
+impl Default for Horizon {
+    fn default() -> Self {
+        Self::with_workers(CLIENT_PREFETCH_WORKERS)
+    }
+}
+
+impl Horizon {
+    /// With 0 workers nothing is ever generated ahead or drawn.
+    pub(crate) fn with_workers(workers: usize) -> Self {
+        let generator = RegionGenerator::default();
+        let generate = move |id| generator.generate(id).map_err(|error| error.to_string());
+        Self {
+            prefetch: Mutex::new(Prefetcher::new(workers, MAX_IN_FLIGHT, generate)),
+            tiles: BTreeMap::new(),
+            settled: false,
+            #[cfg(test)]
+            misses: default(),
+        }
+    }
+
+    /// A finished region, shared and not copied. `None` leaves the caller to
+    /// generate it.
+    pub(crate) fn tile(&self, id: RegionId) -> Option<VerifiedBundle> {
+        let tile = self.tiles.get(&id).cloned();
+        #[cfg(test)]
+        if tile.is_none() {
+            let order = std::sync::atomic::Ordering::Relaxed;
+            self.misses.fetch_add(1, order);
+        }
+        tile
+    }
+
+    /// Nothing is left to wait for: every neighbour is drawn or cannot be made.
+    pub(crate) fn settled(&self) -> bool {
+        self.settled
+    }
+}
+
+/// Meshes and materials that every tile shares.
+#[derive(Resource)]
+struct Palette {
+    ground: Handle<Paint>,
+    water: Handle<Paint>,
+    bark: Handle<Paint>,
+    leaves: Handle<Paint>,
+    cards: Handle<Impostor>,
+    /// Trunk and crown of the blossom and the fir.
+    trees: [[Handle<Mesh>; 2]; 2],
+}
+
+pub(crate) struct HorizonPlugin;
+
+impl Plugin for HorizonPlugin {
+    fn build(&self, app: &mut App) {
+        impostor::register(app);
+        install(app);
+    }
+}
+
+/// Everything but the card shader, which needs a renderer.
+pub(crate) fn install(app: &mut App) {
+    app.init_resource::<Horizon>()
+        .add_systems(Startup, prepare)
+        .add_systems(Update, (refresh, stage_neighbours).chain());
+}
+
+fn prepare(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut paints: ResMut<Assets<Paint>>,
+    mut impostors: ResMut<Assets<Impostor>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    commands.insert_resource(Palette {
+        ground: paints.add(Paint::MEADOW),
+        water: paints.add(Paint::WATER),
+        bark: paints.add(Paint::TIMBER),
+        leaves: paints.add(Paint::LEAVES),
+        cards: impostors.add(Impostor::bake(&mut images)),
+        trees: [false, true].map(|evergreen| {
+            let (trunk, crown) = garden::tree(evergreen).still();
+            [meshes.add(trunk), meshes.add(crown)]
+        }),
+    });
+}
+
+/// Neighbours of `centre` and their offsets in regions, nearest first. Leaves
+/// out those past the edge of the coordinate range.
+fn neighbours(centre: RegionId) -> Vec<(RegionId, IVec2)> {
+    let mut offsets: Vec<_> = (-RINGS..=RINGS)
+        .flat_map(|z| (-RINGS..=RINGS).map(move |x| IVec2::new(x, z)))
+        .filter(|offset| *offset != IVec2::ZERO)
+        .collect();
+    offsets.sort_by_key(|offset| offset.length_squared());
+    offsets
+        .into_iter()
+        .filter_map(|offset| {
+            let id = RegionId {
+                seed: centre.seed,
+                x: centre.x.checked_add(offset.x)?,
+                z: centre.z.checked_add(offset.y)?,
+            };
+            Some((id, offset))
+        })
+        .collect()
+}
+
+/// Collects finished regions, asks for missing ones and draws what is new.
+/// After a crossing the old visuals are gone, so this redraws every cached
+/// neighbour in the same frame.
+fn refresh(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut horizon: ResMut<Horizon>,
+    palette: Res<Palette>,
+    valley: Option<Res<Valley>>,
+    visuals: Query<&HorizonVisual>,
+) {
+    let Some(centre) = valley.map(|valley| valley.id) else {
+        return;
+    };
+    let Horizon {
+        prefetch,
+        tiles,
+        settled,
+        ..
+    } = &mut *horizon;
+    let prefetch = prefetch.get_mut().unwrap_or_else(PoisonError::into_inner);
+    let neighbours = neighbours(centre);
+    for bundle in prefetch.drain() {
+        tiles.insert(bundle.region.id, bundle);
+    }
+    tiles.retain(|id, _| *id == centre || neighbours.iter().any(|(near, _)| near == id));
+    debug_assert!(tiles.len() <= MAX_TILES);
+    let missing: Vec<_> = neighbours
+        .iter()
+        .map(|(id, _)| *id)
+        .chain([centre])
+        .filter(|id| !tiles.contains_key(id))
+        .collect();
+    prefetch.request(&missing, MAX_IN_FLIGHT);
+
+    let drawn: BTreeSet<_> = visuals.iter().map(|visual| visual.0).collect();
+    for (id, offset) in neighbours {
+        if let Some(bundle) = tiles.get(&id)
+            && !drawn.contains(&id)
+        {
+            draw(&mut commands, &mut meshes, &palette, bundle, offset);
+        }
+    }
+    *settled = prefetch.in_flight() == 0;
+}
+
+/// Hands finished neighbours to the solo world before the player reaches a
+/// border. Runs after [`refresh`], so a region is staged in the frame it
+/// arrives. Connected play has no journal, and its server owns the world.
+fn stage_neighbours(horizon: Res<Horizon>, journal: Option<ResMut<RegionJournal>>) {
+    let Some(mut journal) = journal else {
+        return;
+    };
+    let ready: Vec<_> = journal
+        .missing_neighbours()
+        .iter()
+        .filter_map(|id| horizon.tiles.get(id).cloned())
+        .collect();
+    if !ready.is_empty() {
+        journal.stage(ready);
+    }
+}
+
+fn draw(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    palette: &Palette,
+    bundle: &VerifiedBundle,
+    offset: IVec2,
+) {
+    let region = &bundle.region;
+    let mark = || (RegionVisual, HorizonVisual(region.id));
+    let shift = Vec3::new(offset.x as f32, 0., offset.y as f32) * REGION_M;
+    let place = Transform::from_translation(shift);
+    let mut sites = garden::tree_sites(region);
+    let (ground, water) = if offset.abs().max_element() == 1 {
+        (scenery::terrain_mesh(region), garden::water(region))
+    } else {
+        let lod = DistantRegionLod::from_bundle(bundle).expect("verified regions have a summary");
+        // Stand trees on the ground that is drawn, not the one it summarizes.
+        for site in &mut sites {
+            site.at.y = coarse_height(&lod, site.at.xz());
+        }
+        let level = lod.water_mm.map(|mm| mm as f32 / 1000.);
+        (
+            distant_mesh(&lod, chord_gap(region) + SKIRT_MARGIN_M),
+            level.map(|level| garden::lake(REGION_M, level)),
+        )
+    };
+    commands.spawn((
+        mark(),
+        NotShadowCaster,
+        Mesh3d(meshes.add(ground)),
+        MeshMaterial3d(palette.ground.clone()),
+        place,
+    ));
+    if let Some(water) = water {
+        commands.spawn((
+            mark(),
+            NotShadowCaster,
+            Mesh3d(meshes.add(water)),
+            MeshMaterial3d(palette.water.clone()),
+            place,
+        ));
+    }
+
+    let trees: Vec<_> = sites
+        .into_iter()
+        .map(|site| {
+            let near = outside((site.at + shift).xz()) <= REAL_TREE_MARGIN_M;
+            (site, if near { REAL_TREE_M } else { 0. })
+        })
+        .collect();
+    for (site, _) in trees.iter().filter(|(_, near_m)| *near_m > 0.) {
+        let pose = site.pose();
+        let pose = pose.with_translation(pose.translation + shift);
+        let [trunk, crown] = &palette.trees[usize::from(site.evergreen)];
+        for (mesh, paint) in [(trunk, &palette.bark), (crown, &palette.leaves)] {
+            commands.spawn((
+                mark(),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(paint.clone()),
+                VisibilityRange::abrupt(0., REAL_TREE_M),
+                pose,
+            ));
+        }
+    }
+    if let Some(cards) = impostor::cards(&trees) {
+        commands.spawn((
+            mark(),
+            NotShadowCaster,
+            // The shader spreads cards beyond the mesh's bounds.
+            NoFrustumCulling,
+            Mesh3d(meshes.add(cards)),
+            MeshMaterial3d(palette.cards.clone()),
+            place,
+        ));
+    }
+}
+
+/// Metres from `xz` to the active region, zero inside it.
+fn outside(xz: Vec2) -> f32 {
+    (-xz).max(xz - REGION_M).max(Vec2::ZERO).length()
+}
+
+/// The largest height difference between the region's real border and the 16 m
+/// chords that replace it, in metres.
+fn chord_gap(region: &Region) -> f32 {
+    let side = usize::from(region.side);
+    let last = side - 1;
+    let height = |x: usize, z: usize| region.heights_mm[z * side + x] as f32 / 1000.;
+    let mut gap = 0_f32;
+    for i in 0..last {
+        let start = i / LOD_STRIDE * LOD_STRIDE;
+        let t = (i - start) as f32 / LOD_STRIDE as f32;
+        for at in [
+            |i, _| (i, 0),
+            |i, last| (i, last),
+            |i, _| (0, i),
+            |i, last| (last, i),
+        ] as [fn(usize, usize) -> (usize, usize); 4]
+        {
+            let sample = |i| {
+                let (x, z) = at(i, last);
+                height(x, z)
+            };
+            let chord = sample(start) + (sample(start + LOD_STRIDE) - sample(start)) * t;
+            gap = gap.max((chord - sample(i)).abs());
+        }
+    }
+    gap
+}
+
+/// Height of [`distant_mesh`] at `xz`, on the same triangles.
+fn coarse_height(lod: &DistantRegionLod, xz: Vec2) -> f32 {
+    let cell = (xz / LOD_SPACING_M)
+        .floor()
+        .clamp(Vec2::ZERO, Vec2::splat((LOD_CELLS - 1) as f32));
+    let f = xz / LOD_SPACING_M - cell;
+    let cell = cell.as_usizevec2();
+    let height = |x: usize, z: usize| lod.heights_mm[cell.y + z][cell.x + x] as f32 / 1000.;
+    let (left, right) = (height(0, 1), height(1, 0));
+    if f.x + f.y <= 1. {
+        let top = height(0, 0);
+        top + (right - top) * f.x + (left - top) * f.y
+    } else {
+        let bottom = height(1, 1);
+        bottom + (left - bottom) * (1. - f.x) + (right - bottom) * (1. - f.y)
+    }
+}
+
+/// The summary's ground with a skirt hanging `drop_m` from each side. The skirt
+/// covers holes where the coarse border lies above the neighbour's real one.
+fn distant_mesh(lod: &DistantRegionLod, drop_m: f32) -> Mesh {
+    let mut ground = HeightMap::new(LOD_SIDE, LOD_SIDE, LOD_SPACING_M);
+    for (dst, mm) in ground
+        .data_mut()
+        .iter_mut()
+        .zip(lod.heights_mm.as_flattened())
+    {
+        *dst = *mm as f32 / 1000.;
+    }
+    let top = HeightMapMeshBuilder::new().build(&ground);
+    let vectors = |attribute| {
+        top.attribute(attribute)
+            .and_then(VertexAttributeValues::as_float3)
+            .expect("height map meshes carry positions and normals")
+            .to_vec()
+    };
+    let mut positions = vectors(Mesh::ATTRIBUTE_POSITION);
+    let mut normals = vectors(Mesh::ATTRIBUTE_NORMAL);
+    let mut colors: Vec<_> = (0..LOD_SIDE * LOD_SIDE)
+        .map(|i| {
+            // Blend the cells that meet here.
+            let around = |v: usize| v.saturating_sub(1)..=v.min(LOD_CELLS - 1);
+            let mut sum = Vec3::ZERO;
+            let mut cells = 0.;
+            for z in around(i / LOD_SIDE) {
+                for x in around(i % LOD_SIDE) {
+                    sum += scenery::ground_rgb(lod.biomes[z][x]);
+                    cells += 1.;
+                }
+            }
+            (sum / cells).extend(1.).to_array()
+        })
+        .collect();
+    let mut indices: Vec<u32> = top
+        .indices()
+        .expect("height map meshes are indexed")
+        .iter()
+        .map(|i| i as u32)
+        .collect();
+    let last = LOD_SIDE - 1;
+    for (start, step) in [
+        (0, 1),
+        (last * LOD_SIDE, 1),
+        (0, LOD_SIDE),
+        (last, LOD_SIDE),
+    ] {
+        let foot = positions.len() as u32;
+        for i in 0..LOD_SIDE {
+            let rim = start + i * step;
+            let [x, y, z] = positions[rim];
+            positions.push([x, y - drop_m, z]);
+            normals.push(normals[rim]);
+            colors.push(colors[rim]);
+        }
+        for i in 0..LOD_CELLS {
+            let [a, b] = [i, i + 1].map(|i| (start + i * step) as u32);
+            let [c, d] = [i, i + 1].map(|i| foot + i as u32);
+            // Ground paint shows both faces, so winding does not matter.
+            indices.extend([a, c, b, b, c, d]);
+        }
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(indices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::garden::TreeSite;
+    use std::time::{Duration, Instant};
+
+    const SEEDS: [u64; 3] = [7, 42, 99];
+    const SIDES: [IVec2; 4] = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y];
+
+    fn bundle(seed: u64, at: IVec2) -> VerifiedBundle {
+        let id = RegionId {
+            seed,
+            x: at.x,
+            z: at.y,
+        };
+        VerifiedBundle::new(elnath_worldgen::generate(id).unwrap()).unwrap()
+    }
+
+    fn positions(mesh: &Mesh) -> &[[f32; 3]] {
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(VertexAttributeValues::as_float3)
+            .unwrap()
+    }
+
+    fn triangles(mesh: &Mesh) -> usize {
+        mesh.indices().unwrap().len() / 3
+    }
+
+    /// The horizon alone, without a renderer or a simulation.
+    fn app(seed: u64) -> App {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Paint>>()
+            .init_resource::<Assets<Impostor>>()
+            .init_resource::<Assets<Image>>();
+        install(&mut app);
+        app.insert_resource(Valley::new(&bundle(seed, IVec2::ZERO).region));
+        app
+    }
+
+    fn settle(app: &mut App) {
+        let started = Instant::now();
+        loop {
+            app.update();
+            if app.world().resource::<Horizon>().settled() {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(300));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn ring_one_borders_match_the_active_region() {
+        for seed in SEEDS {
+            let active = scenery::terrain_mesh(&bundle(seed, IVec2::ZERO).region);
+            for side in SIDES {
+                let near = scenery::terrain_mesh(&bundle(seed, side).region);
+                // Vertices on the shared line, in the active region's metres.
+                let line = side.max(IVec2::ZERO).as_vec2() * REGION_M;
+                let border = |mesh: &Mesh, shift: IVec2| {
+                    let shift = shift.as_vec2() * REGION_M;
+                    let mut points: Vec<_> = positions(mesh)
+                        .iter()
+                        .map(|[x, y, z]| [x + shift.x, *y, z + shift.y])
+                        .filter(|[x, _, z]| {
+                            if side.x != 0 {
+                                *x == line.x
+                            } else {
+                                *z == line.y
+                            }
+                        })
+                        .map(|point| point.map(f32::to_bits))
+                        .collect();
+                    points.sort_unstable();
+                    points
+                };
+                let edge = border(&active, IVec2::ZERO);
+                assert_eq!(edge.len(), 65);
+                assert_eq!(edge, border(&near, side), "seed {seed} side {side}");
+            }
+        }
+    }
+
+    #[test]
+    fn ring_two_skirts_cover_every_chord_gap() {
+        let mut deepest = 0_f32;
+        for seed in SEEDS {
+            for at in [IVec2::new(2, 0), IVec2::new(-1, 2), IVec2::new(-2, -2)] {
+                let bundle = bundle(seed, at);
+                let region = &bundle.region;
+                let lod = DistantRegionLod::from_bundle(&bundle).unwrap();
+                let gap = chord_gap(region);
+                deepest = deepest.max(gap);
+                let mesh = distant_mesh(&lod, gap + SKIRT_MARGIN_M);
+                assert_eq!(triangles(&mesh), 192);
+                let points = positions(&mesh);
+                assert_eq!(points.len(), LOD_SIDE * LOD_SIDE + 4 * LOD_SIDE);
+                let mut sides = BTreeSet::new();
+                for skirt in points[LOD_SIDE * LOD_SIDE..].chunks(LOD_SIDE) {
+                    let [first, last] = [skirt[0], skirt[LOD_SIDE - 1]].map(Vec3::from);
+                    sides.insert([first.x, first.z, last.x, last.z].map(|v| v as u32));
+                    for pair in skirt.windows(2) {
+                        let [from, to] = [pair[0], pair[1]].map(Vec3::from);
+                        for step in 0..=LOD_STRIDE {
+                            let foot = from.lerp(to, step as f32 / LOD_STRIDE as f32);
+                            let sample = (foot.xz() / 2.).round().as_usizevec2();
+                            let i = sample.y * usize::from(region.side) + sample.x;
+                            let ground = region.heights_mm[i] as f32 / 1000.;
+                            let rim = coarse_height(&lod, foot.xz());
+                            assert!(foot.y <= ground - SKIRT_MARGIN_M + 1e-3);
+                            assert!(foot.y < rim && (rim - ground).abs() <= gap + 1e-3);
+                        }
+                    }
+                }
+                let far = REGION_M as u32;
+                let all = [
+                    [0, 0, far, 0],
+                    [0, far, far, far],
+                    [0, 0, 0, far],
+                    [far, 0, far, far],
+                ];
+                assert_eq!(sides, BTreeSet::from(all));
+            }
+        }
+        // Without a gap the checks above would prove nothing.
+        assert!(deepest > 0.1, "{deepest}");
+    }
+
+    #[test]
+    fn distant_trees_stand_on_the_drawn_triangles() {
+        let bundle = bundle(42, IVec2::new(2, 1));
+        let lod = DistantRegionLod::from_bundle(&bundle).unwrap();
+        let mesh = distant_mesh(&lod, 1.);
+        let points = positions(&mesh);
+        let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
+        for triangle in indices[..LOD_CELLS * LOD_CELLS * 6].chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(points[triangle[i]]));
+            for inside in [
+                (a + b + c) / 3.,
+                a * 0.8 + b * 0.1 + c * 0.1,
+                a * 0.1 + b * 0.1 + c * 0.8,
+            ] {
+                assert!((coarse_height(&lod, inside.xz()) - inside.y).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn horizon_trees_equal_planted_trees() {
+        let order = |(at, _): &(Transform, usize)| at.translation.to_array().map(f32::to_bits);
+        for seed in SEEDS {
+            let bundle = bundle(seed, IVec2::X);
+            let region = &bundle.region;
+            let mut world = World::new();
+            world.init_resource::<Assets<Mesh>>();
+            world.init_resource::<Assets<Paint>>();
+
+            // What the player sees once the region is active.
+            let mut meshes = world.remove_resource::<Assets<Mesh>>().unwrap();
+            let mut paints = world.remove_resource::<Assets<Paint>>().unwrap();
+            let valley = Valley::new(region);
+            garden::plant(
+                &mut world.commands(),
+                &mut meshes,
+                &mut paints,
+                &valley,
+                region,
+            );
+            world.flush();
+            let crowns = [false, true].map(|kind| garden::tree(kind).still().1);
+            let mut planted: Vec<_> = world
+                .query::<(&Mesh3d, &Transform)>()
+                .iter(&world)
+                .filter_map(|(mesh, at)| {
+                    let shape = positions(meshes.get(&mesh.0).unwrap());
+                    let kind = crowns.iter().position(|crown| positions(crown) == shape)?;
+                    Some((*at, kind))
+                })
+                .collect();
+            planted.sort_by_key(order);
+            assert!(planted.len() > 20, "seed {seed} plants {}", planted.len());
+
+            // The same region seen from its western neighbour.
+            let mut world = World::new();
+            let palette = Palette {
+                ground: paints.add(Paint::MEADOW),
+                water: paints.add(Paint::WATER),
+                bark: paints.add(Paint::TIMBER),
+                leaves: paints.add(Paint::LEAVES),
+                cards: default(),
+                trees: default(),
+            };
+            draw(
+                &mut world.commands(),
+                &mut meshes,
+                &palette,
+                &bundle,
+                IVec2::X,
+            );
+            world.flush();
+            let cards = world
+                .query_filtered::<&Mesh3d, With<MeshMaterial3d<Impostor>>>()
+                .single(&world)
+                .unwrap();
+            let cards = meshes.get(&cards.0).unwrap();
+            let (
+                Some(VertexAttributeValues::Float32x2(poses)),
+                Some(VertexAttributeValues::Float32x4(kinds)),
+            ) = (
+                cards.attribute(Mesh::ATTRIBUTE_UV_1),
+                cards.attribute(Mesh::ATTRIBUTE_COLOR),
+            )
+            else {
+                panic!("cards carry a pose and a kind");
+            };
+            let mut carded: Vec<_> = (0..cards.count_vertices())
+                .step_by(4)
+                .map(|i| {
+                    let site = TreeSite {
+                        at: positions(cards)[i].into(),
+                        scale: poses[i][0],
+                        yaw: poses[i][1],
+                        evergreen: kinds[i][0] == 1.,
+                    };
+                    (site.pose(), kinds[i][0] as usize)
+                })
+                .collect();
+            carded.sort_by_key(order);
+            assert_eq!(planted, carded, "seed {seed}");
+
+            // Real trees stand in for exactly the cards that collapse.
+            let swapped = kinds.iter().filter(|kind| kind[1] == REAL_TREE_M).count() / 4;
+            assert!(swapped > 0 && swapped < planted.len());
+            let real: Vec<_> = world
+                .query::<(&Transform, &VisibilityRange)>()
+                .iter(&world)
+                .collect();
+            assert_eq!(real.len(), 2 * swapped);
+            for (at, range) in real {
+                assert!(*range == VisibilityRange::abrupt(0., REAL_TREE_M));
+                let home = at.translation - Vec3::X * REGION_M;
+                assert!(home.x <= REAL_TREE_MARGIN_M + 1e-3);
+                assert!(
+                    planted
+                        .iter()
+                        .any(|(at, _)| at.translation.distance(home) < 1e-4)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn neighbours_come_nearest_first_and_stop_at_the_coordinate_edge() {
+        let centre = RegionId {
+            seed: 7,
+            x: -3,
+            z: 5,
+        };
+        let near = neighbours(centre);
+        assert_eq!(near.len(), MAX_TILES - 1);
+        assert!(near.is_sorted_by_key(|(_, at)| at.length_squared()));
+        assert!(near[..8].iter().all(|(_, at)| at.abs().max_element() == 1));
+        assert!(near.iter().all(|(id, at)| {
+            id.seed == 7 && [id.x - centre.x, id.z - centre.z] == at.to_array()
+        }));
+        let corner = RegionId {
+            seed: 7,
+            x: i32::MAX,
+            z: i32::MIN,
+        };
+        let near = neighbours(corner);
+        assert_eq!(near.len(), 8);
+        assert!(near.iter().all(|(_, at)| at.x <= 0 && at.y >= 0));
+    }
+
+    /// Checks a settled horizon and returns its entity count.
+    fn audit(app: &mut App) -> usize {
+        let world = app.world_mut();
+        assert_eq!(world.resource::<Horizon>().tiles.len(), MAX_TILES);
+        let ground = world.resource::<Palette>().ground.clone();
+        let mut entities: BTreeMap<RegionId, usize> = BTreeMap::new();
+        let (mut full, mut coarse) = ([0; 2], [0; 2]);
+        let mut real = 0;
+        let mut query = world.query::<(
+            &HorizonVisual,
+            &Mesh3d,
+            Option<&MeshMaterial3d<Paint>>,
+            Has<NotShadowCaster>,
+            Has<VisibilityRange>,
+            Has<RegionVisual>,
+        )>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        for (tile, mesh, paint, unshadowed, tree, visual) in query.iter(world) {
+            *entities.entry(tile.0).or_default() += 1;
+            real += usize::from(tree);
+            assert!(visual && unshadowed != tree);
+            if paint.is_some_and(|paint| paint.0 == ground) {
+                let triangles = triangles(meshes.get(&mesh.0).unwrap());
+                let ring = if triangles == 192 {
+                    &mut coarse
+                } else {
+                    &mut full
+                };
+                ring[0] += 1;
+                ring[1] += triangles;
+            }
+        }
+        assert_eq!(entities.len(), MAX_TILES - 1);
+        assert_eq!(full, [8, 65_536]);
+        assert_eq!(coarse, [16, 3_072]);
+        let total: usize = entities.values().sum();
+        println!("{total} entities, {real} of them parts of real trees");
+        // Ground, water and cards for each tile, besides the real trees.
+        assert!(total - real <= 3 * (MAX_TILES - 1));
+        total
+    }
+
+    #[test]
+    fn horizon_stays_within_budget() {
+        let mut app = app(42);
+        settle(&mut app);
+        let total = audit(&mut app);
+        app.update();
+        assert_eq!(audit(&mut app), total);
+
+        // Cross east the way `stream` does: every visual goes, then the new
+        // region arrives. Cached neighbours are back in the same frame.
+        let world = app.world_mut();
+        let old: Vec<_> = world
+            .query_filtered::<Entity, With<RegionVisual>>()
+            .iter(world)
+            .collect();
+        for entity in old {
+            world.despawn(entity);
+        }
+        world.insert_resource(Valley::new(&bundle(42, IVec2::X).region));
+        let started = Instant::now();
+        app.update();
+        println!("crossing frame {:?}", started.elapsed());
+        let world = app.world_mut();
+        let drawn: BTreeSet<_> = world
+            .query::<&HorizonVisual>()
+            .iter(world)
+            .map(|visual| visual.0)
+            .collect();
+        // Four of the old five columns stay, less the region now active.
+        assert!(drawn.len() >= 19, "{}", drawn.len());
+        assert!(drawn.contains(&RegionId {
+            seed: 42,
+            x: 0,
+            z: 0
+        }));
+        settle(&mut app);
+        audit(&mut app);
+    }
+}

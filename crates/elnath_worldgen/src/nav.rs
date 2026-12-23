@@ -9,6 +9,10 @@ pub const NAV_SCHEMA: u32 = 1;
 // Match elnath_sim's obstacle::CLEARANCE_MM (300 mm capsule plus standing room)
 // and simulation::BENCH_GAP_MM. Worldgen cannot depend on the simulation.
 const CLEARANCE_MM: u32 = 450;
+/// Largest clearance for [`NavBake::bake_with_clearance`]: one millimetre short
+/// of the generator's sample spacing. Wider actors would also need water, slopes
+/// and the neighbouring region's buildings eroded, which this grid does not do.
+pub const MAX_CLEARANCE_MM: u32 = super::SPACING_MM - 1;
 const BENCH_GAP_MM: u32 = 1_000;
 
 type Point = [usize; 2];
@@ -119,7 +123,7 @@ fn components(cells: &[NavCell], side: usize) -> Vec<u32> {
     ids
 }
 
-fn classify(region: &Region, i: usize, max_rise_mm: u32) -> NavCell {
+fn classify(region: &Region, i: usize, max_rise_mm: u32, clearance_mm: u32) -> NavCell {
     if region.water_mm[i].is_some() {
         return NavCell::Water;
     }
@@ -134,7 +138,7 @@ fn classify(region: &Region, i: usize, max_rise_mm: u32) -> NavCell {
         // cover at least the closest sample so no cardinal step spans a wall.
         let inside = |at: u32, centre: i32, size: u32| {
             let distance = i64::from(at).abs_diff(i64::from(centre));
-            distance < u64::from(size / 2 + CLEARANCE_MM) || distance * 2 <= u64::from(spacing)
+            distance < u64::from(size / 2 + clearance_mm) || distance * 2 <= u64::from(spacing)
         };
         if inside(x, bx, w) && inside(z, bz, d) {
             return NavCell::Building;
@@ -157,7 +161,20 @@ fn classify(region: &Region, i: usize, max_rise_mm: u32) -> NavCell {
 }
 
 impl NavBake {
+    /// Bake for the simulation's standing clearance of 450 mm.
     pub fn bake(bundle: &WorldBundle) -> Result<Self, &'static str> {
+        Self::bake_with_clearance(bundle, CLEARANCE_MM)
+    }
+
+    /// Keep actors at least `clearance_mm` from building walls, from 1 to
+    /// [`MAX_CLEARANCE_MM`]. Water and slope are judged at the samples alone.
+    pub fn bake_with_clearance(
+        bundle: &WorldBundle,
+        clearance_mm: u32,
+    ) -> Result<Self, &'static str> {
+        if !(1..=MAX_CLEARANCE_MM).contains(&clearance_mm) {
+            return Err("Unsupported actor clearance");
+        }
         let region = &bundle.region;
         if !WorldBundle::verify(bundle) {
             return Err("Invalid world bundle");
@@ -170,7 +187,7 @@ impl NavBake {
         // Offline walking policy: at most one millimetre up or down per two across.
         let max_slope_mm_per_step = spacing_mm / 2;
         let cells: Vec<_> = (0..side * side)
-            .map(|i| classify(region, i, max_slope_mm_per_step))
+            .map(|i| classify(region, i, max_slope_mm_per_step, clearance_mm))
             .collect();
         let [
             walkable_count,
@@ -185,7 +202,7 @@ impl NavBake {
             side,
             spacing_mm,
             max_slope_mm_per_step,
-            agent_clearance_mm: CLEARANCE_MM,
+            agent_clearance_mm: clearance_mm,
             components: components(&cells, side),
             walkable_count,
             blocked_water_count,
@@ -202,7 +219,7 @@ impl NavBake {
         if self.schema != NAV_SCHEMA
             || !valid_grid(self.side, self.spacing_mm)
             || self.max_slope_mm_per_step != self.spacing_mm / 2
-            || self.agent_clearance_mm != CLEARANCE_MM
+            || !(1..=MAX_CLEARANCE_MM).contains(&self.agent_clearance_mm)
             || self.region_digest.len() != 64
             || !self
                 .region_digest
@@ -236,6 +253,33 @@ impl NavBake {
 
     /// Four-way A* with unit costs and inclusive endpoints. Verify imported grids first.
     pub fn find_path(&self, start: Point, goal: Point) -> Option<Vec<Point>> {
+        // The heuristic is consistent, so no cell is expanded twice.
+        self.search(start, goal, self.cells.len())
+    }
+
+    /// [`Self::find_path`] as region-local [x, z] millimetres, one waypoint per
+    /// sample, giving up once `max_expansions` cells have been expanded.
+    ///
+    /// `None` means a blocked, outside or disconnected endpoint, or a spent
+    /// budget. A route of `n` steps needs at least `n` expansions, and
+    /// `cells.len()` is always enough. Read ground height from the region.
+    pub fn find_path_mm(
+        &self,
+        start: Point,
+        goal: Point,
+        max_expansions: usize,
+    ) -> Option<Vec<[i32; 2]>> {
+        let mm = |steps: usize| {
+            let steps = u32::try_from(steps).ok()?;
+            i32::try_from(steps.checked_mul(self.spacing_mm)?).ok()
+        };
+        self.search(start, goal, max_expansions)?
+            .into_iter()
+            .map(|[x, z]| Some([mm(x)?, mm(z)?]))
+            .collect()
+    }
+
+    fn search(&self, start: Point, goal: Point, max_expansions: usize) -> Option<Vec<Point>> {
         let side = self.side;
         if !valid_grid(side, self.spacing_mm)
             || self.cells.len() != side * side
@@ -255,6 +299,7 @@ impl NavBake {
         let mut cost = vec![usize::MAX; self.cells.len()];
         let mut parent = vec![0; self.cells.len()];
         let mut open = BinaryHeap::new();
+        let mut expansions = 0;
         cost[from] = 0;
         // A row-major index orders ties by (z, x).
         open.push(Reverse((heuristic(from), heuristic(from), from)));
@@ -271,6 +316,10 @@ impl NavBake {
                 path.reverse();
                 return Some(path);
             }
+            if expansions == max_expansions {
+                return None;
+            }
+            expansions += 1;
             for j in neighbours(i, side) {
                 let g = cost[i] + 1;
                 if self.cells[j] == NavCell::Walkable && g < cost[j] {
@@ -318,7 +367,10 @@ impl NavBake {
         for lot in &town.buildings {
             let [x, _, z] = lot.base.0.map(i64::from);
             let [w, _, d] = lot.size_mm;
-            let door = [sample(x)?, sample(z + i64::from(d / 2 + CLEARANCE_MM))?];
+            let door = [
+                sample(x)?,
+                sample(z + i64::from(d / 2 + self.agent_clearance_mm))?,
+            ];
             let bench = [sample(x + i64::from(w / 2 + BENCH_GAP_MM))?, sample(z)?];
             buildings.push(LotReachability {
                 lot: lot.id,
