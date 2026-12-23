@@ -121,6 +121,7 @@ pub(crate) struct Gait {
     social_s: f32,
     offer: bool,
     pub(crate) dodging: bool,
+    pub(crate) blow: crate::practice::Blow,
     hands: hand_pose::Layer,
 }
 
@@ -221,6 +222,7 @@ impl Gait {
             social_s: self.social_s,
             offer: self.offer,
             dodging: self.dodging,
+            striking: self.blow.weight > 0.,
             flying: self.flying,
             run: self.weights().1,
         };
@@ -895,8 +897,12 @@ fn pose(
         let social = (PI * gait.social_s / SOCIAL_S).sin().powi(2);
         let reach = if gait.offer { social } else { 0. };
         let nod = 0.21 * social + 0.14 * gait.gather + 0.09 * gait.craft;
-        let lean =
-            gait.lean + 0.17 * run + 0.18 * gait.crouch + 0.24 * gait.gather + 0.1 * gait.craft;
+        let lean = gait.lean
+            + 0.17 * run
+            + 0.18 * gait.crouch
+            + 0.24 * gait.gather
+            + 0.1 * gait.craft
+            + 0.12 * gait.blow.weight;
         // A smooth union. Switching the largest weight kinks the arms.
         let moving = 1. - (1. - walking) * (1. - gait.air) * (1. - gait.crouch);
         let mut apply = |joint: Joint, delta: Quat, weight: f32| {
@@ -917,7 +923,11 @@ fn pose(
             }
         };
         apply(rig.hips, turn(Vec3::Y, twist), 1.);
-        let torso = moving.max(gait.gather).max(gait.craft).max(social);
+        let torso = moving
+            .max(gait.gather)
+            .max(gait.craft)
+            .max(social)
+            .max(gait.blow.weight);
         let chest_share = if rig.chest.is_some() { 0.45 } else { 0. };
         let bend = |weight| {
             turn(Vec3::Z, gait.bank * weight)
@@ -966,10 +976,13 @@ fn pose(
             let lift = action + 0.74 * gait.craft;
             let spread = 1.34 - 0.07 * run - 0.53 * gait.air;
             let raise = if i == 0 { arm_raise } else { 0. };
-            let arm_weight = moving.max(lift).max(gait.craft).max(raise);
+            // The right arm strikes. Its weight is separate because the lift
+            // passes one radian.
+            let blow = if i == 1 { gait.blow } else { default() };
+            let arm_weight = moving.max(lift).max(gait.craft).max(raise).max(blow.weight);
             apply(
                 side.arm,
-                pitch(swing - lift - 0.28 * gait.air)
+                pitch(swing * (1. - blow.weight) - lift - blow.lift - 0.28 * gait.air)
                     * turn(Vec3::Y, -sign * 1.3 * raise)
                     * turn(Vec3::Z, -sign * spread * (1. - raise)),
                 arm_weight,

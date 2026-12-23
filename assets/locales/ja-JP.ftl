@@ -202,3 +202,15 @@ studio-drag = Teikou
 studio-jacket = Jaketto
 studio-scarf = Sukaafu
 studio-headgear = Kaburimono
+
+# Practice dummy, solo only
+dummy = RENSHUU NINGYOU   HP { $health }/{ $max }
+dummy-open = Kamae nashi
+dummy-guard = Shoumen o guard chuu
+dummy-down = Taoreta. Sugu okiagaru
+dummy-keys-open = J Jaku   N Kyou   H Guard on
+dummy-keys-guard = J Jaku   N Kyou   H Guard off
+strike-hit = Meichuu   -{ $damage }
+strike-guarded = Guard sareta   -{ $damage }
+strike-missed = Karaburi
+strike-evaded = Kawasareta
