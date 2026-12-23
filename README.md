@@ -249,11 +249,13 @@ The default workspace members are CPU-only. The desktop preview is a separate ta
 
 ```sh
 cargo test --locked -p elnath_sim --lib economy_horizons -- --nocapture
+cargo test --locked -p elnath_sim --test economy_stress
+cargo test --locked -p elnath_sim --test economy_stress -- --ignored --nocapture
 python -I -B tools/economy_audit.py
 python -I -B -m unittest discover -s tools -p test_economy_audit.py
 ```
 
-Two makers gather, craft, use boosts and compete for a potter's order. The Rust test checks each pack, compares the 30-day replay digest and verifies the [ledger](tools/economy_ledger.json) at days 30, 90 and 365. It prints the three digests and cumulative counts.
+Two makers gather, craft, use boosts and compete for a potter's order. The Rust test checks each pack, compares the 30-day replay digest and verifies the [ledger](tools/economy_ledger.json) at days 30, 90 and 365. It prints the three digests and cumulative counts. `economy_stress` adds barter, stall purchases and border crossings on three seeds. Its [365-day results](docs/SYSTEMS.md#m3-trade-between-regions) come from the ignored test.
 
 The Python command reads that ledger by default. Pass a JSON file as its only argument to check another run in the same format. Start with empty packs. Count each commission delivery once, excluding it from ordinary gifts. Count consumed doses in items, not charges.
 
