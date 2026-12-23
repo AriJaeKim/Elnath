@@ -236,12 +236,17 @@ fn standing_place(obstacles: &Obstacles, width: i32, target: [i32; 2]) -> [i32; 
 /// settlement centre. The generator leaves the centre of a region without a
 /// settlement at its midpoint, which may be a lake. Then the nearest dry sample
 /// inside the border is used, gentle ground before steep. A region without one
-/// keeps its centre.
-fn spawn_place(region: &Region, obstacles: &Obstacles) -> [i32; 2] {
+/// keeps its centre, and so does a centre off the terrain, which
+/// `Terrain::spawn` rejects.
+fn spawn_place(region: &Region, terrain: &Terrain) -> [i32; 2] {
+    let obstacles = &terrain.obstacles;
     let centre = obstacles.clear_of(xz(region.settlement.centre));
+    if !terrain.contains(PositionMm([centre[0], 0, centre[1]])) {
+        return centre;
+    }
     let side = usize::from(region.side);
     let spacing = region.spacing_mm as i32;
-    let [x, z] = centre.map(|mm| (((mm + spacing / 2) / spacing).max(0) as usize).min(side - 1));
+    let [x, z] = centre.map(|mm| ((mm + spacing / 2) / spacing) as usize);
     if region.water_mm[z * side + x].is_none() {
         return centre;
     }
@@ -468,7 +473,7 @@ impl Simulation {
             return Err("Plaza outside terrain");
         }
         let (obstacles, width) = (&terrain.obstacles, terrain.width_mm);
-        let [x, z] = spawn_place(&bundle.region, obstacles);
+        let [x, z] = spawn_place(&bundle.region, &terrain);
         let spawn = terrain.spawn(PositionMm([x, 0, z]))?;
         let mut lots = HashMap::<LotId, usize>::new();
         for (index, building) in settlement.buildings.iter().enumerate() {
@@ -605,8 +610,9 @@ impl Simulation {
         )
     }
 
-    /// The open ground at the settlement centre, also the fallback
-    /// exchange point in regions with no workshops.
+    /// Where new actors start: open ground at the settlement centre, or the
+    /// nearest dry ground if that is flooded. Also the fallback exchange point
+    /// in regions with no workshops.
     pub fn stall(&self) -> PositionMm {
         self.spawn.position
     }
@@ -1380,6 +1386,25 @@ mod tests {
         // Border samples lie against the region wall, so they do not count.
         let border = [".......", lake, lake, lake, lake, lake, lake];
         assert_eq!(spawn(border), [12_000, 12_000]);
+    }
+
+    #[test]
+    fn a_settlement_centre_off_the_terrain_is_rejected() {
+        // The terrain is 24 m wide and flooded, with dry ground to move to.
+        let lake = "~~~~~~~";
+        let mut region = wilderness([lake, "~~.~~~~", lake, lake, lake, lake, lake]).region;
+        region.settlement.plaza = Some(Paving {
+            centre: PositionMm([12_000, 6_500, 12_000]),
+            size_xz_mm: [2_000; 2],
+        });
+        for off in [i32::MIN, -1, 24_001, i32::MAX] {
+            for centre in [[off, 0, 12_000], [12_000, 0, off]] {
+                region.settlement.centre = PositionMm(centre);
+                let bundle = WorldBundle::new(region.clone()).unwrap();
+                let error = Simulation::new(&bundle, 1).err();
+                assert_eq!(error, Some("Spawn outside terrain"), "{centre:?}");
+            }
+        }
     }
 
     #[test]
