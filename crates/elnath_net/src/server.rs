@@ -73,7 +73,11 @@ struct Seat {
     link: Option<Entity>,
     body: Option<Entity>,
     hold: Option<Submit>,
+    /// Newest accepted submission. Kept across disconnects and peers so a
+    /// resent submission stays a duplicate. Not saved with the atlas.
     seq: u32,
+    /// Newest submission a tick has started or refused.
+    started: u32,
     rejected: Option<Rejection>,
     sent: Option<OwnerState>,
     help: Option<crate::HelpReply>,
@@ -104,6 +108,15 @@ impl Seat {
         self.seq = submit.seq;
         self.help = None;
         self.hold = (submit.ticks > 0).then_some(submit);
+    }
+
+    /// Forget a dead link. A hold no tick has started never happened, so its
+    /// number is given back and the client can resend it.
+    fn disconnect(&mut self) {
+        if self.hold.take().is_some() {
+            self.seq = self.started;
+        }
+        (self.link, self.sent, self.view) = (None, None, None);
     }
 }
 
@@ -366,6 +379,8 @@ impl ZoneServer {
             link: Some(link),
             body: seat.body,
             view: Some((region, cell(at))),
+            seq: seat.seq,
+            started: seat.started,
             ..Default::default()
         };
         Ok(slot)
@@ -395,6 +410,7 @@ impl ZoneServer {
                 let Some(mut hold) = seat.hold.take() else {
                     return IDLE;
                 };
+                seat.started = hold.seq;
                 if let Err(reason) = atlas.check(slot, hold.intent) {
                     seat.help = None;
                     seat.reject(tick, reason);
@@ -565,7 +581,7 @@ fn links(world: &mut World) {
                 if let Some(body) = seat.body.take() {
                     world.despawn(body);
                 }
-                (seat.link, seat.hold, seat.sent, seat.view) = (None, None, None, None);
+                seat.disconnect();
             }
         }
         let mut joining = world.query_filtered::<
@@ -700,5 +716,30 @@ mod tests {
         seat.accept_submission(input(0, 2));
         seat.accept_submission(input(u32::MAX, 0));
         assert_eq!(seat.hold, Some(input(0, 2)));
+    }
+
+    #[test]
+    fn disconnect_gives_back_only_a_hold_no_tick_has_started() {
+        let input = |seq, ticks| Submit {
+            seq,
+            ticks,
+            intent: RegionIntent::Gather,
+        };
+        let mut seat = Seat::default();
+        // Started, with ticks left to run.
+        seat.accept_submission(input(1, 9));
+        seat.started = 1;
+        seat.disconnect();
+        assert_eq!((seat.seq, seat.hold), (1, None));
+        // Accepted, but the link died before a tick.
+        seat.accept_submission(input(2, 9));
+        seat.disconnect();
+        assert_eq!((seat.seq, seat.hold), (1, None));
+        seat.accept_submission(input(2, 9));
+        assert_eq!(seat.hold, Some(input(2, 9)));
+        // A release has nothing left to start.
+        seat.accept_submission(input(3, 0));
+        seat.disconnect();
+        assert_eq!((seat.seq, seat.hold), (3, None));
     }
 }

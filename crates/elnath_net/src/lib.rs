@@ -17,7 +17,7 @@ pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};
 pub use persistence::{enable_saves, load_atlas, tx_store};
 
-pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, submit};
+pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, resend, submit};
 pub use server::{Frames, ZoneServer, replay, server};
 pub use token::{
     DEFAULT_TOKEN_TTL_SECS, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY, MAX_ACCEPTED_SEAT_KEYS,
@@ -38,9 +38,11 @@ pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
-/// Version 7 adds the market intents and the timed two-for-one barter task.
+/// Version 8 keeps the version 7 messages but numbers submissions per seat
+/// instead of per link. An older client restarts at one after a reconnect, so
+/// its inputs would be ignored. The version refuses it at the handshake.
 /// The seat token layout is unchanged, but tokens bind to this protocol.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0007;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0008;
 
 // Submission numbers wrap. Half the range is ambiguous and never newer.
 fn newer(seq: u32, previous: u32) -> bool {
@@ -96,8 +98,10 @@ pub struct ZoneStamp {
 /// replaces an earlier one, so releasing a key is a zero-tick submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submit {
-    /// Starts at one on each link and wraps through zero. The server echoes
-    /// the newest accepted number in `OwnerState` and ignores old or repeated numbers.
+    /// Counts up per seat, across reconnects, and wraps through zero. A new
+    /// link continues from the first `OwnerState::seq` it receives. The server
+    /// echoes the newest accepted number and ignores old or repeated numbers,
+    /// so resending one that already ran cannot run it twice.
     pub seq: u32,
     pub intent: RegionIntent,
     pub ticks: u16,
