@@ -11,6 +11,7 @@ use crate::{
     live::RegionJournal,
     locomotion::{Skeleton, smooth},
     paint::Paint,
+    practice::Bout,
     sound::Cue,
 };
 use bevy::{
@@ -26,7 +27,7 @@ use std::f32::consts::{PI, TAU};
 const KEY: KeyCode = KeyCode::KeyT;
 /// Everything the traveler can do instead of drinking. Held keys count, so a
 /// break cannot start during a walk or a task.
-const CANCEL: [KeyCode; 10] = [
+const CANCEL: [KeyCode; 13] = [
     KeyCode::KeyW,
     KeyCode::KeyA,
     KeyCode::KeyS,
@@ -37,6 +38,10 @@ const CANCEL: [KeyCode; 10] = [
     KeyCode::KeyC,
     KeyCode::KeyG,
     KeyCode::KeyU,
+    // The practice dummy: light strike, heavy strike and its guard.
+    KeyCode::KeyJ,
+    KeyCode::KeyN,
+    KeyCode::KeyH,
 ];
 
 /// Seconds for the arms to leave the idle clip.
@@ -62,6 +67,8 @@ const PUFF_RISE_M: f32 = 0.17;
 /// The opening camera looks the other way.
 const TABLE_M: Vec2 = Vec2::new(2.9, 6.);
 const TABLE_RADIUS_M: f32 = 0.38;
+/// Centre to centre, so a fight at the dummy stays off the table.
+const DUMMY_GAP_M: f32 = 2.;
 const TABLE_TOP_M: f32 = 0.72;
 
 const PORCELAIN: u32 = 0xfff6e8;
@@ -378,10 +385,11 @@ fn table() -> Vec<Part> {
     batch(kit.0.iter())
 }
 
-/// None where a house would stand over the table.
-fn site(valley: &Valley, centre: Vec2) -> Option<Vec3> {
+/// None where a house would stand over the table or the practice dummy is near.
+fn site(valley: &Valley, centre: Vec2, dummy: Option<Vec2>) -> Option<Vec3> {
     let xz = centre + TABLE_M;
-    valley.clear(xz).then(|| valley.point(xz))
+    let apart = dummy.is_none_or(|dummy| dummy.distance(xz) >= DUMMY_GAP_M);
+    (apart && valley.clear(xz)).then(|| valley.point(xz))
 }
 
 /// `stream` despawns the last region's table along with its other visuals.
@@ -391,12 +399,15 @@ fn lay(
     mut paints: ResMut<Assets<Paint>>,
     valley: Option<Res<Valley>>,
     journal: Res<RegionJournal>,
+    bout: Option<Res<Bout>>,
 ) {
     let Some(valley) = valley.filter(|valley| valley.is_changed()) else {
         return;
     };
     let centre = Vec3::from_array(journal.sim().plaza().metres()).xz();
-    let Some(at) = site(&valley, centre) else {
+    // `practice::stage` has already placed this region's dummy.
+    let dummy = bout.map(|bout| Vec3::from_array(bout.centre.metres()).xz());
+    let Some(at) = site(&valley, centre, dummy) else {
         return;
     };
     for part in table() {
@@ -709,10 +720,17 @@ mod tests {
             let valley = Valley::new(&region);
             let sim = Simulation::new(&bundle, 1).unwrap();
             let centre = Vec3::from_array(sim.plaza().metres()).xz();
-            let Some(at) = site(&valley, centre) else {
+            let Some(at) = site(&valley, centre, None) else {
                 assert_ne!(id, crate::REGION);
                 continue;
             };
+            // The dummy may stand anywhere behind the camera. Straight behind
+            // is 0.43 m from here where no house blocks it.
+            for (off, stays) in [(0.43, false), (1.99, false), (2.01, true)] {
+                let dummy = at.xz() - Vec2::X * off;
+                let found = site(&valley, centre, Some(dummy));
+                assert_eq!(found, stays.then_some(at), "{id:?} {off}");
+            }
             placed += 1;
             let gap = |p: Vec2| p.distance(at.xz()) - TABLE_RADIUS_M;
             for road in region

@@ -126,12 +126,17 @@ impl Response {
 pub(crate) fn solo(
     valley: Res<crate::Valley>,
     journal: Res<live::RegionJournal>,
+    bout: Option<Res<crate::practice::Bout>>,
     poses: Query<(&live::Motion, &Transform, Has<crate::Player>)>,
     mut rigs: Query<(&ChildOf, &mut Response)>,
 ) {
     for (actor, mut response) in &mut rigs {
         if let Ok((pose, transform, player)) = poses.get(actor.parent()) {
             response.gait.dodging = player && journal.sim().dodge(0).is_some();
+            response.gait.blow = bout
+                .as_ref()
+                .filter(|_| player)
+                .map_or_else(default, |bout| bout.blow());
             response.sample(
                 (pose.current - pose.previous) / STEP_S,
                 pose.facing.unwrap_or(transform.rotation) * Vec3::Z,

@@ -161,6 +161,9 @@ reason-outside = Actor outside the world
 reason-unloaded = Region not loaded
 reason-region = Region generation failed
 reason-size = Neighbouring regions differ in size
+reason-sight = Out of sight
+reason-source = Region source returned another region
+reason-clock = Simulation clock exhausted
 drive-rim = Teach a new hand to forge a wheel rim before the next crossing.
 drive-tools = Train a successor who can keep the family tools in use.
 drive-edge = Help an apprentice make a blade that holds its edge.
@@ -178,3 +181,36 @@ bridge-open = Bridge open { $fittings }/2   /   P{ $carrier } delivered{ $seal }
 bridge-seal = P{ $player } seal
 bridge-carrying = Bridge closed 0/2   /   P{ $carrier } has the crate
 bridge-seeking = Bridge closed 0/2
+
+# Character customizer
+studio-title = CHARACTER  //  CUSTOMIZER
+studio-keys = K CLOSE    U/I SELECT    J/L EDIT
+studio-start = START
+studio-on = ON
+studio-off = OFF
+studio-preset = Preset
+studio-palette = Palette
+studio-height = Height
+studio-shoulders = Shoulders
+studio-hips = Hips
+studio-waist = Waist
+studio-chest = Chest
+studio-limbs = Limbs
+studio-softness = Softness
+studio-stiffness = Stiffness
+studio-drag = Drag
+studio-jacket = Jacket
+studio-scarf = Scarf
+studio-headgear = Headgear
+
+# Practice dummy, solo only
+dummy = PRACTICE DUMMY   HP { $health }/{ $max }
+dummy-open = Open to strikes
+dummy-guard = Guarding its front
+dummy-down = Down. Stands up in a moment
+dummy-keys-open = J Light   N Heavy   H Dummy guard on
+dummy-keys-guard = J Light   N Heavy   H Dummy guard off
+strike-hit = Hit   -{ $damage }
+strike-guarded = Guarded   -{ $damage }
+strike-missed = Missed
+strike-evaded = Evaded

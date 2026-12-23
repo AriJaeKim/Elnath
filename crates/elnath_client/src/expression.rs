@@ -13,6 +13,126 @@ pub struct Reply {
 /// F6 steps through these, then back to neutral.
 const PREVIEWS: [&str; 5] = ["happy", "relaxed", "surprised", "angry", "sad"];
 const PREVIEW_EASE_S: f32 = 0.16;
+const HAPPY: usize = 0;
+const RELAXED: usize = 1;
+const SURPRISED: usize = 2;
+const ANGRY: usize = 3;
+const SAD: usize = 4;
+
+/// Part of the lip and jaw travel each emotion uses at full weight, in PREVIEWS
+/// order. Speech gets the rest.
+const MOUTH_SHARE: [f32; PREVIEWS.len()] = [0.6, 0.35, 0.8, 0.5, 0.5];
+
+/// Largest eye rotation from rest. Anime irises are large and sit close to the
+/// lids, so upward travel is the smallest.
+const GAZE_INNER_DEG: f32 = 12.;
+const GAZE_OUTER_DEG: f32 = 15.;
+const GAZE_DOWN_DEG: f32 = 12.;
+const GAZE_UP_DEG: f32 = 10.;
+
+/// A usable weight. NaN and infinity rest the channel.
+fn unit(weight: f32) -> f32 {
+    if weight.is_finite() {
+        weight.clamp(0., 1.)
+    } else {
+        0.
+    }
+}
+
+/// Weights that are safe to apply together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Face {
+    emotions: [f32; PREVIEWS.len()],
+    blink: f32,
+    vowels: viseme::Weights,
+}
+
+impl Face {
+    /// Resolves conflicts between channels that move the same part of the face.
+    /// A channel without a competitor passes through unchanged. The importer
+    /// applies the author's overrides later, so they are left to do their part.
+    fn arbitrate(self, settings: Option<&ExpressionSettings>) -> Self {
+        let mut emotions = self.emotions.map(unit);
+        let blink = unit(self.blink);
+        let vowels = self.vowels.map(unit);
+
+        // A smile and a frown pull the lips and brows in opposite directions.
+        // Each keeps its share of the pair, so the stronger one leads and equal
+        // ones meet halfway.
+        let smile = emotions[HAPPY] + emotions[RELAXED];
+        let frown = emotions[ANGRY] + emotions[SAD];
+        if smile > 0. && frown > 0. {
+            for (side, group) in [(smile, [HAPPY, RELAXED]), (frown, [ANGRY, SAD])] {
+                for i in group {
+                    emotions[i] *= side / (smile + frown);
+                }
+            }
+        }
+        let total = emotions.iter().sum::<f32>().max(1.);
+        emotions = emotions.map(|weight| weight / total);
+
+        // Closing lids push the raised ones down, as far as the author lets the
+        // blink through.
+        let before = Passes::of(&emotions, settings);
+        let mut lowered = emotions;
+        lowered[SURPRISED] *= 1. - blink * before.blink;
+        // The importer sees the lowered weight and would relax the author's
+        // suppression for the length of the blink. Take that out in advance.
+        let after = Passes::of(&lowered, settings);
+        let keep = |before: f32, after: f32| if after > 0. { before / after } else { 1. };
+
+        // Lips and jaw have one range of travel. Quiet vowels fit beside a
+        // smile. Wide ones stop at the room that is left.
+        let taken: f32 = (0..PREVIEWS.len())
+            .filter(|&i| {
+                authored(settings, i)
+                    .is_none_or(|s| s.override_mouth == ExpressionOverrideType::None)
+            })
+            .map(|i| emotions[i] * MOUTH_SHARE[i])
+            .sum();
+        let open: f32 = vowels.iter().sum();
+        let room = 1. - taken;
+        let fit = if open > room { room / open } else { 1. };
+        let speech = fit * keep(before.mouth, after.mouth);
+        Self {
+            emotions: lowered,
+            blink: blink * keep(before.blink, after.blink),
+            vowels: vowels.map(|weight| weight * speech),
+        }
+    }
+}
+
+fn authored(settings: Option<&ExpressionSettings>, i: usize) -> Option<&ExpressionSetting> {
+    settings?.0.get(PREVIEWS[i])
+}
+
+/// What the importer will leave of blinks and vowels under `overrideBlink` and
+/// `overrideMouth`.
+struct Passes {
+    blink: f32,
+    mouth: f32,
+}
+
+impl Passes {
+    fn of(emotions: &[f32; PREVIEWS.len()], settings: Option<&ExpressionSettings>) -> Self {
+        let [mut blink, mut mouth] = [0.; 2];
+        for (i, &weight) in emotions.iter().enumerate() {
+            if let Some(setting) = authored(settings, i) {
+                let weight = if setting.is_binary {
+                    f32::from(weight > 0.5)
+                } else {
+                    weight
+                };
+                blink += setting.override_blink.rate(weight);
+                mouth += setting.override_mouth.rate(weight);
+            }
+        }
+        Self {
+            blink: 1. - blink.min(1.),
+            mouth: 1. - mouth.min(1.),
+        }
+    }
+}
 
 #[derive(Component)]
 pub struct Performance {
@@ -82,11 +202,12 @@ impl Performance {
         closed
     }
 
-    fn advance(
+    pub(crate) fn advance(
         &mut self,
         dt_s: f32,
         audio: Option<viseme::VoiceFrame>,
         weights: &mut ExpressionOverrides,
+        settings: Option<&ExpressionSettings>,
         custom: bool,
     ) {
         if !self.line.is_empty() {
@@ -95,9 +216,9 @@ impl Performance {
         } else if let Some(viseme::VoiceFrame::Cued(pose)) = audio {
             // The sidecar already has a seekable envelope. Damping it again
             // would make the rendered pose depend on previous frame times.
-            self.mouth = pose;
+            self.mouth = pose.map(unit);
         } else {
-            let target = audio.map(viseme::VoiceFrame::weights).unwrap_or_default();
+            let target = audio.map_or([0.; 5], |frame| frame.weights().map(unit));
             viseme::damp(&mut self.mouth, target, dt_s);
         }
         let active = !self.line.is_empty() && self.speech_s < self.duration_s;
@@ -116,12 +237,23 @@ impl Performance {
                 *weight = 0.;
             }
         }
-        let mut set = |name: &str, value: f32| {
+        let mood = if self.happy { HAPPY } else { RELAXED };
+        let mut emotions = self.previews;
+        emotions[mood] = emotions[mood].max(self.mood);
+        emotions[RELAXED] = emotions[RELAXED].max(self.calm);
+        let asked = Face {
+            emotions,
+            blink: self.blink(dt_s),
+            vowels: self.mouth,
+        };
+        let face = asked.arbitrate(settings);
+        let mut set = |name: &str, asked: f32, value: f32| {
             // A zero override masks a VRMA track. Release idle channels after
             // a blink or voice clip without touching unrelated expressions.
+            // A channel that only yields to another one stays overridden.
             // Only a preview writes the last three, so every rig drops them.
             let release = custom || PREVIEWS[2..].contains(&name);
-            if release && value < 0.001 && !(audio.is_some() && viseme::NAMES.contains(&name)) {
+            if release && asked < 0.001 && !(audio.is_some() && viseme::NAMES.contains(&name)) {
                 weights.0.remove(name);
             } else if let Some(slot) = weights.0.get_mut(name) {
                 *slot = value;
@@ -129,18 +261,12 @@ impl Performance {
                 weights.0.insert(name.to_owned(), value);
             }
         };
-        for (name, value) in viseme::NAMES.into_iter().zip(self.mouth) {
-            set(name, value);
+        for (i, name) in viseme::NAMES.into_iter().enumerate() {
+            set(name, asked.vowels[i], face.vowels[i]);
         }
-        set("blink", self.blink(dt_s));
-        let mood = if self.happy {
-            [self.mood, self.calm]
-        } else {
-            [0., self.mood.max(self.calm)]
-        };
+        set("blink", asked.blink, face.blink);
         for (i, name) in PREVIEWS.into_iter().enumerate() {
-            let mood = mood.get(i).copied().unwrap_or_default();
-            set(name, self.previews[i].max(mood));
+            set(name, asked.emotions[i], face.emotions[i]);
         }
     }
 }
@@ -148,7 +274,35 @@ impl Performance {
 pub fn register(app: &mut App) {
     app.add_message::<Reply>()
         .add_systems(PreUpdate, preview.after(bevy::input::InputSystems))
-        .add_systems(Update, animate);
+        .add_systems(Update, animate)
+        .add_systems(PostUpdate, clamp_gaze.before(VrmSystemSets::GazeControl));
+}
+
+/// The importer turns the eyes by at most `outputScale` degrees and divides by
+/// `inputMaxValue` unchecked. Bound both as a rig arrives.
+fn clamp_gaze(mut rigs: Query<&mut LookAtProperties, Changed<LookAtProperties>>) {
+    for mut rig in &mut rigs {
+        // An expression rig stores morph weights here, not degrees.
+        if rig.r#type != LookAtType::Bone {
+            continue;
+        }
+        let rig = &mut *rig;
+        for (range, limit_deg) in [
+            (&mut rig.range_map_horizontal_inner, GAZE_INNER_DEG),
+            (&mut rig.range_map_horizontal_outer, GAZE_OUTER_DEG),
+            (&mut rig.range_map_vertical_down, GAZE_DOWN_DEG),
+            (&mut rig.range_map_vertical_up, GAZE_UP_DEG),
+        ] {
+            if !range.input_max_value.is_finite() || range.input_max_value <= 0. {
+                range.input_max_value = RangeMap::default().input_max_value;
+            }
+            range.output_scale = if range.output_scale.is_finite() {
+                range.output_scale.clamp(-limit_deg, limit_deg)
+            } else {
+                0.
+            };
+        }
+    }
 }
 
 fn preview(
@@ -168,6 +322,7 @@ type FaceRig = (
     &'static ChildOf,
     &'static mut Performance,
     &'static mut ExpressionOverrides,
+    Option<&'static ExpressionSettings>,
     Has<crate::silk::CustomAvatar>,
     Option<(&'static AudioPlayer<Voice>, &'static AudioSink)>,
 );
@@ -180,7 +335,7 @@ fn animate(
     voices: Option<Res<Assets<Voice>>>,
 ) {
     for cue in cues.read() {
-        for (actor, mut face, _, _, _) in &mut roots {
+        for (actor, mut face, ..) in &mut roots {
             if residents
                 .get(actor.parent())
                 .is_ok_and(|r| r.slot == cue.slot)
@@ -189,7 +344,7 @@ fn animate(
             }
         }
     }
-    for (_, mut face, mut weights, custom, playing) in &mut roots {
+    for (_, mut face, mut weights, settings, custom, playing) in &mut roots {
         let audio = playing
             .and_then(|(clip, sink)| Some(voices.as_ref()?.get(&clip.0)?.at(sink.position())));
         if let Some(frame) = audio
@@ -197,7 +352,7 @@ fn animate(
         {
             info_once!("PCM playhead produced active VRM vowel weights");
         }
-        face.advance(time.delta_secs(), audio, &mut weights, custom);
+        face.advance(time.delta_secs(), audio, &mut weights, settings, custom);
     }
 }
 
@@ -213,17 +368,24 @@ mod tests {
         let pose = [0.5, 0., 0.475, 0., 0.];
         for dt in [0.001, 0.25, 0.] {
             face.mouth = [0., 1., 0., 0., 0.];
-            face.advance(dt, Some(viseme::VoiceFrame::Cued(pose)), &mut weights, true);
+            face.advance(
+                dt,
+                Some(viseme::VoiceFrame::Cued(pose)),
+                &mut weights,
+                None,
+                true,
+            );
             assert_eq!(viseme::NAMES.map(|name| weights.0[name]), pose);
         }
         face.advance(
             0.01,
             Some(viseme::VoiceFrame::Cued([0.; 5])),
             &mut weights,
+            None,
             true,
         );
         assert_eq!(viseme::NAMES.map(|name| weights.0[name]), [0.; 5]);
-        face.advance(0.01, None, &mut weights, true);
+        face.advance(0.01, None, &mut weights, None, true);
         assert!(
             viseme::NAMES
                 .iter()
@@ -238,11 +400,11 @@ mod tests {
         let line = "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         face.say(line, false);
         for _ in 0..36 {
-            face.advance(0.1, None, &mut weights, false);
+            face.advance(0.1, None, &mut weights, None, false);
         }
         assert!(weights.0["aa"] > 0.8);
         for _ in 0..30 {
-            face.advance(0.1, None, &mut weights, false);
+            face.advance(0.1, None, &mut weights, None, false);
         }
         assert!(face.line.is_empty());
         assert!(weights.0["aa"] < 0.001);
@@ -258,13 +420,14 @@ mod tests {
             0.08,
             Some(viseme::VoiceFrame::Spectrum([1., 0., 0., 0., 0.])),
             &mut weights,
+            None,
             true,
         );
         assert_eq!(weights.0["blink"], 1.);
         assert!(weights.0["aa"] > 0.8);
         assert_eq!(weights.0["oh"], 0.);
         for _ in 0..8 {
-            face.advance(0.1, None, &mut weights, true);
+            face.advance(0.1, None, &mut weights, None, true);
         }
         assert_eq!(weights.0.len(), 1);
         assert_eq!(weights.0["custom"], 0.);
@@ -275,40 +438,47 @@ mod tests {
         let mut face = Performance::new(Entity::PLACEHOLDER);
         let mut weights = ExpressionOverrides::default();
         weights.0.insert("custom".into(), 0.);
-        for name in PREVIEWS {
+        for (i, name) in PREVIEWS.into_iter().enumerate() {
             let before = weights.0.clone();
             assert_eq!(face.cycle(), name);
             // The first frame blends, so a press never pops the face.
             face.blink_s = -10.;
-            face.advance(1. / 60., None, &mut weights, true);
+            face.advance(1. / 60., None, &mut weights, None, true);
             assert!((0.05..0.2).contains(&weights.0[name]));
             for (old, value) in before.iter().filter(|(_, v)| **v > 0.5) {
                 assert!((0.8..*value).contains(&weights.0[old]), "{old}");
             }
             for _ in 0..90 {
-                face.advance(1. / 60., None, &mut weights, true);
+                face.advance(1. / 60., None, &mut weights, None, true);
                 assert!(weights.0.values().all(|v| (0. ..=1.).contains(v)));
             }
             assert!(weights.0[name] > 0.99);
             // The previous preview is gone, not held at zero.
             assert_eq!(weights.0.len(), 2, "{:?}", weights.0);
 
-            // Blinks and speech are still requested on top of the held face.
-            // The VRM's own overrides may suppress them later.
+            // Blinks and speech still play over the held face. Speech keeps to
+            // the free part of the mouth, and only raised lids give way.
             face.blink_s = 0.;
             let voice = viseme::VoiceFrame::Cued([0.7, 0., 0., 0., 0.]);
-            face.advance(0.08, Some(voice), &mut weights, true);
-            assert_eq!((weights.0["blink"], weights.0["aa"]), (1., 0.7));
-            assert!(weights.0[name] > 0.99);
+            face.advance(0.08, Some(voice), &mut weights, None, true);
+            assert_eq!(weights.0["blink"], 1.);
+            let room = 1. - MOUTH_SHARE[i] * face.previews[i];
+            assert!((weights.0["aa"] - room.min(0.7)).abs() < 1e-6, "{name}");
+            if i == SURPRISED {
+                // Held at zero, so a clip cannot raise the lids meanwhile.
+                assert_eq!(weights.0[name], 0.);
+            } else {
+                assert!(weights.0[name] > 0.99);
+            }
             face.blink_s = -10.;
             for _ in 0..90 {
-                face.advance(1. / 60., None, &mut weights, true);
+                face.advance(1. / 60., None, &mut weights, None, true);
             }
             assert_eq!(weights.0.len(), 2, "{:?}", weights.0);
         }
         assert_eq!(face.cycle(), "neutral");
         for _ in 0..90 {
-            face.advance(1. / 60., None, &mut weights, true);
+            face.advance(1. / 60., None, &mut weights, None, true);
         }
         assert_eq!(weights.0.len(), 1);
         assert_eq!(weights.0["custom"], 0.);
@@ -373,20 +543,25 @@ mod tests {
     }
 
     /// Closes the eyes and voices "aa" for one frame, then runs the resolution
-    /// pass from bevy_vrm1. Returns the effective `name`, blink and "aa".
-    fn blink_and_speak(world: &mut World, root: Entity, name: &str) -> [f32; 3] {
-        let (mut face, mut weights) = world
-            .query::<(&mut Performance, &mut ExpressionOverrides)>()
+    /// pass from bevy_vrm1. Returns the requested preview weight, then the
+    /// effective `name`, blink and "aa".
+    fn blink_and_speak(world: &mut World, root: Entity, name: &str) -> [f32; 4] {
+        let (mut face, mut weights, settings) = world
+            .query::<(
+                &mut Performance,
+                &mut ExpressionOverrides,
+                &ExpressionSettings,
+            )>()
             .get_mut(world, root)
             .unwrap();
         face.blink_s = 0.;
         let voice = viseme::VoiceFrame::Cued([0.7, 0., 0., 0., 0.]);
-        face.advance(0.08, Some(voice), &mut weights, true);
-        // The driver asks for both in full. Only the pass can suppress them.
-        assert_eq!((weights.0["blink"], weights.0["aa"]), (1., 0.7));
+        face.advance(0.08, Some(voice), &mut weights, Some(settings), true);
+        let asked = face.previews[PREVIEWS.iter().position(|p| *p == name).unwrap()];
         world.run_system_once(apply_expression_morph_binds).unwrap();
         let effective = &world.get::<EffectiveExpressionWeights>(root).unwrap().0;
-        [name, "blink", "aa"].map(|name| effective[name])
+        let [shown, blink, open] = [name, "blink", "aa"].map(|name| effective[name]);
+        [asked, shown, blink, open]
     }
 
     fn settle(world: &mut World, root: Entity) {
@@ -395,7 +570,7 @@ mod tests {
             .get_mut(world, root)
             .unwrap();
         for _ in 0..90 {
-            face.advance(1. / 60., None, &mut weights, true);
+            face.advance(1. / 60., None, &mut weights, None, true);
         }
     }
 
@@ -412,32 +587,47 @@ mod tests {
                 for mouth in [None, Block, Blend] {
                     let case = format!("{name} blink {blink:?} mouth {mouth:?}");
                     let (mut world, root) = authored_rig(name, [blink, mouth], false);
-                    assert_eq!(blink_and_speak(&mut world, root, name), [0., 1., 0.7]);
+                    // The author's rule sees the weight before the blink lowers
+                    // it. Without a mouth rule, speech takes the free room.
+                    let check = |[asked, shown, closed, open]: [f32; 4]| {
+                        let kept = passes(blink, asked);
+                        assert!((closed - kept).abs() < 1e-5, "{case}: {closed}");
+                        let room = match mouth {
+                            None => 1. - MOUTH_SHARE[i] * asked,
+                            _ => 1.,
+                        };
+                        let voiced = room.min(0.7) * passes(mouth, asked);
+                        assert!((open - voiced).abs() < 1e-5, "{case}: {open}");
+                        let raised = if i == SURPRISED { 1. - kept } else { 1. };
+                        assert!((shown - asked * raised).abs() < 1e-5, "{case}: {shown}");
+                    };
+                    let neutral = [0., 0., 1., 0.7];
+                    assert_eq!(blink_and_speak(&mut world, root, name), neutral);
                     for _ in 0..=i {
                         press_f6(&mut world);
                     }
 
                     // Easing in: block already suppresses, blend is partial.
-                    let [weight, closed, open] = blink_and_speak(&mut world, root, name);
-                    assert!((0.3..0.5).contains(&weight), "{case}: {weight}");
-                    assert!((closed - passes(blink, weight)).abs() < 1e-5, "{case}");
-                    assert!((open - 0.7 * passes(mouth, weight)).abs() < 1e-5, "{case}");
+                    let eased = blink_and_speak(&mut world, root, name);
+                    assert!((0.3..0.5).contains(&eased[0]), "{case}: {eased:?}");
+                    check(eased);
 
                     // Held: blend suppresses almost as much as block.
                     settle(&mut world, root);
-                    let [weight, closed, open] = blink_and_speak(&mut world, root, name);
-                    assert!(weight > 0.99, "{case}: {weight}");
-                    let kept = |mode| if mode == None { 1. } else { 0. };
-                    assert!((closed - kept(blink)).abs() < 0.01, "{case}: {closed}");
-                    assert!((open - 0.7 * kept(mouth)).abs() < 0.01, "{case}: {open}");
+                    let held = blink_and_speak(&mut world, root, name);
+                    assert!(held[0] > 0.99, "{case}: {held:?}");
+                    check(held);
 
-                    // Leaving the preview gives both channels back.
+                    // Leaving the preview lifts the author's rules. The next
+                    // preview has none and only takes its share of the mouth.
                     press_f6(&mut world);
                     settle(&mut world, root);
-                    assert_eq!(
-                        blink_and_speak(&mut world, root, name),
-                        [0., 1., 0.7],
-                        "{case}"
+                    let [asked, shown, closed, open] = blink_and_speak(&mut world, root, name);
+                    assert_eq!([asked, shown, closed], [0., 0., 1.], "{case}");
+                    let taken = MOUTH_SHARE.get(i + 1).copied().unwrap_or_default();
+                    assert!(
+                        (open - (1. - taken).min(0.7)).abs() < 1e-3,
+                        "{case}: {open}"
                     );
                 }
             }
@@ -448,11 +638,303 @@ mod tests {
     fn a_partly_blended_preview_drops_a_binary_blink() {
         use ExpressionOverrideType::{Blend, None};
         let (mut world, root) = authored_rig("happy", [Blend, None], true);
-        assert_eq!(blink_and_speak(&mut world, root, "happy"), [0., 1., 0.7]);
+        let neutral = [0., 0., 1., 0.7];
+        assert_eq!(blink_and_speak(&mut world, root, "happy"), neutral);
         press_f6(&mut world);
-        let [weight, closed, open] = blink_and_speak(&mut world, root, "happy");
-        assert!((0.3..0.5).contains(&weight));
+        let [_, shown, closed, open] = blink_and_speak(&mut world, root, "happy");
+        assert!((0.3..0.5).contains(&shown));
         assert_eq!((closed, open), (0., 0.7));
+    }
+
+    const REST: Face = Face {
+        emotions: [0.; PREVIEWS.len()],
+        blink: 0.,
+        vowels: [0.; 5],
+    };
+
+    fn feeling<const N: usize>(pairs: [(usize, f32); N]) -> Face {
+        let mut face = REST;
+        for (i, weight) in pairs {
+            face.emotions[i] = weight;
+        }
+        face
+    }
+
+    fn mouth_load(face: &Face) -> f32 {
+        let lips: f32 = face
+            .emotions
+            .iter()
+            .zip(MOUTH_SHARE)
+            .map(|(w, s)| w * s)
+            .sum();
+        lips + face.vowels.iter().sum::<f32>()
+    }
+
+    /// The limits every result keeps, whatever was asked for.
+    fn assert_safe(face: &Face) {
+        let Face {
+            emotions,
+            blink,
+            vowels,
+        } = face;
+        for weight in emotions.iter().chain(vowels).chain([blink]) {
+            assert!((0. ..=1.).contains(weight), "{face:?}");
+        }
+        const MAX: f32 = 1. + 1e-5;
+        assert!(emotions.iter().sum::<f32>() <= MAX, "{face:?}");
+        assert!(blink + emotions[SURPRISED] <= MAX, "{face:?}");
+        assert!(mouth_load(face) <= MAX, "{face:?}");
+    }
+
+    #[test]
+    fn a_channel_without_a_competitor_is_unchanged() {
+        for weight in [0., 0.001, 0.32, 0.88, 1.] {
+            for i in 0..PREVIEWS.len() {
+                let face = feeling([(i, weight)]);
+                assert_eq!(face.arbitrate(None), face);
+                let mut vowels = [0.; 5];
+                vowels[i] = weight;
+                let face = Face { vowels, ..REST };
+                assert_eq!(face.arbitrate(None), face);
+            }
+            let face = Face {
+                blink: weight,
+                ..REST
+            };
+            assert_eq!(face.arbitrate(None), face);
+        }
+    }
+
+    #[test]
+    fn a_blink_lowers_surprised_lids_and_gives_them_back() {
+        let mut last = 1.;
+        for step in 0..=100 {
+            let blink = step as f32 / 100.;
+            let asked = Face {
+                blink,
+                ..feeling([(SURPRISED, 1.)])
+            };
+            let face = asked.arbitrate(None);
+            assert_safe(&face);
+            assert_eq!(face.blink, blink);
+            assert!(face.emotions[SURPRISED] <= last);
+            assert!(last - face.emotions[SURPRISED] < 0.011);
+            last = face.emotions[SURPRISED];
+        }
+        assert_eq!(last, 0.);
+        // A smile keeps its lips while the eyes close.
+        let asked = Face {
+            blink: 1.,
+            ..feeling([(HAPPY, 1.)])
+        };
+        assert_eq!(asked.arbitrate(None), asked);
+    }
+
+    #[test]
+    fn opposed_emotions_share_the_face_and_trade_places_smoothly() {
+        for smile in [HAPPY, RELAXED] {
+            for frown in [ANGRY, SAD] {
+                let even = feeling([(smile, 1.), (frown, 1.)]).arbitrate(None);
+                assert_eq!(even, feeling([(smile, 0.5), (frown, 0.5)]));
+
+                let led = feeling([(smile, 0.9), (frown, 0.3)]).arbitrate(None);
+                // The stronger side leads by more than it asked for.
+                assert!(led.emotions[smile] > 3. * led.emotions[frown]);
+
+                let mut last = feeling([(smile, 1.)]);
+                for step in 0..=100 {
+                    let t = step as f32 / 100.;
+                    let face = feeling([(smile, 1. - t), (frown, t)]).arbitrate(None);
+                    assert_safe(&face);
+                    assert!(face.emotions[smile] <= last.emotions[smile]);
+                    assert!(face.emotions[frown] >= last.emotions[frown]);
+                    for i in [smile, frown] {
+                        assert!((face.emotions[i] - last.emotions[i]).abs() < 0.03);
+                    }
+                    last = face;
+                }
+                assert_eq!(last, feeling([(frown, 1.)]));
+            }
+        }
+        // Neighbours on the same side only share the total.
+        let both = feeling([(HAPPY, 1.), (RELAXED, 1.)]).arbitrate(None);
+        assert_eq!(both, feeling([(HAPPY, 0.5), (RELAXED, 0.5)]));
+    }
+
+    #[test]
+    fn vowels_stop_at_the_room_a_smile_leaves() {
+        for (i, name) in viseme::NAMES.into_iter().enumerate() {
+            for (emotion, share) in MOUTH_SHARE.into_iter().enumerate() {
+                for step in 0..=20 {
+                    let loud = step as f32 / 20.;
+                    let mut asked = feeling([(emotion, 1.)]);
+                    asked.vowels[i] = loud;
+                    let face = asked.arbitrate(None);
+                    assert_safe(&face);
+                    assert_eq!(face.emotions, asked.emotions);
+                    let room = 1. - share;
+                    assert!((face.vowels[i] - loud.min(room)).abs() < 1e-6, "{name}");
+                }
+            }
+        }
+        // A blend keeps its shape when it has to shrink.
+        let asked = Face {
+            vowels: [0.6, 0., 0.3, 0., 0.],
+            ..feeling([(HAPPY, 1.)])
+        };
+        let [aa, _, ou, _, _] = asked.arbitrate(None).vowels;
+        assert!((aa + ou - 0.4).abs() < 1e-6 && (aa - 2. * ou).abs() < 1e-6);
+        // A greeting's mild smile leaves a clear vowel. The speaking portrait
+        // waits for more than 0.6.
+        let asked = Face {
+            vowels: [0.88, 0., 0., 0., 0.],
+            ..feeling([(HAPPY, 0.32)])
+        };
+        assert!(asked.arbitrate(None).vowels[0] > 0.8);
+    }
+
+    #[test]
+    fn every_combination_stays_in_range_including_invalid_weights() {
+        let full = Face {
+            emotions: [1.; PREVIEWS.len()],
+            blink: 1.,
+            vowels: [1.; 5],
+        };
+        let face = full.arbitrate(None);
+        assert_safe(&face);
+        assert_eq!((face.blink, face.emotions[SURPRISED]), (1., 0.));
+        assert!(face.vowels.iter().all(|w| *w > 0.05), "{face:?}");
+
+        const VALUES: [f32; 7] = [0., 0.4, 1., 7., -3., f32::NAN, f32::INFINITY];
+        let n = VALUES.len();
+        for code in 0..n.pow(7) {
+            let pick = |digit: u32| VALUES[code / n.pow(digit) % n];
+            let asked = Face {
+                emotions: std::array::from_fn(|i| pick(i as u32)),
+                blink: pick(5),
+                vowels: [pick(6), pick(0), 0.2, pick(6), pick(3)],
+            };
+            let face = asked.arbitrate(None);
+            assert_safe(&face);
+            // Bit equality: the same request always gives the same face.
+            assert_eq!(face, asked.arbitrate(None));
+        }
+        let bad = Face {
+            emotions: [f32::NAN; PREVIEWS.len()],
+            blink: f32::NEG_INFINITY,
+            vowels: [f32::INFINITY; 5],
+        };
+        assert_eq!(bad.arbitrate(None), REST);
+    }
+
+    #[test]
+    fn an_invalid_voice_frame_closes_the_mouth_without_sticking() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for frame in [viseme::VoiceFrame::Cued, viseme::VoiceFrame::Spectrum] {
+                let mut face = Performance::new(Entity::PLACEHOLDER);
+                let mut weights = ExpressionOverrides::default();
+                face.advance(0.02, Some(frame([bad; 5])), &mut weights, None, true);
+                assert_eq!(viseme::NAMES.map(|name| weights.0[name]), [0.; 5]);
+                let voice = frame([0.7, 0., 0., 0., 0.]);
+                face.advance(1., Some(voice), &mut weights, None, true);
+                assert!((weights.0["aa"] - 0.7).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn held_open_eyes_keep_the_arbitrated_smile_and_speech() {
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        face.cycle();
+        for _ in 0..90 {
+            face.advance(1. / 60., None, &mut weights, None, false);
+        }
+        face.blink_s = 0.;
+        let voice = viseme::VoiceFrame::Cued([1., 0., 0., 0., 0.]);
+        face.advance(0.08, Some(voice), &mut weights, None, false);
+        assert_eq!(weights.0["blink"], 1.);
+        let mut world = World::new();
+        let rig = world.spawn((crate::silk::Aster, weights.clone())).id();
+        world
+            .run_system_once(crate::qa::hold_eyes_open::<crate::silk::Aster>)
+            .unwrap();
+        weights.0.insert("blink".into(), 0.);
+        assert_eq!(
+            world.get::<ExpressionOverrides>(rig).unwrap().0,
+            weights.0,
+            "only the blink changes"
+        );
+        assert!((weights.0["aa"] - 0.4).abs() < 0.01);
+    }
+
+    fn look(input_max_value: f32, output_scale: f32, kind: LookAtType) -> LookAtProperties {
+        let range = RangeMap {
+            input_max_value,
+            output_scale,
+        };
+        LookAtProperties {
+            range_map_horizontal_inner: range,
+            range_map_horizontal_outer: range,
+            range_map_vertical_down: range,
+            range_map_vertical_up: range,
+            r#type: kind,
+            ..default()
+        }
+    }
+
+    fn ranges(rig: &LookAtProperties) -> [RangeMap; 4] {
+        [
+            rig.range_map_horizontal_inner,
+            rig.range_map_horizontal_outer,
+            rig.range_map_vertical_down,
+            rig.range_map_vertical_up,
+        ]
+    }
+
+    #[test]
+    fn gaze_stays_inside_the_lids_for_any_authored_range() {
+        const LIMITS: [f32; 4] = [GAZE_INNER_DEG, GAZE_OUTER_DEG, GAZE_DOWN_DEG, GAZE_UP_DEG];
+        let mut app = App::new();
+        register(&mut app);
+        app.init_resource::<Time>();
+        for input in [90., 5., 0., -10., f32::NAN, f32::INFINITY] {
+            for output in [4., 10., 60., -60., f32::NAN, f32::INFINITY] {
+                let rig = app
+                    .world_mut()
+                    .spawn(look(input, output, LookAtType::Bone))
+                    .id();
+                app.update();
+                let safe = ranges(app.world().get(rig).unwrap());
+                for (range, limit) in safe.into_iter().zip(LIMITS) {
+                    // bevy_vrm1 maps an offset to degrees like this.
+                    for offset in [0_f32, 1., 45., 90., 180.] {
+                        let max = range.input_max_value;
+                        let turn = offset.min(max) / max * range.output_scale;
+                        assert!(turn.abs() <= limit, "{input} {output}: {turn}");
+                    }
+                    if output.is_finite() {
+                        assert_eq!(range.output_scale, output.clamp(-limit, limit));
+                    }
+                }
+                // A later edit is bounded too, before the next gaze pass.
+                *app.world_mut().get_mut(rig).unwrap() = look(input, 500., LookAtType::Bone);
+                app.update();
+                let safe = ranges(app.world().get(rig).unwrap());
+                assert_eq!(safe.map(|range| range.output_scale), LIMITS);
+            }
+        }
+        // The bundled rigs use the VRM defaults, which already fit.
+        let rig = app.world_mut().spawn(LookAtProperties::default()).id();
+        // Expression ranges are morph weights. The importer ignores them.
+        let morphs = app
+            .world_mut()
+            .spawn(look(90., 60., LookAtType::Expression))
+            .id();
+        app.update();
+        let after = |id| ranges(app.world().get(id).unwrap());
+        assert_eq!(after(rig), [RangeMap::default(); 4]);
+        assert_eq!(after(morphs)[0].output_scale, 60.);
     }
 
     #[test]
@@ -461,16 +943,39 @@ mod tests {
         let mut weights = ExpressionOverrides::default();
         face.cycle();
         for _ in 0..90 {
-            face.advance(1. / 60., None, &mut weights, false);
+            face.advance(1. / 60., None, &mut weights, None, false);
         }
         face.say("Aaaaaaaaaaaaaaaaaaaa", true);
         for _ in 0..30 {
-            face.advance(1. / 60., None, &mut weights, false);
+            face.advance(1. / 60., None, &mut weights, None, false);
             assert!(weights.0["happy"] > 0.99);
         }
         for name in &PREVIEWS[2..] {
             assert!(!weights.0.contains_key(*name));
         }
+    }
+
+    #[test]
+    fn a_tea_break_shares_the_face_with_an_opposed_preview() {
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        face.calm = 0.6;
+        face.advance(0., None, &mut weights, None, false);
+        assert_eq!(weights.0["relaxed"], 0.6);
+        for _ in 0..=ANGRY {
+            face.cycle();
+        }
+        for _ in 0..240 {
+            face.advance(1. / 60., None, &mut weights, None, false);
+        }
+        let shared = feeling([(RELAXED, 0.6), (ANGRY, 1.)]).arbitrate(None);
+        for i in [RELAXED, ANGRY] {
+            assert!((weights.0[PREVIEWS[i]] - shared.emotions[i]).abs() < 0.001);
+        }
+        face.calm = 0.;
+        face.advance(0., None, &mut weights, None, false);
+        assert_eq!(weights.0["relaxed"], 0.);
+        assert!(weights.0["angry"] > 0.99);
     }
 
     #[test]

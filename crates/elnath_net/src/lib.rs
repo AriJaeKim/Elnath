@@ -6,6 +6,7 @@ mod login;
 mod metrics;
 mod movement;
 mod persistence;
+mod revocations;
 mod server;
 mod token;
 pub use login::{
@@ -21,6 +22,7 @@ pub use persistence::{
 };
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, resend, submit};
+pub use revocations::{enable_revocation_reload, load_revocations, update_revocations};
 pub use server::{Frames, ZoneServer, commit_repairs, replay, server};
 pub use token::{
     DEFAULT_TOKEN_TTL_SECS, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY, MAX_ACCEPTED_SEAT_KEYS,
