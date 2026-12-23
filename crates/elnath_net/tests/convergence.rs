@@ -492,6 +492,22 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
     assert_eq!(routine.people[&0].gifts, 1);
     assert!(!routine.people.contains_key(&1));
 
+    let seq = net.run(0, Help(ren), 1);
+    let owner = net.owner(0).unwrap();
+    assert_eq!(owner.seq, seq);
+    assert_eq!(
+        owner.help,
+        Some(HelpReply {
+            resident: resident as u16,
+            line: HelpLine::Offer(owner.commissions[resident].unwrap()),
+        })
+    );
+    assert_eq!(net.owner(1).unwrap().help, None);
+    net.run(1, Help(ren), 1);
+    assert_eq!(net.owner(1).unwrap().help, None);
+    net.run(0, Move([0; 3]), 0);
+    assert_eq!(net.owner(0).unwrap().help, None);
+
     // The far client walks back into the same cell as the potter.
     let [x, _, z] = net.me(0);
     let inward =

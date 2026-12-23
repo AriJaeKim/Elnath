@@ -1,5 +1,5 @@
 //! Only fixed ticks change the region. A render frame may contain zero or many.
-use crate::dialogue::{Conversation, Speech};
+use crate::dialogue::{Conversation, Speech, tr};
 use crate::{Chase, Resident, Valley, follow, hud, scenery};
 use bevy::{input::InputSystems, prelude::*};
 use elnath_core::{Inventory, ItemKind};
@@ -22,7 +22,10 @@ impl Plugin for RegionPlugin {
             .init_resource::<Speech>()
             .add_systems(PreUpdate, sample.after(InputSystems))
             .add_systems(Update, follow)
-            .add_systems(Update, (hud::refresh, scenery::lighting));
+            .add_systems(
+                Update,
+                ((hud::refresh, hud::fit).chain(), scenery::lighting),
+            );
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
         } else {
@@ -304,7 +307,7 @@ pub(crate) fn advance(
         if let Some(crossing) = journal.submit(intent)?
             && let Err(reason) = crossing.outcome
         {
-            conversation.feedback.show(journal.atlas.tick(), reason);
+            conversation.rejection(journal.atlas.tick(), reason);
         }
         Ok((intent, gift))
     });
@@ -314,12 +317,17 @@ pub(crate) fn advance(
             journal
                 .submit(RegionIntent::Move([0; 3]))
                 .expect("valid idle tick");
-            conversation.feedback.show(journal.sim().tick(), reason);
+            conversation.rejection(journal.sim().tick(), reason);
         }
         Ok((RegionIntent::UseItem(_), Some(item))) => {
-            conversation
-                .feedback
-                .show(journal.sim().tick(), format!("Used {:?}", item.kind));
+            conversation.feedback.show(
+                journal.sim().tick(),
+                tr!(
+                    conversation.speech,
+                    "used",
+                    item = conversation.speech.item(item.kind)
+                ),
+            );
         }
         Ok((RegionIntent::Gift(id, _), Some(item))) => {
             let slot = journal.sim().slot(id).unwrap();
@@ -329,10 +337,11 @@ pub(crate) fn advance(
             if filled {
                 sounds.write(crate::sound::Cue::Order);
             }
-            let suffix = if filled { " / Order filled +1 XP" } else { "" };
-            let label = format!(
-                "Gifted {:?} to {}{suffix}",
-                item.kind, recipient.profile.name
+            let label = tr!(
+                conversation.speech,
+                if filled { "gifted-order" } else { "gifted" },
+                item = conversation.speech.item(item.kind),
+                name = recipient.profile.name.as_str()
             );
             conversation.present_reply(journal.sim().tick(), slot, &label, reply);
         }
@@ -357,7 +366,9 @@ pub(crate) fn advance(
             } else {
                 crate::sound::Cue::Gather
             });
-            conversation.feedback.product(journal.sim().tick(), item);
+            conversation
+                .feedback
+                .product(journal.sim().tick(), item, &conversation.speech);
         }
         _ => {}
     }
@@ -414,6 +425,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(TimePlugin)
             .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Speech>()
             .init_resource::<avatar::Wardrobe>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
@@ -472,6 +484,8 @@ mod tests {
             .query::<&Text>()
             .iter(world)
             .map(|t| t.0.as_str())
+            // A brace is a missing message or variable, never shipped text.
+            .inspect(|text| assert!(!text.contains('{'), "{text}"))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -514,16 +528,11 @@ mod tests {
         panic!("No visitor at the plaza: {}", lines(app));
     }
 
-    #[test]
-    fn connected_input_moves_the_avatar_before_the_server_steps() {
+    /// The desktop scene seated on an in-process server around this atlas.
+    fn connect(atlas: Atlas, locale: &str) -> (App, App) {
         use crate::online::{Snapshot, attach};
         use elnath_net as net;
-        let mut server = net::server(
-            Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
-            net::LOOPBACK_KEY,
-            net::LOOPBACK_SEAT_KEY,
-            None,
-        );
+        let mut server = net::server(atlas, net::LOOPBACK_KEY, net::LOOPBACK_SEAT_KEY, None);
         let mut client = net::client();
         for instance in [&mut client, &mut server] {
             instance.insert_resource(TimeUpdateStrategy::ManualDuration(net::TICK));
@@ -548,11 +557,233 @@ mod tests {
                 Snapshot::read(&mut client)
             })
             .expect("local seat");
-        let start = snapshot.me;
         let mut app = scene();
+        app.insert_resource(Speech::new(locale));
         attach(&mut app, client, snapshot);
         app.add_plugins(RegionPlugin);
         frame(&mut app, 0);
+        (app, server)
+    }
+
+    /// Hand a solo atlas to the server through its save bytes.
+    fn handover(solo: &App) -> Atlas {
+        let bytes = solo.world().resource::<RegionJournal>().atlas.save();
+        Atlas::restore(elnath_worldgen::generate, &bytes.unwrap()).unwrap()
+    }
+
+    /// Hold a key on a connected desktop and collect each toast it showed.
+    fn connected_hold(app: &mut App, server: &mut App, key: KeyCode, frames: usize) -> Vec<String> {
+        let mut toasts: Vec<String> = vec![];
+        let mut step = |app: &mut App| {
+            frame(app, 17);
+            server.update();
+            let world = app.world_mut();
+            let toast = world
+                .query::<(&hud::Field, &Text)>()
+                .iter(world)
+                .find(|(field, _)| matches!(field, hud::Field::Toast))
+                .unwrap()
+                .1
+                .0
+                .clone();
+            // Progress counts up while the key is down.
+            if !toast.is_empty() && !toast.ends_with('%') && toasts.last() != Some(&toast) {
+                toasts.push(toast);
+            }
+        };
+        press(app, key);
+        for _ in 0..frames {
+            step(app);
+        }
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(key);
+        for _ in 0..8 {
+            step(app);
+        }
+        toasts
+    }
+
+    #[test]
+    fn connected_craft_shows_one_receipt_though_the_pack_shrinks() {
+        use KeyCode::*;
+        // The solo cottage route on seed 42, ending with one clay and one reed.
+        let mut solo = client();
+        let world = solo.world_mut();
+        world.query::<&mut Chase>().single_mut(world).unwrap().yaw = 0.;
+        for (key, quarters) in [
+            (KeyF, 5),
+            (KeyA, 14),
+            (KeyS, 11),
+            (KeyF, 5),
+            (KeyW, 11),
+            (KeyD, 9),
+            (KeyW, 2),
+        ] {
+            hold(&mut solo, key, quarters);
+        }
+        assert_eq!(sim(&solo).inventory(0).unwrap().items().len(), 2);
+        for (locale, crafted, gathered, empty, dose) in [
+            (
+                "en-US",
+                "Crafted Pot Q30 / Maker #0",
+                "Gathered   +1 ",
+                "Missing materials",
+                "Craft a tonic or ration first",
+            ),
+            (
+                "ja-JP",
+                "Tsubo Q30 kansei / Sakusha #0",
+                "Saishuu   +1 ",
+                "Zairyou ga tarinai",
+                "Mazu kusuri ka bentou o tsukurou",
+            ),
+        ] {
+            let (mut app, mut server) = connect(handover(&solo), locale);
+            let mut play = |key, frames| connected_hold(&mut app, &mut server, key, frames);
+            let toasts = play(KeyC, 150);
+            assert_eq!(toasts.len(), 1, "{toasts:?}");
+            assert!(toasts[0].starts_with(crafted), "{toasts:?}");
+            // The server refuses the next craft, and that reason replaces it.
+            let toasts = play(KeyC, 20);
+            assert_eq!(toasts.last().unwrap(), empty, "{toasts:?}");
+            // This refusal never leaves the desktop.
+            let toasts = play(KeyU, 2);
+            assert_eq!(toasts.last().unwrap(), dose, "{toasts:?}");
+            let toasts = play(KeyF, 80);
+            let receipt = toasts.last().unwrap();
+            assert!(receipt.starts_with(gathered), "{toasts:?}");
+            let owner = &app.world().resource::<crate::online::Snapshot>().owner;
+            assert_eq!(owner.inventory.items().len(), 2);
+            assert_eq!(owner.inventory.items()[0].kind, ItemKind::Pot);
+        }
+    }
+
+    #[test]
+    fn connected_gift_keeps_its_thanks_and_first_greeting_precedes_help() {
+        use KeyCode::*;
+        use elnath_core::Dialogue;
+        // Carry one craft to the plaza and wait for a visitor.
+        let mut solo = client();
+        let world = solo.world_mut();
+        world.query::<&mut Chase>().single_mut(world).unwrap().yaw = 0.;
+        for (key, quarters) in [
+            (KeyF, 5),
+            (KeyA, 14),
+            (KeyS, 11),
+            (KeyF, 5),
+            (KeyW, 11),
+            (KeyD, 9),
+            (KeyW, 2),
+            (KeyC, 8),
+            (KeyS, 2),
+            (KeyD, 5),
+        ] {
+            hold(&mut solo, key, quarters);
+        }
+        assert_eq!(newest_craft(sim(&solo).inventory(0).unwrap()), Some(0));
+        wait_for_visitor(&mut solo);
+        for keys in [[KeyG, KeyE], [KeyE, KeyE]] {
+            let (mut app, mut server) = connect(handover(&solo), "en-US");
+            // Resident poses arrive a few updates after the player's own.
+            for _ in 0..20 {
+                frame(&mut app, 17);
+                server.update();
+            }
+            let (slot, name, personality) = {
+                let world = app.world();
+                let valley = world.resource::<Valley>();
+                let near = world.resource::<crate::online::Snapshot>().nearest(valley);
+                let (slot, d, action) = near.unwrap();
+                assert!(d <= REACH_SQ_MM && matches!(action, RegionIntent::Greet(_)));
+                let npc = &valley.houses[slot].resident;
+                (slot, npc.name.clone(), npc.personality)
+            };
+            let first = connected_hold(&mut app, &mut server, keys[0], 12);
+            let second = connected_hold(&mut app, &mut server, keys[1], 12);
+            let owner = &app.world().resource::<crate::online::Snapshot>().owner;
+            assert_eq!(owner.met, [slot as u16]);
+            assert_eq!(owner.rejected, None);
+            // The next submission clears the reply from the owner message.
+            let zone = server.world().resource::<elnath_net::ZoneServer>();
+            let sim = zone.sim(0).unwrap();
+            let id = sim.residents()[slot].profile.id;
+            let help = sim.reply(0, RegionIntent::Help(id)).unwrap();
+            assert!(matches!(
+                help,
+                Dialogue::Offer { .. } | Dialogue::Help { .. }
+            ));
+            let speech = app.world().resource::<Speech>();
+            let said = |dialogue| format!("{name}   /   {}", speech.resolve(dialogue));
+            // A first gift also introduces the giver. Only its thanks shows.
+            assert_eq!(
+                first,
+                [said(if keys[0] == KeyG {
+                    Dialogue::Thanks
+                } else {
+                    Dialogue::Greeting(personality)
+                })]
+            );
+            assert_eq!(second.last(), Some(&said(help)), "{second:?}");
+            assert_eq!(owner.inventory.items().is_empty(), keys[0] == KeyG);
+        }
+    }
+
+    #[test]
+    fn receipts_follow_new_work_through_coalesced_updates() {
+        use crate::online::finished;
+        use elnath_core::{Item, Skill};
+        let old = {
+            let mut owner = network_snapshot().owner;
+            for kind in [
+                ItemKind::Clay,
+                ItemKind::Reed,
+                ItemKind::Clay,
+                ItemKind::Reed,
+            ] {
+                owner.inventory.add(Item::raw(kind)).unwrap();
+            }
+            owner
+        };
+        assert_eq!(finished(&old, &old), None);
+        // Two inputs for one product, then a second identical recipe.
+        let mut one = old.clone();
+        let pot = one.inventory.craft(ItemKind::Pot, 1, 60, 0).unwrap();
+        assert_eq!(finished(&old, &one), Some(&pot));
+        assert_eq!(finished(&one, &one), None);
+        let mut two = one.clone();
+        let next = two.inventory.craft(ItemKind::Pot, 1, 180, 0).unwrap();
+        assert_eq!(finished(&one, &two), Some(&next));
+        // Giving away the newest craft exposes an old stamp, not a new one.
+        let mut gave = two.clone();
+        gave.inventory.take(1).unwrap();
+        assert_eq!(finished(&two, &gave), None);
+        // Giving away a craft from behind a raw item announces nothing.
+        let mut behind = one.clone();
+        behind.inventory.add(Item::raw(ItemKind::Ore)).unwrap();
+        let mut left = behind.clone();
+        left.inventory.take(2).unwrap();
+        assert_eq!(left.inventory.items().last().unwrap().kind, ItemKind::Ore);
+        assert_eq!(finished(&behind, &left), None);
+        // A gather and a gift in one update leave the length unchanged.
+        let mut swapped = two.clone();
+        swapped.inventory.take(0).unwrap();
+        swapped.inventory.add(Item::raw(ItemKind::Ore)).unwrap();
+        swapped.skills.practise(Skill::Foraging);
+        assert_eq!(finished(&two, &swapped), Some(&Item::raw(ItemKind::Ore)));
+        // An emptied pack has no newest item.
+        let mut empty = gave.clone();
+        empty.inventory.take(0).unwrap();
+        assert_eq!(finished(&gave, &empty), None);
+    }
+
+    #[test]
+    fn connected_input_moves_the_avatar_before_the_server_steps() {
+        use crate::online::Snapshot;
+        use elnath_net as net;
+        let atlas = Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        let (mut app, server) = connect(atlas, "en-US");
+        let start = app.world().resource::<Snapshot>().me;
         press(&mut app, KeyCode::Space);
         frame(&mut app, 7);
         let world = app.world_mut();
@@ -575,12 +806,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn network_scene_tracks_the_assigned_slot_and_removes_departed_peers() {
-        use crate::online::{Snapshot, present, sync_avatars};
-        use crate::secondary::{self, Response};
+    fn network_snapshot() -> crate::online::Snapshot {
         use elnath_net::{OwnerState, Who};
-        let mut app = scene();
         let region = elnath_core::RegionId { seed: 8, ..REGION };
         let bundle = elnath_worldgen::generate(region).unwrap();
         let body = Simulation::new(&bundle, 2).unwrap().actor_body(1).unwrap();
@@ -604,8 +831,9 @@ mod tests {
             met: vec![],
             task: None,
             rejected: None,
+            help: None,
         };
-        app.insert_resource(Snapshot {
+        crate::online::Snapshot {
             bridge: elnath_sim::BridgeState {
                 repair: elnath_sim::Repair::Seeking,
                 claim: 1,
@@ -616,11 +844,136 @@ mod tests {
             owner,
             tick: 50,
             poses: [(Who::Actor(1), me), (Who::Actor(0), other)].into(),
-        })
-        .init_resource::<hud::Feedback>()
-        .init_resource::<Controls>()
-        .add_systems(PreUpdate, (crate::stream, present, sync_avatars).chain())
-        .add_systems(Update, hud::refresh);
+        }
+    }
+
+    #[test]
+    fn connected_help_and_news_share_the_hud_and_addressed_face_once() {
+        use crate::online::{Snapshot, present_help, sync_avatars};
+        use bevy::ecs::system::RunSystemOnce;
+        use elnath_core::Dialogue;
+        use elnath_net::{HelpLine::*, HelpReply, Who};
+        for locale in ["en-US", "ja-JP"] {
+            let mut app = scene();
+            let mut snapshot = network_snapshot();
+            snapshot.poses.insert(Who::Resident(0), snapshot.me);
+            app.insert_resource(snapshot)
+                .insert_resource(Speech::new(locale))
+                .init_resource::<hud::Feedback>()
+                .init_resource::<Controls>()
+                .add_systems(PreUpdate, (crate::stream, sync_avatars).chain())
+                .add_systems(Update, hud::refresh);
+            crate::expression::register(&mut app);
+            frame(&mut app, 0);
+            if locale == "ja-JP" {
+                assert!(lines(&mut app).contains("ONRAIN   /   Pureiyaa 2"));
+            }
+            let face = observe_face(&mut app, 0);
+            let name = app.world().resource::<Valley>().houses[1]
+                .resident
+                .name
+                .clone();
+            let witness = name.as_str();
+            let order = elnath_sim::Commission {
+                kind: ItemKind::Pot,
+                minimum_quality: 58,
+            };
+            let play = |app: &mut App, help: HelpReply, seq: u32| {
+                app.world_mut()
+                    .run_system_once(
+                        move |valley: Res<Valley>,
+                              mut old: ResMut<Snapshot>,
+                              mut conversation: Conversation| {
+                            let mut next = old.clone();
+                            next.owner.seq = seq;
+                            next.owner.help = Some(help);
+                            let spoken = present_help(&valley, &old, &next, &mut conversation);
+                            old.owner = next.owner;
+                            spoken
+                        },
+                    )
+                    .unwrap()
+            };
+            for (index, (line, dialogue)) in [
+                (Favours(2), Dialogue::Help { favours: 2 }),
+                (
+                    Offer(order),
+                    Dialogue::Offer {
+                        kind: order.kind,
+                        minimum_quality: 58,
+                    },
+                ),
+                (
+                    NewsCraft {
+                        witness: 1,
+                        maker: 3,
+                        quality: 44,
+                    },
+                    Dialogue::NewsCraft {
+                        witness,
+                        maker: 3,
+                        quality: 44,
+                    },
+                ),
+                (NewsHelp(1), Dialogue::NewsHelp { witness }),
+                (NewsStorm(1), Dialogue::NewsStorm { witness }),
+                (NewsSupplies(1), Dialogue::NewsSupplies { witness }),
+                (NewsSpace(1), Dialogue::NewsSpace { witness }),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let help = HelpReply { resident: 0, line };
+                let seq = index as u32 + 1;
+                assert!(play(&mut app, help, seq));
+                assert!(!play(&mut app, help, seq));
+                let expected = app.world().resource::<Speech>().resolve(dialogue);
+                let mut vowel = false;
+                for _ in 0..6 {
+                    frame(&mut app, 50);
+                    vowel |= crate::viseme::NAMES
+                        .iter()
+                        .any(|&key| weights(&app, face).0[key] > 0.01);
+                }
+                assert!(
+                    vowel && lines(&mut app).contains(&expected),
+                    "{locale} {expected}"
+                );
+            }
+            assert!(!play(
+                &mut app,
+                HelpReply {
+                    resident: 0,
+                    line: NewsStorm(u16::MAX)
+                },
+                9
+            ));
+            assert!(!play(
+                &mut app,
+                HelpReply {
+                    resident: u16::MAX,
+                    line: Favours(1)
+                },
+                10
+            ));
+            assert!(!app.world().contains_resource::<RegionJournal>());
+        }
+    }
+
+    #[test]
+    fn network_scene_tracks_the_assigned_slot_and_removes_departed_peers() {
+        use crate::online::{Snapshot, present, sync_avatars};
+        use crate::secondary::{self, Response};
+        use elnath_net::Who;
+        let mut app = scene();
+        let snapshot = network_snapshot();
+        let me = snapshot.me;
+        let other = snapshot.poses[&Who::Actor(0)];
+        app.insert_resource(snapshot)
+            .init_resource::<hud::Feedback>()
+            .init_resource::<Controls>()
+            .add_systems(PreUpdate, (crate::stream, present, sync_avatars).chain())
+            .add_systems(Update, hud::refresh);
         frame(&mut app, 0);
         secondary::register(&mut app);
         assert!(lines(&mut app).contains("Player 2   /   1 nearby"));
@@ -1558,8 +1911,21 @@ mod tests {
     #[test]
     fn localized_speech_changes_hud_and_visemes_but_not_replay() {
         let play = |locale| {
-            let mut app = client();
-            app.insert_resource(Speech::new(locale));
+            let mut app = scene();
+            app.insert_resource(RegionJournal::new(
+                Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
+            ))
+            .insert_resource(Speech::new(locale))
+            .add_plugins(RegionPlugin);
+            frame(&mut app, 0);
+            let text = lines(&mut app);
+            if locale == "ja-JP" {
+                for word in [
+                    "KABAN", "CHIIKI", "GINOU", "Saishuu", "Tsubo", "ARUKU", "Oto ari",
+                ] {
+                    assert!(text.contains(word), "{word}: {text}");
+                }
+            }
             wait_for_visitor(&mut app);
             let journal = app.world().resource::<RegionJournal>();
             let id = journal.nearest().unwrap().0.profile.id;
