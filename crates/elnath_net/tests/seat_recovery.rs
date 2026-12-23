@@ -16,7 +16,7 @@ const TTL_SECS: u64 = 3_600;
 fn issued_tokens_recover_their_exact_seats_after_a_saved_restart_over_udp() {
     let path =
         std::env::temp_dir().join(format!("elnath-seat-recovery-{}.save", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    common::remove_zone_save(&path);
     let now = unix_now();
     let ren = SeatToken::issue(&SEATS, Some(1), 41, now, TTL_SECS)
         .unwrap()
@@ -106,5 +106,5 @@ fn issued_tokens_recover_their_exact_seats_after_a_saved_restart_over_udp() {
         .unwrap();
         assert_eq!(replayed.digest().unwrap(), zone.atlas().digest().unwrap());
     }
-    std::fs::remove_file(&path).unwrap();
+    assert!(common::remove_zone_save(&path));
 }

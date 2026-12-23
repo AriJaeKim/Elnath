@@ -17,8 +17,8 @@ pub use login::{
 pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};
 pub use persistence::{
-    commit_worker, enable_saves, load_atlas, open_pg_world, pg_store, repair_commits::CommitStats,
-    tx_store,
+    ZoneSave, commit_worker, enable_saves, enable_zone_saves, load_atlas, load_zone, open_pg_world,
+    pg_store, repair_commits::CommitStats, tx_store,
 };
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, resend, submit};
@@ -103,7 +103,8 @@ pub struct ZoneStamp {
 /// replaces an earlier one, so releasing a key is a zero-tick submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submit {
-    /// Counts up per seat, across reconnects, and wraps through zero. A new
+    /// Counts up per seat, across reconnects and restarts of a server that
+    /// saves its zone, and wraps through zero. A new
     /// link continues from the first `OwnerState::seq` it receives. The server
     /// echoes the newest accepted number and ignores old or repeated numbers,
     /// so resending one that already ran cannot run it twice.
