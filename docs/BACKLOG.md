@@ -162,6 +162,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Open work includes desktop expedition controls and bridge geometry, an HTTP/TLS login service, external account authentication, persistent revocation policy across restarts, live internet WAN measurements and larger bot load tests, and human motion review at high refresh rates.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
   - [x] Exercise `TransactionalStore` with a file per world. Commit the crate, bridge, receipt, contributor credits, Potter memories and balanced postings together. Retry after writer exit, reject conflicting operations and reverse credits once.
+  - [x] Encode the file store's history in one pass with unchanged bytes. Pin the format, tamper rejection and allocation count, and add an opt-in [release profile](SYSTEMS.md#repair-history-encoding). Tests only. Each commit still rewrites the whole history.
   - [x] Define the [PostgreSQL 18.7 schema](../crates/elnath_net/sql/0001_transactional_persistence.sql). Statically check receipt and crate uniqueness, complete repair records, append-only history, balance reconciliation and reversal locking.
   - [x] Implement `PgStore` and the migration runner on `postgres` 0.19.15, limited to loopback without TLS. CPU tests cover the URL, redaction, error, retry and checksum rules.
   - [x] Add the opt-in `elnath_server --pg-schema <name>` startup check. It migrates and reads the world before the zone starts.
