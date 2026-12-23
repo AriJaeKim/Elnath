@@ -99,6 +99,11 @@ pub(super) fn statement_error(error: postgres::Error) -> PgOpenError {
     PgOpenError::Store(Failure::from(error).error)
 }
 
+/// For a COMMIT, which may have succeeded even if its reply was lost.
+pub(super) fn commit_error(error: postgres::Error) -> PgOpenError {
+    PgOpenError::Store(classify(Phase::Commit, error.code()).error)
+}
+
 fn is_loopback_name(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(is_loopback_address)
 }
@@ -140,10 +145,13 @@ fn configure(url: Option<OsString>, schema: &SchemaName) -> Result<Config, PgOpe
         .connect_timeout(CONNECT_TIMEOUT)
         .application_name(schema.as_str());
     // pg_temp comes last so a temporary table cannot shadow a world table.
+    // synchronous_commit keeps acknowledged commits through a server crash even
+    // if the server, database or role turns it off.
     config.options(&format!(
         "-c search_path={},pg_temp -c statement_timeout={STATEMENT_TIMEOUT_MS} \
          -c lock_timeout={LOCK_TIMEOUT_MS} \
-         -c idle_in_transaction_session_timeout={IDLE_IN_TRANSACTION_TIMEOUT_MS}",
+         -c idle_in_transaction_session_timeout={IDLE_IN_TRANSACTION_TIMEOUT_MS} \
+         -c synchronous_commit=on",
         schema.as_str()
     ));
     Ok(config)
@@ -343,9 +351,18 @@ fn column<'a, T: FromSql<'a>>(row: &'a Row, index: usize) -> Result<T, StoreErro
 
 /// The driver has no numeric type, so uint64 columns travel as text.
 fn uint64(row: &Row, index: usize) -> Result<u64, StoreError> {
-    column::<&str>(row, index)?
-        .parse()
-        .map_err(|_| StoreError::Malformed)
+    parse_uint64(column(row, index)?)
+}
+
+/// numeric keeps the scale it was written with, so a whole number can read
+/// back as `1.00`.
+fn parse_uint64(text: &str) -> Result<u64, StoreError> {
+    let whole = match text.split_once('.') {
+        Some((whole, zeros)) if !zeros.is_empty() && zeros.bytes().all(|b| b == b'0') => whole,
+        Some(_) => return Err(StoreError::Malformed),
+        None => text,
+    };
+    whole.parse().map_err(|_| StoreError::Malformed)
 }
 
 fn tx_id(row: &Row, index: usize) -> Result<u64, StoreError> {
@@ -647,7 +664,8 @@ mod tests {
                 config.get_options(),
                 Some(
                     "-c search_path=world,pg_temp -c statement_timeout=5000 \
-                     -c lock_timeout=2000 -c idle_in_transaction_session_timeout=10000"
+                     -c lock_timeout=2000 -c idle_in_transaction_session_timeout=10000 \
+                     -c synchronous_commit=on"
                 )
             );
         }
@@ -818,6 +836,41 @@ mod tests {
             run(u32::MAX, &|| classify(Phase::Commit, None)),
             (1, Err(StoreError::OutcomeUnknown))
         ));
+    }
+
+    #[test]
+    fn uint64_text_accepts_any_scale_but_only_whole_numbers_in_range() {
+        for (text, value) in [
+            ("0", 0),
+            ("0.0", 0),
+            ("1.00", 1),
+            ("42.0", 42),
+            ("100", 100),
+            ("18446744073709551615", u64::MAX),
+            ("18446744073709551615.00", u64::MAX),
+        ] {
+            assert_eq!(parse_uint64(text).unwrap(), value, "{text}");
+        }
+        for text in [
+            "1.5",
+            "1.05",
+            "1.50",
+            "-1",
+            "-1.00",
+            "18446744073709551616",
+            "18446744073709551616.0",
+            "",
+            ".0",
+            "1.",
+            "1.0.0",
+            "1e2",
+            "NaN",
+        ] {
+            assert!(
+                matches!(parse_uint64(text), Err(StoreError::Malformed)),
+                "{text}"
+            );
+        }
     }
 
     #[test]
