@@ -33,10 +33,10 @@ const LATEST_START_TICKS: u64 = 7_000;
 const TRIP_LIMIT_TICKS: u64 = 7_000;
 /// Prime, so restarts drift through every stage of the work.
 const RESTART_TICKS: u64 = 1_999;
-/// A commission, a purchase and a barter must each happen at least this often.
-const MAX_DRY_DAYS: u64 = 7;
+/// Any run of this many days must include a commission, a purchase and a barter.
+const LIQUID_WINDOW_DAYS: u64 = 7;
 /// Daily output of a later window against the one before it, in percent.
-const STEADY_PERCENT: std::ops::RangeInclusive<u64> = 70..=130;
+const STEADY_PERCENT: [u64; 2] = [70, 130];
 
 const WIDTH_MM: i32 = 3_000;
 /// Every resident destination, workshop and the stall are in reach from here.
@@ -418,6 +418,26 @@ struct Row {
     digest: String,
 }
 
+/// The longest run of whole days without some kind of trade, counted from day 0.
+#[derive(Clone, Copy, Default)]
+struct DrySpell {
+    /// The day after the last trade, or day 0 before any.
+    since: u64,
+    longest: u64,
+}
+
+impl DrySpell {
+    fn trade(&mut self, day: u64) {
+        self.longest = self.through(day);
+        self.since = day + 1;
+    }
+
+    /// The longest run among the days before `end`.
+    fn through(self, end: u64) -> u64 {
+        self.longest.max(end.saturating_sub(self.since))
+    }
+}
+
 struct World {
     atlas: Atlas,
     jobs: [VecDeque<Job>; MAKERS],
@@ -427,9 +447,8 @@ struct World {
     books: Books,
     /// Per maker: raw gathered, trade practice due, gifts given.
     tally: [[u64; 3]; MAKERS],
-    /// Last day with an order filled, a purchase and a barter, and the longest gaps.
-    last: [u64; 3],
-    dry: [u64; 3],
+    /// Days without an order filled, a purchase and a barter.
+    dry: [DrySpell; 3],
     trust_capped_day: Option<u64>,
     crossings: u64,
     stepped: u64,
@@ -447,8 +466,7 @@ impl World {
             ledger: Ledger::default(),
             books: Books::default(),
             tally: Default::default(),
-            last: [0; 3],
-            dry: [0; 3],
+            dry: Default::default(),
             trust_capped_day: None,
             crossings: 0,
             stepped: 0,
@@ -554,8 +572,7 @@ impl World {
                 _ => {}
             }
             if let Some(kind) = event {
-                self.dry[kind] = self.dry[kind].max(day - self.last[kind]);
-                self.last[kind] = day;
+                self.dry[kind].trade(day);
             }
         }
 
@@ -706,7 +723,7 @@ impl World {
             supplies,
             trust,
             trust_capped_day: self.trust_capped_day,
-            dry_days: std::array::from_fn(|kind| self.dry[kind].max(day - self.last[kind])),
+            dry_days: self.dry.map(|dry| dry.through(day + 1)),
             crossings: self.crossings,
             stepped: self.stepped,
             fullest: self.fullest,
@@ -758,10 +775,18 @@ fn run(seed: u64, horizons: &[u64], restart_every: Option<u64>) -> Vec<Row> {
     rows
 }
 
+/// Whether output per day stays in `STEADY_PERCENT` of the window before, without
+/// rounding. Each window is pieces made and its length in days.
+fn steady(earlier: (u64, u64), now: (u64, u64)) -> bool {
+    let (base, rate) = (earlier.0 * now.1, now.0 * earlier.1);
+    let [low, high] = STEADY_PERCENT;
+    (low * base..=high * base).contains(&(100 * rate))
+}
+
 /// Bounded growth without a dead end, from the measured rows of one run.
 fn check_curve(seed: u64, horizons: &[u64], rows: &[Row]) {
     let mut before = (0, 0, 0);
-    let mut rate = None;
+    let mut earlier = None;
     for (&days, row) in horizons.iter().zip(rows) {
         let (faucet, sink) = (row.ledger.faucet(), row.ledger.sink());
         let sold = sum(&row.ledger.bought);
@@ -792,17 +817,13 @@ fn check_curve(seed: u64, horizons: &[u64], rows: &[Row]) {
         assert_eq!(faucet - sink, row.held as u64);
         assert!(row.held <= MAKERS * INVENTORY_SLOTS);
         // Orders, purchases and barter all keep happening to the last day.
-        assert!(row.dry_days.iter().all(|&dry| dry <= MAX_DRY_DAYS));
+        assert!(row.dry_days.iter().all(|&dry| dry < LIQUID_WINDOW_DAYS));
         // Output per day neither compounds nor dries up, for players or residents.
         let window = days - before.0;
-        let now = [faucet - before.1, row.made - before.2].map(|made| 1_000 * made / window);
-        if let Some(earlier) = rate.replace(now) {
-            for (earlier, now) in std::iter::zip::<[u64; 2], _>(earlier, now) {
-                let percent = 100 * now / earlier;
-                assert!(
-                    STEADY_PERCENT.contains(&percent),
-                    "{percent}% by day {days}"
-                );
+        let now = [faucet - before.1, row.made - before.2].map(|made| (made, window));
+        if let Some(earlier) = earlier.replace(now) {
+            for (earlier, now) in std::iter::zip::<[(u64, u64); 2], _>(earlier, now) {
+                assert!(steady(earlier, now), "{earlier:?} to {now:?} by day {days}");
             }
         }
         before = (days, faucet, row.made);
@@ -841,6 +862,29 @@ fn stress(horizons: &[u64]) {
     }
     assert_eq!(worlds.len(), SEEDS.len());
     println!("{horizons:?} days, every run, in {:?}", start.elapsed());
+}
+
+#[test]
+fn seven_days_without_trade_break_the_window_wherever_they_fall() {
+    let longest = |days: &[u64], end| {
+        let mut dry = DrySpell::default();
+        days.iter().for_each(|&day| dry.trade(day));
+        dry.through(end)
+    };
+    // At the start, in the middle, at the end, and with no trade at all.
+    for (days, end) in [(&[7][..], 8), (&[0, 8], 9), (&[0], 8), (&[], 7)] {
+        assert_eq!(longest(days, end), LIQUID_WINDOW_DAYS);
+    }
+    // One day fewer passes. Two trades on one day count once.
+    for (days, end) in [(&[6][..], 7), (&[0, 0, 7], 8), (&[0], 7)] {
+        assert_eq!(longest(days, end), LIQUID_WINDOW_DAYS - 1);
+    }
+}
+
+#[test]
+fn steady_output_bounds_are_exact() {
+    assert!(steady((1_000, 30), (2_600, 60)) && steady((1_000, 30), (1_400, 60)));
+    assert!(!steady((1_000, 30), (2_601, 60)) && !steady((1_000, 30), (1_399, 60)));
 }
 
 #[test]
