@@ -85,7 +85,7 @@ fn completed(region: &Simulation) -> u32 {
 #[test]
 fn resident_goods_keep_the_home_lot_across_an_atlas_border_and_restore() {
     let mut atlas = world();
-    for _ in 0..SECOND {
+    for _ in 0..BUY_COST as u64 * SECOND {
         atlas.step(&[Gather]).unwrap();
     }
     let home = |atlas: &Atlas| atlas.region(HOME).unwrap().market().first().copied();
@@ -103,7 +103,7 @@ fn resident_goods_keep_the_home_lot_across_an_atlas_border_and_restore() {
         }
     );
     let buy = Buy {
-        payment: 0,
+        payment: [0, 1, 2],
         listing,
     };
     let saved = atlas.save().unwrap();
@@ -249,10 +249,13 @@ fn an_empty_region_sleeps_and_catches_up_when_someone_returns() {
     assert!(awake.clock().day > day_before);
     // Residents kept their routines through the missed day.
     assert!(completed(awake) > done_before);
-    assert_eq!(awake.market().len(), MARKET_CAPACITY);
+    // They stocked the stall meanwhile. Pieces from before may still be on it.
+    assert!(awake.market().len() <= MARKET_CAPACITY);
+    let made_away = |item: &Item| ListingId::of(*item).is_some_and(|id| id.tick > since);
+    assert!(awake.market().iter().any(made_away));
     for &item in awake.market() {
         let id = ListingId::of(item).unwrap();
-        assert!(id.tick > since && id.tick <= atlas.tick());
+        assert!(id.tick <= atlas.tick());
         assert!(awake.slot(NpcId::Resident(id.maker)).is_some());
     }
     for (slot, resident) in awake.residents().iter().enumerate() {

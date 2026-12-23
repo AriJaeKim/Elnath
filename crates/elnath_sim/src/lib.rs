@@ -26,7 +26,7 @@ pub use atlas::{
     RegionStatus,
 };
 pub use clock::{DAY_SECONDS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
-pub use craft::{BARTER_COST, BARTER_TICKS, Boosts, Crafter, Task};
+pub use craft::{BARTER_COST, BARTER_TICKS, BUY_COST, Boosts, Crafter, Task};
 pub use dodge::{DODGE_DISTANCE_MM, DODGE_RECOVERY_TICKS, DODGE_TICKS, Dodge};
 pub use events::{
     GATHERING_MORALE, LocalEvent, LocalEvents, SHORTAGE_GIFT_RELIEF, SHORTAGE_PER_RESIDENT,
@@ -38,7 +38,7 @@ pub use hitbox::{
     WIDE_SWING_COS_PERMILLE,
 };
 pub use journal::Journal;
-pub use market::{ListingId, MARKET_CAPACITY};
+pub use market::{ListingId, MARKET_CAPACITY, SHELF_LIFE_DAYS, SLOTS_PER_KIND};
 pub use routine::{
     Bond, Episode, Event, FRIEND_SECONDS, MAX_BONDS, MAX_EPISODES, Relationship, Routine,
 };
