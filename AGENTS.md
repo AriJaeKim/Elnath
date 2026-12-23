@@ -4,6 +4,17 @@
 
 3D character models are the foundation of how users and AI interact with Elnath. Keep refining models, texturing, shaders, human anatomy, flesh and physics emulation, and motion until they reach 1:1 parity with flagship anime games (ZZZ / HoYoverse). Keep characters highly customizable. Support modular, private, local mature/adult layers while keeping the public MIT repository strictly SFW.
 
+### Visual fidelity benchmark: Silver Palace
+
+**Silver Palace** (a UE5 high-detail Victorian-anime action RPG) is the project-wide benchmark for visual fidelity and detailing, alongside ZZZ / HoYoverse. It applies to characters, clothing, motion, rendering and the world. Judge visual work against all of:
+
+- **Anatomy:** character models and the facial silhouette, eyes, nose, mouth, hands and feet.
+- **Layered clothing:** piping, lace, embroidery, seams and hardware; realistic sheer tights by denier with Fresnel skin show-through; distinct PBR wool, silk, leather and metal.
+- **Secondary motion:** weighted cloth, hair and ribbon dynamics.
+- **Rendering and world:** atmospheric shaders, lighting contrast, contact shadows and environment detail.
+
+It is a quality reference only. Build every model, texture, shader and animation clean-room. Never extract, trace or ship its assets, characters, names or other content. The strict MIT / Apache-2.0 / CC0 licensing and SFW public-repository rules still apply.
+
 ## Required references
 
 Before planning, changing or reviewing gameplay, tools or architecture, read all three project indexes.
@@ -14,7 +25,7 @@ Before planning, changing or reviewing gameplay, tools or architecture, read all
 
 Use the [Elnath backlog and reference tracker](docs/BACKLOG.md) for the current milestone, queued work and bookmarked techniques. Keep implementation status in the indexes consistent with that backlog.
 
-Check the relevant rows in the [OSS reference sheet](OSS_LANDSCAPE.md#first-slice-adoption-shortlist) and [adoption matrix](OSS_LANDSCAPE.md#adoption-matrix) before adding a dependency, asset, or parallel implementation. Search the current source and lockfile first. Follow [SPEC.md](SPEC.md) for the engine and licensing constraints and [CORE_LOOP.md](CORE_LOOP.md) for the playable fixture. [MECHANICS_LOCK.md](MECHANICS_LOCK.md) records proposals and open decisions.
+Check the relevant rows in the [OSS reference sheet](OSS_LANDSCAPE.md#first-slice-adoption-shortlist) and [adoption matrix](OSS_LANDSCAPE.md#adoption-matrix) before adding a dependency, asset, or parallel implementation. Search the current source and lockfile first. Follow [SPEC.md](SPEC.md) for the engine and licensing constraints and [CORE_LOOP.md](CORE_LOOP.md) for the playable fixture. [MECHANICS_LOCK.md](MECHANICS_LOCK.md) records proposals, locked decisions and open decisions.
 
 ## Change requirements
 

@@ -10,12 +10,26 @@
 ## 1. Vision & Scope
 Build an open-source anime cel-shaded open-world MMO inspired by fantasy/isekai open-world anime MMOs, developed in the open from commit one, where the world is not static: new zones, towns, dungeons, faction conflicts, quests, and dynamic events are **auto-generated and evolved over time** in response to player activity while staying strictly deterministic, balanced, and visually cohesive.
 
+### Visual Fidelity Target
+**Silver Palace** (a UE5 high-detail Victorian-anime action RPG) is the project-wide benchmark for visual fidelity and detailing, alongside ZZZ / HoYoverse. The engine stack in §2 does not change.
+
+| Area | Target |
+|---|---|
+| Character models | Facial silhouette, eyes, nose, mouth, hands and feet anatomy. |
+| Layered clothing | Piping, lace, embroidery, seams and hardware. Realistic sheer tights by denier with Fresnel skin show-through. PBR contrast between wool, silk, leather and metal. |
+| Secondary motion | Weighted cloth, hair and ribbon dynamics. |
+| Rendering and world | Atmospheric shaders, lighting contrast, contact shadows and world/environment detail. |
+
+These are targets, not implemented features. Silver Palace is a reference only: all shipped work is clean-room under the licensing and public-hygiene rules below, with no extracted, traced or copied assets, characters or names. The public repository stays SFW.
+
 ### Open-Source & Public-Dev Guardrails (Day 1)
 - **License:** [MIT](LICENSE).
 - **Clean dependency & asset policy:** Permissive dependencies only; bundled/test assets must be `CC0` / `MIT` / `Apache-2.0` with clear provenance. No proprietary binaries in the repo.
   - **Direct dependencies:** `MIT`, `Apache-2.0`, `BSD`, `Zlib`, `PostgreSQL`.
   - **Transitive dependencies** may also carry these permissive licenses, which add notice requirements and no copyleft: `BSL-1.0` (Boost Software License 1.0), `ISC`, `MIT-0` and `Unicode-3.0`. A crate offered under a choice of licenses is taken under an allowed one.
   - **Excluded at any depth:** `GPL`, `AGPL`, `LGPL` as the only option, `MPL-2.0`, the Business Source License (`BUSL-1.1`; not the Boost license, whose SPDX identifier is `BSL-1.0`) and `CC-BY-NC`.
+  - **Lockfile-only MPL-2.0** ([decision #10](MECHANICS_LOCK.md#locked-decisions)): an `MPL-2.0` package is allowed only when it appears in `Cargo.lock` and links into no build. This covers `dyn-eq 0.1.4` only.
+  - **Bevy default font** ([decision #11](MECHANICS_LOCK.md#locked-decisions)): a named `OFL-1.1` exception for that one font, with its license in `NOTICE`.
   - Automated provenance audit (`tools/audit_provenance.py`, enforced in `.github/workflows/ci.yml`): verifies all 862 locked Cargo packages against the direct/transitive allowlists above (with an exact inactive-feature pin for `dyn-eq 0.1.4` under disabled `lightyear/leafwing`) and checks every tracked asset against `assets/PROVENANCE.json`.
 - **Public hygiene:** Maintain `LICENSE`, `NOTICE`, and `THANKS.md` in the same PR as any adapted upstream code; never commit secrets, personal host paths, or internal project references.
 
@@ -95,4 +109,4 @@ Keep AI generation **strictly outside the authoritative tick**:
 ---
 
 ## 5. Open Decisions
-**Combat style:** Action real-time (dodging/combos) vs. hybrid tab-target/skill-bar.
+**Combat style:** Action real-time (dodging/combos) vs. hybrid tab-target/skill-bar. [Decision #3](MECHANICS_LOCK.md#locked-decisions) sets the test: one optional training-post encounter for both styles. The style itself is still open.
