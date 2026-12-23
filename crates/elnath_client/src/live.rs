@@ -1848,6 +1848,68 @@ mod tests {
     }
 
     #[test]
+    fn horizon_does_not_change_journal_save_or_replay() {
+        use crate::horizon::{self, Horizon, HorizonVisual};
+        let walk = |with_horizon: bool| {
+            let mut app = scene();
+            app.insert_resource(RegionJournal::new(
+                Atlas::new(8, 1, elnath_worldgen::generate).unwrap(),
+            ))
+            .add_plugins(RegionPlugin);
+            if with_horizon {
+                app.init_resource::<Assets<crate::impostor::Impostor>>();
+                horizon::install(&mut app);
+            }
+            // Wait without passing game time, so both walks get equal ticks.
+            let settle = |app: &mut App| {
+                frame(app, 0);
+                while with_horizon && !app.world().resource::<Horizon>().settled() {
+                    std::thread::sleep(Duration::from_millis(5));
+                    frame(app, 0);
+                }
+                let world = app.world_mut();
+                let tiles = world.query::<&HorizonVisual>().iter(world).count();
+                assert_eq!(tiles > 0, with_horizon);
+            };
+            settle(&mut app);
+            let world = app.world_mut();
+            world.query::<&mut Chase>().single_mut(world).unwrap().yaw = 0.;
+            press(&mut app, KeyCode::KeyD);
+            for _ in 0..120 {
+                let before = sim(&app).actor(0).unwrap();
+                frame(&mut app, 250);
+                if app.world().resource::<Valley>().id.x == 1 {
+                    break;
+                }
+                if sim(&app).actor(0).unwrap().0[0] == before.0[0] {
+                    app.world_mut()
+                        .resource_mut::<ButtonInput<KeyCode>>()
+                        .release(KeyCode::KeyD);
+                    hold(&mut app, KeyCode::KeyW, 6);
+                    press(&mut app, KeyCode::KeyD);
+                }
+            }
+            assert_eq!(app.world().resource::<Valley>().id.x, 1);
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::KeyD);
+            settle(&mut app);
+            hold(&mut app, KeyCode::KeyA, 2);
+            assert_eq!(app.world().resource::<Valley>().id.x, 0);
+            assert_replay(&app);
+            let journal = app.world().resource::<RegionJournal>();
+            (
+                journal.changes.clone(),
+                journal.atlas.digest().unwrap(),
+                journal.atlas.save().unwrap(),
+            )
+        };
+        let (plain, drawn) = (walk(false), walk(true));
+        assert!(plain.0.len() > 2);
+        assert!(plain == drawn);
+    }
+
+    #[test]
     fn same_walk_at_60_and_144_frames_per_second() {
         let walk = |frames: u32| {
             let mut app = client();
