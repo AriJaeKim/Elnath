@@ -28,7 +28,7 @@ impl Plugin for RegionPlugin {
                 (
                     (hud::refresh, hud::fit).chain(),
                     scenery::lighting,
-                    paint::soak,
+                    paint::soak.after(crate::atmosphere::ease),
                 ),
             );
         if app.world().contains_resource::<crate::online::Snapshot>() {
@@ -464,9 +464,13 @@ pub(crate) mod tests {
     }
 
     fn client_in(locale: &str) -> App {
+        client_of(REGION.seed, locale)
+    }
+
+    fn client_of(seed: u64, locale: &str) -> App {
         let mut app = scene();
         app.insert_resource(RegionJournal::new(
-            Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
+            Atlas::new(seed, 1, elnath_worldgen::generate).unwrap(),
         ))
         .insert_resource(Speech::new(locale))
         .add_plugins(RegionPlugin);
@@ -2455,15 +2459,36 @@ pub(crate) mod tests {
 
     #[test]
     fn a_weather_change_eases_the_light_and_leaves_replay_unchanged() {
+        let dry = [0., 1., 1., 0.];
+        weather_turns(REGION.seed, dry, dry);
+    }
+
+    #[test]
+    fn the_first_rain_eases_streaks_motes_and_paving_and_leaves_replay_unchanged() {
+        // The first weather change of this seed is Breeze to Rain, 30 s in.
+        weather_turns(36, [0., 1., 1., 0.], [1., 0., 0., 0.7]);
+    }
+
+    /// Plays `seed` through the first weather change its own clock makes, next
+    /// to an app that snaps. Streaks, pollen, petals and sheen go `from` to `to`.
+    fn weather_turns(seed: u64, from: [f32; 4], to: [f32; 4]) {
         use crate::scenery::Shade;
         #[derive(Debug, PartialEq)]
         struct Light {
             fog: LinearRgba,
             ambient: LinearRgba,
             lux: f32,
+            /// Rain streaks, pollen, petals and the sheen on every paved slab.
+            shares: [f32; 4],
             drawn: [bevy::ecs::change_detection::Tick; 4],
         }
         let light = |app: &mut App| {
+            let [rain, gold, rose] = crate::atmosphere::fleck_shares(app);
+            let paints = app.world().resource::<Assets<paint::Paint>>();
+            let wet = paints
+                .iter()
+                .map(|(_, paint)| paint.wet())
+                .fold(0., f32::max);
             let world = app.world_mut();
             let mut fog = world.query::<Ref<DistanceFog>>();
             let mut sun = world.query::<Ref<DirectionalLight>>();
@@ -2474,6 +2499,7 @@ pub(crate) mod tests {
                 fog: fog.color.to_linear(),
                 ambient: ambient.color.to_linear(),
                 lux: sun.illuminance,
+                shares: [rain, gold, rose, wet],
                 drawn: [
                     fog.last_changed(),
                     sun.last_changed(),
@@ -2482,8 +2508,8 @@ pub(crate) mod tests {
                 ],
             }
         };
-        let mut eased = client();
-        let mut snapped = client();
+        let mut eased = client_of(seed, "en-US");
+        let mut snapped = client_of(seed, "en-US");
         snapped.insert_resource(crate::smoke::Capture::marker());
         let step = |apps: [&mut App; 2], i: usize, ms| {
             let key = [KeyCode::KeyW, KeyCode::KeyD, KeyCode::KeyS, KeyCode::KeyA][i / 4 % 4];
@@ -2509,12 +2535,13 @@ pub(crate) mod tests {
             }
             (before, clock) = (light(&mut eased), now);
         }
-        assert!(turned, "a day of seed {} has no such change", REGION.seed);
+        assert!(turned, "a day of seed {seed} has no such change");
         let goal = light(&mut snapped);
         let (low, high) = (before.lux.min(goal.lux), before.lux.max(goal.lux));
         assert!(low < high);
         let mut last = light(&mut eased);
         assert!(last.lux > low && last.lux < high);
+        assert_eq!((before.shares, goal.shares), (from, to));
         let mut frames = 1;
         while *eased.world().resource::<Shade>() != Shade::from(sim(&eased).clock()) {
             step([&mut eased, &mut snapped], frames, 50);
@@ -2523,12 +2550,21 @@ pub(crate) mod tests {
             assert_eq!(now.fog, now.ambient);
             assert!((now.lux - last.lux) * (goal.lux - before.lux) > 0.);
             assert!((low..=high).contains(&now.lux));
+            for i in 0..4 {
+                let moved = (now.shares[i] - last.shares[i]) * (to[i] - from[i]);
+                assert!(moved >= 0.);
+                // Motes are gone by the middle of the change.
+                assert!(moved > 0. || from[i] == to[i] || last.shares[i] == to[i]);
+            }
             last = now;
             frames += 1;
         }
         assert_eq!(frames, 36);
         // The same numbers a capture shows at once, and then no more writes.
-        assert_eq!((last.fog, last.lux), (goal.fog, goal.lux));
+        assert_eq!(
+            (last.fog, last.lux, last.shares),
+            (goal.fog, goal.lux, goal.shares)
+        );
         for i in 0..10 {
             step([&mut eased, &mut snapped], i, 50);
             assert_eq!(light(&mut eased), last);
