@@ -6,6 +6,7 @@ use elnath_sim::Repair;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -13,6 +14,34 @@ use std::{
 
 const SCHEMA: u8 = 1;
 const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
+/// Reserved in store names, so a temporary file has exactly one owner.
+const TEMP_MARK: &str = ".txtmp-";
+
+/// `<name>.txtmp-<pid>-<counter>`. Also accepts a full path as the base.
+fn temp_name(base: &OsStr, pid: u32, counter: u64) -> OsString {
+    let mut name = base.to_owned();
+    name.push(format!("{TEMP_MARK}{pid}-{counter}"));
+    name
+}
+
+/// Accept only the exact output of temp_name for this store.
+fn is_temp_of(store: &OsStr, candidate: &OsStr) -> bool {
+    candidate
+        .as_encoded_bytes()
+        .strip_prefix(store.as_encoded_bytes())
+        .and_then(|tail| std::str::from_utf8(tail).ok())
+        .and_then(|tail| tail.strip_prefix(TEMP_MARK)?.split_once('-'))
+        .and_then(|(pid, counter)| Some((pid.parse().ok()?, counter.parse().ok()?)))
+        .is_some_and(|(pid, counter)| temp_name(store, pid, counter) == candidate)
+}
+
+/// Compare without case because Windows and macOS file names usually do.
+fn is_reserved(store: &OsStr) -> bool {
+    store
+        .as_encoded_bytes()
+        .windows(TEMP_MARK.len())
+        .any(|part| part.eq_ignore_ascii_case(TEMP_MARK.as_bytes()))
+}
 
 /// An accepted Game::submit result plus the stable crate identity. Releasing
 /// and reclaiming a crate changes the claim in the command, never crate_id.
@@ -55,6 +84,13 @@ pub struct Snapshot {
 pub enum StoreError {
     /// This call did not replace the file.
     Io(io::Error),
+    /// The backend could not be reached and this call committed nothing.
+    /// Reserved for a networked store. The file store never returns it.
+    Unavailable,
+    /// The backend stopped answering during COMMIT, so the change may or may
+    /// not be durable. Retry with the identical input to learn the result.
+    /// Never compensate. Reserved for a networked store, like Unavailable.
+    OutcomeUnknown,
     /// The new history is visible, but its directory sync failed. Look up
     /// the operation before retrying. Never compensate as if it rolled back.
     CommittedButNotSynced(io::Error),
@@ -230,36 +266,27 @@ impl FileTransactionalStore {
             path: std::path::absolute(path)?,
             max_bytes: MAX_STORE_BYTES,
         };
+        // Check before read_locked creates the sibling lock file.
+        let invalid = |reason| io::Error::new(io::ErrorKind::InvalidInput, reason);
+        let Some(name) = store.path.file_name() else {
+            return Err(invalid("missing store file name").into());
+        };
+        if is_reserved(name) {
+            return Err(invalid("store file name contains the reserved .txtmp-").into());
+        }
         let (_lock, _) = store.read_locked()?;
-        store.sweep_orphans()?;
+        store.sweep_orphans(name)?;
         Ok(store)
     }
 
     // Under the sibling lock no other writer can be preparing this store.
-    // Match only our <name>.<pid>.<counter>.tmp files and the legacy
-    // <name>.<pid>.tmp form. Never follow a link or sweep another store.
-    fn sweep_orphans(&self) -> io::Result<()> {
-        let Some(name) = self.path.file_name() else {
-            return Err(io::Error::other("missing store file name"));
-        };
+    // Never follow a link or sweep another store. Leave the older
+    // <name>.<pid>.<counter>.tmp files alone. Store `world` cannot tell its
+    // own from those of a store named `world.42`.
+    fn sweep_orphans(&self, name: &OsStr) -> io::Result<()> {
         for entry in fs::read_dir(self.path.with_file_name(""))? {
             let entry = entry?;
-            let file_name = entry.file_name();
-            let Some(suffix) = file_name
-                .as_encoded_bytes()
-                .strip_prefix(name.as_encoded_bytes())
-                .and_then(|s| s.strip_prefix(b"."))
-                .and_then(|s| s.strip_suffix(b".tmp"))
-            else {
-                continue;
-            };
-            let mut parts = suffix.split(|&b| b == b'.');
-            let decimal = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
-            if parts.next().is_some_and(decimal)
-                && parts.next().is_none_or(decimal)
-                && parts.next().is_none()
-                && entry.file_type()?.is_file()
-            {
+            if is_temp_of(name, &entry.file_name()) && entry.file_type()?.is_file() {
                 fs::remove_file(entry.path())?;
             }
         }
@@ -294,7 +321,7 @@ impl FileTransactionalStore {
         if bytes.len() as u64 > self.max_bytes {
             return Err(StoreError::StoreFull);
         }
-        super::replace(&self.path, &bytes)?;
+        super::replace(&self.path, temp_name, &bytes)?;
         Ok(id)
     }
 }
@@ -345,6 +372,39 @@ mod tests {
                 tick: 100,
             },
         }
+    }
+
+    #[test]
+    fn temporary_names_round_trip_and_have_one_owner() {
+        let [world, numbered] = ["world", "world.42"].map(OsStr::new);
+        for (pid, counter) in [(0, 0), (42, 7), (u32::MAX, u64::MAX)] {
+            for (owner, other) in [(world, numbered), (numbered, world)] {
+                let temp = temp_name(owner, pid, counter);
+                assert!(is_temp_of(owner, &temp));
+                assert!(!is_temp_of(other, &temp));
+                assert!(is_reserved(&temp));
+            }
+        }
+        for foreign in [
+            "world",
+            "world.42.0.tmp",
+            "world.42.tmp",
+            "world.txtmp-",
+            "world.txtmp-1",
+            "world.txtmp-1-",
+            "world.txtmp--1",
+            "world.txtmp-01-2",
+            "world.txtmp-+1-2",
+            "world.txtmp-1-2-3",
+            "world.txtmp-1-2.lock",
+            "world.txtmp-4294967296-0",
+            "World.txtmp-1-2",
+        ] {
+            assert!(!is_temp_of(world, OsStr::new(foreign)), "{foreign}");
+        }
+        assert!(is_reserved(OsStr::new("world.TxTmp-backup")));
+        assert!(!is_reserved(numbered));
+        assert!(!is_reserved(OsStr::new("world.txtmp")));
     }
 
     #[test]
