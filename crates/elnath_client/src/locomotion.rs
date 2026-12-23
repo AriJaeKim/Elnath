@@ -27,8 +27,21 @@ const WALK_MPS: f32 = 1.55;
 // crouch. The slow takeoff is what keeps a nearly straight knee under its limit.
 const TAKEOFF_RATE: f32 = 16.;
 // The ride speed. Input steps from rest to a run in one tick, and the legs
-// take up that speed without a jump in their own.
-const SPEED_RATE: f32 = 16.;
+// take up that speed without a jump in their own. The cap spreads the gain
+// evenly over a start, so the feet catch up sooner for the same peak.
+const SPEED_RATE: f32 = 20.;
+const SPEED_GAIN_MPS2: f32 = 22.;
+// The stride phase takes up a speed ahead of the stride length and drops it
+// almost at once. A leg that keeps cycling after the actor has stopped drags
+// its planted foot back.
+const PACE_RATE: f32 = 24.;
+const BRAKE_RATE: f32 = 100.;
+// Stride weight below which the legs stand and the phase cannot be seen. It
+// moves a foot by less than 0.1 mm.
+const REST_WEIGHT: f32 = 1e-4;
+// Where a standing stride waits, in radians after a half cycle. One foot is
+// halfway through its stance and pushes off, the other is already in swing.
+const REST_PHASE: f32 = 2.;
 const LANDING_RATE: f32 = 30.;
 const PLANT_RATE: f32 = 33.;
 const COAST_RATE: f32 = 16.;
@@ -97,6 +110,10 @@ pub(crate) struct Gait {
     phase: f32,
     speed: f32,
     speed_rate: f32,
+    // Ground speed of the stride phase. It leads `speed`, which shapes the
+    // stride.
+    pace: f32,
+    pace_rate: f32,
     bank: f32,
     lean: f32,
     air: f32,
@@ -148,6 +165,16 @@ fn settle(x: &mut f32, rate: &mut f32, target: f32, omega: f32) {
     *rate = (*rate - omega * slope) * decay;
 }
 
+// Follow a speed with a bounded gain and an unbounded loss.
+fn follow(x: &mut f32, rate: &mut f32, target: f32, omega: f32) {
+    let old = *x;
+    settle(x, rate, target, omega);
+    if *rate > SPEED_GAIN_MPS2 {
+        *rate = SPEED_GAIN_MPS2;
+        *x = x.min(old + SPEED_GAIN_MPS2 * STEP_S);
+    }
+}
+
 // The smaller value, rounded where the two cross. Exact once they differ by
 // `width`, and never above the true minimum.
 fn soft_min(a: f32, b: f32, width: f32) -> f32 {
@@ -166,7 +193,13 @@ impl Gait {
     ) {
         let speed = velocity.xz().length().min(RUN_MPS);
         let acceleration = speed - (velocity - dv).xz().length().min(RUN_MPS);
-        settle(&mut self.speed, &mut self.speed_rate, speed, SPEED_RATE);
+        follow(&mut self.speed, &mut self.speed_rate, speed, SPEED_RATE);
+        let rate = if speed < self.pace {
+            BRAKE_RATE
+        } else {
+            PACE_RATE
+        };
+        follow(&mut self.pace, &mut self.pace_rate, speed, rate);
         self.lean = (self.lean * 0.87 + acceleration * 0.04).clamp(-0.09, 0.18);
         self.bank = (self.bank * 0.87 - yaw * 0.19 * speed / RUN_MPS).clamp(-0.19, 0.19);
         // Hysteresis keeps the jump at its apex and ignores capsule skin.
@@ -206,9 +239,13 @@ impl Gait {
         self.stride_rate = if airborne {
             0.
         } else {
-            TAU * self.speed * (1. - self.air) / self.stride_m()
+            TAU * self.pace * (1. - self.air) / self.stride_m()
         };
         self.phase = (self.phase + STEP_S * self.stride_rate).rem_euclid(TAU);
+        // The same half cycle keeps the next step on the same foot.
+        if self.weights().0 < REST_WEIGHT {
+            self.phase = (self.phase / PI).floor() * PI + REST_PHASE;
+        }
 
         self.social_s = (self.social_s - STEP_S).max(0.);
         self.work_s = if work.is_some() {
@@ -1170,10 +1207,16 @@ mod tests {
                 gait.advance(v, v - prev, 0., 0., None);
                 prev = v;
                 let change = (gait.phase - before).rem_euclid(TAU);
-                assert!(change < 0.22, "{before} -> {}", gait.phase);
+                // A stand may move the phase, but only within its half cycle.
+                if gait.weights().0 < REST_WEIGHT {
+                    assert_eq!((gait.phase / PI) as i32, (before / PI) as i32);
+                } else {
+                    assert!(change < 0.22, "{before} -> {}", gait.phase);
+                }
             }
         }
         assert!(gait.weights().0 < 1e-5);
+        assert!((gait.phase % PI - REST_PHASE).abs() < 1e-5);
     }
 
     #[test]
@@ -1181,6 +1224,7 @@ mod tests {
         for speed in [WALK_MPS, RUN_MPS] {
             let mut gait = Gait {
                 speed,
+                pace: speed,
                 phase: TAU * 0.2,
                 ..default()
             };
