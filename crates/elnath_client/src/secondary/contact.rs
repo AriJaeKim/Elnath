@@ -366,7 +366,7 @@ const SPAN_SLACK_M: f32 = 2e-5;
 const SPAN_ACCEPT_M: f32 = SPAN_SLACK_M * 0.5;
 const SWING_MAX_RAD: f32 = 160_f32.to_radians();
 // Sideways freedom of a hem span around its authored lean.
-const HEM_SIDE_RAD: f32 = 20_f32.to_radians();
+pub(super) const HEM_SIDE_RAD: f32 = 20_f32.to_radians();
 const SWING_STEPS: u32 = 32;
 
 // Closest distance between two segments (Ericson, 5.1.9).
@@ -521,11 +521,11 @@ pub(super) fn span_clear(shapes: &[Shape], head: Vec3, tail: Vec3, hit: f32) -> 
 
 // Nearest pose of a rigid span that satisfies `ok`. Turn it both ways in the
 // plane of `outward` and `up` at its own sideways angle first, then at the
-// other angles `rein` allows. Bisect the edge so the pose follows a moving
+// other angles within `freedom` of the authored `lean`. Bisect the edge so the pose follows a moving
 // limit instead of stepping along the grid. Leaves `point` alone on failure.
 pub(super) fn nearest_pose(
     head: Vec3,
-    lean: f32,
+    (lean, freedom): (f32, f32),
     [outward, up]: [Vec3; 2],
     ok: impl Fn(Vec3) -> bool,
     point: &mut Vec3,
@@ -550,10 +550,10 @@ pub(super) fn nearest_pose(
     };
     let grid = SWING_MAX_RAD / SWING_STEPS as f32;
     let turns = (std::f32::consts::PI / grid).ceil() as i32;
-    let sides = (2. * HEM_SIDE_RAD / grid).ceil() as i32;
+    let sides = (2. * freedom / grid).ceil() as i32;
     for shift in (0..=sides).flat_map(|k| [k, -k]).skip(1) {
         let side = side + shift as f32 * grid;
-        if shift != 0 && ((side - lean).abs() > HEM_SIDE_RAD || side.abs() > FRAC_PI_2) {
+        if shift != 0 && ((side - lean).abs() > freedom || side.abs() > FRAC_PI_2) {
             continue;
         }
         for turn in (0..=turns).flat_map(|k| [k, -k]).skip(1) {

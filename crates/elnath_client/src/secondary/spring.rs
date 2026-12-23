@@ -12,7 +12,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_vrm1::prelude::*;
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap, f32::consts::PI};
 
 const VRM_STEP_S: f32 = 1. / 60.;
 const PASSES: usize = 4;
@@ -701,10 +701,13 @@ impl Pair {
         moved
     }
 
-    // The garment pass can swing a span past its cone or through the floor.
-    // Bring it back to the nearest pose that keeps both and still clears the
-    // body. If the limits conflict, give up the layer order first, then the
-    // cone, then the floor. The body never yields. Returns false on a conflict.
+    // The garment pass can swing a span past its cone, sideways bound or the
+    // floor, or leave it in the body. Bring it to the nearest pose that keeps
+    // all four. If they conflict, give up the layer order first, then the cone,
+    // the floor and the sideways bound. The body never yields. Returns true
+    // only if the final pose keeps the cone, floor, sideways bound and body.
+    // If the parent buries the head too deep for any pose to clear, keep the
+    // shallowest one. The caller reports what is left.
     fn confine(&self, chain: &Chain, head: Vec3, rest: Vec3, hit: f32, point: &mut Vec3) -> bool {
         let (Some(hem), Some(limits)) = (chain.hem.as_ref(), chain.limits) else {
             return true;
@@ -712,14 +715,15 @@ impl Pair {
         let outward = hem.outward();
         let in_cone = |p| limits.in_cone(head, rest, outward, p);
         let on_floor = |p| limits.above_floor(hit, p);
-        if in_cone(*point) && on_floor(*point) {
+        let upright = |mut p: Vec3| !contact::rein(head, self.lean, hem.aim, &mut p);
+        let (shapes, count) = hem.fitted(&self.fit);
+        let shapes = &shapes[..count];
+        let gap = |p| contact::span_gap(shapes, head, p, hit);
+        if in_cone(*point) && on_floor(*point) && upright(*point) && gap(*point) >= 0. {
             return true;
         }
-        let (shapes, count) = hem.fitted(&self.fit);
-        let clear = |mut p: Vec3| {
-            contact::span_clear(&shapes[..count], head, p, hit)
-                && !contact::rein(head, self.lean, hem.aim, &mut p)
-        };
+        let off_body = |p| contact::span_clear(shapes, head, p, hit);
+        let clear = |p| off_body(p) && upright(p);
         let ordered = |mut p: Vec3| {
             !self
                 .cover_m
@@ -729,7 +733,8 @@ impl Pair {
         limits.project(head, rest, hit, self.chest_side, outward, &mut near);
         contact::rein(head, self.lean, hem.aim, &mut near);
         let mut seek = |ok: &dyn Fn(Vec3) -> bool| {
-            let found = contact::nearest_pose(head, self.lean, hem.aim, ok, &mut near);
+            let sides = (self.lean, contact::HEM_SIDE_RAD);
+            let found = contact::nearest_pose(head, sides, hem.aim, ok, &mut near);
             if found {
                 *point = near;
             }
@@ -740,7 +745,27 @@ impl Pair {
         {
             return true;
         }
-        let _ = seek(&|p| on_floor(p) && clear(p)) || seek(&|p| in_cone(p) && clear(p));
+        if seek(&|p| on_floor(p) && clear(p))
+            || seek(&|p| in_cone(p) && clear(p))
+            || seek(&clear)
+            || gap(*point) >= 0.
+        {
+            return false;
+        }
+        // Only a sideways pose is left. Search every direction.
+        let shallowest = Cell::new((gap(*point), *point));
+        let any = |p| {
+            let depth = gap(p);
+            if depth > shallowest.get().0 {
+                shallowest.set((depth, p));
+            }
+            off_body(p)
+        };
+        *point = if contact::nearest_pose(head, (self.lean, PI), hem.aim, any, &mut near) {
+            near
+        } else {
+            shallowest.get().1
+        };
         false
     }
 
@@ -1816,7 +1841,7 @@ mod tests {
             .nth(1)
             .unwrap();
         assert!(!pair.fit.is_empty());
-        let fit = pair.fit.clone();
+        let (fit, pair_lean) = (pair.fit.clone(), pair.lean);
         let (hit, length) = (0.008, 0.1);
         let props = SpringJointProps {
             stiffness: 0.,
@@ -1853,6 +1878,11 @@ mod tests {
             let rest = direction(aim, 0., tilt) * length;
             let trial = head + direction(aim, 10., swing) * length;
             // Kept apart from the solver's own tests on purpose.
+            let across = aim[0].cross(aim[1]).normalize();
+            let lean = |p: Vec3| {
+                let side = ((p - head).normalize().dot(across)).clamp(-1., 1.).asin();
+                (side - pair_lean).abs().to_degrees()
+            };
             let inside = |p: Vec3, slack: f32| {
                 limits.in_cone(head, rest, outward, p)
                     && p.y >= floor + hit - 2e-6 + slack
@@ -1861,7 +1891,10 @@ mod tests {
             let mut raw = trial;
             limits.project(head, rest, hit, None, outward, &mut raw);
             pair.clear_hem(Some(hem), head, hit, &mut raw);
-            let broken = !limits.in_cone(head, rest, outward, raw) || !limits.above_floor(hit, raw);
+            let broken = !limits.in_cone(head, rest, outward, raw)
+                || !limits.above_floor(hit, raw)
+                || lean(raw) > 20.001
+                || hem.gap(&fit, head, raw, hit) < 0.;
 
             pair.history = Some(History {
                 prev: trial,
@@ -1875,9 +1908,13 @@ mod tests {
                     .unwrap();
             let mut displayed = trial;
             assert!(pair.project_display(chain, head, rest, hit, &mut displayed));
-            for p in [solved, displayed] {
+            // The body holds in every case, including the conflicts.
+            for (path, p) in [("solver", solved), ("display", displayed)] {
                 assert!((p.distance(head) - length).abs() < 1e-6);
+                let gap = hem.gap(&fit, head, p, hit);
+                assert!(gap >= 0., "case {case}, {path}: {gap}");
             }
+            assert!(stats.max_hem_residual_mm <= 0., "case {case}");
             if stats.hem_limit_conflicts > 0 {
                 let missed = (-10..=10).any(|side| {
                     (0..180).any(|turn| {
@@ -1892,12 +1929,74 @@ mod tests {
             repaired += usize::from(broken);
             for (path, p) in [("solver", solved), ("display", displayed)] {
                 assert!(inside(p, 0.), "case {case}, {path}: {p}");
-                let gap = hem.gap(&fit, head, p, hit);
-                assert!(gap >= 0., "case {case}, {path}: {gap}");
+                let side = lean(p);
+                assert!(side <= 20.001, "case {case}, {path}: {side} degrees");
             }
         }
         println!("{repaired} poses repaired, {impossible} without a common pose");
         assert!(repaired > 50, "only {repaired} projections broke a limit");
+    }
+
+    // Hand `confine` poses that keep the cone and floor but break one of the
+    // other two limits, then a head no pose of the span can free.
+    #[test]
+    fn confine_rejects_a_sideways_or_buried_span() {
+        let (mut app, owner, _) = rig();
+        test_hem(app.world_mut(), owner);
+        let mut rig = prepare(app.world(), owner).unwrap();
+        let index = rig
+            .chains
+            .iter()
+            .position(|c| c.hem.as_ref().is_some_and(|h| h.outward.z > 0.9))
+            .unwrap();
+        let chain = &mut rig.chains[index];
+        let mut pairs = rig.nodes.iter().filter_map(|n| n.pair.as_ref());
+        let pair = pairs.find(|p| p.chain == index).unwrap();
+        chain.limits = Limits::sample([
+            GlobalTransform::IDENTITY,
+            GlobalTransform::from_xyz(0., 0.85, 0.),
+            GlobalTransform::from_xyz(0., 1.17, 0.),
+        ]);
+        let limits = chain.limits.unwrap();
+        let hem = chain.hem.as_mut().unwrap();
+        let [out, up] = hem.aim;
+        let across = out.cross(up).normalize();
+        let (hit, rest) = (0.008, Vec3::NEG_Y * 0.1);
+        let far = Shape::segment(Vec3::splat(9.), Vec3::splat(9.), 0.);
+        let head = Vec3::new(0., 0.7, 0.2);
+        // Each pose starts out legal for the cone and floor.
+        let check = |chain: &Chain, mut p: Vec3| {
+            let hem = chain.hem.as_ref().unwrap();
+            assert!(limits.in_cone(head, rest, hem.outward(), p) && limits.above_floor(hit, p));
+            let ok = pair.confine(chain, head, rest, hit, &mut p);
+            let side = ((p - head).normalize().dot(across)).asin() - pair.lean;
+            (
+                ok,
+                side.to_degrees().abs(),
+                hem.gap(&pair.fit, head, p, hit),
+            )
+        };
+
+        hem.shapes = [far; 4];
+        let (sin, cos) = 40_f32.to_radians().sin_cos();
+        let (ok, side, gap) = check(chain, head + 0.1 * (across * sin - up * cos));
+        assert!(ok && side <= 20.001 && gap >= 0., "{side} degrees, {gap}");
+
+        // A thigh just behind the hanging tail.
+        let hem = chain.hem.as_mut().unwrap();
+        let behind = head + rest - out * 0.03;
+        hem.shapes = [Shape::segment(behind - across, behind + across, 0.); 4];
+        assert!(hem.gap(&pair.fit, head, head + rest, hit) < 0.);
+        let (ok, side, gap) = check(chain, head + rest);
+        assert!(ok && side <= 20.001 && gap >= 0., "{side} degrees, {gap}");
+
+        // The same capsule scaled until it swallows the whole span.
+        let hem = chain.hem.as_mut().unwrap();
+        hem.shapes = [Shape::segment(head - across, head + across, 0.); 4];
+        hem.scale = 10.;
+        let start = hem.gap(&pair.fit, head, head + rest, hit);
+        let (ok, _, gap) = check(chain, head + rest);
+        assert!(!ok && gap < 0. && gap >= start, "{start} to {gap}");
     }
 
     #[derive(Clone, Copy, Debug)]
