@@ -156,7 +156,7 @@ graph TD
 | `crates/elnath_net/tests/bridge_state.rs` | elnath_net | test | 190 | 1 | 1 |
 | `crates/elnath_net/tests/checkpoint_failure.rs` | elnath_net | test | 126 | 5 | 1 |
 | `crates/elnath_net/tests/common/child.rs` | elnath_net | test | 104 | 7 | 0 |
-| `crates/elnath_net/tests/common/explorer.rs` | elnath_net | test | 479 | 18 | 0 |
+| `crates/elnath_net/tests/common/explorer.rs` | elnath_net | test | 584 | 20 | 0 |
 | `crates/elnath_net/tests/common/fake_pg.rs` | elnath_net | test | 495 | 26 | 0 |
 | `crates/elnath_net/tests/common/gift.rs` | elnath_net | test | 50 | 3 | 0 |
 | `crates/elnath_net/tests/common/mod.rs` | elnath_net | test | 130 | 8 | 0 |
@@ -167,7 +167,7 @@ graph TD
 | `crates/elnath_net/tests/persistence.rs` | elnath_net | test | 88 | 0 | 2 |
 | `crates/elnath_net/tests/private_netcode_login.rs` | elnath_net | test | 270 | 6 | 4 |
 | `crates/elnath_net/tests/private_news.rs` | elnath_net | test | 141 | 2 | 1 |
-| `crates/elnath_net/tests/race_model_check.rs` | elnath_net | test | 1164 | 61 | 11 |
+| `crates/elnath_net/tests/race_model_check.rs` | elnath_net | test | 1347 | 66 | 18 |
 | `crates/elnath_net/tests/reconnect_gift.rs` | elnath_net | test | 264 | 11 | 1 |
 | `crates/elnath_net/tests/restart_gift.rs` | elnath_net | test | 202 | 11 | 1 |
 | `crates/elnath_net/tests/restart_gift_process.rs` | elnath_net | test | 195 | 8 | 1 |
@@ -3463,7 +3463,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::stride_mm` | private | `crates/elnath_sim/src/simulation.rs:248` | `elnath_sim::Simulation::step_with_decisions` | - |
 | `elnath_sim::decide` | private | `crates/elnath_sim/src/simulation.rs:313` | `elnath_sim::Simulation::fast_forward`, `elnath_sim::Simulation::step_with_decisions` | - |
 | `elnath_sim::converse` | private | `crates/elnath_sim/src/simulation.rs:350` | `elnath_sim::Simulation::fast_forward`, `elnath_sim::Simulation::step_with_decisions` | - |
-| `elnath_sim::Simulation::new` | pub | `crates/elnath_sim/src/simulation.rs:386` | `elnath_client::qa_checks_leave_replay_and_the_existing_suites_alone`, `elnath_sim::PlaytestPlan::execute`, `elnath_sim::SessionJournal::new_region`, `elnath_sim::Simulation::restore` | `crates/elnath_client/src/holdout.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/qa.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/src/movement.rs` (2), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/race_model_check.rs` (1), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_sim/src/simulation.rs` (13), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/tests/crafting.rs` (13), `crates/elnath_sim/tests/hitbox.rs` (4), `crates/elnath_sim/tests/inspection.rs` (1), `crates/elnath_sim/tests/living.rs` (5), `crates/elnath_sim/tests/npc_replay.rs` (5), `crates/elnath_sim/tests/region_sim.rs` (18), `crates/elnath_sim/tests/worldgen_invariants.rs` (1), `crates/elnath_sim/tests/worldgen_sim.rs` (2) |
+| `elnath_sim::Simulation::new` | pub | `crates/elnath_sim/src/simulation.rs:386` | `elnath_client::qa_checks_leave_replay_and_the_existing_suites_alone`, `elnath_sim::PlaytestPlan::execute`, `elnath_sim::SessionJournal::new_region`, `elnath_sim::Simulation::restore` | `crates/elnath_client/src/holdout.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/qa.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/src/movement.rs` (2), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_sim/src/simulation.rs` (13), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/tests/crafting.rs` (13), `crates/elnath_sim/tests/hitbox.rs` (4), `crates/elnath_sim/tests/inspection.rs` (1), `crates/elnath_sim/tests/living.rs` (5), `crates/elnath_sim/tests/npc_replay.rs` (5), `crates/elnath_sim/tests/region_sim.rs` (18), `crates/elnath_sim/tests/worldgen_invariants.rs` (1), `crates/elnath_sim/tests/worldgen_sim.rs` (2) |
 | `elnath_sim::Simulation::from_verified` | pub(crate) | `crates/elnath_sim/src/simulation.rs:394` | `elnath_sim::Atlas::load`, `elnath_sim::Simulation::rebuild` | - |
 | `elnath_sim::Simulation::build` | private | `crates/elnath_sim/src/simulation.rs:401` | `elnath_sim::Simulation::from_verified`, `elnath_sim::Simulation::new` | - |
 | `elnath_sim::Simulation::tick` | pub | `crates/elnath_sim/src/simulation.rs:489` | `elnath_sim::Simulation::next_tick` | - |
@@ -3500,7 +3500,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Simulation::has_line_of_sight` | pub | `crates/elnath_sim/src/simulation.rs:656` | - | - |
 | `elnath_sim::Simulation::query_actors_in_arc` | pub | `crates/elnath_sim/src/simulation.rs:665` | - | - |
 | `elnath_sim::Simulation::save` | pub | `crates/elnath_sim/src/simulation.rs:695` | - | - |
-| `elnath_sim::Simulation::restore` | pub | `crates/elnath_sim/src/simulation.rs:699` | - | `crates/elnath_net/tests/race_model_check.rs` (1), `crates/elnath_net/tests/two_actor_replay.rs` (2), `crates/elnath_sim/src/simulation.rs` (8), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/crafting.rs` (9), `crates/elnath_sim/tests/hitbox.rs` (1), `crates/elnath_sim/tests/living.rs` (2), `crates/elnath_sim/tests/market.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (3), `crates/elnath_sim/tests/worldgen_sim.rs` (1) |
+| `elnath_sim::Simulation::restore` | pub | `crates/elnath_sim/src/simulation.rs:699` | - | `crates/elnath_net/tests/two_actor_replay.rs` (2), `crates/elnath_sim/src/simulation.rs` (8), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/crafting.rs` (9), `crates/elnath_sim/tests/hitbox.rs` (1), `crates/elnath_sim/tests/living.rs` (2), `crates/elnath_sim/tests/market.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (3), `crates/elnath_sim/tests/worldgen_sim.rs` (1) |
 | `elnath_sim::Simulation::authentic` | private | `crates/elnath_sim/src/simulation.rs:713` | `elnath_sim::Simulation::adopt`, `elnath_sim::Simulation::off_market` | - |
 | `elnath_sim::Simulation::valid_memories` | private | `crates/elnath_sim/src/simulation.rs:733` | `elnath_sim::Simulation::adopt` | - |
 | `elnath_sim::Simulation::off_market` | private | `crates/elnath_sim/src/simulation.rs:754` | `elnath_sim::Simulation::valid_crafter`, `elnath_sim::Simulation::valid_memories` | - |
@@ -3839,7 +3839,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 - `elnath_sim::Simulation::market` `crates/elnath_sim/src/simulation.rs:563` (tests only: `crates/elnath_net/tests/market.rs`, `crates/elnath_net/tests/two_actor_replay.rs`, `crates/elnath_sim/src/simulation.rs`, `crates/elnath_sim/tests/atlas.rs`, `crates/elnath_sim/tests/crafting.rs`, `crates/elnath_sim/tests/economy_stress.rs`)
 - `elnath_sim::Simulation::plot` `crates/elnath_sim/src/simulation.rs:600` (tests only: `crates/elnath_client/src/street.rs`, `crates/elnath_sim/tests/worldgen_invariants.rs`)
 - `elnath_sim::Simulation::query_actors_in_arc` `crates/elnath_sim/src/simulation.rs:665` (no resolved caller)
-- `elnath_sim::Simulation::restore` `crates/elnath_sim/src/simulation.rs:699` (tests only: `crates/elnath_net/tests/race_model_check.rs`, `crates/elnath_net/tests/two_actor_replay.rs`, `crates/elnath_sim/src/simulation.rs`, `crates/elnath_sim/src/simulation/tests/economy_invariants.rs`, `crates/elnath_sim/tests/atlas.rs`, `crates/elnath_sim/tests/crafting.rs`, `crates/elnath_sim/tests/hitbox.rs`, `crates/elnath_sim/tests/living.rs`, `crates/elnath_sim/tests/market.rs`, `crates/elnath_sim/tests/npc_replay.rs`, `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/worldgen_sim.rs`)
+- `elnath_sim::Simulation::restore` `crates/elnath_sim/src/simulation.rs:699` (tests only: `crates/elnath_net/tests/two_actor_replay.rs`, `crates/elnath_sim/src/simulation.rs`, `crates/elnath_sim/src/simulation/tests/economy_invariants.rs`, `crates/elnath_sim/tests/atlas.rs`, `crates/elnath_sim/tests/crafting.rs`, `crates/elnath_sim/tests/hitbox.rs`, `crates/elnath_sim/tests/living.rs`, `crates/elnath_sim/tests/market.rs`, `crates/elnath_sim/tests/npc_replay.rs`, `crates/elnath_sim/tests/region_sim.rs`, `crates/elnath_sim/tests/worldgen_sim.rs`)
 - `elnath_sim::Simulation::save` `crates/elnath_sim/src/simulation.rs:695` (no resolved caller)
 - `elnath_sim::Simulation::shortage` `crates/elnath_sim/src/simulation.rs:528` (no resolved caller)
 - `elnath_sim::Simulation::skills` `crates/elnath_sim/src/simulation.rs:571` (no resolved caller)
@@ -4184,7 +4184,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net` | `crates/elnath_net/tests/persistence.rs` | integration | 2 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/tests/private_netcode_login.rs` | integration | 4 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/tests/private_news.rs` | integration | 1 | `cargo test --locked -p elnath_net` |
-| `elnath_net` | `crates/elnath_net/tests/race_model_check.rs` | integration | 11 | `cargo test --locked -p elnath_net` |
+| `elnath_net` | `crates/elnath_net/tests/race_model_check.rs` | integration | 18 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/tests/reconnect_gift.rs` | integration | 1 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/tests/restart_gift.rs` | integration | 1 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/tests/restart_gift_process.rs` | integration | 1 | `cargo test --locked -p elnath_net` |
@@ -4239,7 +4239,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/prefetch.rs` | integration | 5 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 6 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 723.
+Total test functions: 730.
 
 Crates with no test functions: none.
 
@@ -4661,17 +4661,24 @@ Crates with no test functions: none.
 | `issuer_bounds_both_lifetimes` | `crates/elnath_net/tests/private_netcode_login.rs:183` | - | `LoginIssuer::issue_connect_token`, `LoginIssuer::new` |
 | `server_cli_emits_only_connect_hex_and_seat_times_and_rejects_bad_keys` | `crates/elnath_net/tests/private_netcode_login.rs:199` | `elnath_server` | `Market::is_empty`, `decode_connect_token_hex`, `encode_connect_token_hex`, `load_netcode_key_file`, `run`, `unix_now` |
 | `trusted_help_sends_private_news_only_to_its_owner` | `crates/elnath_net/tests/private_news.rs:38` | - | `Atlas::new`, `Atlas::restore`, `Market::is_empty`, `Routine::confidences`, `Simulation::reply`, `Simulation::residents`, `Simulation::task_ticks`, `Site::find`, `WorldClock::at_second`, `ZoneServer::frames`, `ZoneServer::sim`, `ZoneView::read`, `client`, `join_local`, `replay`, `server`, `submit` |
-| `a_crate_has_one_carrier` | `crates/elnath_net/tests/race_model_check.rs:329` | - | `Valley::claim` |
-| `a_released_crate_is_credited_once_or_claimed_again` | `crates/elnath_net/tests/race_model_check.rs:335` | - | - |
-| `a_forgotten_reply_is_reported_as_a_changed_receipt` | `crates/elnath_net/tests/race_model_check.rs:341` | - | - |
-| `an_atlas_restart_keeps_every_expedition_receipt` | `crates/elnath_net/tests/race_model_check.rs:522` | - | - |
-| `an_atlas_change_outside_the_expedition_is_reported` | `crates/elnath_net/tests/race_model_check.rs:532` | - | - |
-| `a_stored_delivery_pays_once_across_crashes` | `crates/elnath_net/tests/race_model_check.rs:727` | - | - |
-| `a_double_credit_behind_a_correct_receipt_is_reported` | `crates/elnath_net/tests/race_model_check.rs:739` | - | - |
-| `a_listing_sells_once_and_every_material_is_accounted_for` | `crates/elnath_net/tests/race_model_check.rs:1104` | - | - |
-| `a_craft_uses_its_own_materials_once` | `crates/elnath_net/tests/race_model_check.rs:1121` | - | - |
-| `a_commission_is_filled_once_and_a_resent_gift_gives_once` | `crates/elnath_net/tests/race_model_check.rs:1139` | - | - |
-| `a_gift_submitted_again_under_a_new_number_gives_twice` | `crates/elnath_net/tests/race_model_check.rs:1152` | - | - |
+| `a_crate_has_one_carrier` | `crates/elnath_net/tests/race_model_check.rs:352` | - | `Valley::claim` |
+| `a_released_crate_is_credited_once_or_claimed_again` | `crates/elnath_net/tests/race_model_check.rs:358` | - | - |
+| `a_forgotten_reply_is_reported_as_a_changed_receipt` | `crates/elnath_net/tests/race_model_check.rs:364` | - | - |
+| `an_atlas_restart_keeps_every_expedition_receipt` | `crates/elnath_net/tests/race_model_check.rs:546` | - | - |
+| `an_atlas_change_outside_the_expedition_is_reported` | `crates/elnath_net/tests/race_model_check.rs:556` | - | - |
+| `a_stored_delivery_pays_once_across_crashes` | `crates/elnath_net/tests/race_model_check.rs:751` | - | - |
+| `a_double_credit_behind_a_correct_receipt_is_reported` | `crates/elnath_net/tests/race_model_check.rs:763` | - | - |
+| `a_listing_sells_once_and_every_material_is_accounted_for` | `crates/elnath_net/tests/race_model_check.rs:1170` | - | - |
+| `a_craft_uses_its_own_materials_once` | `crates/elnath_net/tests/race_model_check.rs:1187` | - | - |
+| `a_commission_is_filled_once_and_a_resent_gift_gives_once` | `crates/elnath_net/tests/race_model_check.rs:1205` | - | - |
+| `a_gift_submitted_again_under_a_new_number_gives_twice` | `crates/elnath_net/tests/race_model_check.rs:1218` | - | - |
+| `a_saved_gift_resent_after_a_server_restart_gives_nothing_more` | `crates/elnath_net/tests/race_model_check.rs:1243` | - | - |
+| `an_unsaved_gift_resent_after_a_server_crash_is_given_once` | `crates/elnath_net/tests/race_model_check.rs:1256` | - | - |
+| `a_commission_is_filled_once_across_disconnects_and_server_restarts` | `crates/elnath_net/tests/race_model_check.rs:1268` | - | - |
+| `a_listing_sells_once_across_a_server_restart` | `crates/elnath_net/tests/race_model_check.rs:1288` | - | - |
+| `a_craft_uses_its_own_materials_once_across_a_server_restart` | `crates/elnath_net/tests/race_model_check.rs:1308` | - | - |
+| `a_restart_without_the_seat_file_gives_a_saved_gift_twice` | `crates/elnath_net/tests/race_model_check.rs:1327` | - | - |
+| `a_restart_with_numbers_newer_than_the_atlas_loses_a_gift` | `crates/elnath_net/tests/race_model_check.rs:1338` | - | - |
 | `a_gift_resent_after_a_lost_reply_gives_one_item` | `crates/elnath_net/tests/reconnect_gift.rs:141` | - | `Atlas::restore`, `ZoneServer::frames`, `client`, `replay`, `resend`, `server`, `submit` |
 | `a_gift_resent_after_a_server_restart_gives_one_item` | `crates/elnath_net/tests/restart_gift.rs:138` | - | `client`, `load_atlas`, `read`, `submit` |
 | `a_gift_resent_to_a_killed_and_restarted_server_binary_gives_one_item` | `crates/elnath_net/tests/restart_gift_process.rs:109` | `elnath_server` | `Prefetcher::stop`, `client`, `leave`, `load_atlas`, `read`, `resend`, `submit` |
