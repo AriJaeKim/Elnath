@@ -21,6 +21,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "common/fake_pg.rs"]
+mod fake_pg;
+use fake_pg::{Cut, FakePg};
+
 /// One isolated world on one backend. The contract below only uses this trait
 /// and TransactionalStore. Transaction IDs are ordered and never assumed dense
 /// because a rolled-back PostgreSQL transaction leaves an identity gap.
@@ -353,7 +357,7 @@ mod contract {
     use super::*;
 
     /// Rank the transaction IDs so worlds with different gaps compare equal.
-    fn dense_ids(mut state: Snapshot) -> Snapshot {
+    pub fn dense_ids(mut state: Snapshot) -> Snapshot {
         let ids: BTreeSet<_> = state.postings.iter().map(|leg| leg.tx_id).collect();
         let rank: BTreeMap<_, _> = ids.into_iter().zip(1..).collect();
         for id in state.consumed_crates.values_mut() {
@@ -398,6 +402,20 @@ mod contract {
             );
         }
         assert_eq!(store.commit(approved).unwrap(), approved.receipt);
+        assert_eq!(store.snapshot().unwrap(), before);
+        // The reopened world still owns the operation ID.
+        for reused in [
+            Delivery {
+                crate_id: 18,
+                ..approved
+            },
+            delivery(B, None),
+        ] {
+            assert!(matches!(
+                store.commit(reused),
+                Err(StoreError::PayloadConflict)
+            ));
+        }
         assert_eq!(store.snapshot().unwrap(), before);
         assert_eq!(world.image(), original);
     }
@@ -795,4 +813,277 @@ fn postgres_schema_has_transaction_keys_and_deferred_conservation() {
     assert!(ddl.contains("UNIQUE (reversal_of, account)"));
     assert!(ddl.contains("sum(amount) <> 0"));
     assert!(ddl.contains("AFTER INSERT ON ledger_postings DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_posting_group();"));
+}
+
+/// Set to the phase that a child process of the tests below should run.
+const PHASE: &str = "ELNATH_PG_RECOVERY_PHASE";
+const WORLD: &str = "world";
+
+fn phase() -> Option<String> {
+    std::env::var(PHASE).ok()
+}
+
+/// Run one phase in a new process, as a restarted server would. `PgStore`
+/// only reads its URL from the environment, which a test cannot change for
+/// itself while others run.
+fn run_phase(test: &str, phase: &str, server: &FakePg) {
+    let run = process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(DATABASE_URL_ENV, server.url())
+        .env(PHASE, phase)
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && output.contains("1 passed"),
+        "{phase}: {output}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+/// The file store is the reference for what these commits must leave behind.
+fn expected(name: &str, deliveries: &[Delivery]) -> Snapshot {
+    let control = FileHarness::new(name);
+    let store = control.open();
+    for &delivery in deliveries {
+        store.commit(delivery).unwrap();
+    }
+    contract::dense_ids(store.snapshot().unwrap())
+}
+
+fn assert_recorded(store: &PgStore, name: &str, deliveries: &[Delivery]) {
+    assert_eq!(
+        contract::dense_ids(store.snapshot().unwrap()),
+        expected(name, deliveries)
+    );
+}
+
+fn second_delivery() -> Delivery {
+    let mut next = delivery(A, None);
+    next.command.id += 1;
+    next.crate_id += 1;
+    next
+}
+
+#[test]
+fn pg_retry_after_an_unknown_outcome_replays_the_receipt_and_credits_once() {
+    const TEST: &str = "pg_retry_after_an_unknown_outcome_replays_the_receipt_and_credits_once";
+    let approved = delivery(B, Some(A));
+    if let Some(phase) = phase() {
+        let store = PgStore::open(WORLD).unwrap();
+        if phase == "lost" {
+            // Retry on the same handle, which has to reconnect.
+            assert!(matches!(
+                store.commit(approved),
+                Err(StoreError::OutcomeUnknown)
+            ));
+        }
+        for _ in 0..2 {
+            assert_eq!(store.commit(approved).unwrap(), approved.receipt);
+        }
+        assert_recorded(&store, &format!("unknown-{phase}"), &[approved]);
+        return;
+    }
+    let server = FakePg::start();
+    server.cut_write(1, Cut::AfterCommit);
+    run_phase(TEST, "lost", &server);
+    assert!(!server.cut_is_pending());
+    // One maker and one carrier, each credited by one row.
+    for (table, rows) in [
+        ("schema_migrations", 1),
+        ("ledger_transactions", 1),
+        ("operation_receipts", 1),
+        ("consumed_crates", 1),
+        ("actor_credits", 2),
+        ("npc_memories", 2),
+        ("ledger_postings", 3),
+    ] {
+        assert_eq!(server.rows(table), rows, "{table}");
+    }
+    let committed = server.image();
+    run_phase(TEST, "restarted", &server);
+    assert_eq!(server.image(), committed);
+}
+
+#[test]
+fn pg_reopen_after_a_mid_transaction_disconnect_keeps_only_committed_state() {
+    const TEST: &str = "pg_reopen_after_a_mid_transaction_disconnect_keeps_only_committed_state";
+    let first = delivery(B, Some(A));
+    let second = second_delivery();
+    match phase().as_deref() {
+        Some("interrupted") => {
+            let store = PgStore::open(WORLD).unwrap();
+            assert_eq!(store.commit(first).unwrap(), first.receipt);
+            assert!(matches!(store.commit(second), Err(StoreError::Unavailable)));
+            // Stop without a retry or running destructors.
+            println!("1 passed");
+            process::exit(0);
+        }
+        Some(_) => {
+            let store = PgStore::open(WORLD).unwrap();
+            assert_recorded(&store, "reopen-before", &[first]);
+            for (reused, conflict) in [
+                (
+                    Delivery {
+                        crate_id: 99,
+                        ..first
+                    },
+                    true,
+                ),
+                (delivery(B, None), true),
+                // A new operation cannot take the crate either.
+                (delivery(A, None), false),
+            ] {
+                let error = store.commit(reused).unwrap_err();
+                assert!(
+                    match error {
+                        StoreError::PayloadConflict => conflict,
+                        StoreError::CrateAlreadyConsumed => !conflict,
+                        _ => false,
+                    },
+                    "{error:?}"
+                );
+            }
+            assert_recorded(&store, "reopen-refused", &[first]);
+            // The interrupted operation left nothing, so its retry commits.
+            for _ in 0..2 {
+                assert_eq!(store.commit(second).unwrap(), second.receipt);
+            }
+            assert_recorded(&store, "reopen-after", &[first, second]);
+            return;
+        }
+        None => {}
+    }
+    let server = FakePg::start();
+    server.cut_write(2, Cut::BeforeCommit);
+    run_phase(TEST, "interrupted", &server);
+    assert!(!server.cut_is_pending());
+    assert_eq!(server.rows("operation_receipts"), 1);
+    assert_eq!(server.rows("ledger_postings"), 3);
+    run_phase(TEST, "restarted", &server);
+    assert_eq!(server.rows("schema_migrations"), 1);
+    assert_eq!(server.rows("operation_receipts"), 2);
+    assert_eq!(server.rows("ledger_postings"), 5);
+}
+
+/// `elnath_server` with a save path that only a serving zone would create.
+struct ServerCli {
+    command: process::Command,
+    save: PathBuf,
+}
+
+impl ServerCli {
+    fn new(name: &str, schema: &str, url: Option<&str>) -> Self {
+        let save = std::env::temp_dir().join(format!("elnath-pg-{}-{name}", process::id()));
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .and_then(|socket| socket.local_addr())
+            .unwrap()
+            .port();
+        let mut command = process::Command::new(env!("CARGO_BIN_EXE_elnath_server"));
+        command
+            .args(["--bind", &format!("127.0.0.1:{port}"), "--max-players", "1"])
+            .args(["--pg-schema", schema, "--save"])
+            .arg(&save)
+            .env_remove(DATABASE_URL_ENV);
+        if let Some(url) = url {
+            command.env(DATABASE_URL_ENV, url);
+        }
+        Self { command, save }
+    }
+
+    /// The server must exit by itself before serving. Returns its error text.
+    fn refused(mut self) -> String {
+        let run = self.command.output().unwrap();
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        assert!(run.stdout.is_empty(), "{run:?}");
+        assert!(!self.save.exists());
+        String::from_utf8(run.stderr).unwrap()
+    }
+}
+
+#[test]
+fn server_rejects_a_bad_pg_schema_or_database_url_without_leaking_it() {
+    // Hold a port without accepting PostgreSQL connections on it.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let unreachable = format!("postgres://leakuser:leakpass@127.0.0.1:{port}/leakdb");
+    let long = "w".repeat(64);
+    for schema in [
+        "",
+        "7leak",
+        "Leak",
+        "leak-7",
+        "leak; DROP SCHEMA leak",
+        "pg_leak",
+        "information_schema",
+        &long,
+        // A URL given by mistake must not be repeated either.
+        &unreachable,
+    ] {
+        // The name is checked first, so a missing URL changes nothing.
+        for url in [None, Some(unreachable.as_str())] {
+            let error = ServerCli::new("schema", schema, url).refused();
+            assert!(error.contains("a world schema needs 1 to 63"), "{error}");
+            assert!(!error.to_lowercase().contains("leak"), "{error}");
+            assert!(!error.contains(&long), "{error}");
+        }
+    }
+    for (url, reason) in [
+        (None, "ELNATH_DATABASE_URL is not set"),
+        (Some(""), "ELNATH_DATABASE_URL is not set"),
+        (Some("leakpass"), "is not a valid PostgreSQL URL"),
+        (
+            Some("postgres://leakuser:leakpass@leak.example/leakdb"),
+            "must name 127.0.0.1",
+        ),
+        (
+            Some("postgres://leakuser:leakpass@localhost/leakdb?sslmode=require"),
+            "requires TLS",
+        ),
+        (Some(&unreachable), "Unavailable"),
+    ] {
+        let error = ServerCli::new("url", WORLD, url).refused();
+        assert!(error.contains(reason), "{error}");
+        assert!(!error.contains("leak"), "{error}");
+        assert!(!error.contains(&port.to_string()), "{error}");
+    }
+}
+
+#[test]
+fn server_migrates_an_opted_in_pg_world_once_and_then_serves() {
+    use std::io::{BufRead, BufReader, Read};
+
+    let server = FakePg::start();
+    for start in ["first", "second"] {
+        let mut cli = ServerCli::new(start, WORLD, Some(&server.url()));
+        let mut zone = cli
+            .command
+            .stdout(process::Stdio::piped())
+            .stderr(process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(zone.stdout.take().unwrap()).lines();
+        // Both lines are printed before the loop starts. A refusal ends the
+        // stream instead.
+        let banner: Vec<_> = lines.by_ref().take(2).map(Result::unwrap).collect();
+        let _ = zone.kill();
+        zone.wait().unwrap();
+        let mut error = String::new();
+        let mut stderr = zone.stderr.take().unwrap();
+        stderr.read_to_string(&mut error).unwrap();
+        let _ = fs::remove_file(&cli.save);
+        let [world, serving] = &banner[..] else {
+            panic!("{banner:?} {error}");
+        };
+        assert!(
+            world.starts_with("PostgreSQL world world is ready with 0 recorded repairs."),
+            "{world}"
+        );
+        assert!(serving.starts_with("Elnath UDP 127.0.0.1:"), "{serving}");
+        assert!(!format!("{banner:?}{error}").contains("leak"));
+        assert_eq!(server.rows("schema_migrations"), 1);
+        // Opening alone records nothing.
+        assert_eq!(server.rows("ledger_transactions"), 0);
+    }
 }
