@@ -1,8 +1,10 @@
 //! Breadth-first explorer for two clients talking to one authority. It owns the
 //! network and the crashes. An [`Authority`] runs production code for every
-//! frame, so nothing here predicts a game rule. One network rule is copied: the
-//! server's `Seat` is private, so [`Search::live`] mirrors how it drops a
+//! frame, so nothing here predicts a game rule. Two server rules are copied,
+//! because their types are private. [`Search::live`] mirrors how a `Seat` drops a
 //! `Submit` whose `seq` is not newer than the last one it accepted.
+//! [`Action::ServerRestart`] mirrors how `<save>.seats` returns the numbers that
+//! belong to the atlas in `<save>`, whichever atlas a crash leaves there.
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     hash::Hash,
@@ -20,13 +22,15 @@ pub enum Identity {
     /// client compares its own pack before it submits again under a new number.
     Seat,
     /// As `Seat`, but the client repeats its latest submission under the old
-    /// number without looking, like `elnath_net::resend`. It remembers only that
-    /// one, so each actor may have one operation.
+    /// number without looking, like `elnath_net::resend`. After a server restart
+    /// it does so even if it had its reply. It remembers only that one, so each
+    /// actor may have one operation.
     SeatResend,
     /// As `Seat`, but the client submits again under a new number without looking.
     SeatBlind,
 }
 
+#[derive(Clone)]
 pub struct Op {
     pub actor: usize,
     pub label: &'static str,
@@ -64,13 +68,27 @@ pub trait Authority {
     /// Ownership and conservation. Runs once on every distinct node.
     fn audit(&self, node: &Self::Node, done: &Outcomes) -> Result<(), String>;
     /// Name the ending, so a caller can assert that every winner was reached.
-    fn ending(&self, node: &Self::Node, done: &Outcomes) -> String;
+    /// `Err` if something is missing that only a finished run must have.
+    fn ending(&self, node: &Self::Node, done: &Outcomes) -> Result<String, String>;
+    /// The seat numbers a restarted server begins with, from those `saved` with
+    /// its atlas and the `newest` before it stopped. Only a fault overrides this.
+    fn restored_seats(&self, saved: [u8; ACTORS], _newest: [u8; ACTORS]) -> [u8; ACTORS] {
+        saved
+    }
 }
 
 #[derive(Clone, Copy)]
 pub struct Budget {
     pub crashes: u8,
     pub duplicates: u8,
+    /// Restarts of the whole server from its save. Seat identities only: a turn
+    /// with an operation ID is saved before its reply, so `crashes` covers it.
+    pub restarts: u8,
+    /// Saves between frames. A server also saves once as it starts.
+    pub checkpoints: u8,
+    /// The server saves as it stops. Otherwise it is killed, and a restart goes
+    /// back to the last checkpoint.
+    pub saves_on_exit: bool,
     /// Exceeding either limit fails. A truncated search proves nothing.
     pub states: usize,
     pub depth: usize,
@@ -92,6 +110,10 @@ pub struct Report {
     /// every ending.
     pub interleavings: u128,
     pub endings: BTreeSet<String>,
+    /// Restart transitions whose save held the effect of an operation, and those
+    /// that undid one. A restart can do both.
+    pub kept: usize,
+    pub rolled_back: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -104,6 +126,13 @@ enum Action {
     Crash,
     /// One client's link drops with everything on it. The authority keeps running.
     Disconnect(usize),
+    /// The server saves its atlas and seat numbers. A crash between those two
+    /// files leaves the previous save in force, as if this had not happened.
+    Checkpoint,
+    /// The server process ends with both links, then starts from its save.
+    ServerRestart,
+    /// One client gets its seat back from a restarted server and reads its number.
+    Reconnect(usize),
     /// The client has no reply and nothing in flight. On a link this needs a
     /// disconnect first.
     Retry(usize),
@@ -125,6 +154,17 @@ impl Message {
     fn finished(&self) -> bool {
         self.copies == 0 && !self.reply && (self.settled || self.dropped)
     }
+
+    /// The link is gone, with every copy and reply on it.
+    fn cut(&mut self, identity: Identity) {
+        self.copies = 0;
+        self.reply = false;
+        // A resend needs the old number. Others get a new one.
+        if identity != Identity::SeatResend {
+            self.seq = 0;
+        }
+        self.dropped = false;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -134,8 +174,15 @@ struct State {
     /// Newest submission number each seat accepted, and the next to send.
     seen: [u8; ACTORS],
     next: [u8; ACTORS],
+    /// No link since a server restart.
+    offline: [bool; ACTORS],
+    /// The node and seat numbers of the last checkpoint. Zero once no restart is
+    /// left to read them, so that states which differ only here count as one.
+    saved: (u32, [u8; ACTORS]),
     crashes: u8,
     duplicates: u8,
+    restarts: u8,
+    checkpoints: u8,
 }
 
 /// The state and action that first reached a state. The start has none.
@@ -147,6 +194,9 @@ struct Search<'a, A: Authority> {
     index: HashMap<(A::Node, Outcomes), u32>,
     /// Node reached by running these operations in one frame.
     memo: HashMap<(u32, Vec<usize>), u32>,
+    saves_on_exit: bool,
+    kept: usize,
+    rolled_back: usize,
 }
 
 impl<A: Authority> Search<'_, A> {
@@ -212,7 +262,7 @@ impl<A: Authority> Search<'_, A> {
             if m.reply {
                 actions.push(Action::Reply(op));
             }
-            if m.copies == 0 && !m.reply && !m.finished() {
+            if m.copies == 0 && !m.reply && !m.finished() && !state.offline[ops[op].actor] {
                 actions.push(Action::Retry(op));
             }
         }
@@ -234,6 +284,14 @@ impl<A: Authority> Search<'_, A> {
                         .map(Action::Disconnect),
                 );
             }
+        }
+        let away = (0..ACTORS).filter(|&a| state.offline[a]);
+        actions.extend(away.map(Action::Reconnect));
+        if state.checkpoints > 0 && state.saved != (state.node, state.seen) {
+            actions.push(Action::Checkpoint);
+        }
+        if state.restarts > 0 {
+            actions.push(Action::ServerRestart);
         }
         actions
     }
@@ -278,19 +336,45 @@ impl<A: Authority> Search<'_, A> {
                 state.crashes -= 1;
                 for (actor, m) in ops.iter().map(|op| op.actor).zip(&mut state.messages) {
                     if !matches!(action, Action::Disconnect(gone) if gone != actor) {
-                        m.copies = 0;
-                        m.reply = false;
-                        // A resend needs the old number. Others get a new one.
-                        if identity != Identity::SeatResend {
-                            m.seq = 0;
-                        }
-                        m.dropped = false;
+                        m.cut(identity);
                     }
                 }
                 if let Action::Disconnect(actor) = action {
                     // The seat keeps its number, and the new link counts on from it.
                     state.next[actor] = state.seen[actor] + 1;
                 }
+            }
+            Action::Checkpoint => {
+                state.checkpoints -= 1;
+                state.saved = (state.node, state.seen);
+            }
+            Action::ServerRestart => {
+                state.restarts -= 1;
+                let (before, newest) = (state.node, state.seen);
+                if !self.saves_on_exit {
+                    (state.node, state.seen) = state.saved;
+                }
+                state.seen = self.authority.restored_seats(state.seen, newest);
+                let [was, is] = [before, state.node].map(|node| &self.nodes[node as usize].1);
+                self.kept += usize::from(is.iter().any(Option::is_some));
+                let undone = |(was, is): (&Option<_>, &Option<_>)| was.is_some() && is.is_none();
+                self.rolled_back += usize::from(was.iter().zip(is).any(undone));
+                for m in &mut state.messages[..ops.len()] {
+                    m.cut(identity);
+                    // The save may be older than the reply.
+                    m.settled = false;
+                }
+                state.offline = [true; ACTORS];
+                state.next = [0; ACTORS];
+                if state.restarts > 0 {
+                    state.saved = (state.node, state.seen);
+                } else {
+                    (state.saved, state.checkpoints) = Default::default();
+                }
+            }
+            Action::Reconnect(actor) => {
+                state.offline[actor] = false;
+                state.next[actor] = state.seen[actor] + 1;
             }
             Action::Retry(op) => {
                 let took_effect = self.nodes[state.node as usize].1[op].is_some();
@@ -346,6 +430,9 @@ impl<A: Authority> Search<'_, A> {
             Action::Retry(i) => format!("Retry({})", op(i)),
             Action::Crash => "Crash".into(),
             Action::Disconnect(a) => format!("Disconnect({})", ["A", "B"][a]),
+            Action::Checkpoint => "Checkpoint".into(),
+            Action::ServerRestart => "ServerRestart".into(),
+            Action::Reconnect(a) => format!("Reconnect({})", ["A", "B"][a]),
         }
     }
 }
@@ -360,11 +447,17 @@ pub fn explore<A: Authority>(authority: &A, budget: Budget) -> Result<Report, St
         let sent = |actor| ops.iter().filter(|op| op.actor == actor).count();
         assert!((0..ACTORS).all(|actor| sent(actor) <= 1));
     }
+    assert!(budget.restarts == 0 || authority.identity() != Identity::Operation);
+    // Nothing reads a checkpoint without a later restart that needs it.
+    assert!(budget.checkpoints == 0 || budget.restarts > 0 && !budget.saves_on_exit);
     let mut search = Search {
         authority,
         nodes: Vec::new(),
         index: HashMap::new(),
         memo: HashMap::new(),
+        saves_on_exit: budget.saves_on_exit,
+        kept: 0,
+        rolled_back: 0,
     };
     // Every request starts in flight. Delivery order covers send order.
     let mut start = State {
@@ -372,8 +465,12 @@ pub fn explore<A: Authority>(authority: &A, budget: Budget) -> Result<Report, St
         messages: Default::default(),
         seen: [0; ACTORS],
         next: [1; ACTORS],
+        offline: [false; ACTORS],
+        saved: (0, [0; ACTORS]),
         crashes: budget.crashes,
         duplicates: budget.duplicates,
+        restarts: budget.restarts,
+        checkpoints: budget.checkpoints,
     };
     for (op, m) in ops.iter().zip(&mut start.messages) {
         m.copies = 1;
@@ -405,7 +502,13 @@ pub fn explore<A: Authority>(authority: &A, budget: Budget) -> Result<Report, St
             finished.insert(at);
             let (node, done) = &search.nodes[states[at].node as usize];
             if ended.insert(states[at].node) {
-                endings.insert(authority.ending(node, done));
+                match authority.ending(node, done) {
+                    Ok(ending) => endings.insert(ending),
+                    Err(reason) => {
+                        let trace = search.trace(&parents, at, None);
+                        return Err(format!("{trace}: {reason}"));
+                    }
+                };
             }
         } else if actions.is_empty() {
             let trace = search.trace(&parents, at, None);
@@ -443,6 +546,8 @@ pub fn explore<A: Authority>(authority: &A, budget: Budget) -> Result<Report, St
         depth: *depths.iter().max().unwrap(),
         interleavings: count_paths(&edges, &finished)?,
         endings,
+        kept: search.kept,
+        rolled_back: search.rolled_back,
     })
 }
 
