@@ -170,6 +170,7 @@ pub enum Kind {
     Expedition,
     Barter,
     Buy,
+    Dodge,
 }
 
 impl From<RegionIntent> for Kind {
@@ -185,6 +186,7 @@ impl From<RegionIntent> for Kind {
             RegionIntent::Expedition { .. } => Self::Expedition,
             RegionIntent::Barter { .. } => Self::Barter,
             RegionIntent::Buy { .. } => Self::Buy,
+            RegionIntent::Dodge(_) => Self::Dodge,
         }
     }
 }

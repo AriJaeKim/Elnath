@@ -58,6 +58,12 @@ pub struct Body {
     grounded: bool,
 }
 
+impl Body {
+    pub(crate) fn grounded(&self) -> bool {
+        self.grounded
+    }
+}
+
 /// Static collision queries for presentation of one local body. No world clock,
 /// other actors, tasks or journal.
 pub struct MovementTerrain(Terrain);

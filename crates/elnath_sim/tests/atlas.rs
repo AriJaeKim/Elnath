@@ -558,3 +558,75 @@ fn malformed_saves_are_rejected_at_both_boundaries() {
         );
     }
 }
+
+#[test]
+fn a_dodge_crosses_a_border_and_survives_a_save_on_the_way() {
+    let mut live = world();
+    assert_eq!(walk_out(&mut live, 1).outcome, Ok(()));
+    // The burst itself stops at the seam. Only a walk toward it crosses.
+    assert_eq!(live.step(&[Dodge([-1, 0])]), Ok(Vec::new()));
+    let mut other = Atlas::restore(generate, &live.save().unwrap()).unwrap();
+    for atlas in [&mut live, &mut other] {
+        let crossed = atlas.step(&[Move([-STRIDE, 0, 0])]).unwrap();
+        assert_eq!((crossed[0].to, crossed[0].outcome), (HOME, Ok(())));
+        let (home, left) = (atlas.region(HOME).unwrap(), atlas.region(EAST).unwrap());
+        let dodge = home.dodge(0).unwrap();
+        assert_eq!((dodge.direction(), dodge.motion_ticks()), ([-1, 0], 8));
+        assert_eq!(home.stamina(0).unwrap().current(), MAX_STAMINA - DODGE_COST);
+        // Nothing stays behind with the parked slot.
+        assert_eq!(left.dodge(0), None);
+        assert!(left.stamina(0).unwrap().is_idle());
+    }
+    let entered = live.world_position(0).unwrap();
+    for tick in 0..120 {
+        for atlas in [&mut live, &mut other] {
+            assert_eq!(atlas.step(&[Move([0; 3])]), Ok(Vec::new()));
+        }
+        assert_eq!(live.digest().unwrap(), other.digest().unwrap(), "{tick}");
+        // Mid-burst, first recovery tick, last one, ready, waiting and full.
+        if [2, 8, 18, 19, 40, 118].contains(&tick) {
+            other = Atlas::restore(generate, &other.save().unwrap()).unwrap();
+        }
+    }
+    // The eight ticks left on arrival carry on into the new region.
+    let run = entered[0] - live.world_position(0).unwrap()[0];
+    assert!((1_100..=1_205).contains(&run), "{run}");
+    let home = live.region(HOME).unwrap();
+    assert!(home.stamina(0).unwrap().is_idle() && home.dodge(0).is_none());
+}
+
+#[test]
+fn expedition_turns_wait_for_a_dodge_to_recover() {
+    let mut atlas = Atlas::new(SEED, 2, generate).unwrap();
+    let join = Expedition {
+        id: 1,
+        action: Intent::Join,
+    };
+    assert_eq!(atlas.check(0, join), Ok(()));
+    atlas.step(&[Dodge([1, 0])]).unwrap();
+    let (mut burst, mut recovery) = (0, 0);
+    while let Some(dodge) = atlas.region(HOME).unwrap().dodge(0) {
+        if dodge.motion_ticks() > 0 {
+            burst += 1;
+        } else {
+            recovery += 1;
+        }
+        let before = atlas.digest().unwrap();
+        assert_eq!(atlas.check(0, join), Err("Still dodging"));
+        assert_eq!(atlas.step(&[join]), Err("Still dodging"));
+        assert_eq!(atlas.digest().unwrap(), before);
+        // The other seat is not dodging.
+        assert_eq!(atlas.check(1, join), Ok(()));
+        idle(&mut atlas, 1);
+    }
+    assert_eq!((burst, recovery), (9, 12));
+    let revision = atlas.expedition_revision();
+    let mut accepted = false;
+    atlas
+        .step_with_replies(&[join], |slot, outcome| {
+            accepted = slot == 0 && outcome.is_ok();
+        })
+        .unwrap();
+    assert!(accepted);
+    assert_eq!(atlas.expedition_revision(), revision + 1);
+}

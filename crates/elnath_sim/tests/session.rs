@@ -68,6 +68,25 @@ fn generated_atlas_replays_two_active_regions() {
     );
 }
 
+#[test]
+fn a_recorded_dodge_replays_and_a_held_one_is_refused() {
+    let file = path("dodge");
+    let mut session = SessionJournal::new_atlas(8, 1, generate).unwrap();
+    session.step(&[Dodge([3, -4])]).unwrap();
+    assert!(session.step(&[Dodge([3, -4])]).is_err());
+    assert_eq!(session.tick(), 1);
+    for _ in 0..15 {
+        session.step(&[Move([0; 3])]).unwrap();
+    }
+    session.save(&file).unwrap();
+    let replay = SessionJournal::load_verified(&file, generate).unwrap();
+    fs::remove_file(file).unwrap();
+    assert_eq!(session.digest().unwrap(), replay.digest().unwrap());
+    let region = replay.region([0, 0]).unwrap();
+    assert_eq!(region.stamina(0).unwrap().current(), 420);
+    assert_eq!(region.dodge(0).unwrap().remaining_ticks(), 6);
+}
+
 /// An airborne body ignores upward input, so both values reach the same state.
 /// Only the recorded input tells the two sessions apart.
 #[test]

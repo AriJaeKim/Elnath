@@ -8,6 +8,7 @@ mod craft;
 mod decisions;
 pub use decisions::*;
 mod dialogue;
+mod dodge;
 mod events;
 mod hitbox;
 pub mod inspect;
@@ -26,6 +27,7 @@ pub use atlas::{
 };
 pub use clock::{DAY_SECONDS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
 pub use craft::{BARTER_COST, BARTER_TICKS, Boosts, Crafter, Task};
+pub use dodge::{DODGE_DISTANCE_MM, DODGE_RECOVERY_TICKS, DODGE_TICKS, Dodge};
 pub use events::{
     GATHERING_MORALE, LocalEvent, LocalEvents, SHORTAGE_GIFT_RELIEF, SHORTAGE_PER_RESIDENT,
     SHORTAGE_SECONDS, SHORTAGE_STORM_SECONDS,
