@@ -160,6 +160,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
   - [x] Valley HUD, controls, solo E and G, and connected help and private news use embedded `en-US` and ASCII romaji `ja-JP`. The server selects one reply for the helping player. The HUD and VRM vowels share the localized line. Replay and quest logic consume no localized text.
   - [x] Translate the K customizer and the remaining refusals the desktop controls can reach. Lines missing from `ja-JP` read in English.
+  - [x] Toggle a localized controls card with F1. It lists the solo-only keys in solo play only and closes for the K customizer.
+  - [ ] Playtest the F1 card for legibility. Decide whether the HUD should mention F1, and whether the language needs a key instead of `--locale`.
   - [ ] Add refusal messages for dodge, barter, market and expedition when the desktop client gets those controls.
   - [ ] Bundle a font with native Japanese glyphs, check pronunciation and run a human timing and layout check in both modes.
 

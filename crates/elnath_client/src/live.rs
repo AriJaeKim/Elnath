@@ -463,7 +463,7 @@ pub(crate) mod tests {
         client_in("en-US")
     }
 
-    fn client_in(locale: &str) -> App {
+    pub(crate) fn client_in(locale: &str) -> App {
         let mut app = scene();
         app.insert_resource(RegionJournal::new(
             Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
@@ -556,7 +556,7 @@ pub(crate) mod tests {
     }
 
     /// The desktop scene seated on an in-process server around this atlas.
-    fn connect(atlas: Atlas, locale: &str) -> (App, App) {
+    pub(crate) fn connect(atlas: Atlas, locale: &str) -> (App, App) {
         use crate::online::{Snapshot, attach};
         use elnath_net as net;
         let mut server = net::server(atlas, net::LOOPBACK_KEY, net::LOOPBACK_SEAT_KEY, None);
