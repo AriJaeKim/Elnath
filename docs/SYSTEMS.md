@@ -333,9 +333,11 @@ Protocol 6 adds `RegionIntent::Expedition` to submitted and replayed frames, `Zo
 
 `ZoneServer::publish` in `elnath_net/src/server.rs` asks for one digest per new tick. In `elnath_sim/src/atlas.rs`, `Atlas::digest` shares the whole-world hash with `Atlas::save`. A hit visits zero regions. An accepted tick invalidates the hash and occupied deltas. Crossing invalidates the arrival before fast-forward and the departure before parking. Dropping terrain preserves the delta. Rejected input leaves the cache intact.
 
-`RegionEntry` keeps canonical JSON beside each typed region, using the pinned `serde_json` crate's `raw_value` feature. It encodes only typed deltas. The one-region digest can skip this extra allocation. A miss still hashes the entire ordered payload with `elnath_core::digest`. Memory grows by roughly the encoded delta bytes plus bookkeeping. `Atlas::restore` verifies the typed schema 1 save and seeds the validated hash. Region JSON fills lazily on the first save or digest miss. Standalone simulation checkpoints remain schema 5.
+`RegionEntry` keeps canonical JSON beside each dormant region, using the pinned `serde_json` crate's `raw_value` feature. An occupied region changes every tick, so its delta is encoded in place and never cached. `RegionDelta` and `ResidentDelta` borrow simulation state instead of cloning it. A miss still hashes the entire ordered payload. `elnath_core::digest` streams that JSON into BLAKE3 through a block that starts at 1 KiB and stops growing at 16 KiB. Memory grows by roughly the encoded dormant delta bytes plus bookkeeping.
 
-Run the opt-in timing loop with `cargo test -p elnath_sim --test atlas_profile -- --ignored --nocapture`. Default tests still check digest parity, region reuse after a refused return, eviction and replay. The harness uses 40 samples per row, seed 42, a crafted ration, a remembered meeting, one active village and the remaining villages dormant. A crossing starts with the listed region count. The first crossing creates a second region, the others revisit an existing one. Timings exclude movement, fixture setup and file I/O. Restore includes regeneration of the active village. Save is the first save after restore. Delta serialization measures the ordered region array after save. Digest bytes count the canonical input, including on a cache hit. The hex result is always 64 bytes.
+`Atlas::save` and `Simulation::save` call `elnath_core::seal` when no hash is cached. It encodes the payload once, hashes those bytes and writes the hash into the envelope. `Atlas::restore` encodes each typed delta once, checks the digest over that encoding and keeps the dormant JSON for the next digest or save. It never hashes the input bytes, so a save with noncanonical JSON passes only if its digest matches the canonical form. Atlas saves remain schema 1 and standalone simulation checkpoints remain schema 5.
+
+The first timing loop runs with `cargo test -p elnath_sim --test atlas_profile -- --ignored --nocapture`. The release profile further down uses a different fixture. Default tests still check digest parity, region reuse after a refused return, eviction and replay. The harness uses 40 samples per row, seed 42, a crafted ration, a remembered meeting, one active village and the remaining villages dormant. A crossing starts with the listed region count. The first crossing creates a second region, the others revisit an existing one. Timings exclude movement, fixture setup and file I/O. Restore includes regeneration of the active village. Save is the first save after restore. Delta serialization measures the ordered region array after save. Digest bytes count the canonical input, including on a cache hit. The hex result is always 64 bytes.
 
 Windows CPU test build, 2026-12-21 JST, Rust 1.100.1, unoptimized with debug symbols and incremental compilation off. Before uses the original implementation at `248fc13` with profiling access to the snapshot array. Byte counts matched across runs. Timings vary with host load. Tests assert equality and per-call counts from `digest_with_stats`.
 
@@ -367,6 +369,44 @@ Windows CPU test build, 2026-12-21 JST, Rust 1.100.1, unoptimized with debug sym
 | 64 | Restore | 84254 | 6954.7 / 7268.4 / 7362.5 | 6936.0 / 7553.0 / 7708.6 |
 
 With region JSON already cached, median save times were 13.2, 29.1, 25.4 and 75.6 µs respectively. The same-run `digest_uncached` comparison showed 18.53× faster one-region updates and 12.33× faster crossing digests at 64 regions. With only one starting region both were slower than full recomputation in that run. Restore showed no consistent gain. These synthetic villages do not establish a production tick budget.
+
+**Streaming digests and single-pass saves, 2026-12-23 JST.** Run the release profile with `cargo test --release --locked -p elnath_sim --test atlas_codec -- --ignored --nocapture profile_generated_atlas`. It visits 1, 4 and 16 generated regions of seed 8 with two actors for 60 simulated seconds each. Deltas hold residents, market stock and crafting state, with the visited regions behind the actors dormant. Before is `9e33a32`. Both builds ran the same harness on Windows 11 with Rust 1.100.1, three alternating runs each at 200 samples per row. p50 and p95 are the median of the three runs and max is the highest. Bytes is the save size. The host was shared, so differences of a few microseconds are noise.
+
+| Regions | Operation | Bytes | Before p50 / p95 / max (µs) | After p50 / p95 / max (µs) |
+|---:|---|---:|---:|---:|
+| 1 | Digest after tick | 10824 | 27.5 / 45.1 / 79.6 | 22.4 / 37.7 / 96.1 |
+| 1 | Save after tick | 10824 | 45.4 / 75.5 / 189.7 | 19.9 / 33.8 / 79.6 |
+| 1 | First digest after restore | 10824 | 20.3 / 35.1 / 70.4 | 22.5 / 41.7 / 244.7 |
+| 1 | Save after digest | 10824 | 27.8 / 46.9 / 118.6 | 18.7 / 30.9 / 39.8 |
+| 1 | Restore, terrain in memory | 10824 | 540.9 / 765.5 / 1086.5 | 509.7 / 745.4 / 1383.6 |
+| 1 | Restore with terrain | 10824 | 7229.7 / 8692.6 / 10326.9 | 7299.8 / 9026.7 / 16010.9 |
+| 1 | Full digest, no caches | 10824 | 16.6 / 30.0 / 84.6 | 17.6 / 30.0 / 94.7 |
+| 1 | One region digest | 10824 | 18.5 / 34.0 / 47.3 | 19.6 / 34.0 / 41.4 |
+| 1 | Repeat digest | 10824 | 0.1 / 0.1 / 0.6 | 0.1 / 0.1 / 0.2 |
+| 4 | Digest after tick | 48058 | 113.7 / 178.1 / 568.0 | 59.0 / 96.7 / 139.5 |
+| 4 | Save after tick | 48058 | 99.2 / 178.8 / 255.0 | 45.5 / 68.5 / 196.5 |
+| 4 | First digest after restore | 48058 | 118.7 / 161.2 / 402.6 | 55.3 / 75.5 / 119.8 |
+| 4 | Save after digest | 48058 | 11.7 / 30.0 / 79.9 | 42.1 / 58.6 / 99.2 |
+| 4 | Restore, terrain in memory | 48058 | 856.4 / 1077.1 / 1818.0 | 925.5 / 1137.6 / 1691.9 |
+| 4 | Restore with terrain | 48058 | 13697.7 / 15587.7 / 18961.9 | 13912.5 / 15605.0 / 17244.5 |
+| 4 | Full digest, no caches | 48058 | 67.7 / 123.5 / 456.5 | 66.5 / 81.3 / 156.2 |
+| 4 | One region digest | 48058 | 27.4 / 48.0 / 116.1 | 29.1 / 34.8 / 68.0 |
+| 4 | Repeat digest | 48058 | 0.1 / 0.2 / 0.8 | 0.1 / 0.1 / 0.3 |
+| 16 | Digest after tick | 395476 | 337.2 / 416.5 / 1116.4 | 144.7 / 186.4 / 328.3 |
+| 16 | Save after tick | 395476 | 294.8 / 461.8 / 876.4 | 189.6 / 245.1 / 533.5 |
+| 16 | First digest after restore | 395476 | 844.7 / 967.6 / 1807.3 | 136.0 / 151.4 / 296.1 |
+| 16 | Save after digest | 395476 | 45.2 / 78.9 / 124.1 | 133.2 / 185.6 / 664.5 |
+| 16 | Restore, terrain in memory | 395476 | 1990.6 / 2168.8 / 3946.8 | 2422.9 / 2902.5 / 4787.0 |
+| 16 | Restore with terrain | 395476 | 14349.3 / 15079.3 / 21166.3 | 15101.3 / 17126.3 / 21196.9 |
+| 16 | Full digest, no caches | 395476 | 543.1 / 631.4 / 1151.3 | 576.3 / 791.4 / 1045.5 |
+| 16 | One region digest | 395476 | 59.0 / 71.1 / 180.5 | 65.1 / 88.8 / 208.4 |
+| 16 | Repeat digest | 395476 | 0.2 / 0.3 / 1.1 | 0.1 / 0.2 / 0.4 |
+
+The server digests at 60 Hz and saves every 5 s, so the change favors the digest after a tick. At 16 regions its median fell from 337.2 to 144.7 µs, and its heap traffic from 1,771,527 bytes in 92 requests to 36,504 bytes in 11. A save after a tick fell from 2,944,322 bytes in 93 requests to 1,110,058 bytes in 7.
+
+Some paths got slower. A save that follows a digest in the same tick encodes occupied regions again, so its median rose from 11.7 to 42.1 µs at 4 regions and from 45.2 to 133.2 µs at 16. Restore with terrain in memory rose from 1990.6 to 2422.9 µs at 16 regions and from 856.4 to 925.5 µs at 4, because it now does encoding that the next digest used to do. At 16 regions the first digest after restore fell by 708.7 µs, which covers the increase. Generating terrain dominates a full restore, and that showed no gain. Neither did the uncached digest or the one-region digest.
+
+Default tests in `atlas_codec` pin the save length, world digest, save hash, next-tick save hash and one region checkpoint hash for seeds 0, 8, 42 and 99. The values were recorded before digests were streamed. The tests bound work by regions encoded and by heap requests, not by wall-clock time.
 
 ## Preview art
 
