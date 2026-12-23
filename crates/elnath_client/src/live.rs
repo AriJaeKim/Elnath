@@ -24,7 +24,11 @@ impl Plugin for RegionPlugin {
             .add_systems(Update, follow)
             .add_systems(
                 Update,
-                ((hud::refresh, hud::fit).chain(), scenery::lighting, paint::soak),
+                (
+                    (hud::refresh, hud::fit).chain(),
+                    scenery::lighting,
+                    paint::soak,
+                ),
             );
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
