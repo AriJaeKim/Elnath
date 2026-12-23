@@ -338,7 +338,7 @@ fn silk_material(world: &World, e: Entity) -> Option<Silk> {
     Some(Silk {
         custom: 1,
         fabric: Vec4::ZERO,
-        under: crate::fitting::under(elnath_core::AnimePalette::default().skin, true),
+        under: crate::fitting::under(elnath_core::AnimePalette::default().skin, None),
         color: source.base_color.to_linear(),
         shade: LinearRgba::rgb(0.54, 0.48, 0.75),
         paint: source.base_color_texture.clone(),
@@ -373,20 +373,57 @@ fn isolate_sides(row: &mut Vec<Vec4>) {
     }
 }
 
-fn install_binding(world: &mut World, owner: Entity, mut binding: bind::Binding) -> Option<()> {
-    let part = binding.part;
-    let mut parts = vec![(part, silk_material(world, part)?)];
+// A primitive and its ink hull draw the same vertices, so they share one table.
+fn surfaces(world: &World, part: Entity) -> Option<Vec<(Entity, Silk)>> {
+    let mut surfaces = vec![(part, silk_material(world, part)?)];
     if let Some(children) = world.get::<Children>(part) {
         for child in children.iter() {
             if let Some(mat) = silk_material(world, child).filter(|m| m.kind == silk::HULL) {
-                parts.push((child, mat));
+                surfaces.push((child, mat));
             }
         }
     }
+    Some(surfaces)
+}
+
+type Weigh<'a> = dyn Fn(Vec3, Vec4) -> (Vec4, f32) + 'a;
+
+fn table(part: &bind::Part, weigh: &Weigh) -> Vec<Vec4> {
+    let mut rows = vec![Vec4::ZERO; part.positions.len() * 3];
+    for (i, row) in part.weights.iter().enumerate() {
+        let [j, k] = part.neighbors[i];
+        let p = part.positions[i];
+        let start = rows.len();
+        for &w in row {
+            let (w, pressure) = weigh(p, w);
+            rows.push(w);
+            rows.push(Vec4::X * pressure);
+        }
+        rows[3 * i] = Vec4::new(start as f32, rows.len() as f32, j as f32, k as f32);
+        rows[3 * i + 1] = (part.positions[j] - p).extend(0.);
+        rows[3 * i + 2] = (part.positions[k] - p).extend(0.);
+    }
+    rows
+}
+
+fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> Option<()> {
+    let bind::Binding {
+        cloth,
+        mut part,
+        mut extras,
+        cages,
+        table_sha256,
+        manifest_sha256,
+    } = binding;
+    // Resolve every material before touching the world.
+    let mut drawn = vec![surfaces(world, part.entity)?];
+    for extra in &mut extras {
+        drawn.push(surfaces(world, extra.entity)?);
+        extra.weights.iter_mut().for_each(isolate_sides);
+    }
     let mut mapped = [0; 9];
     let mut best = [(0., 0); 9];
-    let mut rows = vec![Vec4::ZERO; binding.positions.len() * 3];
-    for (i, row) in binding.weights.iter_mut().enumerate() {
+    for (i, row) in part.weights.iter_mut().enumerate() {
         isolate_sides(row);
         for w in row {
             let r = w.x as usize;
@@ -399,10 +436,10 @@ fn install_binding(world: &mut World, owner: Entity, mut binding: bind::Binding)
                 8 => -p.y + 0.01 * p.x,
                 _ => -p.z,
             };
-            if binding.neighbors[i] != [i, i]
+            if part.neighbors[i] != [i, i]
                 && (w.y > best[r].0
                     || (w.y == best[r].0
-                        && facing(binding.positions[i]) > facing(binding.positions[best[r].1])))
+                        && facing(part.positions[i]) > facing(part.positions[best[r].1])))
             {
                 best[r] = (w.y, i);
             }
@@ -411,38 +448,34 @@ fn install_binding(world: &mut World, owner: Entity, mut binding: bind::Binding)
     if mapped.contains(&0) || best.iter().any(|&(w, _)| w == 0.) {
         return None;
     }
-    let sample = |i: usize, w: Vec4| {
-        let j = best[w.x as usize].1;
-        (
-            w,
-            contact::kernel(binding.positions[i].distance_squared(binding.positions[j])),
-        )
+    // Every part measures pressure from the first part's peaks. Vertices that
+    // coincide across parts then get the same displacement.
+    let peaks = best.map(|(_, i)| part.positions[i]);
+    let weigh = |p: Vec3, w: Vec4| {
+        let peak = peaks[w.x as usize];
+        (w, contact::kernel(p.distance_squared(peak)))
     };
-    for (i, row) in binding.weights.iter().enumerate() {
-        let [j, k] = binding.neighbors[i];
-        let p = binding.positions[i];
-        let start = rows.len();
-        for &w in row {
-            rows.push(w);
-            rows.push(Vec4::X * sample(i, w).1);
-        }
-        rows[3 * i] = Vec4::new(start as f32, rows.len() as f32, j as f32, k as f32);
-        rows[3 * i + 1] = (binding.positions[j] - p).extend(0.);
-        rows[3 * i + 2] = (binding.positions[k] - p).extend(0.);
-    }
+    let sample = |i: usize| -> Vec<_> {
+        let row = part.weights[i].iter();
+        row.map(|&w| weigh(part.positions[i], w)).collect()
+    };
+    let mut tables: Vec<_> = std::iter::once(&part)
+        .chain(&extras)
+        .map(|part| table(part, &weigh))
+        .collect();
     let rig = corrective::Rig::bind(world, owner);
     let mut sites = Vec::new();
     if rig.is_some() {
         for (_, i) in best {
             sites.push(contact::Site::bind(
                 world,
-                part,
+                part.entity,
                 i,
-                binding.positions[i],
-                binding.weights[i].iter().map(|&w| sample(i, w)).collect(),
+                part.positions[i],
+                sample(i),
             )?);
         }
-    } else if binding.cloth {
+    } else if cloth {
         return None;
     }
     let mut probes = Vec::new();
@@ -450,25 +483,29 @@ fn install_binding(world: &mut World, owner: Entity, mut binding: bind::Binding)
     if qa {
         for (r, (_, i)) in best.into_iter().enumerate() {
             // Bit set per region. Several valid masks may peak at one vertex.
-            rows[3 * i + 1].w += (1u32 << r) as f32;
-            probes.push(binding.weights[i].iter().map(|&w| sample(i, w)).collect());
+            tables[0][3 * i + 1].w += (1u32 << r) as f32;
+            probes.push(sample(i));
         }
         let mut m = world.resource_mut::<Metrics>();
         m.contact_sites = sites.len();
         m.names = bind::NAMES;
         m.mapped = mapped;
-        m.table_sha256 = binding.table_sha256;
-        m.manifest_sha256 = binding.manifest_sha256;
+        m.table_sha256 = table_sha256;
+        m.manifest_sha256 = manifest_sha256;
     }
     let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
-    let rows = buffers.add(ShaderBuffer::from(rows));
+    // One set of cage offsets drives every part.
     let offsets = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 46]));
-    let regional = Regional {
-        rows,
-        offsets: offsets.clone(),
-    };
+    let mut parts = Vec::new();
+    for (drawn, rows) in drawn.into_iter().zip(tables) {
+        let regional = Regional {
+            rows: buffers.add(ShaderBuffer::from(rows)),
+            offsets: offsets.clone(),
+        };
+        parts.extend(drawn.into_iter().map(|(e, mat)| (e, mat, regional.clone())));
+    }
     let mut installed = Vec::new();
-    for (e, base) in parts {
+    for (e, base, extension) in parts {
         installed.push(e);
         let standard = world
             .get::<MeshMaterial3d<StandardMaterial>>(e)
@@ -487,10 +524,7 @@ fn install_binding(world: &mut World, owner: Entity, mut binding: bind::Binding)
             standard,
         };
         let hull_m = if base.kind == silk::HULL { 0.022 } else { 0. };
-        let body = Body {
-            base,
-            extension: regional.clone(),
-        };
+        let body = Body { base, extension };
         world
             .entity_mut(e)
             .remove::<(MeshMaterial3d<Silk>, MeshMaterial3d<StandardMaterial>)>()
@@ -502,7 +536,7 @@ fn install_binding(world: &mut World, owner: Entity, mut binding: bind::Binding)
                     applied: None,
                 },
             ));
-        if qa && e == part {
+        if qa && e == part.entity {
             let output = world
                 .resource_mut::<Assets<ShaderBuffer>>()
                 .add(ShaderBuffer::from(vec![0u32; 9 * 10]));
@@ -523,7 +557,7 @@ fn install_binding(world: &mut World, owner: Entity, mut binding: bind::Binding)
             world.entity_mut(e).insert(MeshMaterial3d(handle));
         }
     }
-    let garment = binding.cloth.then(|| cloth::Cloth::install(world, owner));
+    let garment = cloth.then(|| cloth::Cloth::install(world, owner));
     world.entity_mut(owner).insert(Skin {
         garment,
         sites,
@@ -532,7 +566,7 @@ fn install_binding(world: &mut World, owner: Entity, mut binding: bind::Binding)
         flex: default(),
         parts: installed,
         healthy: false,
-        cages: binding.cages,
+        cages,
         clock: default(),
         offsets,
         frozen: None,
@@ -1164,23 +1198,26 @@ mod tests {
     fn binding(owner: Entity, part: Entity) -> bind::Binding {
         bind::Binding {
             cloth: false,
-            part,
+            part: bind::Part {
+                entity: part,
+                positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+                neighbors: vec![[1, 2], [2, 0], [0, 1]],
+                weights: vec![
+                    (0..9)
+                        .step_by(2)
+                        .map(|r| Vec4::new(r as f32, 0.1, 0.5, 0.5))
+                        .collect(),
+                    (1..8)
+                        .step_by(2)
+                        .map(|r| Vec4::new(r as f32, 0.1, 0.5, 0.5))
+                        .collect(),
+                    vec![],
+                ],
+            },
+            extras: vec![],
             cages: (0..9)
                 .map(|_| Cage::new(super::super::region::tests::sample(), owner))
                 .collect(),
-            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
-            neighbors: vec![[1, 2], [2, 0], [0, 1]],
-            weights: vec![
-                (0..9)
-                    .step_by(2)
-                    .map(|r| Vec4::new(r as f32, 0.1, 0.5, 0.5))
-                    .collect(),
-                (1..8)
-                    .step_by(2)
-                    .map(|r| Vec4::new(r as f32, 0.1, 0.5, 0.5))
-                    .collect(),
-                vec![],
-            ],
             table_sha256: String::new(),
             manifest_sha256: String::new(),
         }
@@ -1268,15 +1305,209 @@ mod tests {
         std::fs::remove_dir(dir).unwrap();
     }
 
+    // CPU mirror of `displacement` in silk.wesl, limited to one region.
+    fn displaced(rows: &[Vec4], cages: &[Vec4], id: usize, region: usize) -> Vec3 {
+        let row = rows[id * 3];
+        rows[row.x as usize..row.y as usize]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|[w, _]| w.x as usize == region)
+            .map(|&[w, support]| {
+                let k = 1 + 4 * region;
+                let pressure = cages[37 + region];
+                let [a, b, c, d] = [0, 1, 2, 3].map(|j| cages[k + j].truncate());
+                w.y * support.x * pressure.truncate()
+                    + w.y
+                        * (1. - support.x.abs() * pressure.w)
+                        * a.lerp(b, w.z).lerp(c.lerp(d, w.z), w.w)
+            })
+            .sum()
+    }
+
+    fn buffer<'a>(world: &'a World, handle: &Handle<ShaderBuffer>) -> &'a [Vec4] {
+        let buffers = world.resource::<Assets<ShaderBuffer>>();
+        buffers.get(handle).unwrap().cast_slice().unwrap()
+    }
+
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir =
+                std::env::temp_dir().join(format!("elnath-parts-{}-{nonce}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+        fn avatar(&self) -> std::path::PathBuf {
+            self.0.join("model.vrm")
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            for extension in ["vrm", "secondary.json", "secondary.bin"] {
+                let _ = std::fs::remove_file(self.avatar().with_extension(extension));
+            }
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn legacy_and_multi_part_sidecars_share_one_set_of_cages() {
+        use bind::sidecar_tests::{PARTS, spawn, write};
+        let dir = Scratch::new();
+        // Run a sidecar through the reader, the installer and a second of motion.
+        let run = |extras: usize| {
+            write(&dir.avatar(), extras, |_| {});
+            let (mut app, owner, ..) = scene();
+            let (joints, parts) = spawn(app.world_mut(), owner);
+            app.world_mut()
+                .entity_mut(owner)
+                .insert(super::super::Response::default());
+            app.init_resource::<Time>().add_systems(Update, animate);
+            app.update();
+            let binding = bind::regional(app.world(), owner, &dir.avatar()).unwrap();
+            assert_eq!(binding.extras.len(), extras);
+            install_binding(app.world_mut(), owner, binding).unwrap();
+            let mut motion = Vec::new();
+            for i in 1..=60 {
+                let t = i as f32 / 60.;
+                for (j, &joint) in joints.iter().enumerate() {
+                    let pose = Transform::from_xyz(0.02 * (9. * t).sin(), 1. + 0.03 * t, 0.)
+                        .with_rotation(Quat::from_rotation_y(0.2 * t * (j as f32 + 1.)));
+                    app.world_mut()
+                        .entity_mut(joint)
+                        .insert(GlobalTransform::from(pose));
+                }
+                app.world_mut()
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_secs_f64(1. / 60.));
+                app.update();
+                let skin = app.world().get::<Skin>(owner).unwrap();
+                assert!(skin.healthy);
+                motion.push(buffer(app.world(), &skin.offsets).to_vec());
+            }
+            (app, owner, parts, motion)
+        };
+        let (legacy, legacy_owner, legacy_parts, legacy_motion) = run(0);
+        let (multi, owner, parts, motion) = run(2);
+        // The first part solves exactly as it does without extras.
+        assert_eq!(motion, legacy_motion);
+        let rows = |app: &App, e| {
+            let handle = &body(app.world(), e).extension.rows;
+            buffer(app.world(), handle).to_vec()
+        };
+        assert_eq!(rows(&legacy, legacy_parts[0]), rows(&multi, parts[0]));
+        // A part and its hull each.
+        let installed = |app: &App, owner| app.world().get::<Skin>(owner).unwrap().parts.len();
+        assert_eq!(
+            (installed(&legacy, legacy_owner), installed(&multi, owner)),
+            (2, 6)
+        );
+        for part in &legacy_parts[1..] {
+            assert!(legacy.world().get::<MeshMaterial3d<Silk>>(*part).is_some());
+        }
+        let offsets = &multi.world().get::<Skin>(owner).unwrap().offsets;
+        for part in parts {
+            let hull = multi.world().get::<Children>(part).unwrap()[0];
+            for e in [part, hull] {
+                assert_eq!(&body(multi.world(), e).extension.offsets, offsets);
+                assert!(multi.world().get::<Padding>(e).unwrap().reach_m > 0.);
+            }
+            assert_eq!(rows(&multi, part), rows(&multi, hull));
+        }
+        // Add active pressure, which also reads the per-vertex support.
+        let mut frames = motion;
+        let mut pressed = frames.last().unwrap().clone();
+        for (r, patch) in pressed[37..].iter_mut().enumerate() {
+            *patch = Vec4::new(0.001 * r as f32, -0.002, 0.003, 1.);
+        }
+        frames.push(pressed);
+        let tables = parts.map(|part| rows(&multi, part));
+        for region in 0..9 {
+            let source = region % 2 * usize::from(region != 8);
+            let mut peak = 0_f32;
+            for cages in &frames {
+                let expected = displaced(&tables[0], cages, source, region);
+                assert!(expected.is_finite());
+                peak = peak.max(expected.length());
+                for (positions, table) in PARTS.iter().zip(&tables) {
+                    let i = positions
+                        .iter()
+                        .position(|p| *p == PARTS[0][source])
+                        .unwrap();
+                    assert_eq!(displaced(table, cages, i, region), expected);
+                }
+            }
+            assert!(peak > 1e-5, "region {region} never moved");
+        }
+        let mut multi = multi;
+        detach(multi.world_mut(), owner);
+        for part in parts {
+            assert!(multi.world().get::<MeshMaterial3d<Silk>>(part).is_some());
+            assert!(multi.world().get::<MeshMaterial3d<Body>>(part).is_none());
+        }
+    }
+
+    #[test]
+    fn one_bad_extra_part_rejects_the_whole_sidecar() {
+        use bind::sidecar_tests::{spawn, write};
+        use serde_json::{Value, json};
+        let dir = Scratch::new();
+        let (mut app, owner, ..) = scene();
+        let (_, parts) = spawn(app.world_mut(), owner);
+        app.update();
+        let load = |app: &App, extras, edit: &dyn Fn(&mut Value)| {
+            write(&dir.avatar(), extras, edit);
+            bind::regional(app.world(), owner, &dir.avatar())
+        };
+        assert!(load(&app, 2, &|_| {}).is_some());
+        // An explicit empty list is the same as leaving it out.
+        assert!(load(&app, 0, &|m| m["extra_parts"] = json!([])).is_some());
+        for (key, value) in [
+            ("vertex_sha256", json!("0")),
+            ("index_sha256", json!("0")),
+            ("node", json!(5)),
+            ("node", json!(99)),
+            ("mesh", json!(0)),
+            ("primitive", json!(0)),
+            ("primitive", json!(2)),
+            ("skin", json!(1)),
+            ("material", json!(0)),
+            ("vertices", json!(0)),
+            ("vertices", json!(2)),
+            ("vertices", json!(usize::MAX)),
+            ("regions", json!([])),
+        ] {
+            let edit = |m: &mut Value| m["extra_parts"][1][key] = value.clone();
+            assert!(load(&app, 2, &edit).is_none(), "{key}={value}");
+        }
+        // A listed primitive needs its rows, and rows need a listed primitive.
+        assert!(load(&app, 2, &|m| m["extra_parts"] = json!([])).is_none());
+        // An extra that Silk can't draw leaves the skin untouched too.
+        let binding = load(&app, 2, &|_| {}).unwrap();
+        app.world_mut()
+            .entity_mut(parts[2])
+            .remove::<MeshMaterial3d<Silk>>();
+        assert!(install_binding(app.world_mut(), owner, binding).is_none());
+        assert!(app.world().get::<Skin>(owner).is_none());
+        for part in &parts[..2] {
+            assert!(app.world().get::<MeshMaterial3d<Silk>>(*part).is_some());
+        }
+    }
+
     #[test]
     fn non_qa_binding_rejects_isolated_vertices_and_coincident_opposite_peaks() {
         let (mut app, owner, part, _) = scene();
         let mut table = binding(owner, part);
-        table.neighbors[0] = [0, 0];
+        table.part.neighbors[0] = [0, 0];
         assert!(install_binding(app.world_mut(), owner, table).is_none());
         let mut table = binding(owner, part);
-        let right = table.weights[1].remove(0);
-        table.weights[0].push(right);
+        let right = table.part.weights[1].remove(0);
+        table.part.weights[0].push(right);
         assert!(install_binding(app.world_mut(), owner, table).is_none());
         assert!(app.world().get::<Skin>(owner).is_none());
         assert!(app.world().get::<MeshMaterial3d<Silk>>(part).is_some());
@@ -1287,9 +1518,9 @@ mod tests {
         let (mut app, owner, part, _) = scene();
         let mut table = binding(owner, part);
         // Both vertices are well inside the 60 mm pressure support.
-        table.positions[1] = Vec3::X * 0.01;
-        table.weights[0].push(Vec4::new(1., 0.05, 0.5, 0.5));
-        table.weights[1].push(Vec4::new(0., 0.05, 0.5, 0.5));
+        table.part.positions[1] = Vec3::X * 0.01;
+        table.part.weights[0].push(Vec4::new(1., 0.05, 0.5, 0.5));
+        table.part.weights[1].push(Vec4::new(0., 0.05, 0.5, 0.5));
         let world = app.world_mut();
         world.init_resource::<Metrics>();
         world.init_resource::<Assets<Observed>>();

@@ -76,9 +76,11 @@ def cage(name, points, weights, bones, nodes, parents):
                 pinned=[0,1,2,3], surface=[4,5,6,7], points=rest, tets=tets), center, span
 
 
-def pack(points, masks, planes):
+def pack(points, masks, planes, welds=None):
     # The first welded vertex is the canonical source for every UV duplicate.
+    # Parts share `welds`, so a seam between two parts can't tear.
     remap = {}
+    welds = {} if welds is None else welds
     table = bytearray()
     for i, p in enumerate(points):
         require(all(math.isfinite(x) for x in p))
@@ -91,8 +93,8 @@ def pack(points, masks, planes):
             if packed > 0:
                 u, v = [min(1., max(0., .5+.5*(p[k]-center[k])/span[k])) for k in range(2)]
                 entries += struct.pack("<Ifff", j, packed, u, v)
-        source, old = remap.setdefault(p, (i, entries))
-        require(old == entries)
+        source = remap.setdefault(p, i)
+        require(welds.setdefault(p, entries) == entries)
         table += struct.pack("<II", source, len(entries)//16) + entries
         require(len(table) <= MAX_BYTES)
     return table
@@ -121,32 +123,48 @@ def export(data):
         return blob[start+offset:start+offset+size]
 
     nodes = doc["nodes"]
-    [(node, mesh, semantics)] = [
-        (i, obj["mesh"], extra["softTissueMasks"]) for i, obj in enumerate(nodes)
-        if "mesh" in obj and "skin" in obj
-        for extra in [doc["meshes"][obj["mesh"]].get("extras", {})] if "softTissueMasks" in extra]
-    [primitive] = doc["meshes"][mesh]["primitives"]
-    require(primitive.get("mode", 4) == 4)
-    attrs = primitive["attributes"]
-    vertices = read(attrs["POSITION"], "VEC3", 5126, 12)
-    indices = read(primitive["indices"], "SCALAR", 5125, 4)
-    require(0 < len(vertices) <= MAX_VERTICES*12 and len(indices) % 12 == 0)
-    points = list(struct.iter_unpack("<fff", vertices))
-    require(all(i < len(points) for i, in struct.iter_unpack("<I", indices)))
-    masks = [[w for w, in struct.iter_unpack("<f", read(attrs[semantics[k]], "SCALAR", 5126, 4))]
-             for k in NAMES]
-    require(all(len(row) == len(points) for row in masks))
+
+    def load(node, index, primitive, semantics):
+        require(primitive.get("mode", 4) == 4)
+        attrs = primitive["attributes"]
+        vertices = read(attrs["POSITION"], "VEC3", 5126, 12)
+        indices = read(primitive["indices"], "SCALAR", 5125, 4)
+        require(0 < len(vertices) <= MAX_VERTICES*12 and len(indices) % 12 == 0)
+        points = list(struct.iter_unpack("<fff", vertices))
+        require(all(i < len(points) for i, in struct.iter_unpack("<I", indices)))
+        masks = [[w for w, in struct.iter_unpack("<f", read(attrs[semantics[k]], "SCALAR", 5126, 4))]
+                 for k in NAMES]
+        require(all(len(row) == len(points) for row in masks))
+        return dict(vertex_sha256=digest(vertices), index_sha256=digest(indices), node=node,
+                    mesh=nodes[node]["mesh"], primitive=index, skin=nodes[node]["skin"],
+                    material=primitive["material"], vertices=len(points)), points, masks
+
+    parts = [load(i, j, primitive, extra["softTissueMasks"]) for i, obj in enumerate(nodes)
+             if "mesh" in obj and "skin" in obj
+             for extra in [doc["meshes"][obj["mesh"]].get("extras", {})] if "softTissueMasks" in extra
+             for j, primitive in enumerate(doc["meshes"][obj["mesh"]]["primitives"])]
+    # The cages are fitted to the first part, so it must cover every region.
+    # The other parts follow in file order.
+    lead = next((i for i, (_, _, masks) in enumerate(parts) if all(map(any, masks))), None)
+    require(lead is not None)
+    parts.insert(0, parts.pop(lead))
+    ref, points, masks = parts[0]
+    require(sum(part["vertices"] for part, _, _ in parts) <= MAX_VERTICES
+            and all(part["skin"] == ref["skin"] for part, _, _ in parts))
     bones = doc["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]
     parents = {c:i for i, obj in enumerate(nodes) for c in obj.get("children", [])}
     cages = [cage(k, points, row, bones, nodes, parents) for k, row in zip(NAMES, masks)]
-    skin = nodes[node]["skin"]
-    require(all(c["anchor"] in doc["skins"][skin]["joints"] for c, _, _ in cages))
-    table = pack(points, masks, [(center, span) for _, center, span in cages])
-    return dict(version=1, avatar_sha256=digest(data), vertex_sha256=digest(vertices),
-                index_sha256=digest(indices), node=node, mesh=mesh, primitive=0, skin=skin,
-                material=primitive["material"], vertices=len(points), bytes=len(table),
-                table_sha256=digest(table), regions=[c for c, _, _ in cages],
-                contact_pairs=[], corrective_deltas=[]), table
+    require(all(c["anchor"] in doc["skins"][ref["skin"]]["joints"] for c, _, _ in cages))
+    planes = [(center, span) for _, center, span in cages]
+    welds = {}
+    table = b"".join(pack(points, masks, planes, welds) for _, points, masks in parts)
+    require(len(table) <= MAX_BYTES)
+    manifest = dict(version=1, avatar_sha256=digest(data), **ref, bytes=len(table),
+                    table_sha256=digest(table), regions=[c for c, _, _ in cages],
+                    contact_pairs=[], corrective_deltas=[])
+    if parts[1:]:
+        manifest["extra_parts"] = [part for part, _, _ in parts[1:]]
+    return manifest, table
 
 
 if __name__ == "__main__":
@@ -160,4 +178,6 @@ if __name__ == "__main__":
     encoded = json.dumps(manifest, indent=2, allow_nan=False)
     args.avatar.with_suffix(".secondary.bin").write_bytes(binary)
     args.avatar.with_suffix(".secondary.json").write_text(encoded, encoding="utf-8")
-    print(len(manifest["regions"]), "regions,", manifest["vertices"], "vertices,", len(binary), "bytes")
+    bound = [manifest, *manifest.get("extra_parts", [])]
+    print(len(manifest["regions"]), "regions,", len(bound), "parts,",
+          sum(part["vertices"] for part in bound), "vertices,", len(binary), "bytes")
