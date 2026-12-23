@@ -203,6 +203,13 @@ impl Load {
             client.insert_resource(Wan::new(slot));
         }
         self.set_mode(Mode::Sustained(profile));
+        // Even the slowest allowed rejoin must end in time to submit again.
+        let departures = [(total / 5, 1), (total / 3, 2)];
+        assert!(
+            departures
+                .iter()
+                .all(|(at, _)| at + REJOIN_CAP + ACK_CAP / 4 < total)
+        );
         let mut windows: Vec<ServerMetrics> = Vec::new();
         let mut phase = [Phase::Playing; PLAYERS];
         let mut newest = [0; PLAYERS];
@@ -212,7 +219,7 @@ impl Load {
         let mut holds = [0; PLAYERS];
         let (mut acks, mut rejoins) = (Vec::new(), Vec::new());
         for frame in 0..total {
-            if let Some(slot) = [(total / 5, 1), (total / 2, 2)]
+            if let Some(slot) = departures
                 .iter()
                 .find_map(|&(at, slot)| (at == frame).then_some(slot))
             {
@@ -317,7 +324,9 @@ impl Load {
         self.check_seats(&[]);
 
         // Jitter lets newer stamps overtake older ones, which are then skipped.
-        assert!(checked.iter().all(|&n| n >= total / 4), "{checked:?}");
+        // At 10% loss about two in five show, and a seat may be away for half
+        // of the default run.
+        assert!(checked.iter().all(|&n| n >= total / 8), "{checked:?}");
         assert_eq!(rejoins.len(), 2);
         acks.sort_unstable();
         assert!(
