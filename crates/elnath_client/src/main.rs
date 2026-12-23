@@ -58,6 +58,7 @@ struct Options {
     motion_qa: bool,
     holdout: bool,
     secondary: Option<secondary::Mode>,
+    render_style: Option<silk::RenderStyleMode>,
     expect_inventory: Option<[usize; 3]>,
     avatar: Option<PathBuf>,
     voice: Option<PathBuf>,
@@ -97,6 +98,8 @@ impl Options {
                     "xpbd" => secondary::Mode::Xpbd,
                     _ => return None,
                 });
+            } else if flag == "--render-style" && options.render_style.is_none() {
+                options.render_style = Some(silk::RenderStyleMode::parse(value.to_str()?)?);
             } else if (flag == "--smoke"
                 || flag == "--qa-suite"
                 || flag == "--qa-holdout"
@@ -170,6 +173,7 @@ fn main() -> AppExit {
         motion_qa,
         holdout,
         secondary,
+        render_style,
         expect_inventory,
         avatar,
         voice,
@@ -182,12 +186,13 @@ fn main() -> AppExit {
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --connect-token-file <path> | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS]]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --connect-token-file <path> | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--render-style hybrid|endfield|zzz] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS]]"
         );
         return AppExit::error();
     };
     let mut app = App::new();
     app.insert_resource(secondary.unwrap_or_default());
+    app.insert_resource(render_style.unwrap_or_default());
     if let Some(tag) = locale {
         app.insert_resource(dialogue::Speech::new(&tag));
     }
@@ -609,6 +614,32 @@ mod tests {
             &["--qa-suite", "one", "--smoke", "two"],
             &["--qa-suite", "one", "--connect", "127.0.0.1:5000"],
             &["--connect", "127.0.0.1:5000", "--qa-suite", "one"],
+        ] {
+            assert!(parse(args).is_none(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn silk_render_style_flag_composes_and_rejects_bad_values() {
+        use silk::RenderStyleMode::*;
+        let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
+        assert_eq!(parse(&[]).unwrap().render_style, None);
+        for (name, mode) in [("hybrid", Hybrid), ("endfield", Endfield), ("zzz", Zzz)] {
+            for [flag, value] in [
+                ["--save", "solo.save"],
+                ["--connect", "127.0.0.1:5000"],
+                ["--smoke", "out"],
+                ["--qa-suite", "out"],
+            ] {
+                let options = parse(&["--render-style", name, flag, value]).unwrap();
+                assert_eq!(options.render_style, Some(mode));
+            }
+        }
+        for args in [
+            &["--render-style"][..],
+            &["--render-style", "ZZZ"],
+            &["--render-style", "toon"],
+            &["--render-style", "zzz", "--render-style", "zzz"],
         ] {
             assert!(parse(args).is_none(), "{args:?}");
         }

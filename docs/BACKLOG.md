@@ -24,7 +24,9 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - [x] Follow the desktop traveler with petals and pollen or rain. Replace effects on Atlas crossings. Fade plaza and forge lanterns at dusk and light painted surfaces and bundled characters.
 - [x] Generate local PCM for movement, completed work, commissions and weather. M toggles sound and updates the controls strip. Keep capture mode silent and verify replay separately.
-- [ ] Playtest foot contact and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
+- [x] Generate dodge, light strike, heavy strike, guard and tea clips. Fade the loops between all four weathers and on M without a volume jump.
+- [ ] Write the strike and guard cues from combat and the tea cue from tea drinking. Dodge plays by itself once a solo input sends `RegionIntent::Dodge`. Connected play needs replicated dodge state.
+- [ ] Playtest foot contact, the five action cues and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
 
 ### Break Mechanics Round 2
 
@@ -76,6 +78,10 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware, and separate wool, silk, leather and metal responses.
   - [ ] Add sheer tights by denier with Fresnel skin show-through.
   - [ ] Weight cloth, hair and ribbon motion.
+    - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
+    - [x] Keep coat, apron and skirt spring chains off the thighs and pelvis under `--secondary xpbd`. Synthetic rigs only.
+    - [ ] Check both on a dressed local avatar with real coat or skirt chains, with a Vulkan capture and a human playtest.
+    - [ ] Order the sleeve and add sleep and distance hold for spring chains.
   - [ ] Raise atmosphere, lighting contrast, contact shadows and environment detail.
 - [x] Add [offline layer contact lint](SYSTEMS.md#layer-contact-lint) for separate meshes. Mocked CLI tests pass. A run with an external Sculta binary and fitted assets remains open.
 - [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**
@@ -93,6 +99,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Add the K character editor, v1 JSON profiles, stable resident variation, separate jacket, scarf and headgear primitives, and per-instance spring and color controls. Check the hidden Vulkan scene and fixed-tick replay.
   - [ ] Review layer seams, silhouette and spring response in motion across the slider range. Test a purpose-built matching overlay and named morphs on a second rig. Keep non-public assets outside Git.
   - [x] Add optional HDMF depth and corneal highlights to custom Silk irises using the existing MToon shift slot. Review mirrored eyes at profile angles on external rigs.
+  - [x] Add Hybrid (default), Endfield and ZZZ shading for Silk characters with `--render-style` and F8. Draw ink outlines only in ZZZ. Check parsing, cycling, late rigs, regional and cloth materials, and replay.
+  - [ ] Review the three render styles in motion under each weather and time preset. Decide whether to save the choice in a client settings file and whether MToon overlays and cutouts should follow it.
   - [x] Separate cloth from hair and paint the jaw, fringe, iris fibers, locks, highlight mask, weave and seams. Check the regenerated sheets against the bundled VRM and inspect material bindings in hidden Vulkan.
   - [ ] Review the animated highlight, eyelid shadow, seam readability and aliasing at portrait and chase distances in multiple lighting conditions.
   - Validate exported props with Khronos `glTF-Validator`.
@@ -108,7 +116,10 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Verify dense surface and garment separation, authored corrective channels and garment remapping. Compare matching poses at 30, 60 and 120 Hz and review silhouettes in motion.
   - [ ] Review residual overlap on interacting colliders, benchmark before changing defaults and keep explicit scarf cloth mapping separate.
   - [x] Blend VRM idle, walk and run from the player's and residents' motion. Bank into turns, tuck airborne and damp landings. Sample slopes under both shoes. Check solo gather, craft, greet and gift poses, replay equality and bundled humanoid bindings in the 12-shot suite.
+  - [x] Remove the knee kink at each support change and the one-frame landing snap. CPU tests limit joint speed and its change per frame in the walk and run loops, at 1 to 4.5 m/s on flat and 25% grades, and through jumps at 16 stride phases. See the [measurements](FEATURE_CATALOG.md#evidence-run).
+  - [ ] Capture the new stride and landing on the bundled rigs and review them by eye. Re-run the paired cloth and tissue captures, which follow the changed leg motion. Smooth running takeoff, where a leg still changes by 28.5 rad/s in one frame.
   - [x] Pilot three [Handcraft](https://github.com/kevintngo/handcraft) (MIT) gestures on both wrists and optional VRM fingers. Check solo pickup and hold against replay, craft and social samples, and both [exported rigs](../assets/avatars/README.md#hand-poses).
+  - [x] Add relaxed, grip, open and fist presets with separate left and right masks. Check joint limits, frame-rate independence, thumb clearance on both public rigs and replay equality on the CPU.
   - [ ] Inspect finger clearance, grip timing and release on both public rigs and an external avatar in motion. Check connected owner gestures. Prop alignment and sustained carrying remain open.
   - [ ] Measure foot drift and ankle clearance during starts, stops and turns on uneven terrain. Inspect connected gestures, a second standard VRM and extreme profile heights in motion. The lighting sweep freezes after gathering.
   - [ ] Review running, abrupt turns, jump landings and clipping on the moving rig. Compare ordinary skinning with soft-tissue contact at the palm and forearm during crate pickup, carrying and release. Test sleeve contact separately.
@@ -117,6 +128,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **Headless CLI Visual/Audio QA Harness (Argus Layer)**
   - [x] Hidden Vulkan visual pass via `elnath_client --qa-suite DIR`. Two gathers on seed 42, tick 180, five views under three lighting presets, 15 checked PNGs and a JSON report with digest, clock, avatar and scene counts. The opt-in GPU test compares a separate CPU replay.
   - [x] **Live & Wired**. `elnath_client --qa-holdout DIR` checks isolated silhouettes and crown exposure at tick 180. Each run captures tune (±30°, ±60°) and holdout (±45°) together and reports separate verdicts. The hidden Vulkan test checks six distinct PNGs and an independent CPU replay. Rear and profile views and human review remain open.
+  - [x] **Live & Wired**. `elnath_client --motion-qa DIR` ends with tune (±30°, ±60°) and withheld holdout (±45°) views, and checks joint pops, loop seams and scalp coverage. See [Systems](SYSTEMS.md).
+  - [ ] Smooth the knee kink at each support change and the arm and shin snap on landing, then tighten the leg and session limits in `motion_qa/continuity.rs`.
   - [x] CPU inspection via `elnath_cli --inspect-builtin` and `--inspect-playtest plan.json`. Paginated hierarchy, filtered action receipts and independent BLAKE3 replay check for one region over at most 3600 ticks. See [plan format](../README.md#inspect-a-cpu-playtest) and `crates/elnath_net/tests/inspect_cli.rs`.
   - [ ] Async playtest jobs and progress polling, windowless rendering and video/audio capture. `Baylel-Games/susuki` and `CoplayDev/unity-mcp` remain design references.
 - [ ] **Physics & Motion (`bevy_rapier3d 0.37.0`)**
@@ -127,7 +140,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Headless stamina and directional dodge in `elnath_core` and `elnath_sim` (`RegionIntent::Dodge`). Tests only. Checkpoint and Atlas schemas are unchanged, and a world without a dodge keeps its bytes and digest.
   - [ ] Bump `PROTOCOL_ID` first, then bind dodge in the desktop and terminal clients, replicate stamina, and add client prediction, HUD and animation.
   - [ ] Settle two dodge values (product decision): 30 or 60 Hz ticks for the burst, and the stamina recovery rate. The code uses 60 Hz and 6 per tick.
-  - [ ] Wire swings to a combat or action-state caller (M1/M2). Decide whether actor capsules should push each other; today they are query hitboxes only.
+  - [x] Headless strike outcomes in `hitbox.rs`: hit, miss, dodge evasion at offsets 2–7, guard over the front 180° (side-on inclusive), 3 and 6 tick hitstop, and a practice dummy with its own save. Tests only. Region checkpoints and replay digests are unchanged.
+  - [ ] Settle guard and hitstop values (product decision). The code uses a quarter of the damage and half the hitstop and flinch, 3 and 6 hitstop ticks and 9 and 18 flinch ticks.
+  - [ ] Wire strikes to a combat or action-state caller (M1/M2) with startup, active ticks, sight and one hit per activation. Decide whether actor capsules should push each other; today they are query hitboxes only.
   - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
   - [x] Valley HUD, controls, solo E and G, and connected help and private news use embedded `en-US` and ASCII romaji `ja-JP`. The server selects one reply for the helping player. The HUD and VRM vowels share the localized line. Replay and quest logic consume no localized text.
@@ -154,11 +169,12 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Exercise `TransactionalStore` with a file per world. Commit the crate, bridge, receipt, contributor credits, Potter memories and balanced postings together. Retry after writer exit, reject conflicting operations and reverse credits once.
   - [x] Define the [PostgreSQL 18.7 schema](../crates/elnath_net/sql/0001_transactional_persistence.sql). Statically check receipt and crate uniqueness, complete repair records, append-only history, balance reconciliation and reversal locking.
   - [x] Implement `PgStore` and the migration runner on `postgres` 0.19.15, limited to loopback without TLS. CPU tests cover the URL, redaction, error, retry and checksum rules.
-  - [x] Add the opt-in `elnath_server --pg-schema <name>` startup check. It migrates and reads the world, then closes it.
+  - [x] Add the opt-in `elnath_server --pg-schema <name>` startup check. It migrates and reads the world before the zone starts.
   - [x] Test `PgStore` retry after a lost COMMIT reply and reopen after a disconnect, using a protocol fake that evaluates no SQL.
   - [ ] Run the eight [live tests](FEATURE_CATALOG.md#transactional-repair-fixture) against PostgreSQL 18.7. None has run yet.
-  - [x] Add `CommitWorker`, which runs either store on its own thread behind bounded queues, with bounded retries and shutdown. Tests only.
-  - [ ] Submit accepted zone repairs to `CommitWorker` from the 60 Hz tick, then kill the zone after commit and verify both clients recover the same repair on reconnect.
+  - [x] Add `CommitWorker`, which runs either store on its own thread behind bounded queues, with bounded retries and shutdown.
+  - [x] Submit the zone's repair to `CommitWorker` from the 60 Hz tick with `--pg-schema`. Kill the zone before and after the commit and verify that both clients recover the same repair on reconnect. Tested against the protocol fake only.
+  - [ ] Repeat the zone restart test against PostgreSQL 18.7.
 
 ### M3 — Procedural World, Persistent NPCs & Economy
 - [ ] **Seeded World Generation & Open-World LOD**

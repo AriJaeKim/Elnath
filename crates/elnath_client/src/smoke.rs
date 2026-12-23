@@ -231,6 +231,8 @@ struct AvatarStatus<'w, 's> {
     grass: Res<'w, bevy_grass::GrassStats>,
     toon: Query<'w, 's, &'static MeshMaterial3d<Silk>>,
     materials: Res<'w, Assets<Silk>>,
+    style: Res<'w, silk::RenderStyleMode>,
+    ink: Query<'w, 's, &'static InheritedVisibility, With<silk::InkHull>>,
     players: Query<'w, 's, &'static AnimationPlayer>,
     clips: Query<'w, 's, (), With<bevy_vrm1::prelude::Vrma>>,
     horizon: Res<'w, crate::horizon::Horizon>,
@@ -267,6 +269,8 @@ fn capture(
         grass,
         toon,
         materials,
+        style,
+        ink,
         players,
         clips,
         horizon,
@@ -452,6 +456,18 @@ fn capture(
         };
         let parts = [silk::FACE, silk::HAIR, silk::IRIS, silk::HULL].map(count);
         info!("GPU grass blades {blades}, face maps / hair / eyes / outlines {parts:?}");
+        let drawn = ink.iter().filter(|v| v.get()).count();
+        info!("Render style {:?}, visible outlines {drawn}", *style);
+        if (drawn > 0) != style.outlines()
+            || toon
+                .iter()
+                .filter_map(|h| materials.get(&h.0))
+                .any(|m| m.style != *style as u32)
+        {
+            error!("Outlines or materials do not match the render style");
+            exit.write(AppExit::error());
+            return;
+        }
         let rigs = bundled.iter().count();
         // Each public fixture has 26 painted primitives and 15 outline hulls.
         if (blades == 0 && !suite.as_ref().is_some_and(|s| s.sweep.is_some()))
@@ -491,6 +507,8 @@ fn capture(
                 hair_materials,
                 eye_materials,
                 outline_materials,
+                visible_outlines: drawn,
+                render_style: style.name(),
                 gpu_grass_blades: blades,
             });
         }

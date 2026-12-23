@@ -10,6 +10,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, lights, fog},
     shadows::fetch_directional_shadow,
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
+    pbr_lighting::{D_GGX, V_SmithGGXCorrelated, F_Schlick_vec, perceptualRoughnessToRoughness},
 };
 import bevy_pbr::render::{
     mesh_functions::get_world_from_local,
@@ -30,6 +31,7 @@ struct Silk {
     custom: u32,
     has_sweep: u32,
     outline_width_m: f32,
+    style: u32,
     vowels: vec4<f32>, // aa, ih, ou, ee
     expression: vec4<f32>, // oh, blink, happy, relaxed
     fabric: vec4<f32>, // denier, roughness, anisotropy, weave cycles per UV
@@ -56,6 +58,9 @@ const SATIN: u32 = 12u;
 const LACE: u32 = 13u;
 const METAL: u32 = 14u;
 const DETAIL: u32 = 15u; // Default shading without sun shadow.
+const HYBRID: u32 = 0u;
+const ENDFIELD: u32 = 1u;
+const ZZZ: u32 = 2u;
 const TAU: f32 = 6.2831853;
 
 struct Surface {
@@ -370,6 +375,59 @@ fn eyelets(uv: vec2<f32>) -> f32 {
     return mix(0.28, hole, detail_fade(uv, cycles));
 }
 
+// Kajiya-Kay with a narrow surface lobe and a wide lobe tinted by the hair.
+fn strand_specular(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
+    let tangent = up - n * dot(n, up);
+    let grain = sin(uv.x * 50.265 + 0.8 * sin(uv.y * 13.0));
+    let near = dot(normalize(tangent + n * (0.12 + 0.05 * grain)), h);
+    let far = dot(normalize(tangent + n * (0.05 * grain - 0.08)), h);
+    let surface = pow(max(1.0 - near * near, 0.0), 70.0);
+    let inner = pow(max(1.0 - far * far, 0.0), 14.0);
+    let mask = 0.35 + 0.65 * textureSample(sweep, field_sampler, uv).r;
+    return (0.55 * silk.highlight.rgb * surface + 0.16 * base * inner) * mask;
+}
+
+struct Response {
+    roughness: f32, // perceptual
+    metallic: f32,
+    fuzz: f32,
+}
+
+fn response() -> Response {
+    var r = Response(0.74, 0.0, 0.10);
+    if silk.kind == FACE || silk.kind == SKIN {
+        r = Response(0.52, 0.0, 0.0);
+    } else if silk.kind == JEWEL {
+        r = Response(0.26, 0.85, 0.0);
+    } else if silk.kind == LEATHER {
+        r = Response(0.36, 0.0, 0.0);
+    } else if silk.kind == CLOTH {
+        r = Response(0.82, 0.0, 0.16);
+    } else if silk.kind == LACE {
+        r = Response(0.8, 0.0, 0.10);
+    }
+    // Named fabrics carry their own roughness.
+    r.roughness = select(r.roughness, silk.fabric.y, silk.fabric.y > 0.0);
+    return r;
+}
+
+// Bevy's GGX terms for the sun alone. Widen the lobe where the normal turns
+// within a pixel, so fingers and buckles don't sparkle in motion.
+@if(!PREPASS_PIPELINE)
+fn sun_specular(n: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, f0: vec3<f32>, perceptual: f32) -> vec3<f32> {
+    let dx = dpdx(n);
+    let dy = dpdy(n);
+    let alpha = perceptualRoughnessToRoughness(perceptual);
+    let spread = min(0.5 * (dot(dx, dx) + dot(dy, dy)), 0.18);
+    let roughness = sqrt(saturate(alpha * alpha + spread));
+    let h = normalize(eye + sun);
+    let nl = saturate(dot(n, sun));
+    let nv = max(dot(n, eye), 0.05);
+    let lobe = D_GGX(roughness, saturate(dot(n, h))) * V_SmithGGXCorrelated(roughness, nv, max(nl, 0.001));
+    // Match the 1.25 lit diffuse gain below, which has pi folded in.
+    return min(3.927 * lobe * nl * F_Schlick_vec(f0, 1.0, saturate(dot(eye, h))), vec3<f32>(2.4));
+}
+
 // Aster's smile is baked at (256,421) in the 512px portrait. Replace
 // just that stroke during speech. Width and aperture vary independently.
 fn portrait(base: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
@@ -565,6 +623,52 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         accent = 4.0 * silk.highlight.rgb * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic;
         key = 1.0;
     }
+    if silk.kind == HAIR && silk.style == HYBRID {
+        accent *= 1.6;
+    }
+    // ZZZ keeps the cel look above. Painted eyes, lashes and facial details
+    // keep it in every style, and Hybrid also keeps it on hair.
+    let semi_pbr = silk.style != ZZZ && silk.kind != IRIS && silk.kind != SCLERA
+        && silk.kind != LASH && silk.kind != DETAIL
+        && (silk.kind != HAIR || silk.style == ENDFIELD);
+    if semi_pbr {
+        let diffuse = dot(n, sun);
+        let wide = smoothstep(-0.32, 0.64, diffuse);
+        if silk.kind == HAIR {
+            key = wide;
+            accent = 0.35 * accent + strand_specular(n, in.up, halfway, uv, base);
+        } else if silk.kind == TIGHTS || silk.kind == SATIN || silk.kind == METAL {
+            // These already carry an anisotropic lobe and, for metal, a dark base.
+            key = wide;
+        } else {
+            let surface = response();
+            let f0 = mix(vec3<f32>(0.04), base, surface.metallic);
+            let specular = sun_specular(n, eye, sun, f0, surface.roughness);
+            if silk.kind == FACE {
+                if silk.style == ENDFIELD {
+                    // Soften the painted sweep without losing the nose and cheek split.
+                    key = mix(custom_face_light(local * sun, local * n), key, 0.45);
+                }
+                accent += specular;
+            } else {
+                let fuzz = surface.fuzz * pow(1.0 - saturate(dot(n, eye)), 3.0) * (0.30 + 0.70 * saturate(diffuse + 0.3));
+                key = wide;
+                accent = specular + fuzz * (0.35 + base);
+            }
+            if silk.kind == SKIN {
+                // Red scatters furthest across the terminator.
+                accent += base * vec3<f32>(0.10, 0.030, 0.012) * 4.0 * key * (1.0 - key);
+            } else if silk.kind == JEWEL {
+                accent += 0.21 * base;
+            }
+            // Metal reflects light it would otherwise scatter.
+            base *= 1.0 - 0.6 * surface.metallic;
+        }
+        // Shadows lose part of their violet and pick up more sky from above
+        // than from the ground.
+        let grey = vec3<f32>(dot(shade, vec3<f32>(0.2126, 0.7152, 0.0722)));
+        shade = mix(grey, shade, 0.72) * mix(0.84, 1.10, 0.5 + 0.5 * n.y);
+    }
     // Ground the body and outfit in sun shadow. Faces, eyes, lashes and
     // facial details keep their painted light, and hair keeps its strand bands.
     let shadowed = silk.kind == 0u || silk.kind == CLOTH || silk.kind == LEATHER
@@ -581,7 +685,8 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     let aa = min(0.16, 0.5 * fwidth(grazing));
     let edge = smoothstep(0.57-aa, 0.84+aa, grazing);
     let rim = mix(silk.rim_fill, silk.rim_key, smoothstep(-0.32, 0.38, dot(n, sun)));
-    let strength = select(0.80, 0.12, silk.kind == FACE || silk.kind == IRIS || silk.kind == LASH);
+    let strength = select(0.80, 0.12, silk.kind == FACE || silk.kind == IRIS || silk.kind == LASH)
+        * select(1.0, 0.45, semi_pbr);
     let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
     var color = base * mix(shade, vec3<f32>(1.25, 1.17, 1.13), key);
     let under = silk.under.rgb * mix(vec3<f32>(0.62, 0.46, 0.60), vec3<f32>(1.25, 1.17, 1.13), key);

@@ -69,8 +69,15 @@ fn hidden_holdout_matches_solo_replay() {
 fn hidden_suite_matches_solo_replay() {
     let (dir, report) = capture("--qa-suite");
     assert_eq!(report["avatar_path"], "assets/avatars/traveler-layered.vrm");
-    for value in report["scene"].as_object().unwrap().values() {
-        assert!(value.as_u64().unwrap() > 0);
+    assert_eq!(report["schema_version"], 2);
+    let scene = report["scene"].as_object().unwrap();
+    for (name, value) in scene {
+        match name.as_str() {
+            // The suite runs in the default style, which draws no ink.
+            "render_style" => assert_eq!(value, "hybrid"),
+            "visible_outlines" => assert_eq!(value, 0),
+            _ => assert!(value.as_u64().unwrap() > 0, "{name}"),
+        }
     }
     let shots = report["shots"].as_array().unwrap();
     assert_eq!(shots.len(), 15);
