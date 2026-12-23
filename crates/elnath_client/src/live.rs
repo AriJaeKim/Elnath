@@ -1508,6 +1508,66 @@ mod tests {
     }
 
     #[test]
+    fn arbitrated_faces_and_bounded_gaze_leave_replay_unchanged() {
+        use bevy_vrm1::prelude::{LookAtProperties, RangeMap};
+        let mut app = client();
+        let mut plain = client();
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let rig = world
+            .spawn((ChildOf(player), crate::avatar::PlayerRig))
+            .id();
+        let wide = RangeMap {
+            input_max_value: 0.,
+            output_scale: 80.,
+        };
+        world.entity_mut(rig).insert((
+            crate::expression::Performance::new(rig),
+            bevy_vrm1::prelude::ExpressionOverrides::default(),
+            LookAtProperties {
+                range_map_vertical_up: wide,
+                ..default()
+            },
+        ));
+        for session in [&mut app, &mut plain] {
+            press(session, KeyCode::KeyW);
+        }
+        let mut contested = [false; 3];
+        for _ in 0..5 {
+            press(&mut app, KeyCode::F6);
+            // A smiling line runs into every preview.
+            app.world_mut()
+                .get_mut::<crate::expression::Performance>(rig)
+                .unwrap()
+                .say("Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
+            for _ in 0..240 {
+                frame(&mut app, 17);
+                frame(&mut plain, 17);
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.release(KeyCode::F6);
+                keys.clear_just_pressed(KeyCode::F6);
+                let face = &weights(&app, rig).0;
+                assert!(face.values().all(|w| (0. ..=1.).contains(w)), "{face:?}");
+                let of = |name: &str| face.get(name).copied().unwrap_or_default();
+                let moods = ["happy", "relaxed", "surprised", "angry", "sad"].map(of);
+                assert!(moods.iter().sum::<f32>() <= 1.00001, "{face:?}");
+                assert!(of("blink") + of("surprised") <= 1.00001, "{face:?}");
+                contested[0] |= of("blink") > 0.5 && face.contains_key("surprised");
+                contested[1] |= of("happy") > 0.01 && of("angry") > 0.5;
+                contested[2] |= of("happy") > 0.9 && of("aa") > 0.3;
+            }
+        }
+        assert_eq!(contested, [true; 3]);
+        let gaze = app.world().get::<LookAtProperties>(rig).unwrap();
+        assert_eq!(gaze.range_map_vertical_up, RangeMap::default());
+        assert_eq!(sim(&plain).digest().unwrap(), sim(&app).digest().unwrap());
+        assert_replay(&app);
+    }
+
+    #[test]
     fn fixed_ticks_buffer_jump_interpolate_every_root_and_replay() {
         let mut app = client();
         let start = sim(&app).actor(0).unwrap();
