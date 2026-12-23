@@ -11,7 +11,7 @@ use crate::{
     customizer::Studio,
     fitting,
     scenery::RimLight,
-    silk::{CLOTH, Silk},
+    silk::{self, CLOTH, Silk},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -117,9 +117,17 @@ impl Cloth {
             ));
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.; 3]; count]);
             mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; count]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, Self::uvs(layer, count));
             let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
             let (color, shade, highlight) = fitting::colors(paint, profile.palette).unwrap();
+            let weave = if matches!(layer, Layer::Scarf | Layer::Jacket) {
+                "wool"
+            } else {
+                "cotton"
+            };
             let mat = world.resource_mut::<Assets<Silk>>().add(Silk {
+                fabric: silk::fabric(weave, CLOTH),
+                under: fitting::under(profile.palette.skin, false),
                 color,
                 shade,
                 highlight,
@@ -143,6 +151,23 @@ impl Cloth {
             c.panels.push((handle, range));
         }
         c
+    }
+
+    // The closed skirt mirrors U at half way, so its seam quad never sweeps
+    // the whole sheet backwards.
+    fn uvs(layer: Layer, count: usize) -> Vec<[f32; 2]> {
+        let cols = if layer == Layer::Skirt { COLS } else { 4 };
+        (0..count)
+            .map(|i| {
+                let x = (i % cols) as f32;
+                let u = if layer == Layer::Skirt {
+                    1. - (2. * x / cols as f32 - 1.).abs()
+                } else {
+                    x / (cols - 1) as f32
+                };
+                [u, (i / cols) as f32 / (ROWS - 1) as f32]
+            })
+            .collect()
     }
 
     fn pattern() -> Self {
@@ -908,6 +933,29 @@ mod tests {
                         .all(|s| s.gap(a_node.p, 0.) >= 0.)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn installed_panels_carry_one_uv_per_vertex() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<Silk>>();
+        world.init_resource::<Studio>();
+        world.init_resource::<RimLight>();
+        let owner = world.spawn_empty().id();
+        let cloth = Cloth::install(&mut world, owner);
+        assert_eq!(cloth.panels.len(), LAYERS.len());
+        for (handle, range) in &cloth.panels {
+            let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
+            assert_eq!(mesh.count_vertices(), range.len());
+            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!("missing UVs")
+            };
+            assert_eq!(uvs.len(), range.len());
+            assert!(uvs.iter().flatten().all(|x| (0.0..=1.0).contains(x)));
         }
     }
 

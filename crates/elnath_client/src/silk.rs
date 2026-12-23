@@ -15,6 +15,7 @@ use bevy::{
 use bevy_vrm1::prelude::{
     EffectiveExpressionWeights, MToonMaterial, OutlineWidthMode, VrmSystemSets,
 };
+use elnath_core::AnimePalette;
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("c163f53e-e73f-4e2a-b689-dc4d15419253");
 
@@ -81,6 +82,12 @@ pub struct Silk {
     pub vowels: Vec4,
     #[uniform(0)]
     pub expression: Vec4,
+    /// (denier, roughness, anisotropy, weave cycles per UV)
+    #[uniform(0)]
+    pub fabric: Vec4,
+    /// Linear skin RGB seen through tights and lace.
+    #[uniform(0)]
+    pub under: Vec4,
     #[texture(1)]
     #[sampler(2)]
     pub paint: Option<Handle<Image>>,
@@ -100,6 +107,26 @@ const SCLERA: u32 = 7;
 const LEATHER: u32 = 8;
 const SKIN: u32 = 9;
 pub(crate) const CLOTH: u32 = 10;
+const TIGHTS: u32 = 11;
+const SATIN: u32 = 12;
+const LACE: u32 = 13;
+const METAL: u32 = 14;
+
+pub(crate) fn fabric(name: &str, kind: u32) -> Vec4 {
+    let wool = name
+        .split('.')
+        .any(|token| token.eq_ignore_ascii_case("wool"));
+    match kind {
+        TIGHTS => Vec4::new(30., 0.35, 0.6, 220.),
+        SATIN => Vec4::new(0., 0.25, 0.9, 0.),
+        LACE => Vec4::new(0., 0.8, 0., 28.),
+        METAL => Vec4::new(0., 0.3, 0.7, 140.),
+        LEATHER => Vec4::new(0., 0.55, 0., 90.),
+        CLOTH if wool => Vec4::new(0., 0.9, 0., 0.),
+        CLOTH => Vec4::new(0., 0.75, 0., 160.),
+        _ => Vec4::ZERO,
+    }
+}
 
 impl From<&Silk> for bool {
     fn from(silk: &Silk) -> bool {
@@ -161,7 +188,16 @@ fn linear_hdmf(images: &mut Assets<Image>, handle: &Handle<Image>) -> Option<Han
     Some(images.add(linear))
 }
 
+fn hosiery(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("tights") || name.contains("hosiery")
+}
+
 fn surface(name: &str) -> (u32, bool) {
+    if hosiery(name) {
+        return (TIGHTS, true);
+    }
+    let name = name.rsplit('.').next().unwrap_or(name);
     let kind = match name {
         "face" | "porcelain" => FACE,
         "skin" | "bodyskin" | "concha" => SKIN,
@@ -171,6 +207,10 @@ fn surface(name: &str) -> (u32, bool) {
         "lash" | "brow" => LASH,
         "ivory" | "sclera" => SCLERA,
         "ink" | "boot" | "leather" => LEATHER,
+        "wool" | "cotton" => CLOTH,
+        "satin" => SATIN,
+        "lace" => LACE,
+        "metal" => METAL,
         _ => 0,
     };
     let outline = !matches!(kind, IRIS | LASH | SCLERA) && !matches!(name, "gold" | "jade" | "ink");
@@ -178,6 +218,9 @@ fn surface(name: &str) -> (u32, bool) {
 }
 
 fn custom_surface(name: &str) -> (u32, bool) {
+    if hosiery(name) {
+        return (TIGHTS, true);
+    }
     // Blender appends numeric suffixes to duplicated material names.
     let mut tokens = name.rsplit('.');
     let paint = tokens
@@ -276,7 +319,7 @@ pub(crate) fn dress(
         let (kind, outline) = if custom {
             custom_surface(name)
         } else {
-            surface(name.rsplit('.').next().unwrap())
+            surface(name)
         };
         let (color, shade, highlight) = if custom {
             commands
@@ -306,6 +349,8 @@ pub(crate) fn dress(
             rim_key: rim.key,
             vowels: Vec4::ZERO,
             expression: Vec4::ZERO,
+            fabric: fabric(name, kind),
+            under: crate::fitting::under(AnimePalette::default().skin, custom),
             paint: source.base_color_texture.clone(),
             has_sweep: sweep.is_some().into(),
             sweep,
@@ -533,6 +578,107 @@ mod tests {
             }
         }
         assert_eq!(custom_surface(""), (0, true));
+    }
+
+    /// CPU mirror of the tights coverage in silk.wesl.
+    fn tights_opacity(denier: f32, facing: f32) -> f32 {
+        let a = 1.0 - (-denier / 40.0).exp();
+        1.0 - (1.0 - a).powf(1.0 / facing.max(0.2))
+    }
+
+    #[test]
+    fn tights_opacity_is_bounded_and_rises_at_grazing_angles_and_with_denier() {
+        let shader = include_str!("silk.wesl");
+        assert!(shader.contains("1.0 - exp(-silk.fabric.x / 40.0)"));
+        assert!(shader.contains("1.0 - pow(1.0 - a, 1.0 / max(dot(n, eye), 0.2))"));
+        for denier in [0., 10., 30., 80., 400.] {
+            let mut last = 0.;
+            // N·V falls from facing to back-facing.
+            for step in (-20..=100).rev() {
+                let opacity = tights_opacity(denier, step as f32 / 100.);
+                assert!((0.0..=1.0).contains(&opacity));
+                assert!(opacity >= last);
+                last = opacity;
+            }
+        }
+        for facing in [0.1, 0.5, 1.] {
+            assert!(tights_opacity(15., facing) < tights_opacity(40., facing));
+            assert!(tights_opacity(40., facing) < tights_opacity(80., facing));
+        }
+    }
+
+    #[test]
+    fn fabric_names_pick_kind_outline_and_parameters() {
+        for (name, kind) in [
+            ("tights", TIGHTS),
+            ("Sheer_TIGHTS.001", TIGHTS),
+            ("Hosiery.black", TIGHTS),
+            ("jacket.satin", SATIN),
+            ("lace", LACE),
+            ("metal", METAL),
+            ("wool", CLOTH),
+            ("cotton", CLOTH),
+        ] {
+            assert_eq!(surface(name), (kind, true), "{name}");
+            assert_eq!(custom_surface(name), (kind, true), "{name}");
+        }
+        assert_eq!(custom_surface("Satin.002"), (SATIN, true));
+        assert_eq!(custom_surface("necklace"), (0, true));
+        assert_eq!(fabric("jacket.Wool.001", CLOTH).y, 0.9);
+        assert_eq!(fabric("cotton", CLOTH).y, 0.75);
+        assert!(fabric("cotton", CLOTH).w > 0.);
+        for kind in [0, FACE, HAIR, IRIS, HULL, SKIN, JEWEL] {
+            assert_eq!(fabric("x", kind), Vec4::ZERO);
+        }
+    }
+
+    #[test]
+    fn dressing_sets_fabric_only_on_opaque_fabric_parts() {
+        let mut app = dressing_app();
+        let world = app.world_mut();
+        let root = world.spawn(CustomAvatar).id();
+        let [tights, sheer, face, hair, iris] = [
+            ("tights", AlphaMode::Opaque),
+            ("tights", AlphaMode::Blend),
+            ("face", AlphaMode::Opaque),
+            ("hair", AlphaMode::Opaque),
+            ("iris", AlphaMode::Opaque),
+        ]
+        .map(|(name, alpha_mode)| {
+            let handle = world
+                .resource_mut::<Assets<MToonMaterial>>()
+                .add(MToonMaterial {
+                    alpha_mode,
+                    ..default()
+                });
+            world
+                .spawn((
+                    ChildOf(root),
+                    GltfMaterialName(name.into()),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(handle),
+                ))
+                .id()
+        });
+        app.update();
+        let world = app.world();
+        let silk = |e| {
+            let handle = world.get::<MeshMaterial3d<Silk>>(e).unwrap();
+            world.resource::<Assets<Silk>>().get(&handle.0).unwrap()
+        };
+        assert_eq!(silk(tights).kind, TIGHTS);
+        assert_eq!(silk(tights).fabric, fabric("tights", TIGHTS));
+        assert_eq!(
+            silk(tights).under,
+            crate::fitting::under(AnimePalette::default().skin, true)
+        );
+        assert!(world.get::<MeshMaterial3d<Silk>>(sheer).is_none());
+        assert!(world.get::<MeshMaterial3d<MToonMaterial>>(sheer).is_some());
+        for part in [face, hair, iris] {
+            assert_eq!(silk(part).fabric, Vec4::ZERO);
+            assert_eq!((silk(part).vowels, silk(part).expression), default());
+        }
     }
 
     #[test]
