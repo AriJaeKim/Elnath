@@ -25,7 +25,9 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Follow the desktop traveler with petals and pollen or rain. Replace effects on Atlas crossings. Fade plaza and forge lanterns at dusk and light painted surfaces and bundled characters.
 - [x] Generate local PCM for movement, completed work, commissions and weather. M toggles sound and updates the controls strip. Keep capture mode silent and verify replay separately.
 - [x] Generate dodge, light strike, heavy strike, guard and tea clips. Fade the loops between all four weathers and on M without a volume jump.
-- [ ] Write the strike and guard cues from combat and the tea cue from tea drinking. Dodge plays by itself once a solo input sends `RegionIntent::Dodge`. Connected play needs replicated dodge state.
+- [x] Drink tea in solo play with T. The traveler raises a cup, the steam rises and the cup clinks once per sip. Any move, jump or action key ends it on the same frame.
+- [ ] Replicate the tea break in connected play. Bend the traveler's sleeve cleanly at the raised elbow and close the fingers on the cup handle.
+- [ ] Write the strike and guard cues from combat. Dodge plays by itself once a solo input sends `RegionIntent::Dodge`. Connected play needs replicated dodge state.
 - [ ] Playtest foot contact, the five action cues and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
 
 ### Break Mechanics Round 2

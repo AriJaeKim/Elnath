@@ -351,6 +351,7 @@ impl Hands {
     pub(super) fn blend_hands(
         &self,
         layer: &Layer,
+        tea: Option<(f32, [Quat; 2])>,
         mut apply: impl FnMut(Entity, &dyn Fn(Quat) -> Quat),
     ) {
         for &Link { joint, slot, side } in &self.0 {
@@ -362,7 +363,19 @@ impl Hands {
                 } else {
                     digit_weight(track.weight, sampled, joint.rest.rotation)
                 };
-                blend(sampled, target, weight)
+                let posed = blend(sampled, target, weight);
+                let Some((weight, wrists)) = tea else {
+                    return posed;
+                };
+                // An open palm under the saucer and a grip on the cup.
+                let held = if slot == 0 {
+                    wrists[side]
+                } else {
+                    [Preset::Relaxed, Preset::Grip][side]
+                        .pose()
+                        .joint_delta(slot, [1., -1.][side])
+                };
+                blend(posed, joint.rotated(held), weight)
             });
         }
     }
@@ -800,7 +813,7 @@ mod tests {
         fist.advance(&dodge, 1.);
         let posed = |world: &World, root: Entity| {
             let mut seen = Vec::new();
-            Hands::bind(&world.entity(root), joint).blend_hands(&fist, |id, pose| {
+            Hands::bind(&world.entity(root), joint).blend_hands(&fist, None, |id, pose| {
                 let bone = pose(Quat::IDENTITY);
                 assert!(bone.is_normalized());
                 seen.push((id, bone));
@@ -890,7 +903,7 @@ mod tests {
         let authored = Quat::from_rotation_z(-0.4);
         let sample = |layer: &Layer, clip: Quat| {
             let mut out = Vec::new();
-            hands.blend_hands(layer, |_, pose| out.push(pose(clip)));
+            hands.blend_hands(layer, None, |_, pose| out.push(pose(clip)));
             out
         };
         let idle = Layer::default();
