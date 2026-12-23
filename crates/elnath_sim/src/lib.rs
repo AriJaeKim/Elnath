@@ -18,6 +18,7 @@ mod routine;
 mod simulation;
 mod social;
 mod terrain;
+mod xr_bridge;
 pub use atlas::{
     ATLAS_SCHEMA, Atlas, BORDER_REACH_MM, Crossing, DORMANT_LOADED_MAX, RegionCoord, RegionStatus,
 };
@@ -43,6 +44,7 @@ pub use social::{
     MAX_TRUST, NOTEWORTHY_QUALITY, noteworthy,
 };
 pub use terrain::{Body, MovementTerrain};
+pub use xr_bridge::XrIntentBridge;
 
 use bevy_app::FixedUpdate;
 use bevy_ecs::prelude::{Mut, Res, ResMut, Resource, Schedule, World};
