@@ -1,4 +1,5 @@
-//! Offline login issuer. Only the issuer and zone need the long-lived keys.
+//! Login token issuer. Only the issuer and zone need the long-lived keys.
+//! `login_service` puts it behind HTTP.
 use crate::token::{build_connect_token, hex, unhex};
 use crate::{ConnectToken, Key, LOOPBACK_KEY, PROTOCOL_ID, SeatKey, SeatToken, unix_now};
 use lightyear::netcode::{CONNECT_TOKEN_BYTES, NETCODE_VERSION};
@@ -6,7 +7,7 @@ use std::io::Read;
 use std::net::{SocketAddr, SocketAddrV4};
 use std::path::Path;
 
-const MAX_CONNECT_TTL_SECS: i32 = 300;
+pub(crate) const MAX_CONNECT_TTL_SECS: i32 = 300;
 
 pub fn parse_netcode_key(text: &str) -> Result<Key, &'static str> {
     crate::parse_seat_key(text).map_err(|_| "netcode key must be 64 hex digits")
@@ -41,9 +42,21 @@ pub fn load_seat_key_file(path: &Path) -> Result<SeatKey, String> {
     Ok(crate::parse_seat_key(&read_hex_file(path, 64)?)?)
 }
 
+/// The caller key file of the login service.
+pub fn load_caller_key_file(path: &Path) -> Result<crate::CallerKey, String> {
+    crate::parse_seat_key(&read_hex_file(path, 64)?)
+        .map_err(|_| "caller key must be 64 hex digits".into())
+}
+
 pub struct LoginIssuer {
     netcode_key: Key,
     seat_key: SeatKey,
+}
+
+impl std::fmt::Debug for LoginIssuer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginIssuer").finish_non_exhaustive()
+    }
 }
 
 /// Both fields are bearer credentials. Give the client only the connect token.
@@ -52,12 +65,25 @@ pub struct IssuedConnectToken {
     pub connect_token_hex: String,
 }
 
+impl std::fmt::Debug for IssuedConnectToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IssuedConnectToken")
+            .field("seat_token", &self.seat_token)
+            .finish_non_exhaustive()
+    }
+}
+
 impl LoginIssuer {
     pub fn new(netcode_key: Key, seat_key: SeatKey) -> Self {
         Self {
             netcode_key,
             seat_key,
         }
+    }
+
+    /// Whether `key` is one of the two token keys.
+    pub(crate) fn uses_key(&self, key: &[u8; 32]) -> bool {
+        *key == self.netcode_key || *key == self.seat_key
     }
 
     /// The seat uses the supplied Unix time. Lightyear starts its shorter

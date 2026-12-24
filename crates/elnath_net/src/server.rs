@@ -67,8 +67,25 @@ fn help_line(
 }
 
 const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
-/// Most recent refusals kept for `ZoneServer::refusals`.
-const REFUSAL_LOG_MAX: usize = 64;
+/// Most recent entries kept by `ZoneServer::refusals` and `ZoneServer::closures`.
+const ADMISSION_LOG_MAX: usize = 64;
+
+/// Append to a bounded log, dropping the oldest entry when it is full.
+fn log_recent<T>(log: &mut VecDeque<T>, entry: T) {
+    if log.len() == ADMISSION_LOG_MAX {
+        log.pop_front();
+    }
+    log.push_back(entry);
+}
+
+/// A seated link the zone closed because its token was revoked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Closure {
+    pub slot: u16,
+    pub peer: PeerId,
+    /// Zone tick at which the link was closed.
+    pub tick: u64,
+}
 
 /// Every applied frame, run-length encoded as `(ticks, one intent per slot)`.
 pub type Frames = Vec<(u32, Vec<RegionIntent>)>;
@@ -90,6 +107,10 @@ struct Seat {
     /// The last peer seated here, kept across disconnects.
     owner: Option<PeerId>,
     link: Option<Entity>,
+    /// The token that seated `link`, checked again when a revocation is added.
+    token: Option<SeatToken>,
+    /// The token was revoked. `links` closes the link on its next pass.
+    revoked: bool,
     body: Option<Body>,
     hold: Option<Submit>,
     /// Newest accepted submission. Kept across disconnects and peers so a
@@ -251,17 +272,26 @@ impl Seat {
         changed.then_some(&*state)
     }
 
+    /// Take the body out of the world and forget the link.
+    fn vacate(&mut self, world: &mut World) {
+        if let Some(body) = self.body.take() {
+            world.despawn(body.entity);
+        }
+        self.disconnect();
+    }
+
     /// Forget a dead link and its hold.
     fn disconnect(&mut self) {
         self.seq = self.numbers().seq;
         self.hold = None;
         (self.link, self.sent, self.view) = (None, None, None);
+        (self.token, self.revoked) = (None, false);
     }
 }
 
 /// On a link the server has looked at: seated, or refused with no seat.
 #[derive(Component)]
-struct Seated;
+pub(crate) struct Seated;
 
 type Address = (RegionCoord, [i32; 2]);
 
@@ -387,6 +417,8 @@ pub struct ZoneServer {
     revocations: RevocationList,
     refusals: VecDeque<(PeerId, Refusal)>,
     refused: u64,
+    closures: VecDeque<Closure>,
+    closed: u64,
     /// None unless `commit_repairs` was called.
     commits: Option<RepairCommits>,
     /// None unless `prefetch_regions` was called. The lock only makes the
@@ -413,8 +445,11 @@ impl ZoneServer {
     }
 
     pub fn metrics(&self) -> crate::ServerMetrics {
-        self.meter
-            .snapshot(self.seats.iter().filter(|s| s.link.is_some()).count())
+        let connected = self.seats.iter().filter(|s| s.link.is_some()).count();
+        crate::ServerMetrics {
+            revoked_connections: self.closed,
+            ..self.meter.snapshot(connected)
+        }
     }
     /// Read only the simulation where this actor actually stands.
     pub fn sim(&self, slot: usize) -> Option<&Simulation> {
@@ -443,23 +478,76 @@ impl ZoneServer {
     pub fn fault(&self) -> Option<&'static str> {
         self.fault
     }
-    /// Admission changes affect future connections only, including reconnects.
+    /// Refuse this token from now on. Like the other revocations, it also covers
+    /// a link that is already seated: its held intent is dropped at once and the
+    /// zone closes it in its next update. The seat stays reserved for its peer.
     pub fn revoke_token(&mut self, token: &SeatToken) -> Result<(), &'static str> {
-        self.revocations.revoke_exact(token)
+        self.revocations.revoke_exact(token)?;
+        self.mark_revoked();
+        Ok(())
     }
 
     pub fn revoke_client(&mut self, client_id: u64, not_before: u64) -> Result<(), &'static str> {
-        self.revocations.set_client_cutoff(client_id, not_before)
+        self.revocations.set_client_cutoff(client_id, not_before)?;
+        self.mark_revoked();
+        Ok(())
     }
 
     pub fn revoke_seat(&mut self, seat: u16, not_before: u64) -> Result<(), &'static str> {
-        self.revocations.set_seat_cutoff(seat, not_before)
+        self.revocations.set_seat_cutoff(seat, not_before)?;
+        self.mark_revoked();
+        Ok(())
     }
 
     /// Add a loaded policy. Existing entries are kept or raised, never removed.
     /// Returns how many entries changed, or refuses the whole list if full.
     pub fn merge_revocations(&mut self, list: &RevocationList) -> Result<usize, &'static str> {
-        self.revocations.merge(list)
+        let changed = self.revocations.merge(list)?;
+        if changed > 0 {
+            self.mark_revoked();
+        }
+        Ok(changed)
+    }
+
+    /// Flag every seated link the policy now refuses and drop its hold, so no
+    /// tick can run another intent for it. Called only when the policy grows.
+    fn mark_revoked(&mut self) {
+        for (slot, seat) in self.seats.iter_mut().enumerate() {
+            let Some(token) = &seat.token else {
+                continue;
+            };
+            if self.revocations.check_seated(slot as u16, token).is_err() {
+                seat.revoked = true;
+                seat.hold = None;
+            }
+        }
+    }
+
+    /// Close the links `mark_revoked` flagged. Lightyear 0.31 has no call to
+    /// disconnect one netcode client, so this removes the link the same way its
+    /// own timeout does. The client gets no notice and finds out through its
+    /// netcode timeout. Netcode drops what it still sends.
+    fn close_revoked(&mut self, world: &mut World) {
+        let tick = self.atlas.tick();
+        for (slot, seat) in self.seats.iter_mut().enumerate() {
+            if !seat.revoked {
+                continue;
+            }
+            if let Some(link) = seat.link
+                && let Ok(mut link) = world.get_entity_mut(link)
+            {
+                link.insert(Disconnected {
+                    reason: DisconnectedReason::UserRequested(Some(Refusal::Revoked.to_string())),
+                });
+                link.despawn();
+            }
+            seat.vacate(world);
+            if let Some(peer) = seat.owner {
+                let slot = slot as u16;
+                log_recent(&mut self.closures, Closure { slot, peer, tick });
+                self.closed += 1;
+            }
+        }
     }
 
     pub fn prune_expired_revocations(&mut self) {
@@ -481,6 +569,15 @@ impl ZoneServer {
     /// Links refused a seat since startup.
     pub fn refused(&self) -> u64 {
         self.refused
+    }
+    /// The most recent seated links closed by a revocation, oldest first, at
+    /// most 64.
+    pub fn closures(&self) -> impl ExactSizeIterator<Item = &Closure> {
+        self.closures.iter()
+    }
+    /// Seated links closed by a revocation since startup.
+    pub fn closed(&self) -> u64 {
+        self.closed
     }
     /// None unless `commit_repairs` was called.
     pub fn commit_stats(&self) -> Option<CommitStats> {
@@ -526,10 +623,7 @@ impl ZoneServer {
     ) {
         world.entity_mut(link).insert(Seated);
         if let Err(refusal) = self.seat(world, link, peer, user_data) {
-            if self.refusals.len() == REFUSAL_LOG_MAX {
-                self.refusals.pop_front();
-            }
-            self.refusals.push_back((peer, refusal));
+            log_recent(&mut self.refusals, (peer, refusal));
             self.refused += 1;
         }
     }
@@ -583,6 +677,7 @@ impl ZoneServer {
         *seat = Seat {
             owner: Some(peer),
             link: Some(link),
+            token: Some(token),
             body: seat.body,
             view: Some((region, cell(at))),
             seq: seat.seq,
@@ -769,21 +864,20 @@ impl ZoneServer {
 type Joining = (Entity, &'static RemoteId, Option<&'static TokenUserData>);
 type Unseen = (With<ClientOf>, With<Connected>, Without<Seated>);
 
-/// Every frame: free the seats of dead links, seat new ones and take the
-/// latest submission from each. Lightyear clears unread messages each frame.
-fn links(world: &mut World, joining: &mut QueryState<Joining, Unseen>) {
+/// Every frame: free the seats of dead links, close revoked ones, seat new ones
+/// and take the latest submission from each. Lightyear clears unread messages
+/// each frame, so what a revoked link sent is never read.
+pub(crate) fn links(world: &mut World, joining: &mut QueryState<Joining, Unseen>) {
     world.resource_scope(|world, mut zone: Mut<ZoneServer>| {
         for seat in &mut zone.seats {
             if seat
                 .link
                 .is_some_and(|link| world.get::<Connected>(link).is_none())
             {
-                if let Some(body) = seat.body.take() {
-                    world.despawn(body.entity);
-                }
-                seat.disconnect();
+                seat.vacate(world);
             }
         }
+        zone.close_revoked(world);
         let joining: Vec<(Entity, PeerId, Option<[u8; USER_DATA_BYTES]>)> = joining
             .iter(world)
             .map(|(link, remote, data)| (link, remote.0, data.map(|d| d.0)))
@@ -935,6 +1029,8 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         revocations: RevocationList::default(),
         refusals: VecDeque::new(),
         refused: 0,
+        closures: VecDeque::new(),
+        closed: 0,
         commits: None,
         prefetch: None,
     };
