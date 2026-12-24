@@ -221,7 +221,7 @@ The server accepts an issuer clock up to 60 seconds ahead (`ISSUE_SKEW_SECS`). T
 
 On reconnect, an open token requests the seat the client held in this server process. If the server API has set a cutoff for that seat and the token predates it, the server refuses the token even when another seat is free.
 
-These settings apply to new connections. Key files must be supplied again after a restart, and so must revocations unless they are in a file. To keep them, serve with `--revocations <path>`. Any `--revoke-*` flag alongside it is written to that file before the server accepts a connection. To revoke while the server runs, use a second shell:
+Key settings apply to new connections. A revocation also closes a connection whose token it covers. Key files must be supplied again after a restart, and so must revocations unless they are in a file. To keep them, serve with `--revocations <path>`. Any `--revoke-*` flag alongside it is written to that file before the server accepts a connection. To revoke while the server runs, use a second shell:
 
 ```sh
 elnath_server --revoke-only --revocations ../revoked.txt --seat-key-file ../seat.key --revoke-token <hex>
@@ -229,7 +229,7 @@ elnath_server --revoke-only --revocations ../revoked.txt --revoke-client 1001:<u
 elnath_server --seat-key-file ../seat.key --save ../zone.save --revocations ../revoked.txt
 ```
 
-The first `--revoke-*` flag creates the file. Without one, a missing file stops startup, so a mistyped path cannot admit revoked tokens. A running server checks the file about once a second and adds new entries. A player who is already connected keeps playing until they disconnect. Deleting a line takes effect at the next start. If the file becomes unreadable, the server logs that and keeps its current policy.
+The first `--revoke-*` flag creates the file. Without one, a missing file stops startup, so a mistyped path cannot admit revoked tokens. A running server checks the file about once a second and adds new entries. A connected player whose token is now revoked is disconnected on the next server step and cannot act any more. Their seat, position and pack stay reserved for a replacement token. Their client notices after about three seconds without an answer, and the same client id cannot reconnect before then. Deleting a line takes effect at the next start. If the file becomes unreadable, the server logs that and keeps its current policy.
 
 `--revoke-token` checks the token against `--seat-key-file` (and `--previous-seat-key-file` if given) and refuses one that neither key signed. The command line, with the token in it, may be visible to other local users and kept in shell history.
 
@@ -247,7 +247,17 @@ elnath_server --issue-connect --addr 127.0.0.1:5000 --client-id 1001 --seat 0 --
 elnath_client --connect-token-file ../join.hex
 ```
 
-Give the client only the resulting bearer token. Keep it private. Omit `--seat` for an open seat. Standard error reports the seat's Unix issue and expiry times (`--ttl` defaults to 86400 seconds) and whether each key is `private` or `public-loopback`. Join before both the seat and the handshake token expire (`--connect-ttl` accepts 1 to 300 seconds, default 30). Reissue for a later join. The same `--revocations` file applies to these tokens. Use a `--revoke-client` cutoff for them, because `--revoke-token` takes the hex printed by `--issue`. There is no network login service.
+Give the client only the resulting bearer token. Keep it private. Omit `--seat` for an open seat. Standard error reports the seat's Unix issue and expiry times (`--ttl` defaults to 86400 seconds) and whether each key is `private` or `public-loopback`. Join before both the seat and the handshake token expire (`--connect-ttl` accepts 1 to 300 seconds, default 30). Reissue for a later join. The same `--revocations` file applies to these tokens. Use a `--revoke-client` cutoff for them, because `--revoke-token` takes the hex printed by `--issue`.
+
+To issue tokens over HTTP, run the login service as a separate process. Give the calling backend its own random 64-hex-digit key:
+
+```sh
+elnath_server --serve-login 127.0.0.1:8080 --addr 127.0.0.1:5000 --caller-key-file ../caller.key --netcode-key-file ../net.key --seat-key-file ../seat.key
+```
+
+`POST /v1/connect-token` with `Authorization: Bearer <caller key>`, `Content-Type: application/json` and a body such as `{"client_id":1001,"seat":0}` returns `connect_token`, the same hex that `--issue-connect` prints, and its `expires_at`. Leave `seat` out for an open seat. The seat claim lasts as long as the connect token (`--connect-ttl`). Each client id gets at most 5 tokens a minute.
+
+The service speaks plain HTTP on loopback only and has no TLS. It has no accounts either: whoever holds the caller key can request a token for any client id. Only a backend that has already signed the player in should call it.
 
 To record the bridge repair in a local PostgreSQL world, set `ELNATH_DATABASE_URL` in the environment and add `--pg-schema <name>`. The server applies outstanding migrations, or exits if it cannot. It holds the repair only, so keep using `--save` for the zone. Clients can see a repair shortly before it is recorded. The server submits it again after a connection failure or restart. The flag has not been tried against a real PostgreSQL server.
 
@@ -258,7 +268,7 @@ For a hidden capture, add `--smoke target/online` to the player command. It gath
 | `elnath_core` | IDs, intents, receipts, NPC records, region schema and hashing. BLAKE3 1.8.9, Serde 1.0.230 and serde_json 1.0.157 |
 | `elnath_sim` | Headless CLI, fixed ticks and journal. bevy_app and bevy_ecs 0.20.1, bevy_rapier3d 0.37.0 with only `dim3` and `enhanced-determinism` (Rapier 0.36.1), shared Serde and serde_json |
 | `elnath_worldgen` | noise 0.9.0 for elevation, symbios-ground 0.4.2 for thermal erosion and biome weights, ghx_proc_gen 0.10.0 for lot adjacency, symbios-shape 0.5.0 for building volumes, shared serde_json |
-| `elnath_net` | Headless `elnath_server`, offline `elnath_cli` and shared zone client library. lightyear 0.31.0 with Elnath movement prediction and interpolation, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1, BLAKE3 1.8.9 for seat token MACs |
+| `elnath_net` | Headless `elnath_server`, offline `elnath_cli` and shared zone client library. lightyear 0.31.0 with Elnath movement prediction and interpolation, bevy_replicon 0.45.11, bevy_app, bevy_ecs and bevy_state 0.20.1, BLAKE3 1.8.9 for seat token MACs, httparse 1.10.1 for the login service |
 | `elnath_client` | Bevy 0.20.1 with native ButtonInput, bevy_vrm1 0.11.1, image 0.25.10 for PNG verification, shared Serde and serde_json for the QA report and bevy_symbios_ground 0.8.0 with the optional Avian `physics` feature off |
 
 ## License and asset audit

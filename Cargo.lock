@@ -3385,6 +3385,7 @@ dependencies = [
  "elnath_core",
  "elnath_sim",
  "elnath_worldgen",
+ "httparse",
  "lightyear",
  "lightyear_link",
  "postgres",
