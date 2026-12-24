@@ -157,7 +157,7 @@ fn regression(sweep: &angles::Sweep, joints: &Joints) -> Option<String> {
 
 type Error = Box<dyn std::error::Error>;
 
-fn sha256(path: &Path) -> std::io::Result<String> {
+pub(crate) fn sha256(path: &Path) -> std::io::Result<String> {
     use std::{fmt::Write, io::Read};
     let mut hash = Sha256::new();
     let mut file = fs::File::open(path)?;
@@ -176,6 +176,30 @@ fn sha256(path: &Path) -> std::io::Result<String> {
     Ok(hex)
 }
 
+/// An empty directory outside Git. Captures can show a private local avatar.
+pub(crate) fn fresh_dir(output: &Path) -> Result<PathBuf, Error> {
+    let dir = if output.exists() {
+        output.canonicalize()?
+    } else {
+        let absolute = std::path::absolute(output)?;
+        absolute
+            .parent()
+            .ok_or("Missing output parent")?
+            .canonicalize()?
+            .join(absolute.file_name().ok_or("Missing directory name")?)
+    };
+    if dir.ancestors().any(|p| p.join(".git").exists()) {
+        return Err("Keep QA captures outside Git".into());
+    }
+    if !dir.exists() {
+        fs::create_dir(&dir)?;
+    }
+    if fs::read_dir(&dir)?.next().is_some() {
+        return Err("QA requires a fresh directory".into());
+    }
+    Ok(dir)
+}
+
 impl Run {
     pub fn new(
         path: &Path,
@@ -188,25 +212,7 @@ impl Run {
             return Err("Build provenance unavailable".into());
         }
         let avatar_sha256 = sha256(path)?;
-        let dir = if output.exists() {
-            output.canonicalize()?
-        } else {
-            let absolute = std::path::absolute(output)?;
-            absolute
-                .parent()
-                .ok_or("Missing output parent")?
-                .canonicalize()?
-                .join(absolute.file_name().ok_or("Missing directory name")?)
-        };
-        if dir.ancestors().any(|p| p.join(".git").exists()) {
-            return Err("Keep motion QA outside Git".into());
-        }
-        if !dir.exists() {
-            fs::create_dir(&dir)?;
-        }
-        if fs::read_dir(&dir)?.next().is_some() {
-            return Err("Motion QA requires a fresh directory".into());
-        }
+        let dir = fresh_dir(output)?;
         // Leave a durable failure record even if the renderer aborts before
         // Last runs. Only a fully flushed report replaces this marker.
         let marker = serde_json::json!({

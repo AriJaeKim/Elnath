@@ -88,6 +88,12 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 
 ### M1 — Stylized Anime Presence, Character Pipeline & Headless QA
 - [ ] **Silver Palace fidelity pass** ([target](../SPEC.md#visual-fidelity-target)). Review each item in motion and at portrait and chase distances.
+  - [x] Lay the lighting foundation (PR 1). Share the Silk vertex fit across the main, prepass and shadow passes. Shade faces and hair from the sun's shadow map without a hard line. Fade characters into the terrain haze. Switch to AgX and SMAA with MSAA off, and to three cascades ending at 60 m. Add Night/Rain to `--qa-suite`. `--render-qa` measured p95 of at most 6.51 ms at 1080p on an RTX 2080 Ti and a 37.9% drop in body luminance in shade. See the [evidence run](FEATURE_CATALOG.md#evidence-run). Hidden GPU runs only.
+    - [ ] Review the new light, tone mapping and shaded faces in motion with a human playtest.
+    - [ ] Enable the depth and normal prepass on the chase camera together with SSAO (PR 2). Nothing reads them yet.
+    - [ ] Time a crowded street and more avatars. The baseline covers one plaza view.
+    - [ ] Find why one local avatar's hair tips sometimes settle 1/255 apart while the clock is held.
+    - [ ] Fix the near-black grass blades beside houses under Dusk/Rain and Night/Rain. They predate the lighting foundation.
   - [ ] Refine the facial silhouette, eyes, nose, mouth, hands and feet.
   - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware, and separate wool, silk, leather and metal responses.
   - [ ] Add sheer tights by denier with Fresnel skin show-through.
@@ -150,7 +156,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Check the upstream revision, weights and redistribution terms before a trial. Measure penetration, recovery after release, frame time and GPU memory on the same poses. Reject unstable motion or a changed replay digest. Keep ordinary skinning available.
   - Track Rust, WGSL and WebGPU implementations. See the [systems list](SYSTEMS.md#soft-tissue-and-cloth).
 - [ ] **Headless CLI Visual/Audio QA Harness (Argus Layer)**
-  - [x] Hidden Vulkan visual pass via `elnath_client --qa-suite DIR`. Two gathers on seed 42, tick 180, five views under three lighting presets, 15 checked PNGs and a JSON report with digest, clock, avatar and scene counts. The opt-in GPU test compares a separate CPU replay.
+  - [x] Hidden Vulkan visual pass via `elnath_client --qa-suite DIR`. Two gathers on seed 42, tick 180, five views under four lighting presets, 20 checked PNGs and a JSON report with digest, clock, avatar and scene counts. The opt-in GPU test compares a separate CPU replay.
   - [x] **Live & Wired**. `elnath_client --qa-holdout DIR` checks isolated silhouettes and crown exposure at tick 180. Each run captures tune (±30°, ±60°) and holdout (±45°) together and reports separate verdicts. The hidden Vulkan test checks six distinct PNGs and an independent CPU replay. Rear and profile views and human review remain open.
   - [x] **Live & Wired**. `elnath_client --motion-qa DIR` ends with tune (±30°, ±60°) and withheld holdout (±45°) views, and checks joint pops, loop seams and scalp coverage. See [Systems](SYSTEMS.md).
   - [x] Smooth the knee kink at each support change and the arm and shin snap on landing, then tighten the leg and session limits in `motion_qa/continuity.rs`.
