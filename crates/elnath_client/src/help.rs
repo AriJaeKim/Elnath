@@ -63,6 +63,7 @@ const GROUPS: [Group; 4] = [
             ("F6", "help-face"),
             ("F7", "help-wind"),
             ("F8", "help-style"),
+            ("F9", "help-detail"),
             ("K", "help-customize"),
             ("M", "help-sound"),
             // No key changes the language. It is a launch option.
@@ -96,7 +97,7 @@ fn toggle(
 /// and the practice readout.
 pub(crate) fn spawn(commands: &mut Commands, speech: &Speech, connected: bool) {
     const WIDTH: i32 = 490;
-    const ROW: i32 = 18;
+    const ROW: i32 = 17;
     const HEADING: i32 = 25;
     let groups = || {
         GROUPS

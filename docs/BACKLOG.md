@@ -90,10 +90,10 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **Silver Palace fidelity pass** ([target](../SPEC.md#visual-fidelity-target)). Review each item in motion and at portrait and chase distances.
   - [x] Lay the lighting foundation (PR 1). Share the Silk vertex fit across the main, prepass and shadow passes. Shade faces and hair from the sun's shadow map without a hard line. Fade characters into the terrain haze. Switch to AgX and SMAA with MSAA off, and to three cascades ending at 60 m. Add Night/Rain to `--qa-suite`. `--render-qa` measured p95 of at most 6.51 ms at 1080p on an RTX 2080 Ti and a 37.9% drop in body luminance in shade. See the [evidence run](FEATURE_CATALOG.md#evidence-run). Hidden GPU runs only.
     - [ ] Review the new light, tone mapping and shaded faces in motion with a human playtest.
-    - [ ] Enable the depth and normal prepass on the chase camera together with SSAO (PR 2). Nothing reads them yet.
+    - [x] Enable the depth and normal prepass on the chase camera together with SSAO and contact shadows (PR 2B).
     - [ ] Time a crowded street and more avatars. The baseline covers one plaza view.
     - [ ] Find why one local avatar's hair tips sometimes settle 1/255 apart while the clock is held.
-    - [ ] Fix the near-black grass blades beside houses under Dusk/Rain and Night/Rain. They predate the lighting foundation.
+    - [x] Fix the near-black grass blades beside houses under Dusk/Rain and Night/Rain. Two-band rounding in `bevy_grass` turned shaded blades black. `toon_bands` is now 0.
   - [ ] Refine the facial silhouette, eyes, nose, mouth, hands and feet.
   - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware, and separate wool, silk, leather and metal responses.
   - [ ] Add sheer tights by denier with Fresnel skin show-through.
@@ -103,8 +103,13 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
     - [ ] Check both on a dressed local avatar with real coat or skirt chains, with a Vulkan capture and a human playtest.
     - [ ] Order the sleeve and add sleep and distance hold for spring chains.
   - [ ] Raise atmosphere, lighting contrast, contact shadows and environment detail.
-    - [x] PR 2A: generate [Victorian PBR sheets](../assets/textures/README.md#victorian-pbr-sheets-staged) for cobble, brick, plaster, timber and slate. Staged only. Nothing loads them.
-    - [ ] PR 2B: wire the sheets into `ExtendedMaterial<StandardMaterial, _>` with tangents, mips and a repeating sampler. Review tiling, joint scale and wet surfaces in a Vulkan capture.
+    - [x] PR 2A: generate [Victorian PBR sheets](../assets/textures/README.md#victorian-pbr-sheets) for cobble, brick, plaster, timber and slate.
+    - [x] PR 2B: wire the sheets into `ExtendedMaterial<StandardMaterial, _>` with tangents, mips and a repeating sampler. Add rain film, puddles, lamp highlights, specular antialiasing, SSAO, contact shadows and a sky reflection. [Evidence](evidence/2026-12-24-silver-palace-world-pbr-noir.md). Hidden GPU runs only.
+    - [x] PR 3: retone sky, haze, foliage and stone to muted slate and amber, add glow around gas lamps and set the final AgX grade. Hidden GPU runs only.
+    - [ ] Review wet streets, lamp glow and the new palette in motion with a human playtest.
+    - [ ] Stop lamp light and highlights at walls. Lamps cast no shadow.
+    - [ ] Give Silk ambient occlusion and contact shadows, so characters take them like the street does.
+    - [ ] Line up cobble courses where road slabs meet the plaza.
 - [x] Add [offline layer contact lint](SYSTEMS.md#layer-contact-lint) for separate meshes. Mocked CLI tests pass. A run with an external Sculta binary and fitted assets remains open.
 - [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**
   - [x] Render the [original MIT avatar](../assets/avatars/README.md) and idle clip in the region preview with Silk outlines and `bevy_vrm1` spring bones and look-at. Hidden Vulkan smoke covers initialization and playback. Human motion review remains open.
