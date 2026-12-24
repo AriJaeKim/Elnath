@@ -1150,15 +1150,25 @@ pub(crate) mod tests {
             },
             bevy::text::TextPlugin,
             bevy::picking::DefaultPickingPlugins,
+            bevy::camera::visibility::VisibilityPlugin,
             bevy::ui::UiPlugin,
         ))
         .init_asset::<Image>()
         .init_asset::<TextureAtlasLayout>()
+        .init_asset::<Mesh>()
+        .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
         .init_resource::<crate::sound::Mix>()
         .init_resource::<crate::customizer::Studio>()
+        .init_resource::<crate::framing::Framing>()
         .insert_resource(speech)
         .add_systems(Startup, (spawn, crate::customizer::spawn))
-        .add_systems(Update, (fit, crate::customizer::edit));
+        .add_systems(
+            Update,
+            (
+                fit,
+                (crate::customizer::edit, crate::framing::choose).chain(),
+            ),
+        );
         app.world_mut().spawn((
             Camera2d,
             Camera {
@@ -1517,6 +1527,88 @@ pub(crate) mod tests {
             }
         }
         assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    #[test]
+    fn a_real_pointer_clicks_every_view_button_in_the_customizer() {
+        use crate::framing::{View, ViewButton};
+        use bevy::camera::{NormalizedRenderTarget, RenderTarget};
+        use bevy::input::{
+            ButtonState,
+            keyboard::{Key, KeyboardInput},
+        };
+        use bevy::picking::pointer::{Location, PointerAction, PointerId, PointerInput};
+        let mut app = layout(Speech::new("ja-JP"));
+        // There is no window, so the pointer and the camera share an image.
+        let target = RenderTarget::Image(Handle::<Image>::default().into());
+        let world = app.world_mut();
+        let camera = world
+            .query_filtered::<Entity, With<Camera>>()
+            .single(world)
+            .unwrap();
+        world
+            .entity_mut(camera)
+            .insert((target.clone(), bevy::ui::IsDefaultUiCamera));
+        let target: NormalizedRenderTarget = target.normalize(None).unwrap();
+        let click = |app: &mut App, view: View, button: PointerButton| {
+            app.update();
+            let world = app.world_mut();
+            let at = world
+                .query::<(&ViewButton, &bevy::ui::UiGlobalTransform)>()
+                .iter(world)
+                .find(|(button, _)| button.0 == view)
+                .unwrap()
+                .1
+                .translation;
+            for action in [
+                PointerAction::Move { delta: Vec2::ONE },
+                PointerAction::Press(button),
+                PointerAction::Release(button),
+            ] {
+                let location = Location {
+                    target: target.clone(),
+                    position: at,
+                };
+                app.world_mut().write_message(PointerInput::new(
+                    PointerId::Mouse,
+                    location,
+                    action,
+                ));
+                app.update();
+            }
+            app.world().resource::<crate::framing::Framing>().view()
+        };
+        let toggle = |app: &mut App| {
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                app.world_mut().write_message(KeyboardInput {
+                    key_code: KeyCode::KeyK,
+                    logical_key: Key::Character("k".into()),
+                    state,
+                    text: None,
+                    repeat: false,
+                    window: Entity::PLACEHOLDER,
+                });
+            }
+            app.update();
+        };
+        // The hidden panel takes no clicks.
+        assert_eq!(
+            click(&mut app, View::Back, PointerButton::Primary),
+            View::Full
+        );
+        toggle(&mut app);
+        for view in [View::Back, View::Face, View::Bust, View::Full] {
+            assert_eq!(click(&mut app, view, PointerButton::Primary), view);
+            app.update();
+            let world = app.world_mut();
+            for (button, plate) in world.query::<(&ViewButton, &BackgroundColor)>().iter(world) {
+                assert_eq!(plate.0 == LIME, button.0 == view, "{view:?}");
+            }
+        }
+        assert_eq!(
+            click(&mut app, View::Back, PointerButton::Secondary),
+            View::Full
+        );
     }
 
     #[test]

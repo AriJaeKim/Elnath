@@ -7,6 +7,7 @@ mod expression;
 mod facade;
 mod fallback;
 mod fitting;
+mod framing;
 mod garden;
 mod help;
 mod holdout;
@@ -568,25 +569,27 @@ fn follow(
     player: Single<&Transform, With<Player>>,
     camera: Single<(&Chase, &mut Transform), Without<Player>>,
     valley: Res<Valley>,
+    mut director: framing::Director,
 ) {
     let (chase, mut camera) = camera.into_inner();
     let rotation = Quat::from_rotation_y(chase.yaw);
     let mut focus = player.translation + Vec3::Y * 1.95;
     let back = rotation * Vec3::Z;
-    // Shorten the boom before it passes through a wall.
-    let mut distance = chase.distance;
-    for i in 1..=32 {
-        let d = chase.distance * i as f32 / 32.;
-        if !valley.clear((focus + back * d).xz()) {
-            distance = (d - 0.2).max(0.6);
-            break;
-        }
-    }
+    let distance = framing::boom(&valley, focus, back, chase.distance, 0.6);
     focus.y -= (7.2 - distance).clamp(0., 4.2) * 0.22;
     let rise = 0.113 * distance + (distance - 7.).max(0.) * 0.37;
     let eye = focus + back * distance + Vec3::Y * rise;
     let shoulder = rotation * Vec3::X * distance.min(7.2) * 0.21;
-    *camera = Transform::from_translation(eye).looking_at(focus + shoulder, Vec3::Y);
+    let game = framing::Shot {
+        yaw: chase.yaw,
+        reach: distance,
+        eye: eye.y - player.translation.y,
+        look: focus.y - player.translation.y,
+        side: distance.min(7.2) * 0.21,
+    };
+    *camera = director
+        .frame(&player, game, &valley)
+        .unwrap_or_else(|| Transform::from_translation(eye).looking_at(focus + shoulder, Vec3::Y));
 }
 
 #[cfg(test)]

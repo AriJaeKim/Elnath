@@ -188,6 +188,10 @@ bridge-seeking = Hashi heisa 0/2
 # Character customizer
 studio-title = KYARAKUTAA  //  HENSHUU
 studio-keys = K TOJIRU   U/I ERABU   J/L KAERU
+studio-view-full = ZENSHIN
+studio-view-bust = BASUTO
+studio-view-face = KAO
+studio-view-back = USHIRO
 studio-start = MOTO
 studio-on = ARI
 studio-off = NASHI
