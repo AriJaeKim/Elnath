@@ -20,6 +20,7 @@ mod live;
 mod locomotion;
 mod look;
 mod masonry;
+mod mesh_lod;
 mod motion_qa;
 mod online;
 mod paint;
@@ -427,6 +428,9 @@ fn main() -> AppExit {
     silk::register(&mut app);
     fitting::register(&mut app);
     secondary::register(&mut app);
+    app.add_plugins(mesh_lod::MeshLodPlugin {
+        blocking: output.is_some(),
+    });
     if let Some(dir) = output {
         app.insert_resource(WinitSettings::continuous())
             .add_plugins(smoke::Smoke(dir, preview_profile));
