@@ -91,7 +91,7 @@ graph TD
 | `crates/elnath_client/src/fallback.rs` | elnath_client | lib | 146 | 2 | 0 |
 | `crates/elnath_client/src/fitting.rs` | elnath_client | lib | 515 | 9 | 3 |
 | `crates/elnath_client/src/framing.rs` | elnath_client | lib | 782 | 23 | 10 |
-| `crates/elnath_client/src/gait_continuity.rs` | elnath_client | lib | 694 | 14 | 14 |
+| `crates/elnath_client/src/gait_continuity.rs` | elnath_client | lib | 696 | 14 | 14 |
 | `crates/elnath_client/src/garden.rs` | elnath_client | lib | 742 | 29 | 5 |
 | `crates/elnath_client/src/hand_pose.rs` | elnath_client | lib | 927 | 18 | 8 |
 | `crates/elnath_client/src/help.rs` | elnath_client | lib | 142 | 3 | 0 |
@@ -2670,10 +2670,10 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::releasing_movement_around_a_jump_stays_smooth_and_planted` | private | `crates/elnath_client/src/gait_continuity.rs:493` | - | - |
 | `elnath_client::pressing_movement_around_a_jump_stays_smooth_and_planted` | private | `crates/elnath_client/src/gait_continuity.rs:502` | - | - |
 | `elnath_client::a_dodge_leans_and_returns_without_a_snap` | private | `crates/elnath_client/src/gait_continuity.rs:513` | - | - |
-| `elnath_client::slide` | private | `crates/elnath_client/src/gait_continuity.rs:583` | `elnath_client::slides` | - |
-| `elnath_client::slides` | private | `crates/elnath_client/src/gait_continuity.rs:603` | `elnath_client::starting_and_stopping_a_run_slides_the_feet_less` | - |
-| `elnath_client::the_stride_pace_stays_between_rest_and_the_actor` | private | `crates/elnath_client/src/gait_continuity.rs:625` | - | - |
-| `elnath_client::starting_and_stopping_a_run_slides_the_feet_less` | private | `crates/elnath_client/src/gait_continuity.rs:664` | - | - |
+| `elnath_client::slide` | private | `crates/elnath_client/src/gait_continuity.rs:585` | `elnath_client::slides` | - |
+| `elnath_client::slides` | private | `crates/elnath_client/src/gait_continuity.rs:605` | `elnath_client::starting_and_stopping_a_run_slides_the_feet_less` | - |
+| `elnath_client::the_stride_pace_stays_between_rest_and_the_actor` | private | `crates/elnath_client/src/gait_continuity.rs:627` | - | - |
+| `elnath_client::starting_and_stopping_a_run_slides_the_feet_less` | private | `crates/elnath_client/src/gait_continuity.rs:666` | - | - |
 | `elnath_client::Brush::triangle` | pub(crate) | `crates/elnath_client/src/garden.rs:19` | `elnath_client::Brush::base`, `elnath_client::Brush::sprig`, `elnath_client::Brush::tier`, `elnath_client::extrude`, `elnath_client::tuft`, `elnath_client::turned` | `crates/elnath_client/src/facade.rs` (1) |
 | `elnath_client::Brush::face` | private | `crates/elnath_client/src/garden.rs:27` | `elnath_client::Brush::surface`, `elnath_client::Brush::triangle` | - |
 | `elnath_client::Brush::surface` | private | `crates/elnath_client/src/garden.rs:33` | - | - |
@@ -4990,8 +4990,8 @@ Crates with no test functions: none.
 | `releasing_movement_around_a_jump_stays_smooth_and_planted` | `crates/elnath_client/src/gait_continuity.rs:493` | - | `paces_stay_smooth` |
 | `pressing_movement_around_a_jump_stays_smooth_and_planted` | `crates/elnath_client/src/gait_continuity.rs:502` | - | `paces_stay_smooth` |
 | `a_dodge_leans_and_returns_without_a_snap` | `crates/elnath_client/src/gait_continuity.rs:513` | - | `Rig::gait`, `Rig::new`, `Rig::ride`, `peaks`, `within` |
-| `the_stride_pace_stays_between_rest_and_the_actor` | `crates/elnath_client/src/gait_continuity.rs:625` | - | - |
-| `starting_and_stopping_a_run_slides_the_feet_less` | `crates/elnath_client/src/gait_continuity.rs:664` | - | `slides` |
+| `the_stride_pace_stays_between_rest_and_the_actor` | `crates/elnath_client/src/gait_continuity.rs:627` | - | - |
+| `starting_and_stopping_a_run_slides_the_feet_less` | `crates/elnath_client/src/gait_continuity.rs:666` | - | `slides` |
 | `shared_meshes_have_finite_unit_normals_and_complete_colors` | `crates/elnath_client/src/garden.rs:593` | - | `flower_box`, `pool`, `tuft` |
 | `a_full_lean_never_lifts_tuft_roots_out_of_the_ground` | `crates/elnath_client/src/garden.rs:640` | - | `tuft` |
 | `boughs_turn_on_the_trunk_without_opening_it` | `crates/elnath_client/src/garden.rs:653` | - | `tree`, `trunk` |

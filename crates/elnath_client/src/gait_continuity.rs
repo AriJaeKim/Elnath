@@ -507,8 +507,8 @@ fn pressing_movement_around_a_jump_stays_smooth_and_planted() {
     }
 }
 
-// Without the dash the same burst drops the test rig's arms from its T-pose
-// faster than any limit here, so a stand compares with that instead.
+// The same burst drops the test rig's arms from its T-pose, with or without the
+// dash, so a stand has its own limits.
 #[test]
 fn a_dodge_leans_and_returns_without_a_snap() {
     const BURST: i32 = elnath_sim::DODGE_TICKS as i32;
@@ -556,16 +556,18 @@ fn a_dodge_leans_and_returns_without_a_snap() {
             }
             let what = format!("dodge from {name}, grade {grade}");
             println!("{what} lowest sole {low:.4} m");
-            for ((part, limit), [plain, dash]) in [
-                ("leg", (27., 21.)),
-                ("arm", (13., 7.)),
-                ("trunk", (12., 12.)),
-            ]
-            .into_iter()
-            .zip(worst)
+            let (leg, arm) = if speed == 0. {
+                ((27.5, 21.), (29., 18.))
+            } else {
+                ((27., 21.), (13., 7.))
+            };
+            for ((part, limit), [plain, dash]) in
+                [("leg", leg), ("arm", arm), ("trunk", (12., 12.))]
+                    .into_iter()
+                    .zip(worst)
             {
                 println!("{what} {part} without the dash {plain:.1?}");
-                within(&format!("{what} {part}"), dash, worse(limit, plain));
+                within(&format!("{what} {part}"), dash, limit);
             }
             assert!(low > -0.003, "{what} sole sinks to {low}");
         }
