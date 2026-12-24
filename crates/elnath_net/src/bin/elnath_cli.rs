@@ -5,10 +5,22 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     path::Path,
+    process::ExitCode,
 };
 
-const USAGE: &str =
-    "usage: elnath_cli (--inspect-builtin | --inspect-playtest PLAN.json) [--out REPORT.json]";
+const USAGE: &str = "\
+Usage: elnath_cli (--inspect-builtin | --inspect-playtest PLAN.json) [--out REPORT.json]
+       elnath_cli --help | --version";
+
+/// Printed after `USAGE` by `--help`.
+const OPTIONS: &str = "\
+Replays a playtest plan twice offline and reports it as JSON.
+
+  --inspect-builtin             Run the built-in seed 42 plan
+  --inspect-playtest PLAN.json  Run this plan
+  --out REPORT.json             Write to this new file instead of stdout; must come last
+  -h, --help                    Print this help and exit
+  -V, --version                 Print the version and exit";
 
 fn read_plan(path: &Path) -> Result<PlaytestPlan, Box<dyn std::error::Error>> {
     if !path.is_file() {
@@ -25,8 +37,18 @@ fn decode_plan(reader: impl Read) -> Result<PlaytestPlan, Box<dyn std::error::Er
     Ok(PlaytestPlan::parse(&bytes)?)
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let Some(flag) = args.first() {
+        if flag == "--help" || flag == "-h" {
+            println!("{USAGE}\n\n{OPTIONS}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        if flag == "--version" || flag == "-V" {
+            println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
     let (command, out) = match args.as_slice() {
         [command @ .., flag, path] if flag == "--out" => (command, Some(path)),
         other => (other, None),
@@ -34,7 +56,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let plan = match command {
         [flag] if flag == "--inspect-builtin" => PlaytestPlan::builtin(),
         [flag, path] if flag == "--inspect-playtest" => read_plan(Path::new(path))?,
-        _ => return Err(USAGE.into()),
+        _ => {
+            eprintln!("error: unknown, missing or conflicting arguments\n\n{USAGE}");
+            return Ok(ExitCode::FAILURE);
+        }
     };
     let report = plan.run_playtest(elnath_worldgen::generate)?;
     let mut bytes = serde_json::to_vec(&report)?;
@@ -44,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         io::stdout().lock().write_all(&bytes)?;
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
