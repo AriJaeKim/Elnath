@@ -34,6 +34,10 @@ const TAKEOFF_RATE: f32 = 16.;
 // evenly over a start, so the feet catch up sooner for the same peak.
 const SPEED_RATE: f32 = 20.;
 const SPEED_GAIN_MPS2: f32 = 22.;
+// The speed that shapes the trunk and arms. They hold no foot down, so they take
+// longer than the legs. At the leg rate a stop drops an elbow by 75 degrees in
+// five ticks.
+const POISE_RATE: f32 = 10.;
 // The stride phase takes up a speed ahead of the stride length and drops it
 // almost at once. A leg that keeps cycling after the actor has stopped drags
 // its planted foot back.
@@ -148,6 +152,8 @@ pub(crate) struct Gait {
     phase: f32,
     speed: f32,
     speed_rate: f32,
+    poise: f32,
+    poise_rate: f32,
     // Ground speed of the stride phase. It leads `speed`, which shapes the
     // stride.
     pace: f32,
@@ -224,6 +230,15 @@ fn soft_min(a: f32, b: f32, width: f32) -> f32 {
     a.min(b) - overlap * overlap / (4. * width.max(1e-6))
 }
 
+// How far a speed has gone from a walk to a run.
+fn run_share(speed: f32) -> f32 {
+    smooth((speed - WALK_MPS) / (RUN_MPS - WALK_MPS))
+}
+
+fn contact_at(run: f32) -> f32 {
+    0.5 - 0.2 * run
+}
+
 impl Gait {
     pub(crate) fn advance(
         &mut self,
@@ -236,6 +251,7 @@ impl Gait {
         let speed = velocity.xz().length().min(RUN_MPS);
         let acceleration = speed - (velocity - dv).xz().length().min(RUN_MPS);
         follow(&mut self.speed, &mut self.speed_rate, speed, SPEED_RATE);
+        settle(&mut self.poise, &mut self.poise_rate, speed, POISE_RATE);
         let rate = if speed < self.pace {
             BRAKE_RATE
         } else {
@@ -333,7 +349,7 @@ impl Gait {
     // Share of a stride that each foot stands. Shorter ground contact at speed
     // leaves a brief unsupported running phase.
     fn contact(&self) -> f32 {
-        0.5 - 0.2 * self.weights().1
+        contact_at(self.weights().1)
     }
 
     fn contact_phase(&self, phase: f32) -> (f32, f32) {
@@ -371,6 +387,12 @@ impl Gait {
         Cadence::new(phase, self.speed, self.weights().1, self.contact(), RUN_MPS)
     }
 
+    // The stride as the trunk and arms carry it.
+    fn carriage(&self, phase: f32) -> Cadence {
+        let run = run_share(self.poise);
+        Cadence::new(phase, self.poise, run, contact_at(run), RUN_MPS)
+    }
+
     // Pitch of the foot as it rolls off, and how much its ankle still turns about
     // the ground.
     fn roll_off(&self, side: usize, phase: f32, amplitude: f32) -> (f32, f32) {
@@ -388,10 +410,7 @@ impl Gait {
     }
 
     fn weights(&self) -> (f32, f32) {
-        (
-            smooth(self.speed / WALK_MPS),
-            smooth((self.speed - WALK_MPS) / (RUN_MPS - WALK_MPS)),
-        )
+        (smooth(self.speed / WALK_MPS), run_share(self.speed))
     }
 }
 
@@ -538,7 +557,11 @@ impl Skeleton {
         }
         let joints = rig.joints();
         let speed = if run { RUN_MPS } else { WALK_MPS };
-        let gait = Gait { speed, ..default() };
+        let gait = Gait {
+            speed,
+            poise: speed,
+            ..default()
+        };
         let period_s = gait.stride_m() / speed;
         // Whole frames close the cycle exactly at just under or over 60 Hz.
         let frames = (period_s / STEP_S).round();
@@ -1059,7 +1082,7 @@ fn pose(
         });
         // The pelvis at a share of the stride, and a leg solved from it.
         let posture = |phase: f32, amplitude: f32| {
-            let trunk = gait.cadence(phase).trunk().scaled(walking * amplitude);
+            let trunk = gait.carriage(phase).trunk().scaled(walking * amplitude);
             (turned(trunk.hips), trunk.sway)
         };
         // A pitched foot turns about its toe or heel while it is on the ground. In
@@ -1200,7 +1223,7 @@ fn pose(
         let nod = 0.21 * social + 0.14 * gait.gather + 0.09 * gait.craft;
         // The pelvis settles with the feet as the actor leaves the ground. The
         // trunk keeps its lean.
-        let cadence = gait.cadence(phase);
+        let cadence = gait.carriage(phase);
         let full = cadence.trunk().scaled(walking);
         let mut trunk = full.scaled(1. - air);
         trunk.chest.pitch = full.chest.pitch;
@@ -1215,7 +1238,11 @@ fn pose(
             + 0.12 * gait.blow.weight
             + DASH_LEAN * dash;
         // A smooth union. Switching the largest weight kinks the arms.
-        let moving = 1. - (1. - walking) * (1. - gait.air) * (1. - gait.crouch) * (1. - dash);
+        let still = (1. - gait.air) * (1. - gait.crouch) * (1. - dash);
+        let moving = 1. - (1. - walking) * still;
+        // The arms come down at their own rate. Their swing is gone before the
+        // resting stride moves to its next phase.
+        let carried = 1. - (1. - smooth(gait.poise / WALK_MPS)) * still;
         // Fades under a landing, a dash or a stride that is still coasting to rest.
         let tea = tea.as_ref().filter(|_| player).and_then(|tea| {
             let weight = tea.weight() * (1. - moving) * (1. - gait.blow.weight);
@@ -1305,7 +1332,11 @@ fn pose(
             // The right arm strikes. Its weight is separate because the lift
             // passes one radian.
             let blow = if i == 1 { gait.blow } else { default() };
-            let arm_weight = moving.max(lift).max(gait.craft).max(raise).max(blow.weight);
+            let arm_weight = carried
+                .max(lift)
+                .max(gait.craft)
+                .max(raise)
+                .max(blow.weight);
             apply(
                 side.arm,
                 // The arms swing less and trail behind a dash.
