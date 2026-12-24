@@ -196,9 +196,14 @@ impl Capture {
     }
 
     pub(crate) fn check(&self) -> Result<(), &'static str> {
+        self.check_since(self.started)
+    }
+
+    /// As `check`, for a run that times each of its steps.
+    pub(crate) fn check_since(&self, started: Instant) -> Result<(), &'static str> {
         if self.failed.load(Ordering::Relaxed) {
             Err("GPU pipeline compilation failed")
-        } else if self.started.elapsed() > Duration::from_secs(300) {
+        } else if started.elapsed() > Duration::from_secs(300) {
             Err("Motion QA timed out")
         } else {
             Ok(())
