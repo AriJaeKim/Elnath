@@ -1247,7 +1247,8 @@ mod tests {
 
     #[test]
     fn every_pass_shares_one_vertex_fit_and_the_prepass_drops_hulls() {
-        let shader = include_str!("silk.wesl");
+        // Git may check the shader out with CRLF line endings.
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
         let body = |name: &str| {
             let (_, rest) = shader.split_once(name).unwrap();
             rest.split_once("\n}\n").unwrap().0
