@@ -226,7 +226,7 @@ The test-only `simulation::tests::economy_invariants` module uses seed 42 and a 
 
 The test compares each pack's ordered item kinds with the gathered materials and recipe inputs and outputs. It checks maker stamps, both upper tiers, skill growth, charge counts, bounded receipts and checkpoint digests. The cumulative ledger follows the Formance per-asset accounting reference in `OSS_LANDSCAPE.md` without adding a service or persisted state. Gathered plus crafted must equal remaining inventory plus recipe inputs, commissions, ordinary gifts and consumed doses.
 
-`tools/economy_audit.py` checks aggregate counts in the Rust-verified JSON fixture or a supplied file. Its 15% surplus alarm is a scenario check for stock growth. It cannot detect equal-count substitutions or measure price inflation. The audit excludes resident production outside player inventories, trading, currency sinks and interactive notebooks.
+`tools/economy_audit.py` checks aggregate counts in the Rust-verified JSON fixture or a supplied file. Its 15% surplus alarm is a scenario check for stock growth. It cannot detect equal-count substitutions or measure price inflation. The audit excludes resident production outside player inventories, trading and currency sinks. The [economy simulator](#economy-simulator) forecasts resident production and trading.
 
 `fitting::fit` skips a resident whose slot is missing from the current village. It can retry on a later frame because the rig remains unfitted. The combined CPU scene uses the existing Bevy systems and a minimal VRM skeleton to check editing, speech, motion and removal of a bone between frames.
 
@@ -236,9 +236,50 @@ Stage 6B uses the existing Bevy UI and input stack. The HUD reads the simulation
 
 Stage 7B reuses Bevy UI and the existing profile and clock plates, following the Content and UI row of the adoption matrix. No new dependency or asset. `hud::refresh` reads `Simulation::local_event` and `shortage` directly. Within 8 m, it reads the nearest resident's relationship with actor 0. A space request lasts while the current day is below `space_until`. Help and gifts remain available under the simulation rules. The card shows the last episode separately from the last confidence because only the latter records an exact tick. `Routine::confidences(0)` controls disclosure. The client resolves teller and witness slots against the same simulation. No additional journal entries or save changes.
 
+## Economy simulator
+
+`tools/economy_sim.py` forecasts item creation and use for a village over 30, 90 and 365 days, or any length up to 3,650. It uses only the Python standard library and never runs the game.
+
+```text
+python -I -B tools/economy_sim.py --days 365 --residents 64 --seed 42 --summary
+python -I -B tools/economy_sim.py --scenario all --json report.json --csv report.csv --markdown report.md
+```
+
+`--scenario` picks one player with 16 residents (`solo`), 16 with 16 (`seats16`), 16 with 64 (`crowd64`) or `all`. `--players` and `--residents` set other sizes. The same settings and seed give the same bytes. Exit 0 means a report was made, 1 means a flag was raised under `--fail-on-flags`, and 2 means bad input, a missing optional library or a ledger error. Report files must be new.
+
+**Rules from the crates.** Gathering time, recipes, skill levels, quality tiers, daily commissions, shortages, tonic and ration doses, stall slots, shelf life, reserved maker slots, weather and the resident goal scores each cite their crate file. `tools/test_economy_sim.py` reads those files and fails if a listed number or scoring line changes.
+
+**Unit.** Elnath has no currency, so values are in raw materials. A raw item counts as 1 and a crafted item as the 2 it consumed. Stall payments move 3 raw from a player to a resident. They are transfers, not sinks. Currency and gold sinks stay open in the [backlog](BACKLOG.md).
+
+**Assumptions.** Player habits, the share of forge workers, commute times and the days needed to make friends are not in the crates. They are named in the file's Assumptions block. Residents are simulated per activity session, without positions, conversations or collisions. Read results as a forecast, not a measurement of the game.
+
+Each horizon reports net flow, faucet-to-sink ratio, Gini coefficient, Masterwork and Legendary share, and stall stock. The run stops with an error if items created minus items used differs from items held.
+
+| Flag | Raised when |
+|---|---|
+| `RUNAWAY_INFLATION`, `RUNAWAY_DEFLATION` | Over the last 30 days, players or residents gain or lose items and one side of the ledger is more than 1.15 times the other |
+| `WEALTH_CONCENTRATION` | Gini coefficient above 0.6 |
+| `TIER_INFLATION` | More than half of recent crafts are Masterwork or Legendary |
+| `STALL_GLUT`, `STALL_SOLD_OUT` | The stall discards more pieces than it sells, or holds less than one piece on average |
+| `SUPPLY_CAP_REACHED` | A resident holds 65,535 materials |
+
+On seed 42 every scenario raises, after a year, `RUNAWAY_INFLATION:residents` and `TIER_INFLATION:resident`. Residents gather more than they use, and practice takes them to the top trade levels. Players stay near balance, with a faucet-to-sink ratio below 1.01 after a year. For 16 residents without a customer the forecast holds 15,833, 15,245 and 15,542 units on seeds 7, 42 and 99. The game's own villages hold 5,600, 21,360 and 12,634, so trust the order of magnitude, not the value for a seed.
+
+`--html` needs `plotly` and writes one self-contained page. `--marimo` needs `marimo` and writes a notebook, which needs `plotly` to draw its charts. Neither library is a project dependency, and CI installs neither.
+
+## Prop and avatar validation
+
+`python -I -B tools/validate_props.py prop.glb body.vrm` checks `.glb`, `.gltf` and `.vrm` files without changing them. It covers header, JSON and binary bounds, finite vertex data and transforms, normal length, node cycles, attribute types, skins, materials, images, VRM 1.0 license fields, required bones and the nine `_SOFT_*` masks. Files over 256 MiB or with more than 16 MiB of JSON are refused.
+
+If [Khronos glTF-Validator](https://github.com/KhronosGroup/glTF-Validator) is on PATH, or named with `--gltf-validator`, it runs too. That tool refuses the `.vrm` extension, so it gets a temporary `.glb` copy. `--require-gltf-validator` exits 2 when it is missing. Without it the output says the check was skipped.
+
+Exit 0 means no errors, 1 means a file failed and 2 means a tool or report error. `--warnings-as-errors`, `--require-soft-masks` and a new `--json-out` file are optional.
+
+Both bundled avatars pass the built-in checks with warnings. glTF-Validator 2.0.0-dev.3.10 accepts `traveler-layered.vrm` and rejects `yura.vrm`, because 46 normals in mesh 64 have zero length. The built-in check reports the same 46 as a warning. Fixing them needs a new avatar export. The tool does not check images, morph targets or skin weights in depth, and it does not judge how a model looks.
+
 ## Layer contact lint
 
-Run `python -I -B tools/lint_layers.py body.vrm coat.glb --json-out report.json` with an existing [Sculta](https://github.com/wrong-nebula/sculta) executable on PATH, in `SCULTA_BIN` or via `--sculta-bin`. This GPL-3.0 tool stays external and development-only. The wrapper runs only `sculta lint` on temporary copies, with no export or runtime dependency.
+Run `python -I -B tools/lint_layers.py body.vrm coat.glb --json-out report.json` with an existing [Sculta](https://github.com/wrong-nebula/sculta) executable on PATH, in `SCULTA_BIN` or via `--sculta-bin`. This GPL-3.0 tool stays external and development-only. The wrapper runs only `sculta lint` on temporary copies, with no export or runtime dependency. It refuses write and export options. `--check-installed` reports whether Sculta is available and exits 0 with an install hint when it is not. Without that option a missing executable exits 2.
 
 Each GLB, VRM or OBJ becomes one part. Directories include immediate files only. Use aligned meshes in matching units. VRM geometry loads as GLB. Open surfaces are allowed. A single file checks no pairs, even if it contains multiple meshes. This check does not evaluate animation or contacts within a file.
 
@@ -471,7 +512,7 @@ The last two columns count raw material used by residents on the same schedule, 
 
 Free practice does not reduce discards. The share pushed off moved by at most 1.4 points, upwards on most rows, because it depends on the shelf life and on sales, and neither changed. It still rises over time, since nothing can expire in the first 14 days. Before the stall rebalance, with eight slots in all and no shelf life, it was 84 to 89%.
 
-Saved material stays with the residents. They gather less than half as often as before in generated villages, but still more than they use, so stores keep growing up to the 65,535 a resident can hold. After 365 days without a customer the villages on seeds 7, 42 and 99 hold 5,600, 21,360 and 12,634 units. A stocked workshop also raises a resident's wish to work, so trade sessions, and the experience they earn, rise 2.5 to 2.8 times over 30 days in generated villages and 2.8 to 3.7 times over 365 days here. In those villages residents socialise 9 to 13% less, and every resident still reaches trade level 5 as before.
+Saved material stays with the residents. The [economy simulator](#economy-simulator) flags this growth. They gather less than half as often as before in generated villages, but still more than they use, so stores keep growing up to the 65,535 a resident can hold. After 365 days without a customer the villages on seeds 7, 42 and 99 hold 5,600, 21,360 and 12,634 units. A stocked workshop also raises a resident's wish to work, so trade sessions, and the experience they earn, rise 2.5 to 2.8 times over 30 days in generated villages and 2.8 to 3.7 times over 365 days here. In those villages residents socialise 9 to 13% less, and every resident still reaches trade level 5 as before.
 
 Limits: only the trips are stepped, about 72,000 to 78,000 ticks per 90 days. Once both makers are back in the empty waypost, the test skips the rest of the day by moving the clock in a resealed save, and settlements catch up through the normal `fast_forward` on entry. So every run restores a save once a day, and the second run adds restores in mid-task. The makers follow a fixed schedule that gives surplus away, so the flat stock shows that the rules allow a balance. It does not show that players would reach one, and it says nothing about prices.
 
