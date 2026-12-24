@@ -7,7 +7,10 @@ use super::{
 };
 use bevy::{
     camera::visibility::VisibilityRange,
-    light::{CascadeShadowConfig, CascadeShadowConfigBuilder, NotShadowCaster},
+    light::{
+        CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, NotShadowCaster,
+        cascade::Cascade,
+    },
     prelude::*,
 };
 use bevy_symbios_ground::{HeightMap, HeightMapMeshBuilder};
@@ -335,17 +338,46 @@ fn sky(
 pub(crate) const SKY_RADIUS_M: f32 = 640.;
 
 // View-space metres. The first cascade covers the traveler at the default
-// boom and the nearby plaza. The last one ends just past the far fog.
-const NEAR_SHADOW_M: f32 = 6.;
-const FAR_SHADOW_M: f32 = 80.;
+// boom and the nearby plaza. The last one ends inside the 68 m haze, which
+// hides where the shadows stop.
+const SHADOW_CASCADES: usize = 3;
+pub(crate) const NEAR_SHADOW_M: f32 = 7.;
+const FAR_SHADOW_M: f32 = 60.;
 
 fn cascades() -> CascadeShadowConfig {
     CascadeShadowConfigBuilder {
+        num_cascades: SHADOW_CASCADES,
         first_cascade_far_bound: NEAR_SHADOW_M,
         maximum_distance: FAR_SHADOW_M,
         ..default()
     }
     .build()
+}
+
+/// Bevy ends each shadow map at the frustum corner nearest the sun, and a point
+/// past that end reads as lit. A head looks for shade up-sun of itself, which
+/// leaves the map in a close-up. This raises the end above every such point.
+const SUNWARD_ROOM_M: f32 = 1.;
+
+/// Runs between Bevy's cascade and light frustum updates.
+pub(crate) fn raise_cascades(mut suns: Query<&mut Cascades>) {
+    for mut sun in &mut suns {
+        for cascade in sun.cascades.values_mut().flatten() {
+            raise(cascade);
+        }
+    }
+}
+
+/// Moves the near end up-sun and leaves the far end and the texel grid alone.
+fn raise(cascade: &mut Cascade) {
+    // Clip depth is 0 at the far end and 1 at the near end.
+    let per_metre = cascade.clip_from_cascade.z_axis.z;
+    let squeeze = 1. / (1. + SUNWARD_ROOM_M * per_metre);
+    let up_sun = cascade.world_from_cascade.z_axis;
+    cascade.world_from_cascade.w_axis += up_sun * SUNWARD_ROOM_M;
+    cascade.clip_from_cascade.z_axis.z = per_metre * squeeze;
+    cascade.clip_from_world =
+        Mat4::from_scale(Vec3::new(1., 1., squeeze)) * cascade.clip_from_world;
 }
 
 /// The hour and the weather as every light on screen shows them. The weather
@@ -491,6 +523,62 @@ pub fn lighting(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn three_cascades_end_inside_the_haze() {
+        let config = cascades();
+        assert_eq!(config.bounds.len(), 3);
+        assert!((config.bounds[0] - 7.).abs() < 1e-3);
+        assert!((config.bounds[2] - 60.).abs() < 1e-3);
+        assert!(config.bounds.is_sorted());
+    }
+
+    #[test]
+    fn raised_cascade_holds_points_up_sun_of_its_old_end() {
+        // A 14 m wide, 10 m deep map whose near end sits at `centre`.
+        let centre = Vec3::new(3., 20., -7.);
+        let turn = Quat::from_rotation_arc(Vec3::Z, Vec3::new(1., 8., 4.).normalize());
+        let world_from_cascade = Mat4::from_rotation_translation(turn, centre);
+        let clip_from_cascade = Mat4::from_cols(
+            Vec4::X / 7.,
+            Vec4::Y / 7.,
+            Vec4::Z / 10.,
+            Vec4::new(0., 0., 1., 1.),
+        );
+        let old = Cascade {
+            world_from_cascade,
+            clip_from_cascade,
+            clip_from_world: clip_from_cascade * world_from_cascade.inverse(),
+            texel_size: 14. / 2048.,
+        };
+        let mut new = old.clone();
+        raise(&mut new);
+        let at = |cascade: &Cascade, side: f32, up_sun: f32| {
+            let point = centre + turn * Vec3::new(side, -side, up_sun);
+            cascade.clip_from_world.project_point3(point)
+        };
+        assert!(at(&old, 2., 0.4).z > 1.);
+        assert!(at(&new, 2., 0.4).z < 1.);
+        for (up_sun, depth) in [(SUNWARD_ROOM_M, 1.), (-10., 0.)] {
+            assert!((at(&new, 2., up_sun).z - depth).abs() < 1e-5);
+        }
+        assert!(at(&new, 2., -3.).xy().distance(at(&old, 2., -3.).xy()) < 1e-5);
+        let rebuilt = new.clip_from_cascade * new.world_from_cascade.inverse();
+        assert!(rebuilt.abs_diff_eq(new.clip_from_world, 1e-4));
+        assert_eq!(new.texel_size, old.texel_size);
+    }
+
+    #[test]
+    fn sunward_room_covers_the_head_samples() {
+        let shader = include_str!("silk.wesl");
+        let metres = |name: &str| -> f32 {
+            let line = shader
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("const {name}: f32 = ")));
+            line.unwrap().trim_end_matches(';').parse().unwrap()
+        };
+        assert!(metres("HEAD_CLEARANCE_M") + metres("HEAD_SPREAD_M") < SUNWARD_ROOM_M);
+    }
 
     #[test]
     fn top_surface_includes_inset_border_overlap_and_pool() {

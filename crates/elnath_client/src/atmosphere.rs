@@ -53,7 +53,8 @@ pub(crate) struct Air {
     veil: Vec4,
 }
 
-/// Full haze on a clear day. Matches FAR_HAZE_M and FULL_HAZE in world.wgsl.
+/// Full haze on a clear day. Matches FAR_HAZE_M in world.wgsl and FULL_HAZE
+/// in mist.wgsl.
 const FAR_HAZE_M: f32 = 260.;
 const FULL_HAZE: f32 = 0.94;
 /// How much closer and stronger full haze gets under a closed sky.
@@ -758,7 +759,7 @@ mod tests {
 
     #[test]
     fn far_air_constants_match_the_world_shader() {
-        let shader = include_str!("world.wgsl");
+        let shader = concat!(include_str!("mist.wgsl"), "\n", include_str!("world.wgsl"));
         for line in [
             "const NEAR_HAZE_M = 68.0;".to_owned(),
             "const GRADED_M = 128.0;".to_owned(),
