@@ -14,7 +14,7 @@ Owned and prioritized in this repository. All external references follow [SPEC.m
 
 The playable desktop uses Atlas for solo play and connects to a loopback Atlas server. Both modes use the same controls. The terminal still runs the separate flooded-road fixture. See the [feature catalog](FEATURE_CATALOG.md) for caller and test evidence.
 
-- The renderer combines the layered traveler, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
+- The default player avatar is Yura. Residents and other online players wear the layered traveler. The renderer combines both rigs, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
 - Protocol 9 changes the `Buy` payment from one raw slot to three. Protocol 8 and older builds are refused. Reissue their tokens.
 - Protocol 8 numbered submissions per seat across reconnects, so a resent `Gift` cannot run twice. A server with `--save` keeps the numbers across restarts in `<save>.seats`. Messages and the atlas save were unchanged.
@@ -89,12 +89,18 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Add sheer tights by denier with Fresnel skin show-through.
   - [ ] Weight cloth, hair and ribbon motion.
     - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
-    - [x] Keep coat, apron and skirt spring chains off the thighs and pelvis under `--secondary xpbd`. Synthetic rigs only.
-    - [ ] Check both on a dressed local avatar with real coat or skirt chains, with a Vulkan capture and a human playtest.
+    - [x] Keep coat, apron and skirt spring chains off the thighs and pelvis under `--secondary xpbd`. Synthetic rigs, plus Yura's apron and suit-hem chains in the hidden XPBD motion run.
+    - [ ] Check both on a dressed avatar with real coat chains, and review Yura's apron and suit hem under XPBD in a human playtest.
     - [ ] Order the sleeve and add sleep and distance hold for spring chains.
   - [ ] Raise atmosphere, lighting contrast, contact shadows and environment detail.
 - [x] Add [offline layer contact lint](SYSTEMS.md#layer-contact-lint) for separate meshes. Mocked CLI tests pass. A run with an external Sculta binary and fitted assets remains open.
 - [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**
+  - [x] Make [Yura](../assets/avatars/README.md#yura) the default player avatar. `--avatar` still overrides her, and both traveler files stay. Hidden Vulkan smoke, `--qa-suite`, `--qa-holdout` and stock and XPBD motion QA cover her. A human playtest remains open.
+    - [ ] Export Yura again with MIT and the permission fields in the VRM metadata. The current file names only the author and the standard VRM license page.
+    - [ ] Hide or mark the K rows that do nothing on the current avatar, or add body morphs and layers to Yura.
+    - [ ] Measure frame time with Yura and set a triangle budget. She has 867,696 triangles and the traveler has 74,816.
+    - [ ] Sample the back of Yura's head in the scalp check. It uses the body skin material.
+    - [ ] Check the hand poses and the tea cup on Yura by eye.
   - [x] Render the [original MIT avatar](../assets/avatars/README.md) and idle clip in the region preview with Silk outlines and `bevy_vrm1` spring bones and look-at. Hidden Vulkan smoke covers initialization and playback. Human motion review remains open.
   - [x] Route opaque skinned `--avatar` MToon parts through Silk and skinned ink hulls. Respect outline exclusions, world width and vertex alpha. Shade eyes, garments and faces with optional cheek fields. Drive blinks through imported VRM bindings. Ground stance feet and their contact shadows on rendered paving. Hidden Vulkan smoke covers the traveler with and without face maps. Review the new shading and foot placement on external rigs.
   - [x] Shade the Region v2 preview with stepped sunlight, tinted shadows, rim accents, haze, layered mountain skies and animated water. Share procedural canopy and meadow meshes. The hidden capture covers the plaza. Interactive camera and coastal review remain open.
@@ -103,7 +109,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Route local PCM and solo resident replies through five VRM vowel weights. Animate blinks and mood on the public traveler. Check the warmer face sweep, hair ring, eyes and tinted outlines in hidden plaza and speaking portrait captures.
   - [x] Drive traveler vowels from optional `--voice-cues` JSON beside `--voice-pcm`. [DanielSWolf/rhubarb-lip-sync](https://github.com/DanielSWolf/rhubarb-lip-sync) (MIT) runs offline as an external CLI with no runtime dependency. CPU tests cover the shape table, smoothness, rejection, spectrum fallback and an unchanged replay digest. The generator has mocked coverage.
   - [ ] Generate cues with the external binary and compare playback against the same recording without cues. Check pauses and rapid consonants with a listener.
-  - [x] Compare all 12 `--qa-suite` stills on the layered traveler. Drive rim color from time and weather, soften the face sweep, separate upper-eye and hair highlights, and taper outlines toward plaza distance. Hold bundled eyes open for this sweep only.
+  - [x] Compare all 12 `--qa-suite` stills on the layered traveler. Drive rim color from time and weather, soften the face sweep, separate upper-eye and hair highlights, and taper outlines toward plaza distance. Hold the player's eyes open for this sweep only.
   - [x] Sculpt both public faces, seat the eyes in the sockets and blend cheek normals. Use the bridge and underside to shape the two-channel face shadow. Check exported geometry and the layered traveler under Dawn, Midday and Dusk/Rain.
   - [x] Arbitrate blinks, vowels and emotions before the VRM expression pass, and limit eye rotation on bone look-at rigs. CPU tests cover each pair, invalid weights, authored overrides and replay.
   - [ ] Review arbitrated faces and gaze limits on an external VRM with all five emotions. Tune the mouth shares and eye limits by eye.
@@ -118,7 +124,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Validate exported props with Khronos `glTF-Validator`.
 - [ ] **Flesh, muscle and cloth deformation ([NeDO](https://github.com/zhojyu/nedo))**
   - [x] Drive VRM ribbon and ponytail springs from pose velocity, acceleration, vertical impacts and turns. Add breathing and compression on the bundled chest. Verify bounded recovery, restored joint settings and unchanged replay.
-  - [x] Validate VRMC_springBone 1.0 against each initialized rig and record a hidden Vulkan stock baseline with independent solo replay. In `traveler-layered.vrm`, joints 19→20 drive the ribbon and 21→22 drive the ponytail. The scarf follows chest and neck skinning.
+  - [x] Validate VRMC_springBone 1.0 against each initialized rig and record a hidden Vulkan stock baseline with independent solo replay. In `traveler-layered.vrm`, joints 19→20 drive the ribbon and 21→22 drive the ponytail. The scarf follows chest and neck skinning. Yura has 23 chains and 20 colliders, checked by the same hidden runs.
   - [x] Compare opt-in `--secondary xpbd` with stock. Exercise skipped joints, center space, sphere and rotating capsule contacts, inherited shear, frame hitches, clock resets, stock handoff, fitted lengths during breathing, radial sweeps, tilting shafts, small initial overlaps and exhausted sweep budgets, partial failure reports and replay.
   - [x] Bake the nine regional masks after seam splitting, validate v1 sidecars and test opt-in eight-point cages with calibrated sag, mirrored anchor pulses and GPU skin probes. Keep stock as default.
   - [x] Verify left/right parity for lateral, vertical, forward and breathing targets. Keep regional surfaces connected to Studio and rim lighting, restore the source on reinitialization and check shared probes.
@@ -140,7 +146,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - Track Rust, WGSL and WebGPU implementations. See the [systems list](SYSTEMS.md#soft-tissue-and-cloth).
 - [ ] **Headless CLI Visual/Audio QA Harness (Argus Layer)**
   - [x] Hidden Vulkan visual pass via `elnath_client --qa-suite DIR`. Two gathers on seed 42, tick 180, five views under three lighting presets, 15 checked PNGs and a JSON report with digest, clock, avatar and scene counts. The opt-in GPU test compares a separate CPU replay.
-  - [x] **Live & Wired**. `elnath_client --qa-holdout DIR` checks isolated silhouettes and crown exposure at tick 180. Each run captures tune (±30°, ±60°) and holdout (±45°) together and reports separate verdicts. The hidden Vulkan test checks six distinct PNGs and an independent CPU replay. Rear and profile views and human review remain open.
+  - [x] **Live & Wired**. `elnath_client --qa-holdout DIR` checks isolated silhouettes and crown exposure at tick 180. Each run captures tune (±30°, ±60°) and holdout (±45°) together and reports separate verdicts. Yura's crown is judged by measured hair coverage and Aster's by pixel color. The hidden Vulkan tests check six distinct PNGs and an independent CPU replay for both. Rear and profile views and human review remain open.
   - [x] **Live & Wired**. `elnath_client --motion-qa DIR` ends with tune (±30°, ±60°) and withheld holdout (±45°) views, and checks joint pops, loop seams and scalp coverage. See [Systems](SYSTEMS.md).
   - [x] Smooth the knee kink at each support change and the arm and shin snap on landing, then tighten the leg and session limits in `motion_qa/continuity.rs`.
   - [x] Smooth starts and stops, then lower the session leg limit from 44 to 20 rad/s. A start to a run changes a leg by at most 14.1 rad/s per frame on flat ground, was 41.7. See the [measurements](FEATURE_CATALOG.md#evidence-run).

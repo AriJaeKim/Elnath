@@ -230,12 +230,18 @@ const METAL: u32 = 14;
 const DETAIL: u32 = 15;
 
 /// Which parts motion QA reads as the head and as hair or headgear.
-/// `name` is the glTF material name. Only the bare hair paints and the `hair.`
-/// and `headgear.` layers cover the scalp. A hair paint on clothing does not.
+/// `name` is the glTF material name. Only the bare hair paints, numbered locks
+/// such as `CS.lock3.hair` and the `hair.` and `headgear.` layers cover the
+/// scalp. A hair paint on clothing does not.
 pub(crate) fn scalp_role(name: &str, kind: Option<u32>) -> crate::motion_qa::scalp::Role {
     use crate::motion_qa::scalp::Role;
     let name = name.to_ascii_lowercase();
-    let covers = matches!(name.as_str(), "hair" | "lilac")
+    let lock = name
+        .strip_suffix(".hair")
+        .and_then(|rest| rest.rsplit('.').next()?.strip_prefix("lock"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let covers = lock
+        || matches!(name.as_str(), "hair" | "lilac")
         || name.starts_with("hair.")
         || name.starts_with("headgear.");
     match kind {
@@ -353,16 +359,19 @@ pub(crate) fn surface(name: &str) -> (u32, bool) {
     (kind, outline)
 }
 
+/// The last word of a dotted material name. Blender appends numeric suffixes to
+/// duplicated materials, so skip those.
+pub(crate) fn paint_name(name: &str) -> &str {
+    name.rsplit('.')
+        .find(|s| !s.is_empty() && !s.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or("")
+}
+
 fn custom_surface(name: &str) -> (u32, bool) {
     if hosiery(name) {
         return (TIGHTS, true);
     }
-    // Blender appends numeric suffixes to duplicated material names.
-    let mut tokens = name.rsplit('.');
-    let paint = tokens
-        .find(|s| !s.is_empty() && !s.bytes().all(|b| b.is_ascii_digit()))
-        .unwrap_or("");
-    let paint = paint.to_ascii_lowercase();
+    let paint = paint_name(name).to_ascii_lowercase();
     match paint.as_str() {
         "lip" | "catchlight" => (DETAIL, false),
         // Palette controls treat this paint as a hair highlight.

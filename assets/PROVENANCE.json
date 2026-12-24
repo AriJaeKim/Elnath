@@ -1,6 +1,6 @@
 {
   "assets/avatars/README.md": {
-    "sha256": "1aff7a97a8c7958f5a01763163b0a7ff28cd8d3d7973d41e6146674707c5bedc",
+    "sha256": "f56d309f6d84d3d0164a6303e6f54f7a326860155930f1be97563f1cf496d149",
     "license": "MIT",
     "origin": "Original Elnath avatars documentation",
     "author": "Ariel"
@@ -25,6 +25,12 @@
     "origin": "Original Elnath traveler idle motion",
     "author": "Ariel",
     "generator": "tools/generate_traveler.py"
+  },
+  "assets/avatars/yura.vrm": {
+    "sha256": "3381923a2a8c90f5d02f5f3f49885aa7c0ea0e6fdf29444eedfec81b1018628c",
+    "license": "MIT",
+    "origin": "Original dressed Elnath avatar. Body derived from the Blender Studio CC0 human base meshes. Original Elnath clothing, hair and textures",
+    "author": "Ariel"
   },
   "assets/locales/en-US.ftl": {
     "sha256": "961ce394831ed697931a36b3ace65b09471ab1d08bc8ba488aa53e6296cabf6c",

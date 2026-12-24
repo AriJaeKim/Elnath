@@ -133,7 +133,7 @@ impl Joints {
     }
 }
 
-/// Why a bundled run must fail. Only three measured passes return `None`.
+/// Why a run of a shipped rig must fail. Only three measured passes return `None`.
 fn regression(sweep: &angles::Sweep, joints: &Joints) -> Option<String> {
     let mut found: Vec<_> = [
         ("tune_pass", sweep.verdict(&crate::holdout::TUNE)),
@@ -307,7 +307,7 @@ impl Run {
             "regional_contacts":scene.regional.as_ref().map(|_|contacts_enabled()),
             "uncovered":uncovered,
             "joint_continuity":joints, "joint_continuity_pass":joints.verdict(),
-            // The limits are fitted to the bundled traveler.
+            // Both shipped player rigs pass the limits. Local rigs are not held to them.
             "regressions_fail_run":enforced
         });
         // Kept apart from png_sha256, which covers the three timed shots.
@@ -396,7 +396,7 @@ type PlayerSprings<'w, 's> = Query<
         &'static Response,
         Option<&'static Owned>,
         Option<&'static Skeleton>,
-        Has<crate::silk::Aster>,
+        Has<crate::avatar::Shipped>,
     ),
     (With<PlayerRig>, With<Initialized>),
 >;

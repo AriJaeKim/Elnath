@@ -15,9 +15,10 @@ portrait.png
 .DS_Store
 Thumbs.db
 
-# Private local avatar overrides. Only ship the original public fixture.
+# Private local avatar overrides. Only ship the public fixtures.
 *.vrm
 *.vrma
 !/assets/avatars/traveler.vrm
 !/assets/avatars/traveler-layered.vrm
 !/assets/avatars/traveler.vrma
+!/assets/avatars/yura.vrm
