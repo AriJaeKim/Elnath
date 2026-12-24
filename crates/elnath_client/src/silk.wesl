@@ -34,9 +34,10 @@ struct Silk {
     has_sweep: u32,
     outline_width_m: f32,
     style: u32,
+    wet: f32, // 0 dry, 1 storm. Set only on hair, leather and metal.
     vowels: vec4<f32>, // aa, ih, ou, ee
     expression: vec4<f32>, // oh, blink, happy, relaxed
-    fabric: vec4<f32>, // denier, roughness, anisotropy, weave cycles per UV
+    fabric: vec4<f32>, // denier, roughness, anisotropy (sheen on cloth and lace), weave cycles per UV
     under: vec4<f32>, // linear skin RGB
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> silk: Silk;
@@ -85,6 +86,20 @@ const SCATTER_ADD: vec3<f32> = vec3<f32>(0.16, 0.036, 0.012);
 const SCATTER_TINT: vec3<f32> = vec3<f32>(1.12, 0.96, 0.90);
 // Brightest channel of the edge light. Past this, bloom outlines the whole body.
 const RIM_LIMIT: f32 = 0.70;
+// How far each hair lobe leans off the strand. The surface lobe rises toward the
+// crown. The lobe that passed through the strand leaves on the other side.
+const RING_TILT: f32 = 0.25;
+const SHEEN_TILT: f32 = -0.12;
+const RING_TINT: vec3<f32> = vec3<f32>(1.0, 0.92, 0.76);
+// Brightest channel of the hair highlight in cast shade and in open sun.
+const HAIR_LIMIT: vec2<f32> = vec2<f32>(0.10, 1.10);
+// Skin shade: slate where no sun reaches, rose next to the terminator.
+const SHADE_DEEP: vec3<f32> = vec3<f32>(0.93, 0.985, 1.06);
+const SHADE_WARM: vec3<f32> = vec3<f32>(1.06, 0.975, 0.96);
+// Most squared GGX alpha that a curved pixel may add.
+const SPREAD_LIMIT: f32 = 0.18;
+const SUN_SPECULAR_LIMIT: f32 = 1.4;
+const LAMP_SPECULAR_LIMIT: f32 = 1.2;
 
 // The color pass keeps only what the depth prepass drew, so both must reach the
 // same depth to the last bit. Keep `@invariant` on both structs.
@@ -411,20 +426,31 @@ fn ring_offset(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, tilt: f
     return dot(normalize(tangent + n * (tilt + 0.05 * lock + 0.022 * fray)), h);
 }
 
-// Angel ring: a crest that slides with the camera and, less, with the sun.
-// A wider lobe below it, tinted by the hair, stands in for light that has
-// passed through the strands.
-fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
+// Metres along a strand from its root, for sheets that run root to tip in v.
+fn root_distance_m(point: vec3<f32>, uv: vec2<f32>) -> f32 {
+    let a = dpdx(uv);
+    let b = dpdy(uv);
+    let area = max(abs(a.x * b.y - a.y * b.x), 1e-12);
+    return uv.y * length(dpdy(point) * a.x - dpdx(point) * b.x) / area;
+}
+
+// Two hair lobes after Marschner. A crisp white-gold ring slides with the camera
+// and, less, with the sun. A wider one below it takes the hair's own color from
+// passing through the strands. Its locks shift separately from the ring's.
+fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: vec2<f32>, base: vec3<f32>, root_m: f32) -> vec3<f32> {
     let style = min(silk.style, ZZZ);
     // Backlight would drag the ring over the crown, so let it go there.
     let follow = RING_FOLLOW[style] * saturate(0.5 + 0.5 * dot(eye, sun));
     let h = normalize(eye + follow * sun);
-    let t = ring_offset(n, up, h, uv, 0.25);
-    let blur = RING_BLUR[style] + clamp(0.55 * fwidth(t), 0.004, 0.08);
+    let t = ring_offset(n, up, h, uv, RING_TILT);
+    // Water smooths the cuticle. Past the ring's own width the blur dims it, so
+    // hair a few pixels wide fades instead of sparkling.
+    let blur = RING_BLUR[style] * (1.0 - 0.3 * silk.wet) + clamp(0.55 * fwidth(t), 0.004, 0.16);
     let width = RING_WIDTH[style];
     let core = 1.0 - smoothstep(width - blur, width + blur, abs(t));
     let halo = 1.0 - smoothstep(width, 0.20 + width, abs(t));
-    let inner = 1.0 - smoothstep(0.0, 0.34, abs(ring_offset(n, up, h, uv, 0.08)));
+    let through = ring_offset(n, up, h, uv + vec2<f32>(0.037, 0.0), SHEEN_TILT);
+    let inner = 1.0 - smoothstep(0.0, 0.36, abs(through));
     // The painted sheet dims the ring between locks and holds a fainter crest
     // where the moving ring slips off it. Imported hair without a sheet keeps
     // an unbroken ring.
@@ -436,9 +462,15 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: ve
     // sink on the side away from the sun.
     let seen = smoothstep(0.10, 0.50, dot(n, eye)) * smoothstep(0.0, 0.35, dot(n, h));
     let lit = mix(0.70, 1.0, smoothstep(-0.35, 0.45, dot(n, sun)));
-    let shine = silk.highlight.rgb * (1.05 * core + 0.20 * halo + crest * (0.40 + 0.35 * core))
+    let tone = silk.highlight.rgb;
+    let glint = mix(tone, max(tone.r, max(tone.g, tone.b)) * RING_TINT, 0.7);
+    // Long hair hangs straight, so the band would cover the whole back. Keep it
+    // on the crown and leave the lengths to the tinted sheen.
+    let rooted = select(1.0, 1.0 - smoothstep(0.12, 0.28, root_m), sheet && silk.custom != 0u);
+    let crown = mix(0.12, 1.0, smoothstep(-0.02, 0.20, dot(n, up)) * rooted);
+    let shine = crown * (1.70 * glint * core + tone * (0.20 * halo + crest * (0.40 + 0.35 * core)))
         + 0.30 * base * inner;
-    return RING_GAIN[style] * shine * locks * seen * lit;
+    return RING_GAIN[style] * (1.0 + 0.25 * silk.wet) * shine * locks * seen * lit;
 }
 
 // Fade procedural detail out before its period reaches two pixels.
@@ -454,13 +486,28 @@ fn weave(uv: vec2<f32>) -> f32 {
     return sin(p.x) * sin(p.y) * detail_fade(uv, cycles);
 }
 
-// Kajiya-Kay style band around a strand running up the surface.
-fn anisotropic_sheen(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, halfway: vec3<f32>) -> f32 {
+// Squared GGX alpha to add where the normal turns within a pixel, so strands,
+// buckles and seams don't sparkle in motion.
+fn normal_spread(n: vec3<f32>) -> f32 {
+    let dx = dpdx(n);
+    let dy = dpdy(n);
+    return min(0.5 * (dot(dx, dx) + dot(dy, dy)), SPREAD_LIMIT);
+}
+
+// The same widening for a cosine power lobe: the new exponent and its peak.
+fn calm(exponent: f32, spread: f32) -> vec2<f32> {
+    let widen = 1.0 / (1.0 + exponent * spread);
+    return vec2<f32>(exponent * widen, sqrt(widen));
+}
+
+// Kajiya-Kay style band around a strand running up the surface. `tilt` leans
+// the strand toward the normal, which slides the band along it.
+fn anisotropic_sheen(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, halfway: vec3<f32>, tilt: f32, spread: f32) -> f32 {
     let tangent = up - n * dot(n, up);
-    let t = tangent / max(length(tangent), 1e-5);
-    let th = dot(t, halfway);
-    let exponent = mix(8.0, 64.0, silk.fabric.z) / max(silk.fabric.y, 0.2);
-    let band = pow(sqrt(max(0.0, 1.0 - th * th)), exponent);
+    let strand = tangent / max(length(tangent), 1e-5) + n * tilt;
+    let th = dot(strand, halfway) / max(length(strand), 1e-5);
+    let lobe = calm(mix(8.0, 64.0, silk.fabric.z) / max(silk.fabric.y, 0.2), spread);
+    let band = lobe.y * pow(sqrt(max(0.0, 1.0 - th * th)), lobe.x);
     let schlick = 0.25 + 0.75 * pow(1.0 - saturate(dot(eye, halfway)), 5.0);
     return band * schlick * smoothstep(0.0, 0.3, dot(n, halfway));
 }
@@ -471,18 +518,19 @@ fn eyelets(uv: vec2<f32>) -> f32 {
     var p = uv * cycles;
     p.x += 0.5 * (floor(p.y) % 2.0);
     let radius = length(fract(p) - 0.5);
-    let aa = clamp(0.55 * fwidth(uv.y) * cycles, 0.01, 0.2);
+    let aa = clamp(0.55 * max(fwidth(uv.x), fwidth(uv.y)) * cycles, 0.01, 0.2);
     let hole = 1.0 - smoothstep(0.3 - aa, 0.3 + aa, radius);
     return mix(0.28, hole, detail_fade(uv, cycles));
 }
 
 // Kajiya-Kay with a narrow surface lobe and a wide lobe tinted by the hair.
-fn strand_specular(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
+fn strand_specular(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, base: vec3<f32>, spread: f32) -> vec3<f32> {
     let tangent = up - n * dot(n, up);
     let grain = sin(uv.x * 50.265 + 0.8 * sin(uv.y * 13.0));
     let near = dot(normalize(tangent + n * (0.12 + 0.05 * grain)), h);
     let far = dot(normalize(tangent + n * (0.05 * grain - 0.08)), h);
-    let surface = pow(max(1.0 - near * near, 0.0), 70.0);
+    let lobe = calm(70.0, spread);
+    let surface = lobe.y * pow(max(1.0 - near * near, 0.0), lobe.x);
     let inner = pow(max(1.0 - far * far, 0.0), 14.0);
     let mask = 0.35 + 0.65 * textureSample(sweep, field_sampler, uv).r;
     return (0.55 * silk.highlight.rgb * surface + 0.16 * base * inner) * mask;
@@ -527,33 +575,89 @@ fn response() -> Response {
         r = Response(0.52, 0.0, 0.0);
     } else if silk.kind == JEWEL {
         r = Response(0.26, 0.85, 0.0);
+    } else if silk.kind == METAL {
+        r = Response(0.30, 1.0, 0.0);
     } else if silk.kind == LEATHER {
         r = Response(0.36, 0.0, 0.0);
-    } else if silk.kind == CLOTH {
-        r = Response(0.82, 0.0, 0.16);
-    } else if silk.kind == LACE {
-        r = Response(0.8, 0.0, 0.10);
+    } else if silk.kind == CLOTH || silk.kind == LACE {
+        r = Response(0.82, 0.0, silk.fabric.z);
     }
     // Named fabrics carry their own roughness.
-    r.roughness = select(r.roughness, silk.fabric.y, silk.fabric.y > 0.0);
+    r.roughness = select(r.roughness, silk.fabric.y, silk.fabric.y > 0.0) * (1.0 - 0.25 * silk.wet);
     return r;
 }
 
-// Bevy's GGX terms for the sun alone. Widen the lobe where the normal turns
-// within a pixel, so fingers and buckles don't sparkle in motion.
+// Charlie sheen (Estevez and Kulla) with Neubelt's visibility term. Loose fibers
+// stand off the cloth, so it brightens as the surface turns away.
+fn charlie(nh: f32, nv: f32, nl: f32, alpha: f32) -> f32 {
+    let power = 1.0 / max(alpha, 0.05);
+    let lobe = (2.0 + power) * pow(max(1.0 - nh * nh, 0.0), 0.5 * power) / TAU;
+    return lobe / (4.0 * max(nl + nv - nl * nv, 0.10));
+}
+
+// Fuzz lit by the sun, wrapped around the terminator, plus a little sky.
+fn fuzz(n: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, halfway: vec3<f32>, roughness: f32, base: vec3<f32>) -> vec3<f32> {
+    let nv = saturate(dot(n, eye));
+    let nl = saturate((dot(n, sun) + 0.3) / 1.3);
+    let lobe = charlie(saturate(dot(n, halfway)), nv, nl, roughness * roughness);
+    return (0.9 * lobe * nl + 0.16 * pow(1.0 - nv, 3.0)) * (0.14 + 0.60 * base);
+}
+
 @if(!PREPASS_PIPELINE)
-fn sun_specular(n: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, f0: vec3<f32>, perceptual: f32) -> vec3<f32> {
-    let dx = dpdx(n);
-    let dy = dpdy(n);
+fn widened(perceptual: f32, spread: f32) -> f32 {
     let alpha = perceptualRoughnessToRoughness(perceptual);
-    let spread = min(0.5 * (dot(dx, dx) + dot(dy, dy)), 0.18);
-    let roughness = sqrt(saturate(alpha * alpha + spread));
-    let h = normalize(eye + sun);
-    let nl = saturate(dot(n, sun));
+    return sqrt(saturate(alpha * alpha + spread));
+}
+
+// Bevy's GGX terms for one light, with N.L.
+@if(!PREPASS_PIPELINE)
+fn ggx(n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>, f0: vec3<f32>, alpha: f32) -> vec3<f32> {
+    let sum = eye + light;
+    let h = sum / max(length(sum), 1e-4);
+    let nl = saturate(dot(n, light));
     let nv = max(dot(n, eye), 0.05);
-    let lobe = D_GGX(roughness, saturate(dot(n, h))) * V_SmithGGXCorrelated(roughness, nv, max(nl, 0.001));
+    let lobe = D_GGX(alpha, saturate(dot(n, h))) * V_SmithGGXCorrelated(alpha, nv, max(nl, 0.001));
+    return lobe * nl * F_Schlick_vec(f0, 1.0, saturate(dot(eye, h)));
+}
+
+@if(!PREPASS_PIPELINE)
+fn sun_specular(n: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, f0: vec3<f32>, alpha: f32) -> vec3<f32> {
     // Match the 1.25 lit diffuse gain below, which has pi folded in.
-    return min(3.927 * lobe * nl * F_Schlick_vec(f0, 1.0, saturate(dot(eye, h))), vec3<f32>(2.4));
+    let lobe = 3.927 * ggx(n, eye, sun, f0, alpha);
+    // A shoulder keeps a flat wet panel from turning into one white patch.
+    let limit = SUN_SPECULAR_LIMIT * (0.25 + 0.75 * f0);
+    return limit * lobe / (limit + lobe);
+}
+
+// The highlight of each lamp in this cluster. Same falloff as `lantern`, which
+// has pi folded in. A lamp is a globe, so its reflection is never a point.
+@if(!PREPASS_PIPELINE)
+fn lamp_specular(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, f0: vec3<f32>, alpha: f32) -> vec3<f32> {
+    let z = (view.view_from_world * vec4<f32>(point, 1.0)).z;
+    let index = clusters::view_fragment_cluster_index(pixel, z, false);
+    let span = clusters::unpack_clusterable_object_index_ranges(index);
+    let soft = sqrt(saturate(alpha * alpha + 0.01));
+    var glow = vec3<f32>(0.0);
+    for (var i = span.first_point_light_index_offset; i < span.first_spot_light_index_offset; i++) {
+        let lamp = clustered_lights.data[clusters::get_clusterable_object_id(i)];
+        let delta = lamp.position_radius.xyz - point;
+        let d2 = dot(delta, delta);
+        let falloff = max(0.0, 1.0 - d2 * lamp.color_inverse_square_range.w);
+        let light = delta * inverseSqrt(max(0.001, d2));
+        glow += lamp.color_inverse_square_range.rgb * (0.008 * falloff * falloff / (1.6 + d2))
+            * 3.1416 * ggx(n, eye, light, f0, soft);
+    }
+    return min(glow, vec3<f32>(LAMP_SPECULAR_LIMIT));
+}
+
+// There is no reflection probe, so a bright sky over dark ground stands in for
+// the surroundings. Rough surfaces blur it and lose the grazing gain.
+fn surroundings(n: vec3<f32>, eye: vec3<f32>, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let mirror = reflect(-eye, n).y;
+    let soft = 0.15 + 0.6 * roughness;
+    let sky = mix(0.08, 0.55, smoothstep(-soft, soft, mirror - 0.15));
+    let grazing = pow(1.0 - saturate(dot(n, eye)), 5.0);
+    return sky * (f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * grazing);
 }
 
 // Aster's smile is baked at (256,421) in the 512px portrait. Replace
@@ -686,6 +790,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     let local = transpose(mat3x3<f32>(in.right, in.up, cross(in.right, in.up)));
     let gaze = local * eye;
     let halfway = normalize(eye + sun);
+    let spread = normal_spread(n);
     var uv = in.uv;
     var iris_light = 0.0;
     var cornea = 0.0;
@@ -705,7 +810,11 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         cornea = 0.30 * hdmf.b + corneal_highlights(in.uv, motion, light);
     }
     var base = silk.color.rgb * textureSample(paint, brush, uv).rgb;
+    let albedo = base;
     var key = smoothstep(0.05, 0.13, dot(n, sun));
+    // How near skin is to the light, for the hue of its shade.
+    var warmth = key;
+    var glint = vec3<f32>(0.0);
     var accent = vec3<f32>(0.0);
     var scatter = 0.0;
     var shade = vec3<f32>(0.54, 0.48, 0.75);
@@ -715,6 +824,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     if silk.kind == FACE && silk.has_sweep != 0u {
         let face = face_light(uv, local * sun, local * n);
         key = face.x;
+        warmth = face.x;
         if silk.custom == 0u {
             shade = silk.shade.rgb * vec3<f32>(0.96, 0.91, 1.04);
             base = portrait(base, uv) * vec3<f32>(1.12, 1.04, 1.06);
@@ -725,6 +835,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         // The ramp spans the whole head, so its band is broad. Halve it.
         let ramp = custom_face_ramp(local * sun, local * n);
         scatter = 2.0 * ramp * (1.0 - ramp);
+        warmth = ramp;
     } else if silk.custom != 0u && (silk.kind == IRIS || silk.kind == SCLERA) {
         // The upper lid stays on the surface even when the iris recedes.
         key = 0.86 + 0.14 * smoothstep(-0.45, 0.48, dot(n, sun));
@@ -762,16 +873,21 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         accent = vec3<f32>(0.075, 0.06, 0.115) * sheen * (1.0 + 0.35 * grain);
     } else if silk.kind == TIGHTS {
         base *= 1.0 + 0.08 * weave(uv);
-        let gloss = anisotropic_sheen(n, in.up, eye, halfway);
+        let gloss = anisotropic_sheen(n, in.up, eye, halfway, 0.0, spread);
         accent = mix(vec3<f32>(0.35), base, 0.4) * gloss * key;
     } else if silk.kind == SATIN {
-        let gloss = anisotropic_sheen(n, in.up, eye, halfway);
-        accent = mix(vec3<f32>(1.0), base * 2.0, 0.55) * 0.9 * gloss * key;
+        // The floats throw a pale band. Light through the thread leaves lower
+        // and takes the dye.
+        let cycles = silk.fabric.w;
+        let thread = 0.03 * sin(uv.x * cycles * TAU) * detail_fade(uv, cycles);
+        let gloss = anisotropic_sheen(n, in.up, eye, halfway, 0.14 + thread, spread);
+        let dyed = anisotropic_sheen(n, in.up, eye, halfway, -0.20 + thread, spread);
+        accent = (mix(vec3<f32>(1.0), base * 2.0, 0.45) * 0.9 * gloss + base * 1.1 * dyed) * key;
     } else if silk.kind == METAL {
         // Brush strokes run along U. Metal tints its own highlight.
         let cycles = silk.fabric.w;
         let brushed = sin(uv.y * cycles * TAU) * detail_fade(uv, cycles);
-        let gloss = anisotropic_sheen(n, in.up, eye, halfway);
+        let gloss = anisotropic_sheen(n, in.up, eye, halfway, 0.0, spread);
         accent = base * (2.4 * gloss * key + 0.12 + 0.05 * brushed);
         base *= 0.55 + 0.05 * brushed;
     } else if silk.kind == JEWEL {
@@ -780,7 +896,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     } else if silk.kind == HAIR {
         shade = silk.shade.rgb;
         base *= mix(vec3<f32>(1.0), vec3<f32>(1.9, 1.14, 1.65), smoothstep(0.61, 1.0, uv.y));
-        accent = hair_ring(n, in.up, eye, sun, uv, base);
+        accent = hair_ring(n, in.up, eye, sun, uv, base, root_distance_m(in.point, uv));
     } else if silk.kind == IRIS && silk.custom == 0u {
         let glint = local * halfway;
         // Keep the corneal reflection below the upper lash and off the pupil.
@@ -808,14 +924,18 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let wide = smoothstep(-0.32, 0.64, diffuse);
         if silk.kind == HAIR {
             key = wide;
-            accent += strand_specular(n, in.up, halfway, uv, base);
-        } else if silk.kind == TIGHTS || silk.kind == SATIN || silk.kind == METAL {
-            // These already carry an anisotropic lobe and, for metal, a dark base.
+            accent += strand_specular(n, in.up, halfway, uv, base, spread);
+        } else if silk.kind == TIGHTS || silk.kind == SATIN {
+            // These already carry an anisotropic lobe. Nylon also has a fine nap.
             key = wide;
+            if silk.kind == TIGHTS {
+                accent += 0.30 * fuzz(n, eye, sun, halfway, 0.7, base);
+            }
         } else {
             let surface = response();
-            let f0 = mix(vec3<f32>(0.04), base, surface.metallic);
-            let specular = sun_specular(n, eye, sun, f0, surface.roughness);
+            let f0 = mix(vec3<f32>(0.04), albedo, surface.metallic);
+            let alpha = widened(surface.roughness, spread);
+            let specular = sun_specular(n, eye, sun, f0, alpha);
             if silk.kind == FACE {
                 if silk.style == ENDFIELD {
                     // Soften the painted sweep without losing the nose and cheek split.
@@ -823,15 +943,23 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
                 }
                 accent += specular;
             } else {
-                let fuzz = surface.fuzz * pow(1.0 - saturate(dot(n, eye)), 3.0) * (0.30 + 0.70 * saturate(diffuse + 0.3));
                 key = wide;
-                accent = specular + fuzz * (0.35 + base);
+                if silk.kind == SKIN {
+                    // Light wraps further through skin, which keeps the neck near the face.
+                    key = mix(0.16, 1.0, smoothstep(-0.42, 0.62, diffuse));
+                    warmth = key;
+                }
+                accent = specular + surface.fuzz * fuzz(n, eye, sun, halfway, surface.roughness, base);
             }
-            if silk.kind == JEWEL {
-                accent += 0.21 * base;
+            if silk.kind == LEATHER || silk.kind == METAL || silk.kind == JEWEL {
+                accent = (accent + surroundings(n, eye, f0, surface.roughness)) * (1.0 + 0.30 * silk.wet);
+                glint = lamp_specular(in.clip.xy, in.point, n, eye, f0, alpha);
             }
             // Metal reflects light it would otherwise scatter.
-            base *= 1.0 - 0.6 * surface.metallic;
+            base = mix(base, 0.35 * albedo, surface.metallic);
+        }
+        if silk.kind == FACE || silk.kind == SKIN {
+            shade *= mix(SHADE_DEEP, SHADE_WARM, saturate(warmth));
         }
         // Shadows lose part of their violet and pick up more sky from above
         // than from the ground.
@@ -859,6 +987,9 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     key *= sunlight;
     scatter *= sunlight;
     accent *= mix(0.35, 1.0, sunlight);
+    if silk.kind == HAIR {
+        accent *= min(1.0, mix(HAIR_LIMIT.x, HAIR_LIMIT.y, sunlight) / max(max(accent.r, accent.g), max(accent.b, 0.001)));
+    }
     let lit = vec3<f32>(1.25, 1.17, 1.13) * sun_color();
     var color = base * mix(shade, lit, key);
     let under = silk.under.rgb * mix(vec3<f32>(0.62, 0.46, 0.60), lit, key);
@@ -891,7 +1022,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         * mix(vec3<f32>(1.0), base, surface_rim.w);
     // Leave less room for the rim on surfaces that are already bright.
     let room = 1.0 / (1.0 + dot(seen, LUMA));
-    seen += lantern(in.clip.xy, in.point, n) * (0.12 + color) + specular;
+    seen += lantern(in.clip.xy, in.point, n) * (0.12 + color) + specular + glint;
     var glow = rim * edge * surface_rim.x * RIM_GAIN[style] * room;
     glow *= min(1.0, RIM_LIMIT / max(max(glow.r, glow.g), max(glow.b, 0.001)));
     return vec4<f32>(mix(seen + glow, fog.base_color.rgb, mist(distance_m)), 1.0);
