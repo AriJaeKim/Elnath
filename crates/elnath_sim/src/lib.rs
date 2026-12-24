@@ -20,6 +20,7 @@ mod obstacle;
 mod route;
 mod routine;
 mod session;
+mod shore;
 mod simulation;
 mod social;
 mod terrain;

@@ -10,6 +10,7 @@ use elnath_net::{
     pg_store::PgStore,
     server, unix_now, update_revocations,
 };
+use elnath_worldgen::{RegionGenerator, SERVER_PREFETCH_WORKERS};
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 
@@ -296,6 +297,10 @@ fn serving_app(
     if let Some(path) = &options.revocations {
         enable_revocation_reload(&mut app, path.clone());
     }
+    // The same regions as the atlas's own `generate`, with eroded corners reused.
+    let generator = RegionGenerator::default();
+    let generate = move |id| generator.generate(id).map_err(|error| error.to_string());
+    elnath_net::prefetch_regions(&mut app, SERVER_PREFETCH_WORKERS, generate);
     let atlas = app.world().resource::<ZoneServer>().atlas();
     println!(
         "Elnath UDP {}, seed {}, {} seats, 60 Hz, netcode: {}, {}, revocations={}",
@@ -708,6 +713,14 @@ mod tests {
                 udp.zone().slot(PeerId::Netcode(id)),
                 Some(usize::from(seat))
             );
+        }
+        // Every neighbour of a hamlet is near. These are real regions beside a
+        // fixture, which only a crossing could notice.
+        let start = std::time::Instant::now();
+        while udp.zone().atlas().prefetched().next().is_none() {
+            assert!(start.elapsed().as_secs() < 120, "no region was prefetched");
+            udp.server.update();
+            std::thread::sleep(TICK);
         }
     }
 

@@ -461,8 +461,8 @@ impl Routine {
     }
 
     /// [`Self::decide`] under the settlement's current event, if any. Without
-    /// `room` for the product, a work session is practice: it uses up its
-    /// material as ever, but makes no goods.
+    /// `room` for the product, a work session is practice: the material is
+    /// worked and kept, and no goods are made.
     pub(crate) fn decide_amid(
         &mut self,
         time: DecisionTime<'_>,
@@ -511,11 +511,9 @@ impl Routine {
                 self.completed[i] = self.completed[i].saturating_add(1);
                 match self.goal {
                     Gather => self.supplies = self.supplies.saturating_add(1),
-                    Work if self.supplies > 0 => {
+                    Work if self.supplies > 0 && room => {
                         self.supplies -= 1;
-                        if room {
-                            self.goods_made = self.goods_made.saturating_add(1);
-                        }
+                        self.goods_made = self.goods_made.saturating_add(1);
                     }
                     Socialize if attended.is_none() => {
                         self.remember(clock, Event::GatheredAtPlaza);

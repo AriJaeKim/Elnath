@@ -164,6 +164,9 @@ reason-size = Neighbouring regions differ in size
 reason-sight = Out of sight
 reason-source = Region source returned another region
 reason-clock = Simulation clock exhausted
+reason-stamina = Not enough stamina
+reason-dodging = Still dodging
+reason-footing = Dodge needs footing
 drive-rim = Teach a new hand to forge a wheel rim before the next crossing.
 drive-tools = Train a successor who can keep the family tools in use.
 drive-edge = Help an apprentice make a blade that holds its edge.
@@ -214,3 +217,37 @@ strike-hit = Hit   -{ $damage }
 strike-guarded = Guarded   -{ $damage }
 strike-missed = Missed
 strike-evaded = Evaded
+
+# Stamina bar, solo only
+stamina = STAMINA   { $current }/{ $max }
+stamina-keys = SHIFT Dodge
+stamina-low = Catch your breath
+
+# Controls card on F1. The key caps are in help.rs
+help-solo = CONTROLS  //  SOLO
+help-connected = CONTROLS  //  CONNECTED
+help-close = F1 CLOSE
+help-movement = MOVEMENT
+help-village = VILLAGE, CRAFTING AND GIFTS
+help-practice = DODGE, PRACTICE DUMMY AND TEA
+help-visuals = VISUALS AND SOUND
+help-walk = Walk
+help-jump = Jump
+help-orbit = Turn the camera
+help-zoom = Zoom in or out
+help-greet = Greet a resident. Press again to help
+help-gather = Stand still and hold to gather
+help-craft = Hold near a workshop to craft
+help-recipe = Switch the cottage recipe
+help-gift = Give your newest craft
+help-use = Use your newest tonic or ration
+help-dodge = Dodge along your walk or straight ahead
+help-strikes = Light strike / Heavy strike
+help-shield = Raise or lower the dummy's shield
+help-tea = Start or stop drinking tea
+help-face = Next facial expression
+help-wind = Next wind preview
+help-style = Next character style
+help-customize = Customizer. U/I select, J/L edit
+help-sound = Sound on or off
+help-locale = Language. Set when starting the game

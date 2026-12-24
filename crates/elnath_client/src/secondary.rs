@@ -132,7 +132,9 @@ pub(crate) fn solo(
 ) {
     for (actor, mut response) in &mut rigs {
         if let Ok((pose, transform, player)) = poses.get(actor.parent()) {
-            response.gait.dodging = player && journal.sim().dodge(0).is_some();
+            let dodge = journal.sim().dodge(0).filter(|_| player);
+            response.gait.dodging = dodge.is_some();
+            response.gait.dashing = dodge.is_some_and(|dodge| dodge.motion_ticks() > 0);
             response.gait.blow = bout
                 .as_ref()
                 .filter(|_| player)

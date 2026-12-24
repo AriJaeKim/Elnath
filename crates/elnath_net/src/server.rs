@@ -9,18 +9,28 @@ use crate::{
 };
 use bevy_app::{App, AppExit, FixedUpdate, Last, Update};
 use bevy_ecs::prelude::*;
-use elnath_core::{ItemKind, PositionMm, RegionId};
+use elnath_core::{ItemKind, PositionMm, RegionId, WorldBundle};
 use elnath_sim::{Atlas, RegionCoord, RegionIntent, Simulation, Task};
+use elnath_worldgen::Prefetcher;
 use lightyear::netcode::USER_DATA_BYTES;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fmt::Display;
 use std::net::SocketAddr;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 /// How long an exiting server waits for the store. Covers one connection
 /// attempt and one statement of `PgStore`, 5 s each.
 const COMMIT_FLUSH_LIMIT: Duration = Duration::from_secs(10);
+
+/// A connected player this close to a border has the region behind it
+/// prefetched. A quarter of a region, or about 7 s at walking speed.
+const PREFETCH_HORIZON_MM: i32 = 32_000;
+/// Regions requested and not yet drained, per worker: the one it is on and the
+/// next. A player who comes nearer waits behind no more than those.
+const PREFETCHES_PER_WORKER: usize = 2;
 
 fn help_line(
     sim: &Simulation,
@@ -172,6 +182,9 @@ pub struct ZoneServer {
     refused: u64,
     /// None unless `commit_repairs` was called.
     commits: Option<RepairCommits>,
+    /// None unless `prefetch_regions` was called. The lock only makes the
+    /// receiver inside shareable. Nothing ever waits for it.
+    prefetch: Option<Mutex<Prefetcher>>,
 }
 
 impl ZoneServer {
@@ -426,6 +439,23 @@ impl ZoneServer {
         Ok(slot)
     }
 
+    /// Stage the regions the workers have finished and ask for those connected
+    /// players approach now. Never waits. A player without a link stands still,
+    /// so its neighbours are left out.
+    fn prefetch(&mut self) {
+        let Some(prefetch) = &mut self.prefetch else {
+            return;
+        };
+        let prefetch = prefetch.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let seats = self.seats.iter().enumerate();
+        let players = seats.filter_map(|(slot, seat)| seat.link.map(|_| slot));
+        let ready = prefetch.drain();
+        self.atlas
+            .stage_ready_for(ready, players.clone(), PREFETCH_HORIZON_MM);
+        let plan = self.atlas.prefetch_plan_for(players, PREFETCH_HORIZON_MM);
+        prefetch.request(&plan.wanted, plan.free);
+    }
+
     /// One 60 Hz frame from the held intents. A slot whose intent the
     /// simulation would refuse idles instead and loses the hold.
     fn step(&mut self) {
@@ -655,6 +685,9 @@ fn tick(world: &mut World) {
         if let Some(commits) = &mut zone.commits {
             commits.poll();
         }
+        if zone.fault.is_none() {
+            zone.prefetch();
+        }
         if !zone.paused && zone.fault.is_none() {
             let before = zone.atlas.expedition_revision();
             zone.step();
@@ -687,6 +720,22 @@ pub fn commit_repairs(app: &mut App, worker: CommitWorker) {
     commits.note(&zone.atlas);
     zone.commits = Some(commits);
     app.add_systems(Last, report_commits.after(Checkpoint));
+}
+
+/// Generate the regions connected players approach on `workers` threads, ahead
+/// of their crossings. Without this, or when a region is not ready in time, the
+/// crossing generates it inside the tick. The world, its saves, its digests and
+/// what clients receive are the same either way.
+///
+/// `generate` must return the same regions as the atlas's `source`. Dropping the
+/// zone waits for no worker. Each ends after the region it is on.
+pub fn prefetch_regions<E: Display>(
+    app: &mut App,
+    workers: usize,
+    generate: impl Fn(RegionId) -> Result<WorldBundle, E> + Send + Sync + 'static,
+) {
+    let prefetcher = Prefetcher::new(workers, PREFETCHES_PER_WORKER * workers, generate);
+    app.world_mut().resource_mut::<ZoneServer>().prefetch = Some(Mutex::new(prefetcher));
 }
 
 fn report_commits(
@@ -758,6 +807,7 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         refusals: VecDeque::new(),
         refused: 0,
         commits: None,
+        prefetch: None,
     };
     zone.publish(world);
     crate::metrics::register(&mut app);

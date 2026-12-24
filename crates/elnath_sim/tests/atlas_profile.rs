@@ -203,6 +203,8 @@ fn refused_return_reuses_cached_region_json() {
         // but too close for a grounded capsule (290 mm).
         region.settlement.centre = PositionMm([31_550, 0, 6_000]);
         region.settlement.buildings[1].base = PositionMm([28_315, 0, 12_000]);
+        // No dry ground anywhere, so the landing is not moved to an open spot.
+        region.water_mm.fill(Some(1));
         WorldBundle::new(region)
     })
     .unwrap();

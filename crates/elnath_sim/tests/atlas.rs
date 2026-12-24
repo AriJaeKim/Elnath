@@ -962,6 +962,35 @@ fn a_plan_covers_every_actor_and_a_full_cache_keeps_the_nearest() {
 }
 
 #[test]
+fn a_plan_for_some_actors_leaves_the_cache_to_their_neighbours() {
+    let mut atlas = Atlas::new(SEED, 2, generate).unwrap();
+    assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
+    // Actor 1 still stands in the first region, the second is in memory.
+    let mine = atlas.prefetch_candidates(1, i32::MAX);
+    assert_eq!(mine.len(), 7);
+    let plan = atlas.prefetch_plan_for([1], i32::MAX);
+    assert_eq!((&plan.wanted, plan.free), (&mine, PREFETCH_CACHE_MAX));
+    let nobody = atlas.prefetch_plan_for([], i32::MAX);
+    assert_eq!((nobody.wanted, nobody.free), (vec![], PREFETCH_CACHE_MAX));
+    assert_eq!(atlas.prefetch_plan_for([2], i32::MAX).wanted, []);
+    let everyone = atlas.prefetch_plan(i32::MAX);
+    assert_eq!(atlas.prefetch_plan_for(0..2, i32::MAX), everyone);
+
+    // Of ten staged regions the seven of actor 1 stay. Actor 0 is nearer to
+    // some of the others, which a plan for everyone would keep instead.
+    let other = atlas.prefetch_candidates(0, i32::MAX);
+    let all: BTreeSet<_> = mine.iter().chain(&other).copied().collect();
+    let made = all.iter().map(|&id| verified(generate(id).unwrap()));
+    assert_eq!(atlas.stage_ready_for(made.collect(), [1], i32::MAX), 10);
+    let kept: BTreeSet<_> = atlas.prefetched().map(id).collect();
+    assert_eq!(kept.len(), PREFETCH_CACHE_MAX);
+    assert!(mine.iter().all(|id| kept.contains(id)));
+    assert!(!everyone.wanted.iter().all(|id| kept.contains(id)));
+    let plan = atlas.prefetch_plan_for([1], i32::MAX);
+    assert_eq!((plan.wanted, plan.free), (vec![], 1));
+}
+
+#[test]
 fn a_finished_region_that_does_not_fit_is_dropped_and_not_planned_again() {
     let (mut atlas, calls) = counted_world();
     let foreign = generate(RegionId {
@@ -1156,4 +1185,35 @@ fn worker_timing_changes_nothing_in_seed_42() {
 #[test]
 fn worker_timing_changes_nothing_in_seed_99() {
     worker_timing_changes_nothing(99);
+}
+
+/// The only change is the water: the same walk over a drained seam lands in the
+/// lake bed, so the water alone moves the arrival.
+#[test]
+fn a_walk_from_the_generated_spawn_over_a_lake_seam_ends_on_the_shore() {
+    let cross = |drained: bool| {
+        let mut atlas = Atlas::new(5, 1, move |id| {
+            let mut region = generate(id).unwrap().region;
+            if drained && id.x == 1 {
+                region.water_mm.fill(None);
+            }
+            WorldBundle::new(region)
+        })
+        .unwrap();
+        assert_eq!(walk_out(&mut atlas, 1).outcome, Ok(()));
+        let (at, position) = atlas.whereabouts(0).unwrap();
+        assert_eq!(at, EAST);
+        position.0
+    };
+    let (bed, shore) = (cross(true), cross(false));
+    let id = RegionId {
+        seed: 5,
+        x: 1,
+        z: 0,
+    };
+    let level = generate(id).unwrap().region.water_mm;
+    let level = level.into_iter().flatten().max().unwrap();
+    // Positions are capsule centres, 860 mm above flat ground.
+    assert!(bed[1] < level && bed[0] == BORDER_REACH_MM, "{bed:?}");
+    assert!(shore[1] >= level + 859, "{shore:?}");
 }
