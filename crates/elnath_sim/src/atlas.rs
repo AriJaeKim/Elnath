@@ -184,6 +184,8 @@ pub struct Atlas {
     /// Dormant regions whose staged terrain did not match their delta. They are
     /// left out of plans, not barred: a crossing still asks `source`. Memory only.
     mismatched: BTreeSet<RegionCoord>,
+    /// One region's share of the current frame. Only spares an allocation a tick.
+    frame: Vec<RegionIntent>,
 }
 
 impl Atlas {
@@ -221,6 +223,7 @@ impl Atlas {
             barred: BTreeMap::new(),
             staged: VecDeque::new(),
             mismatched: BTreeSet::new(),
+            frame: Vec::new(),
         })
     }
 
@@ -663,7 +666,6 @@ impl Atlas {
         for (slot, &input) in inputs.iter().enumerate() {
             self.check(slot, input)?;
         }
-        let mut frame = Vec::with_capacity(inputs.len());
         // Rejected frames leave the cache intact. Even a world with no
         // occupied regions changes its tick on a successful step.
         self.hash.take();
@@ -675,9 +677,9 @@ impl Atlas {
             else {
                 continue;
             };
-            frame.clear();
+            self.frame.clear();
             let here = inputs.iter().zip(&self.actors);
-            frame.extend(here.map(|(input, region)| {
+            self.frame.extend(here.map(|(input, region)| {
                 if region == at && !matches!(input, RegionIntent::Expedition { .. }) {
                     *input
                 } else {
@@ -685,7 +687,7 @@ impl Atlas {
                 }
             }));
             entry.json.take();
-            sim.step(&frame)?;
+            sim.step(&self.frame)?;
         }
         // Seat order breaks ties independently of packet order.
         for (slot, &input) in inputs.iter().enumerate() {
@@ -775,6 +777,10 @@ impl Atlas {
     /// Keep at most `keep` dormant regions in memory. The longest-empty goes
     /// first. This changes memory use only, never a save or a digest.
     fn trim(&mut self, keep: usize) {
+        let loaded = |entry: &RegionEntry| matches!(entry.slot, Slot::Loaded { occupants: 0, .. });
+        if self.regions.values().filter(|entry| loaded(entry)).count() <= keep {
+            return;
+        }
         let mut dormant: Vec<(u64, RegionCoord)> = self
             .regions
             .iter()

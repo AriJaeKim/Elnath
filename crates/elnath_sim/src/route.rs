@@ -19,7 +19,14 @@ type Sample = [usize; 2];
 /// The last route a walker asked for. Only spares repeated searches: dropping
 /// it at any tick changes nothing.
 #[derive(Debug, Default)]
-pub(crate) struct RouteMemo(Option<Leg>);
+pub(crate) struct RouteMemo(Option<Leg>, Option<Exit>);
+
+/// Where a route to `goal` leaves the grid.
+#[derive(Debug)]
+struct Exit {
+    goal: Point,
+    sample: Option<Sample>,
+}
 
 #[derive(Debug)]
 struct Leg {
@@ -51,7 +58,11 @@ impl Navigator {
         if open(from, goal) {
             return Some(goal);
         }
-        let end = join(nav, obstacles, goal, false)?;
+        if memo.1.as_ref().is_none_or(|exit| exit.goal != goal) {
+            let sample = join(nav, obstacles, goal, false);
+            memo.1 = Some(Exit { goal, sample });
+        }
+        let end = memo.1.as_ref()?.sample?;
         let start = join(nav, obstacles, from, true)?;
         let ends = [start, end];
         if memo.0.as_ref().is_none_or(|leg| leg.ends != ends) {
@@ -71,23 +82,39 @@ impl Navigator {
 fn join(nav: &NavBake, obstacles: &Obstacles, at: Point, wade: bool) -> Option<Sample> {
     let spacing = nav.spacing_mm as i32;
     let [cx, cz] = at.map(|v| cell(v.into(), spacing.into()) as i32);
-    let near = |c: i32| c - JOIN_STEPS..=c + JOIN_STEPS;
-    near(cz)
-        .flat_map(|z| near(cx).map(move |x| [x, z]))
-        .filter(|&[x, z]| cell_at(nav, x.into(), z.into()) == Some(NavCell::Walkable))
-        .filter_map(|[x, z]| {
-            let sample = [x * spacing, z * spacing];
-            let wet = !dry(nav, at, sample);
-            let [dx, dz] = [0, 1].map(|k| i64::from(sample[k] - at[k]));
-            (obstacles.clear(at, sample) && (wade || !wet)).then_some((
-                wet,
-                dx * dx + dz * dz,
-                z,
-                x,
-            ))
-        })
-        .min()
-        .map(|(_, _, z, x)| [x as usize, z as usize])
+    const ACROSS: usize = 2 * JOIN_STEPS as usize + 1;
+    let mut near = [(i64::MAX, 0, 0); ACROSS * ACROSS];
+    let steps = -JOIN_STEPS..=JOIN_STEPS;
+    let around = steps
+        .clone()
+        .flat_map(|z| steps.clone().map(move |x| [x, z]));
+    for (slot, [x, z]) in near.iter_mut().zip(around) {
+        let [x, z] = [cx + x, cz + z];
+        let [dx, dz] = [
+            i64::from(x * spacing - at[0]),
+            i64::from(z * spacing - at[1]),
+        ];
+        *slot = (dx * dx + dz * dz, z, x);
+    }
+    // The first one that will do is the nearest, so the rest need no look.
+    near.sort_unstable();
+    let mut last_resort = None;
+    for (_, z, x) in near {
+        if cell_at(nav, x.into(), z.into()) != Some(NavCell::Walkable) {
+            continue;
+        }
+        let sample = [x * spacing, z * spacing];
+        let wet = !dry(nav, at, sample);
+        if wet && (!wade || last_resort.is_some()) || !obstacles.clear(at, sample) {
+            continue;
+        }
+        let found = [x as usize, z as usize];
+        if !wet {
+            return Some(found);
+        }
+        last_resort = Some(found);
+    }
+    last_resort
 }
 
 /// The grid line nearest to `mm`.
