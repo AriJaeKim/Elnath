@@ -1,10 +1,23 @@
-# Domain Tool Ruleset (`AGENTS.md` + `docs/TOOL_RULESET.md`)
+# Canonical Domain Tool Ruleset and Per-Slice Gates
 
-- **Date (JST):** 2026-12-24
-- **Branch:** `feat/m0-domain-tool-ruleset`
-- **Scope:** Docs-only governance update recording the canonical domain-to-tool matrix (Bevy, Blender/MCP, VRM 1.0, `meshoptimizer`/`gltfpack`, Ajian Motion MIT engine, `handcraft`, ThreadFit MIT cloth patterns, KawaiiPhysics MIT spring patterns, `Silk`, `Masonry`, `rhubarb-lip-sync`, `bevy_rapier3d`, `Lightyear`+`bevy_replicon`, PostgreSQL 18.7, `Stateright`+`Proptest`, `Fluent Rust`, `marimo`+`plotly`), explicit license/reference-only exclusions, and the mandatory per-slice Performance Pass & Good Coding Practices Pass in `docs/TOOL_RULESET.md` and `AGENTS.md`.
-- **Checks:**
-  - `python -I -B tools/generate_architecture_map.py --check`
-  - `python -I -B tools/audit_provenance.py`
-  - `git diff --check origin/main`
-- **Limitations:** Docs-only change; no Rust/shader/asset files modified and no Cargo builds required.
+- Date: 2026-12-24 JST
+- Tested commit: `330dcea610f53c07f9a40299aa5b6c1a859f38ad`
+- Base: `origin/main` at `67cbb635`
+- Host: Windows (`Ariels-PC`), CPU, docs-only (no Rust build)
+
+## Commands
+
+| Command | Passed | Failed | Skipped |
+|---|---|---|---|
+| `python -I -B tools/generate_architecture_map.py --check` | pass (exit 0) | 0 | 0 |
+| `python -I -B tools/audit_provenance.py` | pass (exit 0; 42 assets, 884 crates, 0 errors) | 0 | 0 |
+| `git diff --check origin/main..HEAD` | pass (exit 0) | 0 | 0 |
+
+## Callers checked
+
+None (docs-only change; no Rust, shader, or runtime files modified). Checked cross-references across `AGENTS.md`, `docs/TOOL_RULESET.md`, and `OSS_LANDSCAPE.md`.
+
+## Limitations
+
+- Docs-only PR: no Cargo builds, Rust tests, or GPU captures were run (`N/A` per `docs/TOOL_RULESET.md §3`, no runtime effect).
+- No human playtest (not applicable to documentation).
