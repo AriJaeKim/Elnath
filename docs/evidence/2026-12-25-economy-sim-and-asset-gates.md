@@ -1,7 +1,7 @@
 # Economy simulator and asset validation checks
 
 - Date: 2026-12-25 JST
-- Tested commit: c54441fa32c92580669f2f62a193c3713b6a0a61
+- Tested commit: 753482220508297899b7cfb34edceeb44fd9a6b9
 - Base: main at 436fc0ecb4ec44ce3a887d5b32eca71f45c82a02
 - Host: Windows 11, Intel Core i7-11370H, Python 3.14.5. No GPU and no Rust build.
 
@@ -9,8 +9,8 @@
 
 | Command | Passed | Failed | Skipped |
 |---|---|---|---|
-| `python -I -B -m unittest discover -s tools -p "test_economy_sim.py"` | 22 | 0 | 0 |
-| `python -I -B -m unittest discover -s tools -p "test_validate_props.py"` | 14 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_economy_sim.py"` | 23 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_validate_props.py"` | 16 | 0 | 0 |
 | `python -I -B -m unittest discover -s tools -p "test_lint_layers.py"` | 14 | 0 | 0 |
 | `python -I -B tools/economy_sim.py --days 365 --residents 64 --seed 42 --summary` | pass, exit 0 | | |
 | `python -I -B tools/validate_props.py assets/avatars/yura.vrm assets/avatars/traveler-layered.vrm` | pass with warnings, exit 0 | | glTF-Validator, not on PATH |
@@ -22,7 +22,7 @@
 
 ## Economy forecast
 
-16 players, 64 residents, seed 42. The 365-day command took 0.70 s in one run, including Python startup. The target was under 1.0 s. Values are raw-material units, because Elnath has no currency.
+16 players, 64 residents, seed 42. The 365-day command took 0.73 s in one run, including Python startup. The target was under 1.0 s. Values are raw-material units, because Elnath has no currency.
 
 | Day | Side | Net | Faucet/sink | Gini | Masterwork and Legendary share |
 |---|---|---|---|---|---|
@@ -49,7 +49,9 @@ None in the game. These are developer commands. CI runs their tests through the 
 ## Limitations
 
 - The simulator is a forecast. Player habits, commute times and friendship timing are assumptions. For 16 residents without a customer it gives 15,833, 15,245 and 15,542 stored units on seeds 7, 42 and 99, against 5,600, 21,360 and 12,634 recorded from the game.
+- The glTF-Validator row and column were recorded at c54441fa32c92580669f2f62a193c3713b6a0a61 and not repeated at the tested commit. The avatars have not changed since.
 - Sculta has not run. Its tests use mocked results.
 - The zero-length normals in `yura.vrm` are not fixed. This slice does not change assets.
 - The `--html` and `--marimo` exports ran once with plotly 7.3.0 and marimo 0.26.1 in a temporary environment, before the tested commit. CI covers the missing-library message and the notebook's syntax.
 - The new tests ran on Windows only. No GPU run and no human playtest apply.
+- `AGENTS.md` was off-limits for this slice. It still lists `glTF-Validator` and `sculta lint` as planned.
