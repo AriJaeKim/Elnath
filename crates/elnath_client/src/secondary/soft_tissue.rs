@@ -1,8 +1,12 @@
 //! Nine damped regions on a skinned mesh that carries authored `_SOFT_*` masks.
 //!
 //! Each region is one damped spring at the weighted centre of its mask, solved at
-//! 60 Hz in mesh bind space. The result moves a private copy of the mesh before
-//! GPU skinning, so every material draws it. Nothing here reaches the simulation.
+//! 60 Hz in mesh bind space. The result moves the vertices before skinning, in
+//! every pass. Nothing here reaches the simulation.
+//!
+//! A `Silk` part carries its weights as vertex attributes, baked once at load.
+//! Its vertex shader adds the offsets, which all parts read from one small buffer.
+//! Any other material draws a private copy of the mesh that the CPU moves.
 //!
 //! Layers near a mask follow it, whether they carry a mask or not. Each region has
 //! one weight field in space, and every layer reads its weights from that field.
@@ -11,16 +15,21 @@ use super::{
     clock::{Anchor, Clock, basis},
     render,
 };
+use crate::{render_qa::percentile, silk::Silk};
 use bevy::{
     gltf::GltfPlugin,
     mesh::{
-        MeshVertexAttribute, VertexAttributeValues, VertexFormat,
+        MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexAttributeValues, VertexFormat,
         skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     },
     prelude::*,
+    render::{
+        render_resource::{SpecializedMeshPipelineError, VertexAttribute},
+        storage::ShaderBuffer,
+    },
 };
 use bevy_vrm1::prelude::*;
-use std::{collections::HashMap, f32::consts::TAU};
+use std::{collections::HashMap, f32::consts::TAU, time::Instant};
 
 const REGIONS: usize = 9;
 const GRAVITY_MPS2: f32 = 9.81;
@@ -40,7 +49,7 @@ const FLEX_FROM: f32 = 0.2;
 /// Closer to equilibrium than this, a region stops exactly there.
 const REST_M: f32 = 1e-6;
 const REST_MPS: f32 = 1e-5;
-/// Surface change worth uploading the mesh again for.
+/// Surface change worth drawing.
 const VISIBLE_M: f32 = 5e-6;
 /// Share of a surface limit that passes unchanged. The rest is approached smoothly.
 const KNEE: f32 = 0.6;
@@ -220,9 +229,12 @@ const SPECS: [Spec; REGIONS] = [
 ];
 const BELLY_REGION: usize = 8;
 
-const fn mask(name: &'static str, index: u64) -> MeshVertexAttribute {
+const fn attribute(name: &'static str, index: u64, format: VertexFormat) -> MeshVertexAttribute {
     // Any value far from Bevy's own small identifiers will do.
-    MeshVertexAttribute::new(name, 0x5f50_f7a1_3c00 + index, VertexFormat::Float32)
+    MeshVertexAttribute::new(name, 0x5f50_f7a1_3c00 + index, format)
+}
+const fn mask(name: &'static str, index: u64) -> MeshVertexAttribute {
+    attribute(name, index, VertexFormat::Float32)
 }
 const MASKS: [MeshVertexAttribute; REGIONS] = [
     mask("_SOFT_BREAST_L", 0),
@@ -235,6 +247,59 @@ const MASKS: [MeshVertexAttribute; REGIONS] = [
     mask("_SOFT_THIGH_OUTER_R", 7),
     mask("_SOFT_BELLY", 8),
 ];
+
+/// Final weights as the vertex shader reads them, one 16-bit lane per region. A
+/// lane is off by at most 1/131070, which is 0.0001 mm at the widest travel.
+const BAKED: [MeshVertexAttribute; 3] = [
+    attribute("Soft_Weights_0", 16, VertexFormat::Unorm16x4),
+    attribute("Soft_Weights_1", 17, VertexFormat::Unorm16x4),
+    // The second lane is padding.
+    attribute("Soft_Weights_2", 18, VertexFormat::Unorm16x2),
+];
+/// First shader location of `BAKED` in silk.wesl. Bevy uses the ones below it.
+const FIRST_LOCATION: u32 = 8;
+
+fn bake(mesh: &mut Mesh, vertices: &[Vertex]) {
+    let mut lanes = vec![[0_u16; 12]; mesh.count_vertices()];
+    for v in vertices {
+        if let Some(lanes) = lanes.get_mut(v.index) {
+            for (lane, w) in lanes.iter_mut().zip(v.weights) {
+                *lane = (w * f32::from(u16::MAX)).round() as u16;
+            }
+        }
+    }
+    let four = |at: usize| {
+        let four = lanes.iter().map(|l| std::array::from_fn(|i| l[at + i]));
+        VertexAttributeValues::Unorm16x4(four.collect())
+    };
+    let last = lanes.iter().map(|l| [l[8], 0]).collect();
+    mesh.insert_attribute(BAKED[0], four(0));
+    mesh.insert_attribute(BAKED[1], four(4));
+    mesh.insert_attribute(BAKED[2], VertexAttributeValues::Unorm16x2(last));
+}
+
+/// Where the vertex shader finds the baked weights, on a mesh that has them.
+pub(crate) fn vertex_attributes(
+    layout: &MeshVertexBufferLayoutRef,
+) -> Result<Option<Vec<VertexAttribute>>, SpecializedMeshPipelineError> {
+    if !layout.0.contains(BAKED[0]) {
+        return Ok(None);
+    }
+    let [a, b, c] = BAKED;
+    let layout = layout.0.get_layout(&[
+        a.at_shader_location(FIRST_LOCATION),
+        b.at_shader_location(FIRST_LOCATION + 1),
+        c.at_shader_location(FIRST_LOCATION + 2),
+    ])?;
+    Ok(Some(layout.attributes))
+}
+
+type Offsets = [Vec3; REGIONS];
+
+/// Offsets of a body at rest, in the layout of `soft` in silk.wesl.
+pub(crate) fn still() -> ShaderBuffer {
+    ShaderBuffer::from(vec![Vec4::ZERO; REGIONS])
+}
 
 /// The glTF reader strips the leading underscore before Bevy looks a name up.
 fn gltf_name(mask: &MeshVertexAttribute) -> &'static str {
@@ -747,6 +812,15 @@ fn write(mesh: &mut Mesh, vertices: &[Vertex], offsets: &[Vec3; REGIONS]) -> f32
     peak.sqrt()
 }
 
+/// Whether `target` differs visibly from what is `shown`. Rest is always reached
+/// exactly.
+fn stale(target: &Offsets, shown: &Offsets, weight: &[f32; REGIONS]) -> bool {
+    let moved: f32 = (0..REGIONS)
+        .map(|r| target[r].distance(shown[r]) * weight[r])
+        .sum();
+    moved >= VISIBLE_M || (moved > 0. && *target == [Vec3::ZERO; REGIONS])
+}
+
 struct Part {
     name: String,
     /// It has its own mask. Other parts follow it.
@@ -755,11 +829,41 @@ struct Part {
     entities: Vec<Entity>,
     source: Handle<Mesh>,
     posed: Handle<Mesh>,
+    /// The vertex shader moves it, so its mesh never changes.
+    gpu: bool,
+    /// Moving vertices and the farthest that one of them can move.
+    count: usize,
+    reach_mm: f32,
+    /// Needed on the CPU path, and in the QA modes on both. Otherwise empty.
     vertices: Vec<Vertex>,
     /// Largest weight per region.
     weight: [f32; REGIONS],
-    shown: [Vec3; REGIONS],
+    /// Offsets in the mesh itself.
+    shown: Offsets,
     peak_m: f32,
+}
+
+/// The offsets that all parts on the GPU path read.
+struct Shared {
+    buffer: Handle<ShaderBuffer>,
+    weight: [f32; REGIONS],
+    shown: Offsets,
+}
+
+/// Replaces the solver's offsets while render QA compares the two paths.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Held {
+    Gpu,
+    /// The CPU moves every mesh and the shader adds nothing.
+    Cpu,
+}
+
+/// Every region at its surface limit, in a different direction from its neighbours.
+fn extreme() -> Offsets {
+    std::array::from_fn(|r| {
+        let toward = Vec3::new(side(r) + 0.3, 0.6 - 0.15 * r as f32, 1.);
+        SPECS[r].surface(toward.normalize(), side(r))
+    })
 }
 
 fn peaks<'a>(vertices: impl IntoIterator<Item = &'a Vertex>) -> [f32; REGIONS] {
@@ -882,11 +986,59 @@ pub(crate) struct SoftTissue {
     /// Largest weight drawn anywhere.
     weight: [f32; REGIONS],
     /// Surface travel per region.
-    shown: [Vec3; REGIONS],
+    shown: Offsets,
     spring_peak_m: [f32; REGIONS],
     peak_m: [f32; REGIONS],
+    /// Meshes sent to the GPU again.
     uploads: u64,
+    gpu: Option<Shared>,
+    /// Writes of the shared offsets.
+    offset_uploads: u64,
+    pub(crate) held: Option<Held>,
     layers: Option<Layers>,
+    /// One entry per frame. Only the QA modes keep them.
+    costs: Option<Vec<Cost>>,
+}
+
+/// What one frame of soft tissue cost the CPU and the bus.
+#[derive(Clone, Copy)]
+pub(crate) struct Cost {
+    us: f64,
+    bytes: u64,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct CostReport {
+    frames: usize,
+    upload_frames: usize,
+    p50_us: f64,
+    p95_us: f64,
+    mean_us: f64,
+    mean_bytes: f64,
+    max_bytes: u64,
+}
+
+impl CostReport {
+    pub(crate) fn new(costs: &[Cost]) -> Option<Self> {
+        let us: Vec<f64> = costs.iter().map(|c| c.us).collect();
+        let n = costs.len() as f64;
+        (!costs.is_empty()).then(|| Self {
+            frames: costs.len(),
+            upload_frames: costs.iter().filter(|c| c.bytes > 0).count(),
+            p50_us: percentile(&us, 50),
+            p95_us: percentile(&us, 95),
+            mean_us: us.iter().sum::<f64>() / n,
+            mean_bytes: costs.iter().map(|c| c.bytes as f64).sum::<f64>() / n,
+            max_bytes: costs.iter().map(|c| c.bytes).max().unwrap_or(0),
+        })
+    }
+}
+
+/// Bevy frees a changed mesh and writes all of its buffers again.
+pub(crate) fn upload_bytes(mesh: &Mesh) -> u64 {
+    let morphs = mesh.get_morph_targets().map_or(0, std::mem::size_of_val);
+    let indices = mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len);
+    (mesh.get_vertex_buffer_size() + indices + morphs) as u64
 }
 
 #[derive(serde::Serialize)]
@@ -904,8 +1056,10 @@ struct RegionReport {
 struct PartReport {
     name: String,
     masked: bool,
+    gpu: bool,
     vertices: usize,
-    peak_drawn_mm: f32,
+    /// Unknown on the GPU path, except in the QA modes.
+    peak_drawn_mm: Option<f32>,
 }
 
 #[derive(serde::Serialize)]
@@ -920,39 +1074,47 @@ pub(crate) struct Report {
     bound_regions: usize,
     vertices: usize,
     meshes: usize,
+    gpu_meshes: usize,
     garments: usize,
     garment_vertices: usize,
     max_surface_mm: f32,
-    peak_drawn_mm: f32,
+    peak_drawn_mm: Option<f32>,
     mesh_uploads: u64,
+    offset_uploads: u64,
     rejected_ticks: u32,
     regions: Vec<RegionReport>,
     parts: Vec<PartReport>,
     layers: Option<LayerReport>,
+    cost: Option<CostReport>,
 }
 
 impl SoftTissue {
     /// Farthest any vertex can move with every region at its limit.
     fn reach_mm(&self) -> f32 {
-        self.parts
-            .iter()
-            .flat_map(|p| &p.vertices)
-            .map(Vertex::reach_mm)
-            .fold(0., f32::max)
+        self.parts.iter().map(|p| p.reach_mm).fold(0., f32::max)
+    }
+
+    /// Every cost since the last call.
+    pub(crate) fn take_costs(&mut self) -> Vec<Cost> {
+        self.costs.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Peaks cover everything drawn since the avatar was bound.
     pub(crate) fn report(&self) -> Report {
         let garments = || self.parts.iter().filter(|p| !p.masked);
+        let peak = |p: &Part| (!p.vertices.is_empty()).then_some(p.peak_m * 1e3);
+        let peaks: Option<Vec<f32>> = self.parts.iter().map(peak).collect();
         Report {
             bound_regions: self.vertices.iter().filter(|&&n| n > 0).count(),
-            vertices: self.parts.iter().map(|p| p.vertices.len()).sum(),
+            vertices: self.parts.iter().map(|p| p.count).sum(),
             meshes: self.parts.len(),
+            gpu_meshes: self.parts.iter().filter(|p| p.gpu).count(),
             garments: garments().count(),
-            garment_vertices: garments().map(|p| p.vertices.len()).sum(),
+            garment_vertices: garments().map(|p| p.count).sum(),
             max_surface_mm: self.reach_mm(),
-            peak_drawn_mm: self.parts.iter().map(|p| p.peak_m).fold(0., f32::max) * 1e3,
+            peak_drawn_mm: peaks.map(|p| p.into_iter().fold(0., f32::max)),
             mesh_uploads: self.uploads,
+            offset_uploads: self.offset_uploads,
             rejected_ticks: self.solver.rejected,
             regions: (0..REGIONS)
                 .map(|r| RegionReport {
@@ -971,8 +1133,9 @@ impl SoftTissue {
                 .map(|p| PartReport {
                     name: p.name.clone(),
                     masked: p.masked,
-                    vertices: p.vertices.len(),
-                    peak_drawn_mm: p.peak_m * 1e3,
+                    gpu: p.gpu,
+                    vertices: p.count,
+                    peak_drawn_mm: peak(p),
                 })
                 .collect(),
             layers: self.layers.as_ref().map(|l| LayerReport {
@@ -980,6 +1143,7 @@ impl SoftTissue {
                 crossed: l.crossed,
                 least_open_share: l.least_open,
             }),
+            cost: self.costs.as_deref().and_then(CostReport::new),
         }
     }
 
@@ -1035,11 +1199,12 @@ fn attach(
             };
             let report = soft.report();
             info!(
-                "Soft tissue: {} of {REGIONS} regions on {} vertices in {} mesh(es), {} of them following garments, surface travel at most {:.2} mm",
+                "Soft tissue: {} of {REGIONS} regions on {} vertices in {} mesh(es), {} of them following garments and {} moved on the GPU, surface travel at most {:.2} mm",
                 report.bound_regions,
                 report.vertices,
                 report.meshes,
                 report.garments,
+                report.gpu_meshes,
                 report.max_surface_mm
             );
             world.entity_mut(owner).insert(soft);
@@ -1062,7 +1227,19 @@ fn detach(world: &mut World, owner: Entity) {
             {
                 mesh.0 = part.source.clone();
             }
+            if part.gpu {
+                point(world, e, default());
+            }
         }
+    }
+}
+
+/// Points a part's material at an avatar's offsets, or at none.
+fn point(world: &mut World, part: Entity, offsets: Handle<ShaderBuffer>) {
+    if let Some(MeshMaterial3d(id)) = world.get::<MeshMaterial3d<Silk>>(part).cloned()
+        && let Some(mut silk) = world.resource_mut::<Assets<Silk>>().get_mut(&id)
+    {
+        silk.soft = offsets;
     }
 }
 
@@ -1150,8 +1327,12 @@ fn bind(world: &mut World, owner: Entity) -> Option<SoftTissue> {
     normalize(&mut masks);
     let fields: Vec<Field> = (0..REGIONS).map(|r| Field::new(r, &masks)).collect();
     let check = world.contains_resource::<crate::motion_qa::Run>();
+    let measured = check || world.contains_resource::<crate::render_qa::Run>();
+    let silks = world
+        .get_resource::<Assets<Silk>>()
+        .filter(|_| world.contains_resource::<Assets<ShaderBuffer>>());
     let mut layers = Vec::new();
-    let mut parts = Vec::new();
+    let mut parts: Vec<Part> = Vec::new();
     for ((source, entities), own) in found.into_iter().zip(masks) {
         let (Some(mesh), Some(skin)) = (meshes.get(&source), skin(&entities)) else {
             continue;
@@ -1178,8 +1359,8 @@ fn bind(world: &mut World, owner: Entity) -> Option<SoftTissue> {
                 })
                 .collect(),
         };
-        let reach = vertices.iter().map(Vertex::reach_mm).fold(0., f32::max);
-        if !masked && reach < FOLLOW_MM {
+        let reach_mm = vertices.iter().map(Vertex::reach_mm).fold(0., f32::max);
+        if !masked && reach_mm < FOLLOW_MM {
             continue;
         }
         if check && let Some(shares) = shares {
@@ -1189,13 +1370,31 @@ fn bind(world: &mut World, owner: Entity) -> Option<SoftTissue> {
             .first()
             .and_then(|&e| world.get::<Name>(e))
             .map_or_else(String::new, |n| n.as_str().into());
-        parts.push((name, masked, source, entities, vertices));
+        // The part and its hull share a mesh, so both must read the baked weights.
+        let gpu = entities.iter().all(|&e| {
+            let silk = world.get::<MeshMaterial3d<Silk>>(e);
+            silk.is_some_and(|m| silks.is_some_and(|s| s.contains(&m.0)))
+        });
+        parts.push(Part {
+            name,
+            masked,
+            entities,
+            posed: source.clone(),
+            source,
+            gpu,
+            count: vertices.len(),
+            reach_mm,
+            weight: peaks(&vertices),
+            vertices,
+            shown: default(),
+            peak_m: 0.,
+        });
     }
     let layers = check.then(|| {
         let parts: Vec<(&Mesh, &[Vertex], &[Shares])> = layers
             .iter()
             .filter_map(|(source, i, shares)| {
-                Some((meshes.get(source)?, &parts[*i].4[..], &shares[..]))
+                Some((meshes.get(source)?, &parts[*i].vertices[..], &shares[..]))
             })
             .collect();
         Layers::new(&parts)
@@ -1203,43 +1402,52 @@ fn bind(world: &mut World, owner: Entity) -> Option<SoftTissue> {
 
     // Other avatars may draw the same asset, and none of them share this pose.
     let mut meshes = world.resource_mut::<Assets<Mesh>>();
-    let parts: Vec<Part> = parts
-        .into_iter()
-        .filter_map(|(name, masked, source, entities, vertices)| {
-            let mut mesh = meshes.get(&source)?.clone();
-            for m in MASKS {
-                mesh.remove_attribute(m);
-            }
-            Some(Part {
-                name,
-                masked,
-                entities,
-                source,
-                posed: meshes.add(mesh),
-                weight: peaks(&vertices),
-                vertices,
-                shown: default(),
-                peak_m: 0.,
-            })
-        })
-        .collect();
+    for part in &mut parts {
+        let mut mesh = meshes.get(&part.source)?.clone();
+        for m in MASKS {
+            mesh.remove_attribute(m);
+        }
+        if part.gpu {
+            bake(&mut mesh, &part.vertices);
+        }
+        part.posed = meshes.add(mesh);
+    }
+    let gpu = parts.iter().any(|p| p.gpu).then(|| Shared {
+        buffer: world.resource_mut::<Assets<ShaderBuffer>>().add(still()),
+        weight: peaks(parts.iter().filter(|p| p.gpu).flat_map(|p| &p.vertices)),
+        shown: default(),
+    });
     for part in &parts {
         for &e in &part.entities {
             world.entity_mut(e).insert(Mesh3d(part.posed.clone()));
+            if let Some(gpu) = gpu.as_ref().filter(|_| part.gpu) {
+                point(world, e, gpu.buffer.clone());
+            }
         }
     }
     let vertices = || parts.iter().flat_map(|p| &p.vertices);
+    let moving = std::array::from_fn(|r| vertices().filter(|v| v.weights[r] > 0.).count());
+    let weight = peaks(vertices());
+    if !measured {
+        for part in parts.iter_mut().filter(|p| p.gpu) {
+            part.vertices = Vec::new();
+        }
+    }
     Some(SoftTissue {
         solver: default(),
         frames,
-        vertices: std::array::from_fn(|r| vertices().filter(|v| v.weights[r] > 0.).count()),
-        weight: peaks(vertices()),
+        vertices: moving,
+        weight,
         parts,
         shown: default(),
         spring_peak_m: default(),
         peak_m: default(),
         uploads: 0,
+        gpu,
+        offset_uploads: 0,
+        held: None,
         layers,
+        costs: measured.then(Vec::new),
     })
 }
 
@@ -1272,9 +1480,12 @@ fn animate(
     globals: Query<&GlobalTransform>,
     mut avatars: Query<&mut SoftTissue>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
 ) {
     for mut soft in &mut avatars {
         let soft = &mut *soft;
+        let began = Instant::now();
+        let mut bytes = 0;
         let travel = match soft.poses(&globals) {
             Some(poses) => soft.solver.advance(time.elapsed_secs_f64(), poses),
             None => {
@@ -1286,28 +1497,56 @@ fn animate(
                 default()
             }
         };
-        let offsets = std::array::from_fn(|r| {
+        let mut offsets: Offsets = std::array::from_fn(|r| {
             if soft.vertices[r] == 0 {
                 Vec3::ZERO
             } else {
                 SPECS[r].surface(travel[r], side(r))
             }
         });
-        let settled = offsets == [Vec3::ZERO; REGIONS];
+        if soft.held.is_some() {
+            offsets = extreme();
+        }
+        let shader = soft.held != Some(Held::Cpu);
         let mut drawn = false;
+        if let Some(gpu) = &mut soft.gpu {
+            let target = if shader { offsets } else { default() };
+            if stale(&target, &gpu.shown, &gpu.weight)
+                && let Some(buffers) = &mut buffers
+                && let Some(mut buffer) = buffers.get_mut(&gpu.buffer)
+                && let Some(rows) = buffer.cast_slice_mut::<Vec4>()
+            {
+                for (row, offset) in rows.iter_mut().zip(target) {
+                    *row = offset.extend(0.);
+                }
+                bytes += std::mem::size_of_val(rows) as u64;
+                gpu.shown = target;
+                soft.offset_uploads += 1;
+                drawn = true;
+            }
+        }
         for part in &mut soft.parts {
-            let moved: f32 = (0..REGIONS)
-                .map(|r| offsets[r].distance(part.shown[r]) * part.weight[r])
-                .sum();
-            if moved == 0. || (moved < VISIBLE_M && !settled) {
+            let target = if part.gpu && shader {
+                default()
+            } else {
+                offsets
+            };
+            if !stale(&target, &part.shown, &part.weight) {
                 continue;
             }
             if let Some(mut mesh) = meshes.get_mut(&part.posed) {
-                part.peak_m = part.peak_m.max(write(&mut mesh, &part.vertices, &offsets));
-                part.shown = offsets;
+                part.peak_m = part.peak_m.max(write(&mut mesh, &part.vertices, &target));
+                part.shown = target;
                 soft.uploads += 1;
+                if soft.costs.is_some() {
+                    bytes += upload_bytes(&mesh);
+                }
                 drawn = true;
             }
+        }
+        if let Some(costs) = &mut soft.costs {
+            let us = began.elapsed().as_secs_f64() * 1e6;
+            costs.push(Cost { us, bytes });
         }
         if !drawn {
             continue;
@@ -1321,6 +1560,12 @@ fn animate(
         soft.shown = offsets;
         if let Some(layers) = &mut soft.layers {
             layers.measure(&offsets);
+            // The CPU never sees where the shader puts a vertex. Only motion QA
+            // works it out again, after the cost is taken.
+            for part in soft.parts.iter_mut().filter(|p| p.gpu) {
+                let far = |v: &Vertex| v.shift(&offsets).length();
+                part.peak_m = part.vertices.iter().map(far).fold(part.peak_m, f32::max);
+            }
         }
     }
 }
@@ -2106,6 +2351,194 @@ mod tests {
         };
         let open = std::array::from_fn(|r| left.gate(r));
         assert_eq!(open, [1., 1., 1., 0., 1., 0., 1., 0., 1.]);
+    }
+
+    /// What the vertex shader computes from the baked attributes.
+    fn shader_shift(mesh: &Mesh, vertex: usize, offsets: &Offsets) -> Vec3 {
+        let lanes = BAKED.map(|a| mesh.attribute(a).unwrap());
+        let four = |values: &VertexAttributeValues| match values {
+            VertexAttributeValues::Unorm16x4(v) => v[vertex],
+            VertexAttributeValues::Unorm16x2(v) => [v[vertex][0], v[vertex][1], 0, 0],
+            _ => panic!("unexpected format"),
+        };
+        lanes
+            .into_iter()
+            .flat_map(four)
+            .zip(offsets)
+            .map(|(lane, offset)| f32::from(lane) / 65535. * *offset)
+            .sum()
+    }
+
+    #[test]
+    fn baked_weights_match_the_cpu_solver_within_a_twentieth_of_a_millimetre() {
+        // A masked body, the garments over it and random overlaps of all regions.
+        let (skin, cloth) = (body(), sheet(0.004, CHEST));
+        let mut own = vec![authored(&skin)];
+        normalize(&mut own);
+        let fields: Vec<Field> = (0..REGIONS).map(|r| Field::new(r, &own)).collect();
+        let torso = vec![Shares::default(); SIDE * SIDE];
+        let inner = follow(&skin, &torso, &fields, own.remove(0));
+        let outer = follow(&cloth, &torso, &fields, Vec::new());
+        let mut seed = 11_u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+        let mixed: Vec<Vertex> = (0..SIDE * SIDE)
+            .step_by(2)
+            .map(|index| {
+                let mut v = Vertex {
+                    index,
+                    rest: positions(&skin)[index].into(),
+                    weights: std::array::from_fn(|_| noise()),
+                };
+                v.share();
+                v
+            })
+            .collect();
+        let limits: Offsets = extreme();
+        assert!(limits.iter().zip(&SPECS).all(|(o, s)| {
+            // The midline bound shortens an inner thigh that leans inward.
+            o.length() > s.surface_mm * 0.5e-3 && o.length() <= s.surface_mm * 1.0001e-3
+        }));
+        let mut worst = 0_f32;
+        for (mesh, vertices) in [(&skin, inner), (&cloth, outer), (&skin, mixed)] {
+            assert!(vertices.len() > 100);
+            let mut mesh = mesh.clone();
+            bake(&mut mesh, &vertices);
+            let mut moving = vertices.iter().peekable();
+            for index in 0..SIDE * SIDE {
+                let cpu = moving
+                    .next_if(|v| v.index == index)
+                    .map_or(Vec3::ZERO, |v| v.shift(&limits));
+                worst = worst.max(shader_shift(&mesh, index, &limits).distance(cpu));
+            }
+        }
+        println!("largest difference {} mm", worst * 1e3);
+        assert!(worst < 0.05e-3, "{worst}");
+        assert!(worst < 0.002e-3, "worse than 16-bit lanes explain: {worst}");
+    }
+
+    #[test]
+    fn the_shader_reads_the_baked_lanes_in_region_order() {
+        let shader = include_str!("../silk.wesl");
+        for r in 0..REGIONS {
+            let lane = ["a", "b", "c"][r / 4];
+            let axis = ["x", "y", "z", "w"][r % 4];
+            let term = format!("w.{lane}.{axis}*soft[{r}].xyz");
+            assert_eq!(shader.matches(&term).count(), 1, "{term}");
+        }
+        assert!(shader.contains(&format!("soft: array<vec4<f32>, {REGIONS}>;")));
+        for (i, lane) in ["a: vec4", "b: vec4", "c: vec2"].iter().enumerate() {
+            let input = format!("@location({}) {lane}<f32>,", FIRST_LOCATION as usize + i);
+            assert!(shader.contains(&input), "{input}");
+        }
+        // Every entry point of the color, depth and shadow passes sets the shift.
+        assert_eq!(shader.matches("@vertex fn vertex(").count(), 4);
+        assert_eq!(shader.matches("soft_shift = soften(weights);").count(), 4);
+        assert_eq!(shader.matches("v.position += soft_shift;").count(), 2);
+    }
+
+    #[test]
+    fn a_silk_avatar_moves_through_one_small_buffer_and_never_touches_its_meshes() {
+        #[derive(Resource, Default)]
+        struct Changed(usize);
+        // The renderer only sends a mesh again after its asset was changed.
+        let mut app = app();
+        app.init_resource::<Assets<Silk>>()
+            .init_resource::<Assets<ShaderBuffer>>()
+            .init_resource::<Changed>();
+        app.add_systems(
+            Last,
+            |meshes: Res<Assets<Mesh>>, mut changed: ResMut<Changed>| {
+                changed.0 += usize::from(meshes.is_changed());
+            },
+        );
+        let source = app.world_mut().resource_mut::<Assets<Mesh>>().add(masked());
+        let (owner, joints, drawn) = avatar(app.world_mut(), source.clone());
+        let silks = drawn.map(|e| {
+            let silk = app
+                .world_mut()
+                .resource_mut::<Assets<Silk>>()
+                .add(Silk::default());
+            app.world_mut()
+                .entity_mut(e)
+                .insert(MeshMaterial3d(silk.clone()));
+            silk
+        });
+        let soft = |app: &App, silk: &Handle<Silk>| {
+            let silks = app.world().resource::<Assets<Silk>>();
+            silks.get(silk).unwrap().soft.clone()
+        };
+        tick(&mut app, joints, Vec3::ZERO);
+        let loaded = app.world().resource::<Changed>().0;
+        let buffer = soft(&app, &silks[0]);
+        assert!(buffer != Handle::default() && soft(&app, &silks[1]) == buffer);
+        let posed = app.world().get::<Mesh3d>(drawn[0]).unwrap().0.clone();
+        assert!(posed != source);
+
+        let state = |app: &App| {
+            let soft = app.world().get::<SoftTissue>(owner).unwrap();
+            (soft.uploads, soft.offset_uploads)
+        };
+        let rows = |app: &mut App| {
+            let mut buffers = app.world_mut().resource_mut::<Assets<ShaderBuffer>>();
+            let mut buffer = buffers.get_mut(&buffer).unwrap();
+            buffer.cast_slice_mut::<Vec4>().unwrap().to_vec()
+        };
+        for _ in 0..6 {
+            tick(&mut app, joints, Vec3::Z * 0.08);
+        }
+        let shown = app.world().get::<SoftTissue>(owner).unwrap().shown;
+        assert!(shown[0].length() > 1e-3);
+        assert_eq!(rows(&mut app), shown.map(|o| o.extend(0.)));
+        assert!(state(&app).0 == 0 && state(&app).1 > 3);
+        // Weights are not kept on the CPU, so an undrawn peak is not reported as zero.
+        let report = app.world().get::<SoftTissue>(owner).unwrap().report();
+        assert_eq!((report.vertices, report.gpu_meshes), (3, 1));
+        assert!(report.peak_drawn_mm.is_none() && report.max_surface_mm > 1.);
+
+        for _ in 0..240 {
+            tick(&mut app, joints, Vec3::ZERO);
+        }
+        assert_eq!(rows(&mut app), [Vec4::ZERO; REGIONS]);
+        let resting = state(&app);
+        tick(&mut app, joints, Vec3::ZERO);
+        assert_eq!(state(&app), resting);
+        // Loading and binding changed them. Not one of the 248 later ticks did.
+        assert_eq!(app.world().resource::<Changed>().0, loaded);
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        assert_eq!(positions(meshes.get(&posed).unwrap()), REST);
+
+        app.world_mut().entity_mut(owner).remove::<Initialized>();
+        app.update();
+        for (e, silk) in drawn.iter().zip(&silks) {
+            assert_eq!(app.world().get::<Mesh3d>(*e).unwrap().0, source);
+            assert_eq!(soft(&app, silk), Handle::default());
+        }
+    }
+
+    #[test]
+    fn one_part_on_another_material_keeps_the_pair_on_the_cpu() {
+        let mut app = app();
+        app.init_resource::<Assets<Silk>>()
+            .init_resource::<Assets<ShaderBuffer>>();
+        let source = app.world_mut().resource_mut::<Assets<Mesh>>().add(masked());
+        let (owner, joints, drawn) = avatar(app.world_mut(), source);
+        let silk = app
+            .world_mut()
+            .resource_mut::<Assets<Silk>>()
+            .add(Silk::default());
+        app.world_mut()
+            .entity_mut(drawn[0])
+            .insert(MeshMaterial3d(silk));
+        tick(&mut app, joints, Vec3::ZERO);
+        for _ in 0..6 {
+            tick(&mut app, joints, Vec3::Z * 0.08);
+        }
+        let soft = app.world().get::<SoftTissue>(owner).unwrap();
+        assert!(soft.uploads > 3 && soft.offset_uploads == 0);
+        assert_eq!(soft.report().gpu_meshes, 0);
     }
 
     // The renderer picks up changed meshes there. Later writes show one frame late.

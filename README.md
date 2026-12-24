@@ -162,8 +162,8 @@ Use only tune views for adjustments. Both results are visible together, so repea
 
 Use `--render-qa DIR` for a hidden 1920×1080 Vulkan run on the bundled traveler or a trusted local `--avatar`. `DIR` must be new or empty, in an existing folder outside any Git checkout, or the run refuses to start. `target/` is inside this one. In PowerShell, use `$env:TEMP\elnath-render-qa`. Add `--render-qa-part timing`, `fit` or `shade` to run one part.
 
-- `timing` records GPU p50 and p95 with the depth and normal prepass off and on. Use a release build with nothing else on the GPU. The limit is a p95 of 16.6 ms and applies to optimized builds only.
-- `fit` looks for pixels lost to the prepass across three blinks and three bodies. The limit is no holes, and at most 1 changed pixel per 1,000 avatar pixels. It also compares the whole plaza in four directions, where at most 20 pixels may change by more than 2 of 255.
+- `timing` records GPU p50 and p95 with the depth and normal prepass off, on, and on with occlusion culling. It also records the CPU time and upload size of soft tissue, and every mesh sent to the GPU. Use a release build with nothing else on the GPU. The limit is a p95 of 16.6 ms and applies to optimized builds only.
+- `fit` looks for pixels lost to the prepass across three blinks and three bodies. The limit is no holes, and at most 1 changed pixel per 1,000 avatar pixels. It also compares the whole plaza in four directions, where at most 20 pixels may change by more than 2 of 255, with and without occlusion culling. For an avatar with `_SOFT_*` masks it also compares soft tissue drawn by the shader with the CPU path.
 - `shade` walks the avatar from sun into building shade. The body must dim by at least 35%, with no hard line on the face.
 
 The run writes `render_report.json` last and exits nonzero if a limit fails. The report omits the avatar path, but the PNGs show the model.
