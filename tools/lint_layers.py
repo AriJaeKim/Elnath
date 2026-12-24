@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Check contacts between layer files using an external Sculta CLI."""
+"""Check contacts between layer files using an external Sculta CLI.
+
+Sculta is GPL-3.0. It stays a separate program that a developer installs. This
+wrapper only runs `sculta lint` on temporary copies and never writes a model.
+"""
 
 import argparse
 import json
@@ -14,6 +18,13 @@ FORMATS = {".glb", ".vrm", ".obj"}
 KINDS = {"Intersecting": "INTERSECTING", "FlushContact": "CONTACT",
          "NearGap": "NEAR_GAP", "Disjoint": "DISJOINT"}
 TIMEOUT_SECONDS = 120
+MODEL_SUFFIXES = FORMATS | {".gltf"}
+# Sculta can write models. No spelling of those options reaches it from here.
+WRITE_FLAGS = {"-o", "--out", "--output", "--write", "--export", "--save", "--fix",
+               "--in-place", "--overwrite", "--render", "--draw"}
+INSTALL_HINT = ("Point --sculta-bin or SCULTA_BIN at an existing Sculta executable. "
+                "Sculta is an external GPL-3.0 tool. Install it from "
+                "https://github.com/wrong-nebula/sculta/releases and never add it to this repository.")
 
 
 def _write_line(stream, text):
@@ -96,16 +107,30 @@ def summarize(graph, parts, args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("paths", nargs="+", type=Path, help="Layer files or flat directories")
+    argv = sys.argv[1:] if argv is None else argv
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("paths", nargs="*", type=Path, help="Layer files or flat directories")
     parser.add_argument("--sculta-bin", default=os.getenv("SCULTA_BIN") or "sculta")
     parser.add_argument("--json-out", type=Path, help="New report file (never overwritten)")
     parser.add_argument("--fail-on-intersect", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--fail-on-near-gap", action="store_true")
+    parser.add_argument("--check-installed", action="store_true",
+                        help="Exit 0 without Sculta: report whether it is installed, and lint any paths if it is")
+    refused = sorted({arg.partition("=")[0] for arg in argv} & WRITE_FLAGS)
+    if refused:
+        parser.error(f"{', '.join(refused)} refused. This check is read-only and never writes or exports models.")
     args = parser.parse_args(argv)
+    if not args.paths and not args.check_installed:
+        parser.error("the following arguments are required: paths")
+    if args.json_out and args.json_out.suffix.lower() in MODEL_SUFFIXES:
+        parser.error("--json-out must not name a model. This check is read-only.")
     binary = _resolve_binary(args.sculta_bin)
-    if not binary:
-        report = dict(status="missing_binary", error="Point --sculta-bin or SCULTA_BIN at an existing Sculta executable.")
+    if args.check_installed and not binary:
+        report = dict(status="skipped", reason=f"Sculta is not installed. {INSTALL_HINT}")
+    elif not args.paths:
+        report = dict(status="installed", reason=f"Sculta found at {binary}")
+    elif not binary:
+        report = dict(status="missing_binary", error=INSTALL_HINT)
     else:
         try:
             parts = layers(args.paths)
@@ -121,6 +146,8 @@ def main(argv=None):
             return 2
     if "error" in report:
         _write_line(sys.stderr, report["error"])
+    elif "reason" in report:
+        _write_line(sys.stdout, f"{report['status'].upper()}: {report['reason']}")
     else:
         _write_line(sys.stdout, " ".join(f"{k}={v}" for k, v in report["counts"].items()))
         if not sum(report["counts"].values()):
