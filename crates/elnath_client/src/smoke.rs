@@ -97,6 +97,10 @@ impl Plugin for Smoke {
             crate::motion_qa::register(app);
             return;
         }
+        if app.world().contains_resource::<crate::render_qa::Run>() {
+            crate::render_qa::register(app);
+            return;
+        }
         app.add_systems(
             PreUpdate,
             gather
@@ -709,7 +713,7 @@ mod tests {
         std::fs::remove_file(png).unwrap();
 
         suite.sweep = None;
-        let last = dir.join("elnath-qa-Dusk-Rain-back-side.png");
+        let last = dir.join("elnath-qa-Night-Rain-back-side.png");
         std::fs::write(&last, b"prior").unwrap();
         assert!(check_output(&dir, Some(&suite), false).is_err());
         std::fs::remove_file(last).unwrap();

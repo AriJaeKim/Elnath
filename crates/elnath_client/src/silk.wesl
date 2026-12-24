@@ -1,7 +1,9 @@
 @if(SKINNED)
 import bevy_pbr::render::skinning::skin_model;
 @if(PREPASS_PIPELINE)
-import bevy_pbr::prepass::io::{Vertex as DepthVertex, VertexOutput, decompress_vertex as decompress_depth};
+import bevy_pbr::prepass::io::{Vertex as DepthVertex, decompress_vertex as decompress_depth};
+@if(PREPASS_PIPELINE && PREPASS_FRAGMENT)
+import bevy_pbr::prepass::io::FragmentOutput;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
     clustered_forward as clusters,
@@ -57,7 +59,7 @@ const TIGHTS: u32 = 11u;
 const SATIN: u32 = 12u;
 const LACE: u32 = 13u;
 const METAL: u32 = 14u;
-const DETAIL: u32 = 15u; // Default shading without sun shadow.
+const DETAIL: u32 = 15u; // Default shading that takes its sun shadow with the head.
 const HYBRID: u32 = 0u;
 const ENDFIELD: u32 = 1u;
 const ZZZ: u32 = 2u;
@@ -81,17 +83,61 @@ const EDGE_SHADE: vec3<f32> = vec3<f32>(0.30, 0.36, 0.14);
 // Blood tints the terminator: light added, then a hue shift near constant luminance.
 const SCATTER_ADD: vec3<f32> = vec3<f32>(0.16, 0.036, 0.012);
 const SCATTER_TINT: vec3<f32> = vec3<f32>(1.12, 0.96, 0.90);
-const RIM_LIMIT: f32 = 1.5;
 
+// The color pass keeps only what the depth prepass drew, so both must reach the
+// same depth to the last bit. Keep `@invariant` on both structs.
+@if(!PREPASS_PIPELINE)
 struct Surface {
-    @builtin(position) clip: vec4<f32>,
+    @invariant @builtin(position) clip: vec4<f32>,
     @location(0) point: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) right: vec3<f32>,
     @location(4) up: vec3<f32>,
-    // Where the shadow pass draws this vertex, without the body sliders.
-    @location(5) caster: vec3<f32>,
+}
+
+@if(PREPASS_PIPELINE)
+struct DepthSurface {
+    @invariant @builtin(position) position: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    @location(1) unclipped_depth: f32,
+}
+
+// Blink and body sizing in bind space, shared by the color, prepass and shadow
+// passes. Joint indices follow generate_traveler.py. A mesh without joints is
+// cloth the CPU has already posed, and passes NO_JOINT.
+const NO_JOINT: u32 = 0xffffffffu;
+fn fit(position: vec3<f32>, joint: u32) -> vec3<f32> {
+    var rest = position;
+    if silk.custom == 0u && (silk.kind == LASH || silk.kind == SCLERA || silk.kind == IRIS) {
+        // Pose in bind space, before the head and eye rotations diverge.
+        let blink = saturate(silk.expression.y + dot(silk.expression.zw, vec2<f32>(0.26, 0.18)));
+        let arc = (abs(rest.x) - 0.046) / 0.031;
+        let line = 1.505 + 0.006 * arc * arc;
+        rest.y = mix(rest.y, line, blink * select(1.0, 0.84, silk.kind == LASH));
+        if silk.kind == IRIS {
+            rest.z -= blink * 0.009;
+        }
+    }
+    // Deform the painted surface and its outline together.
+    // Keep the portrait, hair and gaze untouched.
+    if joint <= 3u {
+        let hip = 1.0 - smoothstep(0.83, 1.0, rest.y);
+        let waist = 1.0 - smoothstep(0.0, 0.16, abs(rest.y - 0.99));
+        let chest = 1.0 - smoothstep(0.0, 0.15, abs(rest.y - 1.18));
+        let shoulder = 1.0 - smoothstep(0.0, 0.1, abs(rest.y - 1.26));
+        rest.x *= 1.0 + dot(silk.torso.xyz, vec3<f32>(shoulder, hip, waist)) * 0.09;
+        rest.z *= 1.0 + chest * silk.torso.w * 0.13 + silk.limbs.y * (waist + hip) * 0.08;
+    } else if (joint >= 6u && joint <= 8u) || (joint >= 13u && joint <= 15u)
+            || (joint >= 23u && joint <= 52u) {
+        rest.y += (rest.y - 1.26) * silk.limbs.x * 0.12;
+        rest.z *= 1.0 + silk.limbs.x * 0.12;
+    } else if (joint >= 9u && joint <= 10u) || (joint >= 16u && joint <= 17u) {
+        rest.x += (rest.x - sign(rest.x) * 0.083) * silk.limbs.x * 0.1;
+        rest.z *= 1.0 + silk.limbs.x * 0.1;
+    }
+    return rest;
 }
 
 @if(REGIONAL)
@@ -133,41 +179,78 @@ fn deformed_normal(id: u32, pose: mat4x4<f32>, normal: vec3<f32>, delta: vec3<f3
     return normalize(select(n,-n,dot(n,fallback)<0.0));
 }
 
+// Repeats `surface` up to the clip position. Keep both in the same order.
 @if(PREPASS_PIPELINE)
-fn depth(input: DepthVertex, index: u32) -> VertexOutput {
-    var v = decompress_depth(input,input.instance_index);
-    let id = index - mesh[input.instance_index].first_vertex_index;
+fn depth(input: DepthVertex, vertex_id: u32) -> DepthSurface {
+    var out: DepthSurface;
+    if silk.kind == HULL {
+        // An outline is drawn around the body, never as part of its depth.
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    var v = decompress_depth(input, input.instance_index);
+    let id = vertex_id - mesh[input.instance_index].first_vertex_index;
     @if(MORPH_TARGETS) {
         let descriptor = mesh[input.instance_index].morph_descriptor_index;
-        for (var i = 0u; i < layer_count(descriptor); i++) {
-            let weight = weight_at(i,descriptor);
-            v.position += weight*morph_position(id,i,descriptor);
-            @if(VERTEX_NORMALS)
-            v.normal += weight*morph_normal(id,i,descriptor);
+        let count = layer_count(descriptor);
+        for (var i = 0u; i < count; i++) {
+            let weight = weight_at(i, descriptor);
+            if weight != 0.0 {
+                v.position += weight * morph_position(id, i, descriptor);
+                @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_NORMALS)
+                v.normal += weight * morph_normal(id, i, descriptor);
+            }
         }
     }
+    @if(SKINNED)
     let pose = skin_model(v.joint_indices, v.joint_weights, input.instance_index);
+    @else
+    let pose = get_world_from_local(input.instance_index);
+    @if(SKINNED)
+    let joint = v.joint_indices.x;
+    @else
+    let joint = NO_JOINT;
+    let rest = fit(v.position, joint);
+    var p = (pose * vec4<f32>(rest, 1.0)).xyz;
+    @if(REGIONAL)
     let delta = displacement(id);
-    var out: VertexOutput;
-    out.world_position = pose * vec4<f32>(v.position,1.0) + vec4<f32>(delta,0.0);
-    out.position = position_world_to_clip(out.world_position.xyz);
+    @if(REGIONAL)
+    p += delta;
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_NORMALS) {
+        out.normal = normalize((pose * vec4<f32>(v.normal, 0.0)).xyz);
+        @if(REGIONAL)
+        out.normal = deformed_normal(id, pose, normalize(v.normal), delta);
+    }
+    out.position = position_world_to_clip(p);
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
         out.unclipped_depth = out.position.z;
-        out.position.z = min(out.position.z,1.0);
+        out.position.z = min(out.position.z, 1.0);
     }
-    @if(VERTEX_NORMALS)
-    out.world_normal = deformed_normal(id,pose,normalize(v.normal),delta);
-    @if(VERTEX_UVS_A)
-    out.uv = v.uv;
-    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
-    out.instance_index = input.instance_index;
+    return out;
+}
+
+// Open cloth sheets are seen from both sides.
+fn two_sided() -> bool {
+    return silk.kind == CLOTH || silk.kind == TIGHTS || silk.kind == SATIN || silk.kind == LACE;
+}
+
+@if(PREPASS_PIPELINE && PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: DepthSurface, @builtin(front_facing) front: bool) -> FragmentOutput {
+    var out: FragmentOutput;
+    @if(NORMAL_PREPASS) {
+        let n = normalize(select(in.normal, -in.normal, two_sided() && !front));
+        out.normal = vec4<f32>(n * 0.5 + 0.5, 1.0);
+    }
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    out.frag_depth = in.unclipped_depth;
     return out;
 }
 
 @if(PREPASS_PIPELINE && MORPH_TARGETS)
-@vertex fn vertex(input: DepthVertex) -> VertexOutput { return depth(input,input.index); }
+@vertex fn vertex(input: DepthVertex) -> DepthSurface { return depth(input,input.index); }
 @elif(PREPASS_PIPELINE)
-@vertex fn vertex(input: DepthVertex, @builtin(vertex_index) id: u32) -> VertexOutput { return depth(input,id); }
+@vertex fn vertex(input: DepthVertex, @builtin(vertex_index) id: u32) -> DepthSurface { return depth(input,id); }
 @elif(MORPH_TARGETS)
 @vertex fn vertex(input: Vertex) -> Surface { return surface(input,input.index); }
 @else
@@ -195,38 +278,11 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
     let pose = skin_model(v.joint_indices, v.joint_weights, input.instance_index);
     @else
     let pose = get_world_from_local(input.instance_index);
-    var rest = v.position;
-    if silk.custom == 0u && (silk.kind == LASH || silk.kind == SCLERA || silk.kind == IRIS) {
-        // Pose in bind space, before the head and eye rotations diverge.
-        let blink = saturate(silk.expression.y + dot(silk.expression.zw, vec2<f32>(0.26, 0.18)));
-        let arc = (abs(rest.x) - 0.046) / 0.031;
-        let line = 1.505 + 0.006 * arc * arc;
-        rest.y = mix(rest.y, line, blink * select(1.0, 0.84, silk.kind == LASH));
-        if silk.kind == IRIS {
-            rest.z -= blink * 0.009;
-        }
-    }
-    // Deform the painted surface and its outline together in Aster bind space.
-    // Keep the portrait, hair and gaze untouched. Joint indices follow generate_traveler.py.
     @if(SKINNED)
     let joint = v.joint_indices.x;
     @else
-    let joint = 0xffffffffu; // Fitted cloth is already posed by the CPU.
-    if joint <= 3u {
-        let hip = 1.0 - smoothstep(0.83, 1.0, rest.y);
-        let waist = 1.0 - smoothstep(0.0, 0.16, abs(rest.y - 0.99));
-        let chest = 1.0 - smoothstep(0.0, 0.15, abs(rest.y - 1.18));
-        let shoulder = 1.0 - smoothstep(0.0, 0.1, abs(rest.y - 1.26));
-        rest.x *= 1.0 + dot(silk.torso.xyz, vec3<f32>(shoulder, hip, waist)) * 0.09;
-        rest.z *= 1.0 + chest * silk.torso.w * 0.13 + silk.limbs.y * (waist + hip) * 0.08;
-    } else if (joint >= 6u && joint <= 8u) || (joint >= 13u && joint <= 15u)
-            || (joint >= 23u && joint <= 52u) {
-        rest.y += (rest.y - 1.26) * silk.limbs.x * 0.12;
-        rest.z *= 1.0 + silk.limbs.x * 0.12;
-    } else if (joint >= 9u && joint <= 10u) || (joint >= 16u && joint <= 17u) {
-        rest.x += (rest.x - sign(rest.x) * 0.083) * silk.limbs.x * 0.1;
-        rest.z *= 1.0 + silk.limbs.x * 0.1;
-    }
+    let joint = NO_JOINT;
+    let rest = fit(v.position, joint);
     var p = (pose * vec4<f32>(rest, 1.0)).xyz;
     var n = normalize((pose * vec4<f32>(v.normal, 0.0)).xyz);
     @if(REGIONAL) {
@@ -271,10 +327,7 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
     let uv = v.uv;
     @else
     let uv = vec2<f32>(0.5);
-    // The shadow map holds the unsized body. Look it up there so a slimmed
-    // surface can't fall inside its own shadow.
-    let caster = p + (pose * vec4<f32>(v.position - rest, 0.0)).xyz;
-    return Surface(clip, p, n, uv, normalize(pose[0].xyz), normalize(pose[1].xyz), caster);
+    return Surface(clip, p, n, uv, normalize(pose[0].xyz), normalize(pose[1].xyz));
 }
 
 // Return diffuse coverage and a separate thin scattering band. Fill and
@@ -581,14 +634,54 @@ fn corneal_highlights(uv: vec2<f32>, motion: vec2<f32>, light: f32) -> f32 {
     return (0.75 + 1.15 * light) * reflection + 0.38 * core + 0.54 * light * pool;
 }
 
+// Shade held back from a face, so a building never blacks it out.
+const FACE_SHADE_FLOOR: f32 = 0.35;
+// Clears the fringe, lashes and nose, which the painted light already covers.
+const HEAD_CLEARANCE_M: f32 = 0.30;
+// About half a face wide, so a shadow edge or cascade seam fades across it.
+const HEAD_SPREAD_M: f32 = 0.09;
+
+// Share of the sun reaching the head past everything but the head itself.
+@if(!PREPASS_PIPELINE)
+fn head_sunlight(point: vec3<f32>, sun: vec3<f32>, pixel: vec2<f32>) -> f32 {
+    let side = normalize(cross(sun, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(sun.y) > 0.9)));
+    let over = cross(side, sun);
+    let clear = point + sun * HEAD_CLEARANCE_M;
+    var taps = array<vec2<f32>, 7>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.5, 0.866), vec2<f32>(-0.5, 0.866),
+        vec2<f32>(-1.0, 0.0), vec2<f32>(-0.5, -0.866), vec2<f32>(0.5, -0.866),
+    );
+    var light = 0.0;
+    for (var i = 0u; i < 7u; i++) {
+        let at = vec4<f32>(clear + (side * taps[i].x + over * taps[i].y) * HEAD_SPREAD_M, 1.0);
+        light += fetch_directional_shadow(0u, at, sun, (view.view_from_world * at).z, pixel);
+    }
+    return light / 7.0;
+}
+
+// Clear midday sun from scenery::palette, linear RGB times lux. The painted colors
+// are balanced for it, so it leaves them unchanged.
+const MIDDAY_SUN: vec3<f32> = vec3<f32>(15500.0, 13950.0, 12710.0);
+// Compress the hour's range. The fog tint already carries most of it.
+const SUN_RESPONSE: f32 = 0.25;
+
+@if(!PREPASS_PIPELINE)
+fn sun_color() -> vec3<f32> {
+    let ratio = lights.directional_lights[0].color.rgb / MIDDAY_SUN;
+    return clamp(pow(max(ratio, vec3<f32>(0.0)), vec3<f32>(SUN_RESPONSE)), vec3<f32>(0.45), vec3<f32>(1.1));
+}
+
+// Brightest channel of the edge light. Past this, bloom outlines the whole body.
+const RIM_LIMIT: f32 = 0.70;
+
 @if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let distance_m = distance(view.world_position, in.point);
     if silk.kind == HULL {
-        return silk.color;
+        return vec4<f32>(mix(silk.color.rgb, fog.base_color.rgb, mist(distance_m)), silk.color.a);
     }
-    let sheet = silk.kind == CLOTH || silk.kind == TIGHTS || silk.kind == SATIN || silk.kind == LACE;
-    let n = normalize(select(in.normal, -in.normal, sheet && !front));
+    let n = normalize(select(in.normal, -in.normal, two_sided() && !front));
     let eye = normalize(view.world_position - in.point);
     let sun = lights.directional_lights[0].direction_to_light;
     let local = transpose(mat3x3<f32>(in.right, in.up, cross(in.right, in.up)));
@@ -616,7 +709,6 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     var key = smoothstep(0.05, 0.13, dot(n, sun));
     var accent = vec3<f32>(0.0);
     var scatter = 0.0;
-    var sunlit = 1.0;
     var shade = vec3<f32>(0.54, 0.48, 0.75);
     if silk.custom != 0u {
         shade = silk.shade.rgb;
@@ -748,22 +840,29 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         shade = mix(grey, shade, 0.72) * mix(0.84, 1.10, 0.5 + 0.5 * n.y);
     }
     accent += base * SCATTER_ADD * scatter;
-    // Ground the body and outfit in sun shadow. Faces, eyes, lashes and
-    // facial details keep their painted light, and hair keeps its strand bands.
-    let shadowed = silk.kind == 0u || silk.kind == CLOTH || silk.kind == LEATHER
-        || silk.kind == SKIN || silk.kind == JEWEL || silk.kind == TIGHTS
-        || silk.kind == SATIN || silk.kind == LACE || silk.kind == METAL;
-    if shadowed && (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-        let caster = vec4<f32>(in.caster, 1.0);
-        let view_z = (view.view_from_world * caster).z;
-        let sunlight = fetch_directional_shadow(0u, caster, n, view_z, in.clip.xy);
-        key *= sunlight;
-        scatter *= sunlight;
-        sunlit = sunlight;
-        accent *= mix(0.35, 1.0, sunlight);
+    // Cast shade removes sunlight only, so shaded paint keeps its ambient color.
+    // Everything on the head shares one soft lookup and never shadows itself.
+    let head = silk.kind == FACE || silk.kind == HAIR || silk.kind == IRIS
+        || silk.kind == LASH || silk.kind == SCLERA || silk.kind == DETAIL;
+    var sunlight = 1.0;
+    if (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+        if head {
+            sunlight = head_sunlight(in.point, sun, in.clip.xy);
+        } else {
+            let caster = vec4<f32>(in.point, 1.0);
+            let view_z = (view.view_from_world * caster).z;
+            sunlight = fetch_directional_shadow(0u, caster, n, view_z, in.clip.xy);
+        }
     }
-    var color = base * mix(shade, vec3<f32>(1.25, 1.17, 1.13), key);
-    let under = silk.under.rgb * mix(vec3<f32>(0.62, 0.46, 0.60), vec3<f32>(1.25, 1.17, 1.13), key);
+    if head && silk.kind != HAIR {
+        sunlight = mix(FACE_SHADE_FLOOR, 1.0, sunlight);
+    }
+    key *= sunlight;
+    scatter *= sunlight;
+    accent *= mix(0.35, 1.0, sunlight);
+    let sunny = vec3<f32>(1.25, 1.17, 1.13) * sun_color();
+    var color = base * mix(shade, sunny, key);
+    let under = silk.under.rgb * mix(vec3<f32>(0.62, 0.46, 0.60), sunny, key);
     if silk.kind == TIGHTS {
         // Yarn coverage grows with the path length through the knit.
         let a = 1.0 - exp(-silk.fabric.x / 40.0);
@@ -787,12 +886,14 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     let painted = portrait || silk.kind == LASH || silk.kind == DETAIL;
     color *= 1.0 - select(EDGE_SHADE[style], 0.0, painted) * daylight * (1.0 - side) * smoothstep(0.30, 0.80, grazing);
     var lit = color * wash;
-    // Sky light reaches upward-facing edges first, and a cast shadow blocks
-    // most of the sun's rim.
-    let rim = mix(silk.rim_fill * mix(0.50, 1.0, 0.5 + 0.5 * n.y), silk.rim_key * mix(0.45, 1.0, sunlit), side)
+    // Sky light reaches upward-facing edges first, and a cast shadow leaves
+    // only that sky rim.
+    let rim = mix(silk.rim_fill * mix(0.50, 1.0, 0.5 + 0.5 * n.y), silk.rim_key, side * sunlight)
         * mix(vec3<f32>(1.0), base, surface_rim.w);
     // Leave less room for the rim on surfaces that are already bright.
     let room = 1.0 / (1.0 + dot(lit, LUMA));
     lit += lantern(in.clip.xy, in.point, n) * (0.12 + color) + specular;
-    return vec4<f32>(lit + min(rim * edge * surface_rim.x * RIM_GAIN[style] * room, vec3<f32>(RIM_LIMIT)), 1.0);
+    var glow = rim * edge * surface_rim.x * RIM_GAIN[style] * room;
+    glow *= min(1.0, RIM_LIMIT / max(max(glow.r, glow.g), max(glow.b, 0.001)));
+    return vec4<f32>(mix(lit + glow, fog.base_color.rgb, mist(distance_m)), 1.0);
 }

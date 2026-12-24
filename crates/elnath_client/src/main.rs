@@ -22,6 +22,7 @@ mod online;
 mod paint;
 mod practice;
 mod qa;
+mod render_qa;
 mod scenery;
 mod secondary;
 mod silk;
@@ -35,12 +36,14 @@ mod viseme;
 mod voice;
 
 use bevy::{
+    anti_alias::smaa::{Smaa, SmaaPreset},
     core_pipeline::tonemapping::Tonemapping,
     post_process::bloom::Bloom,
     prelude::*,
     render::{
         RenderPlugin,
         settings::{Backends, WgpuSettings},
+        view::{ColorGrading, ColorGradingGlobal},
     },
     winit::WinitSettings,
 };
@@ -63,6 +66,8 @@ struct Options {
     save: Option<PathBuf>,
     qa_suite: bool,
     motion_qa: bool,
+    render_qa: bool,
+    render_qa_part: Option<render_qa::Part>,
     holdout: bool,
     secondary: Option<secondary::Mode>,
     render_style: Option<silk::RenderStyleMode>,
@@ -113,13 +118,17 @@ impl Options {
             } else if (flag == "--smoke"
                 || flag == "--qa-suite"
                 || flag == "--qa-holdout"
-                || flag == "--motion-qa")
+                || flag == "--motion-qa"
+                || flag == "--render-qa")
                 && options.output.is_none()
             {
                 options.holdout = flag == "--qa-holdout";
                 options.qa_suite = flag == "--qa-suite" || flag == "--qa-holdout";
                 options.motion_qa = flag == "--motion-qa";
+                options.render_qa = flag == "--render-qa";
                 options.output = Some(value);
+            } else if flag == "--render-qa-part" && options.render_qa_part.is_none() {
+                options.render_qa_part = Some(render_qa::Part::parse(value.to_str()?)?);
             } else if flag == "--connect" && options.connect.is_none() {
                 let addr: std::net::SocketAddrV4 = value.to_str()?.parse().ok()?;
                 if !addr.ip().is_loopback() || addr.port() == 0 {
@@ -172,10 +181,11 @@ impl Options {
             }
             options.connect = Some(elnath_net::loopback_connect_addr(token)?);
         }
-        let qa = options.qa_suite || options.motion_qa;
+        let qa = options.qa_suite || options.motion_qa || options.render_qa;
         let solo_only = options.save.is_some() || qa;
         (!(solo_only && options.connect.is_some()
             || options.expect_inventory.is_some() && !options.motion_qa
+            || options.render_qa_part.is_some() && !options.render_qa
             || qa && options.save.is_some()
             || options.token.is_some() && options.connect.is_none()
             || options.inspect.is_some() && options.output.is_none()
@@ -193,6 +203,8 @@ fn main() -> AppExit {
         save,
         qa_suite,
         motion_qa,
+        render_qa,
+        render_qa_part,
         holdout,
         secondary,
         render_style,
@@ -211,7 +223,7 @@ fn main() -> AppExit {
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --connect-token-file <path> | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--render-style hybrid|endfield|zzz] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS] [--inspect-json <file.json> [--inspect-page DEPTH:SIZE:CURSOR] [--inspect-events CATEGORY:SEVERITY:CURSOR]]]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --connect-token-file <path> | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--render-style hybrid|endfield|zzz] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --render-qa <output_dir> [--render-qa-part timing|fit|shade] | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS] [--inspect-json <file.json> [--inspect-page DEPTH:SIZE:CURSOR] [--inspect-events CATEGORY:SEVERITY:CURSOR]]]"
         );
         return AppExit::error();
     };
@@ -253,7 +265,7 @@ fn main() -> AppExit {
     );
     app.insert_resource(customizer::Studio::new(profile));
     let mut settings = WgpuSettings::default();
-    if qa_suite || motion_qa {
+    if qa_suite || motion_qa || render_qa {
         settings.backends = Some(Backends::VULKAN);
         let wardrobe = app.world().resource::<avatar::Wardrobe>();
         let Some(path) = wardrobe
@@ -284,6 +296,18 @@ fn main() -> AppExit {
                 }
                 Err(err) => {
                     eprintln!("Cannot start motion QA: {err}");
+                    return AppExit::error();
+                }
+            }
+        } else if render_qa {
+            match render_qa::Run::new(&path, output.as_ref().unwrap(), render_qa_part) {
+                Ok(run) => {
+                    // The suite marker stages the scene and holds its light.
+                    app.insert_resource(run)
+                        .insert_resource(qa::Suite::new(path));
+                }
+                Err(err) => {
+                    eprintln!("Cannot start render QA: {err}");
                     return AppExit::error();
                 }
             }
@@ -343,7 +367,17 @@ fn main() -> AppExit {
                 primary_window: Some(Window {
                     title: "Elnath".into(),
                     visible: output.is_none(),
-                    resolution: (1280, 720).into(),
+                    resolution: if render_qa {
+                        render_qa::SIZE.into()
+                    } else {
+                        (1280, 720).into()
+                    },
+                    // GPU clocks drop when a frame waits for the display.
+                    present_mode: if render_qa {
+                        bevy::window::PresentMode::AutoNoVsync
+                    } else {
+                        default()
+                    },
                     ..default()
                 }),
                 ..default()
@@ -436,6 +470,19 @@ struct Chase {
 #[derive(Component)]
 struct RegionVisual;
 
+/// AgX mutes the painted palette a little. This gives the saturation back and
+/// changes nothing else. Bevy applies contrast around 0.5 in linear light, so
+/// any value above 1 crushes dark roofs and cloth to pure hues.
+fn grading() -> ColorGrading {
+    ColorGrading {
+        global: ColorGradingGlobal {
+            post_saturation: 1.1,
+            ..default()
+        },
+        ..default()
+    }
+}
+
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -448,7 +495,15 @@ fn setup(
     let camera = commands
         .spawn((
             Camera3d::default(),
-            Tonemapping::TonyMcMapface,
+            (Tonemapping::AgX, grading()),
+            // Screen-space effects read single-sample depth, so SMAA smooths
+            // the edges instead of MSAA.
+            (
+                Msaa::Off,
+                Smaa {
+                    preset: SmaaPreset::High,
+                },
+            ),
             Bloom {
                 intensity: 0.095,
                 ..Bloom::NATURAL
@@ -663,6 +718,11 @@ mod tests {
             &["--qa-holdout", "out", "--save", "world"][..],
             &["--qa-holdout", "out", "--connect", "127.0.0.1:5000"],
             &["--qa-suite", "one", "--qa-holdout", "two"],
+            &["--render-qa", "out", "--save", "world"],
+            &["--render-qa", "out", "--connect", "127.0.0.1:5000"],
+            &["--render-qa", "one", "--qa-suite", "two"],
+            &["--render-qa", "out", "--render-qa-part", "all"],
+            &["--qa-suite", "out", "--render-qa-part", "fit"],
             &["--qa-suite"][..],
             &["--qa-suite", ""],
             &["--qa-suite", "out", "--save", "world"],
@@ -680,7 +740,13 @@ mod tests {
     #[test]
     fn inspection_requires_a_capture_and_one_json_file() {
         let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
-        for mode in ["--smoke", "--qa-suite", "--qa-holdout", "--motion-qa"] {
+        for mode in [
+            "--smoke",
+            "--qa-suite",
+            "--qa-holdout",
+            "--motion-qa",
+            "--render-qa",
+        ] {
             let options = parse(&[mode, "out", "--inspect-json", "scene.json"]).unwrap();
             assert_eq!(options.inspect, Some("scene.json".into()));
         }
