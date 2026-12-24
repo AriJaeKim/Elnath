@@ -36,6 +36,10 @@ const SPEED_GAIN_MPS2: f32 = 22.;
 // its planted foot back.
 const PACE_RATE: f32 = 24.;
 const BRAKE_RATE: f32 = 100.;
+// Share of the gap to the stride speed that the phase makes up at once when the
+// actor moves again in the middle of a brake. Without it the feet drag for the
+// whole new gain. Closing all of it snaps a leg after a five tick release.
+const RESUME_SHARE: f32 = 0.7;
 // Stride weight below which the legs stand and the phase cannot be seen. It
 // moves a foot by less than 0.1 mm.
 const REST_WEIGHT: f32 = 1e-4;
@@ -199,7 +203,16 @@ impl Gait {
         } else {
             PACE_RATE
         };
+        if speed > self.pace && self.pace_rate < 0. {
+            self.pace_rate = 0.;
+            self.pace += RESUME_SHARE * (self.speed.min(speed) - self.pace).max(0.);
+        }
         follow(&mut self.pace, &mut self.pace_rate, speed, rate);
+        // A stride never turns backwards.
+        if self.pace < 0. {
+            self.pace = 0.;
+            self.pace_rate = self.pace_rate.max(0.);
+        }
         self.lean = (self.lean * 0.87 + acceleration * 0.04).clamp(-0.09, 0.18);
         self.bank = (self.bank * 0.87 - yaw * 0.19 * speed / RUN_MPS).clamp(-0.19, 0.19);
         // Hysteresis keeps the jump at its apex and ignores capsule skin.

@@ -478,7 +478,7 @@ fn taps_never_snap_a_leg() {
 
 #[test]
 fn a_brief_release_never_snaps_a_leg() {
-    for ticks in [1, 8, 12, 16, 24] {
+    for ticks in [1, 2, 3, 5, 8, 12, 16, 24] {
         paces_stay_smooth(&format!("{ticks} tick release"), LEVEL, |t| {
             !(0..ticks).contains(&t)
         });
@@ -550,21 +550,64 @@ fn slides(grade: f32, first: f32, idle: usize, paces: &[f32]) -> (f32, f32, usiz
     out
 }
 
+// Speeds that change in the middle of a brake must not turn the stride backwards
+// or push it past the actor.
+#[test]
+fn the_stride_pace_stays_between_rest_and_the_actor() {
+    let run = [RUN_MPS; 60];
+    for slow in [0.1, 1., WALK_MPS, RUN_MPS] {
+        for on in 1..=12 {
+            for off in 1..=12 {
+                let keys = [vec![0.; off], vec![slow; on]].concat();
+                let mut gait = Gait::default();
+                for speed in run.into_iter().chain(keys.repeat(4)) {
+                    gait.advance(Vec3::Z * speed, Vec3::ZERO, 0., 0.004, None);
+                    assert!(
+                        (0. ..=RUN_MPS + 1e-3).contains(&gait.pace),
+                        "{slow} m/s, {on} on, {off} off: pace {}",
+                        gait.pace
+                    );
+                }
+            }
+        }
+    }
+    let mut gait = Gait::default();
+    for _ in run {
+        gait.advance(Vec3::Z * RUN_MPS, Vec3::ZERO, 0., 0.004, None);
+    }
+    for tick in 0..60 {
+        let old = gait.pace;
+        gait.advance(Vec3::Z * WALK_MPS, Vec3::ZERO, 0., 0.004, None);
+        assert!(
+            gait.pace < old + 1e-3 && gait.pace > WALK_MPS - 1e-3,
+            "run to walk, tick {tick}: pace {old} to {}",
+            gait.pace
+        );
+    }
+}
+
 // Each limit is a mean over the phases, in millimetres of slide per metre run,
 // and sits under what a stride that followed the actor at 16 rad/s did: 219.4 for
-// both starts and 207.4 for the stop. The steady run is the floor: hips twist
-// and sway over a planted foot. The last number is the fewest foot ticks.
+// both starts, 207.4 for the stop, and 89.3, 130.3, 172.6 and 224.2 for a key
+// released for 1, 3, 5 and 8 ticks of a run. The steady run is the floor: hips
+// twist and sway over a planted foot. The last number is the fewest foot ticks.
 #[test]
 fn starting_and_stopping_a_run_slides_the_feet_less() {
     let run = [RUN_MPS; SLIDE_TICKS];
     let stop = [run, [0.; SLIDE_TICKS]].concat();
+    let release = |ticks| [vec![0.; ticks], run.to_vec()].concat();
     let travel_m = SLIDE_TICKS as f32 * STEP_S * RUN_MPS;
     for (name, first, idle, paces, limit, contacts) in [
         ("steady", RUN_MPS, 0, &run[..], 76., 1900),
-        // The key goes down on every phase, then after a second of standing.
-        ("start", 0., 0, &run, 215., 2100),
+        // A synthetic start: zero speed at any phase. Play reaches the phases
+        // away from rest only while a stop settles, and with speed left over.
+        ("zero speed start at any phase", 0., 0, &run, 215., 2100),
         ("rested start", 0., 60, &run, 152., 2000),
         ("stop", RUN_MPS, 0, &stop, 160., 6900),
+        ("1 tick release", RUN_MPS, 0, &release(1), 88., 1900),
+        ("3 tick release", RUN_MPS, 0, &release(3), 120., 2000),
+        ("5 tick release", RUN_MPS, 0, &release(5), 155., 2150),
+        ("8 tick release", RUN_MPS, 0, &release(8), 195., 2350),
     ] {
         for grade in GRADES {
             let (total, worst, ticks) = slides(grade, first, idle, paces);
