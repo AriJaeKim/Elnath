@@ -1,0 +1,19 @@
+{
+  "base": "origin/main",
+  "generated_files": [
+    {
+      "path": "docs/ARCHITECTURE_MAP.md",
+      "command": ["python", "-I", "-B", "tools/generate_architecture_map.py"],
+      "check_command": ["python", "-I", "-B", "tools/generate_architecture_map.py", "--check"]
+    }
+  ],
+  "ftl_locale_files": [
+    "assets/locales/en-US.ftl",
+    "assets/locales/ja-JP.ftl"
+  ],
+  "post_checks": [
+    ["python", "-I", "-B", "tools/audit_provenance.py"],
+    ["python", "-I", "-B", "tools/generate_architecture_map.py", "--check"],
+    ["git", "diff", "--check", "{base}..HEAD"]
+  ]
+}
