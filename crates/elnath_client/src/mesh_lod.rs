@@ -1589,6 +1589,44 @@ mod tests {
         );
     }
 
+    /// The shader moves soft tissue from the baked weights of whichever mesh is
+    /// drawn, so a tier that lost or changed them would freeze or tear.
+    #[test]
+    fn every_tier_moves_with_the_live_soft_tissue_offsets() {
+        use crate::secondary::soft_tissue::{bake_by, shader_shift, vertex_attributes};
+        let weights = |at: Vec3| std::array::from_fn(|r| (at.y * (r + 1) as f32 / 9.).min(1.));
+        let mut source = tube(80, 48, 5);
+        source.remove_attribute(SOFT);
+        bake_by(&mut source, weights);
+        let mut app = stage(true);
+        let (root, [part, _], _) = body(&mut app, source.clone());
+        let mut drawn = Vec::new();
+        for m in [5., 20., 40.] {
+            stand(&mut app, root, m);
+            let handle = shown(&app, part);
+            let meshes = app.world().resource::<Assets<Mesh>>();
+            let mesh = meshes.get(&handle).unwrap();
+            drawn.push(triangles(mesh));
+
+            let layout = mesh.get_mesh_vertex_buffer_layout(&mut default());
+            let read = vertex_attributes(&layout).unwrap().unwrap();
+            let formats: Vec<_> = read.iter().map(|a| a.format).collect();
+            use VertexFormat::{Unorm16x2, Unorm16x4};
+            assert_eq!(formats, [Unorm16x4, Unorm16x4, Unorm16x2]);
+
+            let rest = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+            for swing in [0.02, -0.05] {
+                let live = std::array::from_fn(|r| Vec3::new(swing, 0., [swing, 0.][r % 2]));
+                for (v, at) in rest.as_float3().unwrap().iter().enumerate() {
+                    let pull = weights(Vec3::from(*at)).into_iter().zip(live);
+                    let wanted: Vec3 = pull.map(|(w, offset)| w * offset).sum();
+                    assert!(shader_shift(mesh, v, &live).distance(wanted) < 1e-5);
+                }
+            }
+        }
+        assert!(drawn[0] > drawn[1] && drawn[1] > drawn[2], "{drawn:?}");
+    }
+
     #[test]
     fn background_building_shows_the_near_mesh_until_the_same_tiers_exist() {
         let sizes: [u32; MAX_JOBS + 2] = std::array::from_fn(|i| 60 + 4 * i as u32);

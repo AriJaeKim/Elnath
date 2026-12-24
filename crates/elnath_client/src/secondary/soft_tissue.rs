@@ -278,6 +278,37 @@ fn bake(mesh: &mut Mesh, vertices: &[Vertex]) {
     mesh.insert_attribute(BAKED[2], VertexAttributeValues::Unorm16x2(last));
 }
 
+/// Bakes weights chosen by rest position, for tests of code that copies meshes.
+#[cfg(test)]
+pub(crate) fn bake_by(mesh: &mut Mesh, weights: impl Fn(Vec3) -> [f32; REGIONS]) {
+    let rest = mesh.attribute(Mesh::ATTRIBUTE_POSITION);
+    let rest = rest.and_then(VertexAttributeValues::as_float3).unwrap();
+    let vertex = |(index, &at): (usize, &[f32; 3])| Vertex {
+        index,
+        rest: at.into(),
+        weights: weights(at.into()),
+    };
+    let vertices: Vec<_> = rest.iter().enumerate().map(vertex).collect();
+    bake(mesh, &vertices);
+}
+
+/// What the vertex shader computes from the baked attributes.
+#[cfg(test)]
+pub(crate) fn shader_shift(mesh: &Mesh, vertex: usize, offsets: &Offsets) -> Vec3 {
+    let lanes = BAKED.map(|a| mesh.attribute(a).unwrap());
+    let four = |values: &VertexAttributeValues| match values {
+        VertexAttributeValues::Unorm16x4(v) => v[vertex],
+        VertexAttributeValues::Unorm16x2(v) => [v[vertex][0], v[vertex][1], 0, 0],
+        _ => panic!("unexpected format"),
+    };
+    lanes
+        .into_iter()
+        .flat_map(four)
+        .zip(offsets)
+        .map(|(lane, offset)| f32::from(lane) / 65535. * *offset)
+        .sum()
+}
+
 /// Where the vertex shader finds the baked weights, on a mesh that has them.
 pub(crate) fn vertex_attributes(
     layout: &MeshVertexBufferLayoutRef,
@@ -2393,22 +2424,6 @@ mod tests {
         };
         let open = std::array::from_fn(|r| left.gate(r));
         assert_eq!(open, [1., 1., 1., 0., 1., 0., 1., 0., 1.]);
-    }
-
-    /// What the vertex shader computes from the baked attributes.
-    fn shader_shift(mesh: &Mesh, vertex: usize, offsets: &Offsets) -> Vec3 {
-        let lanes = BAKED.map(|a| mesh.attribute(a).unwrap());
-        let four = |values: &VertexAttributeValues| match values {
-            VertexAttributeValues::Unorm16x4(v) => v[vertex],
-            VertexAttributeValues::Unorm16x2(v) => [v[vertex][0], v[vertex][1], 0, 0],
-            _ => panic!("unexpected format"),
-        };
-        lanes
-            .into_iter()
-            .flat_map(four)
-            .zip(offsets)
-            .map(|(lane, offset)| f32::from(lane) / 65535. * *offset)
-            .sum()
     }
 
     #[test]
