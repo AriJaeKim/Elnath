@@ -364,6 +364,12 @@ The binaries reuse the M2 Lightyear and Replicon selection in the OSS adoption m
 
 Both entry points restrict the shared development key to IPv4 loopback. The server retains seat ownership but removes disconnected bodies. Desktop sessions generate fresh IDs. The owner message now carries the region ID, material, skill values, work durations, remaining charges, orders by resident slot and known resident slots. Use matching protocol 9 client and server builds.
 
+### M2 server command line
+
+`elnath_server` parses its flags by hand in `parse`, with no argument crate. It returns `Command::Help`, `Command::Version` or `Command::Run`, or `None` for any invalid argument. `main` answers the first two before it reads a key file, the environment or a save. Help is `USAGE` followed by `OPTIONS`, and an argument error prints only `USAGE`. A new flag needs a line in `OPTIONS` and in the list in `tests/cli_help.rs`, which does not derive it from `parse`.
+
+Argument errors never say which argument was wrong, because tokens are passed on the command line. `main` reads `args_os`, since `std::env::args` panics on a non-Unicode argument and prints it. `elnath_cli` accepts the same four flags as its first argument. It prints no protocol ID because it never connects.
+
 ### M2 movement and measurements
 
 The desktop keeps the Stage 8B Lightyear transport and ordered replacement holds. `OwnerState.seq` is paired with the server body including support and vertical velocity. Rebuild both ends together. Pose replication can arrive separately.
