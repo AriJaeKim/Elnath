@@ -1,0 +1,646 @@
+#!/usr/bin/env python3
+"""Check glTF, GLB and VRM files without changing them.
+
+The built-in checks need only Python. If the Khronos glTF-Validator executable
+is installed, it runs as well. Neither writes next to the asset.
+"""
+import argparse
+from array import array
+from collections import Counter
+import json
+import math
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+SUFFIXES = {".glb", ".gltf", ".vrm"}
+MIB = 1 << 20
+MAX_FILE_BYTES = 256 * MIB  # the avatar exporter's own limit
+MAX_JSON_BYTES = 16 * MIB
+TIMEOUT_SECONDS = 120
+
+GLB_HEADER_BYTES = 12
+CHUNK_HEADER_BYTES = 8
+JSON_CHUNK = 0x4E4F534A
+BIN_CHUNK = 0x004E4942
+FLOAT = 5126
+# Component type: (struct code, bytes)
+COMPONENTS = {5120: ("b", 1), 5121: ("B", 1), 5122: ("h", 2), 5123: ("H", 2), 5125: ("I", 4), FLOAT: ("f", 4)}
+WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
+MATRIX_ROWS = {"MAT2": 2, "MAT3": 3, "MAT4": 4}
+ATTRIBUTE_TYPES = {
+    "POSITION": {"VEC3"}, "NORMAL": {"VEC3"}, "TANGENT": {"VEC4"}, "TEXCOORD": {"VEC2"},
+    "COLOR": {"VEC3", "VEC4"}, "JOINTS": {"VEC4"}, "WEIGHTS": {"VEC4"},
+}
+UNIT_TOLERANCE = 1e-2
+
+# VRMC_vrm 1.0. The first three meta fields are the only required ones.
+REQUIRED_META = ("name", "authors", "licenseUrl")
+VRM_LICENSE_URL = "https://vrm.dev/licenses/1.0/"
+PERMISSIONS = {
+    "avatarPermission": {"onlyAuthor", "onlySeparatelyLicensedPerson", "everyone"},
+    "commercialUsage": {"personalNonProfit", "personalProfit", "corporation"},
+    "creditNotation": {"required", "unnecessary"},
+    "modification": {"prohibited", "allowModification", "allowModificationRedistribution"},
+    "allowRedistribution": {True, False},
+    "allowExcessivelyViolentUsage": {True, False},
+    "allowExcessivelySexualUsage": {True, False},
+    "allowPoliticalOrReligiousUsage": {True, False},
+    "allowAntisocialOrHateUsage": {True, False},
+}
+REQUIRED_BONES = ("hips", "spine", "head", *(
+    side + bone for side in ("left", "right")
+    for bone in ("UpperLeg", "LowerLeg", "Foot", "UpperArm", "LowerArm", "Hand")))
+# crates/elnath_client/src/secondary/soft_tissue.rs
+SOFT_MASKS = tuple(f"_SOFT_{part}" for part in (
+    "BREAST_L", "BREAST_R", "GLUTE_L", "GLUTE_R", "THIGH_INNER_L", "THIGH_INNER_R",
+    "THIGH_OUTER_L", "THIGH_OUTER_R", "BELLY"))
+
+VALIDATOR_HINT = ("Khronos glTF-Validator was not found. Install a release from "
+                  "https://github.com/KhronosGroup/glTF-Validator/releases or pass --gltf-validator PATH.")
+
+
+class Broken(ValueError):
+    """The container cannot be read far enough to check its contents."""
+
+
+def reject_constant(name):
+    raise Broken(f"JSON contains {name}")
+
+
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise Broken("JSON repeats a key")
+    return result
+
+
+def parse_json(data):
+    if len(data) > MAX_JSON_BYTES:
+        raise Broken(f"JSON exceeds {MAX_JSON_BYTES // MIB} MiB")
+    try:
+        document = json.loads(data.decode("utf-8"), parse_constant=reject_constant,
+                              object_pairs_hook=unique_object)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+        raise Broken(f"JSON is invalid: {error}") from error
+    if not isinstance(document, dict):
+        raise Broken("JSON root is not an object")
+    return document
+
+
+def split_glb(data):
+    """The JSON document and the BIN chunk, or None without one."""
+    if len(data) < GLB_HEADER_BYTES:
+        raise Broken("GLB header is truncated")
+    magic, version, length = struct.unpack_from("<4sII", data)
+    if magic != b"glTF":
+        raise Broken("GLB magic is not glTF")
+    if version != 2:
+        raise Broken(f"GLB version is {version}, expected 2")
+    if length != len(data):
+        raise Broken(f"GLB header says {length} bytes, the file has {len(data)}")
+    chunks = []
+    at = GLB_HEADER_BYTES
+    while at < length:
+        if length - at < CHUNK_HEADER_BYTES:
+            raise Broken("GLB chunk header is truncated")
+        size, kind = struct.unpack_from("<II", data, at)
+        at += CHUNK_HEADER_BYTES
+        if size % 4:
+            raise Broken("GLB chunk length is not a multiple of 4")
+        if size > length - at:
+            raise Broken("GLB chunk runs past the end of the file")
+        chunks.append((kind, at, size))
+        at += size
+    if not chunks or chunks[0][0] != JSON_CHUNK:
+        raise Broken("First GLB chunk is not JSON")
+    if any(kind == JSON_CHUNK for kind, _, _ in chunks[1:]) or any(kind == BIN_CHUNK for kind, _, _ in chunks[2:]):
+        raise Broken("GLB has a repeated or misplaced JSON or BIN chunk")
+    _, start, size = chunks[0]
+    if size > MAX_JSON_BYTES:
+        raise Broken(f"JSON exceeds {MAX_JSON_BYTES // MIB} MiB")
+    document = parse_json(data[start:start + size])
+    if len(chunks) > 1 and chunks[1][0] == BIN_CHUNK:
+        _, start, size = chunks[1]
+        return document, memoryview(data)[start:start + size]
+    return document, None
+
+
+def is_count(value):
+    return type(value) is int and value >= 0
+
+
+def is_number(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+class Checker:
+    def __init__(self, document, binary, embedded):
+        self.document = document
+        self.binary = binary
+        self.embedded = embedded  # GLB and VRM files must carry their own buffer
+        self.errors = []
+        self.warnings = []
+
+    def error(self, text):
+        self.errors.append(text)
+
+    def rows(self, key):
+        """A top-level array. Rows of the wrong shape are reported and become empty."""
+        value = self.document.get(key, [])
+        if not isinstance(value, list):
+            self.error(f"{key} is not an array")
+            return []
+        for i, row in enumerate(value):
+            if not isinstance(row, dict):
+                self.error(f"{key}[{i}] is not an object")
+        return [row if isinstance(row, dict) else {} for row in value]
+
+    def index(self, value, rows, where):
+        if type(value) is int and 0 <= value < len(rows):
+            return True
+        self.error(f"{where} points at {value!r}, outside 0..{len(rows) - 1}")
+        return False
+
+    def run(self):
+        for key in ("buffers", "bufferViews", "accessors", "nodes", "meshes", "skins", "materials",
+                    "textures", "images", "scenes", "animations"):
+            setattr(self, key, self.rows(key))
+        asset = self.document.get("asset")
+        version = asset.get("version") if isinstance(asset, dict) else None
+        if not isinstance(version, str) or version.split(".")[0] != "2":
+            self.error(f"asset.version is {version!r}, expected 2.x")
+        self.normals = set()
+        for mesh in self.meshes:
+            primitives = mesh.get("primitives")
+            for primitive in primitives if isinstance(primitives, list) else []:
+                attributes = primitive.get("attributes") if isinstance(primitive, dict) else None
+                normal = attributes.get("NORMAL") if isinstance(attributes, dict) else None
+                if type(normal) is int:
+                    self.normals.add(normal)
+        self.check_buffers()
+        for i in range(len(self.accessors)):
+            self.check_accessor(i)
+        self.check_nodes()
+        self.check_meshes()
+        self.check_skins()
+        self.check_materials()
+        self.check_images()
+        self.check_animations()
+
+    def check_buffers(self):
+        for i, buffer in enumerate(self.buffers):
+            length = buffer.get("byteLength")
+            if not is_count(length) or not length:
+                self.error(f"buffers[{i}].byteLength is {length!r}")
+            elif "uri" in buffer:
+                if self.embedded:
+                    self.error(f"buffers[{i}] points outside the file")
+                else:
+                    self.warnings.append(f"buffers[{i}] data is external and was not read")
+            elif i or self.binary is None:
+                self.error(f"buffers[{i}] has no data")
+            elif not length <= len(self.binary) <= length + 3:
+                self.error(f"buffers[0] says {length} bytes, the BIN chunk has {len(self.binary)}")
+        for i, view in enumerate(self.bufferViews):
+            where = f"bufferViews[{i}]"
+            if not self.index(view.get("buffer"), self.buffers, f"{where}.buffer"):
+                continue
+            offset, length = view.get("byteOffset", 0), view.get("byteLength")
+            if not is_count(offset) or not is_count(length) or not length:
+                self.error(f"{where} has an invalid offset or length")
+                continue
+            size = self.buffers[view["buffer"]].get("byteLength")
+            if is_count(size) and offset + length > size:
+                self.error(f"{where} runs past its buffer")
+            stride = view.get("byteStride")
+            if stride is not None and not (type(stride) is int and 4 <= stride <= 252 and stride % 4 == 0):
+                self.error(f"{where}.byteStride is {stride!r}")
+
+    def check_accessor(self, i):
+        accessor = self.accessors[i]
+        where = f"accessors[{i}]"
+        kind, component, count = (accessor.get(k) for k in ("type", "componentType", "count"))
+        if (not isinstance(kind, str) or kind not in WIDTHS or type(component) is not int
+                or component not in COMPONENTS or not is_count(count) or not count):
+            self.error(f"{where} has an invalid type, componentType or count")
+            return
+        width = WIDTHS[kind]
+        for key in ("min", "max"):
+            bound = accessor.get(key)
+            if bound is not None and not (isinstance(bound, list) and len(bound) == width
+                                          and all(map(is_number, bound))):
+                self.error(f"{where}.{key} is not {width} finite numbers")
+                accessor[key] = None
+        low, high = accessor.get("min"), accessor.get("max")
+        if low and high and any(a > b for a, b in zip(low, high)):
+            self.error(f"{where} has min above max")
+        if "sparse" in accessor:
+            self.warnings.append(f"{where} is sparse and its values were not read")
+        if "bufferView" not in accessor:
+            return
+        if not self.index(accessor["bufferView"], self.bufferViews, f"{where}.bufferView"):
+            return
+        view = self.bufferViews[accessor["bufferView"]]
+        code, size = COMPONENTS[component]
+        rows = MATRIX_ROWS.get(kind)
+        # Matrix columns start on four-byte boundaries.
+        element = rows * (rows * size + 3 & ~3) if rows else width * size
+        stride = view.get("byteStride", element)
+        offset, start, room = accessor.get("byteOffset", 0), view.get("byteOffset", 0), view.get("byteLength")
+        if not all(map(is_count, (offset, start, room, stride))) or stride < element:
+            self.error(f"{where} has an invalid offset or stride")
+            return
+        if (offset + start) % size:
+            self.error(f"{where} is not aligned to {size} bytes")
+        if offset + stride * (count - 1) + element > room:
+            self.error(f"{where} runs past its buffer view")
+            return
+        if component != FLOAT or view.get("buffer") != 0 or self.binary is None:
+            return
+        first = start + offset
+        span = self.binary[first:first + stride * (count - 1) + element]
+        if len(span) < stride * (count - 1) + element:
+            return  # the buffer check has reported it
+        if stride != element:
+            packed = bytearray()
+            for row in range(count):
+                packed += span[row * stride:row * stride + element]
+            span = packed
+        values = array("f", bytes(span))
+        if sys.byteorder == "big":
+            values.byteswap()
+        # A sum of finite 32-bit floats cannot overflow a 64-bit one.
+        if not math.isfinite(sum(values)):
+            self.error(f"{where} contains NaN or infinity")
+            return
+        if i in self.normals and width == 3:
+            bad = sum(abs(math.hypot(*normal) - 1) > UNIT_TOLERANCE
+                      for normal in zip(values[::3], values[1::3], values[2::3]))
+            if bad:
+                self.warnings.append(f"{where} has {bad} normals that are not of unit length")
+        for key, bound, pick in (("min", low, min), ("max", high, max)):
+            if bound:
+                actual = [pick(values[axis::width]) for axis in range(width)]
+                if any(abs(a - b) > 1e-4 * max(1, abs(a)) for a, b in zip(actual, bound)):
+                    self.error(f"{where}.{key} does not match its data")
+
+    def check_nodes(self):
+        parents = {}
+        for i, node in enumerate(self.nodes):
+            where = f"nodes[{i}]"
+            for key, width in (("translation", 3), ("rotation", 4), ("scale", 3), ("matrix", 16)):
+                value = node.get(key)
+                if value is None:
+                    continue
+                if not (isinstance(value, list) and len(value) == width and all(map(is_number, value))):
+                    self.error(f"{where}.{key} is not {width} finite numbers")
+                elif key == "rotation" and abs(math.hypot(*value) - 1) > UNIT_TOLERANCE:
+                    self.error(f"{where}.rotation is not a unit quaternion")
+                elif key == "scale" and not all(value):
+                    self.warnings.append(f"{where}.scale has a zero axis")
+            if "matrix" in node and any(key in node for key in ("translation", "rotation", "scale")):
+                self.error(f"{where} has both a matrix and separate transforms")
+            for key, rows in (("mesh", self.meshes), ("skin", self.skins)):
+                if key in node:
+                    self.index(node[key], rows, f"{where}.{key}")
+            children = node.get("children", [])
+            if not isinstance(children, list):
+                self.error(f"{where}.children is not an array")
+                continue
+            for child in children:
+                if self.index(child, self.nodes, f"{where}.children"):
+                    if child in parents:
+                        self.error(f"nodes[{child}] has two parents")
+                    parents[child] = i
+        settled = set()
+        for start in range(len(self.nodes)):
+            path = set()
+            at = start
+            while at is not None and at not in settled:
+                if at in path:
+                    self.error(f"nodes[{at}] is its own ancestor")
+                    break
+                path.add(at)
+                at = parents.get(at)
+            settled |= path
+        for i, scene in enumerate(self.scenes):
+            roots = scene.get("nodes", [])
+            for root in roots if isinstance(roots, list) else [roots]:
+                self.index(root, self.nodes, f"scenes[{i}].nodes")
+        if "scene" in self.document:
+            self.index(self.document["scene"], self.scenes, "scene")
+
+    def check_meshes(self):
+        if not self.meshes:
+            self.error("The file has no meshes")
+        for i, mesh in enumerate(self.meshes):
+            primitives = mesh.get("primitives")
+            if not isinstance(primitives, list) or not primitives:
+                self.error(f"meshes[{i}] has no primitives")
+                continue
+            for j, primitive in enumerate(primitives):
+                self.check_primitive(primitive, f"meshes[{i}].primitives[{j}]")
+
+    def check_primitive(self, primitive, where):
+        attributes = primitive.get("attributes") if isinstance(primitive, dict) else None
+        if not isinstance(attributes, dict) or "POSITION" not in attributes:
+            self.error(f"{where} has no POSITION")
+            return
+        counts = set()
+        for name, accessor in attributes.items():
+            if not self.index(accessor, self.accessors, f"{where}.{name}"):
+                continue
+            row = self.accessors[accessor]
+            counts.add(str(row.get("count")))
+            allowed = ATTRIBUTE_TYPES.get(name if name in ATTRIBUTE_TYPES else name.rpartition("_")[0])
+            if name.startswith("_"):
+                if name in SOFT_MASKS and (row.get("type"), row.get("componentType")) != ("SCALAR", FLOAT):
+                    self.error(f"{where}.{name} is not a float scalar")
+            elif allowed is None:
+                self.error(f"{where}.{name} is not a glTF attribute")
+            elif str(row.get("type")) not in allowed:
+                self.error(f"{where}.{name} has type {row.get('type')!r}")
+            if name == "POSITION" and not (row.get("min") and row.get("max")):
+                self.error(f"{where}.POSITION has no finite bounds")
+        if len(counts) > 1:
+            self.error(f"{where} has attributes of different lengths")
+        if ("JOINTS_0" in attributes) != ("WEIGHTS_0" in attributes):
+            self.error(f"{where} has joints or weights without the other")
+        for key, rows in (("indices", self.accessors), ("material", self.materials)):
+            if key in primitive:
+                self.index(primitive[key], rows, f"{where}.{key}")
+        if "material" not in primitive:
+            self.warnings.append(f"{where} has no material")
+        targets = primitive.get("targets", [])
+        for target in targets if isinstance(targets, list) else [targets]:
+            if not isinstance(target, dict):
+                self.error(f"{where} has an invalid morph target")
+                continue
+            for name, accessor in target.items():
+                if (self.index(accessor, self.accessors, f"{where} morph {name}")
+                        and str(self.accessors[accessor].get("count")) not in counts):
+                    self.error(f"{where} morph {name} has a different length")
+
+    def check_skins(self):
+        for i, skin in enumerate(self.skins):
+            joints = skin.get("joints")
+            if not isinstance(joints, list) or not joints:
+                self.error(f"skins[{i}] has no joints")
+                continue
+            for joint in joints:
+                self.index(joint, self.nodes, f"skins[{i}].joints")
+            if len(set(map(str, joints))) != len(joints):
+                self.error(f"skins[{i}] repeats a joint")
+            if "inverseBindMatrices" in skin and self.index(
+                    skin["inverseBindMatrices"], self.accessors, f"skins[{i}].inverseBindMatrices"):
+                binds = self.accessors[skin["inverseBindMatrices"]]
+                if binds.get("type") != "MAT4" or not is_count(binds.get("count")) or binds["count"] < len(joints):
+                    self.error(f"skins[{i}] has fewer bind matrices than joints")
+
+    def check_materials(self):
+        if not self.materials:
+            self.error("The file has no materials")
+        for i, material in enumerate(self.materials):
+            pbr = material.get("pbrMetallicRoughness", {})
+            if not isinstance(pbr, dict):
+                self.error(f"materials[{i}].pbrMetallicRoughness is not an object")
+                pbr = {}
+            for owner, key, width in ((pbr, "baseColorFactor", 4), (material, "emissiveFactor", 3)):
+                value = owner.get(key)
+                if value is not None and not (isinstance(value, list) and len(value) == width
+                                              and all(is_number(v) and 0 <= v <= 1 for v in value)):
+                    self.error(f"materials[{i}].{key} is not {width} numbers from 0 to 1")
+            for key in ("metallicFactor", "roughnessFactor"):
+                value = pbr.get(key, 1)
+                if not is_number(value) or not 0 <= value <= 1:
+                    self.error(f"materials[{i}].{key} is not from 0 to 1")
+            for owner, key in ((pbr, "baseColorTexture"), (pbr, "metallicRoughnessTexture"),
+                               (material, "normalTexture"), (material, "occlusionTexture"),
+                               (material, "emissiveTexture")):
+                if key in owner:
+                    info = owner[key]
+                    self.index(info.get("index") if isinstance(info, dict) else info,
+                               self.textures, f"materials[{i}].{key}")
+
+    def check_images(self):
+        for i, texture in enumerate(self.textures):
+            if "source" in texture:
+                self.index(texture["source"], self.images, f"textures[{i}].source")
+        for i, image in enumerate(self.images):
+            if "bufferView" in image:
+                self.index(image["bufferView"], self.bufferViews, f"images[{i}].bufferView")
+                if image.get("mimeType") not in ("image/png", "image/jpeg"):
+                    self.error(f"images[{i}].mimeType is {image.get('mimeType')!r}")
+            elif not isinstance(image.get("uri"), str):
+                self.error(f"images[{i}] has no data")
+            elif self.embedded and not image["uri"].startswith("data:"):
+                self.error(f"images[{i}] points outside the file")
+
+    def check_animations(self):
+        for i, animation in enumerate(self.animations):
+            samplers = animation.get("samplers")
+            for sampler in samplers if isinstance(samplers, list) else []:
+                for key in ("input", "output"):
+                    value = sampler.get(key) if isinstance(sampler, dict) else None
+                    self.index(value, self.accessors, f"animations[{i}] {key}")
+
+    def check_vrm(self):
+        extensions = self.document.get("extensions")
+        vrm = extensions.get("VRMC_vrm") if isinstance(extensions, dict) else None
+        if not isinstance(vrm, dict):
+            self.error("VRMC_vrm is missing, so this is not VRM 1.0")
+            return
+        if vrm.get("specVersion") != "1.0":
+            self.error(f"VRMC_vrm.specVersion is {vrm.get('specVersion')!r}, expected '1.0'")
+        used = self.document.get("extensionsUsed")
+        if not isinstance(used, list) or "VRMC_vrm" not in used:
+            self.error("extensionsUsed does not list VRMC_vrm")
+        if not self.skins:
+            self.error("The avatar has no skin")
+        meta = vrm.get("meta")
+        self.check_meta(meta if isinstance(meta, dict) else {})
+        humanoid = vrm.get("humanoid")
+        bones = humanoid.get("humanBones") if isinstance(humanoid, dict) else None
+        bones = bones if isinstance(bones, dict) else {}
+        missing = [bone for bone in REQUIRED_BONES if bone not in bones]
+        if missing:
+            self.error(f"Required humanoid bones are missing: {', '.join(missing)}")
+        targets = []
+        for name, bone in bones.items():
+            node = bone.get("node") if isinstance(bone, dict) else None
+            if self.index(node, self.nodes, f"humanBones.{name}"):
+                targets.append(node)
+        if len(set(targets)) != len(targets):
+            self.error("Two humanoid bones share a node")
+
+    def check_meta(self, meta):
+        for key in ("name", "licenseUrl"):
+            if not isinstance(meta.get(key), str) or not meta[key].strip():
+                self.error(f"VRM meta.{key} is missing")
+        authors = meta.get("authors")
+        if not (isinstance(authors, list) and authors
+                and all(isinstance(a, str) and a.strip() for a in authors)):
+            self.error("VRM meta.authors is missing")
+        if isinstance(meta.get("licenseUrl"), str) and meta["licenseUrl"] != VRM_LICENSE_URL:
+            self.error(f"VRM meta.licenseUrl is not {VRM_LICENSE_URL}")
+        absent = []
+        for key, allowed in PERMISSIONS.items():
+            if key not in meta:
+                absent.append(key)
+            elif type(meta[key]) not in (str, bool) or meta[key] not in allowed:
+                self.error(f"VRM meta.{key} is {meta[key]!r}")
+        if absent:
+            self.warnings.append("VRM meta leaves permissions at their restrictive defaults: " + ", ".join(absent))
+
+    def soft_masks(self):
+        found = set()
+        for mesh in self.meshes:
+            primitives = mesh.get("primitives")
+            for primitive in primitives if isinstance(primitives, list) else []:
+                attributes = primitive.get("attributes") if isinstance(primitive, dict) else None
+                if isinstance(attributes, dict):
+                    found.update(name for name in attributes if name.startswith("_SOFT_"))
+        unknown = sorted(found - set(SOFT_MASKS))
+        if unknown:
+            self.error(f"Unknown soft-tissue masks: {', '.join(unknown)}")
+        present = [name for name in SOFT_MASKS if name in found]
+        if present and len(present) < len(SOFT_MASKS):
+            self.warnings.append("Some soft-tissue masks are missing: "
+                                 + ", ".join(name for name in SOFT_MASKS if name not in found))
+        return present
+
+
+def check_file(path, max_bytes=MAX_FILE_BYTES, require_soft_masks=False):
+    """Built-in checks for one file. Opens it read-only."""
+    report = {"path": str(path), "errors": [], "warnings": [], "counts": {}, "soft_masks": []}
+    suffix = path.suffix.lower()
+    try:
+        if suffix not in SUFFIXES:
+            raise Broken("Expected a .glb, .gltf or .vrm file")
+        with path.open("rb") as source:
+            data = source.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise Broken(f"File exceeds {max_bytes} bytes")
+        report["bytes"] = len(data)
+        document, binary = (parse_json(data), None) if suffix == ".gltf" else split_glb(data)
+        checker = Checker(document, binary, suffix != ".gltf")
+        checker.run()
+        if suffix == ".vrm":
+            checker.check_vrm()
+        report["soft_masks"] = checker.soft_masks()
+        if require_soft_masks and len(report["soft_masks"]) < len(SOFT_MASKS):
+            checker.error("The nine soft-tissue masks are required")
+        report["errors"], report["warnings"] = checker.errors, checker.warnings
+        report["counts"] = {key: len(getattr(checker, key)) for key in
+                            ("nodes", "meshes", "skins", "materials", "textures", "accessors")}
+    except (OSError, Broken) as error:
+        report["errors"].append(str(error))
+    return report
+
+
+def find_validator(spec):
+    """An installed validator. A bare name never resolves to the current folder."""
+    found = shutil.which(spec)
+    if not found:
+        return None
+    found = Path(found).absolute()
+    if Path(spec).name == spec and found.parent.resolve() == Path.cwd().resolve():
+        return None
+    return found
+
+
+def run_validator(binary, path):
+    """Error and warning counts from Khronos glTF-Validator."""
+    try:
+        with TemporaryDirectory() as folder:
+            target = path.resolve()
+            if path.suffix.lower() == ".vrm":  # it refuses the extension, not the GLB data
+                target = Path(folder) / "avatar.glb"
+                shutil.copyfile(path, target)
+            result = subprocess.run([str(binary), "--stdout", str(target)], capture_output=True,
+                                    encoding="utf-8", errors="replace", timeout=TIMEOUT_SECONDS)
+        issues = json.loads(result.stdout)["issues"]
+        counts = {"errors": issues["numErrors"], "warnings": issues["numWarnings"]}
+        if not all(map(is_count, counts.values())):
+            raise ValueError("invalid issue counts")
+        codes = Counter(row["code"] for row in issues.get("messages", []) if row["severity"] == 0)
+        if result.returncode and not counts["errors"]:
+            raise ValueError(f"exit code {result.returncode} without an error in the report")
+        counts["error_codes"] = dict(sorted(codes.items()))
+    except subprocess.TimeoutExpired:
+        return {"failure": f"timed out after {TIMEOUT_SECONDS}s"}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return {"failure": f"no usable report: {error}"}
+    return counts
+
+
+def show(text, stream=None):
+    stream = stream or sys.stdout
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    stream.write(text.encode(encoding, "backslashreplace").decode(encoding) + "\n")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("paths", nargs="+", type=Path, help=".glb, .gltf or .vrm files")
+    parser.add_argument("--gltf-validator", default="gltf_validator", metavar="PATH",
+                        help="Khronos executable, found on PATH by default")
+    parser.add_argument("--require-gltf-validator", action="store_true", help="exit 2 if it is not installed")
+    parser.add_argument("--max-bytes", type=int, default=MAX_FILE_BYTES)
+    parser.add_argument("--require-soft-masks", action="store_true", help="fail without all nine _SOFT_* masks")
+    parser.add_argument("--warnings-as-errors", action="store_true")
+    parser.add_argument("--json-out", type=Path, help="new report file, never overwritten")
+    args = parser.parse_args(argv)
+    if args.max_bytes < 1:
+        parser.error("--max-bytes must be positive")
+    if args.json_out and args.json_out.suffix.lower() in SUFFIXES:
+        parser.error("--json-out must not name an asset")
+    binary = find_validator(args.gltf_validator)
+    if not binary and args.require_gltf_validator:
+        show(VALIDATOR_HINT, sys.stderr)
+        return 2
+    reports = []
+    tool_failed = False
+    for path in args.paths:
+        report = check_file(path, args.max_bytes, args.require_soft_masks)
+        report["khronos"] = run_validator(binary, path) if binary and "bytes" in report else None
+        khronos = report["khronos"] or {}
+        tool_failed |= "failure" in khronos
+        warned = report["warnings"] or khronos.get("warnings")
+        failed = report["errors"] or khronos.get("errors") or (args.warnings_as_errors and warned)
+        report["status"] = "fail" if failed else "warn" if warned else "pass"
+        reports.append(report)
+        counts = " ".join(f"{key}={value}" for key, value in report["counts"].items())
+        show(f"{report['status'].upper()} {path} {counts} soft_masks={len(report['soft_masks'])}/{len(SOFT_MASKS)}")
+        for name in ("errors", "warnings"):
+            for text in report[name]:
+                show(f"  {name[:-1]}: {text}")
+        if khronos:
+            show("  glTF-Validator: " + (khronos.get("failure")
+                                         or f"{khronos['errors']} errors, {khronos['warnings']} warnings"))
+            for code, count in khronos.get("error_codes", {}).items():
+                show(f"    {code}: {count}")
+    if not binary:
+        show("glTF-Validator: skipped. " + VALIDATOR_HINT)
+    if args.json_out:
+        try:
+            with args.json_out.open("x", encoding="utf-8", newline="\n") as output:
+                json.dump({"khronos_installed": bool(binary), "files": reports}, output, indent=2)
+                output.write("\n")
+        except OSError as error:
+            show(str(error), sys.stderr)
+            return 2
+    return 2 if tool_failed else int(any(report["status"] == "fail" for report in reports))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
