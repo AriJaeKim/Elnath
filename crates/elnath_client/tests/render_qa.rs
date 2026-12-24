@@ -33,6 +33,12 @@ fn run(part: &str) -> serde_json::Value {
 #[ignore = "requires Vulkan, a desktop session and the bundled VRM"]
 fn hidden_prepass_leaves_no_holes() {
     let report = run("fit");
+    let scenes = report["scenes"].as_array().unwrap();
+    assert_eq!(scenes.len(), 4);
+    for scene in scenes {
+        assert_eq!(scene["control_visible_px"], 0, "{scene}");
+        assert!(scene["visible_px"].as_u64().unwrap() <= 20, "{scene}");
+    }
     let holes = report["holes"].as_array().unwrap();
     assert_eq!(holes.len(), 18);
     for case in holes {

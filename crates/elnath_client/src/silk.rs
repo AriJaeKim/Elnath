@@ -634,6 +634,26 @@ fn paint_expression(
 mod tests {
     use super::*;
 
+    #[test]
+    fn clear_midday_sun_leaves_the_painted_colors_unchanged() {
+        let declared = include_str!("silk.wesl")
+            .lines()
+            .find_map(|line| line.strip_prefix("const MIDDAY_SUN: vec3<f32> = vec3<f32>("))
+            .and_then(|line| line.strip_suffix(");"))
+            .unwrap();
+        let shader: Vec<f32> = declared.split(", ").map(|v| v.parse().unwrap()).collect();
+        // `scenery::lighting` sends the palette on as linear RGB, and Bevy
+        // multiplies it by the lux.
+        use elnath_sim::{TimeOfDay, Weather, WorldClock};
+        let (_, sun, lux) = crate::scenery::palette(WorldClock {
+            time: TimeOfDay::Midday,
+            weather: Weather::Clear,
+            ..WorldClock::at(42, 0)
+        });
+        let light = Color::linear_rgb(sun.x, sun.y, sun.z).to_linear().to_vec3() * lux;
+        assert!(light.abs_diff_eq(Vec3::from_slice(&shader), 0.5), "{light}");
+    }
+
     fn dressing_app() -> App {
         let mut app = App::new();
         app.init_resource::<Assets<MToonMaterial>>()

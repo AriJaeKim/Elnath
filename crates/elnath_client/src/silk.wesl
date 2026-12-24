@@ -587,9 +587,9 @@ fn head_sunlight(point: vec3<f32>, sun: vec3<f32>, pixel: vec2<f32>) -> f32 {
     return light / 7.0;
 }
 
-// Clear midday sun from scenery.rs, linear and in lux. The painted colors are
-// balanced for it, so it leaves them unchanged.
-const MIDDAY_SUN: vec3<f32> = vec3<f32>(15500.0, 12210.0, 9890.0);
+// Clear midday sun from scenery::palette, linear RGB times lux. The painted colors
+// are balanced for it, so it leaves them unchanged.
+const MIDDAY_SUN: vec3<f32> = vec3<f32>(15500.0, 13950.0, 12710.0);
 // Compress the hour's range. The fog tint already carries most of it.
 const SUN_RESPONSE: f32 = 0.25;
 

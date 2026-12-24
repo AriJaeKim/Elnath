@@ -81,7 +81,7 @@ cargo run --locked -p elnath_client
 cargo run --locked -p elnath_client -- --smoke target/smoke
 cargo run --locked -p elnath_client -- --qa-suite target/qa
 cargo run --locked -p elnath_client -- --qa-holdout target/holdout
-cargo run --locked --release -p elnath_client -- --render-qa target/render
+cargo run --locked --release -p elnath_client -- --render-qa /tmp/elnath-render-qa
 cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 ```
 
@@ -160,10 +160,10 @@ Use only tune views for adjustments. Both results are visible together, so repea
 
 #### Check lighting and GPU time
 
-Use `--render-qa DIR` with a fresh directory for a hidden 1920×1080 Vulkan run on the bundled traveler or a trusted local `--avatar`. Add `--render-qa-part timing`, `fit` or `shade` to run one part.
+Use `--render-qa DIR` for a hidden 1920×1080 Vulkan run on the bundled traveler or a trusted local `--avatar`. `DIR` must be new or empty, in an existing folder outside any Git checkout, or the run refuses to start. `target/` is inside this one. In PowerShell, use `$env:TEMP\elnath-render-qa`. Add `--render-qa-part timing`, `fit` or `shade` to run one part.
 
 - `timing` records GPU p50 and p95 with the depth and normal prepass off and on. Use a release build with nothing else on the GPU. The limit is a p95 of 16.6 ms and applies to optimized builds only.
-- `fit` looks for pixels lost to the prepass across three blinks and three bodies. The limit is no holes, and at most 1 changed pixel per 1,000 avatar pixels.
+- `fit` looks for pixels lost to the prepass across three blinks and three bodies. The limit is no holes, and at most 1 changed pixel per 1,000 avatar pixels. It also compares the whole plaza in four directions, where at most 20 pixels may change by more than 2 of 255.
 - `shade` walks the avatar from sun into building shade. The body must dim by at least 35%, with no hard line on the face.
 
 The run writes `render_report.json` last and exits nonzero if a limit fails. The report omits the avatar path, but the PNGs show the model.

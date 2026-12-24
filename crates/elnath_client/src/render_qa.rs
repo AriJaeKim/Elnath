@@ -69,6 +69,14 @@ const AVATAR: usize = 1;
 const FACE: usize = 2;
 const BLOCKER: usize = 3;
 
+/// Directions the follow camera looks in for the whole-scene stills.
+const HEADINGS: usize = 4;
+/// The prepass changes the draw order, which rounds blended colors differently.
+const ROUNDING: u8 = 2;
+/// Pixels per whole-scene still that the prepass may change by more than that,
+/// for the few tied depths on the avatars.
+const MAX_SCENE_PX: usize = 20;
+
 const STOPS: usize = 41;
 const STRIDE_M: f32 = 0.1;
 const WALL_GAP_M: f32 = 0.8;
@@ -160,6 +168,7 @@ enum Step {
         prepass: bool,
     },
     Scene {
+        heading: usize,
         prepass: bool,
     },
     Isolate,
@@ -201,7 +210,9 @@ fn all_steps() -> Vec<Step> {
     }
     // Off, on, then off again. The last frame proves that nothing else moved.
     let passes = [false, true, false];
-    steps.extend(passes.map(|prepass| Step::Scene { prepass }));
+    for heading in 0..HEADINGS {
+        steps.extend(passes.map(|prepass| Step::Scene { heading, prepass }));
+    }
     steps.push(Step::Isolate);
     for body in 0..BODIES.len() {
         for blink in BLINKS {
@@ -248,7 +259,7 @@ pub(crate) struct Run {
     seen: Option<Instant>,
     samples: BTreeMap<String, Vec<f64>>,
     timing: Vec<Value>,
-    scene: Value,
+    scenes: Vec<Value>,
     holes: Vec<Value>,
     poses: Vec<RgbImage>,
     shade: Vec<Value>,
@@ -274,7 +285,7 @@ impl Run {
             seen: None,
             samples: default(),
             timing: Vec::new(),
-            scene: Value::Null,
+            scenes: Vec::new(),
             holes: Vec::new(),
             poses: Vec::new(),
             shade: Vec::new(),
@@ -292,6 +303,17 @@ impl Run {
         Ok(frame.save(self.dir.join(name))?)
     }
 
+    /// Goes back to the first of three stills if something moved between the two
+    /// without the prepass.
+    fn reshoot(&mut self, control: &Change) -> bool {
+        let again = control.differing != 0 && self.reshoots < MAX_RESHOOTS;
+        if again {
+            self.reshoots += 1;
+            self.index -= 3;
+        }
+        again
+    }
+
     /// The finished step's frame, after any frames held for the same comparison.
     fn analyze(&mut self, step: Step, frame: RgbImage) -> Result<(), Error> {
         if frame.dimensions() != SIZE {
@@ -300,25 +322,32 @@ impl Run {
         self.held.push(frame);
         match step {
             Step::Time { .. } | Step::Isolate => {}
-            Step::Scene { .. } if self.held.len() == 3 => {
+            Step::Scene { heading, .. } if self.held.len() == 3 => {
                 let held = std::mem::take(&mut self.held);
-                self.save(&held[0], "scene.png")?;
-                let (control, change) = (compare(&held[0], &held[2]), compare(&held[0], &held[1]));
-                self.scene = json!({
-                    "control_differing_px": control.differing,
-                    "prepass_differing_px": change.differing,
-                    "prepass_max_channel_delta": change.max_delta,
-                });
+                let control = compare(&held[0], &held[2]);
+                if self.reshoot(&control) {
+                    return Ok(());
+                }
+                let reshoots = std::mem::take(&mut self.reshoots);
+                let change = compare(&held[0], &held[1]);
+                self.save(&held[0], &format!("scene-{heading}.png"))?;
+                if let Some(failure) = scene_failure(&control, &change) {
+                    self.failures.push(format!("scene {heading}: {failure}"));
+                    self.save(&held[1], &format!("scene-{heading}-prepass.png"))?;
+                }
+                self.scenes.push(json!({
+                    "heading": heading, "visible_px": change.visible,
+                    "differing_px": change.differing, "max_channel_delta": change.max_delta,
+                    "control_differing_px": control.differing, "control_visible_px": control.visible,
+                    "reshoots": reshoots,
+                }));
             }
             Step::Hole {
                 body, blink, view, ..
             } if self.held.len() == 3 => {
                 let held = std::mem::take(&mut self.held);
                 let control = compare(&held[0], &held[2]);
-                if control.differing != 0 && self.reshoots < MAX_RESHOOTS {
-                    // Something still moved. Go back to the first of the three.
-                    self.reshoots += 1;
-                    self.index -= 3;
+                if self.reshoot(&control) {
                     return Ok(());
                 }
                 let reshoots = std::mem::take(&mut self.reshoots);
@@ -482,7 +511,8 @@ impl Run {
             "driver_info": adapter.driver_info, "tick": tick,
             "target_p95_ms": TARGET_P95_MS, "min_shade_drop_pct": MIN_SHADE_DROP_PCT,
             "max_face_step": MAX_FACE_STEP, "avatar_px_per_tie": PIXELS_PER_TIE,
-            "timing": self.timing, "scene": self.scene, "holes": self.holes,
+            "max_scene_px": MAX_SCENE_PX,
+            "timing": self.timing, "scenes": self.scenes, "holes": self.holes,
             "pose_effect_px": effects, "body_shade": drop, "face_shade": self.shade,
             "failures": self.failures,
         });
@@ -501,6 +531,8 @@ struct Change {
     foreground: usize,
     holes: usize,
     differing: usize,
+    /// Pixels off by more than [`ROUNDING`] in some channel.
+    visible: usize,
     max_delta: u8,
 }
 
@@ -513,17 +545,34 @@ fn compare(before: &RgbImage, after: &RgbImage) -> Change {
         foreground: 0,
         holes: 0,
         differing: 0,
+        visible: 0,
         max_delta: 0,
     };
     for (a, b) in before.pixels().zip(after.pixels()) {
         change.foreground += usize::from(drawn(a));
         change.holes += usize::from(drawn(a) && !drawn(b));
         change.differing += usize::from(a != b);
-        for (a, b) in a.0.iter().zip(b.0) {
-            change.max_delta = change.max_delta.max(a.abs_diff(b));
-        }
+        let delta = (0..3).map(|c| a.0[c].abs_diff(b.0[c])).max().unwrap();
+        change.visible += usize::from(delta > ROUNDING);
+        change.max_delta = change.max_delta.max(delta);
     }
     change
+}
+
+/// A world surface whose prepass depth disagrees with its color pass loses
+/// pixels to whatever is behind it. Nothing in the scene is black there, so look
+/// for any visible change.
+fn scene_failure(control: &Change, change: &Change) -> Option<String> {
+    if control.visible != 0 {
+        Some(format!("unstable control, {} pixels", control.visible))
+    } else if change.visible > MAX_SCENE_PX {
+        Some(format!(
+            "{} changed pixels with the prepass",
+            change.visible
+        ))
+    } else {
+        None
+    }
 }
 
 /// Display light, Rec. 709 weights on decoded sRGB.
@@ -706,8 +755,13 @@ struct Blocker;
 type Eye<'w, 's> = Single<
     'w,
     's,
-    (Entity, &'static mut Transform, &'static mut Projection),
-    (With<Chase>, Without<Player>, Without<DirectionalLight>),
+    (
+        Entity,
+        &'static mut Transform,
+        &'static mut Projection,
+        &'static mut Chase,
+    ),
+    (Without<Player>, Without<DirectionalLight>),
 >;
 type Sun<'w, 's> = Single<
     'w,
@@ -819,7 +873,7 @@ fn advance(
     let Some(step) = step else {
         return Ok(true);
     };
-    let (camera, eye, lens) = &mut *props.eye;
+    let (camera, eye, lens, chase) = &mut *props.eye;
     let (player, body) = &mut *props.player;
     let isolated = !matches!(step, Step::Time { .. } | Step::Scene { .. });
     if isolated {
@@ -871,7 +925,17 @@ fn advance(
             }
             return Ok(false);
         }
-        Step::Scene { prepass: on } => prepass = on,
+        Step::Scene {
+            heading,
+            prepass: on,
+        } => {
+            prepass = on;
+            if run.held.is_empty() {
+                hold = POSE_FRAMES;
+            }
+            // `follow` places the camera from this on the next frame.
+            chase.yaw = heading as f32 * std::f32::consts::TAU / HEADINGS as f32;
+        }
         Step::Isolate => {
             clock(false);
             if run.frame == 1 {
@@ -1005,6 +1069,17 @@ mod tests {
             .collect();
         assert_eq!(holes.len(), BODIES.len() * BLINKS.len() * 2 * 3);
         assert!(holes.chunks(3).all(|c| c == [false, true, false]));
+        let scenes: Vec<_> = steps
+            .iter()
+            .filter_map(|step| match *step {
+                Step::Scene { heading, prepass } => Some((heading, prepass)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(scenes.len(), HEADINGS * 3);
+        for (heading, stills) in scenes.chunks(3).enumerate() {
+            assert_eq!(stills, [false, true, false].map(|on| (heading, on)));
+        }
         let timed = steps.iter().filter(|s| matches!(s, Step::Time { .. }));
         assert_eq!(timed.count(), 4);
         let parts = ["timing", "fit", "shade"].map(|name| plan(Part::parse(name)));
@@ -1049,10 +1124,26 @@ mod tests {
                 change.foreground,
                 change.holes,
                 change.differing,
+                change.visible,
                 change.max_delta
             ),
-            (20_000, 10, 20, 120)
+            (20_000, 10, 20, 10, 120)
         );
+    }
+
+    #[test]
+    fn scene_gate_fails_on_lost_surfaces_but_not_on_rounding() {
+        // A wall in front of a sky that is just as bright, so no pixel is black.
+        let wall = frame(|_, _| 120);
+        let lost = |n: u32| frame(move |x, y| if y * 200 + x < n { 150 } else { 121 });
+        let steady = compare(&wall, &wall);
+        let limit = MAX_SCENE_PX as u32;
+        let gate = |after: &RgbImage| scene_failure(&steady, &compare(&wall, after));
+        assert_eq!(gate(&lost(0)), None);
+        assert_eq!(gate(&lost(limit)), None);
+        assert!(gate(&lost(limit + 1)).unwrap().contains("21 changed"));
+        let moved = compare(&wall, &lost(1));
+        assert!(scene_failure(&moved, &steady).unwrap().contains("unstable"));
     }
 
     #[test]
