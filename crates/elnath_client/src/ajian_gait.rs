@@ -69,11 +69,11 @@ const RUN_PITCH: [(f32, f32); 16] = [
 // stride. It also has no toe joint, so a walk's heel lift takes the whole shoe
 // off the ground.
 const PITCH_SHARE: [f32; 2] = [0.48, 0.8];
-// Where a pitched foot meets the ground, from the ankle along the foot, in model
-// metres. The reference bends its toes and pivots on the ball at 0.097. These
-// shoes are one stiff piece from -0.093 to 0.181, so they pivot at their ends.
-const TOE_M: f32 = 0.181;
-const HEEL_M: f32 = 0.093;
+/// Heel and toe ends of a shoe from its ankle along the foot, in model metres.
+/// A pitched foot pivots on them. The reference bends its toes and pivots on the
+/// ball at 0.097. A shoe here is one stiff piece. These are Aster's, for a rig
+/// whose shoes cannot be measured.
+pub(super) const SHOE_ENDS_M: [f32; 2] = [-0.093, 0.181];
 const GRAVITY: f32 = 9.81;
 
 /// Model-axis turns of one trunk segment, in radians.
@@ -335,11 +335,21 @@ impl Cadence {
     }
 }
 
+/// Measured shoe ends, held to a plausible foot. A cuff or a loose weight can
+/// stretch the measured box.
+pub(super) fn shoe_ends(heel: f32, toe: f32) -> [f32; 2] {
+    if heel.is_finite() && toe.is_finite() {
+        [heel.clamp(-0.12, -0.02), toe.clamp(0.08, 0.22)]
+    } else {
+        SHOE_ENDS_M
+    }
+}
+
 /// Ankle offset of a foot pitched about its toe, or about its heel with the toes
 /// up. `lever` is the ankle height over the sole, both in model metres.
-pub(super) fn rocker(pitch: f32, lever: f32) -> Vec3 {
+pub(super) fn rocker(pitch: f32, lever: f32, [heel, toe]: [f32; 2]) -> Vec3 {
     let (sin, cos) = pitch.sin_cos();
-    let along = if pitch > 0. { TOE_M } else { -HEEL_M };
+    let along = if pitch > 0. { toe } else { heel };
     Vec3::new(
         0.,
         along * sin - lever * (1. - cos),
@@ -551,12 +561,16 @@ mod tests {
     #[test]
     fn a_rocker_keeps_its_pivot_on_the_ground() {
         const LEVER: f32 = 0.09;
+        let ends = shoe_ends(-0.044, 0.184);
         for pitch in [-0.3, -0.1, 0., 0.2, 0.7_f32] {
-            let along = if pitch > 0. { TOE_M } else { -HEEL_M };
+            let along = ends[usize::from(pitch > 0.)];
             let from_ankle = Vec3::new(0., -LEVER, along);
             let turned = bevy::math::Quat::from_rotation_x(pitch) * from_ankle;
-            assert!((rocker(pitch, LEVER) + turned - from_ankle).length() < 1e-6);
+            assert!((rocker(pitch, LEVER, ends) + turned - from_ankle).length() < 1e-6);
         }
+        assert_eq!(ends, [-0.044, 0.184]);
+        assert_eq!(shoe_ends(-0.3, 0.9), [-0.12, 0.22]);
+        assert_eq!(shoe_ends(f32::INFINITY, 0.), SHOE_ENDS_M);
         assert_eq!((soft_over(-1., 0.1), soft_over(1., 0.1)), (0., 1.));
         assert!((soft_over(0.1, 0.1) - 0.1).abs() < 1e-6);
     }

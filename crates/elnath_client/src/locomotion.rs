@@ -19,7 +19,7 @@ use std::f32::consts::{PI, TAU};
 mod ajian_gait;
 #[path = "hand_pose.rs"]
 mod hand_pose;
-use ajian_gait::{Cadence, Turn, rocker, soft_over};
+use ajian_gait::{Cadence, SHOE_ENDS_M, Turn, rocker, shoe_ends, soft_over};
 
 const SOCIAL_S: f32 = 0.65;
 const RUN_MPS: f32 = elnath_sim::MM_PER_TICK as f32 * 0.001 / STEP_S;
@@ -83,6 +83,8 @@ const RUN_SLACK_M: f32 = 0.055;
 // that leg so far that it has to snap straight to push off.
 const RUN_SPRING: f32 = 0.9;
 const SPRING_MPS: f32 = 4.;
+// How gently the swinging foot is held off the ground, in model metres.
+const SCUFF_M: f32 = 0.03;
 // Rounds the fold of a swing leg that cannot reach its path, in model metres. Any
 // wider than the slack, and it would lift the standing foot too.
 const RUN_FOLD_M: f32 = 0.04;
@@ -415,6 +417,8 @@ struct Side {
     shin: Joint,
     foot: Joint,
     sole_y: f32,
+    // Where the shoe starts and ends along +Z from the ankle.
+    ends: [f32; 2],
     shadow: Option<Entity>,
     arm: Joint,
     elbow: Joint,
@@ -614,10 +618,12 @@ struct Footwear<'w, 's> {
 }
 
 impl Footwear<'_, '_> {
-    // Bevy already computed per-joint bounds at import. Recover the bottom
-    // in rig space once, including shoes and optional separately weighted toes.
-    fn sole(&self, root: Entity, foot: Joint, toes: Option<Joint>) -> f32 {
+    // Bevy already computed per-joint bounds at import. Recover the bottom and
+    // the heel and toe ends in rig space once, including shoes and optional
+    // separately weighted toes.
+    fn sole(&self, root: Entity, foot: Joint, toes: Option<Joint>) -> (f32, [f32; 2]) {
         let mut bottom = f32::INFINITY;
+        let [mut heel, mut toe] = [f32::INFINITY, f32::NEG_INFINITY];
         for entity in self.children.iter_descendants(root) {
             let Ok((mesh, skin)) = self.parts.get(entity) else {
                 continue;
@@ -645,14 +651,22 @@ impl Footwear<'_, '_> {
                     continue;
                 };
                 let model = joint.model.to_matrix() * *bind;
-                let y = model.transform_point3(bounds.center).y
-                    - model.row(1).truncate().abs().dot(bounds.half_size);
+                let centre = model.transform_point3(bounds.center);
+                let half = |row| model.row(row).truncate().abs().dot(bounds.half_size);
+                let y = centre.y - half(1);
                 if y.is_finite() && y <= foot.model.translation.y {
                     bottom = bottom.min(y);
+                    let z = centre.z - foot.model.translation.z;
+                    heel = heel.min(z - half(2));
+                    toe = toe.max(z + half(2));
                 }
             }
         }
-        if bottom.is_finite() { bottom } else { 0. }
+        if bottom.is_finite() {
+            (bottom, shoe_ends(heel, toe))
+        } else {
+            (0., SHOE_ENDS_M)
+        }
     }
 }
 
@@ -697,6 +711,7 @@ fn bind(
                         shin: bone!(LeftLowerLegBoneEntity),
                         foot: bone!(LeftFootBoneEntity),
                         sole_y: 0.,
+                        ends: SHOE_ENDS_M,
                         shadow: None,
                         arm: bone!(LeftUpperArmBoneEntity),
                         elbow: bone!(LeftLowerArmBoneEntity),
@@ -707,6 +722,7 @@ fn bind(
                         shin: bone!(RightLowerLegBoneEntity),
                         foot: bone!(RightFootBoneEntity),
                         sole_y: 0.,
+                        ends: SHOE_ENDS_M,
                         shadow: None,
                         arm: bone!(RightUpperArmBoneEntity),
                         elbow: bone!(RightLowerArmBoneEntity),
@@ -723,7 +739,7 @@ fn bind(
                     root.get::<RightToesBoneEntity>().and_then(|t| joint(t.0)),
                 ];
                 for (side, toe) in rig.sides.iter_mut().zip(toes) {
-                    side.sole_y = footwear.sole(root.id(), side.foot, toe);
+                    (side.sole_y, side.ends) = footwear.sole(root.id(), side.foot, toe);
                     side.shadow = Some(
                         commands
                             .spawn((
@@ -824,6 +840,7 @@ struct Leg {
     foot: Vec3,
     // Ankle height over the sole.
     lever: f32,
+    ends: [f32; 2],
     // Ankle height that leaves the leg straight at the bind pelvis height.
     rest: f32,
     // Bind pitches of the thigh and shin.
@@ -846,6 +863,7 @@ impl Leg {
             thigh,
             foot,
             lever: foot.y - side.sole_y,
+            ends: side.ends,
             rest: upper + lower - (thigh.y - foot.y) - side.sole_y,
             pitch,
             flight: [hip + pitch[0], bend - pitch[0] + pitch[1], ankle - pitch[1]],
@@ -1044,10 +1062,15 @@ fn pose(
             let trunk = gait.cadence(phase).trunk().scaled(walking * amplitude);
             (turned(trunk.hips), trunk.sway)
         };
-        // A pitched foot turns about its toe or heel while it is on the ground.
+        // A pitched foot turns about its toe or heel while it is on the ground. In
+        // the swing it only has to stay high enough to keep that end off it.
         let rolled = |leg: &Leg, i: usize, phase: f32, amplitude: f32| {
             let (roll_off, pivot) = gait.roll_off(i, phase, amplitude);
-            (roll_off, rocker(roll_off, leg.lever) * pivot)
+            let (_, swing) = gait.foot_path(i, phase, amplitude);
+            let full = rocker(roll_off, leg.lever, leg.ends);
+            let spare = swing * clear - full.y * (1. - pivot);
+            let raised = soft_over(spare, SCUFF_M * swing) - spare;
+            (roll_off, full * pivot + Vec3::Y * raised)
         };
         let folded = |reach: Reach, pelvis: f32, weight: f32| {
             let over = pelvis - reach.support();
@@ -1347,6 +1370,7 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
             shin: joint(0.47),
             foot: joint(0.1),
             sole_y: 0.,
+            ends: SHOE_ENDS_M,
             shadow: None,
             arm: joint(1.26),
             elbow: joint(1.26),

@@ -25,7 +25,7 @@ pub(crate) struct Jumps {
 }
 
 pub(crate) const IDLE: Limit = Limit { body: 1., legs: 1. };
-/// The bundled loops measure 0.3 and 4.7 rad/s in a walk, 1.9 and 11.2 in a run.
+/// The test rigs measure 0.3 and 5.3 rad/s in a walk, 1.9 and 12.8 in a run.
 pub(crate) const WALK: Limit = Limit { body: 1., legs: 8. };
 pub(crate) const RUN: Limit = Limit {
     body: 3.,
