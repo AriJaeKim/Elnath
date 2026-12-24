@@ -8,7 +8,10 @@ use bevy::{
     light::{FogVolume, VolumetricFog},
     pbr::{ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    render::{
+        occlusion_culling::OcclusionCulling,
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
+    },
 };
 
 /// Set with `--detail` and F9.
@@ -163,7 +166,8 @@ fn outfit(
 }
 
 /// Bevy adds the depth and normal passes that an effect needs, but leaves them
-/// behind when it goes.
+/// behind when it goes. Occlusion culling reads the depth pass, so it goes too.
+/// Render QA puts both back on the next frame.
 fn dress(camera: &mut EntityCommands, effects: Effects) {
     camera.remove::<(
         ScreenSpaceAmbientOcclusion,
@@ -171,6 +175,7 @@ fn dress(camera: &mut EntityCommands, effects: Effects) {
         VolumetricFog,
         DepthPrepass,
         NormalPrepass,
+        OcclusionCulling,
     )>();
     if effects.occlusion {
         camera.insert(ScreenSpaceAmbientOcclusion {
@@ -241,6 +246,28 @@ mod tests {
         assert_eq!(worn(true), [true; 5]);
         assert_eq!(worn(false), [true; 5], "nothing changes without the key");
         assert_eq!(worn(true), [false; 5]);
+    }
+
+    /// Bevy samples the depth texture for culling, but only makes it readable
+    /// on a camera with the depth pass. wgpu rejects the frame otherwise.
+    #[test]
+    fn a_new_level_never_leaves_culling_without_the_depth_pass() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(Detail::Full);
+        controls(&mut app);
+        let chase = Chase {
+            yaw: 0.,
+            distance: 4.,
+        };
+        let camera = app.world_mut().spawn((Camera3d::default(), chase)).id();
+        app.update();
+        app.world_mut().entity_mut(camera).insert(OcclusionCulling);
+        app.insert_resource(Detail::Low);
+        app.update();
+        let camera = app.world().entity(camera);
+        assert!(!camera.contains::<DepthPrepass>());
+        assert!(!camera.contains::<OcclusionCulling>());
     }
 
     #[test]

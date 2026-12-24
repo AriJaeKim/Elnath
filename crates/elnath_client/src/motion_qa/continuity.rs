@@ -25,14 +25,14 @@ pub(crate) struct Jumps {
 }
 
 pub(crate) const IDLE: Limit = Limit { body: 1., legs: 1. };
-/// The bundled loops measure 0.3 and 4.7 rad/s in a walk, 1.9 and 11.2 in a run.
+/// The test rigs measure 0.3 and 5.3 rad/s in a walk, 1.9 and 12.8 in a run.
 pub(crate) const WALK: Limit = Limit { body: 1., legs: 8. };
 pub(crate) const RUN: Limit = Limit {
     body: 3.,
     legs: 16.,
 };
 /// Starts, stops and reversals are quicker than any steady cycle. The scripted
-/// session changes the body by 8.4 rad/s in one frame and a leg by 11.3. The
+/// session changes the body by 8.4 rad/s in one frame and a leg by 12.6. The
 /// CPU rig reaches 16.8 in the legs when it starts to run on a 25% grade.
 pub(crate) const SESSION: Limit = Limit {
     body: 12.,

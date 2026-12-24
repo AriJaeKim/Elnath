@@ -34,7 +34,8 @@ fn run(part: &str) -> serde_json::Value {
 fn hidden_prepass_leaves_no_holes() {
     let report = run("fit");
     let scenes = report["scenes"].as_array().unwrap();
-    assert_eq!(scenes.len(), 4);
+    // The prepass alone, then with occlusion culling, in each direction.
+    assert_eq!(scenes.len(), 8);
     for scene in scenes {
         assert_eq!(scene["control_visible_px"], 0, "{scene}");
         assert!(scene["visible_px"].as_u64().unwrap() <= 20, "{scene}");
@@ -71,7 +72,7 @@ fn hidden_walk_into_shade_dims_the_body_without_a_line_on_the_face() {
 fn hidden_timing_reads_the_gpu_clock() {
     let report = run("timing");
     let timing = report["timing"].as_array().unwrap();
-    assert_eq!(timing.len(), 12);
+    assert_eq!(timing.len(), 15);
     for case in timing {
         assert_eq!(case["frames"], 300, "{case}");
         let (p50, p95) = (case["p50_ms"].as_f64(), case["p95_ms"].as_f64());
