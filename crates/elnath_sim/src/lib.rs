@@ -12,6 +12,7 @@ pub use decisions::*;
 mod dialogue;
 mod dodge;
 mod events;
+mod glide;
 mod hitbox;
 pub mod inspect;
 mod journal;
@@ -24,6 +25,7 @@ mod shore;
 mod simulation;
 mod social;
 mod terrain;
+mod trail;
 mod xr_bridge;
 pub use atlas::{
     ATLAS_SCHEMA, Atlas, BORDER_REACH_MM, Crossing, DORMANT_LOADED_MAX, DigestStats,

@@ -1,11 +1,12 @@
 use crate::{
     PositionMm, Region, TICKS_PER_SECOND,
+    glide::{self, Glide},
     hitbox::{CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM},
     obstacle::{Footprint, Obstacles},
 };
 use bevy_rapier3d::rapier::{
     control::{CharacterLength, KinematicCharacterController},
-    parry::{query::ShapeCastOptions, utils::Array2},
+    parry::{bounding_volume::BoundingVolume, query::ShapeCastOptions, utils::Array2},
     prelude::*,
 };
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,7 @@ impl MovementTerrain {
 
 pub(crate) struct Terrain {
     world: PhysicsWorld,
+    ground: ColliderHandle,
     controller: KinematicCharacterController,
     capsule: SharedShape,
     /// The capsule less `CORE_INSET_M`. A sweep may never end with it inside a wall.
@@ -199,7 +201,7 @@ impl Terrain {
         let heights = Array2::from_fn(side, side, |z, x| {
             region.heights_mm[z * side + x] as f32 / 1000.0
         });
-        world.insert_collider(
+        let ground = world.insert_collider(
             ColliderBuilder::heightfield(heights, Vector::new(2.0 * half, 1.0, 2.0 * half))
                 .translation(Vector::new(half, 0.0, half)),
             None,
@@ -244,6 +246,7 @@ impl Terrain {
         world.step();
         Ok(Self {
             world,
+            ground,
             width_mm,
             obstacles: Obstacles(footprints),
             top_m,
@@ -300,6 +303,36 @@ impl Terrain {
         self.world.cast_ray(&ray, length, true, filter).is_some()
     }
 
+    /// The controller's move from `start`, over the colliders it can reach.
+    fn glide(&self, start: Vector, wanted: Vector) -> Option<Glide<'_>> {
+        let queries = self.world.query_pipeline();
+        let near = (self.capsule)
+            .compute_aabb(&Pose::from_translation(start))
+            .loosened(glide::reach(wanted));
+        let open = (queries.intersect_aabb_conservative(near))
+            .all(|(collider, _)| collider == self.ground);
+        Some(Glide {
+            controller: &self.controller,
+            queries,
+            capsule: self.capsule.as_capsule()?,
+            ground: self.world.colliders.get(self.ground)?,
+            open,
+        })
+    }
+
+    /// Whether a sweep crossed no wall and does not end inside one.
+    fn clear_of_walls(&self, start: Vector, translation: Vector) -> bool {
+        let walls =
+            |_: ColliderHandle, collider: &Collider| collider.shape().as_heightfield().is_none();
+        let filter = QueryFilter::default().predicate(&walls);
+        let end = start + translation;
+        !self.ray_blocked(start, end, filter)
+            && (self.world)
+                .intersect_shape(Pose::from_translation(end), &*self.core, filter)
+                .next()
+                .is_none()
+    }
+
     /// One controller sweep from `start`. A degenerate sweep must never turn
     /// into a teleport, since casting a NaN to an integer gives zero, so a
     /// non-finite result counts as fully blocked. Neither may it carry the
@@ -310,32 +343,15 @@ impl Terrain {
     /// refusal: it moves nothing and says nothing about support. Otherwise
     /// returns the translation and whether it ends grounded.
     fn sweep(&self, start: Vector, wanted: Vector) -> Option<(Vector, bool)> {
-        let motion = self.controller.move_shape(
-            DT,
-            &self.world.query_pipeline(),
-            &*self.capsule,
-            &Pose::from_translation(start),
-            wanted,
-            |_| {},
-        );
-        let walls =
-            |_: ColliderHandle, collider: &Collider| collider.shape().as_heightfield().is_none();
-        let filter = QueryFilter::default().predicate(&walls);
-        let translation = motion.translation;
-        if !translation.is_finite()
-            || self.ray_blocked(start, start + translation, filter)
-            || (self.world)
-                .intersect_shape(
-                    Pose::from_translation(start + translation),
-                    &*self.core,
-                    filter,
-                )
-                .next()
-                .is_some()
-        {
+        let glide = self.glide(start, wanted)?;
+        let (translation, grounded) = glide.move_shape(DT, start, wanted);
+        if !translation.is_finite() {
             return None;
         }
-        Some((translation, motion.grounded))
+        let far_from_walls = glide.open && translation.length() <= glide::reach(wanted);
+        debug_assert!(!far_from_walls || self.clear_of_walls(start, translation));
+        (far_from_walls || self.clear_of_walls(start, translation))
+            .then_some((translation, grounded))
     }
 
     pub fn walk(&self, body: &mut Body, [dx, dy, dz]: [i16; 3]) {
@@ -405,6 +421,7 @@ impl Terrain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glide::same;
     use crate::{
         Background, Building, BuildingKind, LotId, Memory, Motivation, Npc, NpcId, Personality,
         RegionId, Settlement,
@@ -669,5 +686,78 @@ mod tests {
         assert!(hill.sight_line_clear(eye(9_000, 4_000), eye(9_000, 28_000)));
         let high = |x| PositionMm([x, 5_000, 4_000]);
         assert!(hill.sight_line_clear(high(8_000), high(24_000)));
+    }
+
+    /// Takes `walks` walks of 20 ticks on each region, a third of them beside a
+    /// house and some of them jumps, and asks Rapier for every sweep too.
+    fn sweeps_match_rapier(seeds: impl IntoIterator<Item = u64>, walks: usize) {
+        for seed in seeds {
+            let id = RegionId { seed, x: 0, z: 0 };
+            let region = elnath_worldgen::generate(id).unwrap().region;
+            let terrain = Terrain::new(&region).unwrap();
+            let (width, houses) = (terrain.width_mm, &terrain.obstacles.0);
+            let mut state = seed ^ 0x1234;
+            let mut roll = |sides: i32| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                ((state >> 33) % sides as u64) as i32
+            };
+            let (mut taken, mut open, mut walled) = (0, 0, 0);
+            while taken < walks {
+                let at = if !houses.is_empty() && roll(3) == 0 {
+                    let house = houses[roll(houses.len() as i32) as usize];
+                    let [x, z] = [0, 1].map(|axis| {
+                        let reach = house.half[axis] + 800;
+                        house.centre[axis] + roll(2 * reach) - reach
+                    });
+                    PositionMm([x, 0, z])
+                } else {
+                    PositionMm([330 + roll(width - 660), 0, 330 + roll(width - 660)])
+                };
+                let Some(mut body) = (terrain.spawn(at).ok()).filter(|&body| terrain.valid(body))
+                else {
+                    continue;
+                };
+                taken += 1;
+                let speed = [25, 37, 38, 75][roll(4) as usize];
+                let [x, _, z] = scaled([roll(2_001) - 1_000, roll(2_001) - 1_000], speed);
+                let jump = if roll(8) == 0 { 40 } else { 0 };
+                for tick in 0..20 {
+                    let start = Vector::from_array(body.position.metres());
+                    let fall = if jump > 0 { 40.0 } else { -2.75 };
+                    let wanted = Vector::new(f32::from(x), fall, f32::from(z)) / 1000.0;
+                    let glide = terrain.glide(start, wanted).unwrap();
+                    let (moved, grounded) = glide.rapier(DT, start, wanted);
+                    let clear = moved.is_finite() && terrain.clear_of_walls(start, moved);
+                    let rapier = clear.then_some((moved, grounded));
+                    let swept = terrain.sweep(start, wanted);
+                    let equal = match (swept, rapier) {
+                        (Some(swept), Some(rapier)) => same(swept, rapier),
+                        (swept, rapier) => swept.is_none() && rapier.is_none(),
+                    };
+                    assert!(
+                        equal,
+                        "seed {seed}, {start:?} {wanted:?}: {swept:?}, {rapier:?}"
+                    );
+                    open += usize::from(glide.open);
+                    walled += usize::from(!glide.open);
+                    terrain.walk(&mut body, [x, if tick == 0 { jump } else { 0 }, z]);
+                }
+            }
+            // Both ways through the sweep were taken.
+            assert!(open > walks && walled > walks, "{open} {walled}");
+        }
+    }
+
+    #[test]
+    fn sweeps_match_rapier_bit_for_bit() {
+        sweeps_match_rapier([8, 42], 60);
+    }
+
+    #[test]
+    #[ignore = "a million sweeps compared with Rapier; use --release"]
+    fn a_million_sweeps_match_rapier_bit_for_bit() {
+        sweeps_match_rapier(0..50, 1_000);
     }
 }
