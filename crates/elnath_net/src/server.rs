@@ -9,8 +9,8 @@ use crate::{
 };
 use bevy_app::{App, AppExit, FixedUpdate, Last, Update};
 use bevy_ecs::prelude::*;
-use elnath_core::{ItemKind, PositionMm, RegionId, WorldBundle};
-use elnath_sim::{Atlas, RegionCoord, RegionIntent, Simulation, Task};
+use elnath_core::{Inventory, ItemKind, PositionMm, RegionId, Skills, WorldBundle};
+use elnath_sim::{Atlas, Boosts, Commission, RegionCoord, RegionIntent, Simulation, Task};
 use elnath_worldgen::Prefetcher;
 use lightyear::netcode::USER_DATA_BYTES;
 use lightyear::prelude::server::*;
@@ -48,7 +48,7 @@ fn help_line(
         Dialogue::Offer {
             kind,
             minimum_quality,
-        } => HelpLine::Offer(elnath_sim::Commission {
+        } => HelpLine::Offer(Commission {
             kind,
             minimum_quality,
         }),
@@ -90,7 +90,7 @@ struct Seat {
     /// The last peer seated here, kept across disconnects.
     owner: Option<PeerId>,
     link: Option<Entity>,
-    body: Option<Entity>,
+    body: Option<Body>,
     hold: Option<Submit>,
     /// Newest accepted submission. Kept across disconnects and peers so a
     /// resent submission stays a duplicate. Saved beside the atlas.
@@ -143,6 +143,114 @@ impl Seat {
         }
     }
 
+    /// Bring `sent` up to date in place. Returns it if the client needs it,
+    /// which is when it changed or this link has received none.
+    fn refresh(
+        &mut self,
+        atlas: &Atlas,
+        sim: &Simulation,
+        slot: usize,
+        (at_region, at): (RegionCoord, PositionMm),
+        orders: &[Option<Commission>],
+    ) -> Option<&OwnerState> {
+        /// Assign `now` and report whether that changed anything.
+        fn set<T: PartialEq>(field: &mut T, now: T) -> bool {
+            let changed = *field != now;
+            if changed {
+                *field = now;
+            }
+            changed
+        }
+        let now_region = Some(RegionId {
+            seed: atlas.seed(),
+            x: at_region[0],
+            z: at_region[1],
+        });
+        let now_body = sim.actor_body(slot).unwrap();
+        let now_material = sim.material(at);
+        let mut changed = self.sent.is_none();
+        let state = self.sent.get_or_insert_with(|| OwnerState {
+            slot: slot as u16,
+            body: now_body,
+            seq: 0,
+            remaining: 0,
+            region: None,
+            inventory: Inventory::default(),
+            expedition: None,
+            skills: Skills::default(),
+            boosts: Boosts::default(),
+            commissions: Vec::new(),
+            material: now_material,
+            work_ticks: [0; 2],
+            met: Vec::new(),
+            task: None,
+            rejected: None,
+            help: None,
+        });
+        // No `..`, so a new field does not compile until it is kept fresh here.
+        let OwnerState {
+            slot: sent_slot,
+            body,
+            seq,
+            remaining,
+            region,
+            inventory,
+            expedition,
+            skills,
+            boosts,
+            commissions,
+            material,
+            work_ticks,
+            met,
+            task,
+            rejected,
+            help,
+        } = &mut *state;
+        changed |= set(sent_slot, slot as u16);
+        changed |= set(body, now_body);
+        changed |= set(seq, self.seq);
+        changed |= set(remaining, self.hold.map_or(0, |hold| hold.ticks));
+        changed |= set(region, now_region);
+        changed |= set(expedition, atlas.expedition_pack(slot));
+        changed |= set(skills, *sim.skills(slot).unwrap());
+        changed |= set(boosts, sim.boosts(slot).unwrap());
+        changed |= set(material, now_material);
+        changed |= set(
+            work_ticks,
+            [Task::Gather, Task::Craft(ItemKind::Pot)]
+                .map(|task| sim.task_ticks(slot, task).unwrap()),
+        );
+        changed |= set(task, sim.task(slot));
+        changed |= set(help, self.help);
+        match sim.inventory(slot) {
+            Some(now) if inventory != now => {
+                inventory.clone_from(now);
+                changed = true;
+            }
+            Some(_) => {}
+            None => changed |= set(inventory, Inventory::default()),
+        }
+        if commissions != orders {
+            commissions.clear();
+            commissions.extend_from_slice(orders);
+            changed = true;
+        }
+        let now_met = || {
+            let residents = sim.residents().iter().zip(0..);
+            residents.filter_map(|(r, i)| r.routine.has_met(slot).then_some(i))
+        };
+        if !met.iter().copied().eq(now_met()) {
+            met.clear();
+            met.extend(now_met());
+            changed = true;
+        }
+        if *rejected != self.rejected {
+            rejected.clone_from(&self.rejected);
+            changed = true;
+        }
+        changed.then_some(&*state)
+    }
+
     /// Forget a dead link and its hold.
     fn disconnect(&mut self) {
         self.seq = self.numbers().seq;
@@ -155,24 +263,123 @@ impl Seat {
 #[derive(Component)]
 struct Seated;
 
-/// The cell a replicated body was last filed under. Server only.
-#[derive(Component)]
-struct InCell(Address);
-
 type Address = (RegionCoord, [i32; 2]);
+
+/// A replicated body and where it was last published. Nothing else writes its
+/// `Pose` or `Rooms`, so a body that has not moved needs no world access.
+#[derive(Clone, Copy)]
+struct Body {
+    entity: Entity,
+    region: RegionCoord,
+    at: PositionMm,
+}
+
+/// The Lightyear rooms behind area-of-interest cells.
+struct Cells {
+    everyone: RoomId,
+    rooms: HashMap<Address, RoomId>,
+    free_rooms: Vec<RoomId>,
+}
+
+impl Cells {
+    fn room(&mut self, world: &mut World, cell: Address) -> RoomId {
+        *self.rooms.entry(cell).or_insert_with(|| {
+            self.free_rooms
+                .pop()
+                .unwrap_or_else(|| world.resource_mut::<RoomAllocator>().allocate())
+        })
+    }
+
+    fn spawn(&mut self, world: &mut World, who: Who, region: RegionCoord, at: PositionMm) -> Body {
+        let room = self.room(world, (region, cell(at)));
+        let entity = world
+            .spawn((
+                who,
+                Pose(at, region),
+                Rooms::single(room),
+                Replicate::to_clients(NetworkTarget::All),
+            ))
+            .id();
+        Body { entity, region, at }
+    }
+
+    /// Write a body's pose if it moved, and refile it when it crosses a cell
+    /// boundary.
+    fn place(&mut self, world: &mut World, body: &mut Body, region: RegionCoord, at: PositionMm) {
+        let was = std::mem::replace(
+            body,
+            Body {
+                region,
+                at,
+                ..*body
+            },
+        );
+        if (was.region, was.at) == (region, at) {
+            return;
+        }
+        if let Some(mut pose) = world.get_mut::<Pose>(body.entity) {
+            *pose = Pose(at, region);
+        }
+        let now = (region, cell(at));
+        if (was.region, cell(was.at)) != now {
+            let room = self.room(world, now);
+            world.entity_mut(body.entity).insert(Rooms::single(room));
+        }
+    }
+
+    /// Subscribe a link to the cells around its body.
+    fn watch(&mut self, world: &mut World, link: Entity, (region, from): Address) {
+        let reach = crate::AOI_RADIUS_CELLS;
+        let mut rooms = Rooms::single(self.everyone);
+        for x in -reach..=reach {
+            for z in -reach..=reach {
+                rooms.add_room(self.room(world, (region, [from[0] + x, from[1] + z])));
+            }
+        }
+        world.entity_mut(link).insert(rooms);
+    }
+
+    /// Lightyear uses u16 room IDs. Recycle only after all links and bodies
+    /// have left a room, so distant walks cannot exhaust the pool.
+    fn recycle(&mut self, world: &mut World) {
+        if self.rooms.len() <= 4096 || !self.free_rooms.is_empty() {
+            return;
+        }
+        let used: std::collections::HashSet<_> = world
+            .query::<&Rooms>()
+            .iter(world)
+            .flat_map(Rooms::rooms)
+            .collect();
+        self.rooms.retain(|_, room| {
+            if used.contains(room) {
+                return true;
+            }
+            self.free_rooms.push(*room);
+            false
+        });
+    }
+}
+
+/// Buffers that keep their capacity between ticks. Their contents never carry
+/// over.
+#[derive(Default)]
+struct Scratch {
+    inputs: Vec<RegionIntent>,
+    active: Vec<RegionCoord>,
+    commissions: Vec<Option<Commission>>,
+}
 
 #[derive(Resource)]
 pub struct ZoneServer {
     atlas: Atlas,
     pub(crate) meter: crate::metrics::Meter,
     seats: Vec<Seat>,
-    residents: BTreeMap<RegionCoord, Vec<Entity>>,
+    residents: BTreeMap<RegionCoord, Vec<Body>>,
     stamp: Entity,
     stamped: Option<u64>,
     endpoint: Entity,
-    everyone: RoomId,
-    rooms: HashMap<Address, RoomId>,
-    free_rooms: Vec<RoomId>,
+    cells: Cells,
+    scratch: Scratch,
     frames: Frames,
     paused: bool,
     fault: Option<&'static str>,
@@ -307,61 +514,6 @@ impl ZoneServer {
             .collect()
     }
 
-    fn room(&mut self, world: &mut World, cell: Address) -> RoomId {
-        *self.rooms.entry(cell).or_insert_with(|| {
-            self.free_rooms
-                .pop()
-                .unwrap_or_else(|| world.resource_mut::<RoomAllocator>().allocate())
-        })
-    }
-
-    fn spawn(
-        &mut self,
-        world: &mut World,
-        who: Who,
-        region: RegionCoord,
-        at: PositionMm,
-    ) -> Entity {
-        let room = self.room(world, (region, cell(at)));
-        world
-            .spawn((
-                who,
-                Pose(at, region),
-                InCell((region, cell(at))),
-                Rooms::single(room),
-                Replicate::to_clients(NetworkTarget::All),
-            ))
-            .id()
-    }
-
-    /// Write a body's pose, and refile it when it crosses a cell boundary.
-    fn place(&mut self, world: &mut World, body: Entity, region: RegionCoord, at: PositionMm) {
-        if let Some(mut pose) = world.get_mut::<Pose>(body)
-            && *pose != Pose(at, region)
-        {
-            *pose = Pose(at, region);
-        }
-        let now = (region, cell(at));
-        if world.get::<InCell>(body).is_none_or(|was| was.0 != now) {
-            let room = self.room(world, now);
-            world
-                .entity_mut(body)
-                .insert((InCell(now), Rooms::single(room)));
-        }
-    }
-
-    /// Subscribe a link to the cells around its body.
-    fn watch(&mut self, world: &mut World, link: Entity, (region, from): Address) {
-        let reach = crate::AOI_RADIUS_CELLS;
-        let mut rooms = Rooms::single(self.everyone);
-        for x in -reach..=reach {
-            for z in -reach..=reach {
-                rooms.add_room(self.room(world, (region, [from[0] + x, from[1] + z])));
-            }
-        }
-        world.entity_mut(link).insert(rooms);
-    }
-
     /// Seat a newly connected link on the seat its verified token names. A
     /// refused link is marked seen and gets nothing: no body, replication or
     /// owner state. Neither path touches the atlas.
@@ -422,10 +574,11 @@ impl ZoneServer {
             }
         }
         if self.seats[slot].body.is_none() {
-            self.seats[slot].body = Some(self.spawn(world, Who::Actor(slot as u16), region, at));
+            self.seats[slot].body =
+                Some(self.cells.spawn(world, Who::Actor(slot as u16), region, at));
         }
         world.entity_mut(link).insert(ReplicationSender);
-        self.watch(world, link, (region, cell(at)));
+        self.cells.watch(world, link, (region, cell(at)));
         let seat = &mut self.seats[slot];
         *seat = Seat {
             owner: Some(peer),
@@ -472,26 +625,23 @@ impl ZoneServer {
             }
         };
         let atlas = &self.atlas;
-        let inputs: Vec<RegionIntent> = self
-            .seats
-            .iter_mut()
-            .enumerate()
-            .map(|(slot, seat)| {
-                let Some(mut hold) = seat.hold.take() else {
-                    return IDLE;
-                };
-                seat.started = hold.seq;
-                if let Err(reason) = atlas.check(slot, hold.intent) {
-                    seat.help = None;
-                    seat.reject(tick, reason);
-                    return IDLE;
-                }
-                hold.ticks -= 1;
-                seat.hold = (hold.ticks > 0).then_some(hold);
-                hold.intent
-            })
-            .collect();
-        let crossings = match self.atlas.step_with_replies(&inputs, |slot, outcome| {
+        let inputs = &mut self.scratch.inputs;
+        inputs.clear();
+        inputs.extend(self.seats.iter_mut().enumerate().map(|(slot, seat)| {
+            let Some(mut hold) = seat.hold.take() else {
+                return IDLE;
+            };
+            seat.started = hold.seq;
+            if let Err(reason) = atlas.check(slot, hold.intent) {
+                seat.help = None;
+                seat.reject(tick, reason);
+                return IDLE;
+            }
+            hold.ticks -= 1;
+            seat.hold = (hold.ticks > 0).then_some(hold);
+            hold.intent
+        }));
+        let crossings = match self.atlas.step_with_replies(inputs, |slot, outcome| {
             if let Err(reason) = outcome {
                 self.seats[slot].reject(tick, reason);
             }
@@ -507,7 +657,7 @@ impl ZoneServer {
                 self.seats[crossing.actor].reject(tick, reason);
             }
         }
-        for (actor, &action) in inputs.iter().enumerate() {
+        for (actor, &action) in self.scratch.inputs.iter().enumerate() {
             if let RegionIntent::Help(id) = action {
                 self.seats[actor].help = self.sim(actor).and_then(|sim| {
                     let resident = sim.slot(id)?;
@@ -520,8 +670,8 @@ impl ZoneServer {
             }
         }
         match self.frames.last_mut() {
-            Some((ticks, last)) if *last == inputs && *ticks < u32::MAX => *ticks += 1,
-            _ => self.frames.push((1, inputs)),
+            Some((ticks, last)) if *last == self.scratch.inputs && *ticks < u32::MAX => *ticks += 1,
+            _ => self.frames.push((1, self.scratch.inputs.clone())),
         }
     }
 
@@ -541,107 +691,87 @@ impl ZoneServer {
                 Err(_) => self.fault = Some("Simulation state would not encode"),
             }
         }
-        // Lightyear uses u16 room IDs. Recycle only after all links and
-        // bodies have left a room, so distant walks cannot exhaust the pool.
-        if self.rooms.len() > 4096 && self.free_rooms.is_empty() {
-            let used: std::collections::HashSet<_> = world
-                .query::<&Rooms>()
-                .iter(world)
-                .flat_map(Rooms::rooms)
-                .collect();
-            self.rooms.retain(|_, room| {
-                if used.contains(room) {
-                    return true;
-                }
-                self.free_rooms.push(*room);
-                false
-            });
-        }
+        let Self {
+            atlas,
+            seats,
+            residents,
+            cells,
+            scratch,
+            ..
+        } = self;
+        cells.recycle(world);
         // Resident indices are local. Retire bodies when the last actor leaves.
-        self.residents.retain(|region, bodies| {
-            if self.atlas.status(*region) == Some(elnath_sim::RegionStatus::Active) {
+        residents.retain(|region, bodies| {
+            if atlas.status(*region) == Some(elnath_sim::RegionStatus::Active) {
                 return true;
             }
             for body in bodies {
-                world.despawn(*body);
+                world.despawn(body.entity);
             }
             false
         });
-        let active: std::collections::BTreeSet<_> = (0..self.atlas.actors())
-            .map(|i| self.atlas.whereabouts(i).unwrap().0)
-            .collect();
-        for region in active {
-            let count = self.atlas.region(region).unwrap().residents().len();
-            for i in 0..count {
-                let at = self.atlas.region(region).unwrap().residents()[i].position();
-                if let Some(&body) = self.residents.get(&region).and_then(|b| b.get(i)) {
-                    self.place(world, body, region, at);
-                } else {
-                    let body = self.spawn(world, Who::Resident(i as u16), region, at);
-                    self.residents.entry(region).or_default().push(body);
+        // Ascending, so rooms and bodies are allocated in a fixed order.
+        scratch.active.clear();
+        scratch
+            .active
+            .extend((0..atlas.actors()).map(|i| atlas.whereabouts(i).unwrap().0));
+        scratch.active.sort_unstable();
+        scratch.active.dedup();
+        for &region in &scratch.active {
+            let bodies = residents.entry(region).or_default();
+            for (i, resident) in atlas.region(region).unwrap().residents().iter().enumerate() {
+                let at = resident.position();
+                match bodies.get_mut(i) {
+                    Some(body) => cells.place(world, body, region, at),
+                    None => {
+                        bodies.push(cells.spawn(world, Who::Resident(i as u16), region, at));
+                    }
                 }
             }
         }
-        for slot in 0..self.seats.len() {
-            let Some((region, at)) = self.atlas.whereabouts(slot) else {
+        // The orders are public, so every seat in a region receives the same ones.
+        let mut listed = None;
+        for (slot, seat) in seats.iter_mut().enumerate() {
+            let Some((region, at)) = atlas.whereabouts(slot) else {
                 continue;
             };
-            if let Some(body) = self.seats[slot].body {
-                self.place(world, body, region, at);
+            if let Some(body) = &mut seat.body {
+                cells.place(world, body, region, at);
             }
-            let Some(link) = self.seats[slot].link else {
+            let Some(link) = seat.link else {
                 continue;
             };
-            if self.seats[slot].view != Some((region, cell(at))) {
-                self.watch(world, link, (region, cell(at)));
-                self.seats[slot].view = Some((region, cell(at)));
+            let view = Some((region, cell(at)));
+            if seat.view != view {
+                cells.watch(world, link, (region, cell(at)));
+                seat.view = view;
             }
-            let sim = self.atlas.region(region).unwrap();
-            let seat = &mut self.seats[slot];
-            let state = OwnerState {
-                slot: slot as u16,
-                body: sim.actor_body(slot).unwrap(),
-                seq: seat.seq,
-                remaining: seat.hold.map_or(0, |hold| hold.ticks),
-                region: Some(RegionId {
-                    seed: self.atlas.seed(),
-                    x: region[0],
-                    z: region[1],
-                }),
-                skills: *sim.skills(slot).unwrap(),
-                boosts: sim.boosts(slot).unwrap(),
-                commissions: (0..sim.residents().len())
-                    .map(|i| sim.commission(i))
-                    .collect(),
-                material: sim.material(at),
-                work_ticks: [Task::Gather, Task::Craft(ItemKind::Pot)]
-                    .map(|task| sim.task_ticks(slot, task).unwrap()),
-                met: sim
-                    .residents()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.routine.has_met(slot))
-                    .map(|(i, _)| i as u16)
-                    .collect(),
-                expedition: self.atlas.expedition_pack(slot),
-                inventory: sim.inventory(slot).cloned().unwrap_or_default(),
-                task: sim.task(slot),
-                rejected: seat.rejected.clone(),
-                help: seat.help,
+            // Without a sender nothing is sent, so nothing may count as sent.
+            let Some(mut sender) = world.get_mut::<MessageSender<OwnerState>>(link) else {
+                continue;
             };
-            if seat.sent.as_ref() != Some(&state)
-                && let Some(mut sender) = world.get_mut::<MessageSender<OwnerState>>(link)
+            let sim = atlas.region(region).unwrap();
+            if listed != Some(region) {
+                listed = Some(region);
+                scratch.commissions.clear();
+                scratch
+                    .commissions
+                    .extend((0..sim.residents().len()).map(|i| sim.commission(i)));
+            }
+            if let Some(state) = seat.refresh(atlas, sim, slot, (region, at), &scratch.commissions)
             {
                 sender.send::<Ordered>(state.clone());
-                seat.sent = Some(state);
             }
         }
     }
 }
 
+type Joining = (Entity, &'static RemoteId, Option<&'static TokenUserData>);
+type Unseen = (With<ClientOf>, With<Connected>, Without<Seated>);
+
 /// Every frame: free the seats of dead links, seat new ones and take the
 /// latest submission from each. Lightyear clears unread messages each frame.
-fn links(world: &mut World) {
+fn links(world: &mut World, joining: &mut QueryState<Joining, Unseen>) {
     world.resource_scope(|world, mut zone: Mut<ZoneServer>| {
         for seat in &mut zone.seats {
             if seat
@@ -649,15 +779,11 @@ fn links(world: &mut World) {
                 .is_some_and(|link| world.get::<Connected>(link).is_none())
             {
                 if let Some(body) = seat.body.take() {
-                    world.despawn(body);
+                    world.despawn(body.entity);
                 }
                 seat.disconnect();
             }
         }
-        let mut joining = world.query_filtered::<
-            (Entity, &RemoteId, Option<&TokenUserData>),
-            (With<ClientOf>, With<Connected>, Without<Seated>),
-        >();
         let joining: Vec<(Entity, PeerId, Option<[u8; USER_DATA_BYTES]>)> = joining
             .iter(world)
             .map(|(link, remote, data)| (link, remote.0, data.map(|d| d.0)))
@@ -796,9 +922,12 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         stamp,
         stamped: None,
         endpoint,
-        everyone,
-        rooms: HashMap::new(),
-        free_rooms: Vec::new(),
+        cells: Cells {
+            everyone,
+            rooms: HashMap::new(),
+            free_rooms: Vec::new(),
+        },
+        scratch: Scratch::default(),
         frames: Frames::new(),
         paused: false,
         fault: None,
@@ -890,5 +1019,99 @@ mod tests {
         seat.accept_submission(input(0, 9));
         seat.disconnect();
         assert_eq!((seat.seq, seat.hold), (u32::MAX, None));
+    }
+
+    /// The state as it was built from nothing before `refresh` existed.
+    fn built(seat: &Seat, atlas: &Atlas, slot: usize) -> OwnerState {
+        let (region, at) = atlas.whereabouts(slot).unwrap();
+        let sim = atlas.region(region).unwrap();
+        OwnerState {
+            slot: slot as u16,
+            body: sim.actor_body(slot).unwrap(),
+            seq: seat.seq,
+            remaining: seat.hold.map_or(0, |hold| hold.ticks),
+            region: Some(RegionId {
+                seed: atlas.seed(),
+                x: region[0],
+                z: region[1],
+            }),
+            skills: *sim.skills(slot).unwrap(),
+            boosts: sim.boosts(slot).unwrap(),
+            commissions: (0..sim.residents().len())
+                .map(|i| sim.commission(i))
+                .collect(),
+            material: sim.material(at),
+            work_ticks: [Task::Gather, Task::Craft(ItemKind::Pot)]
+                .map(|task| sim.task_ticks(slot, task).unwrap()),
+            met: sim
+                .residents()
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.routine.has_met(slot))
+                .map(|(i, _)| i as u16)
+                .collect(),
+            expedition: atlas.expedition_pack(slot),
+            inventory: sim.inventory(slot).cloned().unwrap_or_default(),
+            task: sim.task(slot),
+            rejected: seat.rejected.clone(),
+            help: seat.help,
+        }
+    }
+
+    #[test]
+    fn refreshed_state_equals_a_built_one_and_is_sent_only_when_it_changed() {
+        let mut atlas = Atlas::new(42, 2, elnath_worldgen::generate).unwrap();
+        let mut seats = [Seat::default(), Seat::default()];
+        let mut sent = [0; 2];
+        for tick in 0..900u32 {
+            let work = match tick / 100 % 3 {
+                0 => RegionIntent::Gather,
+                1 => IDLE,
+                _ => RegionIntent::Move([75, 0, 0]),
+            };
+            let inputs = [work, IDLE].map(|i| if atlas.check(0, i).is_ok() { i } else { IDLE });
+            atlas.step(&inputs).unwrap();
+            for (slot, seat) in seats.iter_mut().enumerate() {
+                match tick % 90 {
+                    10 => seat.accept_submission(Submit {
+                        seq: seat.seq + 1,
+                        ticks: 9,
+                        intent: work,
+                    }),
+                    20 => seat.reject(tick.into(), "Inventory full"),
+                    30 => seat.rejected = None,
+                    _ => {}
+                }
+                let now = built(seat, &atlas, slot);
+                if tick % 50 == 7 {
+                    // Another slot's state with odd lists, as if far out of date.
+                    seat.sent = Some(OwnerState {
+                        slot: 9,
+                        seq: !now.seq,
+                        region: None,
+                        commissions: vec![None; 40],
+                        met: vec![7; 40],
+                        rejected: Some(Rejection {
+                            seq: 1,
+                            tick: 1,
+                            reason: "old".into(),
+                        }),
+                        work_ticks: [1, 2],
+                        ..built(&Seat::default(), &atlas, 1 - slot)
+                    });
+                }
+                let changed = seat.sent.as_ref() != Some(&now);
+                let whereabouts = atlas.whereabouts(slot).unwrap();
+                let sim = atlas.region(whereabouts.0).unwrap();
+                let orders = now.commissions.clone();
+                let state = seat.refresh(&atlas, sim, slot, whereabouts, &orders);
+                assert_eq!(state, changed.then_some(&now), "tick {tick}");
+                sent[slot] += usize::from(changed);
+                assert_eq!(seat.sent.as_ref(), Some(&now));
+            }
+        }
+        // Both answers were exercised.
+        assert!(sent.iter().all(|&n| n > 18), "{sent:?}");
+        assert!(sent[1] < 900, "{sent:?}");
     }
 }

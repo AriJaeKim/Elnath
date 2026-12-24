@@ -90,13 +90,15 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [ ] **Silver Palace fidelity pass** ([target](../SPEC.md#visual-fidelity-target)). Review each item in motion and at portrait and chase distances.
   - [x] Lay the lighting foundation (PR 1). Share the Silk vertex fit across the main, prepass and shadow passes. Shade faces and hair from the sun's shadow map without a hard line. Fade characters into the terrain haze. Switch to AgX and SMAA with MSAA off, and to three cascades ending at 60 m. Add Night/Rain to `--qa-suite`. `--render-qa` measured p95 of at most 6.51 ms at 1080p on an RTX 2080 Ti and a 37.9% drop in body luminance in shade. See the [evidence run](FEATURE_CATALOG.md#evidence-run). Hidden GPU runs only.
     - [ ] Review the new light, tone mapping and shaded faces in motion with a human playtest.
-    - [ ] Enable the depth and normal prepass on the chase camera together with SSAO (PR 2). Nothing reads them yet.
+    - [x] Enable the depth and normal prepass on the chase camera together with SSAO and contact shadows (PR 2B).
     - [ ] Time a crowded street and more avatars. The baseline covers one plaza view.
     - [ ] Find why one local avatar's hair tips sometimes settle 1/255 apart while the clock is held.
     - [x] Find why Yura's stills differ by up to 92 pixels while the clock is held. Her skin weights were rewritten on every frame. All 14 hidden GPU tests now pass on an RTX 2080 Ti, with longer time limits for debug builds. See the [Rollup H evidence](evidence/2026-12-24-rollup-h.md).
-    - [ ] Fix the near-black grass blades beside houses under Dusk/Rain and Night/Rain. They predate the lighting foundation.
+    - [x] Fix the near-black grass blades beside houses under Dusk/Rain and Night/Rain. Two-band rounding in `bevy_grass` turned shaded blades black. `toon_bands` is now 0.
   - [ ] Refine the facial silhouette, eyes, nose, mouth, hands and feet.
-  - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware, and separate wool, silk, leather and metal responses.
+  - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware.
+    - [x] Separate wool, velvet, cotton, silk, lace, leather and metal responses in the shader, with lamp highlights, rain and a warning for unknown names. Hidden Vulkan captures of one local avatar. See the [evidence](evidence/2026-12-24-silver-palace-yura-materials.md).
+    - [ ] Review hair, leather and lace for shimmer in motion with a human playtest.
   - [ ] Add sheer tights by denier with Fresnel skin show-through.
   - [ ] Weight cloth, hair and ribbon motion.
     - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
@@ -104,8 +106,13 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
     - [ ] Check both on a dressed avatar with real coat chains, and review Yura's apron and suit hem under XPBD in a human playtest.
     - [ ] Order the sleeve and add sleep and distance hold for spring chains.
   - [ ] Raise atmosphere, lighting contrast, contact shadows and environment detail.
-    - [x] PR 2A: generate [Victorian PBR sheets](../assets/textures/README.md#victorian-pbr-sheets-staged) for cobble, brick, plaster, timber and slate. Staged only. Nothing loads them.
-    - [ ] PR 2B: wire the sheets into `ExtendedMaterial<StandardMaterial, _>` with tangents, mips and a repeating sampler. Review tiling, joint scale and wet surfaces in a Vulkan capture.
+    - [x] PR 2A: generate [Victorian PBR sheets](../assets/textures/README.md#victorian-pbr-sheets) for cobble, brick, plaster, timber and slate.
+    - [x] PR 2B: wire the sheets into `ExtendedMaterial<StandardMaterial, _>` with tangents, mips and a repeating sampler. Add rain film, puddles, lamp highlights, specular antialiasing, SSAO, contact shadows and a sky reflection. [Evidence](evidence/2026-12-24-silver-palace-world-pbr-noir.md). Hidden GPU runs only.
+    - [x] PR 3: retone sky, haze, foliage and stone to muted slate and amber, add glow around gas lamps and set the final AgX grade. Hidden GPU runs only.
+    - [ ] Review wet streets, lamp glow and the new palette in motion with a human playtest.
+    - [ ] Stop lamp light and highlights at walls. Lamps cast no shadow.
+    - [ ] Give Silk ambient occlusion and contact shadows, so characters take them like the street does.
+    - [ ] Line up cobble courses where road slabs meet the plaza.
 - [x] Add [offline layer contact lint](SYSTEMS.md#layer-contact-lint) for separate meshes. Mocked CLI tests pass. A run with an external Sculta binary and fitted assets remains open.
 - [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**
   - [x] Make [Yura](../assets/avatars/README.md#yura) the default player avatar. `--avatar` still overrides her, and both traveler files stay. Hidden Vulkan smoke, `--qa-suite`, `--qa-holdout` and stock and XPBD motion QA cover her. A human playtest remains open.
@@ -134,7 +141,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Add optional HDMF depth and corneal highlights to custom Silk irises using the existing MToon shift slot. Review mirrored eyes at profile angles on external rigs.
   - [x] Add Hybrid (default), Endfield and ZZZ shading for Silk characters with `--render-style` and F8. Draw ink outlines only in ZZZ. Check parsing, cycling, late rigs, regional and cloth materials, and replay.
   - [x] Give hair a ring that follows camera and sun, skin a warm terminator, and each surface its own rim, tuned per F8 style on bundled and custom rigs. Check bounds on the CPU and compare Dawn, Midday, Dusk/Rain and Night captures.
-  - [ ] Review the hair ring in motion for shimmer and for the double band on the back of the head. Capture external VRM hair without a shading shift map. Measure the frame cost.
+  - [ ] Review the hair ring in motion for shimmer, and its fade from the crown on hair whose `v` does not run root to tip. Capture external VRM hair without a shading shift map.
   - [ ] Review the three render styles in motion under each weather and time preset. Decide whether to save the choice in a client settings file and whether MToon overlays and cutouts should follow it.
   - [x] Separate cloth from hair and paint the jaw, fringe, iris fibers, locks, highlight mask, weave and seams. Check the regenerated sheets against the bundled VRM and inspect material bindings in hidden Vulkan.
   - [ ] Review the animated highlight, eyelid shadow, seam readability and aliasing at portrait and chase distances in multiple lighting conditions.
@@ -145,7 +152,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Compare opt-in `--secondary xpbd` with stock. Exercise skipped joints, center space, sphere and rotating capsule contacts, inherited shear, frame hitches, clock resets, stock handoff, fitted lengths during breathing, radial sweeps, tilting shafts, small initial overlaps and exhausted sweep budgets, partial failure reports and replay.
   - [x] Bake the nine regional masks after seam splitting, validate v1 sidecars and test opt-in eight-point cages with calibrated sag, mirrored anchor pulses and GPU skin probes. Keep stock as default.
   - [x] Load `_SOFT_*` vertex masks and move nine independent 60 Hz springs on the CPU before skinning. Keep avatars without masks unchanged. Check impulses, turns, limits, pops, exact rest and sparse writeback, and record one local avatar on Vulkan. See the [measurements](FEATURE_CATALOG.md#evidence-run).
-  - [ ] Review the mask-driven motion by eye. Couple it to garment contact, carry masks to garments that should follow and recompute normals if shading looks flat. Find why the local dressed avatar fails the XPBD probe check, which predates this work.
+  - [x] Carry mask weights to garments within 28 mm, normalize faint masks and set hard surface limits per region. Check hashed lookup, following, excluded meshes, layer order, display rates and same-frame uploads. See the [evidence](evidence/2026-12-24-soft-tissue-garment-coupling.md).
+  - [x] Raise the `--motion-qa` limit in `smoke.rs` to 600 s in debug builds. An RTX 2080 Ti debug build timed out at 300 s near tick 1,100 of 1,320. Release builds keep 300 s.
+  - [ ] Review the mask-driven motion by eye, with a sprint. Couple it to garment contact and recompute normals if shading looks flat. Upload only the vertices that move. Find why the local dressed avatar failed the XPBD probe check on the parent of the garment change.
   - [ ] Seed idle breathing and facial timing from a stable avatar key. `secondary::breathe` and `Performance::new` use the entity id, so spawning one unrelated entity at startup shifts every avatar capture.
   - [x] Verify left/right parity for lateral, vertical, forward and breathing targets. Keep regional surfaces connected to Studio and rim lighting, restore the source on reinitialization and check shared probes.
   - [x] Add sampled regional contacts, pose-driven cage targets, opt-in procedural panels and a paired 60 Hz capture comparison.
@@ -181,6 +190,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Hitbox and sight layer in `elnath_sim` (`hitbox.rs`, `Terrain::sight_line_clear`). Upright actor capsules match the movement capsule. `Simulation::query_actors_in_arc` and `Atlas::query_actors_in_arc` select capsules by reach, half-angle, vertical band and sight in integer millimetres. `has_line_of_sight` casts against terrain, region walls and buildings through the existing Rapier query world. No state, checkpoint or journal change.
   - [x] Greet, help and gift require a clear view as well as 2 m reach (`Out of sight`). Solo and server reach it through `Simulation::check`.
   - [x] Fix two movement defects found by the new checks. Grounded slides along a wall lost up to 12.5% of their speed: Rapier 0.36.1 dropped the rest of a sweep after a wall hit, and centres were quantized back into the controller skin. A sweep from a wall's end-face plane could enter the wall at speeds far above the cap. Region movement replays recorded before this change diverge. Save formats are unchanged.
+  - [x] Resident-day tick about four times faster with the same digests: a bit-for-bit port of Rapier's capsule move, remembered resident steps and reused buffers. See the [tick evidence](evidence/2026-12-24-perf-sim-tick.md).
+  - [ ] Region load and restore were not made faster. Most of that time is navigation baking and integrity hashing in `elnath_worldgen`.
   - [x] Headless stamina and directional dodge in `elnath_core` and `elnath_sim` (`RegionIntent::Dodge`). Checkpoint and Atlas schemas are unchanged, and a world without a dodge keeps its bytes and digest.
   - [x] Solo desktop dodge on Shift with a dash pose, the whoosh, translated refusals and a stamina bar.
   - [ ] Connected dodge: replicate dodge state and stamina with a `PROTOCOL_ID` bump first, then bind Shift in `online.rs`, add client prediction and show the bar, pose and cue.
@@ -219,10 +230,12 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] **Live & Wired** durable revocations. `elnath_server --revocations <path>` loads, atomically updates and polls a bounded file. `--revoke-token`, `--revoke-client` and `--revoke-only` edit it. A UDP test restarts the real binary and checks that revoked seats stay refused and a valid seat returns.
   - [ ] **API / tests only**. Live key rotation and `ZoneServer::retire_previous_seat_keys` have UDP coverage but no control in the binary. Seat cutoffs have no CLI flag and must be written in the file.
   - [x] Issue complete Lightyear connect tokens offline with `elnath_server --issue-connect`. The issuer and zone accept private netcode and seat key files. The desktop accepts the resulting `--connect-token-file` on IPv4 loopback. UDP tests cover refusal before seating, seat verification, movement and digest convergence.
+  - [x] Reuse buffers in the server tick, seat admission and revocation list, and pin protocol 9 messages and saved files byte for byte (`net_perf.rs`). An unchanged publish and an idle links update no longer allocate. The [simulation step and digest](evidence/2026-12-24-perf-net-server.md) now bound the tick.
   - Open work includes desktop expedition controls and bridge geometry, an HTTP/TLS login service, external account authentication, closing an open connection on revocation, live internet WAN measurements and larger bot load tests, and human motion review at high refresh rates.
 - [ ] **PostgreSQL 18.7 Transactional Persistence**
   - [x] Exercise `TransactionalStore` with a file per world. Commit the crate, bridge, receipt, contributor credits, Potter memories and balanced postings together. Retry after writer exit, reject conflicting operations and reverse credits once.
   - [x] Encode the file store's history in one pass with unchanged bytes. Pin the format, tamper rejection and allocation count, and add an opt-in [release profile](SYSTEMS.md#repair-history-encoding). Tests only. Each commit still rewrites the whole history.
+  - [x] Keep the last verified file image in each file-store handle and splice new changes into it. Every call still reads and compares the whole file. Tests only.
   - [x] Define the [PostgreSQL 18.7 schema](../crates/elnath_net/sql/0001_transactional_persistence.sql). Statically check receipt and crate uniqueness, complete repair records, append-only history, balance reconciliation and reversal locking.
   - [x] Implement `PgStore` and the migration runner on `postgres` 0.19.15, limited to loopback without TLS. CPU tests cover the URL, redaction, error, retry and checksum rules.
   - [x] **Live & Wired** `--help`, `-h`, `--version` and `-V` exit 0 in `elnath_server` and `elnath_cli`. The `v0.1.0-playtest.1` smoke test found that `elnath_server --help` exited 1. Argument errors still exit 1 and never repeat an argument. `tests/cli_help.rs` runs both binaries.

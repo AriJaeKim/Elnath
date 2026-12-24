@@ -130,7 +130,7 @@ fn connected_play_lists_every_control_but_the_solo_ones() {
             ]
         );
         assert!(connected.iter().all(|row| solo.contains(row)));
-        for key in ["WASD", "E", "F6", "F7", "F8", "K", "M", "--locale"] {
+        for key in ["WASD", "E", "F6", "F7", "F8", "F9", "K", "M", "--locale"] {
             assert!(connected.iter().any(|row| row == key), "{locale} {key}");
         }
     }

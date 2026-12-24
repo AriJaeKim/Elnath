@@ -1,8 +1,8 @@
 //! Continuous region simulation. Actor slots and settlement order are stable across ticks.
 use crate::{
-    Biome, BuildingKind, Event, Goal, Intent, Inventory, Item, ItemKind, ListingId, LocalEvent,
-    LotId, MM_PER_TICK, NpcId, PositionMm, Region, Routine, Skill, Skills, TICKS_PER_SECOND,
-    VerifiedBundle, WorldBundle, WorldClock,
+    Biome, BuildingKind, Event, Goal, HeardFrom, Intent, Inventory, Item, ItemKind, ListingId,
+    LocalEvent, LotId, MM_PER_TICK, NpcId, PositionMm, Region, Routine, Skill, Skills,
+    TICKS_PER_SECOND, VerifiedBundle, WorldBundle, WorldClock,
     craft::{BARTER_COST, BUY_COST, Crafter, Task, ground_covered},
     digest,
     events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
@@ -13,6 +13,7 @@ use crate::{
     seal,
     shore::Shore,
     terrain::{Body, Terrain, validate_move},
+    trail::{Setting, Trail},
 };
 use crate::{NpcDecisionSource, routine::DecisionTime};
 use elnath_core::Resident as Profile;
@@ -140,6 +141,19 @@ struct Places {
     plot: [i32; 2],
     /// The skill a finished piece of work trains.
     trade: Skill,
+    errands: Errands,
+}
+
+/// Where each errand of one resident ends. Only a call from an actor leads
+/// anywhere else, so nothing here is worked out again while they walk.
+#[derive(Clone, Copy)]
+struct Errands {
+    work: [i32; 2],
+    gather: [i32; 2],
+    rest: [i32; 2],
+    socialize: [i32; 2],
+    /// One lookout after the other.
+    explore: [[i32; 2]; 4],
 }
 
 /// What every resident steers by this tick.
@@ -147,9 +161,8 @@ struct Scene<'a> {
     actors: &'a [Body],
     obstacles: &'a Obstacles,
     navigator: &'a Navigator,
-    plaza: PositionMm,
     width: i32,
-    stride_mm: i64,
+    stride_mm: i32,
 }
 
 fn offset(from: PositionMm, [dx, dz]: [i32; 2]) -> [i32; 2] {
@@ -188,41 +201,29 @@ impl Resident {
         &self.skills
     }
 
-    fn destination(&self, slot: usize, places: &Places, scene: &Scene) -> [i32; 2] {
-        let target = match self.routine.goal {
-            Goal::Work => places.bench,
-            Goal::Gather => places.plot,
-            Goal::Rest => places.door,
+    fn destination(&self, places: &Places, scene: &Scene) -> [i32; 2] {
+        let errands = &places.errands;
+        match self.routine.goal {
+            Goal::Work => errands.work,
+            Goal::Gather => errands.gather,
+            Goal::Rest => errands.rest,
             Goal::Socialize => match self.routine.responding_to {
-                Some(actor) => xz(scene.actors[actor].position),
-                None => offset(scene.plaza, PLAZA_RING_MM[slot % PLAZA_RING_MM.len()]),
+                Some(actor) => {
+                    let caller = xz(scene.actors[actor].position);
+                    standing_place(scene.obstacles, scene.width, caller)
+                }
+                None => errands.socialize,
             },
             Goal::Explore => {
                 let visits = self.routine.completed[Goal::Explore as usize];
-                let [dx, dz] = match visits % 4 {
-                    0 => [-EXPLORE_MM, 0],
-                    1 => [0, -EXPLORE_MM],
-                    2 => [EXPLORE_MM, 0],
-                    _ => [0, EXPLORE_MM],
-                };
-                [places.door[0] + dx, places.door[1] + dz]
+                errands.explore[visits as usize % errands.explore.len()]
             }
-        };
-        standing_place(scene.obstacles, scene.width, target)
+        }
     }
 
-    fn steering(
-        &self,
-        slot: usize,
-        places: &Places,
-        scene: &Scene,
-        memo: &mut RouteMemo,
-    ) -> [i16; 3] {
+    /// This tick's step toward `goal`, which is farther than [`ARRIVAL_MM`].
+    fn steering(&self, goal: [i32; 2], scene: &Scene, memo: &mut RouteMemo) -> [i16; 3] {
         let from = xz(self.body.position);
-        let goal = self.destination(slot, places, scene);
-        if within(self.body.position, goal, ARRIVAL_MM) {
-            return [0; 3];
-        }
         // Along the navigation grid when something is in the way, or around
         // buildings one corner at a time where the grid has no route.
         let obstacles = scene.obstacles;
@@ -236,7 +237,7 @@ impl Resident {
         let (dx, dz) = (i64::from(next[0] - from[0]), i64::from(next[1] - from[1]));
         let distance = (dx * dx + dz * dz).isqrt().max(1);
         // Never past the waypoint: the way on may only open from there.
-        let stride_mm = scene.stride_mm.min(distance);
+        let stride_mm = i64::from(scene.stride_mm).min(distance);
         [
             (dx * stride_mm / distance) as i16,
             0,
@@ -303,11 +304,11 @@ fn materials(region: &Region) -> Vec<ItemKind> {
 /// Walking distance for the tick that ends at `next`. The walking speed is
 /// not a whole number of millimetres per 60 Hz tick, so strides alternate and
 /// add up to exactly [`WALK_MM_PER_SECOND`] over every second.
-fn stride_mm(next: u64) -> i64 {
+fn stride_mm(next: u64) -> i32 {
     let rate = u64::from(TICKS_PER_SECOND);
     let phase = next % rate;
     let covered = |ticks: u64| ticks * WALK_MM_PER_SECOND / rate;
-    (covered(phase + 1) - covered(phase)) as i64
+    (covered(phase + 1) - covered(phase)) as i32
 }
 
 #[derive(Serialize, Deserialize)]
@@ -326,6 +327,13 @@ struct State {
     market: Market,
 }
 
+/// See [`converse`].
+#[derive(Default)]
+struct Crowd {
+    gathered: Vec<usize>,
+    told: Vec<(usize, HeardFrom)>,
+}
+
 pub struct Simulation {
     terrain: Terrain,
     region: crate::RegionId,
@@ -342,6 +350,11 @@ pub struct Simulation {
     spacing_mm: i32,
     // Lookup only. Hash table iteration never orders decisions or serialization.
     slots: HashMap<NpcId, usize>,
+    /// Steps taken before. Never saved: see [`Trail`].
+    trail: Trail,
+    /// Working space for one second at the plaza. Never saved, and empty of
+    /// meaning between ticks.
+    crowd: Crowd,
     /// Where a new actor stands. An actor away in another region is parked here.
     spawn: Body,
     state: State,
@@ -389,8 +402,9 @@ impl RegionDelta<'_> {
     }
 }
 
-/// Whether the stall would take a piece this resident finished now. See
-/// [`Market::has_turn`].
+/// Whether the stall takes the piece this resident may finish this second. See
+/// [`Market::has_turn`]. It goes through every peer, so only somebody about to
+/// finish one is looked up. Nobody else's decision reads the answer.
 fn stall_turn(
     residents: &[Resident],
     places: &[Places],
@@ -398,6 +412,9 @@ fn stall_turn(
     tick: u64,
     market: &Market,
 ) -> bool {
+    if !residents[slot].routine.finishing_goods() {
+        return false;
+    }
     let trade = places[slot].trade;
     let made = |resident: &Resident| resident.routine.goods_made;
     let peers = residents.iter().zip(places);
@@ -457,7 +474,13 @@ fn decide(
 /// One second of plaza talk among `gathered`. Linear in the crowd: each
 /// resident talks to the neighbour a rotating number of places ahead and to
 /// the one who chose them.
-fn converse(residents: &mut [Resident], gathered: &[usize], next: u64, clock: &WorldClock) {
+fn converse(
+    residents: &mut [Resident],
+    gathered: &[usize],
+    told: &mut Vec<(usize, HeardFrom)>,
+    next: u64,
+    clock: &WorldClock,
+) {
     let crowd = gathered.len();
     if crowd < 2 {
         return;
@@ -475,7 +498,6 @@ fn converse(residents: &mut [Resident], gathered: &[usize], next: u64, clock: &W
     }
     // Each resident may tell each partner one thing. All of it is chosen
     // before any of it is heard, so news travels one telling a second.
-    let mut told = Vec::new();
     for (i, &slot) in gathered.iter().enumerate() {
         let ahead = gathered[(i + shift) % crowd];
         let behind = gathered[(i + crowd - shift) % crowd];
@@ -487,7 +509,7 @@ fn converse(residents: &mut [Resident], gathered: &[usize], next: u64, clock: &W
             }
         }
     }
-    for (listener, news) in told {
+    for (listener, news) in told.drain(..) {
         residents[listener].routine.hear(listener, news);
     }
 }
@@ -554,10 +576,27 @@ impl Simulation {
             let beside = |[x, z]: [i32; 2]| standing_place(obstacles, width, [x, z]);
             let [hx, hz] = home.centre;
             let [wx, wz] = workplace.centre;
+            let door = beside([hx, hz + home.half[1] + CLEARANCE_MM]);
+            let bench = beside([wx + workplace.half[0] + BENCH_GAP_MM, wz]);
+            let plot = beside([hx, hz + home.half[1] + PLOT_GAP_MM]);
+            let ring = PLAZA_RING_MM[residents.len() % PLAZA_RING_MM.len()];
+            let lookouts = [
+                [-EXPLORE_MM, 0],
+                [0, -EXPLORE_MM],
+                [EXPLORE_MM, 0],
+                [0, EXPLORE_MM],
+            ];
             let spots = Places {
-                door: beside([hx, hz + home.half[1] + CLEARANCE_MM]),
-                bench: beside([wx + workplace.half[0] + BENCH_GAP_MM, wz]),
-                plot: beside([hx, hz + home.half[1] + PLOT_GAP_MM]),
+                door,
+                bench,
+                plot,
+                errands: Errands {
+                    work: beside(bench),
+                    gather: beside(plot),
+                    rest: beside(door),
+                    socialize: beside(offset(plaza, ring)),
+                    explore: lookouts.map(|[dx, dz]| beside([door[0] + dx, door[1] + dz])),
+                },
                 trade: match workplace.kind {
                     BuildingKind::Forge => Skill::Smithing,
                     BuildingKind::Cottage => Skill::Pottery,
@@ -590,6 +629,8 @@ impl Simulation {
             side: i32::from(bundle.region.side),
             spacing_mm: bundle.region.spacing_mm as i32,
             slots,
+            trail: Trail::default(),
+            crowd: Crowd::default(),
             spawn,
             state: State {
                 schema: CHECKPOINT_SCHEMA,
@@ -1076,7 +1117,7 @@ impl Simulation {
         if elapsed == 0 {
             return;
         }
-        let mut gathered = Vec::new();
+        let Crowd { gathered, told } = &mut self.crowd;
         for second in *tick / rate + 1..=to / rate {
             let next = second * rate;
             *clock = WorldClock::at(self.region.seed, next);
@@ -1103,20 +1144,19 @@ impl Simulation {
                     gathered.push(slot);
                 }
             }
-            converse(residents, &gathered, next, clock);
+            converse(residents, gathered, told, next, clock);
         }
         let scene = Scene {
             actors,
             obstacles: &self.terrain.obstacles,
             navigator: &self.navigator,
-            plaza: self.plaza,
             width: self.terrain.width_mm,
             stride_mm: 0,
         };
         let reach_mm = (u128::from(elapsed) * u128::from(WALK_MM_PER_SECOND) / u128::from(rate))
             .min(i64::MAX as u128) as i64;
-        for (slot, (resident, places)) in residents.iter_mut().zip(&self.places).enumerate() {
-            let [x, z] = resident.destination(slot, places, &scene);
+        for (resident, places) in residents.iter_mut().zip(&self.places) {
+            let [x, z] = resident.destination(places, &scene);
             if within(resident.body.position, [x, z], reach_mm)
                 && let Ok(body) = self.terrain.spawn(PositionMm([x, 0, z]))
             {
@@ -1299,7 +1339,6 @@ impl Simulation {
             actors,
             obstacles: &self.terrain.obstacles,
             navigator: &self.navigator,
-            plaza: self.plaza,
             width: self.terrain.width_mm,
             stride_mm: stride_mm(next),
         };
@@ -1312,14 +1351,15 @@ impl Simulation {
         // Every resident decides this second under the same event.
         let local = events.active();
         // Residents who spent the last second standing together at the plaza.
-        let mut gathered = Vec::new();
+        let Crowd { gathered, told } = &mut self.crowd;
+        gathered.clear();
         let errands = self.places.iter().zip(&mut self.routes);
         for (slot, (places, memo)) in errands.enumerate() {
             let room = deciding && stall_turn(residents, &self.places, slot, next, market);
             let resident = &mut residents[slot];
-            let mut delta = resident.steering(slot, places, &scene, memo);
             if deciding {
-                let arrived = delta == [0; 3];
+                let goal = resident.destination(places, &scene);
+                let arrived = within(resident.body.position, goal, ARRIVAL_MM);
                 if decide(
                     resident,
                     places.trade,
@@ -1336,17 +1376,32 @@ impl Simulation {
                 ) {
                     gathered.push(slot);
                 }
-                delta = resident.steering(slot, places, &scene, memo);
             }
-            if delta != [0; 3] {
-                let from = resident.body.position;
+            let from = resident.body.position;
+            let goal = resident.destination(places, &scene);
+            if within(from, goal, ARRIVAL_MM) {
+                continue;
+            }
+            let stride_mm = scene.stride_mm;
+            let setting = Setting {
+                from,
+                goal,
+                stride_mm,
+            };
+            let firm = resident.body.grounded();
+            if let Some(to) = self.trail.get(&setting).filter(|_| firm) {
+                resident.body.position = to;
+            } else {
+                let delta = resident.steering(goal, &scene, memo);
                 self.terrain.walk(&mut resident.body, delta);
-                resident
-                    .skills
-                    .travel(ground_covered(from, resident.body.position));
+                if firm && resident.body.grounded() {
+                    self.trail.learn(setting, resident.body.position);
+                }
             }
+            let covered = ground_covered(from, resident.body.position);
+            resident.skills.travel(covered);
         }
-        converse(residents, &gathered, next, clock);
+        converse(residents, gathered, told, next, clock);
         *tick = next;
         Ok(())
     }
@@ -1687,10 +1742,33 @@ mod tests {
     fn residents_walk_the_same_distance_every_second() {
         let rate = u64::from(TICKS_PER_SECOND);
         for start in [0, 1, 59, 60, u64::MAX - rate] {
-            let strides: Vec<i64> = (start..start + rate).map(stride_mm).collect();
-            assert_eq!(strides.iter().sum::<i64>(), WALK_MM_PER_SECOND as i64);
+            let strides: Vec<i32> = (start..start + rate).map(stride_mm).collect();
+            assert_eq!(strides.iter().sum::<i32>(), WALK_MM_PER_SECOND as i32);
             assert!(strides.iter().all(|s| (37..=38).contains(s)), "{strides:?}");
         }
+    }
+
+    #[test]
+    fn remembered_steps_and_routes_change_nothing() {
+        let bundle = bundle();
+        let [mut kept, mut forgetful] = [(); 2].map(|()| Simulation::new(&bundle, 0).unwrap());
+        let day = crate::DAY_SECONDS * u64::from(TICKS_PER_SECOND);
+        for tick in 1..=3 * day {
+            kept.step(&[]).unwrap();
+            forgetful.trail = Trail::default();
+            forgetful.routes.fill_with(RouteMemo::default);
+            forgetful.step(&[]).unwrap();
+            if tick.is_multiple_of(600) {
+                assert_eq!(kept.digest().unwrap(), forgetful.digest().unwrap());
+            }
+        }
+        // By now the resident does repeat steps: false memories lead astray.
+        kept.trail.mislead();
+        assert!((0..day).any(|_| {
+            kept.step(&[]).unwrap();
+            forgetful.step(&[]).unwrap();
+            kept.residents()[0].body != forgetful.residents()[0].body
+        }));
     }
 
     #[test]

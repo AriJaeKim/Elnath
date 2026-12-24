@@ -71,10 +71,27 @@ fn hidden_walk_into_shade_dims_the_body_without_a_line_on_the_face() {
 fn hidden_timing_reads_the_gpu_clock() {
     let report = run("timing");
     let timing = report["timing"].as_array().unwrap();
-    assert_eq!(timing.len(), 4);
+    assert_eq!(timing.len(), 12);
     for case in timing {
         assert_eq!(case["frames"], 300, "{case}");
         let (p50, p95) = (case["p50_ms"].as_f64(), case["p95_ms"].as_f64());
         assert!(p50.unwrap() > 0. && p50 <= p95, "{case}");
     }
+}
+
+/// Wet paving, lamps, shading in corners and exposure. The client holds every
+/// limit, so this only checks that nothing was left out.
+#[test]
+#[ignore = "requires Vulkan, a desktop session and the bundled VRM"]
+fn hidden_stills_hold_the_noir_look() {
+    let report = run("look");
+    let look = &report["look"];
+    assert_eq!(look["play"].as_array().unwrap().len(), 12);
+    let lamps = look["lamp_highlight"].as_array().unwrap();
+    assert_eq!(lamps.len(), 2);
+    assert!(lamps[0]["slide_m"].is_null(), "midday: {}", lamps[0]);
+    assert!(lamps[1]["slide_m"].as_f64().unwrap() > 0., "{}", lamps[1]);
+    assert!(look["pan_sparkle_pct"].is_number());
+    assert_eq!(look["wall_foot"].as_array().unwrap().len(), 8);
+    assert_eq!(look["portraits"].as_array().unwrap().len(), 2);
 }

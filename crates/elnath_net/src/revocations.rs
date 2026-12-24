@@ -12,15 +12,21 @@ use std::path::{Path, PathBuf};
 const RELOAD_UPDATES: u32 = elnath_core::TICKS_PER_SECOND;
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    let limit = RevocationList::MAX_FILE_BYTES;
     let mut bytes = Vec::new();
-    match File::open(path).and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+    Ok(read_into(path, &mut bytes)?.then_some(bytes))
+}
+
+/// Replace `bytes` with the file. False if there is none.
+fn read_into(path: &Path, bytes: &mut Vec<u8>) -> Result<bool, String> {
+    let limit = RevocationList::MAX_FILE_BYTES;
+    bytes.clear();
+    match File::open(path).and_then(|f| f.take(limit as u64 + 1).read_to_end(bytes)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("Could not read {}: {e}", path.display())),
         Ok(_) if bytes.len() > limit => {
             Err(format!("Revocations file {}: too large", path.display()))
         }
-        Ok(_) => Ok(Some(bytes)),
+        Ok(_) => Ok(true),
     }
 }
 
@@ -74,6 +80,8 @@ struct Watch {
     path: PathBuf,
     wait: u32,
     applied: Option<blake3::Hash>,
+    /// The file as last read. Kept for its capacity.
+    bytes: Vec<u8>,
     error: Option<String>,
 }
 
@@ -85,6 +93,7 @@ pub fn enable_revocation_reload(app: &mut App, path: PathBuf) {
         path,
         wait: 0,
         applied: None,
+        bytes: Vec::new(),
         error: None,
     })
     .add_systems(Update, reload_revocations);
@@ -113,12 +122,14 @@ fn reload_revocations(mut zone: ResMut<ZoneServer>, mut watch: ResMut<Watch>) {
 
 impl Watch {
     fn poll(&mut self, zone: &mut ZoneServer) -> Result<usize, String> {
-        let bytes = read(&self.path)?.ok_or_else(|| missing(&self.path))?;
-        let hash = blake3::hash(&bytes);
+        if !read_into(&self.path, &mut self.bytes)? {
+            return Err(missing(&self.path));
+        }
+        let hash = blake3::hash(&self.bytes);
         if self.applied == Some(hash) {
             return Ok(0);
         }
-        let list = decode(&self.path, &bytes)?;
+        let list = decode(&self.path, &self.bytes)?;
         // The file may have dropped expired entries to make room. Do the same.
         zone.prune_expired_revocations();
         let changed = zone.merge_revocations(&list)?;

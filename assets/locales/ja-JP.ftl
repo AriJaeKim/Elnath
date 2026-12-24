@@ -252,6 +252,7 @@ help-tea = Ocha o nomu / yameru
 help-face = Tsugi no hyoujou
 help-wind = Tsugi no kaze
 help-style = Tsugi no sutairu
+help-detail = Komakai kage no kirikae
 help-customize = Henshuu. U/I erabu, J/L kaeru
 help-sound = Oto ari / nashi
 help-locale = Gengo. Geemu no kidou ji ni erabu

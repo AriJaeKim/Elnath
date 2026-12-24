@@ -13,6 +13,7 @@ impl Plugin for RegionPlugin {
         crate::atmosphere::register(app);
         crate::sound::controls(app);
         crate::silk::controls(app);
+        crate::detail::controls(app);
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
             .init_resource::<crate::customizer::Studio>()
             .add_systems(Startup, crate::customizer::spawn)
@@ -41,7 +42,7 @@ impl Plugin for RegionPlugin {
                 (
                     (hud::refresh, hud::fit).chain(),
                     scenery::lighting,
-                    paint::soak.after(crate::atmosphere::ease),
+                    (paint::soak, crate::masonry::soak).after(crate::atmosphere::ease),
                 ),
             );
         if app.world().contains_resource::<crate::online::Snapshot>() {
@@ -507,6 +508,7 @@ pub(crate) mod tests {
             .init_resource::<Assets<Image>>()
             .init_resource::<Assets<bevy_grass::GrassStyle>>()
             .init_resource::<Assets<paint::Paint>>()
+            .init_resource::<Assets<crate::masonry::Masonry>>()
             .init_resource::<Assets<bevy_vrm1::prelude::MToonMaterial>>()
             .add_systems(Startup, ((setup, crate::stream).chain(), hud::spawn));
         app
@@ -2529,6 +2531,9 @@ pub(crate) mod tests {
             let air = Air::at(shade, style);
             let paints = world.resource::<Assets<paint::Paint>>();
             assert!(paints.iter().all(|(_, paint)| paint.air == air));
+            let stones = world.resource::<Assets<crate::masonry::Masonry>>();
+            assert!(!stones.is_empty());
+            assert!(stones.iter().all(|(_, stone)| stone.extension.air == air));
             let cards = world.resource::<Assets<Impostor>>();
             assert!(cards.len() == 1 && cards.iter().all(|(_, cards)| cards.air == air));
             if step < 48 && !airs.contains(&air) {
@@ -2572,10 +2577,10 @@ pub(crate) mod tests {
         }
         let light = |app: &mut App| {
             let [rain, gold, rose] = crate::atmosphere::fleck_shares(app);
-            let paints = app.world().resource::<Assets<paint::Paint>>();
-            let wet = paints
+            let stones = app.world().resource::<Assets<crate::masonry::Masonry>>();
+            let wet = stones
                 .iter()
-                .map(|(_, paint)| paint.wet())
+                .map(|(_, stone)| stone.extension.wet)
                 .fold(0., f32::max);
             let world = app.world_mut();
             let mut fog = world.query::<Ref<DistanceFog>>();
