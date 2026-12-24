@@ -51,7 +51,7 @@ pub(crate) fn allocs(run: impl FnOnce()) -> u64 {
 fn the_counter_sees_this_thread_only() {
     use std::hint::black_box;
     assert_eq!(allocs(|| drop(black_box(Box::new(1_u64)))), 1);
-    assert_eq!(allocs(|| drop(black_box(1_u64))), 0);
+    assert_eq!(allocs(|| _ = black_box(1_u64)), 0);
     let mut grown = Vec::<u64>::with_capacity(1);
     assert_eq!(allocs(|| black_box(&mut grown).reserve_exact(64)), 1);
     let boxes = || (0..1000_u64).for_each(|i| drop(black_box(Box::new(i))));
