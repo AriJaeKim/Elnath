@@ -185,6 +185,10 @@ bridge-seeking = Bridge closed 0/2
 # Character customizer
 studio-title = CHARACTER  //  CUSTOMIZER
 studio-keys = K CLOSE    U/I SELECT    J/L EDIT
+studio-view-full = FULL
+studio-view-bust = BUST
+studio-view-face = FACE
+studio-view-back = BACK
 studio-start = START
 studio-on = ON
 studio-off = OFF

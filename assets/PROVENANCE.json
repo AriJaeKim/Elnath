@@ -27,13 +27,13 @@
     "generator": "tools/generate_traveler.py"
   },
   "assets/locales/en-US.ftl": {
-    "sha256": "961ce394831ed697931a36b3ace65b09471ab1d08bc8ba488aa53e6296cabf6c",
+    "sha256": "175fbdce2acdad11fd771711ed878f85cdcd64e308fb431b766a0120109d9d7a",
     "license": "MIT",
     "origin": "Original Elnath en-US dialogue, HUD and customizer strings",
     "author": "Ariel"
   },
   "assets/locales/ja-JP.ftl": {
-    "sha256": "0b5a04e82d056579626e71e99cbb762b03cfe3270ee2eebd45bc0ad3fea7c2c8",
+    "sha256": "1a875d63f963f3021c49f4ee4537e8165b0c2338c177bfe0af42cc5b828f17a3",
     "license": "MIT",
     "origin": "Original Elnath ja-JP dialogue, HUD and customizer strings",
     "author": "Ariel"
