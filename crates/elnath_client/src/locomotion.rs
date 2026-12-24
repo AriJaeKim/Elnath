@@ -15,8 +15,11 @@ use bevy_vrm1::prelude::*;
 use elnath_sim::Task;
 use std::f32::consts::{PI, TAU};
 
+#[path = "ajian_gait.rs"]
+mod ajian_gait;
 #[path = "hand_pose.rs"]
 mod hand_pose;
+use ajian_gait::{Cadence, Turn, rocker, soft_over};
 
 const SOCIAL_S: f32 = 0.65;
 const RUN_MPS: f32 = elnath_sim::MM_PER_TICK as f32 * 0.001 / STEP_S;
@@ -68,6 +71,27 @@ const HANDOVER_M: [f32; 2] = [0.06, 0.06];
 const LANDING_HANDOVER_M: f32 = 0.12;
 // Rounds which of two bent legs is the lower one, in model metres.
 const SINK_BLEND_M: f32 = 0.02;
+// A foot stays flat below the first speed. From the second it rolls off as in a
+// run.
+const SHUFFLE_MPS: f32 = 0.5;
+const JOG_MPS: f32 = 3.;
+// The run's stance leg keeps this much reach in hand, in model metres.
+const RUN_SLACK_M: f32 = 0.055;
+// Share of the run's pelvis height that follows the spring, and the speed from
+// which it does. The rest follows the reach of the legs. Below a share of about
+// 0.8 a run is highest over its standing leg, as a walk is. The full spring bends
+// that leg so far that it has to snap straight to push off.
+const RUN_SPRING: f32 = 0.9;
+const SPRING_MPS: f32 = 4.;
+// Rounds the fold of a swing leg that cannot reach its path, in model metres. Any
+// wider than the slack, and it would lift the standing foot too.
+const RUN_FOLD_M: f32 = 0.04;
+const _: () = assert!(RUN_FOLD_M < RUN_SLACK_M);
+// Share of the head's half of a lean that a dash or a crouch gives back.
+const HEAD_LEVEL: f32 = 0.48;
+// Elbow flexion of an arm that hangs, and the share of any more that a dash opens.
+const HANG_ELBOW: f32 = 0.26;
+const DASH_ELBOW_SHARE: f32 = 0.5;
 // Hip, knee and ankle pitch in flight: legs tucked, then reaching to land. The
 // second row is the lead of the left leg, mirrored for the right.
 const TUCK: [[f32; 3]; 2] = [[-0.68, 1.18, -0.22], [-0.28, 0.1, 0.]];
@@ -162,8 +186,8 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [0, 1, 2].map(|i| lerp(a[i], b[i], t))
+fn mix<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
+    std::array::from_fn(|i| lerp(a[i], b[i], t))
 }
 
 pub(crate) fn smooth(x: f32) -> f32 {
@@ -304,11 +328,14 @@ impl Gait {
         1.26 + 0.94 * self.weights().1
     }
 
-    // During stance, travel back by exactly the distance the actor moves.
-    // A cubic return matches that velocity at lift-off and touchdown. Shorter
-    // ground contact at speed leaves a brief unsupported running phase.
+    // Share of a stride that each foot stands. Shorter ground contact at speed
+    // leaves a brief unsupported running phase.
+    fn contact(&self) -> f32 {
+        0.5 - 0.2 * self.weights().1
+    }
+
     fn contact_phase(&self, phase: f32) -> (f32, f32) {
-        let contact = 0.5 - 0.2 * self.weights().1;
+        let contact = self.contact();
         ((phase / TAU - 0.25 + contact * 0.5).rem_euclid(1.), contact)
     }
 
@@ -325,7 +352,9 @@ impl Gait {
         [0, 1].map(|i| (1. - self.foot_path(i, self.phase + self.coast, grounded).1) * grounded)
     }
 
-    // Forward travel in metres and swing height from 0 to 1.
+    // Forward travel in metres and swing height from 0 to 1. A stance travels back
+    // by exactly the distance the actor moves. A cubic return matches that velocity
+    // at lift-off and touchdown.
     fn foot_path(&self, side: usize, phase: f32, amplitude: f32) -> (f32, f32) {
         let (walking, _) = self.weights();
         let (phase, contact) = self.contact_phase(phase);
@@ -334,6 +363,21 @@ impl Gait {
         let distance = self.stride_m() * (contact * 0.5 - t + smooth(swing));
         let amplitude = walking * amplitude;
         (distance * amplitude, (PI * swing).sin().powi(2) * amplitude)
+    }
+
+    fn cadence(&self, phase: f32) -> Cadence {
+        Cadence::new(phase, self.speed, self.weights().1, self.contact(), RUN_MPS)
+    }
+
+    // Pitch of the foot as it rolls off, and how much its ankle still turns about
+    // the ground.
+    fn roll_off(&self, side: usize, phase: f32, amplitude: f32) -> (f32, f32) {
+        let t = (self.contact_phase(phase).0 + side as f32 * 0.5).rem_euclid(1.);
+        // A run rolls off as a run from a jog up, so a start keeps its soles down.
+        let run = smooth((self.speed - WALK_MPS) / (JOG_MPS - WALK_MPS));
+        let cadence = Cadence::new(phase, self.speed, run, self.contact(), RUN_MPS);
+        let weight = smooth((self.speed - SHUFFLE_MPS) / (WALK_MPS - SHUFFLE_MPS)) * amplitude;
+        (cadence.foot_pitch(t) * weight, cadence.pivot(t))
     }
 
     fn flight_pose(&self, sign: f32) -> [f32; 3] {
@@ -733,8 +777,13 @@ fn pitch(angle: f32) -> Quat {
     turn(Vec3::X, angle)
 }
 
-// The stance ankle follows the ground. The other foot rolls off the toe,
-// clears the terrain, then extends for heel contact. Distances are model metres.
+// The pelvis or a trunk joint turned out of its parent.
+fn turned(by: Turn) -> Quat {
+    turn(Vec3::Y, by.yaw) * turn(Vec3::Z, by.roll) * pitch(by.pitch)
+}
+
+// The stance ankle follows the ground. `swing` is the pitch of a foot that rolls
+// off its toe or meets the ground heel first. Distances are model metres.
 #[derive(Clone, Copy)]
 struct Step {
     upper: f32,
@@ -761,7 +810,7 @@ impl Step {
         };
         let hip = -self.forward.atan2(down) - cosine(self.upper, distance, self.lower);
         let knee = PI - cosine(self.upper, self.lower, distance);
-        [hip, knee, self.slope - hip - knee + self.swing * 0.26]
+        [hip, knee, self.slope - hip - knee + self.swing]
     }
 }
 
@@ -831,6 +880,72 @@ impl Leg {
     }
 }
 
+// A leg solved from the hip joint of a pelvis that turns and shifts over a foot
+// that does neither.
+#[derive(Clone, Copy)]
+struct Reach {
+    step: Step,
+    // Ankle sideways from the hip joint, now and in the bind pose.
+    side: f32,
+    bind: f32,
+    pelvis: Quat,
+}
+
+impl Reach {
+    fn new(leg: &Leg, step: Step, hips: Vec3, pelvis: Quat, sway: f32) -> Self {
+        let arm = leg.thigh - hips;
+        let shift = pelvis * arm - arm + Vec3::X * sway;
+        let bind = leg.foot.x - leg.thigh.x;
+        Self {
+            step: Step {
+                forward: step.forward - shift.z,
+                rise: step.rise - shift.y,
+                ..step
+            },
+            side: bind - shift.x,
+            bind,
+            pelvis,
+        }
+    }
+
+    fn raised(self, by: f32) -> Self {
+        let rise = self.step.rise + by;
+        Self {
+            step: Step { rise, ..self.step },
+            ..self
+        }
+    }
+
+    // The highest pelvis that still reaches the foot.
+    fn support(self) -> f32 {
+        let length = self.step.upper + self.step.lower;
+        let across = self.side.powi(2) - self.bind.powi(2);
+        self.step.rise
+            + (length * length - self.step.forward.powi(2) - across)
+                .max(0.)
+                .sqrt()
+            - length
+    }
+
+    // Hip, knee and ankle pitch, then the splay of the whole leg.
+    fn angles(self, pelvis: f32) -> [f32; 4] {
+        let length = self.step.upper + self.step.lower;
+        let down = length + pelvis - self.step.rise;
+        let to = self.pelvis.inverse() * Vec3::new(self.side, -down, self.step.forward);
+        let flat = (to.xy().length_squared() - self.bind.powi(2))
+            .max(0.)
+            .sqrt();
+        let splay = to.x.atan2(-to.y) - self.bind.atan2(flat);
+        let [hip, knee, ankle] = Step {
+            forward: to.z,
+            rise: length + pelvis - flat,
+            ..self.step
+        }
+        .angles(pelvis);
+        [hip, knee, ankle, splay.clamp(-0.6, 0.6)]
+    }
+}
+
 fn pose(
     valley: Option<Res<Valley>>,
     paving: Option<Res<crate::scenery::Paving>>,
@@ -885,23 +1000,18 @@ fn pose(
         let hold = (1. - air).powi(4);
         let stride = walking * (1. - air);
         let phase = gait.phase + gait.coast;
-        let (sin, cos) = phase.sin_cos();
-        let sway = (0.025 - 0.012 * run) * sin * stride;
-        let twist = -0.105 * cos * stride;
-        let yaw = turn(Vec3::Y, twist);
-        // Solve in the sagittal plane.
+        let hips = rig.hips.model.translation;
         let legs = [0, 1].map(|i| Leg::new(&rig.sides[i], gait.flight_pose([1., -1.][i])));
-        let ankle_at = |leg: &Leg, advance: f32| {
-            let hips = rig.hips.model.translation;
-            hips + Vec3::X * sway + yaw * (leg.foot + Vec3::Z * advance - hips)
-        };
+        // The feet stay on the actor's line of travel while the pelvis turns and
+        // shifts over them.
+        let ankle_at = |leg: &Leg, advance: f32| leg.foot + Vec3::Z * advance;
         // Ankle rise, pitch and roll that rest the sole on the relief.
         let footing = |leg: &Leg, advance: f32| {
             let ankle = ankle_at(leg, advance);
-            let heel = relief(ankle - yaw * Vec3::Z * 0.08);
-            let toe = relief(ankle + yaw * Vec3::Z * 0.16);
+            let heel = relief(ankle - Vec3::Z * 0.08);
+            let toe = relief(ankle + Vec3::Z * 0.16);
             let slope = ((heel - toe) / 0.24).atan().clamp(-0.5, 0.5);
-            let cross = yaw * Vec3::X * 0.065;
+            let cross = Vec3::X * 0.065;
             let roll = ((relief(ankle + cross) - relief(ankle - cross)) / 0.13)
                 .atan()
                 .clamp(-0.45, 0.45);
@@ -910,9 +1020,9 @@ fn pose(
             let floor = relief(ankle).max((2. * heel + toe) / 3.) + leg.lever * tilt;
             (floor, slope, roll)
         };
-        let clear = 0.09 + 0.13 * run;
+        let clear = 0.09;
         let handover = walking * (HANDOVER_M[0] + HANDOVER_M[1] * run);
-        let bob = |phase: f32| walking * phase.sin().powi(2) * (0.025 + run * 0.027);
+        let bob = |phase: f32| walking * phase.sin().powi(2) * 0.025;
         let dash = gait.dash;
         let crouch = 0.003 + 0.135 * gait.crouch + DASH_DROP_M * dash;
         let rolls = [0, 1].map(|i| {
@@ -920,28 +1030,85 @@ fn pose(
             let advance = legs[i].advance(travel / scale);
             let (_, slope, roll) = footing(&legs[i], advance);
             if let Some(mut shadow) = rig.sides[i].shadow.and_then(|id| bones.get_mut(id).ok()) {
-                let centre = ankle_at(&legs[i], advance) + yaw * Vec3::Z * 0.04;
+                let centre = ankle_at(&legs[i], advance) + Vec3::Z * 0.04;
                 let ground = (base + relief(centre)).clamp(-0.22, 0.22);
                 let strength = lerp(hold, 1. - air, plant) * (1. - swing);
                 shadow.translation = Vec3::new(centre.x, ground + 0.0006 / scale, centre.z);
-                shadow.rotation = yaw * pitch(slope) * turn(Vec3::Z, roll);
+                shadow.rotation = pitch(slope) * turn(Vec3::Z, roll);
                 shadow.scale = Vec3::new(0.115 * strength, 1., 0.205 * strength);
             }
             roll * (1. - air)
         });
+        // The pelvis at a share of the stride, and a leg solved from it.
+        let posture = |phase: f32, amplitude: f32| {
+            let trunk = gait.cadence(phase).trunk().scaled(walking * amplitude);
+            (turned(trunk.hips), trunk.sway)
+        };
+        // A pitched foot turns about its toe or heel while it is on the ground.
+        let rolled = |leg: &Leg, i: usize, phase: f32, amplitude: f32| {
+            let (roll_off, pivot) = gait.roll_off(i, phase, amplitude);
+            (roll_off, rocker(roll_off, leg.lever) * pivot)
+        };
+        let folded = |reach: Reach, pelvis: f32, weight: f32| {
+            let over = pelvis - reach.support();
+            reach.raised(if weight > 0. {
+                soft_over(over, RUN_FOLD_M * weight)
+            } else {
+                0.
+            })
+        };
         // The stride on the ground. Lower the shared pelvis enough for both
         // legs to reach. A hard minimum would snap both knees as support
         // changes sides.
-        let striding = |phase: f32| {
-            let steps = [0, 1].map(|i| {
+        let supported = |phase: f32, level: bool| {
+            let (facing, sway) = posture(phase, 1.);
+            let reaches = [0, 1].map(|i| {
+                let leg = &legs[i];
                 let (travel, swing) = gait.foot_path(i, phase, 1.);
-                let advance = legs[i].advance(travel / scale);
-                let (floor, slope, _) = footing(&legs[i], advance);
-                legs[i].step(advance, floor + base * hold + swing * clear, slope, swing)
+                let advance = leg.advance(travel / scale);
+                let (floor, slope) = if level {
+                    (0., 0.)
+                } else {
+                    let (floor, slope, _) = footing(leg, advance);
+                    (floor + base * hold, slope)
+                };
+                let (roll_off, ankle) = rolled(leg, i, phase, 1.);
+                let ankle = pitch(slope) * ankle;
+                let rise = floor + swing * clear + ankle.y;
+                let step = leg.step(advance + ankle.z, rise, slope, roll_off);
+                Reach::new(leg, step, hips, facing, sway)
             });
-            let support = soft_min(steps[0].support(), steps[1].support(), handover);
-            let pelvis = support - bob(phase) - crouch - 0.56 * squat;
-            (steps.map(|step| step.angles(pelvis)), pelvis)
+            let support = soft_min(reaches[0].support(), reaches[1].support(), handover);
+            (reaches, support)
+        };
+        // A walk vaults over its standing leg, less a bob. A run sinks on it and
+        // rises in flight, so its pelvis leans towards a spring from the height
+        // at which either leg can touch down and leave.
+        let heave = |phase: f32| {
+            if run <= 0. {
+                return -bob(phase);
+            }
+            let (facing, sway) = posture(phase, 1.);
+            let reach = gait.stride_m() * gait.contact() * 0.5 / scale;
+            let ends = [0, 1].map(|i| {
+                let [front, back] = [reach, -reach].map(|travel| {
+                    let step = legs[i].step(legs[i].advance(travel), 0., 0., 0.);
+                    Reach::new(&legs[i], step, hips, facing, sway).support()
+                });
+                soft_min(front, back, SINK_BLEND_M)
+            });
+            let touch = soft_min(ends[0], ends[1], SINK_BLEND_M) - RUN_SLACK_M;
+            let stride_s = gait.stride_m() / gait.speed.max(WALK_MPS);
+            let spring = gait.cadence(phase).spring(stride_s) / scale;
+            let rise = touch + spring - supported(phase, true).1;
+            let sprung = smooth((gait.speed - WALK_MPS) / (SPRING_MPS - WALK_MPS));
+            lerp(-bob(phase), RUN_SPRING * rise, sprung)
+        };
+        let striding = |phase: f32| {
+            let (reaches, support) = supported(phase, false);
+            let pelvis = support + heave(phase) - crouch - 0.56 * squat;
+            let joints = reaches.map(|reach| folded(reach, pelvis, run).angles(pelvis));
+            (joints, pelvis)
         };
         // Takeoff blends joints, not ankles. A nearly straight knee turns very
         // fast as its ankle starts to rise. The stride runs out
@@ -951,27 +1118,38 @@ fn pose(
         if last > 1e-4 && gait.coast.abs() > 1e-6 {
             let (before, low) = striding(gait.phase - last);
             let ahead = 1. + gait.coast / last;
-            joints = [0, 1].map(|i| lerp3(before[i], joints[i], ahead));
+            joints = [0, 1].map(|i| mix(before[i], joints[i], ahead));
             pelvis = lerp(low, pelvis, ahead);
         }
-        joints = [0, 1].map(|i| lerp3(joints[i], legs[i].flight, air));
+        joints = [0, 1].map(|i| {
+            let [hip, knee, ankle] = legs[i].flight;
+            mix(joints[i], [hip, knee, ankle, 0.], air)
+        });
         let [left, right] = legs.map(|leg| leg.step(0., 0., 0., 0.).support());
         let aloft = left.min(right);
         pelvis = lerp(pelvis, aloft, air);
         // Landing blends ankles, so a sole follows the relief under where it is
         // and not under where the stride would have put it.
+        // Eased, so that a short drop has let go of its flight pose at touchdown. What
+        // is left of it would sink a sole into the ground.
+        let plant = smooth(plant);
         if plant > 1e-4 {
             let weight = 1. - air * (1. - plant);
             let under = base.max(0.) * weight + base.min(0.) * (1. - air);
+            let (facing, sway) = posture(phase, 1. - air);
             let steps = [0, 1].map(|i| {
                 let (travel, swing) = gait.foot_path(i, phase, 1. - air);
                 let (forward, bent, foot) = legs[i].aloft();
                 let advance = lerp(legs[i].advance(travel / scale), forward, air);
                 let (floor, slope, _) = footing(&legs[i], advance);
                 let lift = swing * clear;
-                let rise = floor * weight + under + lift;
-                let step = legs[i].step(advance, rise, lerp(slope, foot, air), swing);
-                (step, bent * air, lift)
+                let (roll_off, ankle) = rolled(&legs[i], i, phase, 1. - air);
+                let ankle = pitch(slope) * ankle;
+                let rise = floor * weight + under + lift + ankle.y;
+                let slope = lerp(slope, foot, air);
+                let step = legs[i].step(advance + ankle.z, rise, slope, roll_off);
+                let reach = Reach::new(&legs[i], step, hips, facing, sway);
+                (reach, bent * air, lift)
             });
             let support = soft_min(
                 steps[0].0.support(),
@@ -981,22 +1159,33 @@ fn pose(
             // Bent legs hang above the ground. Lower the body until one meets it.
             let [left, right] = steps.map(|(_, bent, lift)| bent + lift);
             let sink = plant * air * soft_min(left, right, SINK_BLEND_M);
-            let low = aloft + (support - aloft - under) * weight + under
-                - (bob(phase) + crouch) * (1. - air)
+            let low = aloft
+                + (support - aloft - under) * weight
+                + under
+                + (heave(phase) - crouch) * (1. - air)
                 - 0.56 * squat
                 - sink;
             joints = [0, 1].map(|i| {
-                let (step, bent, _) = steps[i];
-                let rise = step.rise + bent - sink;
-                lerp3(joints[i], Step { rise, ..step }.angles(low), plant)
+                let (reach, bent, _) = steps[i];
+                let reach = folded(reach.raised(bent - sink), low, run * (1. - air));
+                mix(joints[i], reach.angles(low), plant)
             });
             pelvis = lerp(pelvis, low, plant);
         }
         let social = (PI * gait.social_s / SOCIAL_S).sin().powi(2);
         let reach = if gait.offer { social } else { 0. };
         let nod = 0.21 * social + 0.14 * gait.gather + 0.09 * gait.craft;
+        // The pelvis settles with the feet as the actor leaves the ground. The
+        // trunk keeps its lean.
+        let cadence = gait.cadence(phase);
+        let full = cadence.trunk().scaled(walking);
+        let mut trunk = full.scaled(1. - air);
+        trunk.chest.pitch = full.chest.pitch;
+        trunk.head.pitch = full.head.pitch;
+        let hips_turn = turned(trunk.hips);
+        let chest = trunk.chest.within(trunk.hips);
+        let head = trunk.head.within(trunk.chest);
         let lean = gait.lean
-            + 0.17 * run
             + 0.18 * gait.crouch
             + 0.24 * gait.gather
             + 0.1 * gait.craft
@@ -1018,7 +1207,7 @@ fn pose(
                 .push((joint.entity, bone.rotation, bone.translation));
             bone.rotation = blend(bone.rotation, joint.rotated(delta), weight);
             if joint.entity == rig.hips.entity {
-                let offset = Vec3::new(sway, pelvis, 0.);
+                let offset = Vec3::new(trunk.sway, pelvis, 0.);
                 let parent = joint.model.compute_affine() * joint.rest.compute_affine().inverse();
                 let local = parent.inverse().transform_vector3(offset);
                 if local.is_finite() {
@@ -1026,7 +1215,7 @@ fn pose(
                 }
             }
         };
-        apply(rig.hips, turn(Vec3::Y, twist), 1.);
+        apply(rig.hips, hips_turn, 1.);
         let torso = moving
             .max(gait.gather)
             .max(gait.craft)
@@ -1034,9 +1223,9 @@ fn pose(
             .max(gait.blow.weight);
         let chest_share = if rig.chest.is_some() { 0.45 } else { 0. };
         let bend = |weight| {
-            turn(Vec3::Z, gait.bank * weight)
-                * pitch(lean * weight)
-                * turn(Vec3::Y, -twist * 2.1 * weight)
+            turn(Vec3::Z, (gait.bank + chest.roll) * weight)
+                * pitch((lean + chest.pitch) * weight)
+                * turn(Vec3::Y, chest.yaw * weight)
         };
         apply(rig.spine, bend(1. - chest_share), torso);
         if let Some(chest) = rig.chest {
@@ -1044,21 +1233,26 @@ fn pose(
         }
         apply(
             rig.head,
-            pitch(nod - lean * 0.48) * turn(Vec3::Y, twist),
+            pitch(nod - lean * HEAD_LEVEL + head.pitch)
+                * turn(Vec3::Y, head.yaw)
+                * turn(Vec3::Z, head.roll),
             torso,
         );
         for i in 0..2 {
             let side = rig.sides[i];
             let sign = if i == 0 { 1. } else { -1. };
             // Solved in leg pitch. Apply as turns from the bind pose.
-            let ([hip, knee, ankle], [upper, lower]) = (joints[i], legs[i].pitch);
+            let ([hip, knee, ankle, splay], [upper, lower]) = (joints[i], legs[i].pitch);
             let (hip, knee, ankle) = (hip - upper, knee + upper - lower, ankle + lower);
             let lift = if i == 0 { high } else { 0. };
             let bend = squat + lift;
+            let shin = (hip + knee) * (1. - bend);
             let hip = hip * (1. - bend) - 1.31 * squat - 1.922 * lift;
             apply(
                 side.thigh,
-                pitch(hip) * turn(Vec3::Z, -sign * 0.103 * squat),
+                turn(Vec3::Z, splay * (1. - bend))
+                    * pitch(hip)
+                    * turn(Vec3::Z, -sign * 0.103 * squat),
                 1.,
             );
             apply(
@@ -1066,19 +1260,24 @@ fn pose(
                 pitch(knee * (1. - bend) + 1.85 * lift) * Quat::from_rotation_x(2.60 * squat),
                 1.,
             );
+            // The sole faces the ground whatever the pelvis and the leg do.
+            let level = pitch(-shin)
+                * turn(Vec3::Z, -splay * (1. - bend))
+                * hips_turn.inverse()
+                * pitch(shin);
             apply(
                 side.foot,
-                pitch(ankle * (1. - bend) - 1.29 * squat) * turn(Vec3::Z, rolls[i]),
+                level * pitch(ankle * (1. - bend) - 1.29 * squat) * turn(Vec3::Z, rolls[i]),
                 1.,
             );
-            let swing = sign * cos * (0.31 + 0.38 * run) * stride;
+            let arm = cadence.arm(i, stride);
             let action = if i == 1 {
                 gait.gather * 0.7 + reach * 0.98
             } else {
                 reach * 0.42
             };
             let lift = action + 0.74 * gait.craft;
-            let spread = 1.34 - 0.07 * run - 0.53 * gait.air - DASH_ARM_SPREAD * dash;
+            let spread = 1.34 - 0.07 * run - 0.53 * gait.air - DASH_ARM_SPREAD * dash - arm.out;
             let raise = if i == 0 { arm_raise } else { 0. };
             // The right arm strikes. Its weight is separate because the lift
             // passes one radian.
@@ -1088,12 +1287,14 @@ fn pose(
                 side.arm,
                 // The arms swing less and trail behind a dash.
                 pitch(
-                    (swing * (1. - 0.5 * dash) + DASH_ARM_SWEEP * dash) * (1. - blow.weight)
+                    ((arm.swing - trunk.chest.pitch) * (1. - 0.5 * dash) + DASH_ARM_SWEEP * dash)
+                        * (1. - blow.weight)
                         - lift
                         - blow.lift
                         - 0.28 * gait.air,
                 ) * turn(Vec3::Y, -sign * 1.3 * raise)
-                    * turn(Vec3::Z, -sign * spread * (1. - raise)),
+                    * turn(Vec3::Z, -sign * spread * (1. - raise))
+                    * pitch(arm.inward * (1. - raise) * (1. - blow.weight)),
                 arm_weight,
             );
             apply(
@@ -1102,8 +1303,7 @@ fn pose(
                     Vec3::Y,
                     -sign
                         * (1.48 * raise
-                            + 0.24
-                            + 0.85 * run * (1. - 0.7 * dash)
+                            + lerp(arm.elbow, HANG_ELBOW, DASH_ELBOW_SHARE * dash)
                             + 0.39 * gait.air
                             + 0.43 * gait.craft),
                 ),

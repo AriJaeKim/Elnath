@@ -24,6 +24,13 @@ struct Frame {
     soles: [f32; 2],
     // Each sole from the actor's origin, in metres.
     feet: [Vec3; 2],
+    // The lower end of each stiff shoe over flat ground, in metres.
+    shoes: [f32; 2],
+    // Each wrist from its shoulder, in metres.
+    hands: [Vec3; 2],
+    // Hips and centre of mass from the actor's origin, in metres.
+    pelvis: Vec3,
+    mass: Vec3,
 }
 
 impl Frame {
@@ -68,6 +75,34 @@ impl Rig {
         }
     }
 
+    // The joint positions and shoe height of the bundled avatars.
+    fn bundled(grade: f32) -> Self {
+        let mut rig = Self::new(grade);
+        let world = rig.app.world_mut();
+        let mut skeleton = world.get_mut::<Skeleton>(rig.root).unwrap();
+        let mut placed = vec![];
+        let mut place = |joint: &mut Joint, x: f32, y: f32| {
+            joint.model.translation = Vec3::new(x, y, 0.);
+            joint.rest = joint.model;
+            placed.push((joint.entity, joint.rest));
+        };
+        let skeleton = skeleton.as_mut();
+        place(&mut skeleton.hips, 0., 0.85);
+        place(&mut skeleton.spine, 0., 0.99);
+        place(&mut skeleton.head, 0., 1.41);
+        for (side, sign) in skeleton.sides.iter_mut().zip([1., -1.]) {
+            place(&mut side.thigh, sign * 0.083, 0.826);
+            place(&mut side.shin, sign * 0.083, 0.47);
+            place(&mut side.foot, sign * 0.083, 0.096);
+            place(&mut side.arm, sign * 0.165, 1.26);
+            place(&mut side.elbow, sign * 0.426, 1.26);
+        }
+        for (entity, rest) in placed {
+            *world.get_mut::<Transform>(entity).unwrap() = rest;
+        }
+        rig
+    }
+
     fn gait(&mut self) -> &mut Gait {
         let world = self.app.world_mut();
         &mut world
@@ -95,7 +130,29 @@ impl Rig {
             ("head", bone(rig.head).rotation),
         ];
         let pivot = bone(rig.hips).translation;
-        let feet = rig.sides.map(|side| {
+        let hips = bone(rig.hips).rotation;
+        let at = |joint: Joint| joint.model.translation;
+        let trunk = hips * bone(rig.spine).rotation;
+        let waist = pivot + hips * (at(rig.spine) - at(rig.hips));
+        let head = waist + trunk * (at(rig.head) - at(rig.spine));
+        // The segment weights of Ajian Motion's `mass_estimate`, without its feet,
+        // which this rig has no toes for. The hand is a forearm's third.
+        let mut mass = 0.075 * head + 0.47 * 0.55 * pivot;
+        let mut hands = [Vec3::ZERO; 2];
+        for (side, hand) in rig.sides.iter().zip(&mut hands) {
+            let shoulder = waist + trunk * (at(side.arm) - at(rig.spine));
+            let upper = trunk * bone(side.arm).rotation;
+            let elbow = shoulder + upper * (at(side.elbow) - at(side.arm));
+            let reach = Vec3::X * 0.232 * at(side.elbow).x.signum();
+            let wrist = elbow + upper * bone(side.elbow).rotation * reach;
+            *hand = wrist - shoulder;
+            mass += 0.47 * 0.225 * shoulder
+                + 0.026 * shoulder.lerp(elbow, 0.43)
+                + 0.022 * elbow.lerp(wrist, 0.6);
+        }
+        let mut shoes = [0.; 2];
+        let feet = [0, 1].map(|i| {
+            let side = rig.sides[i];
             joints.extend([
                 ("thigh", bone(side.thigh).rotation),
                 ("shin", bone(side.shin).rotation),
@@ -110,8 +167,22 @@ impl Rig {
             let ankle = thigh + pivot - rig.hips.rest.translation
                 + hip * (shin - thigh)
                 + knee * (foot - shin);
-            let sole = ankle + knee * bone(side.foot).rotation * Vec3::NEG_Y * foot.y;
-            pivot + bone(rig.hips).rotation * (sole - pivot)
+            let placed = |local: Vec3| pivot + hips * (local - pivot);
+            let turn = knee * bone(side.foot).rotation;
+            let sole = ankle + turn * Vec3::NEG_Y * foot.y;
+            let ends = [-0.093, 0.181].map(|z| placed(sole + turn * Vec3::Z * z).y);
+            shoes[i] = height + ends[0].min(ends[1]);
+            let [thigh_at, knee_at, ankle_at] = [
+                thigh + pivot - rig.hips.rest.translation,
+                ankle - knee * (foot - shin),
+                ankle,
+            ]
+            .map(placed);
+            mass += 0.1795
+                * (0.66 * thigh_at.lerp(knee_at, 0.42)
+                    + 0.27 * knee_at.lerp(ankle_at, 0.43)
+                    + 0.07 * ankle_at);
+            placed(sole)
         });
         let soles = feet.map(|sole| (height + sole.y - self.grade * sole.z) / self.grade.hypot(1.));
         assert!(
@@ -124,6 +195,10 @@ impl Rig {
             joints,
             soles,
             feet,
+            shoes,
+            hands,
+            pelvis: pivot,
+            mass,
         }
     }
 
@@ -660,8 +735,8 @@ fn the_stride_pace_stays_between_rest_and_the_actor() {
 // Each limit is a mean over the phases, in millimetres of slide per metre run,
 // and sits under what a stride that followed the actor at 16 rad/s did: 219.4 for
 // both starts, 207.4 for the stop, and 89.3, 130.3, 172.6 and 224.2 for a key
-// released for 1, 3, 5 and 8 ticks of a run. The steady run is the floor: hips
-// twist and sway over a planted foot. The last number is the fewest foot ticks.
+// released for 1, 3, 5 and 8 ticks of a run. The last number is the fewest foot
+// ticks: a stride that hardly touches the ground would not slide either.
 #[test]
 fn starting_and_stopping_a_run_slides_the_feet_less() {
     let run = [RUN_MPS; SLIDE_TICKS];
@@ -691,6 +766,142 @@ fn starting_and_stopping_a_run_slides_the_feet_less() {
             );
             assert!(mean < limit, "{what} slides {mean} mm/m, limit {limit}");
             assert!(ticks > contacts, "{what} stands for {ticks} foot ticks");
+        }
+    }
+}
+
+// Pearson correlation.
+fn correlation(a: &[f32], b: &[f32]) -> f32 {
+    let mean = |x: &[f32]| x.iter().sum::<f32>() / x.len() as f32;
+    let (ma, mb) = (mean(a), mean(b));
+    let sum = |f: &dyn Fn(f32, f32) -> f32| -> f32 {
+        a.iter().zip(b).map(|(a, b)| f(a - ma, b - mb)).sum()
+    };
+    sum(&|a, b| a * b) / (sum(&|a, _| a * a) * sum(&|_, b| b * b)).sqrt()
+}
+
+const STRIDES: [(&str, f32); 4] = [
+    ("walk", WALK_MPS),
+    ("jog", 3.),
+    ("run", 3.8),
+    ("sprint", RUN_MPS),
+];
+
+#[test]
+fn each_arm_swings_against_its_own_leg_and_with_the_other() {
+    for (name, speed) in STRIDES {
+        let (frames, _) = Rig::bundled(0.).cycle(speed);
+        let hand = |side: usize| frames.iter().map(|f| f.hands[side].z).collect::<Vec<_>>();
+        let foot = |side: usize| frames.iter().map(|f| f.feet[side].z).collect::<Vec<_>>();
+        for side in 0..2 {
+            let same = correlation(&hand(side), &foot(side));
+            let other = correlation(&hand(side), &foot(1 - side));
+            println!("{name} arm {side}: own leg {same:.2}, other leg {other:.2}");
+            assert!(same < -0.75 && other > 0.75, "{name} {same} {other}");
+        }
+        let (left, right) = (hand(0), hand(1));
+        let half = frames.len() / 2;
+        if frames.len() % 2 == 0 {
+            for i in 0..half {
+                assert!((left[i] - right[i + half]).abs() < 1e-3);
+            }
+        }
+    }
+}
+
+// The weight moves over the standing foot by the same distance on both sides.
+#[test]
+fn the_weight_shifts_evenly_over_each_standing_foot() {
+    for (name, speed) in STRIDES {
+        let mut rig = Rig::bundled(0.);
+        rig.gait().speed = speed;
+        let mut at = |phase: f32| {
+            rig.gait().phase = phase;
+            rig.frame(0.)
+        };
+        for i in 0..24 {
+            let phase = TAU * i as f32 / 48.;
+            let (a, b) = (at(phase), at(phase + PI));
+            assert!((a.mass.x + b.mass.x).abs() < 5e-4, "{name} {phase}");
+            assert!((a.pelvis.x + b.pelvis.x).abs() < 1e-5);
+            assert!((a.pelvis.y - b.pelvis.y).abs() < 1e-4, "{name} {phase}");
+            let [a, b] = [&a, &b].map(|f| f.joints[0].1.to_scaled_axis());
+            assert!(a.abs_diff_eq(Vec3::new(b.x, -b.y, -b.z), 1e-4), "{a} {b}");
+        }
+        let [left, right] = [0.25, 0.75].map(|t| at(TAU * t).mass.x);
+        println!("{name} weight over each foot: {left:.4} m, {right:.4} m");
+        assert!(left > 0.004 && right < -0.004 && left < 0.05);
+    }
+}
+
+// A walk is highest over its standing leg, and a 3 m/s jog still is. From 3.8 m/s
+// a run is lowest there and highest between its steps.
+#[test]
+fn a_walk_vaults_and_a_run_bounces() {
+    for (name, speed) in STRIDES {
+        let mut rig = Rig::bundled(0.);
+        rig.gait().speed = speed;
+        let mut at = |t: f32| {
+            rig.gait().phase = TAU * t;
+            rig.frame(0.)
+        };
+        // Side 0 stands at a quarter of the cycle. Halfway between the steps a
+        // walk has both feet down and a run has neither.
+        let (stance, between) = (at(0.25), at(0.));
+        let rise = between.pelvis.y - stance.pelvis.y;
+        println!("{name}: pelvis {rise:.4} m higher between steps");
+        if speed == WALK_MPS {
+            assert!(rise < -0.01);
+        } else if speed > 3.5 {
+            assert!((0.005..0.05).contains(&rise));
+            assert!(between.low() > 0.005 && stance.low().abs() < 1e-3);
+        }
+    }
+}
+
+// The pelvis turns, tilts and shifts, but a sole on the ground travels straight
+// back at the actor's speed. The toe of the stiff shoe may dip a few millimetres
+// into flat ground as it leaves, but no more. Slopes are not measured for that.
+#[test]
+fn a_turning_pelvis_leaves_the_planted_shoe_alone() {
+    const FLAT: std::ops::Range<f32> = 0.25..0.65;
+    for grade in GRADES {
+        for (name, speed) in STRIDES {
+            let mut rig = Rig::bundled(grade);
+            let (frames, dt) = rig.cycle(speed);
+            let contact = rig.gait().contact();
+            let phase = |i: usize, side: usize| {
+                let t = i as f32 / frames.len() as f32 - 0.25 + contact * 0.5;
+                (t + side as f32 * 0.5).rem_euclid(1.) / contact
+            };
+            let (mut slip, mut across, mut buried) = (0_f32, 0_f32, 0_f32);
+            for (i, frame) in frames.iter().enumerate() {
+                for (side, sign) in [1., -1.].into_iter().enumerate() {
+                    across = across.max((frame.feet[side].x - sign * 0.083).abs());
+                    if grade == 0. {
+                        buried = buried.max(-frame.shoes[side]);
+                    }
+                    let next = &frames[(i + 1) % frames.len()];
+                    // The part of a stance with the sole flat on the ground.
+                    if [i, (i + 1) % frames.len()]
+                        .iter()
+                        .all(|&i| FLAT.contains(&phase(i, side)))
+                    {
+                        let moved = next.feet[side].z - frame.feet[side].z + speed * dt;
+                        slip = slip.max(moved.abs());
+                    }
+                }
+            }
+            println!(
+                "{name}, grade {grade}: slip {:.2} mm, across {:.2} mm",
+                slip * 1000.,
+                across * 1000.
+            );
+            if grade == 0. {
+                println!("{name}: buried {:.2} mm", buried * 1000.);
+            }
+            assert!(slip < 1.5e-3 && across < 1e-3, "{name} {slip} {across}");
+            assert!(buried < 0.006, "{name} {buried}");
         }
     }
 }
