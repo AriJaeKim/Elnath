@@ -39,7 +39,7 @@
     "author": "Ariel"
   },
   "assets/textures/README.md": {
-    "sha256": "22222b0c681a07530b9ecf6b6aa72ddbc5a34022ab5fe3a1e6479dc3e6a3cbee",
+    "sha256": "5a095e3d793c31c4bfbacc4b8263293b3e31f875cf55bbfb184cc27881d05561",
     "license": "MIT",
     "origin": "Original Elnath textures documentation",
     "author": "Ariel"
@@ -169,6 +169,111 @@
     "origin": "Original Elnath paint sheet",
     "author": "Ariel",
     "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/victorian/brick_albedo.png": {
+    "sha256": "2e1a0d0c0d4af160551571cea04728a5c6b624e668f9482fbe39835ce3bda7a2",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/brick_normal.png": {
+    "sha256": "ae19986ab086948e214a2e9a35da69c057f12042a9dfe10977ae442e0f4b80db",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/brick_orm.png": {
+    "sha256": "8cce5c08aab9f3afe3e9decd858075169830d0ac49fff9c6d805f6e3acd1c3ac",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/cobble_albedo.png": {
+    "sha256": "106f248743cd828f65a9025807ade8d5e08542433ee80473a96765b25676c4b6",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/cobble_normal.png": {
+    "sha256": "b18bf3f004506be3c3a677a48747152029e70ee38b4e2d717c62edb833136558",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/cobble_orm.png": {
+    "sha256": "12ec3a2965c9e39a426fdb3d14479955968f5635d217cc491102661eb47fa6a5",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/plaster_albedo.png": {
+    "sha256": "359addd4120d700ff118410e5c1e860fe33f944359346dbecacfdb97c4477e3f",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/plaster_normal.png": {
+    "sha256": "095c0fed95845c8621f2032140a6cd1cbf957edaed50eb46deb71f0baacb43b7",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/plaster_orm.png": {
+    "sha256": "85687ecf030851da33cdfb2f11d04ef64b6b5a1b5e6be41d8c3a20907b26c6d6",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/slate_albedo.png": {
+    "sha256": "2b8597ee7d3c01d2bd243db697e23ff7e3f17316fa02051854f7b45586160081",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/slate_normal.png": {
+    "sha256": "5dc8def3fa130983765b770c87416e4f046222c65a042015bb9d9609f950c51e",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/slate_orm.png": {
+    "sha256": "4571d05eda6c0a9f054a83b22b6b60387bf87626b1f858d9d14ee1a8f7f166ad",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/timber_albedo.png": {
+    "sha256": "f9c4886d01e82d568f7494c28ed686534b3f2d0915280d8c48ad2a7f5042b3d6",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/timber_normal.png": {
+    "sha256": "a8f382eabbab8ec9f3992b45fba4f1ea0f0295aa9593cab038dc9cd50cb52d5e",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
+  },
+  "assets/textures/victorian/timber_orm.png": {
+    "sha256": "c3999d72c1b1835909856fb21602d6c8ce06bd5d707e8f6939659bc2b054f6a3",
+    "license": "MIT",
+    "origin": "Original Elnath Victorian PBR sheet",
+    "author": "Ariel",
+    "generator": "tools/generate_victorian_pbr_textures.py"
   },
   "assets/textures/water.png": {
     "sha256": "734bf8af73a4c2b842f8850a7364424831e307f81f274e5905aae90a6ee79f7a",
