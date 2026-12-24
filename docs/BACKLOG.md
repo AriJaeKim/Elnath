@@ -111,7 +111,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Make [Yura](../assets/avatars/README.md#yura) the default player avatar. `--avatar` still overrides her, and both traveler files stay. Hidden Vulkan smoke, `--qa-suite`, `--qa-holdout` and stock and XPBD motion QA cover her. A human playtest remains open.
     - [ ] Export Yura again with MIT and the permission fields in the VRM metadata. The current file names only the author and the standard VRM license page.
     - [ ] Hide or mark the K rows that do nothing on the current avatar, or add body morphs and layers to Yura.
-    - [ ] Measure frame time with Yura and set a triangle budget. She has 867,696 triangles and the traveler has 74,816.
+    - [x] Measure frame time with Yura and give dense avatars distance tiers. She draws 867,696 triangles up to 14 m, 217,560 up to 32 m and 72,281 beyond. The traveler draws 74,816, 26,435 and 13,188. See the [evidence](evidence/2026-12-25-perf-mesh-lod.md).
+    - [ ] Set a triangle budget for new avatars. Review the tier changes in a human playtest. Run `tools/optimize_meshes.py --optimize` with a real `gltfpack`. Stop soft-tissue uploads while a far tier shows.
     - [ ] Sample the back of Yura's head in the scalp check. It uses the body skin material.
     - [ ] Check the hand poses and the tea cup on Yura by eye.
   - [x] Render the [original MIT avatar](../assets/avatars/README.md) and idle clip in the region preview with Silk outlines and `bevy_vrm1` spring bones and look-at. Hidden Vulkan smoke covers initialization and playback. Human motion review remains open.
