@@ -6,7 +6,7 @@
 //! under the BLAKE3 of that atlas file. The atlas rename stays the only commit
 //! point: whichever atlas a crash leaves behind finds its own numbers.
 use super::{ReplaceError, replace, save_temp_name};
-use elnath_core::digest;
+use elnath_core::seal;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -65,7 +65,9 @@ impl fmt::Display for SeatFileError {
 }
 
 fn encode(body: &Body) -> serde_json::Result<Vec<u8>> {
-    serde_json::to_vec(&(digest(body)?, body))
+    // The widest pair of numbers takes 41 bytes and the rest under 100 each.
+    let seats: usize = body.checkpoints.iter().map(|c| c.seats.len()).sum();
+    Ok(seal(body, 256 + 100 * body.checkpoints.len() + 42 * seats)?.1)
 }
 
 fn decode(bytes: &[u8]) -> Result<Body, SeatFileError> {
