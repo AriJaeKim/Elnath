@@ -12,6 +12,7 @@ use crate::{
     secondary::{
         Mode, Response,
         bind::Inventory,
+        soft_tissue::SoftTissue,
         spring::{Managed, Owned, Stats},
     },
     smoke::{Capture, write_png},
@@ -290,6 +291,10 @@ impl Run {
         if self.model.as_ref().is_none_or(|m| m.scalp.is_none()) {
             uncovered.push("scalp coverage");
         }
+        if !scene.soft.is_empty() {
+            uncovered.retain(|gap| *gap != "regional deformation");
+            uncovered.push("garment contact with soft tissue");
+        }
         if joints.idle_loop.is_none() {
             uncovered.push("idle loop seam");
         }
@@ -310,6 +315,10 @@ impl Run {
             // The limits are fitted to the bundled traveler.
             "regressions_fail_run":enforced
         });
+        // Absent for an avatar without soft-tissue masks.
+        if let Ok(soft) = scene.soft.single() {
+            metadata["soft_tissue"] = serde_json::to_value(soft.report())?;
+        }
         // Kept apart from png_sha256, which covers the three timed shots.
         if let (Some(all), serde_json::Value::Object(sweep)) =
             (metadata.as_object_mut(), self.sweep.json())
@@ -404,6 +413,7 @@ type PlayerSprings<'w, 's> = Query<
 #[derive(bevy::ecs::system::SystemParam)]
 struct Scene<'w, 's> {
     regional: Option<Res<'w, crate::secondary::render::Metrics>>,
+    soft: Query<'w, 's, &'static SoftTissue, With<PlayerRig>>,
     capture: Res<'w, Capture>,
     adapter: Res<'w, RenderAdapterInfo>,
     journal: Res<'w, RegionJournal>,
