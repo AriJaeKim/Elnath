@@ -15,8 +15,11 @@ const LONGEST_STEP_S: f32 = 0.05;
 const HEAD_M: f32 = 1.41;
 const LOWEST_HEAD_M: f32 = 0.7;
 const HIGHEST_HEAD_M: f32 = 2.4;
-/// The traveler has to turn this far before the view swings round to match.
-const TURNED_RAD: f32 = 0.02;
+/// How fast the view follows the traveler round. A turn is 95% done after 0.34 s.
+const FOLLOW_PER_S: f32 = 14.;
+/// Closer and slower than this, the followed heading lands on the real one.
+const FACING_RAD: f32 = 0.001;
+const FACING_RAD_PER_S: f32 = 0.01;
 const CLOSEST_ZOOM: f32 = 0.7;
 const WIDEST_ZOOM: f32 = 1.4;
 const NEAREST_M: f32 = 0.35;
@@ -110,7 +113,11 @@ pub(crate) struct Framing {
     view: View,
     orbit: f32,
     zoom: f32,
+    /// The traveler's heading, smoothed. In connected play it is worked out
+    /// from millimetre steps, so it shakes on a straight walk.
     heading: f32,
+    /// How fast `heading` is turning, in radians per second.
+    spin: f32,
     open: bool,
     /// Set when the next frame must ease away from the pose on screen.
     recut: bool,
@@ -128,6 +135,7 @@ impl Default for Framing {
             orbit: 0.,
             zoom: 1.,
             heading: 0.,
+            spin: 0.,
             open: false,
             recut: false,
             from: Shot::default(),
@@ -157,6 +165,21 @@ impl Framing {
         self.zoom = (self.zoom + zoom).clamp(CLOSEST_ZOOM, WIDEST_ZOOM);
     }
 
+    /// Critically damped, so it neither overshoots nor depends on frame rate.
+    fn face(&mut self, heading: f32, dt: f32) {
+        let error = wrap(self.heading - heading);
+        let pull = (self.spin + FOLLOW_PER_S * error) * dt;
+        let decay = (-FOLLOW_PER_S * dt).exp();
+        let left = (error + pull) * decay;
+        self.spin = (self.spin - FOLLOW_PER_S * pull) * decay;
+        self.heading = if left.abs() < FACING_RAD && self.spin.abs() < FACING_RAD_PER_S {
+            self.spin = 0.;
+            heading
+        } else {
+            wrap(heading + left)
+        };
+    }
+
     /// The pose for this frame, or `None` once the gameplay camera is back.
     fn advance(
         &mut self,
@@ -166,17 +189,20 @@ impl Framing {
         game: Shot,
         dt: f32,
     ) -> Option<Shot> {
+        let dt = dt.clamp(0., LONGEST_STEP_S);
         if open != self.open {
             self.open = open;
             if open {
                 self.choose(View::Full);
                 self.heading = heading;
+                self.spin = 0.;
             }
             self.recut = true;
         }
-        if open && wrap(heading - self.heading).abs() > TURNED_RAD {
-            self.heading = heading;
-            self.recut = true;
+        // Turning only moves the target. Restarting the ease here would let a
+        // shaking heading hold a change of view at its first frame.
+        if open {
+            self.face(heading, dt);
         }
         let target = if open {
             let shot = self.view.shot();
@@ -195,7 +221,7 @@ impl Framing {
             self.turn = 0.;
             self.progress = 0.;
         }
-        self.progress = (self.progress + dt.clamp(0., LONGEST_STEP_S) / EASE_S).min(1.);
+        self.progress = (self.progress + dt / EASE_S).min(1.);
         self.shown = if self.progress < 1. {
             // Continue the same way round when the target moves mid-ease.
             self.turn += wrap(target.yaw - self.from.yaw - self.turn);
@@ -592,13 +618,86 @@ mod tests {
         let before = f.shown.unwrap();
         let first = f.advance(true, 2., 1., game, 0.016).unwrap();
         assert!((first.yaw - before.yaw).abs() < 0.1);
-        for _ in 0..30 {
-            f.advance(true, 2., 1., game, 0.016);
+        let mut last = first.yaw;
+        for _ in 0..60 {
+            let yaw = f.advance(true, 2., 1., game, 0.016).unwrap().yaw;
+            assert!(yaw >= last - 1e-5 && yaw < last + 0.2, "{last} {yaw}");
+            last = yaw;
         }
-        assert_eq!(f.shown.unwrap().yaw, 2. + View::Full.shot().yaw);
+        assert_eq!(last, 2. + View::Full.shot().yaw);
         // Turning round past the seam takes the short way.
-        f.advance(true, -2.2, 1., game, 0.05);
-        assert!(f.turn > 0. && f.turn < 2.1 + 1e-3, "{}", f.turn);
+        for _ in 0..60 {
+            let yaw = f.advance(true, -2.2, 1., game, 0.016).unwrap().yaw;
+            let step = wrap(yaw - last);
+            assert!((-1e-5..0.2).contains(&step), "{step}");
+            last = yaw;
+        }
+        assert_eq!(last, -2.2 + View::Full.shot().yaw);
+    }
+
+    /// Opens on the full view, then changes to the face view mid-walk.
+    fn change_view_while_walking(fps: f32, truth: f32, mut heading: impl FnMut() -> f32) {
+        let game = Shot::default();
+        let dt = fps.recip();
+        let mut f = Framing::default();
+        for _ in 0..fps as i32 {
+            f.advance(true, heading(), 1., game, dt);
+        }
+        f.choose(View::Face);
+        let mut last = f.shown.unwrap();
+        // One spare frame for rounding in the sum of the steps.
+        for _ in 0..(EASE_S * fps).ceil() as i32 + 1 {
+            let shot = f.advance(true, heading(), 1., game, dt).unwrap();
+            assert!(shot.reach <= last.reach + 1e-5, "{fps} fps stalled");
+            assert!(wrap(shot.yaw - last.yaw).abs() < 0.05, "{fps} fps jumped");
+            last = shot;
+        }
+        assert_eq!(f.progress, 1., "{fps} fps never settled");
+        let face = View::Face.shot();
+        // Settled and still walking, the picture holds steady.
+        for _ in 0..fps as i32 {
+            let shot = f.advance(true, heading(), 1., game, dt).unwrap();
+            assert_eq!(f.progress, 1.);
+            assert_eq!(
+                Shot {
+                    yaw: face.yaw,
+                    ..shot
+                },
+                face
+            );
+            let off = wrap(shot.yaw - truth - face.yaw).abs();
+            assert!(off < 0.01, "{fps} fps, {off} rad off");
+            assert!(wrap(shot.yaw - last.yaw).abs() < 0.003, "{fps} fps shakes");
+            last = shot;
+        }
+        // Standing still, it lands on the exact heading.
+        for _ in 0..fps as i32 {
+            f.advance(true, truth, 1., game, dt);
+        }
+        assert_eq!(f.shown.unwrap().yaw, truth + face.yaw);
+    }
+
+    #[test]
+    fn a_shaking_heading_never_stalls_a_change_of_view() {
+        for fps in [120., 144., 240.] {
+            for truth in [0., 1.4, PI - 0.01] {
+                let mut side = 0.03;
+                change_view_while_walking(fps, truth, || {
+                    side = -side;
+                    wrap(truth + side)
+                });
+                // The heading connected play gets from whole-millimetre steps.
+                let way = Vec2::new(truth.sin(), truth.cos());
+                let (mut walked, mut at) = (0., Vec2::ZERO);
+                change_view_while_walking(fps, truth, || {
+                    walked += 3000. / fps;
+                    let next = (way * walked).round();
+                    let step = next - at;
+                    at = next;
+                    step.x.atan2(step.y)
+                });
+            }
+        }
     }
 
     #[test]
