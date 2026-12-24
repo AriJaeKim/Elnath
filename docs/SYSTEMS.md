@@ -679,6 +679,18 @@ The pelvis follows a rounded minimum of the two leg reaches (`soft_min`). A hard
 
 `Footwear::sole` measures the bottom of the imported foot and toe bounds at bind time, falling back to the rig origin plane. A shared feathered mesh with 0.45 peak opacity under each foot shrinks through swing and flight. `contact_tone` darkens its inner core without raising the peak opacity. Overlays omit the shadow. Hidden custom smoke logs clearance from propagated foot transforms in millimetres. This measures the rest sole plane. Morph changes to footwear, rotated mesh bounds, disconnected surfaces and very short legs need visual review. The ozz-animation sample remains a reference. No C++ bindings, dependency or new animation asset was added.
 
+[`ajian_gestures.rs`](../crates/elnath_client/src/ajian_gestures.rs) composes four full-body gestures: turn and wave, bow, weight shift with a look, and a two-hand offer. **Nothing calls it yet.** `sample_gesture(&GestureState)` is a pure function that returns a pelvis offset, one parent-relative rotation for each of 19 humanoid bones, and a blend weight that is zero at both ends. The rotations use the axes `locomotion::Joint::rotated` takes. `GestureState::advance` moves the phase by presentation time. The module has no access to the simulation, journal or network.
+
+The reference is [`movement/compose.py`](https://github.com/Ajian-Motion/ajian-motion/blob/3b2d144fe2d45f6fd3d1853253fb008e9810aca2/movement/compose.py) from Ajian Motion at `3b2d144fe2d45f6fd3d1853253fb008e9810aca2` (MIT, [notice](../NOTICE)). It supplies the timed channels, the wave arm angles, planted two-bone legs and the rounded hip ceiling. Elnath differs in these ways:
+
+- It evaluates one phase at a time. Upstream filters a whole clip at 60 fps, so the hip ceiling here is a closed-form rounded minimum.
+- The pelvis leads the turn and the wave, then the chest and head follow. The weight shift keeps upstream's order, where the head leads.
+- More of the bow comes from the hips, and the head dips with it.
+- Arms blend as anatomical angles, and distances scale with the leg lengths in `Legs`.
+- Left and right swap because VRM 1.0 has +X on the actor's left.
+
+`sanitized` clamps or replaces every input, including NaN and infinity. The legs assume a flat floor and a standing start. A caller must fold shoulder and neck turns into their parents on rigs without those optional bones, add slope contact and choose when a gesture gives way to movement.
+
 ### Soft tissue and cloth
 
 `Model::spawn` attaches `secondary::Response` to the VRM child. In solo play `secondary::solo` reads the displacement after each `live::advance`. Online, `replicated` divides displacement by elapsed server ticks and resets after gaps over 12 ticks. Neither path writes actor transforms, commands or journal data. Vertical speed transitions approximate takeoff and landing. The controller integrates a damped spring at 60 Hz with a 35 mm displacement limit.
