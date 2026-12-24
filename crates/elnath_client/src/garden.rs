@@ -147,9 +147,9 @@ pub(crate) fn tree(evergreen: bool) -> Tree {
     let mut crown = Brush::default();
     let mut uvs = Vec::new();
     let palette: [u32; 3] = if evergreen {
-        [0x197976, 0x36a277, 0x87c859]
+        [0x2f5450, 0x4a7060, 0x83946a]
     } else {
-        [0xe95289, 0xff8baa, 0xffccd4]
+        [0x96505f, 0xb67f86, 0xcdb4ab]
     };
     for i in 0..10 {
         let angle = i as f32 * 2.4;
@@ -341,6 +341,12 @@ impl GrassAssets<'_> {
         let mut style = GrassStyle::CEL_FIELD;
         style.blade.width = 0.047;
         style.density = 39.;
+        // Rounding to two bands turned every blade in deep shade pure black.
+        style.toon_bands = 0;
+        style.blade.root_color = Color::srgb(0.13, 0.21, 0.17);
+        style.blade.tip_color = Color::srgb(0.47, 0.54, 0.32);
+        style.variation.patch_color = Color::srgb(0.88, 0.87, 0.66);
+        style.ground_tint.color = Color::srgb(0.27, 0.32, 0.22);
         let field = GrassField::new(Vec2::splat(span), style, &mut self.styles)
             .with_ground_from_fn(&mut self.images, CELL_M, |p| valley.point(p + center).y)
             .with_density_from_fn(&mut self.images, CELL_M, |p| {
@@ -517,8 +523,8 @@ pub fn plant(
         let tree = tree(evergreen);
         [tree.trunk, tree.boughs, tree.crown].map(|mesh| meshes.add(mesh))
     });
-    let grass = meshes.add(tuft([0x388354, 0x83b938, 0xbeda55]));
-    let sage = meshes.add(tuft([0x297663, 0x5aa981, 0x9bce89]));
+    let grass = meshes.add(tuft([0x41604a, 0x74854f, 0x9da06a]));
+    let sage = meshes.add(tuft([0x365950, 0x64806b, 0x93a283]));
     let stone = meshes.add(Sphere::new(1.).mesh().ico(0).unwrap());
     let rock = materials.add(Paint::PLASTER.tinted(0x707997));
     let mut log = Brush::default();

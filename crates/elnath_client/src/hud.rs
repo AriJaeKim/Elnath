@@ -1487,7 +1487,7 @@ pub(crate) mod tests {
                 );
             }
             let rows: Vec<_> = texts.iter().filter(|text| text.0 == card).collect();
-            assert_eq!(rows.len(), if connected { 37 } else { 46 });
+            assert_eq!(rows.len(), if connected { 39 } else { 48 });
             for (i, (_, row, edge, text)) in rows.iter().enumerate() {
                 assert!(row.max.x < *edge && row.max.y < area.max.y, "{tag} {text}");
                 for (_, beside, _, neighbour) in &rows[i + 1..] {

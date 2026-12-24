@@ -1,12 +1,17 @@
 //! Local effects follow the same presentation clock as the sun, including frozen QA shots.
 use crate::{
     Chase, Player, RegionVisual, Valley,
+    detail::{self, Effects},
     scenery::{self, Shade},
     silk::RenderStyleMode,
     sound::MAX_FADE_STEP,
     sway::{Hold, Sway},
 };
-use bevy::{light::NotShadowCaster, prelude::*, render::render_resource::ShaderType};
+use bevy::{
+    light::{FogVolume, NotShadowCaster, VolumetricLight},
+    prelude::*,
+    render::render_resource::ShaderType,
+};
 use elnath_core::BuildingKind;
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
 use std::{
@@ -18,27 +23,30 @@ use std::{
 pub(crate) struct Sky(pub WorldClock);
 
 pub fn register(app: &mut App) {
-    app.add_systems(Update, illuminate.after(read_sky))
-        .add_systems(Update, (read_sky, ease).chain().before(scenery::lighting))
-        .add_systems(
-            Update,
-            (fade_flecks, animate)
-                .after(ease)
-                .after(crate::follow)
-                .after(crate::qa::stage_shot),
-        )
-        .init_resource::<WindPreset>()
-        .add_systems(PreUpdate, cycle_wind.after(bevy::input::InputSystems))
-        .add_systems(
-            Update,
-            (blow, crate::sway::swing)
-                .chain()
-                .after(read_sky)
-                .after(crate::qa::stage_shot)
-                // Motion QA compares runs, so it keeps the fixed bias that
-                // every reader falls back to without the resource.
-                .run_if(not(resource_exists::<crate::motion_qa::Run>)),
-        );
+    app.add_systems(
+        Update,
+        (illuminate, glow).chain().after(read_sky).after(ease),
+    )
+    .add_systems(Update, (read_sky, ease).chain().before(scenery::lighting))
+    .add_systems(
+        Update,
+        (fade_flecks, animate)
+            .after(ease)
+            .after(crate::follow)
+            .after(crate::qa::stage_shot),
+    )
+    .init_resource::<WindPreset>()
+    .add_systems(PreUpdate, cycle_wind.after(bevy::input::InputSystems))
+    .add_systems(
+        Update,
+        (blow, crate::sway::swing)
+            .chain()
+            .after(read_sky)
+            .after(crate::qa::stage_shot)
+            // Motion QA compares runs, so it keeps the fixed bias that
+            // every reader falls back to without the resource.
+            .run_if(not(resource_exists::<crate::motion_qa::Run>)),
+    );
 }
 
 /// How the hour, the weather and the F8 style reach ground, water and trees
@@ -360,12 +368,13 @@ pub(crate) fn lantern(lumens: f32) -> impl Bundle {
     (
         Lantern(lumens),
         PointLight {
-            color: Color::srgb(1., 0.59, 0.24),
+            color: Color::srgb(1., 0.7, 0.4),
             intensity: 0.,
             range: 7.5,
             radius: 0.24,
             ..default()
         },
+        children![detail::mist()],
     )
 }
 
@@ -399,7 +408,7 @@ const FORGE_POST_M: f32 = 0.75;
 /// The hook, from the foot of the post.
 const HOOK_M: Vec3 = Vec3::new(0., 3.13, 0.58);
 /// Centre of the paper box, and of its light.
-const PAPER_M: Vec3 = Vec3::new(0., 2.66, HOOK_M.z);
+pub(crate) const PAPER_M: Vec3 = Vec3::new(0., 2.66, HOOK_M.z);
 
 /// One cube of a lamp, posed from the foot of its post.
 struct LampPart {
@@ -547,6 +556,31 @@ fn illuminate(
     }
 }
 
+/// Lit lamps light the air around them, more so in rain. Bevy skips the whole
+/// pass while no lamp asks for it.
+fn glow(
+    mut commands: Commands,
+    effects: Res<Effects>,
+    shade: Res<Shade>,
+    lamps: Query<(Entity, &PointLight, Has<VolumetricLight>), With<Lantern>>,
+    mut mists: Query<&mut FogVolume>,
+) {
+    for (lamp, light, glowing) in &lamps {
+        let lit = effects.glow && light.intensity > 0.;
+        if lit && !glowing {
+            commands.entity(lamp).insert(VolumetricLight);
+        } else if glowing && !lit {
+            commands.entity(lamp).remove::<VolumetricLight>();
+        }
+    }
+    let density = detail::MIST_CLEAR.lerp(detail::MIST_RAIN, shade.rain);
+    for mut mist in &mut mists {
+        if mist.density_factor != density {
+            mist.density_factor = density;
+        }
+    }
+}
+
 type Flecks<'w, 's> = Query<
     'w,
     's,
@@ -688,7 +722,7 @@ pub(crate) fn fleck_shares(app: &App) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paint::Paint;
+    use crate::masonry::{Masonry, Stuff};
     use bevy::ecs::system::RunSystemOnce;
 
     const TIMES: [TimeOfDay; 5] = [
@@ -745,16 +779,24 @@ mod tests {
         mist * FULL_HAZE + (air.veil.y - mist * FULL_HAZE) * far
     }
 
-    /// Rust copy of the fog tint, `graded` and `haze` in the world shaders.
+    const HAZE_CHROMA: f32 = 0.5;
+    const HAZE_LEVEL: f32 = 0.8;
+
+    /// The fog colour the world takes on, greyer than the characters' own.
+    fn slate(fog: Vec3) -> Vec3 {
+        Vec3::splat(luminance(fog)).lerp(fog, HAZE_CHROMA)
+    }
+
+    /// Rust copy of `hour`, `graded` and `haze` in the world shaders.
     fn seen(lit: Vec3, clock: WorldClock, air: Air, distance_m: f32) -> Vec3 {
-        let fog = scenery::palette(clock).0;
-        let tint = fog / Vec3::new(0.54, 0.79, 1.);
+        let fog = slate(scenery::palette(clock).0);
+        let tint = fog / slate(Vec3::new(0.54, 0.79, 1.));
         let color = lit * Vec3::ONE.lerp(tint, 0.85);
         let hue = Vec3::splat(luminance(color)).lerp(color, air.light.w);
         let graded = hue.max(Vec3::ZERO) * air.light.truncate();
         color
             .lerp(graded, smoothstep(68., 128., distance_m))
-            .lerp(fog, veil(air, distance_m))
+            .lerp(fog * HAZE_LEVEL, veil(air, distance_m))
     }
 
     #[test]
@@ -765,6 +807,8 @@ mod tests {
             "const GRADED_M = 128.0;".to_owned(),
             format!("const FAR_HAZE_M = {FAR_HAZE_M:.1};"),
             format!("const FULL_HAZE = {FULL_HAZE};"),
+            format!("const HAZE_CHROMA = {HAZE_CHROMA};"),
+            format!("const HAZE_LEVEL = {HAZE_LEVEL};"),
         ] {
             assert!(shader.contains(&line), "{line}");
         }
@@ -782,7 +826,7 @@ mod tests {
         for time in TIMES {
             for weather in SKIES {
                 let clock = phase(time, weather);
-                let fog = scenery::palette(clock).0;
+                let mist = slate(scenery::palette(clock).0) * HAZE_LEVEL;
                 for style in STYLES {
                     let air = Air::at(clock, style);
                     let label = format!("{time:?} {weather:?} {style:?}");
@@ -809,7 +853,7 @@ mod tests {
                             );
                         }
                         let end = seen(paint, clock, air, FAR_HAZE_M);
-                        assert!((end - fog).abs().max_element() < 0.07, "{label} {end}");
+                        assert!((end - mist).abs().max_element() < 0.07, "{label} {end}");
                     }
                 }
             }
@@ -1194,7 +1238,7 @@ mod tests {
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<Assets<Paint>>()
+            .init_resource::<Assets<Masonry>>()
             .add_systems(
                 Startup,
                 |mut commands: Commands,
@@ -1218,8 +1262,8 @@ mod tests {
                 },
             );
         app.world_mut()
-            .resource_mut::<Assets<Paint>>()
-            .add(Paint::PAVERS);
+            .resource_mut::<Assets<Masonry>>()
+            .add(Stuff::Cobble.material());
         app
     }
 
@@ -1228,7 +1272,7 @@ mod tests {
         let mut app = pool_app();
         app.add_systems(
             Update,
-            (ease, fade_flecks, animate, crate::paint::soak).chain(),
+            (ease, fade_flecks, animate, crate::masonry::soak).chain(),
         );
         app
     }
@@ -1245,8 +1289,8 @@ mod tests {
 
     /// Rain streaks, pollen, petals and wet paving, as shares of full strength.
     fn shares(app: &App) -> [f32; 4] {
-        let paints = app.world().resource::<Assets<Paint>>();
-        let mut wet = paints.iter().map(|(_, paint)| paint.wet());
+        let stones = app.world().resource::<Assets<Masonry>>();
+        let mut wet = stones.iter().map(|(_, stone)| stone.extension.wet);
         let [rain, gold, rose] = fleck_shares(app);
         [rain, gold, rose, wet.next().unwrap()]
     }
@@ -1357,7 +1401,7 @@ mod tests {
                     world
                         .resource_ref::<Assets<StandardMaterial>>()
                         .last_changed(),
-                    world.resource_ref::<Assets<Paint>>().last_changed(),
+                    world.resource_ref::<Assets<Masonry>>().last_changed(),
                 )
             };
             let old = ticks(&app);

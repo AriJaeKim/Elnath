@@ -252,6 +252,7 @@ help-tea = Start or stop drinking tea
 help-face = Next facial expression
 help-wind = Next wind preview
 help-style = Next character style
+help-detail = Toggle fine shading
 help-customize = Customizer. U/I select, J/L edit
 help-sound = Sound on or off
 help-locale = Language. Set when starting the game

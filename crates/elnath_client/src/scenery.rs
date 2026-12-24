@@ -2,21 +2,24 @@ use super::{
     Valley,
     atmosphere::{STREET_LUMENS, lantern},
     facade::{Facade, Finish, Part},
+    masonry::{COBBLE_TILE_M, Masonry, Stuff, clad},
     paint::Paint,
     street::{self, PropKind},
 };
 use bevy::{
+    asset::RenderAssetUsages,
     camera::visibility::VisibilityRange,
     light::{
         CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, NotShadowCaster,
         cascade::Cascade,
     },
+    mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
 use bevy_symbios_ground::{HeightMap, HeightMapMeshBuilder};
 use elnath_core::{Biome, Region};
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::{FRAC_PI_4, TAU};
 
 // Built alongside the rendered planes on every region change. Keep these
 // presentation offsets out of the terrain used by simulation and jumping.
@@ -52,15 +55,75 @@ impl Paving {
 // cross it, whichever way the street lies.
 fn slab(size: Vec2) -> Mesh {
     let mut mesh = Plane3d::default().mesh().size(size.x, size.y).build();
+    let turned = size.x > size.y;
     let uvs: Vec<_> = mesh
         .attribute(Mesh::ATTRIBUTE_POSITION)
         .and_then(|values| values.as_float3())
         .expect("planes carry positions")
         .iter()
-        .map(|&[x, _, z]| if size.x > size.y { [z, x] } else { [x, z] })
+        .map(|&[x, _, z]| if turned { [z, x] } else { [x, z] })
         .collect();
+    // Tangents run along U. Swapping the axes mirrors the sheet.
+    let tangent = if turned {
+        [0., 0., 1., -1.]
+    } else {
+        [1., 0., 0., 1.]
+    };
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![tangent; uvs.len()]);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh
+}
+
+/// A rectangle paved in rings around its centre. Each ring takes a whole
+/// number of cobble tiles, so its courses close without a seam. The first
+/// metres are left open under the pool.
+fn rings(size: Vec2) -> Mesh {
+    const TURNS: usize = 96;
+    const RING_M: f32 = COBBLE_TILE_M / 2.;
+    const OPEN_M: f32 = 2. * RING_M;
+    let half = size / 2.;
+    let corner = half.y.atan2(half.x);
+    let mut angles: Vec<f32> = (0..=TURNS)
+        .map(|i| i as f32 / TURNS as f32 * TAU)
+        .chain([corner, TAU / 2. - corner, TAU / 2. + corner, TAU - corner])
+        .collect();
+    angles.sort_by(f32::total_cmp);
+    angles.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    let (mut points, mut uvs, mut tangents) = (vec![], vec![], vec![]);
+    let mut indices: Vec<u32> = vec![];
+    let mut inner = OPEN_M;
+    while inner < half.length() {
+        let outer = inner + RING_M;
+        let tiles = (TAU * (inner + outer) / 2. / COBBLE_TILE_M).round();
+        let first = points.len() as u32;
+        for angle in &angles {
+            let (sin, cos) = angle.sin_cos();
+            let edge = (half.x / cos.abs()).min(half.y / sin.abs());
+            for radius in [inner.min(edge), outer.min(edge)] {
+                points.push([radius * cos, 0., radius * sin]);
+                uvs.push([angle / TAU * tiles * COBBLE_TILE_M, radius]);
+                tangents.push([-sin, 0., cos, -1.]);
+            }
+        }
+        for i in 0..angles.len() as u32 - 1 {
+            let [a, b, c, d] = [0, 1, 2, 3].map(|k| first + 2 * i + k);
+            let width = |a: u32, b: u32| uvs[b as usize][1] - uvs[a as usize][1];
+            if width(a, b) + width(c, d) > 1e-4 {
+                indices.extend([a, c, b, b, c, d]);
+            }
+        }
+        inner = outer;
+    }
+    let normals = vec![[0., 1., 0.]; points.len()];
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents)
+    .with_inserted_indices(Indices::U32(indices))
 }
 
 // Camera distance in metres where a house drops its small trim.
@@ -69,26 +132,30 @@ const FACADE_LOD_M: f32 = 30.;
 /// One material per finish. Vertex colours carry each tint, so every house
 /// and street prop shares them.
 struct Finishes {
-    stone: Handle<Paint>,
-    plaster: Handle<Paint>,
-    slate: Handle<Paint>,
-    plain: Handle<Paint>,
+    stone: Handle<Masonry>,
+    brick: Handle<Masonry>,
+    plaster: Handle<Masonry>,
+    slate: Handle<Masonry>,
+    timber: Handle<Masonry>,
+    iron: Handle<Masonry>,
     paper: Handle<StandardMaterial>,
 }
 
 impl Finishes {
     fn wear(&self, entity: &mut EntityCommands, finish: Finish) {
-        let paint = match finish {
+        let material = match finish {
             Finish::Stone => &self.stone,
+            Finish::Brick => &self.brick,
             Finish::Plaster => &self.plaster,
             Finish::Slate => &self.slate,
-            Finish::Timber | Finish::Iron => &self.plain,
+            Finish::Timber => &self.timber,
+            Finish::Iron => &self.iron,
             Finish::Glass => {
                 entity.insert((MeshMaterial3d(self.paper.clone()), NotShadowCaster));
                 return;
             }
         };
-        entity.insert(MeshMaterial3d(paint.clone()));
+        entity.insert(MeshMaterial3d(material.clone()));
         if finish == Finish::Iron {
             // Balusters are thinner than a shadow texel and would shimmer.
             entity.insert(NotShadowCaster);
@@ -96,7 +163,12 @@ impl Finishes {
     }
 }
 
-fn piece(mesh: &Handle<Mesh>, mat: &Handle<Paint>, at: Vec3, size: Vec3) -> impl Bundle {
+fn piece<M: Material>(
+    mesh: &Handle<Mesh>,
+    mat: &Handle<M>,
+    at: Vec3,
+    size: Vec3,
+) -> impl Bundle + use<M> {
     (
         crate::RegionVisual,
         Mesh3d(mesh.clone()),
@@ -163,7 +235,7 @@ pub(crate) fn terrain_mesh(region: &Region) -> Mesh {
 pub fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<Paint>,
+    (materials, masonry): (&mut Assets<Paint>, &mut Assets<Masonry>),
     valley: &Valley,
     centre: Vec3,
     region: &Region,
@@ -178,11 +250,13 @@ pub fn spawn(
     sky(commands, meshes, materials, centre);
 
     crate::garden::plant(commands, meshes, materials, valley, region);
-    let [setts, radial] = [Paint::SETTS, Paint::RADIAL]
-        .map(|pattern| materials.add(Paint::PAVERS.patterned(pattern).tinted(0xf9d8a3)));
-    let tile = materials.add(Paint::ROOF.tinted(0x247b93));
-    let lane = materials.add(Paint::PAVERS.tinted(0xe7b97e));
-    let amber = materials.add(Paint::solid(0xffc35d));
+    let [setts, lane, tile, brass] = [
+        (Stuff::Cobble, 0x8f8b86),
+        (Stuff::Cobble, 0x77716c),
+        (Stuff::Slate, 0x4c6f75),
+        (Stuff::Iron, 0xb48a4c),
+    ]
+    .map(|(stuff, rgb)| masonry.add(stuff.tinted(rgb)));
 
     let mut surfaces = Paving::default();
     for (i, paving) in region
@@ -195,27 +269,27 @@ pub fn spawn(
         let plaza = i == region.settlement.roads.len();
         let [w, d] = paving.size_xz_mm.map(|mm| mm as f32 / 1000.);
         let at = Vec3::from_array(paving.centre.metres()) + Vec3::Y * (0.012 + i as f32 * 0.002);
-        for (material, centre, size) in [
-            (&lane, at, Vec2::new(w, d)),
-            (
-                if plaza { &radial } else { &setts },
-                at + Vec3::Y * 0.001,
-                Vec2::new(w - 0.32, d - 0.32),
-            ),
+        let (size, inset) = (Vec2::new(w, d), Vec2::new(w - 0.32, d - 0.32));
+        let inlay = if plaza { rings(inset) } else { slab(inset) };
+        for (material, centre, size, mesh) in [
+            (&lane, at, size, slab(size)),
+            (&setts, at + Vec3::Y * 0.001, inset, inlay),
         ] {
             surfaces.slab(centre, size);
-            commands.spawn(piece(&meshes.add(slab(size)), material, centre, Vec3::ONE));
+            commands.spawn(piece(&meshes.add(mesh), material, centre, Vec3::ONE));
         }
         if plaza {
             // A shallow tiled pool sits flush with the walkable plaza.
             let pool = at + Vec3::Y * 0.008;
-            for (radius, mat, lift) in [(1.9, &tile, 0.), (1.82, &amber, 0.003)] {
+            for (radius, mat, lift) in [(1.9, &tile, 0.), (1.82, &brass, 0.003)] {
                 let centre = pool + Vec3::Y * lift;
                 let disk = Circle::new(radius);
                 surfaces.pool.push((disk, centre));
+                let mut rim = disk.mesh().resolution(80).build();
+                clad(&mut rim, false);
                 commands.spawn((
                     crate::RegionVisual,
-                    Mesh3d(meshes.add(disk.mesh().resolution(80))),
+                    Mesh3d(meshes.add(rim)),
                     MeshMaterial3d(mat.clone()),
                     Transform::from_translation(centre)
                         .with_rotation(Quat::from_rotation_x(-2. * FRAC_PI_4)),
@@ -234,14 +308,22 @@ pub fn spawn(
         }
     }
     commands.insert_resource(surfaces);
-    let [stone, plaster, slate, plain] =
-        [Paint::PAVERS, Paint::PLASTER, Paint::ROOF, Paint::TIMBER]
-            .map(|paint| materials.add(paint));
+    let [stone, brick, plaster, slate, timber, iron] = [
+        Stuff::Stone,
+        Stuff::Brick,
+        Stuff::Plaster,
+        Stuff::Slate,
+        Stuff::Timber,
+        Stuff::Iron,
+    ]
+    .map(|stuff| masonry.add(stuff.material()));
     let finishes = Finishes {
         stone,
+        brick,
         plaster,
         slate,
-        plain,
+        timber,
+        iron,
         paper: paper.clone(),
     };
     for house in &valley.houses {
@@ -320,6 +402,8 @@ fn sky(
             illuminance: 15500.,
             color: Color::srgb(1., 0.92, 0.82),
             shadow_maps_enabled: true,
+            // `touching` in gleam.wgsl traces them without per-frame noise.
+            contact_shadows_enabled: false,
             ..default()
         },
         Transform::from_xyz(-5., 8., 4.).looking_at(Vec3::ZERO, Vec3::Y),
@@ -452,25 +536,25 @@ fn cloud(weather: Weather) -> f32 {
 pub(crate) fn palette(shade: impl Into<Shade>) -> (Vec3, Vec3, f32) {
     let Shade { time, cloud, .. } = shade.into();
     let (haze, sun, lux) = match time {
-        TimeOfDay::Dawn => (
-            Vec3::new(0.78, 0.58, 0.74),
-            Vec3::new(1., 0.73, 0.58),
-            11500.,
-        ),
+        TimeOfDay::Dawn => (Vec3::new(0.6, 0.5, 0.56), Vec3::new(1., 0.74, 0.58), 11500.),
         TimeOfDay::Morning => (
-            Vec3::new(0.62, 0.78, 0.95),
+            Vec3::new(0.55, 0.67, 0.78),
             Vec3::new(1., 0.86, 0.72),
             14000.,
         ),
         TimeOfDay::Midday => (Vec3::new(0.54, 0.79, 1.), Vec3::new(1., 0.9, 0.82), 15500.),
-        TimeOfDay::Dusk => (Vec3::new(0.68, 0.32, 0.42), Vec3::new(1., 0.49, 0.3), 8400.),
+        TimeOfDay::Dusk => (
+            Vec3::new(0.46, 0.33, 0.37),
+            Vec3::new(1., 0.52, 0.32),
+            8400.,
+        ),
         TimeOfDay::Night => (
-            Vec3::new(0.055, 0.085, 0.23),
-            Vec3::new(0.45, 0.58, 1.),
+            Vec3::new(0.06, 0.085, 0.15),
+            Vec3::new(0.5, 0.62, 1.),
             3200.,
         ),
     };
-    let overcast = Vec3::new(0.28, 0.35, 0.49) * haze.max_element();
+    let overcast = Vec3::new(0.31, 0.36, 0.44) * haze.max_element();
     (
         haze.lerp(overcast, cloud),
         sun.lerp(Vec3::new(0.62, 0.76, 1.), cloud),
@@ -611,6 +695,56 @@ mod tests {
             };
             assert_eq!(uvs.len(), 4);
             assert!(uvs.iter().all(|&uv| Vec2::from(uv).abs() == end));
+        }
+    }
+
+    #[test]
+    fn paving_tangents_match_the_generator() {
+        use crate::masonry::tests::assert_reference_tangents;
+        for size in [Vec2::new(2.68, 36.), Vec2::new(36., 2.68)] {
+            assert_reference_tangents(&slab(size), 1e-3);
+        }
+        // The generator averages the bent quads of a ring.
+        assert_reference_tangents(&rings(Vec2::new(17., 15.)), 0.1);
+    }
+
+    #[test]
+    fn plaza_rings_fill_the_square_around_the_pool_and_close() {
+        use crate::masonry::tests::floats;
+        let size = Vec2::new(17., 15.);
+        let mesh = rings(size);
+        let points: Vec<_> = floats::<3>(&mesh, Mesh::ATTRIBUTE_POSITION)
+            .into_iter()
+            .map(|p| Vec3::from(p).xz())
+            .collect();
+        let uvs = floats::<2>(&mesh, Mesh::ATTRIBUTE_UV_0);
+        assert!(points.iter().all(|p| p.abs().cmple(size / 2. + 1e-3).all()));
+        let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
+        let area: f32 = indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|i| points[i]);
+                // Counter-clockwise from above, where Z points down the page.
+                let area = (c - a).perp_dot(b - a) / 2.;
+                assert!(area > -1e-4);
+                area
+            })
+            .sum();
+        let open = std::f32::consts::PI * COBBLE_TILE_M * COBBLE_TILE_M;
+        assert!(
+            (area - (size.element_product() - open)).abs() < 0.1,
+            "{area}"
+        );
+        // Each ring ends on a whole tile.
+        let ends = uvs
+            .into_iter()
+            .zip(&points)
+            .filter(|(uv, p)| uv[0] > 1. && p.y.abs() < 1e-3 && p.x > 0.);
+        for (uv, _) in ends {
+            let tiles = uv[0] / COBBLE_TILE_M;
+            assert!((tiles - tiles.round()).abs() < 1e-3, "{tiles}");
         }
     }
 
