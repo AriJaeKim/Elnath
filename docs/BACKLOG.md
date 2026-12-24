@@ -95,7 +95,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
     - [ ] Find why one local avatar's hair tips sometimes settle 1/255 apart while the clock is held.
     - [ ] Fix the near-black grass blades beside houses under Dusk/Rain and Night/Rain. They predate the lighting foundation.
   - [ ] Refine the facial silhouette, eyes, nose, mouth, hands and feet.
-  - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware, and separate wool, silk, leather and metal responses.
+  - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware.
+    - [x] Separate wool, velvet, cotton, silk, lace, leather and metal responses in the shader, with lamp highlights, rain and a warning for unknown names. Hidden Vulkan captures of one local avatar. See the [evidence](evidence/2026-12-24-silver-palace-yura-materials.md).
+    - [ ] Review hair, leather and lace for shimmer in motion with a human playtest.
   - [ ] Add sheer tights by denier with Fresnel skin show-through.
   - [ ] Weight cloth, hair and ribbon motion.
     - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
@@ -127,7 +129,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Add optional HDMF depth and corneal highlights to custom Silk irises using the existing MToon shift slot. Review mirrored eyes at profile angles on external rigs.
   - [x] Add Hybrid (default), Endfield and ZZZ shading for Silk characters with `--render-style` and F8. Draw ink outlines only in ZZZ. Check parsing, cycling, late rigs, regional and cloth materials, and replay.
   - [x] Give hair a ring that follows camera and sun, skin a warm terminator, and each surface its own rim, tuned per F8 style on bundled and custom rigs. Check bounds on the CPU and compare Dawn, Midday, Dusk/Rain and Night captures.
-  - [ ] Review the hair ring in motion for shimmer and for the double band on the back of the head. Capture external VRM hair without a shading shift map. Measure the frame cost.
+  - [ ] Review the hair ring in motion for shimmer, and its fade from the crown on hair whose `v` does not run root to tip. Capture external VRM hair without a shading shift map.
   - [ ] Review the three render styles in motion under each weather and time preset. Decide whether to save the choice in a client settings file and whether MToon overlays and cutouts should follow it.
   - [x] Separate cloth from hair and paint the jaw, fringe, iris fibers, locks, highlight mask, weave and seams. Check the regenerated sheets against the bundled VRM and inspect material bindings in hidden Vulkan.
   - [ ] Review the animated highlight, eyelid shadow, seam readability and aliasing at portrait and chase distances in multiple lighting conditions.
