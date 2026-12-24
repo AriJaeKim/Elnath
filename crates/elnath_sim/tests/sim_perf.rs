@@ -1,0 +1,444 @@
+//! Pinned digests and an opt-in profile of the 60 Hz tick, resident routing,
+//! border crossings and saves. Speed work must leave every pin alone. A
+//! deliberate rule change records new pins in the same commit.
+//!
+//! `cargo test --release -p elnath_sim --test sim_perf -- --ignored --nocapture --test-threads=1`
+#[path = "support/heap.rs"]
+mod heap;
+
+use RegionIntent::*;
+use elnath_sim::*;
+use elnath_worldgen::{NavBake, generate};
+use heap::{Allocated, allocated};
+use std::{
+    collections::BTreeMap,
+    hint::black_box,
+    time::{Duration, Instant},
+};
+
+const SECOND: u64 = TICKS_PER_SECOND as u64;
+const DAY: u64 = DAY_SECONDS * SECOND;
+const MONTH_DAYS: u64 = 30;
+/// Prime, so digests fall on every phase of a second.
+const DIGEST_TICKS: u64 = 97;
+const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
+/// Residents of [`crowd`].
+const CROWD: usize = 64;
+const STRIDE: i16 = MM_PER_TICK as i16;
+const IDLE: RegionIntent = Move([0; 3]);
+
+/// SplitMix64 finalizer.
+fn roll(seed: u64, stream: u64) -> u64 {
+    let mut z = seed ^ stream.wrapping_add(1).wrapping_mul(0xD1B5_4A32_D192_ED03);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn home(seed: u64) -> WorldBundle {
+    generate(RegionId { seed, x: 0, z: 0 }).unwrap()
+}
+
+/// The home region of seed 42 with its lots replaced by a dense grid of small
+/// workshops, so that every trade has many members and streets are narrow.
+fn crowd() -> WorldBundle {
+    let mut region = home(42).region;
+    let id = region.id;
+    let template = region.settlement.buildings[0].clone();
+    region.water_mm.fill(None);
+    region.heights_mm.fill(8_000);
+    region.scatter.clear();
+    region.settlement.plaza = None;
+    region.settlement.roads.clear();
+    region.settlement.centre = PositionMm([64_000, 8_000, 40_000]);
+    region.settlement.buildings = (0..CROWD)
+        .map(|i| {
+            let lot = LotId {
+                region: id,
+                slot: i as u8,
+            };
+            let mut building = template.clone();
+            building.id = lot;
+            building.kind = [BuildingKind::Cottage, BuildingKind::Forge][i % 2];
+            building.size_mm = [4_000, 3_000, 4_000];
+            building.base = PositionMm([
+                22_000 + (i % 8) as i32 * 12_000,
+                8_000,
+                50_000 + (i / 8) as i32 * 9_000,
+            ]);
+            building.layers.clear();
+            let resident = &mut building.resident;
+            (resident.home, resident.workplace) = (lot, lot);
+            resident.name = format!("Resident {i}");
+            resident.npc.id = NpcId::Resident(lot);
+            resident.npc.memories = vec![Memory::Settled(lot)];
+            resident.npc.personality = [
+                Personality::Patient,
+                Personality::Sociable,
+                Personality::Curious,
+                Personality::Cautious,
+            ][i % 4];
+            resident.npc.background = [
+                Background::HillFarmer,
+                Background::RiverPotter,
+                Background::TravellingSmith,
+            ][i % 3];
+            building
+        })
+        .collect();
+    WorldBundle::new(region).unwrap()
+}
+
+/// A wanderer who keeps a heading for a while, so it slides along walls,
+/// climbs, gathers, dodges and talks. Only allowed intents are sent.
+fn wander(sim: &Simulation, actor: usize) -> RegionIntent {
+    let tick = sim.tick();
+    let leg = roll(sim.tick() / 90, actor as u64);
+    let diagonal = STRIDE * 7 / 10;
+    let [dx, dz] = [
+        [STRIDE, 0],
+        [diagonal, diagonal],
+        [0, STRIDE],
+        [-diagonal, diagonal],
+        [-STRIDE, 0],
+        [-diagonal, -diagonal],
+        [0, -STRIDE],
+        [diagonal, -diagonal],
+    ][(leg % 8) as usize];
+    let greeting = sim
+        .residents()
+        .iter()
+        .map(|r| Greet(r.profile.npc.id))
+        .filter(|_| tick.is_multiple_of(SECOND));
+    let gather = (leg >> 8).is_multiple_of(4).then_some(Gather);
+    greeting
+        .chain(gather)
+        .chain([Move([dx, 0, dz])])
+        .find(|&intent| sim.check(actor, intent).is_ok())
+        .unwrap_or(IDLE)
+}
+
+/// Runs two wanderers among the residents and hashes the regular digests.
+/// Every tenth one also restores, and the restored copy carries on.
+fn chain(bundle: &WorldBundle, ticks: u64) -> String {
+    let mut sim = Simulation::new(bundle, 2).unwrap();
+    let mut seen = Vec::new();
+    while sim.tick() < ticks {
+        let inputs = [0, 1].map(|actor| wander(&sim, actor));
+        sim.step(&inputs).unwrap();
+        if sim.tick().is_multiple_of(DIGEST_TICKS) {
+            seen.push(sim.digest().unwrap());
+            if seen.len().is_multiple_of(10) {
+                sim = Simulation::restore(bundle, &sim.save().unwrap()).unwrap();
+            }
+        }
+    }
+    seen.push(sim.digest().unwrap());
+    digest(&seen).unwrap()
+}
+
+/// Compares every value before failing, so one run records all of them.
+fn check_pins(found: &[(String, String)], pins: &[(&str, &str)]) {
+    let found: Vec<_> = found.iter().map(|(k, v)| (&**k, &**v)).collect();
+    assert_eq!(found, pins, "{found:#?}");
+}
+
+const SHORT_PINS: [(&str, &str); 6] = [
+    (
+        "0",
+        "4a50339ba81221fda57728f9c934add0c17d7964e1133c58eb937b75f6f1771f",
+    ),
+    (
+        "8",
+        "8f292632dc098cb779ebf563948243b0cc2a7cb6eab455e687ac4250ed20beb7",
+    ),
+    (
+        "42",
+        "c2c3b27541f6c296b1aa50437deca4042feab4d84691df170bb05e1467c1fc6a",
+    ),
+    (
+        "99",
+        "f38ab3128acf8e99b25430eb94b900e1e009844291994bece1944e537d4398ee",
+    ),
+    (
+        "1337",
+        "1adeffc79aa733da885021daae48bebaf9d18f978cb993da25a8a6577c3e285f",
+    ),
+    (
+        "crowd",
+        "5226949a4099767fed806023bb38eed87b9294d6efb77b257bbb0c0f3440e919",
+    ),
+];
+const DAY_PINS: [(&str, &str); 6] = [
+    (
+        "0",
+        "21accfae07534dbff0eee9bcc0142264ddfac07f4b8a5d11067dab8eef06020c",
+    ),
+    (
+        "8",
+        "c734794f06d73dd4e6247646b692ca2fa482d01b08d928b74caed6dd111ca21a",
+    ),
+    (
+        "42",
+        "0bb5144ae5baed19a40b300ad16901b7af20426b3649485416ceb820efd7c320",
+    ),
+    (
+        "99",
+        "0aa29b347ef8b98ef0617ac68f4561d2afde23246c5ad6f2124118977ca60b65",
+    ),
+    (
+        "1337",
+        "1dede52ebdebb4c5ffafa90433090d55d7ee7f701ba301283cdbb0cacbaf653b",
+    ),
+    (
+        "crowd",
+        "57123c9913916c124bc209e91cc8105753d37987534a2e35e6e09a90fde809ca",
+    ),
+];
+const SWEEP_PIN: &str = "59f8bee080e82caf6a97764967fc3ca28e76196627e532ea1605b67fefca26ff";
+const MONTH_PINS: [(&str, &str); 2] = [
+    (
+        "8",
+        "a11b20402ed73d1c28cad9a45fee096d728dbebacfd49f88b9791612f1b8d1f3",
+    ),
+    (
+        "crowd",
+        "763e750287514fbfac8b22dc58111b3283b6a8381a43b76d773cfdeb144ec7f7",
+    ),
+];
+const ATLAS_PIN: &str = "3baa9761871f4e3bc9384484ce31360f2d2ac441251dd18de0cb08856216277c";
+
+fn fixtures() -> Vec<(String, WorldBundle)> {
+    let seeds = [0, 8, 42, 99, 1337].map(|seed| (seed.to_string(), home(seed)));
+    seeds
+        .into_iter()
+        .chain([("crowd".into(), crowd())])
+        .collect()
+}
+
+fn chains(ticks: u64) -> Vec<(String, String)> {
+    let run = |(name, bundle)| (name, chain(&bundle, ticks));
+    fixtures().into_iter().map(run).collect()
+}
+
+#[test]
+fn half_a_minute_keeps_its_digests() {
+    check_pins(&chains(30 * SECOND), &SHORT_PINS);
+}
+
+#[test]
+#[ignore = "a simulated day on six regions; use --release"]
+fn a_day_keeps_its_digests() {
+    check_pins(&chains(DAY), &DAY_PINS);
+}
+
+#[test]
+#[ignore = "two simulated days on each of 64 seeds; use --release"]
+fn sixty_four_seeds_keep_their_digests_for_two_days() {
+    let edges = [0, 1, 7, 8, 42, 99, u32::MAX as u64, u64::MAX - 1, u64::MAX];
+    let spread = (1..).map(|i: u64| i.wrapping_mul(SPREAD));
+    let run = |seed| (seed, chain(&home(seed), 2 * DAY));
+    let found: Vec<_> = edges.into_iter().chain(spread).take(64).map(run).collect();
+    assert_eq!(digest(&found).unwrap(), SWEEP_PIN, "{found:#?}");
+}
+
+/// Wall time and heap requests of repeated calls.
+#[derive(Default)]
+struct Meter {
+    times: Vec<Duration>,
+    heap: Allocated,
+}
+
+impl Meter {
+    fn measure<T>(&mut self, work: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let (result, used) = allocated(|| black_box(work()));
+        self.times.push(start.elapsed());
+        self.heap.calls += used.calls;
+        self.heap.bytes += used.bytes;
+        result
+    }
+
+    /// Nearest-rank percentiles in microseconds.
+    fn report(&mut self, name: &str) {
+        let calls = self.times.len();
+        if calls == 0 {
+            return;
+        }
+        self.times.sort_unstable();
+        let us = |pct: usize| self.times[(pct * calls).div_ceil(100) - 1].as_secs_f64() * 1e6;
+        let total = self.times.iter().sum::<Duration>().as_secs_f64() * 1e3;
+        println!(
+            "{name:22} x{calls:7} total {total:9.1} ms, p50 {:9.2} p95 {:9.2} us, \
+             heap {:9} requests ({:.3} each) {:11} B",
+            us(50),
+            us(95),
+            self.heap.calls,
+            self.heap.calls as f64 / calls as f64,
+            self.heap.bytes
+        );
+    }
+}
+
+/// Residents alone for `days`. Every 60th tick, when they decide, is also
+/// reported apart from the rest.
+fn profile_days(name: &str, bundle: &WorldBundle, days: u64) -> String {
+    let mut sim = Simulation::new(bundle, 1).unwrap();
+    let (mut walking, mut deciding) = (Meter::default(), Meter::default());
+    let start = Instant::now();
+    for tick in 1..=days * DAY {
+        let decides = tick.is_multiple_of(SECOND);
+        let meter = if decides { &mut deciding } else { &mut walking };
+        meter.measure(|| sim.step(&[]).unwrap());
+    }
+    let wall = start.elapsed().as_secs_f64() * 1e3;
+    let residents = sim.residents().len();
+    println!("{name}: {residents} residents, {days} days, wall {wall:.1} ms");
+    let heap = Allocated {
+        calls: walking.heap.calls + deciding.heap.calls,
+        bytes: walking.heap.bytes + deciding.heap.bytes,
+    };
+    deciding.report("  deciding ticks");
+    walking.report("  other ticks");
+    walking.times.append(&mut deciding.times);
+    walking.heap = heap;
+    walking.report("  all ticks");
+    sim.digest().unwrap()
+}
+
+#[test]
+#[ignore = "opt-in wall-clock profile, use --release --nocapture"]
+fn profile_resident_day() {
+    for (name, bundle) in fixtures() {
+        profile_days(&name, &bundle, 1);
+    }
+}
+
+#[test]
+#[ignore = "opt-in wall-clock profile, use --release --nocapture"]
+fn profile_resident_month() {
+    let run = |(name, bundle): (&str, WorldBundle)| {
+        let hash = profile_days(name, &bundle, MONTH_DAYS);
+        (name.to_string(), hash)
+    };
+    let found = [("8", home(8)), ("crowd", crowd())].map(run);
+    check_pins(&found, &MONTH_PINS);
+}
+
+/// Routes the baked grid answers over a day: once a second, from where each
+/// resident stands to the plaza and to the next resident's lot.
+#[test]
+#[ignore = "opt-in wall-clock profile, use --release --nocapture"]
+fn profile_day_of_routes() {
+    for (name, bundle) in fixtures() {
+        let nav = NavBake::bake(&bundle).unwrap();
+        let settlement = &bundle.region.settlement;
+        let spacing = bundle.region.spacing_mm as i32;
+        let cell = |PositionMm([x, _, z]): PositionMm| {
+            [x, z].map(|mm| ((mm + spacing / 2) / spacing) as usize)
+        };
+        let mut sim = Simulation::new(&bundle, 0).unwrap();
+        let mut meter = Meter::default();
+        let mut found = 0;
+        for tick in 1..=DAY {
+            sim.step(&[]).unwrap();
+            if !tick.is_multiple_of(SECOND) {
+                continue;
+            }
+            for (slot, resident) in sim.residents().iter().enumerate() {
+                let next = &settlement.buildings[(slot + 1) % settlement.buildings.len()];
+                let from = cell(resident.position());
+                for to in [settlement.centre, next.base].map(cell) {
+                    let path = meter.measure(|| nav.find_path_mm(from, to, 1_024));
+                    found += u64::from(path.is_some());
+                }
+            }
+        }
+        println!("{name}: {found} routes found");
+        meter.report("  route queries");
+    }
+}
+
+/// Region `[0, 0]` is the crowd. Every other one is the same ground, empty.
+fn frontier(crowd: &WorldBundle) -> impl Fn(RegionId) -> Result<WorldBundle, String> + use<> {
+    let empty = {
+        let mut region = crowd.region.clone();
+        region.settlement.buildings.clear();
+        region
+    };
+    let cache: BTreeMap<_, _> = [-1, 1]
+        .map(|x| {
+            let mut region = empty.clone();
+            region.id.x = x;
+            (x, WorldBundle::new(region).unwrap())
+        })
+        .into_iter()
+        .chain([(0, crowd.clone())])
+        .collect();
+    move |id| {
+        let known = cache.get(&id.x).filter(|_| id.z == 0);
+        known.cloned().ok_or("off the map".into())
+    }
+}
+
+/// Two actors leave the crowd by its eastern border and return a day later,
+/// so the crowd falls dormant and catches up. Restores include terrain, since
+/// an occupied region is rebuilt at once.
+#[test]
+#[ignore = "opt-in wall-clock profile, use --release --nocapture"]
+fn profile_atlas_crossings_and_saves() {
+    const TRIPS: usize = 16;
+    const ROUNDS: usize = 20;
+    let bundle = crowd();
+    let mut atlas = Atlas::new(42, 2, frontier(&bundle)).unwrap();
+    let [mut tick, mut leave, mut wake] = [(); 3].map(|()| Meter::default());
+    let [mut hash, mut save, mut restore] = [(); 3].map(|()| Meter::default());
+    let mut seen = Vec::new();
+    for trip in 0..TRIPS {
+        let out = trip % 2 == 0;
+        let heading = Move([if out { STRIDE } else { -STRIDE }, 0, 0]);
+        let mut crossed = 0;
+        while crossed < 2 {
+            let start = Instant::now();
+            let (crossings, used) = allocated(|| atlas.step(&[heading; 2]).unwrap());
+            let took = start.elapsed();
+            let meter = match (crossings.is_empty(), out) {
+                (true, _) => &mut tick,
+                (false, true) => &mut leave,
+                (false, false) => &mut wake,
+            };
+            meter.times.push(took);
+            meter.heap.calls += used.calls;
+            meter.heap.bytes += used.bytes;
+            for crossing in crossings {
+                crossing.outcome.unwrap();
+                crossed += 1;
+            }
+        }
+        if out {
+            // A day passes outside before the way back.
+            for _ in 0..DAY {
+                atlas.step(&[]).unwrap();
+            }
+        }
+        for _ in 0..ROUNDS {
+            tick.measure(|| atlas.step(&[]).unwrap());
+            seen.push(hash.measure(|| atlas.digest().unwrap()));
+            atlas.step(&[]).unwrap();
+            let bytes = save.measure(|| atlas.save().unwrap());
+            let source = frontier(&bundle);
+            atlas = restore.measure(|| Atlas::restore(source, &bytes).unwrap());
+        }
+    }
+    for (name, meter) in [
+        ("tick", &mut tick),
+        ("leave", &mut leave),
+        ("return after a day", &mut wake),
+        ("digest", &mut hash),
+        ("save", &mut save),
+        ("restore", &mut restore),
+    ] {
+        meter.report(name);
+    }
+    assert_eq!(digest(&seen).unwrap(), ATLAS_PIN);
+}

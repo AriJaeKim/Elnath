@@ -460,6 +460,12 @@ impl Routine {
         );
     }
 
+    /// Whether the next decision may finish a piece of goods, which is the only
+    /// time it asks for `room`.
+    pub(crate) fn finishing_goods(&self) -> bool {
+        self.goal == Goal::Work && self.supplies > 0 && self.active_seconds + 1 == ACTIVITY_SECONDS
+    }
+
     /// [`Self::decide`] under the settlement's current event, if any. Without
     /// `room` for the product, a work session is practice: the material is
     /// worked and kept, and no goods are made.
