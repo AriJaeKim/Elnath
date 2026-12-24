@@ -1,6 +1,6 @@
 use super::{
     SIDE, SPACING_MM, WATER_MM, position,
-    terrain::{HALO, HEIGHT_RANGE_MM, height_mm},
+    terrain::{HALO, HEIGHT_RANGE_MM, height_mm, heights_mm},
 };
 use elnath_core::{Building, BuildingKind, BuildingLayer, LotId, Paving, RegionId, Settlement};
 use ghx_proc_gen::{
@@ -39,26 +39,40 @@ impl Site {
         self.distance(x, z) <= self.radius + APRON
     }
 
-    fn find(map: &HeightMap, lots: usize) -> Option<Self> {
+    /// The first centre in row-major order with the least relief around it.
+    fn find(heights_mm: &[i32], lots: usize) -> Option<Self> {
         // Half a lot pitch on either side of each street, plus the outer
         // buildings' half-width. Never change a seam or its normal samples.
         let radius = (lots - 1) * LOT_STRIDE / 2 + 2;
         let margin = radius + APRON + 1;
+        let centres = SIDE - 2 * margin;
+        // Lowest and highest sample of a square: first along each row, then
+        // down the rows of those results.
+        let rows: Vec<_> = heights_mm
+            .as_chunks::<SIDE>()
+            .0
+            .iter()
+            .map(|row| {
+                let mut low = [i32::MAX; SIDE];
+                let mut high = [i32::MIN; SIDE];
+                for offset in margin - radius..=margin + radius {
+                    let samples = &row[offset..offset + centres];
+                    widen(&mut low, &mut high, samples, samples);
+                }
+                (low, high)
+            })
+            .collect();
         let mut best = None;
         let mut relief = MAX_RELIEF_MM + 1;
         for z in margin..SIDE - margin {
-            'centre: for x in margin..SIDE - margin {
-                let mut low = i32::MAX;
-                let mut high = i32::MIN;
-                for row in z - radius..=z + radius {
-                    for col in x - radius..=x + radius {
-                        let h = height_mm(map, col, row);
-                        low = low.min(h);
-                        high = high.max(h);
-                        if low < MIN_DRY_MM || high - low >= relief {
-                            continue 'centre;
-                        }
-                    }
+            let mut low = [i32::MAX; SIDE];
+            let mut high = [i32::MIN; SIDE];
+            for (row_low, row_high) in &rows[z - radius..=z + radius] {
+                widen(&mut low, &mut high, row_low, row_high);
+            }
+            for (x, (low, high)) in (margin..SIDE - margin).zip(low.into_iter().zip(high)) {
+                if low < MIN_DRY_MM || high - low >= relief {
+                    continue;
                 }
                 relief = high - low;
                 best = Some(Self {
@@ -74,11 +88,24 @@ impl Site {
     }
 }
 
+/// Lower `low` and raise `high` to take in another run of ranges.
+fn widen(low: &mut [i32], high: &mut [i32], lows: &[i32], highs: &[i32]) {
+    for (low, &other) in low.iter_mut().zip(lows) {
+        *low = (*low).min(other);
+    }
+    for (high, &other) in high.iter_mut().zip(highs) {
+        *high = (*high).max(other);
+    }
+}
+
 pub fn grade(map: &mut HeightMap, seed: u64) -> Option<Site> {
     // Try a town or village first. Downsize on rough coasts, leaving wholly
     // unsuitable regions wild instead of reclaiming water or cutting cliffs.
     let largest = if seed.is_multiple_of(3) { 4 } else { 3 };
-    let site = (2..=largest).rev().find_map(|lots| Site::find(map, lots))?;
+    let heights = heights_mm(map);
+    let site = (2..=largest)
+        .rev()
+        .find_map(|lots| Site::find(&heights, lots))?;
     let extent = site.radius + APRON;
     for z in site.z - extent..=site.z + extent {
         for x in site.x - extent..=site.x + extent {
@@ -258,5 +285,47 @@ mod tests {
             }
         }
         assert!(grade(&mut map, 0).is_none());
+    }
+
+    #[test]
+    fn the_chosen_site_is_the_first_with_the_least_relief() {
+        let mut found = 0;
+        for seed in 0..60u64 {
+            // Coarse steps tie often. Later seeds are rougher and wetter.
+            let heights: Vec<_> = (0..SIDE * SIDE)
+                .map(|i| {
+                    let patch =
+                        derive_tile_seed(seed, (i % SIDE / 5) as i32, (i / SIDE / 5) as i32);
+                    MIN_DRY_MM + (patch % (seed + 8)) as i32 * 100 - seed as i32 * 8
+                })
+                .collect();
+            for lots in 2..=4 {
+                let radius = (lots - 1) * LOT_STRIDE / 2 + 2;
+                let centres = radius + APRON + 1..SIDE - radius - APRON - 1;
+                let expected = centres
+                    .clone()
+                    .flat_map(|z| centres.clone().map(move |x| (z, x)))
+                    .filter_map(|(z, x)| {
+                        let square = (z - radius..=z + radius)
+                            .flat_map(|z| &heights[z * SIDE + x - radius..=z * SIDE + x + radius]);
+                        let low = *square.clone().min().unwrap();
+                        let relief = square.max().unwrap() - low;
+                        (low >= MIN_DRY_MM && relief <= MAX_RELIEF_MM).then_some((
+                            relief,
+                            z,
+                            x,
+                            low + relief / 2,
+                        ))
+                    })
+                    .min();
+                let site = Site::find(&heights, lots);
+                found += usize::from(site.is_some());
+                assert_eq!(
+                    site.map(|s| (s.z, s.x, s.y_mm)),
+                    expected.map(|(_, z, x, y_mm)| (z, x, y_mm)),
+                );
+            }
+        }
+        assert!((20..160).contains(&found), "one-sided fixture: {found}");
     }
 }
