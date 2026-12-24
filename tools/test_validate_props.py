@@ -195,6 +195,30 @@ class ValidateProps(unittest.TestCase):
             report = self.check((document, binary))
             self.assertEqual((report["errors"], len(report["warnings"])), ([], warnings))
 
+    def test_sparse_accessors_check_only_finite_base_data(self):
+        def sparse(positions=TRIANGLE):
+            """Vertex 1 moves to x=2, and the zero base normals become unit length."""
+            document, binary = model(positions)
+            parts = (struct.pack("<3f", 2, 0, 0), bytes(36), struct.pack("<9f", *(0, 0, 1) * 3),
+                     struct.pack("<4B", 1, 0, 0, 0), struct.pack("<4B", 0, 1, 2, 0))
+            for part in parts:
+                document["bufferViews"].append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(part)})
+                binary += part
+            document["buffers"][0]["byteLength"] = len(binary)
+            document["accessors"][0] |= {"max": [2, 1, 0], "sparse": {
+                "count": 1, "indices": {"bufferView": 4, "componentType": 5121}, "values": {"bufferView": 1}}}
+            document["accessors"].append({
+                "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC3", "sparse": {
+                    "count": 3, "indices": {"bufferView": 5, "componentType": 5121}, "values": {"bufferView": 3}}})
+            document["meshes"][0]["primitives"][0]["attributes"]["NORMAL"] = 1
+            return document, binary
+
+        report = self.check(sparse())
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(len(report["warnings"]), 2)
+        self.assertTrue(all("is sparse" in warning for warning in report["warnings"]))
+        self.assert_error(self.check(sparse((float("nan"), *TRIANGLE[1:]))), "NaN or infinity")
+
     def test_interleaved_vertices_are_read_by_stride(self):
         document, _ = model()
         rows = [TRIANGLE[i:i + 3] for i in (0, 3, 6)]
@@ -247,6 +271,15 @@ class ValidateProps(unittest.TestCase):
                 self.main(*args)
             self.assertEqual(refusal.exception.code, 2)
         self.run_cli.assert_not_called()
+
+    def test_oversized_integer_fails_only_its_own_file(self):
+        bad, good, out = self.root / "bad.gltf", self.root / "good.glb", self.root / "report.json"
+        bad.write_text('{"a":' + "9" * 5_000 + "}", encoding="utf-8")
+        good.write_bytes(pack(*model()))
+        self.assertEqual(self.main(bad, good, "--json-out", out), 1)
+        files = json.loads(out.read_text(encoding="utf-8"))["files"]
+        self.assertEqual([row["status"] for row in files], ["fail", "pass"])
+        self.assert_error(files[0], "JSON is invalid")
 
     def test_warnings_as_errors(self):
         document, binary = model()

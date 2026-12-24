@@ -59,6 +59,16 @@ class CrateRules(unittest.TestCase):
         self.assertEqual(tuple(map(int, levels.split(","))), eco.LEVEL_XP)
         self.assertIn("SHORTAGE_SECONDS: u64 = DAY_SECONDS;", SOURCES["events"])
 
+    def test_day_phase_boundaries_match_the_clock(self):
+        text = squash(SOURCES["clock"])
+        for name, second in (("MORNING_SECOND", 60), ("DUSK_SECOND", 150), ("NIGHT_SECOND", 190)):
+            with self.subTest(name):
+                self.assertEqual(getattr(eco, name), second)
+                self.assertIn(f"const {name}: u64 = {second};", text)
+        self.assertIn("0..MORNING_SECOND => TimeOfDay::Dawn, MORNING_SECOND..MIDDAY_SECOND => TimeOfDay::Morning, "
+                      "MIDDAY_SECOND..DUSK_SECOND => TimeOfDay::Midday, DUSK_SECOND..NIGHT_SECOND => TimeOfDay::Dusk, "
+                      "_ => TimeOfDay::Night,", text)
+
     def test_rules_without_a_named_constant_match(self):
         for source, lines in {
             "routine": [

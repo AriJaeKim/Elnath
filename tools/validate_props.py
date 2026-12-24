@@ -84,7 +84,9 @@ def parse_json(data):
     try:
         document = json.loads(data.decode("utf-8"), parse_constant=reject_constant,
                               object_pairs_hook=unique_object)
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+    except Broken:
+        raise
+    except (ValueError, RecursionError) as error:  # ValueError covers bad UTF-8, bad JSON and oversized integers
         raise Broken(f"JSON is invalid: {error}") from error
     if not isinstance(document, dict):
         raise Broken("JSON root is not an object")
@@ -244,7 +246,7 @@ class Checker:
         if low and high and any(a > b for a, b in zip(low, high)):
             self.error(f"{where} has min above max")
         if "sparse" in accessor:
-            self.warnings.append(f"{where} is sparse and its values were not read")
+            self.warnings.append(f"{where} is sparse and its substituted values were not read")
         if "bufferView" not in accessor:
             return
         if not self.index(accessor["bufferView"], self.bufferViews, f"{where}.bufferView"):
@@ -282,6 +284,8 @@ class Checker:
         if not math.isfinite(sum(values)):
             self.error(f"{where} contains NaN or infinity")
             return
+        if "sparse" in accessor:
+            return  # bounds and normals describe the substituted values, not this base data
         if i in self.normals and width == 3:
             bad = sum(abs(math.hypot(*normal) - 1) > UNIT_TOLERANCE
                       for normal in zip(values[::3], values[1::3], values[2::3]))
