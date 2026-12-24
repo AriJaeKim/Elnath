@@ -53,18 +53,15 @@ impl Ground {
         // The default rock threshold is rarely reached on eroded hills.
         // A slope of 1 - cos(16 degrees) gives full rock weight here.
         mapper.rules[Biome::Rock as usize] = SplatRule::new((0., 1.), (0.039, 1.), 18.);
-        let weights = mapper.generate(&terrain);
-        let mut heights_mm = Vec::with_capacity(SIDE * SIDE);
-        let mut water_mm = Vec::with_capacity(SIDE * SIDE);
+        let weights = mapper.generate(&terrain::with_normal_border(&terrain));
+        let heights_mm = terrain::heights_mm(&terrain);
+        let water_mm = heights_mm
+            .iter()
+            .map(|&height| (height < WATER_MM).then_some(WATER_MM))
+            .collect();
         let mut biome_weights = Vec::with_capacity(SIDE * SIDE);
-        for z in 0..SIDE {
-            for x in 0..SIDE {
-                let height = terrain::height_mm(&terrain, x, z);
-                heights_mm.push(height);
-                water_mm.push((height < WATER_MM).then_some(WATER_MM));
-                biome_weights
-                    .push(weights.data[(z + terrain::HALO) * weights.width + x + terrain::HALO]);
-            }
+        for row in weights.data.chunks_exact(weights.width).skip(1).take(SIDE) {
+            biome_weights.extend_from_slice(&row[1..=SIDE]);
         }
         Self {
             terrain,
