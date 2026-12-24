@@ -1,6 +1,9 @@
 //! Settlement facades. Every part is a closed solid in metres, local to the
 //! house base with the street door on +Z, and parts batch by finish.
-use crate::garden::{Brush, flower_box};
+use crate::{
+    garden::{Brush, flower_box},
+    masonry::clad,
+};
 use bevy::prelude::*;
 use elnath_core::{Building, BuildingKind, LotId};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -8,6 +11,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Finish {
     Stone,
+    Brick,
     Plaster,
     Timber,
     Slate,
@@ -16,8 +20,9 @@ pub(crate) enum Finish {
 }
 
 impl Finish {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Stone,
+        Self::Brick,
         Self::Plaster,
         Self::Timber,
         Self::Slate,
@@ -28,6 +33,7 @@ impl Finish {
     fn name(self) -> &'static str {
         match self {
             Self::Stone => "facade stone",
+            Self::Brick => "facade brick",
             Self::Plaster => "facade plaster",
             Self::Timber => "facade timber",
             Self::Slate => "facade slate",
@@ -109,22 +115,22 @@ pub(crate) fn batch<'a>(parts: impl Iterator<Item = &'a Part> + Clone) -> Vec<Pa
         .collect()
 }
 
-pub(crate) const WOOD: u32 = 0x653446;
-pub(crate) const TRIM: u32 = 0xffcf7d;
+pub(crate) const WOOD: u32 = 0x4c3a32;
+pub(crate) const TRIM: u32 = 0xb8935a;
 const AMBER: u32 = 0xffc35d;
-const BRICK: u32 = 0xbf6a4d;
-const LEAF: u32 = 0x4d9660;
-const SHUTTER: u32 = 0x248987;
-const TILE: u32 = 0x247b93;
-const SLATE: u32 = 0x414364;
-const SLATES: [u32; 3] = [SLATE, 0x4b4c6e, 0x393c5a];
-const FASCIA: u32 = 0x784d69;
-const GABLE: u32 = 0xffdfba;
-pub(crate) const IRON: u32 = 0x3d3750;
-const PLASTERS: [u32; 3] = [0xffe0b5, 0xf6dcc4, 0xf3e4c0];
-pub(crate) const STONES: [u32; 3] = [0xd9d0cf, 0xcfc8d0, 0xded2c4];
+const BRICK: u32 = 0x8f5647;
+const LEAF: u32 = 0x4f6f4a;
+const SHUTTER: u32 = 0x2f5552;
+const TILE: u32 = 0x34505c;
+const SLATE: u32 = 0x44474f;
+const SLATES: [u32; 3] = [SLATE, 0x4d5058, 0x3b3e47];
+const FASCIA: u32 = 0x4f3f3c;
+const GABLE: u32 = 0xcdb894;
+pub(crate) const IRON: u32 = 0x2f3036;
+const PLASTERS: [u32; 3] = [0xcfc0a3, 0xc4b8a6, 0xbfb69b];
+pub(crate) const STONES: [u32; 3] = [0xa9a5a0, 0x9f9da0, 0xb0a89b];
 const ROOM: u32 = 0x8a5a4e;
-pub(crate) const CURTAINS: [u32; 3] = [0x8f3f55, 0x2f6f78, 0x6f5590];
+pub(crate) const CURTAINS: [u32; 3] = [0x7a3d4a, 0x35595f, 0x5a4a6b];
 
 /// The roof reaches this far past the walls. Nothing else may project further.
 pub(crate) const EAVE_M: f32 = 0.625;
@@ -266,7 +272,8 @@ pub(crate) fn cuboid(brush: &mut Brush, pose: Transform, size: Vec3, rgb: u32) {
 pub(crate) struct Kit(pub Vec<Part>);
 
 impl Kit {
-    pub(crate) fn add(&mut self, name: &'static str, finish: Finish, mesh: Mesh) {
+    pub(crate) fn add(&mut self, name: &'static str, finish: Finish, mut mesh: Mesh) {
+        clad(&mut mesh, finish == Finish::Timber);
         let min_y_m = mesh
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .and_then(|values| values.as_float3())
@@ -432,7 +439,7 @@ fn pieces(building: &Building) -> Vec<Part> {
     };
 
     let plaster = (Plaster, choose(PLASTERS, seed, 16));
-    let ground = if forge { (Stone, BRICK) } else { plaster };
+    let ground = if forge { (Brick, BRICK) } else { plaster };
     shell(
         &mut kit,
         walls,
@@ -534,11 +541,11 @@ fn pieces(building: &Building) -> Vec<Part> {
     door(&mut kit, d, forge, stone);
     if forge {
         let stack = Vec3::new(w * 0.28, h, -1.);
-        for (rgb, lift, size) in [
-            (BRICK, 0.74, Vec3::new(0.85, 3.3, 0.85)),
-            (stone, 2.4, Vec3::new(1.1, 0.29, 1.1)),
+        for (finish, rgb, lift, size) in [
+            (Brick, BRICK, 0.74, Vec3::new(0.85, 3.3, 0.85)),
+            (Stone, stone, 2.4, Vec3::new(1.1, 0.29, 1.1)),
         ] {
-            kit.block("chimney", Stone, rgb, stack + Vec3::Y * lift, size);
+            kit.block("chimney", finish, rgb, stack + Vec3::Y * lift, size);
         }
     }
     kit.0

@@ -115,6 +115,8 @@ Press **F7** to preview the wind: calm, breeze, gale, then back to the weather. 
 
 Press F8 to cycle Silk character shading on opaque avatar surfaces (custom VRM alpha-cutout and blended layers retain MToon and any authored MToon outlines). The label above the sound label shows the current style. **Hybrid** is the default: semi-PBR skin and fabric, brighter cel-shaded hair and no Silk ink outlines. **Endfield** uses semi-PBR on opaque Silk surfaces except eyes, lashes and small facial details, without Silk outlines. **ZZZ** uses cel shading with Silk ink outlines. Pass `--render-style hybrid`, `endfield` or `zzz` to choose at startup. Ground, water and trees more than 68 m away follow the style too: softer and paler in Endfield, crisper and more vivid in ZZZ. The choice only changes this window. It is never saved or sent to a server.
 
+Press **F9** to turn fine shading off or on: darkening in corners, contact shadows and the glow in the air around lit lamps. It starts on. Pass `--detail low` to start with it off on a slower GPU. Weather, wet paving and lamp light stay the same. The choice only changes this window.
+
 Within two metres, press E to greet a resident and E again to help. A resident may ask for a commission or pass along plaza news once they trust you. G gives your newest craft. The HUD and the resident's mouth use the same reply. Pass `--locale ja-JP` for romanized Japanese dialogue, valley HUD and customizer labels in solo and connected play. Missing or unsupported locales use `en-US`, as does any single line the chosen locale lacks.
 
 For the traveler, pass `--voice-pcm <file.pcm>` to play one raw mono 16 kHz signed 16-bit little-endian clip (25 ms to 60 seconds, no WAV header). With an audio output device, mouth shapes follow the playback position. Smoke mode mutes playback. No microphone, speech synthesis, upload or voice replication is involved.
@@ -160,10 +162,11 @@ Use only tune views for adjustments. Both results are visible together, so repea
 
 #### Check lighting and GPU time
 
-Use `--render-qa DIR` for a hidden 1920×1080 Vulkan run on the bundled traveler or a trusted local `--avatar`. `DIR` must be new or empty, in an existing folder outside any Git checkout, or the run refuses to start. `target/` is inside this one. In PowerShell, use `$env:TEMP\elnath-render-qa`. Add `--render-qa-part timing`, `fit` or `shade` to run one part.
+Use `--render-qa DIR` for a hidden 1920×1080 Vulkan run on the bundled traveler or a trusted local `--avatar`. `DIR` must be new or empty, in an existing folder outside any Git checkout, or the run refuses to start. `target/` is inside this one. In PowerShell, use `$env:TEMP\elnath-render-qa`. Add `--render-qa-part timing`, `fit`, `look` or `shade` to run one part.
 
-- `timing` records GPU p50 and p95 with the depth and normal prepass off and on. Use a release build with nothing else on the GPU. The limit is a p95 of 16.6 ms and applies to optimized builds only.
+- `timing` records GPU p50 and p95 at midday, on a rainy night and at a rainy dusk. Each runs with `--detail low`, with the prepass alone, with occlusion and contact shadows, and with lamp glow on top. Shading may add 3.0 ms and glow 2.0 ms. Use a release build with nothing else on the GPU. The limit is a p95 of 16.6 ms and applies to optimized builds only.
 - `fit` looks for pixels lost to the prepass across three blinks and three bodies. The limit is no holes, and at most 1 changed pixel per 1,000 avatar pixels. It also compares the whole plaza in four directions, where at most 20 pixels may change by more than 2 of 255.
+- `look` takes 37 stills and measures the shown pixels. Under 1% of each play view may clip and under 15% may be near black. The highlight a lamp casts on wet paving must slide at least 0.15 m when the camera moves, and there must be none at midday. The ground at a wall's foot must lose at least 5% more light to occlusion than open ground. The face must be at least 1.5 times as bright as the rainy night behind it. A slow pan may flash at most 0.1% of the paving pixels.
 - `shade` walks the avatar from sun into building shade. The body must dim by at least 35%, with no hard line on the face.
 
 The run writes `render_report.json` last and exits nonzero if a limit fails. The report omits the avatar path, but the PNGs show the model.

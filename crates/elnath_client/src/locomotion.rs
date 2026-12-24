@@ -75,7 +75,12 @@ const REACH: [[f32; 3]; 2] = [[-0.22, 0.42, -0.16], [-0.06, 0., 0.]];
 
 pub fn register(app: &mut App) {
     if app.world().contains_resource::<Assets<Mesh>>() {
-        app.add_systems(Update, bind);
+        app.add_systems(Update, bind).add_systems(
+            Update,
+            lighten
+                .after(bind)
+                .run_if(resource_exists::<crate::detail::Effects>),
+        );
     }
     app.init_resource::<ClipPose>()
         .add_systems(PostUpdate, restore_clip.before(AnimationSystems))
@@ -531,6 +536,31 @@ fn contact_tone(p: Vec3) -> [f32; 4] {
     [tone, tone, tone, falloff * falloff]
 }
 
+#[derive(Component)]
+struct Footprint;
+
+/// The ovals carry less of the weight where the renderer traces contact shadows.
+fn footprint(traced: bool) -> Color {
+    Color::srgba(0.12, 0.075, 0.17, if traced { 0.2 } else { 0.45 })
+}
+
+fn lighten(
+    effects: Res<crate::detail::Effects>,
+    added: Query<(), Added<Footprint>>,
+    ovals: Query<&MeshMaterial3d<StandardMaterial>, With<Footprint>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    if !effects.is_changed() && added.is_empty() {
+        return;
+    }
+    // Every foot wears the same material.
+    if let Some(oval) = ovals.iter().next()
+        && let Some(mut material) = materials.get_mut(&oval.0)
+    {
+        material.base_color = footprint(effects.contact);
+    }
+}
+
 impl FromWorld for ContactShadow {
     fn from_world(world: &mut World) -> Self {
         let mut mesh = Plane3d::default()
@@ -552,7 +582,7 @@ impl FromWorld for ContactShadow {
             world
                 .resource_mut::<Assets<StandardMaterial>>()
                 .add(StandardMaterial {
-                    base_color: Color::srgba(0.12, 0.075, 0.17, 0.45),
+                    base_color: footprint(false),
                     alpha_mode: AlphaMode::Blend,
                     unlit: true,
                     ..default()
@@ -684,6 +714,7 @@ fn bind(
                         commands
                             .spawn((
                                 ChildOf(root.id()),
+                                Footprint,
                                 Mesh3d(shadow.0.clone()),
                                 MeshMaterial3d(shadow.1.clone()),
                                 NotShadowCaster,
