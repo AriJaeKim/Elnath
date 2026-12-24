@@ -1,4 +1,5 @@
 //! Native preview of the same region exported by the offline CLI.
+mod ajian_gestures;
 mod atmosphere;
 mod avatar;
 mod customizer;
@@ -10,6 +11,8 @@ mod fallback;
 mod fitting;
 mod framing;
 mod garden;
+#[cfg(test)]
+mod heap;
 mod help;
 mod holdout;
 mod horizon;
