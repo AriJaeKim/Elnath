@@ -919,7 +919,7 @@ mod tests {
             }
         }
         // Painted features stay well below every body surface.
-        for painted in ["FACE", "IRIS", "SCLERA", "LASH"] {
+        for painted in ["FACE", "IRIS", "SCLERA", "LASH", "DETAIL"] {
             for body in ["HAIR", "SKIN", "CLOTH", "LACE", "METAL", "default"] {
                 assert!(
                     rim_row(painted)[0] * 3. < rim_row(body)[0],

@@ -447,7 +447,8 @@ fn rim_response(kind: u32) -> vec4<f32> {
     switch kind {
         case HAIR: { return vec4<f32>(0.78, 0.62, 0.24, 0.30); }
         case FACE: { return vec4<f32>(0.13, 0.58, 0.28, 0.60); }
-        case IRIS, SCLERA, LASH: { return vec4<f32>(0.10, 0.60, 0.26, 0.0); }
+        // DETAIL is custom lip, catchlight and hair highlight paint.
+        case IRIS, SCLERA, LASH, DETAIL: { return vec4<f32>(0.10, 0.60, 0.26, 0.0); }
         case SKIN: { return vec4<f32>(0.46, 0.60, 0.28, 0.60); }
         case CLOTH: { return vec4<f32>(0.62, 0.56, 0.32, 0.35); }
         case LACE: { return vec4<f32>(0.42, 0.56, 0.32, 0.30); }
