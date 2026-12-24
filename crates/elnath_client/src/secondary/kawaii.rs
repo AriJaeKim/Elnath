@@ -1,8 +1,12 @@
 //! Stylized secondary-chain constraints. All lengths are in world metres.
 //! Use the VRM humanoid axes, never joint names or simulation inputs.
-use super::{clock, contact::Shape};
+use super::{
+    clock,
+    cloth::{STILL_SHIFT_M, STILL_TURN_RAD},
+    contact::Shape,
+};
 use crate::atmosphere::EnvironmentWind;
-use bevy::prelude::*;
+use bevy::{math::Affine3A, prelude::*};
 
 const CONE_RAD: f32 = 65_f32.to_radians();
 // A coat, apron or skirt span may ride up over a raised thigh but should
@@ -13,6 +17,24 @@ const DRAG_FLOOR: f32 = 0.08;
 const CHEST_DEADBAND_M: f32 = 0.02;
 // Metres of floor depth, or cosine of the cone angle.
 const LIMIT_SLACK: f32 = 2e-6;
+
+/// Whether a pose is within the cloth's quiet thresholds of another. Compares
+/// basis columns, whose drift is the turn in radians at unit scale.
+pub(super) fn still(from: &Affine3A, to: &Affine3A) -> bool {
+    let (a, b) = (from.matrix3, to.matrix3);
+    let turn = (a.x_axis - b.x_axis)
+        .length_squared()
+        .max((a.y_axis - b.y_axis).length_squared())
+        .max((a.z_axis - b.z_axis).length_squared());
+    from.translation.distance_squared(to.translation) <= STILL_SHIFT_M * STILL_SHIFT_M
+        && turn <= STILL_TURN_RAD * STILL_TURN_RAD
+}
+
+/// Small angle between two unit rotations, in radians. `Quat::angle_between`
+/// takes an arc cosine, which cannot resolve turns under about 0.0005.
+pub(super) fn turned(a: Quat, b: Quat) -> f32 {
+    2. * (a - b).length().min((a + b).length())
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
