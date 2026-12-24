@@ -19,7 +19,45 @@ const SCALE: f32 = SPACING_MM as f32 / HEIGHT_RANGE_MM;
 const WATER: f32 = WATER_MM as f32 / HEIGHT_RANGE_MM;
 
 pub fn height_mm(map: &HeightMap, x: usize, z: usize) -> i32 {
-    (map.get(x + HALO, z + HALO) * HEIGHT_RANGE_MM).round() as i32
+    to_mm(map.get(x + HALO, z + HALO))
+}
+
+fn to_mm(height: f32) -> i32 {
+    (height * HEIGHT_RANGE_MM).round() as i32
+}
+
+/// The region's own samples in millimetres, without the halo.
+pub fn heights_mm(map: &HeightMap) -> Vec<i32> {
+    let mut heights = Vec::with_capacity(SIDE * SIDE);
+    for row in map
+        .data()
+        .as_chunks::<PADDED>()
+        .0
+        .iter()
+        .skip(HALO)
+        .take(SIDE)
+    {
+        heights.extend(row[HALO..HALO + SIDE].iter().copied().map(to_mm));
+    }
+    heights
+}
+
+/// The region with the one sample around it that its border normals read.
+/// Erosion needs the rest of the halo, material weights do not.
+pub fn with_normal_border(map: &HeightMap) -> HeightMap {
+    const CROPPED: usize = SIDE + 2;
+    let mut cropped = HeightMap::new(CROPPED, CROPPED, SCALE);
+    let rows = map.data().as_chunks::<PADDED>().0.iter().skip(HALO - 1);
+    for (to, from) in cropped
+        .data_mut()
+        .as_chunks_mut::<CROPPED>()
+        .0
+        .iter_mut()
+        .zip(rows)
+    {
+        to.copy_from_slice(&from[HALO - 1..HALO - 1 + CROPPED]);
+    }
+    cropped
 }
 
 // Overlapping windows centred on world lattice corners. A droplet modifies
@@ -77,15 +115,21 @@ impl CornerCache {
 fn corner_window((seed, cx, cz): CornerKey) -> HeightMap {
     let broad = Perlin::new(seed as u32);
     let detail = Perlin::new((seed >> 32) as u32);
-    let coordinate = |corner, i| (corner * STRIDE as i64 + i as i64 - RADIUS as i64) as f64;
+    // World coordinate of a sample, in broad and in detail noise cells.
+    let coordinates = |corner: i64| -> [(f64, f64); WINDOW] {
+        std::array::from_fn(|i| {
+            let w = (corner * STRIDE as i64 + i as i64 - RADIUS as i64) as f64;
+            (w / 48., w / 9.)
+        })
+    };
+    let columns = coordinates(cx);
     let mut window = HeightMap::new(WINDOW, WINDOW, SCALE);
-    for z in 0..WINDOW {
-        for x in 0..WINDOW {
-            let wx = coordinate(cx, x);
-            let wz = coordinate(cz, z);
+    let rows = window.data_mut().as_chunks_mut::<WINDOW>().0.iter_mut();
+    for (row, (broad_z, detail_z)) in rows.zip(coordinates(cz)) {
+        for (height, (broad_x, detail_x)) in row.iter_mut().zip(columns) {
             let h =
-                0.5 + 0.4 * broad.get([wx / 48., wz / 48.]) + 0.1 * detail.get([wx / 9., wz / 9.]);
-            window.set(x, z, h as f32);
+                0.5 + 0.4 * broad.get([broad_x, broad_z]) + 0.1 * detail.get([detail_x, detail_z]);
+            *height = h as f32;
         }
     }
     let mut rain = HydraulicErosion::new(derive_tile_seed(seed, cx as i32, cz as i32));
@@ -98,6 +142,8 @@ fn corner_window((seed, cx, cz): CornerKey) -> HeightMap {
 
 pub fn elevation(id: RegionId, corners: &CornerCache) -> HeightMap {
     let mut map = HeightMap::new(PADDED, PADDED, SCALE);
+    // Samples along one axis from which a window can have any weight.
+    let reach = |origin: usize| origin.saturating_sub(RADIUS)..(origin + RADIUS).min(PADDED);
     for dz in 0..=1 {
         for dx in 0..=1 {
             let key = (id.seed, i64::from(id.x) + dx, i64::from(id.z) + dz);
@@ -106,14 +152,18 @@ pub fn elevation(id: RegionId, corners: &CornerCache) -> HeightMap {
 
             let ox = HALO + dx as usize * STRIDE;
             let oz = HALO + dz as usize * STRIDE;
-            for z in 0..PADDED {
+            let columns = reach(ox);
+            let weights: [f32; PADDED] = std::array::from_fn(|x| influence(x.abs_diff(ox)));
+            let heights = map.data_mut();
+            for z in reach(oz) {
                 let wz = influence(z.abs_diff(oz));
-                for x in 0..PADDED {
-                    let weight = influence(x.abs_diff(ox)) * wz;
-                    if weight > 0. {
-                        let sample = window.get(x + RADIUS - ox, z + RADIUS - oz);
-                        map.set(x, z, map.get(x, z) + sample * weight);
-                    }
+                let from = (z + RADIUS - oz) * WINDOW + columns.start + RADIUS - ox;
+                let samples = &window.data()[from..from + columns.len()];
+                let row = &mut heights[z * PADDED..][columns.clone()];
+                for ((height, sample), wx) in
+                    row.iter_mut().zip(samples).zip(&weights[columns.clone()])
+                {
+                    *height += sample * (wx * wz);
                 }
             }
         }

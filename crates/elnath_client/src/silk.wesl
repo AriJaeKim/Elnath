@@ -62,6 +62,26 @@ const HYBRID: u32 = 0u;
 const ENDFIELD: u32 = 1u;
 const ZZZ: u32 = 2u;
 const TAU: f32 = 6.2831853;
+const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// Character tuning per style, in the order Hybrid, Endfield, ZZZ.
+const RING_GAIN: vec3<f32> = vec3<f32>(1.45, 0.75, 1.30);
+// Half width and edge blur, as the cosine between strand and half vector.
+const RING_WIDTH: vec3<f32> = vec3<f32>(0.060, 0.085, 0.050);
+const RING_BLUR: vec3<f32> = vec3<f32>(0.035, 0.075, 0.006);
+// Sun weight in the half vector. The camera always weighs 1.
+const RING_FOLLOW: vec3<f32> = vec3<f32>(0.55, 0.85, 0.35);
+const SCATTER_GAIN: vec3<f32> = vec3<f32>(1.0, 1.3, 0.75);
+// Half width of the warm band on limbs, in N.L.
+const SCATTER_WIDTH: vec3<f32> = vec3<f32>(0.22, 0.30, 0.09);
+const RIM_GAIN: vec3<f32> = vec3<f32>(0.72, 0.50, 1.0);
+const RIM_SPREAD: vec3<f32> = vec3<f32>(1.0, 1.25, 0.60);
+// Shadow-side edge darkening in daylight. ZZZ already has ink.
+const EDGE_SHADE: vec3<f32> = vec3<f32>(0.30, 0.36, 0.14);
+// Blood tints the terminator: light added, then a hue shift near constant luminance.
+const SCATTER_ADD: vec3<f32> = vec3<f32>(0.16, 0.036, 0.012);
+const SCATTER_TINT: vec3<f32> = vec3<f32>(1.12, 0.96, 0.90);
+const RIM_LIMIT: f32 = 1.5;
 
 struct Surface {
     @builtin(position) clip: vec4<f32>,
@@ -312,32 +332,58 @@ fn face_light(uv: vec2<f32>, light: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
 
 // Without a painted distance field, light the head plane first. Limit
 // sculpted relief so a single triangle cannot put a cheek in shadow.
-fn custom_face_light(light: vec3<f32>, normal: vec3<f32>) -> f32 {
+fn custom_face_ramp(light: vec3<f32>, normal: vec3<f32>) -> f32 {
     let plane = 0.72 * light.z + 0.28 * light.y;
     let relief = clamp(dot(normal, light) - plane, -0.45, 0.45);
-    let key = smoothstep(-0.38, 0.36, plane + 0.26 * relief);
+    return smoothstep(-0.38, 0.36, plane + 0.26 * relief);
+}
+
+fn custom_face_light(light: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let key = custom_face_ramp(light, normal);
     let jaw = smoothstep(0.32, 0.84, -normal.y) * saturate(light.y + 0.32);
     // Preserve a small underside cut even when frontal light saturates the ramp.
     let underside = smoothstep(0.12, 0.48, -normal.y) * saturate(light.y);
     return mix(0.42, 1.0, key) * (1.0 - 0.30 * jaw - 0.12 * underside);
 }
 
-fn hair_ring(n: vec3<f32>, up: vec3<f32>, half_vector: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    // Shift the strand tangent along the normal. Break the Kajiya-Kay
-    // highlight at painted lock boundaries instead of a continuous band.
+// Position across the angel ring, zero on its crest. Strands follow the bone
+// axis, tilted toward the normal so the ring sits on the crown. Locks offset
+// it in steps and fine strands fray its edge until they shrink below a pixel.
+fn ring_offset(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, tilt: f32) -> f32 {
     let tangent = up - n * dot(n, up);
-    let grain = sin(uv.x * 50.265 + 0.8 * sin(uv.y * 13.0));
-    let strand = normalize(tangent + n * (0.12 + 0.046 * grain));
-    let t = dot(strand, half_vector);
-    let distance_to_ring = abs(t);
-    let aa = clamp(fwidth(t) * 0.55, 0.008, 0.08);
-    let band = textureSample(sweep, field_sampler, uv).r;
-    let core = 1.0 - smoothstep(0.032-aa, 0.032+aa, distance_to_ring);
-    let halo = 1.0 - smoothstep(0.045, 0.12, distance_to_ring);
-    // Keep the painted crest visible when the moving lobe slips off it.
-    let crest = smoothstep(0.10, 0.72, band);
-    let shine = 0.38 * crest + (1.32 * core + 0.19 * halo) * (0.12 + band);
-    return silk.highlight.rgb * shine * (0.73 + 0.27 * grain);
+    let lock = sin(uv.x * 50.265 + 0.8 * sin(uv.y * 13.0));
+    let fray = sin(uv.x * 402.12 + 2.0 * lock) * detail_fade(uv, 64.0);
+    return dot(normalize(tangent + n * (tilt + 0.05 * lock + 0.022 * fray)), h);
+}
+
+// Angel ring: a crest that slides with the camera and, less, with the sun.
+// A wider lobe below it, tinted by the hair, stands in for light that has
+// passed through the strands.
+fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
+    let style = min(silk.style, ZZZ);
+    // Backlight would drag the ring over the crown, so let it go there.
+    let follow = RING_FOLLOW[style] * saturate(0.5 + 0.5 * dot(eye, sun));
+    let h = normalize(eye + follow * sun);
+    let t = ring_offset(n, up, h, uv, 0.25);
+    let blur = RING_BLUR[style] + clamp(0.55 * fwidth(t), 0.004, 0.08);
+    let width = RING_WIDTH[style];
+    let core = 1.0 - smoothstep(width - blur, width + blur, abs(t));
+    let halo = 1.0 - smoothstep(width, 0.20 + width, abs(t));
+    let inner = 1.0 - smoothstep(0.0, 0.34, abs(ring_offset(n, up, h, uv, 0.08)));
+    // The painted sheet dims the ring between locks and holds a fainter crest
+    // where the moving ring slips off it. Imported hair without a sheet keeps
+    // an unbroken ring.
+    let painted = textureSample(sweep, field_sampler, uv).r;
+    let sheet = silk.has_sweep != 0u;
+    let locks = select(1.0, mix(0.45, 1.0, smoothstep(0.01, 0.30, painted)), sheet);
+    let crest = select(0.0, smoothstep(0.10, 0.72, painted), sheet);
+    // Keep the ring off the silhouette, where the rim takes over, and let it
+    // sink on the side away from the sun.
+    let seen = smoothstep(0.10, 0.50, dot(n, eye)) * smoothstep(0.0, 0.35, dot(n, h));
+    let lit = mix(0.70, 1.0, smoothstep(-0.35, 0.45, dot(n, sun)));
+    let shine = silk.highlight.rgb * (1.05 * core + 0.20 * halo + crest * (0.40 + 0.35 * core))
+        + 0.30 * base * inner;
+    return RING_GAIN[style] * shine * locks * seen * lit;
 }
 
 // Fade procedural detail out before its period reaches two pixels.
@@ -385,6 +431,33 @@ fn strand_specular(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, bas
     let inner = pow(max(1.0 - far * far, 0.0), 14.0);
     let mask = 0.35 + 0.65 * textureSample(sweep, field_sampler, uv).r;
     return (0.55 * silk.highlight.rgb * surface + 0.16 * base * inner) * mask;
+}
+
+// Warm band across the terminator, where light that entered lit skin comes
+// back out. Zero in full sun and in deep shadow.
+fn scatter_band(diffuse: f32) -> f32 {
+    let width = SCATTER_WIDTH[min(silk.style, ZZZ)];
+    let d = saturate(abs(diffuse - 0.08) / (2.0 * width));
+    return (1.0 - d * d) * (1.0 - d * d);
+}
+
+// Fresnel rim per surface: gain, first grazing value, falloff and how far
+// the surface tints it.
+fn rim_response(kind: u32) -> vec4<f32> {
+    switch kind {
+        case HAIR: { return vec4<f32>(0.78, 0.62, 0.24, 0.30); }
+        case FACE: { return vec4<f32>(0.13, 0.58, 0.28, 0.60); }
+        // DETAIL is custom lip, catchlight and hair highlight paint.
+        case IRIS, SCLERA, LASH, DETAIL: { return vec4<f32>(0.10, 0.60, 0.26, 0.0); }
+        case SKIN: { return vec4<f32>(0.46, 0.60, 0.28, 0.60); }
+        case CLOTH: { return vec4<f32>(0.62, 0.56, 0.32, 0.35); }
+        case LACE: { return vec4<f32>(0.42, 0.56, 0.32, 0.30); }
+        case LEATHER: { return vec4<f32>(0.80, 0.66, 0.20, 0.10); }
+        case TIGHTS: { return vec4<f32>(0.58, 0.58, 0.30, 0.30); }
+        case SATIN: { return vec4<f32>(0.84, 0.62, 0.24, 0.40); }
+        case JEWEL, METAL: { return vec4<f32>(0.95, 0.68, 0.18, 0.60); }
+        default: { return vec4<f32>(0.70, 0.60, 0.26, 0.25); }
+    }
 }
 
 struct Response {
@@ -542,6 +615,8 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     var base = silk.color.rgb * textureSample(paint, brush, uv).rgb;
     var key = smoothstep(0.05, 0.13, dot(n, sun));
     var accent = vec3<f32>(0.0);
+    var scatter = 0.0;
+    var sunlit = 1.0;
     var shade = vec3<f32>(0.54, 0.48, 0.75);
     if silk.custom != 0u {
         shade = silk.shade.rgb;
@@ -553,9 +628,12 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
             shade = silk.shade.rgb * vec3<f32>(0.96, 0.91, 1.04);
             base = portrait(base, uv) * vec3<f32>(1.12, 1.04, 1.06);
         }
-        accent = base * vec3<f32>(0.16, 0.036, 0.012) * face.y;
+        scatter = face.y;
     } else if silk.kind == FACE {
         key = custom_face_light(local * sun, local * n);
+        // The ramp spans the whole head, so its band is broad. Halve it.
+        let ramp = custom_face_ramp(local * sun, local * n);
+        scatter = 2.0 * ramp * (1.0 - ramp);
     } else if silk.custom != 0u && (silk.kind == IRIS || silk.kind == SCLERA) {
         // The upper lid stays on the surface even when the iris recedes.
         key = 0.86 + 0.14 * smoothstep(-0.45, 0.48, dot(n, sun));
@@ -581,6 +659,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         accent = (0.12 * base + vec3<f32>(0.012, 0.011, 0.016)) * sheen * strength * key;
     } else if silk.kind == SKIN {
         shade = silk.shade.rgb;
+        scatter = scatter_band(dot(n, sun));
     } else if silk.kind == SCLERA && silk.custom == 0u {
         key = 1.0;
         // Both eye sheets start at the upper lid (v = 0).
@@ -610,7 +689,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     } else if silk.kind == HAIR {
         shade = silk.shade.rgb;
         base *= mix(vec3<f32>(1.0), vec3<f32>(1.9, 1.14, 1.65), smoothstep(0.61, 1.0, uv.y));
-        accent = hair_ring(n, in.up, halfway, uv);
+        accent = hair_ring(n, in.up, eye, sun, uv, base);
     } else if silk.kind == IRIS && silk.custom == 0u {
         let glint = local * halfway;
         // Keep the corneal reflection below the upper lash and off the pupil.
@@ -623,9 +702,11 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         accent = 4.0 * silk.highlight.rgb * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic;
         key = 1.0;
     }
-    if silk.kind == HAIR && silk.style == HYBRID {
-        accent *= 1.6;
-    }
+    // Daylight relative to clear noon: about 0.1 at night, 0.5 in dusk rain.
+    let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
+    let daylight = saturate(dot(tint, LUMA));
+    let style = min(silk.style, ZZZ);
+    scatter *= SCATTER_GAIN[style] * mix(0.55, 1.0, daylight);
     // ZZZ keeps the cel look above. Painted eyes, lashes and facial details
     // keep it in every style, and Hybrid also keeps it on hair.
     let semi_pbr = silk.style != ZZZ && silk.kind != IRIS && silk.kind != SCLERA
@@ -636,7 +717,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let wide = smoothstep(-0.32, 0.64, diffuse);
         if silk.kind == HAIR {
             key = wide;
-            accent = 0.35 * accent + strand_specular(n, in.up, halfway, uv, base);
+            accent += strand_specular(n, in.up, halfway, uv, base);
         } else if silk.kind == TIGHTS || silk.kind == SATIN || silk.kind == METAL {
             // These already carry an anisotropic lobe and, for metal, a dark base.
             key = wide;
@@ -655,10 +736,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
                 key = wide;
                 accent = specular + fuzz * (0.35 + base);
             }
-            if silk.kind == SKIN {
-                // Red scatters furthest across the terminator.
-                accent += base * vec3<f32>(0.10, 0.030, 0.012) * 4.0 * key * (1.0 - key);
-            } else if silk.kind == JEWEL {
+            if silk.kind == JEWEL {
                 accent += 0.21 * base;
             }
             // Metal reflects light it would otherwise scatter.
@@ -666,9 +744,10 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         }
         // Shadows lose part of their violet and pick up more sky from above
         // than from the ground.
-        let grey = vec3<f32>(dot(shade, vec3<f32>(0.2126, 0.7152, 0.0722)));
+        let grey = vec3<f32>(dot(shade, LUMA));
         shade = mix(grey, shade, 0.72) * mix(0.84, 1.10, 0.5 + 0.5 * n.y);
     }
+    accent += base * SCATTER_ADD * scatter;
     // Ground the body and outfit in sun shadow. Faces, eyes, lashes and
     // facial details keep their painted light, and hair keeps its strand bands.
     let shadowed = silk.kind == 0u || silk.kind == CLOTH || silk.kind == LEATHER
@@ -679,15 +758,10 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let view_z = (view.view_from_world * caster).z;
         let sunlight = fetch_directional_shadow(0u, caster, n, view_z, in.clip.xy);
         key *= sunlight;
+        scatter *= sunlight;
+        sunlit = sunlight;
         accent *= mix(0.35, 1.0, sunlight);
     }
-    let grazing = 1.0 - saturate(dot(n, eye));
-    let aa = min(0.16, 0.5 * fwidth(grazing));
-    let edge = smoothstep(0.57-aa, 0.84+aa, grazing);
-    let rim = mix(silk.rim_fill, silk.rim_key, smoothstep(-0.32, 0.38, dot(n, sun)));
-    let strength = select(0.80, 0.12, silk.kind == FACE || silk.kind == IRIS || silk.kind == LASH)
-        * select(1.0, 0.45, semi_pbr);
-    let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
     var color = base * mix(shade, vec3<f32>(1.25, 1.17, 1.13), key);
     let under = silk.under.rgb * mix(vec3<f32>(0.62, 0.46, 0.60), vec3<f32>(1.25, 1.17, 1.13), key);
     if silk.kind == TIGHTS {
@@ -701,5 +775,24 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     let portrait = silk.kind == FACE || silk.kind == IRIS || silk.kind == SCLERA;
     let wash = mix(vec3<f32>(1.0), tint, select(0.62, 0.46, portrait));
     let specular = accent * mix(wash, vec3<f32>(1.0), select(0.0, 0.86, silk.kind == IRIS));
-    return vec4<f32>(color * wash + lantern(in.clip.xy, in.point, n) * (0.12 + color) + specular + rim * edge * strength, 1.0);
+    color *= mix(vec3<f32>(1.0), SCATTER_TINT, saturate(scatter));
+
+    let surface_rim = rim_response(silk.kind);
+    let grazing = 1.0 - saturate(dot(n, eye));
+    let aa = min(0.16, 0.5 * fwidth(grazing));
+    let edge = smoothstep(surface_rim.y - aa, surface_rim.y + surface_rim.z * RIM_SPREAD[style] + aa, grazing);
+    let side = smoothstep(-0.32, 0.38, dot(n, sun));
+    // Darken the shadow side before its rim so pale streets and noon sky
+    // don't swallow the outline.
+    let painted = portrait || silk.kind == LASH || silk.kind == DETAIL;
+    color *= 1.0 - select(EDGE_SHADE[style], 0.0, painted) * daylight * (1.0 - side) * smoothstep(0.30, 0.80, grazing);
+    var lit = color * wash;
+    // Sky light reaches upward-facing edges first, and a cast shadow blocks
+    // most of the sun's rim.
+    let rim = mix(silk.rim_fill * mix(0.50, 1.0, 0.5 + 0.5 * n.y), silk.rim_key * mix(0.45, 1.0, sunlit), side)
+        * mix(vec3<f32>(1.0), base, surface_rim.w);
+    // Leave less room for the rim on surfaces that are already bright.
+    let room = 1.0 / (1.0 + dot(lit, LUMA));
+    lit += lantern(in.clip.xy, in.point, n) * (0.12 + color) + specular;
+    return vec4<f32>(lit + min(rim * edge * surface_rim.x * RIM_GAIN[style] * room, vec3<f32>(RIM_LIMIT)), 1.0);
 }
