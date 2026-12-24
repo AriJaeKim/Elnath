@@ -7,6 +7,7 @@ mod corrective;
 mod kawaii;
 mod region;
 pub(crate) mod render;
+pub(crate) mod soft_tissue;
 pub(crate) mod spring;
 mod threadfit;
 use crate::{atmosphere::EnvironmentWind, live, online::Snapshot, silk::Aster};
@@ -34,6 +35,7 @@ pub fn register(app: &mut App) {
         spring::register(app);
         render::register(app);
     }
+    soft_tissue::register(app);
     if app.world().contains_resource::<Snapshot>() {
         app.add_systems(Update, replicated);
     } else {
