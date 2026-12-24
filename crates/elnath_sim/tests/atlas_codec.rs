@@ -1,19 +1,17 @@
 //! Digest and checkpoint bytes, allocations and timings on generated regions
 //! with residents, stock, inventories and flooded-road turns.
+#[path = "support/heap.rs"]
+mod heap;
 #[path = "support/profile.rs"]
 mod profile;
 
 use RegionIntent::*;
 use elnath_sim::*;
 use elnath_worldgen::generate;
+use heap::{Allocated, allocated};
 use profile::Samples;
 use serde_json::value::RawValue;
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-    collections::BTreeMap,
-    sync::Mutex,
-};
+use std::{collections::BTreeMap, sync::Mutex};
 
 const SECOND: u64 = TICKS_PER_SECOND as u64;
 const STRIDE: i16 = MM_PER_TICK as i16;
@@ -27,60 +25,6 @@ const SOCIAL_PERIOD_TICKS: u64 = 10 * SECOND;
 const WALK_LIMIT_TICKS: u64 = 120 * SECOND;
 const STUCK_TICKS: u32 = 20;
 const DETOUR_TICKS: u32 = 90;
-
-thread_local! {
-    static COUNTED: Cell<Option<Allocated>> = const { Cell::new(None) };
-}
-
-/// Heap requests made by the measured thread. A reallocation counts in full.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Allocated {
-    calls: usize,
-    bytes: usize,
-}
-
-struct Counting;
-
-fn count(bytes: usize) {
-    COUNTED.with(|counted| {
-        if let Some(Allocated { calls, bytes: sum }) = counted.get() {
-            counted.set(Some(Allocated {
-                calls: calls + 1,
-                bytes: sum + bytes,
-            }));
-        }
-    });
-}
-
-// SAFETY: every call is forwarded unchanged to the system allocator. The
-// counter is a constant-initialized cell without a destructor, so it neither
-// allocates nor becomes unavailable while a thread exits.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count(new_size);
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-fn allocated<T>(work: impl FnOnce() -> T) -> (T, Allocated) {
-    COUNTED.set(Some(Allocated::default()));
-    let result = work();
-    (result, COUNTED.take().unwrap())
-}
 
 /// Hold a gathering task, and now and then buy, craft or greet when allowed.
 fn busy(atlas: &Atlas, actor: usize) -> RegionIntent {
