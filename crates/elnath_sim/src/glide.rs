@@ -30,7 +30,8 @@ use bevy_rapier3d::rapier::{
 
 /// Rapier's casts stop at a relative tolerance and report hits a little beyond
 /// their reach. In 22 million casts the farthest was 2.04 mm beyond, so this
-/// leaves a tenfold margin.
+/// leaves about a tenfold margin. `hits_beyond_reach_stay_within_the_margin`
+/// measures it again.
 const APART_M: f32 = 2.0e-2;
 /// Shorter motions are not swept.
 const STILL_M: f32 = 1.0e-5;
@@ -364,6 +365,8 @@ impl Glide<'_> {
                         options,
                     )
                     .ok()?
+                    // The scene query keeps only hits nearer than the cast's end.
+                    .filter(|hit| hit.time_of_impact < length)
                     .map(|hit| hit.transform1_by(ground));
             }
             casts
@@ -528,5 +531,157 @@ impl Glide<'_> {
                         && contact.points.iter().any(|point| point.dist <= prediction)
                 })
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hitbox::{CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM};
+    use bevy_rapier3d::rapier::parry::utils::Array2;
+
+    const SKIN_M: f32 = 0.01;
+
+    fn walker() -> Capsule {
+        let [half, radius] =
+            [CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM].map(|mm| mm as f32 / 1000.0);
+        Capsule::new_y(half, radius)
+    }
+
+    fn options(length: f32) -> ShapeCastOptions {
+        ShapeCastOptions {
+            target_distance: SKIN_M,
+            stop_at_penetration: false,
+            max_time_of_impact: length,
+            compute_impact_geometry_on_penetration: true,
+        }
+    }
+
+    /// Rapier's scene query drops a hit at exactly the cast's length, so the
+    /// direct cast at the terrain must drop it too.
+    #[test]
+    fn a_hit_at_the_very_end_of_a_cast_is_no_hit() {
+        // A valley that rises a metre every four metres on both sides of X 0.
+        let heights = Array2::from_fn(9, 9, |_, x| (x as f32 - 4.0).abs());
+        let mut world = PhysicsWorld::default();
+        let ground = world.insert_collider(
+            ColliderBuilder::heightfield(heights, Vector::new(32.0, 1.0, 32.0)),
+            None,
+        );
+        world.step();
+        let controller = KinematicCharacterController {
+            offset: CharacterLength::Absolute(SKIN_M),
+            snap_to_ground: Some(CharacterLength::Absolute(0.12)),
+            ..Default::default()
+        };
+        let capsule = walker();
+        let glide = Glide {
+            controller: &controller,
+            queries: world.query_pipeline(),
+            capsule: &capsule,
+            ground: &world.colliders[ground],
+            open: true,
+        };
+        let down = -controller.up;
+        let mut ties = 0;
+        for step in 0..100 {
+            let x = 4.5 + 0.05 * step as f32;
+            let start = Vector::new(x, 0.25 * x + 1.3, 1.0);
+            let from = Pose::from_translation(start);
+            assert!(glide.meets_ground(&from));
+            let cast = |length| {
+                WithinReach
+                    .cast_shapes(&from, down, glide.ground.shape(), &capsule, options(length))
+                    .unwrap()
+                    .map(|hit| hit.time_of_impact)
+            };
+            let length = cast(2.0).expect("the slope is below");
+            let wanted = down * length;
+            // Only a cast that still reports its own length is a tie.
+            if cast(length) != Some(length) || wanted.length() != length {
+                continue;
+            }
+            ties += 1;
+            let rapier = glide.rapier(1.0 / 60.0, start, wanted);
+            assert_eq!(rapier.0, wanted, "Rapier takes the whole step");
+            let moved = glide.glide(start, wanted).unwrap();
+            assert!(same(moved, rapier), "{start:?}: {moved:?}, {rapier:?}");
+        }
+        assert!(ties > 0, "no cast ended exactly at its hit");
+    }
+
+    /// Measures what [`APART_M`] allows for: the distance beyond the skin that
+    /// provably remains between capsule and triangle where a cast reports a hit.
+    #[test]
+    #[ignore = "22 million casts at generated terrain; use --release --nocapture"]
+    fn hits_beyond_reach_stay_within_the_margin() {
+        const CASTS: usize = 22_000_000;
+        const SEEDS: u64 = 50;
+        let capsule = walker();
+        let tall = capsule.segment.b.y + capsule.radius;
+        let (mut casts, mut hits, mut furthest) = (0, 0, f32::MIN);
+        for seed in 0..SEEDS {
+            let id = crate::RegionId { seed, x: 0, z: 0 };
+            let region = elnath_worldgen::generate(id).unwrap().region;
+            let side = usize::from(region.side);
+            let width = (side - 1) as f32 * region.spacing_mm as f32 / 1000.0;
+            let heights = Array2::from_fn(side, side, |z, x| {
+                region.heights_mm[z * side + x] as f32 / 1000.0
+            });
+            let ground = HeightField::new(heights, Vector::new(width, 1.0, width));
+            let mut state = seed ^ 0x1234;
+            // Even over `low..high`.
+            let mut roll = |low: f32, high: f32| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                low + (high - low) * ((state >> 40) as f32 / (1_u64 << 24) as f32)
+            };
+            while casts < CASTS * (seed as usize + 1) / SEEDS as usize {
+                let edge = 0.49 * width;
+                let mut at = Vector::new(roll(-edge, edge), 0.0, roll(-edge, edge));
+                let Some((i, j)) = ground.cell_at_point(at) else {
+                    continue;
+                };
+                let Some(under) = underfoot(&ground, at) else {
+                    continue;
+                };
+                at.y = under.a.y.max(under.b.y).max(under.c.y) + tall + roll(-0.5, 0.4);
+                let from = Pose::from_translation(at);
+                let along = Vector::new(roll(-1.0, 1.0), roll(-1.0, 1.0), roll(-1.0, 1.0));
+                let Some(along) = along.try_normalize() else {
+                    continue;
+                };
+                // A falling body moves at most 0.3 m in a tick.
+                let length = roll(STILL_M, 0.35);
+                let (rows, columns) = ground.num_cells_ij();
+                for i in i.saturating_sub(1)..(i + 2).min(rows) {
+                    for j in j.saturating_sub(1)..(j + 2).min(columns) {
+                        let (left, right) = ground.triangles_at(i, j);
+                        for triangle in [left, right].into_iter().flatten() {
+                            casts += 1;
+                            let hit = cast_at(&triangle, &capsule, &from, along, options(length));
+                            let Some(until) = hit.map(|hit| hit.time_of_impact) else {
+                                continue;
+                            };
+                            hits += 1;
+                            let apart = clearance(&triangle, &capsule, &from, along, until);
+                            furthest = furthest.max(apart - SKIN_M);
+                            let gap = SKIN_M + APART_M;
+                            assert!(
+                                apart <= gap
+                                    && !misses_box(&triangle, &capsule, &from, along, until, gap),
+                                "seed {seed}, {at:?} {along:?} {until}: {apart}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "{casts} casts, {hits} hits, furthest {} mm",
+            furthest * 1000.0
+        );
+        assert!(hits > 0);
     }
 }

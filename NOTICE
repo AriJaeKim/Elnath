@@ -62,10 +62,11 @@ THE SOFTWARE.
 Rapier by Dimforge
 https://github.com/dimforge/rapier/tree/475caa3ff4646fd9a796b67d14116256f4962bc7
 
-crates/elnath_sim/src/glide.rs adapts move_shape, move_shape_from_hit,
-handle_slopes, decompose_hit, snap_to_ground and the ground test from
-src/control/character_controller.rs of Rapier 0.36.1. The changes are listed
-at the top of that file.
+crates/elnath_sim/src/glide.rs adapts move_shape, snap_to_ground,
+predict_ground, detect_grounded_status_and_apply_friction,
+is_grounded_at_contact_manifold, handle_slopes, split_into_components,
+compute_hit_info and decompose_hit from src/control/character_controller.rs
+of Rapier 0.36.1. The changes are listed at the top of that file.
 
                                  Apache License
                            Version 2.0, January 2004
