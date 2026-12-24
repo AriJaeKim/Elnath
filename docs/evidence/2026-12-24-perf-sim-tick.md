@@ -1,13 +1,49 @@
 # Faster `elnath_sim` tick with identical digests
 
 - Date: 2026-12-24 JST. The last release sweeps ended shortly after midnight.
-- Tested commit: `4361c45b0d42dcb234ba6980d55a497254708b71`. The timings ran on `48ce8692bceccea96336de93e52fdb6b071324f3`, whose code is the same. Only the project indexes changed after it.
+- Tested commit: `493654aaeedfb5e3d6beff35f3b8372b69939e56`, which fixes the review findings. Its runs are under [Review fixes](#review-fixes).
+- First tested commit: `4361c45b0d42dcb234ba6980d55a497254708b71`, for the commands, digests and timings below. The timings ran on `48ce8692bceccea96336de93e52fdb6b071324f3`, whose code is the same. Only the project indexes changed after it.
 - Base: `origin/main` at `982e3945f0bd10f9d04d447f1665fd37cdfb0853`
 - Host: `DESKTOP-5PR6M9A`, Windows 11, CPU only, Rust 1.100.1. Debug build for the test suites, release build for profiles and sweeps.
 
 ## Result
 
 A simulated day with residents takes about a quarter of the time and 83 to 153 times fewer heap requests. Every compared digest is the same. This is not the tenfold gain that was hoped for. Raw route queries, digests, saves and restores are not faster.
+
+## Review fixes
+
+A blind review found one case in which the port differed from Rapier. With no wall near, the port asks the terrain directly and accepted a hit at exactly the cast's length. Rapier's scene query (`Bvh::find_best`) keeps only hits nearer than that. The direct cast now has the same limit. `NOTICE` now names the upstream functions that were ported.
+
+`a_hit_at_the_very_end_of_a_cast_is_no_hit` casts at a slope with the measured time of impact as the length and compares the port with Rapier. With the limit removed it fails: the port returns the hit and a nudge off the slope, while Rapier takes the whole step.
+
+All of these ran on `493654aaeedfb5e3d6beff35f3b8372b69939e56` with `CARGO_BUILD_JOBS=2`. The debug suites ran as four parallel `cargo test --locked -p elnath_sim` commands that together cover every target.
+
+| Command | Passed | Failed | Skipped |
+|---|---|---|---|
+| `cargo test --locked -p elnath_sim`, split as above | 267 | 0 | 12: six profiles and six long release tests. The six long tests ran below. |
+| `cargo test --locked --release -p elnath_sim --lib -- --ignored --nocapture --test-threads=2 a_million hits_beyond` | 2 | 0 | 0 |
+| `cargo test --locked --release -p elnath_sim --test sim_perf sixty_four -- --ignored --test-threads=2` | 1 | 0 | 0 |
+| `cargo test --locked --release -p elnath_sim --test sim_perf a_day_keeps -- --ignored --test-threads=2` | 1 | 0 | 0 |
+| `cargo test --locked --release -p elnath_sim --test seed_sweep -- --ignored --test-threads=2` | 1 | 0 | 0 |
+| `cargo test --locked --release -p elnath_sim --test economy_stress a_year -- --ignored --nocapture --test-threads=2` | 1 | 0 | 0 |
+| `cargo clippy --locked -p elnath_sim --all-targets -- -D warnings` | pass, exit 0 | | |
+| `cargo fmt --check` | pass, exit 0 | | |
+| `python -I -B tools/generate_architecture_map.py --check` | pass, exit 0 | | |
+| `python -I -B tools/audit_provenance.py` | pass, exit 0: 884 crates, 41 assets, 0 errors | | |
+| `git diff --check` from the base to the tested commit | pass, exit 0 | | |
+
+The timings and the `elnath_core`, `elnath_worldgen` and `elnath_net` suites were not repeated.
+
+### The `APART_M` margin
+
+A cast skips a terrain triangle only if the swept capsule provably stays more than the 10 mm skin plus `APART_M` (20 mm) away from it. That is safe while no cast reports a hit from further beyond the skin than `APART_M`. Rapier's casts stop at a relative tolerance, so they do overshoot the skin a little.
+
+| Measurement | Casts | Hits | Furthest beyond the skin | Margin |
+|---|---:|---:|---:|---:|
+| Noted in `glide.rs` with the original port. Its harness was not kept. | 22 million | not recorded | 2.04 mm | 9.8× |
+| `hits_beyond_reach_stay_within_the_margin`, on the tested commit | 22,000,006 | 683,500 | 1.38 mm | 14.5× |
+
+The test casts the walking capsule at the triangles around random places on 50 generated regions, in random directions and over up to 0.35 m. A falling body moves at most 0.3 m in a tick. It fails if a hit lies beyond the margin by either of the two checks that skip triangles. The samples differ, so it does not reproduce the 2.04 mm. This is a measured bound, not a proof. `a_million_sweeps_match_rapier_bit_for_bit` and the debug builds also compare whole moves with Rapier.
 
 ## Commands
 
