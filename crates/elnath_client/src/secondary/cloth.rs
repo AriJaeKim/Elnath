@@ -2015,13 +2015,13 @@ mod tests {
             }
         };
         run(0);
-        assert_eq!(super::super::bench::allocs(|| run(240)), 0);
+        assert_eq!(crate::heap::allocs(|| run(240)), 0);
         for _ in 0..1200 {
             assert!(c.step(&standing()));
         }
         assert!(c.stats.asleep);
         c.set_camera_distance(Some(HOLD_FAR_M + 1.));
-        let still = super::super::bench::allocs(|| {
+        let still = crate::heap::allocs(|| {
             assert!(c.step(&standing()));
             c.prepare_display(&standing(), true);
         });
@@ -2159,7 +2159,7 @@ mod tests {
                 let a = pose(i + 600);
                 let mut timed = |cost: &mut [f64; 2], work: &mut dyn FnMut(&mut Cloth)| {
                     let began = std::time::Instant::now();
-                    let heap = super::super::bench::allocs(|| work(&mut c));
+                    let heap = crate::heap::allocs(|| work(&mut c));
                     cost[0] += began.elapsed().as_secs_f64() * 1e6 / f64::from(FRAMES);
                     cost[1] += heap as f64 / f64::from(FRAMES);
                 };

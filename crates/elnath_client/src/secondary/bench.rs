@@ -1,6 +1,7 @@
-//! Test-only heap counter and a headless copy of a shipped avatar's springs.
+//! A headless copy of a shipped avatar's springs.
 //! The plugin's own solver runs on them, with no renderer or GPU.
 use super::{Response, load, restore};
+use crate::heap;
 use bevy::{
     ecs::{reflect::ReflectComponent, schedule::SingleThreadedExecutor},
     prelude::*,
@@ -13,48 +14,7 @@ use bevy_vrm1::{
     prelude::{ColliderShape, RestTransform, SpringJointProps, SpringRoot, VrmSystemSets},
     vrm::spring_bone::VrmSpringBonePlugin,
 };
-use std::{
-    alloc::{GlobalAlloc, Layout, System as Heap},
-    cell::Cell,
-    time::{Duration, Instant},
-};
-
-thread_local! {
-    // Const and without Drop, so the allocator can use it at any time.
-    // Per thread, so parallel tests do not count each other.
-    static ALLOCS: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Forwards to the system allocator. Linked into this unit test binary only.
-struct Counting;
-
-// SAFETY: every call goes to the system allocator with unchanged arguments.
-// Counting touches only an integer cell and never allocates or unwinds.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCS.set(ALLOCS.get() + 1);
-        unsafe { Heap.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { Heap.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCS.set(ALLOCS.get() + 1);
-        unsafe { Heap.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static COUNTING: Counting = Counting;
-
-/// Allocations and reallocations this thread made during `run`.
-pub(super) fn allocs(run: impl FnOnce()) -> u64 {
-    let before = ALLOCS.get();
-    run();
-    ALLOCS.get() - before
-}
+use std::time::{Duration, Instant};
 
 // The parts of VRMC_springBone the shipped file fills in. The plugin keeps
 // its own reader private.
@@ -301,14 +261,14 @@ impl Rig {
 }
 
 fn start(mut meter: ResMut<Meter>) {
-    meter.allocs = ALLOCS.get();
+    meter.allocs = heap::count();
     meter.began = Instant::now();
 }
 
 fn stop(mut meter: ResMut<Meter>) {
     let spent = meter.began.elapsed();
     meter.spent += spent;
-    meter.heap += ALLOCS.get() - meter.allocs;
+    meter.heap += heap::count() - meter.allocs;
 }
 
 #[test]
