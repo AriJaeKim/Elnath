@@ -53,6 +53,10 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
   - Check formatting, headless Clippy and tests, the architecture map, standard-library Python tests and OSV on `Cargo.lock` for every push and PR.
   - Run CodeQL on PRs to `main`. Run CodeQL and OpenSSF Scorecard on pushes to `main` and weekly. Also run Scorecard on branch protection changes.
   - [ ] Verify the first hosted [security runs](SYSTEMS.md#gates) and their code scanning uploads. Local validation covered workflow syntax and action pins.
+- [x] **Rollup Conflict Prevention**
+  - Each slice writes its own [evidence file](evidence/README.md). Parallel waves ship as one rollup PR.
+  - `tools/rollup_merge.py` merges slice branches, rebuilds the architecture map when only it conflicts and stops on any other conflict. See [rollup merges](SYSTEMS.md#rollup-merges).
+  - [ ] Use it for the next rollup wave. Try it in Orbis with its own config.
 - [x] **Deterministic Replay & Race Verification (bounded M0 tests)**
   - `two_actor_commit_crash_and_retry` exercises `Game::submit` and `Game::retry` across 125 states. `shortest_counterexample_for_mutating_retry` pins the first failing breadth-first trace.
   - `seeded_journals_match_full_and_checkpoint_replays` compares `Atlas::digest` across four seeds, repeated generation, `elnath_net::replay` and 16 mid-run restores.

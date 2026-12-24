@@ -9,15 +9,15 @@ Stage names used here: **Stage 2** is generated regions (terrain, water, settlem
 
 | Status | Meaning |
 |---|---|
-| **Live & Wired** | A shipped binary reaches the code, and a test that passed in the run below exercises that same path. |
-| Wired, not re-run | A shipped binary reaches the code and a test exists. That test was not run in the run below. |
+| **Live & Wired** | A shipped binary reaches the code, and a test that passed in a recorded [evidence run](#evidence-run) exercises that same path. |
+| Wired, not re-run | A shipped binary reaches the code and a test exists. No recorded evidence run includes that test. |
 | Wired, untested | A shipped binary reaches the code. No test covers it. |
 | Tests only | Tests or an example call it. No shipped binary does. |
 | Not built | Named in `SPEC.md` or `README.md`. No code in `crates/`. |
 
 ## Evidence run
 
-**Rollup G: generation speed, character shading, planted feet and customizer camera views together, 2026-12-24 JST.** Pull requests #106, #107, #108 and #109 merged with `11e5082`, which has Rollup F. Windows 11, CPU only, debug build, two test threads per process, in parallel groups. `elnath_core`, `elnath_worldgen` and `elnath_sim`: 334 passed, 0 failed, 6 ignored. `elnath_net`: 150 passed, 0 failed, 10 ignored. `elnath_client`: 417 passed, 9 ignored, counting one test that first failed. That test, `a_dodge_leans_and_returns_without_a_snap`, passed on each side alone. The stride start of #108 changes the burst of #99 from a stand: the arm jump goes from 16.2 to 17.6 rad/s, and the uphill leg speed from 26.0 to 27.2 against a limit of 27.0. The arm limit followed the same burst without the dash, which fell from 23.5 to 17.1. The motion code is as merged. The test now has fixed limits from a stand: 29 rad/s and a jump of 18 for the arms, 27.5 rad/s for the legs. Walking and running keep their limits. After that edit the 14 `gait_continuity` tests passed and the other client tests were not run again. The ignored tests were not run: eight need PostgreSQL, eight need Vulkan, one needs an audio output, one is a sustained loss soak, five are timing profiles and two are long economy and seed sweeps. Format, workspace clippy with `-D warnings`, the provenance audit and the architecture map check passed. `Cargo.lock` and `PROTOCOL_ID` are unchanged. Both locales have the same 243 keys. Host RAM peaked at 97% during the tests, over the 80% limit, with other builds running. The texture sheets of #113 were merged after the Rust tests. They change no Rust file and no crate loads them, so only their Python tests, the provenance audit, the map check and format were run again. No GPU run or human playtest was performed on the combination.
+**New evidence goes in [`docs/evidence/`](evidence/README.md), one file per pull request or slice.** Do not add runs to this section. The entries below are kept as history.
 
 **Rollup F: dry arrivals, solo dodge, F1 card, zone prefetch and stall turns together, 2026-12-24 JST.** Pull requests #98, #99, #101, #102 and #105 merged with `5a26208`, which has the weather eases of #103 and #104. Windows 11, CPU only, debug build. `elnath_core`, `elnath_worldgen`, `elnath_sim` and `elnath_net`, run in parallel groups by target with two test threads each: 479 passed, 0 failed, 15 ignored. By crate that is 31, 37, 261 and 150, with 18 in `race_model_check`. The full run failed two `atlas_codec` tests, seeds 42 and 99. Their third crossing lands in a lake, so the dry arrival moves the values #105 recorded. With the shore relocation bypassed, all four seeds gave the values of #105. The two seeds were recorded again and only that target was run again. `elnath_client`, run in three disjoint parts with two test threads each: 399 passed, 0 failed, 9 ignored. The ignored tests were not run: eight need PostgreSQL, one is a sustained loss soak, four are timing profiles, two are long economy and seed sweeps, eight need Vulkan and one needs an audio output. Format, workspace clippy with `-D warnings`, the provenance audit and the architecture map check passed. `Cargo.lock` and `PROTOCOL_ID` are unchanged. In `flooded_border` the one terrain sample under the start is drained, because a spawn under water now moves to dry ground, away from the seam under test. The F1 card with the added SHIFT row was not captured, and no GPU run or human playtest was performed.
 
@@ -566,6 +566,8 @@ Run `elnath_server` and `elnath_client --connect 127.0.0.1:5000` for one local L
 
 [Layer contact lint](SYSTEMS.md#layer-contact-lint) reports intersections and near gaps between files before importing an outfit. `tools/test_lint_layers.py` exercises the CLI with mocked Sculta results. No runtime caller or live mesh validation.
 
+[Rollup merges](SYSTEMS.md#rollup-merges) combine reviewed slice branches and rebuild the architecture map when only it conflicts. `tools/test_rollup_merge.py` runs the tool in temporary Git repositories. See the [evidence](evidence/2026-12-24-rollup-conflict-prevention.md). No runtime caller.
+
 ## Transactional repair fixture
 
 The shared contract is tests only. In `crates/elnath_net/tests/transactional_persistence.rs`, `delivery` submits flooded-road commands to `Game::submit` and passes its accepted receipt to a `TransactionalStore`. `store_contract!` runs the first three rows below, five tests in all, against any backend that implements `StoreHarness`. `FileHarness` runs them as `file_store::<name>` and `PgHarness` as `postgres_store::<name>`. The PostgreSQL ones are `#[ignore]`d and have not yet run against a server. The other rows cover one backend or read the SQL text. Only `elnath_server --pg-schema` commits a zone's repair, through `PgStore`. No binary uses the file store.
@@ -628,4 +630,4 @@ The shared file replacement helper is **Live & Wired** through `elnath_server --
 
 ## Updating this file
 
-Change a row when its caller or its test changes. Run `python -I -B tools/generate_architecture_map.py` and take callers from the new map. Set **Live & Wired** only after the test named in the row passes on the commit being described.
+Change a row when its caller or its test changes. Run `python -I -B tools/generate_architecture_map.py` and take callers from the new map. Set **Live & Wired** only after the test named in the row passes on the commit being described. Record the run in [`docs/evidence/`](evidence/README.md).
