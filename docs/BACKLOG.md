@@ -112,6 +112,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Review layer seams, silhouette and spring response in motion across the slider range. Test a purpose-built matching overlay and named morphs on a second rig. Keep non-public assets outside Git.
   - [x] Add optional HDMF depth and corneal highlights to custom Silk irises using the existing MToon shift slot. Review mirrored eyes at profile angles on external rigs.
   - [x] Add Hybrid (default), Endfield and ZZZ shading for Silk characters with `--render-style` and F8. Draw ink outlines only in ZZZ. Check parsing, cycling, late rigs, regional and cloth materials, and replay.
+  - [x] Give hair a ring that follows camera and sun, skin a warm terminator, and each surface its own rim, tuned per F8 style on bundled and custom rigs. Check bounds on the CPU and compare Dawn, Midday, Dusk/Rain and Night captures.
+  - [ ] Review the hair ring in motion for shimmer and for the double band on the back of the head. Capture external VRM hair without a shading shift map. Measure the frame cost.
   - [ ] Review the three render styles in motion under each weather and time preset. Decide whether to save the choice in a client settings file and whether MToon overlays and cutouts should follow it.
   - [x] Separate cloth from hair and paint the jaw, fringe, iris fibers, locks, highlight mask, weave and seams. Check the regenerated sheets against the bundled VRM and inspect material bindings in hidden Vulkan.
   - [ ] Review the animated highlight, eyelid shadow, seam readability and aliasing at portrait and chase distances in multiple lighting conditions.
