@@ -196,6 +196,26 @@ fn deformed_normal(id: u32, pose: mat4x4<f32>, normal: vec3<f32>, delta: vec3<f3
     return normalize(select(n,-n,dot(n,fallback)<0.0));
 }
 
+// Secondary motion of the nine soft-tissue regions. soft_tissue.rs bakes one
+// weight per region into the mesh once and writes one offset per region and tick.
+@if(SOFT_TISSUE)
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var<storage, read> soft: array<vec4<f32>, 9>;
+@if(SOFT_TISSUE)
+struct SoftWeights {
+    @location(8) a: vec4<f32>,
+    @location(9) b: vec4<f32>,
+    @location(10) c: vec2<f32>, // The second lane pads the attribute.
+}
+// Bind-space shift of the vertex being drawn, set by every entry point.
+@if(SOFT_TISSUE)
+var<private> soft_shift: vec3<f32>;
+@if(SOFT_TISSUE)
+fn soften(w: SoftWeights) -> vec3<f32> {
+    return w.a.x*soft[0].xyz + w.a.y*soft[1].xyz + w.a.z*soft[2].xyz + w.a.w*soft[3].xyz
+        + w.b.x*soft[4].xyz + w.b.y*soft[5].xyz + w.b.z*soft[6].xyz + w.b.w*soft[7].xyz
+        + w.c.x*soft[8].xyz;
+}
+
 // Repeats `surface` up to the clip position. Keep both in the same order.
 @if(PREPASS_PIPELINE)
 fn depth(input: DepthVertex, vertex_id: u32) -> DepthSurface {
@@ -227,6 +247,8 @@ fn depth(input: DepthVertex, vertex_id: u32) -> DepthSurface {
     let joint = v.joint_indices.x;
     @else
     let joint = NO_JOINT;
+    @if(SOFT_TISSUE)
+    v.position += soft_shift;
     let rest = fit(v.position, joint);
     var p = (pose * vec4<f32>(rest, 1.0)).xyz;
     @if(REGIONAL)
@@ -265,13 +287,29 @@ fn fragment(in: DepthSurface, @builtin(front_facing) front: bool) -> FragmentOut
 }
 
 @if(PREPASS_PIPELINE && MORPH_TARGETS)
-@vertex fn vertex(input: DepthVertex) -> DepthSurface { return depth(input,input.index); }
+@vertex fn vertex(input: DepthVertex, @if(SOFT_TISSUE) weights: SoftWeights) -> DepthSurface {
+    @if(SOFT_TISSUE)
+    soft_shift = soften(weights);
+    return depth(input,input.index);
+}
 @elif(PREPASS_PIPELINE)
-@vertex fn vertex(input: DepthVertex, @builtin(vertex_index) id: u32) -> DepthSurface { return depth(input,id); }
+@vertex fn vertex(input: DepthVertex, @builtin(vertex_index) id: u32, @if(SOFT_TISSUE) weights: SoftWeights) -> DepthSurface {
+    @if(SOFT_TISSUE)
+    soft_shift = soften(weights);
+    return depth(input,id);
+}
 @elif(MORPH_TARGETS)
-@vertex fn vertex(input: Vertex) -> Surface { return surface(input,input.index); }
+@vertex fn vertex(input: Vertex, @if(SOFT_TISSUE) weights: SoftWeights) -> Surface {
+    @if(SOFT_TISSUE)
+    soft_shift = soften(weights);
+    return surface(input,input.index);
+}
 @else
-@vertex fn vertex(input: Vertex, @builtin(vertex_index) id: u32) -> Surface { return surface(input,id); }
+@vertex fn vertex(input: Vertex, @builtin(vertex_index) id: u32, @if(SOFT_TISSUE) weights: SoftWeights) -> Surface {
+    @if(SOFT_TISSUE)
+    soft_shift = soften(weights);
+    return surface(input,id);
+}
 
 @if(!PREPASS_PIPELINE)
 fn surface(input: Vertex, vertex_id: u32) -> Surface {
@@ -299,6 +337,8 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
     let joint = v.joint_indices.x;
     @else
     let joint = NO_JOINT;
+    @if(SOFT_TISSUE)
+    v.position += soft_shift;
     let rest = fit(v.position, joint);
     var p = (pose * vec4<f32>(rest, 1.0)).xyz;
     var n = normalize((pose * vec4<f32>(v.normal, 0.0)).xyz);

@@ -7,8 +7,11 @@ use bevy::{
     mesh::{MeshVertexBufferLayoutRef, morph::MeshMorphWeights, skinning::SkinnedMesh},
     pbr::{MaterialPipeline, MaterialPipelineKey, MeshPipelineKey},
     prelude::*,
-    render::render_resource::{
-        AsBindGroup, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    render::{
+        render_resource::{
+            AsBindGroup, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+        },
+        storage::ShaderBuffer,
     },
     shader::ShaderRef,
 };
@@ -16,6 +19,8 @@ use bevy_vrm1::prelude::{
     EffectiveExpressionWeights, MToonMaterial, OutlineWidthMode, VrmSystemSets,
 };
 use elnath_core::AnimePalette;
+
+use crate::secondary::soft_tissue;
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("c163f53e-e73f-4e2a-b689-dc4d15419253");
 
@@ -36,6 +41,13 @@ pub fn register(app: &mut App) {
             ),
         )
         .unwrap();
+    // A material without soft tissue points here. Nothing reads or writes it, but
+    // a missing buffer would keep that material from ever being drawn.
+    if let Some(mut buffers) = app.world_mut().get_resource_mut::<Assets<ShaderBuffer>>() {
+        buffers
+            .insert(AssetId::default(), soft_tissue::still())
+            .unwrap();
+    }
     app.add_plugins(MaterialPlugin::<Silk>::default())
         // SpawnScene runs after Update. Replace the imported material before
         // first extraction, as the VRM outline pass caches entity IDs.
@@ -235,6 +247,10 @@ pub struct Silk {
     #[texture(3)]
     #[sampler(4)]
     pub sweep: Option<Handle<Image>>,
+    /// The avatar's soft-tissue offsets, one per region. All of its parts share
+    /// one buffer, so a tick writes it once and rebuilds no bind group.
+    #[storage(8, read_only, visibility(vertex))]
+    pub soft: Handle<ShaderBuffer>,
 }
 
 // Keep in sync with silk.wesl.
@@ -334,6 +350,10 @@ impl Material for Silk {
             // color behind it. The sun's shadow map keeps both sides, so open
             // cuffs and collars still cast.
             descriptor.primitive.cull_mode = Some(Face::Back);
+        }
+        if let Some(weights) = soft_tissue::vertex_attributes(layout)? {
+            descriptor.vertex.buffers[0].attributes.extend(weights);
+            descriptor.vertex.shader_defs.push("SOFT_TISSUE".into());
         }
         Ok(())
     }
