@@ -146,6 +146,19 @@ impl Rig {
         rig
     }
 
+    // Rests the arms where an idle clip holds them. The bind pose spreads them.
+    fn hang_arms(&mut self) {
+        let world = self.app.world_mut();
+        let sides = world.get::<Skeleton>(self.root).unwrap().sides;
+        for (side, sign) in sides.iter().zip([1., -1.]) {
+            let hang = side.arm.rotated(turn(Vec3::Z, -sign * 1.3));
+            world
+                .get_mut::<Transform>(side.arm.entity)
+                .unwrap()
+                .rotation = hang;
+        }
+    }
+
     fn gait(&mut self) -> &mut Gait {
         let world = self.app.world_mut();
         &mut world
@@ -247,7 +260,7 @@ impl Rig {
 
     // One exact period without repeating its first frame.
     fn cycle(&mut self, speed: f32) -> (Vec<Frame>, f32) {
-        self.gait().speed = speed;
+        self.gait().set_speed(speed);
         let period = self.gait().stride_m() / speed;
         let count = (period / STEP_S).round();
         let frames = (0..count as usize)
@@ -317,6 +330,13 @@ impl Rig {
             frames.extend((0..rest).map(|_| tick(self, 0., 0.)));
         }
         (frames, landed)
+    }
+}
+
+impl Gait {
+    // A steady ride at `speed`.
+    fn set_speed(&mut self, speed: f32) {
+        (self.speed, self.poise) = (speed, speed);
     }
 }
 
@@ -597,6 +617,46 @@ fn starting_from_any_stride_phase_never_snaps_a_leg() {
                 limit,
             );
         }
+    }
+}
+
+// The feet may stop dead. The arms and trunk must not follow them. The arms keep
+// the 12 rad/s jump limit of the motion QA session.
+#[test]
+fn starts_stops_and_releases_never_snap_the_arms_or_trunk() {
+    let paces = |speed: f32, held: &dyn Fn(i32) -> bool| {
+        let mut worst = [(0_f32, 0_f32); 3];
+        for i in 0..PHASES {
+            for (_, mut rig) in rigs(0.) {
+                rig.gait().phase = TAU * i as f32 / PHASES as f32;
+                rig.hang_arms();
+                let (frames, _) = rig.ride(0, &[LEVEL], |t| if held(t) { speed } else { 0. });
+                let groups: [&[&str]; 3] = [&["arm"], &["elbow"], &["hips", "spine", "head"]];
+                for (worst, names) in worst.iter_mut().zip(groups) {
+                    let peak = peaks(&frames, names, STEP_S, false);
+                    *worst = (worst.0.max(peak.0), worst.1.max(peak.1));
+                }
+            }
+        }
+        worst
+    };
+    let gate = |name: &str, jolt: f32, held: &dyn Fn(i32) -> bool| {
+        for speed in [WALK_MPS, RUN_MPS] {
+            let [arm, elbow, trunk] = paces(speed, held);
+            within(&format!("{name} arm, {speed} m/s"), arm, (11., 12.));
+            within(&format!("{name} elbow, {speed} m/s"), elbow, (17., 12.));
+            within(&format!("{name} trunk, {speed} m/s"), trunk, (12., jolt));
+        }
+    };
+    // The trunk leans with the acceleration, which a tap or a release turns
+    // around within a few ticks. The last limits are for that lean alone.
+    gate("start", 3., &|t| t >= 0);
+    gate("stop", 7., &|t| t < 0);
+    gate("tap", 13., &|t| (0..6).contains(&t));
+    for (ticks, jolt) in [(1, 17.), (3, 13.), (5, 13.), (8, 11.), (16, 7.)] {
+        gate(&format!("{ticks} tick release"), jolt, &|t| {
+            !(0..ticks).contains(&t)
+        });
     }
 }
 
@@ -897,7 +957,7 @@ fn the_weight_shifts_evenly_over_each_standing_foot() {
     for ((name, speed), (avatar, body)) in strides() {
         let name = format!("{avatar} {name}");
         let mut rig = Rig::built(0., body);
-        rig.gait().speed = speed;
+        rig.gait().set_speed(speed);
         let mut at = |phase: f32| {
             rig.gait().phase = phase;
             rig.frame(0.)
@@ -924,7 +984,7 @@ fn a_walk_vaults_and_a_run_bounces() {
     for ((name, speed), (avatar, body)) in strides() {
         let name = format!("{avatar} {name}");
         let mut rig = Rig::built(0., body);
-        rig.gait().speed = speed;
+        rig.gait().set_speed(speed);
         let mut at = |t: f32| {
             rig.gait().phase = TAU * t;
             rig.frame(0.)
