@@ -93,7 +93,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
     - [ ] Enable the depth and normal prepass on the chase camera together with SSAO (PR 2). Nothing reads them yet.
     - [ ] Time a crowded street and more avatars. The baseline covers one plaza view.
     - [ ] Find why one local avatar's hair tips sometimes settle 1/255 apart while the clock is held.
-    - [ ] Find why Yura's stills differ by up to 92 pixels while the clock is held, and why her long hidden GPU runs reach their time limits. Aster passes the same prepass check. See the [Rollup H evidence](evidence/2026-12-24-rollup-h.md).
+    - [x] Find why Yura's stills differ by up to 92 pixels while the clock is held. Her skin weights were rewritten on every frame. All 14 hidden GPU tests now pass on an RTX 2080 Ti, with longer time limits for debug builds. See the [Rollup H evidence](evidence/2026-12-24-rollup-h.md).
     - [ ] Fix the near-black grass blades beside houses under Dusk/Rain and Night/Rain. They predate the lighting foundation.
   - [ ] Refine the facial silhouette, eyes, nose, mouth, hands and feet.
   - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware, and separate wool, silk, leather and metal responses.
