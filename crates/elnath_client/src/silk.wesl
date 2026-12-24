@@ -887,7 +887,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     color *= 1.0 - select(EDGE_SHADE[style], 0.0, painted) * daylight * (1.0 - side) * smoothstep(0.30, 0.80, grazing);
     var lit = color * wash;
     // Sky light reaches upward-facing edges first, and a cast shadow leaves
-    // only that sky rim.
+    // only that sky rim, except on a face, whose eyes and lashes share its floor.
     let rim = mix(silk.rim_fill * mix(0.50, 1.0, 0.5 + 0.5 * n.y), silk.rim_key, side * sunlight)
         * mix(vec3<f32>(1.0), base, surface_rim.w);
     // Leave less room for the rim on surfaces that are already bright.

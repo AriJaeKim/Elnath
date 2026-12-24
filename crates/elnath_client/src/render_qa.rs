@@ -314,6 +314,12 @@ impl Run {
         again
     }
 
+    /// Moves on before the analysis, because a retry steps back three from there.
+    fn record(&mut self, step: Step, frame: RgbImage) -> Result<(), Error> {
+        self.next();
+        self.analyze(step, frame)
+    }
+
     /// The finished step's frame, after any frames held for the same comparison.
     fn analyze(&mut self, step: Step, frame: RgbImage) -> Result<(), Error> {
         if frame.dimensions() != SIZE {
@@ -897,8 +903,7 @@ fn advance(
     }
     if let Some(image) = run.image.take() {
         run.waiting = false;
-        run.analyze(step, image?)?;
-        run.next();
+        run.record(step, image?)?;
         return Ok(false);
     }
     run.frame += 1;
@@ -1129,6 +1134,25 @@ mod tests {
             ),
             (20_000, 10, 20, 10, 120)
         );
+    }
+
+    #[test]
+    fn unstable_first_comparison_restarts_at_the_first_step() {
+        let dir = std::env::temp_dir().join(format!("elnath-reshoot-{}", std::process::id()));
+        let avatar = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut run = Run::new(&avatar, &dir, Some(Part::Fit)).unwrap();
+        let still = |level| RgbImage::from_pixel(SIZE.0, SIZE.1, image::Rgb([level; 3]));
+        let mut shoot = |levels: [u8; 3]| {
+            for level in levels {
+                run.record(run.steps[run.index], still(level)).unwrap();
+            }
+            (run.index, run.reshoots, run.held.len(), run.scenes.len())
+        };
+        assert_eq!(shoot([120, 120, 90]), (0, 1, 0, 0));
+        assert_eq!(shoot([120; 3]), (3, 0, 0, 1));
+        assert_eq!(run.scenes[0]["reshoots"], 1);
+        assert!(run.failures.is_empty(), "{:?}", run.failures);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
