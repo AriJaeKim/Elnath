@@ -5,10 +5,13 @@ use crate::{atmosphere::Air, paint, scenery::Shade};
 use bevy::{
     asset::{uuid::Uuid, uuid_handle},
     math::Affine2,
-    pbr::{ExtendedMaterial, MaterialExtension},
+    mesh::MeshVertexBufferLayoutRef,
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
-    render::render_resource::AsBindGroup,
-    shader::ShaderRef,
+    render::render_resource::{
+        AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    },
+    shader::{ShaderDefVal, ShaderRef},
 };
 
 const MASONRY: Handle<Shader> = uuid_handle!("0b0c61d4-6a0c-4b43-9d6c-2f6a4f1f7c31");
@@ -37,6 +40,25 @@ impl MaterialExtension for Weathered {
     fn fragment_shader() -> ShaderRef {
         MASONRY.into()
     }
+
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(fragment) = &mut descriptor.fragment {
+            sample_own_normals(&mut fragment.shader_defs);
+        }
+        Ok(())
+    }
+}
+
+/// Stops Bevy from reading the normal back out of the prepass texture. The
+/// highlight widening takes its derivatives, and beside an edge the texture
+/// holds the normal of the next surface, which dulls every edge in the street.
+fn sample_own_normals(defs: &mut Vec<ShaderDefVal>) {
+    defs.retain(|def| def != &ShaderDefVal::from("LOAD_PREPASS_NORMALS"));
 }
 
 /// One tiling sheet set from assets/textures/victorian.
@@ -341,6 +363,13 @@ pub(crate) mod tests {
             _ => panic!("float attribute"),
         };
         flat.as_chunks::<N>().0.to_vec()
+    }
+
+    #[test]
+    fn edges_do_not_read_the_next_surface_from_the_prepass() {
+        let mut defs = vec!["LOAD_PREPASS_NORMALS".into(), "NORMAL_PREPASS".into()];
+        sample_own_normals(&mut defs);
+        assert_eq!(defs, [ShaderDefVal::from("NORMAL_PREPASS")]);
     }
 
     /// Bevy's own tangents, which the normal map convention follows.

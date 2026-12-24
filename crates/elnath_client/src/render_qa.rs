@@ -274,6 +274,9 @@ pub(crate) struct Run {
     dir: PathBuf,
     steps: Vec<Step>,
     index: usize,
+    /// When the current step began. Each has its own time limit, because debug
+    /// builds need several minutes for all the timing cases.
+    began: Instant,
     frame: u32,
     waiting: bool,
     image: Option<Result<RgbImage, String>>,
@@ -305,6 +308,7 @@ impl Run {
             part,
             steps: plan(part),
             index: 0,
+            began: Instant::now(),
             frame: 0,
             waiting: false,
             image: None,
@@ -331,6 +335,7 @@ impl Run {
 
     fn next(&mut self) {
         self.index += 1;
+        self.began = Instant::now();
         self.frame = 0;
     }
 
@@ -912,7 +917,7 @@ fn advance(
     stage: &Stage,
     props: &mut Props,
 ) -> Result<bool, Error> {
-    stage.capture.check()?;
+    stage.capture.check_since(run.began)?;
     if format!("{:?}", stage.adapter.backend) != "Vulkan" {
         return Err("Expected Vulkan".into());
     }
