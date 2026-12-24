@@ -275,7 +275,6 @@ fn all_steps() -> Vec<Step> {
         }
     }
     steps.extend(look::plan(HEADINGS).into_iter().map(Step::Look));
-    let passes = [false, true, false];
     steps.push(Step::Isolate);
     let passes = [false, true, false];
     for body in 0..BODIES.len() {
