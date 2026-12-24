@@ -3,7 +3,7 @@ use elnath_core::{
     LotId, Region, RegionId, VerifiedBundle, WorldBundle, digest,
     serde::{Deserialize, Serialize},
 };
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{cmp::Reverse, collections::BinaryHeap, ops::Range};
 
 pub const NAV_SCHEMA: u32 = 1;
 // Match elnath_sim's obstacle::CLEARANCE_MM (300 mm capsule plus standing room)
@@ -123,41 +123,78 @@ fn components(cells: &[NavCell], side: usize) -> Vec<u32> {
     ids
 }
 
-fn classify(region: &Region, i: usize, max_rise_mm: u32, clearance_mm: u32) -> NavCell {
-    if region.water_mm[i].is_some() {
-        return NavCell::Water;
-    }
+/// Classify every sample. Each pass overwrites the ones it takes priority over.
+fn classify(region: &Region, max_rise_mm: u32, clearance_mm: u32) -> Vec<NavCell> {
     let side = usize::from(region.side);
-    let spacing = region.spacing_mm;
-    let x = (i % side) as u32 * spacing;
-    let z = (i / side) as u32 * spacing;
+    let mut cells = vec![NavCell::Walkable; side * side];
+    mark_slopes(&mut cells, &region.heights_mm, side, max_rise_mm);
     for building in &region.settlement.buildings {
         let [bx, _, bz] = building.base.0;
         let [w, _, d] = building.size_mm;
-        // Simulation boxes use integer half extents. For thin, off-grid boxes
-        // cover at least the closest sample so no cardinal step spans a wall.
-        let inside = |at: u32, centre: i32, size: u32| {
-            let distance = i64::from(at).abs_diff(i64::from(centre));
-            distance < u64::from(size / 2 + clearance_mm) || distance * 2 <= u64::from(spacing)
-        };
-        if inside(x, bx, w) && inside(z, bz, d) {
-            return NavCell::Building;
+        let covered = |centre, size| covered(centre, size, clearance_mm, side, region.spacing_mm);
+        let columns = covered(bx, w);
+        for z in covered(bz, d) {
+            cells[z * side..][columns.clone()].fill(NavCell::Building);
         }
     }
-    // Check each steep step at its less shared endpoint (both on ties).
-    // Borders only depend on their own line, corners on their own sample.
-    let boundary_axes = |j: usize| {
-        let edge = |v| usize::from(v == 0 || v == side - 1);
-        edge(j % side) + edge(j / side)
-    };
-    if neighbours(i, side).any(|j| {
-        boundary_axes(i) <= boundary_axes(j)
-            && region.heights_mm[i].abs_diff(region.heights_mm[j]) > max_rise_mm
-    }) {
-        NavCell::Slope
-    } else {
-        NavCell::Walkable
+    for (cell, water) in cells.iter_mut().zip(&region.water_mm) {
+        if water.is_some() {
+            *cell = NavCell::Water;
+        }
     }
+    cells
+}
+
+/// Mark each steep step at its less shared endpoint (both on ties).
+/// Borders only depend on their own line, corners on their own sample.
+fn mark_slopes(cells: &mut [NavCell], heights_mm: &[i32], side: usize, max_rise_mm: u32) {
+    let boundary_axes = |i: usize| {
+        let edge = |v| usize::from(v == 0 || v == side - 1);
+        edge(i % side) + edge(i / side)
+    };
+    let mut step = |i: usize, j: usize| {
+        if heights_mm[i].abs_diff(heights_mm[j]) > max_rise_mm {
+            let (at_i, at_j) = (boundary_axes(i), boundary_axes(j));
+            if at_i <= at_j {
+                cells[i] = NavCell::Slope;
+            }
+            if at_j <= at_i {
+                cells[j] = NavCell::Slope;
+            }
+        }
+    };
+    for z in 0..side {
+        let row = z * side;
+        for i in row..row + side - 1 {
+            step(i, i + 1);
+        }
+        if z + 1 < side {
+            for i in row..row + side {
+                step(i, i + side);
+            }
+        }
+    }
+}
+
+/// Samples along one axis that a building blocks: those nearer than the
+/// clearance to its wall. Simulation boxes use integer half extents. For thin,
+/// off-grid boxes cover at least the closest sample so no cardinal step spans
+/// a wall.
+fn covered(
+    centre_mm: i32,
+    size_mm: u32,
+    clearance_mm: u32,
+    side: usize,
+    spacing_mm: u32,
+) -> Range<usize> {
+    let spacing = i64::from(spacing_mm);
+    // The furthest blocked distance. Clearance is at least one millimetre.
+    let reach = i64::from(size_mm / 2 + clearance_mm - 1).max(spacing / 2);
+    let centre = i64::from(centre_mm);
+    let clamp = |sample: i64| sample.clamp(0, side as i64) as usize;
+    let start = clamp((centre - reach + spacing - 1).div_euclid(spacing));
+    let end = clamp((centre + reach).div_euclid(spacing) + 1);
+    start..end
 }
 
 impl NavBake {
@@ -195,9 +232,7 @@ impl NavBake {
         }
         // Offline walking policy: at most one millimetre up or down per two across.
         let max_slope_mm_per_step = spacing_mm / 2;
-        let cells: Vec<_> = (0..side * side)
-            .map(|i| classify(region, i, max_slope_mm_per_step, clearance_mm))
-            .collect();
+        let cells = classify(region, max_slope_mm_per_step, clearance_mm);
         let [
             walkable_count,
             blocked_water_count,
@@ -305,21 +340,23 @@ impl NavBake {
             return None;
         }
         let heuristic = |i: usize| (i % side).abs_diff(goal[0]) + (i / side).abs_diff(goal[1]);
-        let mut cost = vec![usize::MAX; self.cells.len()];
-        let mut parent = vec![0; self.cells.len()];
-        let mut open = BinaryHeap::new();
+        // `valid_grid` keeps every index, and so every cost, within 32 bits.
+        let mut cost = vec![u32::MAX; self.cells.len()];
+        let mut parent = vec![0u32; self.cells.len()];
+        let mut open = BinaryHeap::with_capacity(4 * side);
         let mut expansions = 0;
         cost[from] = 0;
         // A row-major index orders ties by (z, x).
         open.push(Reverse((heuristic(from), heuristic(from), from)));
         while let Some(Reverse((f, h, mut i))) = open.pop() {
-            if f - h != cost[i] {
+            if f - h != cost[i] as usize {
                 continue;
             }
             if i == to {
-                let mut path = vec![goal];
+                let mut path = Vec::with_capacity(f + 1);
+                path.push(goal);
                 while i != from {
-                    i = parent[i];
+                    i = parent[i] as usize;
                     path.push([i % side, i / side]);
                 }
                 path.reverse();
@@ -333,9 +370,9 @@ impl NavBake {
                 let g = cost[i] + 1;
                 if self.cells[j] == NavCell::Walkable && g < cost[j] {
                     cost[j] = g;
-                    parent[j] = i;
+                    parent[j] = i as u32;
                     let h = heuristic(j);
-                    open.push(Reverse((g + h, h, j)));
+                    open.push(Reverse((g as usize + h, h, j)));
                 }
             }
         }
