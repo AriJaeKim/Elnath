@@ -64,6 +64,9 @@ const PIXELS_PER_TIE: usize = 1000;
 
 const WARM_FRAMES: u32 = 60;
 const TIMED_FRAMES: usize = 300;
+/// Wall time for one run. Six timed cases in a debug build on a busy host take
+/// over 300 s.
+const TIME_LIMIT: Duration = Duration::from_secs(450);
 /// Idle ticks after a move, so hair and cloth catch up.
 const SETTLE_FRAMES: u32 = 10;
 const START_SETTLE_FRAMES: u32 = 60;
@@ -1033,7 +1036,7 @@ fn advance(
     stage: &Stage,
     props: &mut Props,
 ) -> Result<bool, Error> {
-    stage.capture.check()?;
+    stage.capture.check_within(TIME_LIMIT)?;
     if format!("{:?}", stage.adapter.backend) != "Vulkan" {
         return Err("Expected Vulkan".into());
     }
