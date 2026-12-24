@@ -754,7 +754,201 @@ mod tests {
         for write in ["key = ", "accent = ", "accent += "] {
             assert!(!after.contains(write), "{write}");
         }
-        assert!(after.contains("* select(1.0, 0.45, semi_pbr);"));
+        assert!(after.contains("scatter *= sunlight;"));
+        // The rim follows the surface and the style, and is clamped last.
+        assert!(after.contains(
+            "min(rim * edge * surface_rim.x * RIM_GAIN[style] * room, vec3<f32>(RIM_LIMIT))"
+        ));
+    }
+
+    fn numbers(list: &str) -> Vec<f32> {
+        list.split(',').map(|n| n.trim().parse().unwrap()).collect()
+    }
+
+    /// A `vec3` constant from the shader. Per-style ones run Hybrid, Endfield, ZZZ.
+    fn shader_vec3(name: &str) -> Vec3 {
+        let head = format!("const {name}: vec3<f32> = vec3<f32>(");
+        let (_, rest) = include_str!("silk.wesl").split_once(&head).expect(name);
+        Vec3::from_slice(&numbers(rest.split_once(')').unwrap().0))
+    }
+
+    /// Rows of `rim_response`: surface names, then gain, start, falloff, tint.
+    fn rim_rows() -> Vec<(Vec<&'static str>, [f32; 4])> {
+        let shader = include_str!("silk.wesl");
+        let (_, rest) = shader.split_once("fn rim_response(").unwrap();
+        rest.lines()
+            .take_while(|line| *line != "}")
+            .filter_map(|line| line.trim().split_once(": { return vec4<f32>("))
+            .map(|(names, row)| {
+                let names = names.trim_start_matches("case ").split(", ").collect();
+                let row = numbers(row.split_once(')').unwrap().0);
+                (names, row.try_into().unwrap())
+            })
+            .collect()
+    }
+
+    fn rim_row(kind: &str) -> [f32; 4] {
+        let rows = rim_rows();
+        let row = rows.iter().find(|(names, _)| names.contains(&kind));
+        row.expect(kind).1
+    }
+
+    #[test]
+    fn style_tuning_is_bounded_and_distinct_in_every_mode() {
+        for (name, low, high) in [
+            ("RING_GAIN", 0.3, 2.0),
+            ("RING_WIDTH", 0.02, 0.15),
+            ("RING_BLUR", 0.002, 0.10),
+            // Below 1 the half vector cannot cancel when the sun is behind.
+            ("RING_FOLLOW", 0.1, 0.95),
+            ("SCATTER_GAIN", 0.4, 1.6),
+            ("SCATTER_WIDTH", 0.05, 0.40),
+            ("RIM_GAIN", 0.3, 1.0),
+            ("RIM_SPREAD", 0.4, 1.5),
+            ("EDGE_SHADE", 0.0, 0.5),
+        ] {
+            let v = shader_vec3(name);
+            assert!(v.is_finite(), "{name}");
+            assert!(
+                v.min_element() >= low && v.max_element() <= high,
+                "{name} {v}"
+            );
+            for (a, b) in [(v.x, v.y), (v.y, v.z), (v.x, v.z)] {
+                assert!((a - b).abs() / a.max(b) > 0.05, "{name} {v}");
+            }
+        }
+        // Endfield is the softest mode and ZZZ the crispest.
+        for name in ["RING_WIDTH", "RING_BLUR", "SCATTER_WIDTH", "RIM_SPREAD"] {
+            let v = shader_vec3(name);
+            assert!(v.y > v.x && v.x > v.z, "{name} {v}");
+        }
+        let spare = shader_vec3("RING_WIDTH") - shader_vec3("RING_BLUR");
+        assert!(spare.min_element() > 0.);
+    }
+
+    /// CPU copy of `ring_offset` without the strand noise.
+    fn ring_offset(n: Vec3, h: Vec3, tilt: f32) -> f32 {
+        (Vec3::Y - n * n.y + n * tilt).normalize().dot(h)
+    }
+
+    #[test]
+    fn angel_ring_stays_on_the_crown_for_every_style_and_sun() {
+        let shader = include_str!("silk.wesl");
+        assert!(shader.contains("let t = ring_offset(n, up, h, uv, 0.25);"));
+        assert!(shader.contains("ring_offset(n, up, h, uv, 0.08)"));
+        // Noise below the smaller tilt keeps the strand nonzero at the pole.
+        assert!(shader.contains("n * (tilt + 0.05 * lock + 0.022 * fray)"));
+        assert!(shader.contains("saturate(0.5 + 0.5 * dot(eye, sun))"));
+        let eye = Vec3::Z;
+        for follow in shader_vec3("RING_FOLLOW").to_array() {
+            for (yaw, pitch) in (0..12).flat_map(|y| (0..9).map(move |p| (y, p))) {
+                let (yaw, pitch) = (yaw as f32 * 30., pitch as f32 * 10.);
+                let sun = Quat::from_rotation_y(yaw.to_radians())
+                    * Quat::from_rotation_x(-pitch.to_radians())
+                    * Vec3::Z;
+                let weight = follow * (0.5 + 0.5 * eye.dot(sun)).clamp(0., 1.);
+                let sum = eye + weight * sun;
+                assert!(sum.length() > 0.5, "{follow} {yaw} {pitch}");
+                let h = sum.normalize();
+                // Walk up the front of the head until the ring crosses.
+                let at = |degrees: i32| {
+                    let (y, z) = (degrees as f32).to_radians().sin_cos();
+                    ring_offset(Vec3::new(0., y, z), h, 0.25)
+                };
+                let crossings: Vec<i32> = (-60..85)
+                    .filter(|&d| at(d) > 0. && at(d + 1) <= 0.)
+                    .collect();
+                assert_eq!(crossings.len(), 1, "{follow} {yaw} {pitch}");
+                assert!((5..60).contains(&crossings[0]), "{crossings:?}");
+            }
+        }
+        for n in [Vec3::Y, Vec3::NEG_Y] {
+            assert!(ring_offset(n, eye, 0.08 - 0.072).is_finite());
+        }
+    }
+
+    #[test]
+    fn skin_scatter_warms_only_the_terminator_without_washing_out() {
+        let shader = include_str!("silk.wesl");
+        assert!(shader.contains("let d = saturate(abs(diffuse - 0.08) / (2.0 * width));"));
+        assert!(shader.contains("return (1.0 - d * d) * (1.0 - d * d);"));
+        let luma = shader_vec3("LUMA");
+        assert!((luma.element_sum() - 1.).abs() < 1e-4);
+        let (add, tint) = (shader_vec3("SCATTER_ADD"), shader_vec3("SCATTER_TINT"));
+        // Warm means red over green over blue, near constant luminance.
+        assert!(add.x > add.y && add.y > add.z && add.z >= 0.);
+        assert!(tint.x > 1. && tint.x > tint.y && tint.y > tint.z);
+        assert!((tint.dot(luma) - 1.).abs() < 0.03);
+        for style in 0..3 {
+            let width = shader_vec3("SCATTER_WIDTH")[style];
+            let gain = shader_vec3("SCATTER_GAIN")[style];
+            let band = |diffuse: f32| {
+                let d = ((diffuse - 0.08).abs() / (2. * width)).clamp(0., 1.);
+                (1. - d * d).powi(2)
+            };
+            assert_eq!(band(0.08), 1.);
+            for step in -100..=100 {
+                let diffuse = step as f32 / 100.;
+                assert!((0. ..=1.).contains(&band(diffuse)));
+                if !(-0.6..0.7).contains(&diffuse) {
+                    assert_eq!(band(diffuse), 0., "{style} {diffuse}");
+                }
+            }
+            assert!((gain * add).dot(luma) < 0.1, "{style}");
+        }
+    }
+
+    #[test]
+    fn rim_separates_surfaces_and_stays_finite_in_every_hour_and_weather() {
+        use elnath_sim::{TimeOfDay::*, Weather::*, WorldClock};
+        let shader = include_str!("silk.wesl");
+        assert!(shader.contains("const RIM_LIMIT: f32 = 1.5;"));
+        let rows = rim_rows();
+        assert_eq!(rows.len(), 11);
+        for (names, [gain, start, falloff, tint]) in &rows {
+            for name in names.iter().filter(|name| **name != "default") {
+                assert!(shader.contains(&format!("const {name}: u32 = ")), "{name}");
+            }
+            assert!((0. ..=1.).contains(gain) && (0. ..=1.).contains(tint));
+            assert!(*start > 0.5 && *falloff > 0.1 && start + falloff < 1.);
+        }
+        let surfaces = ["HAIR", "SKIN", "CLOTH", "LEATHER", "METAL", "FACE", "IRIS"];
+        for (i, a) in surfaces.iter().enumerate() {
+            for b in &surfaces[i + 1..] {
+                assert_ne!(rim_row(a), rim_row(b), "{a} {b}");
+            }
+        }
+        // Painted features stay well below every body surface.
+        for painted in ["FACE", "IRIS", "SCLERA", "LASH"] {
+            for body in ["HAIR", "SKIN", "CLOTH", "LACE", "METAL", "default"] {
+                assert!(
+                    rim_row(painted)[0] * 3. < rim_row(body)[0],
+                    "{painted} {body}"
+                );
+            }
+        }
+        for time in [Dawn, Morning, Midday, Dusk, Night] {
+            for weather in [Clear, Breeze, Rain, Storm] {
+                let rim = crate::scenery::RimLight::at(WorldClock {
+                    day: 0,
+                    second_of_day: 0,
+                    time,
+                    weather,
+                });
+                for (light, style) in [rim.fill, rim.key]
+                    .into_iter()
+                    .flat_map(|light| shader_vec3("RIM_GAIN").to_array().map(|s| (light, s)))
+                {
+                    // Before the clamp, on a black surface.
+                    let glow = light * style;
+                    assert!(glow.is_finite() && glow.min_element() >= 0.);
+                    let hair = (glow * rim_row("HAIR")[0]).max_element();
+                    assert!(hair < 2.1, "{time:?} {weather:?} {hair}");
+                    let face = (glow * rim_row("FACE")[0]).max_element();
+                    assert!(face < 0.4, "{time:?} {weather:?} {face}");
+                }
+            }
+        }
     }
 
     #[test]
