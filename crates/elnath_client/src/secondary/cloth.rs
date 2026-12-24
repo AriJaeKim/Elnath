@@ -16,9 +16,11 @@ use crate::{
 use bevy::{
     asset::RenderAssetUsages,
     gltf::GltfMaterialName,
-    mesh::{Indices, PrimitiveTopology},
+    math::Vec3A,
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
 };
+use std::ops::Range;
 
 const H: f32 = 1. / 120.;
 const THICKNESS: f32 = 0.003;
@@ -29,8 +31,8 @@ const PANELS: usize = 8;
 const LAYER_REACH_M: f32 = 0.06;
 const LAYER_ROUNDS: usize = 8;
 // An anchor within this much of where the quiet window opened has not moved.
-const STILL_SHIFT_M: f32 = 0.0005;
-const STILL_TURN_RAD: f32 = 0.002;
+pub(super) const STILL_SHIFT_M: f32 = 0.0005;
+pub(super) const STILL_TURN_RAD: f32 = 0.002;
 // Wind drift since then that wakes the cloth, so gusts keep moving a standing
 // character. The lightest gust cycle spans about 0.3 m/s^2.
 const STILL_WIND_MPS2: f32 = 0.05;
@@ -45,6 +47,12 @@ const CALM_TRAVEL_M: f32 = 2e-5;
 const HOLD_FAR_M: f32 = 11.;
 const HOLD_NEAR_M: f32 = 10.;
 const COLS: usize = PANELS * 3;
+
+/// Whether the nearest camera is far enough to hold still. None never is.
+pub(super) fn holds(far: bool, distance_m: Option<f32>) -> bool {
+    distance_m.is_some_and(|d| d > if far { HOLD_NEAR_M } else { HOLD_FAR_M })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layer {
     Skirt,
@@ -91,14 +99,13 @@ impl Layer {
         }
     }
 
-    // Clearance kept outside the skirt. Zero leaves a layer unordered: the
-    // skirt is the inner layer, and the sleeve follows a wrist that can
-    // press either side of it.
+    // Clearance kept outside every layer below. Zero leaves a layer
+    // unordered, as for the skirt, which is the innermost.
     fn clearance_m(self) -> f32 {
         match self {
-            Self::Skirt | Self::Sleeve => 0.,
+            Self::Skirt => 0.,
             Self::Jacket => 0.004,
-            Self::Scarf => 0.003,
+            Self::Scarf | Self::Sleeve => 0.003,
         }
     }
 
@@ -109,6 +116,54 @@ impl Layer {
             Self::Jacket => Vec3::Z,
             Self::Scarf => Vec3::NEG_Z,
         }
+    }
+}
+
+// Each outer layer with those it hangs outside of. An inner layer never
+// yields, so its own body contact stands. The sleeve is outermost and last.
+const ORDER: [(Layer, &[Layer]); 3] = [
+    (Layer::Scarf, &[Layer::Skirt]),
+    (Layer::Jacket, &[Layer::Skirt]),
+    (Layer::Sleeve, &[Layer::Skirt, Layer::Scarf, Layer::Jacket]),
+];
+
+type Face = [usize; 3];
+type Bounds = (Vec3A, Vec3A);
+
+fn joined(a: Bounds, b: Bounds) -> Bounds {
+    (a.0.min(b.0), a.1.max(b.1))
+}
+
+fn around(points: [Vec3; 3]) -> Bounds {
+    let [a, b, c] = points.map(Vec3A::from);
+    (a.min(b).min(c), a.max(b).max(c))
+}
+
+fn apart(a: Bounds, b: Bounds, reach: f32) -> bool {
+    ((a.0 - reach).cmpgt(b.1) | (a.1 + reach).cmplt(b.0)).any()
+}
+
+/// Added to every box that skips an exact test, to cover rounding.
+const BOX_SLACK_M: f32 = 1e-5;
+
+/// A box around each body capsule and its contact margin, from where it was to
+/// where it is. Anything outside one cannot touch that capsule.
+struct Reach([Bounds; 10]);
+
+impl Reach {
+    fn new(old: &Body, now: &Body) -> Self {
+        Self(std::array::from_fn(|i| {
+            let (from, to) = (old.shapes[i], now.shapes[i]);
+            let pad = Vec3::splat(from.radius.max(to.radius) + THICKNESS + BOX_SLACK_M);
+            (
+                (from.a.min(from.b).min(to.a).min(to.b) - pad).into(),
+                (from.a.max(from.b).max(to.a).max(to.b) + pad).into(),
+            )
+        }))
+    }
+
+    fn misses(&self, shape: usize, bounds: Bounds) -> bool {
+        apart(bounds, self.0[shape], 0.)
     }
 }
 
@@ -149,7 +204,23 @@ pub(super) struct Cloth {
     nodes: Vec<Node>,
     display: Vec<Vec3>,
     links: Vec<Link>,
-    faces: Vec<[usize; 3]>,
+    faces: Vec<Face>,
+    // Face range of each layer, indexed by Layer.
+    sheets: [Range<usize>; LAYERS.len()],
+    // Reused every step so the solver never allocates once warm.
+    bounds: Vec<Bounds>,
+    pairs: Vec<(Face, Face)>,
+    boxes: Vec<(Bounds, Face)>,
+    lanes: Vec<[Vec4; 5]>,
+    before: Vec<Vec3>,
+    // When each display node last moved and each face was last found clear of
+    // the body, counted in moves. A clear face nobody moved needs no test.
+    moves: u32,
+    moved: Vec<u32>,
+    cleared: Vec<u32>,
+    // Moves made when the last layer pass began. It settled every pair that
+    // has not moved since.
+    ordered: u32,
     // Indexed by Layer.
     weaves: [Weave; LAYERS.len()],
     clearance_m: [f32; LAYERS.len()],
@@ -167,7 +238,7 @@ pub(super) struct Cloth {
     pub gap_mm: Option<f32>,
     /// World acceleration in m/s^2, on top of gravity.
     pub wind: Vec3,
-    panels: Vec<(Handle<Mesh>, std::ops::Range<usize>)>,
+    panels: Vec<(Handle<Mesh>, Range<usize>)>,
     pub entity: Option<Entity>,
 }
 
@@ -281,6 +352,7 @@ impl Cloth {
             let closed = layer == Layer::Skirt;
             let cols = if closed { COLS } else { 4 };
             let start = c.nodes.len();
+            let sheet = c.faces.len();
             let at = |x: usize, y: usize| start + y * cols + x % cols;
             for y in 0..ROWS {
                 let v = y as f32 / (ROWS - 1) as f32;
@@ -314,6 +386,7 @@ impl Cloth {
                     }
                 }
             }
+            c.sheets[layer as usize] = sheet..c.faces.len();
             let mut link = |a: usize, b: usize, compliance: f32| {
                 let length = c.nodes[a].local.distance(c.nodes[b].local);
                 c.links.push(Link {
@@ -407,19 +480,19 @@ impl Cloth {
 
     // Distance to the nearest camera, or None to always solve in full.
     pub fn set_camera_distance(&mut self, distance_m: Option<f32>) {
-        let limit = if self.far { HOLD_NEAR_M } else { HOLD_FAR_M };
-        self.far = distance_m.is_some_and(|d| d > limit);
+        self.far = holds(self.far, distance_m);
     }
 
     pub fn reseed(&mut self, a: &[Anchor]) {
         self.wake();
         let body = threadfit::envelope(a);
+        let reach = Reach::new(&body, &body);
         for n in &mut self.nodes {
             n.target = Self::guide(n, a);
-            n.p = Self::fit(&body, n.target);
+            n.p = Self::fit(&body, &reach, n.target);
         }
         // Fit positions only. The pattern's cut lengths survive every reset.
-        self.fit_solver(&body);
+        self.fit_solver(&body, &reach);
         for n in &mut self.nodes {
             n.prev = n.p;
         }
@@ -427,15 +500,15 @@ impl Cloth {
         self.seats = LAYERS.map(|layer| Self::seat(layer, a));
     }
 
-    fn fit_solver(&mut self, body: &Body) {
+    fn fit_solver(&mut self, body: &Body, reach: &Reach) {
         self.display.clear();
         self.display.extend(self.nodes.iter().map(|n| n.p));
-        let hits = self.project_faces(body, true);
+        let hits = self.project_faces(body, reach, true);
         self.stats.body_hits += hits;
         for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
             // Faces stop at three quarters of the margin. Finish corners
             // that a second capsule left a few hundredths short.
-            n.p = Self::fit(body, p);
+            n.p = Self::fit(body, reach, p);
         }
     }
 
@@ -471,7 +544,7 @@ impl Cloth {
                 p + (Self::guide(n, a) - carry(n.target))
             }
         }));
-        self.project_faces(&body, false);
+        self.project_faces(&body, &Reach::new(&body, &body), false);
         if measure {
             self.measure(&body);
         }
@@ -480,9 +553,15 @@ impl Cloth {
     // Move corners behind the supporting plane. Pins are fixed for XPBD
     // but can yield here to avoid tearing at the seam during a high kick.
     // The caller seeds the display positions.
-    fn project_faces(&mut self, body: &Body, relax: bool) -> u32 {
+    fn project_faces(&mut self, body: &Body, reach: &Reach, relax: bool) -> u32 {
         let mut hits = 0;
         const RELAX_PASSES: usize = 14;
+        self.moves = 1;
+        self.ordered = 0;
+        self.moved.clear();
+        self.moved.resize(self.nodes.len(), 1);
+        self.cleared.clear();
+        self.cleared.resize(self.faces.len(), 0);
         for pass in 0..RELAX_PASSES + 5 {
             let mut clear = true;
             if pass < RELAX_PASSES && (relax || pass > 0) {
@@ -493,6 +572,9 @@ impl Cloth {
                         let correction = d * (0.5 * (1. - cap / d.length()));
                         self.display[l.a] -= correction;
                         self.display[l.b] += correction;
+                        self.moves += 1;
+                        self.moved[l.a] = self.moves;
+                        self.moved[l.b] = self.moves;
                         clear = false;
                     }
                 }
@@ -501,23 +583,25 @@ impl Cloth {
             // once before relaxing. End with contact alone taking priority.
             let wrap = pass == 2 || pass > RELAX_PASSES;
             for face in 0..self.faces.len() {
-                if self.clear_face(face, body, wrap) {
+                if self.clear_face(face, body, reach, wrap) {
                     clear = false;
                     hits += 1;
                 }
             }
-            clear &= !self.order_layers(body.hips.scale.y);
+            clear &= !self.order_layers(body.hips.scale.y, false);
             if clear {
                 return hits;
             }
         }
         // The skirt is final now. Move only the outer layers until they clear
         // both it and the body.
-        for _ in 0..LAYER_ROUNDS {
-            let mut clear = !self.order_layers(body.hips.scale.y);
+        for round in 0..LAYER_ROUNDS {
+            let mut clear = !self.order_layers(body.hips.scale.y, round >= LAYER_ROUNDS / 2);
             for face in 0..self.faces.len() {
                 let layer = self.nodes[self.faces[face][0]].layer;
-                if self.clearance_m[layer as usize] > 0. && self.clear_face(face, body, false) {
+                if self.clearance_m[layer as usize] > 0.
+                    && self.clear_face(face, body, reach, false)
+                {
                     clear = false;
                     hits += 1;
                 }
@@ -529,10 +613,17 @@ impl Cloth {
         hits
     }
 
-    fn clear_face(&mut self, face: usize, body: &Body, wrap: bool) -> bool {
+    fn clear_face(&mut self, face: usize, body: &Body, reach: &Reach, wrap: bool) -> bool {
         let ids = self.faces[face];
+        if ids.iter().all(|&i| self.moved[i] <= self.cleared[face]) {
+            return false;
+        }
         let points = ids.map(|i| self.display[i]);
-        let Some((_, index, normal)) = threadfit::closest(points, body, THICKNESS * 0.75) else {
+        let bounds = around(points);
+        let near = (0..body.shapes.len()).any(|i| !reach.misses(i, bounds));
+        let hit = near.then(|| threadfit::closest(points, body, THICKNESS * 0.75));
+        let Some((_, index, normal)) = hit.flatten() else {
+            self.cleared[face] = self.moves;
             return false;
         };
         let s = body.shapes[index];
@@ -546,71 +637,107 @@ impl Cloth {
             wrap,
         );
         let end = (s.b - s.a).dot(normal).max(0.) + s.radius + THICKNESS;
+        self.moves += 1;
         for i in ids {
             let p = &mut self.display[i];
-            *p += normal * (end - (*p - s.a).dot(normal)).max(0.);
+            let push = end - (*p - s.a).dot(normal);
+            if push > 0. {
+                *p += normal * push;
+                self.moved[i] = self.moves;
+            }
         }
         true
     }
 
-    // Every skirt face near an ordered outer face, as (outer, inner). Bounds
-    // reject almost all of them while the layers hang apart.
-    fn layer_pairs(&self, reach: f32) -> Vec<([usize; 3], [usize; 3])> {
-        let bounds = |ids: &[usize; 3]| {
-            let [a, b, c] = ids.map(|i| self.display[i]);
-            (a.min(b).min(c), a.max(b).max(c))
+    // Every inner face near an ordered outer face, as (outer, inner) with the
+    // inner one wound away from the body. Bounds reject almost all of them
+    // while the layers hang apart.
+    fn pair_layers(&mut self, reach: f32) {
+        self.bounds.clear();
+        self.bounds.extend(
+            self.faces
+                .iter()
+                .map(|ids| around(ids.map(|i| self.display[i]))),
+        );
+        let none = (Vec3A::INFINITY, Vec3A::NEG_INFINITY);
+        let sheet = |layer: Layer| {
+            let faces = self.sheets[layer as usize].clone();
+            self.bounds[faces].iter().copied().fold(none, joined)
         };
-        let layer = |ids: &[usize; 3]| self.nodes[ids[0]].layer;
-        let mut pairs = Vec::new();
-        for ordered in LAYERS {
-            if self.clearance_m[ordered as usize] <= 0. {
+        self.pairs.clear();
+        for (outer, inners) in ORDER {
+            if self.clearance_m[outer as usize] <= 0. {
                 continue;
             }
-            let outer = || self.faces.iter().filter(|f| layer(f) == ordered);
-            let (lo, hi) = outer()
-                .map(bounds)
-                .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), (a, b)| {
-                    (lo.min(a), hi.max(b))
-                });
-            let (lo, hi) = (lo - reach, hi + reach);
-            for inner in self.faces.iter().filter(|f| layer(f) == Layer::Skirt) {
-                let (a, b) = bounds(inner);
-                if a.cmpgt(hi).any() || b.cmplt(lo).any() {
+            let outer_box = sheet(outer);
+            for &inner in inners {
+                if apart(outer_box, sheet(inner), reach) {
                     continue;
                 }
-                pairs.extend(outer().filter_map(|face| {
-                    let (c, d) = bounds(face);
-                    let apart = (c - reach).cmpgt(b).any() || (d + reach).cmplt(a).any();
-                    (!apart).then_some((*face, *inner))
-                }));
+                for i in self.sheets[inner as usize].clone() {
+                    if apart(outer_box, self.bounds[i], reach) {
+                        continue;
+                    }
+                    let [a, b, c] = self.faces[i];
+                    // The scarf hangs behind the body and is wound forward.
+                    let face = if inner == Layer::Scarf {
+                        [a, c, b]
+                    } else {
+                        [a, b, c]
+                    };
+                    let near = self.sheets[outer as usize]
+                        .clone()
+                        .filter(|&o| !apart(self.bounds[o], self.bounds[i], reach));
+                    self.pairs.extend(near.map(|o| (self.faces[o], face)));
+                }
             }
         }
-        pairs
     }
 
-    // Move an outer face outward over the skirt. The skirt never yields, so
-    // its own body contact stands.
-    fn order_layers(&mut self, scale: f32) -> bool {
+    // Move an outer face outward over the inner ones. The shortest way out can
+    // differ between neighbours that share corners, and they then undo each
+    // other. `straight` lifts every crossing along the inner face's normal.
+    fn order_layers(&mut self, scale: f32, straight: bool) -> bool {
         let reach = LAYER_REACH_M * scale;
         let mut hits = 0;
-        for (outer, inner) in self.layer_pairs(reach) {
+        self.pair_layers(reach);
+        let settled = std::mem::replace(&mut self.ordered, self.moves);
+        for &(outer, inner) in &self.pairs {
+            if outer
+                .iter()
+                .chain(&inner)
+                .all(|&i| self.moved[i] <= settled)
+            {
+                continue;
+            }
             let limit = self.clearance_m[self.nodes[outer[0]].layer as usize];
-            let skirt = inner.map(|i| self.display[i]);
+            let under = inner.map(|i| self.display[i]);
             // Accept half the clearance. Aiming for all of it keeps contacts
             // from flickering at the threshold.
-            let Some((_, axis)) =
-                threadfit::layer_gap(skirt, outer.map(|i| self.display[i]), limit * 0.5, reach)
+            let Some((gap, axis)) =
+                threadfit::layer_gap(under, outer.map(|i| self.display[i]), limit * 0.5, reach)
             else {
                 continue;
             };
-            let end = skirt
+            let axis = if straight && gap < 0. {
+                let [a, b, c] = under;
+                (b - a).cross(c - a).try_normalize().unwrap_or(axis)
+            } else {
+                axis
+            };
+            let end = under
                 .iter()
                 .map(|p| p.dot(axis))
                 .fold(f32::NEG_INFINITY, f32::max)
                 + limit;
+            self.moves += 1;
             for i in outer {
                 let p = &mut self.display[i];
-                *p += axis * (end - p.dot(axis)).max(0.);
+                let push = end - p.dot(axis);
+                if push > 0. {
+                    *p += axis * push;
+                    self.moved[i] = self.moves;
+                }
             }
             hits += 1;
         }
@@ -619,11 +746,12 @@ impl Cloth {
     }
 
     // None while no ordered pair is within reach.
-    fn layer_gap_mm(&self, scale: f32) -> Option<f32> {
+    fn layer_gap_mm(&mut self, scale: f32) -> Option<f32> {
         let reach = LAYER_REACH_M * scale;
-        self.layer_pairs(reach)
-            .into_iter()
-            .filter_map(|(outer, inner)| {
+        self.pair_layers(reach);
+        self.pairs
+            .iter()
+            .filter_map(|&(outer, inner)| {
                 let [inner, outer] = [inner, outer].map(|f| f.map(|i| self.display[i]));
                 Some(threadfit::layer_gap(inner, outer, reach, reach)?.0 * 1000.)
             })
@@ -653,13 +781,17 @@ impl Cloth {
     // Fit the garment guides to the current body before pinning. Overlapping
     // capsules can alternate projections, so try escape directions only when
     // the ordinary static passes leave a measurable deficit.
-    fn fit(body: &Body, mut p: Vec3) -> Vec3 {
-        let clear = |q| body.shapes.iter().all(|s| s.gap(q, THICKNESS) >= -0.00001);
+    fn fit(body: &Body, reach: &Reach, mut p: Vec3) -> Vec3 {
+        let near = |i: usize, q: Vec3| !reach.misses(i, (q.into(), q.into()));
+        let clear = |q| {
+            let mut shapes = body.shapes.iter().enumerate();
+            shapes.all(|(i, s)| !near(i, q) || s.gap(q, THICKNESS) >= -0.00001)
+        };
         for _ in 0..6 {
             let mut changed = false;
             let mut normal = Vec3::ZERO;
-            for s in body.shapes {
-                changed |= s.push(&mut p, THICKNESS, &mut normal, Vec3::Z);
+            for (i, s) in body.shapes.into_iter().enumerate() {
+                changed |= near(i, p) && s.push(&mut p, THICKNESS, &mut normal, Vec3::Z);
             }
             if !changed || clear(p) {
                 return p;
@@ -713,16 +845,18 @@ impl Cloth {
         // Settle against the pose that opened the quiet window, so jitter
         // below the threshold cannot keep feeding the weave. The display
         // still carries every node to the exact source pose.
-        let still = (self.quiet > SETTLE_STEPS).then(|| self.still.clone());
-        let settling = still.is_some();
-        let a = still.as_deref().unwrap_or(a);
+        let settling = self.quiet > SETTLE_STEPS;
+        let still = std::mem::take(&mut self.still);
+        let a = if settling { &still[..] } else { a };
         let body = threadfit::envelope(a);
         let scale = a[2].pose.scale.y;
         let mut old = self.old.unwrap_or(body);
         let carry = old.transport(body.hips);
+        let reach = Reach::new(&body, &body);
         self.stats.steps += 1;
         let settle = if settling { SETTLE_KEEP } else { 1. };
-        let before: Vec<_> = self.nodes.iter().map(|n| n.p).collect();
+        self.before.clear();
+        self.before.extend(self.nodes.iter().map(|n| n.p));
         for n in &mut self.nodes {
             let target = Self::guide(n, a);
             n.target = target;
@@ -735,14 +869,16 @@ impl Cloth {
                 let force = Vec3::NEG_Y * 9.81 + self.wind + (target - n.p) * weave.guide_k;
                 n.p + v + force * (H * H)
             } else {
-                Self::fit(&body, target)
+                Self::fit(&body, &reach, target)
             };
         }
         self.old = Some(body);
         self.seats = LAYERS.map(|layer| Self::seat(layer, a));
+        self.still = still;
         for l in &mut self.links {
             l.lambda = 0.;
         }
+        let swept = Reach::new(&old, &body);
         for pass in 0..4 {
             for l in &mut self.links {
                 let wa = f32::from(self.nodes[l.a].free);
@@ -772,19 +908,23 @@ impl Cloth {
                 if !n.free {
                     continue;
                 }
-                for (s, before) in body.shapes.iter().zip(old.shapes) {
-                    if s.resolve(before, n.prev, &mut n.p, THICKNESS) {
+                let from = Vec3A::from(n.prev);
+                let path = |p: Vec3| (from.min(p.into()), from.max(p.into()));
+                let mut bounds = path(n.p);
+                for (i, (s, before)) in body.shapes.iter().zip(old.shapes).enumerate() {
+                    if !swept.misses(i, bounds) && s.resolve(before, n.prev, &mut n.p, THICKNESS) {
                         self.stats.body_hits += 1;
+                        bounds = path(n.p);
                     }
                 }
             }
         }
         for n in &mut self.nodes {
             if n.free {
-                n.p = Self::fit(&body, n.p);
+                n.p = Self::fit(&body, &reach, n.p);
             }
         }
-        self.fit_solver(&body);
+        self.fit_solver(&body, &reach);
         for n in &mut self.nodes {
             n.prev = n.p - (n.p - n.prev).clamp_length_max(0.035 * scale);
             if !n.p.is_finite() {
@@ -792,7 +932,10 @@ impl Cloth {
             }
             let peak = &mut self.stats.peak_mm[n.layer as usize];
             *peak = peak.max(n.p.distance(n.target) * 1000.);
-            for s in body.shapes {
+            for (i, s) in body.shapes.into_iter().enumerate() {
+                if reach.misses(i, (n.p.into(), n.p.into())) {
+                    continue;
+                }
                 let deficit = -s.gap(n.p, THICKNESS) * 1000.;
                 self.stats.residual_mm = self.stats.residual_mm.max(deficit);
                 let layer = if n.free {
@@ -806,8 +949,8 @@ impl Cloth {
         let travel = self
             .nodes
             .iter()
-            .zip(before)
-            .map(|(n, p)| n.p.distance(p))
+            .zip(&self.before)
+            .map(|(n, &p)| n.p.distance(p))
             .fold(0., f32::max);
         self.calm = if settling && travel <= CALM_TRAVEL_M * scale {
             self.calm + 1
@@ -823,102 +966,146 @@ impl Cloth {
         true
     }
 
+    // Whether the plane of one face, or a wall standing on one of its edges,
+    // keeps the other more than the contact thickness away.
+    fn split(&self, face: Face, other: Face) -> bool {
+        const GAP_M: f32 = THICKNESS + BOX_SLACK_M;
+        let [a, b, c] = face.map(|i| self.nodes[i].p);
+        let others = other.map(|i| self.nodes[i].p);
+        let normal = (b - a).cross(c - a);
+        let height = Vec3::from(others.map(|p| (p - a).dot(normal)));
+        let limit = GAP_M * normal.length();
+        if height.min_element() > limit || height.max_element() < -limit {
+            return true;
+        }
+        [(a, b), (b, c), (c, a)].into_iter().any(|(s, e)| {
+            let wall = (e - s).cross(normal);
+            let out = Vec3::from(others.map(|p| (p - s).dot(wall)));
+            out.min_element() > GAP_M * wall.length()
+        })
+    }
+
     // Sweep and prune by x. Exclude incident triangles, including welded seams.
     // Discrete thickness contact is a fallback for the thin free panels.
     fn separate(&mut self) {
-        let mut boxes: Vec<_> = self
-            .faces
-            .iter()
-            .map(|&ids| {
-                let [a, b, c] = ids.map(|i| self.nodes[i].p);
-                (
-                    a.min(b).min(c) - Vec3::splat(THICKNESS),
-                    a.max(b).max(c),
-                    ids,
-                )
+        let mut boxes = std::mem::take(&mut self.boxes);
+        boxes.clear();
+        boxes.extend(self.faces.iter().map(|&ids| {
+            let (lo, hi) = around(ids.map(|i| self.nodes[i].p));
+            ((lo - THICKNESS, hi), ids)
+        }));
+        boxes.sort_unstable_by(|a, b| a.0.0.x.total_cmp(&b.0.0.x));
+        // Low x, y, z and high y, z of four boxes to a lane, so one comparison
+        // tests four pairs. The sort already settles high x.
+        let mut lanes = std::mem::take(&mut self.lanes);
+        lanes.clear();
+        lanes.extend(boxes.chunks(4).map(|four| {
+            let at = |i: usize| {
+                four.get(i)
+                    .map_or((Vec3A::INFINITY, Vec3A::INFINITY), |b| b.0)
+            };
+            let four = [at(0), at(1), at(2), at(3)];
+            std::array::from_fn(|k| {
+                Vec4::from(four.map(|(lo, hi)| if k < 3 { lo[k] } else { hi[k - 2] }))
             })
-            .collect();
-        boxes.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x));
-        for (i, &(lo, hi, ids)) in boxes.iter().enumerate() {
-            for &(min, max, other) in &boxes[i + 1..] {
-                if min.x > hi.x {
+        }));
+        for (i, &((lo, hi), ids)) in boxes.iter().enumerate() {
+            let [lo, hi] = [lo, hi].map(|v| [v.x, v.y, v.z].map(Vec4::splat));
+            let first = (i + 1) / 4;
+            for (lane, at) in lanes[first..].iter().zip(first..) {
+                if lane[0].x > hi[0].x {
                     break;
                 }
-                if min.cmpgt(hi).any()
-                    || lo.cmpgt(max).any()
-                    || ids.iter().any(|id| other.contains(id))
-                {
-                    continue;
+                let mut hits = (lane[0].cmple(hi[0])
+                    & lane[1].cmple(hi[1])
+                    & lane[2].cmple(hi[2])
+                    & lane[3].cmpge(lo[1])
+                    & lane[4].cmpge(lo[2]))
+                .bitmask();
+                if at == first {
+                    hits &= 0b1111 << ((i + 1) % 4);
                 }
-                for (tri, against) in [(ids, other), (other, ids)] {
-                    let [a, b, c] = tri.map(|j| self.nodes[j].p);
-                    let normal = (b - a).cross(c - a).normalize_or_zero();
-                    for &v in &against {
-                        let p = self.nodes[v].p;
-                        let gap = (p - a).dot(normal);
-                        if gap.abs() < THICKNESS
-                            && [(a, b), (b, c), (c, a)]
-                                .iter()
-                                .all(|&(s, e)| (e - s).cross(p - s).dot(normal) >= 0.)
-                        {
-                            let area = (b - a).cross(c - a).length();
-                            if area > 1e-10 {
-                                let wb = (p - a).cross(c - a).dot(normal) / area;
-                                let wc = (b - a).cross(p - a).dot(normal) / area;
+                while hits != 0 {
+                    let other = boxes[at * 4 + hits.trailing_zeros() as usize].1;
+                    hits &= hits - 1;
+                    if ids.iter().any(|id| other.contains(id)) {
+                        continue;
+                    }
+                    if self.split(ids, other) || self.split(other, ids) {
+                        continue;
+                    }
+                    for (tri, against) in [(ids, other), (other, ids)] {
+                        let [a, b, c] = tri.map(|j| self.nodes[j].p);
+                        let normal = (b - a).cross(c - a).normalize_or_zero();
+                        for &v in &against {
+                            let p = self.nodes[v].p;
+                            let gap = (p - a).dot(normal);
+                            if gap.abs() < THICKNESS
+                                && [(a, b), (b, c), (c, a)]
+                                    .iter()
+                                    .all(|&(s, e)| (e - s).cross(p - s).dot(normal) >= 0.)
+                            {
+                                let area = (b - a).cross(c - a).length();
+                                if area > 1e-10 {
+                                    let wb = (p - a).cross(c - a).dot(normal) / area;
+                                    let wc = (b - a).cross(p - a).dot(normal) / area;
+                                    self.separate_pair(
+                                        [v, tri[0], tri[1], tri[2]],
+                                        [1., wb + wc - 1., -wb, -wc],
+                                        normal * gap,
+                                        normal,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    for k in 0..3 {
+                        for j in 0..3 {
+                            let left = [ids[k], ids[(k + 1) % 3]];
+                            let right = [other[j], other[(j + 1) % 3]];
+                            let [a, b] = left.map(|i| self.nodes[i].p);
+                            let [c, d] = right.map(|i| self.nodes[i].p);
+                            let u = b - a;
+                            let v = d - c;
+                            let n = u.cross(v);
+                            let denom = n.length_squared();
+                            if denom < 1e-14 {
+                                let u2 = u.length_squared();
+                                let v2 = v.length_squared();
+                                if u2 < 1e-14 || v2 < 1e-14 {
+                                    continue;
+                                }
+                                let tc = ((c - a).dot(u) / u2).clamp(0., 1.);
+                                let td = ((d - a).dot(u) / u2).clamp(0., 1.);
+                                let t = 0.5 * (tc.min(td) + tc.max(td));
+                                let p = a + u * t;
+                                let s = ((p - c).dot(v) / v2).clamp(0., 1.);
+                                let fallback = u.normalize_or_zero().any_orthonormal_vector();
                                 self.separate_pair(
-                                    [v, tri[0], tri[1], tri[2]],
-                                    [1., wb + wc - 1., -wb, -wc],
-                                    normal * gap,
-                                    normal,
+                                    [left[0], left[1], right[0], right[1]],
+                                    [1. - t, t, s - 1., -s],
+                                    p - (c + v * s),
+                                    fallback,
+                                );
+                                continue;
+                            }
+                            let t = (c - a).cross(v).dot(n) / denom;
+                            let s = (c - a).cross(u).dot(n) / denom;
+                            if (0. ..=1.).contains(&t) && (0. ..=1.).contains(&s) {
+                                self.separate_pair(
+                                    [left[0], left[1], right[0], right[1]],
+                                    [1. - t, t, s - 1., -s],
+                                    a + u * t - (c + v * s),
+                                    n.normalize(),
                                 );
                             }
                         }
                     }
                 }
-                for k in 0..3 {
-                    for j in 0..3 {
-                        let left = [ids[k], ids[(k + 1) % 3]];
-                        let right = [other[j], other[(j + 1) % 3]];
-                        let [a, b] = left.map(|i| self.nodes[i].p);
-                        let [c, d] = right.map(|i| self.nodes[i].p);
-                        let u = b - a;
-                        let v = d - c;
-                        let n = u.cross(v);
-                        let denom = n.length_squared();
-                        if denom < 1e-14 {
-                            let u2 = u.length_squared();
-                            let v2 = v.length_squared();
-                            if u2 < 1e-14 || v2 < 1e-14 {
-                                continue;
-                            }
-                            let tc = ((c - a).dot(u) / u2).clamp(0., 1.);
-                            let td = ((d - a).dot(u) / u2).clamp(0., 1.);
-                            let t = 0.5 * (tc.min(td) + tc.max(td));
-                            let p = a + u * t;
-                            let s = ((p - c).dot(v) / v2).clamp(0., 1.);
-                            let fallback = u.normalize_or_zero().any_orthonormal_vector();
-                            self.separate_pair(
-                                [left[0], left[1], right[0], right[1]],
-                                [1. - t, t, s - 1., -s],
-                                p - (c + v * s),
-                                fallback,
-                            );
-                            continue;
-                        }
-                        let t = (c - a).cross(v).dot(n) / denom;
-                        let s = (c - a).cross(u).dot(n) / denom;
-                        if (0. ..=1.).contains(&t) && (0. ..=1.).contains(&s) {
-                            self.separate_pair(
-                                [left[0], left[1], right[0], right[1]],
-                                [1. - t, t, s - 1., -s],
-                                a + u * t - (c + v * s),
-                                n.normalize(),
-                            );
-                        }
-                    }
-                }
             }
         }
+        self.boxes = boxes;
+        self.lanes = lanes;
     }
 
     fn separate_pair(&mut self, ids: [usize; 4], gradients: [f32; 4], delta: Vec3, normal: Vec3) {
@@ -957,15 +1144,46 @@ impl Cloth {
                 *visibility = Visibility::Hidden;
                 return false;
             };
-            let positions = self.display[range.clone()]
-                .iter()
-                .map(|n| inv.transform_point3(*n).to_array())
-                .collect::<Vec<_>>();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-            mesh.compute_normals();
+            let at = |i: usize| inv.transform_point3(self.display[i]);
+            // Write in place. Bevy's compute_normals allocates every call.
+            let Some(VertexAttributeValues::Float32x3(rows)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+            else {
+                *visibility = Visibility::Hidden;
+                return false;
+            };
+            for (row, i) in rows.iter_mut().zip(range.clone()) {
+                *row = at(i).to_array();
+            }
+            if let Some(VertexAttributeValues::Float32x3(rows)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+            {
+                let faces = self.faces.iter().filter(|ids| range.contains(&ids[0]));
+                smooth_normals(
+                    rows,
+                    faces.map(|ids| (ids.map(|i| i - range.start), ids.map(at))),
+                );
+            }
         }
         *visibility = Visibility::Inherited;
         true
+    }
+}
+
+// Angle-weighted vertex normals, the weighting Bevy uses.
+fn smooth_normals(rows: &mut [[f32; 3]], faces: impl Iterator<Item = (Face, [Vec3; 3])>) {
+    rows.fill([0.; 3]);
+    for (ids, p) in faces {
+        let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        for (k, i) in ids.into_iter().enumerate() {
+            let (u, v) = (p[(k + 1) % 3] - p[k], p[(k + 2) % 3] - p[k]);
+            if u.length_squared() * v.length_squared() > f32::EPSILON * f32::EPSILON {
+                rows[i] = (Vec3::from(rows[i]) + normal * u.angle_between(v)).to_array();
+            }
+        }
+    }
+    for row in rows {
+        *row = Vec3::from(*row).normalize_or_zero().to_array();
     }
 }
 
@@ -976,7 +1194,7 @@ mod tests {
     fn a_pin_on_the_axis_of_overlapping_capsules_is_fitted_before_solving() {
         let a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
         let body = Body::new(&a);
-        let p = Cloth::fit(&body, Vec3::ZERO);
+        let p = Cloth::fit(&body, &Reach::new(&body, &body), Vec3::ZERO);
         assert!(body.shapes.iter().all(|s| s.gap(p, THICKNESS) >= -0.00001));
     }
 
@@ -1049,6 +1267,8 @@ mod tests {
         mesh.insert_indices(Indices::U32(
             c.faces.iter().flatten().map(|&i| i as u32).collect(),
         ));
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.; 3]; c.nodes.len()]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.; 3]; c.nodes.len()]);
         let handle = meshes.add(mesh);
         c.panels.push((handle.clone(), 0..c.nodes.len()));
         let mut visibility = Visibility::Hidden;
@@ -1070,6 +1290,16 @@ mod tests {
                 .map(Vec3::from_array)
                 .eq(c.display.iter().copied())
         );
+        let mut bevy = meshes.get(&handle).unwrap().clone();
+        bevy.compute_normals();
+        let normals = |mesh: &Mesh| match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+            Some(VertexAttributeValues::Float32x3(rows)) => rows.clone(),
+            _ => panic!("missing normals"),
+        };
+        let shown = normals(meshes.get(&handle).unwrap());
+        for (a, b) in shown.into_iter().zip(normals(&bevy)) {
+            assert!(Vec3::from(a).distance(b.into()) < 1e-4, "{a:?} {b:?}");
+        }
         assert_eq!(before, history(&c));
         assert_eq!(c.stats.steps, 0);
     }
@@ -1150,7 +1380,7 @@ mod tests {
                 }));
                 for (n, p) in shown.nodes.iter().zip(&shown.display) {
                     if !n.free {
-                        let pin = Cloth::fit(&body, Cloth::guide(n, &a));
+                        let pin = Cloth::fit(&body, &Reach::new(&body, &body), Cloth::guide(n, &a));
                         error = error.max(p.distance(pin) * 1000.);
                         lag = lag.max(n.p.distance(pin) * 1000.);
                     }
@@ -1204,10 +1434,36 @@ mod tests {
         Jump,
         KneeLift,
         Teleport,
+        // The sleeved arm against the garments.
+        ArmSwing,
+        ArmRun,
+        ArmJump,
+        ArmDodge,
+    }
+    // Lower both arms from the T-pose as `locomotion.rs` does, with Yura's
+    // proportions. A VRM forearm runs along its local X, so the sleeve hangs
+    // toward the hip. Radians: forward swing, drop from level, elbow bend.
+    fn arms(a: &mut [Anchor; 21], swing: [f32; 2], drop: f32, bend: f32) {
+        const SHOULDER_M: Vec3 = Vec3::new(0.115, 0.373, -0.037);
+        const HALF_ARM_M: f32 = 0.22;
+        for (side, sign) in [(9, 1.), (15, -1.)] {
+            let swing = swing[usize::from(sign < 0.)];
+            let upper = Quat::from_rotation_x(-swing) * Quat::from_rotation_z(-sign * drop);
+            let lower = upper * Quat::from_rotation_y(-sign * bend);
+            let along = Vec3::X * sign * HALF_ARM_M;
+            let elbow = SHOULDER_M * Vec3::new(sign, 1., 1.) + upper * along;
+            a[side + ELBOW].pose = Transform::from_translation(elbow).with_rotation(lower);
+            a[side + HAND].pose =
+                Transform::from_translation(elbow + lower * along).with_rotation(lower);
+        }
     }
 
     fn swept(sweep: Sweep, t: f32) -> [Anchor; 21] {
         use std::f32::consts::{PI, TAU};
+        // Arm angles from `locomotion.rs`: idle, then what a run, a dash and
+        // the air add.
+        const DROP_RAD: f32 = 1.34;
+        const BEND_RAD: f32 = 0.24;
         let mut a = standing();
         let mut travel = Vec3::ZERO;
         match sweep {
@@ -1250,6 +1506,50 @@ mod tests {
                     a[side + 2].pose.translation = knee + Vec3::NEG_Y * 0.4;
                 }
             }
+            Sweep::ArmSwing => {
+                let phase = TAU * 0.9 * t;
+                stride(&mut a, 0.45 * phase.sin());
+                let swing = 0.31 * phase.sin();
+                arms(&mut a, [-swing, swing], DROP_RAD, BEND_RAD);
+                sway(&mut a, 0.12 * phase.sin(), 0.01 * phase.sin());
+                travel.z = 1.4 * t;
+            }
+            Sweep::ArmRun => {
+                let phase = 15. * t;
+                stride(&mut a, 0.7 * phase.sin());
+                let swing = 0.69 * phase.sin();
+                arms(&mut a, [-swing, swing], DROP_RAD - 0.07, BEND_RAD + 0.85);
+                sway(&mut a, 0.2 * phase.sin(), 0.);
+                travel.z = 4.5 * t;
+            }
+            Sweep::ArmJump => {
+                // Arms thrown overhead in the air, then dropped to the sides.
+                let air = ((t - 0.4) / 0.5).clamp(0., 1.);
+                travel.y = 0.3 * 4. * air * (1. - air);
+                let up = 2.6 * (PI * ((t - 0.2) / 0.9).clamp(0., 1.)).sin();
+                arms(
+                    &mut a,
+                    [up, up],
+                    DROP_RAD - 0.53 * air,
+                    BEND_RAD + 0.39 * air,
+                );
+            }
+            Sweep::ArmDodge => {
+                // A quick side step with a lean, the arms folding in and out.
+                let k = (PI * ((t - 0.2) / 0.6).clamp(0., 1.)).sin();
+                stride(&mut a, 0.6 * k);
+                arms(
+                    &mut a,
+                    [-0.44 * k; 2],
+                    DROP_RAD - 0.25 * k,
+                    BEND_RAD + 0.25 * k,
+                );
+                sway(&mut a, 0.5 * k, 0.04 * k);
+                let hips = a[2].pose.translation;
+                turned(&mut a, Quat::from_rotation_z(-0.35 * k), hips);
+                let step = ((t - 0.2) / 0.6).clamp(0., 1.);
+                travel.x = 2.2 * step * step * (3. - 2. * step);
+            }
         }
         for n in &mut a {
             n.pose.translation += travel;
@@ -1261,7 +1561,7 @@ mod tests {
         const HZ: u32 = 144;
         const SECONDS: u32 = 2;
         // Deepest particle shortfall against the 3 mm requested clearance.
-        // Measured: 0.0000 mm in all five sweeps, with a 2.25 mm face gap.
+        // Measured: 0.0000 mm in every sweep, with a 2.25 mm face gap.
         const MAX_RESIDUAL_MM: f32 = 0.01;
         let mut clock = super::super::clock::Clock::default();
         let mut shown = Cloth::pattern();
@@ -1559,15 +1859,21 @@ mod tests {
     // outer edges that pierce the other layer, and outer vertices behind the
     // skirt face they project onto. Also returns the closest signed vertex.
     fn crossings(c: &Cloth) -> (u32, f32) {
+        let over_skirt = [Layer::Scarf, Layer::Jacket, Layer::Sleeve];
+        [
+            crossed(c, &over_skirt, Layer::Skirt),
+            crossed(c, &[Layer::Sleeve], Layer::Scarf),
+            crossed(c, &[Layer::Sleeve], Layer::Jacket),
+        ]
+        .into_iter()
+        .fold((0, f32::INFINITY), |a, b| (a.0 + b.0, a.1.min(b.1)))
+    }
+
+    fn crossed(c: &Cloth, outer: &[Layer], inner: Layer) -> (u32, f32) {
         let at = |f: &[usize; 3]| f.map(|i| c.display[i]);
-        let of = |f: &&[usize; 3], outer: bool| {
-            let layer = c.nodes[f[0]].layer;
-            if outer {
-                matches!(layer, Layer::Jacket | Layer::Scarf)
-            } else {
-                layer == Layer::Skirt
-            }
-        };
+        let of = |f: &&[usize; 3], layers: &[Layer]| layers.contains(&c.nodes[f[0]].layer);
+        // The scarf hangs behind the body, where its winding faces inward.
+        let side = if inner == Layer::Scarf { -1. } else { 1. };
         // Moller and Trumbore.
         let pierces = |p: Vec3, q: Vec3, [a, b, d]: [Vec3; 3]| {
             let (dir, e, f) = (q - p, b - a, d - a);
@@ -1584,10 +1890,10 @@ mod tests {
             u >= 0. && v >= 0. && u + v <= 1. && (0. ..=1.).contains(&t)
         };
         let (mut bad, mut near) = (0, f32::INFINITY);
-        for inner in c.faces.iter().filter(|f| of(f, false)).map(at) {
+        for inner in c.faces.iter().filter(|f| of(f, &[inner])).map(at) {
             let [a, b, d] = inner;
-            let normal = (b - a).cross(d - a).normalize();
-            for outer in c.faces.iter().filter(|f| of(f, true)).map(at) {
+            let normal = (b - a).cross(d - a).normalize() * side;
+            for outer in c.faces.iter().filter(|f| of(f, outer)).map(at) {
                 for i in 0..3 {
                     let j = (i + 1) % 3;
                     bad += u32::from(pierces(outer[i], outer[j], inner));
@@ -1597,7 +1903,7 @@ mod tests {
                     let foot = p - normal * height;
                     let inside = [(a, b), (b, d), (d, a)]
                         .into_iter()
-                        .all(|(s, e)| (e - s).cross(foot - s).dot(normal) >= 0.);
+                        .all(|(s, e)| (e - s).cross(foot - s).dot(normal) * side >= 0.);
                     if inside && height.abs() < 0.05 {
                         near = near.min(height * 1000.);
                         bad += u32::from(height <= 0.);
@@ -1642,7 +1948,7 @@ mod tests {
     }
 
     // `meets` marks the sweeps that bring the layers together at all.
-    fn stays_outside_the_skirt(sweep: Sweep, meets: bool) {
+    fn keeps_layer_order(sweep: Sweep, meets: bool) {
         let before = layered(sweep, false);
         let after = layered(sweep, true);
         println!("{sweep:?}: crossings, layer, body, residual mm {before:?} -> {after:?}");
@@ -1655,22 +1961,71 @@ mod tests {
 
     #[test]
     fn jacket_and_scarf_stay_outside_the_skirt_through_a_walk() {
-        stays_outside_the_skirt(Sweep::Walk, false);
+        keeps_layer_order(Sweep::Walk, false);
     }
 
     #[test]
     fn jacket_and_scarf_stay_outside_the_skirt_through_a_dance() {
-        stays_outside_the_skirt(Sweep::Dance, false);
+        keeps_layer_order(Sweep::Dance, false);
     }
 
     #[test]
     fn jacket_and_scarf_stay_outside_the_skirt_through_a_jump() {
-        stays_outside_the_skirt(Sweep::Jump, true);
+        keeps_layer_order(Sweep::Jump, true);
     }
 
     #[test]
     fn jacket_and_scarf_stay_outside_the_skirt_through_an_84_degree_knee_lift() {
-        stays_outside_the_skirt(Sweep::KneeLift, true);
+        keeps_layer_order(Sweep::KneeLift, true);
+    }
+
+    #[test]
+    fn the_sleeve_stays_outermost_through_an_arm_swing() {
+        keeps_layer_order(Sweep::ArmSwing, true);
+        stays_finite_and_clear_at_144_hz(Sweep::ArmSwing);
+    }
+
+    #[test]
+    fn the_sleeve_stays_outermost_through_a_run() {
+        keeps_layer_order(Sweep::ArmRun, true);
+        stays_finite_and_clear_at_144_hz(Sweep::ArmRun);
+    }
+
+    #[test]
+    fn the_sleeve_stays_outermost_through_an_overhead_jump() {
+        keeps_layer_order(Sweep::ArmJump, true);
+        stays_finite_and_clear_at_144_hz(Sweep::ArmJump);
+    }
+
+    #[test]
+    fn the_sleeve_stays_outermost_through_a_dodge() {
+        keeps_layer_order(Sweep::ArmDodge, true);
+        stays_finite_and_clear_at_144_hz(Sweep::ArmDodge);
+    }
+
+    #[test]
+    fn steps_and_display_never_allocate_once_warm() {
+        let mut c = Cloth::pattern();
+        c.reseed(&standing());
+        let mut run = |from: u32| {
+            for i in from..from + 240 {
+                let a = swept(Sweep::ArmSwing, i as f32 * H);
+                assert!(c.step(&a));
+                c.prepare_display(&a, true);
+            }
+        };
+        run(0);
+        assert_eq!(super::super::bench::allocs(|| run(240)), 0);
+        for _ in 0..1200 {
+            assert!(c.step(&standing()));
+        }
+        assert!(c.stats.asleep);
+        c.set_camera_distance(Some(HOLD_FAR_M + 1.));
+        let still = super::super::bench::allocs(|| {
+            assert!(c.step(&standing()));
+            c.prepare_display(&standing(), true);
+        });
+        assert_eq!(still, 0);
     }
 
     #[test]
@@ -1780,5 +2135,41 @@ mod tests {
         c.set_camera_distance(Some(HOLD_FAR_M + 0.1));
         c.set_camera_distance(None);
         assert!(c.step(&a) && c.stats.steps == 3);
+    }
+
+    #[test]
+    #[ignore = "benchmark, run in release"]
+    fn cloth_cost() {
+        const FRAMES: u32 = 3000;
+        let run = |rest: bool| {
+            let mut c = Cloth::pattern();
+            c.reseed(&standing());
+            let pose = |i: u32| {
+                if rest {
+                    standing()
+                } else {
+                    running(i as f32 * H, 0.6)
+                }
+            };
+            for i in 0..600 {
+                assert!(c.step(&pose(i)));
+            }
+            let (mut step, mut show) = ([0.; 2], [0.; 2]);
+            for i in 0..FRAMES {
+                let a = pose(i + 600);
+                let mut timed = |cost: &mut [f64; 2], work: &mut dyn FnMut(&mut Cloth)| {
+                    let began = std::time::Instant::now();
+                    let heap = super::super::bench::allocs(|| work(&mut c));
+                    cost[0] += began.elapsed().as_secs_f64() * 1e6 / f64::from(FRAMES);
+                    cost[1] += heap as f64 / f64::from(FRAMES);
+                };
+                timed(&mut step, &mut |c| assert!(c.step(&a)));
+                timed(&mut show, &mut |c| c.prepare_display(&a, false));
+            }
+            (step, show, c.stats.asleep)
+        };
+        println!("us and allocations, per step then per display fit");
+        println!("rest {:.2?}", run(true));
+        println!("motion {:.2?}", run(false));
     }
 }

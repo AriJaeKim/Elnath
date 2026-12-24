@@ -104,7 +104,10 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
     - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
     - [x] Keep coat, apron and skirt spring chains off the thighs and pelvis under `--secondary xpbd`. Synthetic rigs, plus Yura's apron and suit-hem chains in the hidden XPBD motion run.
     - [ ] Check both on a dressed avatar with real coat chains, and review Yura's apron and suit hem under XPBD in a human playtest.
-    - [ ] Order the sleeve and add sleep and distance hold for spring chains.
+    - [x] Order the procedural sleeve over the jacket, scarf and skirt. CPU sweeps only.
+    - [x] Let stock spring chains sleep at rest and hold the rest pose for far cameras.
+    - [ ] Let the player's `--secondary xpbd` chains sleep.
+    - [ ] Run the GPU probe check on a dressed avatar with a sidecar. Neither shipped rig has one.
   - [ ] Raise atmosphere, lighting contrast, contact shadows and environment detail.
     - [x] PR 2A: generate [Victorian PBR sheets](../assets/textures/README.md#victorian-pbr-sheets) for cobble, brick, plaster, timber and slate.
     - [x] PR 2B: wire the sheets into `ExtendedMaterial<StandardMaterial, _>` with tangents, mips and a repeating sampler. Add rain film, puddles, lamp highlights, specular antialiasing, SSAO, contact shadows and a sky reflection. [Evidence](evidence/2026-12-24-silver-palace-world-pbr-noir.md). Hidden GPU runs only.
