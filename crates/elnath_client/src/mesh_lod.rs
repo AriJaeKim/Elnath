@@ -778,6 +778,8 @@ fn order_near(mesh: &Mesh) -> Option<Mesh> {
 
 struct Record {
     keep_order: bool,
+    /// The near mesh has its final triangle order.
+    ordered: bool,
     tiers: Tiers,
     triangles: usize,
     /// Farthest vertex from the entity's origin, in metres before its scale.
@@ -832,6 +834,7 @@ impl Library {
             };
             Record {
                 keep_order,
+                ordered: keep_order,
                 tiers: Tiers::Unasked,
                 triangles: triangles(mesh),
                 radius_m,
@@ -846,6 +849,7 @@ impl Library {
             let id = part.near.id();
             let record = self.records.entry(id).or_insert_with(|| Record {
                 keep_order: true,
+                ordered: true,
                 tiers: Tiers::Unasked,
                 triangles: 0,
                 radius_m: 0.,
@@ -1100,13 +1104,18 @@ fn work(mut library: ResMut<Library>, mut meshes: ResMut<Assets<Mesh>>) {
         };
         started += triangles(&source);
         let pool = AsyncComputeTaskPool::get();
-        let keep_order = record.keep_order;
+        let (keep_order, ordered) = (record.keep_order, record.ordered);
         let job = match wish {
             Wish::Order => Job::Order {
                 source: source.try_indices_option().ok().flatten().cloned(),
                 task: pool.spawn(async move { order_near(&source) }),
             },
-            Wish::Tiers => Job::Tiers(pool.spawn(async move { build_tiers(&source, keep_order) })),
+            // Collapses depend on the triangle order, so a tier always starts
+            // from the ordered mesh, even if that job is still running.
+            Wish::Tiers => Job::Tiers(pool.spawn(async move {
+                let first = if ordered { None } else { order_near(&source) };
+                build_tiers(first.as_ref().unwrap_or(&source), keep_order)
+            })),
         };
         library.jobs.push((id, job));
     }
@@ -1123,6 +1132,7 @@ fn work(mut library: ResMut<Library>, mut meshes: ResMut<Assets<Mesh>>) {
             };
             // Only the indices are certain to be as they were. Soft tissue may
             // have moved the vertices since.
+            let mut settled = ordered.is_none();
             if let Some(ordered) = ordered
                 && let Some(mesh) = meshes.get(*id)
                 && mesh.try_indices_option().ok() == Some(source.as_ref())
@@ -1135,6 +1145,10 @@ fn work(mut library: ResMut<Library>, mut meshes: ResMut<Assets<Mesh>>) {
                 } else {
                     *mesh = ordered;
                 }
+                settled = true;
+            }
+            if let Some(record) = records.get_mut(id) {
+                record.ordered = settled;
             }
             false
         }
@@ -1474,14 +1488,14 @@ mod tests {
     #[derive(Resource, Default)]
     struct Writes(usize);
 
-    fn stage() -> App {
+    fn stage(blocking: bool) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
             .init_asset::<MToonMaterial>()
             .init_asset::<Paint>()
             .init_resource::<Writes>()
-            .add_plugins(MeshLodPlugin { blocking: true })
+            .add_plugins(MeshLodPlugin { blocking })
             .add_systems(
                 Last,
                 (|mut writes: ResMut<Writes>, changed: Query<(), Changed<Mesh3d>>| {
@@ -1542,7 +1556,7 @@ mod tests {
 
     #[test]
     fn a_body_and_its_hull_change_together_and_write_only_on_a_change() {
-        let mut app = stage();
+        let mut app = stage(true);
         let (root, [part, hull], near) = body(&mut app, tube(80, 48, 0));
         stand(&mut app, root, 5.);
         assert_eq!(
@@ -1576,8 +1590,57 @@ mod tests {
     }
 
     #[test]
+    fn background_building_shows_the_near_mesh_until_the_same_tiers_exist() {
+        let sizes: [u32; MAX_JOBS + 2] = std::array::from_fn(|i| 60 + 4 * i as u32);
+        let mut waiting = stage(true);
+        let mut playing = stage(false);
+        let crowds = [&mut waiting, &mut playing].map(|app| {
+            sizes.map(|rows| {
+                let made = body(app, tube(rows, 48, 0));
+                let at = GlobalTransform::from_xyz(0., 0., -40.);
+                *app.world_mut().get_mut::<GlobalTransform>(made.0).unwrap() = at;
+                made
+            })
+        });
+        for _ in 0..3 {
+            waiting.update();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            playing.update();
+            let mut left = 0;
+            for (_, [part, hull], near) in &crowds[1] {
+                assert_eq!(shown(&playing, *part), shown(&playing, *hull));
+                left += usize::from(shown(&playing, *part) == *near);
+            }
+            let library = playing.world().resource::<Library>();
+            assert!(library.jobs.len() <= MAX_JOBS);
+            if left == 0 && library.jobs.is_empty() && library.wishes.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{left} bodies have no tiers"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mesh = |app: &App, handle: &Handle<Mesh>| {
+            let meshes = app.world().resource::<Assets<Mesh>>();
+            meshes.get(handle).unwrap().clone()
+        };
+        for (a, b) in crowds[0].iter().zip(&crowds[1]) {
+            let near = mesh(&waiting, &a.2);
+            let far = mesh(&waiting, &shown(&waiting, a.1[0]));
+            assert!(near == mesh(&playing, &b.2), "near meshes differ");
+            let other = mesh(&playing, &shown(&playing, b.1[0]));
+            assert!(far == other, "far meshes differ");
+            assert!(triangles(&far) < triangles(&near));
+        }
+    }
+
+    #[test]
     fn a_swapped_near_mesh_is_kept() {
-        let mut app = stage();
+        let mut app = stage(true);
         let (root, [part, hull], _) = body(&mut app, tube(80, 48, 0));
         stand(&mut app, root, 5.);
         let posed = app
@@ -1598,7 +1661,7 @@ mod tests {
 
     #[test]
     fn records_go_when_their_mesh_goes() {
-        let mut app = stage();
+        let mut app = stage(true);
         let (root, _, near) = body(&mut app, tube(80, 48, 0));
         stand(&mut app, root, 40.);
         assert_eq!(app.world().resource::<Library>().records.len(), 1);
@@ -1613,7 +1676,7 @@ mod tests {
 
     #[test]
     fn a_dense_prop_gets_tiers_and_a_small_or_faded_one_does_not() {
-        let mut app = stage();
+        let mut app = stage(true);
         let prop = |app: &mut App, mesh: Mesh| {
             let world = app.world_mut();
             let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
