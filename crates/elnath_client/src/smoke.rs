@@ -27,6 +27,12 @@ const SCENE: &str = "elnath.png";
 const PORTRAIT: &str = "portrait.png";
 const REPORT: &str = "qa_report.json";
 
+/// Wall time before a hidden run counts as hung. A debug build poses and compares
+/// Yura on the CPU many times slower than a release build does.
+const RUN_LIMIT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 600 } else { 300 });
+const SCREENSHOT_LIMIT: Duration =
+    Duration::from_secs(if cfg!(debug_assertions) { 180 } else { 90 });
+
 // Check the entire plan before initializing the renderer. Exclusive creation
 // below also protects against another writer arriving after this check.
 pub fn check_output(dir: &Path, suite: Option<&Suite>, portrait: bool) -> io::Result<()> {
@@ -198,8 +204,8 @@ impl Capture {
     pub(crate) fn check(&self) -> Result<(), &'static str> {
         if self.failed.load(Ordering::Relaxed) {
             Err("GPU pipeline compilation failed")
-        } else if self.started.elapsed() > Duration::from_secs(300) {
-            Err("Motion QA timed out")
+        } else if self.started.elapsed() > RUN_LIMIT {
+            Err("Hidden GPU run timed out")
         } else {
             Ok(())
         }
@@ -264,7 +270,7 @@ fn capture(
     snapshot: Option<Res<crate::online::Snapshot>>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if capture.started.elapsed() > Duration::from_secs(90) {
+    if capture.started.elapsed() > SCREENSHOT_LIMIT {
         error!("GPU screenshot timed out");
         exit.write(AppExit::error());
         return;

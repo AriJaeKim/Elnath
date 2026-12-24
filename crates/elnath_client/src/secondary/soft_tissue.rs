@@ -1196,6 +1196,48 @@ mod tests {
         assert_eq!(drawn.map(|e| handle(&app, e)), [source.clone(), source]);
     }
 
+    /// `--render-qa-part fit` holds the clock for its stills. Nothing may upload a
+    /// mesh between them, even in mid swing or when the pose moves.
+    #[test]
+    fn a_held_clock_freezes_the_tissue_and_its_mesh() {
+        let mut app = app();
+        let source = app.world_mut().resource_mut::<Assets<Mesh>>().add(masked());
+        let (owner, joints, drawn) = avatar(app.world_mut(), source);
+        for i in 0..7 {
+            tick(&mut app, joints, Vec3::Z * if i == 0 { 0. } else { 0.08 });
+        }
+        let read = |app: &App| {
+            let meshes = app.world().resource_ref::<Assets<Mesh>>();
+            let mesh = &app.world().get::<Mesh3d>(drawn[0]).unwrap().0;
+            (
+                positions(meshes.get(mesh).unwrap()).to_vec(),
+                app.world().get::<SoftTissue>(owner).unwrap().uploads,
+                meshes.last_changed(),
+            )
+        };
+        let still = read(&app);
+        assert!(still.0 != REST && still.1 > 0);
+        for i in 0..30 {
+            if i == 15 {
+                for e in joints {
+                    let mut e = app.world_mut().entity_mut(e);
+                    let at = e.get::<GlobalTransform>().unwrap().translation();
+                    e.insert(GlobalTransform::from_translation(at + Vec3::Y * 0.05));
+                }
+            }
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::ZERO);
+            app.update();
+            assert!(read(&app) == still, "moved on held frame {i}");
+        }
+        tick(&mut app, joints, Vec3::Z * 0.08);
+        assert!(
+            read(&app).1 > still.1,
+            "stayed frozen with the clock running"
+        );
+    }
+
     #[test]
     fn an_avatar_without_masks_keeps_its_mesh_and_gains_no_state() {
         let mut app = app();
