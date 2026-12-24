@@ -5,19 +5,69 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, lights, globals, fog},
     shadows::fetch_directional_shadow,
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
+    pbr_lighting::{D_GGX, V_SmithGGXCorrelated, F_Schlick_vec},
 };
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
+@if(CONTACT_SHADOWS && DEPTH_PREPASS)
+import bevy_pbr::{ssr::raymarch, render::mesh_view_bindings::{contact_shadows_settings, depth_prepass_texture}, render::view_transformations::position_world_to_ndc};
 
 struct Paint {
     color: vec4<f32>,
     surface: u32,
     wet: f32,
-    pattern: u32,
     air: Air,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> paint: Paint;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var sheet: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var brush: sampler;
+
+struct Water {
+    color: vec3<f32>,
+    // Tilt of the surface from its ripples.
+    tilt: vec2<f32>,
+}
+
+fn water(p: vec2<f32>, depth: f32, time: f32, shadow: f32) -> Water {
+    let tide = textureSample(sheet, brush, p * 0.37 + vec2<f32>(time * 0.045,-time * 0.065)).rgb;
+    let tilt = tide.rg * 2.0 - 1.0;
+    let wave = wash(p * vec2<f32>(2.8,10.0) + tilt + vec2<f32>(time * 0.4,time * 0.8));
+    let swell = sin(p.x * 4.2 + p.y * 11.0 - time * 1.7 + 4.0 * wave);
+    let shoal = depth + 0.036 * swell + tilt.y * 0.053;
+    var color = mix(vec3<f32>(0.15,0.25,0.25), vec3<f32>(0.018,0.06,0.09),
+                    smoothstep(0.04,0.83,shoal));
+    color *= mix(vec3<f32>(0.52,0.62,0.76), vec3<f32>(1.0),shadow);
+    let foam = max(1.0 - smoothstep(0.038,0.05,shoal),
+                   (1.0 - smoothstep(0.009,0.017,abs(shoal - 0.117))) * step(0.35,wave));
+    color = mix(color, vec3<f32>(0.46,0.52,0.54), max(0.7 * foam, tide.b * 0.4));
+    return Water(color, 0.05 * tilt + vec2<f32>(0.0, 0.035 * swell));
+}
+
+fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
+       sun: vec3<f32>, shadow: f32, card: vec2<f32>, soft: f32) -> vec3<f32> {
+    // Project vertical faces along their dominant axis, keeping a common
+    // scale across adjacent pieces.
+    let wall = vec2<f32>(select(p.x,p.z,abs(n.x)>abs(n.z)), -p.y);
+    var uv = select(wall,p.xz,abs(n.y)>0.68) * 0.41;
+    if surface == LEAVES {
+        uv = card;
+    }
+    let stroke = textureSample(sheet,brush,uv);
+    if surface == LEAVES && stroke.a < LEAF_CUT {
+        discard;
+    }
+    var pigment = base * stroke.rgb * PIGMENT_GAIN;
+    var diffuse = dot(n,sun);
+    if surface == LEAVES {
+        diffuse += leaf_light(stroke.g);
+    } else if surface == MEADOW {
+        let meadow = wash(p.xz * 0.32) + 0.26 * wash(p.xz * 5.0);
+        pigment *= 0.83 + 0.24 * smoothstep(0.42,0.64,meadow);
+        pigment += vec3<f32>(0.06,0.05,0.0) * step(0.83,meadow);
+    }
+    return tone(pigment, diffuse, n, v, shadow, soft);
+}
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
@@ -26,7 +76,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let v = normalize(eye);
     let distance_m = length(eye);
     // Neutral at clear midday. Keep shadow detail in the blue hour.
-    let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
+    let tint = hour();
     if paint.surface == SKY {
         return vec4<f32>(sky(-v) * tint, 1.0);
     }
@@ -39,29 +89,39 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
         let view_z = (view.view_from_world * in.world_position).z;
         shadow = fetch_directional_shadow(0u, in.world_position, n, view_z, in.position.xy);
+        if shadow > 0.0 && dot(n, sun) > 0.0 {
+            shadow *= touching(p, sun);
+        }
+    }
+    let day = mix(vec3<f32>(1.0), tint, 0.85);
+    if paint.surface == WATER {
+        let pool = water(p.xz, vertex.r, globals.time, shadow);
+        let near = 1.0 - smoothstep(7.0, 16.0, distance_m);
+        let tilt = pool.tilt + rings(p.xz, globals.time) * (0.2 * near * paint.wet);
+        let ripple = normalize(vec3<f32>(tilt.x, 1.0, tilt.y));
+        let facing = saturate(dot(ripple, v));
+        let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+        let ray = reflect(-v, ripple);
+        let mirror = heavens(normalize(vec3<f32>(ray.x, max(ray.y, 0.02), ray.z)), 0.2) * tint;
+        var lit = graded(mix(pool.color * day, mirror, 0.85 * fresnel), distance_m, paint.air);
+        let lamps = lamplight(in.position.xy, p, ripple, v, vec3<f32>(0.02), 0.03);
+        lit += lamps.pool * (0.03 + pool.color) + lamps.gleam;
+        return vec4<f32>(haze(lit, distance_m, paint.air), 1.0);
     }
     var uv = vec2<f32>(0.0);
     @if(VERTEX_UVS_A)
     uv = in.uv;
-    var color = vec3<f32>(0.0);
-    if paint.surface == WATER {
-        color = water(p.xz, vertex.r, globals.time, shadow);
-    } else {
-        var laid = vec4<f32>(0.0);
-        if paint.surface == PAVERS && paint.pattern != 0u {
-            laid = joints(uv, paint.pattern, distance_m);
-        }
-        let soft = paint.air.veil.z * remote(distance_m);
-        color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv, laid, soft);
-    }
-    var lit = color * mix(vec3<f32>(1.0), tint, 0.85);
-    if paint.surface == PAVERS && paint.wet > 0.0 {
-        let light = lights.directional_lights[0].color.rgb;
-        let sunlight = light / max(max(light.r, light.g), max(light.b, 0.001));
-        lit = wet_stone(lit, p, n, v, sun, sunlight * shadow, paint.wet);
+    let soft = paint.air.veil.z * remote(distance_m);
+    let color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv, soft);
+    var lit = color * day;
+    // Ambient occlusion grounds rocks, tufts and house walls in the meadow.
+    @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+        let cell = vec2<i32>(in.position.xy - view.viewport.xy);
+        let open = textureLoad(screen_space_ambient_occlusion_texture, cell, 0i).r;
+        lit *= mix(0.35, 1.0, open);
     }
     // Lamps glow whatever the sun does, so they come after the grade.
     lit = graded(lit, distance_m, paint.air);
-    lit += lantern(in.position.xy, p, n) * (0.18 + color);
+    lit += lantern(in.position.xy, p, n) * (0.06 + color);
     return vec4<f32>(haze(lit, distance_m, paint.air), 1.0);
 }

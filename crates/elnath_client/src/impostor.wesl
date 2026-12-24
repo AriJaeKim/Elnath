@@ -132,7 +132,6 @@ fn fragment(in: Card) -> @location(0) vec4<f32> {
     let diffuse = dot(n, sun) + leaf_light(saturate(nearest.a / max(cover, 0.05)));
     let soft = volumes.air.veil.z * remote(distance_m);
     let color = tone(paint.rgb / paint.a * PIGMENT_GAIN, diffuse, n, v, shadow, soft);
-    let tint = fog.base_color.rgb / vec3<f32>(0.54, 0.79, 1.0);
-    let lit = graded(color * mix(vec3<f32>(1.0), tint, 0.85), distance_m, volumes.air);
+    let lit = graded(color * mix(vec3<f32>(1.0), hour(), 0.85), distance_m, volumes.air);
     return vec4<f32>(haze(lit, distance_m, volumes.air), 1.0);
 }

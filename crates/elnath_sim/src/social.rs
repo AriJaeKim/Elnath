@@ -158,9 +158,10 @@ impl Routine {
                     && recent(&heard.episode)
             })
             .map(|heard| (heard.witness, heard.hops + 1, heard.episode));
-        let news: Vec<_> = own.chain(retold).collect();
+        let mut news = own.chain(retold);
+        let count = news.clone().count().max(1) as u64;
         let second = tick / u64::from(crate::TICKS_PER_SECOND);
-        let &(witness, hops, episode) = news.get((second % news.len().max(1) as u64) as usize)?;
+        let (witness, hops, episode) = news.nth((second % count) as usize)?;
         Some(HeardFrom {
             teller: me,
             witness,

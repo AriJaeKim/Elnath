@@ -7,6 +7,7 @@ use crate::{
     atmosphere::{self, Air},
     garden,
     impostor::{self, Impostor},
+    masonry::Masonry,
     paint::Paint,
     scenery::{self, Shade},
     silk::RenderStyleMode,
@@ -241,6 +242,7 @@ pub(crate) fn match_sky(
     style: Option<Res<RenderStyleMode>>,
     mut paints: ResMut<Assets<Paint>>,
     mut impostors: ResMut<Assets<Impostor>>,
+    masonry: Option<ResMut<Assets<Masonry>>>,
 ) {
     let Some(shade) = shade else { return };
     let air = Air::at(*shade, style.map(|style| *style).unwrap_or_default());
@@ -255,6 +257,9 @@ pub(crate) fn match_sky(
         if let Some(mut cards) = impostors.get_mut(id) {
             cards.air = air;
         }
+    }
+    if let Some(mut masonry) = masonry {
+        crate::masonry::refresh(&mut masonry, |weathered| weathered.air = air);
     }
 }
 
