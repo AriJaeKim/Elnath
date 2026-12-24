@@ -103,9 +103,9 @@ fn hidden_suite_matches_solo_replay() {
         }
     }
     let shots = report["shots"].as_array().unwrap();
-    assert_eq!(shots.len(), 15);
+    assert_eq!(shots.len(), 20);
     let mut images = HashSet::new();
-    for light in ["Dawn-Breeze", "Midday-Clear", "Dusk-Rain"] {
+    for light in ["Dawn-Breeze", "Midday-Clear", "Dusk-Rain", "Night-Rain"] {
         for view in ["front", "three-quarter", "back-side", "plaza", "facade"] {
             let file = format!("elnath-qa-{light}-{view}.png");
             let shot = shots.iter().find(|shot| shot["path"] == file).unwrap();
