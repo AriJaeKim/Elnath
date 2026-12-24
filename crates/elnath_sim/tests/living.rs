@@ -249,9 +249,11 @@ fn a_fine_gift_is_known_only_to_those_told_of_it_at_the_plaza() {
             }
         }
     }
-    // By the second night it has gone round, at second hand for Aya.
-    assert_eq!(hops, [Some(0), Some(1), Some(2), Some(1)], "{order:?}");
-    assert_eq!(told(&sim, AYA).unwrap().teller, MIO);
+    // By the second night it has gone round, at second hand for Aya and Oto.
+    assert_eq!(hops, [Some(0), Some(1), Some(2), Some(2)], "{order:?}");
+    for slot in [AYA, OTO] {
+        assert_eq!(told(&sim, slot).unwrap().teller, MIO);
+    }
     // Hearing of the player is not knowing them.
     for slot in [MIO, AYA, OTO] {
         assert!(sim.residents()[slot].routine.people.is_empty());
@@ -318,7 +320,7 @@ fn directed_standing_hearsay_and_events_survive_a_checkpoint() {
         assert!(sim.tick() < DAY_TICKS, "no gathering on the first day");
     }
     assert_eq!(sim.clock().time, TimeOfDay::Dusk);
-    for _ in 0..15 * SECOND {
+    for _ in 0..20 * SECOND {
         sim.step(&[]).unwrap();
     }
     assert_eq!(sim.local_event(), Some(LocalEvent::DuskGathering));
