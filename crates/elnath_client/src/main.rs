@@ -260,7 +260,7 @@ fn main() -> AppExit {
             .player_path()
             .filter(|path| avatar.as_deref().is_none_or(|a| a == *path))
         else {
-            eprintln!("QA requires the requested avatar or the default traveler fixture");
+            eprintln!("QA requires the requested avatar or a shipped fixture");
             return AppExit::error();
         };
         let path = path.to_owned();
@@ -292,13 +292,20 @@ fn main() -> AppExit {
             if holdout {
                 suite.sweep = Some(holdout::Sweep::default());
                 app.add_systems(Startup, holdout::backdrop.after(stream))
-                    .add_systems(Update, holdout::isolate);
+                    .add_systems(Update, holdout::isolate)
+                    .add_systems(
+                        PostUpdate,
+                        holdout::measure_scalp.after(TransformSystems::Propagate),
+                    );
             }
             app.insert_resource(suite)
                 .add_systems(Update, qa::stage_shot.after(follow))
                 .add_systems(
                     PostUpdate,
-                    qa::hold_eyes_open::<silk::Aster>
+                    (
+                        qa::hold_eyes_open::<silk::Aster>,
+                        qa::hold_eyes_open::<silk::CustomAvatar>,
+                    )
                         .before(bevy_vrm1::prelude::VrmSystemSets::Expressions),
                 );
         }
@@ -307,8 +314,7 @@ fn main() -> AppExit {
     }
     if let Some(dir) = &output {
         let world = app.world();
-        let portrait =
-            connect.is_none() && world.resource::<avatar::Wardrobe>().uses_bundled_player();
+        let portrait = connect.is_none() && world.resource::<avatar::Wardrobe>().player_is_aster();
         if let Err(err) = smoke::check_output(dir, world.get_resource::<qa::Suite>(), portrait) {
             eprintln!("Cannot start capture: {err}. Choose a fresh output directory.");
             return AppExit::error();

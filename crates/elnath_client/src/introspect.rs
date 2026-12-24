@@ -503,9 +503,12 @@ fn millimetres(at: Vec3) -> Option<[i32; 3]> {
 fn components(e: EntityRef) -> Vec<&'static str> {
     [
         ("animation_player", e.contains::<AnimationPlayer>()),
-        ("bundled_avatar", e.contains::<silk::Aster>()),
+        ("bundled_avatar", e.contains::<avatar::Shipped>()),
         ("camera", e.contains::<Camera>()),
-        ("custom_avatar", e.contains::<silk::CustomAvatar>()),
+        (
+            "custom_avatar",
+            e.contains::<silk::CustomAvatar>() && !e.contains::<avatar::Shipped>(),
+        ),
         ("grass", e.contains::<bevy_grass::GrassField>()),
         ("ink_hull", e.contains::<silk::InkHull>()),
         ("lantern", e.contains::<atmosphere::Lantern>()),
@@ -529,7 +532,7 @@ fn components(e: EntityRef) -> Vec<&'static str> {
 
 fn describe(e: EntityRef, parent: Option<&SceneNode>, id: usize) -> SceneNode {
     let private = parent.is_some_and(|p| p.private)
-        || e.contains::<VrmHandle>() && !e.contains::<silk::Aster>();
+        || e.contains::<VrmHandle>() && !e.contains::<avatar::Shipped>();
     SceneNode {
         id,
         parent: parent.map(|p| p.id),
@@ -697,7 +700,7 @@ impl Presentation {
                     .and_then(|t| millimetres(t.translation));
             }
             if e.contains::<avatar::PlayerRig>() {
-                avatar.source = if e.contains::<silk::Aster>() {
+                avatar.source = if e.contains::<avatar::Shipped>() {
                     "bundled"
                 } else {
                     "custom"
@@ -883,7 +886,7 @@ mod tests {
                 .spawn((ChildOf(root), Name::new("Rig"), VrmHandle(default())))
                 .id();
             if bundled {
-                world.entity_mut(rig).insert(silk::Aster);
+                world.entity_mut(rig).insert(avatar::Shipped);
             }
             let mut parent = rig;
             for bone in 0..40 {
