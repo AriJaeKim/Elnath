@@ -82,7 +82,7 @@ pub(crate) struct Skin {
 }
 
 #[derive(Component)]
-struct Padding {
+pub(super) struct Padding {
     hull_m: f32,
     reach_m: f32,
     applied: Option<(bevy::math::Vec3A, bevy::math::Vec3A)>,
@@ -578,7 +578,7 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn animate(
+pub(super) fn animate(
     time: Res<Time>,
     snapshot: Option<Res<Snapshot>>,
     wind: Option<Res<EnvironmentWind>>,
