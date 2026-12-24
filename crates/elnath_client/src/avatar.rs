@@ -285,6 +285,11 @@ fn normalize_skins(
     }
 }
 
+/// Rounding left in the sum of four divided `f32` weights. Dividing again would
+/// only swap one rounding for another. Bevy marks `Mesh3d` as changed after every
+/// edit of its mesh, so such a row would rewrite and upload the mesh each frame.
+const SUM_ROUNDING: f32 = 4. * f32::EPSILON;
+
 // glTF can have more than four influences. Bevy skins with the first set.
 // An unweighted vertex must still follow a bone instead of falling to world zero.
 fn normalize_weights(row: &mut [f32; 4]) {
@@ -296,7 +301,7 @@ fn normalize_weights(row: &mut [f32; 4]) {
     let sum: f32 = row.iter().sum();
     if !sum.is_finite() || sum <= f32::EPSILON {
         *row = [1., 0., 0., 0.];
-    } else if sum != 1. {
+    } else if (sum - 1.).abs() > SUM_ROUNDING {
         for w in row {
             *w /= sum;
         }
@@ -347,6 +352,56 @@ mod skin_tests {
             app.world().resource_ref::<Assets<Mesh>>().last_changed(),
             changed
         );
+    }
+
+    #[test]
+    fn rounding_in_the_sum_does_not_edit_a_mesh_every_frame() {
+        let mut app = App::new();
+        app.add_plugins((bevy::asset::AssetPlugin::default(), bevy::mesh::MeshPlugin))
+            .add_systems(
+                PostUpdate,
+                normalize_skins.before(bevy::asset::AssetEventSystems),
+            );
+        // Dividing by the sum once leaves many of these a rounding step from one.
+        let rows: Vec<[f32; 4]> = (1..2000_u16)
+            .map(|i| [0.37, 0.61, 0.83, 0.97].map(|k| (f32::from(i) * k).fract()))
+            .collect();
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, rows);
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        let root = app.world_mut().spawn(VrmHandle(default())).id();
+        app.world_mut().spawn((
+            ChildOf(root),
+            Mesh3d(handle.clone()),
+            SkinnedMesh {
+                inverse_bindposes: default(),
+                joints: vec![root],
+            },
+        ));
+        let read = |app: &App| {
+            let meshes = app.world().resource_ref::<Assets<Mesh>>();
+            let Some(VertexAttributeValues::Float32x4(rows)) = meshes
+                .get(&handle)
+                .unwrap()
+                .attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+            else {
+                panic!("missing joint weights")
+            };
+            (rows.clone(), meshes.last_changed())
+        };
+        app.update();
+        let (rows, changed) = read(&app);
+        for row in &rows {
+            assert!(
+                (row.iter().sum::<f32>() - 1.).abs() <= SUM_ROUNDING,
+                "{row:?}"
+            );
+        }
+        assert!(rows.iter().any(|row| row.iter().sum::<f32>() != 1.));
+        for _ in 0..4 {
+            app.update();
+            assert!(read(&app) == (rows.clone(), changed), "edited again");
+        }
     }
 
     #[test]
