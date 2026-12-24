@@ -4,7 +4,7 @@
 //! They gather, barter, craft, fill orders, buy from the stall, use boosts and
 //! give the surplus away. The sim has no coin: raw materials are the money, at
 //! two for one in barter and three for a finished piece at the stall. While its
-//! stall is full, a workshop practises: it uses up supplies but makes nothing.
+//! stall is full, a workshop practises: it makes nothing and keeps its supplies.
 //!
 //! A shadow pack predicts every frame, and one ledger per resident is checked
 //! against the workshop supplies they keep. The simulation's own seeded
@@ -34,6 +34,17 @@ const LATEST_START_TICKS: u64 = 7_000;
 const TRIP_LIMIT_TICKS: u64 = 7_000;
 /// Prime, so restarts drift through every stage of the work.
 const RESTART_TICKS: u64 = 1_999;
+/// Supplies the residents used by days 30, 90 and 365 on each seed when practice
+/// still spent one per session.
+const USED_BEFORE: [[u64; 3]; 3] = [
+    [627, 1_945, 7_919],
+    [635, 1_979, 8_077],
+    [543, 1_672, 6_784],
+];
+/// Now at most this share of that.
+const USED_PERCENT: u64 = 25;
+/// At most this share of the pieces made is pushed off unsold.
+const EXPIRED_PERCENT: u64 = 45;
 /// Any run of this many days must include a commission, a purchase and a barter.
 const LIQUID_WINDOW_DAYS: u64 = 7;
 /// Daily output of a later window against the one before it, in percent.
@@ -407,8 +418,8 @@ struct Books {
 struct Row {
     ledger: Ledger,
     held: usize,
-    /// Pots and blades finished by residents, sessions that used up a supply for
-    /// practice alone, and pieces still on the stalls.
+    /// Pots and blades finished by residents, sessions of practice alone, and
+    /// pieces still on the stalls. Each piece used one supply, and practice none.
     made: u64,
     practised: u64,
     listed: u64,
@@ -694,18 +705,18 @@ impl World {
             for (slot, resident) in region.residents.iter().enumerate() {
                 let routine = &resident.routine;
                 let shop = (*at, slot);
-                // Supplies gathered or paid in are in store or went into one work
-                // session each. A session trains, and makes at most one piece.
+                // Supplies gathered or paid in are in store or went into one piece
+                // each. A session trains, and makes at most one piece.
                 let restocked = self.books.restocked.get(&shop).copied().unwrap_or(0);
                 let xp = |skill| u64::from(resident.skills.xp(skill));
                 let sessions = xp(Skill::Pottery) + xp(Skill::Smithing);
                 assert_eq!(
                     u64::from(routine.completed[Goal::Gather as usize]) + restocked,
-                    sessions + u64::from(routine.supplies),
+                    u64::from(routine.goods_made) + u64::from(routine.supplies),
                     "{shop:?}"
                 );
                 let practice = sessions.checked_sub(u64::from(routine.goods_made));
-                practised += practice.expect("a piece made without a supply");
+                practised += practice.expect("a piece made without a session");
                 for skill in [Skill::Pottery, Skill::Smithing] {
                     if xp(skill) > 0 {
                         trades.insert(skill as usize);
@@ -848,6 +859,13 @@ fn check_curve(seed: u64, horizons: &[u64], rows: &[Row]) {
             row.fullest,
             &row.digest[..16],
         );
+        // Every piece made used one supply. Practice, most of the work, used none.
+        let slot = SEEDS.iter().position(|&s| s == seed).unwrap();
+        let at = YEAR_DAYS.iter().position(|&d| d == days).unwrap();
+        assert!(row.practised > row.made);
+        assert!(100 * row.made <= USED_PERCENT * USED_BEFORE[slot][at]);
+        let expired = row.made - sold - row.listed;
+        assert!(100 * expired <= EXPIRED_PERCENT * row.made, "{expired}");
         // Packs bound what players can hoard, whatever the horizon.
         assert_eq!(faucet - sink, row.held as u64);
         assert!(row.held <= MAKERS * INVENTORY_SLOTS);

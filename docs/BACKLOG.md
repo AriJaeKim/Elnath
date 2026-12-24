@@ -32,9 +32,9 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Ease rain streaks, pollen, petals and wet paving on the same 1.8 s. Keep hidden captures immediate and replay unchanged.
 - [ ] Playtest the weather change with the sound crossfade. Decide whether changes of the hour should ease too. Measure frame time while every world material updates.
 - [x] Write the strike and guard cues from the solo practice dummy.
-- [x] Drink tea in solo play with T. The traveler raises a cup, the steam rises and the cup clinks once per sip. Any move, jump or action key ends it on the same frame.
+- [x] Drink tea in solo play with T. The traveler raises a cup, the steam rises and the cup clinks once per sip. Any move, jump, dodge or action key ends it on the same frame.
 - [ ] Replicate the tea break in connected play. Bend the traveler's sleeve cleanly at the raised elbow and close the fingers on the cup handle.
-- [ ] Write the strike and guard cues from region-actor combat. Dodge plays by itself once a solo input sends `RegionIntent::Dodge`. Connected play needs replicated dodge state.
+- [ ] Write the strike and guard cues from region-actor combat. Dodge plays on Shift in solo play. Connected play needs replicated dodge state.
 - [ ] Playtest foot contact, the five action cues and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
 
 ### Break Mechanics Round 2
@@ -153,8 +153,11 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Hitbox and sight layer in `elnath_sim` (`hitbox.rs`, `Terrain::sight_line_clear`). Upright actor capsules match the movement capsule. `Simulation::query_actors_in_arc` and `Atlas::query_actors_in_arc` select capsules by reach, half-angle, vertical band and sight in integer millimetres. `has_line_of_sight` casts against terrain, region walls and buildings through the existing Rapier query world. No state, checkpoint or journal change.
   - [x] Greet, help and gift require a clear view as well as 2 m reach (`Out of sight`). Solo and server reach it through `Simulation::check`.
   - [x] Fix two movement defects found by the new checks. Grounded slides along a wall lost up to 12.5% of their speed: Rapier 0.36.1 dropped the rest of a sweep after a wall hit, and centres were quantized back into the controller skin. A sweep from a wall's end-face plane could enter the wall at speeds far above the cap. Region movement replays recorded before this change diverge. Save formats are unchanged.
-  - [x] Headless stamina and directional dodge in `elnath_core` and `elnath_sim` (`RegionIntent::Dodge`). Tests only. Checkpoint and Atlas schemas are unchanged, and a world without a dodge keeps its bytes and digest.
-  - [ ] Bump `PROTOCOL_ID` first, then bind dodge in the desktop and terminal clients, replicate stamina, and add client prediction, HUD and animation.
+  - [x] Headless stamina and directional dodge in `elnath_core` and `elnath_sim` (`RegionIntent::Dodge`). Checkpoint and Atlas schemas are unchanged, and a world without a dodge keeps its bytes and digest.
+  - [x] Solo desktop dodge on Shift with a dash pose, the whoosh, translated refusals and a stamina bar.
+  - [ ] Connected dodge: replicate dodge state and stamina with a `PROTOCOL_ID` bump first, then bind Shift in `online.rs`, add client prediction and show the bar, pose and cue.
+  - [ ] Bind dodge in the terminal client.
+  - [ ] Have a person review the solo dodge: dash pose, cue timing and bar legibility.
   - [ ] Settle two dodge values (product decision): 30 or 60 Hz ticks for the burst, and the stamina recovery rate. The code uses 60 Hz and 6 per tick.
   - [x] Headless strike outcomes in `hitbox.rs`: hit, miss, dodge evasion at offsets 2–7, guard over the front 180° (side-on inclusive), 3 and 6 tick hitstop, and a practice dummy with its own save. Region checkpoints and replay digests are unchanged.
   - [ ] Settle guard and hitstop values (product decision). The code uses a quarter of the damage and half the hitstop and flinch, 3 and 6 hitstop ticks and 9 and 18 flinch ticks.
@@ -165,7 +168,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
   - [x] Valley HUD, controls, solo E and G, and connected help and private news use embedded `en-US` and ASCII romaji `ja-JP`. The server selects one reply for the helping player. The HUD and VRM vowels share the localized line. Replay and quest logic consume no localized text.
   - [x] Translate the K customizer and the remaining refusals the desktop controls can reach. Lines missing from `ja-JP` read in English.
-  - [ ] Add refusal messages for dodge, barter, market and expedition when the desktop client gets those controls.
+  - [x] Toggle a localized controls card with F1. It lists the solo-only keys in solo play only and closes for the K customizer.
+  - [ ] Playtest the F1 card for legibility and have a Japanese speaker review its `ja-JP` romaji. Decide whether the HUD should mention F1, and whether the language needs a key instead of `--locale`.
+  - [ ] Add refusal messages for barter, market and expedition when the desktop client gets those controls.
   - [ ] Bundle a font with native Japanese glyphs, check pronunciation and run a human timing and layout check in both modes.
 
 ### M2 — Authoritative Multiplayer & Durable World
@@ -230,14 +235,18 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Distant ground, water and tree cards follow the hour, weather and F8 style through one shared uniform. Nights dim them, rain and storms bring the haze closer. Nothing within 68 m changes.
   - [ ] Review distant land in motion for each hour, weather and style. Decide whether the painted sky needs overcast clouds.
   - [x] Solo crossings use the regions the horizon has finished. `Atlas` and `stream` generate nothing when it is warm. The journal, digest and save bytes match a run without it.
-  - Prefetching in `ZoneServer` remains open. So does the physics and mesh work left in a crossing frame. Seat tokens now recover saved seats across server restarts.
+  - [x] Dry arrival at region borders. A crossing that would end under water or in a building ends on the nearest dry, open ground. Dry crossings keep their exact position. See the [border arrival notes](SYSTEMS.md#implementation-boundaries).
+  - [ ] Flooded seams can move an actor up to 40 m in one step. Swimming, wading or a visible cue at the border is a design decision. A session or journal recorded over a flooded seam before this change replays to a different state.
+  - [x] [Zone prefetch](SYSTEMS.md#implementation-boundaries). `elnath_server` generates the regions connected players approach on one worker thread. A warm crossing and the return after a restart generate nothing in the tick. Digests, save bytes, journals and client views match a zone without it.
+  - The physics and mesh work left in a crossing frame remains open, on the server too. More than 8 missing regions near players at once still fall back to generation in the tick. Seat tokens now recover saved seats across server restarts.
   - Added deterministic checks for movement limits, corner collisions, interrupted tasks, full packs, first-contact gifts and malformed saves. Atlas replay matches across seeds 0, 42 and 9999, and across 120 border reversals with dormant eviction.
 - [ ] **Economy Simulation & Invariant Stress-Testing**
   - [x] CPU-only `economy_horizons` covers two player packs, cottage crafting, boosts, daily commission races and gifts over 30/90/365 days. The stdlib `tools/economy_audit.py` checks the Rust ledger and reports cumulative ratios and net items per day.
   - [x] `tests/economy_stress.rs` runs daily trade between three regions on seeds 7, 42 and 99: gathering, crafting, boosts, orders, barter, stall purchases, gifts and border crossings. The 30/90-day test runs by default. The 365-day sweep is `#[ignore]`. [Results and limits](SYSTEMS.md#m3-trade-between-regions).
   - [x] Stall rebalance. Buying a piece costs three raw units against two for crafting it. Each kind has eight slots and a piece keeps its slot for 14 days, so unsold discards over 30 days fall from 94–98% of output to 26–29% on generated villages (seeds 7, 42 and 99). In `economy_stress`, 365-day discards fall from 87–89% of output (4,925 to 6,170 pieces) to 42% (545 to 552).
-  - [ ] Resident raw-material use. Residents with a full stall still spend a supply per practice session, so the rebalance cuts discarded goods but not raw consumption. In `economy_stress`, 81 to 84% of work sessions over 365 days are practice. Discards rise from 26–32% of output at day 30 to 38–39% at day 90 and 42% at day 365, because the first 14 days discard nothing.
-  - [ ] Fair stall slots. The first maker to finish takes a free slot. Over 30 days, 28 of 29 residents on seeds 7, 42 and 99 listed at least one piece. One seed 42 smith practised all month and listed none.
+  - [x] Resident raw-material use. Practice at a full stall no longer spends a supply, so residents use one unit per piece they make. In `economy_stress` that is 1,307 to 1,310 units over 365 days instead of 6,784 to 8,077. [Results](SYSTEMS.md#m3-trade-between-regions). Discards did not improve: 27–32% of output at day 30, 38–39% at day 90 and 43% at day 365. They follow shelf life and sales, which did not change.
+  - [ ] Resident stores, for a design decision. Residents keep gathering and the saved material has no other use. A generated 16-resident village on seed 42 holds 21,360 units after a year without a customer. A stocked workshop also draws residents to work 2.5 to 2.8 times as often, earning trade experience at that rate. A cap, a price or another use for supplies would address both.
+  - [x] Fair stall slots. Open slots go first to the makers of that trade who have made fewer pieces, using the saved piece counts. All 29 makers on seeds 7, 42 and 99 now list a piece within 30 days, with and without a customer, and makers of one trade stay within two pieces of each other for a year. At most four slots wait at a time, so a maker who never works cannot empty the stall.
   - [ ] Trust saturation, for a design decision. In `economy_stress` all six maker-resident trust scores reach the cap of 100 by day 78 and have no further use for gifts or orders.
   - [ ] Player-to-player markets, currency and gold sinks, wider populations and interactive `marimo` + `plotly` inflation curves. Item accumulation alone does not establish price stability.
 

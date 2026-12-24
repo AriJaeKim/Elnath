@@ -905,7 +905,7 @@ pub fn refresh(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use elnath_sim::{Episode, HeardFrom, Simulation};
 
@@ -1133,7 +1133,7 @@ mod tests {
 
     /// Bevy's real UI and text layout at the desktop window size, with no
     /// window or renderer.
-    fn layout(speech: Speech) -> App {
+    pub(crate) fn layout(speech: Speech) -> App {
         use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
         let mut app = App::new();
         app.add_plugins((
@@ -1359,7 +1359,7 @@ mod tests {
     }
 
     /// Every text under a plate or panel: parent, rectangle and content.
-    fn placed(app: &mut App) -> Vec<(Entity, Rect, f32, String)> {
+    pub(crate) fn placed(app: &mut App) -> Vec<(Entity, Rect, f32, String)> {
         for _ in 0..3 {
             app.update();
         }
@@ -1392,6 +1392,105 @@ mod tests {
             .collect()
     }
 
+    /// Fill every HUD field with its longest text.
+    fn crowd(app: &mut App) {
+        let audio = {
+            let s = app.world().resource::<Speech>();
+            [s.label("audio-on"), s.label("audio-off")]
+                .into_iter()
+                .max_by_key(String::len)
+                .unwrap()
+        };
+        let style = {
+            use crate::silk::RenderStyleMode::*;
+            let s = app.world().resource::<Speech>();
+            [Hybrid, Endfield, Zzz]
+                .map(|mode| mode.label(s))
+                .into_iter()
+                .max_by_key(String::len)
+                .unwrap()
+        };
+        app.world_mut().resource_scope(|world, s: Mut<Speech>| {
+            for (field, mut text) in world.query::<(&Field, &mut Text)>().iter_mut(world) {
+                text.0 = widest(&s, field);
+            }
+            for mut text in world
+                .query_filtered::<&mut Text, With<crate::sound::AudioLabel>>()
+                .iter_mut(world)
+            {
+                text.0.clone_from(&audio);
+            }
+            for mut text in world
+                .query_filtered::<&mut Text, With<crate::silk::StyleLabel>>()
+                .iter_mut(world)
+            {
+                text.0.clone_from(&style);
+            }
+        });
+    }
+
+    #[test]
+    fn the_open_help_card_stays_clear_of_a_crowded_hud() {
+        use crate::help::Card;
+        for (tag, connected) in [
+            ("en-US", false),
+            ("en-US", true),
+            ("ja-JP", false),
+            ("ja-JP", true),
+        ] {
+            let mut app = layout(Speech::new(tag));
+            crowd(&mut app);
+            app.world_mut().resource_scope(|world, s: Mut<Speech>| {
+                crate::help::spawn(&mut world.commands(), &s, connected);
+                world.flush();
+            });
+            let texts = placed(&mut app);
+            let world = app.world_mut();
+            let card = world
+                .query_filtered::<Entity, With<Card>>()
+                .single(world)
+                .unwrap();
+            let boxes: Vec<_> = world
+                .query::<(
+                    Entity,
+                    Option<&ChildOf>,
+                    &ComputedNode,
+                    &bevy::ui::UiGlobalTransform,
+                    &InheritedVisibility,
+                )>()
+                .iter(world)
+                .map(|(id, parent, node, at, shown)| {
+                    let own = id == card || parent.is_some_and(|parent| parent.parent() == card);
+                    let area = Rect::from_center_size(at.translation, node.size);
+                    (id, own, area, shown.get())
+                })
+                .collect();
+            let area = boxes.iter().find(|part| part.0 == card).unwrap().2;
+            assert_eq!(area.min.y, 20.);
+            // The practice readout starts at 527 px and the toast below it.
+            assert!(area.max.y < 527., "{tag} {area:?}");
+            for (id, own, other, shown) in &boxes {
+                let shared = area.intersect(*other);
+                assert!(
+                    *own || !shown || shared.is_empty(),
+                    "{tag} {id} {other:?} is under {area:?}"
+                );
+            }
+            let rows: Vec<_> = texts.iter().filter(|text| text.0 == card).collect();
+            assert_eq!(rows.len(), if connected { 37 } else { 46 });
+            for (i, (_, row, edge, text)) in rows.iter().enumerate() {
+                assert!(row.max.x < *edge && row.max.y < area.max.y, "{tag} {text}");
+                for (_, beside, _, neighbour) in &rows[i + 1..] {
+                    let shared = row.intersect(*beside);
+                    assert!(
+                        shared.width() <= 1. || shared.height() <= 1.,
+                        "{tag} {text:?} covers {neighbour:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn longest_labels_stay_clear_of_their_neighbours() {
         let mut faults = vec![];
@@ -1400,39 +1499,7 @@ mod tests {
             app.world_mut()
                 .resource_mut::<crate::customizer::Studio>()
                 .open = true;
-            let audio = {
-                let s = app.world().resource::<Speech>();
-                [s.label("audio-on"), s.label("audio-off")]
-                    .into_iter()
-                    .max_by_key(String::len)
-                    .unwrap()
-            };
-            let style = {
-                use crate::silk::RenderStyleMode::*;
-                let s = app.world().resource::<Speech>();
-                [Hybrid, Endfield, Zzz]
-                    .map(|mode| mode.label(s))
-                    .into_iter()
-                    .max_by_key(String::len)
-                    .unwrap()
-            };
-            app.world_mut().resource_scope(|world, s: Mut<Speech>| {
-                for (field, mut text) in world.query::<(&Field, &mut Text)>().iter_mut(world) {
-                    text.0 = widest(&s, field);
-                }
-                for mut text in world
-                    .query_filtered::<&mut Text, With<crate::sound::AudioLabel>>()
-                    .iter_mut(world)
-                {
-                    text.0.clone_from(&audio);
-                }
-                for mut text in world
-                    .query_filtered::<&mut Text, With<crate::silk::StyleLabel>>()
-                    .iter_mut(world)
-                {
-                    text.0.clone_from(&style);
-                }
-            });
+            crowd(&mut app);
             let texts = placed(&mut app);
             assert!(texts.len() > 40, "{tag} laid out {}", texts.len());
             for (i, (plate, area, edge, text)) in texts.iter().enumerate() {

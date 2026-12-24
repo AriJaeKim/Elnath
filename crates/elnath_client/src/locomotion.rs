@@ -34,6 +34,14 @@ const PLANT_RATE: f32 = 33.;
 const COAST_RATE: f32 = 16.;
 const TUCK_RATE: f32 = 30.;
 const CROUCH_RATE: f32 = 24.;
+// 75% of the dash pose in 100 ms of the 167 ms burst, and out again through
+// the 200 ms recovery.
+const DASH_RATE: f32 = 27.;
+// The full dash pose: pelvis drop in model metres, then radians.
+const DASH_DROP_M: f32 = 0.09;
+const DASH_LEAN: f32 = 0.46;
+const DASH_ARM_SWEEP: f32 = 0.44;
+const DASH_ARM_SPREAD: f32 = 0.18;
 // The legs reach for the ground this long before a fall meets it.
 const REACH_S: f32 = 0.12;
 // Model metres of support difference over which the pelvis changes legs, for a
@@ -120,7 +128,11 @@ pub(crate) struct Gait {
     craft: f32,
     social_s: f32,
     offer: bool,
+    /// Set through recovery, for the hands. `dashing` covers only the burst.
     pub(crate) dodging: bool,
+    pub(crate) dashing: bool,
+    dash: f32,
+    dash_rate: f32,
     pub(crate) blow: crate::practice::Blow,
     hands: hand_pose::Layer,
 }
@@ -203,6 +215,12 @@ impl Gait {
             CROUCH_RATE,
         );
         self.impact *= 0.86;
+        settle(
+            &mut self.dash,
+            &mut self.dash_rate,
+            f32::from(self.dashing),
+            DASH_RATE,
+        );
         self.stride_rate = if airborne {
             0.
         } else {
@@ -845,7 +863,8 @@ fn pose(
         let clear = 0.09 + 0.13 * run;
         let handover = walking * (HANDOVER_M[0] + HANDOVER_M[1] * run);
         let bob = |phase: f32| walking * phase.sin().powi(2) * (0.025 + run * 0.027);
-        let crouch = 0.003 + 0.135 * gait.crouch;
+        let dash = gait.dash;
+        let crouch = 0.003 + 0.135 * gait.crouch + DASH_DROP_M * dash;
         let rolls = [0, 1].map(|i| {
             let (travel, swing) = gait.foot_path(i, phase, 1. - air);
             let advance = legs[i].advance(travel / scale);
@@ -931,10 +950,11 @@ fn pose(
             + 0.18 * gait.crouch
             + 0.24 * gait.gather
             + 0.1 * gait.craft
-            + 0.12 * gait.blow.weight;
+            + 0.12 * gait.blow.weight
+            + DASH_LEAN * dash;
         // A smooth union. Switching the largest weight kinks the arms.
-        let moving = 1. - (1. - walking) * (1. - gait.air) * (1. - gait.crouch);
-        // Fades under a landing or a stride that is still coasting to rest.
+        let moving = 1. - (1. - walking) * (1. - gait.air) * (1. - gait.crouch) * (1. - dash);
+        // Fades under a landing, a dash or a stride that is still coasting to rest.
         let tea = tea.as_ref().filter(|_| player).and_then(|tea| {
             let weight = tea.weight() * (1. - moving) * (1. - gait.blow.weight);
             (weight > 0.).then_some((weight, rig.tea_arms(tea.lift())?))
@@ -1008,7 +1028,7 @@ fn pose(
                 reach * 0.42
             };
             let lift = action + 0.74 * gait.craft;
-            let spread = 1.34 - 0.07 * run - 0.53 * gait.air;
+            let spread = 1.34 - 0.07 * run - 0.53 * gait.air - DASH_ARM_SPREAD * dash;
             let raise = if i == 0 { arm_raise } else { 0. };
             // The right arm strikes. Its weight is separate because the lift
             // passes one radian.
@@ -1016,8 +1036,13 @@ fn pose(
             let arm_weight = moving.max(lift).max(gait.craft).max(raise).max(blow.weight);
             apply(
                 side.arm,
-                pitch(swing * (1. - blow.weight) - lift - blow.lift - 0.28 * gait.air)
-                    * turn(Vec3::Y, -sign * 1.3 * raise)
+                // The arms swing less and trail behind a dash.
+                pitch(
+                    (swing * (1. - 0.5 * dash) + DASH_ARM_SWEEP * dash) * (1. - blow.weight)
+                        - lift
+                        - blow.lift
+                        - 0.28 * gait.air,
+                ) * turn(Vec3::Y, -sign * 1.3 * raise)
                     * turn(Vec3::Z, -sign * spread * (1. - raise)),
                 arm_weight,
             );
@@ -1026,7 +1051,11 @@ fn pose(
                 turn(
                     Vec3::Y,
                     -sign
-                        * (1.48 * raise + 0.24 + 0.85 * run + 0.39 * gait.air + 0.43 * gait.craft),
+                        * (1.48 * raise
+                            + 0.24
+                            + 0.85 * run * (1. - 0.7 * dash)
+                            + 0.39 * gait.air
+                            + 0.43 * gait.craft),
                 ),
                 arm_weight,
             );

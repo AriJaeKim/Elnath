@@ -8,6 +8,7 @@ mod facade;
 mod fallback;
 mod fitting;
 mod garden;
+mod help;
 mod holdout;
 mod horizon;
 mod hud;
@@ -25,6 +26,7 @@ mod secondary;
 mod silk;
 mod smoke;
 mod sound;
+mod stamina;
 mod street;
 mod sway;
 mod tea;
@@ -361,6 +363,7 @@ fn main() -> AppExit {
         }
     }
     sound::register(&mut app, output.is_some());
+    help::register(&mut app, output.is_some());
     if let Some(path) = voice
         && let Err(reason) =
             voice::register(&mut app, &path, voice_cues.as_deref(), output.is_some())

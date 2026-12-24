@@ -164,6 +164,9 @@ reason-size = Tonari no chiiki no ookisa ga chigau
 reason-sight = Koko kara wa mienai
 reason-source = Betsu no chiiki ga todoita
 reason-clock = Sekai no jikan ga owatta
+reason-stamina = Sutamina ga tarinai
+reason-dodging = Mada kaihi-chuu
+reason-footing = Ashiba ga nai to kaihi dekinai
 drive-rim = Tsugi no watashi made ni sharin no waku no tsukurikata o oshieru.
 drive-tools = Ie no dougu o tsugu hito o sodateru.
 drive-edge = Deshi to kireaji ga tsuzuku ken o tsukuru.
@@ -214,3 +217,37 @@ strike-hit = Meichuu   -{ $damage }
 strike-guarded = Guard sareta   -{ $damage }
 strike-missed = Karaburi
 strike-evaded = Kawasareta
+
+# Stamina bar, solo only
+stamina = SUTAMINA   { $current }/{ $max }
+stamina-keys = SHIFT Kaihi
+stamina-low = Iki o totonoeyou
+
+# Controls card on F1. The key caps are in help.rs
+help-solo = SOUSA  //  HITORI
+help-connected = SOUSA  //  SETSUZOKU CHUU
+help-close = F1 TOJIRU
+help-movement = IDOU
+help-village = MURA, SEISAKU TO OKURIMONO
+help-practice = KAIHI, RENSHUU NINGYOU TO OCHA
+help-visuals = MITAME TO OTO
+help-walk = Aruku
+help-jump = Tobu
+help-orbit = Kamera o mawasu
+help-zoom = Zuumu
+help-greet = Juunin ni aisatsu. Mou ichido de tetsudai
+help-gather = Tachidomari, oshi tsuzukete saishuu
+help-craft = Koubou no soba de oshi tsuzukete seisaku
+help-recipe = Koya no reshipi o kirikaeru
+help-gift = Ichiban atarashii shina o okuru
+help-use = Atarashii kusuri ka bentou o tsukau
+help-dodge = Aruku hou ka shoumen e kaihi
+help-strikes = Jaku kougeki / Kyou kougeki
+help-shield = Ningyou no tate o ageru / sageru
+help-tea = Ocha o nomu / yameru
+help-face = Tsugi no hyoujou
+help-wind = Tsugi no kaze
+help-style = Tsugi no sutairu
+help-customize = Henshuu. U/I erabu, J/L kaeru
+help-sound = Oto ari / nashi
+help-locale = Gengo. Geemu no kidou ji ni erabu

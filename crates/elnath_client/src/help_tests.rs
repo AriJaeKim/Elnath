@@ -1,0 +1,231 @@
+use super::*;
+use crate::live::tests::{assert_replay, client, client_in, connect, frame, press, sim};
+use elnath_sim::Atlas;
+use std::collections::BTreeSet;
+
+fn tap(app: &mut App, key: KeyCode) {
+    press(app, key);
+    frame(app, 17);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(key);
+}
+
+/// The text on the open card, or nothing while it is closed.
+fn card(app: &mut App) -> Option<Vec<String>> {
+    let world = app.world_mut();
+    let rows = world
+        .query_filtered::<&Children, With<Card>>()
+        .single(world)
+        .ok()?
+        .to_vec();
+    Some(
+        rows.into_iter()
+            .map(|row| world.get::<Text>(row).unwrap().0.clone())
+            .collect(),
+    )
+}
+
+fn solo(locale: &str) -> App {
+    let mut app = client_in(locale);
+    register(&mut app, false);
+    app
+}
+
+fn connected(locale: &str) -> App {
+    let atlas = Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
+    let mut app = connect(atlas, locale).0;
+    register(&mut app, false);
+    app
+}
+
+#[test]
+fn f1_opens_and_closes_a_card_that_is_absent_until_then() {
+    let mut app = solo("en-US");
+    let entities = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<&Node>().iter(world).count()
+    };
+    let before = entities(&mut app);
+    for _ in 0..5 {
+        frame(&mut app, 17);
+        assert_eq!(card(&mut app), None);
+    }
+    for _ in 0..2 {
+        tap(&mut app, KeyCode::F1);
+        assert_eq!(card(&mut app).unwrap()[0], "CONTROLS  //  SOLO");
+        // It stays open without the key, and holding F1 does not flicker.
+        frame(&mut app, 250);
+        press(&mut app, KeyCode::F1);
+        frame(&mut app, 17);
+        assert_eq!(card(&mut app), None);
+        frame(&mut app, 17);
+        assert_eq!(card(&mut app), None);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        assert_eq!(entities(&mut app), before);
+    }
+}
+
+#[test]
+fn the_customizer_closes_the_card_and_keeps_it_closed() {
+    use KeyCode::{F1, KeyK};
+    let mut app = solo("en-US");
+    let both = |app: &mut App| {
+        press(app, F1);
+        tap(app, KeyK);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(F1);
+        app.world().resource::<Studio>().open
+    };
+    tap(&mut app, F1);
+    assert!(card(&mut app).is_some());
+    // The panels never share a frame.
+    tap(&mut app, KeyK);
+    assert!(app.world().resource::<Studio>().open);
+    assert_eq!(card(&mut app), None);
+    tap(&mut app, F1);
+    assert_eq!(card(&mut app), None);
+    // Closing the customizer does not bring the card back.
+    tap(&mut app, KeyK);
+    assert_eq!(card(&mut app), None);
+    // Pressed together, K decides first.
+    assert!(both(&mut app));
+    assert_eq!(card(&mut app), None);
+    assert!(!both(&mut app));
+    assert!(card(&mut app).is_some());
+}
+
+#[test]
+fn connected_play_lists_every_control_but_the_solo_ones() {
+    for locale in ["en-US", "ja-JP"] {
+        let speech = Speech::new(locale);
+        let mut shown = [solo(locale), connected(locale)].map(|mut app| {
+            tap(&mut app, KeyCode::F1);
+            card(&mut app).unwrap()
+        });
+        let titles = shown.each_mut().map(|rows| rows.remove(0));
+        assert_eq!(titles[0], speech.label("help-solo"));
+        assert_eq!(titles[1], speech.label("help-connected"));
+        let [solo, connected] = shown;
+        let only_solo: Vec<_> = solo
+            .iter()
+            .filter(|row| !connected.contains(row))
+            .cloned()
+            .collect();
+        assert_eq!(
+            only_solo,
+            [
+                speech.label("help-practice"),
+                "SHIFT".into(),
+                speech.label("help-dodge"),
+                "J / N".into(),
+                speech.label("help-strikes"),
+                "H".into(),
+                speech.label("help-shield"),
+                "T".into(),
+                speech.label("help-tea"),
+            ]
+        );
+        assert!(connected.iter().all(|row| solo.contains(row)));
+        for key in ["WASD", "E", "F6", "F7", "F8", "K", "M", "--locale"] {
+            assert!(connected.iter().any(|row| row == key), "{locale} {key}");
+        }
+    }
+}
+
+#[test]
+fn every_line_on_the_card_is_translated_and_fits_at_full_size() {
+    let used: BTreeSet<&str> = GROUPS
+        .iter()
+        .flat_map(|group| group.rows.iter().map(|row| row.1).chain([group.title]))
+        .chain(["help-solo", "help-connected", "help-close"])
+        .collect();
+    let [english, romaji] = [
+        include_str!("../../../assets/locales/en-US.ftl"),
+        include_str!("../../../assets/locales/ja-JP.ftl"),
+    ]
+    .map(|source| {
+        source
+            .lines()
+            .filter_map(|line| line.split_once(" = "))
+            .filter(|(id, _)| id.starts_with("help-"))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    });
+    for messages in [&english, &romaji] {
+        assert_eq!(messages.keys().copied().collect::<BTreeSet<_>>(), used);
+    }
+    for id in &used {
+        assert_ne!(english[id], romaji[id], "{id}");
+    }
+    for row in GROUPS.iter().flat_map(|group| group.rows) {
+        // 356 px at 8.4 px per character. Longer text would shrink.
+        for text in [english[row.1], romaji[row.1]] {
+            assert!(text.len() <= 42, "{text}");
+        }
+    }
+}
+
+#[test]
+fn only_capture_modes_leave_out_the_card() {
+    let opens = |args: &[&str]| {
+        let args = args.iter().map(std::ffi::OsString::from);
+        let options = crate::Options::parse(args).unwrap();
+        let mut app = client();
+        register(&mut app, options.output.is_some());
+        tap(&mut app, KeyCode::F1);
+        card(&mut app).is_some()
+    };
+    for mode in ["--smoke", "--qa-suite", "--qa-holdout", "--motion-qa"] {
+        assert!(!opens(&[mode, "out"]), "{mode}");
+    }
+    assert!(opens(&[]));
+    assert!(opens(&["--locale", "ja-JP"]));
+}
+
+#[test]
+fn toggling_the_card_during_play_leaves_the_journal_and_save_unchanged() {
+    use KeyCode::*;
+    let mut app = solo("en-US");
+    let mut plain = client();
+    let mut opened = 0;
+    for (i, key) in [KeyF, KeyW, Space, KeyA, KeyF, KeyE, KeyS, KeyR]
+        .into_iter()
+        .enumerate()
+    {
+        for app in [&mut app, &mut plain] {
+            press(app, key);
+        }
+        for step in 0..30 {
+            // Toggles land on a different frame of each action.
+            if step == i * 3 {
+                press(&mut app, F1);
+            }
+            for app in [&mut app, &mut plain] {
+                frame(app, 17);
+            }
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(F1);
+            opened += usize::from(card(&mut app).is_some());
+        }
+        for app in [&mut app, &mut plain] {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(key);
+        }
+    }
+    assert!((60..180).contains(&opened), "{opened}");
+    assert!(sim(&app).tick() > 200);
+    assert_eq!(sim(&app).tick(), sim(&plain).tick());
+    assert_eq!(sim(&app).digest().unwrap(), sim(&plain).digest().unwrap());
+    let [ours, theirs] = [&app, &plain].map(|app| {
+        let journal = app.world().resource::<crate::RegionJournal>();
+        AsRef::<Atlas>::as_ref(journal).save().unwrap()
+    });
+    assert_eq!(ours, theirs);
+    assert_replay(&app);
+    assert_replay(&plain);
+}
