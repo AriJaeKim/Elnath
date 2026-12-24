@@ -381,6 +381,8 @@ pub(crate) fn register(app: &mut App) {
     let source = concat!(
         include_str!("impostor.wesl"),
         "\n",
+        include_str!("mist.wgsl"),
+        "\n",
         include_str!("world.wgsl")
     );
     app.world_mut()

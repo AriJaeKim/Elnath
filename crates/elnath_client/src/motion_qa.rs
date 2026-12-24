@@ -12,6 +12,7 @@ use crate::{
     secondary::{
         Mode, Response,
         bind::Inventory,
+        soft_tissue::SoftTissue,
         spring::{Managed, Owned, Stats},
     },
     smoke::{Capture, write_png},
@@ -133,7 +134,7 @@ impl Joints {
     }
 }
 
-/// Why a bundled run must fail. Only three measured passes return `None`.
+/// Why a run of a shipped rig must fail. Only three measured passes return `None`.
 fn regression(sweep: &angles::Sweep, joints: &Joints) -> Option<String> {
     let mut found: Vec<_> = [
         ("tune_pass", sweep.verdict(&crate::holdout::TUNE)),
@@ -157,7 +158,7 @@ fn regression(sweep: &angles::Sweep, joints: &Joints) -> Option<String> {
 
 type Error = Box<dyn std::error::Error>;
 
-fn sha256(path: &Path) -> std::io::Result<String> {
+pub(crate) fn sha256(path: &Path) -> std::io::Result<String> {
     use std::{fmt::Write, io::Read};
     let mut hash = Sha256::new();
     let mut file = fs::File::open(path)?;
@@ -176,6 +177,30 @@ fn sha256(path: &Path) -> std::io::Result<String> {
     Ok(hex)
 }
 
+/// An empty directory outside Git. Captures can show a private local avatar.
+pub(crate) fn fresh_dir(output: &Path) -> Result<PathBuf, Error> {
+    let dir = if output.exists() {
+        output.canonicalize()?
+    } else {
+        let absolute = std::path::absolute(output)?;
+        absolute
+            .parent()
+            .ok_or("Missing output parent")?
+            .canonicalize()?
+            .join(absolute.file_name().ok_or("Missing directory name")?)
+    };
+    if dir.ancestors().any(|p| p.join(".git").exists()) {
+        return Err("Keep QA captures outside Git".into());
+    }
+    if !dir.exists() {
+        fs::create_dir(&dir)?;
+    }
+    if fs::read_dir(&dir)?.next().is_some() {
+        return Err("QA requires a fresh directory".into());
+    }
+    Ok(dir)
+}
+
 impl Run {
     pub fn new(
         path: &Path,
@@ -188,25 +213,7 @@ impl Run {
             return Err("Build provenance unavailable".into());
         }
         let avatar_sha256 = sha256(path)?;
-        let dir = if output.exists() {
-            output.canonicalize()?
-        } else {
-            let absolute = std::path::absolute(output)?;
-            absolute
-                .parent()
-                .ok_or("Missing output parent")?
-                .canonicalize()?
-                .join(absolute.file_name().ok_or("Missing directory name")?)
-        };
-        if dir.ancestors().any(|p| p.join(".git").exists()) {
-            return Err("Keep motion QA outside Git".into());
-        }
-        if !dir.exists() {
-            fs::create_dir(&dir)?;
-        }
-        if fs::read_dir(&dir)?.next().is_some() {
-            return Err("Motion QA requires a fresh directory".into());
-        }
+        let dir = fresh_dir(output)?;
         // Leave a durable failure record even if the renderer aborts before
         // Last runs. Only a fully flushed report replaces this marker.
         let marker = serde_json::json!({
@@ -290,6 +297,10 @@ impl Run {
         if self.model.as_ref().is_none_or(|m| m.scalp.is_none()) {
             uncovered.push("scalp coverage");
         }
+        if !scene.soft.is_empty() {
+            uncovered.retain(|gap| *gap != "regional deformation");
+            uncovered.push("garment contact with soft tissue");
+        }
         if joints.idle_loop.is_none() {
             uncovered.push("idle loop seam");
         }
@@ -307,9 +318,13 @@ impl Run {
             "regional_contacts":scene.regional.as_ref().map(|_|contacts_enabled()),
             "uncovered":uncovered,
             "joint_continuity":joints, "joint_continuity_pass":joints.verdict(),
-            // The limits are fitted to the bundled traveler.
+            // Both shipped player rigs pass the limits. Local rigs are not held to them.
             "regressions_fail_run":enforced
         });
+        // Absent for an avatar without soft-tissue masks.
+        if let Ok(soft) = scene.soft.single() {
+            metadata["soft_tissue"] = serde_json::to_value(soft.report())?;
+        }
         // Kept apart from png_sha256, which covers the three timed shots.
         if let (Some(all), serde_json::Value::Object(sweep)) =
             (metadata.as_object_mut(), self.sweep.json())
@@ -396,7 +411,7 @@ type PlayerSprings<'w, 's> = Query<
         &'static Response,
         Option<&'static Owned>,
         Option<&'static Skeleton>,
-        Has<crate::silk::Aster>,
+        Has<crate::avatar::Shipped>,
     ),
     (With<PlayerRig>, With<Initialized>),
 >;
@@ -404,6 +419,7 @@ type PlayerSprings<'w, 's> = Query<
 #[derive(bevy::ecs::system::SystemParam)]
 struct Scene<'w, 's> {
     regional: Option<Res<'w, crate::secondary::render::Metrics>>,
+    soft: Query<'w, 's, &'static SoftTissue, With<PlayerRig>>,
     capture: Res<'w, Capture>,
     adapter: Res<'w, RenderAdapterInfo>,
     journal: Res<'w, RegionJournal>,

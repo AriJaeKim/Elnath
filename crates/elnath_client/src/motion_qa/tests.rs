@@ -18,12 +18,17 @@ fn asset(name: &str) -> Gltf {
 
 /// The bundled traveler in its bind pose, classified like the live meshes.
 fn traveler() -> Vec<Part> {
-    let model = asset("traveler-layered.vrm");
+    bind_pose("traveler-layered.vrm")
+}
+
+fn bind_pose(file: &str) -> Vec<Part> {
+    let model = asset(file);
     let data = model.blob.as_deref().unwrap();
     let skin = model.skins().next().unwrap();
     let head = skin.joints().position(|j| j.name() == Some("head"));
-    let mesh = model.meshes().next().unwrap();
-    mesh.primitives()
+    model
+        .meshes()
+        .flat_map(|mesh| mesh.primitives().collect::<Vec<_>>())
         .map(|part| {
             let reader = part.reader(|_| Some(data));
             let vertices = reader
@@ -31,11 +36,19 @@ fn traveler() -> Vec<Part> {
                 .unwrap()
                 .zip(reader.read_normals().unwrap())
                 .zip(reader.read_joints(0).unwrap().into_u16())
-                .map(|((p, n), j)| Vertex {
-                    rest_y: p[1],
-                    position: p.into(),
-                    normal: n.into(),
-                    on_head: Some(usize::from(j[0])) == head,
+                .zip(reader.read_weights(0).unwrap().into_f32())
+                .map(|(((p, n), joints), weights)| {
+                    let share = joints.iter().zip(weights);
+                    Vertex {
+                        rest_y: p[1],
+                        position: p.into(),
+                        normal: n.into(),
+                        on_head: share
+                            .filter(|(j, _)| Some(usize::from(**j)) == head)
+                            .map(|(_, w)| w)
+                            .sum::<f32>()
+                            > 0.5,
+                    }
                 })
                 .collect();
             let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
@@ -368,6 +381,16 @@ fn bundled_scalp_is_covered_until_hair_is_missing_or_shifted() {
 }
 
 #[test]
+fn yura_hair_locks_cover_her_scalp_until_they_are_removed() {
+    let mut parts = bind_pose("yura.vrm");
+    let covered = ratios(&parts);
+    println!("covered {covered:?}");
+    assert!(covered.iter().all(|r| r.2), "{covered:?}");
+    parts.retain(|p| p.role != Role::Cover);
+    assert!(ratios(&parts).iter().all(|r| r.1 == 0. && !r.2));
+}
+
+#[test]
 fn clothing_near_a_bald_head_does_not_count_as_cover() {
     let role = |name: &str| crate::silk::scalp_role(name, Some(crate::silk::surface(name).0));
     // The same full cap, repainted. Only its material decides the role.
@@ -380,6 +403,7 @@ fn clothing_near_a_bald_head_does_not_count_as_cover() {
         "hair",
         "lilac",
         "hair.lilac",
+        "CS.lock3.hair",
         "headgear.ribbon",
         "headgear.boot",
         "headgear.gold",
@@ -397,6 +421,9 @@ fn clothing_near_a_bald_head_does_not_count_as_cover() {
         "jacket.hair",
         "boot.hair",
         "skirt.hair",
+        "boot.lock.hair",
+        "padlock3.hair",
+        "lock3.boot",
         "headgear",
         "scarf.boot",
         "teal",

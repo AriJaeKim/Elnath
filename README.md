@@ -81,6 +81,7 @@ cargo run --locked -p elnath_client
 cargo run --locked -p elnath_client -- --smoke target/smoke
 cargo run --locked -p elnath_client -- --qa-suite target/qa
 cargo run --locked -p elnath_client -- --qa-holdout target/holdout
+cargo run --locked --release -p elnath_client -- --render-qa /tmp/elnath-render-qa
 cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 ```
 
@@ -104,13 +105,13 @@ A day lasts four minutes. The sky, sunlight and fog follow the same clock and we
 
 Use `cargo run --locked -p elnath_client -- --save ../valley.save` to start or resume a solo world. For multiplayer, add `--save ../zone.save` to the server command only. The server also writes `../zone.save.seats`, so an action that a player's client repeats after a restart does not run twice. Move or back up both files together. Use one process per file and an existing parent directory. Saves contain the seed, actor state and region changes. They are separate from flooded-road journals. A one-seat world can move between solo and server. Existing saves supply the seed and seat count. Explicit server options must match. Checkpoints run on startup, every five simulation seconds and on exit (Ctrl+C for the server). A forced shutdown can lose changes since the last checkpoint.
 
-Run from the workspace root to load the [original MIT traveler](assets/avatars/README.md) and idle clip. Use `--avatar` for a trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to the bundled avatar. Without the public fixture the client uses procedural stand-ins. Malformed files can fail to initialize.
+Run from the workspace root to load [Yura](assets/avatars/README.md#yura), the original MIT default avatar, and the shared idle clip. Residents and other online players wear Aster, the original traveler. To play as Aster, pass `--avatar assets/avatars/traveler-layered.vrm`. Use `--avatar` for any other trusted, self-contained local VRM 1.0 file. Only the player changes. A matching sibling `.vrma` file takes priority over the bundled motion. Keep private models outside the checkout. A missing override falls back to Yura, then to Aster. Without either file the client uses procedural stand-ins. Malformed files can fail to initialize.
 
 Press M to mute or restore local sound, including optional voice playback. The controls strip shows the current setting. Walk or jump to hear footfalls and impacts. Finishing a gather, craft or commission plays a distinct cue. So does a light strike, a heavy strike or a blocked strike on the solo practice dummy. Wind and rain crossfade as the weather changes, with a level for each of the four weathers. Lanterns light the plaza and forge at dusk. Hidden captures suppress procedural playback.
 
 Press **T** in solo play to drink tea. The traveler sips from a cup every few seconds until you press T again. Moving, jumping, dodging, opening the customizer or pressing E, F, C, G, U, J, N or H ends it at once, and the key does its usual work. T does nothing in connected play. A tea table stands beside the plaza road for decoration.
 
-Press **F7** to preview the wind: calm, breeze, gale, then back to the weather. It moves hair, ribbons, fitted cloth, trees, bushes, hanging lanterns and street banners on this client only. Press **F6** to step the traveler through happy, relaxed, surprised, angry, sad and neutral. The bundled traveler's painted face shows only happy and relaxed. A custom VRM shows the expressions it declares.
+Press **F7** to preview the wind: calm, breeze, gale, then back to the weather. It moves hair, ribbons, fitted cloth, trees, bushes, hanging lanterns and street banners on this client only. Press **F6** to step the traveler through happy, relaxed, surprised, angry, sad and neutral. Yura shows all five. Aster's painted face shows only happy and relaxed. A custom VRM shows the expressions it declares.
 
 Press F8 to cycle Silk character shading on opaque avatar surfaces (custom VRM alpha-cutout and blended layers retain MToon and any authored MToon outlines). The label above the sound label shows the current style. **Hybrid** is the default: semi-PBR skin and fabric, brighter cel-shaded hair and no Silk ink outlines. **Endfield** uses semi-PBR on opaque Silk surfaces except eyes, lashes and small facial details, without Silk outlines. **ZZZ** uses cel shading with Silk ink outlines. Pass `--render-style hybrid`, `endfield` or `zzz` to choose at startup. Ground, water and trees more than 68 m away follow the style too: softer and paler in Endfield, crisper and more vivid in ZZZ. The choice only changes this window. It is never saved or sent to a server.
 
@@ -127,13 +128,13 @@ cargo run --locked -p elnath_client -- --voice-pcm ../line.pcm --voice-cues ../l
 
 Omit `--voice-cues` for live PCM analysis. If a supplied sidecar is unreadable, invalid or differs from the PCM duration by more than 50 ms, the client logs a warning and continues with PCM analysis. Empty tracks also use PCM. A valid track keeps the mouth closed during gaps and hands control back to PCM at the end of its last cue.
 
-The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes. With a solo `--avatar` it frames the player on dry plaza paving for the screenshot and checks declared expression weights. With the default solo traveler it also checks all eight expression weights and saves a speaking close-up as `portrait.png` in the same directory.
+The smoke command uses a hidden window and needs a graphics device and a desktop session. It holds F twice and checks both harvests and Foraging level 1. After at least 180 simulation ticks it writes `target/smoke/elnath.png`, decodes it, checks the pixels against the GPU capture and rejects blank scenes. In solo play it frames the player on dry plaza paving for the screenshot and checks the expression weights the rig declares. With `--avatar assets/avatars/traveler-layered.vrm` it also checks all eight of Aster's expression weights and saves a speaking close-up as `portrait.png` in the same directory.
 
 ### Customize the traveler
 
-Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item and **Shift** cannot dodge. Use **U / I** to select a row and **J / L** to change it. **J**, **N** and **H** do not reach the practice dummy. Click **FULL**, **BUST**, **FACE** or **BACK**, or press **1-4**, to change the camera view. While the editor is open, the arrow keys orbit and zoom that view. Closing the editor brings back the gameplay camera. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
+Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item and **Shift** cannot dodge. Use **U / I** to select a row and **J / L** to change it. **J**, **N** and **H** do not reach the practice dummy. Click **FULL**, **BUST**, **FACE** or **BACK**, or press **1-4**, to change the camera view. While the editor is open, the arrow keys orbit and zoom that view. Closing the editor brings back the gameplay camera. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. On Yura only height, skin, hair, iris and catchlight colors and the spring controls have an effect. She has no body morphs, no primary or secondary color and no removable layers. The editor still lists those rows. Aster supports every row. See the [comparison](assets/avatars/README.md#yura). Residents derive their appearance from the world seed, region and home slot.
 
-Load a local file with `cargo run --locked -p elnath_client -- --profile look.json`. For a hidden capture of the editor, add `--smoke` and an output directory. An example version 1 file follows.
+Load a local file with `cargo run --locked -p elnath_client -- --profile look.json`. For a hidden capture of the editor, add `--smoke` and an output directory. The example version 1 file below uses fields that only Aster shows, so add `--avatar assets/avatars/traveler-layered.vrm` to see all of it.
 
 ```json
 {
@@ -145,21 +146,31 @@ Load a local file with `cargo run --locked -p elnath_client -- --profile look.js
 }
 ```
 
-Omitted fields use the original traveler defaults. Height clamps to 0.85-1.15, body weights to 0-1 and spring multipliers to 0.25-2. Palette values are three sRGB bytes. Unknown fields and versions fail to load. Use `--overlay` only for a trusted local garment outside Git. See [layer and morph conventions](assets/avatars/README.md#local-vrm-conventions). Profiles never carry file paths or change movement, body collisions or replay.
+Omitted fields use the default look. Height clamps to 0.85-1.15, body weights to 0-1 and spring multipliers to 0.25-2. Palette values are three sRGB bytes. Unknown fields and versions fail to load. Use `--overlay` only for a trusted local garment outside Git. See [layer and morph conventions](assets/avatars/README.md#local-vrm-conventions). Profiles never carry file paths or change movement, body collisions or replay.
 
-Use `--qa-suite DIR` from the workspace root with a fresh output directory and a Vulkan desktop session. It hides the window and HUD, runs the two gathers on seed 42 and holds tick 180 for 15 PNGs. It pairs front, three-quarter, back-side, plaza and house facade views with Dawn/Breeze, Midday/Clear and Dusk/Rain lighting. The presets show drifting motes, rain streaks and dusk lanterns. They leave the world clock unchanged. The camera heights fit the bundled traveler. The suite keeps eyes open on the bundled rigs so a blink cannot hide the irises in every shot.
+Use `--qa-suite DIR` from the workspace root with a fresh output directory and a Vulkan desktop session. It hides the window and HUD, runs the two gathers on seed 42 and holds tick 180 for 20 PNGs. It pairs front, three-quarter, back-side, plaza and house facade views with Dawn/Breeze, Midday/Clear, Dusk/Rain and Night/Rain lighting. The presets show drifting motes, rain streaks and dusk lanterns. They leave the world clock unchanged. The camera heights fit both shipped avatars. The suite keeps the player's eyes open on every rig so a blink cannot hide the irises in every shot.
 
 A successful run writes `qa_report.json` last. The report is schema 2. It includes the canonical simulation digest, clock and weather, avatar path, scene counts, `render_style`, `visible_outlines` and relative PNG paths with sampled luminance mean and variance. The lighting presets affect rendering only. Use the digest for replay comparisons. GPU pixels can vary. A previous report, missing requested avatar, blank image or failed readback fails the run. Use `--avatar` only with trusted local files and keep the directory private because it includes the path and pictures. The suite excludes `--smoke`, `--save` and `--connect`.
 
-Use `--qa-holdout DIR` in a separate fresh directory for a hidden Vulkan turntable. It isolates the traveler on black at tick 180 under Midday/Clear. The crown check assumes the bundled traveler's dark hair and warm skin. All six views face the front hemisphere and leave the profile and rear crown unchecked. With `--avatar`, use only trusted local files and keep the directory private. The report omits the avatar path, but the PNGs show the model.
+Use `--qa-holdout DIR` in a separate fresh directory for a hidden Vulkan turntable. It isolates the traveler on black at tick 180 under Midday/Clear. The crown check on Aster reads pixel colors and assumes dark hair and warm skin. On every other rig, Yura included, it poses the mesh and measures how much of the face-painted cranium the hair and headwear cover. It returns to the color check if it cannot find a head. All six views face the front hemisphere and leave the profile and rear crown unchecked. With `--avatar`, use only trusted local files and keep the directory private. The report omits the avatar path, but the PNGs show the model.
 
 Every complete run writes both `tune` (±30°, ±60°) and `holdout` (±45°) in `qa_report.json`. Each section lists PNGs, errors, mirrored comparisons and a verdict. The process exits nonzero if either fails. The report has `"mode": "qa-holdout"`. The original `--qa-suite` report has no `mode` field. Missing or unreadable frames prevent a complete report. All capture modes refuse existing planned files, including PNGs left by an interrupted run.
 
 Use only tune views for adjustments. Both results are visible together, so repeated inspection can bias validation. The first run exposed width ratios of 70% at ±60° and 71% at ±45° before a trailing ribbon led to the switch to median occupied width. Treat subsequent runs as regression checks. The 75% tune floor allows more variation from angle and accessories across two pairs. The 80% holdout floor asks for closer agreement at the intermediate angle. These are heuristic limits.
 
+#### Check lighting and GPU time
+
+Use `--render-qa DIR` for a hidden 1920×1080 Vulkan run on the bundled traveler or a trusted local `--avatar`. `DIR` must be new or empty, in an existing folder outside any Git checkout, or the run refuses to start. `target/` is inside this one. In PowerShell, use `$env:TEMP\elnath-render-qa`. Add `--render-qa-part timing`, `fit` or `shade` to run one part.
+
+- `timing` records GPU p50 and p95 with the depth and normal prepass off and on. Use a release build with nothing else on the GPU. The limit is a p95 of 16.6 ms and applies to optimized builds only.
+- `fit` looks for pixels lost to the prepass across three blinks and three bodies. The limit is no holes, and at most 1 changed pixel per 1,000 avatar pixels. It also compares the whole plaza in four directions, where at most 20 pixels may change by more than 2 of 255.
+- `shade` walks the avatar from sun into building shade. The body must dim by at least 35%, with no hard line on the face.
+
+The run writes `render_report.json` last and exits nonzero if a limit fails. The report omits the avatar path, but the PNGs show the model.
+
 #### Inspect the client scene
 
-Add `--inspect-json FILE.json` to any capture mode (`--smoke`, `--qa-suite`, `--qa-holdout` or `--motion-qa`) to write one bounded report when the capture exits, including after a failed capture. The file must not exist.
+Add `--inspect-json FILE.json` to any capture mode (`--smoke`, `--qa-suite`, `--qa-holdout`, `--motion-qa` or `--render-qa`) to write one bounded report when the capture exits, including after a failed capture. The file must not exist.
 
 ```sh
 cargo run --locked -p elnath_client -- --qa-suite target/qa --inspect-json target/qa/scene.json --inspect-page 4:50:0 --inspect-events render:warn:0
@@ -168,8 +179,8 @@ cargo run --locked -p elnath_client -- --qa-suite target/qa --inspect-json targe
 - `--inspect-page DEPTH:SIZE:CURSOR` selects entity nodes. Depth clamps to 32 and size to 1 to 100. The default is `32:100:0`. Pass `nodes.next_cursor` as the cursor in a new run to continue. Null ends pagination.
 - `--inspect-events CATEGORY:SEVERITY:CURSOR` filters the last 256 log events, newest first. Categories are `all`, `simulation`, `capture`, `avatar`, `audio`, `render`, `asset` and `app`. Severity is a minimum: `debug`, `info`, `warn` or `error`. The page size also applies to events. `RUST_LOG` still decides what gets logged.
 - `state_hash` covers the simulation block: region, tick, clock, player, task and replay digests. Equal inputs give the same value on every run. `scene_hash` covers the avatar, cloth, weather and every node, whatever page was requested. Join pages from separate runs only when their `scene_hash` values match. GPU load timing can change it.
-- One run writes one page. At 100 nodes per page, the 4,004-node holdout scene takes 41 runs.
-- `presentation.cloth` counts regional skins and their garment solvers. Only a custom `--avatar` with a `.secondary.json` table has them. The bundled traveler reports zero skins, including with `--secondary xpbd`.
+- One run writes one page. At 100 nodes per page, the 5,142-node default smoke scene takes 52 runs.
+- `presentation.cloth` counts regional skins and their garment solvers. Only a custom `--avatar` with a `.secondary.json` table has them. Both shipped avatars report zero skins, including with `--secondary xpbd`.
 - Reports are capped at 256 KiB. They omit component values, UI text and local avatar node names. Log messages lose paths, tokens, email addresses and long hex strings. The leading words of a bare filename with spaces can survive, so read a report before you share it. At `info`, the log includes the GPU, CPU, memory size and OS version.
 
 With a local audio device, run `cargo test --locked -p elnath_client --bin elnath_client mixer_routes_and_mutes_live_sinks -- --ignored` to check the two looping sinks, commission chord, action cues and mute at zero volume.
@@ -184,6 +195,8 @@ Run the server and each player in separate terminals from the workspace root.
 cargo run --locked -p elnath_net --bin elnath_server -- --bind 127.0.0.1:5000 --seed 8 --max-players 8
 cargo run --locked -p elnath_client -- --connect 127.0.0.1:5000
 ```
+
+Run `elnath_server --help` for every option and `--version` for the build and its network protocol.
 
 Players start together. Walk a few steps to see each other. The server steps at 60 Hz and supplies the region seed, nearby poses, pack, skills and task progress. Use the solo controls. The online HUD shows the assigned player number and nearby player count. In connected play, E delivers the resident's reply privately to the player who helped. The standing and memory panels and local event badge are solo only. Other players use the bundled traveler. Custom avatars stay local.
 

@@ -3,7 +3,7 @@ use elnath_core::RegionId;
 use elnath_sim::{RegionIntent, Simulation};
 use std::{collections::HashSet, fs, path::Path, process::Command, time::SystemTime};
 
-fn capture(mode: &str) -> (std::path::PathBuf, serde_json::Value) {
+fn capture(mode: &str, avatar: Option<&str>) -> (std::path::PathBuf, serde_json::Value) {
     let nonce = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
@@ -17,6 +17,7 @@ fn capture(mode: &str) -> (std::path::PathBuf, serde_json::Value) {
         .arg(&dir)
         .arg("--inspect-json")
         .arg(dir.join("scene.json"))
+        .args(avatar.map(|path| ["--avatar", path]).into_iter().flatten())
         .status()
         .unwrap();
     assert!(status.success());
@@ -70,7 +71,17 @@ fn capture(mode: &str) -> (std::path::PathBuf, serde_json::Value) {
 #[test]
 #[ignore = "requires Vulkan, a desktop session and the bundled VRM"]
 fn hidden_holdout_matches_solo_replay() {
-    let (dir, report) = capture("--qa-holdout");
+    check_holdout(None);
+}
+
+#[test]
+#[ignore = "requires Vulkan, a desktop session and the bundled VRM"]
+fn hidden_holdout_keeps_the_aster_colour_check() {
+    check_holdout(Some("assets/avatars/traveler-layered.vrm"));
+}
+
+fn check_holdout(avatar: Option<&str>) {
+    let (dir, report) = capture("--qa-holdout", avatar);
     let mut pixels = HashSet::new();
     for (split, angles) in [("tune", &[-60, -30, 30, 60][..]), ("holdout", &[-45, 45])] {
         assert_eq!(report[split]["passed"], true);
@@ -78,6 +89,13 @@ fn hidden_holdout_matches_solo_replay() {
         assert_eq!(shots.len(), angles.len());
         for (shot, yaw) in shots.iter().zip(angles) {
             assert_eq!(shot["yaw_deg"], *yaw);
+            // Aster keeps the colour check. Yura is judged on posed triangles.
+            let scalp = &shot["scalp"];
+            assert_eq!(scalp.is_null(), avatar.is_some());
+            if avatar.is_none() {
+                assert!(scalp["visible_vertices"].as_u64().unwrap() > 0);
+                assert_eq!(scalp["passed"], true);
+            }
             let name = format!("{split}-yaw{yaw:+}.png");
             assert_eq!(shot["path"], name);
             let frame = image::open(dir.join(name)).unwrap().into_rgb8();
@@ -90,8 +108,8 @@ fn hidden_holdout_matches_solo_replay() {
 #[test]
 #[ignore = "requires Vulkan, a desktop session and the bundled VRM"]
 fn hidden_suite_matches_solo_replay() {
-    let (dir, report) = capture("--qa-suite");
-    assert_eq!(report["avatar_path"], "assets/avatars/traveler-layered.vrm");
+    let (dir, report) = capture("--qa-suite", None);
+    assert_eq!(report["avatar_path"], "assets/avatars/yura.vrm");
     assert_eq!(report["schema_version"], 2);
     let scene = report["scene"].as_object().unwrap();
     for (name, value) in scene {
@@ -103,9 +121,9 @@ fn hidden_suite_matches_solo_replay() {
         }
     }
     let shots = report["shots"].as_array().unwrap();
-    assert_eq!(shots.len(), 15);
+    assert_eq!(shots.len(), 20);
     let mut images = HashSet::new();
-    for light in ["Dawn-Breeze", "Midday-Clear", "Dusk-Rain"] {
+    for light in ["Dawn-Breeze", "Midday-Clear", "Dusk-Rain", "Night-Rain"] {
         for view in ["front", "three-quarter", "back-side", "plaza", "facade"] {
             let file = format!("elnath-qa-{light}-{view}.png");
             let shot = shots.iter().find(|shot| shot["path"] == file).unwrap();

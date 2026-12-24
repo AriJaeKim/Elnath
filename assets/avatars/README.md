@@ -1,22 +1,49 @@
-# Aster and Breeze
+# Yura, Aster and Breeze
 
-Original SFW fixtures for Elnath, revisions 1.4 and 1.5. Copyright 2026 Ariel.
-The [MIT license](../../LICENSE) covers the source, avatar and animation, including use, modification and redistribution with the license notice.
-The VRM metadata links the standard VRM license page and identifies MIT as the additional license.
+Original SFW avatars for Elnath. Copyright 2026 Ariel.
+The [MIT license](../../LICENSE) covers the source, avatars and animation, including use, modification and redistribution with the license notice.
+
+`yura.vrm` is the player's default avatar. Residents and other online players wear `traveler-layered.vrm` (Aster). Aster also replaces Yura when her file is missing. The [Yura section](#yura) covers her source, license metadata and customizer support.
+
+## Aster
+
+The metadata of the two traveler VRMs, revisions 1.4 and 1.5, links the standard VRM license page and identifies MIT as the additional license.
 
 [Generator](../../tools/generate_traveler.py) authored for this project with AI assistance. Rebuild from the workspace root with `python -I -B tools/generate_traveler.py`. Rebuild the [paint sheets](../textures/README.md) first when changing textures. The meshes, palette, skeleton and motion keys are original. No external models, textures, motion capture or downloads are used.
 
 | File | Content | SHA-256 |
 |---|---|---|
+| yura.vrm | Default player rig. VRM 1.0 skinned humanoid in fixed clothing, with expression morphs, 23 springs and 20 colliders | `3381923a2a8c90f5d02f5f3f49885aa7c0ea0e6fdf29444eedfec81b1018628c` |
 | traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `30eea45c7d3b3147073435c85ce541f92d1380d8ca79ed9ab73d52eadb0bb731` |
-| traveler-layered.vrm | Default desktop rig with removable jacket, scarf and headgear, using the same painted sheets | `5dabf95f7536425eb87e3c12f4f8f75b513c263b8d33df0c0ebac10ec08f2b00` |
+| traveler-layered.vrm | Resident, online player and fallback rig with removable jacket, scarf and headgear, using the same painted sheets | `5dabf95f7536425eb87e3c12f4f8f75b513c263b8d33df0c0ebac10ec08f2b00` |
 | traveler.vrma | VRMA 1.0 looping idle pose | `bc9691792df2e71f5259c39d9bab76460a5b332bc13126f137bf0ae81e4c54af` |
 
 Aster wears a split courier jacket, high-tops, a utility belt and the original scarf colors. The generator rounds the face and hair profiles by subdivision. The eyes share the portrait scale with the head. The WESL shader assumes one rigid joint per vertex, translation-only inverse binds and a forward axis of +Z. The back ribbon and ponytail have separate springs. The jacket follows the skeleton. The desktop client adds chest expansion and landing compression and feeds movement into the two spring chains. These effects live outside the clip. The client animates blinking in the vertex shader. Other viewers get the idle clip and gaze bones without expression morphs.
 
-Both rigs have 53 joints and 74,816 triangles. The layered rig uses 26 materials instead of 15. Both use the same 3.2-second idle clip with 15 rotation channels and matching first and last keys.
+Both traveler rigs have 53 joints and 74,816 triangles. The layered rig uses 26 materials instead of 15. Both use the same 3.2-second idle clip with 15 rotation channels and matching first and last keys.
 
-Use the local override in the [preview instructions](../../README.md#generate-and-preview-a-region) for other models. Keep these public fixtures unchanged when testing private files.
+Use `--avatar assets/avatars/traveler-layered.vrm` to play as Aster. Use the local override in the [preview instructions](../../README.md#generate-and-preview-a-region) for other models. Keep these public fixtures unchanged when testing private files.
+
+## Yura
+
+Ariel's original dressed avatar, revision 15.4h. The body derives from the Blender Studio Human Base Meshes bundle, which is CC0. The clothing, hair and textures are original Elnath work. She has no generator in this repository, so the file cannot be rebuilt from source here.
+
+The file is 43,570,028 bytes, with 146 skin joints, 41 materials, 26 embedded images and 867,696 triangles. Aster has 74,816 triangles. The springs move the hair (6 chains), the apron and the lower edge of the suit and harness (13, named `Skirt_0` to `Skirt_12`), the neck ribbon (2) and the head ribbon (2). She has no clip of her own and plays `traveler.vrma`.
+
+The embedded VRM metadata names Ariel as author and links the standard VRM license page. It does not name MIT and leaves the permission fields out, so other VRM software can show the stricter VRM defaults. The MIT license of this repository applies. A later export should state it in the file.
+
+Customizer support differs by rig:
+
+| Control (**K** or `--profile`) | Yura | Aster (`traveler-layered.vrm`) |
+|---|---|---|
+| Height | Yes | Yes |
+| Shoulders, hips, waist, chest, limbs, softness | No. She has no body morphs | Yes, in the shader |
+| Skin, hair, iris and catchlight colors | Yes. The color tints her textures | Yes |
+| Primary and secondary colors | No. No material has these names | Yes |
+| Jacket, scarf and headgear | No. Her clothes are one fixed outfit | Yes |
+| Spring stiffness and drag | Yes, all 23 chains | Yes, 2 chains |
+
+The editor still lists the rows that have no effect on Yura. A profile keeps those values, and they apply again when it is loaded with Aster. Yura shows all five F6 expressions and five vowel shapes. The chest breathing and landing compression in the client cover Aster only.
 
 ## Local regional sidecars
 
@@ -37,6 +64,8 @@ The [client layer](../../crates/elnath_client/src/hand_pose.rs) adapts the digit
 ### Local VRM conventions
 
 Silk shades opaque skinned MToon parts on `--avatar`. It matches the final material name case-insensitively and ignores Blender number suffixes such as `.001`. Use `face` or `porcelain` for the face, `skin`, `bodyskin` or `concha` for skin, and `hair` or `lilac` for hair. Eyes (`iris`, `tide`, `steel`, `ivory`, `sclera`) use a top-to-bottom eye sheet with the upper lid at v=0. Without an iris map, Silk samples the original UVs and adds a moving reflection to the iris. Use `Carbon`, `cloth`, `fabric` or garment names such as `shirt`, `shorts` and `jacket.primary` for the cloth ramp. Unknown names use generic cel shading.
+
+Motion QA counts `hair` and numbered locks such as `CS.lock3.hair` as scalp cover. The palette reads the last word of a material name, so `CS.hand.skin` takes the skin color. Layer toggles read the prefix.
 
 For iris depth and moving highlights, give `iris`, `tide` or `steel` an MToon `shadingShiftTexture` on UV0. Use a full 0-1 sheet per eye, with the pupil near the center. Mirrored U is fine. Pack linear data into a PNG (HDMF). Red paints the internal light, green controls depth (white is flat, black is deepest) and blue paints the surface ring. Keep the outer 10% of the iris radius white in green to anchor the outline. Set the shift scale to zero if other MToon viewers should ignore the map. Any shift map on these materials opts into this convention.
 

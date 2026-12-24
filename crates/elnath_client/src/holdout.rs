@@ -1,5 +1,11 @@
 //! Clean-room, single-pose turntable. The camera and report share one shot order.
-use crate::{Chase, Player, qa};
+use crate::{
+    Chase, Player,
+    avatar::PlayerRig,
+    locomotion::Skeleton,
+    motion_qa::scalp::{Coverage, Meshes, Scalp},
+    qa, silk,
+};
 use bevy::{camera::visibility::RenderLayers, post_process::bloom::Bloom, prelude::*};
 use elnath_sim::Simulation;
 use image::RgbImage;
@@ -56,9 +62,50 @@ pub fn isolate(
     }
 }
 
+type Rig = (
+    Entity,
+    Option<&'static Skeleton>,
+    Has<silk::Aster>,
+    &'static ChildOf,
+);
+
+/// The colour check in [`crown`] is calibrated for Aster. Other hair partings show
+/// forehead inside its band, so measure posed triangles for every other rig.
+pub fn measure_scalp(
+    mut suite: ResMut<qa::Suite>,
+    meshes: Meshes,
+    rig: Query<Rig, With<PlayerRig>>,
+    globals: Query<&GlobalTransform>,
+    locals: Query<&Transform>,
+) {
+    // The clock is frozen from the first shot on, so one pose serves every angle.
+    let Some(sweep) = suite
+        .bypass_change_detection()
+        .sweep
+        .as_mut()
+        .filter(|s| !s.frames.is_empty() && s.scalp.is_empty())
+    else {
+        return;
+    };
+    let Ok((root, skeleton, false, parent)) = rig.single() else {
+        return;
+    };
+    let Ok(subject) = locals.get(parent.parent()) else {
+        return;
+    };
+    if let Some(parts) = meshes.pose(root, skeleton.map(Skeleton::head), &globals) {
+        let scalp = Scalp::new(&parts);
+        sweep.scalp = angles()
+            .map(|yaw| scalp.as_ref()?.at_yaw(subject.rotation, yaw))
+            .collect();
+    }
+}
+
 #[derive(Default)]
 pub struct Sweep {
     frames: Vec<RgbImage>,
+    /// One entry per angle once measured. `None` where no head was recognized.
+    scalp: Vec<Option<Coverage>>,
 }
 
 impl Sweep {
@@ -102,6 +149,9 @@ impl Sweep {
             .map(|(index, &yaw)| {
                 let i = start + index;
                 let mut shot = analyze(&self.frames[i], yaw);
+                if let Some(coverage) = self.scalp.get(i).cloned().flatten() {
+                    shot.judge_by(coverage);
+                }
                 // Only reject the later copy. Holdout content cannot change tune results.
                 if self.frames[..i].contains(&self.frames[i]) {
                     shot.errors.push("duplicate pixels");
@@ -239,7 +289,22 @@ struct Shot {
     second_island_px: u32,
     crown_px: u32,
     crown_patch_px: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scalp: Option<Coverage>,
     errors: Vec<&'static str>,
+}
+
+const EXPOSED: &str = "exposed scalp";
+
+impl Shot {
+    /// Measured coverage replaces the colour verdict. The pixel counts stay reported.
+    fn judge_by(&mut self, coverage: Coverage) {
+        self.errors.retain(|&e| e != EXPOSED);
+        if !coverage.passed {
+            self.errors.push(EXPOSED);
+        }
+        self.scalp = Some(coverage);
+    }
 }
 
 // Eight-connected components keep diagonal strands together. Return the two largest areas.
@@ -314,7 +379,7 @@ fn analyze(frame: &RgbImage, yaw_deg: i32) -> Shot {
     if crown_px < 32 {
         errors.push("missing crown");
     } else if crown_patch_px >= 12 && crown_patch_px * 100 >= crown_px * 5 {
-        errors.push("exposed scalp");
+        errors.push(EXPOSED);
     }
     let [_, second_island_px] = islands(&mut mask, w.max(1) as usize);
     if second_island_px >= 16.max(area_px.div_ceil(500)) {
@@ -330,6 +395,7 @@ fn analyze(frame: &RgbImage, yaw_deg: i32) -> Shot {
         second_island_px,
         crown_px,
         crown_patch_px,
+        scalp: None,
         errors,
     }
 }
@@ -444,6 +510,7 @@ mod tests {
         let mut sim = replay();
         let sweep = Sweep {
             frames: (0..COUNT).map(|i| fixture(i, 100)).collect(),
+            ..default()
         };
         sim.step(&[elnath_sim::RegionIntent::Move([0; 3])]).unwrap();
         assert!(sweep.report(&sim).is_err());
@@ -454,6 +521,7 @@ mod tests {
         let sim = replay();
         let mut sweep = Sweep {
             frames: (0..COUNT).map(|i| fixture(i, 100)).collect(),
+            ..default()
         };
         for (index, floor, name) in [(0, 75, "tune"), (4, 80, "holdout")] {
             sweep.frames[index] = fixture(index, floor);
@@ -481,6 +549,7 @@ mod tests {
         let sim = replay();
         let mut sweep = Sweep {
             frames: (0..6).map(|i| fixture(i, 100)).collect(),
+            ..default()
         };
         for i in 0..6 {
             sweep.frames[i] = fixture(i, 48);
@@ -507,6 +576,7 @@ mod tests {
         }
         let sweep = Sweep {
             frames: vec![ribbon, fixture(1, 60)],
+            ..default()
         };
         let result = sweep.check(&[-60, 60], 0, 75);
         assert_eq!(result.shots[0].width_px, 140);
@@ -521,6 +591,7 @@ mod tests {
         image::imageops::overlay(&mut shifted, &fixture(1, 60), 55, 0);
         let sweep = Sweep {
             frames: vec![left, shifted],
+            ..default()
         };
         let result = sweep.check(&HOLDOUT, 0, 80);
         assert_eq!(result.pairs[0].area_ratio_pct, 100);
@@ -575,6 +646,42 @@ mod tests {
             clipped[(160, y)] = SKIN;
         }
         assert!(analyze(&clipped, 30).errors.contains(&"clipped"));
+    }
+
+    #[test]
+    fn measured_coverage_replaces_the_colour_verdict_in_both_directions() {
+        let sim = replay();
+        let mut sweep = Sweep {
+            frames: (0..COUNT).map(|i| fixture(i, 100)).collect(),
+            ..default()
+        };
+        let coverage = |exposed: usize| Coverage {
+            visible_vertices: 100,
+            exposed_vertices: exposed,
+            ratio: 1. - exposed as f32 / 100.,
+            passed: exposed == 0,
+        };
+        // Forehead between two parted locks, under a covered scalp.
+        for y in 21..28 {
+            for x in 155..165 {
+                sweep.frames[2][(x, y)] = SKIN;
+            }
+        }
+        let exposed = "tune yaw +30: exposed scalp";
+        assert_eq!(sweep.report(&sim).unwrap().failure_summary(), exposed);
+        // An unrecognized head leaves the colour verdict in place.
+        sweep.scalp = vec![None; COUNT];
+        assert_eq!(sweep.report(&sim).unwrap().failure_summary(), exposed);
+
+        sweep.scalp = vec![Some(coverage(0)); COUNT];
+        let report = sweep.report(&sim).unwrap();
+        assert!(report.passed());
+        assert!(report.tune.shots[2].crown_patch_px >= 70);
+        // Bare skin fails even where its colour looks like hair.
+        sweep.scalp[5] = Some(coverage(50));
+        let report = sweep.report(&sim).unwrap();
+        assert_eq!(report.failure_summary(), "holdout yaw +45: exposed scalp");
+        assert_eq!(json!(report)["holdout"]["shots"][1]["scalp"]["ratio"], 0.5);
     }
 
     #[test]

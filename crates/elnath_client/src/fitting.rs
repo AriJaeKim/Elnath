@@ -190,7 +190,8 @@ fn fit(
                 }
             }
             let name = part.name.map_or("", |n| n.0.as_str());
-            let (group, paint) = name.split_once('.').unwrap_or((name, name));
+            let group = name.split_once('.').map_or(name, |(group, _)| group);
+            let paint = silk::paint_name(name);
             if let (Some(mut visibility), Some(show)) =
                 (part.visibility, layer(group, profile.layers))
             {
@@ -418,6 +419,27 @@ mod tests {
         assert_eq!(material(app.world(), part), original);
         assert_eq!(seen(app.world(), part), authored_under);
         assert_eq!(app.world().get::<Children>(part).unwrap().len(), 1);
+
+        // Yura prefixes each paint with its owner. Every skin part follows one
+        // edit, and names without a palette channel keep their authored paint.
+        for (name, painted) in [
+            ("CS.hand.skin", true),
+            ("CS.nail.skin", true),
+            ("CS.face", true),
+            ("CS.face.001", true),
+            ("CS.lock3.hair", false),
+            ("VH.Suit.wool", false),
+        ] {
+            let world = app.world_mut();
+            world.entity_mut(part).insert(GltfMaterialName(name.into()));
+            world.resource_mut::<Studio>().profile.palette.skin = [171, 103, 84];
+            app.update();
+            let color = material(app.world(), part).1;
+            assert_eq!(color == linear([171, 103, 84]), painted, "{name}");
+            app.world_mut().resource_mut::<Studio>().profile = default();
+            app.update();
+            assert_eq!(material(app.world(), part), original, "{name}");
+        }
     }
 
     #[test]
