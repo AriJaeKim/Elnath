@@ -95,7 +95,8 @@ SHORTAGE_PERIODS = PERIODS  # SHORTAGE_SECONDS is one day
 CLEAR, BREEZE, RAIN, STORM = range(4)
 WORK, GATHER, SOCIALIZE, EXPLORE, REST = range(5)  # Goal order. Later goals win ties.
 OUTDOORS = (False, True, True, True, False)
-DUSK_SECOND, NIGHT_SECOND = 150, 190
+# Phase starts from crates/elnath_sim/src/clock.rs. Morning and midday score the same.
+MORNING_SECOND, DUSK_SECOND, NIGHT_SECOND = 60, 150, 190
 STANDARD, MASTERWORK, LEGENDARY = range(3)
 # More work sessions than fit in one period, so such a store cannot run out in it.
 AMPLE = WEATHER_PERIOD_SECONDS // ACTIVITY_SECONDS + 1
@@ -213,7 +214,7 @@ class Resident:
     def choose(self, needs, second, weather, shortage, gathering, friends, supplies):
         scores = [need + bonus for need, bonus in zip(needs, self.base)]
         scores[WORK if supplies else GATHER] += 8
-        if second < 60:
+        if second < MORNING_SECOND:
             scores[GATHER] += 8
         elif second < DUSK_SECOND:
             scores[WORK] += 14
