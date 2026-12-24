@@ -3,8 +3,8 @@ use bevy_app::{AppExit, ScheduleRunnerPlugin, Update};
 use bevy_ecs::prelude::*;
 use elnath_net::{
     DEFAULT_TOKEN_TTL_SECS, Key, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, LoginIssuer,
-    MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, Refusal, RevocationList, SeatKey,
-    SeatKeyRing, SeatToken, TICK, ZoneServer,
+    MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, PROTOCOL_ID, Refusal, RevocationList,
+    SeatKey, SeatKeyRing, SeatToken, TICK, ZoneServer,
     commit_worker::{CommitWorker, CommitWorkerConfig},
     enable_revocation_reload, load_netcode_key_file, load_revocations, load_seat_key_file,
     pg_store::PgStore,
@@ -13,7 +13,56 @@ use elnath_net::{
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: elnath_server [--bind 127.0.0.1:5000] [--seed 8] [--max-players 1..256] [--save <path>] [--pg-schema <name>] [--netcode-key-file <path>] [--seat-key-file <path> [--previous-seat-key-file <path>]] [--revocations <path>] [--revoke-client <id>:<not-before-unix-secs>] [--revoke-token <hex>]\n       elnath_server --revoke-only --revocations <path> [--revoke-client <id>:<not-before-unix-secs>] [--revoke-token <hex>] [--seat-key-file <path> [--previous-seat-key-file <path>]]\n       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]\n       elnath_server --issue-connect --addr <127.0.0.1:port> --client-id <u64> [--seat <n>] [--ttl <secs>] [--connect-ttl <1..300>] [--netcode-key-file <path>] [--seat-key-file <path>]";
+const USAGE: &str = "\
+Usage: elnath_server [serve options]
+       elnath_server --revoke-only --revocations <path> [revocation and seat key options]
+       elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]
+       elnath_server --issue-connect --addr <127.0.0.1:port> --client-id <u64> [issue options]
+       elnath_server --help | --version";
+
+/// Printed after `USAGE` by `--help`. Names inputs, never their values.
+const OPTIONS: &str = "\
+Runs a local multiplayer zone, or issues and revokes its tokens and exits.
+Each option may be given once.
+
+Serve:
+  --bind <127.0.0.1:port>          IPv4 loopback address [default: 127.0.0.1:5000]
+  --seed <u64>                     World seed; must match an existing save [default: 8]
+  --max-players <1..256>           Seats; must match an existing save [default: 8]
+  --save <path>                    Restore the zone from this file and checkpoint to it
+  --pg-schema <name>               Record repairs in this PostgreSQL schema
+
+Keys (files of 64 hex digits; without them the public development keys are used):
+  --netcode-key-file <path>        Private handshake key (serve, --issue-connect)
+  --seat-key-file <path>           Private seat token key (every mode)
+  --previous-seat-key-file <path>  Also accept tokens from this key; needs --seat-key-file
+                                   (serve, --revoke-only)
+
+Revoke (serve, --revoke-only):
+  --revocations <path>             Revocation file; --revoke-* flags are written to it
+  --revoke-client <id>:<not-before-unix-secs>
+                                   Refuse this client's tokens issued before the time
+  --revoke-token <hex>             Refuse this exact seat token
+  --revoke-only                    Update the file and exit; needs --revocations and a
+                                   --revoke-client or --revoke-token
+
+Issue:
+  --issue <0..255|open>            Print a seat token and exit
+  --issue-connect                  Print a connect token and exit
+  --client-id <u64>                Client the token is for (required)
+  --ttl-secs, --ttl <n>            Seat token lifetime in seconds [default: 86400]
+  --addr, --server-addr <127.0.0.1:port>
+                                   Server to connect to (required by --issue-connect)
+  --seat <0..255>                  Seat for --issue-connect [default: open]
+  --connect-ttl <1..300>           Connect token lifetime in seconds [default: 30]
+
+Other:
+  -h, --help                       Print this help and exit
+  -V, --version                    Print the version and network protocol and exit
+
+Environment:
+  ELNATH_DATABASE_URL              PostgreSQL URL, required by --pg-schema. Must name a
+                                   loopback host. It may hold a password and is never printed.";
 
 /// Print one seat or connect token and exit instead of serving.
 #[derive(Debug, PartialEq)]
@@ -45,11 +94,19 @@ struct Options {
     issue: Option<Issue>,
 }
 
+#[derive(Debug, PartialEq)]
+enum Command {
+    Help,
+    Version,
+    Run(Box<Options>),
+}
+
 fn path(value: String) -> Option<PathBuf> {
     (!value.is_empty() && !value.starts_with("--")).then(|| value.into())
 }
 
-fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
+/// None for invalid arguments. Help and version win over anything after them.
+fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
     let (mut bind, mut seed, mut players) = (None, None, None);
     let (mut save, mut pg_schema, mut seat_key) = (None, None, None);
     let (mut previous_seat_key, mut revoke_client) = (None, None);
@@ -58,6 +115,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
     let (mut revoke_token, mut revocations) = (None, None);
     let (mut issue_connect, mut revoke_only) = (false, false);
     while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--help" | "-h" => return Some(Command::Help),
+            "--version" | "-V" => return Some(Command::Version),
+            _ => {}
+        }
         if flag == "--revoke-only" && !revoke_only {
             revoke_only = true;
             continue;
@@ -171,22 +233,33 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
         return None;
     }
     let bind = bind.unwrap_or_else(|| SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 5000));
-    (bind.ip().is_loopback() && bind.port() != 0 && (1..=256).contains(&players.unwrap_or(8)))
-        .then_some(Options {
-            bind,
-            seed,
-            save,
-            pg_schema,
-            players,
-            seat_key,
-            previous_seat_key,
-            revoke_client,
-            revoke_token,
-            revocations,
-            revoke_only,
-            netcode_key,
-            issue,
-        })
+    (bind.ip().is_loopback() && bind.port() != 0 && (1..=256).contains(&players.unwrap_or(8))).then(
+        || {
+            Command::Run(Box::new(Options {
+                bind,
+                seed,
+                save,
+                pg_schema,
+                players,
+                seat_key,
+                previous_seat_key,
+                revoke_client,
+                revoke_token,
+                revocations,
+                revoke_only,
+                netcode_key,
+                issue,
+            }))
+        },
+    )
+}
+
+fn version() -> String {
+    format!(
+        "{} {}\nPROTOCOL_ID 0x{PROTOCOL_ID:016X}",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 fn read_seat_key(path: Option<&Path>) -> Result<SeatKey, String> {
@@ -368,7 +441,30 @@ fn issue_metadata(token: &SeatToken) -> String {
 }
 
 fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
-    let options = parse(std::env::args().skip(1)).ok_or(USAGE)?;
+    // `std::env::args` would panic on a non-UTF-8 argument and print it.
+    let args: Option<Vec<_>> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().ok())
+        .collect();
+    let options = match args.and_then(|args| parse(args.into_iter())) {
+        Some(Command::Help) => {
+            println!("{USAGE}\n\n{OPTIONS}");
+            return Ok(AppExit::Success);
+        }
+        Some(Command::Version) => {
+            println!("{}", version());
+            return Ok(AppExit::Success);
+        }
+        Some(Command::Run(options)) => *options,
+        None => {
+            // An argument may be a token or a URL, so none is repeated here.
+            eprintln!(
+                "error: unknown, repeated, missing or conflicting arguments\n\n{USAGE}\n\n\
+                 See elnath_server --help"
+            );
+            return Ok(AppExit::error());
+        }
+    };
     let seats = read_seat_key(options.seat_key.as_deref())?;
     let (seed, players) = (options.seed, options.players);
     if let Some(Issue {
@@ -460,8 +556,55 @@ mod common;
 mod tests {
     use super::*;
 
-    fn options(s: &str) -> Option<Options> {
+    fn command(s: &str) -> Option<Command> {
         parse(s.split_whitespace().map(str::to_owned))
+    }
+
+    fn options(s: &str) -> Option<Options> {
+        match command(s)? {
+            Command::Run(options) => Some(*options),
+            other => panic!("{s}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn help_and_version_are_commands_and_unknown_flags_are_not() {
+        for help in [
+            "--help",
+            "-h",
+            "--seed 3 -h",
+            "--help --version",
+            "-h --bad",
+        ] {
+            assert_eq!(command(help), Some(Command::Help), "{help}");
+        }
+        for version in ["--version", "-V", "--revoke-only -V", "-V --help"] {
+            assert_eq!(command(version), Some(Command::Version), "{version}");
+        }
+        for bad in [
+            "--unknown-flag",
+            "--unknown-flag 1",
+            "--unknown-flag --help",
+            "--save --help",
+            "--seed x --help",
+            "help",
+            "-v",
+            "-H",
+        ] {
+            assert_eq!(command(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn help_states_the_real_defaults() {
+        for default in [
+            format!("[default: {DEFAULT_TOKEN_TTL_SECS}]"),
+            format!("[default: {NETCODE_TOKEN_EXPIRE_SECS}]"),
+            format!("[default: {}]", options("").unwrap().bind),
+            elnath_net::pg_store::DATABASE_URL_ENV.to_owned(),
+        ] {
+            assert!(OPTIONS.contains(&default), "{default}");
+        }
     }
 
     #[test]
@@ -663,7 +806,7 @@ mod tests {
         let port = free_port();
         let now = unix_now();
         let path = std::env::temp_dir().join(format!("elnath-previous-{}.key", std::process::id()));
-        let args = parse(
+        let Some(Command::Run(args)) = parse(
             [
                 "--bind".into(),
                 format!("127.0.0.1:{port}"),
@@ -675,8 +818,9 @@ mod tests {
                 format!("42:{now}"),
             ]
             .into_iter(),
-        )
-        .unwrap();
+        ) else {
+            panic!("valid serving options were refused");
+        };
         let primary = [7; 32];
         std::fs::write(&path, fixture_hex()).unwrap();
         let error = serving_app(common::hamlet(2), primary, &args)

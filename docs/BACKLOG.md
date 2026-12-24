@@ -192,6 +192,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Encode the file store's history in one pass with unchanged bytes. Pin the format, tamper rejection and allocation count, and add an opt-in [release profile](SYSTEMS.md#repair-history-encoding). Tests only. Each commit still rewrites the whole history.
   - [x] Define the [PostgreSQL 18.7 schema](../crates/elnath_net/sql/0001_transactional_persistence.sql). Statically check receipt and crate uniqueness, complete repair records, append-only history, balance reconciliation and reversal locking.
   - [x] Implement `PgStore` and the migration runner on `postgres` 0.19.15, limited to loopback without TLS. CPU tests cover the URL, redaction, error, retry and checksum rules.
+  - [x] **Live & Wired** `--help`, `-h`, `--version` and `-V` exit 0 in `elnath_server` and `elnath_cli`. The `v0.1.0-playtest.1` smoke test found that `elnath_server --help` exited 1. Argument errors still exit 1 and never repeat an argument. `tests/cli_help.rs` runs both binaries.
   - [x] Add the opt-in `elnath_server --pg-schema <name>` startup check. It migrates and reads the world before the zone starts.
   - [x] Test `PgStore` retry after a lost COMMIT reply and reopen after a disconnect, using a protocol fake that evaluates no SQL.
   - [ ] Run the eight [live tests](FEATURE_CATALOG.md#transactional-repair-fixture) against PostgreSQL 18.7. None has run yet.
