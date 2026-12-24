@@ -96,21 +96,45 @@ fn fresh_dir() -> std::path::PathBuf {
 #[test]
 #[ignore = "requires Vulkan and a desktop session"]
 fn hidden_stock_matches_each_solo_tick() {
-    check_bundled("stock");
+    check_shipped(Rig::Yura, "stock");
+}
+
+#[test]
+#[ignore = "requires Vulkan and a desktop session"]
+fn hidden_xpbd_preserves_yura_lengths_and_replay() {
+    check_shipped(Rig::Yura, "xpbd");
+}
+
+#[test]
+#[ignore = "requires Vulkan and a desktop session"]
+fn hidden_stock_keeps_the_aster_override() {
+    check_shipped(Rig::Aster, "stock");
 }
 
 #[test]
 #[ignore = "requires Vulkan and a desktop session"]
 fn hidden_xpbd_preserves_breathing_aster_lengths_and_replay() {
-    check_bundled("xpbd");
+    check_shipped(Rig::Aster, "xpbd");
 }
 
-fn check_bundled(mode: &str) {
+const ASTER: &str = "assets/avatars/traveler-layered.vrm";
+
+/// Yura is the default. Aster needs an explicit path.
+#[derive(Clone, Copy, PartialEq)]
+enum Rig {
+    Yura,
+    Aster,
+}
+
+fn check_shipped(rig: Rig, mode: &str) {
     let out = fresh_dir();
     println!("Motion {mode} evidence in {}", out.display());
     let mut command = client();
     if mode == "xpbd" {
         command.args(["--secondary", mode]);
+    }
+    if rig == Rig::Aster {
+        command.args(["--avatar", ASTER]);
     }
     assert!(
         command
@@ -139,13 +163,23 @@ fn check_bundled(mode: &str) {
     assert_eq!(report["avatar_sha256"].as_str().unwrap().len(), 64);
     assert!(report.get("avatar_path").is_none());
     let inventory = &report["inventory"];
-    assert_eq!(inventory["paths"], serde_json::json!([[19, 20], [21, 22]]));
-    assert_eq!(
-        inventory["stock_roots"],
-        if mode == "stock" { 2 } else { 0 }
-    );
-    assert_eq!(inventory["owned_roots"], if mode == "xpbd" { 2 } else { 0 });
-    assert_eq!(inventory["colliders"], 0);
+    let (chains, colliders, groups) = match rig {
+        Rig::Yura => (23, 20, 7),
+        Rig::Aster => (2, 0, 0),
+    };
+    assert_eq!(inventory["chains"], chains);
+    assert_eq!(inventory["colliders"], colliders);
+    assert_eq!(inventory["collider_groups"], groups);
+    let (stock, owned) = if mode == "xpbd" {
+        (0, chains)
+    } else {
+        (chains, 0)
+    };
+    assert_eq!(inventory["stock_roots"], stock);
+    assert_eq!(inventory["owned_roots"], owned);
+    if rig == Rig::Aster {
+        assert_eq!(inventory["paths"], serde_json::json!([[19, 20], [21, 22]]));
+    }
     assert!(
         inventory["diagnostics"]
             .as_object()
@@ -219,7 +253,7 @@ fn failed_readback_flushes_partial_motion_report() {
     let data: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
     assert_eq!(data["failure"], "Motion readback failed");
     assert!(!data["samples"].as_array().unwrap().is_empty());
-    assert_eq!(data["inventory"]["chains"], 2);
+    assert_eq!(data["inventory"]["chains"], 23);
 }
 
 #[test]
@@ -228,7 +262,7 @@ fn wrong_inventory_rejects_a_valid_avatar_before_capture() {
     let out = fresh_dir();
     assert!(
         !client()
-            .args(["--expect-inventory", "2:0:1", "--motion-qa"])
+            .args(["--expect-inventory", "23:20:8", "--motion-qa"])
             .arg(&out)
             .status()
             .unwrap()
@@ -236,8 +270,8 @@ fn wrong_inventory_rejects_a_valid_avatar_before_capture() {
     );
     let report: Value =
         serde_json::from_slice(&fs::read(out.join("motion_report.json")).unwrap()).unwrap();
-    assert_eq!(report["expected_inventory"], serde_json::json!([2, 0, 1]));
-    assert_eq!(report["inventory"]["collider_groups"], 0);
+    assert_eq!(report["expected_inventory"], serde_json::json!([23, 20, 8]));
+    assert_eq!(report["inventory"]["collider_groups"], 7);
     assert_eq!(report["failure"], "spring inventory mismatch");
     assert_eq!(report["samples"], serde_json::json!([]));
     assert_eq!(report["tick"], 0);
