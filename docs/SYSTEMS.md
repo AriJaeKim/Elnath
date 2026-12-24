@@ -315,7 +315,7 @@ The [PostgreSQL 18.7 DDL](../crates/elnath_net/sql/0001_transactional_persistenc
 
 #### Repair history encoding
 
-`History::encode` in `elnath_net/src/persistence/tx_store.rs` writes `["<BLAKE3 hex>",<payload>]`. It reserves the digest, serializes the payload once into the file buffer, hashes it there and fills in the digest. The original encoder serialized the payload once for the digest and again for the file. The bytes are unchanged. `History::decode` still rebuilds the projections and compares the file with a fresh encoding, so it also saves one pass. It rejects reformatted JSON, including added whitespace, instead of normalizing it.
+`History::encode` in `elnath_net/src/persistence/tx_store.rs` writes `["<BLAKE3 hex>",<payload>]`. It reserves the digest, serializes the payload once into the file buffer, hashes it there and fills in the digest. The original encoder serialized the payload once for the digest and again for the file. The bytes are unchanged. `History::decode_changes` still rebuilds the projections, then serializes them against the file's own bytes without a second buffer. It rejects reformatted JSON, including added whitespace, instead of normalizing it.
 
 Run the opt-in profile with `cargo test --release --locked -p elnath_net --lib profile_history -- --ignored --nocapture`. A history has no tick count of its own. The fixture accepts one change per tick, and every tenth reverses the previous delivery. Each row takes 400 samples and excludes file I/O and dropping the result. A counting allocator, linked only into the unit test binary, also runs during timing. Requested bytes sum every allocation and the full new size of every reallocation. Peak includes the returned value.
 
@@ -342,6 +342,17 @@ Peak memory barely moves because the original freed its first buffer before fill
 - `online::finished` picks the connected work toast. A craft uses two slots to fill one, so pack length cannot show it. A crafted item counts when its stamp is new and a raw one when foraging practice rose.
 - After a successful Help step, `elnath_net::server::help_line` projects `Simulation::reply` for that actor. Both take their news from `Simulation::shared_news`, so the witness slot on the wire and the name in the reply cannot differ. The optional `OwnerState.help` contains a resident slot and a typed offer, favour count or news with a local witness slot. The next submission clears it. Neither the relationship nor the news history is replicated. `online::present_help` checks region, owner, rejection and duplicate acknowledgements before resolving the local profiles and cueing the speaker.
 - The owner message keeps its help reply last in the postcard field order. Only a help reply appends a trailer to the individually framed owner message. A reader without the field consumes the prefix. Current readers treat a missing or unreadable trailer as no reply. `owner_prefix_without_the_help_trailer_works_in_both_directions` checks that layout. `trusted_help_sends_private_news_only_to_its_owner` checks two links and replay. `connected_help_and_news_share_the_hud_and_addressed_face_once` checks CPU presentation.
+
+#### Network hot paths
+
+These paths in `elnath_net` reuse memory between calls. Protocol 9, every wire byte and every file byte are unchanged.
+
+- **Tick:** `Seat::refresh` updates the last sent `OwnerState` in place and clones it only to send it. `Cells::place` skips a body that has not moved without a world lookup. `Scratch` keeps the input, region and commission buffers. The commissions of a region are read once for all its seats.
+- **Admission:** a token MAC is one `blake3::keyed_hash` call over a stack buffer. `RevocationList` keeps three hash maps and sorts only to write a file. It hashes a token only when the list holds exact tokens. The revocation poll reuses its read buffer.
+- **File store:** each `FileTransactionalStore` handle keeps the last file image and its decoded history in memory. It still locks and reads the whole file on every call and uses the kept image only if every byte matches. Otherwise it decodes and verifies the file as before. A commit adds its change to the image, hashes the payload again and writes the whole file. A failed call drops the image. Tests only, like the store itself.
+- **Not changed:** Lightyear and Replicon own the message codec. `Atlas::step_with_replies` and `Atlas::digest` in `elnath_sim` take most of each tick.
+
+`crates/elnath_net/tests/net_perf.rs` pins BLAKE3 hashes of the messages, token data, revocation file, every file-store revision and two seeded zone sessions. The hashes come from the code before these changes. Run its release profile with `cargo test --release --locked -p elnath_net --test net_perf -- --ignored --nocapture --test-threads=1`. The [evidence](evidence/2026-12-24-perf-net-server.md) has the before and after tables.
 
 ### Lightyear trial result
 
