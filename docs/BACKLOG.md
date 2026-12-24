@@ -84,7 +84,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 
 ### M1 — Stylized Anime Presence, Character Pipeline & Headless QA
 - [ ] **Silver Palace fidelity pass** ([target](../SPEC.md#visual-fidelity-target)). Review each item in motion and at portrait and chase distances.
-  - [x] Lay the lighting foundation (PR 1). Share the Silk vertex fit across the main, prepass and shadow passes. Shade faces and hair from the sun's shadow map without a hard line. Fade characters into the terrain haze. Switch to AgX and SMAA with MSAA off, and to three cascades ending at 60 m. Add Night/Rain to `--qa-suite`. `--render-qa` measured p95 of at most 6.52 ms at 1080p on an RTX 2080 Ti and a 38.8% drop in body luminance in shade. See the [evidence run](FEATURE_CATALOG.md#evidence-run). Hidden GPU runs only.
+  - [x] Lay the lighting foundation (PR 1). Share the Silk vertex fit across the main, prepass and shadow passes. Shade faces and hair from the sun's shadow map without a hard line. Fade characters into the terrain haze. Switch to AgX and SMAA with MSAA off, and to three cascades ending at 60 m. Add Night/Rain to `--qa-suite`. `--render-qa` measured p95 of at most 6.51 ms at 1080p on an RTX 2080 Ti and a 37.9% drop in body luminance in shade. See the [evidence run](FEATURE_CATALOG.md#evidence-run). Hidden GPU runs only.
     - [ ] Review the new light, tone mapping and shaded faces in motion with a human playtest.
     - [ ] Enable the depth and normal prepass on the chase camera together with SSAO (PR 2). Nothing reads them yet.
     - [ ] Time a crowded street and more avatars. The baseline covers one plaza view.
