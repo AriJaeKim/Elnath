@@ -352,6 +352,7 @@ fn main() -> AppExit {
     }
     app.add_plugins((
         DefaultPlugins
+            .set(secondary::soft_tissue::gltf_plugin())
             .set(bevy::log::LogPlugin {
                 custom_layer: introspect::recorder,
                 ..default()
