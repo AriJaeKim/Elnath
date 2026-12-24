@@ -81,6 +81,7 @@ cargo run --locked -p elnath_client
 cargo run --locked -p elnath_client -- --smoke target/smoke
 cargo run --locked -p elnath_client -- --qa-suite target/qa
 cargo run --locked -p elnath_client -- --qa-holdout target/holdout
+cargo run --locked --release -p elnath_client -- --render-qa target/render
 cargo run --locked -p elnath_client -- --avatar "path/to/local.vrm"
 ```
 
@@ -147,7 +148,7 @@ Load a local file with `cargo run --locked -p elnath_client -- --profile look.js
 
 Omitted fields use the original traveler defaults. Height clamps to 0.85-1.15, body weights to 0-1 and spring multipliers to 0.25-2. Palette values are three sRGB bytes. Unknown fields and versions fail to load. Use `--overlay` only for a trusted local garment outside Git. See [layer and morph conventions](assets/avatars/README.md#local-vrm-conventions). Profiles never carry file paths or change movement, body collisions or replay.
 
-Use `--qa-suite DIR` from the workspace root with a fresh output directory and a Vulkan desktop session. It hides the window and HUD, runs the two gathers on seed 42 and holds tick 180 for 15 PNGs. It pairs front, three-quarter, back-side, plaza and house facade views with Dawn/Breeze, Midday/Clear and Dusk/Rain lighting. The presets show drifting motes, rain streaks and dusk lanterns. They leave the world clock unchanged. The camera heights fit the bundled traveler. The suite keeps eyes open on the bundled rigs so a blink cannot hide the irises in every shot.
+Use `--qa-suite DIR` from the workspace root with a fresh output directory and a Vulkan desktop session. It hides the window and HUD, runs the two gathers on seed 42 and holds tick 180 for 20 PNGs. It pairs front, three-quarter, back-side, plaza and house facade views with Dawn/Breeze, Midday/Clear, Dusk/Rain and Night/Rain lighting. The presets show drifting motes, rain streaks and dusk lanterns. They leave the world clock unchanged. The camera heights fit the bundled traveler. The suite keeps eyes open on the bundled rigs so a blink cannot hide the irises in every shot.
 
 A successful run writes `qa_report.json` last. The report is schema 2. It includes the canonical simulation digest, clock and weather, avatar path, scene counts, `render_style`, `visible_outlines` and relative PNG paths with sampled luminance mean and variance. The lighting presets affect rendering only. Use the digest for replay comparisons. GPU pixels can vary. A previous report, missing requested avatar, blank image or failed readback fails the run. Use `--avatar` only with trusted local files and keep the directory private because it includes the path and pictures. The suite excludes `--smoke`, `--save` and `--connect`.
 
@@ -157,9 +158,19 @@ Every complete run writes both `tune` (±30°, ±60°) and `holdout` (±45°) in
 
 Use only tune views for adjustments. Both results are visible together, so repeated inspection can bias validation. The first run exposed width ratios of 70% at ±60° and 71% at ±45° before a trailing ribbon led to the switch to median occupied width. Treat subsequent runs as regression checks. The 75% tune floor allows more variation from angle and accessories across two pairs. The 80% holdout floor asks for closer agreement at the intermediate angle. These are heuristic limits.
 
+#### Check lighting and GPU time
+
+Use `--render-qa DIR` with a fresh directory for a hidden 1920×1080 Vulkan run on the bundled traveler or a trusted local `--avatar`. Add `--render-qa-part timing`, `fit` or `shade` to run one part.
+
+- `timing` records GPU p50 and p95 with the depth and normal prepass off and on. Use a release build with nothing else on the GPU. The limit is a p95 of 16.6 ms and applies to optimized builds only.
+- `fit` looks for pixels lost to the prepass across three blinks and three bodies. The limit is no holes, and at most 1 changed pixel per 1,000 avatar pixels.
+- `shade` walks the avatar from sun into building shade. The body must dim by at least 35%, with no hard line on the face.
+
+The run writes `render_report.json` last and exits nonzero if a limit fails. The report omits the avatar path, but the PNGs show the model.
+
 #### Inspect the client scene
 
-Add `--inspect-json FILE.json` to any capture mode (`--smoke`, `--qa-suite`, `--qa-holdout` or `--motion-qa`) to write one bounded report when the capture exits, including after a failed capture. The file must not exist.
+Add `--inspect-json FILE.json` to any capture mode (`--smoke`, `--qa-suite`, `--qa-holdout`, `--motion-qa` or `--render-qa`) to write one bounded report when the capture exits, including after a failed capture. The file must not exist.
 
 ```sh
 cargo run --locked -p elnath_client -- --qa-suite target/qa --inspect-json target/qa/scene.json --inspect-page 4:50:0 --inspect-events render:warn:0

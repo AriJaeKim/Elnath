@@ -46,6 +46,8 @@ pub fn register(app: &mut App) {
         include_str!("forward.wesl"),
         include_str!("lantern.wgsl"),
         "\n",
+        include_str!("mist.wgsl"),
+        "\n",
         include_str!("world.wgsl")
     );
     app.world_mut()
