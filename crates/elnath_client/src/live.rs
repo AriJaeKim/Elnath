@@ -16,7 +16,14 @@ impl Plugin for RegionPlugin {
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
             .init_resource::<crate::customizer::Studio>()
             .add_systems(Startup, crate::customizer::spawn)
+            .init_resource::<crate::framing::Framing>()
             .add_systems(Update, crate::customizer::edit.before(hud::refresh))
+            .add_systems(
+                Update,
+                crate::framing::choose
+                    .after(crate::customizer::edit)
+                    .before(follow),
+            )
             .init_resource::<scenery::RimLight>()
             .init_resource::<Controls>()
             .init_resource::<hud::Feedback>()
@@ -192,13 +199,23 @@ pub(crate) fn sample(
     keys: Res<ButtonInput<KeyCode>>,
     mut camera: Single<&mut Chase>,
     studio: Res<crate::customizer::Studio>,
+    capture: Option<Res<crate::smoke::Capture>>,
+    mut framing: ResMut<crate::framing::Framing>,
     mut controls: ResMut<Controls>,
 ) {
     use KeyCode::*;
     let axis = |minus, plus| f32::from(keys.pressed(plus)) - f32::from(keys.pressed(minus));
     let dt = time.delta_secs();
-    camera.yaw += axis(ArrowRight, ArrowLeft) * 1.8 * dt;
-    camera.distance = (camera.distance + axis(ArrowUp, ArrowDown) * 6. * dt).clamp(3., 13.);
+    let orbit = axis(ArrowRight, ArrowLeft) * 1.8 * dt;
+    let zoom = axis(ArrowUp, ArrowDown) * dt;
+    // The open editor has its own camera. Leave the gameplay one, and the
+    // walking direction taken from it, as they were.
+    if studio.open && capture.is_none() {
+        framing.nudge(orbit, zoom);
+    } else {
+        camera.yaw += orbit;
+        camera.distance = (camera.distance + zoom * 6.).clamp(3., 13.);
+    }
     let movement = Vec2::new(axis(KeyA, KeyD), axis(KeyW, KeyS)).normalize_or_zero();
     controls.direction = Vec2::from_angle(-camera.yaw).rotate(movement);
     // Preserve rising edges across frames shorter than a tick.

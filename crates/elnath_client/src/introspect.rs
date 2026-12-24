@@ -102,8 +102,8 @@ impl Category {
             (
                 "elnath_client",
                 Some(
-                    "avatar" | "customizer" | "expression" | "fitting" | "locomotion" | "secondary"
-                    | "viseme",
+                    "avatar" | "customizer" | "expression" | "fitting" | "framing" | "locomotion"
+                    | "secondary" | "viseme",
                 ),
             )
             | ("bevy_vrm1", _) => Self::Avatar,

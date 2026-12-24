@@ -1,4 +1,5 @@
 //! Local appearance editor. I/J/L and U leave camera and journal inputs alone.
+//! `framing` moves the camera while the editor is open.
 use crate::dialogue::Speech;
 use crate::hud::{AQUA, INK, LIME, panel, row};
 use bevy::prelude::*;
@@ -157,14 +158,15 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands) {
                     Swatch(i),
                 ));
             }
+            crate::framing::buttons(parent, &speech, 101);
             for i in 0..LABELS.len() {
                 parent.spawn((
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(16),
                         right: px(16),
-                        top: px(110 + i * 40),
-                        height: px(35),
+                        top: px(139 + i * 38),
+                        height: px(34),
                         padding: UiRect::axes(px(10), px(5)),
                         ..default()
                     },

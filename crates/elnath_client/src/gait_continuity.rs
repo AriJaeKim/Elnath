@@ -22,6 +22,8 @@ struct Frame {
     joints: Vec<(&'static str, Quat)>,
     // Clearance of each sole square to the ground under it, in metres.
     soles: [f32; 2],
+    // Each sole from the actor's origin, in metres.
+    feet: [Vec3; 2],
 }
 
 impl Frame {
@@ -92,7 +94,8 @@ impl Rig {
             ("spine", bone(rig.spine).rotation),
             ("head", bone(rig.head).rotation),
         ];
-        let soles = rig.sides.map(|side| {
+        let pivot = bone(rig.hips).translation;
+        let feet = rig.sides.map(|side| {
             joints.extend([
                 ("thigh", bone(side.thigh).rotation),
                 ("shin", bone(side.shin).rotation),
@@ -104,19 +107,24 @@ impl Rig {
                 [side.thigh, side.shin, side.foot].map(|j| j.model.translation);
             let hip = bone(side.thigh).rotation;
             let knee = hip * bone(side.shin).rotation;
-            let ankle = thigh + bone(rig.hips).translation - rig.hips.rest.translation
+            let ankle = thigh + pivot - rig.hips.rest.translation
                 + hip * (shin - thigh)
                 + knee * (foot - shin);
             let sole = ankle + knee * bone(side.foot).rotation * Vec3::NEG_Y * foot.y;
-            (height + sole.y - self.grade * sole.z) / self.grade.hypot(1.)
+            pivot + bone(rig.hips).rotation * (sole - pivot)
         });
+        let soles = feet.map(|sole| (height + sole.y - self.grade * sole.z) / self.grade.hypot(1.));
         assert!(
             joints
                 .iter()
                 .all(|(_, q)| q.is_finite() && q.is_normalized())
         );
         assert!(bone(rig.hips).is_finite() && soles.iter().all(|y| y.is_finite()));
-        Frame { joints, soles }
+        Frame {
+            joints,
+            soles,
+            feet,
+        }
     }
 
     // One exact period without repeating its first frame.
@@ -416,7 +424,7 @@ fn paces_stay_smooth(name: &str, hop: (i32, i32, usize), moving: impl Fn(i32) ->
             let (worst, low) = ride_all(grade, &[hop], |t| if moving(t) { speed } else { 0. });
             let what = format!("{name}, {speed} m/s, grade {grade}");
             println!("{what} lowest sole {low:.4} m");
-            let limit = if grade == 0. { (22., 16.) } else { (27., 21.) };
+            let limit = if grade == 0. { (22., 16.) } else { (27., 20.) };
             within(&what, worst, limit);
             assert!(low > -0.002, "{what} sole sinks to {low}");
         }
@@ -429,6 +437,36 @@ const LEVEL: (i32, i32, usize) = (0, 0, 60);
 #[test]
 fn starting_from_a_stand_never_snaps_a_leg() {
     paces_stay_smooth("start", LEVEL, |t| t >= 0);
+}
+
+// Input can return before the last stop has settled, at any stride phase.
+#[test]
+fn starting_from_any_stride_phase_never_snaps_a_leg() {
+    for speed in [WALK_MPS, RUN_MPS] {
+        for grade in GRADES {
+            let mut worst = (0_f32, 0_f32);
+            for i in 0..PHASES {
+                let mut rig = Rig::new(grade);
+                rig.gait().phase = TAU * i as f32 / PHASES as f32;
+                let mut frames = vec![rig.frame(0.), rig.frame(0.)];
+                let mut before = Vec3::ZERO;
+                for _ in 0..60 {
+                    let v = Vec3::Z * speed;
+                    rig.gait().advance(v, v - before, 0., 0.004, None);
+                    before = v;
+                    frames.push(rig.frame(0.));
+                }
+                let peak = peaks(&frames, &LEGS, STEP_S, false);
+                worst = (worst.0.max(peak.0), worst.1.max(peak.1));
+            }
+            let limit = if grade == 0. { (22., 16.) } else { (27., 20.) };
+            within(
+                &format!("any phase start, {speed} m/s, grade {grade}"),
+                worst,
+                limit,
+            );
+        }
+    }
 }
 
 #[test]
@@ -444,7 +482,11 @@ fn taps_never_snap_a_leg() {
 
 #[test]
 fn a_brief_release_never_snaps_a_leg() {
-    paces_stay_smooth("8 tick release", LEVEL, |t| !(0..8).contains(&t));
+    for ticks in [1, 2, 3, 5, 8, 12, 16, 24] {
+        paces_stay_smooth(&format!("{ticks} tick release"), LEVEL, |t| {
+            !(0..ticks).contains(&t)
+        });
+    }
 }
 
 #[test]
@@ -465,8 +507,8 @@ fn pressing_movement_around_a_jump_stays_smooth_and_planted() {
     }
 }
 
-// Without the dash the same burst drops the test rig's arms from its T-pose
-// faster than any limit here, so a stand compares with that instead.
+// The same burst drops the test rig's arms from its T-pose, with or without the
+// dash, so a stand has its own limits.
 #[test]
 fn a_dodge_leans_and_returns_without_a_snap() {
     const BURST: i32 = elnath_sim::DODGE_TICKS as i32;
@@ -514,18 +556,141 @@ fn a_dodge_leans_and_returns_without_a_snap() {
             }
             let what = format!("dodge from {name}, grade {grade}");
             println!("{what} lowest sole {low:.4} m");
-            for ((part, limit), [plain, dash]) in [
-                ("leg", (27., 21.)),
-                ("arm", (13., 7.)),
-                ("trunk", (12., 12.)),
-            ]
-            .into_iter()
-            .zip(worst)
+            let (leg, arm) = if speed == 0. {
+                ((27.5, 21.), (29., 18.))
+            } else {
+                ((27., 21.), (13., 7.))
+            };
+            for ((part, limit), [plain, dash]) in
+                [("leg", leg), ("arm", arm), ("trunk", (12., 12.))]
+                    .into_iter()
+                    .zip(worst)
             {
                 println!("{what} {part} without the dash {plain:.1?}");
-                within(&format!("{what} {part}"), dash, worse(limit, plain));
+                within(&format!("{what} {part}"), dash, limit);
             }
             assert!(low > -0.003, "{what} sole sinks to {low}");
+        }
+    }
+}
+
+// A foot stands on the ground while its sole is this close to it, in metres.
+const CONTACT_M: f32 = 0.005;
+// Ticks of running measured in every case, so each covers the same distance.
+const SLIDE_TICKS: usize = 60;
+
+// Horizontal movement over the ground, in millimetres, of every foot that
+// stands on it both before and after a tick. The second value counts those
+// foot ticks, so a foot held off the ground cannot pass for a planted one.
+fn slide(rig: &mut Rig, last: f32, paces: impl Iterator<Item = f32>) -> (f32, usize) {
+    let (mut total_mm, mut ticks) = (0., 0);
+    let (mut old, mut before) = (rig.frame(0.), Vec3::Z * last);
+    for pace in paces {
+        let v = Vec3::Z * pace;
+        rig.gait().advance(v, v - before, 0., 0.004, None);
+        let new = rig.frame(0.);
+        for side in 0..2 {
+            if old.soles[side].max(new.soles[side]) < CONTACT_M {
+                let moved = new.feet[side] + v * STEP_S - old.feet[side];
+                total_mm += moved.xz().length() * 1000.;
+                ticks += 1;
+            }
+        }
+        (old, before) = (new, v);
+    }
+    (total_mm, ticks)
+}
+
+// Total and worst slide in millimetres and foot ticks over the stride phases.
+fn slides(grade: f32, first: f32, idle: usize, paces: &[f32]) -> (f32, f32, usize) {
+    let mut out = (0., 0_f32, 0);
+    for i in 0..PHASES {
+        let mut rig = Rig::new(grade);
+        let settle = |rig: &mut Rig, ticks: usize| {
+            for _ in 0..ticks {
+                rig.gait()
+                    .advance(Vec3::Z * first, Vec3::ZERO, 0., 0.004, None);
+            }
+        };
+        settle(&mut rig, 120);
+        rig.gait().phase = TAU * i as f32 / PHASES as f32;
+        settle(&mut rig, idle);
+        let (mm, ticks) = slide(&mut rig, first, paces.iter().copied());
+        out = (out.0 + mm, out.1.max(mm), out.2 + ticks);
+    }
+    out
+}
+
+// Speeds that change in the middle of a brake must not turn the stride backwards
+// or push it past the actor.
+#[test]
+fn the_stride_pace_stays_between_rest_and_the_actor() {
+    let run = [RUN_MPS; 60];
+    for slow in [0.1, 1., WALK_MPS, RUN_MPS] {
+        for on in 1..=12 {
+            for off in 1..=12 {
+                let keys = [vec![0.; off], vec![slow; on]].concat();
+                let mut gait = Gait::default();
+                for speed in run.into_iter().chain(keys.repeat(4)) {
+                    gait.advance(Vec3::Z * speed, Vec3::ZERO, 0., 0.004, None);
+                    assert!(
+                        (0. ..=RUN_MPS + 1e-3).contains(&gait.pace),
+                        "{slow} m/s, {on} on, {off} off: pace {}",
+                        gait.pace
+                    );
+                }
+            }
+        }
+    }
+    let mut gait = Gait::default();
+    for _ in run {
+        gait.advance(Vec3::Z * RUN_MPS, Vec3::ZERO, 0., 0.004, None);
+    }
+    for tick in 0..60 {
+        let old = gait.pace;
+        gait.advance(Vec3::Z * WALK_MPS, Vec3::ZERO, 0., 0.004, None);
+        assert!(
+            gait.pace < old + 1e-3 && gait.pace > WALK_MPS - 1e-3,
+            "run to walk, tick {tick}: pace {old} to {}",
+            gait.pace
+        );
+    }
+}
+
+// Each limit is a mean over the phases, in millimetres of slide per metre run,
+// and sits under what a stride that followed the actor at 16 rad/s did: 219.4 for
+// both starts, 207.4 for the stop, and 89.3, 130.3, 172.6 and 224.2 for a key
+// released for 1, 3, 5 and 8 ticks of a run. The steady run is the floor: hips
+// twist and sway over a planted foot. The last number is the fewest foot ticks.
+#[test]
+fn starting_and_stopping_a_run_slides_the_feet_less() {
+    let run = [RUN_MPS; SLIDE_TICKS];
+    let stop = [run, [0.; SLIDE_TICKS]].concat();
+    let release = |ticks| [vec![0.; ticks], run.to_vec()].concat();
+    let travel_m = SLIDE_TICKS as f32 * STEP_S * RUN_MPS;
+    for (name, first, idle, paces, limit, contacts) in [
+        ("steady", RUN_MPS, 0, &run[..], 76., 1900),
+        // A synthetic start: zero speed at any phase. Play reaches the phases
+        // away from rest only while a stop settles, and with speed left over.
+        ("zero speed start at any phase", 0., 0, &run, 215., 2100),
+        ("rested start", 0., 60, &run, 152., 2000),
+        ("stop", RUN_MPS, 0, &stop, 160., 6900),
+        ("1 tick release", RUN_MPS, 0, &release(1), 88., 1900),
+        ("3 tick release", RUN_MPS, 0, &release(3), 120., 2000),
+        ("5 tick release", RUN_MPS, 0, &release(5), 155., 2150),
+        ("8 tick release", RUN_MPS, 0, &release(8), 195., 2350),
+    ] {
+        for grade in GRADES {
+            let (total, worst, ticks) = slides(grade, first, idle, paces);
+            let mean = total / PHASES as f32 / travel_m;
+            let what = format!("{name}, grade {grade}");
+            println!(
+                "{what}: total {total:.0} mm, mean {mean:.1} mm/m, worst {:.1} mm/m, \
+                 {ticks} foot ticks",
+                worst / travel_m
+            );
+            assert!(mean < limit, "{what} slides {mean} mm/m, limit {limit}");
+            assert!(ticks > contacts, "{what} stands for {ticks} foot ticks");
         }
     }
 }
