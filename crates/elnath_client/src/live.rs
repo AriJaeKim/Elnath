@@ -1,7 +1,7 @@
 //! Only fixed ticks change the region. A render frame may contain zero or many.
 use crate::dialogue::{Conversation, Speech, tr};
 use crate::{Chase, Resident, Valley, follow, hud, paint, scenery};
-use bevy::{input::InputSystems, prelude::*};
+use bevy::{input::InputSystems, light::SimulationLightSystems, prelude::*};
 use elnath_core::{Inventory, ItemKind, RegionId, VerifiedBundle};
 use elnath_sim::{Atlas, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND};
 
@@ -30,6 +30,12 @@ impl Plugin for RegionPlugin {
             .init_resource::<Speech>()
             .add_systems(PreUpdate, sample.after(InputSystems))
             .add_systems(Update, follow)
+            .add_systems(
+                PostUpdate,
+                scenery::raise_cascades
+                    .after(SimulationLightSystems::UpdateDirectionalLightCascades)
+                    .before(SimulationLightSystems::UpdateLightFrusta),
+            )
             .add_systems(
                 Update,
                 (
@@ -1276,7 +1282,8 @@ pub(crate) mod tests {
     #[test]
     fn meadow_and_hdr_follow_the_playable_scene() {
         use bevy::{
-            camera::Hdr, core_pipeline::tonemapping::Tonemapping, post_process::bloom::Bloom,
+            anti_alias::smaa::Smaa, camera::Hdr, core_pipeline::tonemapping::Tonemapping,
+            post_process::bloom::Bloom, render::view::ColorGrading,
         };
         use bevy_grass::{GrassField, GrassInteractor};
         let mut app = client();
@@ -1289,12 +1296,27 @@ pub(crate) mod tests {
             .single(world)
             .unwrap();
         assert!(actor.radius > 0. && actor.max_height.is_some());
-        let (bloom, tone) = world
-            .query_filtered::<(&Bloom, &Tonemapping), (With<Hdr>, With<Chase>)>()
+        let (bloom, tone, grade, msaa) = world
+            .query_filtered::<(&Bloom, &Tonemapping, &ColorGrading, &Msaa), (With<Hdr>, With<Chase>, With<Smaa>)>()
             .single(world)
             .unwrap();
         assert!(bloom.intensity > 0. && bloom.intensity < Bloom::NATURAL.intensity);
-        assert_eq!(*tone, Tonemapping::TonyMcMapface);
+        assert_eq!(*tone, Tonemapping::AgX);
+        assert_eq!(*msaa, Msaa::Off);
+        // Neutral: no exposure, white balance or hue shift, and no tone curve
+        // of its own. Contrast above 1 crushes dark colors in linear light.
+        let global = &grade.global;
+        assert_eq!(
+            [global.exposure, global.temperature, global.tint, global.hue],
+            [0.; 4]
+        );
+        assert!((1. ..=1.15).contains(&global.post_saturation));
+        for s in grade.all_sections() {
+            assert_eq!(
+                [s.saturation, s.contrast, s.gamma, s.gain, s.lift],
+                [1., 1., 1., 1., 0.]
+            );
+        }
     }
 
     fn angle(app: &App, joint: Entity) -> f32 {

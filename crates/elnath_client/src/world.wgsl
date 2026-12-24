@@ -29,11 +29,9 @@ fn wash(p: vec2<f32>) -> f32 {
                mix(hash(i + vec2<f32>(0,1)), hash(i + 1.0), t.x), t.y);
 }
 
-// Mist thickens over the active region, then eases to full strength across the
-// distant terrain so each ring stays paler than the one in front of it.
-const NEAR_HAZE_M = 68.0;
+// Mist (mist.wgsl) eases to full strength across the distant terrain so each
+// ring stays paler than the one in front of it.
 const FAR_HAZE_M = 260.0;
-const FULL_HAZE = 0.94;
 // Where far surfaces have fully taken on the hour, weather and render style.
 const GRADED_M = 128.0;
 
@@ -58,9 +56,7 @@ fn graded(color: vec3<f32>, distance_m: f32, air: Air) -> vec3<f32> {
 }
 
 fn haze(color: vec3<f32>, distance_m: f32, air: Air) -> vec3<f32> {
-    let near = min(distance_m, NEAR_HAZE_M);
-    let mist = 1.0 - exp(-0.00044 * pow(max(near - 6.0, 0.0), 2.0));
-    let veil = mix(mist * FULL_HAZE, air.veil.y, smoothstep(NEAR_HAZE_M, air.veil.x, distance_m));
+    let veil = mix(mist(distance_m), air.veil.y, smoothstep(NEAR_HAZE_M, air.veil.x, distance_m));
     return mix(color, fog.base_color.rgb, veil);
 }
 

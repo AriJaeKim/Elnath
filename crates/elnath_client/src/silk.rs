@@ -5,7 +5,7 @@ use bevy::{
     gltf::GltfMaterialName,
     light::NotShadowCaster,
     mesh::{MeshVertexBufferLayoutRef, morph::MeshMorphWeights, skinning::SkinnedMesh},
-    pbr::{MaterialPipeline, MaterialPipelineKey},
+    pbr::{MaterialPipeline, MaterialPipelineKey, MeshPipelineKey},
     prelude::*,
     render::render_resource::{
         AsBindGroup, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
@@ -27,6 +27,8 @@ pub fn register(app: &mut App) {
             Shader::from_wesl(
                 concat!(
                     include_str!("silk.wesl"),
+                    "\n",
+                    include_str!("mist.wgsl"),
                     "\n@if(!PREPASS_PIPELINE)\n",
                     include_str!("lantern.wgsl")
                 ),
@@ -226,7 +228,7 @@ const TIGHTS: u32 = 11;
 const SATIN: u32 = 12;
 const LACE: u32 = 13;
 const METAL: u32 = 14;
-/// Shades like the default kind but takes no sun shadow.
+/// Shades like the default kind but takes its sun shadow with the head.
 const DETAIL: u32 = 15;
 
 /// Which parts motion QA reads as the head and as hair or headgear.
@@ -277,6 +279,13 @@ impl Material for Silk {
     fn fragment_shader() -> ShaderRef {
         SHADER.into()
     }
+    // Blink and body sizing move vertices, so depth and shadows need them too.
+    fn prepass_vertex_shader() -> ShaderRef {
+        SHADER.into()
+    }
+    fn prepass_fragment_shader() -> ShaderRef {
+        SHADER.into()
+    }
     fn specialize(
         _: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
@@ -288,6 +297,15 @@ impl Material for Silk {
         } else if !layout.0.contains(Mesh::ATTRIBUTE_JOINT_INDEX) {
             // The procedural cloth panels are open, two-sided sheets.
             descriptor.primitive.cull_mode = None;
+        } else if !key
+            .mesh_key
+            .contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
+        {
+            // Bevy's prepass draws both sides by default and its color pass only
+            // the front. A back face kept in depth would punch a hole in the
+            // color behind it. The sun's shadow map keeps both sides, so open
+            // cuffs and collars still cast.
+            descriptor.primitive.cull_mode = Some(Face::Back);
         }
         Ok(())
     }
@@ -616,6 +634,26 @@ fn paint_expression(
 mod tests {
     use super::*;
 
+    #[test]
+    fn clear_midday_sun_leaves_the_painted_colors_unchanged() {
+        let declared = include_str!("silk.wesl")
+            .lines()
+            .find_map(|line| line.strip_prefix("const MIDDAY_SUN: vec3<f32> = vec3<f32>("))
+            .and_then(|line| line.strip_suffix(");"))
+            .unwrap();
+        let shader: Vec<f32> = declared.split(", ").map(|v| v.parse().unwrap()).collect();
+        // `scenery::lighting` sends the palette on as linear RGB, and Bevy
+        // multiplies it by the lux.
+        use elnath_sim::{TimeOfDay, Weather, WorldClock};
+        let (_, sun, lux) = crate::scenery::palette(WorldClock {
+            time: TimeOfDay::Midday,
+            weather: Weather::Clear,
+            ..WorldClock::at(42, 0)
+        });
+        let light = Color::linear_rgb(sun.x, sun.y, sun.z).to_linear().to_vec3() * lux;
+        assert!(light.abs_diff_eq(Vec3::from_slice(&shader), 0.5), "{light}");
+    }
+
     fn dressing_app() -> App {
         let mut app = App::new();
         app.init_resource::<Assets<MToonMaterial>>()
@@ -745,7 +783,7 @@ mod tests {
     #[test]
     fn style_block_precedes_sun_shadow() {
         let shader = include_str!("silk.wesl");
-        let (before, after) = shader.split_once("let shadowed = ").unwrap();
+        let (before, after) = shader.split_once("let head = ").unwrap();
         assert_eq!(before.matches("let semi_pbr = ").count(), 1);
         assert_eq!(before.matches("if semi_pbr {").count(), 1);
         // Nothing may replace the key or accent once the sun shadow is applied.
@@ -1152,23 +1190,17 @@ mod tests {
     }
 
     #[test]
-    fn sun_shadows_skip_facial_details_and_keep_body_and_outfit() {
+    fn head_shares_one_soft_sun_shadow_and_keeps_a_floor() {
         let shader = include_str!("silk.wesl");
         let value = |name: &str| -> u32 {
-            let literal = if name == "0u" {
-                name
-            } else {
-                let (_, rest) = shader.split_once(&format!("const {name}: u32 = ")).unwrap();
-                rest.split_once(';').unwrap().0
-            };
+            let (_, rest) = shader.split_once(&format!("const {name}: u32 = ")).unwrap();
+            let literal = rest.split_once(';').unwrap().0;
             literal.strip_suffix('u').unwrap().parse().unwrap()
         };
         // Read the shader's own list so this can't drift from what it samples.
-        let (_, rest) = shader.split_once("let shadowed = ").unwrap();
-        let kinds: Vec<u32> = rest
-            .split_once(';')
-            .unwrap()
-            .0
+        let (_, rest) = shader.split_once("let head = ").unwrap();
+        let (list, rest) = rest.split_once(';').unwrap();
+        let head: Vec<u32> = list
             .split("||")
             .map(|term| value(term.trim().strip_prefix("silk.kind == ").unwrap()))
             .collect();
@@ -1184,16 +1216,48 @@ mod tests {
             "brow",
             "hair",
         ] {
-            assert!(!kinds.contains(&custom_surface(name).0), "{name}");
+            assert!(head.contains(&custom_surface(name).0), "{name}");
         }
-        assert!(!kinds.contains(&HULL));
-        assert_eq!(value("DETAIL"), DETAIL);
         for name in [
             "skin", "tights", "cloth", "satin", "lace", "metal", "leather", "gold", "rose",
             "unknown",
         ] {
-            assert!(kinds.contains(&custom_surface(name).0), "{name}");
+            assert!(!head.contains(&custom_surface(name).0), "{name}");
         }
+        assert!(!head.contains(&HULL));
+        assert_eq!(value("DETAIL"), DETAIL);
+        // Both lookups land in one value, and only then does the floor apply.
+        let (lookup, rest) = rest.split_once("if head && silk.kind != HAIR {").unwrap();
+        assert!(lookup.contains("sunlight = head_sunlight(in.point, sun, in.clip.xy);"));
+        assert!(lookup.contains("sunlight = fetch_directional_shadow(0u, caster, n, view_z"));
+        assert!(rest.contains("sunlight = mix(FACE_SHADE_FLOOR, 1.0, sunlight);"));
+        assert!(shader.contains("const FACE_SHADE_FLOOR: f32 = 0.35;"));
+    }
+
+    #[test]
+    fn every_pass_shares_one_vertex_fit_and_the_prepass_drops_hulls() {
+        let shader = include_str!("silk.wesl");
+        let body = |name: &str| {
+            let (_, rest) = shader.split_once(name).unwrap();
+            rest.split_once("\n}\n").unwrap().0
+        };
+        let depth = body("fn depth(");
+        for pass in [depth, body("fn surface(")] {
+            for line in [
+                "let rest = fit(v.position, joint);",
+                "var p = (pose * vec4<f32>(rest, 1.0)).xyz;",
+                "p += delta;",
+                "if weight != 0.0 {",
+                "= position_world_to_clip(p);",
+            ] {
+                assert_eq!(pass.matches(line).count(), 1, "{line}");
+            }
+            assert!(!pass.contains("silk.torso") && !pass.contains("silk.expression"));
+        }
+        let (hull, _) = depth.split_once("return out;").unwrap();
+        assert!(hull.contains("if silk.kind == HULL {"));
+        assert!(hull.contains("out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);"));
+        assert_eq!(shader.matches("@invariant @builtin(position)").count(), 2);
     }
 
     /// CPU mirror of the tights coverage in silk.wesl.
