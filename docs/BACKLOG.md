@@ -109,6 +109,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Review arbitrated faces and gaze limits on an external VRM with all five emotions. Tune the mouth shares and eye limits by eye.
   - [ ] Review lip timing with varied speakers and inspect blinks, profile outlines and the face sweep in motion. Live microphone input, voiced NPC playback and networked speech remain open.
   - [x] Add the K character editor, v1 JSON profiles, stable resident variation, separate jacket, scarf and headgear primitives, and per-instance spring and color controls. Check the hidden Vulkan scene and fixed-tick replay.
+  - [x] Add full, bust, face and back camera views to the K editor, with buttons, keys 1–4 and a 0.32 s ease. The gameplay camera returns when K closes. Replay and capture modes are unchanged.
+  - [ ] Playtest the K camera views: framing on external rigs, ease timing and walking while K is open. Keep residents and props from blocking a view. Have a Japanese speaker review the romaji labels `ZENSHIN`, `BASUTO`, `KAO` and `USHIRO`.
   - [ ] Review layer seams, silhouette and spring response in motion across the slider range. Test a purpose-built matching overlay and named morphs on a second rig. Keep non-public assets outside Git.
   - [x] Add optional HDMF depth and corneal highlights to custom Silk irises using the existing MToon shift slot. Review mirrored eyes at profile angles on external rigs.
   - [x] Add Hybrid (default), Endfield and ZZZ shading for Silk characters with `--render-style` and F8. Draw ink outlines only in ZZZ. Check parsing, cycling, late rigs, regional and cloth materials, and replay.

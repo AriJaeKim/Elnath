@@ -131,7 +131,7 @@ The smoke command uses a hidden window and needs a graphics device and a desktop
 
 ### Customize the traveler
 
-Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item and **Shift** cannot dodge. Use **U / I** to select a row and **J / L** to change it. **J**, **N** and **H** do not reach the practice dummy. The arrow keys still orbit and zoom. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
+Press **K** to open or close the editor. While the editor is open, **U** cannot consume an item and **Shift** cannot dodge. Use **U / I** to select a row and **J / L** to change it. **J**, **N** and **H** do not reach the practice dummy. Click **FULL**, **BUST**, **FACE** or **BACK**, or press **1-4**, to change the camera view. While the editor is open, the arrow keys orbit and zoom that view. Closing the editor brings back the gameplay camera. Cycle Preset back to START to restore the launch profile. Palette changes colors alone. Edits last until exit and stay on this client. Residents derive their appearance from the world seed, region and home slot.
 
 Load a local file with `cargo run --locked -p elnath_client -- --profile look.json`. For a hidden capture of the editor, add `--smoke` and an output directory. An example version 1 file follows.
 
