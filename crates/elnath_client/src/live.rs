@@ -1494,6 +1494,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_coordinated_run_leaves_the_digest_unchanged() {
+        use crate::secondary;
+        let mut plain = client();
+        let mut dressed = client();
+        secondary::register(&mut dressed);
+        let world = dressed.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let [_, head, arm, knee] = crate::locomotion::test_rig(world, player);
+        let mut widest = [0_f32; 3];
+        // Runs, turns, dodges out of the turn, stops and starts again.
+        for keys in [
+            &[KeyCode::KeyW][..],
+            &[KeyCode::KeyW, KeyCode::KeyD],
+            &[KeyCode::KeyD, KeyCode::ShiftLeft],
+            &[],
+            &[KeyCode::KeyA],
+        ] {
+            for app in [&mut plain, &mut dressed] {
+                release_all(app);
+                keys.iter().for_each(|&key| press(app, key));
+            }
+            for _ in 0..45 {
+                frame(&mut plain, 17);
+                frame(&mut dressed, 17);
+                for (joint, widest) in [head, arm, knee].into_iter().zip(&mut widest) {
+                    let pose = dressed.world().get::<Transform>(joint).unwrap();
+                    assert!(pose.is_finite(), "{pose:?}");
+                    *widest = widest.max(angle(&dressed, joint));
+                }
+            }
+            assert_eq!(
+                sim(&plain).digest().unwrap(),
+                sim(&dressed).digest().unwrap(),
+                "{keys:?}"
+            );
+        }
+        // The body did move, so equal digests mean something.
+        assert!(widest[1] > 0.4 && widest[2] > 1., "{widest:?}");
+        assert_replay(&dressed);
+    }
+
+    #[test]
     fn hem_contact_leaves_jump_and_walk_digest_unchanged() {
         use crate::secondary::{Mode, spring};
         let mut plain = client();

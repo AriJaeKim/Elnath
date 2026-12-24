@@ -1,0 +1,168 @@
+"""Offline mesh tool tests. gltfpack is replaced, never run."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import optimize_meshes as tool
+sys.path.pop(0)
+
+AVATARS = Path(__file__).resolve().parents[1] / "assets/avatars"
+
+
+def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5, edit=None):
+    """A skinned, morphed quad with soft masks and VRM data."""
+    doc = dict(
+        asset=dict(version="2.0", copyright="CC0-1.0"), extensionsUsed=["VRMC_vrm"],
+        extensions=dict(VRMC_vrm=dict(humanoid=dict(hips=dict(node=0)))),
+        nodes=[dict(name="hips"), dict(name="body", mesh=0, skin=0)],
+        skins=[dict(joints=[0])], materials=[dict(name="skin")],
+        accessors=[], bufferViews=[])
+    blob = bytearray()
+
+    def add(data, count, component, kind):
+        doc["bufferViews"].append(dict(buffer=0, byteOffset=len(blob), byteLength=len(data)))
+        blob.extend(data + bytes(-len(data) % 4))
+        doc["accessors"].append(dict(
+            bufferView=len(doc["bufferViews"]) - 1, count=count, componentType=component, type=kind))
+        return len(doc["accessors"]) - 1
+
+    def floats(width, kind, value=0.):
+        return add(struct.pack(f"<{vertices * width}f", *[value] * vertices * width),
+                   vertices, tool.FLOAT, kind)
+
+    attributes = dict(POSITION=floats(3, "VEC3"), WEIGHTS_0=floats(4, "VEC4"),
+                      JOINTS_0=add(bytes(vertices * 8), vertices, 5123, "VEC4"))
+    attributes.update((name, floats(1, "SCALAR", level)) for name in sorted(masks))
+    part = dict(attributes=attributes, material=0, targets=[dict(POSITION=floats(3, "VEC3"))],
+                indices=add(struct.pack(f"<{len(indices)}H", *indices), len(indices), 5123, "SCALAR"))
+    doc["meshes"] = [dict(primitives=[part])]
+    doc["buffers"] = [dict(byteLength=len(blob))]
+    if edit:
+        edit(doc)
+    text = json.dumps(doc).encode()
+    text += b" " * (-len(text) % 4)
+    return (struct.pack("<4sIIII", b"glTF", 2, 28 + len(text) + len(blob), len(text), tool.GLB_JSON)
+            + text + struct.pack("<II", len(blob), tool.GLB_BIN) + bytes(blob))
+
+
+class MeshTool(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.source = self.root / "body.vrm"
+        self.output = self.root / "packed.vrm"
+
+    def run_cli(self, *args, **model):
+        self.source.write_bytes(glb(**model))
+        before = self.source.read_bytes()
+        out, self.log = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(self.log):
+            code = tool.main([*map(str, args), str(self.source)])
+        self.assertEqual(self.source.read_bytes(), before)
+        self.reports = json.loads(out.getvalue())
+        return code
+
+    def pack(self, **model):
+        """Runs --optimize with a gltfpack that writes `model`."""
+        def fake(command, **_):
+            self.command = command
+            Path(command[command.index("-o") + 1]).write_bytes(glb(**model))
+            return subprocess.CompletedProcess(command, 0, "", "")
+        with patch("shutil.which", return_value=str(self.root / "gltfpack")), \
+                patch("subprocess.run", side_effect=fake):
+            return self.run_cli("--optimize", "--output", self.output)
+
+    def test_reports_the_mesh(self):
+        self.assertEqual(self.run_cli(), 0)
+        report, = self.reports
+        self.assertEqual((report["triangles"], report["vertices"]), (2, 4))
+        self.assertEqual((report["acmr"], report["atvr"]), (2.0, 1.0))
+        self.assertEqual([report[f"{k}_primitives"] for k in ("skinned", "morph", "soft")], [1] * 3)
+        self.assertEqual((report["extensions"], report["faults"]), (["VRMC_vrm"], []))
+
+    def test_cache_is_first_in_first_out(self):
+        full = list(range(tool.CACHE_VERTICES))
+        self.assertEqual(tool.misses(full + full), tool.CACHE_VERTICES)
+        # Reading vertex 0 again does not keep it: the next new vertex evicts it.
+        self.assertEqual(tool.misses(full + [0, 99, 0]), tool.CACHE_VERTICES + 2)
+
+    def test_check_finds_faults(self):
+        def short(doc):
+            doc["accessors"][doc["meshes"][0]["primitives"][0]["targets"][0]["POSITION"]]["count"] = 3
+        for model, words in [
+            (dict(indices=(0, 1, 4)), "past 4 vertices"),
+            (dict(indices=(0, 1)), "do not form triangles"),
+            (dict(masks=tool.SOFT_MASKS - {"_SOFT_BELLY"}), "_SOFT_BELLY"),
+            (dict(level=1.5), "leaves 0..1"),
+            (dict(level=float("nan")), "leaves 0..1"),
+            (dict(edit=short), "morph target 0"),
+        ]:
+            with self.subTest(words):
+                self.assertEqual(self.run_cli("--check", **model), 1)
+                self.assertIn(words, " ".join(self.reports[0]["faults"]))
+                self.assertEqual(self.run_cli(**model), 0)
+        self.assertEqual(self.run_cli("--check"), 0)
+        self.assertEqual(self.run_cli("--check", masks=()), 0)
+
+    def test_broken_files_do_not_raise(self):
+        def outside(doc):
+            doc["bufferViews"][-1]["byteOffset"] = 1 << 30
+        self.assertEqual(self.run_cli("--check", edit=outside), 2)
+        self.assertIn("out of bounds", self.log.getvalue())
+        whole = glb()
+        for data in (b"", b"glTF", whole[:40], whole[:-4]):
+            self.output.write_bytes(data)
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(tool.main([str(self.output)]), 2)
+
+    def test_optimize_keeps_a_complete_result(self):
+        self.assertEqual(self.pack(indices=(2, 1, 3, 0, 1, 2)), 0)
+        self.assertEqual(self.output.read_bytes(), glb(indices=(2, 1, 3, 0, 1, 2)))
+        self.assertEqual(len(self.reports), 2)
+        self.assertTrue(set(tool.GLTFPACK_FLAGS) <= set(self.command))
+        self.assertNotIn(str(self.source), self.command)
+
+    def test_optimize_drops_a_lossy_result(self):
+        def renumbered(doc):
+            doc["nodes"].reverse()
+        for model, words in [
+            (dict(edit=lambda doc: doc.pop("extensions")), "VRM data"),
+            (dict(edit=renumbered), "node names"),
+            (dict(edit=lambda doc: doc["meshes"][0]["primitives"][0].pop("targets")), "morph"),
+            (dict(edit=lambda doc: doc["asset"].pop("copyright")), "licence"),
+            (dict(masks=()), "attributes"),
+            (dict(indices=(0, 1, 9)), "broken"),
+        ]:
+            with self.subTest(words):
+                self.assertEqual(self.pack(**model), 2)
+                self.assertIn(words, self.log.getvalue())
+                self.assertFalse(self.output.exists())
+
+    def test_optimize_needs_gltfpack_and_a_new_file(self):
+        with patch("shutil.which", return_value=None):
+            self.assertEqual(self.run_cli("--optimize", "--output", self.output), 2)
+        self.assertIn("not installed", self.log.getvalue())
+        self.output.write_bytes(b"mine")
+        self.assertEqual(self.pack(), 2)
+        self.assertEqual(self.output.read_bytes(), b"mine")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            tool.main(["--optimize", str(self.source)])
+
+    def test_bundled_aster_is_sound(self):
+        report = tool.inspect(AVATARS / "traveler-layered.vrm")
+        self.assertEqual((report["triangles"], report["faults"]), (74_816, []))
+        self.assertIn("VRMC_vrm", report["extensions"])
+
+
+if __name__ == "__main__":
+    unittest.main()

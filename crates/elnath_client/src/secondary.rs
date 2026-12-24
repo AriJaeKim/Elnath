@@ -1,4 +1,6 @@
 //! Cosmetic response on the VRM child. Actor poses are read-only in both modes.
+#[cfg(test)]
+mod bench;
 pub(crate) mod bind;
 mod clock;
 mod cloth;
@@ -11,8 +13,10 @@ pub(crate) mod soft_tissue;
 pub(crate) mod spring;
 mod threadfit;
 use crate::{atmosphere::EnvironmentWind, live, online::Snapshot, silk::Aster};
-use bevy::{app::AnimationSystems, prelude::*};
-use bevy_vrm1::prelude::{ChestBoneEntity, RestTransform, SpringJointProps, VrmSystemSets};
+use bevy::{app::AnimationSystems, ecs::reflect::ReflectComponent, math::Affine3A, prelude::*};
+use bevy_vrm1::prelude::{
+    ChestBoneEntity, RestTransform, SpringJointProps, SpringRoot, VrmSystemSets,
+};
 
 pub(crate) const STEP_S: f32 = 1. / elnath_core::TICKS_PER_SECOND as f32;
 const MAX_OFFSET_M: f32 = 0.035;
@@ -41,7 +45,8 @@ pub fn register(app: &mut App) {
     } else {
         app.add_systems(FixedUpdate, solo.after(live::advance));
     }
-    app.init_resource::<Gravity>()
+    app.register_required_components::<SpringRoot, LocalSleep>();
+    app.init_resource::<Borrowed>()
         .add_systems(
             PostUpdate,
             breathe
@@ -232,42 +237,321 @@ fn breathe(
     }
 }
 
-// bevy_vrm1 integrates gravity_dir * gravity_power as world-space external
-// velocity. Borrow only those two fields for its solve, preserving authored
-// gravity and any per-avatar stiffness, drag and collision settings.
-#[derive(Resource, Default)]
-struct Gravity(Vec<(Entity, Vec3, f32)>);
+/// How long a chain and everything it reads must keep still before it sleeps.
+const SETTLE_S: f32 = 0.25;
+/// Wind drift that wakes a chain, in units of VRM gravity power. It turns the
+/// softest shipped joint about as far as [`cloth::STILL_TURN_RAD`].
+const STILL_WIND: f32 = 0.002;
+/// Time constant of the ease from the last solved pose into the held one.
+const HOLD_EASE_S: f32 = 0.3;
+/// Extra stiffness a chain returns from a hold with. The solver drags in world
+/// space, so a chain let go at rest on a running avatar would snap back.
+const RETURN_STIFFNESS: f32 = 160.;
+/// Time constant of the fade back to the authored stiffness.
+const RETURN_EASE_S: f32 = 0.4;
+/// The fade is over once this little is left. The softest joint has 0.4.
+const RETURN_DONE: f32 = 0.004;
+/// A joint this close to its held pose has arrived.
+const HELD_RAD: f32 = 0.001;
+/// The plugin keeps its tail history private, but registers it for reflection.
+const JOINT_STATE: &str = "bevy_vrm1::vrm::spring_bone::SpringJointState";
 
-fn load(
-    parents: Query<&ChildOf>,
-    rigs: Query<&Response>,
-    mut joints: Query<(Entity, &mut SpringJointProps), Without<spring::Managed>>,
-    mut saved: ResMut<Gravity>,
-    air: Option<Res<EnvironmentWind>>,
-) {
-    let air = air.map_or(Vec3::ZERO, |w| w.velocity * STOCK_WIND);
-    for (joint, mut props) in &mut joints {
-        let Some(rig) = parents.iter_ancestors(joint).find_map(|e| rigs.get(e).ok()) else {
-            continue;
-        };
-        let wind = rig.wind() + air;
-        if wind.length_squared() < 1e-10 {
-            continue;
+/// Lets a chain skip the plugin's solver. It sleeps once nothing the solver
+/// reads has moved for a while. Far from every camera it holds its authored
+/// rest pose instead. Every buffer is reused.
+#[derive(Component, Default)]
+struct LocalSleep {
+    /// The avatar that carries the chain.
+    rig: Option<Entity>,
+    /// The chain's joints while the solver must not see them.
+    parked: Vec<Entity>,
+    /// Head parent, colliders and centre when the quiet window opened. Only
+    /// the head parent until it stops moving.
+    poses: Vec<Affine3A>,
+    /// Joint rotations at the same moment.
+    bones: Vec<Quat>,
+    wind: Vec3,
+    open: bool,
+    quiet_s: f32,
+    far: bool,
+    /// Every joint has reached its held pose.
+    held: bool,
+    /// What is left of [`RETURN_STIFFNESS`].
+    returning: f32,
+}
+
+impl LocalSleep {
+    fn asleep(&self) -> bool {
+        self.quiet_s >= SETTLE_S
+    }
+
+    fn wake(&mut self) {
+        self.poses.clear();
+        self.open = false;
+        self.quiet_s = 0.;
+        self.held = false;
+    }
+
+    /// Advance the quiet window. Everything is compared with the moment it
+    /// opened, so a slow creep adds up and still wakes the chain.
+    fn watch(
+        &mut self,
+        dt_s: f32,
+        wind: Vec3,
+        mut poses: impl Iterator<Item = Affine3A> + Clone,
+        mut bones: impl Iterator<Item = Quat> + Clone,
+    ) {
+        let parent = poses.next().unwrap_or_default();
+        let stopped = self
+            .poses
+            .first()
+            .is_some_and(|p| kawaii::still(p, &parent));
+        if stopped
+            && self.open
+            && self.wind.distance_squared(wind) <= STILL_WIND * STILL_WIND
+            && self.poses[1..]
+                .iter()
+                .zip(poses.clone())
+                .all(|(from, to)| kawaii::still(from, &to))
+            // Nothing turns the joints of a sleeping chain.
+            && (self.asleep()
+                || self
+                    .bones
+                    .iter()
+                    .zip(bones.clone())
+                    .all(|(&from, to)| kawaii::turned(from, to) <= cloth::STILL_TURN_RAD))
+        {
+            self.quiet_s += dt_s;
+            return;
         }
-        saved
-            .0
-            .push((joint, props.gravity_dir, props.gravity_power));
-        let force = props.gravity_dir * props.gravity_power + wind;
-        props.gravity_dir = force.normalize_or_zero();
-        props.gravity_power = force.length();
+        self.wake();
+        self.poses.push(parent);
+        // A moving avatar pays for one comparison per chain, not a snapshot.
+        if stopped {
+            self.poses.extend(&mut poses);
+            self.bones.clear();
+            self.bones.extend(&mut bones);
+            self.wind = wind;
+            self.open = true;
+        }
     }
 }
 
-fn restore(mut joints: Query<&mut SpringJointProps>, mut saved: ResMut<Gravity>) {
-    for (joint, direction, power) in saved.0.drain(..) {
+// bevy_vrm1 integrates gravity_dir * gravity_power as world-space external
+// velocity. Lend it wind, and extra stiffness after a hold, for one solve. The
+// authored props come back right after it.
+#[derive(Resource, Default)]
+struct Borrowed(Vec<(Entity, SpringJointProps)>);
+
+type Eyes<'w, 's> = Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Camera3d>>;
+type Joints<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut SpringJointProps,
+        Option<&'static mut Transform>,
+        Option<&'static RestTransform>,
+    ),
+    Without<spring::Managed>,
+>;
+
+/// Captures always measure the full solver.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Captures<'w> {
+    motion: Option<Res<'w, crate::motion_qa::Run>>,
+    render: Option<Res<'w, crate::render_qa::Run>>,
+    skin: Option<Res<'w, render::Metrics>>,
+}
+
+impl Captures<'_> {
+    fn running(&self) -> bool {
+        self.motion.is_some() || self.render.is_some() || self.skin.is_some()
+    }
+}
+
+/// Give each chain its wind, or park it so the solver skips it. The swaps
+/// here and in [`restore`] bypass change detection, so a change flag always
+/// means somebody else edited the chain.
+#[expect(clippy::too_many_arguments, reason = "one system, disjoint queries")]
+fn load(
+    mut commands: Commands,
+    time: Res<Time>,
+    air: Option<Res<EnvironmentWind>>,
+    captures: Captures,
+    eyes: Eyes,
+    parents: Query<&ChildOf>,
+    rigs: Query<&Response>,
+    globals: Query<&GlobalTransform>,
+    mut chains: Query<(Entity, &mut SpringRoot, &mut LocalSleep)>,
+    mut props: ParamSet<(Query<(), Changed<SpringJointProps>>, Joints)>,
+    mut saved: ResMut<Borrowed>,
+) {
+    let air = air.map_or(Vec3::ZERO, |w| w.velocity * STOCK_WIND);
+    let dt_s = time.delta_secs();
+    let edited = !props.p0().is_empty();
+    let mut joints = props.p1();
+    let capturing = captures.running();
+    let pose = |e: Entity| globals.get(e).map_or(Affine3A::IDENTITY, |g| g.affine());
+    for (head, mut root, mut sleep) in &mut chains {
+        let sleep = &mut *sleep;
+        // A new or replaced chain comes with fresh tails.
+        if root.is_changed() {
+            sleep.rig = None;
+            sleep.far = false;
+            sleep.returning = 0.;
+            sleep.wake();
+        }
+        let root = root.bypass_change_detection();
+        if !sleep.rig.is_some_and(|rig| rigs.contains(rig)) {
+            sleep.rig = parents.iter_ancestors(head).find(|&e| rigs.contains(e));
+        }
+        let Some((rig, response)) = sleep.rig.and_then(|e| Some((e, rigs.get(e).ok()?))) else {
+            continue;
+        };
+
+        let distance_m = globals.get(rig).ok().and_then(|at| {
+            eyes.iter()
+                .filter(|(camera, _)| camera.is_active && !capturing)
+                .map(|(_, eye)| eye.translation().distance(at.translation()))
+                .min_by(f32::total_cmp)
+        });
+        let far = cloth::holds(sleep.far, distance_m);
+        if far != sleep.far {
+            sleep.far = far;
+            sleep.wake();
+            if !far {
+                sleep.returning = RETURN_STIFFNESS;
+                commands.queue(move |world: &mut World| reseed(world, head));
+            }
+        }
+        if far {
+            if !sleep.held {
+                sleep.held = true;
+                let ease = 1. - (-dt_s / HOLD_EASE_S).exp();
+                for &joint in &root.joints.0 {
+                    let Ok((_, Some(mut bone), Some(rest))) = joints.get_mut(joint) else {
+                        continue;
+                    };
+                    let rest = rest.0.rotation;
+                    if kawaii::turned(bone.rotation, rest) > HELD_RAD {
+                        bone.rotation = bone.rotation.slerp(rest, ease);
+                        sleep.held = false;
+                    } else {
+                        bone.rotation = rest;
+                    }
+                }
+            }
+            sleep.parked = std::mem::take(&mut root.joints.0);
+            continue;
+        }
+
+        let wind = response.wind() + air;
+        if sleep.returning > 0. {
+            sleep.returning *= (-dt_s / RETURN_EASE_S).exp();
+            if sleep.returning < RETURN_DONE {
+                sleep.returning = 0.;
+            }
+        }
+        if edited || sleep.returning > 0. {
+            sleep.wake();
+        }
+        sleep.watch(
+            dt_s,
+            wind,
+            parents
+                .get(head)
+                .into_iter()
+                .map(ChildOf::parent)
+                .chain(root.colliders.0.iter().map(|c| c.0))
+                .chain(root.center_node.0)
+                .map(pose),
+            root.joints.0.iter().map(|&joint| {
+                joints
+                    .get(joint)
+                    .ok()
+                    .and_then(|(_, bone, _)| bone)
+                    .map_or(Quat::IDENTITY, |bone| bone.rotation)
+            }),
+        );
+        if sleep.asleep() {
+            sleep.parked = std::mem::take(&mut root.joints.0);
+            continue;
+        }
+        if wind.length_squared() < 1e-10 && sleep.returning == 0. {
+            continue;
+        }
+        for &joint in &root.joints.0 {
+            let Ok((mut props, ..)) = joints.get_mut(joint) else {
+                continue;
+            };
+            let props = props.bypass_change_detection();
+            saved.0.push((joint, *props));
+            let force = props.gravity_dir * props.gravity_power + wind;
+            props.gravity_dir = force.normalize_or_zero();
+            props.gravity_power = force.length();
+            props.stiffness += sleep.returning;
+        }
+    }
+}
+
+/// Start a chain at rest in its current pose. The tails it kept through a
+/// hold are wherever the avatar was when the hold began.
+fn reseed(world: &mut World, head: Entity) {
+    let Some(root) = world.get::<SpringRoot>(head).cloned() else {
+        return;
+    };
+    let Some(registry) = world.get_resource::<AppTypeRegistry>().cloned() else {
+        return;
+    };
+    let registry = registry.read();
+    let Some(state) = registry
+        .get_with_type_path(JOINT_STATE)
+        .and_then(|kind| kind.data::<ReflectComponent>())
+    else {
+        return;
+    };
+    let centre = root
+        .center_node
+        .0
+        .and_then(|e| world.get::<GlobalTransform>(e))
+        .map(|g| g.affine().inverse());
+    for pair in root.joints.0.windows(2) {
+        let Some(tail) = world.get::<GlobalTransform>(pair[1]) else {
+            continue;
+        };
+        let mut tail = tail.translation();
+        if let Some(centre) = centre {
+            tail = centre.transform_point3(tail);
+        }
+        let Ok(joint) = world.get_entity_mut(pair[0]) else {
+            continue;
+        };
+        if let Some(mut state) = state.reflect_mut(joint)
+            && let Ok(state) = state.reflect_mut().as_struct()
+        {
+            for field in ["prev_tail", "current_tail"] {
+                if let Some(field) = state.field_mut(field) {
+                    field.apply(&tail);
+                }
+            }
+        }
+    }
+}
+
+fn restore(
+    mut chains: Query<(&mut SpringRoot, &mut LocalSleep)>,
+    mut joints: Query<&mut SpringJointProps>,
+    mut saved: ResMut<Borrowed>,
+) {
+    for (mut root, mut sleep) in &mut chains {
+        if !sleep.parked.is_empty() {
+            root.bypass_change_detection().joints.0 = std::mem::take(&mut sleep.parked);
+        }
+    }
+    // Backwards, so a joint listed twice ends on its authored value.
+    for (joint, authored) in saved.0.drain(..).rev() {
         if let Ok(mut props) = joints.get_mut(joint) {
-            props.gravity_dir = direction;
-            props.gravity_power = power;
+            *props.bypass_change_detection() = authored;
         }
     }
 }
@@ -313,6 +597,15 @@ mod tests {
         }
     }
 
+    fn spawn_chain(app: &mut App, rig: Entity, props: SpringJointProps) -> Entity {
+        let world = app.world_mut();
+        let joint = world.spawn((ChildOf(rig), props)).id();
+        let mut chain = SpringRoot::default();
+        chain.joints.0.push(joint);
+        world.entity_mut(joint).insert(chain);
+        joint
+    }
+
     #[test]
     fn spring_solver_sees_wind_then_recovers_authored_gravity() {
         let mut app = App::new();
@@ -328,7 +621,7 @@ mod tests {
             drag_force: 0.53,
             ..default()
         };
-        let joint = app.world_mut().spawn((ChildOf(root), props)).id();
+        let joint = spawn_chain(&mut app, root, props);
         app.add_systems(
             PostUpdate,
             (|joint: Single<&SpringJointProps>| {
@@ -357,7 +650,7 @@ mod tests {
             gravity_power: 0.1,
             ..default()
         };
-        let joint = app.world_mut().spawn((ChildOf(root), props)).id();
+        let joint = spawn_chain(&mut app, root, props);
         app.add_systems(
             PostUpdate,
             (|joint: Single<&SpringJointProps>, mut force: ResMut<Force>| {
@@ -378,5 +671,240 @@ mod tests {
             assert!(push.length() < MAX_WIND_MPS);
             assert_eq!(app.world().get::<SpringJointProps>(joint), Some(&props));
         }
+    }
+
+    fn sleeping(rig: &mut bench::Rig) -> usize {
+        let mut chains = rig.app.world_mut().query::<&LocalSleep>();
+        let count = |s: &&LocalSleep| s.asleep();
+        chains.iter(rig.app.world()).filter(count).count()
+    }
+
+    fn bones(rig: &bench::Rig) -> Vec<Quat> {
+        let world = rig.app.world();
+        let bone = |&e: &Entity| world.get::<Transform>(e).unwrap().rotation;
+        rig.joints.iter().map(bone).collect()
+    }
+
+    fn largest_turn(a: &[Quat], b: &[Quat]) -> f32 {
+        a.iter()
+            .zip(b)
+            .map(|(&a, &b)| kawaii::turned(a, b))
+            .fold(0., f32::max)
+    }
+
+    /// The same avatar with its chains kept awake.
+    fn tick_awake(rig: &mut bench::Rig) {
+        let mut chains = rig.app.world_mut().query::<&mut LocalSleep>();
+        for mut sleep in chains.iter_mut(rig.app.world_mut()) {
+            sleep.wake();
+        }
+        rig.tick();
+    }
+
+    fn air(rig: &mut bench::Rig, x_mps: f32) {
+        rig.app.insert_resource(EnvironmentWind {
+            velocity: Vec3::X * x_mps,
+            ..default()
+        });
+    }
+
+    #[test]
+    fn resting_chains_sleep_without_drift() {
+        const MAX_ERROR_RAD: f32 = 0.01;
+        let (mut rig, mut awake) = (bench::Rig::yura(), bench::Rig::yura());
+        assert_eq!(rig.chains.len(), 23);
+        let authored: Vec<_> = rig.chains.iter().map(|&e| chain(&rig, e)).collect();
+        for _ in 0..600 {
+            rig.tick();
+            tick_awake(&mut awake);
+        }
+        assert_eq!((sleeping(&mut rig), sleeping(&mut awake)), (23, 0));
+        let rest = bones(&rig);
+        for _ in 0..1200 {
+            rig.tick();
+            tick_awake(&mut awake);
+            assert_eq!(bones(&rig), rest);
+        }
+        let error = largest_turn(&rest, &bones(&awake));
+        println!("asleep against awake: {error} rad");
+        assert!(error < MAX_ERROR_RAD);
+        // Nobody outside the solve ever sees a parked chain.
+        for (&e, authored) in rig.chains.iter().zip(&authored) {
+            assert_eq!(&chain(&rig, e), authored);
+        }
+    }
+
+    fn chain(rig: &bench::Rig, head: Entity) -> SpringRoot {
+        rig.app.world().get::<SpringRoot>(head).unwrap().clone()
+    }
+
+    #[test]
+    fn motion_and_wind_wake_every_chain_on_the_same_tick_without_a_jump() {
+        // Largest joint difference from an avatar that never slept.
+        const MAX_JUMP_RAD: f32 = 0.01;
+        type Stir = fn(&mut bench::Rig, u32);
+        let shove: Stir = |rig, i| {
+            let mut root = rig.app.world_mut().get_mut::<Transform>(rig.root).unwrap();
+            root.translation.x = 0.01 * (i + 1) as f32;
+        };
+        let turn: Stir = |rig, i| {
+            let mut root = rig.app.world_mut().get_mut::<Transform>(rig.root).unwrap();
+            root.rotation = Quat::from_rotation_y(0.02 * (i + 1) as f32);
+        };
+        let gust: Stir = |rig, _| air(rig, 6.5);
+        // Too slow for any one tick to matter, so it has to add up.
+        let creep: Stir = |rig, i| air(rig, 0.002 * i as f32);
+        for (name, stir, at_once) in [
+            ("shove", shove, true),
+            ("turn", turn, true),
+            ("gust", gust, true),
+            ("creep", creep, false),
+        ] {
+            let (mut rig, mut awake) = (bench::Rig::yura(), bench::Rig::yura());
+            for _ in 0..600 {
+                rig.tick();
+                tick_awake(&mut awake);
+            }
+            assert_eq!(sleeping(&mut rig), 23);
+            let (mut worst, mut stirred) = (0_f32, false);
+            for i in 0..120 {
+                stir(&mut rig, i);
+                stir(&mut awake, i);
+                rig.tick();
+                tick_awake(&mut awake);
+                stirred |= sleeping(&mut rig) == 0;
+                assert!(i > 0 || stirred == at_once, "{name}");
+                worst = worst.max(largest_turn(&bones(&rig), &bones(&awake)));
+            }
+            println!("{name}: {worst} rad from the avatar that never slept");
+            assert!(stirred && worst < MAX_JUMP_RAD, "{name} {worst}");
+        }
+    }
+
+    #[test]
+    fn editing_a_joint_wakes_its_chain() {
+        let mut rig = bench::Rig::yura();
+        for _ in 0..600 {
+            rig.tick();
+        }
+        assert_eq!(sleeping(&mut rig), 23);
+        let joint = rig.joints[0];
+        let mut props = rig.app.world_mut().get_mut(joint).unwrap();
+        SpringJointProps::clone_from(&mut props, &SpringJointProps::default());
+        rig.tick();
+        assert_eq!(sleeping(&mut rig), 0);
+    }
+
+    #[test]
+    fn far_chains_hold_the_rest_pose_and_return_without_a_jump() {
+        const FRAMES: u32 = 600;
+        // Four degrees in one tick, at ten metres or more.
+        const MAX_TURN_RAD: f32 = 0.07;
+        let mut rig = bench::Rig::yura();
+        // The most a joint turns in one tick of an ordinary run.
+        let mut stride = 0_f32;
+        let mut last = bones(&rig);
+        for i in 0..FRAMES {
+            rig.run(i);
+            rig.tick();
+            let now = bones(&rig);
+            if i > 120 {
+                stride = stride.max(largest_turn(&last, &now));
+            }
+            last = now;
+        }
+        let world = rig.app.world_mut();
+        let eye = world
+            .spawn((Camera3d::default(), Transform::default()))
+            .id();
+        let look = |rig: &mut bench::Rig, x: f32| {
+            let mut eye = rig.app.world_mut().get_mut::<Transform>(eye).unwrap();
+            eye.translation = Vec3::X * x;
+        };
+        look(&mut rig, 60.);
+        let mut ease = 0_f32;
+        for i in FRAMES..FRAMES * 2 {
+            rig.run(i);
+            rig.tick();
+            let now = bones(&rig);
+            ease = ease.max(largest_turn(&last, &now));
+            last = now;
+        }
+        let rest: Vec<_> = rig
+            .joints
+            .iter()
+            .map(|&e| rig.app.world().get::<RestTransform>(e).unwrap().0.rotation)
+            .collect();
+        // Ten more seconds of running moves nothing.
+        for i in FRAMES * 2..FRAMES * 3 {
+            rig.run(i);
+            rig.tick();
+            assert_eq!(bones(&rig), rest);
+        }
+        look(&mut rig, 0.);
+        let mut back = 0_f32;
+        for i in FRAMES * 3..FRAMES * 4 {
+            rig.run(i);
+            rig.tick();
+            let now = bones(&rig);
+            back = back.max(largest_turn(&last, &now));
+            last = now;
+        }
+        println!("largest turn per tick, rad: run {stride}, into hold {ease}, back {back}");
+        assert!(last != rest);
+        assert!(ease < MAX_TURN_RAD && back < MAX_TURN_RAD);
+    }
+
+    #[test]
+    fn captures_never_hold_a_far_chain() {
+        let mut rig = bench::Rig::yura();
+        rig.app.init_resource::<render::Metrics>();
+        rig.app
+            .world_mut()
+            .spawn((Camera3d::default(), Transform::from_xyz(60., 0., 0.)));
+        for i in 0..60 {
+            rig.run(i);
+            rig.tick();
+        }
+        let mut chains = rig.app.world_mut().query::<&LocalSleep>();
+        assert!(chains.iter(rig.app.world()).all(|s| !s.far));
+    }
+
+    #[test]
+    fn sleep_and_hold_replay_bit_for_bit() {
+        let play = || {
+            let mut rig = bench::Rig::yura();
+            let mut seen = Vec::new();
+            for i in 0..900 {
+                if (300..420).contains(&i) {
+                    rig.run(i);
+                }
+                if i == 700 {
+                    air(&mut rig, 4.);
+                }
+                rig.tick();
+                seen.extend(
+                    bones(&rig)
+                        .into_iter()
+                        .map(|q| q.to_array().map(f32::to_bits)),
+                );
+            }
+            seen
+        };
+        assert_eq!(play(), play());
+    }
+
+    #[test]
+    fn spring_ticks_never_allocate_once_warm() {
+        let mut rig = bench::Rig::yura();
+        rig.cost(600, |_, _| {});
+        assert_eq!(rig.cost(120, |_, _| {}).1, 0.);
+        rig.cost(120, bench::Rig::run);
+        assert_eq!(rig.cost(120, |rig, i| rig.run(i + 120)).1, 0.);
+        rig.app
+            .world_mut()
+            .spawn((Camera3d::default(), Transform::from_xyz(60., 0., 0.)));
+        rig.cost(120, bench::Rig::run);
+        assert_eq!(rig.cost(120, |rig, i| rig.run(i + 120)).1, 0.);
     }
 }

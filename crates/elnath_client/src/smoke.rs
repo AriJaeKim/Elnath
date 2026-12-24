@@ -29,7 +29,8 @@ const REPORT: &str = "qa_report.json";
 
 /// Wall time before a hidden run counts as hung. A debug build poses and compares
 /// Yura on the CPU many times slower than a release build does.
-const RUN_LIMIT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 600 } else { 300 });
+pub(crate) const RUN_LIMIT: Duration =
+    Duration::from_secs(if cfg!(debug_assertions) { 600 } else { 300 });
 const SCREENSHOT_LIMIT: Duration =
     Duration::from_secs(if cfg!(debug_assertions) { 180 } else { 90 });
 
@@ -202,14 +203,18 @@ impl Capture {
     }
 
     pub(crate) fn check(&self) -> Result<(), &'static str> {
-        self.check_since(self.started)
+        self.check_within(self.started, RUN_LIMIT)
     }
 
     /// As `check`, for a run that times each of its steps.
-    pub(crate) fn check_since(&self, started: Instant) -> Result<(), &'static str> {
+    pub(crate) fn check_within(
+        &self,
+        started: Instant,
+        limit: Duration,
+    ) -> Result<(), &'static str> {
         if self.failed.load(Ordering::Relaxed) {
             Err("GPU pipeline compilation failed")
-        } else if started.elapsed() > RUN_LIMIT {
+        } else if started.elapsed() > limit {
             Err("Hidden GPU run timed out")
         } else {
             Ok(())
