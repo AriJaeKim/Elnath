@@ -1,7 +1,7 @@
 # Canonical Domain Tool Ruleset and Per-Slice Gates
 
 - Date: 2026-12-24 JST
-- Tested commit: `8d58f0ff25b128d18a7b53753b2385da6fbc455e`
+- Tested commit: `d0c8066fa89273dc2dcbf4a07ca841208ab04bdd`
 - Base: `origin/main` at `67cbb6353f4ec6413741dab9a5db91e9a59655ee`
 - Host: Windows (`Ariels-PC`), CPU, docs-only (no Rust build)
 
