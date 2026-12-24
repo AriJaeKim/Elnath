@@ -147,8 +147,8 @@ graph TD
 | `crates/elnath_core/src/region.rs` | elnath_core | lib | 235 | 7 | 0 |
 | `crates/elnath_core/src/stamina.rs` | elnath_core | lib | 118 | 7 | 3 |
 | `crates/elnath_core/src/xr.rs` | elnath_core | lib | 350 | 11 | 6 |
-| `crates/elnath_net/src/bin/elnath_cli.rs` | elnath_net | bin | 64 | 3 | 1 |
-| `crates/elnath_net/src/bin/elnath_server.rs` | elnath_net | bin | 801 | 17 | 10 |
+| `crates/elnath_net/src/bin/elnath_cli.rs` | elnath_net | bin | 89 | 3 | 1 |
+| `crates/elnath_net/src/bin/elnath_server.rs` | elnath_net | bin | 945 | 19 | 12 |
 | `crates/elnath_net/src/client.rs` | elnath_net | lib | 231 | 12 | 2 |
 | `crates/elnath_net/src/lib.rs` | elnath_net | lib | 228 | 5 | 2 |
 | `crates/elnath_net/src/login.rs` | elnath_net | lib | 142 | 11 | 0 |
@@ -167,6 +167,7 @@ graph TD
 | `crates/elnath_net/src/token.rs` | elnath_net | lib | 818 | 41 | 11 |
 | `crates/elnath_net/tests/bridge_state.rs` | elnath_net | test | 190 | 1 | 1 |
 | `crates/elnath_net/tests/checkpoint_failure.rs` | elnath_net | test | 126 | 5 | 1 |
+| `crates/elnath_net/tests/cli_help.rs` | elnath_net | test | 152 | 1 | 5 |
 | `crates/elnath_net/tests/common/child.rs` | elnath_net | test | 104 | 7 | 0 |
 | `crates/elnath_net/tests/common/explorer.rs` | elnath_net | test | 584 | 20 | 0 |
 | `crates/elnath_net/tests/common/fake_pg.rs` | elnath_net | test | 495 | 26 | 0 |
@@ -267,8 +268,8 @@ graph TD
 | Binary | Crate | `main` | Run |
 |---|---|---|---|
 | `elnath_client` | `elnath_client` | `crates/elnath_client/src/main.rs:189` | `cargo run --locked -p elnath_client` |
-| `elnath_cli` | `elnath_net` | `crates/elnath_net/src/bin/elnath_cli.rs:28` | `cargo run --locked -p elnath_net --bin elnath_cli` |
-| `elnath_server` | `elnath_net` | `crates/elnath_net/src/bin/elnath_server.rs:375` | `cargo run --locked -p elnath_net --bin elnath_server` |
+| `elnath_cli` | `elnath_net` | `crates/elnath_net/src/bin/elnath_cli.rs:40` | `cargo run --locked -p elnath_net --bin elnath_cli` |
+| `elnath_server` | `elnath_net` | `crates/elnath_net/src/bin/elnath_server.rs:448` | `cargo run --locked -p elnath_net --bin elnath_server` |
 | `elnath` | `elnath_sim` | `crates/elnath_sim/src/main.rs:150` | `cargo run --locked -p elnath_sim --bin elnath` |
 | `elnath_journal` | `elnath_sim` | `crates/elnath_sim/src/bin/elnath_journal.rs:31` | `cargo run --locked -p elnath_sim --bin elnath_journal` |
 | `elnath_worldgen` | `elnath_worldgen` | `crates/elnath_worldgen/src/main.rs:35` | `cargo run --locked -p elnath_worldgen` |
@@ -430,11 +431,11 @@ graph TD
 | `elnath_net` | `PreUpdate` | `elnath_net::receive` `crates/elnath_net/tests/udp.rs:33` | `elnath_net::a_client_joins_moves_and_converges_over_loopback_udp` `crates/elnath_net/tests/udp.rs:70` | Bevy app runner |
 | `elnath_net` | `PreUpdate` | `elnath_net::receive` `crates/elnath_net/tests/wan_load_stress.rs:139` | `elnath_net::Load::new` `crates/elnath_net/tests/wan_load_stress.rs:177` | Bevy app runner |
 | `elnath_net` | `Update` | `elnath_net::links` `crates/elnath_net/src/server.rs:644` | `elnath_net::server` `crates/elnath_net/src/server.rs:815` | Bevy app runner |
-| `elnath_net` | `Update` | `elnath_net::log_metrics` `crates/elnath_net/src/bin/elnath_server.rs:321` | `elnath_net::main` `crates/elnath_net/src/bin/elnath_server.rs:456` | Bevy app runner |
-| `elnath_net` | `Update` | `elnath_net::log_refusals` `crates/elnath_net/src/bin/elnath_server.rs:338` | `elnath_net::main` `crates/elnath_net/src/bin/elnath_server.rs:456` | Bevy app runner |
+| `elnath_net` | `Update` | `elnath_net::log_metrics` `crates/elnath_net/src/bin/elnath_server.rs:394` | `elnath_net::main` `crates/elnath_net/src/bin/elnath_server.rs:552` | Bevy app runner |
+| `elnath_net` | `Update` | `elnath_net::log_refusals` `crates/elnath_net/src/bin/elnath_server.rs:411` | `elnath_net::main` `crates/elnath_net/src/bin/elnath_server.rs:552` | Bevy app runner |
 | `elnath_net` | `Update` | `elnath_net::receive` `crates/elnath_net/src/client.rs:27` | `elnath_net::client` `crates/elnath_net/src/client.rs:45` | Bevy app runner |
 | `elnath_net` | `Update` | `elnath_net::reload_revocations` `crates/elnath_net/src/revocations.rs:93` | `elnath_net::enable_revocation_reload` `crates/elnath_net/src/revocations.rs:90` | Bevy app runner |
-| `elnath_net` | `Update` | `elnath_net::stop_on_fault` `crates/elnath_net/src/bin/elnath_server.rs:350` | `elnath_net::main` `crates/elnath_net/src/bin/elnath_server.rs:456` | Bevy app runner |
+| `elnath_net` | `Update` | `elnath_net::stop_on_fault` `crates/elnath_net/src/bin/elnath_server.rs:423` | `elnath_net::main` `crates/elnath_net/src/bin/elnath_server.rs:552` | Bevy app runner |
 
 ### Library surface
 
@@ -1531,10 +1532,10 @@ elnath_client::main  crates/elnath_client/src/main.rs:189
 ### `elnath_cli` from `elnath_net::main`
 
 ```text
-elnath_net::main  crates/elnath_net/src/bin/elnath_cli.rs:28
+elnath_net::main  crates/elnath_net/src/bin/elnath_cli.rs:40
   elnath_sim::PlaytestPlan::builtin  crates/elnath_sim/src/inspect.rs:372
-  elnath_net::read_plan  crates/elnath_net/src/bin/elnath_cli.rs:13
-    elnath_net::decode_plan  crates/elnath_net/src/bin/elnath_cli.rs:20
+  elnath_net::read_plan  crates/elnath_net/src/bin/elnath_cli.rs:25
+    elnath_net::decode_plan  crates/elnath_net/src/bin/elnath_cli.rs:32
       elnath_sim::PlaytestPlan::parse  crates/elnath_sim/src/inspect.rs:320
         elnath_sim::Market::is_empty  crates/elnath_sim/src/market.rs:70
   elnath_sim::PlaytestPlan::run_playtest  crates/elnath_sim/src/inspect.rs:421
@@ -1754,24 +1755,25 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_cli.rs:28
 ### `elnath_server` from `elnath_net::main`
 
 ```text
-elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:375
-  elnath_net::parse  crates/elnath_net/src/bin/elnath_server.rs:53
+elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:448
+  elnath_net::parse  crates/elnath_net/src/bin/elnath_server.rs:110
     elnath_net::SchemaName::as_str  crates/elnath_net/src/persistence/migrate.rs:51
-    elnath_net::path  crates/elnath_net/src/bin/elnath_server.rs:49
+    elnath_net::path  crates/elnath_net/src/bin/elnath_server.rs:105
     elnath_net::SeatToken::from_hex  crates/elnath_net/src/token.rs:218
       elnath_net::SeatToken::from_bytes  crates/elnath_net/src/token.rs:197
       elnath_net::unhex  crates/elnath_net/src/token.rs:525
       elnath_sim::Atlas::trim  crates/elnath_sim/src/atlas.rs:777
         elnath_sim::Simulation::delta  crates/elnath_sim/src/simulation.rs:942
         elnath_sim::RegionDelta::into_owned  crates/elnath_sim/src/simulation.rs:376
-  elnath_net::read_seat_key  crates/elnath_net/src/bin/elnath_server.rs:193
+  elnath_net::version  crates/elnath_net/src/bin/elnath_server.rs:258
+  elnath_net::read_seat_key  crates/elnath_net/src/bin/elnath_server.rs:266
     elnath_net::load_seat_key_file  crates/elnath_net/src/login.rs:40
       elnath_net::parse_seat_key  crates/elnath_net/src/token.rs:510
         elnath_net::unhex  crates/elnath_net/src/token.rs:525
         elnath_sim::Atlas::trim  crates/elnath_sim/src/atlas.rs:777  (expanded above)
       elnath_net::read_hex_file  crates/elnath_net/src/login.rs:16
   elnath_net::unix_now  crates/elnath_net/src/token.rs:466
-  elnath_net::read_netcode_key  crates/elnath_net/src/bin/elnath_server.rs:213
+  elnath_net::read_netcode_key  crates/elnath_net/src/bin/elnath_server.rs:286
   elnath_net::LoginIssuer::new  crates/elnath_net/src/login.rs:56
   elnath_net::LoginIssuer::issue_connect_token  crates/elnath_net/src/login.rs:65
     elnath_net::SeatToken::issue  crates/elnath_net/src/token.rs:96
@@ -1785,15 +1787,15 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:375
     elnath_net::encode_connect_token_hex  crates/elnath_net/src/login.rs:101
       elnath_net::hex  crates/elnath_net/src/token.rs:516
       elnath_net::serialize  crates/elnath_net/src/login.rs:94
-  elnath_net::issue_metadata  crates/elnath_net/src/bin/elnath_server.rs:368
-  elnath_net::key_source  crates/elnath_net/src/bin/elnath_server.rs:209
+  elnath_net::issue_metadata  crates/elnath_net/src/bin/elnath_server.rs:441
+  elnath_net::key_source  crates/elnath_net/src/bin/elnath_server.rs:282
   elnath_net::SeatToken::issue  crates/elnath_net/src/token.rs:96  (expanded above)
   elnath_net::SeatToken::to_hex  crates/elnath_net/src/token.rs:214
     elnath_net::hex  crates/elnath_net/src/token.rs:516
     elnath_net::SeatToken::to_bytes  crates/elnath_net/src/token.rs:190  (expanded above)
-  elnath_net::read_previous_key  crates/elnath_net/src/bin/elnath_server.rs:231
-    elnath_net::read_seat_key  crates/elnath_net/src/bin/elnath_server.rs:193  (expanded above)
-  elnath_net::revocation_policy  crates/elnath_net/src/bin/elnath_server.rs:239
+  elnath_net::read_previous_key  crates/elnath_net/src/bin/elnath_server.rs:304
+    elnath_net::read_seat_key  crates/elnath_net/src/bin/elnath_server.rs:266  (expanded above)
+  elnath_net::revocation_policy  crates/elnath_net/src/bin/elnath_server.rs:312
     elnath_net::unix_now  crates/elnath_net/src/token.rs:466
     elnath_net::SeatKeyRing::new  crates/elnath_net/src/token.rs:257
     elnath_net::SeatKeyRing::rotate  crates/elnath_net/src/token.rs:273
@@ -1945,10 +1947,10 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:375
     elnath_net::open_atlas  crates/elnath_net/src/persistence.rs:45  (expanded above)
   elnath_sim::Atlas::actors  crates/elnath_sim/src/atlas.rs:276
   elnath_sim::Atlas::seed  crates/elnath_sim/src/atlas.rs:265
-  elnath_net::serving_app  crates/elnath_net/src/bin/elnath_server.rs:277
-    elnath_net::read_previous_key  crates/elnath_net/src/bin/elnath_server.rs:231  (expanded above)
-    elnath_net::read_netcode_key  crates/elnath_net/src/bin/elnath_server.rs:213
-    elnath_net::revocation_policy  crates/elnath_net/src/bin/elnath_server.rs:239  (expanded above)
+  elnath_net::serving_app  crates/elnath_net/src/bin/elnath_server.rs:350
+    elnath_net::read_previous_key  crates/elnath_net/src/bin/elnath_server.rs:304  (expanded above)
+    elnath_net::read_netcode_key  crates/elnath_net/src/bin/elnath_server.rs:286
+    elnath_net::revocation_policy  crates/elnath_net/src/bin/elnath_server.rs:312  (expanded above)
     elnath_net::server  crates/elnath_net/src/server.rs:763
       elnath_net::protocol  crates/elnath_net/src/lib.rs:194
       elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:448
@@ -2094,7 +2096,7 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:375
             elnath_core::VerifiedBundle::new  crates/elnath_core/src/region.rs:224  (expanded above)
     elnath_sim::Atlas::seed  crates/elnath_sim/src/atlas.rs:265
     elnath_sim::Atlas::actors  crates/elnath_sim/src/atlas.rs:276
-    elnath_net::admission_summary  crates/elnath_net/src/bin/elnath_server.rs:217
+    elnath_net::admission_summary  crates/elnath_net/src/bin/elnath_server.rs:290
   elnath_net::enable_zone_saves  crates/elnath_net/src/persistence.rs:233
     elnath_net::ZoneServer::restore_seat_numbers  crates/elnath_net/src/server.rs:201
     elnath_net::schedule  crates/elnath_net/src/persistence.rs:246
@@ -2256,12 +2258,12 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:375
         elnath_worldgen::work  crates/elnath_worldgen/src/prefetch.rs:156  (expanded above)
         elnath_net::classify  crates/elnath_net/src/persistence/pg_store.rs:192
     elnath_net::attempt  crates/elnath_net/src/persistence/pg_store.rs:246  (expanded above)
-  [schedule Update] elnath_net::stop_on_fault  crates/elnath_net/src/bin/elnath_server.rs:350
+  [schedule Update] elnath_net::stop_on_fault  crates/elnath_net/src/bin/elnath_server.rs:423
     elnath_net::ZoneServer::fault  crates/elnath_net/src/server.rs:236
-  [schedule Update] elnath_net::log_metrics  crates/elnath_net/src/bin/elnath_server.rs:321
+  [schedule Update] elnath_net::log_metrics  crates/elnath_net/src/bin/elnath_server.rs:394
     elnath_net::ZoneServer::metrics  crates/elnath_net/src/server.rs:208
       elnath_sim::Market::count  crates/elnath_sim/src/market.rs:88
-  [schedule Update] elnath_net::log_refusals  crates/elnath_net/src/bin/elnath_server.rs:338
+  [schedule Update] elnath_net::log_refusals  crates/elnath_net/src/bin/elnath_server.rs:411
     elnath_net::ZoneServer::refused  crates/elnath_net/src/server.rs:275
     elnath_net::ZoneServer::refusals  crates/elnath_net/src/server.rs:271
 ```
@@ -3485,24 +3487,25 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::XrPacket::from_json` | pub | `crates/elnath_core/src/xr.rs:177` | - | `crates/elnath_core/src/xr.rs` (4), `crates/elnath_sim/tests/xr_bridge.rs` (3) |
 | `elnath_core::XrPacket::to_json` | pub | `crates/elnath_core/src/xr.rs:184` | - | `crates/elnath_core/src/xr.rs` (5), `crates/elnath_sim/tests/xr_bridge.rs` (3) |
 | `elnath_core::check_size` | private | `crates/elnath_core/src/xr.rs:193` | `elnath_core::XrPacket::from_json`, `elnath_core::XrPacket::to_json` | - |
-| `elnath_net::read_plan` | private | `crates/elnath_net/src/bin/elnath_cli.rs:13` | `elnath_net::main` | - |
-| `elnath_net::decode_plan` | private | `crates/elnath_net/src/bin/elnath_cli.rs:20` | `elnath_net::read_plan` | `crates/elnath_net/src/bin/elnath_cli.rs` (1) |
-| `elnath_net::main` | private | `crates/elnath_net/src/bin/elnath_cli.rs:28` | - | `crates/elnath_net/tests/inspect_cli.rs` (1) |
-| `elnath_net::path` | private | `crates/elnath_net/src/bin/elnath_server.rs:49` | `elnath_net::parse` | - |
-| `elnath_net::parse` | private | `crates/elnath_net/src/bin/elnath_server.rs:53` | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_server.rs` (2) |
-| `elnath_net::read_seat_key` | private | `crates/elnath_net/src/bin/elnath_server.rs:193` | `elnath_net::main`, `elnath_net::read_previous_key` | `crates/elnath_net/src/bin/elnath_server.rs` (1) |
-| `elnath_net::key_source` | private | `crates/elnath_net/src/bin/elnath_server.rs:209` | `elnath_net::main` | - |
-| `elnath_net::read_netcode_key` | private | `crates/elnath_net/src/bin/elnath_server.rs:213` | `elnath_net::main`, `elnath_net::serving_app` | - |
-| `elnath_net::admission_summary` | private | `crates/elnath_net/src/bin/elnath_server.rs:217` | `elnath_net::serving_app` | `crates/elnath_net/src/bin/elnath_server.rs` (1) |
-| `elnath_net::read_previous_key` | private | `crates/elnath_net/src/bin/elnath_server.rs:231` | `elnath_net::main`, `elnath_net::serving_app` | - |
-| `elnath_net::revocation_policy` | private | `crates/elnath_net/src/bin/elnath_server.rs:239` | `elnath_net::main`, `elnath_net::serving_app` | `crates/elnath_net/src/bin/elnath_server.rs` (1) |
-| `elnath_net::serving_app` | private | `crates/elnath_net/src/bin/elnath_server.rs:277` | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_server.rs` (1) |
-| `elnath_net::log_metrics` | private | `crates/elnath_net/src/bin/elnath_server.rs:321` | `elnath_net::main` | - |
-| `elnath_net::log_refusals` | private | `crates/elnath_net/src/bin/elnath_server.rs:338` | `elnath_net::main` | - |
-| `elnath_net::stop_on_fault` | private | `crates/elnath_net/src/bin/elnath_server.rs:350` | `elnath_net::main` | - |
-| `elnath_net::open_pg_world` | private | `crates/elnath_net/src/bin/elnath_server.rs:358` | - | - |
-| `elnath_net::issue_metadata` | private | `crates/elnath_net/src/bin/elnath_server.rs:368` | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_server.rs` (1) |
-| `elnath_net::main` | private | `crates/elnath_net/src/bin/elnath_server.rs:375` | - | `crates/elnath_net/tests/private_netcode_login.rs` (1), `crates/elnath_net/tests/restart_gift_process.rs` (1), `crates/elnath_net/tests/revocation_restart.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (1) |
+| `elnath_net::read_plan` | private | `crates/elnath_net/src/bin/elnath_cli.rs:25` | `elnath_net::main` | - |
+| `elnath_net::decode_plan` | private | `crates/elnath_net/src/bin/elnath_cli.rs:32` | `elnath_net::read_plan` | `crates/elnath_net/src/bin/elnath_cli.rs` (1) |
+| `elnath_net::main` | private | `crates/elnath_net/src/bin/elnath_cli.rs:40` | - | `crates/elnath_net/tests/inspect_cli.rs` (1) |
+| `elnath_net::path` | private | `crates/elnath_net/src/bin/elnath_server.rs:105` | `elnath_net::parse` | - |
+| `elnath_net::parse` | private | `crates/elnath_net/src/bin/elnath_server.rs:110` | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_server.rs` (2) |
+| `elnath_net::version` | private | `crates/elnath_net/src/bin/elnath_server.rs:258` | `elnath_net::main` | - |
+| `elnath_net::read_seat_key` | private | `crates/elnath_net/src/bin/elnath_server.rs:266` | `elnath_net::main`, `elnath_net::read_previous_key` | `crates/elnath_net/src/bin/elnath_server.rs` (1) |
+| `elnath_net::key_source` | private | `crates/elnath_net/src/bin/elnath_server.rs:282` | `elnath_net::main` | - |
+| `elnath_net::read_netcode_key` | private | `crates/elnath_net/src/bin/elnath_server.rs:286` | `elnath_net::main`, `elnath_net::serving_app` | - |
+| `elnath_net::admission_summary` | private | `crates/elnath_net/src/bin/elnath_server.rs:290` | `elnath_net::serving_app` | `crates/elnath_net/src/bin/elnath_server.rs` (1) |
+| `elnath_net::read_previous_key` | private | `crates/elnath_net/src/bin/elnath_server.rs:304` | `elnath_net::main`, `elnath_net::serving_app` | - |
+| `elnath_net::revocation_policy` | private | `crates/elnath_net/src/bin/elnath_server.rs:312` | `elnath_net::main`, `elnath_net::serving_app` | `crates/elnath_net/src/bin/elnath_server.rs` (1) |
+| `elnath_net::serving_app` | private | `crates/elnath_net/src/bin/elnath_server.rs:350` | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_server.rs` (1) |
+| `elnath_net::log_metrics` | private | `crates/elnath_net/src/bin/elnath_server.rs:394` | `elnath_net::main` | - |
+| `elnath_net::log_refusals` | private | `crates/elnath_net/src/bin/elnath_server.rs:411` | `elnath_net::main` | - |
+| `elnath_net::stop_on_fault` | private | `crates/elnath_net/src/bin/elnath_server.rs:423` | `elnath_net::main` | - |
+| `elnath_net::open_pg_world` | private | `crates/elnath_net/src/bin/elnath_server.rs:431` | - | - |
+| `elnath_net::issue_metadata` | private | `crates/elnath_net/src/bin/elnath_server.rs:441` | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_server.rs` (1) |
+| `elnath_net::main` | private | `crates/elnath_net/src/bin/elnath_server.rs:448` | - | `crates/elnath_net/tests/private_netcode_login.rs` (1), `crates/elnath_net/tests/restart_gift_process.rs` (1), `crates/elnath_net/tests/revocation_restart.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (1) |
 | `elnath_net::receive` | private | `crates/elnath_net/src/client.rs:27` | `elnath_net::client` | - |
 | `elnath_net::client` | pub | `crates/elnath_net/src/client.rs:38` | `elnath_client::a_dodge_before_the_first_step_still_has_a_direction`, `elnath_client::a_dodge_in_the_air_is_refused`, `elnath_client::a_landed_strike_moves_the_arm_and_the_dummy_mesh`, `elnath_client::either_shift_dodges_along_the_walk_or_the_facing`, `elnath_client::keys_strike_and_guard_in_the_live_client_and_leave_replay_unchanged`, `elnath_client::only_capture_modes_leave_out_the_card`, `elnath_client::shift_spam_is_heard_once_a_dodge_and_stops_when_tired`, `elnath_client::staged_qa_suites_run_without_the_bar`, `elnath_client::the_dummy_stands_clear_and_behind_every_capture_camera`, `elnath_client::the_open_customizer_keeps_its_keys`, `elnath_client::the_open_customizer_keeps_shift`, `elnath_client::toggling_the_card_during_play_leaves_the_journal_and_save_unchanged` | `crates/elnath_client/src/framing.rs` (6), `crates/elnath_client/src/introspect.rs` (2), `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/common/udp.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/market.rs` (1), `crates/elnath_net/tests/private_netcode_login.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/reconnect_gift.rs` (1), `crates/elnath_net/tests/restart_gift.rs` (1), `crates/elnath_net/tests/restart_gift_process.rs` (1), `crates/elnath_net/tests/revocation_restart.rs` (1), `crates/elnath_net/tests/seat_tokens.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (1), `crates/elnath_net/tests/udp.rs` (2), `crates/elnath_net/tests/wan_load_stress.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_net/tests/zone_prefetch_shutdown.rs` (1) |
 | `elnath_net::connect` | private | `crates/elnath_net/src/client.rs:49` | `elnath_client::connected`, `elnath_net::join_local`, `elnath_net::join_udp` | - |
@@ -3582,7 +3585,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net::settles` | private | `crates/elnath_net/src/persistence/commit_worker.rs:363` | `elnath_net::commit` | - |
 | `elnath_net::checksum` | private | `crates/elnath_net/src/persistence/migrate.rs:22` | `elnath_net::migrate`, `elnath_net::pending` | `crates/elnath_net/src/persistence/migrate.rs` (2) |
 | `elnath_net::SchemaName::parse` | pub(super) | `crates/elnath_net/src/persistence/migrate.rs:38` | `elnath_net::PgStore::open_url` | `crates/elnath_net/src/persistence/migrate.rs` (1), `crates/elnath_net/src/persistence/pg_store.rs` (3) |
-| `elnath_net::SchemaName::as_str` | pub(super) | `crates/elnath_net/src/persistence/migrate.rs:51` | `elnath_client::CueTrack::read`, `elnath_client::Meshes::pose`, `elnath_client::advance`, `elnath_client::custom_surface`, `elnath_client::dress`, `elnath_client::fit`, `elnath_client::help_dialogue`, `elnath_client::is_path`, `elnath_client::redact`, `elnath_client::refresh`, `elnath_client::resident_name`, `elnath_client::scalp_role`, `elnath_client::tune_and_withheld_angles_frame_the_traveler_and_serialize`, `elnath_net::PgStore::fmt`, `elnath_net::configure`, `elnath_net::migrate`, `elnath_net::parse` | `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/introspect.rs` (1), `crates/elnath_client/src/live.rs` (5), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (1) |
+| `elnath_net::SchemaName::as_str` | pub(super) | `crates/elnath_net/src/persistence/migrate.rs:51` | `elnath_client::CueTrack::read`, `elnath_client::Meshes::pose`, `elnath_client::advance`, `elnath_client::custom_surface`, `elnath_client::dress`, `elnath_client::fit`, `elnath_client::help_dialogue`, `elnath_client::is_path`, `elnath_client::redact`, `elnath_client::refresh`, `elnath_client::resident_name`, `elnath_client::scalp_role`, `elnath_client::tune_and_withheld_angles_frame_the_traveler_and_serialize`, `elnath_net::PgStore::fmt`, `elnath_net::configure`, `elnath_net::migrate`, `elnath_net::parse` | `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/introspect.rs` (1), `crates/elnath_client/src/live.rs` (5), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs` (1), `crates/elnath_net/tests/cli_help.rs` (4), `crates/elnath_net/tests/transactional_persistence.rs` (1) |
 | `elnath_net::SchemaName::quoted` | private | `crates/elnath_net/src/persistence/migrate.rs:55` | `elnath_net::SchemaName::qualify`, `elnath_net::migrate` | - |
 | `elnath_net::SchemaName::qualify` | private | `crates/elnath_net/src/persistence/migrate.rs:59` | `elnath_net::migrate` | `crates/elnath_net/src/persistence/migrate.rs` (1) |
 | `elnath_net::SchemaName::lock_key` | pub(super) | `crates/elnath_net/src/persistence/migrate.rs:64` | `elnath_net::PgStore::run`, `elnath_net::migrate` | `crates/elnath_net/src/persistence/migrate.rs` (1) |
@@ -4672,8 +4675,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | Kind | Path or function | Location | When |
 |---|---|---|---|
 | argv | `elnath_client::main` | `crates/elnath_client/src/main.rs:211` | run time |
-| argv | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_cli.rs:29` | run time |
-| argv | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_server.rs:376` | run time |
+| argv | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_cli.rs:41` | run time |
+| argv | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_server.rs:450` | run time |
 | argv | `elnath_sim::main` | `crates/elnath_sim/src/main.rs:151` | run time |
 | argv | `elnath_sim::run` | `crates/elnath_sim/src/bin/elnath_journal.rs:7` | run time |
 | argv | `elnath_worldgen::main` | `crates/elnath_worldgen/src/main.rs:36` | run time |
@@ -4731,7 +4734,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | file open | `elnath_net::FileTransactionalStore::read_locked` | `crates/elnath_net/src/persistence/tx_store.rs:372` | run time |
 | file open | `elnath_net::is_uncommitted` | `crates/elnath_net/src/persistence/tx_store.rs:43` | run time |
 | file open | `elnath_net::read_hex_file` | `crates/elnath_net/src/login.rs:19` | run time |
-| file open | `elnath_net::read_plan` | `crates/elnath_net/src/bin/elnath_cli.rs:17` | run time |
+| file open | `elnath_net::read_plan` | `crates/elnath_net/src/bin/elnath_cli.rs:29` | run time |
 | file open | `elnath_net::read` | `crates/elnath_net/src/persistence/seat_numbers.rs:87` | run time |
 | file open | `elnath_net::read` | `crates/elnath_net/src/revocations.rs:17` | run time |
 | file open | `elnath_net::replace` | `crates/elnath_net/src/persistence.rs:131` | run time |
@@ -4746,7 +4749,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | fsync | `elnath_sim::Journal::play` | `crates/elnath_sim/src/journal.rs:124` | run time |
 | fsync | `elnath_sim::SessionJournal::save` | `crates/elnath_sim/src/session.rs:264` | run time |
 | stdin | `elnath_sim::main` | `crates/elnath_sim/src/main.rs:166` | run time |
-| stdout | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_cli.rs:45` | run time |
+| stdout | `elnath_net::main` | `crates/elnath_net/src/bin/elnath_cli.rs:70` | run time |
 | stdout | `elnath_sim::main` | `crates/elnath_sim/src/main.rs:164` | run time |
 | stdout | `elnath_worldgen::main` | `crates/elnath_worldgen/src/main.rs:38` | run time |
 
@@ -4809,7 +4812,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core` | `crates/elnath_core/src/stamina.rs` | unit | 3 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/xr.rs` | unit | 6 | `cargo test --locked -p elnath_core` |
 | `elnath_net` | `crates/elnath_net/src/bin/elnath_cli.rs` | unit | 1 | `cargo test --locked -p elnath_net` |
-| `elnath_net` | `crates/elnath_net/src/bin/elnath_server.rs` | unit | 10 | `cargo test --locked -p elnath_net` |
+| `elnath_net` | `crates/elnath_net/src/bin/elnath_server.rs` | unit | 12 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/src/client.rs` | unit | 2 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/src/lib.rs` | unit | 2 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/src/metrics.rs` | unit | 1 | `cargo test --locked -p elnath_net` |
@@ -4827,6 +4830,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net` | `crates/elnath_net/src/token.rs` | unit | 11 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/tests/bridge_state.rs` | integration | 1 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/tests/checkpoint_failure.rs` | integration | 1 | `cargo test --locked -p elnath_net` |
+| `elnath_net` | `crates/elnath_net/tests/cli_help.rs` | integration | 5 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/tests/convergence.rs` | integration | 1 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/tests/inspect_cli.rs` | integration | 3 | `cargo test --locked -p elnath_net` |
 | `elnath_net` | `crates/elnath_net/tests/market.rs` | integration | 2 | `cargo test --locked -p elnath_net` |
@@ -4901,7 +4905,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 6 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/zero_drift.rs` | integration | 4 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 916.
+Total test functions: 923.
 
 Crates with no test functions: none.
 
@@ -5364,17 +5368,19 @@ Crates with no test functions: none.
 | `xr_bounds_each_tracking_axis_in_metres` | `crates/elnath_core/src/xr.rs:306` | - | `XrPacket::from_json`, `XrPacket::to_json` |
 | `xr_rejects_nonfinite_tracking_and_invalid_controller_values` | `crates/elnath_core/src/xr.rs:318` | - | `XrPacket::to_json` |
 | `xr_rejects_invalid_slot_and_raw_material_recipe` | `crates/elnath_core/src/xr.rs:340` | - | `XrPacket::to_json` |
-| `oversized_input_cannot_be_truncated_into_a_valid_plan` | `crates/elnath_net/src/bin/elnath_cli.rs:55` | - | `decode_plan` |
-| `local_only_and_bounded` | `crates/elnath_net/src/bin/elnath_server.rs:473` | - | - |
-| `issue_metadata_reports_only_unix_timestamps` | `crates/elnath_net/src/bin/elnath_server.rs:509` | - | `SeatToken::issue`, `issue_metadata` |
-| `issue_mode_needs_a_client_and_excludes_serving_options` | `crates/elnath_net/src/bin/elnath_server.rs:518` | - | - |
-| `admission_options_are_serve_only_and_require_explicit_keys_and_cutoffs` | `crates/elnath_net/src/bin/elnath_server.rs:555` | - | - |
-| `revocation_options_need_a_file_for_offline_edits_and_a_well_formed_token` | `crates/elnath_net/src/bin/elnath_server.rs:575` | - | `SeatToken::issue`, `SeatToken::to_hex` |
-| `offline_revocation_checks_the_signature_and_reclaims_expired_entries` | `crates/elnath_net/src/bin/elnath_server.rs:606` | - | `RevocationList::revoke_exact`, `RevocationList::set_client_cutoff`, `SeatToken::issue`, `load_revocations`, `revocation_policy`, `unix_now`, `update_revocations` |
-| `startup_summary_counts_only_distinct_previous_keys_and_configured_cutoffs` | `crates/elnath_net/src/bin/elnath_server.rs:645` | - | `admission_summary` |
-| `serving_options_apply_before_the_first_udp_handshake` | `crates/elnath_net/src/bin/elnath_server.rs:664` | - | `Atlas::prefetched`, `SeatToken::issue`, `SeatToken::to_hex`, `ZoneServer::refusals`, `ZoneServer::refused`, `parse`, `serving_app`, `unix_now` |
-| `connect_issuance_requires_an_address_and_client_and_excludes_serving` | `crates/elnath_net/src/bin/elnath_server.rs:735` | - | - |
-| `seat_key_files_hold_64_hex_digits` | `crates/elnath_net/src/bin/elnath_server.rs:775` | - | `read_seat_key` |
+| `oversized_input_cannot_be_truncated_into_a_valid_plan` | `crates/elnath_net/src/bin/elnath_cli.rs:80` | - | `decode_plan` |
+| `help_and_version_are_commands_and_unknown_flags_are_not` | `crates/elnath_net/src/bin/elnath_server.rs:576` | - | - |
+| `help_states_the_real_defaults` | `crates/elnath_net/src/bin/elnath_server.rs:604` | - | - |
+| `local_only_and_bounded` | `crates/elnath_net/src/bin/elnath_server.rs:616` | - | - |
+| `issue_metadata_reports_only_unix_timestamps` | `crates/elnath_net/src/bin/elnath_server.rs:652` | - | `SeatToken::issue`, `issue_metadata` |
+| `issue_mode_needs_a_client_and_excludes_serving_options` | `crates/elnath_net/src/bin/elnath_server.rs:661` | - | - |
+| `admission_options_are_serve_only_and_require_explicit_keys_and_cutoffs` | `crates/elnath_net/src/bin/elnath_server.rs:698` | - | - |
+| `revocation_options_need_a_file_for_offline_edits_and_a_well_formed_token` | `crates/elnath_net/src/bin/elnath_server.rs:718` | - | `SeatToken::issue`, `SeatToken::to_hex` |
+| `offline_revocation_checks_the_signature_and_reclaims_expired_entries` | `crates/elnath_net/src/bin/elnath_server.rs:749` | - | `RevocationList::revoke_exact`, `RevocationList::set_client_cutoff`, `SeatToken::issue`, `load_revocations`, `revocation_policy`, `unix_now`, `update_revocations` |
+| `startup_summary_counts_only_distinct_previous_keys_and_configured_cutoffs` | `crates/elnath_net/src/bin/elnath_server.rs:788` | - | `admission_summary` |
+| `serving_options_apply_before_the_first_udp_handshake` | `crates/elnath_net/src/bin/elnath_server.rs:807` | - | `Atlas::prefetched`, `SeatToken::issue`, `SeatToken::to_hex`, `ZoneServer::refusals`, `ZoneServer::refused`, `parse`, `serving_app`, `unix_now` |
+| `connect_issuance_requires_an_address_and_client_and_excludes_serving` | `crates/elnath_net/src/bin/elnath_server.rs:879` | - | - |
+| `seat_key_files_hold_64_hex_digits` | `crates/elnath_net/src/bin/elnath_server.rs:919` | - | `read_seat_key` |
 | `submission_sequence_wraps_on_the_same_link` | `crates/elnath_net/src/client.rs:183` | - | `Atlas::id`, `submit` |
 | `a_new_link_waits_for_its_seat_and_resends_only_to_the_same_slot` | `crates/elnath_net/src/client.rs:200` | - | `Atlas::id`, `resend`, `submit` |
 | `extreme_cells_are_never_neighbours` | `crates/elnath_net/src/lib.rs:214` | - | `in_interest` |
@@ -5444,6 +5450,11 @@ Crates with no test functions: none.
 | `seat_keys_parse_from_64_hex_digits` | `crates/elnath_net/src/token.rs:811` | - | `hex`, `parse_seat_key` |
 | `one_crate_two_credits_survive_lost_reply_late_join_and_restart` | `crates/elnath_net/tests/bridge_state.rs:25` | - | `Atlas::bridge`, `Atlas::expedition_revision`, `BridgeState::distinct_maker`, `BridgeState::fittings`, `BridgeState::inspection_available`, `Expedition::pack`, `ExpeditionPack::next_id`, `Journal::play`, `SeatToken::issue`, `SeatToken::user_data`, `ZoneServer::connected`, `ZoneServer::pause`, `ZoneServer::refused`, `ZoneView::read`, `client`, `join_udp`, `leave`, `load_atlas`, `submit`, `unix_now` |
 | `failed_turn_checkpoint_faults_the_zone_and_keeps_the_last_durable_save` | `crates/elnath_net/tests/checkpoint_failure.rs:48` | - | `Atlas::expedition_revision`, `ZoneServer::fault`, `load_atlas`, `unix_now` |
+| `server_help_lists_every_option_and_exits_zero` | `crates/elnath_net/tests/cli_help.rs:32` | - | `SchemaName::as_str` |
+| `server_version_names_the_package_and_protocol_and_exits_zero` | `crates/elnath_net/tests/cli_help.rs:76` | - | `SchemaName::as_str` |
+| `server_argument_errors_exit_nonzero_with_usage_and_no_values` | `crates/elnath_net/tests/cli_help.rs:89` | - | `SchemaName::as_str` |
+| `server_refuses_a_non_unicode_argument_without_printing_it` | `crates/elnath_net/tests/cli_help.rs:109` | - | - |
+| `cli_help_and_version_exit_zero_and_unknown_flags_do_not` | `crates/elnath_net/tests/cli_help.rs:131` | - | `SchemaName::as_str` |
 | `two_clients_converge_on_the_authoritative_zone_through_a_reconnect` | `crates/elnath_net/tests/convergence.rs:264` | - | `Atlas::bridge`, `Atlas::restore`, `Atlas::status`, `Simulation::actor`, `Simulation::residents`, `ZoneServer::connected`, `ZoneServer::fault`, `ZoneServer::frames`, `ZoneServer::pause`, `ZoneServer::refusals`, `ZoneServer::refused`, `ZoneServer::sim`, `ZoneServer::visible_to`, `ZoneView::read`, `cell`, `client`, `join_local`, `leave`, `replay`, `server`, `submit` |
 | `builtin_replays_the_two_gather_fixture_on_stdout` | `crates/elnath_net/tests/inspect_cli.rs:20` | `elnath_cli` | - |
 | `custom_plan_matches_direct_steps_and_preserves_existing_output` | `crates/elnath_net/tests/inspect_cli.rs:46` | `elnath_cli` | `Simulation::actor`, `Simulation::new`, `generate`, `run` |
