@@ -202,9 +202,14 @@ impl Capture {
     }
 
     pub(crate) fn check(&self) -> Result<(), &'static str> {
+        self.check_since(self.started)
+    }
+
+    /// As `check`, for a run that times each of its steps.
+    pub(crate) fn check_since(&self, started: Instant) -> Result<(), &'static str> {
         if self.failed.load(Ordering::Relaxed) {
             Err("GPU pipeline compilation failed")
-        } else if self.started.elapsed() > RUN_LIMIT {
+        } else if started.elapsed() > RUN_LIMIT {
             Err("Hidden GPU run timed out")
         } else {
             Ok(())

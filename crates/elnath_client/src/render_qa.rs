@@ -5,6 +5,8 @@ use crate::{
     Chase, Player, RegionJournal, Resident, Valley,
     avatar::Waiting,
     customizer::Studio,
+    detail::Effects,
+    look::{self, Look, Sight, Site, Still},
     qa::{self, Suite},
     scenery::Paving,
     silk::{self, Silk},
@@ -147,6 +149,7 @@ impl Sunlight {
 pub(crate) enum Part {
     Timing,
     Fit,
+    Look,
     Shade,
 }
 
@@ -155,6 +158,7 @@ impl Part {
         match name {
             "timing" => Some(Self::Timing),
             "fit" => Some(Self::Fit),
+            "look" => Some(Self::Look),
             "shade" => Some(Self::Shade),
             _ => None,
         }
@@ -165,12 +169,13 @@ impl Part {
 enum Step {
     Time {
         light: usize,
-        prepass: bool,
+        cost: usize,
     },
     Scene {
         heading: usize,
         prepass: bool,
     },
+    Look(Look),
     Isolate,
     Hole {
         body: usize,
@@ -185,17 +190,38 @@ enum Step {
     },
 }
 
-const LIGHTS: [(TimeOfDay, Weather, Vec3); 2] = [
+pub(crate) const LIGHTS: [(TimeOfDay, Weather, Vec3); 3] = [
     (TimeOfDay::Midday, Weather::Clear, Vec3::new(1., 8., 4.)),
     (TimeOfDay::Night, Weather::Rain, Vec3::new(-3., 6., 5.)),
+    (TimeOfDay::Dusk, Weather::Rain, Vec3::new(-6., 3., 4.)),
 ];
+
+/// What each timed run draws, and whether it runs the depth and normal passes.
+/// Each adds to the one before, so their differences are the price of a step.
+const COSTS: [(&str, Effects, bool); 4] = [
+    ("low", Effects::NONE, false),
+    ("prepass", Effects::NONE, true),
+    (
+        "shading",
+        Effects {
+            glow: false,
+            ..Effects::FULL
+        },
+        true,
+    ),
+    ("full", Effects::FULL, true),
+];
+/// Added to the p95 frame time.
+const MAX_SHADING_MS: f64 = 3.;
+const MAX_GLOW_MS: f64 = 2.;
 
 fn plan(part: Option<Part>) -> Vec<Step> {
     let mut steps = all_steps();
     steps.retain(|step| match step {
-        Step::Isolate => part != Some(Part::Timing),
+        Step::Isolate => part.is_none_or(|p| p == Part::Fit || p == Part::Shade),
         Step::Time { .. } => part.is_none_or(|p| p == Part::Timing),
         Step::Scene { .. } | Step::Hole { .. } => part.is_none_or(|p| p == Part::Fit),
+        Step::Look(_) => part.is_none_or(|p| p == Part::Look),
         Step::Shade { .. } => part.is_none_or(|p| p == Part::Shade),
     });
     steps
@@ -204,15 +230,14 @@ fn plan(part: Option<Part>) -> Vec<Step> {
 fn all_steps() -> Vec<Step> {
     let mut steps = Vec::new();
     for light in 0..LIGHTS.len() {
-        for prepass in [false, true] {
-            steps.push(Step::Time { light, prepass });
-        }
+        steps.extend((0..COSTS.len()).map(|cost| Step::Time { light, cost }));
     }
     // Off, on, then off again. The last frame proves that nothing else moved.
     let passes = [false, true, false];
     for heading in 0..HEADINGS {
         steps.extend(passes.map(|prepass| Step::Scene { heading, prepass }));
     }
+    steps.extend(look::plan(HEADINGS).into_iter().map(Step::Look));
     steps.push(Step::Isolate);
     for body in 0..BODIES.len() {
         for blink in BLINKS {
@@ -249,6 +274,9 @@ pub(crate) struct Run {
     dir: PathBuf,
     steps: Vec<Step>,
     index: usize,
+    /// When the current step began. Each has its own time limit, because debug
+    /// builds need several minutes for all the timing cases.
+    began: Instant,
     frame: u32,
     waiting: bool,
     image: Option<Result<RgbImage, String>>,
@@ -258,7 +286,12 @@ pub(crate) struct Run {
     walk: Vec<Vec3>,
     seen: Option<Instant>,
     samples: BTreeMap<String, Vec<f64>>,
+    p95: Vec<f64>,
     timing: Vec<Value>,
+    site: Option<Site>,
+    sight: Option<Sight>,
+    stills: Vec<Still>,
+    look: Value,
     scenes: Vec<Value>,
     holes: Vec<Value>,
     poses: Vec<RgbImage>,
@@ -275,6 +308,7 @@ impl Run {
             part,
             steps: plan(part),
             index: 0,
+            began: Instant::now(),
             frame: 0,
             waiting: false,
             image: None,
@@ -284,7 +318,12 @@ impl Run {
             walk: Vec::new(),
             seen: None,
             samples: default(),
+            p95: Vec::new(),
             timing: Vec::new(),
+            site: None,
+            sight: None,
+            stills: Vec::new(),
+            look: Value::Null,
             scenes: Vec::new(),
             holes: Vec::new(),
             poses: Vec::new(),
@@ -296,6 +335,7 @@ impl Run {
 
     fn next(&mut self) {
         self.index += 1;
+        self.began = Instant::now();
         self.frame = 0;
     }
 
@@ -328,6 +368,22 @@ impl Run {
         self.held.push(frame);
         match step {
             Step::Time { .. } | Step::Isolate => {}
+            Step::Look(look) => {
+                let still = Still {
+                    look,
+                    sight: self.sight.unwrap(),
+                    frame: self.held.pop().unwrap(),
+                };
+                self.save(&still.frame, &still.file())?;
+                self.stills.push(still);
+                // `record` has already moved on, so this is the step after the still.
+                if !matches!(self.steps.get(self.index), Some(Step::Look(_))) {
+                    let stills = std::mem::take(&mut self.stills);
+                    let (report, failures) = look::judge(&stills, self.site.as_ref().unwrap());
+                    self.look = report;
+                    self.failures.extend(failures);
+                }
+            }
             Step::Scene { heading, .. } if self.held.len() == 3 => {
                 let held = std::mem::take(&mut self.held);
                 let control = compare(&held[0], &held[2]);
@@ -452,16 +508,33 @@ impl Run {
         self.samples["frame"].len() >= TIMED_FRAMES
     }
 
-    fn record_time(&mut self, light: usize, prepass: bool) {
+    fn record_time(&mut self, light: usize, cost: usize) {
         let mut samples = std::mem::take(&mut self.samples);
         let whole = samples.remove("frame").unwrap();
         let (p50, p95) = (percentile(&whole, 50), percentile(&whole, 95));
         let (time, weather, _) = LIGHTS[light];
+        let (case, _, prepass) = COSTS[cost];
         // An unoptimized client starves the GPU, which then runs at a fraction
         // of its clock and reports times it would never show in play.
         if OPTIMIZED && p95 > TARGET_P95_MS {
             self.failures
-                .push(format!("{time:?} {weather:?}: p95 {p95:.2} ms"));
+                .push(format!("{time:?} {weather:?} {case}: p95 {p95:.2} ms"));
+        }
+        self.p95.push(p95);
+        let added = |from: usize| {
+            self.p95
+                .len()
+                .checked_sub(1 + cost - from)
+                .map(|i| p95 - self.p95[i])
+        };
+        let (added, limit) = match case {
+            "shading" => (added(0), MAX_SHADING_MS),
+            "full" => (added(2), MAX_GLOW_MS),
+            _ => (None, f64::INFINITY),
+        };
+        if OPTIMIZED && let Some(ms) = added.filter(|ms| *ms > limit) {
+            self.failures
+                .push(format!("{time:?} {weather:?} {case}: adds {ms:.2} ms"));
         }
         let passes: BTreeMap<_, _> = samples
             .into_iter()
@@ -469,7 +542,8 @@ impl Run {
             .filter(|(_, ms)| *ms >= 0.01)
             .collect();
         self.timing.push(json!({
-            "time": time, "weather": weather, "prepass": prepass, "frames": whole.len(),
+            "time": time, "weather": weather, "case": case, "prepass": prepass,
+            "added_p95_ms": added, "frames": whole.len(),
             "p50_ms": p50, "p95_ms": p95, "max_ms": percentile(&whole, 100), "pass_p50_ms": passes,
         }));
     }
@@ -520,7 +594,7 @@ impl Run {
             "max_scene_px": MAX_SCENE_PX,
             "timing": self.timing, "scenes": self.scenes, "holes": self.holes,
             "pose_effect_px": effects, "body_shade": drop, "face_shade": self.shade,
-            "failures": self.failures,
+            "look": self.look, "failures": self.failures,
         });
         std::fs::write(self.dir.join(REPORT), serde_json::to_vec_pretty(&report)?)?;
         Ok(())
@@ -582,7 +656,7 @@ fn scene_failure(control: &Change, change: &Change) -> Option<String> {
 }
 
 /// Display light, Rec. 709 weights on decoded sRGB.
-fn luminance(pixel: &image::Rgb<u8>) -> f64 {
+pub(crate) fn luminance(pixel: &image::Rgb<u8>) -> f64 {
     let [r, g, b] = pixel.0.map(|c| {
         let c = f64::from(c) / 255.;
         if c <= 0.04045 {
@@ -795,6 +869,7 @@ struct Stage<'w, 's> {
     valley: Res<'w, Valley>,
     paving: Res<'w, Paving>,
     horizon: Res<'w, crate::horizon::Horizon>,
+    lamps: Query<'w, 's, Entity, With<crate::atmosphere::Lantern>>,
     capture: Res<'w, Capture>,
     adapter: Res<'w, RenderAdapterInfo>,
     diagnostics: Res<'w, DiagnosticsStore>,
@@ -814,6 +889,7 @@ struct Props<'w, 's> {
     panel: Panel<'w, 's>,
     studio: ResMut<'w, Studio>,
     suite: ResMut<'w, Suite>,
+    effects: ResMut<'w, Effects>,
     clock: ResMut<'w, TimeUpdateStrategy>,
 }
 
@@ -848,7 +924,7 @@ fn advance(
     stage: &Stage,
     props: &mut Props,
 ) -> Result<bool, Error> {
-    stage.capture.check()?;
+    stage.capture.check_since(run.began)?;
     if format!("{:?}", stage.adapter.backend) != "Vulkan" {
         return Err("Expected Vulkan".into());
     }
@@ -862,6 +938,7 @@ fn advance(
     let step = run.steps.get(run.index).copied();
     let light = match step {
         Some(Step::Time { light, .. }) => light,
+        Some(Step::Look(look)) => look.light(),
         _ => 0,
     };
     let (time, weather, toward) = LIGHTS[light];
@@ -881,7 +958,26 @@ fn advance(
     };
     let (camera, eye, lens, chase) = &mut *props.eye;
     let (player, body) = &mut *props.player;
-    let isolated = !matches!(step, Step::Time { .. } | Step::Scene { .. });
+    let isolated = match step {
+        Step::Time { .. } | Step::Scene { .. } => false,
+        Step::Look(look) => matches!(look, Look::Portrait { .. }),
+        _ => true,
+    };
+    let (effects, mut prepass) = match step {
+        Step::Time { cost, .. } => (COSTS[cost].1, COSTS[cost].2),
+        // The lamp glow would count as light on the paving.
+        Step::Look(Look::Gleam { .. } | Look::Pan(_)) => (COSTS[2].1, true),
+        Step::Look(Look::Base { occlusion }) => (
+            Effects {
+                occlusion,
+                ..Effects::FULL
+            },
+            true,
+        ),
+        Step::Look(_) => (Effects::FULL, true),
+        _ => (Effects::NONE, false),
+    };
+    props.effects.set_if_neq(effects);
     if isolated {
         for id in stage.children.iter_descendants(*player) {
             if let Ok(material) = stage.meshes.get(id) {
@@ -906,6 +1002,14 @@ fn advance(
         run.record(step, image?)?;
         return Ok(false);
     }
+    let dark = matches!(step, Step::Look(Look::Gleam { lamps: false, .. }));
+    for lamp in &stage.lamps {
+        commands.entity(lamp).insert(if dark {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
     run.frame += 1;
     let mut settle = 0;
     let mut hold = EXTRACT_FRAMES;
@@ -919,13 +1023,12 @@ fn advance(
         }
         commands.entity(*camera).insert(RenderLayers::layer(layer));
     };
-    let mut prepass = false;
     match step {
-        Step::Time { light, prepass: on } => {
+        Step::Time { light, cost } => {
             clock(true);
-            prepasses(commands, *camera, on);
+            prepasses(commands, *camera, prepass);
             if run.time(&stage.diagnostics) {
-                run.record_time(light, on);
+                run.record_time(light, cost);
                 run.next();
             }
             return Ok(false);
@@ -940,6 +1043,46 @@ fn advance(
             }
             // `follow` places the camera from this on the next frame.
             chase.yaw = heading as f32 * std::f32::consts::TAU / HEADINGS as f32;
+        }
+        Step::Look(look) => {
+            hold = POSE_FRAMES;
+            if run.site.is_none() {
+                let bundle = elnath_worldgen::generate(stage.journal.region())?;
+                let centre = bundle.region.settlement.centre.metres();
+                let stops = walk(&stage.valley, &stage.paving, body.translation)
+                    .ok_or("No back wall to look at")?;
+                let wall = stops[STOPS - 1] + Vec3::Z * WALL_GAP_M;
+                let centre = Vec3::from_array(centre);
+                run.site = Some(Site::new(&stage.valley, &stage.paving, centre, wall));
+            }
+            match look {
+                Look::Exposure { heading, .. } => {
+                    chase.yaw = heading as f32 * std::f32::consts::TAU / HEADINGS as f32;
+                }
+                Look::Portrait { body, hidden } => {
+                    run.blink = Some(0.);
+                    let view = if body { View::Body } else { View::Face };
+                    frame_on(view, 0, 1.);
+                    let layers: &[usize] = [&[0, AVATAR, FACE][..], &[0, FACE], &[0]][hidden];
+                    commands
+                        .entity(*camera)
+                        .insert(RenderLayers::from_layers(layers));
+                    commands.entity(*light_id).insert(Sunlight::Cast.casters());
+                }
+                _ => {}
+            }
+            if let Some(sight) = run.site.as_ref().and_then(|site| site.sight(look)) {
+                **eye = sight.eye;
+                if let Projection::Perspective(lens) = &mut **lens {
+                    lens.fov = sight.fov;
+                }
+            }
+            if let Projection::Perspective(lens) = &**lens {
+                run.sight = Some(Sight {
+                    eye: **eye,
+                    fov: lens.fov,
+                });
+            }
         }
         Step::Isolate => {
             clock(false);
@@ -1028,6 +1171,7 @@ fn advance(
     Ok(false)
 }
 
+/// `Effects` adds the passes it needs. This adds them on their own.
 fn prepasses(commands: &mut Commands, camera: Entity, on: bool) {
     if on {
         commands
@@ -1086,8 +1230,8 @@ mod tests {
             assert_eq!(stills, [false, true, false].map(|on| (heading, on)));
         }
         let timed = steps.iter().filter(|s| matches!(s, Step::Time { .. }));
-        assert_eq!(timed.count(), 4);
-        let parts = ["timing", "fit", "shade"].map(|name| plan(Part::parse(name)));
+        assert_eq!(timed.count(), LIGHTS.len() * COSTS.len());
+        let parts = ["timing", "fit", "look", "shade"].map(|name| plan(Part::parse(name)));
         let isolations = parts.iter().flatten().filter(|s| **s == Step::Isolate);
         assert_eq!(isolations.count(), 2);
         let mut joined = parts.concat();
@@ -1104,7 +1248,7 @@ mod tests {
         assert!(
             steps[..isolate]
                 .iter()
-                .all(|s| matches!(s, Step::Time { .. } | Step::Scene { .. }))
+                .all(|s| matches!(s, Step::Time { .. } | Step::Scene { .. } | Step::Look(_)))
         );
         for (_, body) in BODIES {
             let mut profile = elnath_core::CharacterProfile::default();
@@ -1152,6 +1296,26 @@ mod tests {
         assert_eq!(shoot([120; 3]), (3, 0, 0, 1));
         assert_eq!(run.scenes[0]["reshoots"], 1);
         assert!(run.failures.is_empty(), "{:?}", run.failures);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// No site is set, so judging before the last still would panic here.
+    #[test]
+    fn looks_are_held_until_the_last_still_is_shot() {
+        let dir = std::env::temp_dir().join(format!("elnath-looks-{}", std::process::id()));
+        let avatar = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut run = Run::new(&avatar, &dir, Some(Part::Look)).unwrap();
+        run.sight = Some(Sight {
+            eye: Transform::IDENTITY,
+            fov: 1.,
+        });
+        run.index = run.steps.len() - 3;
+        for held in 1..=2 {
+            let still = RgbImage::new(SIZE.0, SIZE.1);
+            run.record(run.steps[run.index], still).unwrap();
+            assert_eq!(run.stills.len(), held);
+        }
+        assert!(matches!(run.steps[run.index..], [Step::Look(_)]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

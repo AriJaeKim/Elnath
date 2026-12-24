@@ -33,19 +33,19 @@
     "author": "Ariel"
   },
   "assets/locales/en-US.ftl": {
-    "sha256": "d05eda480a567f2d76cd4026bc616899c389863e6fb7b80c46b21acfbb0bed92",
+    "sha256": "ffd858d15aa2c65c6c3cd8b570659acd35119c4f963ba218f8d9527b981377f5",
     "license": "MIT",
     "origin": "Original Elnath en-US dialogue, HUD and customizer strings",
     "author": "Ariel"
   },
   "assets/locales/ja-JP.ftl": {
-    "sha256": "36299d9f29dab8335fc35b1b7fce415603d21ddb6fe7a82f422a9378df8d61cd",
+    "sha256": "bdda7e2aa15cd67269c9b16740f3517a10543fa97a188dd0df754d17d205e852",
     "license": "MIT",
     "origin": "Original Elnath ja-JP dialogue, HUD and customizer strings",
     "author": "Ariel"
   },
   "assets/textures/README.md": {
-    "sha256": "5a095e3d793c31c4bfbacc4b8263293b3e31f875cf55bbfb184cc27881d05561",
+    "sha256": "82adf4a0cdf79823e1c4e629aa974cdc05c28506f6a107284e73fa411568d36c",
     "license": "MIT",
     "origin": "Original Elnath textures documentation",
     "author": "Ariel"

@@ -49,6 +49,7 @@ impl Prop {
 
 /// Most house and prop entities in camera range at once. A house shows either
 /// its near or its far set, with at most one entity per finish.
+/// Forges add one for their brick.
 const ENTITIES: usize = 120;
 /// Point lights are the costly part of a lamp. Later lamps only glow.
 const LIGHTS: usize = 8;
@@ -176,7 +177,7 @@ fn lamp(kit: &mut Kit) {
 }
 
 // A blade sign: the cloth hangs in the plane of the bracket and the wall normal.
-// Its wooden arm shares the cloth's material, so the whole prop is one entity.
+// Its arm shares the cloth's fine-grained sheet, so the whole prop is one entity.
 fn banner(kit: &mut Kit) {
     for (y, z, height, depth, rgb) in [
         (BRACKET_M, 0.29, 0.05, 0.6, WOOD),
@@ -185,7 +186,7 @@ fn banner(kit: &mut Kit) {
     ] {
         kit.block(
             "banner bracket",
-            Finish::Timber,
+            Finish::Plaster,
             rgb,
             Vec3::new(0., y, z),
             Vec3::new(0.05, height, depth),
@@ -205,7 +206,7 @@ fn banner(kit: &mut Kit) {
         ]
         .map(Vec2::from);
         let pose = Transform::from_rotation(Quat::from_rotation_y(FRAC_PI_2));
-        kit.shape("banner cloth", Finish::Timber, |brush| {
+        kit.shape("banner cloth", Finish::Plaster, |brush| {
             extrude(
                 brush,
                 &outline,
@@ -218,7 +219,7 @@ fn banner(kit: &mut Kit) {
     }
     let badge = Transform::from_xyz(0., HEM_M + 0.8, -middle)
         .with_rotation(Quat::from_rotation_x(FRAC_PI_4));
-    kit.shape("banner badge", Finish::Timber, |brush| {
+    kit.shape("banner badge", Finish::Plaster, |brush| {
         cuboid(brush, badge, Vec3::new(0.034, 0.16, 0.16), TRIM);
     });
 }
@@ -380,7 +381,13 @@ pub(crate) fn dress(valley: &Valley, region: &Region) -> Vec<Prop> {
         let (_, queue) = queues.iter_mut().find(|(kind, _)| *kind == wanted)?;
         queue.next()
     };
-    let mut budget = ENTITIES.saturating_sub(valley.houses.len() * Finish::ALL.len());
+    // Only forges are built of brick.
+    let forges = valley
+        .houses
+        .iter()
+        .filter(|h| h.kind == elnath_core::BuildingKind::Forge);
+    let walls = valley.houses.len() * (Finish::ALL.len() - 1) + forges.count();
+    let mut budget = ENTITIES.saturating_sub(walls);
     let mut props = vec![];
     loop {
         let before = props.len();
@@ -645,7 +652,7 @@ mod tests {
             let lots = valley.houses.len();
             if lots == 16 {
                 full_town += 1;
-                assert_eq!([lamps, banners, planters], [8, 4, 4]);
+                assert_eq!([lamps, banners, planters], [7, 3, 4]);
             }
             println!(
                 "seed {}: {lots} lots, {lamps} lamps, {banners} banners, {planters} planter pairs, {houses_used} + {props_used} entities",

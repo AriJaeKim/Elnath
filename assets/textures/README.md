@@ -11,7 +11,7 @@ python -I -B tools/generate_traveler.py
 python -B tools/test_textures.py
 ```
 
-The client embeds meadow, stone, plaster, timber, roof and leaf albedo as sRGB. Leaf alpha cuts out the crossed tree cards. Water stores linear X and Z normal components in red and green, and foam in blue. The region, clock, resident and controls plates sit behind live Bevy text.
+The client embeds meadow, plaster, timber and leaf albedo as sRGB. `stone.png` and `roof.png` are kept but no longer loaded. The Victorian sheets below replaced them. Leaf alpha cuts out the crossed tree cards. Water stores linear X and Z normal components in red and green, and foam in blue. The region, clock, resident and controls plates sit behind live Bevy text.
 
 The traveler generator packs face, iris, coat, cloth and hair albedo, a two-channel signed-distance field (`shift`) and a matcap (`gloss`) into the VRM. Red and green encode the negative and positive X light sweeps in head space. The PNG stores sRGB values for linear sampling. The different brow thresholds follow the asymmetric fringe.
 
@@ -19,9 +19,9 @@ The hair and lilac materials carry the strand highlight mask (`ring`) in the sha
 
 The bundled model uses `silk.wesl` for face light, shifted strand highlights, iris parallax, corneal reflections and a distance-scaled hull. The file retains MToon parameters and the matcap for other viewers. Local overrides use the importer's MToon pass.
 
-## Victorian PBR sheets (staged)
+## Victorian PBR sheets
 
-`victorian/` holds five tileable 512 by 512 materials for Silver Palace PR 2B, which is to wire them into `ExtendedMaterial<StandardMaterial, _>`. No shipped binary loads them yet. The client still draws the paint sheets above.
+`victorian/` holds five tileable 512 by 512 materials. `masonry.rs` embeds them and draws paving, walls, trim, roofs and timber with `ExtendedMaterial<StandardMaterial, Weathered>`. It divides out each sheet's mean albedo, so mesh colours set the brightness.
 
 | Material | Pattern | Suggested tile size |
 |---|---|---|

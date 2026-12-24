@@ -2,6 +2,7 @@
 mod atmosphere;
 mod avatar;
 mod customizer;
+mod detail;
 mod dialogue;
 mod expression;
 mod facade;
@@ -17,6 +18,8 @@ mod impostor;
 mod introspect;
 mod live;
 mod locomotion;
+mod look;
+mod masonry;
 mod motion_qa;
 mod online;
 mod paint;
@@ -71,6 +74,7 @@ struct Options {
     holdout: bool,
     secondary: Option<secondary::Mode>,
     render_style: Option<silk::RenderStyleMode>,
+    detail: Option<detail::Detail>,
     expect_inventory: Option<[usize; 3]>,
     avatar: Option<PathBuf>,
     voice: Option<PathBuf>,
@@ -115,6 +119,8 @@ impl Options {
                 });
             } else if flag == "--render-style" && options.render_style.is_none() {
                 options.render_style = Some(silk::RenderStyleMode::parse(value.to_str()?)?);
+            } else if flag == "--detail" && options.detail.is_none() {
+                options.detail = Some(detail::Detail::parse(value.to_str()?)?);
             } else if (flag == "--smoke"
                 || flag == "--qa-suite"
                 || flag == "--qa-holdout"
@@ -208,6 +214,7 @@ fn main() -> AppExit {
         holdout,
         secondary,
         render_style,
+        detail,
         expect_inventory,
         avatar,
         voice,
@@ -223,13 +230,14 @@ fn main() -> AppExit {
     }) = Options::parse(std::env::args_os().skip(1))
     else {
         eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --connect-token-file <path> | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--render-style hybrid|endfield|zzz] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --render-qa <output_dir> [--render-qa-part timing|fit|shade] | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS] [--inspect-json <file.json> [--inspect-page DEPTH:SIZE:CURSOR] [--inspect-events CATEGORY:SEVERITY:CURSOR]]]"
+            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --connect-token-file <path> | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--render-style hybrid|endfield|zzz] [--detail full|low] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --render-qa <output_dir> [--render-qa-part timing|fit|look|shade] | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS] [--inspect-json <file.json> [--inspect-page DEPTH:SIZE:CURSOR] [--inspect-events CATEGORY:SEVERITY:CURSOR]]]"
         );
         return AppExit::error();
     };
     let mut app = App::new();
     app.insert_resource(secondary.unwrap_or_default());
     app.insert_resource(render_style.unwrap_or_default());
+    app.insert_resource(detail.unwrap_or_default());
     if let Some(tag) = locale {
         app.insert_resource(dialogue::Speech::new(&tag));
     }
@@ -414,6 +422,8 @@ fn main() -> AppExit {
         return AppExit::error();
     }
     paint::register(&mut app);
+    masonry::register(&mut app);
+    detail::register(&mut app);
     silk::register(&mut app);
     fitting::register(&mut app);
     secondary::register(&mut app);
@@ -555,6 +565,7 @@ fn setup(
 type RegionAssets<'w> = (
     ResMut<'w, Assets<Mesh>>,
     ResMut<'w, Assets<paint::Paint>>,
+    ResMut<'w, Assets<masonry::Masonry>>,
     garden::GrassAssets<'w>,
     ResMut<'w, Assets<StandardMaterial>>,
 );
@@ -563,7 +574,7 @@ type RegionAssets<'w> = (
 // The camera, traveler, gaze target and HUD persist across region changes.
 fn stream(
     mut commands: Commands,
-    (mut meshes, mut materials, grass, mut standard): RegionAssets,
+    (mut meshes, mut materials, mut masonry, grass, mut standard): RegionAssets,
     dressing: online::Dressing,
     snapshot: Option<Res<online::Snapshot>>,
     (journal, horizon): (Option<Res<RegionJournal>>, Option<Res<horizon::Horizon>>),
@@ -601,7 +612,7 @@ fn stream(
     scenery::spawn(
         &mut commands,
         &mut meshes,
-        &mut materials,
+        (&mut materials, &mut masonry),
         &valley,
         centre,
         region,
