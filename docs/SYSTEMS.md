@@ -1,7 +1,7 @@
 # Elnath systems
 
 Scope: which crate owns what, where the boundaries are, and which open-source crates are integrated and why.
-Call paths and line numbers are in `docs/ARCHITECTURE_MAP.md`. Feature status is in `docs/FEATURE_CATALOG.md`.
+Call paths and line numbers are in `docs/ARCHITECTURE_MAP.md`. Feature status is in `docs/FEATURE_CATALOG.md`. Verification runs are in [`docs/evidence/`](evidence/README.md).
 
 ## Crate ownership
 
@@ -830,6 +830,28 @@ Both security workflows run on pushes to `main` and on Sundays (UTC). Only the a
 |---|---|---|
 | `codeql.yml` | Pull requests targeting `main` | Separate Rust, Python and GitHub Actions scans. Rust uses [no-build extraction](https://docs.github.com/en/code-security/reference/code-scanning/codeql/build-options-for-compiled-languages#building-rust) with the four headless crate paths and CI toolchain. It can run build scripts and macros without linking the desktop client. The job also reads Actions metadata. |
 | `scorecard.yml` | Branch protection rule changes | [OpenSSF Scorecard](https://github.com/ossf/scorecard-action#publishing-results) checks the public default branch. Only this job can request an OIDC token to publish public results. It skips non-public repositories. |
+
+## Rollup merges
+
+`tools/rollup_merge.py` merges reviewed slice branches into the current branch, in the order given, each with `--no-ff`. It uses the Python standard library and Git 2.38 or newer. It never pushes.
+
+| Task | Command |
+|---|---|
+| Plan the merges | `python -I -B tools/rollup_merge.py --dry-run feat/a feat/b` |
+| Merge and check | `python -I -B tools/rollup_merge.py feat/a feat/b` |
+| Test the tool | `python -I -B -m unittest discover -s tools -p test_rollup_merge.py` |
+
+Start on a clean rollup branch that contains the base. [`tools/rollup_merge.json`](../tools/rollup_merge.json) holds the rules for this repository. Another repository supplies its own file or `--config`. `--base`, `--generated`, `--ftl` and `--post-check` replace single settings.
+
+| Setting | Behavior |
+|---|---|
+| `generated_files` | If these are the only conflicts and both sides still have the file, its command rebuilds it from the merged sources and the merge completes. After the last merge every listed file is rebuilt, because Git can merge two generated files into stale text without a conflict. A command that changes any other file fails the run. |
+| `ftl_locale_files` | The merged locale files must have the same keys and no duplicates. Two branches that add one key in different places merge without a conflict. |
+| `post_checks` | All commands run after the merges, even if one fails. `{base}` is the base commit. |
+
+Any other conflict prints the files, aborts the merge, returns to the starting commit and exits 1. `--keep-conflict` leaves the merge open instead. Remembered `rerere` resolutions are off. A failed check also exits 1 but keeps the merges for inspection. Bad input, a dirty tree or an open merge exits 2 before any change.
+
+Limits: a dry run does not run the configured commands, so it cannot predict a failed check. A merge without conflicts can still break behavior. Run the affected tests on the combined head. The rollback overwrites the listed generated files and leaves other edits by a configured command in place. Do not edit the tree during a run.
 
 ## Architecture map
 
