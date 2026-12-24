@@ -3,13 +3,14 @@
 //! replacement for the simulation journal or the Atlas checkpoint.
 use elnath_core::{Actor, Command, Intent, Memory, Receipt};
 use elnath_sim::Repair;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 const SCHEMA: u8 = 1;
@@ -119,7 +120,7 @@ pub struct Posting {
 
 /// All projections refer to the same commit. One crate identifies one repair.
 /// A bridge absent from this index has no committed opening.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub operations: BTreeMap<(Actor, u64), Delivery>,
     pub consumed_crates: BTreeMap<u64, u64>,
@@ -279,37 +280,158 @@ impl History {
         Ok(tx_id)
     }
 
+    /// `[<schema>,[<changes>]`, the first part of the payload.
+    fn write_changes(&self, mut out: impl Write) -> io::Result<()> {
+        write!(out, "[{SCHEMA},")?;
+        Ok(serde_json::to_writer(out, &self.changes)?)
+    }
+
+    /// `,[<postings>]]`, the rest of the payload.
+    fn write_postings(&self, mut out: impl Write) -> io::Result<()> {
+        out.write_all(b",")?;
+        serde_json::to_writer(&mut out, &self.state.postings)?;
+        out.write_all(b"]")
+    }
+
     /// `["<BLAKE3 hex>",<payload>]`. Serialize the payload once, straight into
     /// the file buffer, then hash it there and fill in the reserved digest.
     fn encode(&self) -> io::Result<Vec<u8>> {
-        const HEX: usize = 2 * blake3::OUT_LEN;
-        let mut bytes = Vec::new();
-        write!(bytes, "[\"{:0HEX$}\",", 0)?;
-        let payload = bytes.len();
-        let data = (SCHEMA, &self.changes, &self.state.postings);
-        serde_json::to_writer(&mut bytes, &data)?;
-        let hash = blake3::hash(&bytes[payload..]).to_hex();
-        bytes[2..2 + HEX].copy_from_slice(hash.as_bytes());
+        // Enough for typical IDs. Longer ones only make the buffer grow.
+        let about = 128 + 200 * self.changes.len() + 88 * self.state.postings.len();
+        let mut bytes = Vec::with_capacity(about);
+        bytes.extend_from_slice(b"[\"");
+        bytes.resize(HASH.end, b'0');
+        bytes.extend_from_slice(b"\",");
+        self.write_changes(&mut bytes)?;
+        self.write_postings(&mut bytes)?;
         bytes.push(b']');
+        seal_payload(&mut bytes);
         Ok(bytes)
     }
 
+    /// Accept only the exact bytes `encode` writes.
+    #[cfg(test)]
     fn decode(bytes: &[u8]) -> Result<Self, StoreError> {
-        let (_, (schema, changes, _)): (String, (u8, Vec<Change>, Vec<Posting>)) =
+        Self::decode_changes(bytes).map(|(history, _)| history)
+    }
+
+    /// Also returns where the list of changes ends: the offset of its bracket.
+    fn decode_changes(bytes: &[u8]) -> Result<(Self, usize), StoreError> {
+        // The comparison below covers what is skipped here.
+        let (_, (schema, changes, _)): (IgnoredAny, (u8, Vec<Change>, IgnoredAny)) =
             serde_json::from_slice(bytes).map_err(|_| StoreError::Malformed)?;
         if schema != SCHEMA {
             return Err(StoreError::Malformed);
         }
         let mut history = Self::default();
+        history.changes.reserve_exact(changes.len());
         for change in changes {
             history.append(change).map_err(|_| StoreError::Malformed)?;
         }
         // Require the canonical encoding including the BLAKE3 digest. This
         // also detects missing legs, extra fields and duplicate operations.
-        if history.encode()? != bytes {
-            return Err(StoreError::Malformed);
+        let end = history.matches(bytes).ok_or(StoreError::Malformed)?;
+        Ok((history, end))
+    }
+
+    /// Whether `bytes` is this history's encoding, without building a second
+    /// one. Returns the offset of the bracket that ends the changes.
+    fn matches(&self, bytes: &[u8]) -> Option<usize> {
+        let payload = bytes.get(PAYLOAD..)?.strip_suffix(b"]")?;
+        let mut expected = Expected(payload);
+        self.write_changes(&mut expected).ok()?;
+        let end = bytes.len() - 1 - expected.0.len() - 1;
+        self.write_postings(&mut expected).ok()?;
+        let sealed = expected.0.is_empty()
+            && bytes.starts_with(b"[\"")
+            && bytes[HASH] == *blake3::hash(payload).to_hex().as_bytes()
+            && bytes[HASH.end..PAYLOAD] == *b"\",";
+        sealed.then_some(end)
+    }
+}
+
+/// Where the digest's hex and the payload sit in a store file.
+const HASH: std::ops::Range<usize> = 2..2 + 2 * blake3::OUT_LEN;
+const PAYLOAD: usize = HASH.end + 2;
+
+/// Hash the payload of a complete file image into its reserved digest.
+fn seal_payload(bytes: &mut [u8]) {
+    let end = bytes.len() - 1;
+    let hash = blake3::hash(&bytes[PAYLOAD..end]).to_hex();
+    bytes[HASH].copy_from_slice(hash.as_bytes());
+}
+
+/// Accepts only a write of the bytes it still holds.
+struct Expected<'a>(&'a [u8]);
+
+impl Write for Expected<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .strip_prefix(bytes)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A history and the exact file that encodes it.
+struct Image {
+    history: History,
+    bytes: Vec<u8>,
+    /// Offset of the bracket that ends the list of changes.
+    changes_end: usize,
+}
+
+impl Image {
+    fn empty() -> io::Result<Self> {
+        let history = History::default();
+        let bytes = history.encode()?;
+        let changes_end = PAYLOAD + "[1,[".len();
+        Ok(Self {
+            history,
+            bytes,
+            changes_end,
+        })
+    }
+
+    fn decode(bytes: Vec<u8>) -> Result<Self, StoreError> {
+        let (history, changes_end) = History::decode_changes(&bytes)?;
+        Ok(Self {
+            history,
+            bytes,
+            changes_end,
+        })
+    }
+
+    /// Append to the history and splice the same change into its encoding, as
+    /// if it had been encoded again. After an error neither half is usable.
+    fn append(&mut self, change: Change) -> Result<u64, StoreError> {
+        /// Ends the postings, the payload and the file.
+        const TAIL: &[u8] = b"]]]";
+        let old = self.history.state.postings.len();
+        let id = self.history.append(change)?;
+        self.bytes.truncate(self.bytes.len() - TAIL.len());
+        for (i, posting) in self.history.state.postings.iter().enumerate().skip(old) {
+            if i > 0 {
+                self.bytes.push(b',');
+            }
+            serde_json::to_writer(&mut self.bytes, posting).map_err(io::Error::from)?;
         }
-        Ok(history)
+        self.bytes.extend_from_slice(TAIL);
+        let mut text = Vec::with_capacity(256);
+        if id > 1 {
+            text.push(b',');
+        }
+        serde_json::to_writer(&mut text, &change).map_err(io::Error::from)?;
+        let at = self.changes_end;
+        self.changes_end += text.len();
+        self.bytes.splice(at..at, text);
+        seal_payload(&mut self.bytes);
+        Ok(id)
     }
 }
 
@@ -318,6 +440,11 @@ impl History {
 pub struct FileTransactionalStore {
     path: PathBuf,
     max_bytes: u64,
+    /// The file as this handle last read or wrote it, already decoded. Used only
+    /// while the file still holds exactly these bytes, so another writer or any
+    /// damage is noticed as before. Taken out during a call and put back when the
+    /// call leaves it valid.
+    last: Mutex<Option<Image>>,
 }
 
 impl FileTransactionalStore {
@@ -325,6 +452,7 @@ impl FileTransactionalStore {
         let store = Self {
             path: std::path::absolute(path)?,
             max_bytes: MAX_STORE_BYTES,
+            last: Mutex::new(None),
         };
         // Check before read_locked creates the sibling lock file.
         let invalid = |reason| io::Error::new(io::ErrorKind::InvalidInput, reason);
@@ -334,7 +462,8 @@ impl FileTransactionalStore {
         if is_reserved(name) {
             return Err(invalid("store file name contains the reserved .txtmp-").into());
         }
-        let (_lock, _) = store.read_locked()?;
+        let (_lock, image) = store.read_locked()?;
+        store.keep(image);
         store.sweep_orphans(name)?;
         Ok(store)
     }
@@ -358,7 +487,7 @@ impl FileTransactionalStore {
         Ok(())
     }
 
-    fn read_locked(&self) -> Result<(File, History), StoreError> {
+    fn read_locked(&self) -> Result<(File, Image), StoreError> {
         let mut name = self.path.as_os_str().to_owned();
         name.push(".lock");
         let lock = File::options()
@@ -368,57 +497,82 @@ impl FileTransactionalStore {
             .truncate(false)
             .open(name)?;
         lock.lock()?;
+        let last = self.last().take();
         let mut bytes = Vec::new();
         match File::open(&self.path) {
-            Ok(file) => file.take(self.max_bytes + 1).read_to_end(&mut bytes)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((lock, History::default())),
+            Ok(file) => {
+                // Room for the whole file and for the read that finds its end.
+                let len = file.metadata()?.len().min(self.max_bytes);
+                bytes.reserve_exact(len as usize + 1);
+                file.take(self.max_bytes + 1).read_to_end(&mut bytes)?
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((lock, Image::empty()?)),
             Err(e) => return Err(e.into()),
         };
         if bytes.len() as u64 > self.max_bytes {
             return Err(StoreError::Malformed);
         }
-        Ok((lock, History::decode(&bytes)?))
+        let image = match last {
+            Some(last) if last.bytes == bytes => last,
+            _ => Image::decode(bytes)?,
+        };
+        Ok((lock, image))
     }
 
-    fn persist(&self, mut history: History, change: Change) -> Result<u64, StoreError> {
-        let id = history.append(change)?;
-        let bytes = history.encode()?;
-        if bytes.len() as u64 > self.max_bytes {
+    /// Only locked for a moment, and always while holding the file lock.
+    fn last(&self) -> std::sync::MutexGuard<'_, Option<Image>> {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn keep(&self, image: Image) {
+        *self.last() = Some(image);
+    }
+
+    /// Keeps the new image only once the file holds it.
+    fn persist(&self, mut image: Image, change: Change) -> Result<u64, StoreError> {
+        let id = image.append(change)?;
+        if image.bytes.len() as u64 > self.max_bytes {
             return Err(StoreError::StoreFull);
         }
         super::replace(&self.path, temp_name, |file| {
-            stage(file, &bytes)?;
-            seal(file, &bytes)
+            stage(file, &image.bytes)?;
+            seal(file, &image.bytes)
         })?;
+        self.keep(image);
         Ok(id)
     }
 }
 
 impl TransactionalStore for FileTransactionalStore {
     fn commit(&self, delivery: Delivery) -> Result<Receipt, StoreError> {
-        let (_lock, history) = self.read_locked()?;
+        let (_lock, image) = self.read_locked()?;
         let key = (delivery.command.actor, delivery.command.id);
-        if let Some(prior) = history.state.operations.get(&key) {
-            return if *prior == delivery {
+        if let Some(&prior) = image.history.state.operations.get(&key) {
+            self.keep(image);
+            return if prior == delivery {
                 Ok(prior.receipt)
             } else {
                 Err(StoreError::PayloadConflict)
             };
         }
-        self.persist(history, Change::Deliver(delivery))?;
+        self.persist(image, Change::Deliver(delivery))?;
         Ok(delivery.receipt)
     }
 
     fn reverse(&self, tx_id: u64) -> Result<u64, StoreError> {
-        let (_lock, history) = self.read_locked()?;
-        if let Some(&id) = history.reversals.get(&tx_id) {
+        let (_lock, image) = self.read_locked()?;
+        if let Some(&id) = image.history.reversals.get(&tx_id) {
+            self.keep(image);
             return Ok(id);
         }
-        self.persist(history, Change::Reverse(tx_id))
+        self.persist(image, Change::Reverse(tx_id))
     }
 
     fn snapshot(&self) -> Result<Snapshot, StoreError> {
-        Ok(self.read_locked()?.1.state)
+        let (_lock, image) = self.read_locked()?;
+        let state = image.history.state.clone();
+        self.keep(image);
+        Ok(state)
     }
 }
 
@@ -541,5 +695,97 @@ mod tests {
             History::decode(&history.encode().unwrap()),
             Err(StoreError::Malformed)
         ));
+    }
+
+    /// `n` deliveries with every kind of contributor, claim and size of ID.
+    fn numbered(n: u64) -> Delivery {
+        let [carrier, other] = match n % 2 {
+            0 => [Actor::A, Actor::B],
+            _ => [Actor::B, Actor::A],
+        };
+        Delivery {
+            command: Command {
+                actor: carrier,
+                id: if n == 7 { u64::MAX } else { n },
+                action: match n % 4 {
+                    0 => Intent::Deliver,
+                    _ => Intent::DeliverAt(n),
+                },
+            },
+            crate_id: n << 20,
+            receipt: Receipt {
+                carrier,
+                maker: [None, Some(carrier), Some(other)][(n % 3) as usize],
+                tick: n * 60,
+            },
+        }
+    }
+
+    #[test]
+    fn a_spliced_image_is_what_encoding_or_decoding_again_would_give() {
+        let mut image = Image::empty().unwrap();
+        let same = |image: &Image| {
+            assert_eq!(image.bytes, image.history.encode().unwrap());
+            let again = Image::decode(image.bytes.clone()).unwrap();
+            assert_eq!(again.changes_end, image.changes_end);
+            assert_eq!(again.history.state, image.history.state);
+            assert_eq!(again.history.reversals, image.history.reversals);
+        };
+        same(&image);
+        for n in 1..=40 {
+            image.append(Change::Deliver(numbered(n))).unwrap();
+            same(&image);
+            if n % 5 == 0 {
+                let deliver = image.history.changes.len() as u64;
+                image.append(Change::Reverse(deliver)).unwrap();
+                same(&image);
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_image_never_hides_a_refusal_damage_or_another_writer() {
+        let dir = std::env::temp_dir().join(format!("elnath-kept-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("world");
+        let [store, other] = [(); 2].map(|()| FileTransactionalStore::open(&path).unwrap());
+        store.commit(numbered(1)).unwrap();
+        // Refused changes touch the taken history, so it must not come back.
+        let mut twice = numbered(2);
+        twice.crate_id = numbered(1).crate_id;
+        let mut conflict = numbered(1);
+        conflict.receipt.tick += 1;
+        for _ in 0..2 {
+            assert!(matches!(
+                store.commit(twice),
+                Err(StoreError::CrateAlreadyConsumed)
+            ));
+            assert!(matches!(
+                store.commit(conflict),
+                Err(StoreError::PayloadConflict)
+            ));
+            assert!(matches!(store.reverse(9), Err(StoreError::InvalidReversal)));
+        }
+        assert_eq!(store.snapshot().unwrap().operations.len(), 1);
+        other.commit(numbered(2)).unwrap();
+        assert_eq!(store.reverse(2).unwrap(), 3);
+        assert_eq!(store.snapshot().unwrap(), other.snapshot().unwrap());
+        // Damage of the same length, after this handle has kept the file.
+        let good = fs::read(&path).unwrap();
+        let mut bad = good.clone();
+        bad[100] ^= 1;
+        fs::write(&path, &bad).unwrap();
+        assert!(matches!(store.snapshot(), Err(StoreError::Malformed)));
+        assert!(matches!(
+            store.commit(numbered(3)),
+            Err(StoreError::Malformed)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bad);
+        fs::write(&path, &good).unwrap();
+        assert_eq!(store.snapshot().unwrap(), other.snapshot().unwrap());
+        // A removed file is an empty store again, whatever was kept.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(store.snapshot().unwrap(), Snapshot::default());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -8,7 +8,9 @@
 use crate::PROTOCOL_ID;
 use lightyear::netcode::{ConnectToken, Key, USER_DATA_BYTES};
 use lightyear::prelude::Authentication;
-use std::collections::BTreeMap;
+use std::collections::{HashMap, hash_map::Entry};
+use std::fmt::Write;
+use std::hash::Hash;
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -216,7 +218,11 @@ impl SeatToken {
     }
 
     pub fn from_hex(text: &str) -> Result<Self, Refusal> {
-        Self::from_bytes(&unhex(text.trim()).ok_or(Refusal::Malformed)?)
+        let mut bytes = [0; SEAT_TOKEN_BYTES];
+        if !unhex_into(text.trim(), &mut bytes) {
+            return Err(Refusal::Malformed);
+        }
+        Self::from_bytes(&bytes)
     }
 
     /// Netcode user data: the token, then zeros.
@@ -238,10 +244,12 @@ impl SeatToken {
 }
 
 fn mac(key: &SeatKey, fields: &[u8; FIELD_BYTES]) -> blake3::Hash {
-    let mut hasher = blake3::Hasher::new_keyed(key);
-    hasher.update(DOMAIN);
-    hasher.update(fields);
-    hasher.finalize()
+    // One block, so one compression, without a streaming hasher's chunk state.
+    let mut message = [0; DOMAIN.len() + FIELD_BYTES];
+    let (domain, rest) = message.split_at_mut(DOMAIN.len());
+    domain.copy_from_slice(DOMAIN);
+    rest.copy_from_slice(fields);
+    blake3::keyed_hash(key, &message)
 }
 
 /// Includes the primary key. A retaining rotation evicts the oldest key first.
@@ -291,7 +299,6 @@ impl SeatKeyRing {
 /// Shared by exact tokens, client cutoffs and seat cutoffs.
 pub const MAX_REVOCATION_ENTRIES: usize = 4096;
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Target {
     Token([u8; 32]),
     Client(u64),
@@ -302,50 +309,98 @@ enum Target {
 /// inclusive minimum issue times for clients and seats, all in Unix seconds.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct RevocationList {
-    entries: BTreeMap<Target, u64>,
+    tokens: HashMap<[u8; 32], u64>,
+    clients: HashMap<u64, u64>,
+    seats: HashMap<u16, u64>,
 }
 
 const REVOCATION_HEADER: &str = "elnath-revocations v1";
+const REVOCATIONS_FULL: &str = "seat token revocation list is full";
+
+/// Add an entry or move its time later. Returns whether that changed anything.
+fn raise<K: Eq + Hash>(table: &mut HashMap<K, u64>, key: K, time: u64) -> bool {
+    match table.entry(key) {
+        Entry::Occupied(mut entry) => {
+            let later = time > *entry.get();
+            if later {
+                entry.insert(time);
+            }
+            later
+        }
+        Entry::Vacant(entry) => {
+            entry.insert(time);
+            true
+        }
+    }
+}
+
+fn missing<K: Eq + Hash>(table: &HashMap<K, u64>, other: &HashMap<K, u64>) -> usize {
+    other.keys().filter(|key| !table.contains_key(key)).count()
+}
+
+/// Files list their entries in ascending order.
+fn sorted<K: Copy + Ord>(table: &HashMap<K, u64>) -> Vec<(K, u64)> {
+    let mut entries: Vec<_> = table.iter().map(|(&key, &time)| (key, time)).collect();
+    entries.sort_unstable();
+    entries
+}
 
 impl RevocationList {
-    /// The header, then the longest entry (`token`, digest, 20 digits) per line.
+    /// `token`, digest, 20 digits, spaces and a line ending of two bytes.
+    const MAX_LINE_BYTES: usize = 6 + 64 + 1 + 20 + 2;
+    /// The header, then the longest entry per line.
     pub(crate) const MAX_FILE_BYTES: usize =
-        REVOCATION_HEADER.len() + 2 + MAX_REVOCATION_ENTRIES * (6 + 64 + 1 + 20 + 2);
+        REVOCATION_HEADER.len() + 2 + MAX_REVOCATION_ENTRIES * Self::MAX_LINE_BYTES;
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.tokens.len() + self.clients.len() + self.seats.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len() == 0
     }
 
     /// Add every entry of `other`, keeping the later time of any pair, or
     /// change nothing if the union would not fit. Returns entries added or raised.
     pub fn merge(&mut self, other: &Self) -> Result<usize, &'static str> {
-        let mut merged = self.clone();
-        for (target, &time) in &other.entries {
-            merged.record_revocation(target.clone(), time)?;
+        let added = missing(&self.tokens, &other.tokens)
+            + missing(&self.clients, &other.clients)
+            + missing(&self.seats, &other.seats);
+        if self.len() + added > MAX_REVOCATION_ENTRIES {
+            return Err(REVOCATIONS_FULL);
         }
-        let changed = merged
-            .entries
-            .iter()
-            .filter(|(target, time)| self.entries.get(target) != Some(time))
-            .count();
-        *self = merged;
-        Ok(changed)
+        fn apply<K: Copy + Eq + Hash>(
+            table: &mut HashMap<K, u64>,
+            other: &HashMap<K, u64>,
+        ) -> usize {
+            let raised = other
+                .iter()
+                .filter(|&(&key, &time)| raise(table, key, time));
+            raised.count()
+        }
+        Ok(apply(&mut self.tokens, &other.tokens)
+            + apply(&mut self.clients, &other.clients)
+            + apply(&mut self.seats, &other.seats))
     }
 
     /// One entry per line: `token <digest> <expiry>`, `client <id> <cutoff>`
     /// or `seat <index> <cutoff>`. Exact tokens appear only as digests.
     pub fn encode(&self) -> String {
-        let mut text = format!("{REVOCATION_HEADER}\n");
-        for (target, time) in &self.entries {
-            text += &match target {
-                Target::Token(digest) => format!("token {} {time}\n", hex(digest)),
-                Target::Client(id) => format!("client {id} {time}\n"),
-                Target::Seat(seat) => format!("seat {seat} {time}\n"),
-            };
+        const INFALLIBLE: &str = "a String accepts every write";
+        let mut text =
+            String::with_capacity(REVOCATION_HEADER.len() + 1 + self.len() * Self::MAX_LINE_BYTES);
+        text.push_str(REVOCATION_HEADER);
+        text.push('\n');
+        for (digest, time) in sorted(&self.tokens) {
+            text.push_str("token ");
+            push_hex(&mut text, &digest);
+            writeln!(text, " {time}").expect(INFALLIBLE);
+        }
+        for (id, time) in sorted(&self.clients) {
+            writeln!(text, "client {id} {time}").expect(INFALLIBLE);
+        }
+        for (seat, time) in sorted(&self.seats) {
+            writeln!(text, "seat {seat} {time}").expect(INFALLIBLE);
         }
         text
     }
@@ -363,10 +418,13 @@ impl RevocationList {
             return Err(format!("line 1: expected `{REVOCATION_HEADER}`"));
         }
         let mut list = Self::default();
+        // Nearly every long file is mostly exact tokens of about this length.
+        let about = text.len() / (6 + 64 + 1 + 10 + 1);
+        list.tokens.reserve(about.min(MAX_REVOCATION_ENTRIES));
         for (line, number) in lines {
             let (target, time) =
                 revocation(line).ok_or_else(|| format!("line {number}: malformed entry"))?;
-            if list.entries.contains_key(&target) {
+            if list.contains(&target) {
                 return Err(format!("line {number}: repeated entry"));
             }
             list.record_revocation(target, time)
@@ -375,14 +433,23 @@ impl RevocationList {
         Ok(list)
     }
 
-    fn record_revocation(&mut self, target: Target, time: u64) -> Result<(), &'static str> {
-        if let Some(current) = self.entries.get_mut(&target) {
-            *current = (*current).max(time);
-        } else if self.entries.len() >= MAX_REVOCATION_ENTRIES {
-            return Err("seat token revocation list is full");
-        } else {
-            self.entries.insert(target, time);
+    fn contains(&self, target: &Target) -> bool {
+        match target {
+            Target::Token(digest) => self.tokens.contains_key(digest),
+            Target::Client(id) => self.clients.contains_key(id),
+            Target::Seat(seat) => self.seats.contains_key(seat),
         }
+    }
+
+    fn record_revocation(&mut self, target: Target, time: u64) -> Result<(), &'static str> {
+        if self.len() >= MAX_REVOCATION_ENTRIES && !self.contains(&target) {
+            return Err(REVOCATIONS_FULL);
+        }
+        match target {
+            Target::Token(digest) => raise(&mut self.tokens, digest, time),
+            Target::Client(id) => raise(&mut self.clients, id, time),
+            Target::Seat(seat) => raise(&mut self.seats, seat, time),
+        };
         Ok(())
     }
 
@@ -406,37 +473,29 @@ impl RevocationList {
     /// Pruning exact entries assumes a nondecreasing wall clock. A clock rollback
     /// before `expires_at` can make a pruned token eligible again.
     pub fn prune_expired(&mut self, now_secs: u64) {
-        self.entries
-            .retain(|target, time| !matches!(target, Target::Token(_)) || *time > now_secs);
+        self.tokens.retain(|_, expires_at| *expires_at > now_secs);
     }
 
     /// Check a verified token before looking up its seat.
     pub fn check_token(&self, token: &SeatToken) -> Result<(), Refusal> {
-        if self.entries.is_empty() {
-            return Ok(());
-        }
-        if self
-            .entries
-            .contains_key(&Target::Token(token.fingerprint()))
-            || self.predates_cutoff(Target::Client(token.client_id), token.issued_at)
-        {
+        let cutoff = self.clients.get(&token.client_id);
+        if cutoff.is_some_and(|&cutoff| token.issued_at < cutoff) {
             return Err(Refusal::Revoked);
         }
         if let Some(seat) = token.seat {
             self.check_seat(seat, token.issued_at)?;
         }
+        // Hash the token only if there is a digest to compare it with.
+        if !self.tokens.is_empty() && self.tokens.contains_key(&token.fingerprint()) {
+            return Err(Refusal::Revoked);
+        }
         Ok(())
-    }
-
-    fn predates_cutoff(&self, target: Target, issued_at: u64) -> bool {
-        self.entries
-            .get(&target)
-            .is_some_and(|&cutoff| issued_at < cutoff)
     }
 
     /// Open claims only acquire a concrete seat during admission.
     pub(crate) fn check_seat(&self, seat: u16, issued_at: u64) -> Result<(), Refusal> {
-        if self.predates_cutoff(Target::Seat(seat), issued_at) {
+        let cutoff = self.seats.get(&seat);
+        if cutoff.is_some_and(|&cutoff| issued_at < cutoff) {
             return Err(Refusal::Revoked);
         }
         Ok(())
@@ -445,15 +504,20 @@ impl RevocationList {
 
 /// Parse one canonical entry: lowercase hex, plain decimals, single spaces.
 fn revocation(line: &str) -> Option<(Target, u64)> {
-    fn decimal<T: std::str::FromStr + ToString>(text: &str) -> Option<T> {
-        text.parse().ok().filter(|n: &T| n.to_string() == text)
+    /// Only what `to_string` writes: no plus sign and no leading zero.
+    fn decimal<T: std::str::FromStr>(text: &str) -> Option<T> {
+        match text.as_bytes() {
+            [b'0'] | [b'1'..=b'9', ..] => text.parse().ok(),
+            _ => None,
+        }
     }
     let (kind, rest) = line.split_once(' ')?;
     let (id, time) = rest.split_once(' ')?;
     let target = match kind {
         "token" => {
-            let digest: [u8; 32] = unhex(id)?.try_into().ok()?;
-            (hex(&digest) == id).then_some(Target::Token(digest))?
+            let mut digest = [0; 32];
+            let lowercase = !id.bytes().any(|b| b.is_ascii_uppercase());
+            (lowercase && unhex_into(id, &mut digest)).then_some(Target::Token(digest))?
         }
         "client" => Target::Client(decimal(id)?),
         "seat" => Target::Seat(decimal(id)?),
@@ -508,28 +572,46 @@ pub(crate) fn build_connect_token(
 
 /// Parse a 32-byte seat key written as 64 hex digits.
 pub fn parse_seat_key(text: &str) -> Result<SeatKey, &'static str> {
-    unhex(text.trim())
-        .and_then(|bytes| bytes.try_into().ok())
+    let mut key = [0; 32];
+    unhex_into(text.trim(), &mut key)
+        .then_some(key)
         .ok_or("seat key must be 64 hex digits")
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    bytes
-        .iter()
-        .flat_map(|b| [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 15)]])
-        .map(char::from)
-        .collect()
+    let mut text = String::with_capacity(2 * bytes.len());
+    push_hex(&mut text, bytes);
+    text
 }
 
-pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+fn push_hex(text: &mut String, bytes: &[u8]) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    for byte in bytes {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 15)]));
     }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
-        .collect()
+}
+
+/// Accepts either case. None for an odd length or any other character.
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; text.len() / 2];
+    unhex_into(text, &mut bytes).then_some(bytes)
+}
+
+/// Fill `bytes` from exactly twice as many hex digits. False if `text` is
+/// anything else.
+fn unhex_into(text: &str, bytes: &mut [u8]) -> bool {
+    let digit = |b: u8| char::from(b).to_digit(16);
+    let (pairs, odd) = text.as_bytes().as_chunks::<2>();
+    odd.is_empty()
+        && pairs.len() == bytes.len()
+        && pairs.iter().zip(bytes).all(|(&[high, low], byte)| {
+            let (Some(high), Some(low)) = (digit(high), digit(low)) else {
+                return false;
+            };
+            *byte = (high << 4 | low) as u8;
+            true
+        })
 }
 
 #[cfg(test)]
@@ -814,5 +896,94 @@ mod tests {
         assert!(parse_seat_key(&hex(&KEY[1..])).is_err());
         assert!(parse_seat_key("not hex").is_err());
         assert_ne!(LOOPBACK_SEAT_KEY, [0; 32]);
+    }
+
+    /// The streaming MAC and the per-line formatting that this file replaced.
+    #[test]
+    fn one_shot_mac_and_presized_text_match_the_original_encoders() {
+        for n in 0..64u64 {
+            let seat = (n % 3 > 0).then_some(n as u16 * 977);
+            let token = SeatToken::issue(&[n as u8; 32], seat, n << n, NOW + n, 60).unwrap();
+            let mut hasher = blake3::Hasher::new_keyed(&[n as u8; 32]);
+            hasher.update(DOMAIN);
+            hasher.update(&token.fields());
+            assert_eq!(&token.mac, hasher.finalize().as_bytes());
+        }
+        let mut list = RevocationList::default();
+        let mut lines = std::collections::BTreeSet::new();
+        for n in 0..300u64 {
+            let token = SeatToken::issue(&KEY, Some(n as u16), n, NOW, n + 1).unwrap();
+            list.revoke_exact(&token).unwrap();
+            let digest = blake3::Hash::from(token.fingerprint()).to_hex().to_string();
+            lines.insert((
+                0,
+                digest.clone(),
+                0,
+                format!("token {digest} {}\n", NOW + n + 1),
+            ));
+            let id = n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            list.set_client_cutoff(id, n).unwrap();
+            lines.insert((1, String::new(), id, format!("client {id} {n}\n")));
+            list.set_seat_cutoff(n as u16 * 200, u64::MAX - n).unwrap();
+            let seat = n * 200;
+            let line = format!("seat {seat} {}\n", u64::MAX - n);
+            lines.insert((2, String::new(), seat, line));
+        }
+        let mut text = format!("{REVOCATION_HEADER}\n");
+        text.extend(lines.into_iter().map(|(.., line)| line));
+        assert_eq!(list.encode(), text);
+        assert!(RevocationList::decode(text.as_bytes()).unwrap() == list);
+    }
+
+    #[test]
+    fn a_merge_counts_changes_and_refuses_as_a_whole() {
+        let mut full = RevocationList::default();
+        for id in 0..MAX_REVOCATION_ENTRIES as u64 {
+            full.set_client_cutoff(id, 10).unwrap();
+        }
+        let mut other = RevocationList::default();
+        other.set_client_cutoff(1, 9).unwrap();
+        other.set_client_cutoff(2, 10).unwrap();
+        other.set_client_cutoff(3, 11).unwrap();
+        // Only entry 3 moves, and a full list still takes a raise.
+        assert_eq!(full.merge(&other), Ok(1));
+        assert_eq!(full.merge(&other), Ok(0));
+        // One entry too many: the raise beside it must not happen either.
+        other.set_client_cutoff(4, 12).unwrap();
+        other.set_seat_cutoff(0, 1).unwrap();
+        let before = full.clone();
+        assert_eq!(full.merge(&other), Err(REVOCATIONS_FULL));
+        assert!(full == before);
+        assert_eq!(RevocationList::default().merge(&full), Ok(full.len()));
+    }
+
+    #[test]
+    fn hex_and_decimals_accept_only_what_they_did() {
+        assert_eq!(unhex("00fFAb"), Some(vec![0, 255, 171]));
+        assert_eq!(unhex(""), Some(vec![]));
+        for bad in ["0", "0g", "+1", " 1", "1 ", "é", "0x"] {
+            assert_eq!(unhex(bad), None, "{bad}");
+        }
+        for good in ["seat 0 0", "seat 65535 18446744073709551615", "client 10 1"] {
+            assert!(revocation(good).is_some(), "{good}");
+        }
+        for bad in [
+            "seat 00 0",
+            "seat +1 0",
+            "seat -0 0",
+            "seat 65536 0",
+            "seat  0",
+            "seat 1 01",
+            "seat 1 18446744073709551616",
+            "seat 1 1 ",
+            "seat 1",
+        ] {
+            assert!(revocation(bad).is_none(), "{bad}");
+        }
+        let digest = "0a".repeat(32);
+        assert!(revocation(&format!("token {digest} 1")).is_some());
+        assert!(revocation(&format!("token {} 1", digest.to_uppercase())).is_none());
+        assert!(revocation(&format!("token {} 1", &digest[2..])).is_none());
+        assert!(revocation(&format!("token {digest}0a 1")).is_none());
     }
 }
