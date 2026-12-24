@@ -22,6 +22,21 @@ Before planning, changing or reviewing gameplay, tools or architecture, read all
 1. [Architecture map](docs/ARCHITECTURE_MAP.md) for entry points, call paths, state ownership and test locations.
 2. [Feature catalog](docs/FEATURE_CATALOG.md) for player outcomes, current callers, evidence and gaps.
 3. [Systems list](docs/SYSTEMS.md) for implementation boundaries, reference projects and integration decisions.
+4. [Domain tool ruleset](docs/TOOL_RULESET.md) for the locked canonical tool per domain and the mandatory per-slice Performance + Good Coding Practices gates.
+
+## Domain Tool Ruleset (Mandatory)
+
+Whenever building something new in Elnath, use the locked canonical tool for each domain in [docs/TOOL_RULESET.md](docs/TOOL_RULESET.md) instead of hand-rolling parallel implementations:
+
+- **Engine / ECS:** `Bevy 0.20.1` (`wgpu` / Vulkan) + single authoritative 60 Hz `elnath_sim` / `Journal`.
+- **3D Modeling / Rigging / VRM:** Blender + Blender MCP (`bpy`) → VRM 1.0 (`bevy_vrm1 0.11.1`), `meshoptimizer`/`gltfpack` LODs, `glTF-Validator`, read-only external `sculta lint` (GPL-3.0 CLI only).
+- **Motion / Locomotion / Gestures:** **Ajian Motion** (`Ajian-Motion/ajian-motion` `v6.3.0`, **MIT engine code ONLY** — never commit `Ajian-AC02.ajian`, `Start.html`, or private beta files).
+- **Hands / Grips:** `kevintngo/handcraft` (MIT) bilateral clips + VRM finger chains.
+- **Cloth / Springs / Soft-Tissue:** Clean-room Rust ports of **ThreadFit `0.4.0-rc.6`** (MIT code only, exclude `ac03/sample/`) for layered cloth + per-part sleep, **KawaiiPhysics** (MIT) for directional spring limits/wind, Elnath `soft_tissue.rs` (GPU vertex-shader + garment coupling), and calibrated `--secondary xpbd`.
+- **Shading & World:** **`Silk`** (`silk.wesl`/`silk.rs` + 3-Mode Style Switcher `Hybrid`/`Endfield`/`ZZZ`) for characters; **`Masonry`** (`masonry.wesl`/`world.wgsl`/`gleam.wgsl` + deterministic Victorian PBR sheets) for the world.
+- **Face / Lip Sync:** VRM 1.0 expressions + view-dependent arbitration + `viseme::spectrum` + external offline `rhubarb-lip-sync` (MIT CLI).
+- **Physics / Netcode / DB / Economy / Localization:** `bevy_rapier3d 0.37.0`, `Lightyear 0.31.0` + `bevy_replicon 0.45.11`, PostgreSQL 18.7, `Stateright` + `Proptest`, `Fluent Rust`, `marimo` + `plotly`.
+- **Every new slice MUST pass both a Performance Pass and a Good Coding Practices Pass** (see [docs/TOOL_RULESET.md §3](docs/TOOL_RULESET.md#3-mandatory-per-slice-gates-every-new-build)) plus independent blind review on the exact HEAD before rollup.
 
 Use the [Elnath backlog and reference tracker](docs/BACKLOG.md) for the current milestone, queued work and bookmarked techniques. Keep implementation status in the indexes consistent with that backlog.
 
