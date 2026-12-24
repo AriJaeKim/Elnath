@@ -3,17 +3,18 @@
 //! Nothing here enters the region journal.
 use crate::{
     Chase, Player, RegionJournal, Resident, Valley,
-    avatar::Waiting,
+    avatar::{PlayerRig, Waiting},
     customizer::Studio,
     detail::Effects,
     look::{self, Look, Sight, Site, Still},
     qa::{self, Suite},
     scenery::Paving,
+    secondary::soft_tissue::{Cost, CostReport, Held, SoftTissue, upload_bytes},
     silk::{self, Silk},
-    smoke::Capture,
+    smoke::{Capture, RUN_LIMIT},
 };
 use bevy::{
-    camera::visibility::RenderLayers,
+    camera::visibility::{RenderLayers, VisibleEntities},
     core_pipeline::{
         prepass::{DepthPrepass, NormalPrepass},
         schedule::camera_driver,
@@ -21,8 +22,11 @@ use bevy::{
     diagnostic::DiagnosticsStore,
     prelude::*,
     render::{
-        RenderApp,
+        ExtractSchedule, Render, RenderApp, RenderSystems,
         diagnostic::{DiagnosticsRecorder, RecordDiagnostics, RenderDiagnosticsPlugin},
+        mesh::RenderMesh,
+        occlusion_culling::OcclusionCulling,
+        render_asset::{AssetExtractionSystems, ExtractedAssets},
         render_resource::{CommandEncoder, CommandEncoderDescriptor},
         renderer::{
             PendingCommandBuffers, RenderAdapterInfo, RenderDevice, RenderGraph, RenderGraphSystems,
@@ -37,8 +41,13 @@ use elnath_sim::{TimeOfDay, Weather};
 use image::RgbImage;
 use serde_json::{Value, json};
 use std::{
+    any::TypeId,
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -78,6 +87,13 @@ const ROUNDING: u8 = 2;
 /// Pixels per whole-scene still that the prepass may change by more than that,
 /// for the few tied depths on the avatars.
 const MAX_SCENE_PX: usize = 20;
+
+/// Pipeline statistics worth reporting, by the end of their names.
+const DRAWN: [&str; 3] = [
+    "/vertex_shader_invocations",
+    "/clipper_primitives_out",
+    "/fragment_shader_invocations",
+];
 
 const STOPS: usize = 41;
 const STRIDE_M: f32 = 0.1;
@@ -143,6 +159,15 @@ impl Sunlight {
     }
 }
 
+/// What the camera draws ahead of the color pass.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Passes {
+    None,
+    Prepass,
+    /// The prepass, with Bevy's occlusion culling on top of it.
+    Culled,
+}
+
 /// One part of the check, picked with `--render-qa-part`. Every part runs when
 /// none is named.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -173,7 +198,7 @@ enum Step {
     },
     Scene {
         heading: usize,
-        prepass: bool,
+        passes: Passes,
     },
     Look(Look),
     Isolate,
@@ -181,6 +206,12 @@ enum Step {
         body: usize,
         blink: f32,
         view: View,
+        prepass: bool,
+    },
+    /// The avatar with its soft tissue at the limits, moved on the GPU or the CPU.
+    Soft {
+        view: View,
+        path: Held,
         prepass: bool,
     },
     Shade {
@@ -196,20 +227,22 @@ pub(crate) const LIGHTS: [(TimeOfDay, Weather, Vec3); 3] = [
     (TimeOfDay::Dusk, Weather::Rain, Vec3::new(-6., 3., 4.)),
 ];
 
-/// What each timed run draws, and whether it runs the depth and normal passes.
-/// Each adds to the one before, so their differences are the price of a step.
-const COSTS: [(&str, Effects, bool); 4] = [
-    ("low", Effects::NONE, false),
-    ("prepass", Effects::NONE, true),
+/// What each timed run draws, and what it draws ahead of the color pass. Up to
+/// `full` each adds to the one before, so their differences are the price of a
+/// step. `culled` compares with `prepass`.
+const COSTS: [(&str, Effects, Passes); 5] = [
+    ("low", Effects::NONE, Passes::None),
+    ("prepass", Effects::NONE, Passes::Prepass),
     (
         "shading",
         Effects {
             glow: false,
             ..Effects::FULL
         },
-        true,
+        Passes::Prepass,
     ),
-    ("full", Effects::FULL, true),
+    ("full", Effects::FULL, Passes::Prepass),
+    ("culled", Effects::NONE, Passes::Culled),
 ];
 /// Added to the p95 frame time.
 const MAX_SHADING_MS: f64 = 3.;
@@ -220,7 +253,9 @@ fn plan(part: Option<Part>) -> Vec<Step> {
     steps.retain(|step| match step {
         Step::Isolate => part.is_none_or(|p| p == Part::Fit || p == Part::Shade),
         Step::Time { .. } => part.is_none_or(|p| p == Part::Timing),
-        Step::Scene { .. } | Step::Hole { .. } => part.is_none_or(|p| p == Part::Fit),
+        Step::Scene { .. } | Step::Hole { .. } | Step::Soft { .. } => {
+            part.is_none_or(|p| p == Part::Fit)
+        }
         Step::Look(_) => part.is_none_or(|p| p == Part::Look),
         Step::Shade { .. } => part.is_none_or(|p| p == Part::Shade),
     });
@@ -233,12 +268,16 @@ fn all_steps() -> Vec<Step> {
         steps.extend((0..COSTS.len()).map(|cost| Step::Time { light, cost }));
     }
     // Off, on, then off again. The last frame proves that nothing else moved.
-    let passes = [false, true, false];
     for heading in 0..HEADINGS {
-        steps.extend(passes.map(|prepass| Step::Scene { heading, prepass }));
+        for with in [Passes::Prepass, Passes::Culled] {
+            let passes = [Passes::None, with, Passes::None];
+            steps.extend(passes.map(|passes| Step::Scene { heading, passes }));
+        }
     }
     steps.extend(look::plan(HEADINGS).into_iter().map(Step::Look));
+    let passes = [false, true, false];
     steps.push(Step::Isolate);
+    let passes = [false, true, false];
     for body in 0..BODIES.len() {
         for blink in BLINKS {
             for view in [View::Face, View::Body] {
@@ -249,6 +288,18 @@ fn all_steps() -> Vec<Step> {
                     prepass,
                 }));
             }
+        }
+    }
+    for view in [View::Face, View::Body] {
+        for (path, prepass) in [(Held::Gpu, true), (Held::Cpu, false)] {
+            let still = (Held::Gpu, false);
+            steps.extend(
+                [still, (path, prepass), still].map(|(path, prepass)| Step::Soft {
+                    view,
+                    path,
+                    prepass,
+                }),
+            );
         }
     }
     for stop in 0..STOPS {
@@ -287,6 +338,10 @@ pub(crate) struct Run {
     seen: Option<Instant>,
     samples: BTreeMap<String, Vec<f64>>,
     p95: Vec<f64>,
+    /// Pipeline statistics per pass, and the meshes the camera sees.
+    drawn: BTreeMap<String, Vec<f64>>,
+    cpu: BTreeMap<&'static str, Vec<f64>>,
+    drove: Option<Instant>,
     timing: Vec<Value>,
     site: Option<Site>,
     sight: Option<Sight>,
@@ -294,6 +349,9 @@ pub(crate) struct Run {
     look: Value,
     scenes: Vec<Value>,
     holes: Vec<Value>,
+    soft: Vec<Value>,
+    /// The avatar carries soft tissue.
+    bound: bool,
     poses: Vec<RgbImage>,
     shade: Vec<Value>,
     bodies: Vec<f64>,
@@ -319,6 +377,9 @@ impl Run {
             seen: None,
             samples: default(),
             p95: Vec::new(),
+            drawn: default(),
+            cpu: default(),
+            drove: None,
             timing: Vec::new(),
             site: None,
             sight: None,
@@ -326,6 +387,8 @@ impl Run {
             look: Value::Null,
             scenes: Vec::new(),
             holes: Vec::new(),
+            soft: Vec::new(),
+            bound: false,
             poses: Vec::new(),
             shade: Vec::new(),
             bodies: Vec::new(),
@@ -360,6 +423,12 @@ impl Run {
         self.analyze(step, frame)
     }
 
+    /// The step between the two controls, once the last of three stills is
+    /// recorded. `record` has already moved on by then.
+    fn middle(&self) -> Step {
+        self.steps[self.index - 2]
+    }
+
     /// The finished step's frame, after any frames held for the same comparison.
     fn analyze(&mut self, step: Step, frame: RgbImage) -> Result<(), Error> {
         if frame.dimensions() != SIZE {
@@ -385,6 +454,9 @@ impl Run {
                 }
             }
             Step::Scene { heading, .. } if self.held.len() == 3 => {
+                let Step::Scene { passes, .. } = self.middle() else {
+                    unreachable!("a scene comparison is three stills");
+                };
                 let held = std::mem::take(&mut self.held);
                 let control = compare(&held[0], &held[2]);
                 if self.reshoot(&control) {
@@ -393,12 +465,14 @@ impl Run {
                 let reshoots = std::mem::take(&mut self.reshoots);
                 let change = compare(&held[0], &held[1]);
                 self.save(&held[0], &format!("scene-{heading}.png"))?;
+                let name = format!("{passes:?}").to_lowercase();
                 if let Some(failure) = scene_failure(&control, &change) {
-                    self.failures.push(format!("scene {heading}: {failure}"));
-                    self.save(&held[1], &format!("scene-{heading}-prepass.png"))?;
+                    self.failures
+                        .push(format!("scene {heading} {name}: {failure}"));
+                    self.save(&held[1], &format!("scene-{heading}-{name}.png"))?;
                 }
                 self.scenes.push(json!({
-                    "heading": heading, "visible_px": change.visible,
+                    "heading": heading, "passes": name, "visible_px": change.visible,
                     "differing_px": change.differing, "max_channel_delta": change.max_delta,
                     "control_differing_px": control.differing, "control_visible_px": control.visible,
                     "reshoots": reshoots,
@@ -438,6 +512,36 @@ impl Run {
                 }));
                 self.save(&held[0], &format!("fit-{name}.png"))?;
                 self.poses.push(held.into_iter().next().unwrap());
+            }
+            Step::Soft { view, .. } if self.held.len() == 3 => {
+                let Step::Soft { path, .. } = self.middle() else {
+                    unreachable!("a soft-tissue comparison is three stills");
+                };
+                let held = std::mem::take(&mut self.held);
+                let control = compare(&held[0], &held[2]);
+                if self.reshoot(&control) {
+                    return Ok(());
+                }
+                let reshoots = std::mem::take(&mut self.reshoots);
+                let change = compare(&held[0], &held[1]);
+                // The first poses are the same body at rest.
+                let rest = usize::from(view == View::Body);
+                let moved = self.poses.get(rest).filter(|_| self.bound);
+                let moved = moved.map(|rest| compare(rest, &held[0]).differing);
+                let against = if path == Held::Cpu { "cpu" } else { "prepass" };
+                let name = format!("soft-{view:?}-{against}").to_lowercase();
+                self.save(&held[0], &format!("soft-{view:?}.png").to_lowercase())?;
+                if let Some(failure) = soft_failure(&control, &change, moved) {
+                    self.failures.push(format!("{name}: {failure}"));
+                    self.save(&held[1], &format!("{name}.png"))?;
+                }
+                self.soft.push(json!({
+                    "view": format!("{view:?}"), "against": against,
+                    "avatar_px": control.foreground, "holes_px": change.holes,
+                    "differing_px": change.differing, "visible_px": change.visible,
+                    "max_channel_delta": change.max_delta, "moved_px": moved,
+                    "control_differing_px": control.differing, "reshoots": reshoots,
+                }));
             }
             Step::Shade {
                 stop,
@@ -484,7 +588,7 @@ impl Run {
         Ok(())
     }
 
-    fn time(&mut self, store: &DiagnosticsStore) -> bool {
+    fn time(&mut self, store: &DiagnosticsStore, meshes: usize) -> bool {
         let suffix = "/elapsed_gpu";
         let whole = store
             .iter()
@@ -496,24 +600,30 @@ impl Run {
             return false;
         }
         for diagnostic in store.iter() {
-            let Some(name) = diagnostic.path().as_str().strip_suffix(suffix) else {
+            // Skip passes that did not run in this frame.
+            let Some(m) = diagnostic.measurement().filter(|m| m.time == at) else {
                 continue;
             };
-            // Skip passes that did not run in this frame.
-            if let Some(m) = diagnostic.measurement().filter(|m| m.time == at) {
-                let name = name.trim_start_matches("render/").to_owned();
-                self.samples.entry(name).or_default().push(m.value);
+            let name = diagnostic.path().as_str().trim_start_matches("render/");
+            if let Some(name) = name.strip_suffix(suffix) {
+                let samples = self.samples.entry(name.to_owned()).or_default();
+                samples.push(m.value);
+            } else if DRAWN.iter().any(|kind| name.ends_with(kind)) {
+                let drawn = self.drawn.entry(name.to_owned()).or_default();
+                drawn.push(m.value);
             }
         }
+        let seen = self.drawn.entry("visible_meshes".to_owned()).or_default();
+        seen.push(meshes as f64);
         self.samples["frame"].len() >= TIMED_FRAMES
     }
 
-    fn record_time(&mut self, light: usize, cost: usize) {
+    fn record_time(&mut self, light: usize, cost: usize, soft: &[Cost]) {
         let mut samples = std::mem::take(&mut self.samples);
         let whole = samples.remove("frame").unwrap();
         let (p50, p95) = (percentile(&whole, 50), percentile(&whole, 95));
         let (time, weather, _) = LIGHTS[light];
-        let (case, _, prepass) = COSTS[cost];
+        let (case, _, passes) = COSTS[cost];
         // An unoptimized client starves the GPU, which then runs at a fraction
         // of its clock and reports times it would never show in play.
         if OPTIMIZED && p95 > TARGET_P95_MS {
@@ -536,15 +646,29 @@ impl Run {
             self.failures
                 .push(format!("{time:?} {weather:?} {case}: adds {ms:.2} ms"));
         }
-        let passes: BTreeMap<_, _> = samples
+        let drawn: BTreeMap<_, _> = std::mem::take(&mut self.drawn)
+            .into_iter()
+            .map(|(name, counts)| (name, percentile(&counts, 50)))
+            .collect();
+        let pass_ms: BTreeMap<_, _> = samples
             .into_iter()
             .map(|(name, ms)| (name, percentile(&ms, 50)))
             .filter(|(_, ms)| *ms >= 0.01)
             .collect();
+        let cpu: BTreeMap<_, _> = std::mem::take(&mut self.cpu)
+            .into_iter()
+            .map(|(name, ms)| {
+                let [p50, p95] = [50, 95].map(|p| percentile(&ms, p));
+                (name, json!({ "p50_ms": p50, "p95_ms": p95 }))
+            })
+            .collect();
         self.timing.push(json!({
-            "time": time, "weather": weather, "case": case, "prepass": prepass,
+            "time": time, "weather": weather, "case": case,
+            "passes": format!("{passes:?}").to_lowercase(),
             "added_p95_ms": added, "frames": whole.len(),
-            "p50_ms": p50, "p95_ms": p95, "max_ms": percentile(&whole, 100), "pass_p50_ms": passes,
+            "p50_ms": p50, "p95_ms": p95, "max_ms": percentile(&whole, 100),
+            "pass_p50_ms": pass_ms, "drawn_p50": drawn,
+            "cpu": cpu, "soft_tissue": CostReport::new(soft),
         }));
     }
 
@@ -593,15 +717,15 @@ impl Run {
             "max_face_step": MAX_FACE_STEP, "avatar_px_per_tie": PIXELS_PER_TIE,
             "max_scene_px": MAX_SCENE_PX,
             "timing": self.timing, "scenes": self.scenes, "holes": self.holes,
-            "pose_effect_px": effects, "body_shade": drop, "face_shade": self.shade,
-            "look": self.look, "failures": self.failures,
+            "soft_tissue": self.soft, "pose_effect_px": effects, "body_shade": drop,
+            "face_shade": self.shade, "look": self.look, "failures": self.failures,
         });
         std::fs::write(self.dir.join(REPORT), serde_json::to_vec_pretty(&report)?)?;
         Ok(())
     }
 }
 
-fn percentile(values: &[f64], pct: usize) -> f64 {
+pub(crate) fn percentile(values: &[f64], pct: usize) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     sorted[(sorted.len() * pct).div_ceil(100).max(1) - 1]
@@ -650,6 +774,23 @@ fn scene_failure(control: &Change, change: &Change) -> Option<String> {
             "{} changed pixels with the prepass",
             change.visible
         ))
+    } else {
+        None
+    }
+}
+
+/// The shader and the CPU have to put every vertex in the same place, with no
+/// gaps in the prepass, while the body is visibly away from rest.
+fn soft_failure(control: &Change, change: &Change, moved: Option<usize>) -> Option<String> {
+    if control.differing != 0 {
+        Some("unstable control".into())
+    } else if change.holes != 0 || change.visible * PIXELS_PER_TIE > control.foreground {
+        Some(format!(
+            "{} holes and {} changed pixels",
+            change.holes, change.visible
+        ))
+    } else if moved.is_some_and(|px| px < 100) {
+        Some(format!("moved only {} pixels", moved.unwrap_or_default()))
     } else {
         None
     }
@@ -776,8 +917,45 @@ fn walk(valley: &Valley, paving: &Paving, from: Vec3) -> Option<Vec<Vec3>> {
     })
 }
 
+/// Time the renderer spends on changed assets: extraction, then preparation.
+/// The main world reads the last frame's figures in nanoseconds.
+#[derive(Resource, Clone)]
+struct AssetCost {
+    began: Instant,
+    ns: Arc<[AtomicU64; 2]>,
+    /// Meshes sent to the GPU, and their bytes.
+    sent: Arc<[AtomicU64; 2]>,
+}
+
+impl AssetCost {
+    const NAMES: [&str; 2] = ["asset_extract", "asset_prepare"];
+    const SENT: [&str; 2] = ["mesh_uploads", "mesh_upload_bytes"];
+
+    fn begin(mut cost: ResMut<Self>) {
+        cost.began = Instant::now();
+    }
+
+    fn end<const STAGE: usize>(cost: Res<Self>) {
+        let ns = cost.began.elapsed().as_nanos() as u64;
+        cost.ns[STAGE].store(ns, Ordering::Relaxed);
+    }
+
+    /// Counts what the renderer is about to send, whoever changed it.
+    fn count(cost: Res<Self>, meshes: Res<ExtractedAssets<RenderMesh>>) {
+        let bytes = meshes.extracted.iter().map(|(_, mesh)| upload_bytes(mesh));
+        cost.sent[1].store(bytes.sum(), Ordering::Relaxed);
+        cost.sent[0].store(meshes.extracted.len() as u64, Ordering::Relaxed);
+    }
+}
+
 pub(crate) fn register(app: &mut App) {
-    app.add_plugins(RenderDiagnosticsPlugin)
+    let cost = AssetCost {
+        began: Instant::now(),
+        ns: default(),
+        sent: default(),
+    };
+    app.insert_resource(cost.clone())
+        .add_plugins(RenderDiagnosticsPlugin)
         .add_systems(Update, drive.after(crate::follow))
         .add_systems(PostUpdate, blink.before(VrmSystemSets::Expressions))
         // The spring bones carry their momentum on every frame, so without this
@@ -786,8 +964,28 @@ pub(crate) fn register(app: &mut App) {
             PostUpdate,
             VrmSystemSets::SpringBone.run_if(|time: Res<Time>| !time.delta().is_zero()),
         );
+    let render = app.sub_app_mut(RenderApp);
+    render
+        .insert_resource(cost)
+        .add_systems(
+            ExtractSchedule,
+            (
+                AssetCost::begin.before(AssetExtractionSystems),
+                AssetCost::end::<0>.after(AssetExtractionSystems),
+            ),
+        )
+        .add_systems(
+            Render,
+            (
+                AssetCost::count
+                    .after(RenderSystems::ExtractCommands)
+                    .before(AssetCost::begin),
+                AssetCost::begin.before(RenderSystems::PrepareAssets),
+                AssetCost::end::<1>.after(RenderSystems::PrepareAssets),
+            ),
+        );
     // One span around every camera, shadow and prepass, so gaps count too.
-    app.sub_app_mut(RenderApp).add_systems(
+    render.add_systems(
         RenderGraph,
         (
             open_span
@@ -879,6 +1077,8 @@ struct Stage<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     meshes: Unlayered<'w, 's>,
     silk: Res<'w, Assets<Silk>>,
+    cost: Res<'w, AssetCost>,
+    seen: Query<'w, 's, &'static VisibleEntities, With<Camera3d>>,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -891,6 +1091,7 @@ struct Props<'w, 's> {
     suite: ResMut<'w, Suite>,
     effects: ResMut<'w, Effects>,
     clock: ResMut<'w, TimeUpdateStrategy>,
+    soft: Query<'w, 's, &'static mut SoftTissue, With<PlayerRig>>,
 }
 
 fn drive(
@@ -924,7 +1125,7 @@ fn advance(
     stage: &Stage,
     props: &mut Props,
 ) -> Result<bool, Error> {
-    stage.capture.check_since(run.began)?;
+    stage.capture.check_within(run.began, RUN_LIMIT)?;
     if format!("{:?}", stage.adapter.backend) != "Vulkan" {
         return Err("Expected Vulkan".into());
     }
@@ -963,19 +1164,19 @@ fn advance(
         Step::Look(look) => matches!(look, Look::Portrait { .. }),
         _ => true,
     };
-    let (effects, mut prepass) = match step {
+    let (effects, mut passes) = match step {
         Step::Time { cost, .. } => (COSTS[cost].1, COSTS[cost].2),
         // The lamp glow would count as light on the paving.
-        Step::Look(Look::Gleam { .. } | Look::Pan(_)) => (COSTS[2].1, true),
+        Step::Look(Look::Gleam { .. } | Look::Pan(_)) => (COSTS[2].1, Passes::Prepass),
         Step::Look(Look::Base { occlusion }) => (
             Effects {
                 occlusion,
                 ..Effects::FULL
             },
-            true,
+            Passes::Prepass,
         ),
-        Step::Look(_) => (Effects::FULL, true),
-        _ => (Effects::NONE, false),
+        Step::Look(_) => (Effects::FULL, Passes::Prepass),
+        _ => (Effects::NONE, Passes::None),
     };
     props.effects.set_if_neq(effects);
     if isolated {
@@ -1011,6 +1212,14 @@ fn advance(
         });
     }
     run.frame += 1;
+    let path = match step {
+        Step::Soft { path, .. } => Some(path),
+        _ => None,
+    };
+    for mut soft in &mut props.soft {
+        soft.held = path;
+        run.bound = true;
+    }
     let mut settle = 0;
     let mut hold = EXTRACT_FRAMES;
     let mut frame_on = |view: View, layer: usize, scale: f32| {
@@ -1026,18 +1235,45 @@ fn advance(
     match step {
         Step::Time { light, cost } => {
             clock(true);
-            prepasses(commands, *camera, prepass);
-            if run.time(&stage.diagnostics) {
-                run.record_time(light, cost);
+            draw(commands, *camera, passes);
+            let drove = run.drove.replace(Instant::now());
+            if run.frame <= WARM_FRAMES {
+                for mut soft in &mut props.soft {
+                    soft.take_costs();
+                }
+            } else if let Some(drove) = drove {
+                let ms = drove.elapsed().as_secs_f64() * 1e3;
+                run.cpu.entry("frame").or_default().push(ms);
+                for (name, ns) in AssetCost::NAMES.iter().zip(stage.cost.ns.iter()) {
+                    let ms = ns.load(Ordering::Relaxed) as f64 / 1e6;
+                    run.cpu.entry(name).or_default().push(ms);
+                }
+                for (name, sent) in AssetCost::SENT.iter().zip(stage.cost.sent.iter()) {
+                    let sent = sent.load(Ordering::Relaxed) as f64;
+                    run.drawn.entry((*name).into()).or_default().push(sent);
+                }
+            }
+            let meshes = stage
+                .seen
+                .iter()
+                .map(|seen| seen.len(TypeId::of::<Mesh3d>()))
+                .sum();
+            if run.time(&stage.diagnostics, meshes) {
+                let soft: Vec<_> = props
+                    .soft
+                    .iter_mut()
+                    .flat_map(|mut soft| soft.take_costs())
+                    .collect();
+                run.record_time(light, cost, &soft);
                 run.next();
             }
             return Ok(false);
         }
         Step::Scene {
             heading,
-            prepass: on,
+            passes: on,
         } => {
-            prepass = on;
+            passes = on;
             if run.held.is_empty() {
                 hold = POSE_FRAMES;
             }
@@ -1103,9 +1339,9 @@ fn advance(
             body: index,
             blink,
             view,
-            prepass: on,
+            prepass,
         } => {
-            prepass = on;
+            passes = Passes::before(prepass);
             if run.held.is_empty() {
                 hold = POSE_FRAMES;
             }
@@ -1114,6 +1350,18 @@ fn advance(
                 props.studio.profile.body = shape;
             }
             run.blink = Some(blink);
+            frame_on(view, AVATAR, shape.height);
+        }
+        Step::Soft { view, prepass, .. } => {
+            passes = Passes::before(prepass);
+            if run.held.is_empty() {
+                hold = POSE_FRAMES;
+            }
+            let shape = BODIES[0].1;
+            if props.studio.profile.body != shape {
+                props.studio.profile.body = shape;
+            }
+            run.blink = Some(0.);
             frame_on(view, AVATAR, shape.height);
         }
         Step::Shade { stop, view, sun } => {
@@ -1153,7 +1401,7 @@ fn advance(
             }
         }
     }
-    prepasses(commands, *camera, prepass);
+    draw(commands, *camera, passes);
     clock(run.frame <= settle);
     if run.frame > settle + hold && !run.waiting {
         run.waiting = true;
@@ -1171,16 +1419,24 @@ fn advance(
     Ok(false)
 }
 
+impl Passes {
+    fn before(prepass: bool) -> Self {
+        if prepass { Self::Prepass } else { Self::None }
+    }
+}
+
 /// `Effects` adds the passes it needs. This adds them on their own.
-fn prepasses(commands: &mut Commands, camera: Entity, on: bool) {
-    if on {
-        commands
-            .entity(camera)
-            .insert_if_new((DepthPrepass, NormalPrepass));
+fn draw(commands: &mut Commands, camera: Entity, passes: Passes) {
+    let mut camera = commands.entity(camera);
+    if passes == Passes::None {
+        camera.remove::<(DepthPrepass, NormalPrepass)>();
     } else {
-        commands
-            .entity(camera)
-            .remove::<(DepthPrepass, NormalPrepass)>();
+        camera.insert_if_new((DepthPrepass, NormalPrepass));
+    }
+    if passes == Passes::Culled {
+        camera.insert_if_new(OcclusionCulling);
+    } else {
+        camera.remove::<OcclusionCulling>();
     }
 }
 
@@ -1221,13 +1477,28 @@ mod tests {
         let scenes: Vec<_> = steps
             .iter()
             .filter_map(|step| match *step {
-                Step::Scene { heading, prepass } => Some((heading, prepass)),
+                Step::Scene { heading, passes } => Some((heading, passes)),
                 _ => None,
             })
             .collect();
-        assert_eq!(scenes.len(), HEADINGS * 3);
-        for (heading, stills) in scenes.chunks(3).enumerate() {
-            assert_eq!(stills, [false, true, false].map(|on| (heading, on)));
+        assert_eq!(scenes.len(), HEADINGS * 2 * 3);
+        for (i, stills) in scenes.chunks(3).enumerate() {
+            let with = [Passes::Prepass, Passes::Culled][i % 2];
+            let passes = [Passes::None, with, Passes::None];
+            assert_eq!(stills, passes.map(|passes| (i / 2, passes)));
+        }
+        let soft: Vec<_> = steps
+            .iter()
+            .filter_map(|step| match *step {
+                Step::Soft { path, prepass, .. } => Some((path == Held::Gpu, prepass)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(soft.len(), 2 * 2 * 3);
+        for stills in soft.chunks(6) {
+            let still = (true, false);
+            let expected = [still, (true, true), still, still, (false, false), still];
+            assert_eq!(stills, expected);
         }
         let timed = steps.iter().filter(|s| matches!(s, Step::Time { .. }));
         assert_eq!(timed.count(), LIGHTS.len() * COSTS.len());
@@ -1294,7 +1565,18 @@ mod tests {
         };
         assert_eq!(shoot([120, 120, 90]), (0, 1, 0, 0));
         assert_eq!(shoot([120; 3]), (3, 0, 0, 1));
+        assert_eq!(shoot([120; 3]), (6, 0, 0, 2));
         assert_eq!(run.scenes[0]["reshoots"], 1);
+        // Named for the middle still, not for the control after it.
+        let names = [&run.scenes[0]["passes"], &run.scenes[1]["passes"]];
+        assert_eq!(names, ["prepass", "culled"]);
+        let is_soft = |step: &Step| matches!(step, Step::Soft { .. });
+        run.index = run.steps.iter().position(is_soft).unwrap();
+        for _ in 0..6 {
+            run.record(run.steps[run.index], still(120)).unwrap();
+        }
+        let names = [&run.soft[0]["against"], &run.soft[1]["against"]];
+        assert_eq!(names, ["prepass", "cpu"]);
         assert!(run.failures.is_empty(), "{:?}", run.failures);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1332,6 +1614,30 @@ mod tests {
         assert!(gate(&lost(limit + 1)).unwrap().contains("21 changed"));
         let moved = compare(&wall, &lost(1));
         assert!(scene_failure(&moved, &steady).unwrap().contains("unstable"));
+    }
+
+    #[test]
+    fn soft_tissue_gate_fails_on_gaps_misplaced_vertices_and_a_body_at_rest() {
+        let body = frame(|x, _| if x < 100 { 120 } else { 0 });
+        let steady = compare(&body, &body);
+        let gate = |after: &RgbImage, moved| soft_failure(&steady, &compare(&body, after), moved);
+        assert_eq!(gate(&body, Some(100)), None);
+        assert_eq!(gate(&body, None), None);
+        assert!(gate(&body, Some(99)).unwrap().contains("99"));
+        // 20 of 20,000 body pixels may tie. A single hole may not appear.
+        let off = |n: u32| {
+            frame(move |x, y| match x {
+                0..100 if y * 100 + x < n => 150,
+                0..100 => 120,
+                _ => 0,
+            })
+        };
+        assert_eq!(gate(&off(20), None), None);
+        assert!(gate(&off(21), None).unwrap().contains("21 changed"));
+        let hole = frame(|x, y| if x < 100 && (x, y) != (5, 5) { 120 } else { 0 });
+        assert!(gate(&hole, None).unwrap().contains("1 holes"));
+        let moving = soft_failure(&compare(&body, &off(1)), &steady, None);
+        assert!(moving.unwrap().contains("unstable"));
     }
 
     #[test]

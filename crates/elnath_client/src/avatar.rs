@@ -405,6 +405,58 @@ mod skin_tests {
     }
 
     #[test]
+    fn rounded_weights_settle_after_one_pass() {
+        let mut seed = 7_u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+        let rows: Vec<[f32; 4]> = (0..20_000)
+            .map(|_| std::array::from_fn(|_| noise()))
+            .collect();
+        for row in &rows {
+            let mut once = *row;
+            normalize_weights(&mut once);
+            let mut twice = once;
+            normalize_weights(&mut twice);
+            assert_eq!(once, twice, "{row:?}");
+        }
+
+        // Bevy marks every user of a changed mesh, which runs the system again.
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ));
+        app.init_asset::<Mesh>()
+            .add_systems(Update, normalize_skins)
+            .add_systems(
+                Last,
+                bevy::mesh::mark_3d_meshes_as_changed_if_their_assets_changed,
+            );
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, rows);
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        let root = app.world_mut().spawn(VrmHandle(default())).id();
+        app.world_mut().spawn((
+            ChildOf(root),
+            Mesh3d(handle),
+            SkinnedMesh {
+                inverse_bindposes: default(),
+                joints: vec![root],
+            },
+        ));
+        let mut writes = Vec::new();
+        for _ in 0..6 {
+            let before = app.world().resource_ref::<Assets<Mesh>>().last_changed();
+            app.update();
+            let after = app.world().resource_ref::<Assets<Mesh>>().last_changed();
+            writes.push(after != before);
+        }
+        assert_eq!(writes, [true, false, false, false, false, false]);
+    }
+
+    #[test]
     fn retained_weights_preserve_ratios_above_and_below_one() {
         for scale in [0.125, 1., 2.] {
             let mut w = [0.5 * scale, 0.25 * scale, 0., 0.25 * scale];
