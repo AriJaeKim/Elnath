@@ -150,7 +150,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Review the three render styles in motion under each weather and time preset. Decide whether to save the choice in a client settings file and whether MToon overlays and cutouts should follow it.
   - [x] Separate cloth from hair and paint the jaw, fringe, iris fibers, locks, highlight mask, weave and seams. Check the regenerated sheets against the bundled VRM and inspect material bindings in hidden Vulkan.
   - [ ] Review the animated highlight, eyelid shadow, seam readability and aliasing at portrait and chase distances in multiple lighting conditions.
-  - Validate exported props with Khronos `glTF-Validator`.
+  - [x] Add a [prop and avatar check](SYSTEMS.md#prop-and-avatar-validation) that also runs Khronos `glTF-Validator` when it is installed.
+  - [ ] Export `yura.vrm` again without the 46 zero-length normals in mesh 64, which `glTF-Validator` reports as errors. Then decide whether CI should install the validator.
 - [ ] **Flesh, muscle and cloth deformation ([NeDO](https://github.com/zhojyu/nedo))**
   - [x] Drive VRM ribbon and ponytail springs from pose velocity, acceleration, vertical impacts and turns. Add breathing and compression on the bundled chest. Verify bounded recovery, restored joint settings and unchanged replay.
   - [x] Validate VRMC_springBone 1.0 against each initialized rig and record a hidden Vulkan stock baseline with independent solo replay. In `traveler-layered.vrm`, joints 19→20 drive the ribbon and 21→22 drive the ponytail. The scarf follows chest and neck skinning. Yura has 23 chains and 20 colliders, checked by the same hidden runs.
@@ -305,7 +306,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Resident stores, for a design decision. Residents keep gathering and the saved material has no other use. A generated 16-resident village on seed 42 holds 21,360 units after a year without a customer. A stocked workshop also draws residents to work 2.5 to 2.8 times as often, earning trade experience at that rate. A cap, a price or another use for supplies would address both.
   - [x] Fair stall slots. Open slots go first to the makers of that trade who have made fewer pieces, using the saved piece counts. All 29 makers on seeds 7, 42 and 99 now list a piece within 30 days, with and without a customer, and makers of one trade stay within two pieces of each other for a year. At most four slots wait at a time, so a maker who never works cannot empty the stall.
   - [ ] Trust saturation, for a design decision. In `economy_stress` all six maker-resident trust scores reach the cap of 100 by day 78 and have no further use for gifts or orders.
-  - [ ] Player-to-player markets, currency and gold sinks, wider populations and interactive `marimo` + `plotly` inflation curves. Item accumulation alone does not establish price stability.
+  - [x] [Forecast](SYSTEMS.md#economy-simulator) 30, 90 and 365 days for up to 256 players and residents, with optional `marimo` and `plotly` exports. It flags unlimited resident stores and resident craft tiers that all end at Legendary or Masterwork.
+  - [ ] Player-to-player markets, currency and gold sinks. Item accumulation alone does not establish price stability.
 
 ---
 

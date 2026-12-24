@@ -85,7 +85,9 @@ class LayerLint(unittest.TestCase):
 
         self.run_cli.side_effect = inspect
         self.assertEqual(self.check_cli(), 0)
-        self.assertEqual(self.check_cli("--json-out", self.body), 2)
+        with self.assertRaises(SystemExit) as refusal:
+            self.check_cli("--json-out", self.body)
+        self.assertEqual(refusal.exception.code, 2)
         self.assertEqual(hashlib.sha256(self.body.read_bytes()).digest(), digest)
 
     def test_incomplete_or_invalid_graph(self):
@@ -136,6 +138,38 @@ class LayerLint(unittest.TestCase):
         self.run_cli.assert_not_called()
         self.graph("FlushContact")
         self.assertEqual(self.check_cli("--sculta-bin", "./sculta.exe"), 0)
+
+    def test_check_installed_skips_cleanly_without_the_tool(self):
+        self.which.return_value = None
+        path = self.root / "skip.json"
+        self.assertEqual(self.check_cli("--check-installed", "--json-out", path), 0)
+        self.assertEqual(json.loads(path.read_text())["status"], "skipped")
+        for word in ("SKIPPED", "SCULTA_BIN", "GPL-3.0", "github.com/wrong-nebula/sculta"):
+            self.assertIn(word, self.log.getvalue())
+        with redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(lint_layers.main(["--check-installed"]), 0)
+        self.assertIn("SKIPPED", log.getvalue())
+        self.run_cli.assert_not_called()
+
+    def test_check_installed_with_the_tool_probes_or_lints(self):
+        with redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(lint_layers.main(["--check-installed"]), 0)
+        self.assertIn("INSTALLED", log.getvalue())
+        self.run_cli.assert_not_called()
+        self.graph("Intersecting")
+        self.assertEqual(self.check_cli("--check-installed"), 1)
+
+    def test_write_and_export_flags_are_refused(self):
+        for flag in ("-o", "--out=x.glb", "--write", "--export", "--fix", "--render"):
+            with self.subTest(flag), self.assertRaises(SystemExit) as refusal:
+                self.check_cli(flag)
+            self.assertEqual(refusal.exception.code, 2)
+            self.assertIn("read-only", self.log.getvalue())
+        for args in ([], ["--unknown"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refusal:
+                lint_layers.main(args)
+            self.assertEqual(refusal.exception.code, 2)
+        self.run_cli.assert_not_called()
 
 
 if __name__ == "__main__":
