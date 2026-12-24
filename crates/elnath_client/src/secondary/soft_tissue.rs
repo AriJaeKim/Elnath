@@ -519,6 +519,8 @@ pub(super) fn register(app: &mut App) {
             // The regional tables check rest positions and take precedence.
             .after(render::animate)
             .after(VrmSystemSets::PropagateAfterExpressions)
+            // Mesh changes must reach the renderer in the frame that made them.
+            .before(bevy::asset::AssetEventSystems)
             .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
     );
 }
