@@ -1,0 +1,1217 @@
+//! Hidden 1080p Vulkan check of the shared lighting. It times the scene, looks
+//! for prepass holes and walks the player's avatar from sun into building shade.
+//! Nothing here enters the region journal.
+use crate::{
+    Chase, Player, RegionJournal, Resident, Valley,
+    avatar::Waiting,
+    customizer::Studio,
+    qa::{self, Suite},
+    scenery::Paving,
+    silk::{self, Silk},
+    smoke::Capture,
+};
+use bevy::{
+    camera::visibility::RenderLayers,
+    core_pipeline::{
+        prepass::{DepthPrepass, NormalPrepass},
+        schedule::camera_driver,
+    },
+    diagnostic::DiagnosticsStore,
+    prelude::*,
+    render::{
+        RenderApp,
+        diagnostic::{DiagnosticsRecorder, RecordDiagnostics, RenderDiagnosticsPlugin},
+        render_resource::{CommandEncoder, CommandEncoderDescriptor},
+        renderer::{
+            PendingCommandBuffers, RenderAdapterInfo, RenderDevice, RenderGraph, RenderGraphSystems,
+        },
+        view::screenshot::{Screenshot, ScreenshotCaptured},
+    },
+    time::TimeUpdateStrategy,
+};
+use bevy_vrm1::prelude::{ExpressionOverrides, VrmSystemSets};
+use elnath_core::Proportions;
+use elnath_sim::{TimeOfDay, Weather};
+use image::RgbImage;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+pub(crate) const SIZE: (u32, u32) = (1920, 1080);
+const REPORT: &str = "render_report.json";
+
+const TARGET_P95_MS: f64 = 16.6;
+const OPTIMIZED: bool = !cfg!(debug_assertions);
+const MIN_SHADE_DROP_PCT: f64 = 35.;
+/// Largest share of the shade range that may change across 5% of the face.
+const MAX_FACE_STEP: f64 = 0.5;
+/// Avatar pixels per one that may change without being lost. Where two surfaces
+/// of a rig share a plane, their depths tie and the last one drawn wins. The
+/// prepass changes the draw order, so it swaps a few of those pixels.
+const PIXELS_PER_TIE: usize = 1000;
+
+const WARM_FRAMES: u32 = 60;
+const TIMED_FRAMES: usize = 300;
+/// Idle ticks after a move, so hair and cloth catch up.
+const SETTLE_FRAMES: u32 = 10;
+const START_SETTLE_FRAMES: u32 = 60;
+/// Frames from a change to the readback that shows it.
+const EXTRACT_FRAMES: u32 = 4;
+/// Held frames after a new body, blink or view, before the first of its stills.
+const POSE_FRAMES: u32 = 12;
+/// How often one pose may be shot again because its two control stills differ.
+const MAX_RESHOOTS: usize = 2;
+
+const AVATAR: usize = 1;
+const FACE: usize = 2;
+const BLOCKER: usize = 3;
+
+/// Directions the follow camera looks in for the whole-scene stills.
+const HEADINGS: usize = 4;
+/// The prepass changes the draw order, which rounds blended colors differently.
+const ROUNDING: u8 = 2;
+/// Pixels per whole-scene still that the prepass may change by more than that,
+/// for the few tied depths on the avatars.
+const MAX_SCENE_PX: usize = 20;
+
+const STOPS: usize = 41;
+const STRIDE_M: f32 = 0.1;
+const WALL_GAP_M: f32 = 0.8;
+
+const BODIES: [(&str, Proportions); 3] = [
+    ("neutral", body(1., 0.)),
+    ("low", body(0.85, 0.)),
+    ("high", body(1.15, 1.)),
+];
+const BLINKS: [f32; 3] = [0., 0.5, 1.];
+
+const fn body(height: f32, w: f32) -> Proportions {
+    Proportions {
+        height,
+        shoulders: w,
+        hips: w,
+        waist: w,
+        chest: w,
+        limbs: w,
+        softness: w,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum View {
+    Face,
+    Body,
+    /// The face again, 7 m away through a longer lens. The first cascade ends
+    /// inside the head.
+    Seam,
+}
+
+impl View {
+    /// Focus height, eye offset and vertical field of view in degrees.
+    fn lens(self) -> (f32, Vec3, f32) {
+        match self {
+            Self::Face => (1.45, Vec3::new(0., 0.03, 0.68), 40.),
+            Self::Body => (0.86, Vec3::new(0.7, 0.2, 2.5), 55.),
+            Self::Seam => (1.45, Vec3::new(0., 0.03, crate::scenery::NEAR_SHADOW_M), 4.),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Sunlight {
+    /// Only the avatar casts.
+    Open,
+    /// The scenery casts too.
+    Cast,
+    /// So does a panel between the avatar and the sun.
+    Blocked,
+}
+
+impl Sunlight {
+    /// The shadow maps stay on, so each state differs only in what casts.
+    fn casters(self) -> RenderLayers {
+        RenderLayers::from_layers(match self {
+            Self::Open => &[AVATAR, FACE],
+            Self::Cast => &[0, AVATAR, FACE],
+            Self::Blocked => &[0, AVATAR, FACE, BLOCKER],
+        })
+    }
+}
+
+/// One part of the check, picked with `--render-qa-part`. Every part runs when
+/// none is named.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Part {
+    Timing,
+    Fit,
+    Shade,
+}
+
+impl Part {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "timing" => Some(Self::Timing),
+            "fit" => Some(Self::Fit),
+            "shade" => Some(Self::Shade),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Step {
+    Time {
+        light: usize,
+        prepass: bool,
+    },
+    Scene {
+        heading: usize,
+        prepass: bool,
+    },
+    Isolate,
+    Hole {
+        body: usize,
+        blink: f32,
+        view: View,
+        prepass: bool,
+    },
+    Shade {
+        stop: usize,
+        view: View,
+        sun: Sunlight,
+    },
+}
+
+const LIGHTS: [(TimeOfDay, Weather, Vec3); 2] = [
+    (TimeOfDay::Midday, Weather::Clear, Vec3::new(1., 8., 4.)),
+    (TimeOfDay::Night, Weather::Rain, Vec3::new(-3., 6., 5.)),
+];
+
+fn plan(part: Option<Part>) -> Vec<Step> {
+    let mut steps = all_steps();
+    steps.retain(|step| match step {
+        Step::Isolate => part != Some(Part::Timing),
+        Step::Time { .. } => part.is_none_or(|p| p == Part::Timing),
+        Step::Scene { .. } | Step::Hole { .. } => part.is_none_or(|p| p == Part::Fit),
+        Step::Shade { .. } => part.is_none_or(|p| p == Part::Shade),
+    });
+    steps
+}
+
+fn all_steps() -> Vec<Step> {
+    let mut steps = Vec::new();
+    for light in 0..LIGHTS.len() {
+        for prepass in [false, true] {
+            steps.push(Step::Time { light, prepass });
+        }
+    }
+    // Off, on, then off again. The last frame proves that nothing else moved.
+    let passes = [false, true, false];
+    for heading in 0..HEADINGS {
+        steps.extend(passes.map(|prepass| Step::Scene { heading, prepass }));
+    }
+    steps.push(Step::Isolate);
+    for body in 0..BODIES.len() {
+        for blink in BLINKS {
+            for view in [View::Face, View::Body] {
+                steps.extend(passes.map(|prepass| Step::Hole {
+                    body,
+                    blink,
+                    view,
+                    prepass,
+                }));
+            }
+        }
+    }
+    for stop in 0..STOPS {
+        let mut shoot = |view, suns: &[Sunlight]| {
+            steps.extend(suns.iter().map(|&sun| Step::Shade { stop, view, sun }));
+        };
+        if stop == 0 || stop == STOPS - 1 {
+            shoot(View::Body, &[Sunlight::Open, Sunlight::Cast]);
+        }
+        for view in [View::Face, View::Seam] {
+            shoot(view, &[Sunlight::Open, Sunlight::Cast, Sunlight::Blocked]);
+        }
+    }
+    steps
+}
+
+type Error = Box<dyn std::error::Error>;
+
+#[derive(Resource)]
+pub(crate) struct Run {
+    avatar_sha256: String,
+    part: Option<Part>,
+    dir: PathBuf,
+    steps: Vec<Step>,
+    index: usize,
+    frame: u32,
+    waiting: bool,
+    image: Option<Result<RgbImage, String>>,
+    held: Vec<RgbImage>,
+    reshoots: usize,
+    blink: Option<f32>,
+    walk: Vec<Vec3>,
+    seen: Option<Instant>,
+    samples: BTreeMap<String, Vec<f64>>,
+    timing: Vec<Value>,
+    scenes: Vec<Value>,
+    holes: Vec<Value>,
+    poses: Vec<RgbImage>,
+    shade: Vec<Value>,
+    bodies: Vec<f64>,
+    failures: Vec<String>,
+}
+
+impl Run {
+    pub fn new(avatar: &Path, output: &Path, part: Option<Part>) -> Result<Self, Error> {
+        Ok(Self {
+            avatar_sha256: crate::motion_qa::sha256(avatar)?,
+            dir: crate::motion_qa::fresh_dir(output)?,
+            part,
+            steps: plan(part),
+            index: 0,
+            frame: 0,
+            waiting: false,
+            image: None,
+            held: Vec::new(),
+            reshoots: 0,
+            blink: None,
+            walk: Vec::new(),
+            seen: None,
+            samples: default(),
+            timing: Vec::new(),
+            scenes: Vec::new(),
+            holes: Vec::new(),
+            poses: Vec::new(),
+            shade: Vec::new(),
+            bodies: Vec::new(),
+            failures: Vec::new(),
+        })
+    }
+
+    fn next(&mut self) {
+        self.index += 1;
+        self.frame = 0;
+    }
+
+    fn save(&self, frame: &RgbImage, name: &str) -> Result<(), Error> {
+        Ok(frame.save(self.dir.join(name))?)
+    }
+
+    /// Goes back to the first of three stills if something moved between the two
+    /// without the prepass.
+    fn reshoot(&mut self, control: &Change) -> bool {
+        let again = control.differing != 0 && self.reshoots < MAX_RESHOOTS;
+        if again {
+            self.reshoots += 1;
+            self.index -= 3;
+        }
+        again
+    }
+
+    /// Moves on before the analysis, because a retry steps back three from there.
+    fn record(&mut self, step: Step, frame: RgbImage) -> Result<(), Error> {
+        self.next();
+        self.analyze(step, frame)
+    }
+
+    /// The finished step's frame, after any frames held for the same comparison.
+    fn analyze(&mut self, step: Step, frame: RgbImage) -> Result<(), Error> {
+        if frame.dimensions() != SIZE {
+            return Err(format!("Expected 1080p, read {:?}", frame.dimensions()).into());
+        }
+        self.held.push(frame);
+        match step {
+            Step::Time { .. } | Step::Isolate => {}
+            Step::Scene { heading, .. } if self.held.len() == 3 => {
+                let held = std::mem::take(&mut self.held);
+                let control = compare(&held[0], &held[2]);
+                if self.reshoot(&control) {
+                    return Ok(());
+                }
+                let reshoots = std::mem::take(&mut self.reshoots);
+                let change = compare(&held[0], &held[1]);
+                self.save(&held[0], &format!("scene-{heading}.png"))?;
+                if let Some(failure) = scene_failure(&control, &change) {
+                    self.failures.push(format!("scene {heading}: {failure}"));
+                    self.save(&held[1], &format!("scene-{heading}-prepass.png"))?;
+                }
+                self.scenes.push(json!({
+                    "heading": heading, "visible_px": change.visible,
+                    "differing_px": change.differing, "max_channel_delta": change.max_delta,
+                    "control_differing_px": control.differing, "control_visible_px": control.visible,
+                    "reshoots": reshoots,
+                }));
+            }
+            Step::Hole {
+                body, blink, view, ..
+            } if self.held.len() == 3 => {
+                let held = std::mem::take(&mut self.held);
+                let control = compare(&held[0], &held[2]);
+                if self.reshoot(&control) {
+                    return Ok(());
+                }
+                let reshoots = std::mem::take(&mut self.reshoots);
+                let change = compare(&held[0], &held[1]);
+                let name = format!("{}-blink{blink}-{view:?}", BODIES[body].0).to_lowercase();
+                if control.differing != 0 {
+                    self.failures.push(format!("{name}: unstable control"));
+                }
+                if change.holes != 0 || change.differing * PIXELS_PER_TIE > control.foreground {
+                    self.failures.push(format!(
+                        "{name}: {} holes and {} changed pixels with the prepass",
+                        change.holes, change.differing
+                    ));
+                }
+                if change.differing != 0 {
+                    self.save(&held[1], &format!("hole-{name}.png"))?;
+                }
+                if control.foreground < 10_000 {
+                    self.failures.push(format!("{name}: no avatar in view"));
+                }
+                self.holes.push(json!({
+                    "body": BODIES[body].0, "blink": blink, "view": format!("{view:?}"),
+                    "avatar_px": control.foreground, "holes_px": change.holes,
+                    "differing_px": change.differing, "control_differing_px": control.differing,
+                    "reshoots": reshoots,
+                }));
+                self.save(&held[0], &format!("fit-{name}.png"))?;
+                self.poses.push(held.into_iter().next().unwrap());
+            }
+            Step::Shade {
+                stop,
+                view: View::Body,
+                ..
+            } if self.held.len() == 2 => {
+                let held = std::mem::take(&mut self.held);
+                let mean = |frame| mean_luminance(frame, &held[0]);
+                let (open, cast) = (mean(&held[0]), mean(&held[1]));
+                self.save(&held[0], &format!("open-body-{stop:02}.png"))?;
+                self.save(&held[1], &format!("shade-body-{stop:02}.png"))?;
+                self.bodies.extend([open, cast]);
+            }
+            Step::Shade {
+                stop,
+                view: view @ (View::Face | View::Seam),
+                ..
+            } if self.held.len() == 3 => {
+                let held = std::mem::take(&mut self.held);
+                let Some(shade) = fraction(&held[0], &held[1], &held[2]) else {
+                    for (frame, sun) in held.iter().zip(["open", "cast", "blocked"]) {
+                        self.save(frame, &format!("unreadable-{sun}.png"))?;
+                    }
+                    return Err(format!("No measurable {view:?} at stop {stop}").into());
+                };
+                if shade.step > MAX_FACE_STEP {
+                    self.failures.push(format!(
+                        "{view:?} stop {stop}: hard shadow line {:.2}",
+                        shade.step
+                    ));
+                }
+                // Keep the stops where an edge is on the face, plus both ends.
+                if stop == 0 || stop == STOPS - 1 || (0.05..0.95).contains(&shade.mean) {
+                    let name = format!("shade-{view:?}-{stop:02}.png").to_lowercase();
+                    self.save(&held[1], &name)?;
+                }
+                self.shade.push(json!({
+                    "stop": stop, "view": format!("{view:?}"), "position_m": self.walk[stop].to_array(),
+                    "mean_shade": shade.mean, "max_step": shade.step, "face_px": shade.pixels,
+                }));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn time(&mut self, store: &DiagnosticsStore) -> bool {
+        let suffix = "/elapsed_gpu";
+        let whole = store
+            .iter()
+            .find(|d| d.path().as_str() == "render/frame/elapsed_gpu");
+        let Some(at) = whole.and_then(|d| d.measurement()).map(|m| m.time) else {
+            return false;
+        };
+        if self.seen.replace(at) == Some(at) || self.frame <= WARM_FRAMES {
+            return false;
+        }
+        for diagnostic in store.iter() {
+            let Some(name) = diagnostic.path().as_str().strip_suffix(suffix) else {
+                continue;
+            };
+            // Skip passes that did not run in this frame.
+            if let Some(m) = diagnostic.measurement().filter(|m| m.time == at) {
+                let name = name.trim_start_matches("render/").to_owned();
+                self.samples.entry(name).or_default().push(m.value);
+            }
+        }
+        self.samples["frame"].len() >= TIMED_FRAMES
+    }
+
+    fn record_time(&mut self, light: usize, prepass: bool) {
+        let mut samples = std::mem::take(&mut self.samples);
+        let whole = samples.remove("frame").unwrap();
+        let (p50, p95) = (percentile(&whole, 50), percentile(&whole, 95));
+        let (time, weather, _) = LIGHTS[light];
+        // An unoptimized client starves the GPU, which then runs at a fraction
+        // of its clock and reports times it would never show in play.
+        if OPTIMIZED && p95 > TARGET_P95_MS {
+            self.failures
+                .push(format!("{time:?} {weather:?}: p95 {p95:.2} ms"));
+        }
+        let passes: BTreeMap<_, _> = samples
+            .into_iter()
+            .map(|(name, ms)| (name, percentile(&ms, 50)))
+            .filter(|(_, ms)| *ms >= 0.01)
+            .collect();
+        self.timing.push(json!({
+            "time": time, "weather": weather, "prepass": prepass, "frames": whole.len(),
+            "p50_ms": p50, "p95_ms": p95, "max_ms": percentile(&whole, 100), "pass_p50_ms": passes,
+        }));
+    }
+
+    /// Checks that need more than one step, then the report.
+    fn finish(&mut self, adapter: &RenderAdapterInfo, tick: u64) -> Result<(), Error> {
+        // Without this, a slider or blink that did nothing would pass.
+        let mut effects = BTreeMap::new();
+        if self.poses.len() == BODIES.len() * BLINKS.len() * 2 {
+            for (name, a, b) in [
+                ("blink", 0, 4),
+                ("half_blink", 0, 2),
+                ("low_body", 1, 7),
+                ("high_body", 1, 13),
+            ] {
+                let changed = compare(&self.poses[a], &self.poses[b]).differing;
+                if changed < 100 {
+                    self.failures
+                        .push(format!("{name} changed {changed} pixels"));
+                }
+                effects.insert(name, changed);
+            }
+        }
+        let drop = match self.bodies[..] {
+            [open, sun, _, shade] => {
+                let drop = 100. * (1. - shade / sun);
+                if sun < 0.9 * open {
+                    self.failures.push("the walk does not start in sun".into());
+                }
+                if drop < MIN_SHADE_DROP_PCT {
+                    self.failures.push(format!("body dimmed only {drop:.1}%"));
+                }
+                Some(json!({
+                    "sun_mean": sun, "shade_mean": shade, "drop_pct": drop,
+                    "sun_exposure": sun / open,
+                }))
+            }
+            _ => None,
+        };
+        let report = json!({
+            "schema_version": 1, "mode": "render-qa", "size": [SIZE.0, SIZE.1],
+            "part": self.part.map(|part| format!("{part:?}")), "optimized": OPTIMIZED,
+            "avatar_sha256": self.avatar_sha256,
+            "backend": format!("{:?}", adapter.backend), "adapter": adapter.name,
+            "driver_info": adapter.driver_info, "tick": tick,
+            "target_p95_ms": TARGET_P95_MS, "min_shade_drop_pct": MIN_SHADE_DROP_PCT,
+            "max_face_step": MAX_FACE_STEP, "avatar_px_per_tie": PIXELS_PER_TIE,
+            "max_scene_px": MAX_SCENE_PX,
+            "timing": self.timing, "scenes": self.scenes, "holes": self.holes,
+            "pose_effect_px": effects, "body_shade": drop, "face_shade": self.shade,
+            "failures": self.failures,
+        });
+        std::fs::write(self.dir.join(REPORT), serde_json::to_vec_pretty(&report)?)?;
+        Ok(())
+    }
+}
+
+fn percentile(values: &[f64], pct: usize) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[(sorted.len() * pct).div_ceil(100).max(1) - 1]
+}
+
+struct Change {
+    foreground: usize,
+    holes: usize,
+    differing: usize,
+    /// Pixels off by more than [`ROUNDING`] in some channel.
+    visible: usize,
+    max_delta: u8,
+}
+
+fn drawn(pixel: &image::Rgb<u8>) -> bool {
+    pixel.0.iter().any(|&c| c > 8)
+}
+
+fn compare(before: &RgbImage, after: &RgbImage) -> Change {
+    let mut change = Change {
+        foreground: 0,
+        holes: 0,
+        differing: 0,
+        visible: 0,
+        max_delta: 0,
+    };
+    for (a, b) in before.pixels().zip(after.pixels()) {
+        change.foreground += usize::from(drawn(a));
+        change.holes += usize::from(drawn(a) && !drawn(b));
+        change.differing += usize::from(a != b);
+        let delta = (0..3).map(|c| a.0[c].abs_diff(b.0[c])).max().unwrap();
+        change.visible += usize::from(delta > ROUNDING);
+        change.max_delta = change.max_delta.max(delta);
+    }
+    change
+}
+
+/// A world surface whose prepass depth disagrees with its color pass loses
+/// pixels to whatever is behind it. Nothing in the scene is black there, so look
+/// for any visible change.
+fn scene_failure(control: &Change, change: &Change) -> Option<String> {
+    if control.visible != 0 {
+        Some(format!("unstable control, {} pixels", control.visible))
+    } else if change.visible > MAX_SCENE_PX {
+        Some(format!(
+            "{} changed pixels with the prepass",
+            change.visible
+        ))
+    } else {
+        None
+    }
+}
+
+/// Display light, Rec. 709 weights on decoded sRGB.
+fn luminance(pixel: &image::Rgb<u8>) -> f64 {
+    let [r, g, b] = pixel.0.map(|c| {
+        let c = f64::from(c) / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Mean over the pixels the avatar covers in `mask`.
+fn mean_luminance(frame: &RgbImage, mask: &RgbImage) -> f64 {
+    let (sum, n) = frame
+        .pixels()
+        .zip(mask.pixels())
+        .filter(|(_, m)| drawn(m))
+        .fold((0., 0.), |(sum, n), (p, _)| (sum + luminance(p), n + 1.));
+    sum / f64::max(n, 1.)
+}
+
+struct FaceShade {
+    mean: f64,
+    step: f64,
+    pixels: usize,
+}
+
+/// How far each face pixel is from open sun (0) to full shade (1), and the
+/// largest change of that across 5% of the face height. Skin tone and cel
+/// bands cancel out. The 99.9th percentile ignores stray silhouette pixels.
+fn fraction(open: &RgbImage, cast: &RgbImage, blocked: &RgbImage) -> Option<FaceShade> {
+    const MIN_RANGE: f64 = 0.04;
+    let (w, h) = open.dimensions();
+    let mut shade = vec![f64::NAN; (w * h) as usize];
+    let (mut top, mut bottom) = (h, 0);
+    for y in 3..h - 3 {
+        for x in 3..w - 3 {
+            // Antialiased silhouettes mix in the backdrop.
+            if ![(0, 0), (6, 0), (0, 6), (6, 6)]
+                .iter()
+                .all(|(i, j)| drawn(&open[(x + i - 3, y + j - 3)]))
+            {
+                continue;
+            }
+            let [open, cast, blocked] =
+                [open, cast, blocked].map(|frame| luminance(&frame[(x, y)]));
+            if open - blocked >= MIN_RANGE {
+                shade[(y * w + x) as usize] = (open - cast) / (open - blocked);
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+        }
+    }
+    let reach = (bottom.checked_sub(top)? / 20).max(1);
+    let mut steps = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let here = shade[(y * w + x) as usize];
+            for (i, j) in [(reach, 0), (0, reach)] {
+                if x + i < w && y + j < h {
+                    let step = (here - shade[((y + j) * w + x + i) as usize]).abs();
+                    if step.is_finite() {
+                        steps.push(step);
+                    }
+                }
+            }
+        }
+    }
+    steps.sort_by(f64::total_cmp);
+    let valid: Vec<_> = shade.into_iter().filter(|s| s.is_finite()).collect();
+    (valid.len() >= 2000 && !steps.is_empty()).then(|| FaceShade {
+        mean: valid.iter().sum::<f64>() / valid.len() as f64,
+        step: steps[(steps.len() - 1) * 999 / 1000],
+        pixels: valid.len(),
+    })
+}
+
+/// A straight walk toward the back wall of the nearest house whose far end
+/// has open sky. Houses never rotate, and the midday sun stands on their +Z side.
+fn walk(valley: &Valley, paving: &Paving, from: Vec3) -> Option<Vec<Vec3>> {
+    let sun = LIGHTS[0].2.normalize();
+    let open = |xz: Vec2| {
+        let feet = valley.point(xz);
+        [0.2, 0.9, 1.6].into_iter().all(|rise| {
+            valley.houses.iter().all(|house| {
+                let base = Vec3::from_array(house.base.metres());
+                let size = Vec3::from_array(house.size_mm.map(|mm| mm as f32 / 1000.));
+                (1..60).all(|i| {
+                    let p = feet + Vec3::Y * rise + sun * (i as f32 * 0.2) - base;
+                    p.x.abs() > size.x / 2. + 0.6
+                        || p.z.abs() > size.z / 2. + 0.6
+                        // Leave room for the roof.
+                        || p.y > size.y * 1.5
+                })
+            })
+        })
+    };
+    let mut houses: Vec<_> = valley.houses.iter().collect();
+    let distance = |b: &elnath_core::Building| Vec3::from_array(b.base.metres()).distance(from);
+    houses.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+    houses.into_iter().find_map(|house| {
+        let base = Vec3::from_array(house.base.metres()).xz();
+        let wall = base.y - house.size_mm[2] as f32 / 2000. - WALL_GAP_M;
+        let stops: Vec<_> = (0..STOPS)
+            .rev()
+            .map(|i| Vec2::new(base.x, wall - i as f32 * STRIDE_M))
+            .collect();
+        (stops.iter().all(|&xz| valley.clear(xz)) && open(stops[0]) && !open(stops[STOPS - 1]))
+            .then(|| {
+                let stand = |xz: Vec2| {
+                    xz.extend(0.)
+                        .xzy()
+                        .with_y(paving.height(xz, valley.point(xz).y))
+                };
+                stops.into_iter().map(stand).collect()
+            })
+    })
+}
+
+pub(crate) fn register(app: &mut App) {
+    app.add_plugins(RenderDiagnosticsPlugin)
+        .add_systems(Update, drive.after(crate::follow))
+        .add_systems(PostUpdate, blink.before(VrmSystemSets::Expressions))
+        // The spring bones carry their momentum on every frame, so without this
+        // hair coasts while the clock is held.
+        .configure_sets(
+            PostUpdate,
+            VrmSystemSets::SpringBone.run_if(|time: Res<Time>| !time.delta().is_zero()),
+        );
+    // One span around every camera, shadow and prepass, so gaps count too.
+    app.sub_app_mut(RenderApp).add_systems(
+        RenderGraph,
+        (
+            open_span
+                .before(camera_driver)
+                .in_set(RenderGraphSystems::Render),
+            close_span
+                .after(camera_driver)
+                .in_set(RenderGraphSystems::Render),
+        ),
+    );
+}
+
+fn open_span(world: &mut World) {
+    mark(world, |recorder, encoder| {
+        recorder.begin_time_span(encoder, "frame".into());
+    });
+}
+
+fn close_span(world: &mut World) {
+    mark(world, |recorder, encoder| recorder.end_time_span(encoder));
+}
+
+fn mark(world: &mut World, write: impl Fn(&DiagnosticsRecorder, &mut CommandEncoder)) {
+    let device = world.resource::<RenderDevice>();
+    let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+    write(world.resource::<DiagnosticsRecorder>(), &mut encoder);
+    world
+        .resource_mut::<PendingCommandBuffers>()
+        .push_encoder(encoder, "render_qa");
+}
+
+fn blink(run: Res<Run>, mut faces: Query<&mut ExpressionOverrides>) {
+    let Some(value) = run.blink else {
+        return;
+    };
+    for mut face in &mut faces {
+        // A custom rig drops this entry while its own blink is idle.
+        face.0.insert("blink".to_owned(), value);
+    }
+}
+
+#[derive(Component)]
+struct Blocker;
+
+type Eye<'w, 's> = Single<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut Transform,
+        &'static mut Projection,
+        &'static mut Chase,
+    ),
+    (Without<Player>, Without<DirectionalLight>),
+>;
+type Sun<'w, 's> = Single<
+    'w,
+    's,
+    (Entity, &'static mut Transform),
+    (With<DirectionalLight>, Without<Player>, Without<Blocker>),
+>;
+type Unlayered<'w, 's> =
+    Query<'w, 's, Option<&'static MeshMaterial3d<Silk>>, (With<Mesh3d>, Without<RenderLayers>)>;
+type Panel<'w, 's> = Query<
+    'w,
+    's,
+    &'static mut Transform,
+    (
+        With<Blocker>,
+        Without<Player>,
+        Without<Chase>,
+        Without<DirectionalLight>,
+    ),
+>;
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct Stage<'w, 's> {
+    journal: Res<'w, RegionJournal>,
+    valley: Res<'w, Valley>,
+    paving: Res<'w, Paving>,
+    horizon: Res<'w, crate::horizon::Horizon>,
+    capture: Res<'w, Capture>,
+    adapter: Res<'w, RenderAdapterInfo>,
+    diagnostics: Res<'w, DiagnosticsStore>,
+    fixed: Res<'w, Time<Fixed>>,
+    waiting: Query<'w, 's, (), With<Waiting>>,
+    residents: Query<'w, 's, Entity, With<Resident>>,
+    children: Query<'w, 's, &'static Children>,
+    meshes: Unlayered<'w, 's>,
+    silk: Res<'w, Assets<Silk>>,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct Props<'w, 's> {
+    player: Single<'w, 's, (Entity, &'static mut Transform), With<Player>>,
+    eye: Eye<'w, 's>,
+    sun: Sun<'w, 's>,
+    panel: Panel<'w, 's>,
+    studio: ResMut<'w, Studio>,
+    suite: ResMut<'w, Suite>,
+    clock: ResMut<'w, TimeUpdateStrategy>,
+}
+
+fn drive(
+    mut commands: Commands,
+    mut run: ResMut<Run>,
+    stage: Stage,
+    mut props: Props,
+    mut exit: MessageWriter<AppExit>,
+) {
+    match advance(&mut commands, &mut run, &stage, &mut props) {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(err) => run.failures.push(err.to_string()),
+    }
+    if let Err(err) = run.finish(&stage.adapter, stage.journal.sim().tick()) {
+        run.failures.push(format!("report: {err}"));
+    }
+    for failure in &run.failures {
+        error!("Render QA failed: {failure}");
+    }
+    exit.write(if run.failures.is_empty() {
+        AppExit::Success
+    } else {
+        AppExit::error()
+    });
+}
+
+fn advance(
+    commands: &mut Commands,
+    run: &mut Run,
+    stage: &Stage,
+    props: &mut Props,
+) -> Result<bool, Error> {
+    stage.capture.check()?;
+    if format!("{:?}", stage.adapter.backend) != "Vulkan" {
+        return Err("Expected Vulkan".into());
+    }
+    let mut clock = |running: bool| {
+        *props.clock = TimeUpdateStrategy::ManualDuration(if running {
+            stage.fixed.timestep()
+        } else {
+            Duration::ZERO
+        });
+    };
+    let step = run.steps.get(run.index).copied();
+    let light = match step {
+        Some(Step::Time { light, .. }) => light,
+        _ => 0,
+    };
+    let (time, weather, toward) = LIGHTS[light];
+    props.suite.fixed = Some((time, weather, toward));
+    let (light_id, sun_pose) = &mut *props.sun;
+    **sun_pose = Transform::from_translation(toward).looking_at(Vec3::ZERO, Vec3::Y);
+    if !stage.waiting.is_empty() || !stage.horizon.settled() {
+        clock(false);
+        return Ok(false);
+    }
+    if stage.journal.sim().tick() < qa::TICK {
+        clock(true);
+        return Ok(false);
+    }
+    let Some(step) = step else {
+        return Ok(true);
+    };
+    let (camera, eye, lens, chase) = &mut *props.eye;
+    let (player, body) = &mut *props.player;
+    let isolated = !matches!(step, Step::Time { .. } | Step::Scene { .. });
+    if isolated {
+        for id in stage.children.iter_descendants(*player) {
+            if let Ok(material) = stage.meshes.get(id) {
+                let face = material
+                    .and_then(|m| stage.silk.get(&m.0))
+                    .is_some_and(|m| m.kind == silk::FACE);
+                commands.entity(id).insert(if face {
+                    RenderLayers::from_layers(&[AVATAR, FACE])
+                } else {
+                    RenderLayers::layer(AVATAR)
+                });
+            }
+        }
+    }
+    // The region puts the avatar back every frame. Move it on every frame too,
+    // or the jump whips its hair and cloth.
+    if let Step::Shade { stop, .. } = step {
+        **body = Transform::from_translation(run.walk[stop]);
+    }
+    if let Some(image) = run.image.take() {
+        run.waiting = false;
+        run.record(step, image?)?;
+        return Ok(false);
+    }
+    run.frame += 1;
+    let mut settle = 0;
+    let mut hold = EXTRACT_FRAMES;
+    let mut frame_on = |view: View, layer: usize, scale: f32| {
+        let (height, offset, fov) = view.lens();
+        let target = body.translation + Vec3::Y * height * scale;
+        **eye = Transform::from_translation(target + body.rotation * offset * scale)
+            .looking_at(target, Vec3::Y);
+        if let Projection::Perspective(lens) = &mut **lens {
+            lens.fov = fov.to_radians();
+        }
+        commands.entity(*camera).insert(RenderLayers::layer(layer));
+    };
+    let mut prepass = false;
+    match step {
+        Step::Time { light, prepass: on } => {
+            clock(true);
+            prepasses(commands, *camera, on);
+            if run.time(&stage.diagnostics) {
+                run.record_time(light, on);
+                run.next();
+            }
+            return Ok(false);
+        }
+        Step::Scene {
+            heading,
+            prepass: on,
+        } => {
+            prepass = on;
+            if run.held.is_empty() {
+                hold = POSE_FRAMES;
+            }
+            // `follow` places the camera from this on the next frame.
+            chase.yaw = heading as f32 * std::f32::consts::TAU / HEADINGS as f32;
+        }
+        Step::Isolate => {
+            clock(false);
+            if run.frame == 1 {
+                commands.run_system_cached(crate::holdout::backdrop);
+                for id in &stage.residents {
+                    commands.entity(id).insert(Visibility::Hidden);
+                }
+                commands.run_system_cached(spawn_blocker);
+            } else if run.frame > EXTRACT_FRAMES {
+                run.walk = walk(&stage.valley, &stage.paving, body.translation)
+                    .ok_or("No walk from sun into building shade")?;
+                run.next();
+            }
+            return Ok(false);
+        }
+        Step::Hole {
+            body: index,
+            blink,
+            view,
+            prepass: on,
+        } => {
+            prepass = on;
+            if run.held.is_empty() {
+                hold = POSE_FRAMES;
+            }
+            let shape = BODIES[index].1;
+            if props.studio.profile.body != shape {
+                props.studio.profile.body = shape;
+            }
+            run.blink = Some(blink);
+            frame_on(view, AVATAR, shape.height);
+        }
+        Step::Shade { stop, view, sun } => {
+            if props.studio.profile.body != BODIES[0].1 {
+                props.studio.profile.body = BODIES[0].1;
+            }
+            run.blink = Some(0.);
+            // Only the first frame set of a stop moves the avatar.
+            if run.index == 0
+                || !matches!(run.steps[run.index - 1], Step::Shade { stop: s, .. } if s == stop)
+            {
+                settle = if stop == 0 {
+                    START_SETTLE_FRAMES
+                } else {
+                    SETTLE_FRAMES
+                };
+            }
+            let target = body.translation + Vec3::Y * 1.45;
+            let (height, offset, fov) = view.lens();
+            let target = target.with_y(body.translation.y + height);
+            **eye = Transform::from_translation(target + offset).looking_at(target, Vec3::Y);
+            if let Projection::Perspective(lens) = &mut **lens {
+                lens.fov = fov.to_radians();
+            }
+            commands
+                .entity(*camera)
+                .insert(RenderLayers::layer(if view == View::Body {
+                    AVATAR
+                } else {
+                    FACE
+                }));
+            // The camera sees none of these layers but the avatar's own.
+            commands.entity(*light_id).insert(sun.casters());
+            for mut pose in &mut props.panel {
+                *pose = Transform::from_translation(target + toward.normalize() * 6.)
+                    .looking_at(target, Vec3::X);
+            }
+        }
+    }
+    prepasses(commands, *camera, prepass);
+    clock(run.frame <= settle);
+    if run.frame > settle + hold && !run.waiting {
+        run.waiting = true;
+        commands.spawn(Screenshot::primary_window()).observe(
+            |event: On<ScreenshotCaptured>, mut run: ResMut<Run>| {
+                let frame = event.image.clone().try_into_dynamic();
+                run.image = Some(
+                    frame
+                        .map(|frame| frame.into_rgb8())
+                        .map_err(|err| format!("Unreadable frame: {err}")),
+                );
+            },
+        );
+    }
+    Ok(false)
+}
+
+fn prepasses(commands: &mut Commands, camera: Entity, on: bool) {
+    if on {
+        commands
+            .entity(camera)
+            .insert_if_new((DepthPrepass, NormalPrepass));
+    } else {
+        commands
+            .entity(camera)
+            .remove::<(DepthPrepass, NormalPrepass)>();
+    }
+}
+
+fn spawn_blocker(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.spawn((
+        Blocker,
+        Mesh3d(meshes.add(Cuboid::new(6., 6., 0.1))),
+        MeshMaterial3d(materials.add(StandardMaterial::default())),
+        RenderLayers::layer(BLOCKER),
+        Transform::default(),
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(paint: impl Fn(u32, u32) -> u8) -> RgbImage {
+        RgbImage::from_fn(200, 200, |x, y| image::Rgb([paint(x, y); 3]))
+    }
+
+    #[test]
+    fn plan_covers_every_fit_and_ends_each_comparison_with_a_control() {
+        let steps = plan(None);
+        let holes: Vec<_> = steps
+            .iter()
+            .filter_map(|step| match *step {
+                Step::Hole { prepass, .. } => Some(prepass),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(holes.len(), BODIES.len() * BLINKS.len() * 2 * 3);
+        assert!(holes.chunks(3).all(|c| c == [false, true, false]));
+        let scenes: Vec<_> = steps
+            .iter()
+            .filter_map(|step| match *step {
+                Step::Scene { heading, prepass } => Some((heading, prepass)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(scenes.len(), HEADINGS * 3);
+        for (heading, stills) in scenes.chunks(3).enumerate() {
+            assert_eq!(stills, [false, true, false].map(|on| (heading, on)));
+        }
+        let timed = steps.iter().filter(|s| matches!(s, Step::Time { .. }));
+        assert_eq!(timed.count(), 4);
+        let parts = ["timing", "fit", "shade"].map(|name| plan(Part::parse(name)));
+        let isolations = parts.iter().flatten().filter(|s| **s == Step::Isolate);
+        assert_eq!(isolations.count(), 2);
+        let mut joined = parts.concat();
+        joined.retain(|s| *s != Step::Isolate);
+        assert_eq!(joined.len(), steps.len() - 1);
+        assert!(
+            steps
+                .iter()
+                .all(|s| *s == Step::Isolate || joined.contains(s))
+        );
+        assert_eq!(Part::parse("holes"), None);
+        // The backdrop hides the scene, so everything that needs it runs first.
+        let isolate = steps.iter().position(|s| *s == Step::Isolate).unwrap();
+        assert!(
+            steps[..isolate]
+                .iter()
+                .all(|s| matches!(s, Step::Time { .. } | Step::Scene { .. }))
+        );
+        for (_, body) in BODIES {
+            let mut profile = elnath_core::CharacterProfile::default();
+            profile.body = body;
+            profile.clamp();
+            assert_eq!(profile.body, body, "a body outside the slider range");
+        }
+    }
+
+    #[test]
+    fn comparison_counts_lost_pixels_apart_from_changed_ones() {
+        let before = frame(|x, _| if x < 100 { 120 } else { 0 });
+        let after = frame(|x, y| match (x, y) {
+            (0..10, 0) => 0,
+            (0..10, 1) => 121,
+            (0..100, _) => 120,
+            _ => 0,
+        });
+        let change = compare(&before, &after);
+        assert_eq!(
+            (
+                change.foreground,
+                change.holes,
+                change.differing,
+                change.visible,
+                change.max_delta
+            ),
+            (20_000, 10, 20, 10, 120)
+        );
+    }
+
+    #[test]
+    fn unstable_first_comparison_restarts_at_the_first_step() {
+        let dir = std::env::temp_dir().join(format!("elnath-reshoot-{}", std::process::id()));
+        let avatar = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut run = Run::new(&avatar, &dir, Some(Part::Fit)).unwrap();
+        let still = |level| RgbImage::from_pixel(SIZE.0, SIZE.1, image::Rgb([level; 3]));
+        let mut shoot = |levels: [u8; 3]| {
+            for level in levels {
+                run.record(run.steps[run.index], still(level)).unwrap();
+            }
+            (run.index, run.reshoots, run.held.len(), run.scenes.len())
+        };
+        assert_eq!(shoot([120, 120, 90]), (0, 1, 0, 0));
+        assert_eq!(shoot([120; 3]), (3, 0, 0, 1));
+        assert_eq!(run.scenes[0]["reshoots"], 1);
+        assert!(run.failures.is_empty(), "{:?}", run.failures);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scene_gate_fails_on_lost_surfaces_but_not_on_rounding() {
+        // A wall in front of a sky that is just as bright, so no pixel is black.
+        let wall = frame(|_, _| 120);
+        let lost = |n: u32| frame(move |x, y| if y * 200 + x < n { 150 } else { 121 });
+        let steady = compare(&wall, &wall);
+        let limit = MAX_SCENE_PX as u32;
+        let gate = |after: &RgbImage| scene_failure(&steady, &compare(&wall, after));
+        assert_eq!(gate(&lost(0)), None);
+        assert_eq!(gate(&lost(limit)), None);
+        assert!(gate(&lost(limit + 1)).unwrap().contains("21 changed"));
+        let moved = compare(&wall, &lost(1));
+        assert!(scene_failure(&moved, &steady).unwrap().contains("unstable"));
+    }
+
+    #[test]
+    fn face_fraction_tells_a_hard_line_from_a_fade_and_ignores_skin_bands() {
+        // Two cel bands, each darkened by its own amount in full shade.
+        let open = frame(|x, _| if x % 40 < 20 { 220 } else { 160 });
+        let blocked = frame(|x, _| if x % 40 < 20 { 150 } else { 90 });
+        let mixed = |amount: fn(u32) -> f32| {
+            frame(|x, y| {
+                let [a, b] = [&open, &blocked].map(|f| luminance(&f[(x, y)]) as f32);
+                let light = a + (b - a) * amount(y);
+                (Color::linear_rgb(light, light, light).to_srgba().red * 255.).round() as u8
+            })
+        };
+        let hard = fraction(&open, &mixed(|y| f32::from(y > 100)), &blocked).unwrap();
+        assert!(hard.step > 0.95, "{}", hard.step);
+        let soft = fraction(&open, &mixed(|y| y as f32 / 200.), &blocked).unwrap();
+        assert!(soft.step < 0.1, "{}", soft.step);
+        assert!((soft.mean - 0.5).abs() < 0.02);
+        assert!(fraction(&open, &open, &open).is_none());
+    }
+
+    #[test]
+    fn percentiles_use_the_nearest_rank() {
+        let values: Vec<_> = (1..=300).rev().map(f64::from).collect();
+        assert_eq!(
+            [50, 95, 100].map(|p| percentile(&values, p)),
+            [150., 285., 300.]
+        );
+        assert_eq!(percentile(&[7.], 50), 7.);
+    }
+
+    #[test]
+    fn shade_walk_runs_from_open_sun_to_a_back_wall() {
+        let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
+        let valley = Valley::new(&bundle.region);
+        let centre = Vec3::from_array(bundle.region.settlement.centre.metres());
+        let stops = walk(&valley, &Paving::default(), centre).unwrap();
+        assert_eq!(stops.len(), STOPS);
+        assert!(
+            stops
+                .windows(2)
+                .all(|w| (w[1].z - w[0].z - STRIDE_M).abs() < 0.001)
+        );
+        assert!(stops.iter().all(|p| valley.clear(p.xz())));
+    }
+}

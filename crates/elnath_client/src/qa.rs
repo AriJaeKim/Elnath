@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 
 pub const TICK: u64 = 3 * elnath_core::TICKS_PER_SECOND as u64;
 
-const LIGHTS: [(TimeOfDay, Weather, Vec3); 3] = [
+const LIGHTS: [(TimeOfDay, Weather, Vec3); 4] = [
     (TimeOfDay::Dawn, Weather::Breeze, Vec3::new(-5., 3., 4.)),
     (TimeOfDay::Midday, Weather::Clear, Vec3::new(1., 8., 4.)),
     (TimeOfDay::Dusk, Weather::Rain, Vec3::new(6., 2., 1.)),
+    // The moon. It stands on the traveler's side of the facade.
+    (TimeOfDay::Night, Weather::Rain, Vec3::new(-3., 6., 5.)),
 ];
 
 // Framed on a house by the plaza instead of the traveler.
@@ -71,12 +73,15 @@ struct Report<'a> {
 #[derive(Resource)]
 pub struct Suite {
     pub sweep: Option<crate::holdout::Sweep>,
+    /// Set by `--render-qa`, which chooses its own light.
+    pub fixed: Option<(TimeOfDay, Weather, Vec3)>,
     avatar_path: PathBuf,
     pub scene: Option<SceneStats>,
     shots: Vec<Shot>,
 }
 
-/// `--qa-suite`, `--qa-holdout` and `--motion-qa` show no HUD and no dummy.
+/// `--qa-suite`, `--qa-holdout`, `--render-qa` and `--motion-qa` show no HUD
+/// and no dummy.
 pub(crate) fn staged(world: &World) -> bool {
     world.contains_resource::<Suite>() || world.contains_resource::<crate::motion_qa::Run>()
 }
@@ -85,6 +90,7 @@ impl Suite {
     pub fn new(avatar_path: PathBuf) -> Self {
         Self {
             sweep: None,
+            fixed: None,
             avatar_path,
             scene: None,
             shots: Vec::with_capacity(SHOTS),
@@ -92,6 +98,9 @@ impl Suite {
     }
 
     fn light(&self) -> (TimeOfDay, Weather, Vec3) {
+        if let Some(light) = self.fixed {
+            return light;
+        }
         if self.sweep.is_some() {
             return LIGHTS[1];
         }
@@ -272,14 +281,14 @@ mod tests {
             gpu_grass_blades: 8,
         });
         let mut paths = std::collections::HashSet::new();
-        for index in 0..15 {
+        for index in 0..20 {
             assert!(paths.insert(suite.filename()));
             assert_eq!(
                 suite.record(Metrics {
                     mean_luminance: 100.,
                     luminance_variance: 20.
                 }),
-                index == 14
+                index == 19
             );
         }
         assert!(suite.json(&sim).is_err());
@@ -303,12 +312,12 @@ mod tests {
             })
         );
         let shots = report["shots"].as_array().unwrap();
-        assert_eq!(shots.len(), 15);
+        assert_eq!(shots.len(), 20);
         assert_eq!(
-            shots[14],
+            shots[19],
             json!({
-                "path": "elnath-qa-Dusk-Rain-facade.png", "view": "facade",
-                "time": "Dusk", "weather": "Rain", "mean_luminance": 100., "luminance_variance": 20.,
+                "path": "elnath-qa-Night-Rain-facade.png", "view": "facade",
+                "time": "Night", "weather": "Rain", "mean_luminance": 100., "luminance_variance": 20.,
             })
         );
         suite.shots.pop();
