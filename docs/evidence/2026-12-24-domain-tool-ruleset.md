@@ -1,8 +1,8 @@
 # Canonical Domain Tool Ruleset and Per-Slice Gates
 
 - Date: 2026-12-24 JST
-- Tested commit: `330dcea610f53c07f9a40299aa5b6c1a859f38ad`
-- Base: `origin/main` at `67cbb635`
+- Tested commit: `8d58f0ff25b128d18a7b53753b2385da6fbc455e`
+- Base: `origin/main` at `67cbb6353f4ec6413741dab9a5db91e9a59655ee`
 - Host: Windows (`Ariels-PC`), CPU, docs-only (no Rust build)
 
 ## Commands
@@ -15,7 +15,7 @@
 
 ## Callers checked
 
-None (docs-only change; no Rust, shader, or runtime files modified). Checked cross-references across `AGENTS.md`, `docs/TOOL_RULESET.md`, and `OSS_LANDSCAPE.md`.
+None (docs-only change; no Rust, shader, or runtime files modified). Cross-checked `AGENTS.md`, `docs/TOOL_RULESET.md`, and `OSS_LANDSCAPE.md` against `origin/main` (`67cbb6353f4ec6413741dab9a5db91e9a59655ee`).
 
 ## Limitations
 
