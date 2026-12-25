@@ -1,7 +1,8 @@
 use super::{
     Valley,
-    atmosphere::{STREET_LUMENS, lantern},
-    facade::{Facade, Finish, Part},
+    atmosphere::{STREET_LUMENS, lamp_sites, lantern},
+    facade::{Facade, Finish, IRON, Part, STONES, TRIM, cuboid, turned},
+    garden::Brush,
     masonry::{COBBLE_TILE_M, Masonry, Stuff, clad},
     paint::Paint,
     street::{self, PropKind},
@@ -19,27 +20,57 @@ use bevy::{
 use bevy_symbios_ground::{HeightMap, HeightMapMeshBuilder};
 use elnath_core::{Biome, Region};
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
-use std::f32::consts::{FRAC_PI_4, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+
+struct PavingSlab {
+    rect: Rect,
+    y: f32,
+    crowned: bool,
+    flat_spans: Vec<[f32; 2]>,
+}
 
 // Built alongside the rendered planes on every region change. Keep these
 // presentation offsets out of the terrain used by simulation and jumping.
 #[derive(Resource, Default)]
 pub(crate) struct Paving {
-    slabs: Vec<(Rect, f32)>,
+    slabs: Vec<PavingSlab>,
     pool: Vec<(Circle, Vec3)>,
 }
 
 impl Paving {
     pub(crate) fn slab(&mut self, centre: Vec3, size: Vec2) {
-        self.slabs
-            .push((Rect::from_center_size(centre.xz(), size), centre.y));
+        self.slabs.push(PavingSlab {
+            rect: Rect::from_center_size(centre.xz(), size),
+            y: centre.y,
+            crowned: false,
+            flat_spans: Vec::new(),
+        });
+    }
+
+    pub(crate) fn crowned_slab(&mut self, centre: Vec3, size: Vec2, flat_spans: Vec<[f32; 2]>) {
+        self.slabs.push(PavingSlab {
+            rect: Rect::from_center_size(centre.xz(), size),
+            y: centre.y,
+            crowned: true,
+            flat_spans,
+        });
     }
 
     pub(crate) fn height(&self, xz: Vec2, terrain: f32) -> f32 {
         let mut top = terrain;
-        for (rect, y) in &self.slabs {
-            if rect.contains(xz) {
-                top = top.max(*y);
+        for slab in &self.slabs {
+            if slab.rect.contains(xz) {
+                let y = if slab.crowned {
+                    slab.y
+                        + street::crown_offset_m(
+                            slab.rect.size(),
+                            xz - slab.rect.center(),
+                            &slab.flat_spans,
+                        )
+                } else {
+                    slab.y
+                };
+                top = top.max(y);
             }
         }
         for (disk, at) in &self.pool {
@@ -259,25 +290,62 @@ pub fn spawn(
     .map(|(stuff, rgb)| masonry.add(stuff.tinted(rgb)));
 
     let mut surfaces = Paving::default();
-    for (i, paving) in region
+    let pavings: Vec<(Vec3, Vec2, Rect, bool)> = region
         .settlement
         .roads
         .iter()
         .chain(&region.settlement.plaza)
         .enumerate()
-    {
-        let plaza = i == region.settlement.roads.len();
-        let [w, d] = paving.size_xz_mm.map(|mm| mm as f32 / 1000.);
-        let at = Vec3::from_array(paving.centre.metres()) + Vec3::Y * (0.012 + i as f32 * 0.002);
-        let (size, inset) = (Vec2::new(w, d), Vec2::new(w - 0.32, d - 0.32));
-        let inlay = if plaza { rings(inset) } else { slab(inset) };
-        for (material, centre, size, mesh) in [
-            (&lane, at, size, slab(size)),
-            (&setts, at + Vec3::Y * 0.001, inset, inlay),
-        ] {
-            surfaces.slab(centre, size);
-            commands.spawn(piece(&meshes.add(mesh), material, centre, Vec3::ONE));
-        }
+        .map(|(i, paving)| {
+            let plaza = i == region.settlement.roads.len();
+            let [w, d] = paving.size_xz_mm.map(|mm| mm as f32 / 1000.);
+            let at =
+                Vec3::from_array(paving.centre.metres()) + Vec3::Y * (0.012 + i as f32 * 0.002);
+            let size = Vec2::new(w, d);
+            (at, size, Rect::from_center_size(at.xz(), size), plaza)
+        })
+        .collect();
+
+    let mut curb_brush = Brush::default();
+    for (i, &(at, size, _, plaza)) in pavings.iter().enumerate() {
+        let inset = size - Vec2::splat(2. * street::CURB_WIDTH_M);
+        let others: Vec<Rect> = pavings
+            .iter()
+            .enumerate()
+            .filter_map(|(j, &(_, _, rect, _))| (j != i).then_some(rect))
+            .collect();
+        let turned = size.x > size.y;
+        let flat_spans: Vec<[f32; 2]> = if plaza {
+            Vec::new()
+        } else {
+            others
+                .iter()
+                .filter_map(|other| {
+                    if turned {
+                        (other.max.y > at.z - size.y / 2. && other.min.y < at.z + size.y / 2.)
+                            .then_some([other.min.x - at.x, other.max.x - at.x])
+                    } else {
+                        (other.max.x > at.x - size.x / 2. && other.min.x < at.x + size.x / 2.)
+                            .then_some([other.min.y - at.z, other.max.y - at.z])
+                    }
+                })
+                .collect()
+        };
+        surfaces.slab(at, size);
+        commands.spawn(piece(&meshes.add(slab(size)), &lane, at, Vec3::ONE));
+
+        let inlay_at = at + Vec3::Y * 0.001;
+        let inlay_mesh = if plaza {
+            surfaces.slab(inlay_at, inset);
+            rings(inset)
+        } else {
+            let mesh = street::crowned_road(inset, &flat_spans);
+            surfaces.crowned_slab(inlay_at, inset, flat_spans);
+            mesh
+        };
+        commands.spawn(piece(&meshes.add(inlay_mesh), &setts, inlay_at, Vec3::ONE));
+        street::append_curb_runs(&mut curb_brush, at, size, &others, plaza);
+
         if plaza {
             // A shallow tiled pool sits flush with the walkable plaza.
             let pool = at + Vec3::Y * 0.008;
@@ -326,6 +394,17 @@ pub fn spawn(
         iron,
         paper: paper.clone(),
     };
+    let mut curb_mesh = curb_brush.finish();
+    if curb_mesh.count_vertices() > 0 {
+        clad(&mut curb_mesh, false);
+        let mut entity = commands.spawn((
+            crate::RegionVisual,
+            Name::new("street curbs"),
+            Mesh3d(meshes.add(curb_mesh)),
+            Transform::IDENTITY,
+        ));
+        finishes.wear(&mut entity, Finish::Stone);
+    }
     for house in &valley.houses {
         let base = Transform::from_translation(Vec3::from_array(house.base.metres()));
         let Facade { near, far } = Facade::build(house);
@@ -345,7 +424,96 @@ pub fn spawn(
             }
         }
     }
-    furnish(commands, meshes, &finishes, valley, region);
+    furnish(commands, meshes, &finishes, valley, centre, region);
+}
+
+/// Builds one batched dressed-stone plinth mesh grounding every street lamp and
+/// plaza/forge hanging lamp post well below grade so slopes never show gaps.
+fn plinth_grounding_mesh(
+    street_lamps: &[street::Prop],
+    lamp_posts: &[(Transform, f32)],
+) -> Option<Mesh> {
+    const LAMP_PLINTH: [(f32, f32); 5] = [
+        (0., -0.35),
+        (0.145, -0.35),
+        (0.145, 0.11),
+        (0.125, 0.155),
+        (0., 0.155),
+    ];
+    const POST_PLINTH: [(f32, f32); 6] = [
+        (0., -0.35),
+        (0.19, -0.35),
+        (0.19, 0.12),
+        (0.155, 0.16),
+        (0.145, 0.21),
+        (0., 0.21),
+    ];
+    let mut brush = Brush::default();
+    for prop in street_lamps {
+        if prop.kind == PropKind::Lamp {
+            turned(&mut brush, &LAMP_PLINTH, prop.at, STONES[0], 8);
+        }
+    }
+    for (foot, _) in lamp_posts {
+        turned(&mut brush, &POST_PLINTH, foot.translation, STONES[0], 8);
+    }
+    let mut mesh = brush.finish();
+    if mesh.count_vertices() == 0 {
+        return None;
+    }
+    clad(&mut mesh, false);
+    Some(mesh)
+}
+
+/// Builds one batched Victorian wrought-iron lantern bracket silhouette mesh for
+/// all plaza and forge hanging lamp posts, clear of head room and lantern swing.
+fn lantern_brackets_mesh(lamp_posts: &[(Transform, f32)]) -> Option<Mesh> {
+    const UNDER_SCROLL: [Vec2; 5] = [
+        Vec2::new(0.045, 2.66),
+        Vec2::new(0.11, 2.75),
+        Vec2::new(0.14, 2.89),
+        Vec2::new(0.21, 3.01),
+        Vec2::new(0.29, 3.12),
+    ];
+    const UPPER_SCROLL: [Vec2; 5] = [
+        Vec2::new(0.02, 3.31),
+        Vec2::new(0.14, 3.29),
+        Vec2::new(0.29, 3.24),
+        Vec2::new(0.45, 3.21),
+        Vec2::new(0.56, 3.20),
+    ];
+    let mut brush = Brush::default();
+    for &(foot, _) in lamp_posts {
+        let scroll_pose = foot * Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2));
+        street::iron_scroll(
+            &mut brush,
+            &UNDER_SCROLL,
+            0.013,
+            [-0.014, 0.014],
+            scroll_pose,
+            IRON,
+        );
+        street::iron_scroll(
+            &mut brush,
+            &UPPER_SCROLL,
+            0.011,
+            [-0.012, 0.012],
+            scroll_pose,
+            IRON,
+        );
+        cuboid(
+            &mut brush,
+            foot * Transform::from_xyz(0., 2.615, 0.),
+            Vec3::new(0.13, 0.05, 0.13),
+            TRIM,
+        );
+    }
+    let mut mesh = brush.finish();
+    if mesh.count_vertices() == 0 {
+        return None;
+    }
+    clad(&mut mesh, false);
+    Some(mesh)
 }
 
 fn furnish(
@@ -353,9 +521,11 @@ fn furnish(
     meshes: &mut Assets<Mesh>,
     finishes: &Finishes,
     valley: &Valley,
+    centre: Vec3,
     region: &Region,
 ) {
     let props = street::dress(valley, region);
+    let posts = lamp_sites(valley, centre);
     for kind in PropKind::ALL {
         let parts = kind.model().into_iter().map(|part| {
             let Part { finish, mesh, .. } = part;
@@ -375,6 +545,24 @@ fn furnish(
                 finishes.wear(&mut entity, finish);
             }
         }
+    }
+    if let Some(plinths) = plinth_grounding_mesh(&props, &posts) {
+        let mut entity = commands.spawn((
+            crate::RegionVisual,
+            Name::new("street plinths"),
+            Mesh3d(meshes.add(plinths)),
+            Transform::IDENTITY,
+        ));
+        finishes.wear(&mut entity, Finish::Stone);
+    }
+    if let Some(brackets) = lantern_brackets_mesh(&posts) {
+        let mut entity = commands.spawn((
+            crate::RegionVisual,
+            Name::new("lantern brackets"),
+            Mesh3d(meshes.add(brackets)),
+            Transform::IDENTITY,
+        ));
+        finishes.wear(&mut entity, Finish::Iron);
     }
     for at in street::lights(&props) {
         commands.spawn((
@@ -821,5 +1009,69 @@ mod tests {
                 last = lux;
             }
         }
+    }
+
+    #[test]
+    fn crowned_paving_matches_road_crown_height_and_preserves_flat_slabs() {
+        let mut paving = Paving::default();
+        paving.slab(Vec3::Y * 0.012, Vec2::new(3., 24.));
+        paving.crowned_slab(Vec3::Y * 0.013, Vec2::new(2.68, 23.68), vec![[-1.5, 1.5]]);
+        // Mid-block centreline rises by CROWN_CAMBER_M above the carriageway base.
+        assert!(
+            (paving.height(Vec2::new(0., 6.), 0.) - (0.013 + street::CROWN_CAMBER_M)).abs() < 1e-5
+        );
+        // Gutter edge and crossing remain flat.
+        assert!((paving.height(Vec2::new(1.34, 6.), 0.) - 0.013).abs() < 1e-5);
+        assert!((paving.height(Vec2::ZERO, 0.) - 0.013).abs() < 1e-5);
+        // Outer curb/lane border falls back to base height.
+        assert!((paving.height(Vec2::new(1.45, 6.), 0.) - 0.012).abs() < 1e-5);
+    }
+
+    #[test]
+    fn plinth_grounding_and_lantern_brackets_are_watertight_grounded_and_clear_heads() {
+        use crate::facade::tests::{HEAD_ROOM_M, vectors, volume};
+        let props = vec![street::Prop {
+            kind: PropKind::Lamp,
+            at: Vec3::new(4., 1.2, -3.),
+            yaw: 0.,
+        }];
+        let posts = vec![
+            (Transform::from_xyz(-3., 1.5, 2.6), STREET_LUMENS),
+            (
+                Transform::from_xyz(3., 1.5, -2.6).with_rotation(Quat::from_rotation_y(FRAC_PI_2)),
+                STREET_LUMENS,
+            ),
+        ];
+
+        let plinths = plinth_grounding_mesh(&props, &posts).expect("plinths mesh");
+        assert!(volume(&plinths).expect("watertight plinths") > 0.);
+        let plinth_pts = vectors(&plinths, Mesh::ATTRIBUTE_POSITION);
+        let plinth_nrms = vectors(&plinths, Mesh::ATTRIBUTE_NORMAL);
+        assert!(plinth_pts.iter().all(|p| p.is_finite()));
+        assert!(
+            plinth_nrms
+                .iter()
+                .all(|n| n.is_finite() && n.is_normalized())
+        );
+        // Grounded at least 0.3 m below the lowest prop base (1.2 m -> <= 0.9 m).
+        let min_y = plinth_pts.iter().fold(f32::INFINITY, |lo, p| lo.min(p.y));
+        assert!(min_y <= 1.2 - 0.3, "plinth min_y={min_y}");
+
+        let brackets = lantern_brackets_mesh(&posts).expect("brackets mesh");
+        assert!(volume(&brackets).expect("watertight brackets") > 0.);
+        let bracket_pts = vectors(&brackets, Mesh::ATTRIBUTE_POSITION);
+        let bracket_nrms = vectors(&brackets, Mesh::ATTRIBUTE_NORMAL);
+        assert!(bracket_pts.iter().all(|p| p.is_finite()));
+        assert!(
+            bracket_nrms
+                .iter()
+                .all(|n| n.is_finite() && n.is_normalized())
+        );
+        // Every bracket vertex clears head room above the post base (1.5 + 2.3 = 3.8 m).
+        let bracket_min_y = bracket_pts.iter().fold(f32::INFINITY, |lo, p| lo.min(p.y));
+        assert!(
+            bracket_min_y >= 1.5 + HEAD_ROOM_M,
+            "bracket min_y={bracket_min_y}"
+        );
     }
 }

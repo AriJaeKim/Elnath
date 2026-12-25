@@ -4,18 +4,314 @@ use crate::{
     Valley,
     atmosphere::lamp_sites,
     facade::{
-        CURTAINS, Finish, IRON, Kit, Part, STONES, TRIM, WOOD, batch, cuboid, extrude, fan, lathe,
+        CURTAINS, Finish, IRON, Kit, Part, STONES, TRIM, batch, cuboid, extrude, fan, lathe,
         two_storeys,
     },
-    garden::{paved, posy, verge},
+    garden::{Brush, paved, posy, verge},
     sway::{Hold, Sway},
 };
-use bevy::prelude::*;
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
 use elnath_core::Region;
 use std::{
     collections::BTreeSet,
-    f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU},
+    f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU},
 };
+
+/// Parabolic road crown rise at the carriageway centreline, in metres.
+pub(crate) const CROWN_CAMBER_M: f32 = 0.025;
+/// Longitudinal distance over which the street crown eases to zero at road ends and crossings.
+pub(crate) const CROWN_TAPER_M: f32 = 0.8;
+/// Width of each dressed stone curbstone rail framing the carriageway.
+pub(crate) const CURB_WIDTH_M: f32 = 0.16;
+/// Curbstone height above the carriageway gutter line, in metres.
+pub(crate) const CURB_HEIGHT_M: f32 = 0.045;
+/// Below-grade grounding depth for curbstones so slopes never open a gap beneath them.
+pub(crate) const CURB_SKIRT_M: f32 = 0.06;
+const CROWN_SEGMENTS: usize = 8;
+
+/// Longitudinal envelope in `[0, 1]` that eases a street crown to `0` at both ends
+/// and across every intersecting road or plaza span in `flat_spans`.
+fn crown_envelope(along_m: f32, half_len: f32, flat_spans: &[[f32; 2]]) -> f32 {
+    let mut clearance = (half_len - along_m.abs()).max(0.);
+    for &[lo, hi] in flat_spans {
+        if along_m >= lo && along_m <= hi {
+            return 0.;
+        }
+        let gap = if along_m < lo {
+            lo - along_m
+        } else {
+            along_m - hi
+        };
+        clearance = clearance.min(gap);
+    }
+    let t = (clearance / CROWN_TAPER_M).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Presentation-only parabolic crown height at `local_xz` (relative to road centre).
+/// Returns `0` at the gutter edges, road ends and across `flat_spans`.
+pub(crate) fn crown_offset_m(size: Vec2, local_xz: Vec2, flat_spans: &[[f32; 2]]) -> f32 {
+    let turned = size.x > size.y;
+    let (across, along, half_w, half_l) = if turned {
+        (local_xz.y, local_xz.x, size.y / 2., size.x / 2.)
+    } else {
+        (local_xz.x, local_xz.y, size.x / 2., size.y / 2.)
+    };
+    if half_w <= 1e-4 || half_l <= 1e-4 || across.abs() > half_w || along.abs() > half_l {
+        return 0.;
+    }
+    let u = (across / half_w).clamp(-1., 1.);
+    CROWN_CAMBER_M * (1. - u * u) * crown_envelope(along, half_l, flat_spans)
+}
+
+/// Builds a crowned cobblestone carriageway mesh with metre-scale UVs, analytic
+/// normals, and orthogonal tangents. Smoothly flattens across `flat_spans`.
+pub(crate) fn crowned_road(size: Vec2, flat_spans: &[[f32; 2]]) -> Mesh {
+    let turned = size.x > size.y;
+    let (half_w, half_l) = if turned {
+        (size.y / 2., size.x / 2.)
+    } else {
+        (size.x / 2., size.y / 2.)
+    };
+    let mut stations = vec![
+        -half_l,
+        (-half_l + CROWN_TAPER_M * 0.5).min(half_l),
+        (-half_l + CROWN_TAPER_M).min(half_l),
+        (half_l - CROWN_TAPER_M).max(-half_l),
+        (half_l - CROWN_TAPER_M * 0.5).max(-half_l),
+        half_l,
+    ];
+    for &[lo, hi] in flat_spans {
+        for s in [
+            lo - CROWN_TAPER_M,
+            lo - CROWN_TAPER_M * 0.5,
+            lo,
+            hi,
+            hi + CROWN_TAPER_M * 0.5,
+            hi + CROWN_TAPER_M,
+        ] {
+            stations.push(s.clamp(-half_l, half_l));
+        }
+    }
+    stations.sort_by(f32::total_cmp);
+    stations.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+
+    let cols = CROWN_SEGMENTS + 1;
+    let rows = stations.len();
+    let mut positions = Vec::with_capacity(cols * rows);
+    let mut normals = Vec::with_capacity(cols * rows);
+    let mut uvs = Vec::with_capacity(cols * rows);
+    let mut tangents = Vec::with_capacity(cols * rows);
+
+    for &along in &stations {
+        let env = crown_envelope(along, half_l, flat_spans);
+        let step = 1e-3_f32;
+        let a0 = (along - step).max(-half_l);
+        let a1 = (along + step).min(half_l);
+        let denv = if a1 > a0 {
+            (crown_envelope(a1, half_l, flat_spans) - crown_envelope(a0, half_l, flat_spans))
+                / (a1 - a0)
+        } else {
+            0.
+        };
+        for ix in 0..cols {
+            let u = -1. + 2. * ix as f32 / CROWN_SEGMENTS as f32;
+            let across = u * half_w;
+            let profile = 1. - u * u;
+            let y = CROWN_CAMBER_M * profile * env;
+            let dh_d_across = -2. * CROWN_CAMBER_M * (u / half_w.max(1e-4)) * env;
+            let dh_d_along = CROWN_CAMBER_M * profile * denv;
+            let (pos, normal, tangent) = if turned {
+                let n = Vec3::new(-dh_d_along, 1., -dh_d_across).normalize();
+                let t = Vec3::new(0., dh_d_across, 1.)
+                    .reject_from_normalized(n)
+                    .normalize();
+                ([along, y, across], n.to_array(), t.extend(-1.).to_array())
+            } else {
+                let n = Vec3::new(-dh_d_across, 1., -dh_d_along).normalize();
+                let t = Vec3::new(1., dh_d_across, 0.)
+                    .reject_from_normalized(n)
+                    .normalize();
+                ([across, y, along], n.to_array(), t.extend(1.).to_array())
+            };
+            positions.push(pos);
+            normals.push(normal);
+            uvs.push([across, along]);
+            tangents.push(tangent);
+        }
+    }
+
+    let mut indices = Vec::with_capacity(CROWN_SEGMENTS * rows.saturating_sub(1) * 6);
+    for row in 0..rows.saturating_sub(1) {
+        for col in 0..CROWN_SEGMENTS {
+            let a = (row * cols + col) as u32;
+            let b = a + 1;
+            let c = a + cols as u32;
+            let d = c + 1;
+            if turned {
+                indices.extend([a, b, c, c, b, d]);
+            } else {
+                indices.extend([a, c, b, b, c, d]);
+            }
+        }
+    }
+
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// Subtracts a set of 1D intervals `cuts` from `range`, returning sorted non-empty spans.
+pub(crate) fn subtract_spans(range: [f32; 2], cuts: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let mut spans = vec![range];
+    for &[c_lo, c_hi] in cuts {
+        if c_hi <= c_lo {
+            continue;
+        }
+        let mut next = Vec::with_capacity(spans.len() + 1);
+        for [lo, hi] in spans {
+            if c_hi <= lo || c_lo >= hi {
+                next.push([lo, hi]);
+            } else {
+                if c_lo > lo {
+                    next.push([lo, c_lo]);
+                }
+                if c_hi < hi {
+                    next.push([c_hi, hi]);
+                }
+            }
+        }
+        spans = next;
+    }
+    spans.retain(|&[lo, hi]| hi - lo >= 0.08);
+    spans
+}
+
+/// Appends watertight bevelled dressed-stone curbstones along the uninterrupted edges
+/// of a road or plaza, cleanly stopping at every intersecting street or plaza mouth.
+pub(crate) fn append_curb_runs(
+    brush: &mut Brush,
+    centre: Vec3,
+    size: Vec2,
+    cut_rects: &[Rect],
+    plaza: bool,
+) {
+    const BEVEL_M: f32 = 0.022;
+    const MARGIN_M: f32 = 0.015;
+    let profile = [
+        Vec2::new(0., -CURB_SKIRT_M),
+        Vec2::new(CURB_WIDTH_M, -CURB_SKIRT_M),
+        Vec2::new(CURB_WIDTH_M, CURB_HEIGHT_M),
+        Vec2::new(BEVEL_M, CURB_HEIGHT_M),
+        Vec2::new(0., CURB_HEIGHT_M - BEVEL_M),
+    ];
+    let caps = fan(profile.len());
+    let half = size / 2.;
+    let turned = size.x > size.y;
+
+    let emit_x_edge = |brush: &mut Brush, side: f32| {
+        let edge_x = centre.x + side * (half.x - CURB_WIDTH_M);
+        let strip_min_x = edge_x.min(edge_x + side * CURB_WIDTH_M) - MARGIN_M;
+        let strip_max_x = edge_x.max(edge_x + side * CURB_WIDTH_M) + MARGIN_M;
+        let cuts: Vec<[f32; 2]> = cut_rects
+            .iter()
+            .filter(|r| r.max.x > strip_min_x && r.min.x < strip_max_x)
+            .map(|r| [r.min.y - centre.z - MARGIN_M, r.max.y - centre.z + MARGIN_M])
+            .collect();
+        let spans = subtract_spans([-half.y, half.y], &cuts);
+        let rot = if side > 0. {
+            Quat::IDENTITY
+        } else {
+            Quat::from_rotation_y(PI)
+        };
+        let pose = Transform::from_xyz(edge_x, centre.y, centre.z).with_rotation(rot);
+        for [z0, z1] in spans {
+            let z_range = if side > 0. { [z0, z1] } else { [-z1, -z0] };
+            extrude(brush, &profile, &caps, z_range, pose, |_| STONES[1]);
+        }
+    };
+
+    let emit_z_edge = |brush: &mut Brush, side: f32| {
+        let edge_z = centre.z + side * (half.y - CURB_WIDTH_M);
+        let strip_min_z = edge_z.min(edge_z + side * CURB_WIDTH_M) - MARGIN_M;
+        let strip_max_z = edge_z.max(edge_z + side * CURB_WIDTH_M) + MARGIN_M;
+        let cuts: Vec<[f32; 2]> = cut_rects
+            .iter()
+            .filter(|r| r.max.y > strip_min_z && r.min.y < strip_max_z)
+            .map(|r| [r.min.x - centre.x - MARGIN_M, r.max.x - centre.x + MARGIN_M])
+            .collect();
+        let spans = subtract_spans([-half.x, half.x], &cuts);
+        let rot = Quat::from_rotation_y(-side * FRAC_PI_2);
+        let pose = Transform::from_xyz(centre.x, centre.y, edge_z).with_rotation(rot);
+        for [x0, x1] in spans {
+            let z_range = if side > 0. { [-x1, -x0] } else { [x0, x1] };
+            extrude(brush, &profile, &caps, z_range, pose, |_| STONES[1]);
+        }
+    };
+
+    if plaza {
+        emit_x_edge(brush, -1.);
+        emit_x_edge(brush, 1.);
+        emit_z_edge(brush, -1.);
+        emit_z_edge(brush, 1.);
+    } else if turned {
+        emit_z_edge(brush, -1.);
+        emit_z_edge(brush, 1.);
+    } else {
+        emit_x_edge(brush, -1.);
+        emit_x_edge(brush, 1.);
+    }
+}
+
+/// Extrudes a watertight wrought-iron scroll ribbon of width `2 * half_thickness`
+/// along a smooth 2D polyline `curve` in XY across `z_range`.
+pub(crate) fn iron_scroll(
+    brush: &mut Brush,
+    curve: &[Vec2],
+    half_thickness: f32,
+    z_range: [f32; 2],
+    pose: Transform,
+    rgb: u32,
+) {
+    debug_assert!(curve.len() >= 2);
+    let n = curve.len();
+    let mut upper = Vec::with_capacity(n);
+    let mut lower = Vec::with_capacity(n);
+    for i in 0..n {
+        let dir = if i == 0 {
+            (curve[1] - curve[0]).normalize()
+        } else if i + 1 == n {
+            (curve[i] - curve[i - 1]).normalize()
+        } else {
+            let a = (curve[i] - curve[i - 1]).normalize();
+            let b = (curve[i + 1] - curve[i]).normalize();
+            let sum = a + b;
+            if sum.length_squared() > 1e-6 {
+                sum.normalize()
+            } else {
+                a
+            }
+        };
+        let perp = dir.perp() * half_thickness;
+        upper.push(curve[i] + perp);
+        lower.push(curve[i] - perp);
+    }
+    let outline: Vec<Vec2> = upper.iter().rev().chain(&lower).copied().collect();
+    let caps: Vec<[usize; 3]> = (0..n - 1)
+        .flat_map(|i| [[n + i, n + i + 1, n - 2 - i], [n + i, n - 2 - i, n - 1 - i]])
+        .collect();
+    extrude(brush, &outline, &caps, z_range, pose, |_| rgb);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PropKind {
@@ -143,14 +439,44 @@ fn lamp(kit: &mut Kit) {
         ];
         lathe(brush, &hood, Vec3::ZERO, IRON);
     });
-    // Runs along the street, clear of the lane.
+    // Runs along the street, clear of the lane, with wrought-iron scroll finials.
     kit.block(
         "ladder rest",
         Iron,
         IRON,
         Vec3::Y * 2.02,
-        Vec3::new(0.026, 0.026, 0.36),
+        Vec3::new(0.026, 0.026, 0.32),
     );
+    // Victorian wrought-iron S-scroll lantern cradle brackets and crown cresting along the street axis.
+    let cradle = [
+        Vec2::new(0.032, 2.03),
+        Vec2::new(0.105, 2.07),
+        Vec2::new(0.155, 2.14),
+        Vec2::new(0.145, 2.22),
+        Vec2::new(0.105, 2.295),
+    ];
+    let crest = [
+        Vec2::new(0.165, 2.64),
+        Vec2::new(0.145, 2.71),
+        Vec2::new(0.105, 2.755),
+        Vec2::new(0.068, 2.78),
+    ];
+    for side in [-1., 1.] {
+        let pose = Transform::from_rotation(Quat::from_rotation_y(-side * FRAC_PI_2));
+        kit.shape("lantern scroll", Iron, |brush| {
+            iron_scroll(brush, &cradle, 0.011, [-0.011, 0.011], pose, IRON);
+        });
+        kit.shape("lantern crest", Iron, |brush| {
+            iron_scroll(brush, &crest, 0.009, [-0.009, 0.009], pose, IRON);
+        });
+        kit.block(
+            "ladder finial",
+            Iron,
+            TRIM,
+            Vec3::new(0., 2.02, side * 0.165),
+            Vec3::splat(0.03),
+        );
+    }
     kit.shape("lantern bars", Iron, |brush| {
         for i in 0..6 {
             let (sin, cos) = (TAU * i as f32 / 6.).sin_cos();
@@ -180,8 +506,8 @@ fn lamp(kit: &mut Kit) {
 // Its arm shares the cloth's fine-grained sheet, so the whole prop is one entity.
 fn banner(kit: &mut Kit) {
     for (y, z, height, depth, rgb) in [
-        (BRACKET_M, 0.29, 0.05, 0.6, WOOD),
-        (BRACKET_M - 0.08, 0.02, 0.42, 0.06, WOOD),
+        (BRACKET_M, 0.29, 0.05, 0.6, IRON),
+        (BRACKET_M - 0.08, 0.02, 0.42, 0.06, IRON),
         (BRACKET_M, 0.6, 0.08, 0.03, TRIM),
     ] {
         kit.block(
@@ -191,6 +517,25 @@ fn banner(kit: &mut Kit) {
             Vec3::new(0., y, z),
             Vec3::new(0.05, height, depth),
         );
+    }
+    // Victorian wrought-iron scrolled brace above and beneath the blade sign arm.
+    let bracket_pose = Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2));
+    let upper_scroll = [
+        Vec2::new(0.04, BRACKET_M + 0.14),
+        Vec2::new(0.15, BRACKET_M + 0.12),
+        Vec2::new(0.28, BRACKET_M + 0.07),
+        Vec2::new(0.42, BRACKET_M + 0.03),
+    ];
+    let lower_scroll = [
+        Vec2::new(0.14, BRACKET_M - 0.22),
+        Vec2::new(0.21, BRACKET_M - 0.14),
+        Vec2::new(0.32, BRACKET_M - 0.06),
+        Vec2::new(0.44, BRACKET_M - 0.02),
+    ];
+    for curve in [&upper_scroll, &lower_scroll] {
+        kit.shape("banner scroll", Finish::Plaster, |brush| {
+            iron_scroll(brush, curve, 0.011, [-0.012, 0.012], bracket_pose, IRON);
+        });
     }
     let (near, far, top) = (-0.13, -0.53, BRACKET_M - 0.015);
     let middle = (near + far) / 2.;
@@ -241,12 +586,20 @@ fn planters(kit: &mut Kit) {
     ];
     for side in [-1., 1.] {
         let foot = Vec3::new(side * PLANTER_M.x, 0., PLANTER_M.y);
+        // Grounded stone plinth descends below grade so sloping lots never show a gap.
         kit.block(
             "planter foot",
             Plaster,
             STONES[0],
-            foot - Vec3::Y * 0.02,
-            Vec3::new(0.32, 0.2, 0.32),
+            foot - Vec3::Y * 0.14,
+            Vec3::new(0.32, 0.36, 0.32),
+        );
+        kit.block(
+            "planter plinth cap",
+            Plaster,
+            STONES[1],
+            foot + Vec3::Y * 0.06,
+            Vec3::new(0.35, 0.045, 0.35),
         );
         kit.shape("planter urn", Plaster, |brush| {
             lathe(brush, &URN, foot, STONES[0]);
@@ -670,5 +1023,74 @@ mod tests {
         }
         assert!(full_town > 0);
         println!("largest lamps, banners, planter pairs, props, total: {largest:?}");
+    }
+
+    #[test]
+    fn crowned_road_has_camber_analytic_normals_valid_tangents_and_flat_crossings() {
+        use crate::masonry::tests::{assert_reference_tangents, floats};
+        let crossings = [[-2., 2.], [7., 10.]];
+        for size in [Vec2::new(2.68, 36.), Vec2::new(36., 2.68)] {
+            let mesh = crowned_road(size, &crossings);
+            let positions = floats::<3>(&mesh, Mesh::ATTRIBUTE_POSITION);
+            let normals = floats::<3>(&mesh, Mesh::ATTRIBUTE_NORMAL);
+            assert!(!positions.is_empty());
+            assert_eq!(positions.len(), normals.len());
+            for (p, n) in positions.iter().zip(&normals) {
+                let p = Vec3::from(*p);
+                let n = Vec3::from(*n);
+                assert!(p.is_finite(), "non-finite road vertex {p}");
+                assert!(n.is_finite() && (n.length() - 1.).abs() < 1e-4, "{n}");
+                assert!(n.y > 0.95, "road normal tilted too far: {n}");
+            }
+            assert_reference_tangents(&mesh, 1e-2);
+            // Mid-block centreline holds the full crown camber; gutter edges and crossings sit at 0.
+            let mid = if size.x > size.y {
+                Vec2::new(-8., 0.)
+            } else {
+                Vec2::new(0., -8.)
+            };
+            assert!((crown_offset_m(size, mid, &crossings) - CROWN_CAMBER_M).abs() < 1e-5);
+            let gutter = if size.x > size.y {
+                Vec2::new(-8., size.y / 2.)
+            } else {
+                Vec2::new(size.x / 2., -8.)
+            };
+            assert!(crown_offset_m(size, gutter, &crossings).abs() < 1e-5);
+            assert!(crown_offset_m(size, Vec2::ZERO, &crossings).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn curb_runs_are_watertight_grounded_and_clear_intersections() {
+        let mut brush = Brush::default();
+        let cross = Rect::from_center_size(Vec2::ZERO, Vec2::new(12., 3.));
+        append_curb_runs(&mut brush, Vec3::ZERO, Vec2::new(3., 24.), &[cross], false);
+        let mesh = brush.finish();
+        assert!(volume(&mesh).expect("watertight curbs") > 0.);
+        let pts = vectors(&mesh, Mesh::ATTRIBUTE_POSITION);
+        let nrms = vectors(&mesh, Mesh::ATTRIBUTE_NORMAL);
+        assert!(pts.iter().all(|p| p.is_finite()));
+        assert!(nrms.iter().all(|n| n.is_finite() && n.is_normalized()));
+        // Curbs descend below grade and rise to CURB_HEIGHT_M.
+        let [lo_y, hi_y] = range(&pts, |p| p.y);
+        assert!((lo_y + CURB_SKIRT_M).abs() < TOLERANCE_M);
+        assert!((hi_y - CURB_HEIGHT_M).abs() < TOLERANCE_M);
+        // No curb vertex lies inside the crossing street mouth.
+        assert!(pts.iter().all(|p| p.z.abs() >= 1.5 - 1e-3));
+    }
+
+    #[test]
+    fn props_have_grounded_plinths_and_finite_ironwork_vertices() {
+        for kind in PropKind::ALL {
+            for part in kind.model() {
+                let pts = vectors(&part.mesh, Mesh::ATTRIBUTE_POSITION);
+                let nrms = vectors(&part.mesh, Mesh::ATTRIBUTE_NORMAL);
+                assert!(pts.iter().all(|p| p.is_finite()));
+                assert!(nrms.iter().all(|n| n.is_finite() && n.is_normalized()));
+            }
+        }
+        // Both standing street props extend well below y = 0 so slopes never leave floating feet.
+        assert!(range(&points(PropKind::Lamp), |p| p.y)[0] <= -0.25);
+        assert!(range(&points(PropKind::Planter), |p| p.y)[0] <= -0.25);
     }
 }
