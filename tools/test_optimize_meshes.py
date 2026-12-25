@@ -163,6 +163,81 @@ class MeshTool(unittest.TestCase):
         self.assertEqual((report["triangles"], report["faults"]), (74_816, []))
         self.assertIn("VRMC_vrm", report["extensions"])
 
+    def test_values_rejects_negative_offsets_and_indices(self):
+        def neg_acc_offset(doc):
+            doc["accessors"][-1]["byteOffset"] = -4
+
+        def neg_accessor_idx(doc):
+            doc["meshes"][0]["primitives"][0]["indices"] = -1
+
+        def neg_bv_idx(doc):
+            doc["accessors"][-1]["bufferView"] = -1
+
+        for edit, words in (
+            (neg_acc_offset, "out of bounds"),
+            (neg_accessor_idx, "out of bounds"),
+            (neg_bv_idx, "invalid bufferView"),
+        ):
+            with self.subTest(edit=edit.__name__):
+                self.assertEqual(self.run_cli("--check", edit=edit), 2)
+                self.assertIn(words, self.log.getvalue())
+
+    def test_contract_catches_per_primitive_drop_reorder_and_renumber(self):
+        def two_prims(doc):
+            part = json.loads(json.dumps(doc["meshes"][0]["primitives"][0]))
+            doc["meshes"][0]["primitives"].append(part)
+            doc["materials"].append(dict(name="cloth"))
+            doc["nodes"].append(dict(name="hips"))
+            doc["extensionsRequired"] = ["VRMC_vrm"]
+
+        def drop_second_morph(doc):
+            two_prims(doc)
+            doc["meshes"][0]["primitives"][1].pop("targets")
+
+        def drop_second_soft(doc):
+            two_prims(doc)
+            doc["meshes"][0]["primitives"][1]["attributes"].pop("_SOFT_BELLY")
+
+        def reorder_materials(doc):
+            two_prims(doc)
+            doc["materials"].reverse()
+
+        def drop_required_ext(doc):
+            two_prims(doc)
+            doc.pop("extensionsRequired")
+
+        def renumber_same_name_joint(doc):
+            two_prims(doc)
+            doc["skins"][0]["joints"] = [2]
+
+        for edit, words in (
+            (drop_second_morph, "morph targets"),
+            (drop_second_soft, "attributes"),
+            (reorder_materials, "materials"),
+            (drop_required_ext, "extensions"),
+            (renumber_same_name_joint, "skins"),
+        ):
+            with self.subTest(words=words):
+                self.source.write_bytes(glb(edit=two_prims))
+
+                def fake(command, _edit=edit, **_):
+                    Path(command[command.index("-o") + 1]).write_bytes(glb(edit=_edit))
+                    return subprocess.CompletedProcess(command, 0, "", "")
+
+                out, log = io.StringIO(), io.StringIO()
+                with patch("shutil.which", return_value=str(self.root / "gltfpack")), \
+                        patch("subprocess.run", side_effect=fake), \
+                        redirect_stdout(out), redirect_stderr(log):
+                    code = tool.main(["--optimize", "--output", str(self.output), str(self.source)])
+                self.assertEqual(code, 2)
+                self.assertIn(words, log.getvalue())
+                self.assertFalse(self.output.exists())
+
+    def test_binary_in_cwd_is_ignored(self):
+        with patch("shutil.which", return_value=str(Path.cwd() / "gltfpack")):
+            self.assertIsNone(tool.find_binary("gltfpack"))
+            self.assertIsNotNone(tool.find_binary("./gltfpack"))
+
 
 if __name__ == "__main__":
     unittest.main()
