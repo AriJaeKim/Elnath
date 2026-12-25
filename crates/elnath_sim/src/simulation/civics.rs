@@ -26,6 +26,9 @@ pub const DEFAULT_NOTICE_DURATION_DAYS: u64 = 3;
 const MAX_OMIYAGE_RESIDENTS: usize = 256;
 /// Quality points per unit of trust in `Routine::receive` (mirrors `routine.rs`).
 const QUALITY_PER_TRUST: u8 = 25;
+/// Rejection for [`NoticeKind::Offering`] until escrowed goods can be claimed
+/// by a buyer and refunded to the poster's inventory.
+const OFFERING_UNAVAILABLE: &str = "Offering notices are not yet available";
 
 fn is_zero_u64(v: &u64) -> bool {
     *v == 0
@@ -37,16 +40,16 @@ fn is_zero_u16(v: &u16) -> bool {
 
 /// Reserved poster escrow backing one active player-posted noticeboard card.
 ///
-/// Coins or items are withdrawn at posting time and released at most once
-/// (to the fulfiller upon completion, or refunded to the poster upon expiry).
+/// Coins are withdrawn at posting time and released at most once: one share to
+/// each fulfiller per unit delivered, and the unpaid remainder back to the
+/// poster upon expiry. `coins` always equals
+/// [`unpaid_bounty`]`(price_coins, quantity, delivered)`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NoticeEscrow {
     pub poster: usize,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub coins: u64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<Item>,
     #[serde(default, skip_serializing_if = "is_zero_u16")]
     pub delivered: u16,
 }
@@ -149,23 +152,16 @@ impl Civics {
                 return false;
             }
             match card.kind {
-                NoticeKind::Offering => {
-                    if escrow.coins != 0
-                        || escrow.items.len() != usize::from(card.quantity)
-                        || escrow.items.iter().any(|item| {
-                            item.kind != card.item || item_quality(*item) < card.min_quality
-                        })
-                    {
-                        return false;
-                    }
-                }
                 NoticeKind::Commission | NoticeKind::ShortageHelp | NoticeKind::MeibutsuWanted => {
-                    if escrow.coins != card.price_coins || !escrow.items.is_empty() {
+                    let unpaid = unpaid_bounty(card.price_coins, card.quantity, escrow.delivered);
+                    if escrow.coins != unpaid {
                         return false;
                     }
                 }
+                // Offerings cannot be posted, so nothing may be held for one.
+                NoticeKind::Offering => return false,
                 NoticeKind::TeaGathering | NoticeKind::ArcClueLead => {
-                    if escrow.coins != 0 || !escrow.items.is_empty() {
+                    if escrow.coins != 0 {
                         return false;
                     }
                 }
@@ -206,6 +202,25 @@ pub const fn notice_bounty_coins(
     } else {
         total
     }
+}
+
+/// Coins still owed on a `quantity`-unit bounty after `delivered` units.
+///
+/// Each unit pays an equal floor share and the last `price_coins % quantity`
+/// units pay one coin more, so the shares always sum to exactly `price_coins`.
+const fn unpaid_bounty(price_coins: u64, quantity: u16, delivered: u16) -> u64 {
+    if quantity == 0 {
+        return price_coins;
+    }
+    let units_left = quantity.saturating_sub(delivered) as u64;
+    let share = price_coins / quantity as u64;
+    let extra = price_coins % quantity as u64;
+    let extra_left = if extra < units_left {
+        extra
+    } else {
+        units_left
+    };
+    share * units_left + extra_left
 }
 
 /// Map a region coordinate + world seed to its canonical [`OriginBiome`].
@@ -543,6 +558,10 @@ pub(super) fn check_post_notice(
     if sim.living_rev() == 0 {
         return Err(NOT_YET_IMPLEMENTED);
     }
+    // No claim or inventory-refund path exists for escrowed goods yet.
+    if kind == NoticeKind::Offering {
+        return Err(OFFERING_UNAVAILABLE);
+    }
     let body = sim.state.actors.get(actor).ok_or("Unknown actor")?;
     if !within_noticeboard_reach(sim, body) {
         return Err("Outside interaction range");
@@ -561,18 +580,6 @@ pub(super) fn check_post_notice(
         return Err("Notice board has reached MAX_NOTICES_PER_REGION");
     }
     match kind {
-        NoticeKind::Offering => {
-            let crafter = sim.state.crafters.get(actor).ok_or("Unknown actor")?;
-            let matching = crafter
-                .inventory()
-                .items()
-                .iter()
-                .filter(|item| item.kind == wanted && item_quality(**item) >= min_quality)
-                .count();
-            if matching < usize::from(quantity) {
-                return Err("Missing items to reserve for offering notice");
-            }
-        }
         NoticeKind::Commission | NoticeKind::ShortageHelp | NoticeKind::MeibutsuWanted => {
             let bounty = notice_bounty_coins(kind, wanted, quantity, min_quality);
             let available = sim
@@ -584,7 +591,7 @@ pub(super) fn check_post_notice(
                 return Err("Insufficient coins for notice bounty");
             }
         }
-        NoticeKind::TeaGathering | NoticeKind::ArcClueLead => {}
+        NoticeKind::Offering | NoticeKind::TeaGathering | NoticeKind::ArcClueLead => {}
     }
     Ok(())
 }
@@ -659,14 +666,13 @@ pub(super) fn apply_resolve_arc(
     true
 }
 
-/// Apply a checked `PostNotice`, atomically reserving the poster's coins or
-/// inventory goods so notice rewards can never be duplicated.
+/// Apply a checked `PostNotice`, atomically reserving the poster's coins so
+/// notice rewards can never be duplicated.
 ///
 /// Returns `(civics_changed, order_book_changed)`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_post_notice(
     civics: &mut Civics,
-    crafter: &mut Crafter,
     order_book: &mut OrderBook,
     region: RegionId,
     day: u64,
@@ -677,9 +683,15 @@ pub(super) fn apply_post_notice(
     min_quality: u8,
 ) -> (bool, bool) {
     // Re-prune expired notices and refund their escrows before checking room.
-    let mut book_changed = prune_and_refund_expired(civics, order_book, day);
+    let had_notices = civics.notices.len();
+    let book_changed = prune_and_refund_expired(civics, order_book, day);
+    // A pruned zero-escrow notice changes civics without touching the book.
+    let pruned = book_changed || civics.notices.len() != had_notices;
+    if kind == NoticeKind::Offering {
+        return (pruned, book_changed);
+    }
     if civics.notices.len() >= MAX_NOTICES_PER_REGION {
-        return (book_changed, book_changed);
+        return (pruned, book_changed);
     }
     let max_existing = civics
         .notices
@@ -689,7 +701,7 @@ pub(super) fn apply_post_notice(
         .max()
         .unwrap_or(0);
     let Some(notice_id) = civics.next_notice_id.max(max_existing).checked_add(1) else {
-        return (book_changed, book_changed);
+        return (pruned, book_changed);
     };
     let price_coins = notice_bounty_coins(kind, wanted, quantity, min_quality);
     let origin_biome = if matches!(kind, NoticeKind::MeibutsuWanted) {
@@ -711,84 +723,38 @@ pub(super) fn apply_post_notice(
         expiry_day: day.saturating_add(DEFAULT_NOTICE_DURATION_DAYS),
     };
     if card.validate().is_err() {
-        return (book_changed, book_changed);
+        return (pruned, book_changed);
     }
-    // Reserve resources BEFORE posting; abort without mutating if simultaneous
-    // actions on the same tick already spent the actor's balance or goods.
-    let escrow = match kind {
-        NoticeKind::Offering => {
-            let need = usize::from(quantity);
-            let mut matching_slots: Vec<usize> = crafter
-                .inventory()
-                .items()
-                .iter()
-                .enumerate()
-                .filter_map(|(slot, item)| {
-                    (item.kind == wanted && item_quality(*item) >= min_quality).then_some(slot)
-                })
-                .take(need)
-                .collect();
-            if matching_slots.len() < need {
-                return (book_changed, book_changed);
-            }
-            matching_slots.sort_unstable_by(|a, b| b.cmp(a));
-            let mut reserved = Vec::with_capacity(need);
-            for slot in matching_slots {
-                if let Some(item) = crafter.give(slot) {
-                    reserved.push(item);
-                }
-            }
-            reserved.reverse();
-            NoticeEscrow {
-                poster: actor,
-                coins: 0,
-                items: reserved,
-                delivered: 0,
-            }
+    // Reserve coins BEFORE posting; abort if simultaneous actions on the same
+    // tick already spent the actor's balance.
+    let poster = MarketParticipant::Actor(actor);
+    if price_coins > 0 && order_book.withdraw_coins(poster, price_coins).is_err() {
+        return (pruned, book_changed);
+    }
+    let reserved = price_coins > 0;
+    if civics.notices.post(card, day).is_err() {
+        // Defensive rollback if post fails for any reason.
+        if reserved {
+            let _ = order_book.deposit_coins(poster, price_coins);
         }
-        NoticeKind::Commission | NoticeKind::ShortageHelp | NoticeKind::MeibutsuWanted => {
-            if order_book
-                .withdraw_coins(MarketParticipant::Actor(actor), price_coins)
-                .is_err()
-            {
-                return (book_changed, book_changed);
-            }
-            book_changed = true;
+        return (pruned, book_changed || reserved);
+    }
+    civics.next_notice_id = notice_id;
+    if reserved {
+        civics.notice_escrows.insert(
+            notice_id,
             NoticeEscrow {
                 poster: actor,
                 coins: price_coins,
-                items: Vec::new(),
                 delivered: 0,
-            }
-        }
-        NoticeKind::TeaGathering | NoticeKind::ArcClueLead => NoticeEscrow {
-            poster: actor,
-            coins: 0,
-            items: Vec::new(),
-            delivered: 0,
-        },
-    };
-    if civics.notices.post(card, day).is_err() {
-        // Defensive rollback if post fails for any reason.
-        if escrow.coins > 0 {
-            let _ = order_book.deposit_coins(MarketParticipant::Actor(actor), escrow.coins);
-            book_changed = true;
-        }
-        for item in escrow.items {
-            let _ = order_book.deposit_item(MarketParticipant::Actor(actor), item);
-            book_changed = true;
-        }
-        return (book_changed, book_changed);
+            },
+        );
     }
-    civics.next_notice_id = notice_id;
-    if escrow.coins > 0 || !escrow.items.is_empty() {
-        civics.notice_escrows.insert(notice_id, escrow);
-    }
-    (true, book_changed)
+    (true, book_changed || reserved)
 }
 
-/// Remove expired notices and refund any unfulfilled escrowed coins or items
-/// back to their original posters. Returns `true` if `order_book` changed.
+/// Remove expired notices and refund any unpaid escrowed coins back to
+/// their original posters. Returns `true` if `order_book` changed.
 fn prune_and_refund_expired(civics: &mut Civics, order_book: &mut OrderBook, day: u64) -> bool {
     let mut expired_ids = [0u64; MAX_NOTICES_PER_REGION];
     let mut expired_len = 0usize;
@@ -809,11 +775,6 @@ fn prune_and_refund_expired(civics: &mut Civics, order_book: &mut OrderBook, day
             if escrow.coins > 0 && order_book.deposit_coins(poster, escrow.coins).is_ok() {
                 book_changed = true;
             }
-            for item in escrow.items {
-                if order_book.deposit_item(poster, item).is_ok() {
-                    book_changed = true;
-                }
-            }
         }
     }
     book_changed
@@ -821,7 +782,8 @@ fn prune_and_refund_expired(civics: &mut Civics, order_book: &mut OrderBook, day
 
 /// Rev>=1 civic hooks executed when `actor` delivers `item` as a `Gift` to
 /// `resident_slot`:
-/// 1. Matches and pays out at most one active coin-escrowed noticeboard card.
+/// 1. Pays one unit's share of at most one active coin-escrowed noticeboard card
+///    posted by somebody else.
 /// 2. Evaluates *meibutsu* origin stamp and distance-weighted *omiyage*
 ///    reciprocity bonus (bounded repeat decay, respecting personal space).
 /// 3. Records `CommissionDone`, `ShortageCleared`, and `MeibutsuArrived`
@@ -896,12 +858,13 @@ pub(super) fn on_gift_delivered(
     }
 
     // 1. Noticeboard fulfillment: match the oldest active request card in
-    //    deterministic (posted_day, id) order and pay its escrow at most once.
+    //    deterministic (posted_day, id) order and pay this unit's share. A
+    //    poster cannot fill their own card to reclaim its bounty.
     let item_origin_biome = match item.provenance.map(|p| p.maker_id) {
         Some(Maker::Resident(lot)) => Some(region_origin_biome(lot.region)),
         _ => None,
     };
-    let matching_notice_id = civics.notices.cards().iter().find_map(|card| {
+    let matching_card = civics.notices.cards().iter().find_map(|card| {
         if card.is_expired(day) {
             return None;
         }
@@ -914,35 +877,31 @@ pub(super) fn on_gift_delivered(
         if card.item != item.kind || item_quality(item) < card.min_quality {
             return None;
         }
-        if let Some(wanted_biome) = card.origin_biome {
-            let biome_matches =
-                item_origin_biome == Some(wanted_biome) || wanted_biome.is_specialty(item.kind);
-            if !biome_matches {
-                return None;
-            }
+        if card.origin_biome.is_some() && item_origin_biome != card.origin_biome {
+            return None;
         }
         let escrow = civics.notice_escrows.get(&card.id)?;
-        (escrow.delivered < card.quantity).then_some((card.id, card.quantity))
+        (escrow.poster != actor && escrow.delivered < card.quantity).then_some(*card)
     });
 
-    if let Some((notice_id, required_qty)) = matching_notice_id {
-        civics_changed = true;
-        let completed = if let Some(escrow) = civics.notice_escrows.get_mut(&notice_id) {
-            escrow.delivered = escrow.delivered.saturating_add(1);
-            escrow.delivered >= required_qty
-        } else {
-            false
-        };
-        if completed {
-            civics.notices.remove(notice_id);
-            if let Some(escrow) = civics.notice_escrows.remove(&notice_id) {
-                if escrow.coins > 0
-                    && order_book
-                        .deposit_coins(MarketParticipant::Actor(actor), escrow.coins)
-                        .is_ok()
-                {
-                    book_changed = true;
-                }
+    if let Some(card) = matching_card
+        && let Some(escrow) = civics.notice_escrows.get_mut(&card.id)
+    {
+        let delivered = escrow.delivered + 1;
+        let unpaid = unpaid_bounty(card.price_coins, card.quantity, delivered);
+        let share = escrow.coins.saturating_sub(unpaid);
+        // A unit only counts once its share is paid, so no coins can vanish.
+        if order_book
+            .deposit_coins(MarketParticipant::Actor(actor), share)
+            .is_ok()
+        {
+            escrow.delivered = delivered;
+            escrow.coins = unpaid;
+            civics_changed = true;
+            book_changed = true;
+            if delivered >= card.quantity {
+                civics.notices.remove(card.id);
+                civics.notice_escrows.remove(&card.id);
                 record_event(
                     civics,
                     living_rev,
@@ -951,14 +910,14 @@ pub(super) fn on_gift_delivered(
                             tick,
                             BroadsheetTemplate::CommissionDone,
                             actor as u32,
-                            notice_id as u32,
+                            card.id as u32,
                         ),
                         day,
                         tick,
                         template: BroadsheetTemplate::CommissionDone,
                         subject_id: actor as u32,
-                        secondary_id: notice_id as u32,
-                        value: escrow.coins.min(u64::from(u32::MAX)) as u32,
+                        secondary_id: card.id as u32,
+                        value: card.price_coins.min(u64::from(u32::MAX)) as u32,
                         magnitude: 75,
                         urgent: false,
                     },
@@ -1032,7 +991,9 @@ pub(super) fn midnight(_civics: &mut Civics, _day: u64) -> bool {
 }
 
 /// Full region-aware midnight civics step called on every [`DAY_TICKS`] boundary
-/// in BOTH active stepping and dormant fast-forward:
+/// in BOTH active stepping and dormant fast-forward, BEFORE
+/// [`record_second_events`] records anything for the new day. A storm spanning
+/// midnight is then two events, one per day, each published once:
 /// 1. Rev-0 gate: immediate no-op (zero bytes persisted, zero arcs/broadsheets).
 /// 2. Prune expired notices (`prune_expired(day)`) and refund unfulfilled escrows.
 /// 3. Rebuild `EditorialDesk` from persisted `events_today`, publish daily issue
@@ -1231,5 +1192,189 @@ mod tests {
             active.living().civics.broadsheets,
             dormant.living().civics.broadsheets
         );
+    }
+
+    fn region_with_biome(biome: OriginBiome) -> RegionId {
+        (-32..32)
+            .flat_map(|x| (-32..32).map(move |z| RegionId { seed: 3, x, z }))
+            .find(|&region| region_origin_biome(region) == biome)
+            .expect("biome within 32 regions of the origin")
+    }
+
+    #[test]
+    fn unpaid_bounty_shares_sum_to_the_exact_price() {
+        for quantity in 1..=MAX_NOTICE_QUANTITY {
+            for price in [0, 1, 7, 20, 100, 4_999, MAX_NOTICE_PRICE_COINS] {
+                assert_eq!(unpaid_bounty(price, quantity, 0), price);
+                assert_eq!(unpaid_bounty(price, quantity, quantity), 0);
+                let share = price / u64::from(quantity);
+                for unit in 0..quantity {
+                    let paid = unpaid_bounty(price, quantity, unit)
+                        - unpaid_bounty(price, quantity, unit + 1);
+                    assert!(paid == share || paid == share + 1, "{price}/{quantity}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn meibutsu_notice_accepts_only_items_from_the_wanted_biome() {
+        let bundle = tiny_hamlet(3);
+        let mut sim = Simulation::new(&bundle, 2).unwrap();
+        let home = sim.region;
+        let mut civics = Civics::default();
+        let mut book = OrderBook::default();
+        book.deposit_coins(MarketParticipant::Actor(0), 500)
+            .unwrap();
+        assert_eq!(
+            apply_post_notice(
+                &mut civics,
+                &mut book,
+                home,
+                1,
+                0,
+                NoticeKind::MeibutsuWanted,
+                ItemKind::Pot,
+                1,
+                0,
+            ),
+            (true, true)
+        );
+        let card = civics.notices.cards()[0];
+        assert_eq!(card.origin_biome, Some(OriginBiome::RiversideStone));
+
+        let from = |biome| {
+            let lot = LotId {
+                region: region_with_biome(biome),
+                slot: 0,
+            };
+            Item::crafted(ItemKind::Pot, Maker::Resident(lot), 60, 3, 2)
+        };
+        let mut deliver = |civics: &mut Civics, book: &mut OrderBook, item, tick| {
+            on_gift_delivered(
+                civics,
+                1,
+                book,
+                &mut sim.state.residents[0],
+                0,
+                1,
+                item,
+                home,
+                1,
+                tick,
+                false,
+                false,
+            )
+        };
+        let coins = |book: &OrderBook| {
+            book.account(MarketParticipant::Actor(1))
+                .map_or(0, |account| account.coins)
+        };
+
+        // The right kind made locally, made elsewhere, or with no maker at all.
+        let rejected = [
+            Item::crafted(ItemKind::Pot, Maker::Actor(1), 60, 3, 2),
+            from(OriginBiome::HighlandPine),
+            Item {
+                provenance: None,
+                ..from(OriginBiome::RiversideStone)
+            },
+        ];
+        for (tick, item) in (DAY_TICKS..).zip(rejected) {
+            deliver(&mut civics, &mut book, item, tick);
+            assert_eq!(civics.notices.cards(), [card], "{item:?}");
+            assert_eq!(civics.notice_escrows[&card.id].delivered, 0);
+            assert_eq!(coins(&book), 0);
+        }
+
+        let genuine = from(OriginBiome::RiversideStone);
+        deliver(&mut civics, &mut book, genuine, DAY_TICKS + 10);
+        assert!(civics.notices.is_empty() && civics.notice_escrows.is_empty());
+        assert_eq!(coins(&book), card.price_coins);
+    }
+
+    #[test]
+    fn aborted_post_still_reports_a_pruned_zero_escrow_notice() {
+        let region = RegionId {
+            seed: 3,
+            x: 0,
+            z: 0,
+        };
+        let mut civics = Civics::default();
+        let mut book = OrderBook::default();
+        let mut post = |civics: &mut Civics, day, kind, quantity| {
+            let wanted = ItemKind::Reed;
+            apply_post_notice(civics, &mut book, region, day, 0, kind, wanted, quantity, 0)
+        };
+        assert_eq!(
+            post(&mut civics, 0, NoticeKind::TeaGathering, 0),
+            (true, false)
+        );
+        // Actor 0 has no coins, so the commission aborts after the prune.
+        let day = DEFAULT_NOTICE_DURATION_DAYS;
+        assert_eq!(
+            post(&mut civics, day, NoticeKind::Commission, 1),
+            (true, false)
+        );
+        assert!(civics.notices.is_empty());
+        assert_eq!(
+            post(&mut civics, day, NoticeKind::Commission, 1),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn storm_across_midnight_never_repeats_an_event_in_consecutive_issues() {
+        let storm =
+            |seed, second| WorldClock::at_second(seed, second).weather == crate::Weather::Storm;
+        let midnight = 2 * crate::DAY_SECONDS;
+        let seed = (0..4_096u64)
+            .find(|&seed| storm(seed, midnight - 1) && storm(seed, midnight))
+            .expect("seed with a storm spanning the second midnight");
+        let bundle = tiny_hamlet(seed);
+
+        for dormant in [false, true] {
+            let mut sim = Simulation::new(&bundle, 1).unwrap();
+            sim.enable_living();
+            let advance = |sim: &mut Simulation, to: u64| {
+                if dormant {
+                    sim.fast_forward(to);
+                } else {
+                    while sim.tick() < to {
+                        sim.step(&[]).unwrap();
+                    }
+                }
+            };
+            let mut published = std::collections::BTreeSet::new();
+            let mut storms = 0;
+            for day in 1..=4u64 {
+                advance(&mut sim, day * DAY_TICKS - 1);
+                let buffered = sim.living().civics.events_today.clone();
+                advance(&mut sim, day * DAY_TICKS);
+                let civics = &sim.living().civics;
+                assert!(civics.events_today.iter().all(|ev| ev.day == day));
+                let Some(issue) = civics.broadsheets.latest().filter(|i| i.day == day) else {
+                    continue;
+                };
+                for headline in issue.headlines.as_slice() {
+                    // Anything first recorded at midnight itself belongs to the
+                    // new day, so every headline was buffered before it.
+                    let event = buffered
+                        .iter()
+                        .find(|ev| ev.to_headline(headline.salience) == *headline)
+                        .unwrap_or_else(|| panic!("day {day}: {headline:?} is not yesterday's"));
+                    assert!(
+                        published.insert(event.event_id),
+                        "day {day}: event {} repeated (dormant: {dormant})",
+                        event.event_id
+                    );
+                    storms += usize::from(headline.template == BroadsheetTemplate::StormShelter);
+                }
+            }
+            assert!(
+                storms >= 2,
+                "both stormy days reported (dormant: {dormant})"
+            );
+        }
     }
 }

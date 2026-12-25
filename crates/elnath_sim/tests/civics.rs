@@ -472,6 +472,99 @@ fn expired_notice_prunes_at_midnight_and_refunds_escrow() {
     assert_eq!(refunded, 300);
 }
 
+fn coins(sim: &Simulation, actor: usize) -> u64 {
+    sim.order_book()
+        .account(MarketParticipant::Actor(actor))
+        .map_or(0, |account| account.coins)
+}
+
+#[test]
+fn multi_unit_bounty_pays_each_deliverer_and_refunds_only_the_remainder() {
+    let bundle = village(RegionId {
+        seed: 3,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let mut sim = Simulation::new(&bundle, 3).unwrap();
+    sim.enable_living();
+    sim.deposit_market_coins(MarketParticipant::Actor(0), 500)
+        .unwrap();
+    for actor in 0..3 {
+        gather_one(&mut sim, actor);
+    }
+    sim.step(&[RegionIntent::PostNotice {
+        kind: NoticeKind::Commission,
+        wanted: ItemKind::Reed,
+        quantity: 3,
+        min_quality: 0,
+    }])
+    .unwrap();
+    let card = sim.living().civics.notices.cards()[0];
+    let share = card.price_coins / 3;
+    assert!(share > 0);
+    assert_eq!(card.price_coins % 3, 0);
+
+    let resident_id = sim.residents()[0].profile.id;
+    walk_actors_to_resident0(&mut sim, &[0, 1, 2]);
+
+    // The poster's own gift is only a gift: nothing is paid or counted.
+    sim.step(&[RegionIntent::Gift(resident_id, 0)]).unwrap();
+    assert_eq!(coins(&sim, 0), 500 - card.price_coins);
+    assert_eq!(sim.living().civics.notice_escrows[&card.id].delivered, 0);
+
+    // Two actors deliver one unit each on the same tick and are paid one share each.
+    sim.step(&[
+        RegionIntent::Move([0; 3]),
+        RegionIntent::Gift(resident_id, 0),
+        RegionIntent::Gift(resident_id, 0),
+    ])
+    .unwrap();
+    assert_eq!((coins(&sim, 1), coins(&sim, 2)), (share, share));
+    let escrow = &sim.living().civics.notice_escrows[&card.id];
+    assert_eq!((escrow.delivered, escrow.coins), (2, share));
+
+    // A partly paid escrow survives a restart, then expires with one unit unfilled.
+    let mut sim = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+    while sim.tick() < card.expiry_day * DAY_TICKS {
+        sim.step(&[]).unwrap();
+    }
+    assert!(sim.living().civics.notices.is_empty());
+    assert!(sim.living().civics.notice_escrows.is_empty());
+    assert_eq!(coins(&sim, 0), 500 - 2 * share);
+    assert_eq!((coins(&sim, 1), coins(&sim, 2)), (share, share));
+}
+
+#[test]
+fn offering_notice_is_rejected_without_touching_inventory() {
+    let bundle = village(RegionId {
+        seed: 3,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+    gather_one(&mut sim, 0);
+    let held = sim.inventory(0).unwrap().items().to_vec();
+    assert_eq!(held.len(), 1);
+    let before = sim.digest().unwrap();
+
+    let offering = RegionIntent::PostNotice {
+        kind: NoticeKind::Offering,
+        wanted: held[0].kind,
+        quantity: 1,
+        min_quality: 0,
+    };
+    let expected = Err("Offering notices are not yet available");
+    assert_eq!(sim.check(0, offering), expected);
+    assert_eq!(sim.step(&[offering]), expected);
+    assert_eq!(sim.inventory(0).unwrap().items(), held);
+    assert!(sim.living().civics.notices.is_empty());
+    assert!(sim.living().civics.notice_escrows.is_empty());
+    assert_eq!(sim.digest().unwrap(), before);
+}
+
 #[test]
 fn arc_can_be_resolved_without_combat() {
     let bundle = village(RegionId {

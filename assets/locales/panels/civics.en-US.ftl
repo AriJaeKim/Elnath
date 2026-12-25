@@ -1,6 +1,6 @@
 civics-panel-title = TOWN NOTICEBOARD
 civics-panel-header = POSTED NOTICES
-civics-panel-keys = B CLOSE   V CLUE   O RESOLVE   P POST   TAB CYCLE
+civics-panel-keys = B CLOSE   V CLUE   O RESOLVE   L POST   TAB CYCLE
 civics-section-broadsheet = KAWARABAN BROADSHEET
 civics-broadsheet-issue = { $edition } #{ $issue }  /  Day { $day }
 civics-broadsheet-empty = No broadsheet published yet
@@ -14,7 +14,7 @@ civics-arc-gentle = Gently concluded
 civics-arc-idle = Idle  /  Press V near plaza to investigate
 civics-action-investigate = [V] Investigate clue #{ $clue }
 civics-action-resolve = [O] Resolve arc ({ $path })
-civics-action-post = [P] Post { $kind } ({ $item })
+civics-action-post = [L] Post { $kind } ({ $item })
 
 # Kawaraban broadsheet edition badges
 kawaraban-edition-daily = DAILY GAZETTE

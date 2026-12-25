@@ -322,6 +322,17 @@ impl Simulation {
                 .map(|r| r.routine.goodwill_at(clock.day))
                 .sum();
             events.advance(clock, second, goodwill, residents.len());
+            // Yesterday's issue goes out before today's first event is recorded.
+            if next.is_multiple_of(DAY_TICKS) {
+                let (civics_changed, book_changed) =
+                    civics::midnight_region(living, order_book, self.region, clock.day);
+                if civics_changed {
+                    self.encoded.living.clear();
+                }
+                if book_changed {
+                    self.encoded.order_book.clear();
+                }
+            }
             if civics::record_second_events(
                 &mut living.civics,
                 living.rev,
@@ -357,14 +368,6 @@ impl Simulation {
             spoil_at_midnight(residents, next);
             if next.is_multiple_of(DAY_TICKS) {
                 living::midnight(living, &mut self.encoded.living, clock.day);
-                let (civics_changed, book_changed) =
-                    civics::midnight_region(living, order_book, self.region, clock.day);
-                if civics_changed {
-                    self.encoded.living.clear();
-                }
-                if book_changed {
-                    self.encoded.order_book.clear();
-                }
             }
             if track_gossip {
                 let step_from = (next - 1).max(prev_tick);
@@ -641,7 +644,6 @@ impl Simulation {
                 }) => {
                     let (civics_changed, book_changed) = civics::apply_post_notice(
                         &mut living.civics,
-                        crafter,
                         order_book,
                         self.region,
                         clock.day,
@@ -688,6 +690,17 @@ impl Simulation {
                 .sum();
             let second = next / u64::from(TICKS_PER_SECOND);
             events.advance(clock, second, goodwill, residents.len());
+            // Yesterday's issue goes out before today's first event is recorded.
+            if next.is_multiple_of(DAY_TICKS) {
+                let (civics_changed, book_changed) =
+                    civics::midnight_region(living, order_book, self.region, clock.day);
+                if civics_changed {
+                    self.encoded.living.clear();
+                }
+                if book_changed {
+                    self.encoded.order_book.clear();
+                }
+            }
             if civics::record_second_events(
                 &mut living.civics,
                 living.rev,
@@ -756,14 +769,6 @@ impl Simulation {
         spoil_at_midnight(residents, next);
         if next.is_multiple_of(DAY_TICKS) {
             living::midnight(living, &mut self.encoded.living, clock.day);
-            let (civics_changed, book_changed) =
-                civics::midnight_region(living, order_book, self.region, clock.day);
-            if civics_changed {
-                self.encoded.living.clear();
-            }
-            if book_changed {
-                self.encoded.order_book.clear();
-            }
         }
         step_npc_gossip(
             npc_memories,

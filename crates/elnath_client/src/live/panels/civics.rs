@@ -200,7 +200,7 @@ fn handle_input(
     } else if keys.just_pressed(KeyCode::KeyO) {
         let path = panel.selected_path();
         queued.0 = Some(RegionIntent::ResolveArc { path });
-    } else if keys.just_pressed(KeyCode::KeyP) {
+    } else if keys.just_pressed(KeyCode::KeyL) {
         let (kind, wanted, quantity, min_quality) = panel.selected_notice();
         queued.0 = Some(RegionIntent::PostNotice {
             kind,
@@ -433,7 +433,7 @@ mod tests {
     fn civics_panel_submits_intents_only_through_queued_intent_when_open() {
         let mut app = test_app();
 
-        // While closed, V/O/P do not queue anything.
+        // While closed, V/O/L do not queue anything.
         tap(&mut app, KeyCode::KeyV);
         assert_eq!(app.world().resource::<QueuedIntent>().0, None);
         assert!(
@@ -473,9 +473,9 @@ mod tests {
         );
         app.world_mut().resource_mut::<QueuedIntent>().0 = None;
 
-        // Press Tab -> cycles selection, then P queues PostNotice.
+        // Press Tab -> cycles selection, then L queues PostNotice.
         tap(&mut app, KeyCode::Tab);
-        tap(&mut app, KeyCode::KeyP);
+        tap(&mut app, KeyCode::KeyL);
         assert_eq!(
             app.world().resource::<QueuedIntent>().0,
             Some(RegionIntent::PostNotice {
@@ -486,6 +486,10 @@ mod tests {
             })
         );
         app.world_mut().resource_mut::<QueuedIntent>().0 = None;
+
+        // P belongs to other panels and must not post.
+        tap(&mut app, KeyCode::KeyP);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
 
         // Press B -> closes and despawns the panel root.
         tap(&mut app, KeyCode::KeyB);
@@ -503,6 +507,16 @@ mod tests {
     fn civics_panel_renders_every_kawaraban_template_and_civics_key_in_both_locales() {
         for tag in ["en-US", "ja-JP"] {
             let speech = Speech::new(tag);
+
+            assert!(speech.label("civics-panel-keys").contains("   L "));
+            let mut args = FluentArgs::new();
+            args.set("kind", "k");
+            args.set("item", "i");
+            assert!(
+                speech
+                    .format("civics-action-post", &args)
+                    .starts_with("[L] ")
+            );
 
             for edition in [EditionKind::Daily, EditionKind::Gogai] {
                 let text = speech.label(edition.fluent_key());
@@ -667,7 +681,7 @@ mod tests {
         );
         assert!(arc_line.contains("Ten") && arc_line.contains("Clues 3"));
 
-        // Opening Studio closes the Civics panel and suppresses V/O/P.
+        // Opening Studio closes the Civics panel and suppresses V/O/L.
         let mut app = test_app();
         tap(&mut app, KeyCode::KeyB);
         assert!(app.world().resource::<CivicsPanel>().open);
