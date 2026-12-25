@@ -648,8 +648,9 @@ def _summarize_final(report: dict, baseline_final: dict | None = None) -> dict:
     }
 
 
-def _select_recommendation(summaries: list[dict]) -> dict:
+def _select_recommendation(summaries: list[dict], days: int) -> dict:
     """Rank policies that pass every gate, preferring low overflow waste & balanced equilibrium."""
+    base = summaries[0]
     candidates = [s for s in summaries if s["policy_id"] != "baseline"]
     passing = [s for s in candidates if s["gates"]["passes_all"]]
     pool = passing or candidates
@@ -672,19 +673,48 @@ def _select_recommendation(summaries: list[dict]) -> dict:
         )
 
     best = min(pool, key=score)
+    window_days = min(days, eco.WINDOW_DAYS)
+    day_word = "day" if days == 1 else "days"
+    passes_all = best["gates"]["passes_all"]
+    if passes_all:
+        base_ratio = base["resident_recent_faucet_to_sink"]
+        base_ratio_text = "n/a" if base_ratio is None else str(base_ratio)
+        if "RUNAWAY_INFLATION:residents" in base["flags"]:
+            inflation_clause = (
+                f"eliminates RUNAWAY_INFLATION:residents "
+                f"({window_days}d faucet/sink {best['resident_recent_faucet_to_sink']} vs baseline {base_ratio_text})"
+            )
+        else:
+            inflation_clause = (
+                f"keeps resident {window_days}d faucet/sink within target "
+                f"({best['resident_recent_faucet_to_sink']} vs baseline {base_ratio_text})"
+            )
+        rationale = (
+            f"{best['policy_id']} passes all gates over {days} {day_word}: {inflation_clause}, "
+            f"caps resident stockpile at {best['resident_stockpile_ceiling']} raw "
+            f"(mean {best['resident_mean_store']}), keeps resident Gini at {best['resident_gini']}, "
+            f"holds store overflow to {best['sinks_raw']['store_overflow']} raw over {days} {day_word}, "
+            f"and preserves {best['affordability_pct']}% player crafting/buying affordability "
+            f"with a {best['stall_state']} stall ({best['stall_mean_fill']}/{best['stall_slots']} slots)."
+        )
+    else:
+        failed_gates = [
+            gate for gate, ok in best["gates"].items() if gate != "passes_all" and not ok
+        ]
+        rate_text = "n/a" if best["resident_recent_faucet_to_sink"] is None else str(best["resident_recent_faucet_to_sink"])
+        rationale = (
+            f"No candidate passes all gates over {days} {day_word}. Closest candidate is {best['policy_id']}, "
+            f"which failed gates [{', '.join(failed_gates)}] "
+            f"({window_days}d faucet/sink {rate_text}, "
+            f"max/mean store {best['resident_stockpile_ceiling']}/{best['resident_mean_store']} raw, "
+            f"resident Gini {best['resident_gini']}, stall {best['stall_state']}, "
+            f"overflow {best['sinks_raw']['store_overflow']} raw over {days} {day_word})."
+        )
     return {
         "recommended_policy_id": best["policy_id"],
         "recommended_label": best["label"],
-        "passes_all_gates": best["gates"]["passes_all"],
-        "rationale": (
-            f"{best['policy_id']} eliminates RUNAWAY_INFLATION:residents "
-            f"(30d faucet/sink {best['resident_recent_faucet_to_sink']} vs baseline), "
-            f"caps resident stockpile at {best['resident_stockpile_ceiling']} raw "
-            f"(mean {best['resident_mean_store']}), keeps resident Gini at {best['resident_gini']}, "
-            f"holds store overflow to {best['sinks_raw']['store_overflow']} raw over 365 days, "
-            f"and preserves {best['affordability_pct']}% player crafting/buying affordability "
-            f"with a balanced stall ({best['stall_mean_fill']}/{best['stall_slots']} slots)."
-        ),
+        "passes_all_gates": passes_all,
+        "rationale": rationale,
     }
 
 
@@ -706,7 +736,7 @@ def run_study(
     reports = [simulate_policy(primary_cfg, p) for p in policies]
     baseline_final = reports[0]["horizons"][-1]
     summaries = [_summarize_final(r, baseline_final) for r in reports]
-    recommendation = _select_recommendation(summaries)
+    recommendation = _select_recommendation(summaries, days)
 
     scenario_checks = []
     seed_checks = []
@@ -748,7 +778,7 @@ def run_study(
 
     elapsed_s = round(time.perf_counter() - t0, 3)
     return {
-        "study": "M3 365-Day Economy Resident-Store Cap & Sink Sensitivity Study",
+        "study": f"M3 {days}-Day Economy Resident-Store Cap & Sink Sensitivity Study",
         "primary_config": asdict(primary_cfg),
         "primary_scenario": scenario,
         "unit": "raw",
@@ -764,9 +794,23 @@ def run_study(
 def render_markdown(study: dict) -> str:
     """Render the study into a crisp decision document with Markdown tables and embedded JSON."""
     cfg = study["primary_config"]
+    days = cfg["days"]
+    window_days = min(days, eco.WINDOW_DAYS)
+    day_word = "day" if days == 1 else "days"
     rec = study["recommendation"]
     rows = study["matrix"]
     base = rows[0]
+    candidates = rows[1:]
+    base_flags_text = ", ".join(base["flags"]) or "none"
+    base_ratio_text = "n/a" if base["resident_recent_faucet_to_sink"] is None else str(base["resident_recent_faucet_to_sink"])
+
+    if rec["passes_all_gates"]:
+        rec_line = f"- **Top recommendation:** **`{rec['recommended_policy_id']}`** - {rec['recommended_label']}."
+    else:
+        rec_line = (
+            f"- **Top recommendation:** **None** (no candidate passed all gates over {days} {day_word}; "
+            f"closest is `{rec['recommended_policy_id']}` - {rec['recommended_label']})."
+        )
 
     lines: list[str] = [
         f"# {study['study']}",
@@ -777,12 +821,12 @@ def render_markdown(study: dict) -> str:
         "",
         "## Decision Summary",
         "",
-        f"- **Primary matrix:** `{study['primary_scenario']}` (`{cfg['players']}` players, `{cfg['residents']}` residents, `{cfg['days']}` days, seed `{cfg['seed']}`).",
-        f"- **Baseline problem:** Day `{cfg['days']}` residents hold `{base['resident_net_raw']:,}` raw (peak single store `{base['resident_stockpile_ceiling']:,}` raw), 30-day faucet/sink `{base['resident_recent_faucet_to_sink']}`, raising `{', '.join(base['flags'])}`.",
-        f"- **Top recommendation:** **`{rec['recommended_policy_id']}`** - {rec['recommended_label']}.",
+        f"- **Primary matrix:** `{study['primary_scenario']}` (`{cfg['players']}` players, `{cfg['residents']}` residents, `{days}` {day_word}, seed `{cfg['seed']}`).",
+        f"- **Baseline status:** Day `{days}` residents hold `{base['resident_net_raw']:,}` raw (peak single store `{base['resident_stockpile_ceiling']:,}` raw), {window_days}-day faucet/sink `{base_ratio_text}`, flags `{base_flags_text}`.",
+        rec_line,
         f"- **Why:** {rec['rationale']}",
         "",
-        "## Candidate Policy Matrix (Day 365)",
+        f"## Candidate Policy Matrix (Day {days})",
         "",
         eco.markdown_table(
             [
@@ -790,7 +834,7 @@ def render_markdown(study: dict) -> str:
                 "Store Cap",
                 "Stockpile Ceiling (Max / Mean)",
                 "Resident Net Raw",
-                "30d Faucet/Sink (Res)",
+                f"{window_days}d Faucet/Sink (Res)",
                 "Gini (Res / All)",
                 "Player Crafted/d",
                 "Player Buys/d",
@@ -816,7 +860,7 @@ def render_markdown(study: dict) -> str:
             ],
         ),
         "",
-        "## Sink Breakdown (365-Day Cumulative Raw Units Destroyed)",
+        f"## Sink Breakdown ({days}-Day Cumulative Raw Units Destroyed)",
         "",
         eco.markdown_table(
             [
@@ -848,16 +892,16 @@ def render_markdown(study: dict) -> str:
     if study["scenario_sensitivity"]:
         lines += [
             "",
-            f"## Population Scale Check (`{rec['recommended_policy_id']}` vs Baseline, Day {cfg['days']}, Seed {cfg['seed']})",
+            f"## Population Scale Check (`{rec['recommended_policy_id']}` vs Baseline, Day {days}, Seed {cfg['seed']})",
             "",
             eco.markdown_table(
                 [
                     "Scenario",
                     "Baseline Net Raw",
-                    "Baseline 30d Ratio",
+                    f"Baseline {window_days}d Ratio",
                     "Rec Net Raw",
                     "Rec Max/Mean Store",
-                    "Rec 30d Ratio",
+                    f"Rec {window_days}d Ratio",
                     "Rec Gini (Res)",
                     "Affordability",
                     "Rec Flags",
@@ -882,16 +926,16 @@ def render_markdown(study: dict) -> str:
     if study["seed_sensitivity"]:
         lines += [
             "",
-            f"## Multi-Seed Stability Check (`{rec['recommended_policy_id']}` vs Baseline, `{study['primary_scenario']}`, Day {cfg['days']})",
+            f"## Multi-Seed Stability Check (`{rec['recommended_policy_id']}` vs Baseline, `{study['primary_scenario']}`, Day {days})",
             "",
             eco.markdown_table(
                 [
                     "Seed",
                     "Baseline Net Raw",
-                    "Baseline 30d Ratio",
+                    f"Baseline {window_days}d Ratio",
                     "Rec Net Raw",
                     "Rec Max/Mean Store",
-                    "Rec 30d Ratio",
+                    f"Rec {window_days}d Ratio",
                     "Rec Gini (Res)",
                     "Affordability",
                     "Rec Flags",
@@ -913,11 +957,25 @@ def render_markdown(study: dict) -> str:
             ),
         ]
 
+    cleared_inflation = sum("RUNAWAY_INFLATION:residents" not in r["flags"] for r in candidates)
+    passed_all_count = sum(r["gates"]["passes_all"] for r in candidates)
+    tier_flagged = sum("TIER_INFLATION:resident" in r["flags"] for r in candidates)
+    gate_summary = (
+        f"{cleared_inflation}/{len(candidates)} candidate policies cleared `RUNAWAY_INFLATION:residents` "
+        f"and {passed_all_count}/{len(candidates)} passed all gates over {days} {day_word}."
+    )
+    if tier_flagged:
+        gate_summary += (
+            f" `TIER_INFLATION:resident` remains on {tier_flagged}/{len(candidates)} candidates because "
+            "resident craft XP still rises from practice and stall work; addressing upper-tier saturation "
+            "is a separate XP-curve or tier-cap decision."
+        )
+
     lines += [
         "",
         "## Implementation Notes & Open Product Decisions",
         "",
-        "- **Inflation resolved, tier inflation separate:** Every capped/sunk candidate clears `RUNAWAY_INFLATION:residents` without hurting player crafting or stall buying (`100.0%` affordability). `TIER_INFLATION:resident` remains because resident craft XP still rises from practice and stall work; addressing upper-tier saturation is a separate XP-curve or tier-cap decision.",
+        f"- **Gate outcomes ({days} {day_word}):** {gate_summary}",
         "- **Rust changes needed once Ariel selects a row:** No Rust files were edited in this study. Implementing the chosen policy touches `crates/elnath_sim/src/routine.rs` (`store_cap`, gather-stop / daily upkeep) and optionally `crates/elnath_sim/src/simulation.rs` (1-raw market fee on `Buy`, keeping `BUY_COST = 3`), plus updating `economy_stress.rs` and `tools/economy_sim.py`.",
         "- **Limitations:** Forecast model with assumed player habits (`play_seconds=120`, `buy_chance=0.5`); no player-to-player currency market or price discovery yet.",
         "",

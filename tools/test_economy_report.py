@@ -160,6 +160,25 @@ class EconomyReportTests(unittest.TestCase):
         )
         self.assertEqual(code_ow, 0, err_ow)
 
+    def test_one_day_run_uses_dynamic_day_counts_and_no_false_eliminated_claim(self):
+        """A 1-day run where all candidates fail gates must not claim inflation eliminated or 365 days."""
+        study = er.run_study(days=1, seed=42, scenario="solo", include_sensitivity=False)
+        self.assertEqual(study["study"], "M3 1-Day Economy Resident-Store Cap & Sink Sensitivity Study")
+        rec = study["recommendation"]
+        self.assertFalse(rec["passes_all_gates"])
+        self.assertIn("No candidate passes all gates over 1 day", rec["rationale"])
+        self.assertNotIn("eliminates", rec["rationale"])
+        self.assertNotIn("365", rec["rationale"])
+
+        md_text = er.render_markdown(study)
+        self.assertIn("## Candidate Policy Matrix (Day 1)", md_text)
+        self.assertIn("## Sink Breakdown (1-Day Cumulative Raw Units Destroyed)", md_text)
+        self.assertIn("1d Faucet/Sink (Res)", md_text)
+        self.assertIn("**Top recommendation:** **None**", md_text)
+        self.assertNotIn("365", md_text)
+        self.assertNotIn("eliminates RUNAWAY_INFLATION", md_text)
+        self.assertNotIn("Every capped/sunk candidate clears", md_text)
+
 
 if __name__ == "__main__":
     unittest.main()

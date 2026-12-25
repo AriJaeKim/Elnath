@@ -18,9 +18,11 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import sys
+import tempfile
 
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -42,6 +44,15 @@ VRM_EXTENSION = "VRMC_vrm"
 VRM_SPEC_VERSION = "1.0"
 MIT_SPDX_URL = "https://spdx.org/licenses/MIT.html"
 DEFAULT_AUTHORS = ("Elnath contributors",)
+
+# Optional VRM 1.0 VRMC_vrm.meta fields whose types are constrained by the spec.
+OPTIONAL_STRING_META_FIELDS = (
+    "version",
+    "copyrightInformation",
+    "contactInformation",
+    "thirdPartyLicenses",
+    "otherLicenseUrl",
+)
 
 # Explicit permission fields required by --check (all VRM 1.0 meta permission keys).
 REQUIRED_EXPLICIT_FIELDS = (
@@ -210,6 +221,27 @@ def validate_vrm_metadata(document: dict, require_mit: bool = False) -> list[str
         if type(value) is not expected_type or value not in allowed:
             errors.append(f"meta.{key} has invalid value {value!r}")
 
+    for key in OPTIONAL_STRING_META_FIELDS:
+        if key in meta and type(meta[key]) is not str:
+            errors.append(f"meta.{key} must be a string, got {type(meta[key]).__name__}")
+
+    if "references" in meta:
+        refs = meta["references"]
+        if not isinstance(refs, list) or not all(type(item) is str for item in refs):
+            errors.append("meta.references must be a list of strings")
+
+    if "thumbnailImage" in meta:
+        thumb = meta["thumbnailImage"]
+        if type(thumb) is not int or thumb < 0:
+            errors.append(f"meta.thumbnailImage must be a non-negative integer, got {thumb!r}")
+        else:
+            images = document.get("images")
+            if isinstance(images, list) and thumb >= len(images):
+                errors.append(f"meta.thumbnailImage index {thumb} is out of range (images={len(images)})")
+
+    if "extensions" in meta and not isinstance(meta["extensions"], dict):
+        errors.append("meta.extensions must be an object")
+
     if require_mit:
         for key, expected in MIT_SFW_META.items():
             actual = meta.get(key)
@@ -336,6 +368,45 @@ def patch_vrm_document(
     return patched
 
 
+def _write_atomic(out: Path, payload: bytes, *, overwrite: bool) -> None:
+    """Write `payload` to `out` via a same-directory temp file without truncating existing files."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=out.parent,
+            prefix=f".{out.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        if overwrite:
+            os.replace(tmp_path, out)
+            tmp_path = None
+        else:
+            try:
+                os.link(tmp_path, out)
+            except FileExistsError:
+                raise PatchError(f"Output file already exists (pass --overwrite to replace): {out}")
+            except OSError:
+                # Fallback on filesystems without hard-link support: atomic exclusive create.
+                with out.open("xb") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
 def apply_mit_file(
     src: Path,
     out: Path,
@@ -377,10 +448,7 @@ def apply_mit_file(
     if verify_errors:
         raise PatchError("Internal error: serialized output failed verification")
 
-    out.parent.mkdir(parents=True, exist_ok=True)
-    mode = "wb" if overwrite else "xb"
-    with out.open(mode) as handle:
-        handle.write(raw_out)
+    _write_atomic(out, raw_out, overwrite=overwrite)
 
     return {
         "input": str(src),
