@@ -266,6 +266,125 @@ class SmoothstepConstantOrderTest(unittest.TestCase):
         self.assertEqual(normal["warning_count"], 1)
         self.assertEqual(strict["status"], "fail")
 
+    def test_detects_trailing_comma_single_and_multiline_smoothstep(self) -> None:
+        src = """
+        fn trailing(x: f32, uv: vec2<f32>) -> f32 {
+            let single = smoothstep(1.0, 0.0, x,);
+            let multi = smoothstep(
+                0.8,
+                0.2,
+                x,
+            );
+            let vec_bad = smoothstep(vec2<f32>(0.9, 0.1,), vec2<f32>(0.5, 0.4,), uv,);
+            let ok = smoothstep(0.0, 1.0, x,);
+            let malformed_double = smoothstep(1.0, 0.0, x,,);
+            return single + multi + vec_bad.x + ok + malformed_double;
+        }
+        """
+        report = audit_shaders.audit_shader_source(src, "trailing.wgsl")
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(report["error_count"], 3)
+        self.assertTrue(all(f["rule"] == "smoothstep-constant-order" for f in report["findings"]))
+
+    def test_lexical_const_scoping_and_shadowing_prevent_false_positives(self) -> None:
+        # Parameter shadowing module-level const
+        param_shadow = """
+        const E = 0.8;
+        fn f(E: f32, x: f32) -> f32 {
+            return smoothstep(E, 0.5, x);
+        }
+        """
+        report_param = audit_shaders.audit_shader_source(param_shadow, "param_shadow.wgsl")
+        self.assertEqual(report_param["status"], "pass")
+        self.assertEqual(report_param["findings"], [])
+
+        # Function-local const in `a` must not leak into `b`
+        no_leak = """
+        fn a(x: f32) -> f32 {
+            const e = 0.9;
+            return smoothstep(0.1, e, x);
+        }
+        fn b(e: f32, x: f32) -> f32 {
+            return smoothstep(e, 0.5, x);
+        }
+        fn c(x: f32) -> f32 {
+            var e: f32 = 0.1;
+            return smoothstep(e, 0.5, x);
+        }
+        """
+        report_no_leak = audit_shaders.audit_shader_source(no_leak, "no_leak.wgsl")
+        self.assertEqual(report_no_leak["status"], "pass")
+        self.assertEqual(report_no_leak["findings"], [])
+
+        # Shadowing by let, var, for-init, and inner const; unshadowed outer still caught
+        block_shadow = """
+        const E: f32 = 0.8;
+        fn f(x: f32) -> f32 {
+            {
+                let E = x;
+                let ok1 = smoothstep(E, 0.5, x);
+            }
+            {
+                var E: f32 = 0.1;
+                let ok2 = smoothstep(E, 0.5, x);
+            }
+            {
+                const E = 0.2;
+                let ok3 = smoothstep(E, 0.5, x);
+            }
+            for (var E: f32 = 0.0; E < 0.4; E += 0.1) {
+                let ok4 = smoothstep(E, 0.5, x);
+            }
+            // Local const hazard inside this function must still be caught,
+            // and outer module const E=0.8 must still be caught after inner blocks.
+            const LOCAL_HIGH = 0.9;
+            let bad_local = smoothstep(LOCAL_HIGH, 0.5, x);
+            let bad_module = smoothstep(E, 0.5, x);
+            return bad_local + bad_module;
+        }
+        """
+        report_blocks = audit_shaders.audit_shader_source(block_shadow, "block_shadow.wgsl")
+        self.assertEqual(report_blocks["status"], "fail")
+        self.assertEqual(report_blocks["error_count"], 2)
+        self.assertTrue(
+            all(f["rule"] == "smoothstep-constant-order" for f in report_blocks["findings"])
+        )
+
+    def test_integer_division_truncates_toward_zero_vs_float_division(self) -> None:
+        safe_src = """
+        const INT_A: i32 = 1;
+        const INT_B: i32 = 2;
+        fn safe(x: f32) -> f32 {
+            let a = smoothstep(1 / 2, 0.4, x);
+            let b = smoothstep(INT_A / INT_B, 0.4, x);
+            let c = smoothstep(-3 / 2, -0.5, x);
+            return a + b + c;
+        }
+        """
+        safe_report = audit_shaders.audit_shader_source(safe_src, "int_div_ok.wgsl")
+        self.assertEqual(safe_report["status"], "pass")
+        self.assertEqual(safe_report["findings"], [])
+
+        bad_src = """
+        const FLT_A: f32 = 1;
+        const FLT_B: f32 = 2;
+        fn bad(x: f32) -> f32 {
+            let a = smoothstep(3 / 2, 1.0, x);
+            let b = smoothstep(-1 / 2, -0.2, x);
+            let c = smoothstep(1.0 / 2.0, 0.4, x);
+            let d = smoothstep(1.0 / 2, 0.4, x);
+            let e = smoothstep(1f / 2f, 0.4, x);
+            let f = smoothstep(FLT_A / FLT_B, 0.4, x);
+            return a + b + c + d + e + f;
+        }
+        """
+        bad_report = audit_shaders.audit_shader_source(bad_src, "int_div_bad.wgsl")
+        self.assertEqual(bad_report["status"], "fail")
+        self.assertEqual(bad_report["error_count"], 6)
+        self.assertTrue(
+            all(f["rule"] == "smoothstep-constant-order" for f in bad_report["findings"])
+        )
+
 
 class DuplicateBindingTest(unittest.TestCase):
     def test_detects_unconditional_and_overlapping_conditional_duplicates(self) -> None:
@@ -309,6 +428,75 @@ class DuplicateBindingTest(unittest.TestCase):
         self.assertEqual(report["findings"], [])
         self.assertEqual(report["binding_count"], 7)
 
+    def test_resolves_module_const_in_group_attribute(self) -> None:
+        dup_src = """
+        const MAT_GROUP: u32 = 2u;
+        const BASE_GROUP = 1;
+        @group(MAT_GROUP) @binding(0) var a: texture_2d<f32>;
+        @group(2) @binding(0) var b: texture_2d<f32>;
+        @group(BASE_GROUP + 1) @binding(1) var c: texture_2d<f32>;
+        @group(2u) @binding(1) var d: texture_2d<f32>;
+        """
+        report = audit_shaders.audit_shader_source(dup_src, "group_const_dup.wesl")
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(report["error_count"], 2)
+        self.assertTrue(all(f["rule"] == "duplicate-binding" for f in report["findings"]))
+
+        ok_src = """
+        const MAT_GROUP: u32 = 2u;
+        fn helper() {
+            const OTHER_GROUP: u32 = 2u;
+        }
+        @group(MAT_GROUP) @binding(0) var a: texture_2d<f32>;
+        @group(3) @binding(0) var b: texture_2d<f32>;
+        @group(OTHER_GROUP) @binding(0) var c: texture_2d<f32>;
+        """
+        ok_report = audit_shaders.audit_shader_source(ok_src, "group_const_ok.wesl")
+        self.assertEqual(ok_report["status"], "pass")
+        self.assertEqual(ok_report["findings"], [])
+
+    def test_many_variable_if_elif_else_siblings_are_mutually_exclusive(self) -> None:
+        vars_and = " && ".join(f"FLAG_{i}" for i in range(1, 15))
+        vars_or = " || ".join(f"OPT_{i}" for i in range(1, 15))
+        src = f"""
+        @if({vars_and})
+        @group(0) @binding(1) var a1: texture_2d<f32>;
+        @else
+        @group(0) @binding(1) var a2: texture_2d<f32>;
+
+        @if({vars_or})
+        @group(0) @binding(2) var b1: texture_2d<f32>;
+        @elif(EXTRA_1 && EXTRA_2)
+        @group(0) @binding(2) var b2: texture_2d<f32>;
+        @else
+        @group(0) @binding(2) var b3: texture_2d<f32>;
+
+        @fragment
+        fn frag(uv: vec2<f32>) -> @location(0) vec4<f32> {{
+            @if({vars_and})
+            if uv.x < 0.5 {{
+                discard;
+            }}
+            @else
+            let color = textureSample(a2, s, uv);
+            return vec4<f32>(1.0);
+        }}
+        """
+        report = audit_shaders.audit_shader_source(src, "many_vars_ok.wesl")
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["findings"], [])
+
+        overlap_src = f"""
+        @if({vars_and})
+        @group(0) @binding(3) var c1: texture_2d<f32>;
+        @if(UNRELATED_15)
+        @group(0) @binding(3) var c2: texture_2d<f32>;
+        """
+        overlap_report = audit_shaders.audit_shader_source(overlap_src, "many_vars_dup.wesl")
+        self.assertEqual(overlap_report["status"], "fail")
+        self.assertEqual(overlap_report["error_count"], 1)
+        self.assertEqual(overlap_report["findings"][0]["rule"], "duplicate-binding")
+
 
 class CliBehaviorTest(unittest.TestCase):
     def test_cli_reports_failure_json_and_strict_mode_on_temp_dir(self) -> None:
@@ -346,6 +534,64 @@ class CliBehaviorTest(unittest.TestCase):
             code_empty, _, stderr_empty = _run_cli(tmp)
             self.assertEqual(code_empty, 2)
             self.assertIn("no .wgsl or .wesl", stderr_empty)
+
+    def test_discovers_shaders_recursively_in_subdirectories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "top.wgsl").write_text(
+                "fn ok(x: f32) -> f32 { return smoothstep(0.0, 1.0, x); }\n",
+                encoding="utf-8",
+            )
+            nested_dir = root / "sub" / "nested"
+            nested_dir.mkdir(parents=True)
+            (nested_dir / "deep_bad.wesl").write_text(
+                "fn bad(x: f32) -> f32 { return smoothstep(1.0, 0.0, x); }\n",
+                encoding="utf-8",
+            )
+            code, stdout, stderr = _run_cli("--json", str(root))
+            self.assertEqual(code, 1, stderr)
+            data = json.loads(stdout)
+            self.assertEqual(data["shader_count"], 2)
+            self.assertEqual(data["error_count"], 1)
+            paths = [s["path"] for s in data["shaders"]]
+            self.assertEqual(paths, sorted(paths))
+            self.assertTrue(any(p.endswith("sub/nested/deep_bad.wesl") for p in paths))
+
+    def test_pathological_nesting_and_recursion_error_exit_2_cleanly(self) -> None:
+        depth = 400
+        cases = {
+            "deep_blocks.wgsl": "fn f() {" + "{" * depth + "}" * depth + "}\n",
+            "deep_if.wesl": "@if(" + "(" * depth + "A" + ")" * depth + ")\nfn f() {}\n",
+            "deep_expr.wgsl": (
+                "fn f(x: f32) -> f32 { return smoothstep("
+                + "(" * depth + "1.0" + ")" * depth + ", 0.0, x); }\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, content in cases.items():
+                path = root / name
+                path.write_text(content, encoding="utf-8")
+                code, stdout, stderr = _run_cli(str(path))
+                self.assertEqual(code, 2, f"{name}: stderr={stderr!r}")
+                self.assertEqual(stdout, "")
+                self.assertIn("shader audit failed:", stderr)
+                self.assertNotIn("Traceback", stderr)
+
+        # Also confirm an unexpected RecursionError exits 2 cleanly.
+        orig = audit_shaders.audit_paths
+        try:
+            def _raise_recursion(*_a: object, **_kw: object) -> dict[str, object]:
+                raise RecursionError("synthetic recursion overflow")
+
+            audit_shaders.audit_paths = _raise_recursion  # type: ignore[assignment]
+            code, stdout, stderr = _run_cli()
+            self.assertEqual(code, 2)
+            self.assertEqual(stdout, "")
+            self.assertIn("shader audit failed:", stderr)
+            self.assertIn("synthetic recursion overflow", stderr)
+        finally:
+            audit_shaders.audit_paths = orig  # type: ignore[assignment]
 
 
 if __name__ == "__main__":
