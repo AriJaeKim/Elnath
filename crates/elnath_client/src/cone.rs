@@ -20,13 +20,6 @@
 //! phase does not depend on the view direction. Forward scattering only shows with
 //! the camera inside. The midpoint ignores opaque surfaces, so that a surface can
 //! only take light away; a wall behind the flame must not brighten the glow.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P2-C presentation-only analytic gaslamp cones"
-    )
-)]
 
 use crate::{
     atmosphere::{GASLAMP_COLOR, STREET_LUMENS},
@@ -52,14 +45,26 @@ pub(crate) const CONE_RADIUS_M: f32 = GLOW_M;
 /// Default regularized flame core radius in metres preventing inverse-square singularity.
 pub(crate) const CONE_CORE_RADIUS_M: f32 = 0.18;
 /// Minimum flame core radius in metres (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
 pub(crate) const CONE_MIN_CORE_RADIUS_M: f32 = 0.001;
 /// Default Henyey–Greenstein forward-scattering asymmetry (matches `detail::mist`).
 pub(crate) const CONE_ANISOTROPY_G: f32 = 0.35;
 /// Maximum absolute anisotropy `|g|` preventing denominator collapse (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
 pub(crate) const CONE_MAX_ANISOTROPY_G: f32 = 0.95;
 /// Degenerate ray / radius epsilon in metres (keep in sync with `cone.wesl`).
 pub(crate) const CONE_RAY_EPS: f32 = 0.000_001;
 /// `1 / (4 * pi)` normalization for the Henyey–Greenstein phase function (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
 pub(crate) const CONE_INV_FOUR_PI: f32 = 1.0 / (4.0 * PI);
 /// Cone intensity per lamp lumen, matching the magnitude of `detail::mist`.
 ///
@@ -70,6 +75,13 @@ pub(crate) const CONE_INV_FOUR_PI: f32 = 1.0 / (4.0 * PI);
 pub(crate) const CONE_INTENSITY_PER_LUMEN: f32 = 9.0 * 0.3;
 /// Pre-exposure intensity of a fully lit street lamp (`4300 lm`).
 pub(crate) const CONE_DEFAULT_INTENSITY: f32 = cone_intensity_from_lumens(STREET_LUMENS);
+
+/// Marks an analytic Pegoraro–Parker gaslamp cone mesh bound to a [`crate::atmosphere::Lantern`].
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GaslampCone {
+    /// The parent lantern entity whose `PointLight.intensity` and world position drive this cone.
+    pub(crate) lamp: Entity,
+}
 
 /// GPU uniform and additive Bevy [`Material`] for instanced analytic gaslamp cones.
 ///
@@ -149,6 +161,10 @@ impl GaslampConeUniform {
     }
 
     /// Returns a copy updated for a new rain/storm factor in `[0, 1]`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "builder helper exercised in cone unit tests")
+    )]
     pub(crate) fn with_rain(mut self, rain: f32) -> Self {
         let rain_clamped = sanitize_unit(rain);
         self.scatter_params.x = rain_scatter_density(rain_clamped);
@@ -246,6 +262,13 @@ pub(crate) fn cone_volume_mesh(radius_m: f32) -> Mesh {
 ///
 /// `scene_ndc` is the pixel's NDC position with its reverse-Z prepass depth, where
 /// `0` is the empty sky.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "CPU reference for cone.wesl verified in unit tests"
+    )
+)]
 #[inline]
 pub(crate) fn scene_limit_m(
     world_from_clip: Mat4,
@@ -268,6 +291,13 @@ pub(crate) fn scene_limit_m(
 /// over `[0, max_dist_m]` intersected with the sphere of radius `uniform.center_radius_m.w`,
 /// smoothly clamped to `0` at the outer boundary and strictly finite/non-negative across
 /// zero-length, perpendicular, interior, or non-finite ray inputs.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "CPU reference for cone.wesl verified in unit tests"
+    )
+)]
 #[inline]
 pub(crate) fn evaluate_analytic_cone(
     ray_origin_m: Vec3,
