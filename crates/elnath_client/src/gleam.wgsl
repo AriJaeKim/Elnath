@@ -9,7 +9,14 @@ struct Lamplight {
 
 // Radius of the lit glass in metres, which rounds the sharpest highlights.
 const LAMP_GLASS_M = 0.14;
-const GLEAM_LIMIT = 6.0;
+// Distance softening (m^2) and radiance scale for Victorian gaslamp pools.
+const LAMP_CORE_D2_M2 = 1.35;
+const LAMP_POOL_GAIN = 0.009;
+// Gaslamp pools shift from bright golden-amber under the lantern to deep amber
+// at the rim, contrasting against cool blue-slate noir shadows.
+const LAMP_CORE_TINT = vec3<f32>(1.06, 0.98, 0.86);
+const LAMP_RIM_TINT = vec3<f32>(1.14, 0.76, 0.42);
+const GLEAM_LIMIT = 7.5;
 
 fn lamplight(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
              f0: vec3<f32>, roughness: f32) -> Lamplight {
@@ -25,11 +32,13 @@ fn lamplight(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
         let falloff = max(0.0, 1.0 - d2 * lamp.color_inverse_square_range.w);
         let l = delta * inverseSqrt(d2);
         let slope = dot(n, l);
-        let glow = lamp.color_inverse_square_range.rgb * (0.008 * falloff * falloff / (1.6 + d2));
-        light.pool += glow * max(0.0, 0.2 + 0.8 * slope);
+        let warmth = mix(LAMP_RIM_TINT, LAMP_CORE_TINT, smoothstep(0.0, 0.65, falloff));
+        let glow = lamp.color_inverse_square_range.rgb * warmth
+                 * (LAMP_POOL_GAIN * falloff * falloff / (LAMP_CORE_D2_M2 + d2));
+        light.pool += glow * max(0.0, 0.22 + 0.78 * slope);
         if slope > 0.0 {
             let h = normalize(l + v);
-            let alpha = min(roughness + 0.5 * LAMP_GLASS_M * inverseSqrt(d2), 1.0);
+            let alpha = min(roughness + 0.45 * LAMP_GLASS_M * inverseSqrt(d2), 1.0);
             let lobe = D_GGX(alpha, saturate(dot(n, h))) * V_SmithGGXCorrelated(alpha, facing, slope);
             light.gleam += glow * 3.1415927 * slope * lobe * F_Schlick_vec(f0, 1.0, saturate(dot(v, h)));
         }
@@ -73,7 +82,8 @@ fn rings(p: vec2<f32>, time: f32) -> vec2<f32> {
         let out = q - cell - drop;
         let reach = length(out);
         let front = reach - 0.3 * age;
-        let ring = sin(front * 60.0) * exp(-900.0 * front * front) * (1.0 - age);
+        let envelope = smoothstep(0.0, 0.08, age) * (1.0 - age) * (1.0 - age);
+        let ring = sin(front * 60.0) * exp(-900.0 * front * front) * envelope;
         slope += out / max(reach, 0.01) * ring;
     }
     return slope;
