@@ -24,7 +24,7 @@ impl Udp {
 #[test]
 fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
     assert_eq!(SEAT_TOKEN_BYTES, 66);
-    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000B);
+    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000C);
     let path = std::env::temp_dir().join(format!(
         "elnath-bridge-{}-{}.save",
         std::process::id(),

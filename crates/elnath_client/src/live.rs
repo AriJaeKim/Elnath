@@ -949,6 +949,8 @@ pub(crate) mod tests {
             met: vec![],
             task: None,
             rejected: None,
+            mastery: Default::default(),
+            board: Default::default(),
             help: None,
         };
         crate::online::Snapshot {
@@ -3023,15 +3025,19 @@ pub(crate) mod tests {
         }
         let restored = elnath_net::load_atlas(Some(&path), 8, 8).unwrap();
         std::fs::remove_file(path).unwrap();
-        assert_eq!(restored.save().unwrap(), bytes);
+        let mut opened = Atlas::restore(elnath_worldgen::generate, &bytes).unwrap();
+        assert_eq!(opened.save().unwrap(), bytes);
         assert_eq!(
-            restored.digest().unwrap(),
+            opened.digest().unwrap(),
             app.world()
                 .resource::<RegionJournal>()
                 .atlas
                 .digest()
                 .unwrap()
         );
+        // Loading turns the living world on and changes nothing else.
+        opened.enable_living();
+        assert_eq!(restored.save().unwrap(), opened.save().unwrap());
         let saved = restored.region([0, 0]).unwrap();
         assert_eq!(saved.actor(0), sim(&app).actor(0));
         assert_eq!(saved.inventory(0), sim(&app).inventory(0));

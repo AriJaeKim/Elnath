@@ -487,6 +487,8 @@ pub(crate) fn sync_avatars(
                     usize::from(house.resident.home.slot),
                 )
             }
+            // No creature model exists yet, and a person's avatar would be wrong.
+            Who::Wildlife(_) => continue,
         };
         let mut actor = commands.spawn((
             crate::RegionVisual,
