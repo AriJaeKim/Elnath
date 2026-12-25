@@ -344,7 +344,18 @@ impl Simulation {
             converse(residents, gathered, told, next, clock);
             spoil_at_midnight(residents, next);
             if next.is_multiple_of(DAY_TICKS) {
-                living::midnight(living, &mut self.encoded.living, clock.day);
+                living::midnight(
+                    living,
+                    &mut self.encoded.living,
+                    clock,
+                    plots::MidnightHydrology {
+                        surface: &self.materials,
+                        shore: &self.shore,
+                        obstacles: &self.terrain.obstacles,
+                        side: self.side,
+                        spacing_mm: self.spacing_mm,
+                    },
+                );
             }
             if track_gossip {
                 let step_from = (next - 1).max(prev_tick);
@@ -559,7 +570,9 @@ impl Simulation {
                     [0; 3]
                 }
                 Some(TendPlot { plot, action }) => {
-                    plots::apply(&mut living.plots, i, plot, action);
+                    if plots::apply(&mut living.plots, i, plot, action, clock.day) {
+                        self.encoded.living.clear();
+                    }
                     [0; 3]
                 }
                 Some(InvestigateClue { clue }) => {
@@ -671,7 +684,18 @@ impl Simulation {
         converse(residents, gathered, told, next, clock);
         spoil_at_midnight(residents, next);
         if next.is_multiple_of(DAY_TICKS) {
-            living::midnight(living, &mut self.encoded.living, clock.day);
+            living::midnight(
+                living,
+                &mut self.encoded.living,
+                clock,
+                plots::MidnightHydrology {
+                    surface: &self.materials,
+                    shore: &self.shore,
+                    obstacles: &self.terrain.obstacles,
+                    side: self.side,
+                    spacing_mm: self.spacing_mm,
+                },
+            );
         }
         step_npc_gossip(
             npc_memories,

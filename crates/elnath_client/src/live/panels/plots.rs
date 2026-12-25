@@ -1,3 +1,661 @@
-use bevy::prelude::App;
+//! Satoyama tea garden plots panel (`[P]`).
+//!
+//! Displays derived regional plot sites, ownership, cultivar, growth stage /
+//! maturity, moisture, mulch/fertility, and shade cloth state. Every action
+//! submits [`RegionIntent::TendPlot`] through [`QueuedIntent`] ->
+//! [`RegionJournal`] with zero client-side simulation mutation.
+use crate::{
+    customizer::{self, Studio},
+    dialogue::{Speech, tr},
+    hud::{self, AQUA, DIM_SELECT_BG, DIM_SELECT_FG, LIME, MUTED},
+    live::{QueuedIntent, RegionJournal, sample},
+    smoke::Capture,
+};
+use bevy::{input::InputSystems, prelude::*};
+use elnath_core::{
+    PositionMm,
+    agronomy::{Cultivar, GrowthStage, KABUSE_SHADE_MIN_BP, TeaPlot},
+};
+use elnath_sim::{MAX_REGION_PLOTS, PlotAction, RegionIntent};
 
-pub(super) fn register(_: &mut App) {}
+/// Horizontal reach hint matching `elnath_sim::simulation::plots::PLOT_REACH_MM`.
+/// Display only; `Simulation::check` remains the sole authority.
+const PLOT_REACH_HINT_MM: i64 = 2_500;
+
+/// Client-only view/selection state for the tea plots HUD panel.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlotsPanelState {
+    pub(crate) open: bool,
+    pub(crate) selected_slot: u8,
+    pub(crate) selected_cultivar: usize,
+}
+
+impl PlotsPanelState {
+    pub(crate) fn cultivar(&self) -> Cultivar {
+        Cultivar::ALL[self.selected_cultivar % Cultivar::ALL.len()]
+    }
+
+    pub(crate) fn select_slot(&mut self, slot: u8) {
+        if usize::from(slot) < MAX_REGION_PLOTS {
+            self.selected_slot = slot;
+        }
+    }
+
+    pub(crate) fn cycle_cultivar(&mut self) {
+        self.selected_cultivar = (self.selected_cultivar + 1) % Cultivar::ALL.len();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SlotDisplay {
+    slot: u8,
+    site: Option<(PositionMm, u32)>,
+    distance_m: Option<u32>,
+    in_reach: bool,
+    planted: Option<(u16, TeaPlot)>,
+}
+
+#[derive(Component, Clone, PartialEq, Eq)]
+struct PlotsPanelRoot {
+    selected_slot: u8,
+    cultivar: Cultivar,
+    slots: [SlotDisplay; MAX_REGION_PLOTS],
+}
+
+pub(super) fn register(app: &mut App) {
+    app.init_resource::<PlotsPanelState>()
+        .add_systems(PreUpdate, handle_input.after(InputSystems).before(sample))
+        .add_systems(Update, sync_panel.after(customizer::edit).before(hud::fit));
+}
+
+fn cultivar_key(cultivar: Cultivar) -> &'static str {
+    match cultivar {
+        Cultivar::Yabukita => "plots-cultivar-yabukita",
+        Cultivar::Samidori => "plots-cultivar-samidori",
+        Cultivar::Gokou => "plots-cultivar-gokou",
+        Cultivar::Asatsuyu => "plots-cultivar-asatsuyu",
+    }
+}
+
+fn stage_key(stage: GrowthStage) -> &'static str {
+    match stage {
+        GrowthStage::Seedling => "plots-stage-seedling",
+        GrowthStage::Vegetative => "plots-stage-vegetative",
+        GrowthStage::Budding => "plots-stage-budding",
+        GrowthStage::FlushReady => "plots-stage-flush-ready",
+        GrowthStage::Dormant => "plots-stage-dormant",
+        GrowthStage::Overgrown => "plots-stage-overgrown",
+    }
+}
+
+fn xz_distance_mm(a: PositionMm, b: PositionMm) -> i64 {
+    let dx = i128::from(a.0[0]) - i128::from(b.0[0]);
+    let dz = i128::from(a.0[2]) - i128::from(b.0[2]);
+    (dx * dx + dz * dz).isqrt() as i64
+}
+
+fn handle_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    studio: Res<Studio>,
+    capture: Option<Res<Capture>>,
+    journal: Option<Res<RegionJournal>>,
+    mut state: ResMut<PlotsPanelState>,
+    mut queued: ResMut<QueuedIntent>,
+) {
+    if studio.open || capture.is_some() {
+        if state.open {
+            state.open = false;
+        }
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::KeyP) {
+        state.open = !state.open;
+        return;
+    }
+
+    if !state.open {
+        return;
+    }
+
+    for (key, slot) in [
+        (KeyCode::Digit1, 0u8),
+        (KeyCode::Digit2, 1u8),
+        (KeyCode::Digit3, 2u8),
+        (KeyCode::Digit4, 3u8),
+    ] {
+        if keys.just_pressed(key) {
+            state.select_slot(slot);
+        }
+    }
+
+    if keys.just_pressed(KeyCode::KeyQ) {
+        state.cycle_cultivar();
+    }
+
+    if queued.0.is_some() {
+        return;
+    }
+
+    let slot = state.selected_slot;
+    let action = if keys.just_pressed(KeyCode::Digit5) {
+        Some(PlotAction::Plant(state.cultivar()))
+    } else if keys.just_pressed(KeyCode::Digit6) {
+        Some(PlotAction::Water)
+    } else if keys.just_pressed(KeyCode::Digit7) {
+        Some(PlotAction::Mulch)
+    } else if keys.just_pressed(KeyCode::Digit8) {
+        let currently_shaded = journal
+            .as_deref()
+            .and_then(|j| j.sim().living().plots.plots.get(&slot))
+            .is_some_and(|tea| tea.shade_bp() >= KABUSE_SHADE_MIN_BP);
+        Some(PlotAction::Shade(!currently_shaded))
+    } else if keys.just_pressed(KeyCode::Digit9) {
+        Some(PlotAction::Prune)
+    } else if keys.just_pressed(KeyCode::Digit0) {
+        Some(PlotAction::Harvest)
+    } else {
+        None
+    };
+
+    if let Some(action) = action {
+        queued.0 = Some(RegionIntent::TendPlot { plot: slot, action });
+    }
+}
+
+fn snapshot_slots(journal: Option<&RegionJournal>) -> [SlotDisplay; MAX_REGION_PLOTS] {
+    let mut out = std::array::from_fn(|i| SlotDisplay {
+        slot: i as u8,
+        site: None,
+        distance_m: None,
+        in_reach: false,
+        planted: None,
+    });
+    let Some(journal) = journal else {
+        return out;
+    };
+    let sim = journal.sim();
+    let actor = sim.actor(0);
+    let plots = &sim.living().plots;
+    for (slot, pos, flow_acc, _) in sim.plot_sites() {
+        let idx = usize::from(slot);
+        if idx >= MAX_REGION_PLOTS {
+            continue;
+        }
+        let (distance_m, in_reach) = match actor {
+            Some(at) => {
+                let d_mm = xz_distance_mm(at, pos);
+                (
+                    Some((d_mm.max(0) / 1_000) as u32),
+                    d_mm <= PLOT_REACH_HINT_MM,
+                )
+            }
+            None => (None, false),
+        };
+        out[idx] = SlotDisplay {
+            slot,
+            site: Some((pos, flow_acc)),
+            distance_m,
+            in_reach,
+            planted: plots.get(slot),
+        };
+    }
+    out
+}
+
+fn sync_panel(
+    state: Res<PlotsPanelState>,
+    studio: Res<Studio>,
+    capture: Option<Res<Capture>>,
+    speech: Res<Speech>,
+    journal: Option<Res<RegionJournal>>,
+    existing: Option<Single<(Entity, &PlotsPanelRoot)>>,
+    mut commands: Commands,
+) {
+    let visible = state.open && !studio.open && capture.is_none();
+    if !visible {
+        if let Some(panel) = existing {
+            commands.entity(panel.0).despawn();
+        }
+        return;
+    }
+
+    let next = PlotsPanelRoot {
+        selected_slot: state.selected_slot,
+        cultivar: state.cultivar(),
+        slots: snapshot_slots(journal.as_deref()),
+    };
+
+    if let Some(panel) = existing {
+        if *panel.1 == next {
+            return;
+        }
+        commands.entity(panel.0).despawn();
+    }
+
+    spawn_panel(&mut commands, &speech, next);
+}
+
+fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
+    const WIDTH: i32 = 520;
+    const HEIGHT: i32 = 296;
+    let selected_slot = root.selected_slot;
+    let cultivar = root.cultivar;
+    let slots = root.slots;
+
+    commands
+        .spawn((
+            root,
+            hud::panel(WIDTH, HEIGHT, 360, Val::Auto, px(412), AQUA),
+            GlobalZIndex(45),
+        ))
+        .with_children(|p| {
+            p.spawn(hud::row(
+                speech.label("plots-panel-title"),
+                17.,
+                LIME,
+                [16, 10],
+                260,
+            ));
+            p.spawn(hud::row(
+                speech.label("plots-panel-close"),
+                14.,
+                AQUA,
+                [384, 12],
+                120,
+            ));
+            p.spawn(hud::row(
+                speech.label("plots-panel-header"),
+                14.,
+                AQUA,
+                [16, 33],
+                220,
+            ));
+            let cultivar_line = tr!(
+                speech,
+                "plots-cultivar-selected",
+                cultivar = speech.label(cultivar_key(cultivar))
+            );
+            p.spawn(hud::row(cultivar_line, 14., LIME, [242, 33], 262));
+
+            let mut y = 58;
+            for entry in slots {
+                let selected = entry.slot == selected_slot;
+                let slot_num = u32::from(entry.slot) + 1;
+                if selected {
+                    p.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(10),
+                            top: px(y - 2),
+                            width: px(WIDTH - 24),
+                            height: px(42),
+                            ..default()
+                        },
+                        BackgroundColor(DIM_SELECT_BG),
+                    ));
+                }
+                let primary_color = if selected {
+                    DIM_SELECT_FG
+                } else {
+                    Color::WHITE
+                };
+                let secondary_color = if selected { LIME } else { MUTED };
+
+                match entry.site {
+                    None => {
+                        let line = tr!(speech, "plots-site-none", slot = slot_num);
+                        p.spawn(hud::row(
+                            line,
+                            14.,
+                            secondary_color,
+                            [16, y + 8],
+                            WIDTH - 32,
+                        ));
+                    }
+                    Some((pos, flow)) => {
+                        let x_m = pos.0[0] / 1_000;
+                        let z_m = pos.0[2] / 1_000;
+                        let reach = if entry.in_reach {
+                            speech.label("plots-reach-near")
+                        } else {
+                            tr!(
+                                speech,
+                                "plots-reach-far",
+                                dist = entry.distance_m.unwrap_or(0)
+                            )
+                        };
+                        match entry.planted {
+                            None => {
+                                let line = tr!(
+                                    speech,
+                                    "plots-slot-empty",
+                                    slot = slot_num,
+                                    x = x_m,
+                                    z = z_m,
+                                    flow = flow,
+                                    reach = reach
+                                );
+                                p.spawn(hud::row(
+                                    line,
+                                    14.,
+                                    primary_color,
+                                    [16, y + 8],
+                                    WIDTH - 32,
+                                ));
+                            }
+                            Some((owner, tea)) => {
+                                let head = tr!(
+                                    speech,
+                                    "plots-slot-planted",
+                                    slot = slot_num,
+                                    owner = u32::from(owner),
+                                    cultivar = speech.label(cultivar_key(tea.cultivar())),
+                                    stage = speech.label(stage_key(tea.stage())),
+                                    maturity = u32::from(tea.flush_readiness_bp() / 100),
+                                    reach = reach
+                                );
+                                let shade_state =
+                                    speech.label(if tea.shade_bp() >= KABUSE_SHADE_MIN_BP {
+                                        "plots-shade-on"
+                                    } else {
+                                        "plots-shade-off"
+                                    });
+                                let metrics = tr!(
+                                    speech,
+                                    "plots-slot-metrics",
+                                    moisture = u32::from(tea.moisture_bp() / 100),
+                                    mulch = u32::from(tea.fertility_bp() / 100),
+                                    shade = u32::from(tea.shade_bp() / 100),
+                                    shade_state = shade_state,
+                                    flow = flow
+                                );
+                                p.spawn(hud::row(head, 14., primary_color, [16, y], WIDTH - 32));
+                                p.spawn(hud::row(
+                                    metrics,
+                                    13.,
+                                    secondary_color,
+                                    [16, y + 19],
+                                    WIDTH - 32,
+                                ));
+                            }
+                        }
+                    }
+                }
+                y += 46;
+            }
+
+            p.spawn(hud::row(
+                speech.label("plots-actions-select"),
+                13.,
+                AQUA,
+                [16, HEIGHT - 44],
+                WIDTH - 32,
+            ));
+            p.spawn(hud::row(
+                speech.label("plots-actions-tend"),
+                13.,
+                AQUA,
+                [16, HEIGHT - 24],
+                WIDTH - 32,
+            ));
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::tests::{client, client_in, frame};
+    use elnath_core::agronomy::Cultivar;
+
+    fn tap(app: &mut App, key: KeyCode) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+        frame(app, 0);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(key);
+    }
+
+    fn panel_texts(app: &mut App) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut roots = app
+            .world_mut()
+            .query_filtered::<&Children, With<PlotsPanelRoot>>();
+        let child_ids: Vec<Entity> = roots
+            .iter(app.world())
+            .flat_map(|children| children.iter())
+            .collect();
+        for entity in child_ids {
+            if let Some(text) = app.world().get::<Text>(entity) {
+                out.push(text.0.clone());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn plots_panel_toggles_renders_sites_and_localizes_cleanly() {
+        for locale in ["en-US", "ja-JP"] {
+            let mut app = client_in(locale);
+            assert!(
+                app.world_mut()
+                    .query::<&PlotsPanelRoot>()
+                    .iter(app.world())
+                    .next()
+                    .is_none(),
+                "panel must stay closed on startup ({locale})"
+            );
+
+            tap(&mut app, KeyCode::KeyP);
+            assert!(app.world().resource::<PlotsPanelState>().open);
+            let lines = panel_texts(&mut app);
+            assert!(
+                !lines.is_empty(),
+                "opening panel should spawn localized HUD rows ({locale})"
+            );
+            for line in &lines {
+                assert!(
+                    !line.contains('{') && !line.contains('}'),
+                    "unformatted Fluent key/placeholder in {locale}: {line}"
+                );
+            }
+            assert!(
+                lines.iter().any(|l| l.contains("#1")),
+                "derived plot slot #1 should be rendered ({locale}): {lines:?}"
+            );
+
+            // Closing removes the panel cleanly.
+            tap(&mut app, KeyCode::KeyP);
+            assert!(!app.world().resource::<PlotsPanelState>().open);
+            assert!(
+                app.world_mut()
+                    .query::<&PlotsPanelRoot>()
+                    .iter(app.world())
+                    .next()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn plots_panel_submits_tend_plot_via_queued_intent_without_direct_sim_mutation() {
+        let mut app = client();
+        let before_digest = app
+            .world()
+            .resource::<RegionJournal>()
+            .sim()
+            .digest()
+            .unwrap();
+
+        // While closed, Digit5 must not queue any TendPlot intent.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Digit5);
+        frame(&mut app, 0);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Digit5);
+
+        // Open panel, select slot 1 (Digit2), cycle cultivar to Samidori (KeyQ),
+        // then press Digit5 (Plant) — intent is queued for journal submission.
+        tap(&mut app, KeyCode::KeyP);
+        tap(&mut app, KeyCode::Digit2);
+        tap(&mut app, KeyCode::KeyQ);
+        assert_eq!(app.world().resource::<PlotsPanelState>().selected_slot, 1);
+        assert_eq!(
+            app.world().resource::<PlotsPanelState>().cultivar(),
+            Cultivar::Samidori
+        );
+
+        // Advance one render frame (0 ms -> no FixedUpdate tick) after pressing Digit5:
+        // `handle_input` queues `TendPlot`, `sample` moves it into `Controls`, and
+        // the Simulation itself is NOT mutated by the panel.
+        tap(&mut app, KeyCode::Digit5);
+        assert_eq!(
+            app.world()
+                .resource::<RegionJournal>()
+                .sim()
+                .digest()
+                .unwrap(),
+            before_digest,
+            "panel must never mutate Simulation directly"
+        );
+
+        // Advance a fixed tick (17 ms) so `live::advance` submits through the journal.
+        // Default region has living_rev == 0, so the authoritative sim rejects TendPlot
+        // cleanly and records an idle tick (plots stay empty).
+        frame(&mut app, 17);
+        assert!(
+            app.world()
+                .resource::<RegionJournal>()
+                .sim()
+                .living()
+                .plots
+                .is_empty()
+        );
+
+        // Verify direct queueing for Water / Mulch / Shade / Prune / Harvest keys
+        // by inspecting `QueuedIntent` via a single-system check or verifying state transitions.
+        for (key, expected) in [
+            (KeyCode::Digit6, PlotAction::Water),
+            (KeyCode::Digit7, PlotAction::Mulch),
+            (KeyCode::Digit8, PlotAction::Shade(true)),
+            (KeyCode::Digit9, PlotAction::Prune),
+            (KeyCode::Digit0, PlotAction::Harvest),
+        ] {
+            // Confirm each action key queues the exact expected TendPlot intent.
+            let mut mini = App::new();
+            mini.init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<Studio>()
+                .insert_resource(PlotsPanelState {
+                    open: true,
+                    selected_slot: 2,
+                    selected_cultivar: 0,
+                })
+                .init_resource::<QueuedIntent>()
+                .add_systems(Update, handle_input);
+            mini.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(key);
+            mini.update();
+            assert_eq!(
+                mini.world().resource::<QueuedIntent>().0,
+                Some(RegionIntent::TendPlot {
+                    plot: 2,
+                    action: expected,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn plots_panel_renders_planted_owner_cultivar_stage_and_metrics_in_both_locales() {
+        for locale in ["en-US", "ja-JP"] {
+            let mut app = App::new();
+            let speech = Speech::new(locale);
+            let mut shaded = TeaPlot::new(Cultivar::Gokou, 0);
+            shaded.water(2_000);
+            shaded.mulch_chagusaba(1_500);
+            shaded.set_shade(8_000);
+            let mut sun = TeaPlot::new(Cultivar::Yabukita, 0);
+            sun.advance_days(16, 4, 7_000, 0);
+
+            let slots = [
+                SlotDisplay {
+                    slot: 0,
+                    site: Some((PositionMm([12_000, 7_500, 18_000]), 24)),
+                    distance_m: Some(1),
+                    in_reach: true,
+                    planted: Some((0, shaded)),
+                },
+                SlotDisplay {
+                    slot: 1,
+                    site: Some((PositionMm([22_000, 7_500, 28_000]), 9)),
+                    distance_m: Some(14),
+                    in_reach: false,
+                    planted: Some((1, sun)),
+                },
+                SlotDisplay {
+                    slot: 2,
+                    site: Some((PositionMm([30_000, 7_500, 32_000]), 4)),
+                    distance_m: Some(25),
+                    in_reach: false,
+                    planted: None,
+                },
+                SlotDisplay {
+                    slot: 3,
+                    site: None,
+                    distance_m: None,
+                    in_reach: false,
+                    planted: None,
+                },
+            ];
+            let root = PlotsPanelRoot {
+                selected_slot: 0,
+                cultivar: Cultivar::Asatsuyu,
+                slots,
+            };
+            let mut commands = app.world_mut().commands();
+            spawn_panel(&mut commands, &speech, root);
+            app.world_mut().flush();
+
+            let lines = panel_texts(&mut app);
+            assert!(lines.len() >= 10, "expected full panel layout ({locale})");
+            for line in &lines {
+                assert!(
+                    !line.contains('{') && !line.contains('}'),
+                    "unformatted Fluent key/placeholder in {locale}: {line}"
+                );
+            }
+            let joined = lines.join("\n");
+            assert!(joined.contains("#0"), "owner #0 missing ({locale})");
+            assert!(joined.contains("#1"), "owner #1 missing ({locale})");
+            assert!(joined.contains("Gokou"), "cultivar missing ({locale})");
+            assert!(joined.contains("80%"), "shade metric missing ({locale})");
+            assert!(
+                joined.contains("75%"),
+                "moisture/mulch metric missing ({locale})"
+            );
+        }
+    }
+
+    #[test]
+    fn plots_panel_closes_when_studio_opens() {
+        let mut app = client();
+        tap(&mut app, KeyCode::KeyP);
+        assert!(app.world().resource::<PlotsPanelState>().open);
+        tap(&mut app, KeyCode::KeyK);
+        frame(&mut app, 0);
+        assert!(!app.world().resource::<PlotsPanelState>().open);
+        assert!(
+            app.world_mut()
+                .query::<&PlotsPanelRoot>()
+                .iter(app.world())
+                .next()
+                .is_none()
+        );
+    }
+}
