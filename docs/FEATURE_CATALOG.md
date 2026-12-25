@@ -633,6 +633,8 @@ Run `elnath_server` and `elnath_client --connect 127.0.0.1:5000` for one local L
 
 [Mesh inspection](SYSTEMS.md#mesh-detail) reports triangles, cache ratios, skins, morphs, VRM extensions and `_SOFT_*` masks of a glTF or VRM file. `--check` exits 1 on a fault. `tools/test_optimize_meshes.py` replaces `gltfpack` with a stand-in, so `--optimize` has not run with the real binary. No runtime caller.
 
+[Local NPC LLM replay harness](SYSTEMS.md#local-llm-npc-adapter-and-offline-replay) (`tools/npc_llm_replay.py`) validates `DecisionTape` JSONL files offline (schema 1, unique JSON keys, SHA-256 `context_hash` parity with Rust, UTF-8 char/byte bounds, control-char/SFW checks, fallback coverage and deterministic two-pass replay equivalence) and supports an opt-in `--probe-loopback` check restricted to `127.0.0.1`, `localhost` and `[::1]`. `tools/test_npc_llm_replay.py` covers all checks with local mock HTTP handlers. No runtime caller, and `--probe-loopback` has not run against a live `llama-server`.
+
 ## Transactional repair fixture
 
 The shared contract is tests only. In `crates/elnath_net/tests/transactional_persistence.rs`, `delivery` submits flooded-road commands to `Game::submit` and passes its accepted receipt to a `TransactionalStore`. `store_contract!` runs the first three rows below, five tests in all, against any backend that implements `StoreHarness`. `FileHarness` runs them as `file_store::<name>` and `PgHarness` as `postgres_store::<name>`. The PostgreSQL ones are `#[ignore]`d and have not yet run against a server. The other rows cover one backend or read the SQL text. Only `elnath_server --pg-schema` commits a zone's repair, through `PgStore`. No binary uses the file store.
@@ -690,6 +692,7 @@ The shared file replacement helper is **Live & Wired** through `elnath_server --
 | Limited audio and no combat | Procedural effects and optional voice playback are local. Voice can drive facial animation. No network voice or combat system. Swing queries exist for a future combat caller. |
 | Full-body gestures are unreviewed | CPU tests measure joint speed, sole height and foot drift. Nobody has watched the gestures, the carry or the view-dependent face on a rendered character. No bundle or tool is drawn in the carrying hands. |
 | Two-bone IK has no caller | `ik.rs` passes its CPU tests, but `locomotion::pose` does not call it. Feet and hands move as before. |
+| Local LLM NPC adapter has no live caller | `npc_llm.rs` (tests only) implements the loopback-only HTTP client, sanitizer, authored fallback and `DecisionTape` JSONL replay, verified against `SessionJournal` replay invariance, but live dialogue still reads fixed Fluent lines. See [evidence](evidence/m3-npc-local-llm-adapter.md). |
 | NPC lines are fixed text | Potter and apprentice lines are string literals. Resident history and daily drive are data only. |
 | `cancel`, `apprentice`, terminal `move` | Reachable from the terminal, typed by no test. |
 | Client outside CI | `.github/workflows/ci.yml` does not build or test `elnath_client`. |
