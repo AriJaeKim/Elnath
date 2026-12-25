@@ -309,7 +309,7 @@ graph TD
 | `crates/elnath_sim/tests/atlas.rs` | elnath_sim | test | 1219 | 17 | 25 |
 | `crates/elnath_sim/tests/atlas_codec.rs` | elnath_sim | test | 351 | 8 | 5 |
 | `crates/elnath_sim/tests/atlas_profile.rs` | elnath_sim | test | 256 | 3 | 4 |
-| `crates/elnath_sim/tests/civics.rs` | elnath_sim | test | 801 | 8 | 10 |
+| `crates/elnath_sim/tests/civics.rs` | elnath_sim | test | 787 | 8 | 10 |
 | `crates/elnath_sim/tests/crafting.rs` | elnath_sim | test | 1042 | 10 | 16 |
 | `crates/elnath_sim/tests/deterministic_race_invariants.rs` | elnath_sim | test | 1343 | 53 | 10 |
 | `crates/elnath_sim/tests/economy_stress.rs` | elnath_sim | test | 983 | 26 | 5 |
@@ -320,12 +320,12 @@ graph TD
 | `crates/elnath_sim/tests/living.rs` | elnath_sim | test | 561 | 12 | 5 |
 | `crates/elnath_sim/tests/living_seam.rs` | elnath_sim | test | 735 | 4 | 5 |
 | `crates/elnath_sim/tests/market.rs` | elnath_sim | test | 169 | 5 | 3 |
-| `crates/elnath_sim/tests/mastery_craft.rs` | elnath_sim | test | 702 | 8 | 6 |
-| `crates/elnath_sim/tests/melee.rs` | elnath_sim | test | 1137 | 10 | 20 |
+| `crates/elnath_sim/tests/mastery_craft.rs` | elnath_sim | test | 710 | 8 | 6 |
+| `crates/elnath_sim/tests/melee.rs` | elnath_sim | test | 1131 | 10 | 20 |
 | `crates/elnath_sim/tests/nav_routes.rs` | elnath_sim | test | 146 | 4 | 5 |
 | `crates/elnath_sim/tests/npc_memory_and_markets.rs` | elnath_sim | test | 729 | 3 | 7 |
 | `crates/elnath_sim/tests/npc_replay.rs` | elnath_sim | test | 371 | 3 | 11 |
-| `crates/elnath_sim/tests/plots.rs` | elnath_sim | test | 747 | 8 | 7 |
+| `crates/elnath_sim/tests/plots.rs` | elnath_sim | test | 720 | 6 | 7 |
 | `crates/elnath_sim/tests/progression.rs` | elnath_sim | test | 748 | 9 | 5 |
 | `crates/elnath_sim/tests/race.rs` | elnath_sim | test | 297 | 7 | 2 |
 | `crates/elnath_sim/tests/region_sim.rs` | elnath_sim | test | 764 | 7 | 20 |
@@ -6722,7 +6722,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::step_tea_kinetics` | private | `crates/elnath_core/src/craft_session.rs:2579` | `elnath_core::CraftSession::apply_temper`, `elnath_core::tick_cooking_tea` | - |
 | `elnath_core::score_cooking_tea` | private | `crates/elnath_core/src/craft_session.rs:2605` | `elnath_core::CraftSession::execution_score_bp` | - |
 | `elnath_core::digest` | pub | `crates/elnath_core/src/lib.rs:39` | `elnath_client::Report::read`, `elnath_core::WorldBundle::new`, `elnath_core::WorldBundle::verify`, `elnath_net::ZoneView::digest`, `elnath_sim::AgentObservation::digest_hex`, `elnath_sim::Atlas::digest_uncached`, `elnath_sim::Atlas::digest_with_stats`, `elnath_sim::Atlas::restore`, `elnath_sim::Expedition::new`, `elnath_sim::Game::turn_digest`, `elnath_sim::Journal::open`, `elnath_sim::OrderBook::digest`, `elnath_sim::OrderBook::restore`, `elnath_sim::PracticeDummy::digest`, `elnath_sim::ResidentMemoryBank::digest`, `elnath_sim::ResidentMemoryBank::restore`, `elnath_sim::SessionJournal::digest`, `elnath_sim::Simulation::digest`, `elnath_sim::Simulation::restore`, `elnath_worldgen::NavBake::bake_checked`, `elnath_worldgen::NavBake::reachability_report`, `elnath_worldgen::NavBake::verify` | `crates/elnath_client/src/introspect.rs` (1), `crates/elnath_core/src/content.rs` (1), `crates/elnath_core/src/lib.rs` (3), `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs` (1), `crates/elnath_net/tests/race_model_check.rs` (1), `crates/elnath_sim/src/atlas.rs` (4), `crates/elnath_sim/src/content_ir.rs` (1), `crates/elnath_sim/src/ecology.rs` (1), `crates/elnath_sim/src/fauna.rs` (1), `crates/elnath_sim/src/fishing.rs` (1), `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/src/npc_memory.rs` (1), `crates/elnath_sim/src/pve.rs` (1), `crates/elnath_sim/src/simulation/tests.rs` (2), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/atlas_codec.rs` (2), `crates/elnath_sim/tests/economy_stress.rs` (2), `crates/elnath_sim/tests/race.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (3), `crates/elnath_worldgen/tests/nav_bake.rs` (2), `crates/elnath_worldgen/tests/regions.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (4) |
-| `elnath_core::seal` | pub | `crates/elnath_core/src/lib.rs:51` | `elnath_sim::Atlas::save`, `elnath_sim::OrderBook::save`, `elnath_sim::ResidentMemoryBank::save`, `elnath_sim::Simulation::save` | `crates/elnath_core/src/lib.rs` (2), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1), `crates/elnath_sim/tests/melee.rs` (1), `crates/elnath_sim/tests/plots.rs` (1), `crates/elnath_sim/tests/progression.rs` (1) |
+| `elnath_core::seal` | pub | `crates/elnath_core/src/lib.rs:51` | `elnath_sim::Atlas::save`, `elnath_sim::OrderBook::save`, `elnath_sim::ResidentMemoryBank::save`, `elnath_sim::Simulation::save` | `crates/elnath_core/src/lib.rs` (2), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1), `crates/elnath_sim/tests/melee.rs` (1), `crates/elnath_sim/tests/progression.rs` (1) |
 | `elnath_core::HashSink::fill` | private | `crates/elnath_core/src/lib.rs:82` | `elnath_core::HashSink::write_all`, `elnath_worldgen::classify` | `crates/elnath_core/src/skill_forge.rs` (1), `crates/elnath_worldgen/src/constraints.rs` (1), `crates/elnath_worldgen/tests/lod.rs` (1), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1) |
 | `elnath_core::HashSink::write` | private | `crates/elnath_core/src/lib.rs:94` | `elnath_sim::Journal::open` | - |
 | `elnath_core::HashSink::write_all` | private | `crates/elnath_core/src/lib.rs:102` | `elnath_client::LoopbackHttpTransport::complete`, `elnath_client::Report::write`, `elnath_client::export_clean_png`, `elnath_client::write_report`, `elnath_core::HashSink::write`, `elnath_net::History::write_postings`, `elnath_net::Saves::write`, `elnath_net::SeatFile::commit`, `elnath_net::main`, `elnath_net::seal`, `elnath_net::stage`, `elnath_net::update_revocations`, `elnath_sim::Journal::play`, `elnath_sim::SessionJournal::save` | `crates/elnath_client/src/npc_llm.rs` (2), `crates/elnath_net/src/login_service.rs` (1), `crates/elnath_net/src/persistence.rs` (2), `crates/elnath_net/src/persistence/migrate.rs` (1), `crates/elnath_net/src/persistence/seat_numbers.rs` (1), `crates/elnath_net/tests/common/fake_pg.rs` (3), `crates/elnath_net/tests/login_service.rs` (2) |
@@ -7485,7 +7485,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Atlas::digest` | pub | `crates/elnath_sim/src/atlas.rs:913` | - | `crates/elnath_net/tests/two_actor_replay.rs` (1) |
 | `elnath_sim::Atlas::digest_with_stats` | pub | `crates/elnath_sim/src/atlas.rs:918` | `elnath_sim::Atlas::digest` | `crates/elnath_sim/tests/atlas_codec.rs` (2), `crates/elnath_sim/tests/atlas_profile.rs` (2) |
 | `elnath_sim::Atlas::save` | pub | `crates/elnath_sim/src/atlas.rs:933` | - | `crates/elnath_net/tests/two_actor_replay.rs` (1) |
-| `elnath_sim::Atlas::restore` | pub | `crates/elnath_sim/src/atlas.rs:957` | `elnath_net::open_atlas` | `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/live/panels/focus.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_net/src/server.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/race_model_check.rs` (1), `crates/elnath_net/tests/reconnect_gift.rs` (1), `crates/elnath_net/tests/seeded_replay.rs` (1), `crates/elnath_net/tests/two_actor_replay.rs` (2), `crates/elnath_net/tests/zone_prefetch.rs` (2), `crates/elnath_sim/src/atlas.rs` (5), `crates/elnath_sim/tests/atlas.rs` (8), `crates/elnath_sim/tests/atlas_codec.rs` (3), `crates/elnath_sim/tests/atlas_profile.rs` (2), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/crafting.rs` (3), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (2), `crates/elnath_sim/tests/economy_stress.rs` (3), `crates/elnath_sim/tests/flooded_border.rs` (1), `crates/elnath_sim/tests/hitbox.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (3), `crates/elnath_sim/tests/market.rs` (1), `crates/elnath_sim/tests/melee.rs` (1), `crates/elnath_sim/tests/plots.rs` (2), `crates/elnath_sim/tests/progression.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (3), `crates/elnath_sim/tests/xr_bridge.rs` (1) |
+| `elnath_sim::Atlas::restore` | pub | `crates/elnath_sim/src/atlas.rs:957` | `elnath_net::open_atlas` | `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/live/panels/focus.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_net/src/server.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/race_model_check.rs` (1), `crates/elnath_net/tests/reconnect_gift.rs` (1), `crates/elnath_net/tests/seeded_replay.rs` (1), `crates/elnath_net/tests/two_actor_replay.rs` (2), `crates/elnath_net/tests/zone_prefetch.rs` (2), `crates/elnath_sim/src/atlas.rs` (5), `crates/elnath_sim/tests/atlas.rs` (8), `crates/elnath_sim/tests/atlas_codec.rs` (3), `crates/elnath_sim/tests/atlas_profile.rs` (2), `crates/elnath_sim/tests/crafting.rs` (3), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (2), `crates/elnath_sim/tests/economy_stress.rs` (3), `crates/elnath_sim/tests/flooded_border.rs` (1), `crates/elnath_sim/tests/hitbox.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (3), `crates/elnath_sim/tests/market.rs` (1), `crates/elnath_sim/tests/melee.rs` (1), `crates/elnath_sim/tests/plots.rs` (1), `crates/elnath_sim/tests/progression.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (3), `crates/elnath_sim/tests/xr_bridge.rs` (1) |
 | `elnath_sim::run` | private | `crates/elnath_sim/src/bin/elnath_journal.rs:6` | `elnath_sim::main` | - |
 | `elnath_sim::main` | private | `crates/elnath_sim/src/bin/elnath_journal.rs:31` | - | `crates/elnath_sim/tests/session.rs` (3) |
 | `elnath_sim::EditorialEvent::to_headline` | pub | `crates/elnath_sim/src/chronicle.rs:69` | `elnath_sim::EditorialDesk::select_top_headlines` | `crates/elnath_sim/src/simulation/civics.rs` (1) |
@@ -8779,7 +8779,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 - `elnath_core::quick_craft` `crates/elnath_core/src/craft_session.rs:1373` (tests only: `crates/elnath_core/src/craft_session.rs`, `crates/elnath_sim/tests/mastery_craft.rs`)
 - `elnath_core::reachable_quality_bounds` `crates/elnath_core/src/craft_session.rs:1109` (tests only: `crates/elnath_core/src/craft_session.rs`)
 - `elnath_core::rules_digest_hex` `crates/elnath_core/src/registry.rs:850` (tests only: `crates/elnath_core/src/registry.rs`, `crates/elnath_core/src/skill_forge.rs`, `crates/elnath_sim/src/simulation/tests.rs`)
-- `elnath_core::seal` `crates/elnath_core/src/lib.rs:51` (tests only: `crates/elnath_core/src/lib.rs`, `crates/elnath_sim/tests/civics.rs`, `crates/elnath_sim/tests/living_seam.rs`, `crates/elnath_sim/tests/melee.rs`, `crates/elnath_sim/tests/plots.rs`, `crates/elnath_sim/tests/progression.rs`)
+- `elnath_core::seal` `crates/elnath_core/src/lib.rs:51` (tests only: `crates/elnath_core/src/lib.rs`, `crates/elnath_sim/tests/civics.rs`, `crates/elnath_sim/tests/living_seam.rs`, `crates/elnath_sim/tests/melee.rs`, `crates/elnath_sim/tests/progression.rs`)
 - `elnath_core::serialize` `crates/elnath_core/src/registry.rs:887` (no resolved caller)
 - `elnath_core::signature_bladesmith_crescent` `crates/elnath_core/src/skill_forge.rs:1094` (tests only: `crates/elnath_core/src/skill_forge.rs`)
 - `elnath_core::synergy_tier_for_min_level` `crates/elnath_core/src/specialization.rs:1102` (no resolved caller)
@@ -11523,14 +11523,14 @@ Crates with no test functions: none.
 | `tick_zero_rejections_and_split_occupancy` | `crates/elnath_sim/tests/atlas_profile.rs:239` | - | `Atlas::new` |
 | `rev_0_worlds_publish_nothing` | `crates/elnath_sim/tests/civics.rs:165` | - | `Simulation::living`, `Simulation::new` |
 | `same_day_gives_the_same_issue_after_restart` | `crates/elnath_sim/tests/civics.rs:213` | - | `Simulation::living`, `Simulation::new`, `Simulation::restore` |
-| `active_and_dormant_regions_publish_identical_archives` | `crates/elnath_sim/tests/civics.rs:259` | - | `Atlas::new`, `Atlas::restore`, `Atlas::status`, `Simulation::living`, `Simulation::restore` |
-| `notice_reward_is_paid_exactly_once` | `crates/elnath_sim/tests/civics.rs:334` | - | `NoticeBoard::cards`, `OrderBook::account`, `Simulation::deposit_market_coins`, `Simulation::living`, `Simulation::new`, `Simulation::order_book`, `Simulation::residents` |
-| `expired_notice_prunes_at_midnight_and_refunds_escrow` | `crates/elnath_sim/tests/civics.rs:430` | - | `NoticeBoard::cards`, `OrderBook::account`, `Simulation::deposit_market_coins`, `Simulation::living`, `Simulation::new`, `Simulation::order_book` |
-| `multi_unit_bounty_pays_each_deliverer_and_refunds_only_the_remainder` | `crates/elnath_sim/tests/civics.rs:482` | - | `NoticeBoard::cards`, `Simulation::deposit_market_coins`, `Simulation::living`, `Simulation::new`, `Simulation::residents`, `Simulation::restore` |
-| `offering_notice_is_rejected_without_touching_inventory` | `crates/elnath_sim/tests/civics.rs:539` | - | `Simulation::living`, `Simulation::new` |
-| `arc_can_be_resolved_without_combat` | `crates/elnath_sim/tests/civics.rs:569` | - | `BroadsheetArchive::latest`, `Simulation::living`, `Simulation::new`, `Simulation::region_board` |
-| `omiyage_meibutsu_bonus_applies_only_at_rev_1` | `crates/elnath_sim/tests/civics.rs:669` | - | `Item::crafted`, `Simulation::living`, `Simulation::new`, `Simulation::residents`, `Simulation::restore` |
-| `every_headline_key_exists_in_both_locales` | `crates/elnath_sim/tests/civics.rs:739` | - | `ResidentMemoryRing::contains_key` |
+| `active_and_dormant_regions_publish_identical_archives` | `crates/elnath_sim/tests/civics.rs:259` | - | `Atlas::new`, `Atlas::status`, `Simulation::living`, `Simulation::restore` |
+| `notice_reward_is_paid_exactly_once` | `crates/elnath_sim/tests/civics.rs:320` | - | `NoticeBoard::cards`, `OrderBook::account`, `Simulation::deposit_market_coins`, `Simulation::living`, `Simulation::new`, `Simulation::order_book`, `Simulation::residents` |
+| `expired_notice_prunes_at_midnight_and_refunds_escrow` | `crates/elnath_sim/tests/civics.rs:416` | - | `NoticeBoard::cards`, `OrderBook::account`, `Simulation::deposit_market_coins`, `Simulation::living`, `Simulation::new`, `Simulation::order_book` |
+| `multi_unit_bounty_pays_each_deliverer_and_refunds_only_the_remainder` | `crates/elnath_sim/tests/civics.rs:468` | - | `NoticeBoard::cards`, `Simulation::deposit_market_coins`, `Simulation::living`, `Simulation::new`, `Simulation::residents`, `Simulation::restore` |
+| `offering_notice_is_rejected_without_touching_inventory` | `crates/elnath_sim/tests/civics.rs:525` | - | `Simulation::living`, `Simulation::new` |
+| `arc_can_be_resolved_without_combat` | `crates/elnath_sim/tests/civics.rs:555` | - | `BroadsheetArchive::latest`, `Simulation::living`, `Simulation::new`, `Simulation::region_board` |
+| `omiyage_meibutsu_bonus_applies_only_at_rev_1` | `crates/elnath_sim/tests/civics.rs:655` | - | `Item::crafted`, `Simulation::living`, `Simulation::new`, `Simulation::residents`, `Simulation::restore` |
+| `every_headline_key_exists_in_both_locales` | `crates/elnath_sim/tests/civics.rs:725` | - | `ResidentMemoryRing::contains_key` |
 | `pre_market_checkpoints_keep_numeric_actor_stamps_and_exact_bytes` | `crates/elnath_sim/tests/crafting.rs:109` | - | `Atlas::restore`, `Simulation::market`, `Simulation::restore` |
 | `a_bought_pot_is_a_gift_even_when_it_meets_the_order_quality` | `crates/elnath_sim/tests/crafting.rs:125` | - | `ListingId::of`, `Routine::has_met`, `Simulation::market`, `Simulation::new`, `Simulation::reply`, `Simulation::residents`, `Site::find` |
 | `a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting` | `crates/elnath_sim/tests/crafting.rs:173` | - | `Item::raw`, `ListingId::of`, `Simulation::market`, `Simulation::new`, `Simulation::residents`, `Simulation::restore` |
@@ -11611,11 +11611,11 @@ Crates with no test functions: none.
 | `wilderness_inputs_travel_to_the_next_villages_workshops` | `crates/elnath_sim/tests/market.rs:134` | - | `Atlas::new`, `Simulation::residents` |
 | `empty_stall_keeps_legacy_region_and_atlas_bytes` | `crates/elnath_sim/tests/market.rs:147` | - | `Atlas::new`, `Atlas::restore`, `Simulation::restore`, `generate` |
 | `a_mastered_blade_beats_quick_craft_quality` | `crates/elnath_sim/tests/mastery_craft.rs:174` | - | `InputPurities::new`, `RulesRegistry::builtin`, `Simulation::new`, `Simulation::owner_mastery`, `quick_craft` |
-| `cancel_disconnect_and_walkaway_keep_all_inputs` | `crates/elnath_sim/tests/mastery_craft.rs:316` | - | `Item::raw`, `Simulation::new`, `Simulation::owner_mastery` |
-| `inputs_cannot_be_swapped_mid_session` | `crates/elnath_sim/tests/mastery_craft.rs:417` | - | `ListingId::of`, `Simulation::market`, `Simulation::new` |
-| `full_pack_finish_neither_loses_nor_duplicates_items` | `crates/elnath_sim/tests/mastery_craft.rs:505` | - | `Inventory::is_full`, `Market::count`, `Simulation::new`, `Simulation::restore` |
-| `session_resumes_exactly_after_save_and_restore` | `crates/elnath_sim/tests/mastery_craft.rs:569` | - | `Simulation::new`, `Simulation::owner_mastery`, `Simulation::restore` |
-| `legacy_craft_output_is_unchanged` | `crates/elnath_sim/tests/mastery_craft.rs:654` | - | `Simulation::new` |
+| `cancel_disconnect_and_walkaway_keep_all_inputs` | `crates/elnath_sim/tests/mastery_craft.rs:321` | - | `Item::raw`, `Simulation::new`, `Simulation::owner_mastery` |
+| `inputs_cannot_be_swapped_mid_session` | `crates/elnath_sim/tests/mastery_craft.rs:422` | - | `ListingId::of`, `Simulation::market`, `Simulation::new` |
+| `full_pack_finish_neither_loses_nor_duplicates_items` | `crates/elnath_sim/tests/mastery_craft.rs:510` | - | `Inventory::is_full`, `Market::count`, `Simulation::new`, `Simulation::restore` |
+| `session_resumes_exactly_after_save_and_restore` | `crates/elnath_sim/tests/mastery_craft.rs:574` | - | `Simulation::new`, `Simulation::owner_mastery`, `Simulation::restore` |
+| `legacy_craft_output_is_unchanged` | `crates/elnath_sim/tests/mastery_craft.rs:659` | - | `Simulation::new` |
 | `a_strike_first_connects_on_tick_t_plus_6` | `crates/elnath_sim/tests/melee.rs:93` | - | `Simulation::in_sanctuary`, `Simulation::new`, `Simulation::training_spirit` |
 | `simultaneous_strikes_trade_regardless_of_slot_order` | `crates/elnath_sim/tests/melee.rs:167` | - | `Simulation::actor`, `Simulation::new`, `Simulation::training_spirit` |
 | `sanctuary_rejects_strikes_already_in_flight` | `crates/elnath_sim/tests/melee.rs:266` | - | `Simulation::actor`, `Simulation::in_sanctuary`, `Simulation::new`, `Simulation::training_spirit` |
@@ -11632,10 +11632,10 @@ Crates with no test functions: none.
 | `every_tick_after_a_bystander_just_guard_saves_and_restores` | `crates/elnath_sim/tests/melee.rs:916` | - | `Fighter::default`, `Simulation::new`, `Stamina::current` |
 | `restore_refuses_a_spirit_off_valid_ground` | `crates/elnath_sim/tests/melee.rs:955` | - | `Simulation::training_spirit` |
 | `crossing_a_border_leaves_the_spirit_behind` | `crates/elnath_sim/tests/melee.rs:985` | - | `Atlas::new`, `Atlas::restore`, `Fighter::default`, `position` |
-| `a_leash_break_resets_both_combatants` | `crates/elnath_sim/tests/melee.rs:1034` | - | `Fighter::default`, `Simulation::actor`, `Simulation::in_sanctuary`, `Simulation::training_spirit` |
-| `heavy_strikes_stagger_and_defeat_the_spirit` | `crates/elnath_sim/tests/melee.rs:1059` | - | `Simulation::training_spirit` |
-| `the_spirit_staggers_an_idle_fighter_who_cannot_dodge_out` | `crates/elnath_sim/tests/melee.rs:1091` | - | - |
-| `a_saved_spirit_has_bounded_combo_and_immunity` | `crates/elnath_sim/tests/melee.rs:1119` | - | `Simulation::training_spirit` |
+| `a_leash_break_resets_both_combatants` | `crates/elnath_sim/tests/melee.rs:1028` | - | `Fighter::default`, `Simulation::actor`, `Simulation::in_sanctuary`, `Simulation::training_spirit` |
+| `heavy_strikes_stagger_and_defeat_the_spirit` | `crates/elnath_sim/tests/melee.rs:1053` | - | `Simulation::training_spirit` |
+| `the_spirit_staggers_an_idle_fighter_who_cannot_dodge_out` | `crates/elnath_sim/tests/melee.rs:1085` | - | - |
+| `a_saved_spirit_has_bounded_combo_and_immunity` | `crates/elnath_sim/tests/melee.rs:1113` | - | `Simulation::training_spirit` |
 | `residents_of_seed_0_walk_their_routes_and_replay` | `crates/elnath_sim/tests/nav_routes.rs:106` | - | - |
 | `residents_of_seed_8_walk_their_routes_and_replay` | `crates/elnath_sim/tests/nav_routes.rs:111` | - | - |
 | `residents_of_seed_42_walk_their_routes_and_replay` | `crates/elnath_sim/tests/nav_routes.rs:117` | - | - |
@@ -11659,13 +11659,13 @@ Crates with no test functions: none.
 | `duplicate_fields_in_either_order_discard_only_the_malformed_row` | `crates/elnath_sim/tests/npc_replay.rs:296` | - | `NpcDecisionReport::fallbacks`, `NpcReplay::report` |
 | `duplicate_envelope_fields_reject_the_whole_log` | `crates/elnath_sim/tests/npc_replay.rs:333` | - | `NpcReplay::report` |
 | `incompatible_recording_version_rejects_frame_before_mutation` | `crates/elnath_sim/tests/npc_replay.rs:352` | - | `Simulation::new`, `Simulation::step_with_decisions` |
-| `planted_tea_matures_at_the_same_day_active_and_dormant` | `crates/elnath_sim/tests/plots.rs:193` | - | `Atlas::dormant_loaded`, `Atlas::restore`, `Atlas::status`, `Atlas::unload_dormant`, `Simulation::living`, `Simulation::plot_site_position` |
-| `only_the_owner_harvests` | `crates/elnath_sim/tests/plots.rs:283` | - | `Simulation::living`, `Simulation::new`, `Simulation::plot_owner`, `Simulation::plot_site_position`, `Simulation::region_board`, `TeaPlot::shade_bp` |
-| `plot_sites_are_stable_across_restore` | `crates/elnath_sim/tests/plots.rs:404` | - | `HydrologyBake::bake_region`, `Simulation::hydrology`, `Simulation::hydrology_cached`, `Simulation::new`, `Simulation::plot_sites`, `Simulation::restore`, `generate` |
-| `hydrology_never_enters_a_save` | `crates/elnath_sim/tests/plots.rs:478` | - | `Atlas::digest_uncached`, `Simulation::hydrology_cached`, `Simulation::new`, `Simulation::plot_site_position`, `Simulation::plot_sites`, `Simulation::restore`, `generate` |
-| `harvest_with_a_full_pack_keeps_the_crop` | `crates/elnath_sim/tests/plots.rs:562` | - | `Inventory::is_full`, `Simulation::living`, `Simulation::new`, `Simulation::plot_site_position` |
-| `hydrology_bake_region_timing_and_prune_flow` | `crates/elnath_sim/tests/plots.rs:673` | - | `HydrologyBake::bake_region`, `HydrologyBake::cell_count`, `Simulation::living`, `Simulation::new`, `Simulation::plot_site_position`, `generate` |
-| `plots_valid_rejects_out_of_range_owner_slot` | `crates/elnath_sim/tests/plots.rs:729` | - | `TeaPlot::new` |
+| `planted_tea_matures_at_the_same_day_active_and_dormant` | `crates/elnath_sim/tests/plots.rs:166` | - | `Atlas::dormant_loaded`, `Atlas::restore`, `Atlas::status`, `Atlas::unload_dormant`, `Simulation::living`, `Simulation::plot_site_position` |
+| `only_the_owner_harvests` | `crates/elnath_sim/tests/plots.rs:256` | - | `Simulation::living`, `Simulation::new`, `Simulation::plot_owner`, `Simulation::plot_site_position`, `Simulation::region_board`, `TeaPlot::shade_bp` |
+| `plot_sites_are_stable_across_restore` | `crates/elnath_sim/tests/plots.rs:377` | - | `HydrologyBake::bake_region`, `Simulation::hydrology`, `Simulation::hydrology_cached`, `Simulation::new`, `Simulation::plot_sites`, `Simulation::restore`, `generate` |
+| `hydrology_never_enters_a_save` | `crates/elnath_sim/tests/plots.rs:451` | - | `Atlas::digest_uncached`, `Simulation::hydrology_cached`, `Simulation::new`, `Simulation::plot_site_position`, `Simulation::plot_sites`, `Simulation::restore`, `generate` |
+| `harvest_with_a_full_pack_keeps_the_crop` | `crates/elnath_sim/tests/plots.rs:535` | - | `Inventory::is_full`, `Simulation::living`, `Simulation::new`, `Simulation::plot_site_position` |
+| `hydrology_bake_region_timing_and_prune_flow` | `crates/elnath_sim/tests/plots.rs:646` | - | `HydrologyBake::bake_region`, `HydrologyBake::cell_count`, `Simulation::living`, `Simulation::new`, `Simulation::plot_site_position`, `generate` |
+| `plots_valid_rejects_out_of_range_owner_slot` | `crates/elnath_sim/tests/plots.rs:702` | - | `TeaPlot::new` |
 | `a_new_character_picks_a_tier_1_class_and_focus` | `crates/elnath_sim/tests/progression.rs:108` | - | `Atlas::digest_uncached`, `Atlas::new`, `ClassProgress::active_class`, `ClassProgress::permanent_lineage`, `Item::crafted`, `RulesRegistry::builtin`, `Simulation::owner_mastery`, `Site::find`, `discipline_dedication_level` |
 | `permanent_class_needs_confirmation` | `crates/elnath_sim/tests/progression.rs:272` | - | `ClassProgress::active_class`, `ClassProgress::permanent_lineage`, `Fighter::default`, `RulesRegistry::builtin`, `Simulation::owner_mastery` |
 | `rejected_class_change_mutates_nothing` | `crates/elnath_sim/tests/progression.rs:360` | - | `CraftSession::start`, `Fighter::default`, `InputPurities::new`, `RulesRegistry::builtin`, `Simulation::new`, `Simulation::owner_mastery` |
