@@ -14,11 +14,18 @@ Cargo or a GPU driver:
    (indeterminate/NaN in WGSL).
 4. duplicate-binding: duplicate `@binding(n)` within the same `@group(g)` outside
    mutually exclusive `@if` / `@elif` / `@else` guards.
+5. math-domain-hazard: unguarded `pow(`, `acos(`, `asin(`, and `sqrt(` calls whose
+   inputs can fall outside WGSL's defined domain (`base < 0`, `pow(0, <=0)`,
+   `|x| > 1`, `x < 0`).
+6. binding-uniform-consistency: incomplete `@group`/`@binding` pairs, negative
+   slot indices, invalid address spaces on handles/buffers, and WGSL-illegal
+   `bool` or unsized `array<T>` fields inside `var<uniform>` structs.
 
 Usage:
     python -I -B tools/audit_shaders.py
     python -I -B tools/audit_shaders.py --json
     python -I -B tools/audit_shaders.py --strict path/to/shader.wesl
+    python -I -B tools/audit_shaders.py --self-test
 """
 
 from __future__ import annotations
@@ -58,6 +65,14 @@ UNIFORMITY_CALL_RE = re.compile(
 )
 TEXTURE_SAMPLE_ANY_RE = re.compile(r"(?<!\.)\b(textureSample\w*)\s*\(")
 SMOOTHSTEP_RE = re.compile(r"(?<!\.)\bsmoothstep\s*\(")
+MATH_DOMAIN_RE = re.compile(r"(?<!\.)\b(pow|acos|asin|sqrt)\s*\(")
+HANDLE_TYPE_RE = re.compile(
+    r"^(?:texture_(?:1d|2d|2d_array|3d|cube|cube_array|multisampled_2d|depth_2d|depth_2d_array|depth_cube|depth_cube_array|depth_multisampled_2d|storage_1d|storage_2d|storage_2d_array|storage_3d|external)|sampler|sampler_comparison)\b"
+)
+VAR_DECL_FULL_RE = re.compile(
+    r"^var(?:\s*<([^>]*)>)?\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^=;]+)"
+)
+STRUCT_HEADER_RE = re.compile(r"^struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 DISCARD_RE = re.compile(r"\bdiscard\s*;")
 PREPASS_MARKER_RE = re.compile(
     r"\b(?:PREPASS_PIPELINE|PREPASS_FRAGMENT)\b|\bbevy_pbr::prepass\b"
@@ -1074,6 +1089,26 @@ class BindingItem:
     binding: str
     var_name: str
     guard: BoolExpr
+    addr_space: str | None = None
+    type_name: str = ""
+
+
+@dataclass(frozen=True)
+class ModuleVarItem:
+    line: int
+    group: str | None
+    binding: str | None
+    addr_space: str | None
+    var_name: str
+    type_name: str
+    guard: BoolExpr
+
+
+@dataclass(frozen=True)
+class StructItem:
+    name: str
+    line: int
+    body: str
 
 
 @dataclass(frozen=True)
@@ -1176,6 +1211,8 @@ def _scan_module(
     bindings: list[BindingItem],
     functions: list[FunctionItem],
     depth: int = 0,
+    module_vars: list[ModuleVarItem] | None = None,
+    structs: dict[str, StructItem] | None = None,
 ) -> None:
     """Walk top-level WGSL/WESL declarations while tracking @if/@elif/@else guards."""
     if depth > MAX_NESTING_DEPTH:
@@ -1275,6 +1312,8 @@ def _scan_module(
                 bindings,
                 functions,
                 depth + 1,
+                module_vars,
+                structs,
             )
             update_chain()
             pos = close + 1
@@ -1327,6 +1366,14 @@ def _scan_module(
                 brace = clean.find("{", pos, end)
                 if brace >= 0:
                     close = match_delim(clean, brace, end, "{", "}")
+                    if structs is not None:
+                        hdr = STRUCT_HEADER_RE.match(clean[pos:brace].strip())
+                        if hdr:
+                            structs[hdr.group(1)] = StructItem(
+                                name=hdr.group(1),
+                                line=offset_to_line(line_starts, pos),
+                                body=clean[brace + 1:close],
+                            )
                     after = skip_ws(clean, close + 1, end)
                     if after < end and clean[after] == ";":
                         after += 1
@@ -1336,10 +1383,39 @@ def _scan_module(
 
         # Variable / binding declaration or other semicolon-terminated item
         semi = _find_statement_end(clean, pos, end)
+        decl_text = clean[pos:semi].strip()
+        full_var = VAR_DECL_FULL_RE.match(decl_text)
+        var_addr: str | None = None
+        var_name = "<unnamed>"
+        var_type = ""
+        if full_var:
+            raw_addr = full_var.group(1)
+            var_addr = re.sub(r"\s+", "", raw_addr).split(",")[0] if raw_addr else None
+            var_name = full_var.group(2)
+            var_type = full_var.group(3).strip()
+        else:
+            var_match = re.search(r"\bvar(?:\s*<([^>]*)>)?\s+([A-Za-z_][A-Za-z0-9_]*)", decl_text)
+            if var_match:
+                raw_addr = var_match.group(1)
+                var_addr = re.sub(r"\s+", "", raw_addr).split(",")[0] if raw_addr else None
+                var_name = var_match.group(2)
+        if module_vars is not None and (
+            group_arg is not None
+            or binding_arg is not None
+            or var_addr in {"uniform", "storage"}
+        ):
+            module_vars.append(
+                ModuleVarItem(
+                    line=binding_line or offset_to_line(line_starts, item_start),
+                    group=group_arg,
+                    binding=binding_arg,
+                    addr_space=var_addr,
+                    var_name=var_name,
+                    type_name=var_type,
+                    guard=effective_guard,
+                )
+            )
         if group_arg is not None and binding_arg is not None:
-            decl_text = clean[pos:semi]
-            var_match = re.search(r"\bvar(?:\s*<[^>]*>)?\s+([A-Za-z_][A-Za-z0-9_]*)", decl_text)
-            var_name = var_match.group(1) if var_match else "<unnamed>"
             bindings.append(
                 BindingItem(
                     line=binding_line or offset_to_line(line_starts, item_start),
@@ -1347,6 +1423,8 @@ def _scan_module(
                     binding=binding_arg,
                     var_name=var_name,
                     guard=effective_guard,
+                    addr_space=var_addr,
+                    type_name=var_type,
                 )
             )
         update_chain()
@@ -2055,6 +2133,769 @@ def check_duplicate_bindings(
 
 
 # ---------------------------------------------------------------------------
+# Hazard 5: Math domain guards (pow, acos, asin, sqrt)
+# ---------------------------------------------------------------------------
+
+def _strip_outer_parens(expr: str) -> str:
+    s = expr.strip()
+    while len(s) >= 2 and s[0] == "(" and match_delim(s, 0, len(s), "(", ")") == len(s) - 1:
+        s = s[1:-1].strip()
+    return s
+
+
+def _const_all_ge(val: ConstValue | None, bound: float) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, tuple):
+        return all(float(c) >= bound for c in val)
+    return float(val) >= bound
+
+
+def _const_all_gt(val: ConstValue | None, bound: float) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, tuple):
+        return all(float(c) > bound for c in val)
+    return float(val) > bound
+
+
+def _const_all_le(val: ConstValue | None, bound: float) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, tuple):
+        return all(float(c) <= bound for c in val)
+    return float(val) <= bound
+
+
+def _const_any_le(val: ConstValue | None, bound: float) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, tuple):
+        return any(float(c) <= bound for c in val)
+    return float(val) <= bound
+
+
+def _match_top_call(expr: str) -> tuple[str, list[str]] | None:
+    s = _strip_outer_parens(expr)
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(", s)
+    if not m:
+        return None
+    open_idx = m.end() - 1
+    close_idx = match_delim(s, open_idx, len(s), "(", ")")
+    if close_idx != len(s) - 1:
+        return None
+    return m.group(1), split_top_level_args(s[open_idx + 1:close_idx])
+
+
+def _split_top_level_add_sub(expr: str) -> list[tuple[str, str]]:
+    """Split `expr` into top-level `(sign, term)` pairs outside parens/brackets."""
+    s = _strip_outer_parens(expr)
+    terms: list[tuple[str, str]] = []
+    paren = brack = brace = 0
+    sign = "+"
+    start = 0
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            brack += 1
+        elif ch == "]":
+            brack = max(0, brack - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif ch in "+-" and paren == 0 and brack == 0 and brace == 0:
+            prev = s[:i].rstrip()
+            # Ignore exponent signs (1e-5) and unary signs after operators.
+            if prev and prev[-1] not in "+-*/(,=<>" and not re.search(r"[0-9][eE]$", prev):
+                terms.append((sign, s[start:i].strip()))
+                sign = ch
+                start = i + 1
+        i += 1
+    tail = s[start:].strip()
+    if tail:
+        terms.append((sign, tail))
+    return terms
+
+
+def _split_top_level_mul_div(expr: str) -> list[tuple[str, str]]:
+    """Split `expr` into top-level `(op, factor)` pairs (`*` or `/`) outside parens/brackets."""
+    s = _strip_outer_parens(expr)
+    factors: list[tuple[str, str]] = []
+    paren = brack = brace = 0
+    op = "*"
+    start = 0
+    for i, ch in enumerate(s):
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            brack += 1
+        elif ch == "]":
+            brack = max(0, brack - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif ch in "*/" and paren == 0 and brack == 0 and brace == 0:
+            factors.append((op, s[start:i].strip()))
+            op = ch
+            start = i + 1
+    tail = s[start:].strip()
+    if tail:
+        factors.append((op, tail))
+    return factors
+
+
+def _is_unit_interval_expr(
+    expr: str,
+    constants: ConstScope,
+    unit_vars: set[str],
+    depth: int = 0,
+    nonneg_vars: set[str] | None = None,
+) -> bool:
+    """Return True when `expr` is statically known to lie in [0.0, 1.0]."""
+    if depth > 16:
+        return False
+    s = _strip_outer_parens(expr)
+    val = _eval_const_expr(s, constants)
+    if _const_all_ge(val, 0.0) and _const_all_le(val, 1.0):
+        return True
+    if s in unit_vars:
+        return True
+    known_nonneg = nonneg_vars if nonneg_vars is not None else set()
+    call = _match_top_call(s)
+    if call is not None:
+        name, args = call
+        if name in {"saturate", "smoothstep"}:
+            return True
+        if name == "clamp" and len(args) == 3:
+            lo = _eval_const_expr(args[1], constants)
+            hi = _eval_const_expr(args[2], constants)
+            return _const_all_ge(lo, 0.0) and _const_all_le(hi, 1.0)
+        if name == "min" and len(args) == 2:
+            # min(a, b) is in [0, 1] only when BOTH args are >= 0 and at least one is <= 1.
+            if not (
+                _is_nonneg_expr(args[0], constants, unit_vars, known_nonneg, depth + 1)
+                and _is_nonneg_expr(args[1], constants, unit_vars, known_nonneg, depth + 1)
+            ):
+                return False
+            v0 = _eval_const_expr(args[0], constants)
+            v1 = _eval_const_expr(args[1], constants)
+            return (
+                _const_all_le(v0, 1.0)
+                or _const_all_le(v1, 1.0)
+                or _is_unit_interval_expr(args[0], constants, unit_vars, depth + 1, known_nonneg)
+                or _is_unit_interval_expr(args[1], constants, unit_vars, depth + 1, known_nonneg)
+            )
+    return False
+
+
+def _is_signed_unit_expr(
+    expr: str,
+    constants: ConstScope,
+    unit_vars: set[str],
+    signed_unit_vars: set[str],
+    depth: int = 0,
+) -> bool:
+    """Return True when `expr` is statically guarded to [-1.0, 1.0] (for acos/asin)."""
+    if depth > 16:
+        return False
+    s = _strip_outer_parens(expr)
+    val = _eval_const_expr(s, constants)
+    if _const_all_ge(val, -1.0) and _const_all_le(val, 1.0):
+        return True
+    if s in signed_unit_vars or s in unit_vars:
+        return True
+    call = _match_top_call(s)
+    if call is not None:
+        name, args = call
+        if name in {"saturate", "smoothstep"}:
+            return True
+        if name == "clamp" and len(args) == 3:
+            lo = _eval_const_expr(args[1], constants)
+            hi = _eval_const_expr(args[2], constants)
+            return _const_all_ge(lo, -1.0) and _const_all_le(hi, 1.0)
+    return False
+
+
+def _is_nonneg_expr(
+    expr: str,
+    constants: ConstScope,
+    unit_vars: set[str],
+    nonneg_vars: set[str],
+    depth: int = 0,
+) -> bool:
+    """Return True when `expr` is statically guarded >= 0.0 (for sqrt/pow base)."""
+    if depth > 16:
+        return False
+    s = _strip_outer_parens(expr)
+    val = _eval_const_expr(s, constants)
+    if _const_all_ge(val, 0.0):
+        return True
+    if s in nonneg_vars or s in unit_vars:
+        return True
+    call = _match_top_call(s)
+    if call is not None:
+        name, args = call
+        if name in {"saturate", "abs", "length", "distance", "sqrt", "exp", "exp2", "smoothstep"}:
+            return True
+        if name == "max" and len(args) == 2:
+            return any(
+                _is_nonneg_expr(arg, constants, unit_vars, nonneg_vars, depth + 1)
+                for arg in args
+            )
+        if name == "min" and len(args) == 2:
+            return all(
+                _is_nonneg_expr(arg, constants, unit_vars, nonneg_vars, depth + 1)
+                for arg in args
+            )
+        if name == "clamp" and len(args) == 3:
+            lo = _eval_const_expr(args[1], constants)
+            return _const_all_ge(lo, 0.0)
+        if name == "dot" and len(args) == 2:
+            if re.sub(r"\s+", "", args[0]) == re.sub(r"\s+", "", args[1]):
+                return True
+        if name == "mix" and len(args) == 3:
+            return (
+                _is_nonneg_expr(args[0], constants, unit_vars, nonneg_vars, depth + 1)
+                and _is_nonneg_expr(args[1], constants, unit_vars, nonneg_vars, depth + 1)
+                and _is_unit_interval_expr(args[2], constants, unit_vars, depth + 1)
+            )
+        if name == "select" and len(args) == 3:
+            return (
+                _is_nonneg_expr(args[0], constants, unit_vars, nonneg_vars, depth + 1)
+                and _is_nonneg_expr(args[1], constants, unit_vars, nonneg_vars, depth + 1)
+            )
+    # Handle `1.0 - x` when `x` is statically known to be in [0, 1].
+    terms = _split_top_level_add_sub(s)
+    if len(terms) == 2 and terms[0][0] == "+" and terms[1][0] == "-":
+        v0 = _eval_const_expr(terms[0][1], constants)
+        if _const_all_ge(v0, 1.0) and _is_unit_interval_expr(terms[1][1], constants, unit_vars, depth + 1):
+            return True
+    if len(terms) > 1 and all(sign == "+" for sign, _ in terms):
+        if all(_is_nonneg_expr(term, constants, unit_vars, nonneg_vars, depth + 1) for _, term in terms):
+            return True
+    # Handle top-level multiplication of identical factors (`x * x`) or provably
+    # nonnegative factors (`max(0.0, x) * 2.0`), when there are no top-level +/- terms.
+    if len(terms) == 1:
+        factors = _split_top_level_mul_div(s)
+        if len(factors) > 1 and all(op == "*" and f for op, f in factors):
+            if len(factors) == 2 and re.sub(r"\s+", "", factors[0][1]) == re.sub(r"\s+", "", factors[1][1]):
+                return True
+            if all(
+                _is_nonneg_expr(f, constants, unit_vars, nonneg_vars, depth + 1)
+                for _, f in factors
+            ):
+                return True
+    return False
+
+
+def _is_strictly_pos_expr(
+    expr: str,
+    constants: ConstScope,
+    pos_vars: set[str],
+    depth: int = 0,
+) -> bool:
+    """Return True when `expr` is statically guarded > 0.0."""
+    if depth > 16:
+        return False
+    s = _strip_outer_parens(expr)
+    val = _eval_const_expr(s, constants)
+    if _const_all_gt(val, 0.0):
+        return True
+    if s in pos_vars:
+        return True
+    call = _match_top_call(s)
+    if call is not None:
+        name, args = call
+        if name in {"exp", "exp2"}:
+            return True
+        if name == "max" and len(args) == 2:
+            return any(_is_strictly_pos_expr(arg, constants, pos_vars, depth + 1) for arg in args)
+        if name == "clamp" and len(args) == 3:
+            return _is_strictly_pos_expr(args[1], constants, pos_vars, depth + 1)
+    return False
+
+
+def _check_math_domain_in_span(
+    clean: str,
+    start: int,
+    end: int,
+    constants: ConstScope,
+    unit_vars: set[str],
+    signed_unit_vars: set[str],
+    nonneg_vars: set[str],
+    pos_vars: set[str],
+    line_starts: list[int],
+    findings: list[Finding],
+) -> None:
+    span = clean[start:end]
+    for match in MATH_DOMAIN_RE.finditer(span):
+        fn_name = match.group(1)
+        abs_start = start + match.start()
+        open_idx = start + match.end() - 1
+        close_idx = match_delim(clean, open_idx, end, "(", ")")
+        inner = clean[open_idx + 1:close_idx]
+        args = split_top_level_args(inner)
+        line = offset_to_line(line_starts, abs_start)
+
+        if fn_name in {"acos", "asin"}:
+            if len(args) != 1 or not args[0]:
+                continue
+            if not _is_signed_unit_expr(args[0], constants, unit_vars, signed_unit_vars):
+                findings.append(
+                    Finding(
+                        rule="math-domain-hazard",
+                        severity="error",
+                        line=line,
+                        message=(
+                            f"unguarded {fn_name}({args[0]}) — clamp input to "
+                            f"[-1.0, 1.0] to avoid NaN outside domain"
+                        ),
+                    )
+                )
+        elif fn_name == "sqrt":
+            if len(args) != 1 or not args[0]:
+                continue
+            if not _is_nonneg_expr(args[0], constants, unit_vars, nonneg_vars):
+                findings.append(
+                    Finding(
+                        rule="math-domain-hazard",
+                        severity="error",
+                        line=line,
+                        message=(
+                            f"unguarded sqrt({args[0]}) — guard input with "
+                            f"max(..., 0.0) or saturate(...) to avoid NaN"
+                        ),
+                    )
+                )
+        elif fn_name == "pow":
+            if len(args) != 2 or not args[0] or not args[1]:
+                continue
+            base_arg, exp_arg = args[0], args[1]
+            if not _is_nonneg_expr(base_arg, constants, unit_vars, nonneg_vars):
+                findings.append(
+                    Finding(
+                        rule="math-domain-hazard",
+                        severity="error",
+                        line=line,
+                        message=(
+                            f"unguarded pow({base_arg}, {exp_arg}) — clamp base "
+                            f"with max(..., 0.0) or saturate(...) (WGSL NaN for base < 0)"
+                        ),
+                    )
+                )
+                continue
+            exp_const = _eval_const_expr(exp_arg, constants)
+            if _const_any_le(exp_const, 0.0) and not _is_strictly_pos_expr(
+                base_arg, constants, pos_vars
+            ):
+                findings.append(
+                    Finding(
+                        rule="math-domain-hazard",
+                        severity="error",
+                        line=line,
+                        message=(
+                            f"pow({base_arg}, {exp_arg}) has non-positive exponent "
+                            f"with potentially zero base (pow(0, <=0) NaN hazard)"
+                        ),
+                    )
+                )
+
+
+LET_INIT_RE = re.compile(
+    r"^(?:let|const)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.+)$",
+    re.DOTALL,
+)
+
+
+def _track_math_bounds_in_block(
+    clean: str,
+    start: int,
+    end: int,
+    constants: ConstScope,
+    unit_vars: set[str],
+    signed_unit_vars: set[str],
+    nonneg_vars: set[str],
+    pos_vars: set[str],
+    line_starts: list[int],
+    findings: list[Finding],
+    depth: int = 0,
+) -> None:
+    if depth > MAX_NESTING_DEPTH:
+        raise ShaderParseDepthError(
+            f"function block nesting depth exceeds {MAX_NESTING_DEPTH}"
+        )
+    local_consts = dict(constants)
+    local_unit = set(unit_vars)
+    local_signed = set(signed_unit_vars)
+    local_nonneg = set(nonneg_vars)
+    local_pos = set(pos_vars)
+    pos = start
+
+    while pos < end:
+        pos = skip_ws(clean, pos, end)
+        if pos >= end:
+            break
+        if clean[pos] == ";":
+            pos += 1
+            continue
+        while pos < end and clean[pos] == "@":
+            ident_match = IDENT_RE.match(clean, pos + 1)
+            if not ident_match:
+                pos += 1
+                break
+            _, next_pos = _read_attr_args(clean, ident_match.end(), end)
+            pos = skip_ws(clean, next_pos, end)
+        if pos >= end:
+            break
+        if clean[pos] == "{":
+            close = match_delim(clean, pos, end, "{", "}")
+            _track_math_bounds_in_block(
+                clean,
+                pos + 1,
+                close,
+                local_consts,
+                local_unit,
+                local_signed,
+                local_nonneg,
+                local_pos,
+                line_starts,
+                findings,
+                depth + 1,
+            )
+            pos = close + 1
+            continue
+
+        stmt_start = pos
+        paren = brack = 0
+        brace_at: int | None = None
+        semi_at: int | None = None
+        k = pos
+        while k < end:
+            ch = clean[k]
+            if ch == "(":
+                paren += 1
+            elif ch == ")":
+                paren = max(0, paren - 1)
+            elif ch == "[":
+                brack += 1
+            elif ch == "]":
+                brack = max(0, brack - 1)
+            elif ch == "{" and paren == 0 and brack == 0:
+                brace_at = k
+                break
+            elif ch == ";" and paren == 0 and brack == 0:
+                semi_at = k
+                break
+            k += 1
+
+        if brace_at is not None:
+            _check_math_domain_in_span(
+                clean,
+                stmt_start,
+                brace_at,
+                local_consts,
+                local_unit,
+                local_signed,
+                local_nonneg,
+                local_pos,
+                line_starts,
+                findings,
+            )
+            close = match_delim(clean, brace_at, end, "{", "}")
+            _track_math_bounds_in_block(
+                clean,
+                brace_at + 1,
+                close,
+                local_consts,
+                local_unit,
+                local_signed,
+                local_nonneg,
+                local_pos,
+                line_starts,
+                findings,
+                depth + 1,
+            )
+            pos = close + 1
+            continue
+
+        stmt_body_end = semi_at if semi_at is not None else end
+        stmt_end = (semi_at + 1) if semi_at is not None else end
+        _check_math_domain_in_span(
+            clean,
+            stmt_start,
+            stmt_body_end,
+            local_consts,
+            local_unit,
+            local_signed,
+            local_nonneg,
+            local_pos,
+            line_starts,
+            findings,
+        )
+        stmt = clean[stmt_start:stmt_body_end].strip()
+        m_let = LET_INIT_RE.match(stmt)
+        if m_let:
+            name, rhs = m_let.group(1), m_let.group(2).strip()
+            local_unit.discard(name)
+            local_signed.discard(name)
+            local_nonneg.discard(name)
+            local_pos.discard(name)
+            if _is_unit_interval_expr(rhs, local_consts, local_unit, 0, local_nonneg):
+                local_unit.add(name)
+                local_signed.add(name)
+                local_nonneg.add(name)
+            elif _is_signed_unit_expr(rhs, local_consts, local_unit, local_signed):
+                local_signed.add(name)
+            if _is_nonneg_expr(rhs, local_consts, local_unit, local_nonneg):
+                local_nonneg.add(name)
+            if _is_strictly_pos_expr(rhs, local_consts, local_pos):
+                local_pos.add(name)
+        else:
+            m_var = VAR_STMT_RE.match(stmt)
+            if m_var:
+                name = m_var.group(1)
+                local_unit.discard(name)
+                local_signed.discard(name)
+                local_nonneg.discard(name)
+                local_pos.discard(name)
+        pos = stmt_end
+
+
+def check_math_domain_hazards(
+    clean: str,
+    constants: ConstScope,
+    functions: list[FunctionItem],
+    line_starts: list[int],
+    findings: list[Finding],
+) -> None:
+    body_ranges = sorted((fn.body_start, fn.body_end) for fn in functions)
+    cursor = 0
+    for body_start, body_end in body_ranges:
+        if cursor < body_start:
+            _check_math_domain_in_span(
+                clean,
+                cursor,
+                body_start,
+                constants,
+                set(),
+                set(),
+                set(),
+                set(),
+                line_starts,
+                findings,
+            )
+        cursor = max(cursor, body_end)
+    if cursor < len(clean):
+        _check_math_domain_in_span(
+            clean,
+            cursor,
+            len(clean),
+            constants,
+            set(),
+            set(),
+            set(),
+            set(),
+            line_starts,
+            findings,
+        )
+    for fn in functions:
+        fn_consts = dict(constants)
+        for param in fn.params:
+            fn_consts[param] = None
+        _track_math_bounds_in_block(
+            clean,
+            fn.body_start,
+            fn.body_end,
+            fn_consts,
+            set(),
+            set(),
+            set(),
+            set(),
+            line_starts,
+            findings,
+            0,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Hazard 6: Binding & uniform structural consistency
+# ---------------------------------------------------------------------------
+
+STRUCT_FIELD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^,;]+)")
+UNSIZED_ARRAY_RE = re.compile(r"\barray\s*<\s*[^,<>]+\s*>")
+NON_HOST_SHAREABLE_RE = re.compile(r"\b(?:bool|atomic|ptr)\b")
+
+
+def _check_uniform_struct_fields(
+    struct_name: str,
+    structs: dict[str, StructItem],
+    var_name: str,
+    var_line: int,
+    findings: list[Finding],
+    visited: set[str],
+) -> None:
+    if struct_name in visited or struct_name not in structs:
+        return
+    visited.add(struct_name)
+    item = structs[struct_name]
+    for match in STRUCT_FIELD_RE.finditer(item.body):
+        field_name = match.group(1)
+        field_type = re.sub(r"\s+", " ", match.group(2).strip())
+        bad_kind = NON_HOST_SHAREABLE_RE.search(field_type)
+        if bad_kind:
+            findings.append(
+                Finding(
+                    rule="binding-uniform-consistency",
+                    severity="error",
+                    line=var_line,
+                    message=(
+                        f"uniform '{var_name}' uses struct '{struct_name}' containing "
+                        f"non-host-shareable '{bad_kind.group(0)}' field '{field_name}'"
+                    ),
+                )
+            )
+        if UNSIZED_ARRAY_RE.search(field_type):
+            findings.append(
+                Finding(
+                    rule="binding-uniform-consistency",
+                    severity="error",
+                    line=var_line,
+                    message=(
+                        f"uniform '{var_name}' uses struct '{struct_name}' containing "
+                        f"runtime-sized array field '{field_name}: {field_type}' "
+                        f"(illegal in var<uniform>; use var<storage> or fixed length)"
+                    ),
+                )
+            )
+        for nested in IDENT_RE.finditer(field_type):
+            if nested.group(0) in structs:
+                _check_uniform_struct_fields(
+                    nested.group(0), structs, var_name, var_line, findings, visited
+                )
+
+
+def check_binding_uniform_consistency(
+    module_vars: list[ModuleVarItem],
+    structs: dict[str, StructItem],
+    findings: list[Finding],
+) -> None:
+    for item in module_vars:
+        if (item.group is None) != (item.binding is None):
+            missing = "@binding" if item.binding is None else "@group"
+            findings.append(
+                Finding(
+                    rule="binding-uniform-consistency",
+                    severity="error",
+                    line=item.line,
+                    message=(
+                        f"resource declaration '{item.var_name}' is missing {missing} attribute"
+                    ),
+                )
+            )
+        elif item.addr_space in {"uniform", "storage"} and (
+            item.group is None or item.binding is None
+        ):
+            findings.append(
+                Finding(
+                    rule="binding-uniform-consistency",
+                    severity="error",
+                    line=item.line,
+                    message=(
+                        f"var<{item.addr_space}> '{item.var_name}' must declare both "
+                        f"@group(...) and @binding(...)"
+                    ),
+                )
+            )
+
+        for label, slot in (("@group", item.group), ("@binding", item.binding)):
+            if slot is not None and re.fullmatch(r"-\d+", slot):
+                findings.append(
+                    Finding(
+                        rule="binding-uniform-consistency",
+                        severity="error",
+                        line=item.line,
+                        message=(
+                            f"resource '{item.var_name}' has negative {label}({slot})"
+                        ),
+                    )
+                )
+
+        if item.type_name:
+            is_handle = bool(HANDLE_TYPE_RE.match(item.type_name))
+            if is_handle and item.addr_space in {"uniform", "storage"}:
+                findings.append(
+                    Finding(
+                        rule="binding-uniform-consistency",
+                        severity="error",
+                        line=item.line,
+                        message=(
+                            f"handle '{item.var_name}: {item.type_name}' must use plain 'var', "
+                            f"not 'var<{item.addr_space}>'"
+                        ),
+                    )
+                )
+            elif not is_handle and item.addr_space is None and item.group is not None:
+                findings.append(
+                    Finding(
+                        rule="binding-uniform-consistency",
+                        severity="error",
+                        line=item.line,
+                        message=(
+                            f"bound buffer '{item.var_name}: {item.type_name}' must specify "
+                            f"var<uniform> or var<storage, ...>"
+                        ),
+                    )
+                )
+
+            if item.addr_space == "uniform":
+                if UNSIZED_ARRAY_RE.search(item.type_name):
+                    findings.append(
+                        Finding(
+                            rule="binding-uniform-consistency",
+                            severity="error",
+                            line=item.line,
+                            message=(
+                                f"var<uniform> '{item.var_name}: {item.type_name}' cannot "
+                                f"use a runtime-sized array"
+                            ),
+                        )
+                    )
+                bad_uniform = NON_HOST_SHAREABLE_RE.search(item.type_name)
+                if bad_uniform:
+                    findings.append(
+                        Finding(
+                            rule="binding-uniform-consistency",
+                            severity="error",
+                            line=item.line,
+                            message=(
+                                f"var<uniform> '{item.var_name}: {item.type_name}' uses "
+                                f"non-host-shareable type '{bad_uniform.group(0)}'"
+                            ),
+                        )
+                    )
+                visited_structs: set[str] = set()
+                for ident in IDENT_RE.finditer(item.type_name):
+                    if ident.group(0) in structs:
+                        _check_uniform_struct_fields(
+                            ident.group(0),
+                            structs,
+                            item.var_name,
+                            item.line,
+                            findings,
+                            visited_structs,
+                        )
+
+
+# ---------------------------------------------------------------------------
 # Shader auditing entry points
 # ---------------------------------------------------------------------------
 
@@ -2075,6 +2916,8 @@ def audit_shader_source(
     imports: list[ImportItem] = []
     bindings: list[BindingItem] = []
     functions: list[FunctionItem] = []
+    module_vars: list[ModuleVarItem] = []
+    structs: dict[str, StructItem] = {}
     _scan_module(
         clean,
         0,
@@ -2085,6 +2928,9 @@ def audit_shader_source(
         imports,
         bindings,
         functions,
+        0,
+        module_vars,
+        structs,
     )
 
     findings: list[Finding] = []
@@ -2092,6 +2938,8 @@ def audit_shader_source(
     check_prepass_import_guards(clean, imports, findings)
     check_smoothstep_order(clean, constants, line_starts, findings, functions)
     check_duplicate_bindings(bindings, findings)
+    check_math_domain_hazards(clean, constants, functions, line_starts, findings)
+    check_binding_uniform_consistency(module_vars, structs, findings)
     findings.sort(key=lambda f: (f.line, f.rule, f.message))
 
     feature_guards, if_directive_count = extract_feature_guards(clean)
@@ -2214,6 +3062,72 @@ def format_text_report(report: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def run_self_test() -> int:
+    """Run deterministic inline self-tests for math-domain and binding/uniform checks."""
+    # 1. Unguarded pow, acos, asin, sqrt, pow(0, <=0), and negative min() must fail.
+    bad_math = """
+    fn bad(x: f32, y: f32) -> f32 {
+        let a = pow(x, 2.0);
+        let b = pow(max(x, 0.0), 0.0);
+        let c = acos(x);
+        let d = asin(y);
+        let e = sqrt(x);
+        let m1 = min(abs(x), -2.0);
+        let m2 = min(-2.0, abs(x));
+        let f = sqrt(m1);
+        let g = sqrt(m2);
+        return a + b + c + d + e + f + g;
+    }
+    """
+    r_bad_math = audit_shader_source(bad_math, "bad_math.wgsl", strict=True)
+    assert r_bad_math["status"] == "fail", r_bad_math
+    assert r_bad_math["error_count"] == 7, r_bad_math
+    assert all(f["rule"] == "math-domain-hazard" for f in r_bad_math["findings"]), r_bad_math
+
+    # 2. Properly guarded math calls (including nonnegative products) pass cleanly.
+    ok_math = """
+    fn ok(x: f32, v: vec3<f32>) -> f32 {
+        let unit = saturate(x);
+        let clamped = clamp(x, -1.0, 1.0);
+        let a = pow(max(x, 0.0), 3.0);
+        let b = pow(1.0 - unit, 5.0);
+        let c = acos(clamped);
+        let d = asin(clamp(x, -1.0, 1.0));
+        let e = sqrt(max(x, 0.0));
+        let f = sqrt(saturate(dot(v, v)));
+        let g = sqrt(max(0.0, x) * 2.0);
+        let h = sqrt(min(abs(x), 1.0));
+        return a + b + c + d + e + f + g + h;
+    }
+    """
+    r_ok_math = audit_shader_source(ok_math, "ok_math.wgsl", strict=True)
+    assert r_ok_math["status"] == "pass" and r_ok_math["findings"] == [], r_ok_math
+
+    # 3. Binding & uniform consistency violations (struct & non-struct) must fail.
+    bad_bindings = """
+    struct BadUniform {
+        flag: bool,
+        items: array<f32>,
+    }
+    @group(0) @binding(0) var<uniform> u_bad: BadUniform;
+    @group(0) @binding(1) var<uniform> tex_bad: texture_2d<f32>;
+    @group(0) @binding(2) var buf_missing_space: BadUniform;
+    @group(0) var<uniform> missing_binding: vec4<f32>;
+    @group(0) @binding(-1) var<storage, read> neg_slot: array<f32>;
+    @group(0) @binding(3) var<uniform> data: bool;
+    """
+    r_bad_bind = audit_shader_source(bad_bindings, "bad_bind.wgsl", strict=True)
+    assert r_bad_bind["status"] == "fail", r_bad_bind
+    bind_rules = [f["rule"] for f in r_bad_bind["findings"]]
+    assert bind_rules.count("binding-uniform-consistency") == 7, r_bad_bind
+
+    # 4. Real repository shaders pass strictly with zero findings.
+    r_repo = audit_paths([], strict=True)
+    assert r_repo["status"] == "pass" and r_repo["error_count"] == 0 and r_repo["warning_count"] == 0, r_repo
+    print(f"SELF-TEST PASS (math-domain-hazard, binding-uniform-consistency, {r_repo['shader_count']} repo shaders)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -2232,7 +3146,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="fail with exit code 1 when warnings are present",
     )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="run built-in self-tests for static shader rules",
+    )
     args = parser.parse_args(argv)
+    if args.self_test:
+        return run_self_test()
     try:
         report = audit_paths(args.paths, strict=args.strict)
     except (OSError, ValueError, RecursionError) as error:

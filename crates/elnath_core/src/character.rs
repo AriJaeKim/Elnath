@@ -90,6 +90,247 @@ impl Default for AnimePalette {
     }
 }
 
+pub const IRIS_HUE_MIN_DEG: f32 = -180.0;
+pub const IRIS_HUE_MAX_DEG: f32 = 180.0;
+const IRIS_HUE_FULL_TURN_DEG: f32 = 360.0;
+const IRIS_HETEROCHROMIA_EPSILON_DEG: f32 = 1e-3;
+pub const PUPIL_SCALE_MIN: f32 = 0.5;
+pub const PUPIL_SCALE_MAX: f32 = 1.5;
+pub const WEAVE_SCALE_MIN: f32 = 0.25;
+pub const WEAVE_SCALE_MAX: f32 = 4.0;
+
+/// Procedural iris catchlight / pupil motif (presentation only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum IrisMotif {
+    #[default]
+    None = 0,
+    Star = 1,
+    Ring = 2,
+    Crescent = 3,
+    Blossom = 4,
+}
+
+impl IrisMotif {
+    pub const ALL: [Self; 5] = [
+        Self::None,
+        Self::Star,
+        Self::Ring,
+        Self::Crescent,
+        Self::Blossom,
+    ];
+
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn next(self, dir: i8) -> Self {
+        let idx = (self.code() as i16 + dir as i16).rem_euclid(Self::ALL.len() as i16) as usize;
+        Self::ALL[idx]
+    }
+}
+
+/// Multi-layer iris & zero-draw sagittal heterochromia cosmetics (presentation only).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IrisCosmetics {
+    /// Left-eye hue rotation in degrees (`-180.0..=180.0`, neutral `0.0`).
+    pub left_hue: f32,
+    /// Right-eye hue rotation in degrees (`-180.0..=180.0`, neutral `0.0`).
+    pub right_hue: f32,
+    /// Limbal ring strength (`0.0..=1.0`, neutral `0.0`).
+    pub limbal_ring: f32,
+    /// Inner iris motif (`None` neutral).
+    pub motif: IrisMotif,
+    /// Pupil dilation scale (`0.5..=1.5`, neutral `1.0`).
+    pub pupil_scale: f32,
+}
+
+impl Default for IrisCosmetics {
+    fn default() -> Self {
+        Self {
+            left_hue: 0.0,
+            right_hue: 0.0,
+            limbal_ring: 0.0,
+            motif: IrisMotif::None,
+            pupil_scale: 1.0,
+        }
+    }
+}
+
+impl IrisCosmetics {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn is_heterochromia(&self) -> bool {
+        if !self.left_hue.is_finite() || !self.right_hue.is_finite() {
+            return false;
+        }
+        let wrapped = (self.left_hue - self.right_hue).rem_euclid(IRIS_HUE_FULL_TURN_DEG);
+        let shortest_deg = wrapped.min(IRIS_HUE_FULL_TURN_DEG - wrapped);
+        shortest_deg > IRIS_HETEROCHROMIA_EPSILON_DEG
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !in_range(self.left_hue, IRIS_HUE_MIN_DEG, IRIS_HUE_MAX_DEG) {
+            return Err("iris.left_hue out of range [-180, 180]");
+        }
+        if !in_range(self.right_hue, IRIS_HUE_MIN_DEG, IRIS_HUE_MAX_DEG) {
+            return Err("iris.right_hue out of range [-180, 180]");
+        }
+        if !in_range(self.limbal_ring, 0.0, 1.0) {
+            return Err("iris.limbal_ring out of range [0, 1]");
+        }
+        if !in_range(self.pupil_scale, PUPIL_SCALE_MIN, PUPIL_SCALE_MAX) {
+            return Err("iris.pupil_scale out of range [0.5, 1.5]");
+        }
+        Ok(())
+    }
+
+    pub fn clamp(&mut self) {
+        self.left_hue = bounded(self.left_hue, IRIS_HUE_MIN_DEG, IRIS_HUE_MAX_DEG, 0.0);
+        self.right_hue = bounded(self.right_hue, IRIS_HUE_MIN_DEG, IRIS_HUE_MAX_DEG, 0.0);
+        self.limbal_ring = bounded(self.limbal_ring, 0.0, 1.0, 0.0);
+        self.pupil_scale = bounded(self.pupil_scale, PUPIL_SCALE_MIN, PUPIL_SCALE_MAX, 1.0);
+    }
+}
+
+/// Single-pass UV facial cosmetics intensities (presentation only).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FaceCosmetics {
+    /// Lip tint blend (`0.0..=1.0`, neutral `0.0`).
+    pub lip_tint: f32,
+    /// Eyeliner wing and lash accent (`0.0..=1.0`, neutral `0.0`).
+    pub eyeliner: f32,
+    /// Nose and cheek freckles density (`0.0..=1.0`, neutral `0.0`).
+    pub freckles: f32,
+    /// Cheek blush strength (`0.0..=1.0`, neutral `0.0`).
+    pub blush: f32,
+}
+
+impl Default for FaceCosmetics {
+    fn default() -> Self {
+        Self {
+            lip_tint: 0.0,
+            eyeliner: 0.0,
+            freckles: 0.0,
+            blush: 0.0,
+        }
+    }
+}
+
+impl FaceCosmetics {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        for (value, err) in [
+            (self.lip_tint, "face.lip_tint out of range [0, 1]"),
+            (self.eyeliner, "face.eyeliner out of range [0, 1]"),
+            (self.freckles, "face.freckles out of range [0, 1]"),
+            (self.blush, "face.blush out of range [0, 1]"),
+        ] {
+            if !in_range(value, 0.0, 1.0) {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clamp(&mut self) {
+        for v in [
+            &mut self.lip_tint,
+            &mut self.eyeliner,
+            &mut self.freckles,
+            &mut self.blush,
+        ] {
+            *v = bounded(*v, 0.0, 1.0, 0.0);
+        }
+    }
+}
+
+/// Pre-filtered *Wagara* & Victorian textile micro-weave taxonomy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum WagaraWeave {
+    #[default]
+    Plain = 0,
+    Asanoha = 1,
+    Seigaiha = 2,
+    Ichimatsu = 3,
+    Kikko = 4,
+    Herringbone = 5,
+}
+
+impl WagaraWeave {
+    pub const ALL: [Self; 6] = [
+        Self::Plain,
+        Self::Asanoha,
+        Self::Seigaiha,
+        Self::Ichimatsu,
+        Self::Kikko,
+        Self::Herringbone,
+    ];
+
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn is_patterned(self) -> bool {
+        !matches!(self, Self::Plain)
+    }
+
+    pub const fn next(self, dir: i8) -> Self {
+        let idx = (self.code() as i16 + dir as i16).rem_euclid(Self::ALL.len() as i16) as usize;
+        Self::ALL[idx]
+    }
+}
+
+/// Garment micro-weave taxonomy, scale and contrast (presentation only).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WeaveProfile {
+    pub pattern: WagaraWeave,
+    /// UV pattern scale multiplier (`0.25..=4.0`, neutral `1.0`).
+    pub scale: f32,
+    /// Micro-weave contrast (`0.0..=1.0`, neutral `0.0`).
+    pub contrast: f32,
+}
+
+impl Default for WeaveProfile {
+    fn default() -> Self {
+        Self {
+            pattern: WagaraWeave::Plain,
+            scale: 1.0,
+            contrast: 0.0,
+        }
+    }
+}
+
+impl WeaveProfile {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !in_range(self.scale, WEAVE_SCALE_MIN, WEAVE_SCALE_MAX) {
+            return Err("weave.scale out of range [0.25, 4.0]");
+        }
+        if !in_range(self.contrast, 0.0, 1.0) {
+            return Err("weave.contrast out of range [0, 1]");
+        }
+        Ok(())
+    }
+
+    pub fn clamp(&mut self) {
+        self.scale = bounded(self.scale, WEAVE_SCALE_MIN, WEAVE_SCALE_MAX, 1.0);
+        self.contrast = bounded(self.contrast, 0.0, 1.0, 0.0);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CharacterProfile {
@@ -103,6 +344,24 @@ pub struct CharacterProfile {
     pub palette: AnimePalette,
     #[serde(default)]
     pub layers: WardrobeLayers,
+    #[serde(
+        default,
+        skip_serializing_if = "IrisCosmetics::is_default",
+        deserialize_with = "validated_iris"
+    )]
+    pub iris: IrisCosmetics,
+    #[serde(
+        default,
+        skip_serializing_if = "FaceCosmetics::is_default",
+        deserialize_with = "validated_face"
+    )]
+    pub face: FaceCosmetics,
+    #[serde(
+        default,
+        skip_serializing_if = "WeaveProfile::is_default",
+        deserialize_with = "validated_weave"
+    )]
+    pub weave: WeaveProfile,
     /// Set only from an explicit local launch argument.
     #[serde(skip)]
     pub local_overlay: Option<PathBuf>,
@@ -122,6 +381,24 @@ fn bounded_springs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SpringProfi
     let mut springs = SpringProfile::deserialize(d)?;
     springs.clamp();
     Ok(springs)
+}
+fn validated_iris<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IrisCosmetics, D::Error> {
+    let iris = IrisCosmetics::deserialize(d)?;
+    iris.validate().map_err(serde::de::Error::custom)?;
+    Ok(iris)
+}
+fn validated_face<'de, D: serde::Deserializer<'de>>(d: D) -> Result<FaceCosmetics, D::Error> {
+    let face = FaceCosmetics::deserialize(d)?;
+    face.validate().map_err(serde::de::Error::custom)?;
+    Ok(face)
+}
+fn validated_weave<'de, D: serde::Deserializer<'de>>(d: D) -> Result<WeaveProfile, D::Error> {
+    let weave = WeaveProfile::deserialize(d)?;
+    weave.validate().map_err(serde::de::Error::custom)?;
+    Ok(weave)
+}
+fn in_range(value: f32, low: f32, high: f32) -> bool {
+    value.is_finite() && value >= low && value <= high
 }
 fn bounded(value: f32, low: f32, high: f32, neutral: f32) -> f32 {
     if value.is_finite() {
@@ -159,6 +436,9 @@ impl Default for CharacterProfile {
             springs: Default::default(),
             palette: Default::default(),
             layers: Default::default(),
+            iris: Default::default(),
+            face: Default::default(),
+            weave: Default::default(),
             local_overlay: None,
         }
     }
@@ -167,9 +447,36 @@ impl CharacterProfile {
     pub fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
         serde_json::from_slice(bytes)
     }
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !in_range(self.body.height, 0.85, 1.15) {
+            return Err("body.height out of range [0.85, 1.15]");
+        }
+        for w in [
+            self.body.shoulders,
+            self.body.hips,
+            self.body.waist,
+            self.body.chest,
+            self.body.limbs,
+            self.body.softness,
+        ] {
+            if !in_range(w, 0.0, 1.0) {
+                return Err("body proportion out of range [0, 1]");
+            }
+        }
+        if !in_range(self.springs.stiffness, 0.25, 2.0) || !in_range(self.springs.drag, 0.25, 2.0) {
+            return Err("spring parameter out of range [0.25, 2.0]");
+        }
+        self.iris.validate()?;
+        self.face.validate()?;
+        self.weave.validate()?;
+        Ok(())
+    }
     pub fn clamp(&mut self) {
         self.body.clamp();
         self.springs.clamp();
+        self.iris.clamp();
+        self.face.clamp();
+        self.weave.clamp();
     }
     /// Stable across spawn order and solo/replicated entity allocation.
     pub fn for_home(home: crate::LotId) -> Self {
@@ -273,5 +580,163 @@ mod tests {
                 CharacterProfile::from_seed(seed)
             );
         }
+    }
+
+    #[test]
+    fn legacy_v1_json_deserializes_with_neutral_cosmetics_and_plain_weave() {
+        let legacy = br#"{"version":1,"body":{"height":1.02,"shoulders":0.2,"hips":0.3,"waist":0.1,"chest":0.4,"limbs":0.5,"softness":0.25},"springs":{"stiffness":1.1,"drag":0.9},"palette":{"skin":[255,255,255],"skin_shadow":[252,209,215],"hair":[57,49,83],"hair_shadow":[177,158,214],"hair_highlight":[153,132,233],"iris":[255,255,255],"catchlight":[243,250,255],"primary":[5,139,145],"secondary":[255,66,91]},"layers":{"jacket":true,"scarf":false,"headgear":true}}"#;
+        let parsed = CharacterProfile::parse(legacy).unwrap();
+        assert_eq!(parsed.iris, IrisCosmetics::default());
+        assert_eq!(parsed.face, FaceCosmetics::default());
+        assert_eq!(parsed.weave, WeaveProfile::default());
+        assert!(!parsed.iris.is_heterochromia());
+        assert!(!parsed.weave.pattern.is_patterned());
+        assert!(parsed.validate().is_ok());
+
+        // Default cosmetics/weave omit cleanly from v1 JSON serialization.
+        let encoded = serde_json::to_string(&parsed).unwrap();
+        assert!(!encoded.contains("\"iris\":{"));
+        assert!(!encoded.contains("\"face\""));
+        assert!(!encoded.contains("\"weave\""));
+        assert_eq!(CharacterProfile::parse(encoded.as_bytes()).unwrap(), parsed);
+    }
+
+    #[test]
+    fn cosmetics_and_wagara_weave_roundtrip_and_reject_invalid_values() {
+        for (i, pattern) in WagaraWeave::ALL.into_iter().enumerate() {
+            assert_eq!(pattern.code(), i as u8);
+            assert_eq!(pattern.next(1).next(-1), pattern);
+            let p = CharacterProfile {
+                iris: IrisCosmetics {
+                    left_hue: -135.0,
+                    right_hue: 60.0,
+                    limbal_ring: 0.75,
+                    motif: IrisMotif::ALL[i % IrisMotif::ALL.len()],
+                    pupil_scale: 1.25,
+                },
+                face: FaceCosmetics {
+                    lip_tint: 0.4,
+                    eyeliner: 0.65,
+                    freckles: 0.2,
+                    blush: 0.55,
+                },
+                weave: WeaveProfile {
+                    pattern,
+                    scale: 1.5,
+                    contrast: 0.8,
+                },
+                ..Default::default()
+            };
+            assert!(p.iris.is_heterochromia());
+            assert!(p.validate().is_ok());
+            let json = serde_json::to_vec(&p).unwrap();
+            let decoded = CharacterProfile::parse(&json).unwrap();
+            assert_eq!(decoded, p);
+        }
+
+        // Decode must cleanly reject out-of-range values, unknown variants, and unknown fields.
+        for bad in [
+            r#"{"version":1,"iris":{"left_hue":-181}}"#,
+            r#"{"version":1,"iris":{"right_hue":181}}"#,
+            r#"{"version":1,"iris":{"limbal_ring":-0.01}}"#,
+            r#"{"version":1,"iris":{"limbal_ring":1.01}}"#,
+            r#"{"version":1,"iris":{"pupil_scale":0.49}}"#,
+            r#"{"version":1,"iris":{"pupil_scale":1.51}}"#,
+            r#"{"version":1,"iris":{"motif":"Diamond"}}"#,
+            r#"{"version":1,"iris":{"unknown":1}}"#,
+            r#"{"version":1,"face":{"lip_tint":-0.1}}"#,
+            r#"{"version":1,"face":{"eyeliner":1.1}}"#,
+            r#"{"version":1,"face":{"freckles":2.0}}"#,
+            r#"{"version":1,"face":{"blush":-1.0}}"#,
+            r#"{"version":1,"face":{"extra":0.5}}"#,
+            r#"{"version":1,"weave":{"pattern":"Tartan"}}"#,
+            r#"{"version":1,"weave":{"scale":0.24}}"#,
+            r#"{"version":1,"weave":{"scale":4.01}}"#,
+            r#"{"version":1,"weave":{"contrast":-0.01}}"#,
+            r#"{"version":1,"weave":{"contrast":1.01}}"#,
+            r#"{"version":1,"weave":{"unknown":1}}"#,
+        ] {
+            assert!(CharacterProfile::parse(bad.as_bytes()).is_err(), "{bad}");
+        }
+
+        // Programmatic NaN / Inf / out-of-range edits fail validate() and sanitize cleanly on clamp().
+        let mut p = CharacterProfile::default();
+        p.iris.left_hue = f32::NAN;
+        assert!(p.validate().is_err());
+        p.iris.left_hue = 0.0;
+        p.iris.pupil_scale = f32::INFINITY;
+        assert!(p.validate().is_err());
+        p.face.blush = f32::NAN;
+        assert!(p.validate().is_err());
+        p.weave.scale = f32::NEG_INFINITY;
+        assert!(p.validate().is_err());
+        p.weave.contrast = 9.0;
+        assert!(p.validate().is_err());
+
+        p.clamp();
+        assert!(p.validate().is_ok());
+        assert_eq!(p.iris.pupil_scale, 1.0);
+        assert_eq!(p.face.blush, 0.0);
+        assert_eq!(p.weave.scale, 1.0);
+        assert_eq!(p.weave.contrast, 1.0);
+    }
+
+    #[test]
+    fn cyclic_steppers_handle_all_i8_directions_without_overflow() {
+        for (start_idx, variant) in IrisMotif::ALL.into_iter().enumerate() {
+            for dir in i8::MIN..=i8::MAX {
+                let expected = (start_idx as i32 + i32::from(dir))
+                    .rem_euclid(IrisMotif::ALL.len() as i32)
+                    as usize;
+                assert_eq!(
+                    variant.next(dir),
+                    IrisMotif::ALL[expected],
+                    "IrisMotif::{variant:?}.next({dir})"
+                );
+            }
+        }
+        for (start_idx, variant) in WagaraWeave::ALL.into_iter().enumerate() {
+            for dir in i8::MIN..=i8::MAX {
+                let expected = (start_idx as i32 + i32::from(dir))
+                    .rem_euclid(WagaraWeave::ALL.len() as i32)
+                    as usize;
+                assert_eq!(
+                    variant.next(dir),
+                    WagaraWeave::ALL[expected],
+                    "WagaraWeave::{variant:?}.next({dir})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn heterochromia_wraps_hue_circle_at_180_degree_boundary() {
+        let equivalent = IrisCosmetics {
+            left_hue: -180.0,
+            right_hue: 180.0,
+            ..Default::default()
+        };
+        assert!(!equivalent.is_heterochromia());
+
+        let equivalent_swapped = IrisCosmetics {
+            left_hue: 180.0,
+            right_hue: -180.0,
+            ..Default::default()
+        };
+        assert!(!equivalent_swapped.is_heterochromia());
+
+        let distinct = IrisCosmetics {
+            left_hue: -180.0,
+            right_hue: 170.0,
+            ..Default::default()
+        };
+        assert!(distinct.is_heterochromia());
+
+        let distinct_swapped = IrisCosmetics {
+            left_hue: 170.0,
+            right_hue: -180.0,
+            ..Default::default()
+        };
+        assert!(distinct_swapped.is_heterochromia());
     }
 }

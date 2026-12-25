@@ -7,7 +7,10 @@ use crate::{
 };
 use bevy::{gltf::GltfMaterialName, mesh::morph::MorphWeights, prelude::*};
 use bevy_vrm1::prelude::{Initialized, MToonMaterial, SpringJointProps, VrmHandle};
-use elnath_core::{AnimePalette, CharacterProfile, Proportions, Tint, WardrobeLayers};
+use elnath_core::{
+    AnimePalette, CharacterProfile, FaceCosmetics, IrisCosmetics, Proportions, Tint, WagaraWeave,
+    WardrobeLayers, WeaveProfile,
+};
 
 pub fn register(app: &mut App) {
     app.add_systems(
@@ -67,6 +70,156 @@ pub(crate) fn colors(name: &str, p: AnimePalette) -> Option<(LinearRgba, LinearR
     };
     Some((linear(base), linear(shade), linear(accent)))
 }
+/// Packed multi-layer iris & heterochromia parameters ready for GPU `Silk`
+/// uniform wiring (zero allocations, strictly finite).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime shader caller yet; Wave P3-A cosmetics uniform packer"
+    )
+)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PackedIrisParams {
+    /// `(left_hue_turns, right_hue_turns, limbal_ring, pupil_scale)`.
+    pub primary: Vec4,
+    /// `(motif_code, heterochromia_active, 0.0, 0.0)`.
+    pub detail: Vec4,
+}
+
+/// Deterministic bundle of packed cosmetics and micro-weave shader parameters.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime shader caller yet; Wave P3-A cosmetics uniform bundle"
+    )
+)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PackedCosmetics {
+    pub wagara: Vec4,
+    pub iris: PackedIrisParams,
+    pub face: Vec4,
+}
+
+/// Pack *Wagara* & Victorian micro-weave parameters into a finite `Vec4`:
+/// `(pattern_id, scale, contrast, active_mask)`.
+///
+/// `WagaraWeave::Plain` always emits zero contrast and zero active mask so
+/// unpatterned garments take the exact neutral shader path.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime shader caller yet; Wave P3-A wagara weave packer"
+    )
+)]
+pub fn pack_wagara_params(mut weave: WeaveProfile) -> Vec4 {
+    weave.clamp();
+    let patterned = weave.pattern != WagaraWeave::Plain;
+    let contrast = if patterned { weave.contrast } else { 0.0 };
+    let active = if patterned && contrast > 0.0 {
+        1.0
+    } else {
+        0.0
+    };
+    Vec4::new(
+        f32::from(weave.pattern.code()),
+        weave.scale,
+        contrast,
+        active,
+    )
+}
+
+/// Pack multi-layer iris and sagittal heterochromia parameters into two finite
+/// `Vec4` registers for downstream `IRIS` material wiring.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime shader caller yet; Wave P3-A iris cosmetics packer"
+    )
+)]
+pub fn pack_iris_params(mut iris: IrisCosmetics) -> PackedIrisParams {
+    iris.clamp();
+    let hetero = if iris.is_heterochromia() { 1.0 } else { 0.0 };
+    PackedIrisParams {
+        primary: Vec4::new(
+            iris.left_hue / 360.0,
+            iris.right_hue / 360.0,
+            iris.limbal_ring,
+            iris.pupil_scale,
+        ),
+        detail: Vec4::new(f32::from(iris.motif.code()), hetero, 0.0, 0.0),
+    }
+}
+
+/// Pack single-pass UV facial cosmetics into a finite `Vec4`:
+/// `(lip_tint, eyeliner, freckles, blush)`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime shader caller yet; Wave P3-A face cosmetics packer"
+    )
+)]
+pub fn pack_face_cosmetics(mut face: FaceCosmetics) -> Vec4 {
+    face.clamp();
+    Vec4::new(face.lip_tint, face.eyeliner, face.freckles, face.blush)
+}
+
+/// Safe getter for a profile's packed *Wagara* weave parameters.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime shader caller yet; Wave P3-A profile wagara getter"
+    )
+)]
+pub fn wagara_params(profile: &CharacterProfile) -> Vec4 {
+    pack_wagara_params(profile.weave)
+}
+
+/// Safe getter for a profile's packed iris parameters.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime shader caller yet; Wave P3-A profile iris getter"
+    )
+)]
+pub fn iris_params(profile: &CharacterProfile) -> PackedIrisParams {
+    pack_iris_params(profile.iris)
+}
+
+/// Safe getter for a profile's packed face cosmetics parameters.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime shader caller yet; Wave P3-A profile face getter"
+    )
+)]
+pub fn face_cosmetics(profile: &CharacterProfile) -> Vec4 {
+    pack_face_cosmetics(profile.face)
+}
+
+/// Pack every presentation cosmetic channel from a [`CharacterProfile`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime shader caller yet; Wave P3-A profile cosmetics bundle"
+    )
+)]
+pub fn pack_profile_cosmetics(profile: &CharacterProfile) -> PackedCosmetics {
+    PackedCosmetics {
+        wagara: pack_wagara_params(profile.weave),
+        iris: pack_iris_params(profile.iris),
+        face: pack_face_cosmetics(profile.face),
+    }
+}
+
 fn layer(name: &str, l: WardrobeLayers) -> Option<bool> {
     match name {
         "jacket" | "outerwear" => Some(l.jacket),
@@ -533,5 +686,97 @@ mod tests {
             app.world().get::<Visibility>(part),
             Some(&Visibility::Inherited)
         );
+    }
+
+    #[test]
+    fn packers_emit_neutral_defaults_and_sanitize_non_finite_inputs() {
+        let default_profile = CharacterProfile::default();
+        let packed = pack_profile_cosmetics(&default_profile);
+        assert_eq!(packed.wagara, Vec4::new(0.0, 1.0, 0.0, 0.0));
+        assert_eq!(packed.iris.primary, Vec4::new(0.0, 0.0, 0.0, 1.0));
+        assert_eq!(packed.iris.detail, Vec4::ZERO);
+        assert_eq!(packed.face, Vec4::ZERO);
+        assert_eq!(wagara_params(&default_profile), packed.wagara);
+        assert_eq!(iris_params(&default_profile), packed.iris);
+        assert_eq!(face_cosmetics(&default_profile), packed.face);
+
+        let poisoned_weave = WeaveProfile {
+            pattern: WagaraWeave::Asanoha,
+            scale: f32::NAN,
+            contrast: f32::INFINITY,
+        };
+        let wagara = pack_wagara_params(poisoned_weave);
+        assert!(wagara.is_finite());
+        assert_eq!(wagara, Vec4::new(1.0, 1.0, 0.0, 0.0));
+
+        let poisoned_iris = IrisCosmetics {
+            left_hue: f32::NEG_INFINITY,
+            right_hue: 999.0,
+            limbal_ring: -5.0,
+            motif: elnath_core::IrisMotif::Star,
+            pupil_scale: f32::NAN,
+        };
+        let iris = pack_iris_params(poisoned_iris);
+        assert!(iris.primary.is_finite() && iris.detail.is_finite());
+        assert_eq!(iris.primary, Vec4::new(0.0, 0.5, 0.0, 1.0));
+        assert_eq!(iris.detail, Vec4::new(1.0, 1.0, 0.0, 0.0));
+
+        let poisoned_face = FaceCosmetics {
+            lip_tint: f32::NAN,
+            eyeliner: 4.0,
+            freckles: -1.0,
+            blush: f32::INFINITY,
+        };
+        let face = pack_face_cosmetics(poisoned_face);
+        assert!(face.is_finite());
+        assert_eq!(face, Vec4::new(0.0, 1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn packers_encode_all_wagara_weaves_heterochromia_and_face_channels() {
+        for (idx, pattern) in WagaraWeave::ALL.into_iter().enumerate() {
+            let weave = WeaveProfile {
+                pattern,
+                scale: 2.0,
+                contrast: 0.65,
+            };
+            let packed = pack_wagara_params(weave);
+            assert_eq!(packed.x, idx as f32);
+            assert_eq!(packed.y, 2.0);
+            if pattern == WagaraWeave::Plain {
+                assert_eq!((packed.z, packed.w), (0.0, 0.0));
+            } else {
+                assert!((packed.z - 0.65).abs() < 1e-6);
+                assert_eq!(packed.w, 1.0);
+            }
+        }
+
+        let hetero = IrisCosmetics {
+            left_hue: -90.0,
+            right_hue: 90.0,
+            limbal_ring: 0.75,
+            motif: elnath_core::IrisMotif::Crescent,
+            pupil_scale: 1.2,
+        };
+        let packed_iris = pack_iris_params(hetero);
+        assert_eq!(packed_iris.primary, Vec4::new(-0.25, 0.25, 0.75, 1.2));
+        assert_eq!(packed_iris.detail, Vec4::new(3.0, 1.0, 0.0, 0.0));
+
+        let matched = IrisCosmetics {
+            left_hue: 45.0,
+            right_hue: 45.0,
+            limbal_ring: 0.2,
+            motif: elnath_core::IrisMotif::Blossom,
+            pupil_scale: 0.9,
+        };
+        assert_eq!(pack_iris_params(matched).detail.y, 0.0);
+
+        let face = FaceCosmetics {
+            lip_tint: 0.3,
+            eyeliner: 0.6,
+            freckles: 0.2,
+            blush: 0.8,
+        };
+        assert_eq!(pack_face_cosmetics(face), Vec4::new(0.3, 0.6, 0.2, 0.8));
     }
 }

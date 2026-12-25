@@ -41,7 +41,7 @@ fn turn(p: vec3<f32>, angle: f32) -> vec3<f32> {
 }
 
 fn right_of(d: vec3<f32>) -> vec3<f32> {
-    return normalize(vec3<f32>(d.z, 0.0, -d.x));
+    return safe_normalize(vec3<f32>(d.z, 0.0, -d.x), vec3<f32>(1.0, 0.0, 0.0));
 }
 
 @vertex
@@ -50,13 +50,13 @@ fn vertex(input: Vertex) -> Card {
     let pivot = (get_world_from_local(input.instance_index) * vec4<f32>(v.position, 1.0)).xyz;
     let scale = v.uv_b.x;
     let bounds = volumes.bounds[u32(v.color.x)];
-    let radius = bounds.y * scale;
+    let radius = max(bounds.y * scale, 1e-4);
     let centre = pivot + vec3<f32>(0.0, bounds.x * scale, 0.0);
     var card: Card;
     card.yaw = v.uv_b.y;
     card.species = v.color.x;
     card.eye = turn(view.world_position - centre, -card.yaw) / radius;
-    let d = normalize(card.eye + vec3<f32>(0.0, 0.0, 0.00001));
+    let d = safe_normalize(card.eye, vec3<f32>(0.0, 0.0, 1.0));
     let right = right_of(d);
     card.at = right * v.uv.x + cross(d, right) * v.uv.y;
     card.point = centre + turn(card.at, card.yaw) * radius;
@@ -72,8 +72,13 @@ fn vertex(input: Vertex) -> Card {
 fn frame_uv(frame: vec2<f32>, species: f32, eye: vec3<f32>, ray: vec3<f32>) -> vec2<f32> {
     let e = frame / (GRID - 1.0) * 2.0 - 1.0;
     let xz = vec2<f32>(e.x + e.y, e.x - e.y) * 0.5;
-    let d = normalize(vec3<f32>(xz.x, 1.0 - abs(xz.x) - abs(xz.y), xz.y));
-    let hit = eye - ray * (dot(eye, d) / dot(ray, d));
+    let d = safe_normalize(
+        vec3<f32>(xz.x, 1.0 - abs(xz.x) - abs(xz.y), xz.y),
+        vec3<f32>(0.0, 1.0, 0.0),
+    );
+    let denom = dot(ray, d);
+    let safe_denom = select(denom, select(-1e-5, 1e-5, denom >= 0.0), abs(denom) < 1e-5);
+    let hit = eye - ray * (dot(eye, d) / safe_denom);
     let right = right_of(d);
     let card = vec2<f32>(dot(hit, right), -dot(hit, cross(d, right))) * 0.5 + 0.5;
     // Frames have clear borders, so an edge clamp never smears a leaf.
@@ -121,13 +126,13 @@ fn fragment(in: Card) -> @location(0) vec4<f32> {
     let nearest = textureSampleGrad(normals, brush, uv, uv_dx, uv_dy);
 
     let eye = view.world_position - in.point;
-    let v = normalize(eye);
+    let v = safe_normalize(eye, vec3<f32>(0.0, 0.0, 1.0));
     let distance_m = length(eye);
     let bent = nearest.rgb * 2.0 - 1.0;
     // Blended coverage can reach past the nearest frame. Face the camera there.
     var n = v;
     if dot(bent, bent) > 0.01 {
-        n = normalize(turn(bent, in.yaw));
+        n = safe_normalize(turn(bent, in.yaw), v);
     }
     let sun = lights.directional_lights[0].direction_to_light;
     var shadow = 1.0;
@@ -137,7 +142,7 @@ fn fragment(in: Card) -> @location(0) vec4<f32> {
     }
     let diffuse = dot(n, sun) + leaf_light(saturate(nearest.a / max(cover, 0.05)));
     let soft = volumes.air.veil.z * remote(distance_m);
-    let color = tone(paint.rgb / paint.a * PIGMENT_GAIN, diffuse, n, v, shadow, soft);
+    let color = tone(paint.rgb / max(paint.a, 1e-5) * PIGMENT_GAIN, diffuse, n, v, shadow, soft);
     let lit = graded(color * mix(vec3<f32>(1.0), hour(), 0.85), distance_m, volumes.air);
     return vec4<f32>(haze(lit, distance_m, volumes.air), 1.0);
 }

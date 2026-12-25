@@ -6,12 +6,31 @@ use bevy::{
     ecs::change_detection::Tick, gltf::GltfMaterialName, mesh::morph::MorphWeights, prelude::*,
 };
 use bevy_vrm1::prelude::{Initialized, SpringJointProps, VrmHandle};
-use elnath_core::{AnimePalette, CharacterProfile};
+use elnath_core::{AnimePalette, CharacterProfile, FaceCosmetics, IrisCosmetics, WeaveProfile};
 use std::{io::Read, path::Path};
 
 /// Upper bound on a `--profile` JSON file. A v1 `CharacterProfile` is under 1 KiB.
 pub(crate) const MAX_PROFILE_BYTES: usize = 64 * 1024;
 const ACTIVE_ROW_BG: Color = Color::srgb_u8(36, 39, 55);
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by Studio::step_iris_hue; Wave P3-A heterochromia helper"
+    )
+)]
+fn wrap_hue_deg(deg: f32) -> f32 {
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    let wrapped = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    if wrapped == -180.0 && deg > 0.0 {
+        180.0
+    } else {
+        wrapped
+    }
+}
 
 fn read_profile_file(path: &Path) -> Result<CharacterProfile, &'static str> {
     let file = std::fs::File::open(path).map_err(|_| "Cannot read profile")?;
@@ -69,6 +88,109 @@ impl Studio {
             profile,
             ..default()
         }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no runtime caller yet; Wave P3-A studio cosmetics setter"
+        )
+    )]
+    pub fn set_iris(&mut self, iris: IrisCosmetics) -> Result<(), &'static str> {
+        iris.validate()?;
+        self.profile.iris = iris;
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no runtime caller yet; Wave P3-A studio cosmetics setter"
+        )
+    )]
+    pub fn set_face(&mut self, face: FaceCosmetics) -> Result<(), &'static str> {
+        face.validate()?;
+        self.profile.face = face;
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no runtime caller yet; Wave P3-A studio weave setter"
+        )
+    )]
+    pub fn set_weave(&mut self, weave: WeaveProfile) -> Result<(), &'static str> {
+        weave.validate()?;
+        self.profile.weave = weave;
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no runtime caller yet; Wave P3-A studio heterochromia step"
+        )
+    )]
+    pub fn step_iris_hue(&mut self, left_delta_deg: f32, right_delta_deg: f32) {
+        if left_delta_deg.is_finite() {
+            self.profile.iris.left_hue = wrap_hue_deg(self.profile.iris.left_hue + left_delta_deg);
+        }
+        if right_delta_deg.is_finite() {
+            self.profile.iris.right_hue =
+                wrap_hue_deg(self.profile.iris.right_hue + right_delta_deg);
+        }
+        self.profile.iris.clamp();
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no runtime caller yet; Wave P3-A studio motif cycle"
+        )
+    )]
+    pub fn cycle_iris_motif(&mut self, dir: i8) {
+        self.profile.iris.motif = self.profile.iris.motif.next(dir);
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no runtime caller yet; Wave P3-A studio wagara cycle"
+        )
+    )]
+    pub fn cycle_wagara_weave(&mut self, dir: i8) {
+        self.profile.weave.pattern = self.profile.weave.pattern.next(dir);
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no runtime caller yet; Wave P3-A studio cosmetics reset"
+        )
+    )]
+    pub fn reset_cosmetics(&mut self) {
+        self.profile.iris = self.original.iris;
+        self.profile.face = self.original.face;
+        self.profile.weave = self.original.weave;
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no runtime caller yet; Wave P3-A studio packed cosmetics getter"
+        )
+    )]
+    pub fn packed_cosmetics(&self) -> crate::fitting::PackedCosmetics {
+        crate::fitting::pack_profile_cosmetics(&self.profile)
     }
     fn preset(&self, index: u8) -> CharacterProfile {
         if index == 0 {
@@ -863,6 +985,95 @@ mod tests {
         ] {
             let ratio = wcag_contrast_ratio(a, b);
             assert!(ratio >= 3.0, "{name} contrast {ratio:.2}:1 < 3.0:1");
+        }
+    }
+
+    #[test]
+    fn studio_cosmetics_and_weave_edits_validate_cycle_and_restore() {
+        let mut studio = Studio::new(CharacterProfile::from_seed(17));
+        let orig = studio.profile.clone();
+
+        // Invalid values are rejected without mutating profile state.
+        assert!(
+            studio
+                .set_iris(IrisCosmetics {
+                    pupil_scale: 2.5,
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert!(
+            studio
+                .set_face(FaceCosmetics {
+                    blush: f32::NAN,
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert!(
+            studio
+                .set_weave(WeaveProfile {
+                    scale: 0.0,
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert_eq!(studio.profile, orig);
+
+        // Valid edits and wrap/cycle helpers apply cleanly and pack deterministically.
+        studio.step_iris_hue(-120.0, 210.0);
+        assert_eq!(studio.profile.iris.left_hue, -120.0);
+        assert_eq!(studio.profile.iris.right_hue, -150.0);
+        studio.step_iris_hue(f32::NAN, f32::INFINITY);
+        assert_eq!(studio.profile.iris.left_hue, -120.0);
+
+        studio.cycle_iris_motif(1);
+        studio.cycle_wagara_weave(2);
+        studio
+            .set_weave(WeaveProfile {
+                pattern: studio.profile.weave.pattern,
+                scale: 1.5,
+                contrast: 0.7,
+            })
+            .unwrap();
+        studio
+            .set_face(FaceCosmetics {
+                lip_tint: 0.4,
+                eyeliner: 0.5,
+                freckles: 0.2,
+                blush: 0.6,
+            })
+            .unwrap();
+        let packed = studio.packed_cosmetics();
+        assert_eq!(packed.wagara, Vec4::new(2.0, 1.5, 0.7, 1.0));
+        assert_eq!(packed.iris.detail.x, 1.0);
+        assert_eq!(packed.iris.detail.y, 1.0);
+        assert_eq!(packed.face, Vec4::new(0.4, 0.5, 0.2, 0.6));
+
+        studio.reset_cosmetics();
+        assert_eq!(studio.profile, orig);
+    }
+
+    #[test]
+    fn profile_decode_preserves_legacy_v1_and_rejects_out_of_range_cosmetics() {
+        let legacy = br#"{"version":1,"body":{"height":1.05},"layers":{"scarf":false}}"#;
+        let parsed = decode_profile(legacy.as_slice()).unwrap();
+        assert_eq!(parsed.iris, IrisCosmetics::default());
+        assert_eq!(parsed.face, FaceCosmetics::default());
+        assert_eq!(parsed.weave, WeaveProfile::default());
+
+        let valid_cosmetics = br#"{"version":1,"iris":{"left_hue":-30,"right_hue":45,"limbal_ring":0.6,"motif":"Star","pupil_scale":1.1},"face":{"lip_tint":0.5,"eyeliner":0.4,"freckles":0.1,"blush":0.3},"weave":{"pattern":"Seigaiha","scale":1.75,"contrast":0.8}}"#;
+        let parsed = decode_profile(valid_cosmetics.as_slice()).unwrap();
+        assert!(parsed.iris.is_heterochromia());
+        assert_eq!(parsed.weave.pattern, elnath_core::WagaraWeave::Seigaiha);
+
+        for bad in [
+            br#"{"version":1,"iris":{"left_hue":200}}"#.as_slice(),
+            br#"{"version":1,"face":{"blush":-0.1}}"#.as_slice(),
+            br#"{"version":1,"weave":{"scale":5.0}}"#.as_slice(),
+            br#"{"version":1,"weave":{"pattern":"Plaid"}}"#.as_slice(),
+        ] {
+            assert_eq!(decode_profile(bad), Err("Invalid v1 character profile"));
         }
     }
 }

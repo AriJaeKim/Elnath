@@ -4,6 +4,16 @@ const WATER = 2u;
 const LEAVES = 3u;
 const MEADOW = 4u;
 
+fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let len_sq = dot(v, v);
+    return select(fallback, v * inverseSqrt(max(len_sq, 1e-10)), len_sq > 1e-10);
+}
+
+fn safe_normalize2(v: vec2<f32>, fallback: vec2<f32>) -> vec2<f32> {
+    let len_sq = dot(v, v);
+    return select(fallback, v * inverseSqrt(max(len_sq, 1e-10)), len_sq > 1e-10);
+}
+
 fn hash(p: vec2<f32>) -> f32 {
     var q = fract(p.xyx * vec3<f32>(0.1031, 0.1030, 0.0973));
     q += dot(q, q.yzx + 33.33);
@@ -89,7 +99,7 @@ fn sky(ray: vec3<f32>) -> vec3<f32> {
     var color = heavens(ray, 0.0);
     // Overlapping ridgelines beyond the playable tile. Direction space keeps
     // the skyline continuous across the dome seam and during camera orbit.
-    let d = normalize(ray.xz + vec2<f32>(0.00001));
+    let d = safe_normalize2(ray.xz, vec2<f32>(1.0, 0.0));
     for (var i = 0; i < 3; i++) {
         let layer = f32(i);
         let q = d * (5.0 + 3.0 * layer) + 17.0 * layer;
@@ -129,7 +139,7 @@ fn tone(paint: vec3<f32>, diffuse: f32, n: vec3<f32>, v: vec3<f32>, shadow: f32,
     color = mix(color,lit,smoothstep(0.40 - soft,0.44 + soft,key));
     // A thin dark edge and an adjacent amber rim on curved silhouettes.
     let facing = abs(dot(n,v));
-    let rim = pow(1.0 - min(facing,1.0),3.0);
+    let rim = pow(max(1.0 - min(facing, 1.0), 0.0), 3.0);
     color += vec3<f32>(0.14,0.11,0.07) * rim * max(0.0,diffuse) * shadow;
     let edge = (1.0 - smoothstep(0.045,0.115,facing)) * (1.0 - abs(n.y));
     return mix(color,vec3<f32>(0.026,0.026,0.045),edge * 0.58);

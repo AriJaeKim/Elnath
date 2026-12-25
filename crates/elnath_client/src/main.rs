@@ -29,9 +29,12 @@ mod masonry;
 mod mesh_lod;
 mod motion_qa;
 mod mp3;
+mod music;
+mod music_bus;
 mod npc_llm;
 mod online;
 mod paint;
+mod photo_export;
 mod practice;
 mod qa;
 mod render_qa;
@@ -45,8 +48,10 @@ mod stamina;
 mod street;
 mod sway;
 mod tea;
+mod vfx;
 mod viseme;
 mod voice;
+mod water;
 
 use bevy::{
     anti_alias::smaa::{Smaa, SmaaPreset},
