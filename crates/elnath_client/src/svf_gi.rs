@@ -1,11 +1,21 @@
-//! Sub-0.10 ms 2D building-footprint Sky View Factor (SVF), bent-normal, and
-//! eave-shelter lookup map (`P51`).
+//! 2D building-footprint Sky View Factor (SVF), bent-normal, and eave-shelter
+//! lookup map (`P51`). One bilinear lookup in a `64 KiB` texture per sample; no
+//! frame time has been measured.
 //!
 //! Presentation only: bakes a deterministic `128 x 128 x 4` byte (`65_536 B`
 //! exact) RGBA8 lookup texture over a `128 m` region from building wall and
 //! roof/porch footprints, plus zero-allocation bilinear sampling, Jimenez 2016
 //! GTAO multi-bounce energy restoration, and Frostbite specular occlusion.
 //! Never writes to `Journal`, `Simulation`, saves, or replay digests.
+//!
+//! The map holds one value per ground texel, so it is an approximation:
+//!
+//! - Values are for a point at street level. Higher up they are too dark, since
+//!   walls rise less far above the point. See [`SvfGiMap::sample_world_xyz`].
+//! - Every wall stands on the same flat ground as the texel. Terrain slopes and
+//!   base height differences between buildings are ignored.
+//! - Walls block the sky up to the eave. The gable and ridge above it do not, so
+//!   SVF beside a steep roof is slightly too bright.
 #![cfg_attr(
     not(test),
     expect(
@@ -44,6 +54,11 @@ pub(crate) const SVF_MAX_RAY_M: f32 = 32.0;
 const SVF_EAVE_OVERHEAD_DAMP: f32 = 0.35;
 /// Minimum wall hit distance (m) preventing division blow-up right against a wall seam.
 const SVF_MIN_WALL_DIST_M: f32 = 0.05;
+/// Texels that exterior values spread into a wall. Bilinear sampling outside a wall reads one
+/// texel past its face; the second covers surfaces recessed into the wall box.
+const SVF_DILATE_TEXELS: isize = 2;
+/// Height (m) over which a sample above the eave fades to open sky.
+const SVF_HEIGHT_FADE_M: f32 = 1.0;
 /// Minimum finite extent/slope epsilon (m).
 const SVF_EPS: f32 = 1e-6;
 
@@ -218,6 +233,22 @@ impl SvfGiSample {
         bent_normal: Vec3::Y,
         eave_shelter: 0.0,
     };
+
+    /// Builds a sample from filtered channels, keeping the bent normal a unit vector.
+    #[inline]
+    fn from_channels(svf: f32, mut bent_xz: Vec2, eave_shelter: f32) -> Self {
+        let len_sq = bent_xz.length_squared();
+        if len_sq > 1.0 {
+            bent_xz /= len_sq.sqrt();
+        }
+        let bent_y = (1.0 - bent_xz.length_squared()).max(0.0).sqrt();
+        Self {
+            svf: svf.clamp(0.0, 1.0),
+            bent_normal_xz: bent_xz,
+            bent_normal: Vec3::new(bent_xz.x, bent_y, bent_xz.y).normalize_or(Vec3::Y),
+            eave_shelter: eave_shelter.clamp(0.0, 1.0),
+        }
+    }
 }
 
 /// Deterministic `128 x 128 x 4` (`65_536 B` exact) RGBA8 2D GI lookup map.
@@ -235,6 +266,10 @@ impl SvfGiMap {
     }
 
     /// Bakes a `65_536 B` RGBA8 map over `[origin_xz_m, origin_xz_m + extent_m]`.
+    ///
+    /// Texels just inside a wall take the SVF and bent normal of the nearest open air, so
+    /// bilinear samples beside the wall do not blend with a black interior. Texels deeper
+    /// inside stay at zero. Eave shelter is never spread: a wall is under its own roof.
     pub(crate) fn bake_in_bounds(
         origin_xz_m: Vec2,
         extent_m: f32,
@@ -248,10 +283,12 @@ impl SvfGiMap {
         };
         let cell_m = extent / SVF_MAP_SIDE_PX as f32;
         let ray_dirs = azimuth_directions();
-        let inv_rays = 1.0 / SVF_AZIMUTH_RAYS as f32;
 
-        // Allocate the exact 64 KiB buffer once on bake; steady-state sampling allocates 0 B.
-        let mut texels = vec![0_u8; SVF_MAP_BYTES].into_boxed_slice();
+        // Bake-time scratch. `None` marks a texel centre inside a wall.
+        let mut open_air: Vec<Option<(f32, Vec2)>> =
+            Vec::with_capacity(SVF_MAP_SIDE_PX * SVF_MAP_SIDE_PX);
+        // The exact 64 KiB buffer; steady-state sampling allocates 0 B.
+        let mut texels = Box::new([0_u8; SVF_MAP_BYTES]);
 
         for z in 0..SVF_MAP_SIDE_PX {
             let wz = origin.y + (z as f32 + 0.5) * cell_m;
@@ -261,66 +298,22 @@ impl SvfGiMap {
 
                 let sheltered = buildings.iter().any(|b| b.shelters_eave_xz(p));
                 let inside_wall = buildings.iter().any(|b| b.contains_wall_xz(p));
-                let eave_shelter = if sheltered { 1.0_f32 } else { 0.0_f32 };
-
-                let (svf, bent_xz) = if inside_wall {
-                    (0.0_f32, Vec2::ZERO)
-                } else {
-                    let mut svf_sum = 0.0_f32;
-                    let mut bent_xz_sum = Vec2::ZERO;
-                    let mut bent_y_sum = 0.0_f32;
-
-                    for dir in ray_dirs {
-                        let mut max_slope = 0.0_f32;
-                        for b in buildings {
-                            if b.wall_height_m <= 0.0 {
-                                continue;
-                            }
-                            if let Some(hit_m) = b.ray_entry_m(p, dir) {
-                                let slope = b.wall_height_m / hit_m.max(SVF_MIN_WALL_DIST_M);
-                                if slope > max_slope {
-                                    max_slope = slope;
-                                }
-                            }
-                        }
-                        // Exact Lambertian horizon integral:
-                        // cos^2(alpha) = 1 / (1 + tan^2(alpha)), sin(alpha) = tan(alpha) * cos(alpha).
-                        let cos2 = 1.0 / (1.0 + max_slope * max_slope);
-                        let cos_a = cos2.sqrt();
-                        let cos3 = cos2 * cos_a;
-                        let sin_a = (max_slope * cos_a).clamp(0.0, 1.0);
-                        let sin3 = sin_a * sin_a * sin_a;
-
-                        svf_sum += cos2;
-                        bent_xz_sum += dir * cos3;
-                        bent_y_sum += 1.0 - sin3;
-                    }
-
-                    let mut svf_val = (svf_sum * inv_rays).clamp(0.0, 1.0);
-                    if sheltered {
-                        svf_val *= 1.0 - SVF_EAVE_OVERHEAD_DAMP;
-                    }
-                    let bent_3d = Vec3::new(
-                        bent_xz_sum.x * inv_rays,
-                        (bent_y_sum * inv_rays).max(SVF_EPS),
-                        bent_xz_sum.y * inv_rays,
-                    )
-                    .normalize_or(Vec3::Y);
-                    (svf_val, Vec2::new(bent_3d.x, bent_3d.z))
-                };
+                open_air.push((!inside_wall).then(|| sky_at(p, &ray_dirs, buildings, sheltered)));
 
                 let base = (z * SVF_MAP_SIDE_PX + x) * SVF_MAP_CHANNELS;
-                texels[base] = encode_unorm8(svf);
-                texels[base + 1] = encode_snorm8_to_unorm8(bent_xz.x);
-                texels[base + 2] = encode_snorm8_to_unorm8(bent_xz.y);
-                texels[base + 3] = encode_unorm8(eave_shelter);
+                texels[base + 3] = encode_unorm8(if sheltered { 1.0 } else { 0.0 });
             }
         }
 
-        let texels = match texels.try_into() {
-            Ok(array) => array,
-            Err(_) => Box::new([0_u8; SVF_MAP_BYTES]),
-        };
+        let (pixels, _) = texels.as_chunks_mut::<SVF_MAP_CHANNELS>();
+        for (index, px) in pixels.iter_mut().enumerate() {
+            let (svf, bent_xz) = open_air[index]
+                .or_else(|| nearest_open_air(&open_air, index))
+                .unwrap_or((0.0, Vec2::ZERO));
+            px[0] = encode_unorm8(svf);
+            px[1] = encode_snorm8_to_unorm8(bent_xz.x);
+            px[2] = encode_snorm8_to_unorm8(bent_xz.y);
+        }
 
         Self {
             origin_xz_m: origin,
@@ -387,6 +380,9 @@ impl SvfGiMap {
 
     /// Zero-allocation bilinear world-space sampler matching GPU `Rgba8Unorm` linear clamp-to-edge.
     ///
+    /// Valid at street level only. For anything that can rise above an eave, such as a roof,
+    /// use [`Self::sample_world_xyz`].
+    ///
     /// Non-finite coordinates safely return [`SvfGiSample::OPEN_SKY`].
     #[inline]
     pub(crate) fn sample_world_xz(&self, world_xz_m: Vec2) -> SvfGiSample {
@@ -418,23 +414,121 @@ impl SvfGiMap {
         let bot = c01.lerp(c11, fx);
         let rgba = top.lerp(bot, fz);
 
-        let svf = rgba.x.clamp(0.0, 1.0);
-        let mut bent_xz = Vec2::new(rgba.y * 2.0 - 1.0, rgba.z * 2.0 - 1.0);
-        let len_sq = bent_xz.length_squared();
-        if len_sq > 1.0 {
-            bent_xz /= len_sq.sqrt();
-        }
-        let bent_y = (1.0 - bent_xz.length_squared()).max(0.0).sqrt();
-        let bent_normal = Vec3::new(bent_xz.x, bent_y, bent_xz.y).normalize_or(Vec3::Y);
-        let eave_shelter = rgba.w.clamp(0.0, 1.0);
+        let bent_xz = Vec2::new(rgba.y * 2.0 - 1.0, rgba.z * 2.0 - 1.0);
+        SvfGiSample::from_channels(rgba.x, bent_xz, rgba.w)
+    }
 
-        SvfGiSample {
-            svf,
-            bent_normal_xz: bent_xz,
-            bent_normal,
-            eave_shelter,
+    /// [`Self::sample_world_xz`] for a point at any height.
+    ///
+    /// Up to `eave_height_m` above `ground_y_m` this is the street-level sample, which errs
+    /// dark on upper walls. It then fades to [`SvfGiSample::OPEN_SKY`] over 1 m. The map
+    /// stores no heights, so the caller passes the ground and eave of the building at or
+    /// nearest to the point. A taller neighbour does not shade a roof.
+    #[inline]
+    pub(crate) fn sample_world_xyz(
+        &self,
+        world_m: Vec3,
+        ground_y_m: f32,
+        eave_height_m: f32,
+    ) -> SvfGiSample {
+        if !world_m.is_finite() || !ground_y_m.is_finite() {
+            return SvfGiSample::OPEN_SKY;
+        }
+        let street = self.sample_world_xz(world_m.xz());
+        let above_eave_m = world_m.y - ground_y_m - sanitize_non_neg(eave_height_m);
+        let t = (above_eave_m / SVF_HEIGHT_FADE_M).clamp(0.0, 1.0);
+        let open = t * t * (3.0 - 2.0 * t);
+        SvfGiSample::from_channels(
+            street.svf + (1.0 - street.svf) * open,
+            street.bent_normal_xz * (1.0 - open),
+            street.eave_shelter * (1.0 - open),
+        )
+    }
+}
+
+/// SVF and horizontal bent normal at a street-level point outside every wall.
+fn sky_at(
+    p: Vec2,
+    ray_dirs: &[Vec2; SVF_AZIMUTH_RAYS],
+    buildings: &[BuildingBox],
+    sheltered: bool,
+) -> (f32, Vec2) {
+    let inv_rays = 1.0 / SVF_AZIMUTH_RAYS as f32;
+    let mut svf_sum = 0.0_f32;
+    let mut bent_xz_sum = Vec2::ZERO;
+    let mut bent_y_sum = 0.0_f32;
+
+    for &dir in ray_dirs {
+        let mut max_slope = 0.0_f32;
+        for b in buildings {
+            if b.wall_height_m <= 0.0 {
+                continue;
+            }
+            if let Some(hit_m) = b.ray_entry_m(p, dir) {
+                let slope = b.wall_height_m / hit_m.max(SVF_MIN_WALL_DIST_M);
+                if slope > max_slope {
+                    max_slope = slope;
+                }
+            }
+        }
+        // Exact Lambertian horizon integral:
+        // cos^2(alpha) = 1 / (1 + tan^2(alpha)), sin(alpha) = tan(alpha) * cos(alpha).
+        let cos2 = 1.0 / (1.0 + max_slope * max_slope);
+        let cos_a = cos2.sqrt();
+        let cos3 = cos2 * cos_a;
+        let sin_a = (max_slope * cos_a).clamp(0.0, 1.0);
+        let sin3 = sin_a * sin_a * sin_a;
+
+        svf_sum += cos2;
+        bent_xz_sum += dir * cos3;
+        bent_y_sum += 1.0 - sin3;
+    }
+
+    let mut svf = (svf_sum * inv_rays).clamp(0.0, 1.0);
+    if sheltered {
+        svf *= 1.0 - SVF_EAVE_OVERHEAD_DAMP;
+    }
+    let bent = Vec3::new(
+        bent_xz_sum.x * inv_rays,
+        (bent_y_sum * inv_rays).max(SVF_EPS),
+        bent_xz_sum.y * inv_rays,
+    )
+    .normalize_or(Vec3::Y);
+    (svf, Vec2::new(bent.x, bent.z))
+}
+
+/// Value of the open-air texel nearest to `index` within [`SVF_DILATE_TEXELS`], if any.
+///
+/// Equally near texels are averaged, so a corner or a one-texel wall favors neither side.
+fn nearest_open_air(open_air: &[Option<(f32, Vec2)>], index: usize) -> Option<(f32, Vec2)> {
+    let side = SVF_MAP_SIDE_PX as isize;
+    let (x, z) = (index as isize % side, index as isize / side);
+    let mut nearest_sq = isize::MAX;
+    let mut sum = (0.0_f32, Vec2::ZERO);
+    let mut count = 0.0_f32;
+    for dz in -SVF_DILATE_TEXELS..=SVF_DILATE_TEXELS {
+        for dx in -SVF_DILATE_TEXELS..=SVF_DILATE_TEXELS {
+            let (nx, nz) = (x + dx, z + dz);
+            if !(0..side).contains(&nx) || !(0..side).contains(&nz) {
+                continue;
+            }
+            let Some((svf, bent_xz)) = open_air[(nz * side + nx) as usize] else {
+                continue;
+            };
+            let dist_sq = dx * dx + dz * dz;
+            if dist_sq < nearest_sq {
+                nearest_sq = dist_sq;
+                sum = (0.0, Vec2::ZERO);
+                count = 0.0;
+            }
+            if dist_sq == nearest_sq {
+                sum.0 += svf;
+                sum.1 += bent_xz;
+                count += 1.0;
+            }
         }
     }
+    (count > 0.0).then(|| (sum.0 / count, sum.1 / count))
 }
 
 /// Jimenez (2016) 5-FMA cubic GTAO multi-bounce energy restoration.
@@ -703,6 +797,102 @@ mod tests {
     }
 
     #[test]
+    fn samples_beside_a_wall_match_the_open_air_there() {
+        // A 5 m wall box whose faces lie on texel boundaries.
+        let wall = [BuildingBox::new(
+            Vec2::new(40.0, 40.0),
+            Vec2::new(52.0, 50.0),
+            5.0,
+            EAVE_M,
+        )];
+        let map = SvfGiMap::bake(&wall);
+        let rays = azimuth_directions();
+        for (at, out, min_lean) in [
+            (Vec2::new(52.01, 45.3), Vec2::X, 0.75),
+            (Vec2::new(39.99, 45.3), Vec2::NEG_X, 0.75),
+            (Vec2::new(46.2, 50.01), Vec2::Y, 0.75),
+            (Vec2::new(46.2, 39.99), Vec2::NEG_Y, 0.75),
+            // The bent normal swings round a corner within one texel, so the filter rounds it.
+            (Vec2::new(52.01, 49.99), Vec2::X, 0.6),
+        ] {
+            let sample = map.sample_world_xz(at);
+            let (svf, bent_xz) = sky_at(at, &rays, &wall, true);
+            assert!(
+                (sample.svf - svf).abs() < 0.06,
+                "SVF beside the wall at {at} is {}, open air there is {svf}",
+                sample.svf
+            );
+            assert!(
+                sample.bent_normal_xz.dot(out) > min_lean * bent_xz.dot(out),
+                "bent normal at {at} is {}, open air there is {bent_xz}",
+                sample.bent_normal_xz
+            );
+            assert!((sample.eave_shelter - 1.0).abs() < 1e-4);
+        }
+
+        // Shelter is not spread, and the middle of the building stays closed.
+        assert_eq!(map.texel_rgba(46, 45)[0], 0);
+        assert_eq!(map.texel_rgba(51, 45)[3], 255);
+        assert_eq!(map.texel_rgba(53, 45)[3], 0);
+    }
+
+    #[test]
+    fn a_thin_wall_favors_neither_side() {
+        let map = SvfGiMap::bake(&[BuildingBox::new(
+            Vec2::new(40.0, 20.0),
+            Vec2::new(41.0, 80.0),
+            5.0,
+            0.0,
+        )]);
+        let [svf, bent_x, _, _] = map.texel_rgba(40, 50);
+        assert_eq!(svf, map.texel_rgba(39, 50)[0]);
+        assert!(bent_x.abs_diff(128) <= 1, "{bent_x}");
+    }
+
+    #[test]
+    fn samples_fade_to_open_sky_above_the_eave() {
+        let (ground_y, eave) = (3.0, 5.0);
+        let map = SvfGiMap::bake(&[BuildingBox::new(
+            Vec2::new(40.0, 40.0),
+            Vec2::new(52.0, 50.0),
+            eave,
+            EAVE_M,
+        )]);
+        let at = |height: f32| {
+            map.sample_world_xyz(Vec3::new(52.3, ground_y + height, 45.5), ground_y, eave)
+        };
+        let street = map.sample_world_xz(Vec2::new(52.3, 45.5));
+        for height in [-1.0, 0.0, 1.7, eave] {
+            assert_eq!(at(height), street, "{height} m");
+        }
+
+        let mut last = street;
+        for step in 1..=10 {
+            let next = at(eave + step as f32 * 0.1 * SVF_HEIGHT_FADE_M);
+            assert!(next.svf > last.svf && next.svf - last.svf < 0.15);
+            assert!(next.eave_shelter < last.eave_shelter);
+            assert!(next.bent_normal.y > last.bent_normal.y);
+            assert!((next.bent_normal.length() - 1.0).abs() < 1e-4);
+            last = next;
+        }
+        assert!((last.svf - 1.0).abs() < 1e-4 && last.eave_shelter < 1e-4);
+        assert_eq!(at(40.0), SvfGiSample::OPEN_SKY);
+
+        // A roof over the closed middle of the building sees the sky.
+        let roof = map.sample_world_xyz(Vec3::new(46.0, ground_y + 7.0, 45.0), ground_y, eave);
+        assert_eq!(roof, SvfGiSample::OPEN_SKY);
+
+        for (point, ground) in [(Vec3::NAN, 0.0), (Vec3::ZERO, f32::INFINITY)] {
+            assert_eq!(
+                map.sample_world_xyz(point, ground, eave),
+                SvfGiSample::OPEN_SKY
+            );
+        }
+        let bad_eave = map.sample_world_xyz(Vec3::new(52.3, 3.5, 45.5), ground_y, f32::NAN);
+        assert!((0.0..=1.0).contains(&bad_eave.svf) && bad_eave.bent_normal.is_finite());
+    }
+
+    #[test]
     fn sample_world_xz_is_zero_alloc_and_nan_safe() {
         let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
         let map = SvfGiMap::bake_from_buildings(&bundle.region.settlement.buildings);
@@ -717,11 +907,14 @@ mod tests {
                 let z = (i / 64) as f32 * 8.0 + 0.63;
                 let sample = map.sample_world_xz(black_box(Vec2::new(x, z)));
                 acc += sample.svf + sample.eave_shelter + sample.bent_normal.y;
+                acc += map
+                    .sample_world_xyz(black_box(Vec3::new(x, 5.5, z)), 0.0, 5.0)
+                    .svf;
             }
         });
         assert_eq!(
             alloc_count, 0,
-            "SvfGiMap::sample_world_xz must make 0 steady-state heap allocations"
+            "SvfGiMap sampling must make 0 steady-state heap allocations"
         );
         assert!(acc.is_finite() && acc > 0.0);
 

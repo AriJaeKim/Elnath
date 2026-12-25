@@ -5,6 +5,21 @@
 //! integral clamped smoothly to `0` at the `1.1 m` boundary (`detail::GLOW_M`).
 //! Prepass-excluded, `AlphaMode::Add`, zero raymarch loops, zero simulation or
 //! replay impact.
+//!
+//! Caller contract:
+//!
+//! - The camera needs a `DepthPrepass`. The pipeline turns the depth test off and
+//!   `cone.wesl` ends each view ray at the prepass depth instead. Without that
+//!   pass, a lamp behind a wall glows through it, and so does one behind an opaque
+//!   material that skips the prepass.
+//! - Intensity is in scene units before exposure. Pass a lamp's current lumens
+//!   through [`cone_intensity_from_lumens`]; `cone.wesl` applies `view.exposure`.
+//!
+//! Approximation: the phase function is evaluated once, at the chord midpoint. Seen
+//! from outside the volume that is the closest approach (`s_mid = 0`), where the
+//! phase does not depend on the view direction. Forward scattering only shows with
+//! the camera inside. The midpoint ignores opaque surfaces, so that a surface can
+//! only take light away; a wall behind the flame must not brighten the glow.
 #![cfg_attr(
     not(test),
     expect(
@@ -14,7 +29,7 @@
 )]
 
 use crate::{
-    atmosphere::GASLAMP_COLOR,
+    atmosphere::{GASLAMP_COLOR, STREET_LUMENS},
     detail::{Effects, GLOW_M, MIST_CLEAR, MIST_RAIN},
 };
 use bevy::{
@@ -23,7 +38,8 @@ use bevy::{
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
     render::render_resource::{
-        AsBindGroup, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+        AsBindGroup, CompareFunction, Face, RenderPipelineDescriptor, ShaderType,
+        SpecializedMeshPipelineError,
     },
     shader::ShaderRef,
 };
@@ -45,21 +61,38 @@ pub(crate) const CONE_MAX_ANISOTROPY_G: f32 = 0.95;
 pub(crate) const CONE_RAY_EPS: f32 = 0.000_001;
 /// `1 / (4 * pi)` normalization for the Henyey–Greenstein phase function (keep in sync with `cone.wesl`).
 pub(crate) const CONE_INV_FOUR_PI: f32 = 1.0 / (4.0 * PI);
-/// Default radiant intensity scale matching `detail::mist` `light_intensity`.
-pub(crate) const CONE_DEFAULT_INTENSITY: f32 = 9.0;
+/// Cone intensity per lamp lumen, matching the magnitude of `detail::mist`.
+///
+/// `FogVolume` lights its air with `lumens / (4 * pi)` candela times its
+/// `light_intensity` (`9.0`) and `scattering` (`0.3`), and applies no phase
+/// function to point lights. The cone's phase carries its own `1 / (4 * pi)`,
+/// so only `9.0 * 0.3` is left.
+pub(crate) const CONE_INTENSITY_PER_LUMEN: f32 = 9.0 * 0.3;
+/// Pre-exposure intensity of a fully lit street lamp (`4300 lm`).
+pub(crate) const CONE_DEFAULT_INTENSITY: f32 = cone_intensity_from_lumens(STREET_LUMENS);
 
 /// GPU uniform and additive Bevy [`Material`] for instanced analytic gaslamp cones.
 ///
 /// Layout matches `GaslampConeUniform` in `cone.wesl` (`48 B`, 16-byte aligned).
-/// Entities sharing one `Handle<GaslampConeUniform>` with `center_radius_m.xyz == Vec3::ZERO`
-/// draw in a single instanced batch using each entity's `Transform` translation as flame center.
+/// Entities can share one `Handle<GaslampConeUniform>` with `center_radius_m.xyz == Vec3::ZERO`
+/// and take their flame center from each entity's `Transform`. The transparent phase sorts by
+/// distance and batches only neighbors, so another transparent mesh between two lamps splits
+/// their batch. One draw for every lamp is the best case, not a guarantee.
 #[derive(Asset, TypePath, AsBindGroup, ShaderType, Clone, Copy, Debug, PartialEq)]
 #[repr(C, align(16))]
 pub(crate) struct GaslampConeUniform {
-    /// Local offset or world-space flame center `(x, y, z)` and outer radius `w` (`1.1 m`).
+    /// Flame center `(x, y, z)` as an offset in the entity's local space, and outer radius `w`
+    /// (`1.1 m`).
+    ///
+    /// `cone.wesl` moves the offset to world space with `world_from_local`, so it equals a world
+    /// position only under an identity `Transform`. An entity placed by its `Transform` must use
+    /// [`GaslampConeUniform::instanced`], or the lamp position is applied twice. The radius is not
+    /// scaled, so keep the `Transform` scale at 1. [`evaluate_analytic_cone`] has no transform
+    /// and reads the offset as a world position.
     #[uniform(0)]
     pub(crate) center_radius_m: Vec4,
-    /// Linear amber RGB `(r, g, b)` and radiant intensity scale `w` (`>= 0`).
+    /// Linear amber RGB `(r, g, b)` and pre-exposure intensity `w` (`>= 0`) from
+    /// [`cone_intensity_from_lumens`].
     #[uniform(0)]
     pub(crate) color_intensity: Vec4,
     /// `(sigma_s, anisotropy_g, rain_density, core_radius_m)`.
@@ -74,7 +107,8 @@ impl Default for GaslampConeUniform {
 }
 
 impl GaslampConeUniform {
-    /// Builds a sanitized analytic cone uniform for a light at `center_m`.
+    /// Builds a sanitized analytic cone uniform for a light at `center_m`, an offset in the
+    /// entity's local space. See [`GaslampConeUniform::center_radius_m`].
     pub(crate) fn new(
         center_m: Vec3,
         radius_m: f32,
@@ -97,6 +131,8 @@ impl GaslampConeUniform {
     }
 
     /// Standard Victorian amber gaslamp cone at `center_m` with outer radius `1.1 m`.
+    ///
+    /// On the GPU, a nonzero `center_m` needs an entity with an identity `Transform`.
     pub(crate) fn for_gaslamp(center_m: Vec3, intensity: f32, rain: f32) -> Self {
         Self::new(
             center_m,
@@ -148,10 +184,20 @@ impl Material for GaslampConeUniform {
         _: &MeshVertexBufferLayoutRef,
         _: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        // Render back faces of the 1.1 m bounding box so the glow stays visible
-        // when the camera enters inside the cone radius.
-        descriptor.primitive.cull_mode = Some(Face::Front);
+        draw_back_faces_over_scene(descriptor);
         Ok(())
+    }
+}
+
+/// Draws back faces, so the glow stays when the camera is inside the volume, and
+/// draws them over everything. A depth test would drop the whole glow wherever the
+/// lantern, its post or a wall stands in front of the back face. `cone.wesl` ends
+/// the ray at that surface instead.
+fn draw_back_faces_over_scene(descriptor: &mut RenderPipelineDescriptor) {
+    descriptor.primitive.cull_mode = Some(Face::Front);
+    if let Some(depth) = &mut descriptor.depth_stencil {
+        depth.depth_compare = Some(CompareFunction::Always);
+        depth.depth_write_enabled = Some(false);
     }
 }
 
@@ -168,6 +214,14 @@ pub(crate) fn register(app: &mut App) {
 #[inline]
 pub(crate) const fn cones_enabled(effects: Effects) -> bool {
     effects.glow
+}
+
+/// Pre-exposure cone intensity for a lamp's current output in lumens.
+///
+/// Linear, so a `6400 lm` forge lamp glows `6400 / 4300` as bright as a street lamp.
+#[inline]
+pub(crate) const fn cone_intensity_from_lumens(lumens: f32) -> f32 {
+    CONE_INTENSITY_PER_LUMEN * lumens
 }
 
 /// Maps normalized rain/storm strength `[0, 1]` to medium scattering coefficient `sigma_s`.
@@ -187,7 +241,28 @@ pub(crate) fn cone_volume_mesh(radius_m: f32) -> Mesh {
     Cuboid::from_length(2.0 * r).into()
 }
 
+/// CPU reference for `cone.wesl::scene_limit_m`: the distance along the view ray to
+/// the nearer of the volume's back face and the opaque scene.
+///
+/// `scene_ndc` is the pixel's NDC position with its reverse-Z prepass depth, where
+/// `0` is the empty sky.
+#[inline]
+pub(crate) fn scene_limit_m(
+    world_from_clip: Mat4,
+    camera_m: Vec3,
+    scene_ndc: Vec3,
+    back_face_dist_m: f32,
+) -> f32 {
+    if scene_ndc.z <= 0.0 {
+        return back_face_dist_m;
+    }
+    let scene_m = world_from_clip.project_point3(scene_ndc);
+    back_face_dist_m.min(scene_m.distance(camera_m))
+}
+
 /// CPU reference evaluator matching `cone.wesl::evaluate_analytic_cone`.
+///
+/// Returns scene-referred radiance; `cone.wesl::fragment` then applies `view.exposure`.
 ///
 /// Computes the closed-form Pegoraro–Parker single-scattering `atan` integral
 /// over `[0, max_dist_m]` intersected with the sphere of radius `uniform.center_radius_m.w`,
@@ -257,7 +332,7 @@ pub(crate) fn evaluate_analytic_cone(
         .scatter_params
         .y
         .clamp(-CONE_MAX_ANISOTROPY_G, CONE_MAX_ANISOTROPY_G);
-    let s_mid = 0.5 * (s0 + s1);
+    let s_mid = 0.5 * (s0 + half_chord);
     let cos_theta = (-s_mid / (s_mid * s_mid + a * a).sqrt()).clamp(-1.0, 1.0);
     let hg_denom = (1.0 + g * g - 2.0 * g * cos_theta).max(1e-4);
     let phase = CONE_INV_FOUR_PI * (1.0 - g * g) / (hg_denom * hg_denom.sqrt());
@@ -297,7 +372,15 @@ fn sanitize_unit(v: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::render::render_resource::encase::{ShaderSize, UniformBuffer};
+    use crate::atmosphere::{FORGE_LUMENS, PAPER_M};
+    use bevy::{
+        camera::CameraProjection,
+        light::FogVolume,
+        render::render_resource::{
+            DepthStencilState, TextureFormat,
+            encase::{ShaderSize, UniformBuffer},
+        },
+    };
     use std::hint::black_box;
 
     #[test]
@@ -519,7 +602,7 @@ mod tests {
         }
 
         let edge = (disc / r_sq).clamp(0.0, 1.0);
-        let s_mid = 0.5 * ((t_enter - t_closest) + (t_exit - t_closest));
+        let s_mid = 0.5 * ((t_enter - t_closest) + half);
         let g = uniform.scatter_params.y;
         let cos_theta = -s_mid / (s_mid * s_mid + a * a).sqrt();
         let hg_denom = 1.0 + g * g - 2.0 * g * cos_theta;
@@ -550,6 +633,7 @@ mod tests {
             "let perp = u + d * t_closest;",
             "atan(s1 / a) - atan(s0 / a)",
             "let edge_window = edge * edge;",
+            "let s_mid = 0.5 * (s0 + half_chord);",
         ] {
             assert!(
                 shader.contains(expected),
@@ -564,6 +648,136 @@ mod tests {
             );
         }
         assert!((CONE_INV_FOUR_PI - 0.079_577_47).abs() < 1e-7);
+    }
+
+    #[test]
+    fn pipeline_never_depth_rejects_or_writes_the_volume() {
+        // What Bevy hands a blended material: reverse-Z test on, depth writes off.
+        let mut descriptor = RenderPipelineDescriptor {
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::GreaterEqual),
+                stencil: default(),
+                bias: default(),
+            }),
+            ..default()
+        };
+        draw_back_faces_over_scene(&mut descriptor);
+        assert_eq!(descriptor.primitive.cull_mode, Some(Face::Front));
+        let depth = descriptor.depth_stencil.unwrap();
+        assert_eq!(depth.depth_compare, Some(CompareFunction::Always));
+        assert_eq!(depth.depth_write_enabled, Some(false));
+
+        let mut no_depth = RenderPipelineDescriptor::default();
+        draw_back_faces_over_scene(&mut no_depth);
+        assert_eq!(no_depth.depth_stencil, None);
+
+        // `specialize` needs a render device, so check that it calls the helper.
+        let source = include_str!("cone.rs").replace("\r\n", "\n");
+        let (_, specialize) = source.split_once("    fn specialize(").unwrap();
+        let (body, _) = specialize.split_once("\n    }\n").unwrap();
+        assert!(body.contains("draw_back_faces_over_scene(descriptor);"));
+    }
+
+    #[test]
+    fn glow_stops_at_the_nearest_opaque_surface() {
+        let lamp = PAPER_M;
+        let camera = lamp + Vec3::new(0.0, 0.0, 4.0);
+        let uniform = GaslampConeUniform::for_gaslamp(lamp, CONE_DEFAULT_INTENSITY, 0.0);
+        // Bevy's own reverse-Z projection; an unrotated camera looks down -Z at the lamp.
+        let clip_from_world =
+            PerspectiveProjection::default().get_clip_from_view() * Mat4::from_translation(-camera);
+        let world_from_clip = clip_from_world.inverse();
+
+        // A ray 5 cm off the flame, through the back face of the volume.
+        let back = lamp + Vec3::new(0.05, 0.0, -CONE_RADIUS_M);
+        let ray = back - camera;
+        let back_dist = ray.length();
+        let ndc =
+            |distance: f32| clip_from_world.project_point3(camera + ray.normalize() * distance);
+        let limit = |scene_ndc: Vec3| scene_limit_m(world_from_clip, camera, scene_ndc, back_dist);
+        let glow = |max_dist_m: f32| evaluate_analytic_cone(camera, ray, max_dist_m, &uniform);
+        let open = glow(back_dist);
+
+        // The front of the lantern's 0.3 m paper box, inside the volume.
+        let paper_dist = 4.0 - 0.15;
+        let paper = ndc(paper_dist);
+        assert!(
+            paper.z > ndc(back_dist).z,
+            "a reverse-Z test would reject the back face behind the paper"
+        );
+        assert!((limit(paper) - paper_dist).abs() < 1e-3);
+        let before_paper = glow(limit(paper));
+        assert!(before_paper.x > 0.05 * open.x && before_paper.x < 0.5 * open.x);
+
+        // A wall inside the volume but behind the flame hides less of the glow.
+        let wall_behind = glow(limit(ndc(4.5)));
+        assert!(wall_behind.x > before_paper.x && wall_behind.x < open.x);
+
+        // Moving a surface away from the camera never dims the glow, so none brightens it.
+        let mut last = Vec3::ZERO;
+        for step in 0..=80 {
+            let next = glow(limit(ndc(2.5 + step as f32 * 0.05)));
+            assert!(next.x >= last.x && next.x <= open.x * 1.0001, "step {step}");
+            last = next;
+        }
+
+        // A wall in front of the volume hides it, and one past it changes nothing.
+        assert_eq!(glow(limit(ndc(2.0))), Vec3::ZERO);
+        assert_eq!(limit(ndc(30.0)), back_dist);
+
+        // Empty sky has reverse-Z depth 0.
+        assert_eq!(limit(paper.with_z(0.0)), back_dist);
+        assert_eq!(glow(limit(paper.with_z(0.0))), open);
+    }
+
+    #[test]
+    fn intensity_scales_with_lumens_and_matches_the_fog_volume() {
+        let mut world = World::new();
+        let mist = world.spawn(crate::detail::mist()).id();
+        let fog = world.get::<FogVolume>(mist).unwrap();
+        assert_eq!(
+            CONE_INTENSITY_PER_LUMEN,
+            fog.light_intensity * fog.scattering
+        );
+        assert_eq!(CONE_ANISOTROPY_G, fog.scattering_asymmetry);
+        assert_eq!(MIST_CLEAR, fog.density_factor);
+
+        let glow = |lumens: f32| {
+            let uniform = GaslampConeUniform::instanced(cone_intensity_from_lumens(lumens), 0.0);
+            evaluate_analytic_cone(Vec3::Z * 4.0, Vec3::NEG_Z, 10.0, &uniform)
+        };
+        let ratio = glow(FORGE_LUMENS) / glow(STREET_LUMENS);
+        assert!((ratio - Vec3::splat(FORGE_LUMENS / STREET_LUMENS)).length() < 1e-4);
+        assert_eq!(glow(0.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn shader_clamps_to_scene_depth_and_applies_exposure() {
+        // Git may check the shader out with CRLF line endings.
+        let shader = include_str!("cone.wesl").replace("\r\n", "\n");
+        for (expected, count) in [
+            (
+                "@if(DEPTH_PREPASS)\nimport bevy_pbr::{prepass::utils::prepass_depth,",
+                1,
+            ),
+            ("@if(DEPTH_PREPASS)\nfn scene_limit_m(", 1),
+            ("if depth <= 0.0 {\n        return back_face_dist_m;", 1),
+            (
+                "return min(back_face_dist_m, distance(scene_m, view.world_position));",
+                1,
+            ),
+            (
+                "var max_dist_m = length(ray);\n    @if(DEPTH_PREPASS) {\n        \
+                 max_dist_m = scene_limit_m(in.clip_position, max_dist_m);\n    }",
+                1,
+            ),
+            ("return vec4<f32>(radiance * view.exposure, 0.0);", 1),
+            ("* view.exposure", 1),
+        ] {
+            assert_eq!(shader.matches(expected).count(), count, "{expected}");
+        }
     }
 
     #[test]

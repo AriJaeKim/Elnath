@@ -454,7 +454,7 @@ pub(crate) fn lantern(lumens: f32) -> impl Bundle {
 }
 
 pub(crate) const STREET_LUMENS: f32 = 4300.;
-const FORGE_LUMENS: f32 = 6400.;
+pub(crate) const FORGE_LUMENS: f32 = 6400.;
 
 /// Post feet and lumens of the plaza and forge lamps. The arm points along +Z.
 pub(crate) fn lamp_sites(valley: &Valley, centre: Vec3) -> Vec<(Transform, f32)> {
