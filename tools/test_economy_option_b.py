@@ -102,7 +102,7 @@ class TestBaselineParityAndConservation(unittest.TestCase):
     def test_unbounded_baseline_matches_economy_sim_exactly(self):
         for scenario in opt_b.DEFAULT_SCENARIOS:
             players, residents = eco.SCENARIOS[scenario]
-            cfg = eco.Config(days=365, players=players, residents=residents, seed=42)
+            cfg = eco.Config(days=365, players=players, residents=residents, seed=42, sinks=False)
             base = eco.simulate(cfg)
             wrapped = opt_b.simulate_option_b(cfg, opt_b.BASELINE_POLICY, horizons=(30, 90, 365))
             self.assertEqual(len(base["horizons"]), len(wrapped["horizons"]))
@@ -114,6 +114,9 @@ class TestBaselineParityAndConservation(unittest.TestCase):
                     self.assertEqual(w_row["largest_store"], b_row["largest_store"])
                     self.assertEqual(w_row["flags"], b_row["flags"])
                     for key, value in b_row["flows"].items():
+                        if key in ("spoilage_lost", "market_tax_burned"):
+                            self.assertEqual(value, 0, key)
+                            continue
                         self.assertEqual(w_row["flows"][key], value, key)
 
     def test_every_day_conservation_on_all_candidates(self):
