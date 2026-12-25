@@ -80,7 +80,8 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// A signed claim on one seat (or on any unclaimed seat) for one client id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `Debug` leaves out the signature, because with it the token is a credential.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SeatToken {
     pub protocol: u64,
     /// `None` asks the zone for the first seat no peer has held since startup.
@@ -91,6 +92,18 @@ pub struct SeatToken {
     /// Unix seconds. The token admits links strictly before this time.
     pub expires_at: u64,
     mac: [u8; MAC_BYTES],
+}
+
+impl std::fmt::Debug for SeatToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeatToken")
+            .field("protocol", &self.protocol)
+            .field("seat", &self.seat)
+            .field("client_id", &self.client_id)
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SeatToken {
@@ -492,6 +505,12 @@ impl RevocationList {
         Ok(())
     }
 
+    /// Check the token of a link that already holds `slot`.
+    pub(crate) fn check_seated(&self, slot: u16, token: &SeatToken) -> Result<(), Refusal> {
+        self.check_token(token)?;
+        self.check_seat(slot, token.issued_at)
+    }
+
     /// Open claims only acquire a concrete seat during admission.
     pub(crate) fn check_seat(&self, seat: u16, issued_at: u64) -> Result<(), Refusal> {
         let cutoff = self.seats.get(&seat);
@@ -600,7 +619,7 @@ pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
 
 /// Fill `bytes` from exactly twice as many hex digits. False if `text` is
 /// anything else.
-fn unhex_into(text: &str, bytes: &mut [u8]) -> bool {
+pub(crate) fn unhex_into(text: &str, bytes: &mut [u8]) -> bool {
     let digit = |b: u8| char::from(b).to_digit(16);
     let (pairs, odd) = text.as_bytes().as_chunks::<2>();
     odd.is_empty()

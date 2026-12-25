@@ -1,4 +1,5 @@
 //! Native preview of the same region exported by the offline CLI.
+mod action_fsm;
 mod ajian_gestures;
 mod atmosphere;
 mod avatar;
@@ -17,6 +18,7 @@ mod help;
 mod holdout;
 mod horizon;
 mod hud;
+mod ik;
 mod impostor;
 mod introspect;
 mod live;
@@ -25,6 +27,7 @@ mod look;
 mod masonry;
 mod mesh_lod;
 mod motion_qa;
+mod npc_llm;
 mod online;
 mod paint;
 mod practice;

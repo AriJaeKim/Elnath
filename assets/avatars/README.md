@@ -13,7 +13,7 @@ The metadata of the two traveler VRMs, revisions 1.4 and 1.5, links the standard
 
 | File | Content | SHA-256 |
 |---|---|---|
-| yura.vrm | Default player rig. VRM 1.0 skinned humanoid in fixed clothing, with expression morphs, 23 springs and 20 colliders | `3381923a2a8c90f5d02f5f3f49885aa7c0ea0e6fdf29444eedfec81b1018628c` |
+| yura.vrm | Default player rig. VRM 1.0 skinned humanoid in fixed clothing, with expression morphs, 23 springs and 20 colliders | `0d3faa5c92b9d94343b98925779ac026b4d4bb2f9c892f5c4c76ccada086c7ea` |
 | traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `30eea45c7d3b3147073435c85ce541f92d1380d8ca79ed9ab73d52eadb0bb731` |
 | traveler-layered.vrm | Resident, online player and fallback rig with removable jacket, scarf and headgear, using the same painted sheets | `5dabf95f7536425eb87e3c12f4f8f75b513c263b8d33df0c0ebac10ec08f2b00` |
 | traveler.vrma | VRMA 1.0 looping idle pose | `bc9691792df2e71f5259c39d9bab76460a5b332bc13126f137bf0ae81e4c54af` |
@@ -26,11 +26,11 @@ Use `--avatar assets/avatars/traveler-layered.vrm` to play as Aster. Use the loc
 
 ## Yura
 
-Ariel's original dressed avatar, revision 15.4h. The body derives from the Blender Studio Human Base Meshes bundle, which is CC0. The clothing, hair and textures are original Elnath work. She has no generator in this repository, so the file cannot be rebuilt from source here.
+Ariel's original dressed avatar, revision 15.4h. The body derives from the Blender Studio Human Base Meshes bundle, which is CC0. The clothing, hair and textures are original Elnath work. She has no generator in this repository, so the file cannot be rebuilt from source here. After export, 46 zero-length normals on the boot soles were replaced in place with the normals of their adjacent faces. A new export needs the same fix.
 
-The file is 43,570,028 bytes, with 146 skin joints, 41 materials, 26 embedded images and 867,696 triangles. Aster has 74,816 triangles. The springs move the hair (6 chains), the apron and the lower edge of the suit and harness (13, named `Skirt_0` to `Skirt_12`), the neck ribbon (2) and the head ribbon (2). She has no clip of her own and plays `traveler.vrma`.
+The file is 43,570,396 bytes, with 146 skin joints, 41 materials, 26 embedded images and 867,696 triangles. Aster has 74,816 triangles. The springs move the hair (6 chains), the apron and the lower edge of the suit and harness (13, named `Skirt_0` to `Skirt_12`), the neck ribbon (2) and the head ribbon (2). She has no clip of her own and plays `traveler.vrma`.
 
-The embedded VRM metadata names Ariel as author and links the standard VRM license page. It does not name MIT and leaves the permission fields out, so other VRM software can show the stricter VRM defaults. The MIT license of this repository applies. A later export should state it in the file.
+The embedded VRM 1.0 metadata names Ariel as author, links the standard VRM license page (`https://vrm.dev/licenses/1.0/`) and `https://spdx.org/licenses/MIT.html`, and explicitly sets all MIT/SFW permission fields via `tools/patch_vrm_metadata.py --apply-mit` while preserving the BIN chunk byte-for-byte.
 
 Customizer support differs by rig:
 

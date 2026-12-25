@@ -55,6 +55,8 @@ fn server_help_lists_every_option_and_exits_zero() {
         "--server-addr",
         "--seat",
         "--connect-ttl",
+        "--serve-login",
+        "--caller-key-file",
         "-h",
         "--help",
         "-V",

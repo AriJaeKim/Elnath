@@ -96,7 +96,8 @@ pub fn enable_revocation_reload(app: &mut App, path: PathBuf) {
         bytes: Vec::new(),
         error: None,
     })
-    .add_systems(Update, reload_revocations);
+    // Links the new entries cover close in the same update.
+    .add_systems(Update, reload_revocations.before(crate::server::links));
 }
 
 fn reload_revocations(mut zone: ResMut<ZoneServer>, mut watch: ResMut<Watch>) {

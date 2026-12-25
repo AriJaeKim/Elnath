@@ -88,6 +88,8 @@ struct Rig {
     root: Entity,
     // Dash pose from tick 0 of a ride until this one.
     dash_ticks: i32,
+    // The tick of a ride that asks for a gesture.
+    take: Option<(i32, Take)>,
 }
 
 impl Rig {
@@ -114,6 +116,7 @@ impl Rig {
             actor,
             root,
             dash_ticks: 0,
+            take: None,
         }
     }
 
@@ -303,6 +306,9 @@ impl Rig {
         let mut advance = |rig: &mut Self, rise: f32, height: f32| {
             let v = Vec3::new(0., rise, pace(now));
             rig.gait().dashing = (0..rig.dash_ticks).contains(&now);
+            if let Some((_, take)) = rig.take.filter(|(tick, _)| *tick == now) {
+                rig.gait().gestures.ask(take);
+            }
             rig.gait().advance(v, v - before, 0., height + 0.004, None);
             before = v;
             now += 1;
@@ -1050,4 +1056,150 @@ fn a_turning_pelvis_leaves_the_planted_shoe_alone() {
             assert!(buried < 0.001, "{name} {buried}");
         }
     }
+}
+
+const TAKES: [Take; 3] = [Take::Wave, Take::Bow, Take::Offer];
+const UPPER: [&str; 4] = ["hips", "spine", "head", "arm"];
+
+#[test]
+fn a_standing_gesture_moves_the_body_over_planted_soles() {
+    let still = Vec3::ZERO;
+    for grade in GRADES {
+        for (avatar, _) in BODIES {
+            for case in 0..5 {
+                let body = BODIES.iter().find(|(name, _)| *name == avatar).unwrap().1;
+                let mut rig = Rig::built(grade, body);
+                rig.hang_arms();
+                let tick = |rig: &mut Rig, tea: bool, work: Option<Task>| {
+                    rig.gait().tea = tea;
+                    rig.gait().advance(still, still, 0., 0.004, work);
+                    rig.frame(0.)
+                };
+                for _ in 0..60 {
+                    tick(&mut rig, false, None);
+                }
+                let rest = tick(&mut rig, false, None);
+                if let Some(take) = TAKES.get(case) {
+                    rig.gait().gestures.ask(*take);
+                }
+                // A take ends by itself. A stance is held, then let go.
+                let mut frames: Vec<_> = (0..240)
+                    .map(|i| {
+                        let held = i < 150;
+                        let work = (case == 3 && held).then_some(Task::Gather);
+                        tick(&mut rig, case == 4 && held, work)
+                    })
+                    .collect();
+                let what = format!("{avatar}, grade {grade}, gesture {case}");
+                let mut shifted = 0_f32;
+                for frame in &frames {
+                    shifted = shifted.max(frame.pelvis.xz().distance(rest.pelvis.xz()));
+                    for i in 0..2 {
+                        assert!(frame.soles[i] > -0.002, "{what} sinks {:?}", frame.soles);
+                        let slid = frame.feet[i].distance(rest.feet[i]);
+                        assert!(slid < 0.004, "{what} foot {i} slides {slid}");
+                    }
+                }
+                assert!(shifted > 0.008, "{what} pelvis moves {shifted}");
+                let last = frames.last().unwrap();
+                for (now, before) in last.joints.iter().zip(&rest.joints) {
+                    let left = now.1.angle_between(before.1);
+                    assert!(left < 0.002, "{what} leaves {left} in {}", now.0);
+                }
+                frames.insert(0, rest);
+                within(
+                    &format!("{what} legs"),
+                    peaks(&frames, &LEGS, STEP_S, false),
+                    (4., 1.),
+                );
+                // Work swings its own arm at its own rate.
+                let upper = if case == 3 { &UPPER[..3] } else { &UPPER[..] };
+                within(
+                    &format!("{what} upper body"),
+                    peaks(&frames, upper, STEP_S, false),
+                    (12., 3.),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_jumping_or_dodging_out_of_a_gesture_never_snaps() {
+    let hold = &[(0, 0, 60)][..];
+    let jump = &[(0, JUMP_QMM, 60)][..];
+    for (exit, hops, speed, dash) in [
+        ("walk", hold, WALK_MPS, 0),
+        ("run", hold, RUN_MPS, 0),
+        ("jump", jump, 0., 0),
+        ("dodge", hold, RUN_MPS, 12),
+    ] {
+        for grade in GRADES {
+            // The same exit without a gesture shows what the gesture adds.
+            let ride = |take: Option<(i32, Take)>| {
+                let mut rig = Rig::built(grade, &YURA);
+                rig.hang_arms();
+                (rig.take, rig.dash_ticks) = (take, dash);
+                let (frames, _) = rig.ride(0, hops, |now| if now < 0 { 0. } else { speed });
+                assert!(take.is_none() || rig.gait().gestures.playing().is_none());
+                frames
+            };
+            let plain = ride(None);
+            let plain_low = plain.iter().map(Frame::low).fold(f32::MAX, f32::min);
+            let bare = [&LEGS[..], &UPPER[..]].map(|names| peaks(&plain, names, STEP_S, false));
+            let (mut worst, mut low) = ([(0_f32, 0_f32); 2], f32::MAX);
+            for take in TAKES {
+                for age in (10..=110).step_by(20) {
+                    let frames = ride(Some((-age, take)));
+                    for (worst, names) in worst.iter_mut().zip([&LEGS[..], &UPPER[..]]) {
+                        let peak = peaks(&frames, names, STEP_S, false);
+                        *worst = (worst.0.max(peak.0), worst.1.max(peak.1));
+                    }
+                    low = frames.iter().map(Frame::low).fold(low, f32::min);
+                }
+            }
+            let what = format!("{exit}, grade {grade}");
+            println!("{what} bare {bare:?}, sole {low:.4} m beside {plain_low:.4} m");
+            // The leg limits of every other ride in this file.
+            let legs = if grade == 0. { (22., 16.) } else { (27., 20.) };
+            within(&format!("{what} legs"), worst[0], legs);
+            within(&format!("{what} upper body"), worst[1], (14., 9.));
+            assert!(low > plain_low.min(0.) - 0.002, "{what} sole at {low}");
+        }
+    }
+}
+
+#[test]
+fn a_gesture_adds_no_allocations_to_the_pose_tick() {
+    let mut rig = Rig::built(0., &YURA);
+    let still = Vec3::ZERO;
+    let used = |rig: &mut Rig, count: usize| {
+        crate::heap::allocs(|| {
+            for _ in 0..count {
+                rig.gait().advance(still, still, 0., 0.004, None);
+                rig.app.update();
+            }
+        })
+    };
+    // The first gesture grows the list of saved bones once.
+    rig.gait().gestures.ask(Take::Offer);
+    used(&mut rig, 240);
+    let idle = used(&mut rig, 100);
+    rig.gait().gestures.ask(Take::Offer);
+    let posed = used(&mut rig, 100);
+    assert!(rig.gait().gestures.playing().is_some());
+    println!("100 updates: idle {idle}, gesture {posed}");
+    // Bevy's own count varies by a few. One allocation per update would add 100.
+    assert!(posed < idle + 50, "gesture {posed}, idle {idle}");
+    rig.gait().gestures.ask(Take::Wave);
+    let gait = rig.gait();
+    assert_eq!(
+        crate::heap::allocs(|| {
+            for _ in 0..300 {
+                gait.advance(still, still, 0., 0.004, None);
+                std::hint::black_box(gait.gestures.sample(Legs::default()));
+            }
+        }),
+        0
+    );
 }

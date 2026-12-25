@@ -249,7 +249,7 @@ fn revoked_seats_stay_refused_after_a_restart_and_valid_ones_return() {
     server.refused(&cutoff, &mut [&mut seat]);
 
     // Another process revokes a seated player. The running zone picks it up,
-    // keeps the open link, and refuses the next one.
+    // closes the open link, and refuses the next one. The other link stays.
     let mut held = server.seated(&live, &mut [&mut seat]);
     let live_hex = live.to_hex();
     let edit = [
@@ -264,16 +264,17 @@ fn revoked_seats_stay_refused_after_a_restart_and_valid_ones_return() {
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(text(&out), "Revocations file holds 3 entries\n");
     server.wait_for("Reloaded revocations: 1 ", &mut [&mut seat, &mut held]);
-    let tick = ZoneView::read(&mut held).stamp.unwrap().tick;
-    for _ in 0..30 {
+    server.wait_for(
+        "Closed revoked seat=3 peer=Netcode(44) tick=",
+        &mut [&mut seat, &mut held],
+    );
+    // Netcode reserves the client id until its own three-second timeout.
+    let tick = ZoneView::read(&mut seat).stamp.unwrap().tick;
+    for _ in 0..240 {
         pump(&mut [&mut seat, &mut held]);
     }
-    let view = ZoneView::read(&mut held);
-    assert!(view.owner.is_some() && view.stamp.unwrap().tick > tick);
-    leave(&mut held);
-    for _ in 0..30 {
-        pump(&mut [&mut seat, &mut held]);
-    }
+    let view = ZoneView::read(&mut seat);
+    assert!(view.me().is_some() && view.stamp.unwrap().tick > tick + 60);
     server.refused(&live, &mut [&mut seat]);
 
     // A damaged file never weakens the running policy.
