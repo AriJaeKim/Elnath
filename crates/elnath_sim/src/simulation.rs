@@ -817,6 +817,9 @@ impl Simulation {
     }
 
     /// Record a firsthand episodic memory for `resident_slot` at the current simulation tick.
+    ///
+    /// Headless library/test entry point: not yet wired through [`RegionIntent`], desktop
+    /// UI, or zone network replication.
     pub fn record_npc_memory(
         &mut self,
         resident_slot: usize,
@@ -841,6 +844,9 @@ impl Simulation {
     }
 
     /// Run one deterministic resident-to-resident spatial gossip pass at the current tick.
+    ///
+    /// Headless library/test entry point (also triggered automatically by
+    /// [`Simulation::step`] every [`GOSSIP_INTERVAL_TICKS`] when `npc_memories` is non-empty).
     pub fn propagate_npc_gossip(&mut self, hearing_radius_mm: i64) -> usize {
         let State {
             tick,
@@ -857,11 +863,18 @@ impl Simulation {
     }
 
     /// Configure the region order book's fee sink (basis points) and optional per-resident cap.
+    ///
+    /// Headless library/test entry point: lowering `resident_inventory_cap` below a
+    /// resident's existing holdings never seizes or drops items; it only blocks new
+    /// resident deposits and new resident buy orders until holdings fall below the cap.
     pub fn configure_order_book(&mut self, config: MarketConfig) -> Result<(), &'static str> {
         self.state.order_book.set_config(config)
     }
 
     /// Credit integer coin units to a participant's order-book account.
+    ///
+    /// Headless library/test entry point: not yet wired through [`RegionIntent`],
+    /// currency faucets, or zone network replication.
     pub fn deposit_market_coins(
         &mut self,
         participant: MarketParticipant,
@@ -872,6 +885,10 @@ impl Simulation {
     }
 
     /// Deposit an item into a participant's order-book account.
+    ///
+    /// Headless library/test entry point: does not pull from or mutate a player's
+    /// [`Crafter`] inventory yet, and is not yet wired through [`RegionIntent`] or
+    /// zone network replication.
     pub fn deposit_market_item(
         &mut self,
         participant: MarketParticipant,
@@ -900,6 +917,10 @@ impl Simulation {
 
     /// Execute an authoritative limit-order command at the current simulation tick.
     /// Any fill involving a resident also records a [`MemoryEvent::MarketTrade`] memory.
+    ///
+    /// Headless library/test entry point: trades settle inside the region [`OrderBook`]
+    /// accounts and are not yet wired through [`RegionIntent`], [`Crafter`] inventories,
+    /// desktop UI, or zone network replication.
     pub fn submit_order_book_command(
         &mut self,
         command: &OrderCommand,

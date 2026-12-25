@@ -459,7 +459,7 @@ fn order_book_partial_fills_cancel_refunds_and_self_trade_rejection() {
 }
 
 #[test]
-fn simulation_and_atlas_preserve_legacy_bytes_and_persist_memory_and_order_book() {
+fn simulation_preserves_legacy_bytes_and_persists_memory_and_order_book() {
     let id = RegionId {
         seed: 42,
         x: 0,
@@ -467,7 +467,8 @@ fn simulation_and_atlas_preserve_legacy_bytes_and_persist_memory_and_order_book(
     };
     let bundle = generate(id).unwrap();
 
-    // 1. Legacy parity: untouched memory bank and order book are omitted from saves.
+    // 1. Legacy parity: untouched memory bank and order book are omitted from both
+    //    Simulation and Atlas saves.
     let mut legacy_sim = Simulation::new(&bundle, 2).unwrap();
     for _ in 0..120 {
         legacy_sim.step(&[RegionIntent::Gather]).unwrap();
@@ -484,7 +485,14 @@ fn simulation_and_atlas_preserve_legacy_bytes_and_persist_memory_and_order_book(
         legacy_sim.digest().unwrap()
     );
 
-    // 2. Active usage inside Simulation + Atlas: record memory, trade on order book,
+    let mut legacy_atlas = Atlas::new(42, 1, generate).unwrap();
+    legacy_atlas.step(&[RegionIntent::Gather]).unwrap();
+    let legacy_atlas_bytes = legacy_atlas.save().unwrap();
+    let legacy_atlas_str = std::str::from_utf8(&legacy_atlas_bytes).unwrap();
+    assert!(!legacy_atlas_str.contains("npc_memories"));
+    assert!(!legacy_atlas_str.contains("order_book"));
+
+    // 2. Active usage inside Simulation: record memory, trade on order book,
     //    step across GOSSIP_INTERVAL_TICKS, save & restore, and verify bit-identical continuation.
     let mut sim = Simulation::new(&bundle, 2).unwrap();
     assert!(sim.residents().len() >= 2);

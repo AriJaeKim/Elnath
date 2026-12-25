@@ -466,7 +466,9 @@ impl ResidentMemoryRing {
             }
             let key = entry.dedupe_key();
             for j in 0..i {
-                let prev = self.slots[(self.head + j) % MAX_MEMORIES_PER_RESIDENT].unwrap();
+                let Some(prev) = self.slots[(self.head + j) % MAX_MEMORIES_PER_RESIDENT] else {
+                    return false;
+                };
                 if prev.dedupe_key() == key {
                     return false;
                 }
