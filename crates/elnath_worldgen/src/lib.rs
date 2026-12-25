@@ -1,10 +1,24 @@
 //! Independent 128 m regions with a shared world-space height and water field.
+mod biome;
+mod constraints;
 mod lod;
 mod nav;
 mod prefetch;
 mod residents;
 mod settlement;
 mod terrain;
+pub use biome::{
+    BiomeKind, BiomeProfile, ElevationProfile, LANDMARK_AGENT_CLEARANCE_MM, MoistureProfile,
+    PERMILLE_SCALE, RegionBiomeMetrics, ScatterBudget, SlopeProfile, WALKABLE_SLOPE_MM_PER_STEP,
+    biome_profile, classify_biome, measure_region_biome,
+};
+pub use constraints::{
+    ConstrainedRegion, ConstraintRepairSummary, ConstraintViolation, DEFAULT_APRON_RELAX_PASSES,
+    DEFAULT_MAX_APPROACH_SLOPE_MM, DEFAULT_MAX_LANDMARK_SLOPE_MM,
+    DEFAULT_MIN_BUILDING_CLEARANCE_MM, DEFAULT_MIN_DRY_CLEARANCE_MM, LandmarkConstraints,
+    LandmarkReport, RoadApproach, SpawnResolution, solve_dry_spawn, solve_landmark_constraints,
+    solve_road_approaches, validate_landmarks, validate_landmarks_verified,
+};
 pub use lod::{
     DistantRegionLod, LOD_CELLS, LOD_SIDE, LOD_SPACING_MM, LOD_STRIDE, generate_distant_lod,
 };
@@ -14,7 +28,8 @@ pub use nav::{
 pub use prefetch::{CLIENT_PREFETCH_WORKERS, Prefetcher, SERVER_PREFETCH_WORKERS};
 
 use elnath_core::{
-    Biome, PositionMm, REGION_GENERATOR, REGION_SCHEMA, Region, RegionId, ScatterZone, WorldBundle,
+    Biome, PositionMm, REGION_GENERATOR, REGION_SCHEMA, Region, RegionId, ScatterZone,
+    VerifiedBundle, WorldBundle,
 };
 use symbios_ground::{HeightMap, SplatMapper, SplatRule, derive_tile_seed};
 use terrain::CornerCache;
@@ -79,6 +94,14 @@ pub fn generate(id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>>
     generate_with(id, &CornerCache::new(0))
 }
 
+/// Generates a verified region paired with its navigation bake, deterministic
+/// [`BiomeProfile`], dry [`SpawnResolution`] and [`LandmarkReport`].
+///
+/// The underlying [`WorldBundle`] is bit-identical to [`generate`].
+pub fn generate_constrained(id: RegionId) -> Result<ConstrainedRegion, Box<dyn std::error::Error>> {
+    generate_constrained_with(id, &CornerCache::new(0))
+}
+
 /// [`generate`] with a memory of recent erosion. Side by side, two regions share
 /// two of their four corner windows. Output is bit-identical. Threads can share one.
 pub struct RegionGenerator {
@@ -96,6 +119,36 @@ impl RegionGenerator {
     pub fn generate(&self, id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>> {
         generate_with(id, &self.corners)
     }
+
+    /// [`generate_constrained`] reusing this generator's eroded corner cache.
+    pub fn generate_constrained(
+        &self,
+        id: RegionId,
+    ) -> Result<ConstrainedRegion, Box<dyn std::error::Error>> {
+        generate_constrained_with(id, &self.corners)
+    }
+}
+
+fn generate_constrained_with(
+    id: RegionId,
+    corners: &CornerCache,
+) -> Result<ConstrainedRegion, Box<dyn std::error::Error>> {
+    let raw = generate_with(id, corners)?;
+    let bundle = VerifiedBundle::new(raw).ok_or("Generated region failed verification")?;
+    let nav = NavBake::bake_verified(&bundle)?;
+    let biome = BiomeProfile::for_region(id);
+    let constraints = LandmarkConstraints::for_biome(&biome);
+    let validation = validate_landmarks_verified(&bundle, &nav, &constraints);
+    let spawn = validation
+        .spawn
+        .ok_or("No dry walkable spawn available in generated region")?;
+    Ok(ConstrainedRegion {
+        bundle,
+        nav,
+        biome,
+        spawn,
+        validation,
+    })
 }
 
 impl Default for RegionGenerator {

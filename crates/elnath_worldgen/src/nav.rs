@@ -295,6 +295,41 @@ impl NavBake {
         Ok(())
     }
 
+    /// Checks that this navigation bake matches `region` at `clearance_mm`
+    /// (schema, dimensions, clearance, classified cells, counts and components)
+    /// without recomputing the JSON/BLAKE3 digest.
+    pub(crate) fn matches_region(&self, region: &Region, clearance_mm: u32) -> bool {
+        let side = usize::from(region.side);
+        if self.schema != NAV_SCHEMA
+            || self.region_id != region.id
+            || !valid_grid(side, region.spacing_mm)
+            || self.side != side
+            || self.spacing_mm != region.spacing_mm
+            || self.max_slope_mm_per_step != region.spacing_mm / 2
+            || !(1..=MAX_CLEARANCE_MM).contains(&clearance_mm)
+            || self.agent_clearance_mm != clearance_mm
+            || self.cells.len() != side * side
+            || self.components.len() != side * side
+        {
+            return false;
+        }
+        let expected_cells = classify(region, self.max_slope_mm_per_step, clearance_mm);
+        if self.cells != expected_cells {
+            return false;
+        }
+        if cell_counts(&self.cells)
+            != [
+                self.walkable_count,
+                self.blocked_water_count,
+                self.blocked_slope_count,
+                self.blocked_building_count,
+            ]
+        {
+            return false;
+        }
+        self.components == components(&self.cells, side)
+    }
+
     /// Four-way A* with unit costs and inclusive endpoints. Verify imported grids first.
     pub fn find_path(&self, start: Point, goal: Point) -> Option<Vec<Point>> {
         // The heuristic is consistent, so no cell is expanded twice.
