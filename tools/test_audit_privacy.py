@@ -32,15 +32,20 @@ class AuditPrivacyTests(unittest.TestCase):
     def test_detects_windows_default_hostname_and_pc_name(self) -> None:
         hits = audit_privacy.scan_text(
             "docs/note.md",
-            "Host: DESKTOP-9A8B7C6 and Bobs-PC\n",
+            "Host: desktop-9a8b7c6 and Bobs-PC on Windows-PC\n",
         )
         self.assertEqual(len(hits), 2)
         self.assertIn("windows-default-hostname", hits[0])
         self.assertIn("personal-pc-hostname", hits[1])
 
+    def test_detects_posix_home_without_trailing_slash(self) -> None:
+        hits = audit_privacy.scan_text("docs/note.md", "Home dir: /home/alice\n")
+        self.assertEqual(len(hits), 1)
+        self.assertIn("local-posix-home-path", hits[0])
+
     def test_detects_non_noreply_email(self) -> None:
         hits = audit_privacy.scan_text(
-            "docs/note.md", "Contact: person@company.org for details.\n"
+            "docs/note.md", "Contact: a,person@company.org for details.\n"
         )
         self.assertEqual(len(hits), 1)
         self.assertIn("non-noreply-email", hits[0])
