@@ -5,6 +5,7 @@ mod avatar;
 mod customizer;
 mod detail;
 mod dialogue;
+mod exposure;
 mod expression;
 mod facade;
 mod fallback;
@@ -45,6 +46,7 @@ mod stamina;
 mod street;
 mod sway;
 mod tea;
+mod trails;
 mod viseme;
 mod voice;
 
