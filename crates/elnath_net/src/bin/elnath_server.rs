@@ -2,16 +2,17 @@
 use bevy_app::{AppExit, ScheduleRunnerPlugin, Update};
 use bevy_ecs::prelude::*;
 use elnath_net::{
-    DEFAULT_TOKEN_TTL_SECS, Key, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, LoginIssuer,
+    DEFAULT_TOKEN_TTL_SECS, Key, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, LoginIssuer, LoginService,
     MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, PROTOCOL_ID, Refusal, RevocationList,
     SeatKey, SeatKeyRing, SeatToken, TICK, ZoneServer,
     commit_worker::{CommitWorker, CommitWorkerConfig},
-    enable_revocation_reload, load_netcode_key_file, load_revocations, load_seat_key_file,
+    enable_revocation_reload, load_caller_key_file, load_netcode_key_file, load_revocations,
+    load_seat_key_file,
     pg_store::PgStore,
-    server, unix_now, update_revocations,
+    serve_login, server, unix_now, update_revocations,
 };
 use elnath_worldgen::{RegionGenerator, SERVER_PREFETCH_WORKERS};
-use std::net::SocketAddrV4;
+use std::net::{SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
@@ -19,6 +20,8 @@ Usage: elnath_server [serve options]
        elnath_server --revoke-only --revocations <path> [revocation and seat key options]
        elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]
        elnath_server --issue-connect --addr <127.0.0.1:port> --client-id <u64> [issue options]
+       elnath_server --serve-login <127.0.0.1:port> --addr <127.0.0.1:port> --caller-key-file <path>
+                     --netcode-key-file <path> --seat-key-file <path> [--connect-ttl <n>]
        elnath_server --help | --version";
 
 /// Printed after `USAGE` by `--help`. Names inputs, never their values.
@@ -34,7 +37,8 @@ Serve:
   --pg-schema <name>               Record repairs in this PostgreSQL schema
 
 Keys (files of 64 hex digits; without them the public development keys are used):
-  --netcode-key-file <path>        Private handshake key (serve, --issue-connect)
+  --netcode-key-file <path>        Private handshake key (serve, --issue-connect,
+                                   --serve-login)
   --seat-key-file <path>           Private seat token key (every mode)
   --previous-seat-key-file <path>  Also accept tokens from this key; needs --seat-key-file
                                    (serve, --revoke-only)
@@ -43,7 +47,8 @@ Revoke (serve, --revoke-only):
   --revocations <path>             Revocation file; --revoke-* flags are written to it
   --revoke-client <id>:<not-before-unix-secs>
                                    Refuse this client's tokens issued before the time
-  --revoke-token <hex>             Refuse this exact seat token
+                                   and close a connection that used one
+  --revoke-token <hex>             Refuse this exact seat token and close its connection
   --revoke-only                    Update the file and exit; needs --revocations and a
                                    --revoke-client or --revoke-token
 
@@ -53,9 +58,14 @@ Issue:
   --client-id <u64>                Client the token is for (required)
   --ttl-secs, --ttl <n>            Seat token lifetime in seconds [default: 86400]
   --addr, --server-addr <127.0.0.1:port>
-                                   Server to connect to (required by --issue-connect)
+                                   Server to connect to (required by --issue-connect
+                                   and --serve-login)
   --seat <0..255>                  Seat for --issue-connect [default: open]
   --connect-ttl <1..300>           Connect token lifetime in seconds [default: 30]
+
+Login service (a separate process; all three key files are required):
+  --serve-login <127.0.0.1:port>   Issue connect tokens over plain HTTP on loopback
+  --caller-key-file <path>         Private key the calling backend must present
 
 Other:
   -h, --help                       Print this help and exit
@@ -72,6 +82,15 @@ struct Issue {
     client_id: u64,
     ttl_secs: u64,
     connect: Option<(SocketAddrV4, i32)>,
+}
+
+/// Serve connect tokens for the zone at `zone` instead of the zone itself.
+#[derive(Debug, PartialEq)]
+struct Login {
+    listen: SocketAddrV4,
+    zone: SocketAddrV4,
+    caller_key: PathBuf,
+    connect_ttl: i32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -93,6 +112,7 @@ struct Options {
     revoke_only: bool,
     netcode_key: Option<PathBuf>,
     issue: Option<Issue>,
+    login: Option<Login>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -100,6 +120,12 @@ enum Command {
     Help,
     Version,
     Run(Box<Options>),
+}
+
+/// An IPv4 loopback address with a port.
+fn loopback(value: &str) -> Option<SocketAddrV4> {
+    let addr = value.parse::<SocketAddrV4>().ok()?;
+    (addr.ip().is_loopback() && addr.port() != 0).then_some(addr)
 }
 
 fn path(value: String) -> Option<PathBuf> {
@@ -114,6 +140,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
     let (mut issue, mut client_id, mut ttl) = (None, None, None);
     let (mut netcode_key, mut seat, mut addr, mut connect_ttl) = (None, None, None, None);
     let (mut revoke_token, mut revocations) = (None, None);
+    let (mut serve_login, mut caller_key) = (None, None);
     let (mut issue_connect, mut revoke_only) = (false, false);
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -136,13 +163,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
                 seat = Some(value.parse::<u16>().ok().filter(|&s| s < 256)?)
             }
             "--addr" | "--server-addr" if addr.is_none() => {
-                addr = Some(
-                    value
-                        .parse::<SocketAddrV4>()
-                        .ok()
-                        .filter(|a| a.ip().is_loopback() && a.port() != 0)?,
-                );
+                addr = Some(loopback(&value)?);
             }
+            "--serve-login" if serve_login.is_none() => serve_login = Some(loopback(&value)?),
+            "--caller-key-file" if caller_key.is_none() => caller_key = Some(path(value)?),
             "--connect-ttl" if connect_ttl.is_none() => connect_ttl = Some(value.parse().ok()?),
             "--save" if save.is_none() => save = Some(path(value)?),
             "--pg-schema" if pg_schema.is_none() => pg_schema = Some(value),
@@ -178,6 +202,36 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
     if previous_seat_key.is_some() && seat_key.is_none() {
         return None;
     }
+    let login = match (serve_login, caller_key) {
+        (None, None) => None,
+        // Every key must be named. A public fixture here would issue tokens to
+        // anyone who can reach the port.
+        (Some(listen), Some(caller_key))
+            if netcode_key.is_some()
+                && seat_key.is_some()
+                && !issue_connect
+                && !revoke_only
+                && issue.is_none()
+                && seat.is_none()
+                && previous_seat_key.is_none()
+                && revoke_client.is_none()
+                && revoke_token.is_none()
+                && revocations.is_none()
+                && bind.is_none()
+                && seed.is_none()
+                && players.is_none()
+                && save.is_none()
+                && pg_schema.is_none() =>
+        {
+            Some(Login {
+                listen,
+                zone: addr.take()?,
+                caller_key,
+                connect_ttl: connect_ttl.take().unwrap_or(NETCODE_TOKEN_EXPIRE_SECS),
+            })
+        }
+        _ => return None,
+    };
     let connect = if issue_connect {
         if issue.is_some() {
             return None;
@@ -250,6 +304,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
                 revoke_only,
                 netcode_key,
                 issue,
+                login,
             }))
         },
     )
@@ -397,8 +452,9 @@ fn log_metrics(zone: Res<ZoneServer>, mut previous: Local<u64>) {
         *previous = tick;
         let m = zone.metrics();
         println!(
-            "tick={tick} clients={} tick_us p50={} p95={} max={} tx_B/s={} rx_B/s={}",
+            "tick={tick} clients={} revoked={} tick_us p50={} p95={} max={} tx_B/s={} rx_B/s={}",
             m.connected_clients,
+            m.revoked_connections,
             m.p50_us,
             m.p95_us,
             m.max_us,
@@ -418,6 +474,21 @@ fn log_refusals(zone: Res<ZoneServer>, mut logged: Local<u64>) {
         println!("Refused seat to {peer:?}: {refusal}");
     }
     *logged = zone.refused();
+}
+
+fn log_closures(zone: Res<ZoneServer>, mut logged: Local<u64>) {
+    let new = zone.closed() - *logged;
+    if new == 0 {
+        return;
+    }
+    let skip = zone.closures().len().saturating_sub(new as usize);
+    for closure in zone.closures().skip(skip) {
+        println!(
+            "Closed revoked seat={} peer={:?} tick={}",
+            closure.slot, closure.peer, closure.tick
+        );
+    }
+    *logged = zone.closed();
 }
 
 fn stop_on_fault(zone: Res<ZoneServer>, mut exit: MessageWriter<AppExit>) {
@@ -443,6 +514,17 @@ fn issue_metadata(token: &SeatToken) -> String {
         "issued_at={} expires_at={}",
         token.issued_at, token.expires_at
     )
+}
+
+fn run_login(login: &Login, seat_key: SeatKey, options: &Options) -> Result<(), String> {
+    let key = read_netcode_key(options.netcode_key.as_deref())?;
+    let caller = load_caller_key_file(&login.caller_key)?;
+    let issuer = LoginIssuer::new(key, seat_key);
+    let mut service = LoginService::new(issuer, caller, login.zone, login.connect_ttl)?;
+    let failed = |error| format!("Login service on {}: {error}", login.listen);
+    let listener = TcpListener::bind(login.listen).map_err(failed)?;
+    println!("Elnath login {} for zone {}", login.listen, login.zone);
+    serve_login(&listener, &mut service).map_err(failed)
 }
 
 fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
@@ -504,6 +586,10 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         }
         return Ok(AppExit::Success);
     }
+    if let Some(login) = &options.login {
+        run_login(login, seats, &options)?;
+        return Ok(AppExit::Success);
+    }
     if options.revoke_only {
         let previous = read_previous_key(seats, &options)?;
         let policy = revocation_policy(&options, seats, previous)?;
@@ -549,7 +635,10 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     }
     Ok(app
         .add_plugins(ScheduleRunnerPlugin::run_loop(TICK))
-        .add_systems(Update, (stop_on_fault, log_metrics, log_refusals))
+        .add_systems(
+            Update,
+            (stop_on_fault, log_metrics, log_refusals, log_closures),
+        )
         .run())
 }
 
@@ -912,6 +1001,47 @@ mod tests {
             "--revoke-client 1:123",
         ] {
             assert!(options(&format!("{args} {flag}")).is_none(), "{flag}");
+        }
+    }
+
+    #[test]
+    fn login_service_needs_loopback_and_every_private_key() {
+        let keys = "--netcode-key-file n --seat-key-file s --caller-key-file c";
+        let base = format!("--serve-login 127.0.0.1:8080 --addr 127.0.0.1:5000 {keys}");
+        let login = options(&base).unwrap().login.unwrap();
+        assert_eq!(login.listen, "127.0.0.1:8080".parse().unwrap());
+        assert_eq!(login.zone, "127.0.0.1:5000".parse().unwrap());
+        assert_eq!(login.connect_ttl, NETCODE_TOKEN_EXPIRE_SECS);
+        for missing in [
+            "--addr 127.0.0.1:5000",
+            "--netcode-key-file n",
+            "--seat-key-file s",
+            "--caller-key-file c",
+            "--serve-login 127.0.0.1:8080",
+        ] {
+            assert!(options(&base.replace(missing, "")).is_none(), "{missing}");
+        }
+        for extra in [
+            "--bind 127.0.0.1:5001",
+            "--save w",
+            "--seed 1",
+            "--max-players 2",
+            "--pg-schema p",
+            "--issue 0",
+            "--issue-connect",
+            "--client-id 1",
+            "--ttl 60",
+            "--seat 1",
+            "--previous-seat-key-file o",
+            "--revocations r",
+            "--revoke-client 1:2",
+            "--revoke-only",
+        ] {
+            assert!(options(&format!("{base} {extra}")).is_none(), "{extra}");
+        }
+        for listen in ["0.0.0.0:8080", "127.0.0.1:0", "192.0.2.1:80"] {
+            let bad = base.replace("127.0.0.1:8080", listen);
+            assert!(options(&bad).is_none(), "{listen}");
         }
     }
 

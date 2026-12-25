@@ -1,14 +1,18 @@
 //! Exercise admission policy on a running server without advancing the atlas.
 mod common;
 
+use bevy_ecs::prelude::*;
 use common::{SEATS, hamlet, udp::Udp};
 use elnath_net::*;
+use elnath_sim::RegionIntent;
+use lightyear::prelude::{Connected, server::ClientOf};
 
 #[test]
 fn revocation_and_live_rotation_over_udp() {
     // Lightyear apps must run on the same test thread.
     expiry_precedes_revocation_and_pruning_reclaims_capacity();
-    held_seat_cutoffs_apply_on_reconnect_only();
+    revocation_closes_a_seated_link_and_keeps_its_reservation();
+    every_kind_of_revocation_closes_only_the_links_it_covers();
     reissue_and_rotate();
 }
 
@@ -49,27 +53,126 @@ fn expiry_precedes_revocation_and_pruning_reclaims_capacity() {
     expect_refusal(&mut udp, &valid, Refusal::Revoked);
 }
 
-fn held_seat_cutoffs_apply_on_reconnect_only() {
+/// Updates that outlast netcode's three-second timeout. Until then it reserves
+/// the client id of a link the zone closed.
+const NETCODE_TIMEOUT_UPDATES: usize = 200;
+
+fn updates(udp: &mut Udp, count: usize) {
+    let mut left = count;
+    udp.until("updates", |_| {
+        left -= 1;
+        left == 0
+    });
+}
+
+fn zone_mut(udp: &mut Udp) -> Mut<'_, ZoneServer> {
+    udp.server.world_mut().resource_mut::<ZoneServer>()
+}
+
+fn every_kind_of_revocation_closes_only_the_links_it_covers() {
+    let mut udp = Udp::start(hamlet(5), None);
+    let now = unix_now();
+    let issue = |seat, id, at| SeatToken::issue(&SEATS, seat, id, at, 3600).unwrap();
+    // Slot 0 is the first unclaimed seat, so the open token takes it.
+    let tokens = [
+        issue(None, 60, now - 1),
+        issue(Some(1), 61, now - 1),
+        issue(Some(2), 62, now - 1),
+        issue(Some(3), 63, now - 1),
+        issue(Some(4), 64, now),
+    ];
+    let clients = tokens.map(|token| {
+        let who = udp.join(&token.to_hex());
+        udp.until("seat", |net| net.seated(who).is_some());
+        who
+    });
+    let connected = |udp: &Udp| [0, 1, 2, 3, 4].map(|slot| udp.zone().connected(slot));
+
+    // Cutoffs at the issue time, and other clients' tokens, cover nobody here.
+    zone_mut(&mut udp).revoke_client(64, now).unwrap();
+    zone_mut(&mut udp).revoke_seat(4, now).unwrap();
+    zone_mut(&mut udp).revoke_client(99, now).unwrap();
+    updates(&mut udp, 5);
+    assert_eq!(connected(&udp), [true; 5]);
+    assert_eq!(udp.zone().closed(), 0);
+
+    // Each is closed by the first update after its revocation.
+    zone_mut(&mut udp).revoke_seat(0, now).unwrap();
+    udp.server.update();
+    assert_eq!(connected(&udp), [false, true, true, true, true]);
+    zone_mut(&mut udp).revoke_client(61, now).unwrap();
+    udp.server.update();
+    assert_eq!(connected(&udp), [false, false, true, true, true]);
+    let mut list = RevocationList::default();
+    list.revoke_exact(&tokens[2]).unwrap();
+    assert_eq!(zone_mut(&mut udp).merge_revocations(&list), Ok(1));
+    // Pruning before the close must not save the link.
+    zone_mut(&mut udp).prune_expired_revocations();
+    udp.server.update();
+    assert_eq!(connected(&udp), [false, false, false, true, true]);
+    // The same list again changes nothing.
+    assert_eq!(zone_mut(&mut udp).merge_revocations(&list), Ok(0));
+
+    let zone = udp.zone();
+    let closed: Vec<_> = zone.closures().map(|c| (c.slot, c.peer)).collect();
+    assert_eq!(
+        closed,
+        [(0, 60), (1, 61), (2, 62)].map(|(slot, id)| (slot, PeerId::Netcode(id)))
+    );
+    assert_eq!(zone.metrics().revoked_connections, 3);
+    assert_eq!(zone.metrics().connected_clients, 2);
+    assert_eq!(zone.refused(), 0);
+
+    // The others play on through and past netcode's own timeout.
+    updates(&mut udp, NETCODE_TIMEOUT_UPDATES);
+    for (slot, who) in [(3, clients[3]), (4, clients[4])] {
+        let from = udp.actor(slot);
+        let seq = submit(&mut udp.clients[who], RegionIntent::Move([0, 0, 75]), 4).unwrap();
+        assert_eq!(udp.finish(who, seq), Ok(()));
+        assert_ne!(udp.actor(slot), from);
+    }
+    assert_eq!(connected(&udp), [false, false, false, true, true]);
+    assert_eq!(udp.zone().closed(), 3);
+}
+
+fn revocation_closes_a_seated_link_and_keeps_its_reservation() {
     let mut udp = Udp::start(hamlet(2), None);
     let now = unix_now();
     let peer = PeerId::Netcode(30);
     let named = SeatToken::issue(&SEATS, Some(1), 30, now - 1, 3600).unwrap();
     let first = udp.join(&named.to_hex());
     udp.until("initial seat", |net| net.seated(first).is_some());
-    udp.server
-        .world_mut()
-        .resource_mut::<ZoneServer>()
-        .revoke_token(&named)
-        .unwrap();
-    // Let the server keep processing the connected link after revocation.
+    // Revoke while a long walk is held, so a surviving hold would show.
+    submit(&mut udp.clients[first], RegionIntent::Move([0, 0, 75]), 600).unwrap();
+    let start = udp.actor(1);
+    udp.until("walking", |net| net.actor(1) != start);
+    let ran = |udp: &Udp| -> u32 {
+        let walks = |inputs: &[RegionIntent]| inputs[1] != RegionIntent::Move([0; 3]);
+        let frames = udp.zone().frames().iter();
+        frames
+            .filter(|(_, i)| walks(i))
+            .map(|(ticks, _)| ticks)
+            .sum()
+    };
+    let (stopped, before) = (udp.actor(1), ran(&udp));
+    zone_mut(&mut udp).revoke_token(&named).unwrap();
     let tick = udp.zone().atlas().tick();
-    udp.until("post-revocation ticks", |net| {
-        net.zone().atlas().tick() >= tick + 5
-    });
-    assert!(udp.zone().connected(1));
+    udp.server.update();
+    assert_eq!(udp.zone().atlas().tick(), tick + 1);
+    assert!(!udp.zone().connected(1));
+    let world = udp.server.world_mut();
+    let mut open = world.query_filtered::<(), (With<ClientOf>, With<Connected>)>();
+    assert_eq!(open.iter(world).count(), 0);
+
+    // The client has not noticed and keeps submitting. Nothing it sends runs.
+    for _ in 0..10 {
+        submit(&mut udp.clients[first], RegionIntent::Move([0, 0, 75]), 600).unwrap();
+        updates(&mut udp, 5);
+    }
+    assert_eq!((udp.actor(1), ran(&udp)), (stopped, before));
     assert_eq!(udp.zone().slot(peer), Some(1));
-    assert_eq!(udp.seated(first).unwrap().0, 1);
-    udp.leave_last_link(first);
+    assert_eq!(udp.zone().fault(), None);
+    updates(&mut udp, NETCODE_TIMEOUT_UPDATES);
     expect_refusal(&mut udp, &named, Refusal::Revoked);
 
     // Seat 0 is unclaimed. An open retry must resolve to the peer's held

@@ -14,6 +14,8 @@ const WINDOW: usize = elnath_core::TICKS_PER_SECOND as usize;
 #[derive(Debug, Copy, Clone, Default)]
 pub struct ServerMetrics {
     pub connected_clients: usize,
+    /// Seated links closed by a revocation since startup.
+    pub revoked_connections: u64,
     /// Number of step + publish durations in the rolling one-second sample.
     pub samples: usize,
     pub p50_us: u64,
