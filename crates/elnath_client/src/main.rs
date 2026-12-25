@@ -26,6 +26,7 @@ mod look;
 mod masonry;
 mod mesh_lod;
 mod motion_qa;
+mod mp3;
 mod npc_llm;
 mod online;
 mod paint;

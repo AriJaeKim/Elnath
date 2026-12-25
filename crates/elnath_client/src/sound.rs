@@ -1,11 +1,10 @@
-//! Original mono PCM, synthesized once. Reuse the local voice decoder and Bevy mixer.
+//! Original 48 kHz mono PCM SFX, synthesized once at startup, plus 48 kHz MP3 asset wiring.
 use crate::{
     Player, RegionJournal, Valley,
     atmosphere::Sky,
     facade::EAVE_M,
     scenery::{Paving, Shade},
     secondary::Response,
-    viseme::RATE_HZ,
     voice::Voice,
 };
 use bevy::{
@@ -15,7 +14,19 @@ use bevy::{
 use elnath_core::{Building, ItemKind, Skill};
 use elnath_net::OwnerState;
 use elnath_sim::{TimeOfDay, Weather};
-use std::{f32::consts::TAU, time::Duration};
+use std::{
+    f32::consts::{PI, TAU},
+    time::Duration,
+};
+
+/// Procedural SFX and runtime audio sample rate in Hz, decoupled from
+/// `viseme::RATE_HZ` (16 kHz lip-sync analysis).
+pub const SFX_RATE_HZ: u32 = 48_000;
+const SFX_RATE_USIZE: usize = SFX_RATE_HZ as usize;
+const SFX_RATE_F32: f32 = SFX_RATE_HZ as f32;
+/// Reference noise sample rate (16 kHz) used to preserve filtered noise loudness
+/// when migrating procedural DSP beds and impacts to `SFX_RATE_HZ`.
+const NOISE_REF_RATE_HZ: f32 = 16_000.0;
 
 /// Any system plays a one-shot by writing its cue: `sounds.write(Cue::Guard)`
 /// with a `MessageWriter<Cue>`. `playback` owns the clips, the mute setting and
@@ -93,12 +104,44 @@ const TIMBER_PORCH_MS: usize = 145;
 
 // Looping ambience clip length and seamless loop-seam overlap.
 const BED_DURATION_MS: usize = 6000;
-const BED_OVERLAP_SAMPLES: usize = RATE_HZ / 2;
+const BED_OVERLAP_SAMPLES: usize = SFX_RATE_USIZE / 2;
 
-// Cascaded 1-pole low-pass coefficient (~250 Hz cutoff at 16 kHz) for roof-muffled rain.
-const RAIN_MUFFLE_LP_ALPHA: f32 = 0.095;
-// Low-pass coefficient for soft grass-blade rustle.
-const GRASS_LP_ALPHA: f32 = 0.18;
+// Rate-independent 1-pole low-pass cutoff frequencies in Hz (matched-Z equivalents
+// of the original 16 kHz tuning: 0.035 -> 91 Hz, 0.24 -> 700 Hz, 0.095 -> 254 Hz,
+// 0.18 -> 505 Hz, 0.025 -> 65 Hz).
+const LOW_NOISE_CUTOFF_HZ: f32 = 91.0;
+const MID_NOISE_CUTOFF_HZ: f32 = 700.0;
+const RAIN_MUFFLE_CUTOFF_HZ: f32 = 254.0;
+const GRASS_LP_CUTOFF_HZ: f32 = 505.0;
+const NOCTURNE_AIR_CUTOFF_HZ: f32 = 65.0;
+
+/// Matched-Z 1-pole low-pass smoothing coefficient `1 - exp(-2*pi*fc/fs)`.
+/// Preserves the -3 dB cutoff frequency across arbitrary sample rates.
+#[inline]
+pub(crate) fn one_pole_alpha(cutoff_hz: f32, rate_hz: u32) -> f32 {
+    if !cutoff_hz.is_finite() || cutoff_hz <= 0.0 || rate_hz == 0 {
+        return 0.0;
+    }
+    let ratio = (cutoff_hz / rate_hz as f32).min(0.5);
+    (1.0 - (-TAU * ratio).exp()).clamp(0.0, 1.0)
+}
+
+/// Chamberlin state-variable filter frequency coefficient `2 * sin(pi * fc / fs)`.
+#[inline]
+pub(crate) fn svf_tune(centre_hz: f32, rate_hz: u32) -> f32 {
+    if !centre_hz.is_finite() || centre_hz <= 0.0 || rate_hz == 0 {
+        return 0.0;
+    }
+    let clamped = centre_hz.min(rate_hz as f32 * 0.24);
+    2.0 * (PI * clamped / rate_hz as f32).sin()
+}
+
+/// Power-spectral-density normalization factor `sqrt(fs / 16_000)` for white noise
+/// feeding fixed-cutoff low-pass and band-pass filters.
+#[inline]
+fn noise_psd_gain(rate_hz: u32) -> f32 {
+    (rate_hz as f32 / NOISE_REF_RATE_HZ).sqrt()
+}
 
 // Deterministic per-step pitch and gain micro-variation bounds.
 const STEP_PITCH_VARIATION: f32 = 0.055;
@@ -143,29 +186,35 @@ fn synth_step(surface: Surface) -> Vec<f32> {
         Surface::MeadowGrass => MEADOW_GRASS_MS,
         Surface::TimberPorch => TIMBER_PORCH_MS,
     };
-    let len = RATE_HZ * ms / 1000;
+    let len = SFX_RATE_USIZE * ms / 1000;
     let mut pcm = Vec::with_capacity(len);
     let mut seed = 19_471_u32 + surface as u32 * 97;
+    let low_alpha = one_pole_alpha(LOW_NOISE_CUTOFF_HZ, SFX_RATE_HZ);
+    let mid_alpha = one_pole_alpha(MID_NOISE_CUTOFF_HZ, SFX_RATE_HZ);
+    let grass_alpha = one_pole_alpha(GRASS_LP_CUTOFF_HZ, SFX_RATE_HZ);
+    let psd_gain = noise_psd_gain(SFX_RATE_HZ);
     let (mut low, mut mid) = (0_f32, 0_f32);
     let (mut grass_lp1, mut grass_lp2) = (0_f32, 0_f32);
     let (mut svf_low, mut svf_band) = (0_f32, 0_f32);
     for i in 0..len {
-        let t = i as f32 / RATE_HZ as f32;
+        let t = i as f32 / SFX_RATE_F32;
         let white = next_white(&mut seed);
-        low += 0.035 * (white - low);
-        mid += 0.24 * (white - mid);
-        grass_lp1 += GRASS_LP_ALPHA * (white - grass_lp1);
-        grass_lp2 += GRASS_LP_ALPHA * (grass_lp1 - grass_lp2);
+        let lp_white = white * psd_gain;
+        low += low_alpha * (lp_white - low);
+        mid += mid_alpha * (lp_white - mid);
+        grass_lp1 += grass_alpha * (lp_white - grass_lp1);
+        grass_lp2 += grass_alpha * (grass_lp1 - grass_lp2);
 
         let centre_hz = match surface {
             Surface::DryCobble => 2350. + 900. * (-55. * t).exp(),
             Surface::WetCobble => 1450. + 2400. * (-13. * t).exp(),
             _ => 900.,
         };
-        let tune = 2. * (TAU / 2. * centre_hz / RATE_HZ as f32).sin();
+        let tune = svf_tune(centre_hz, SFX_RATE_HZ);
         svf_low += tune * svf_band;
         let svf_high = white - svf_low - 0.65 * svf_band;
         svf_band += tune * svf_high;
+        let band_matched = svf_band * psd_gain;
 
         let tone = |hz: f32| (TAU * hz * t).sin();
         let (sample, attack_rate, release_s) = match surface {
@@ -175,7 +224,7 @@ fn synth_step(surface: Surface) -> Vec<f32> {
                     + 0.095 * tone(2740.) * (-95. * t).exp()
                     + 0.065 * tone(3920.) * (-130. * t).exp();
                 let heel = 0.085 * tone(185.) * (-58. * t).exp();
-                let grit = 0.24 * svf_band * (-62. * t).exp();
+                let grit = 0.24 * band_matched * (-62. * t).exp();
                 (click + heel + grit, 600., 0.018)
             }
             // Dampened stone contact followed by a splashy filtered noise tail.
@@ -184,7 +233,7 @@ fn synth_step(surface: Surface) -> Vec<f32> {
                 let splash_env = (t * 85.).min(1.) * (-14.5 * t).exp();
                 let spray_t = (t - 0.012).max(0.);
                 let spray_env = (spray_t * 65.).min(1.) * (-16.5 * spray_t).exp();
-                let splash = 0.17 * svf_band * splash_env + 0.12 * svf_high * spray_env;
+                let splash = 0.17 * band_matched * splash_env + 0.12 * svf_high * spray_env;
                 (tap + splash, 400., 0.03)
             }
             // Soft cushioned soil thud with low-pass brushed grass rustle.
@@ -206,24 +255,27 @@ fn synth_step(surface: Surface) -> Vec<f32> {
                 (hollow + scuff, 400., 0.025)
             }
         };
-        let env = (t * attack_rate).min(1.)
-            * ((len - i - 1) as f32 / (RATE_HZ as f32 * release_s)).min(1.);
+        let env =
+            (t * attack_rate).min(1.) * ((len - i - 1) as f32 / (SFX_RATE_F32 * release_s)).min(1.);
         pcm.push(sample * env);
     }
     pcm
 }
 
 fn synth_rain_muffled() -> Vec<f32> {
-    let len = RATE_HZ * BED_DURATION_MS / 1000;
+    let len = SFX_RATE_USIZE * BED_DURATION_MS / 1000;
     let overlap = BED_OVERLAP_SAMPLES;
     let mut pcm = Vec::with_capacity(len + overlap);
     let mut seed = 9273_u32 + Rain as u32 + 101;
+    let low_alpha = one_pole_alpha(LOW_NOISE_CUTOFF_HZ, SFX_RATE_HZ);
+    let muffle_alpha = one_pole_alpha(RAIN_MUFFLE_CUTOFF_HZ, SFX_RATE_HZ);
+    let psd_gain = noise_psd_gain(SFX_RATE_HZ);
     let (mut low, mut lp1, mut lp2) = (0_f32, 0_f32, 0_f32);
     for _ in 0..len + overlap {
-        let white = next_white(&mut seed);
-        low += 0.035 * (white - low);
-        lp1 += RAIN_MUFFLE_LP_ALPHA * (white - lp1);
-        lp2 += RAIN_MUFFLE_LP_ALPHA * (lp1 - lp2);
+        let lp_white = next_white(&mut seed) * psd_gain;
+        low += low_alpha * (lp_white - low);
+        lp1 += muffle_alpha * (lp_white - lp1);
+        lp2 += muffle_alpha * (lp1 - lp2);
         // Deep low-passed roof patter with muted indoor rain rumble.
         pcm.push(0.145 * lp2 + 0.055 * low);
     }
@@ -238,16 +290,18 @@ fn synth_nocturne() -> Vec<f32> {
         (3.20, 880.00, 0.036), // A5
         (4.55, 1046.5, 0.028), // C6
     ];
-    let len = RATE_HZ * BED_DURATION_MS / 1000;
+    let len = SFX_RATE_USIZE * BED_DURATION_MS / 1000;
     let overlap = BED_OVERLAP_SAMPLES;
     let period_s = BED_DURATION_MS as f32 / 1000.;
     let mut pcm = Vec::with_capacity(len + overlap);
     let mut seed = 31_337_u32;
+    let air_alpha = one_pole_alpha(NOCTURNE_AIR_CUTOFF_HZ, SFX_RATE_HZ);
+    let psd_gain = noise_psd_gain(SFX_RATE_HZ);
     let mut low = 0_f32;
     for i in 0..len + overlap {
-        let t = i as f32 / RATE_HZ as f32;
-        let white = next_white(&mut seed);
-        low += 0.025 * (white - low);
+        let t = i as f32 / SFX_RATE_F32;
+        let lp_white = next_white(&mut seed) * psd_gain;
+        low += air_alpha * (lp_white - low);
         // Slow harmonic nocturnal drone whose envelope divides the 6 s loop evenly.
         let breath = 0.65 + 0.35 * (TAU * t / period_s).sin();
         let drone = (0.042 * (TAU * 146.83 * t).sin()
@@ -301,7 +355,7 @@ fn synth(cue: Cue) -> Vec<f32> {
         Guard => 460,
         TeaSip => 320,
     };
-    let len = RATE_HZ * ms / 1000;
+    let len = SFX_RATE_USIZE * ms / 1000;
     let overlap = if matches!(cue, Wind | Rain) {
         BED_OVERLAP_SAMPLES
     } else {
@@ -309,24 +363,29 @@ fn synth(cue: Cue) -> Vec<f32> {
     };
     let mut pcm = Vec::with_capacity(len + overlap);
     let mut seed = 9273_u32 + cue as u32;
+    let low_alpha = one_pole_alpha(LOW_NOISE_CUTOFF_HZ, SFX_RATE_HZ);
+    let mid_alpha = one_pole_alpha(MID_NOISE_CUTOFF_HZ, SFX_RATE_HZ);
+    let psd_gain = noise_psd_gain(SFX_RATE_HZ);
     let mut low = 0.;
     let mut mid = 0.;
     // State-variable filter that carries the moving air of a dodge or a slash.
     let (mut below, mut band) = (0., 0.);
     for i in 0..len + overlap {
-        let t = i as f32 / RATE_HZ as f32;
+        let t = i as f32 / SFX_RATE_F32;
         let white = next_white(&mut seed);
-        low += 0.035 * (white - low);
-        mid += 0.24 * (white - mid);
+        let lp_white = white * psd_gain;
+        low += low_alpha * (lp_white - low);
+        mid += mid_alpha * (lp_white - mid);
         // Rises then falls as the body passes, or drops with the blade.
         let centre_hz = match cue {
             Dodge => 550. + 1500. * (TAU * t / 0.48).sin().max(0.),
             _ => 900. + 1600. * (-22. * t).exp(),
         };
-        let tune = 2. * (TAU / 2. * centre_hz / RATE_HZ as f32).sin();
+        let tune = svf_tune(centre_hz, SFX_RATE_HZ);
         below += tune * band;
         let above = white - below - 0.7 * band;
         band += tune * above;
+        let band_matched = band * psd_gain;
         let tone = |hz: f32| (TAU * hz * t).sin();
         // Decaying partials struck at `start` seconds, silent before it.
         let struck = |start: f32, partials: [(f32, f32, f32); 4]| -> f32 {
@@ -358,7 +417,7 @@ fn synth(cue: Cue) -> Vec<f32> {
             Dodge => {
                 let air = (TAU * t.min(0.24) / 0.48).sin().max(0.).powi(2);
                 let boot = (t - 0.19).max(0.);
-                0.2 * band * air + 0.3 * mid * (120. * boot).min(1.) * (-34. * boot).exp()
+                0.2 * band_matched * air + 0.3 * mid * (120. * boot).min(1.) * (-34. * boot).exp()
             }
             LightStrike => 0.15 * above * (-30. * t).exp(),
             HeavyStrike => {
@@ -392,7 +451,7 @@ fn synth(cue: Cue) -> Vec<f32> {
         let envelope = if overlap > 0 {
             1.
         } else {
-            (t * 400.).min(1.) * ((len - i - 1) as f32 / (RATE_HZ as f32 * 0.025)).min(1.)
+            (t * 400.).min(1.) * ((len - i - 1) as f32 / (SFX_RATE_F32 * 0.025)).min(1.)
         };
         pcm.push(sample * envelope);
     }
@@ -622,6 +681,7 @@ pub fn register(app: &mut App, capture: bool) {
         muted: capture,
         capture,
     });
+    crate::mp3::register(app);
     if !capture {
         app.add_systems(Startup, prepare).add_systems(
             PostUpdate,
@@ -634,16 +694,17 @@ pub fn register(app: &mut App, capture: bool) {
 }
 
 fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>) {
-    let steps = Surface::ALL.map(|surface| assets.add(Voice::pcm(synth_step(surface))));
+    let steps =
+        Surface::ALL.map(|surface| assets.add(Voice::pcm(synth_step(surface), SFX_RATE_HZ)));
     let cues = ALL.map(|cue| {
         if cue == Step {
             steps[Surface::DryCobble as usize].clone()
         } else {
-            assets.add(Voice::pcm(synth(cue)))
+            assets.add(Voice::pcm(synth(cue), SFX_RATE_HZ))
         }
     });
-    let rain_muffled = assets.add(Voice::pcm(synth_rain_muffled()));
-    let nocturne = assets.add(Voice::pcm(synth_nocturne()));
+    let rain_muffled = assets.add(Voice::pcm(synth_rain_muffled(), SFX_RATE_HZ));
+    let nocturne = assets.add(Voice::pcm(synth_nocturne(), SFX_RATE_HZ));
     let bank = Bank {
         cues,
         steps,
@@ -841,7 +902,47 @@ mod tests {
     // Mean sign changes per second, a plain measure of brightness.
     fn crossings_hz(samples: &[f32]) -> f32 {
         let flips = samples.windows(2).filter(|w| w[0] * w[1] < 0.).count();
-        flips as f32 * RATE_HZ as f32 / samples.len() as f32
+        flips as f32 * SFX_RATE_F32 / samples.len() as f32
+    }
+
+    #[test]
+    fn sfx_rate_is_48khz_decoupled_from_16khz_viseme_and_preserves_cutoffs() {
+        use bevy::audio::Source;
+        assert_eq!(SFX_RATE_HZ, 48_000);
+        assert_eq!(crate::viseme::RATE_HZ, 16_000);
+
+        // Matched-Z 1-pole cutoff invariance: feeding the same continuous-time
+        // cutoff `fc` at 16 kHz and 48 kHz yields the same continuous-time pole
+        // `-fs * ln(1 - alpha) / (2 * pi) == fc`.
+        for cutoff_hz in [
+            NOCTURNE_AIR_CUTOFF_HZ,
+            LOW_NOISE_CUTOFF_HZ,
+            RAIN_MUFFLE_CUTOFF_HZ,
+            GRASS_LP_CUTOFF_HZ,
+            MID_NOISE_CUTOFF_HZ,
+        ] {
+            let a16 = one_pole_alpha(cutoff_hz, 16_000);
+            let a48 = one_pole_alpha(cutoff_hz, 48_000);
+            assert!(a48 < a16, "48 kHz alpha must shrink relative to 16 kHz");
+            let recovered_16 = -16_000.0 * (1.0 - a16).ln() / TAU;
+            let recovered_48 = -48_000.0 * (1.0 - a48).ln() / TAU;
+            assert!(
+                (recovered_16 - cutoff_hz).abs() < 1e-3,
+                "16 kHz cutoff mismatch: got {recovered_16} vs {cutoff_hz}"
+            );
+            assert!(
+                (recovered_48 - cutoff_hz).abs() < 1e-3,
+                "48 kHz cutoff mismatch: got {recovered_48} vs {cutoff_hz}"
+            );
+            assert!(
+                (recovered_48 - recovered_16).abs() < 1e-3,
+                "16 kHz vs 48 kHz cutoff drift: {recovered_16} vs {recovered_48}"
+            );
+        }
+
+        // Verify Voice wrapper carries 48 kHz rate for SFX clips without altering 16 kHz viseme.
+        let clip = Voice::pcm(synth(Forge), SFX_RATE_HZ);
+        assert_eq!(clip.decoder().sample_rate().get(), 48_000);
     }
 
     #[test]
@@ -857,7 +958,7 @@ mod tests {
                 assert_eq!(samples[0], 0.);
                 assert_eq!(samples.last(), Some(&0.));
             }
-            let voice = Voice::pcm(samples.clone());
+            let voice = Voice::pcm(samples.clone(), SFX_RATE_HZ);
             assert!(voice.decoder().eq(samples));
         }
         for samples in [synth_rain_muffled(), synth_nocturne()] {
@@ -902,7 +1003,7 @@ mod tests {
             "expected grass softest RMS, got dry={dry_rms:.4} wet={wet_rms:.4} grass={grass_rms:.4} timber={timber_rms:.4}"
         );
         // Wet cobble carries a substantially longer splash tail after 60 ms than dry cobble.
-        let tail_start = RATE_HZ * 60 / 1000;
+        let tail_start = SFX_RATE_USIZE * 60 / 1000;
         assert!(clips[1].len() > clips[0].len());
         let dry_tail = rms(&clips[0][tail_start..]);
         let wet_tail = rms(&clips[1][tail_start..]);
@@ -943,7 +1044,7 @@ mod tests {
 
     #[test]
     fn action_cues_are_bounded_click_free_and_distinct() {
-        const EDGE: usize = RATE_HZ / 1000;
+        const EDGE: usize = SFX_RATE_USIZE / 1000;
         let clips = [Dodge, LightStrike, HeavyStrike, Guard, TeaSip].map(synth);
         for pcm in &clips {
             let peak = pcm.iter().fold(0_f32, |peak, x| peak.max(x.abs()));
@@ -954,7 +1055,7 @@ mod tests {
             let (start, end) = (&pcm[..EDGE], &pcm[pcm.len() - EDGE..]);
             assert!(start.iter().all(|x| x.abs() < 0.4 * peak));
             assert!(end.iter().all(|x| x.abs() < 0.02 * peak));
-            assert!(pcm.len() < RATE_HZ / 2);
+            assert!(pcm.len() < SFX_RATE_USIZE / 2);
         }
         let [dodge, light, heavy, guard, tea] = clips.each_ref().map(|pcm| crossings_hz(pcm));
         assert!(light > 2. * heavy && guard > 2. * heavy && tea > guard);
@@ -1240,6 +1341,7 @@ mod tests {
                 .reset_all();
         }
         let world = app.world_mut();
+        assert!(world.contains_resource::<Assets<crate::mp3::Mp3Clip>>());
         assert!(world.resource::<Mix>().muted);
         assert_eq!(world.query::<&AudioPlayer<Voice>>().iter(world).count(), 0);
         assert_eq!(world.query::<&Bed>().iter(world).count(), 0);
