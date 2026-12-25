@@ -942,6 +942,9 @@ impl Atlas {
         if !crate::market::unique_ownership(
             save.actors.iter().map(|actor| &actor.crafter),
             save.regions.iter().map(|(_, delta)| &*delta.market),
+            save.regions
+                .iter()
+                .filter_map(|(_, delta)| delta.order_book.as_deref()),
         ) {
             return Err("Duplicate resident piece");
         }

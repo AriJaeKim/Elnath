@@ -7,7 +7,11 @@ use crate::{
     digest,
     events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
     hitbox::{self, Hit, Swing, Target},
-    market::Market,
+    market::{Market, MarketConfig, MarketParticipant, OrderBook, OrderCommand, OrderOutcome},
+    npc_memory::{
+        GOSSIP_HEARING_RADIUS_MM, GOSSIP_INTERVAL_TICKS, MemoryEvent, MemorySubject,
+        ResidentMemoryBank,
+    },
     obstacle::{CLEARANCE_MM, EMBEDDED_MM, Obstacles},
     route::{Navigator, RouteMemo},
     seal,
@@ -325,6 +329,10 @@ struct State {
     events: LocalEvents,
     #[serde(default, skip_serializing_if = "Market::is_empty")]
     market: Market,
+    #[serde(default, skip_serializing_if = "ResidentMemoryBank::is_empty")]
+    npc_memories: ResidentMemoryBank,
+    #[serde(default, skip_serializing_if = "OrderBook::is_empty")]
+    order_book: OrderBook,
 }
 
 /// See [`converse`].
@@ -369,6 +377,52 @@ pub(crate) struct ResidentDelta<'a> {
     body: Body,
 }
 
+/// Borrowed reference or boxed owned value, keeping [`RegionDelta`] small even
+/// when optional region subsystems are attached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RefOrBox<'a, T> {
+    Borrowed(&'a T),
+    Owned(Box<T>),
+}
+
+impl<T> std::ops::Deref for RefOrBox<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        match self {
+            Self::Borrowed(v) => v,
+            Self::Owned(v) => v,
+        }
+    }
+}
+
+impl<T: Clone> RefOrBox<'_, T> {
+    fn into_owned(self) -> T {
+        match self {
+            Self::Borrowed(v) => v.clone(),
+            Self::Owned(v) => *v,
+        }
+    }
+
+    fn into_static(self) -> RefOrBox<'static, T> {
+        match self {
+            Self::Borrowed(v) => RefOrBox::Owned(Box::new(v.clone())),
+            Self::Owned(v) => RefOrBox::Owned(v),
+        }
+    }
+}
+
+impl<T: Serialize> Serialize for RefOrBox<'_, T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (**self).serialize(serializer)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for RefOrBox<'_, T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(|v| Self::Owned(Box::new(v)))
+    }
+}
+
 /// Everything one region holds that its seed does not: its last simulated
 /// tick, each resident's routine, skills and body, and the settlement's
 /// events. No terrain, profile or lot is in here, only the digest of the
@@ -383,6 +437,10 @@ pub(crate) struct RegionDelta<'a> {
     events: Cow<'a, LocalEvents>,
     #[serde(default, skip_serializing_if = "Market::is_empty")]
     pub(crate) market: Cow<'a, Market>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) npc_memories: Option<RefOrBox<'a, ResidentMemoryBank>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) order_book: Option<RefOrBox<'a, OrderBook>>,
 }
 
 impl RegionDelta<'_> {
@@ -398,6 +456,8 @@ impl RegionDelta<'_> {
             residents: residents.collect(),
             events: Cow::Owned(self.events.into_owned()),
             market: Cow::Owned(self.market.into_owned()),
+            npc_memories: self.npc_memories.map(RefOrBox::into_static),
+            order_book: self.order_book.map(RefOrBox::into_static),
         }
     }
 }
@@ -642,6 +702,8 @@ impl Simulation {
                 residents,
                 events: LocalEvents::default(),
                 market: Market::default(),
+                npc_memories: ResidentMemoryBank::default(),
+                order_book: OrderBook::default(),
             },
         })
     }
@@ -723,6 +785,166 @@ impl Simulation {
     /// Oldest first. Use ListingId::of to select a piece across ticks.
     pub fn market(&self) -> &[Item] {
         self.state.market.items()
+    }
+
+    /// Bounded episodic memory rings and spatial gossip state for this region.
+    pub fn npc_memories(&self) -> &ResidentMemoryBank {
+        &self.state.npc_memories
+    }
+
+    /// Authoritative fixed-tick limit-order market board for this region.
+    pub fn order_book(&self) -> &OrderBook {
+        &self.state.order_book
+    }
+
+    fn validate_memory_subject(&self, subject: MemorySubject) -> Result<(), &'static str> {
+        match subject {
+            MemorySubject::Actor(slot) if slot < self.state.actors.len() => Ok(()),
+            MemorySubject::Resident(slot) if slot < self.state.residents.len() => Ok(()),
+            _ => Err("Unknown memory subject"),
+        }
+    }
+
+    fn validate_market_participant(
+        &self,
+        participant: MarketParticipant,
+    ) -> Result<(), &'static str> {
+        match participant {
+            MarketParticipant::Actor(slot) if slot < self.state.actors.len() => Ok(()),
+            MarketParticipant::Resident(slot) if slot < self.state.residents.len() => Ok(()),
+            _ => Err("Unknown market participant"),
+        }
+    }
+
+    /// Record a firsthand episodic memory for `resident_slot` at the current simulation tick.
+    pub fn record_npc_memory(
+        &mut self,
+        resident_slot: usize,
+        subject: MemorySubject,
+        event: MemoryEvent,
+        sentiment_delta: i32,
+    ) -> Result<bool, &'static str> {
+        if resident_slot >= self.state.residents.len() {
+            return Err("Unknown resident");
+        }
+        self.validate_memory_subject(subject)?;
+        if !event.valid_for_world(self.state.actors.len()) {
+            return Err("Invalid episodic memory event");
+        }
+        self.state.npc_memories.record_firsthand(
+            resident_slot,
+            self.state.tick,
+            subject,
+            event,
+            sentiment_delta,
+        )
+    }
+
+    /// Run one deterministic resident-to-resident spatial gossip pass at the current tick.
+    pub fn propagate_npc_gossip(&mut self, hearing_radius_mm: i64) -> usize {
+        let State {
+            tick,
+            residents,
+            npc_memories,
+            ..
+        } = &mut self.state;
+        npc_memories.propagate_gossip_with(
+            residents.len(),
+            |slot| residents[slot].body.position,
+            *tick,
+            hearing_radius_mm,
+        )
+    }
+
+    /// Configure the region order book's fee sink (basis points) and optional per-resident cap.
+    pub fn configure_order_book(&mut self, config: MarketConfig) -> Result<(), &'static str> {
+        self.state.order_book.set_config(config)
+    }
+
+    /// Credit integer coin units to a participant's order-book account.
+    pub fn deposit_market_coins(
+        &mut self,
+        participant: MarketParticipant,
+        coins: u64,
+    ) -> Result<(), &'static str> {
+        self.validate_market_participant(participant)?;
+        self.state.order_book.deposit_coins(participant, coins)
+    }
+
+    /// Deposit an item into a participant's order-book account.
+    pub fn deposit_market_item(
+        &mut self,
+        participant: MarketParticipant,
+        item: Item,
+    ) -> Result<(), &'static str> {
+        self.validate_market_participant(participant)?;
+        if !item.valid(self.state.actors.len(), self.state.tick)
+            || !self.off_market(item, &self.state)
+        {
+            return Err("Invalid market item");
+        }
+        if let Some(id) = ListingId::of(item)
+            && (self
+                .state
+                .crafters
+                .iter()
+                .flat_map(|c| c.inventory().items())
+                .copied()
+                .chain(self.state.order_book.all_items())
+                .any(|existing| ListingId::of(existing) == Some(id)))
+        {
+            return Err("Duplicate resident item");
+        }
+        self.state.order_book.deposit_item(participant, item)
+    }
+
+    /// Execute an authoritative limit-order command at the current simulation tick.
+    /// Any fill involving a resident also records a [`MemoryEvent::MarketTrade`] memory.
+    pub fn submit_order_book_command(
+        &mut self,
+        command: &OrderCommand,
+    ) -> Result<OrderOutcome, &'static str> {
+        let owner = match command {
+            OrderCommand::PlaceBuy { owner, .. }
+            | OrderCommand::PlaceSell { owner, .. }
+            | OrderCommand::Cancel { owner, .. } => *owner,
+        };
+        self.validate_market_participant(owner)?;
+        let tick = self.state.tick;
+        let outcome = self.state.order_book.execute(command, tick)?;
+        if let OrderOutcome::Placed(ref receipt) = outcome {
+            let as_subject = |who: MarketParticipant| match who {
+                MarketParticipant::Actor(slot) => MemorySubject::Actor(slot),
+                MarketParticipant::Resident(slot) => MemorySubject::Resident(slot),
+            };
+            for fill in &receipt.fills {
+                let event = MemoryEvent::MarketTrade {
+                    item_kind: fill.item_kind,
+                    price_coins: fill.price_coins,
+                    quantity: 1,
+                };
+                let sentiment = event.default_sentiment();
+                if let MarketParticipant::Resident(slot) = fill.seller {
+                    let _ = self.state.npc_memories.record_firsthand(
+                        slot,
+                        fill.tick,
+                        as_subject(fill.buyer),
+                        event,
+                        sentiment,
+                    );
+                }
+                if let MarketParticipant::Resident(slot) = fill.buyer {
+                    let _ = self.state.npc_memories.record_firsthand(
+                        slot,
+                        fill.tick,
+                        as_subject(fill.seller),
+                        event,
+                        sentiment,
+                    );
+                }
+            }
+        }
+        Ok(outcome)
     }
 
     pub fn inventory(&self, slot: usize) -> Option<&Inventory> {
@@ -939,7 +1161,21 @@ impl Simulation {
                     && sim.authentic(item, &state.residents)
             })
             || state.crafters.len() != actors
-            || !crate::market::unique_ownership(&state.crafters, [&state.market])
+            || !crate::market::unique_ownership(
+                &state.crafters,
+                [&state.market],
+                [&state.order_book],
+            )
+            || !state
+                .npc_memories
+                .valid_for_world(actors, population, state.tick)
+            || !state
+                .order_book
+                .valid_for_world(actors, population, state.tick)
+            || state
+                .order_book
+                .all_items()
+                .any(|item| !sim.off_market(item, &state))
             || state
                 .crafters
                 .iter()
@@ -992,6 +1228,10 @@ impl Simulation {
             residents: residents.collect(),
             events: Cow::Borrowed(&self.state.events),
             market: Cow::Borrowed(&self.state.market),
+            npc_memories: (!self.state.npc_memories.is_empty())
+                .then_some(RefOrBox::Borrowed(&self.state.npc_memories)),
+            order_book: (!self.state.order_book.is_empty())
+                .then_some(RefOrBox::Borrowed(&self.state.order_book)),
         }
     }
 
@@ -1029,6 +1269,14 @@ impl Simulation {
             residents: residents.collect(),
             events: delta.events.into_owned(),
             market: delta.market.into_owned(),
+            npc_memories: delta
+                .npc_memories
+                .map(RefOrBox::into_owned)
+                .unwrap_or_default(),
+            order_book: delta
+                .order_book
+                .map(RefOrBox::into_owned)
+                .unwrap_or_default(),
         };
         sim.adopt(state)
     }
@@ -1259,6 +1507,7 @@ impl Simulation {
             residents,
             events,
             market,
+            npc_memories,
             ..
         } = &mut self.state;
         for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
@@ -1402,6 +1651,14 @@ impl Simulation {
             resident.skills.travel(covered);
         }
         converse(residents, gathered, told, next, clock);
+        if !npc_memories.is_empty() && next.is_multiple_of(GOSSIP_INTERVAL_TICKS) {
+            npc_memories.propagate_gossip_with(
+                residents.len(),
+                |slot| residents[slot].body.position,
+                next,
+                GOSSIP_HEARING_RADIUS_MM,
+            );
+        }
         *tick = next;
         Ok(())
     }
