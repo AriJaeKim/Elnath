@@ -1,7 +1,7 @@
 # Clean-room gray-clay prop and architecture detail linter
 
 - Date: 2026-12-25 JST
-- Tested commit: `59a043e3c163ec2747bd040219e67085c2f1855f`
+- Tested commit: `9ed54356b76d0d0478c1794f5c12d836de686f40`
 - Base: `origin/main` at `94645d3910886a651b5c870d6837d8bcd8920b35`
 - Host: Windows, CPU only (offline pure Python standard library; no Rust or GPU build)
 
@@ -9,7 +9,7 @@
 
 | Command | Passed | Failed | Skipped |
 |---|---|---|---|
-| `python -I -B -m unittest discover -s tools -p "test_lint_architecture_detail.py" -v` | 11 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_lint_architecture_detail.py" -v` | 12 | 0 | 0 |
 | `python -I -B tools/generate_architecture_map.py --check` | pass, exit 0 | | |
 | `python -I -B tools/audit_provenance.py` | pass, exit 0: 884 crates, 42 assets, 0 errors | | |
 | `git diff --check origin/main..HEAD` | pass, exit 0 | | |
