@@ -421,6 +421,116 @@ class ValidateProps(unittest.TestCase):
                 document["buffers"][0]["byteLength"] = len(binary)
                 self.assert_error(self.check((document, binary)), "expected SCALAR with 5121, 5123 or 5125")
 
+    def _indexed_avatar(self, triangles):
+        """Build a compact valid VRM 1.0 avatar with `triangles` indexed triangles."""
+        document, binary = avatar()
+        idx_count = triangles * 3
+        idx_bytes = struct.pack("<3H", 0, 1, 2) * triangles
+        offset = len(binary)
+        binary += idx_bytes + bytes(-len(idx_bytes) % 4)
+        document["bufferViews"].append(
+            {"buffer": 0, "byteOffset": offset, "byteLength": len(idx_bytes)}
+        )
+        document["accessors"].append({
+            "bufferView": len(document["bufferViews"]) - 1,
+            "componentType": 5123,
+            "count": idx_count,
+            "type": "SCALAR",
+        })
+        document["meshes"][0]["primitives"][0]["indices"] = len(document["accessors"]) - 1
+        document["buffers"][0]["byteLength"] = len(binary)
+        return document, binary
+
+    def test_evaluate_avatar_budget_tiers_and_boundaries(self):
+        for tier, spec in props.AVATAR_TRIANGLE_BUDGETS.items():
+            warn, fail = spec["warn"], spec["fail"]
+            self.assertLess(warn, fail, tier)
+            self.assertEqual(props.evaluate_avatar_budget(0, tier)["status"], "pass")
+            self.assertEqual(props.evaluate_avatar_budget(warn, tier)["status"], "pass")
+            warned = props.evaluate_avatar_budget(warn + 1, tier)
+            self.assertEqual((warned["status"], warned["over_warn"], warned["over_fail"]), ("warn", 1, 0))
+            self.assertEqual(props.evaluate_avatar_budget(fail, tier)["status"], "warn")
+            failed = props.evaluate_avatar_budget(fail + 1, tier)
+            self.assertEqual((failed["status"], failed["over_fail"]), ("fail", 1))
+        na = props.evaluate_avatar_budget(999_999, "lod2_far", is_avatar=False)
+        self.assertEqual((na["applicable"], na["status"]), (False, "not_applicable"))
+        with self.assertRaises(ValueError):
+            props.evaluate_avatar_budget(100, "unknown_tier")
+        with self.assertRaises(ValueError):
+            props.evaluate_avatar_budget(-1, "hero_lod0")
+
+    def test_avatar_budget_pass_warn_fail_and_report_outputs(self):
+        # Use lod2_far (warn=16,000, fail=25,000) for fast synthetic pass/warn/fail VRMs.
+        pass_vrm = self.root / "pass.vrm"
+        warn_vrm = self.root / "warn.vrm"
+        fail_vrm = self.root / "fail.vrm"
+        prop_glb = self.root / "prop.glb"
+
+        pass_vrm.write_bytes(pack(*self._indexed_avatar(16_000)))
+        warn_vrm.write_bytes(pack(*self._indexed_avatar(20_000)))
+        fail_vrm.write_bytes(pack(*self._indexed_avatar(25_001)))
+        prop_doc, prop_bin = model()
+        idx_bytes = struct.pack("<3H", 0, 1, 2) * 26_000
+        prop_doc["bufferViews"].append({"buffer": 0, "byteOffset": len(prop_bin), "byteLength": len(idx_bytes)})
+        prop_bin += idx_bytes
+        prop_doc["accessors"].append({"bufferView": 1, "componentType": 5123, "count": 78_000, "type": "SCALAR"})
+        prop_doc["meshes"][0]["primitives"][0]["indices"] = 1
+        prop_doc["buffers"][0]["byteLength"] = len(prop_bin)
+        prop_glb.write_bytes(pack(prop_doc, prop_bin))
+
+        # Backward compatibility: default mode without --enforce-avatar-budget exits 0 even on fail_vrm.
+        self.assertEqual(self.main(fail_vrm), 0)
+        self.assertEqual(self.main(fail_vrm, "--budget-report", "--avatar-tier", "lod2_far"), 0)
+        self.assertIn("avatar_budget[lod2_far]: FAIL 25,001 tris", self.log.getvalue())
+
+        # Enforced mode: pass -> 0, warn -> 0 (1 with --warnings-as-errors), fail -> 1, non-VRM prop -> 0.
+        out_json = self.root / "budget.json"
+        self.assertEqual(
+            self.main(pass_vrm, warn_vrm, prop_glb, "--budget-report", "--enforce-avatar-budget",
+                      "--avatar-tier", "lod2_far", "--json-out", out_json),
+            0,
+        )
+        text = self.log.getvalue()
+        self.assertIn("avatar_budget[lod2_far]: PASS 16,000 tris", text)
+        self.assertIn("avatar_budget[lod2_far]: WARN 20,000 tris", text)
+        self.assertIn("avatar_budget[lod2_far]: N/A (not a VRM avatar)", text)
+        payload = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertEqual(payload["avatar_budget_tier"], "lod2_far")
+        self.assertIn("hero_lod0", payload["avatar_budget_policy"])
+        self.assertEqual([f["avatar_budget"]["status"] for f in payload["files"]],
+                         ["pass", "warn", "not_applicable"])
+        self.assertEqual([f["status"] for f in payload["files"]], ["pass", "warn", "pass"])
+
+        self.assertEqual(
+            self.main(warn_vrm, "--enforce-avatar-budget", "--avatar-tier", "lod2_far", "--warnings-as-errors"),
+            1,
+        )
+        self.assertEqual(
+            self.main(fail_vrm, "--enforce-avatar-budget", "--avatar-tier", "lod2_far"),
+            1,
+        )
+        self.assertIn("Avatar triangle budget (lod2_far)", self.log.getvalue())
+
+    def test_help_says_what_the_lod_tiers_measure(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            props.main(["--help"])
+        self.assertEqual(stop.exception.code, 0)
+        text = " ".join(out.getvalue().split())
+        self.assertIn("lod1_mid and lod2_far compare against the inspected file's full triangle count", text)
+        self.assertIn("runtime LODs are generated in-engine", text)
+
+    def test_bundled_avatars_budget_behavior(self):
+        traveler = AVATARS / "traveler-layered.vrm"
+        yura = AVATARS / "yura.vrm"
+        # Traveler (74,816 tris) passes both standard_lod0 and hero_lod0.
+        self.assertEqual(self.main(traveler, "--enforce-avatar-budget", "--avatar-tier", "standard_lod0"), 0)
+        self.assertEqual(self.main(traveler, "--enforce-avatar-budget", "--avatar-tier", "hero_lod0"), 0)
+        # Legacy dense Yura (867,696 tris) stays exit 0 unless --enforce-avatar-budget is passed.
+        self.assertEqual(self.main(yura, "--budget-report"), 0)
+        self.assertIn("avatar_budget[hero_lod0]: FAIL 867,696 tris", self.log.getvalue())
+        self.assertEqual(self.main(yura, "--enforce-avatar-budget", "--avatar-tier", "hero_lod0"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
