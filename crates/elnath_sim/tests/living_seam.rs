@@ -170,6 +170,7 @@ fn sample_living_region(region_id: RegionId, tick: u64, day: u64) -> LivingRegio
             notices,
             broadsheets,
             arc,
+            ..Civics::default()
         },
         duels,
     }
