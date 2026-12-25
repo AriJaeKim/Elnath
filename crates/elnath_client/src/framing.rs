@@ -494,6 +494,484 @@ impl Director<'_, '_> {
     }
 }
 
+/// 35 mm full-frame sensor height in millimetres (`36 mm x 24 mm`).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub const PHOTO_SENSOR_HEIGHT_MM: f32 = 24.0;
+/// Widest thin-lens photo mode focal length in millimetres.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub const PHOTO_MIN_FOCAL_MM: f32 = 24.0;
+/// Longest thin-lens photo mode focal length in millimetres.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub const PHOTO_MAX_FOCAL_MM: f32 = 135.0;
+/// Default standard portrait focal length in millimetres.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub const PHOTO_DEFAULT_FOCAL_MM: f32 = 50.0;
+/// Maximum Dutch-angle roll magnitude in degrees (`±45 deg`).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub const PHOTO_MAX_ROLL_DEG: f32 = 45.0;
+/// Maximum 3D wall-safe collision tether distance from subject in metres.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub const PHOTO_MAX_TETHER_M: f32 = 6.0;
+/// Closest allowed photo camera reach in metres.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub const PHOTO_MIN_REACH_M: f32 = NEAREST_M;
+/// Default photo camera reach in metres.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub const PHOTO_DEFAULT_REACH_M: f32 = 2.6;
+/// Maximum vertical elevation pitch angle in radians (`~54 deg`) to prevent gimbal flip.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub const PHOTO_MAX_PITCH_RAD: f32 = 0.95;
+/// Minimum virtual gaze distance in metres ("Look at Lens" without cross-eye).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub const GAZE_ANCHOR_MIN_DISTANCE_M: f32 = 1.8;
+
+/// Exact thin-lens vertical FOV in radians for a 35 mm full-frame `24 mm`
+/// sensor height: `2 * atan(sensor_height / (2 * focal_mm))`, clamped to
+/// `24.0..=135.0 mm`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+pub fn thin_lens_vfov_rad(focal_mm: f32) -> f32 {
+    let f = if focal_mm.is_finite() {
+        focal_mm.clamp(PHOTO_MIN_FOCAL_MM, PHOTO_MAX_FOCAL_MM)
+    } else {
+        PHOTO_DEFAULT_FOCAL_MM
+    };
+    2.0 * (PHOTO_SENSOR_HEIGHT_MM / (2.0 * f)).atan()
+}
+
+/// Photo mode framing overlay guide (presentation only).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CompositionGuide {
+    #[default]
+    None,
+    RuleOfThirds,
+    GoldenRatio,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+impl CompositionGuide {
+    /// Normalized `[0, 1]` horizontal/vertical guide positions.
+    pub const fn grid_lines(self) -> Option<[f32; 2]> {
+        match self {
+            Self::None => None,
+            Self::RuleOfThirds => Some([1.0 / 3.0, 2.0 / 3.0]),
+            Self::GoldenRatio => Some([0.381_966_02, 0.618_034]),
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::None => Self::RuleOfThirds,
+            Self::RuleOfThirds => Self::GoldenRatio,
+            Self::GoldenRatio => Self::None,
+        }
+    }
+}
+
+/// Virtual look-at target enforcing `>= 1.8 m` lens distance so close-up
+/// portraits look straight into the camera without cross-eye vergence.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GazeAnchor {
+    pub target: Vec3,
+    pub lens_distance_m: f32,
+    pub effective_distance_m: f32,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+impl GazeAnchor {
+    pub fn resolve(head_world: Vec3, camera_eye: Vec3, fallback_forward: Vec3) -> Self {
+        let head = if head_world.is_finite() {
+            head_world
+        } else {
+            Vec3::ZERO
+        };
+        let fallback = fallback_forward
+            .is_finite()
+            .then(|| fallback_forward.try_normalize())
+            .flatten()
+            .unwrap_or(Vec3::Z);
+        let (dir, lens_distance_m) = if camera_eye.is_finite() {
+            let delta = camera_eye - head;
+            let dist = delta.length();
+            if dist.is_finite() && dist > 1e-4 {
+                (delta / dist, dist)
+            } else {
+                (fallback, 0.0)
+            }
+        } else {
+            (fallback, 0.0)
+        };
+        let effective_distance_m = lens_distance_m.max(GAZE_ANCHOR_MIN_DISTANCE_M);
+        Self {
+            target: head + dir * effective_distance_m,
+            lens_distance_m,
+            effective_distance_m,
+        }
+    }
+}
+
+/// Resolved presentation-only camera pose produced by [`PhotoCameraRig::place`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhotoPose {
+    pub transform: Transform,
+    pub vfov_rad: f32,
+    pub gaze: Option<GazeAnchor>,
+    pub guide: CompositionGuide,
+    pub tether_distance_m: f32,
+}
+
+/// Strictly presentation-only thin-lens (`24–135 mm`) photo camera rig with
+/// bounded `±45°` roll, composition guides, `<= 6.0 m` wall-safe 3D collision
+/// tether reusing [`boom`], `>= 1.8 m` [`GazeAnchor`], and `reduce_motion`-safe
+/// clamping. Never mutates `Chase`, controls, or the authoritative journal.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct PhotoCameraRig {
+    pub active: bool,
+    pub focal_mm: f32,
+    pub roll_deg: f32,
+    pub guide: CompositionGuide,
+    pub look_at_lens: bool,
+    pub reduce_motion: bool,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub reach_m: f32,
+    pub vertical_offset_m: f32,
+    pub lateral_offset_m: f32,
+    boom_spring: BoomSpring,
+}
+
+impl Default for PhotoCameraRig {
+    fn default() -> Self {
+        Self {
+            active: false,
+            focal_mm: PHOTO_DEFAULT_FOCAL_MM,
+            roll_deg: 0.0,
+            guide: CompositionGuide::None,
+            look_at_lens: true,
+            reduce_motion: false,
+            yaw: 0.35,
+            pitch: 0.0,
+            reach_m: PHOTO_DEFAULT_REACH_M,
+            vertical_offset_m: 0.0,
+            lateral_offset_m: 0.0,
+            boom_spring: BoomSpring::default(),
+        }
+    }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
+    )
+)]
+impl PhotoCameraRig {
+    pub fn clamp(&mut self) {
+        self.focal_mm = if self.focal_mm.is_finite() {
+            self.focal_mm.clamp(PHOTO_MIN_FOCAL_MM, PHOTO_MAX_FOCAL_MM)
+        } else {
+            PHOTO_DEFAULT_FOCAL_MM
+        };
+        self.roll_deg = if self.roll_deg.is_finite() {
+            self.roll_deg.clamp(-PHOTO_MAX_ROLL_DEG, PHOTO_MAX_ROLL_DEG)
+        } else {
+            0.0
+        };
+        self.yaw = if self.yaw.is_finite() {
+            wrap(self.yaw)
+        } else {
+            0.0
+        };
+        self.pitch = if self.pitch.is_finite() {
+            self.pitch.clamp(-PHOTO_MAX_PITCH_RAD, PHOTO_MAX_PITCH_RAD)
+        } else {
+            0.0
+        };
+        self.reach_m = if self.reach_m.is_finite() {
+            self.reach_m.clamp(PHOTO_MIN_REACH_M, PHOTO_MAX_TETHER_M)
+        } else {
+            PHOTO_DEFAULT_REACH_M
+        };
+        self.vertical_offset_m = if self.vertical_offset_m.is_finite() {
+            self.vertical_offset_m.clamp(-0.8, 2.2)
+        } else {
+            0.0
+        };
+        self.lateral_offset_m = if self.lateral_offset_m.is_finite() {
+            self.lateral_offset_m.clamp(-1.5, 1.5)
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_focal_mm(&mut self, focal_mm: f32) {
+        if focal_mm.is_finite() {
+            self.focal_mm = focal_mm.clamp(PHOTO_MIN_FOCAL_MM, PHOTO_MAX_FOCAL_MM);
+        }
+    }
+
+    pub fn set_roll_deg(&mut self, roll_deg: f32) {
+        if roll_deg.is_finite() {
+            self.roll_deg = roll_deg.clamp(-PHOTO_MAX_ROLL_DEG, PHOTO_MAX_ROLL_DEG);
+        }
+    }
+
+    pub fn cycle_guide(&mut self) {
+        self.guide = self.guide.next();
+    }
+
+    pub fn nudge(&mut self, yaw_rad: f32, pitch_rad: f32, reach_m: f32) {
+        if yaw_rad.is_finite() {
+            self.yaw = wrap(self.yaw + yaw_rad);
+        }
+        if pitch_rad.is_finite() {
+            self.pitch = (self.pitch + pitch_rad).clamp(-PHOTO_MAX_PITCH_RAD, PHOTO_MAX_PITCH_RAD);
+        }
+        if reach_m.is_finite() {
+            self.reach_m = (self.reach_m + reach_m).clamp(PHOTO_MIN_REACH_M, PHOTO_MAX_TETHER_M);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let reduce_motion = self.reduce_motion;
+        let active = self.active;
+        *self = Self {
+            active,
+            reduce_motion,
+            ..Self::default()
+        };
+    }
+
+    /// Exact thin-lens vertical FOV in radians for the current focal length.
+    pub fn vfov_rad(&self) -> f32 {
+        thin_lens_vfov_rad(self.focal_mm)
+    }
+
+    /// Active roll angle in degrees (`0.0` when `reduce_motion` is enabled).
+    pub fn effective_roll_deg(&self) -> f32 {
+        if self.reduce_motion {
+            0.0
+        } else if self.roll_deg.is_finite() {
+            self.roll_deg.clamp(-PHOTO_MAX_ROLL_DEG, PHOTO_MAX_ROLL_DEG)
+        } else {
+            0.0
+        }
+    }
+
+    /// Active roll angle in radians (`0.0` when `reduce_motion` is enabled).
+    pub fn effective_roll_rad(&self) -> f32 {
+        self.effective_roll_deg().to_radians()
+    }
+
+    /// Compute a wall-safe, ground-safe, `<= 6.0 m` tethered camera pose and
+    /// optional `>= 1.8 m` [`GazeAnchor`].
+    pub fn place(
+        &mut self,
+        subject_feet: Vec3,
+        subject_head: Vec3,
+        subject_forward: Vec3,
+        valley: &Valley,
+        dt_s: f32,
+    ) -> PhotoPose {
+        self.clamp();
+        let feet = if subject_feet.is_finite() {
+            subject_feet
+        } else {
+            Vec3::ZERO
+        };
+        let head = if subject_head.is_finite() {
+            subject_head
+        } else {
+            feet + Vec3::Y * HEAD_M
+        };
+        let tether_origin = Vec3::new(feet.x, head.y, feet.z);
+        let yaw_rot = Quat::from_rotation_y(self.yaw);
+        let back_xz = yaw_rot * Vec3::Z;
+        let right_xz = yaw_rot * Vec3::X;
+        let wanted_horiz = (self.reach_m * self.pitch.cos()).max(PHOTO_MIN_REACH_M);
+        let raw_horiz = boom(
+            valley,
+            tether_origin,
+            back_xz,
+            wanted_horiz,
+            PHOTO_MIN_REACH_M,
+        );
+        let safe_horiz = if self.reduce_motion {
+            self.boom_spring.reset();
+            raw_horiz
+        } else {
+            let raw_ratio = if wanted_horiz > 1e-4 {
+                (raw_horiz / wanted_horiz).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let dt = if dt_s.is_finite() {
+                dt_s.clamp(0.0, LONGEST_STEP_S)
+            } else {
+                0.0
+            };
+            let smoothed = self.boom_spring.step(raw_ratio, dt).min(raw_ratio);
+            (wanted_horiz * smoothed).clamp(PHOTO_MIN_REACH_M.min(raw_horiz), raw_horiz)
+        };
+        let vertical_span = self.reach_m * self.pitch.sin() + self.vertical_offset_m;
+        let mut eye = tether_origin + back_xz * safe_horiz + Vec3::Y * vertical_span;
+        let ground_y = valley.point(eye.xz()).y + GROUND_CLEARANCE_M;
+        eye.y = eye.y.max(ground_y);
+
+        // Hard 3D collision tether ceiling: keep Euclidean distance <= 6.0 m
+        // while only pulling inward toward `tether_origin` (never past `boom()`).
+        let offset = eye - tether_origin;
+        let dist = offset.length();
+        if dist > PHOTO_MAX_TETHER_M && dist.is_finite() {
+            let clamped_dy = offset.y.clamp(-PHOTO_MAX_TETHER_M, PHOTO_MAX_TETHER_M);
+            let max_horiz = (PHOTO_MAX_TETHER_M * PHOTO_MAX_TETHER_M - clamped_dy * clamped_dy)
+                .max(0.0)
+                .sqrt();
+            let horiz_vec = Vec2::new(offset.x, offset.z);
+            let horiz_len = horiz_vec.length();
+            let clamped_xz = if horiz_len > max_horiz && horiz_len > 1e-6 {
+                horiz_vec * (max_horiz / horiz_len)
+            } else {
+                horiz_vec
+            };
+            eye = Vec3::new(
+                tether_origin.x + clamped_xz.x,
+                tether_origin.y + clamped_dy,
+                tether_origin.z + clamped_xz.y,
+            );
+            eye.y = eye.y.max(valley.point(eye.xz()).y + GROUND_CLEARANCE_M);
+        }
+
+        let look_target =
+            tether_origin + Vec3::Y * self.vertical_offset_m + right_xz * self.lateral_offset_m;
+        let mut transform = if eye.distance_squared(look_target) > 1e-6 {
+            Transform::from_translation(eye).looking_at(look_target, Vec3::Y)
+        } else {
+            Transform::from_translation(eye)
+        };
+        let roll_rad = self.effective_roll_rad();
+        if roll_rad.abs() > 1e-6 {
+            transform.rotation *= Quat::from_rotation_z(roll_rad);
+        }
+        let gaze = self
+            .look_at_lens
+            .then(|| GazeAnchor::resolve(head, transform.translation, subject_forward));
+        PhotoPose {
+            transform,
+            vfov_rad: self.vfov_rad(),
+            gaze,
+            guide: self.guide,
+            tether_distance_m: transform.translation.distance(tether_origin),
+        }
+    }
+}
+
 #[derive(Component)]
 pub(crate) struct ViewButton(pub View);
 
@@ -1217,5 +1695,177 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn thin_lens_vfov_matches_35mm_full_frame_sensor_across_24_to_135mm() {
+        // Exact 24 mm sensor height thin-lens vertical FOV: 2 * atan(12 / f).
+        let fov_24 = thin_lens_vfov_rad(24.0).to_degrees();
+        let fov_50 = thin_lens_vfov_rad(50.0).to_degrees();
+        let fov_85 = thin_lens_vfov_rad(85.0).to_degrees();
+        let fov_135 = thin_lens_vfov_rad(135.0).to_degrees();
+        assert!((fov_24 - 53.1301).abs() < 1e-3, "{fov_24}");
+        assert!((fov_50 - 26.9915).abs() < 1e-3, "{fov_50}");
+        assert!((fov_85 - 16.0713).abs() < 1e-3, "{fov_85}");
+        assert!((fov_135 - 10.1592).abs() < 1e-3, "{fov_135}");
+        assert!(fov_24 > fov_50 && fov_50 > fov_85 && fov_85 > fov_135);
+
+        // Out-of-range and non-finite focal lengths clamp cleanly.
+        assert_eq!(thin_lens_vfov_rad(8.0), thin_lens_vfov_rad(24.0));
+        assert_eq!(thin_lens_vfov_rad(400.0), thin_lens_vfov_rad(135.0));
+        assert_eq!(thin_lens_vfov_rad(f32::NAN), thin_lens_vfov_rad(50.0));
+        assert_eq!(thin_lens_vfov_rad(f32::INFINITY), thin_lens_vfov_rad(50.0));
+    }
+
+    #[test]
+    fn photo_camera_rig_enforces_roll_tether_wall_collision_guides_and_reduce_motion() {
+        let mut wall = elnath_worldgen::generate(crate::REGION)
+            .unwrap()
+            .region
+            .settlement
+            .buildings
+            .into_iter()
+            .next()
+            .unwrap();
+        wall.base = elnath_sim::PositionMm([0, 0, 2_200]);
+        wall.size_mm = [2_000, 3_000, 1_000];
+        let clear_valley = Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 3, 1.),
+            houses: vec![],
+        };
+        let blocked_valley = Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 3, 1.),
+            houses: vec![wall],
+        };
+
+        let mut rig = PhotoCameraRig::default();
+        assert_eq!(rig.guide, CompositionGuide::None);
+        assert_eq!(rig.guide.grid_lines(), None);
+        rig.cycle_guide();
+        assert_eq!(rig.guide, CompositionGuide::RuleOfThirds);
+        let thirds = rig.guide.grid_lines().unwrap();
+        assert!((thirds[0] - 1.0 / 3.0).abs() < 1e-6 && (thirds[1] - 2.0 / 3.0).abs() < 1e-6);
+        rig.cycle_guide();
+        assert_eq!(rig.guide, CompositionGuide::GoldenRatio);
+        let golden = rig.guide.grid_lines().unwrap();
+        assert!((golden[0] + golden[1] - 1.0).abs() < 1e-6);
+        rig.cycle_guide();
+        assert_eq!(rig.guide, CompositionGuide::None);
+
+        // Roll clamps to ±45 deg and zeroes out under reduce_motion.
+        rig.set_roll_deg(90.0);
+        assert_eq!(rig.roll_deg, 45.0);
+        assert_eq!(rig.effective_roll_deg(), 45.0);
+        rig.set_roll_deg(-120.0);
+        assert_eq!(rig.roll_deg, -45.0);
+        rig.reduce_motion = true;
+        assert_eq!(rig.effective_roll_deg(), 0.0);
+        assert_eq!(rig.effective_roll_rad(), 0.0);
+        rig.reduce_motion = false;
+
+        // 3D tether distance never exceeds 6.0 m even with extreme reach + vertical offset.
+        rig.yaw = 0.0;
+        rig.pitch = 0.7;
+        rig.reach_m = 50.0;
+        rig.vertical_offset_m = 10.0;
+        rig.set_focal_mm(85.0);
+        let feet = Vec3::ZERO;
+        let head = Vec3::new(0.0, HEAD_M, 0.0);
+        let open_pose = rig.place(feet, head, Vec3::Z, &clear_valley, 1. / 60.);
+        assert!(open_pose.transform.is_finite());
+        assert!(
+            open_pose.tether_distance_m <= PHOTO_MAX_TETHER_M + 1e-4,
+            "{}",
+            open_pose.tether_distance_m
+        );
+        assert!((open_pose.vfov_rad - thin_lens_vfov_rad(85.0)).abs() < 1e-6);
+
+        // Wall occlusion clamps immediately via boom() so the camera never enters a building.
+        rig.pitch = 0.0;
+        rig.vertical_offset_m = 0.0;
+        rig.reach_m = 5.0;
+        let expected_wall_limit = boom(&blocked_valley, head, Vec3::Z, 5.0, PHOTO_MIN_REACH_M);
+        let blocked_pose = rig.place(feet, head, Vec3::Z, &blocked_valley, 1. / 60.);
+        assert!(
+            blocked_pose.transform.translation.xz().length() <= expected_wall_limit + 1e-4,
+            "camera entered wall: {} > {}",
+            blocked_pose.transform.translation.xz().length(),
+            expected_wall_limit
+        );
+
+        // Under reduce_motion, clearing the wall snaps cleanly without slow spring lag.
+        rig.reduce_motion = true;
+        let snapped_pose = rig.place(feet, head, Vec3::Z, &clear_valley, 1. / 60.);
+        assert!((snapped_pose.transform.translation.xz().length() - 5.0).abs() < 1e-4);
+        // Roll is suppressed under reduce_motion (camera up aligns with +Y on level pitch).
+        let cam_up = snapped_pose.transform.rotation * Vec3::Y;
+        assert!(cam_up.y > 0.999, "reduce_motion must zero roll: {cam_up}");
+
+        // Reset restores defaults while preserving active and reduce_motion flags.
+        rig.active = true;
+        rig.reset();
+        assert!(rig.active);
+        assert!(rig.reduce_motion);
+        assert_eq!(rig.focal_mm, PHOTO_DEFAULT_FOCAL_MM);
+        assert_eq!(rig.roll_deg, 0.0);
+        assert_eq!(rig.reach_m, PHOTO_DEFAULT_REACH_M);
+    }
+
+    #[test]
+    fn gaze_anchor_enforces_1_8m_minimum_without_cross_eye() {
+        let head = Vec3::new(1.0, 1.45, -2.0);
+        // Close-up wide-angle lens at 0.55 m pushes virtual gaze anchor out to 1.8 m along the exact ray.
+        let close_eye = head + Vec3::new(0.0, 0.0, 0.55);
+        let close = GazeAnchor::resolve(head, close_eye, Vec3::Z);
+        assert!((close.lens_distance_m - 0.55).abs() < 1e-5);
+        assert_eq!(close.effective_distance_m, GAZE_ANCHOR_MIN_DISTANCE_M);
+        assert!((close.target.distance(head) - GAZE_ANCHOR_MIN_DISTANCE_M).abs() < 1e-5);
+        assert!((close.target - (head + Vec3::Z * 1.8)).length() < 1e-5);
+
+        // Telephoto lens at 3.6 m keeps the exact camera position as the gaze target.
+        let far_eye = head + Vec3::new(0.6, 0.2, 3.5);
+        let far = GazeAnchor::resolve(head, far_eye, Vec3::Z);
+        assert!((far.lens_distance_m - far_eye.distance(head)).abs() < 1e-5);
+        assert_eq!(far.effective_distance_m, far.lens_distance_m);
+        assert!((far.target - far_eye).length() < 1e-5);
+
+        // Coincident or non-finite camera positions fall back along subject forward at >= 1.8 m.
+        for bad_eye in [head, Vec3::splat(f32::NAN)] {
+            let fallback = GazeAnchor::resolve(head, bad_eye, Vec3::X);
+            assert!(fallback.target.is_finite());
+            assert!((fallback.target.distance(head) - GAZE_ANCHOR_MIN_DISTANCE_M).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn photo_camera_rig_is_strictly_presentation_only_with_zero_replay_impact() {
+        let mut with_photo = client();
+        let mut baseline = client();
+        let mut rig = PhotoCameraRig {
+            active: true,
+            focal_mm: 35.0,
+            roll_deg: 18.0,
+            guide: CompositionGuide::GoldenRatio,
+            look_at_lens: true,
+            ..Default::default()
+        };
+        for i in 0..30 {
+            frame(&mut with_photo, FRAME_MS);
+            frame(&mut baseline, FRAME_MS);
+            let feet = player(&mut with_photo).translation;
+            let head = feet + Vec3::Y * HEAD_M;
+            let valley = with_photo.world().resource::<Valley>();
+            rig.nudge(0.05, if i % 2 == 0 { 0.01 } else { -0.01 }, 0.02);
+            let pose = rig.place(feet, head, Vec3::Z, valley, 1. / 60.);
+            assert!(pose.transform.is_finite());
+            assert!(pose.gaze.unwrap().effective_distance_m >= GAZE_ANCHOR_MIN_DISTANCE_M);
+        }
+        assert_eq!(chase(&mut with_photo), chase(&mut baseline));
+        assert_eq!(
+            sim(&with_photo).digest().unwrap(),
+            sim(&baseline).digest().unwrap()
+        );
     }
 }

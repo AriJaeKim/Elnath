@@ -34,6 +34,7 @@ mod music_bus;
 mod npc_llm;
 mod online;
 mod paint;
+mod photo_export;
 mod practice;
 mod qa;
 mod render_qa;
