@@ -1453,6 +1453,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn gestures_follow_the_game_and_leave_replay_unchanged() {
+        let mut plain = client();
+        let mut posed = client();
+        crate::secondary::register(&mut posed);
+        let world = posed.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let [rig, ..] = crate::locomotion::test_rig(world, player);
+        let shown = |app: &App| {
+            let response = app.world().get::<crate::secondary::Response>(rig);
+            response.unwrap().gait.gesture_weight()
+        };
+        let mut both = |ms: u64, act: &dyn Fn(&mut App)| {
+            for app in [&mut plain, &mut posed] {
+                act(app);
+                for _ in 0..ms.div_ceil(50) {
+                    frame(app, 50);
+                }
+            }
+            assert_eq!(sim(&plain).digest().unwrap(), sim(&posed).digest().unwrap());
+            shown(&posed)
+        };
+        let release = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+        };
+        assert_eq!(both(100, &|_| {}), 0.);
+        assert!(both(600, &|app| press(app, KeyCode::KeyF)) > 0.5, "gather");
+        assert!(both(1500, &release) < 0.01, "work ends");
+        for happy in [false, true] {
+            let reply = |app: &mut App| {
+                app.world_mut().write_message(crate::expression::Reply {
+                    slot: 0,
+                    line: String::new(),
+                    happy,
+                });
+            };
+            assert!(both(700, &reply) > 0.9, "reply, happy {happy}");
+            let walk = |app: &mut App| press(app, KeyCode::KeyW);
+            assert!(both(500, &walk) < 0.01, "a walk cancels it");
+            // Feet that are busy never start one.
+            assert_eq!(both(300, &reply), 0.);
+            both(1000, &release);
+        }
+        assert_replay(&posed);
+    }
+
+    #[test]
     fn locomotion_and_secondary_motion_leave_jump_and_walk_digest_unchanged() {
         use crate::secondary::{self, Response};
         let mut plain = client();
@@ -2922,9 +2973,11 @@ pub(crate) mod tests {
         let text = lines(&mut app);
         assert!(text.contains(&format!("Gifted Blade to {name}")), "{text}");
         assert!(text.contains("Thank you! Quality"), "{text}");
-        assert!(angle(&app, arm) > 0.1 && angle(&app, head) > 0.001);
+        assert!(angle(&app, arm) > 0.1);
         assert!(weights(&app, face).0["happy"] > 0.);
         frame(&mut app, 100);
+        // The head follows the hands of the gift.
+        assert!(angle(&app, head) > 0.001);
         assert!(weights(&app, face).0["aa"] > 0.5);
         let items = sim(&app).inventory(0).unwrap().items();
         assert_eq!(
