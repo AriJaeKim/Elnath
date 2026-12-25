@@ -473,6 +473,45 @@ class CliTests(unittest.TestCase):
             self.assertTrue(data["ok"])
             self.assertTrue(data["compare_equivalent"])
 
+    def test_file_loading_rejects_standalone_cr_record_separator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctx1 = sample_context()
+            ctx2 = sample_context(resident_id="resident:42:0:0:2")
+            rec1 = json.dumps(sample_record(ctx1, tick=60), ensure_ascii=False)
+            rec2 = json.dumps(sample_record(ctx2, tick=120), ensure_ascii=False)
+
+            # Standalone '\r' between two JSON objects must NOT be translated into '\n'.
+            cr_tape = root / "cr_tape.jsonl"
+            cr_tape.write_bytes((rec1 + "\r" + rec2 + "\n").encode("utf-8"))
+            code, out, _ = self._invoke(["--validate", str(cr_tape), "--json"])
+            self.assertEqual(code, 1)
+            data = json.loads(out)
+            self.assertFalse(data["ok"])
+            self.assertTrue(any("invalid JSON" in e for e in data["errors"]))
+
+            # Same standalone '\r' rejection for --compare tape file.
+            good_tape = root / "good_tape.jsonl"
+            good_tape.write_bytes((rec1 + "\n" + rec2 + "\n").encode("utf-8"))
+            code, out, _ = self._invoke(
+                ["--validate", str(good_tape), "--compare", str(cr_tape), "--json"]
+            )
+            self.assertEqual(code, 1)
+            cmp_data = json.loads(out)
+            self.assertFalse(cmp_data["ok"])
+            self.assertFalse(cmp_data["compare_equivalent"])
+
+            # Same standalone '\r' rejection for --contexts JSONL file.
+            c1 = json.dumps({"tick": 60, "context": ctx1}, ensure_ascii=False)
+            c2 = json.dumps({"tick": 120, "context": ctx2}, ensure_ascii=False)
+            cr_ctx = root / "cr_contexts.jsonl"
+            cr_ctx.write_bytes((c1 + "\r" + c2 + "\n").encode("utf-8"))
+            code, _, err = self._invoke(
+                ["--validate", str(good_tape), "--contexts", str(cr_ctx)]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("ERROR:", err)
+
 
 if __name__ == "__main__":
     unittest.main()
