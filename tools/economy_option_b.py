@@ -521,6 +521,9 @@ def evaluate_policy(
             "runaway_flags": [],
         }
 
+    # Any conservation or cap violation raises eco.LedgerError immediately
+    # inside simulate_option_b / verify_conservation, so reaching the gates
+    # dict below guarantees conservation held on every snapshot.
     conservation_pass = True
     affordability_exact = True
 
