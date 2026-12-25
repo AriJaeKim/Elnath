@@ -256,3 +256,9 @@ help-detail = Toggle fine shading
 help-customize = Customizer. U/I select, J/L edit
 help-sound = Sound on or off
 help-locale = Language. Set when starting the game
+
+# Progressive onboarding scaffold (presentation only)
+scaffold-move = Move around the plaza
+scaffold-interact = Greet a nearby resident
+scaffold-gather-craft = Gather materials or craft at a workshop
+scaffold-socialize = Gift a craft or lend a resident a hand

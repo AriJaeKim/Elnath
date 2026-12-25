@@ -245,6 +245,330 @@ impl Conversation<'_> {
     }
 }
 
+/// Returns `true` for JLREQ *gyōtō kinsoku* (line-start prohibited) characters:
+/// closing brackets, CJK punctuation, prolonged sound mark, small kana, and
+/// Japanese iteration marks that must not begin a wrapped line.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ready for UTF-8 CJK/kana dialogue HUD integration"
+    )
+)]
+pub const fn is_line_start_prohibited(ch: char) -> bool {
+    matches!(
+        ch,
+        '、' | '。'
+            | '，'
+            | '．'
+            | '・'
+            | '：'
+            | '；'
+            | '？'
+            | '！'
+            | '）'
+            | '」'
+            | '』'
+            | '】'
+            | '》'
+            | '〉'
+            | '〕'
+            | '｝'
+            | '”'
+            | '’'
+            | 'ー'
+            | '〜'
+            | '～'
+            | 'っ'
+            | 'ゃ'
+            | 'ゅ'
+            | 'ょ'
+            | 'ぁ'
+            | 'ぃ'
+            | 'ぅ'
+            | 'ぇ'
+            | 'ぉ'
+            | 'ゎ'
+            | 'ッ'
+            | 'ャ'
+            | 'ュ'
+            | 'ョ'
+            | 'ァ'
+            | 'ィ'
+            | 'ゥ'
+            | 'ェ'
+            | 'ォ'
+            | 'ヮ'
+            | 'ヵ'
+            | 'ヶ'
+            | '々'
+            | 'ゝ'
+            | 'ゞ'
+            | 'ヽ'
+            | 'ヾ'
+    )
+}
+
+/// Returns `true` for JLREQ *gyōmatsu kinsoku* (line-end prohibited) opening
+/// brackets and quotation marks that must not sit stranded at the end of a line.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ready for UTF-8 CJK/kana dialogue HUD integration"
+    )
+)]
+pub const fn is_line_end_prohibited(ch: char) -> bool {
+    matches!(
+        ch,
+        '（' | '「' | '『' | '【' | '《' | '〈' | '〔' | '｛' | '“' | '‘'
+    )
+}
+
+const fn is_zero_width(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{200C}'..='\u{200D}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{3099}'..='\u{309A}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FE20}'..='\u{FE2F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+const fn is_fullwidth(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{1100}'..='\u{115F}'
+            | '\u{2E80}'..='\u{303E}'
+            | '\u{3040}'..='\u{3098}'
+            | '\u{309B}'..='\u{30FF}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FE30}'..='\u{FE6F}'
+            | '\u{FF01}'..='\u{FF60}'
+            | '\u{FFE0}'..='\u{FFE6}'
+            | '\u{20000}'..='\u{2FA1F}'
+    )
+}
+
+const fn is_cjk_breakable(ch: char) -> bool {
+    is_fullwidth(ch) || matches!(ch, '\u{FF61}'..='\u{FF9F}')
+}
+
+/// Terminal/HUD column width of a single Unicode scalar value:
+/// `0` for combining/joiner marks, `2` for full-width CJK/kana/punctuation,
+/// and `1` for ASCII/Latin/half-width characters.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ready for UTF-8 CJK/kana dialogue HUD integration"
+    )
+)]
+pub const fn display_cols(ch: char) -> usize {
+    if is_zero_width(ch) {
+        0
+    } else if is_fullwidth(ch) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Total display column width of a single line.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ready for UTF-8 CJK/kana dialogue HUD integration"
+    )
+)]
+pub fn line_cols(text: &str) -> usize {
+    text.chars().map(display_cols).sum()
+}
+
+/// Pure-std, zero-regex JLREQ *kinsoku shori* line wrapper.
+///
+/// Enforces line-start prohibited (*gyōtō kinsoku*) and line-end prohibited
+/// (*gyōmatsu kinsoku*) rules via push-out (*oidashi*) for CJK/kana text while
+/// preserving standard ASCII word-wrapping and explicit paragraph newlines.
+/// Never panics and always makes forward progress even on narrow `max_cols`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ready for UTF-8 CJK/kana dialogue HUD integration"
+    )
+)]
+pub fn wrap_jlreq(text: &str, max_cols: usize) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for raw_para in text.split('\n') {
+        let para = raw_para.strip_suffix('\r').unwrap_or(raw_para);
+        if para.is_empty() || max_cols == 0 {
+            lines.push(para.to_owned());
+            continue;
+        }
+        wrap_paragraph_jlreq(para, max_cols, &mut lines);
+    }
+    lines
+}
+
+fn wrap_paragraph_jlreq(para: &str, max_cols: usize, out: &mut Vec<String>) {
+    let chars: Vec<(usize, char, usize)> = para
+        .char_indices()
+        .map(|(byte, ch)| (byte, ch, display_cols(ch)))
+        .collect();
+    let len = chars.len();
+    let mut start = 0usize;
+
+    while start < len {
+        // Measure how many characters fit within `max_cols`.
+        let mut cols = 0usize;
+        let mut end = start;
+        while end < len {
+            let w = chars[end].2;
+            if cols + w > max_cols {
+                break;
+            }
+            cols += w;
+            end += 1;
+        }
+
+        // Remaining text fits cleanly on this line.
+        if end == len {
+            out.push(para[chars[start].0..].to_owned());
+            break;
+        }
+
+        // If the overflowing character is whitespace, check whether breaking
+        // right here leaves a legal line end and legal next line start.
+        if chars[end].1.is_whitespace() {
+            let mut next_start = end;
+            while next_start < len && chars[next_start].1.is_whitespace() {
+                next_start += 1;
+            }
+            if next_start == len {
+                let trim_end = trim_trailing_ws(&chars, start, end);
+                out.push(slice_chars(para, &chars, start, trim_end));
+                break;
+            }
+            let trim_end = trim_trailing_ws(&chars, start, end);
+            let legal_end = prev_base_char(&chars, start, trim_end)
+                .is_none_or(|ch| !is_line_end_prohibited(ch));
+            let legal_start = !is_line_start_prohibited(chars[next_start].1)
+                && !is_zero_width(chars[next_start].1);
+            if trim_end > start && legal_end && legal_start {
+                out.push(slice_chars(para, &chars, start, trim_end));
+                start = next_start;
+                continue;
+            }
+        }
+
+        // Walk backward from `end` to find the rightmost legal JLREQ/word break.
+        if let Some((line_end, next_start)) = find_legal_break(&chars, start, end) {
+            out.push(slice_chars(para, &chars, start, line_end));
+            start = next_start;
+            continue;
+        }
+
+        // No legal break exists before `end` (e.g. an overlong ASCII word or
+        // an unbreakable run of kinsoku characters). Guarantee forward progress
+        // without splitting combining marks.
+        let mut forced_end = if end > start { end } else { start + 1 };
+        while forced_end < len && is_zero_width(chars[forced_end].1) {
+            forced_end += 1;
+        }
+        out.push(slice_chars(para, &chars, start, forced_end));
+        start = forced_end;
+        while start < len && chars[start].1.is_whitespace() {
+            start += 1;
+        }
+    }
+}
+
+fn trim_trailing_ws(chars: &[(usize, char, usize)], start: usize, mut end: usize) -> usize {
+    while end > start && chars[end - 1].1.is_whitespace() {
+        end -= 1;
+    }
+    end
+}
+
+fn prev_base_char(chars: &[(usize, char, usize)], start: usize, mut end: usize) -> Option<char> {
+    while end > start {
+        end -= 1;
+        let ch = chars[end].1;
+        if !is_zero_width(ch) {
+            return Some(ch);
+        }
+    }
+    None
+}
+
+fn find_legal_break(
+    chars: &[(usize, char, usize)],
+    start: usize,
+    overflow_idx: usize,
+) -> Option<(usize, usize)> {
+    let len = chars.len();
+    let max_k = overflow_idx.min(len.saturating_sub(1));
+    for k in (start + 1..=max_k).rev() {
+        let curr = chars[k].1;
+        if is_zero_width(curr) || is_line_start_prohibited(curr) {
+            continue;
+        }
+        let prev = chars[k - 1].1;
+        if prev.is_whitespace() {
+            // Breaking after whitespace trims the run; verify the last
+            // non-whitespace character is not line-end prohibited.
+            if curr.is_whitespace() {
+                continue;
+            }
+            let trim_end = trim_trailing_ws(chars, start, k);
+            if trim_end == start {
+                continue;
+            }
+            if prev_base_char(chars, start, trim_end).is_some_and(is_line_end_prohibited) {
+                continue;
+            }
+            return Some((trim_end, k));
+        }
+        if curr.is_whitespace() {
+            continue;
+        }
+        let prev_base = prev_base_char(chars, start, k).unwrap_or(prev);
+        if is_line_end_prohibited(prev_base) {
+            continue;
+        }
+        if is_cjk_breakable(prev_base) || is_cjk_breakable(curr) {
+            return Some((k, k));
+        }
+    }
+    None
+}
+
+fn slice_chars(para: &str, chars: &[(usize, char, usize)], start: usize, end: usize) -> String {
+    if start >= end || start >= chars.len() {
+        return String::new();
+    }
+    let byte_start = chars[start].0;
+    let byte_end = if end < chars.len() {
+        chars[end].0
+    } else {
+        para.len()
+    };
+    para[byte_start..byte_end].to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,5 +819,143 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn wrap_jlreq_enforces_gyoto_kinsoku_for_every_prohibited_start_char() {
+        let gyoto = [
+            '、', '。', '，', '．', '・', '：', '；', '？', '！', '）', '」', '』', '】', '》',
+            '〉', 'ー', 'っ', 'ゃ', 'ゅ', 'ょ', 'ッ', 'ャ', 'ュ', 'ョ',
+        ];
+        for ch in gyoto {
+            assert!(is_line_start_prohibited(ch), "missing gyoto char {ch}");
+            // 5 full-width chars (10 cols) followed by the prohibited char at col 12.
+            let sample = format!("あいうえお{ch}かきく");
+            let lines = wrap_jlreq(&sample, 10);
+            assert_eq!(lines.len(), 2, "char {ch}: {lines:?}");
+            assert_eq!(lines[0], "あいうえ", "char {ch} should push out お");
+            assert_eq!(lines[1], format!("お{ch}かきく"), "char {ch}");
+            assert!(line_cols(&lines[0]) <= 10);
+            assert!(line_cols(&lines[1]) <= 10);
+            assert!(
+                !lines[1]
+                    .chars()
+                    .next()
+                    .is_some_and(is_line_start_prohibited),
+                "line 2 started with prohibited {ch}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrap_jlreq_enforces_gyomatsu_kinsoku_for_every_prohibited_end_char() {
+        let gyomatsu = ['（', '「', '『', '【', '《', '〈'];
+        for ch in gyomatsu {
+            assert!(is_line_end_prohibited(ch), "missing gyomatsu char {ch}");
+            // 4 full-width chars + opening bracket = 10 cols; next char overflows.
+            let sample = format!("あいうえ{ch}かきく");
+            let lines = wrap_jlreq(&sample, 10);
+            assert_eq!(lines.len(), 2, "char {ch}: {lines:?}");
+            assert_eq!(lines[0], "あいうえ", "char {ch} must not end line 1");
+            assert_eq!(lines[1], format!("{ch}かきく"), "char {ch}");
+            assert!(
+                !lines[0].chars().last().is_some_and(is_line_end_prohibited),
+                "line 1 ended with prohibited {ch}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrap_jlreq_handles_consecutive_kinsoku_and_mixed_ascii() {
+        // Consecutive closing + period pushed out together.
+        let lines = wrap_jlreq("あいうえお」。かき", 10);
+        assert_eq!(lines, vec!["あいうえ", "お」。かき"]);
+
+        // Consecutive opening brackets pushed to next line together, and
+        // consecutive closing brackets keep their preceding base char.
+        let lines = wrap_jlreq("あいう（「かき」）", 10);
+        assert_eq!(lines, vec!["あいう", "（「か", "き」）"]);
+        let nested = wrap_jlreq("あいう（「か」）", 10);
+        assert_eq!(nested, vec!["あいう", "（「か」）"]);
+
+        // Mixed CJK and ASCII tokens keep ASCII words intact.
+        let mixed = wrap_jlreq("品質58以上のBladeを頼める？", 14);
+        assert!(mixed.iter().all(|l| line_cols(l) <= 14), "{mixed:?}");
+        assert!(mixed.iter().any(|l| l.contains("Blade")), "{mixed:?}");
+        assert!(mixed.iter().any(|l| l.contains("58")), "{mixed:?}");
+        for line in &mixed {
+            assert!(!line.chars().next().is_some_and(is_line_start_prohibited));
+            assert!(!line.chars().last().is_some_and(is_line_end_prohibited));
+        }
+    }
+
+    #[test]
+    fn wrap_jlreq_preserves_ascii_word_wrapping_and_edge_cases() {
+        assert_eq!(
+            wrap_jlreq("Hello, traveler. Take your time.", 16),
+            vec!["Hello, traveler.", "Take your time."]
+        );
+        assert_eq!(
+            wrap_jlreq("Hello, traveler. Take your time.", 15),
+            vec!["Hello,", "traveler. Take", "your time."]
+        );
+        // Overlong single ASCII word breaks cleanly without panicking.
+        assert_eq!(
+            wrap_jlreq("supercalifragilistic", 8),
+            vec!["supercal", "ifragili", "stic"]
+        );
+        // Explicit paragraphs and CRLF preserved.
+        assert_eq!(
+            wrap_jlreq("Line one\r\n\r\nLine two", 20),
+            vec!["Line one", "", "Line two"]
+        );
+        // Empty input and degenerate widths never panic or infinite-loop.
+        assert!(wrap_jlreq("", 10).is_empty());
+        assert_eq!(wrap_jlreq("あいう", 0), vec!["あいう"]);
+        assert_eq!(wrap_jlreq("あい", 1), vec!["あ", "い"]);
+        assert_eq!(wrap_jlreq("「「「「", 4), vec!["「「", "「「"]);
+        // Combining marks stay attached to their base character.
+        let accented = wrap_jlreq("cafe\u{0301} あいう", 6);
+        assert_eq!(accented, vec!["cafe\u{0301}", "あいう"]);
+    }
+
+    #[test]
+    fn wrap_jlreq_keeps_decomposed_kana_dakuten_and_handakuten_zero_width_and_attached() {
+        // Combining dakuten (U+3099) and handakuten (U+309A) occupy 0 columns.
+        assert_eq!(display_cols('\u{3099}'), 0);
+        assert_eq!(display_cols('\u{309A}'), 0);
+        assert_eq!(line_cols("か\u{3099}"), 2);
+        assert_eq!(line_cols("は\u{309A}"), 2);
+        assert_eq!(line_cols("か\u{3099}き"), 4);
+
+        // Exact regression: narrow 2-column wrap keeps combining mark with base kana.
+        assert_eq!(wrap_jlreq("か\u{3099}き", 2), vec!["か\u{3099}", "き"]);
+        // Even below one full-width char (1 col), forced progress keeps mark attached.
+        assert_eq!(wrap_jlreq("か\u{3099}き", 1), vec!["か\u{3099}", "き"]);
+        // Multiple combining marks (voicing + variation selector) stay attached.
+        assert_eq!(
+            wrap_jlreq("か\u{3099}\u{FE00}き", 2),
+            vec!["か\u{3099}\u{FE00}", "き"]
+        );
+
+        // Handakuten decomposed sequence matches composed width and line breaks.
+        assert_eq!(
+            wrap_jlreq("は\u{309A}ひ\u{309A}ふ\u{309A}", 4),
+            vec!["は\u{309A}ひ\u{309A}", "ふ\u{309A}"]
+        );
+
+        // Gyōtō kinsoku push-out matches composed form without splitting accent.
+        assert_eq!(wrap_jlreq("あか\u{3099}。", 4), vec!["あ", "か\u{3099}。"]);
+        assert_eq!(wrap_jlreq("あが。", 4), vec!["あ", "が。"]);
+
+        // Decomposed voiced iteration mark (ゞ = ゝ + U+3099) honors gyōtō kinsoku.
+        assert_eq!(
+            wrap_jlreq("あいうえおゝ\u{3099}かき", 10),
+            vec!["あいうえ", "おゝ\u{3099}かき"]
+        );
+
+        // CJK break after a decomposed kana before ASCII uses the base character.
+        assert_eq!(wrap_jlreq("あか\u{3099}A", 4), vec!["あか\u{3099}", "A"]);
+        assert_eq!(wrap_jlreq("あがA", 4), vec!["あが", "A"]);
     }
 }

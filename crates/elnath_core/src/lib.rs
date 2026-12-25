@@ -1,11 +1,13 @@
 //! Wire and content types shared by the renderer, offline tools and simulation.
 mod character;
+pub mod chronicle;
 mod content;
 pub use content::*;
 mod craft;
 pub mod craft_session;
 mod dialogue;
 pub use dialogue::Dialogue;
+pub mod notice;
 mod region;
 mod registry;
 pub mod skill_forge;
