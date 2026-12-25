@@ -21,6 +21,7 @@ pub use decisions::*;
 mod dialogue;
 mod dodge;
 mod events;
+pub mod fighter;
 mod glide;
 mod hitbox;
 pub mod inspect;
@@ -43,12 +44,16 @@ pub use atlas::{
     PREFETCH_CACHE_MAX, PrefetchPlan, RegionCoord, RegionStatus,
 };
 pub use clock::{DAY_SECONDS, DAY_TICKS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
-pub use craft::{BARTER_COST, BARTER_TICKS, BUY_COST, Boosts, Crafter, Task};
+pub use craft::{
+    BARTER_COST, BARTER_TICKS, BUY_COST, Boosts, Completed, Crafter, MAX_TECHNIQUE_BELT_SLOTS,
+    Task, TechniqueBelt,
+};
 pub use dodge::{DODGE_DISTANCE_MM, DODGE_RECOVERY_TICKS, DODGE_TICKS, Dodge};
 pub use events::{
     GATHERING_MORALE, LocalEvent, LocalEvents, SHORTAGE_GIFT_RELIEF, SHORTAGE_PER_RESIDENT,
     SHORTAGE_SECONDS, SHORTAGE_STORM_SECONDS,
 };
+pub use fighter::{BASE_POISE_THRESHOLD, Fighter, MAX_FIGHTER_HP};
 pub use hitbox::{
     CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM, DUMMY_HEALTH, Defence, FULL_CIRCLE_COS_PERMILLE,
     GUARD_CHIP_DIVISOR, GUARD_IMPACT_DIVISOR, HALF_CIRCLE_COS_PERMILLE, HEAVY_FLINCH_TICKS,
@@ -79,8 +84,12 @@ pub use routine::{
 };
 pub use session::SessionJournal;
 pub use simulation::{
-    CHECKPOINT_SCHEMA, IntentCadence, NOT_YET_IMPLEMENTED, RegionIntent, Resident, Simulation,
-    Whereabouts,
+    ActiveDuel, CHECKPOINT_SCHEMA, Civics, CivicsView, DuelOfferRecord, Duels, DuelsView,
+    FighterView, IntentCadence, LIVING_REV, LivingRegion, MAX_ACTIVE_DUELS, MAX_DUEL_OFFERS,
+    MAX_REGION_PLOTS, MAX_WILDS_CREATURES, MasteryView, NOT_YET_IMPLEMENTED, OwnerMastery,
+    PlotAction, Plots, PlotsView, ProgressionView, RegionBoard, RegionIntent, Resident,
+    SANCTUARY_MARGIN_MM, SanctuaryRect, Simulation, TechniqueBeltView, TechniqueSlotSummary,
+    Whereabouts, WildlifeView, Wilds, WildsView,
 };
 pub use social::{
     Boundaries, CONFIDE_TRUST, GOSSIP_DAYS, HeardFrom, MAX_HEARSAY, MAX_HOPS, MAX_REPUTATION,
