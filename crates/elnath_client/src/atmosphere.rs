@@ -646,7 +646,6 @@ pub fn spawn(
                 0.0,
             ));
             commands.spawn((
-                RegionVisual,
                 ChildOf(lamp_id),
                 GaslampCone { lamp: lamp_id },
                 NotShadowCaster,
@@ -756,7 +755,6 @@ fn attach_missing_cones(
         ));
         commands.entity(lamp).insert(ConeAttached);
         commands.spawn((
-            RegionVisual,
             ChildOf(lamp),
             GaslampCone { lamp },
             NotShadowCaster,
@@ -1967,7 +1965,7 @@ mod tests {
             .init_resource::<Assets<GaslampConeUniform>>()
             .insert_resource(Effects::FULL)
             .insert_resource(crate::qa::Suite::new("unused.vrm".into()))
-            .add_systems(Update, (illuminate, glow).chain());
+            .add_systems(Update, (attach_missing_cones, illuminate, glow).chain());
 
         {
             let world = app.world_mut();
@@ -2058,8 +2056,48 @@ mod tests {
             out
         };
 
+        // Spawn a standalone street-prop lantern without ConeAttached to verify
+        // attach_missing_cones attaches a child GaslampCone on the next Update tick.
+        let prop_lamp = app
+            .world_mut()
+            .spawn((
+                RegionVisual,
+                lantern(3600.0),
+                Transform::from_translation(centre + Vec3::Y * 3.0),
+            ))
+            .id();
+
         // Daytime: lamps are off, cones are hidden and zeroed.
         let midday = sample_cones(&mut app, TimeOfDay::Midday, Weather::Clear);
+        assert_eq!(
+            midday.len(),
+            expected_sites.len() + 1,
+            "attach_missing_cones must attach a GaslampCone to standalone lanterns"
+        );
+        {
+            let world = app.world_mut();
+            assert!(
+                world.get::<ConeAttached>(prop_lamp).is_some(),
+                "attach_missing_cones must mark standalone lantern with ConeAttached"
+            );
+            let prop_cones: Vec<(Entity, Option<&ChildOf>, Option<&RegionVisual>)> = world
+                .query::<(
+                    Entity,
+                    &GaslampCone,
+                    Option<&ChildOf>,
+                    Option<&RegionVisual>,
+                )>()
+                .iter(world)
+                .filter(|(_, cone, _, _)| cone.lamp == prop_lamp)
+                .map(|(entity, _, parent, region_visual)| (entity, parent, region_visual))
+                .collect();
+            assert_eq!(prop_cones.len(), 1);
+            assert_eq!(prop_cones[0].1.map(ChildOf::parent), Some(prop_lamp));
+            assert!(
+                prop_cones[0].2.is_none(),
+                "child GaslampCone must not carry RegionVisual"
+            );
+        }
         assert!(midday.iter().all(|(_, light, u, vis)| {
             *light == 0.0 && u.color_intensity.w == 0.0 && *vis == Visibility::Hidden
         }));
@@ -2129,6 +2167,33 @@ mod tests {
                 .iter()
                 .all(|(_, _, u, vis)| { u.color_intensity.w == 0.0 && *vis == Visibility::Hidden })
         );
+
+        // Despawning all RegionVisual entities (region transition) must cleanly
+        // despawn both lanterns and their child GaslampCone entities with zero errors.
+        {
+            let world = app.world_mut();
+            let visuals: Vec<Entity> = world
+                .query_filtered::<Entity, With<RegionVisual>>()
+                .iter(world)
+                .collect();
+            assert!(!visuals.is_empty());
+            for entity in visuals {
+                assert!(
+                    world.despawn(entity),
+                    "RegionVisual entity {entity:?} was already despawned (double-despawn)"
+                );
+            }
+            assert_eq!(
+                world.query::<&Lantern>().iter(world).count(),
+                0,
+                "all lanterns must be despawned on region transition"
+            );
+            assert_eq!(
+                world.query::<&GaslampCone>().iter(world).count(),
+                0,
+                "all child GaslampCone entities must be recursively despawned with their parent"
+            );
+        }
     }
 
     #[test]
