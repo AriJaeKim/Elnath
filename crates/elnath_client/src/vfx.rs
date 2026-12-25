@@ -10,8 +10,16 @@
 //! [`register`] feeds the pool from the [`Cue`] messages the sound bank plays.
 //! It reads the simulation tick as a seed and writes nothing back. Each bucket
 //! is one mesh, rewritten in place while it has particles and hidden otherwise.
+//! The zero-allocation claim covers the pool only: Bevy clones a changed mesh
+//! into its render world on every frame that [`draw`] writes one.
 
-use crate::{Chase, Player, Valley, live::RegionJournal, online::Snapshot, sound::Cue};
+use crate::{
+    Chase, Player, Valley,
+    live::RegionJournal,
+    online::Snapshot,
+    scenery::{Shade, hour_light, palette},
+    sound::Cue,
+};
 use bevy::{
     camera::visibility::NoFrustumCulling,
     light::{NotShadowCaster, NotShadowReceiver},
@@ -640,6 +648,9 @@ const RING_SIDES: usize = 24;
 #[derive(Component)]
 struct Sheet(SakugaBucket);
 
+/// Linear colour of kicked-up dust at a clear midday.
+const DUST_COLOR: Vec3 = Vec3::new(0.55, 0.5, 0.42);
+
 /// Particles for play and plain captures. Suites that hold time skip this.
 pub(crate) fn register(app: &mut App) {
     app.insert_resource(SakugaPool::new(0))
@@ -649,20 +660,41 @@ pub(crate) fn register(app: &mut App) {
         .add_systems(Update, (emit, step, draw).chain().after(crate::follow));
 }
 
+/// Rings the mesh has room for before it grows. One cue throws at most one,
+/// and it is gone in 0.42 s. A full pool of them would need a megabyte.
+const RING_SHEET_QUADS: usize = 64;
+
+/// One empty triangle, so the renderer never uploads an empty buffer, with
+/// room for the particles [`weave`] will write.
+fn blank_sheet(bucket: SakugaBucket) -> Mesh {
+    let (vertices, indices) = match bucket {
+        SakugaBucket::DistortionRing => (
+            RING_SHEET_QUADS * RING_SIDES * 2,
+            RING_SHEET_QUADS * RING_SIDES * 6,
+        ),
+        _ => (MAX_SAKUGA_PARTICLES * 5, MAX_SAKUGA_PARTICLES * 12),
+    };
+    let mut positions = Vec::with_capacity(vertices);
+    positions.resize(3, [0_f32; 3]);
+    let mut colors = Vec::with_capacity(vertices);
+    colors.resize(3, [0_f32; 4]);
+    let mut corners = Vec::with_capacity(indices);
+    corners.extend([0_u32, 1, 2]);
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(corners))
+}
+
 fn lay_sheets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for bucket in SakugaBucket::ALL {
-        // One empty triangle, so the renderer never uploads an empty buffer.
-        let mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0_f32; 3]; 3])
-            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0_f32; 4]; 3])
-            .with_inserted_indices(Indices::U32(vec![0, 1, 2]));
         commands.spawn((
             Sheet(bucket),
-            Mesh3d(meshes.add(mesh)),
+            Mesh3d(meshes.add(blank_sheet(bucket))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 unlit: true,
                 cull_mode: None,
@@ -692,6 +724,7 @@ fn emit(
     player: Single<(Entity, &Transform), With<Player>>,
     valley: Res<Valley>,
     (journal, snapshot): (Option<Res<RegionJournal>>, Option<Res<Snapshot>>),
+    shade: Option<Res<Shade>>,
 ) {
     // A new region has a new origin, so old particles would land elsewhere.
     if valley.is_changed() {
@@ -702,26 +735,29 @@ fn emit(
         .or_else(|| journal.map(|j| j.sim().tick()))
         .unwrap_or_default();
     let (actor, at) = *player;
+    let light = shade.map_or(Vec3::ONE, |shade| hour_light(palette(*shade).0));
     for (nth, &cue) in (0..).zip(cues.read()) {
         pool.rng = VfxRng::new(cue_seed(actor, tick, cue, nth));
-        pool.answer(cue, at);
+        pool.answer(cue, at, light);
     }
 }
 
 impl SakugaPool {
     /// What a cue looks like. A cue carries no position, so every effect sits
-    /// at the traveler's feet or in front of the traveler's hands.
-    fn answer(&mut self, cue: Cue, at: &Transform) {
+    /// at the traveler's feet or in front of the traveler's hands. The sheets
+    /// are unlit, so dust takes the `light` of the hour here. Sparks and shock
+    /// rings give their own.
+    fn answer(&mut self, cue: Cue, at: &Transform, light: Vec3) {
         use SakugaBucket::AdditiveSpark;
         use SakugaCadence::Fps24;
         let forward = at.rotation * Vec3::Z;
         let hands = at.translation + Vec3::Y * HANDS_M + forward * STRIKE_REACH_M;
         match cue {
-            Cue::Step => self.dust(at.translation, 3, 0.5),
-            Cue::Jump => self.dust(at.translation, 8, 1.0),
-            Cue::Dodge => self.dust(at.translation, 12, 1.6),
+            Cue::Step => self.dust(at.translation, 3, 0.5, light),
+            Cue::Jump => self.dust(at.translation, 8, 1.0, light),
+            Cue::Dodge => self.dust(at.translation, 12, 1.6, light),
             Cue::Land => {
-                self.dust(at.translation, 14, 1.6);
+                self.dust(at.translation, 14, 1.6, light);
                 self.ring(at.translation + Vec3::Y * 0.05, Vec3::Y, 0.3);
             }
             Cue::Gather => {
@@ -757,7 +793,7 @@ impl SakugaPool {
         }
     }
 
-    fn dust(&mut self, feet: Vec3, count: usize, speed_mps: f32) {
+    fn dust(&mut self, feet: Vec3, count: usize, speed_mps: f32, light: Vec3) {
         self.burst(
             count,
             speed_mps,
@@ -768,7 +804,7 @@ impl SakugaPool {
                 velocity: Vec3::Y * 0.4,
                 gravity_mps2: 0.3,
                 drag_per_s: 4.0,
-                color: Vec4::new(0.55, 0.5, 0.42, 0.3),
+                color: (DUST_COLOR * light).extend(0.3),
                 ..default()
             },
         );
@@ -933,6 +969,69 @@ mod tests {
                 (sheet.0, *visibility, vertices, triangles)
             })
             .collect()
+    }
+
+    #[test]
+    fn dust_dims_with_the_hour_and_sparks_do_not() {
+        use elnath_sim::{TimeOfDay, Weather, WorldClock};
+        let brightest = |time, cue| {
+            let mut app = lively();
+            app.insert_resource(Shade::from(WorldClock {
+                time,
+                weather: Weather::Clear,
+                ..WorldClock::at(42, 0)
+            }));
+            let world = app.world_mut();
+            world.write_message(cue);
+            bevy::ecs::system::RunSystemOnce::run_system_once(&mut *world, emit).unwrap();
+            let mut pool = world.resource_mut::<SakugaPool>();
+            let quads = pool.build_draw_batches().1;
+            assert!(!quads.is_empty());
+            quads
+                .iter()
+                .map(|q| q.color.truncate().max_element())
+                .fold(0., f32::max)
+        };
+        let noon = brightest(TimeOfDay::Midday, Cue::Dodge);
+        let night = brightest(TimeOfDay::Night, Cue::Dodge);
+        assert!((noon - DUST_COLOR.max_element()).abs() < 1e-3, "{noon}");
+        assert!(night > 0. && night < noon * 0.35, "{night} {noon}");
+        assert_eq!(
+            brightest(TimeOfDay::Midday, Cue::Forge),
+            brightest(TimeOfDay::Night, Cue::Forge)
+        );
+    }
+
+    #[test]
+    fn sheets_have_room_for_a_full_pool_and_64_rings() {
+        let mut pool = SakugaPool::new(7);
+        for bucket in SakugaBucket::ALL {
+            pool.clear();
+            if bucket == SakugaBucket::DistortionRing {
+                for _ in 0..RING_SHEET_QUADS {
+                    pool.ring(Vec3::ZERO, Vec3::Y, 0.5);
+                }
+            } else {
+                let fps = SakugaCadence::Fps24;
+                pool.spawn_burst(Vec3::ZERO, MAX_SAKUGA_PARTICLES, 3., bucket, 200, fps);
+            }
+            let count = pool.active_count();
+            let quads = pool.build_draw_batches().1;
+            assert_eq!(quads.len(), count);
+            let mut mesh = blank_sheet(bucket);
+            assert_eq!(mesh.count_vertices(), 3);
+            let allocs =
+                crate::heap::allocs(|| weave(&mut mesh, bucket, quads, Vec3::ZERO, Vec3::Z));
+            assert_eq!(allocs, 0, "{bucket:?}");
+            let each = if bucket == SakugaBucket::DistortionRing {
+                assert_eq!(count, RING_SHEET_QUADS);
+                RING_SIDES * 2
+            } else {
+                assert_eq!(count, MAX_SAKUGA_PARTICLES);
+                5
+            };
+            assert_eq!(mesh.count_vertices(), count * each);
+        }
     }
 
     const EVERY_CUE: [Cue; 13] = [

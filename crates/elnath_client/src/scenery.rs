@@ -6,7 +6,7 @@ use super::{
     masonry::{COBBLE_TILE_M, Masonry, Stuff, clad},
     paint::Paint,
     street::{self, PropKind},
-    water::{DEFAULT_EXTINCTION_INV_M, WaterOptics},
+    water::{DEFAULT_SNOW_SSS, WaterOptics},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -282,13 +282,45 @@ pub(crate) fn terrain_mesh(region: &Region) -> Mesh {
     terrain
 }
 
+const POOL_SURROUND_M: f32 = 1.9;
+const POOL_RIM_M: f32 = 1.82;
+const POOL_WATER_M: f32 = 1.76;
+/// The floor ends and the surround begins here, hidden under the rim.
+const POOL_FLOOR_M: f32 = 1.79;
+/// Inner edge of the rim, tucked just under the water.
+const POOL_RIM_INNER_M: f32 = 1.74;
+const POOL_RIM_LIFT_M: f32 = 0.003;
+const POOL_WATER_LIFT_M: f32 = 0.006;
+
 /// Still water in a shallow basin. The defaults suit a lake shore: their foam
-/// would cover two fifths of this pool's radius, and their swell is too tall.
+/// would cover two fifths of this pool's radius, their swell is too tall, and
+/// they are clear enough at 0.8 m to show how close the flat floor is.
 fn pool_water() -> WaterOptics {
     WaterOptics::builder()
-        .extinction_and_foam(DEFAULT_EXTINCTION_INV_M.extend(0.08))
+        .extinction_and_foam(Vec4::new(2.6, 1.7, 1.2, 0.08))
         .ripple_and_rain(Vec4::new(0.012, 5., 1.2, 0.))
+        .snow_sss_and_alpha(DEFAULT_SNOW_SSS.extend(0.55))
         .build()
+}
+
+/// The dry parts of the pool, facing +Z: the tiled surround, the basin floor
+/// and the brass rim. The first two share a plane and never overlap.
+fn basin() -> [Mesh; 3] {
+    [
+        Annulus::new(POOL_FLOOR_M, POOL_SURROUND_M)
+            .mesh()
+            .resolution(80)
+            .build(),
+        Circle::new(POOL_FLOOR_M).mesh().resolution(80).build(),
+        Annulus::new(POOL_RIM_INNER_M, POOL_RIM_M)
+            .mesh()
+            .resolution(80)
+            .build(),
+    ]
+    .map(|mut mesh| {
+        clad(&mut mesh, false);
+        mesh
+    })
 }
 
 pub fn spawn(
@@ -309,10 +341,11 @@ pub fn spawn(
     sky(commands, meshes, materials, centre);
 
     crate::garden::plant(commands, meshes, materials, valley, region);
-    let [setts, lane, tile, brass] = [
+    let [setts, lane, tile, floor, brass] = [
         (Stuff::Cobble, 0x8f8b86),
         (Stuff::Cobble, 0x77716c),
         (Stuff::Slate, 0x4c6f75),
+        (Stuff::Slate, 0x26343a),
         (Stuff::Iron, 0xb48a4c),
     ]
     .map(|(stuff, rgb)| masonry.add(stuff.tinted(rgb)));
@@ -377,27 +410,31 @@ pub fn spawn(
         if plaza {
             // A shallow tiled pool sits flush with the walkable plaza.
             let pool = at + Vec3::Y * 0.008;
-            for (radius, mat, lift) in [(1.9, &tile, 0.), (1.82, &brass, 0.003)] {
-                let centre = pool + Vec3::Y * lift;
-                let disk = Circle::new(radius);
-                surfaces.pool.push((disk, centre));
-                let mut rim = disk.mesh().resolution(80).build();
-                clad(&mut rim, false);
+            let parts = [(&tile, 0.), (&floor, 0.), (&brass, POOL_RIM_LIFT_M)];
+            for (mesh, (mat, lift)) in basin().into_iter().zip(parts) {
                 commands.spawn((
                     crate::RegionVisual,
-                    Mesh3d(meshes.add(rim)),
+                    Mesh3d(meshes.add(mesh)),
                     MeshMaterial3d(mat.clone()),
-                    Transform::from_translation(centre)
+                    Transform::from_translation(pool + Vec3::Y * lift)
                         .with_rotation(Quat::from_rotation_x(-2. * FRAC_PI_4)),
                 ));
             }
-            let water = pool + Vec3::Y * 0.006;
-            let disk = Circle::new(1.76);
-            surfaces.pool.push((disk, water));
+            // Feet stand on the highest of these.
+            for (radius, lift) in [
+                (POOL_SURROUND_M, 0.),
+                (POOL_RIM_M, POOL_RIM_LIFT_M),
+                (POOL_WATER_M, POOL_WATER_LIFT_M),
+            ] {
+                surfaces
+                    .pool
+                    .push((Circle::new(radius), pool + Vec3::Y * lift));
+            }
+            let water = pool + Vec3::Y * POOL_WATER_LIFT_M;
             commands
                 .spawn((
                     crate::RegionVisual,
-                    Mesh3d(meshes.add(crate::garden::pool(disk.radius))),
+                    Mesh3d(meshes.add(crate::garden::pool(POOL_WATER_M))),
                     Transform::from_translation(water),
                     NotShadowCaster,
                 ))
@@ -836,6 +873,27 @@ pub(crate) fn palette(shade: impl Into<Shade>) -> (Vec3, Vec3, f32) {
     )
 }
 
+/// Fog colour at a clear midday, the reference of [`hour`]. Matches world.wgsl.
+pub(crate) const NOON_FOG: Vec3 = Vec3::new(0.54, 0.79, 1.);
+/// Share of [`hour`] that lit surfaces take on in the world shaders.
+pub(crate) const HOUR_SHARE: f32 = 0.85;
+
+/// Half the chroma of a fog colour, as `slate` in world.wgsl.
+pub(crate) fn slate(fog: Vec3) -> Vec3 {
+    Vec3::splat(fog.dot(Vec3::new(0.2126, 0.7152, 0.0722))).lerp(fog, 0.5)
+}
+
+/// Light of the hour and weather, neutral at a clear midday, as `hour` in
+/// world.wgsl. `fog` is the haze from [`palette`].
+pub(crate) fn hour(fog: Vec3) -> Vec3 {
+    slate(fog) / slate(NOON_FOG)
+}
+
+/// What the world shaders multiply a lit colour by.
+pub(crate) fn hour_light(fog: Vec3) -> Vec3 {
+    Vec3::ONE.lerp(hour(fog), HOUR_SHARE)
+}
+
 // Linear HDR colors for the shadow and sun sides of the skinned silhouette.
 #[derive(Resource, Default, Clone, Copy, PartialEq)]
 pub struct RimLight {
@@ -952,6 +1010,101 @@ mod tests {
         assert_eq!(at(4.5), 0.012);
         assert_eq!(at(5.1), 0.);
         assert_eq!(paving.height(Vec2::ZERO, 0.1), 0.1);
+    }
+
+    #[test]
+    fn pool_water_hides_most_of_its_floor() {
+        use crate::{masonry::tests::floats, water::WaterSurfaceSample};
+        let mesh = crate::garden::pool(POOL_WATER_M);
+        let deepest = floats::<4>(&mesh, Mesh::ATTRIBUTE_COLOR)
+            .iter()
+            .fold(0_f32, |deep, color| deep.max(color[0]));
+        assert_eq!(deepest, 0.83);
+        let alpha = |depth_m| {
+            // Straight down is where water reflects least and shows most.
+            let sample = WaterSurfaceSample {
+                world_xz: Vec2::ZERO,
+                depth_m,
+                time_s: 0.,
+                view_dir: Vec3::Y,
+                sun_dir: Vec3::Y,
+                fog: NOON_FOG,
+                distance_m: 3.,
+            };
+            pool_water().evaluate_surface(sample).color.w
+        };
+        assert!(alpha(deepest) > 0.75, "{}", alpha(deepest));
+        for step in 0..=20 {
+            let depth_m = deepest * step as f32 / 20.;
+            assert!(alpha(depth_m) >= 0.55, "{depth_m} m");
+        }
+        // The defaults, a lake's, let four fifths of the floor through.
+        assert!(
+            pool_water().extinction_and_foam().x > WaterOptics::default().extinction_and_foam().x
+        );
+    }
+
+    #[test]
+    fn pool_has_a_dark_slate_floor_and_brass_only_at_the_rim() {
+        use crate::masonry::{Masonry, tests::floats};
+        let mut app = crate::live::tests::client();
+        let world = app.world_mut();
+        let pool = world.resource::<Paving>().pool.clone();
+        let [(surround, low), (rim, _), (water, top)] = pool[..] else {
+            panic!("one pool of three discs")
+        };
+        assert!(water.radius < rim.radius && rim.radius < surround.radius);
+        let mut parts = world.query::<(&Transform, &Mesh3d, &MeshMaterial3d<Masonry>)>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let materials = world.resource::<Assets<Masonry>>();
+        // Radii in metres, height, material and area of the pool's flat parts.
+        let mut parts: Vec<_> = parts
+            .iter(world)
+            .filter(|(at, ..)| {
+                at.translation.xz() == low.xz() && (low.y..=top.y).contains(&at.translation.y)
+            })
+            .filter_map(|(at, mesh, material)| {
+                let mesh = meshes.get(&mesh.0)?;
+                let points = floats::<3>(mesh, Mesh::ATTRIBUTE_POSITION);
+                let reach = points.iter().map(|&p| Vec3::from(p).length());
+                let inner = reach.clone().fold(f32::MAX, f32::min);
+                let outer = reach.fold(0., f32::max);
+                let up = at.rotation * Vec3::from(floats::<3>(mesh, Mesh::ATTRIBUTE_NORMAL)[0]);
+                assert!(up.abs_diff_eq(Vec3::Y, 1e-5));
+                let base = &materials.get(&material.0)?.base;
+                let corners: Vec<_> = mesh.indices()?.iter().map(|i| points[i]).collect();
+                let area: f32 = corners
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|t| {
+                        let [a, b, c] = t.map(Vec3::from);
+                        (b - a).cross(c - a).length() / 2.
+                    })
+                    .sum();
+                Some((inner, outer, at.translation.y, base.clone(), area))
+            })
+            .collect();
+        parts.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let [floor, brass, tile] = &parts[..] else {
+            panic!("a floor, a rim and a surround, not {}", parts.len())
+        };
+        // Stone reaches under the whole water, and lies below the brass.
+        assert!(floor.4 > std::f32::consts::PI * water.radius * water.radius);
+        assert!(floor.1 > water.radius && floor.2 < brass.2);
+        assert!(
+            floor.3.base_color_texture.is_some() && floor.3.metallic_roughness_texture.is_some()
+        );
+        let light = |m: &StandardMaterial| m.base_color.to_linear().to_vec3().element_sum();
+        assert!(light(&floor.3) < light(&tile.3) * 0.4);
+        // The brass is a ring that shows 6 cm, its inner edge just submerged.
+        assert!(brass.3.base_color_texture.is_none() && brass.3.metallic > 0.5);
+        assert!(brass.0 > water.radius - 0.03 && brass.0 < water.radius);
+        assert!((brass.1 - rim.radius).abs() < 1e-4);
+        // The surround starts where the floor ends, hidden by the brass.
+        assert!((tile.0 - floor.1).abs() < 1e-4 && tile.2 == floor.2);
+        assert!(tile.0 > brass.0 && tile.0 < brass.1);
+        assert!((tile.1 - surround.radius).abs() < 1e-4);
     }
 
     #[test]

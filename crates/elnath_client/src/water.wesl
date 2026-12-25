@@ -6,10 +6,12 @@
 // `WaterOptics::sanitized()` / `WaterOpticsBuilder`) and bounded world
 // coordinates; clamps finite inputs and scales vectors by `max_abs` before
 // squaring to prevent overflow, division-by-zero, and pow/sqrt edge hazards.
+//
+// `insert_shader` in water.rs joins mist.wgsl to this file for `mist`.
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,
-    mesh_view_bindings::{globals, lights, view},
+    mesh_view_bindings::{fog, globals, lights, view},
 };
 
 struct WaterOptics {
@@ -62,6 +64,23 @@ const CAUSTIC_NIGHT_ATTEN: f32 = 0.85;
 const FOAM_COLOR: vec3<f32> = vec3<f32>(0.82, 0.88, 0.92);
 const SKY_ZENITH_COLOR: vec3<f32> = vec3<f32>(0.24, 0.38, 0.56);
 const SKY_HORIZON_COLOR: vec3<f32> = vec3<f32>(0.62, 0.72, 0.82);
+
+// The hour and haze of world.wgsl, line for line; water.rs checks the copy.
+// That file has its own `safe_normalize`, so it cannot be joined to this one.
+const NOON_FOG = vec3<f32>(0.54, 0.79, 1.0);
+const HAZE_CHROMA = 0.5;
+const HAZE_LEVEL = 0.8;
+// Share of the hour that lit surfaces take on, as on terrain and impostors.
+const HOUR_SHARE: f32 = 0.85;
+
+fn slate(color: vec3<f32>) -> vec3<f32> {
+    let grey = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return mix(vec3<f32>(grey), color, HAZE_CHROMA);
+}
+
+fn hour() -> vec3<f32> {
+    return slate(fog.base_color.rgb) / slate(NOON_FOG);
+}
 
 // Scales by `max_abs` before squaring so large finite inputs cannot overflow
 // `dot(v, v)` prior to normalization; assumes finite inputs.
@@ -281,9 +300,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let lit_body = body + shallow_rgb * caustic;
     let refl_dir = reflect(-view_dir, ripple_n);
     let sky_t = clamp(refl_dir.y, 0.0, 1.0);
-    let sky_refl = mix(SKY_HORIZON_COLOR, SKY_ZENITH_COLOR, sky_t) * (1.0 - 0.72 * night);
-    var color = mix(lit_body, sky_refl, fresnel);
-    color = mix(color, FOAM_COLOR, foam * 0.75);
+    // The fog colour carries hour and weather. Reflected sky takes all of it.
+    let sky_light = hour();
+    let day = mix(vec3<f32>(1.0), sky_light, HOUR_SHARE);
+    let sky_refl = mix(SKY_HORIZON_COLOR, SKY_ZENITH_COLOR, sky_t) * sky_light;
+    var color = mix(lit_body * day, sky_refl, fresnel);
+    color = mix(color, FOAM_COLOR * day, foam * 0.75);
 
     let snow_sss = snow_sss_tint(
         ripple_n,
@@ -293,7 +315,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         water.snow_sss_and_alpha.xyz,
         water.climate_and_snow.w,
     );
-    color = color + snow_sss;
+    color = color + snow_sss * day;
+    let distance_m = distance(view.world_position, world_pos);
+    color = mix(color, slate(fog.base_color.rgb) * HAZE_LEVEL, mist(distance_m));
 
     let avg_transmittance = (transmittance.x + transmittance.y + transmittance.z) * (1.0 / 3.0);
     let optical_alpha = clamp(1.0 - avg_transmittance + fresnel * 0.65 + foam * 0.75, 0.0, 1.0);
