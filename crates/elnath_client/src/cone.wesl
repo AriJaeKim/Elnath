@@ -84,7 +84,7 @@ fn evaluate_analytic_cone(
         return vec3<f32>(0.0);
     }
 
-    let half_chord = sqrt(disc);
+    let half_chord = sqrt(max(disc, 0.0));
     let t_enter = max(t_closest - half_chord, 0.0);
     let t_exit = min(t_closest + half_chord, max_t);
     if t_exit <= t_enter {
