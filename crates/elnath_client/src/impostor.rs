@@ -252,10 +252,11 @@ fn bake() -> Sheets {
         let side = (GRID * FRAME_PX) >> mip;
         vec![Texel::default(); side * side * SPECIES]
     });
-    let volumes = [false, true].map(|evergreen| {
+    let volumes = species_volumes();
+    for evergreen in [false, true] {
         let (trunk, crown) = garden::tree(evergreen).still();
         let (trunk, crown) = (corners(&trunk), corners(&crown));
-        let volume = Volume::around(trunk.iter().chain(&crown).map(|corner| corner.at));
+        let volume = volumes[usize::from(evergreen)];
         for row in 0..GRID {
             for column in 0..GRID {
                 let d = direction(column, row);
@@ -279,8 +280,7 @@ fn bake() -> Sheets {
                 }
             }
         }
-        volume
-    });
+    }
 
     let sheet = |format, encode: fn(&Texel) -> [u8; 4]| {
         let mut bytes = levels
