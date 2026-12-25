@@ -1,7 +1,7 @@
 # Rust hot-path and safety static linter
 
 - Date: 2026-12-25 JST
-- Tested commit: 28569c29256ff1280e722dd6832059829d2a5148
+- Tested commit: 370060cc087937c6078dafe4737d79d0e44603b2
 - Base: origin/main at 94645d3910886a651b5c870d6837d8bcd8920b35
 - Host: Windows 11, AMD Ryzen 7 7800X3D 8-Core Processor, Python 3.14.7. No GPU and no Rust build.
 
@@ -9,15 +9,22 @@
 
 | Command | Passed | Failed | Skipped |
 |---|---|---|---|
-| `python -I -B tools/lint_hotpaths.py --json` | pass, exit 0 (118 runtime files scanned, 10 test-only files skipped, 165 findings, 0.876 s) | | |
-| `python -I -B -m unittest discover -s tools -p "test_lint_hotpaths.py" -v` | 13 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_lint_hotpaths.py" -v` | 18 | 0 | 0 |
+| `python -I -B tools/lint_hotpaths.py` | pass, exit 0 (118 runtime files scanned, 10 test-only files skipped, 165 findings) | | |
 | `python -I -B tools/generate_architecture_map.py --check` | pass, exit 0 | | |
-| `python -I -B tools/audit_provenance.py` | pass, exit 0 (pre-commit on identical `tools/` tree; no `Cargo.*` or `assets/` changes) | | |
 | `git diff --check origin/main..HEAD` | pass, exit 0 | | |
+
+## Blind-review fixes (commit `370060cc087937c6078dafe4737d79d0e44603b2`)
+
+- Stopped angle-bracket generic counting after top-level `=` and disabled angle counting for `if`, `while`, `match`, and `for` in `_scan_attributed_item_end`, preventing `<`/`<<` in `#[cfg(test)]` items from blanking subsequent runtime code.
+- Scoped inner `#![cfg(test)]` attributes inside inline modules/blocks to blank only their immediately enclosing `{ ... }` block (and discover nested outline test modules) instead of skipping the whole file.
+- Restricted out-of-line `mod <name>;` resolution in non-root files (`feature.rs`) to `<stem>/<name>.rs` and `<stem>/<name>/mod.rs` without falling back to sibling `<parent>/<name>.rs` (sibling resolution remains for `lib.rs`, `main.rs`, and `mod.rs`).
+- Scoped bounded `.take(<arg>)` reader bindings in `_check_unbounded_reads` to lexical `{ ... }` blocks with shadowing support, and required a non-empty argument inside `.take(...)` so 0-arg `Option::take()` is not treated as `std::io::Read::take`.
+- Rejected same-path `--baseline` and `--write-baseline` before writing, and read `--baseline` before writing `--write-baseline` when paths differ.
 
 ## Repository lint inventory
 
-`python -I -B tools/lint_hotpaths.py --json` at commit `28569c29256ff1280e722dd6832059829d2a5148`:
+`python -I -B tools/lint_hotpaths.py` at commit `370060cc087937c6078dafe4737d79d0e44603b2`:
 
 | Rule | Severity | Count |
 |---|---|---:|
