@@ -8,6 +8,70 @@ use crate::{
 };
 use bevy::prelude::*;
 
+/// Printed on `--help` / `-h` and on argument errors. Never echoes raw args.
+pub(crate) const CLI_USAGE: &str = "\
+Usage: elnath_client [play options] [appearance options] [capture options]
+       elnath_client --help | --version";
+
+/// Printed after `CLI_USAGE` by `--help`. Names inputs, never their values.
+pub(crate) const CLI_OPTIONS: &str = "\
+Desktop client for Elnath. Each option may be given once.
+
+Play:
+  --locale <lang>                  HUD and dialogue locale (en-US, ja-JP)
+  --save <path>                    Solo world save file
+  --connect <127.0.0.1:port>       Join a local multiplayer zone
+  --token <hex>                    Seat token for --connect
+  --connect-token-file <path>      Loopback connect token file (standalone)
+
+Appearance & audio:
+  --avatar <file.vrm>              Player VRM override (default: yura.vrm)
+  --profile <file.json>            v1 character profile JSON (max 64 KiB)
+  --overlay <external.vrm>         Local overlay VRM outside Git checkouts
+  --voice-pcm <file.pcm>           Local mono PCM voice playback
+  --voice-cues <file.json>         Viseme cues for --voice-pcm
+  --secondary <stock|xpbd>         Secondary motion solver [default: stock]
+  --render-style <hybrid|endfield|zzz>
+                                   Character shading style [default: hybrid]
+  --detail <full|low>              Screen-space shading detail [default: full]
+
+Capture & inspection (hidden window):
+  --smoke <output_dir>             Run smoke capture
+  --qa-suite <output_dir>          Run visual QA suite (solo, Vulkan)
+  --qa-holdout <output_dir>        Run holdout QA sweep (solo, Vulkan)
+  --render-qa <output_dir>         Run render QA suite (solo, Vulkan)
+  --render-qa-part <timing|fit|look|shade>
+                                   Run one part of --render-qa
+  --motion-qa <output_dir>         Run motion QA suite (solo, Vulkan)
+  --expect-inventory <CHAINS:COLLIDERS:GROUPS>
+                                   Expected spring inventory for --motion-qa
+  --inspect-json <file.json>       Export scene inspection alongside a capture
+  --inspect-page <DEPTH:SIZE:CURSOR>
+                                   Node page for --inspect-json
+  --inspect-events <CATEGORY:SEVERITY:CURSOR>
+                                   Event filter for --inspect-json
+
+Other:
+  -h, --help                       Print this help and exit
+  -V, --version                    Print the version and network protocol and exit";
+
+pub(crate) fn cli_help() -> String {
+    format!("{CLI_USAGE}\n\n{CLI_OPTIONS}")
+}
+
+pub(crate) fn cli_version() -> String {
+    format!(
+        "{} {}\nPROTOCOL_ID 0x{:016X}",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+        elnath_net::PROTOCOL_ID,
+    )
+}
+
+pub(crate) fn cli_error() -> String {
+    format!("error: unknown, missing or conflicting arguments\n\n{CLI_USAGE}")
+}
+
 /// Hidden captures get no card, so F1 cannot change a picture.
 pub fn register(app: &mut App, capture: bool) {
     if !capture {

@@ -95,10 +95,24 @@ struct Options {
     inspect_page: Option<introspect::Query>,
     inspect_events: Option<introspect::Filter>,
 }
+pub(crate) enum CliAction {
+    Help,
+    Version,
+    Run(Box<Options>),
+}
+
 impl Options {
-    fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Self> {
+    pub(crate) fn parse_cli(
+        mut args: impl Iterator<Item = std::ffi::OsString>,
+    ) -> Option<CliAction> {
         let mut options = Self::default();
         while let Some(flag) = args.next() {
+            if flag == "--help" || flag == "-h" {
+                return Some(CliAction::Help);
+            }
+            if flag == "--version" || flag == "-V" {
+                return Some(CliAction::Version);
+            }
             let value = PathBuf::from(args.next()?);
             if value.as_os_str().is_empty() || value.as_os_str().to_string_lossy().starts_with("--")
             {
@@ -205,12 +219,20 @@ impl Options {
             || (options.inspect_page.is_some() || options.inspect_events.is_some())
                 && options.inspect.is_none()
             || options.voice_cues.is_some() && options.voice.is_none()))
-        .then_some(options)
+        .then(|| CliAction::Run(Box::new(options)))
+    }
+
+    #[cfg(test)]
+    fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Option<Self> {
+        match Self::parse_cli(args) {
+            Some(CliAction::Run(options)) => Some(*options),
+            _ => None,
+        }
     }
 }
 
 fn main() -> AppExit {
-    let Some(Options {
+    let Options {
         locale,
         output,
         save,
@@ -234,12 +256,20 @@ fn main() -> AppExit {
         inspect,
         inspect_page,
         inspect_events,
-    }) = Options::parse(std::env::args_os().skip(1))
-    else {
-        eprintln!(
-            "Usage: elnath_client [--locale <lang>] [--connect 127.0.0.1:5000 [--token <hex>] | --connect-token-file <path> | --save <path>] [--avatar <file.vrm>] [--profile <file.json>] [--overlay <external.vrm>] [--voice-pcm <file.pcm> [--voice-cues <file.json>]] [--secondary stock|xpbd] [--render-style hybrid|endfield|zzz] [--detail full|low] [--smoke <output_dir> | --qa-suite <output_dir> | --qa-holdout <output_dir> | --render-qa <output_dir> [--render-qa-part timing|fit|look|shade] | --motion-qa <output_dir> [--expect-inventory CHAINS:COLLIDERS:GROUPS] [--inspect-json <file.json> [--inspect-page DEPTH:SIZE:CURSOR] [--inspect-events CATEGORY:SEVERITY:CURSOR]]]"
-        );
-        return AppExit::error();
+    } = match Options::parse_cli(std::env::args_os().skip(1)) {
+        Some(CliAction::Help) => {
+            println!("{}", help::cli_help());
+            return AppExit::Success;
+        }
+        Some(CliAction::Version) => {
+            println!("{}", help::cli_version());
+            return AppExit::Success;
+        }
+        Some(CliAction::Run(options)) => *options,
+        None => {
+            eprintln!("{}", help::cli_error());
+            return AppExit::error();
+        }
     };
     let mut app = App::new();
     app.insert_resource(secondary.unwrap_or_default());
