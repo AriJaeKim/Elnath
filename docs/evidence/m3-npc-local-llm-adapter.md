@@ -1,7 +1,7 @@
 # Client-side local LLM NPC adapter and deterministic offline replay harness
 
 - Date: 2026-12-25 JST
-- Tested commit: `de9f6331bf279aea200cccd978c633e45d001e01`
+- Tested commit: `0a60fca07a61b621001d9a9ac5d89213c373eee7` (Rust targets unchanged since `de9f6331bf279aea200cccd978c633e45d001e01`)
 - Base: `origin/main` at `94645d3910886a651b5c870d6837d8bcd8920b35`
 - Host: Windows 11 Pro (`ARIELS-PC`), AMD Ryzen 7 7800X3D, 31.1 GB RAM, `rustc 1.100.1`, Python 3.14.7. Debug build, CPU only (no GPU run).
 
@@ -14,7 +14,7 @@ Cargo ran with `CARGO_BUILD_JOBS=2` and `CARGO_PROFILE_DEV_DEBUG=0` while host R
 | `cargo fmt --all -- --check` | pass, exit 0 | | |
 | `cargo test --locked -p elnath_client --bin elnath_client npc_llm -- --test-threads=2` (3 consecutive passes) | 10 (×3 = 30) | 0 | 0 (542 filtered out) |
 | `cargo clippy --locked -p elnath_client --all-targets -- -D warnings` | pass, exit 0 | | |
-| `python -I -B -m unittest discover -s tools -p test_npc_llm_replay.py -v` | 10 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p test_npc_llm_replay.py -v` | 12 | 0 | 0 |
 | `python -I -B tools/npc_llm_replay.py --self-check` | pass, exit 0 | | |
 | `python -I -B tools/generate_architecture_map.py --check` | pass, exit 0 | | |
 | `python -I -B -m unittest discover -s tools -p test_architecture_map.py` | 7 | 0 | 0 |
