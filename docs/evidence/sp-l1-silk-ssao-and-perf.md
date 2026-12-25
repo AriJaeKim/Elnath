@@ -3,7 +3,7 @@
 - Date: 2026-12-25 JST
 - Tested commit: 72bfa9078e959c44411a0efb35686932e5f24179
 - Base: origin/main at 94645d3910886a651b5c870d6837d8bcd8920b35
-- Host: Windows x86_64 (`Ariels-PC`), CPU debug (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_BUILD_JOBS=2`)
+- Host: Windows x86_64 (`primary Windows 11 desktop`), CPU debug (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_BUILD_JOBS=2`)
 
 ## Commands
 

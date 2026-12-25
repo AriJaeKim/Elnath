@@ -3,7 +3,7 @@
 - Date: 2026-12-25 JST
 - Tested commit: `4e29edb87beddf57eefa2ab23b74aecb80da00fa`
 - Base: `origin/main` at `94645d3910886a651b5c870d6837d8bcd8920b35`
-- Host: `Ariels-PC`, Windows 11, CPU only, debug build (`CARGO_BUILD_JOBS=4`, `--test-threads=4`)
+- Host: `primary Windows 11 desktop`, Windows 11, CPU only, debug build (`CARGO_BUILD_JOBS=4`, `--test-threads=4`)
 
 ## Summary of changes
 
@@ -53,7 +53,7 @@
 
 ## Limitations
 
-- CPU-only debug verification on Windows 11 (`Ariels-PC`). No hidden Vulkan GPU suite (`qa_suite`, `render_qa`, `motion_qa`, `crowd`) was run for this slice; GPU verification and shared index sync (`docs/ARCHITECTURE_MAP.md`, `docs/FEATURE_CATALOG.md`, `docs/SYSTEMS.md`, `docs/BACKLOG.md`) are deferred to the wave rollup.
+- CPU-only debug verification on Windows 11 (`primary Windows 11 desktop`). No hidden Vulkan GPU suite (`qa_suite`, `render_qa`, `motion_qa`, `crowd`) was run for this slice; GPU verification and shared index sync (`docs/ARCHITECTURE_MAP.md`, `docs/FEATURE_CATALOG.md`, `docs/SYSTEMS.md`, `docs/BACKLOG.md`) are deferred to the wave rollup.
 - On `4e29edb8`, only `customizer.rs` changed relative to `1882d266`; the full 519-test `tests::` sweep and compiled binary CLI stream checks were run on `1882d266` and not re-run on `4e29edb8`.
 - No human playtest or live window visual review of the dimmed `K` customizer rows on Yura vs. Aster (or with `--overlay`) was performed.
 - Per-frame wall-clock HUD CPU time before/after in release builds was not measured (reported as unknown; steady-state allocation count is verified at 0 in debug tests).
