@@ -17,6 +17,21 @@ const LAMP_POOL_GAIN = 0.009;
 const LAMP_CORE_TINT = vec3<f32>(1.06, 0.98, 0.86);
 const LAMP_RIM_TINT = vec3<f32>(1.14, 0.76, 0.42);
 const GLEAM_LIMIT = 7.5;
+// Soft compression knee preserving warm amber hue ratios instead of channel-wise
+// clipping toward lemon-yellow at high gaslamp gleam intensity.
+const GLEAM_KNEE = 4.5;
+
+fn clamp_gleam(c: vec3<f32>) -> vec3<f32> {
+    let clean = max(c, vec3<f32>(0.0));
+    let peak = max(max(clean.r, clean.g), clean.b);
+    if peak <= GLEAM_KNEE {
+        return clean;
+    }
+    let headroom = max(GLEAM_LIMIT - GLEAM_KNEE, 1e-5);
+    let excess = peak - GLEAM_KNEE;
+    let compressed = GLEAM_KNEE + headroom * (excess / (headroom + excess));
+    return (clean / max(peak, 1e-5)) * compressed;
+}
 // Normal push (m) so exterior wall fragments do not self-shadow against their own AABB.
 const WALL_SURFACE_BIAS_M = 0.03;
 // Max perpendicular depth (m) inside a building wall AABB for shallow street-facing window/door recesses.
@@ -104,8 +119,8 @@ fn lamp_eval(
     let pool = glow * max(0.0, 0.22 + 0.78 * slope);
     var gleam = vec3<f32>(0.0);
     if slope > 0.0 {
-        let h = normalize(l + v);
-        let alpha = min(roughness + 0.45 * LAMP_GLASS_M * inverseSqrt(d2), 1.0);
+        let h = safe_normalize(l + v, n);
+        let alpha = clamp(roughness + 0.45 * LAMP_GLASS_M * inverseSqrt(d2), 0.001, 1.0);
         let lobe = D_GGX(alpha, saturate(dot(n, h))) * V_SmithGGXCorrelated(alpha, facing, slope);
         gleam = glow * 3.1415927 * slope * lobe * F_Schlick_vec(f0, 1.0, saturate(dot(v, h)));
     }
@@ -135,7 +150,7 @@ fn lamplight(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
         light.pool += contrib.pool;
         light.gleam += contrib.gleam;
     }
-    light.gleam = min(light.gleam, vec3<f32>(GLEAM_LIMIT));
+    light.gleam = clamp_gleam(light.gleam);
     return light;
 }
 

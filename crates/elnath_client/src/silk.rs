@@ -28,28 +28,27 @@ use crate::secondary::soft_tissue;
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("c163f53e-e73f-4e2a-b689-dc4d15419253");
 
 pub fn register(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<Assets<Shader>>()
-        .insert(
-            SHADER.id(),
-            Shader::from_wesl(
-                concat!(
-                    include_str!("silk.wesl"),
-                    "\n",
-                    include_str!("mist.wgsl"),
-                    "\n@if(!PREPASS_PIPELINE)\n",
-                    include_str!("lantern.wgsl")
-                ),
-                "elnath_silk.wesl",
+    if let Err(err) = app.world_mut().resource_mut::<Assets<Shader>>().insert(
+        SHADER.id(),
+        Shader::from_wesl(
+            concat!(
+                include_str!("silk.wesl"),
+                "\n",
+                include_str!("mist.wgsl"),
+                "\n@if(!PREPASS_PIPELINE)\n",
+                include_str!("lantern.wgsl")
             ),
-        )
-        .unwrap();
+            "elnath_silk.wesl",
+        ),
+    ) {
+        error!("failed to insert silk shader: {err}");
+    }
     // A material without soft tissue points here. Nothing reads or writes it, but
     // a missing buffer would keep that material from ever being drawn.
-    if let Some(mut buffers) = app.world_mut().get_resource_mut::<Assets<ShaderBuffer>>() {
-        buffers
-            .insert(AssetId::default(), soft_tissue::still())
-            .unwrap();
+    if let Some(mut buffers) = app.world_mut().get_resource_mut::<Assets<ShaderBuffer>>()
+        && let Err(err) = buffers.insert(AssetId::default(), soft_tissue::still())
+    {
+        error!("failed to insert default soft-tissue buffer: {err}");
     }
     app.add_plugins(MaterialPlugin::<Silk>::default())
         // SpawnScene runs after Update. Replace the imported material before
@@ -232,6 +231,9 @@ pub struct Silk {
     pub kind: u32,
     #[uniform(0)]
     pub custom: u32,
+    /// Bit flags for the optional `sweep` texture (`SWEEP_PRESENT`,
+    /// `SWEEP_FACE_AUX_BA`). Packed in the existing 4-byte slot so `Silk`
+    /// stays strictly `192 B`.
     #[uniform(0)]
     pub has_sweep: u32,
     #[uniform(0)]
@@ -281,6 +283,41 @@ const LACE: u32 = 13;
 const METAL: u32 = 14;
 /// Shades like the default kind but takes its sun shadow with the head.
 const DETAIL: u32 = 15;
+// Bit flags packed into `Silk.has_sweep`; keep in sync with `silk.wesl`.
+const SWEEP_PRESENT: u32 = 1;
+const SWEEP_FACE_AUX_BA: u32 = 1 << 1;
+
+fn sweep_flags(has_sweep: bool, authored_face_aux_ba: bool) -> u32 {
+    if !has_sweep {
+        0
+    } else if authored_face_aux_ba {
+        SWEEP_PRESENT | SWEEP_FACE_AUX_BA
+    } else {
+        SWEEP_PRESENT
+    }
+}
+
+/// Returns `true` only when `handle` resolves to an 8-bit RGBA texture with an
+/// authored non-opaque alpha mask (matching `yura_face_sdf.png`). Generic or
+/// external RGB-only face maps decode with opaque alpha (`255`) everywhere and
+/// return `false`.
+fn is_authored_yura_face_aux_map(images: &Assets<Image>, handle: &Handle<Image>) -> bool {
+    use bevy::render::render_resource::TextureFormat;
+    let Some(image) = images.get(handle) else {
+        return false;
+    };
+    if !matches!(
+        image.texture_descriptor.format,
+        TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm
+    ) {
+        return false;
+    }
+    let Some(data) = image.data.as_deref() else {
+        return false;
+    };
+    let (pixels, remainder) = data.as_chunks::<4>();
+    !pixels.is_empty() && remainder.is_empty() && pixels.iter().any(|px| px[3] < 255)
+}
 
 /// Deduplicated outward smooth normal baked once onto shared meshes (`hullOf` pattern)
 /// so inverted-hull silhouettes extrude cleanly across UV seams and hard edges while
@@ -740,7 +777,12 @@ pub(crate) fn skin_tint<'a>(
     face
 }
 
-type Outfits<'w, 's> = Query<'w, 's, Has<CustomAvatar>, Or<(With<Aster>, With<CustomAvatar>)>>;
+type Outfits<'w, 's> = Query<
+    'w,
+    's,
+    (Has<CustomAvatar>, Has<crate::avatar::Shipped>),
+    Or<(With<Aster>, With<CustomAvatar>)>,
+>;
 
 pub(crate) fn dress(
     mut commands: Commands,
@@ -769,10 +811,12 @@ pub(crate) fn dress(
         }
     }
     for part in &parts {
-        let Some((root, custom)) = parents
-            .iter_ancestors(part.entity)
-            .find_map(|e| roots.get(e).ok().map(|custom| (e, custom)))
-        else {
+        let Some((root, custom, shipped)) = parents.iter_ancestors(part.entity).find_map(|e| {
+            roots
+                .get(e)
+                .ok()
+                .map(|(custom, shipped)| (e, custom, shipped))
+        }) else {
             continue;
         };
         let Some(source) = sources.get(&part.material.0) else {
@@ -785,8 +829,11 @@ pub(crate) fn dress(
         // bevy_vrm1 splits mixed head/body primitives for first-person views.
         // The head sibling shares its MToon handle but loses GltfMaterialName.
         let mut name = part.name;
-        if custom && part.head_copy && name.is_none() {
-            let parent = parents.get(part.entity).unwrap().parent();
+        if custom
+            && part.head_copy
+            && name.is_none()
+            && let Ok(parent) = parents.get(part.entity).map(ChildOf::parent)
+        {
             name = parts.iter().find_map(|sibling| {
                 (sibling.material.0 == part.material.0
                     && parents
@@ -841,6 +888,13 @@ pub(crate) fn dress(
             })
         });
         let crease_params = crease(kind).sanitized();
+        let authored_face_aux_ba = custom
+            && shipped
+            && kind == FACE
+            && sweep
+                .as_ref()
+                .is_some_and(|handle| is_authored_yura_face_aux_map(&images, handle));
+        let has_sweep = sweep_flags(sweep.is_some(), authored_face_aux_ba);
         let silk = materials.add(Silk {
             color,
             shade,
@@ -857,7 +911,7 @@ pub(crate) fn dress(
             fabric: fabric(name, kind),
             under: crate::fitting::under(AnimePalette::default().skin, skin.flatten()),
             paint: source.base_color_texture.clone(),
-            has_sweep: sweep.is_some().into(),
+            has_sweep,
             sweep,
             ..default()
         });
@@ -866,7 +920,7 @@ pub(crate) fn dress(
             .entity(part.entity)
             .remove::<MeshMaterial3d<MToonMaterial>>()
             .insert(MeshMaterial3d(silk));
-        if !custom && matches!(kind, FACE | IRIS | LASH | SCLERA) {
+        if matches!(kind, IRIS | SCLERA) || (!custom && matches!(kind, FACE | LASH)) {
             commands.entity(part.entity).insert(Portrait(root));
         }
         if outline && (!custom || custom_outline(source)) {
@@ -927,7 +981,14 @@ fn paint_expression(
         let Ok(weights) = roots.get(portrait.0) else {
             continue;
         };
-        let get = |name: &str| weights.0.get(name).copied().unwrap_or_default();
+        let get = |name: &str| {
+            weights
+                .0
+                .get(name)
+                .copied()
+                .filter(|v| v.is_finite())
+                .unwrap_or_default()
+        };
         let Some(part) = materials.get(&handle.0) else {
             continue;
         };
@@ -937,13 +998,22 @@ fn paint_expression(
                 Vec4::new(get("oh"), 0., get("happy"), get("relaxed")),
             )
         } else {
+            let blink = get("blink")
+                .max(0.5 * (get("blinkLeft") + get("blinkRight")))
+                .clamp(0., 1.);
             (
                 Vec4::ZERO,
-                Vec4::new(0., get("blink"), get("happy"), get("relaxed")),
+                Vec4::new(
+                    0.,
+                    blink,
+                    get("happy").clamp(0., 1.),
+                    get("relaxed").clamp(0., 1.),
+                ),
             )
         };
-        if part.vowels != vowels || part.expression != expression {
-            let mut part = materials.get_mut(&handle.0).unwrap();
+        if (part.vowels != vowels || part.expression != expression)
+            && let Some(mut part) = materials.get_mut(&handle.0)
+        {
             part.vowels = vowels;
             part.expression = expression;
         }
@@ -1747,7 +1817,7 @@ mod tests {
             "let power = 1.0 / max(alpha, 0.05);",
             "(2.0 + power) * pow(max(1.0 - nh * nh, 0.0), 0.5 * power) / TAU",
             "return lobe / (4.0 * max(nl + nv - nl * nv, 0.10));",
-            "return (0.9 * lobe * nl + 0.16 * pow(1.0 - nv, 3.0)) * (0.14 + 0.60 * base);",
+            "return (0.9 * lobe * nl + 0.16 * pow(max(1.0 - nv, 0.0), 3.0)) * (0.14 + 0.60 * base);",
         ] {
             assert!(shader.contains(line), "{line}");
         }
@@ -1804,7 +1874,7 @@ mod tests {
         assert!(shader.contains("* (1.0 - 0.25 * silk.wet);"));
         for (limit, name) in [
             (
-                "SUN_SPECULAR_LIMIT * (0.25 + 0.75 * f0)",
+                "SUN_SPECULAR_LIMIT * (0.25 + 0.75 * max(f0, vec3<f32>(0.0)))",
                 "SUN_SPECULAR_LIMIT",
             ),
             ("vec3<f32>(LAMP_SPECULAR_LIMIT)", "LAMP_SPECULAR_LIMIT"),
@@ -1812,7 +1882,7 @@ mod tests {
             assert_eq!(shader.matches(limit).count(), 1);
             assert!((0.5..=1.5).contains(&shader_f32(name)));
         }
-        assert!(shader.contains("return limit * lobe / (limit + lobe);"));
+        assert!(shader.contains("return limit * lobe / max(limit + lobe, vec3<f32>(1e-5));"));
         let dry = [
             fabric("leather", LEATHER).y,
             fabric("sole.leather", LEATHER).y,
@@ -1857,8 +1927,8 @@ mod tests {
         let shader = include_str!("silk.wesl");
         assert!(shader.contains("return min(0.5 * (dot(dx, dx) + dot(dy, dy)), SPREAD_LIMIT);"));
         assert!(shader.contains("return sqrt(saturate(alpha * alpha + spread));"));
-        assert!(shader.contains("let widen = 1.0 / (1.0 + exponent * spread);"));
-        assert!(shader.contains("return vec2<f32>(exponent * widen, sqrt(widen));"));
+        assert!(shader.contains("let widen = 1.0 / max(1.0 + safe_exp * max(spread, 0.0), 1e-5);"));
+        assert!(shader.contains("return vec2<f32>(safe_exp * widen, sqrt(max(widen, 0.0)));"));
         assert!(shader.contains("clamp(0.55 * fwidth(t), 0.004, 0.16)"));
         // Hair, leather, metal and lace all take it.
         for user in [
@@ -2004,8 +2074,8 @@ mod tests {
     #[test]
     fn tights_opacity_is_bounded_and_rises_at_grazing_angles_and_with_denier() {
         let shader = include_str!("silk.wesl");
-        assert!(shader.contains("1.0 - exp(-silk.fabric.x / 40.0)"));
-        assert!(shader.contains("1.0 - pow(1.0 - a, 1.0 / max(dot(n, eye), 0.2))"));
+        assert!(shader.contains("1.0 - exp(-max(silk.fabric.x, 0.0) / 40.0)"));
+        assert!(shader.contains("1.0 - pow(max(1.0 - a, 0.0), 1.0 / max(dot(n, eye), 0.2))"));
         for denier in [0., 10., 30., 80., 400.] {
             let mut last = 0.;
             // N·V falls from facing to back-facing.
@@ -2338,8 +2408,8 @@ mod tests {
         }
 
         // Every sweep texture read across the shader stays inside a `has_sweep != 0u` path.
-        // (`face_light` and `recessed_uv` are only invoked inside `has_sweep != 0u` branches.)
-        assert_eq!(shader.matches("textureSample(sweep,").count(), 7);
+        // (`face_light`, custom FACE `.ba` blush/occlusion, and `recessed_uv` are all gated.)
+        assert_eq!(shader.matches("textureSample(sweep,").count(), 8);
         assert_eq!(shader.matches(" face_light(").count(), 2); // def + gated call
         assert_eq!(shader.matches(" recessed_uv(").count(), 2); // def + gated call
         assert!(shader.contains(
@@ -2968,5 +3038,373 @@ mod tests {
         assert!(eval(Vec3::ZERO, Vec3::X, miter).abs_diff_eq(Vec3::X, 1e-5));
         assert!(eval(Vec3::Z, Vec3::X, Vec3::ZERO).abs_diff_eq(Vec3::X, 1e-5));
         assert_eq!(eval(Vec3::Z, Vec3::ZERO, miter), Vec3::Y);
+    }
+
+    #[test]
+    fn metal_semi_pbr_preserves_anisotropy_and_keeps_silk_192_bytes() {
+        use bevy::render::render_resource::ShaderType;
+        assert_eq!(
+            _SilkAsBindGroupUniformStructBindGroup0::min_size().get(),
+            192
+        );
+        let shader = include_str!("silk.wesl");
+        for snippet in [
+            "var metal_aniso = vec3<f32>(0.0);",
+            "metal_aniso = base * (2.4 * gloss + 0.05 * brushed);",
+            "} else if silk.kind == METAL {",
+            "let aniso = saturate(silk.fabric.z);",
+            "accent = mix(specular, specular * 0.45 + metal_aniso * wide * 0.75, aniso);",
+            "select(surface.metallic, 0.65 * surface.metallic, silk.kind == METAL)",
+        ] {
+            assert!(shader.contains(snippet), "silk.wesl missing: {snippet}");
+        }
+        // CPU mirror: verify METAL anisotropy (0.7) materially adds brushed lobe over pure GGX
+        // while isotropic metal (aniso = 0.0) reduces cleanly to pure GGX.
+        let silver = fabric("VH.Silver.metal", METAL);
+        assert!((silver.z - 0.7).abs() < 1e-6);
+        let spec = Vec3::new(0.40, 0.42, 0.46);
+        let aniso_lobe = Vec3::new(1.10, 1.15, 1.24);
+        let wide = 0.85_f32;
+        let eval = |aniso: f32| spec.lerp(spec * 0.45 + aniso_lobe * wide * 0.75, aniso);
+        assert!(eval(0.0).abs_diff_eq(spec, 1e-6));
+        let brushed = eval(silver.z);
+        assert!(
+            brushed.is_finite() && brushed.cmpgt(spec).all(),
+            "{brushed}"
+        );
+    }
+
+    #[test]
+    fn custom_face_map_ba_channels_and_custom_iris_blink_contract() {
+        use bevy::render::render_resource::{ShaderType, TextureFormat};
+        assert_eq!(
+            _SilkAsBindGroupUniformStructBindGroup0::min_size().get(),
+            192
+        );
+        let shader = include_str!("silk.wesl");
+        for snippet in [
+            "const SWEEP_PRESENT: u32 = 1u;",
+            "const SWEEP_FACE_AUX_BA: u32 = 2u;",
+            "} else if (silk.has_sweep & SWEEP_FACE_AUX_BA) != 0u {",
+            "let face_aux = textureSample(sweep, field_sampler, uv).ba;",
+            "const FACE_BLUSH_TINT: vec3<f32> = ",
+            "const FACE_BLUSH_STRENGTH: f32 = ",
+            "const FACE_BLUSH_SCATTER: f32 = ",
+            "const FACE_MAP_AO_WEIGHT: f32 = ",
+            "let lid_drop = 0.58 * blink;",
+            "let lid_close = 1.0 - 0.72 * smoothstep(0.55, 0.98, blink);",
+            "let glint_vis = 1.0 - smoothstep(0.20, 0.88, blink);",
+        ] {
+            assert!(shader.contains(snippet), "silk.wesl missing: {snippet}");
+        }
+
+        // 1. Face-map B/A CPU mirror gated on SWEEP_FACE_AUX_BA:
+        // external RGB map (0.5, 0.5, 1.0, 1.0) applies zero blush when flag is off,
+        // while authored Yura RGBA maps apply cheek blush (B > 0) and warm peach AO (A < 1).
+        let blush_tint = shader_vec3("FACE_BLUSH_TINT");
+        let blush_strength = shader_f32("FACE_BLUSH_STRENGTH");
+        let blush_scatter = shader_f32("FACE_BLUSH_SCATTER");
+        let ao_weight = shader_f32("FACE_MAP_AO_WEIGHT");
+        let skin_ao_bias = shader_vec3("SKIN_AO_BIAS");
+        assert!(blush_tint.x > blush_tint.y && blush_tint.y >= blush_tint.z);
+
+        let eval_face_aux = |has_sweep: u32, rgba: Vec4, key_in: f32| {
+            if (has_sweep & SWEEP_FACE_AUX_BA) == 0 {
+                return (Vec3::ONE, 0.0_f32, key_in, Vec3::ONE);
+            }
+            let blush = rgba.z.clamp(0.0, 1.0);
+            let base_mul = Vec3::ONE.lerp(blush_tint, blush * blush_strength);
+            let scatter_add = blush * blush_scatter * key_in;
+            let occ = (1.0 - rgba.w.clamp(0.0, 1.0)) * ao_weight;
+            let key_out = key_in * (1.0 - 0.55 * occ);
+            let shade_mul = (Vec3::ONE - occ * skin_ao_bias).clamp(Vec3::ZERO, Vec3::ONE);
+            (base_mul, scatter_add, key_out, shade_mul)
+        };
+
+        // Regression: external RGB face map (0.5, 0.5, 1.0, 1.0) with authored-map flag off
+        // must apply zero blush and zero auxiliary occlusion even when B == 1.0.
+        let external_rgb_texel = Vec4::new(0.5, 0.5, 1.0, 1.0);
+        let (ext_base, ext_scat, ext_key, ext_shade) =
+            eval_face_aux(SWEEP_PRESENT, external_rgb_texel, 0.85);
+        assert_eq!(ext_base, Vec3::ONE);
+        assert_eq!(ext_scat, 0.0);
+        assert_eq!(ext_key, 0.85);
+        assert_eq!(ext_shade, Vec3::ONE);
+
+        // Authored flag on with neutral pixel (B=0, A=1) also stays neutral.
+        let authored_flags = SWEEP_PRESENT | SWEEP_FACE_AUX_BA;
+        let (base_neutral, scat_neutral, key_neutral, shade_neutral) =
+            eval_face_aux(authored_flags, Vec4::new(0.5, 0.5, 0.0, 1.0), 0.8);
+        assert_eq!(base_neutral, Vec3::ONE);
+        assert_eq!(scat_neutral, 0.0);
+        assert_eq!(key_neutral, 0.8);
+        assert_eq!(shade_neutral, Vec3::ONE);
+
+        // Yura cheek apple (B ~ 0.85, A ~ 0.98): rose warmth + scatter lift.
+        let (base_cheek, scat_cheek, _, _) =
+            eval_face_aux(authored_flags, Vec4::new(0.5, 0.5, 0.85, 0.98), 0.9);
+        assert!(base_cheek.x > base_cheek.y && base_cheek.x > base_cheek.z);
+        assert!(scat_cheek > 0.1);
+
+        // Yura brow/chin (B ~ 0.0, A ~ 0.65): warm peach occlusion, never muddy gray.
+        let (_, _, key_chin, shade_chin) =
+            eval_face_aux(authored_flags, Vec4::new(0.5, 0.5, 0.0, 0.65), 0.9);
+        assert!(key_chin < 0.9 && key_chin > 0.8);
+        assert!(shade_chin.x > shade_chin.y && shade_chin.y > shade_chin.z);
+        assert!(shade_chin.min_element() >= 0.85);
+
+        // 1b. ECS flag gating: SWEEP_FACE_AUX_BA is set ONLY for shipped Yura RGBA face maps
+        // (with non-opaque alpha), never for external RGB/RGBA maps or opaque RGB maps on Yura.
+        {
+            let mut flag_app = dressing_app();
+            let world = flag_app.world_mut();
+            let mut rgb_opaque = Image::default();
+            rgb_opaque.texture_descriptor.format = TextureFormat::Rgba8UnormSrgb;
+            rgb_opaque.data = Some(vec![128, 128, 255, 255]); // (0.5, 0.5, 1.0, 1.0)
+            let rgb_handle = world.resource_mut::<Assets<Image>>().add(rgb_opaque);
+
+            let mut authored_rgba = Image::default();
+            authored_rgba.texture_descriptor.format = TextureFormat::Rgba8UnormSrgb;
+            authored_rgba.data = Some(vec![128, 128, 217, 166]); // non-opaque authored alpha
+            let rgba_handle = world.resource_mut::<Assets<Image>>().add(authored_rgba);
+
+            let ext_root = world.spawn(CustomAvatar).id();
+            let yura_root = world.spawn((CustomAvatar, crate::avatar::Shipped)).id();
+            let spawn_face = |world: &mut World, root: Entity, tex: Option<Handle<Image>>| {
+                let handle = world
+                    .resource_mut::<Assets<MToonMaterial>>()
+                    .add(MToonMaterial {
+                        shading_shift_texture: tex,
+                        ..default()
+                    });
+                world
+                    .spawn((
+                        ChildOf(root),
+                        GltfMaterialName("CS.face".into()),
+                        Mesh3d::default(),
+                        SkinnedMesh::default(),
+                        MeshMaterial3d(handle),
+                    ))
+                    .id()
+            };
+            let ext_rgb = spawn_face(world, ext_root, Some(rgb_handle.clone()));
+            let ext_rgba = spawn_face(world, ext_root, Some(rgba_handle.clone()));
+            let yura_rgb = spawn_face(world, yura_root, Some(rgb_handle));
+            let yura_rgba = spawn_face(world, yura_root, Some(rgba_handle));
+            let yura_none = spawn_face(world, yura_root, None);
+            flag_app.update();
+
+            let sweep_flag_of = |entity: Entity| {
+                let handle = flag_app
+                    .world()
+                    .get::<MeshMaterial3d<Silk>>(entity)
+                    .unwrap();
+                flag_app
+                    .world()
+                    .resource::<Assets<Silk>>()
+                    .get(&handle.0)
+                    .unwrap()
+                    .has_sweep
+            };
+            assert_eq!(sweep_flag_of(ext_rgb), SWEEP_PRESENT);
+            assert_eq!(sweep_flag_of(ext_rgba), SWEEP_PRESENT);
+            assert_eq!(sweep_flag_of(yura_rgb), SWEEP_PRESENT);
+            assert_eq!(sweep_flag_of(yura_rgba), SWEEP_PRESENT | SWEEP_FACE_AUX_BA);
+            assert_eq!(sweep_flag_of(yura_none), 0);
+            // Verify external RGB map (0.5, 0.5, 1.0, 1.0) gets zero blush using its dressed flag.
+            let (b_mul, s_add, k_out, sh_mul) =
+                eval_face_aux(sweep_flag_of(ext_rgb), external_rgb_texel, 0.9);
+            assert_eq!(
+                (b_mul, s_add, k_out, sh_mul),
+                (Vec3::ONE, 0.0, 0.9, Vec3::ONE)
+            );
+        }
+
+        // 2. Custom iris blink occlusion curve: full glint at open, zero glint at closed.
+        let smoothstep = |lo: f32, hi: f32, x: f32| {
+            let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let eval_iris = |blink: f32, uv_y: f32| {
+            let lid_drop = 0.58 * blink;
+            let lid_shadow = 0.81 + 0.19 * smoothstep(0.08 + lid_drop, 0.43 + lid_drop, uv_y);
+            let lid_close = 1.0 - 0.72 * smoothstep(0.55, 0.98, blink);
+            let glint_vis = 1.0 - smoothstep(0.20, 0.88, blink);
+            (lid_shadow * lid_close, glint_vis)
+        };
+        let (open_base, open_glint) = eval_iris(0.0, 0.5);
+        let (half_base, half_glint) = eval_iris(0.5, 0.5);
+        let (closed_base, closed_glint) = eval_iris(1.0, 0.5);
+        assert_eq!(open_base, 1.0);
+        assert_eq!(open_glint, 1.0);
+        assert!(half_base < open_base && closed_base < half_base);
+        assert!(half_glint < open_glint && closed_glint == 0.0);
+
+        // 3. ECS wiring: CustomAvatar iris & sclera receive Portrait and track blink/blinkLeft/Right.
+        let mut app = dressing_app();
+        app.add_systems(PostUpdate, paint_expression.after(dress));
+        let world = app.world_mut();
+        let root = world
+            .spawn((CustomAvatar, EffectiveExpressionWeights::default()))
+            .id();
+        let [face, iris, sclera, wool] =
+            ["CS.face", "CS.iris", "CS.sclera", "VH.Suit.wool"].map(|name| {
+                let handle = world
+                    .resource_mut::<Assets<MToonMaterial>>()
+                    .add(MToonMaterial::default());
+                world
+                    .spawn((
+                        ChildOf(root),
+                        GltfMaterialName(name.into()),
+                        Mesh3d::default(),
+                        SkinnedMesh::default(),
+                        MeshMaterial3d(handle),
+                    ))
+                    .id()
+            });
+        app.update();
+        assert!(app.world().get::<Portrait>(iris).is_some());
+        assert!(app.world().get::<Portrait>(sclera).is_some());
+        assert!(app.world().get::<Portrait>(face).is_none());
+        assert!(app.world().get::<Portrait>(wool).is_none());
+
+        // Symmetric blink forwards directly.
+        {
+            let mut weights = app
+                .world_mut()
+                .get_mut::<EffectiveExpressionWeights>(root)
+                .unwrap();
+            weights.0.insert("blink".into(), 0.75);
+            weights.0.insert("happy".into(), 0.4);
+        }
+        app.update();
+        let read_expr = |app: &App, entity: Entity| {
+            let handle = app.world().get::<MeshMaterial3d<Silk>>(entity).unwrap();
+            app.world()
+                .resource::<Assets<Silk>>()
+                .get(&handle.0)
+                .unwrap()
+                .expression
+        };
+        assert_eq!(read_expr(&app, iris), Vec4::new(0.0, 0.75, 0.4, 0.0));
+        assert_eq!(read_expr(&app, sclera), Vec4::new(0.0, 0.75, 0.4, 0.0));
+
+        // Asymmetric blinkLeft/blinkRight + NaN sanitization.
+        {
+            let mut weights = app
+                .world_mut()
+                .get_mut::<EffectiveExpressionWeights>(root)
+                .unwrap();
+            weights.0.insert("blink".into(), f32::NAN);
+            weights.0.insert("blinkLeft".into(), 1.0);
+            weights.0.insert("blinkRight".into(), 0.6);
+            weights.0.insert("happy".into(), 2.5);
+            weights.0.insert("relaxed".into(), -0.5);
+        }
+        app.update();
+        assert_eq!(read_expr(&app, iris), Vec4::new(0.0, 0.8, 1.0, 0.0));
+    }
+
+    #[test]
+    fn gleam_clamp_preserves_amber_hue_under_high_intensity() {
+        let gleam = include_str!("gleam.wgsl");
+        let masonry = include_str!("masonry.wesl");
+        for snippet in [
+            "const GLEAM_LIMIT = 7.5;",
+            "const GLEAM_KNEE = 4.5;",
+            "fn clamp_gleam(c: vec3<f32>) -> vec3<f32>",
+            "let compressed = GLEAM_KNEE + headroom * (excess / (headroom + excess));",
+            "return (clean / max(peak, 1e-5)) * compressed;",
+            "light.gleam = clamp_gleam(light.gleam);",
+        ] {
+            assert!(gleam.contains(snippet), "gleam.wgsl missing: {snippet}");
+        }
+        assert!(!gleam.contains("headroom * excess /"));
+        assert!(!gleam.contains("min(light.gleam, vec3<f32>(GLEAM_LIMIT))"));
+        assert!(masonry.contains("lamps.gleam = clamp_gleam(lamps.gleam);"));
+        assert!(!masonry.contains("min(lamps.gleam, vec3<f32>(GLEAM_LIMIT))"));
+        // Rollup N wet-cobble gleam invariants remain intact.
+        assert!(masonry.contains("let lamp_rough = max(rough * rough, 0.012);"));
+        assert!(
+            masonry.contains("let wet_sheen = max(puddle, 0.70 * film * level * masonry.pooling);")
+        );
+
+        const LIMIT: f32 = 7.5;
+        const KNEE: f32 = 4.5;
+        let clamp_gleam = |c: Vec3| -> Vec3 {
+            let clean = c.max(Vec3::ZERO);
+            let peak = clean.max_element();
+            if peak <= KNEE {
+                return clean;
+            }
+            let headroom = (LIMIT - KNEE).max(1e-5);
+            let excess = peak - KNEE;
+            let compressed = KNEE + headroom * (excess / (headroom + excess));
+            (clean / peak.max(1e-5)) * compressed
+        };
+
+        // Zero and negative inputs stay finite and non-negative.
+        assert_eq!(clamp_gleam(Vec3::ZERO), Vec3::ZERO);
+        assert_eq!(
+            clamp_gleam(Vec3::new(-1.0, 0.5, -2.0)),
+            Vec3::new(0.0, 0.5, 0.0)
+        );
+
+        // Extreme finite peaks near f32::MAX must never overflow `headroom * excess`
+        // to inf/NaN and must stay finite, non-negative, hue-preserving, and <= GLEAM_LIMIT.
+        for peak in [1.2e38_f32, 2.0e38_f32, f32::MAX * 0.5, f32::MAX] {
+            let amber_extreme = Vec3::new(peak, peak * 0.7, peak * 0.4);
+            let out = clamp_gleam(amber_extreme);
+            assert!(
+                out.is_finite() && out.min_element() >= 0.0,
+                "overflow at peak {peak:e}: {out}"
+            );
+            assert!(
+                out.max_element() <= LIMIT,
+                "exceeded GLEAM_LIMIT at peak {peak:e}: {out}"
+            );
+            assert!(
+                (out.x / out.y - (1.0 / 0.7)).abs() < 1e-5,
+                "hue shift R/G at peak {peak:e}: {out}"
+            );
+            assert!(
+                (out.y / out.z - (0.7 / 0.4)).abs() < 1e-5,
+                "hue shift G/B at peak {peak:e}: {out}"
+            );
+            let white_extreme = clamp_gleam(Vec3::splat(peak));
+            assert!(
+                white_extreme.is_finite() && white_extreme.max_element() <= LIMIT,
+                "white overflow at peak {peak:e}: {white_extreme}"
+            );
+        }
+
+        // Warm amber gaslight keeps exact R:G:B hue ratios across extreme intensities,
+        // never clipping into lemon-yellow (R == G > B).
+        for amber in [Vec3::new(1.0, 0.7, 0.4), Vec3::new(1.14, 0.76, 0.42)] {
+            let expected_rg = amber.x / amber.y;
+            let expected_gb = amber.y / amber.z;
+            let mut prev_peak = 0.0_f32;
+            for scale in [0.5_f32, 2.0, 4.0, 8.0, 20.0, 100.0, 1000.0] {
+                let raw = amber * scale;
+                let out = clamp_gleam(raw);
+                assert!(out.is_finite() && out.min_element() >= 0.0);
+                let peak = out.max_element();
+                assert!(peak < LIMIT && peak >= prev_peak, "{scale} {out}");
+                prev_peak = peak;
+                if raw.max_element() <= KNEE {
+                    assert!(out.abs_diff_eq(raw, 1e-6));
+                }
+                assert!(
+                    (out.x / out.y - expected_rg).abs() < 1e-5,
+                    "hue shift R/G at scale {scale}: {out}"
+                );
+                assert!(
+                    (out.y / out.z - expected_gb).abs() < 1e-5,
+                    "hue shift G/B at scale {scale}: {out}"
+                );
+                // Old channel-wise clamp forced R == G == 7.5 at scale >= 12.
+                assert!(out.x > out.y * 1.3, "amber collapsed toward yellow: {out}");
+            }
+        }
     }
 }

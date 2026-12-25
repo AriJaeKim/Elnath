@@ -105,10 +105,13 @@ fn slab(size: Vec2) -> Mesh {
     let uvs: Vec<_> = mesh
         .attribute(Mesh::ATTRIBUTE_POSITION)
         .and_then(|values| values.as_float3())
-        .expect("planes carry positions")
-        .iter()
-        .map(|&[x, _, z]| if turned { [z, x] } else { [x, z] })
-        .collect();
+        .map(|positions| {
+            positions
+                .iter()
+                .map(|&[x, _, z]| if turned { [z, x] } else { [x, z] })
+                .collect()
+        })
+        .unwrap_or_default();
     // Tangents run along U. Swapping the axes mirrors the sheet.
     let tangent = if turned {
         [0., 0., 1., -1.]
@@ -734,10 +737,64 @@ fn cloud(weather: Weather) -> f32 {
     }
 }
 
+// Oklab overcast scaling factors: darken overcast sky/sun while retaining
+// readable Oklab chromaticity and hue angle through rain and storm weather.
+const OVERCAST_HAZE_LUMA_SCALE: f32 = 0.74;
+const OVERCAST_HAZE_CHROMA_SCALE: f32 = 0.72;
+const OVERCAST_SUN_LUMA_SCALE: f32 = 0.84;
+const OVERCAST_SUN_CHROMA_SCALE: f32 = 0.72;
+
+// Björn Ottosson's MIT Oklab transform (linear sRGB <-> Oklab).
+fn linear_srgb_to_oklab(rgb: Vec3) -> Vec3 {
+    let c = rgb.max(Vec3::ZERO);
+    let l = 0.412_221_46 * c.x + 0.536_332_55 * c.y + 0.051_445_995 * c.z;
+    let m = 0.211_903_5 * c.x + 0.680_699_5 * c.y + 0.107_396_96 * c.z;
+    let s = 0.088_302_46 * c.x + 0.281_718_84 * c.y + 0.629_978_7 * c.z;
+    let l_ = l.cbrt();
+    let m_ = m.cbrt();
+    let s_ = s.cbrt();
+    Vec3::new(
+        0.210_454_26 * l_ + 0.793_617_8 * m_ - 0.004_072_047 * s_,
+        1.977_998_5 * l_ - 2.428_592_2 * m_ + 0.450_593_7 * s_,
+        0.025_904_037 * l_ + 0.782_771_77 * m_ - 0.808_675_77 * s_,
+    )
+}
+
+fn oklab_to_linear_srgb(lab: Vec3) -> Vec3 {
+    let l_ = lab.x + 0.396_337_78 * lab.y + 0.215_803_76 * lab.z;
+    let m_ = lab.x - 0.105_561_35 * lab.y - 0.063_854_17 * lab.z;
+    let s_ = lab.x - 0.089_484_18 * lab.y - 1.291_485_5 * lab.z;
+    let l = l_ * l_ * l_;
+    let m = m_ * m_ * m_;
+    let s = s_ * s_ * s_;
+    Vec3::new(
+        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_93 * s,
+        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_4 * s,
+        -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+    )
+    .clamp(Vec3::ZERO, Vec3::ONE)
+}
+
+/// Scales lightness and chroma in Oklab space to build an overcast endpoint that
+/// preserves the clear hour's hue instead of collapsing through neutral gray.
+fn oklab_overcast_target(clear_rgb: Vec3, luma_scale: f32, chroma_scale: f32) -> Vec3 {
+    let lab = linear_srgb_to_oklab(clear_rgb);
+    oklab_to_linear_srgb(Vec3::new(
+        lab.x * luma_scale,
+        lab.y * chroma_scale,
+        lab.z * chroma_scale,
+    ))
+}
+
 // Linear RGB. The custom world shader also reads the camera fog colour,
 // so the painted sky and terrain share the VRMs' changing light.
 pub(crate) fn palette(shade: impl Into<Shade>) -> (Vec3, Vec3, f32) {
     let Shade { time, cloud, .. } = shade.into();
+    let cloud = if cloud.is_finite() {
+        cloud.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let (haze, sun, lux) = match time {
         TimeOfDay::Dawn => (Vec3::new(0.6, 0.5, 0.56), Vec3::new(1., 0.74, 0.58), 11500.),
         TimeOfDay::Morning => (
@@ -757,10 +814,13 @@ pub(crate) fn palette(shade: impl Into<Shade>) -> (Vec3, Vec3, f32) {
             3200.,
         ),
     };
-    let overcast = Vec3::new(0.31, 0.36, 0.44) * haze.max_element();
+    let overcast_haze =
+        oklab_overcast_target(haze, OVERCAST_HAZE_LUMA_SCALE, OVERCAST_HAZE_CHROMA_SCALE);
+    let overcast_sun =
+        oklab_overcast_target(sun, OVERCAST_SUN_LUMA_SCALE, OVERCAST_SUN_CHROMA_SCALE);
     (
-        haze.lerp(overcast, cloud),
-        sun.lerp(Vec3::new(0.62, 0.76, 1.), cloud),
+        haze.lerp(overcast_haze, cloud),
+        sun.lerp(overcast_sun, cloud),
         lux * (1. - 0.6 * cloud),
     )
 }
@@ -1138,5 +1198,107 @@ mod tests {
             bracket_min_y >= 1.5 + HEAD_ROOM_M,
             "bracket min_y={bracket_min_y}"
         );
+    }
+
+    #[test]
+    fn oklab_palette_preserves_chroma_and_hue_through_rain_and_storm() {
+        // 1. Oklab round-trip accuracy across interior linear sRGB samples.
+        for rgb in [
+            Vec3::new(0.6, 0.5, 0.56),
+            Vec3::new(0.54, 0.79, 1.0),
+            Vec3::new(1.0, 0.52, 0.32),
+            Vec3::new(0.06, 0.085, 0.15),
+            Vec3::new(0.5, 0.62, 1.0),
+        ] {
+            let rt = oklab_to_linear_srgb(linear_srgb_to_oklab(rgb));
+            assert!(rt.abs_diff_eq(rgb, 1e-4), "{rgb} -> {rt}");
+        }
+
+        let chroma_and_hue = |rgb: Vec3| -> (f32, f32) {
+            let lab = linear_srgb_to_oklab(rgb);
+            (lab.y.hypot(lab.z), lab.z.atan2(lab.y))
+        };
+        let hue_diff_deg = |a: f32, b: f32| -> f32 {
+            let mut d = (a - b).abs().to_degrees();
+            if d > 180.0 {
+                d = 360.0 - d;
+            }
+            d
+        };
+
+        // 2. Across every hour, Rain retains >= 80% and Storm >= 70% of clear Oklab chroma
+        // with near-zero hue drift instead of collapsing dusk/dawn into muddy gray.
+        for time in [
+            TimeOfDay::Dawn,
+            TimeOfDay::Morning,
+            TimeOfDay::Midday,
+            TimeOfDay::Dusk,
+            TimeOfDay::Night,
+        ] {
+            let at = |weather| {
+                palette(WorldClock {
+                    time,
+                    weather,
+                    ..WorldClock::at(42, 0)
+                })
+            };
+            let (clear_haze, clear_sun, clear_lux) = at(Weather::Clear);
+            let (rain_haze, rain_sun, rain_lux) = at(Weather::Rain);
+            let (storm_haze, storm_sun, storm_lux) = at(Weather::Storm);
+            assert!(clear_lux > rain_lux && rain_lux > storm_lux);
+
+            for (label, clear, rain, storm) in [
+                ("haze", clear_haze, rain_haze, storm_haze),
+                ("sun", clear_sun, rain_sun, storm_sun),
+            ] {
+                for color in [clear, rain, storm] {
+                    assert!(
+                        color.is_finite()
+                            && color.min_element() >= 0.0
+                            && color.max_element() <= 1.0,
+                        "{time:?} {label} {color}"
+                    );
+                }
+                let (c0, h0) = chroma_and_hue(clear);
+                let (c_rain, h_rain) = chroma_and_hue(rain);
+                let (c_storm, h_storm) = chroma_and_hue(storm);
+                assert!(
+                    c_rain >= 0.80 * c0,
+                    "{time:?} {label} rain chroma collapsed: {c_rain} < 0.80 * {c0}"
+                );
+                assert!(
+                    c_storm >= 0.70 * c0,
+                    "{time:?} {label} storm chroma collapsed: {c_storm} < 0.70 * {c0}"
+                );
+                assert!(
+                    hue_diff_deg(h0, h_rain) < 3.0,
+                    "{time:?} {label} rain hue drifted: {} deg",
+                    hue_diff_deg(h0, h_rain)
+                );
+                assert!(
+                    hue_diff_deg(h0, h_storm) < 3.0,
+                    "{time:?} {label} storm hue drifted: {} deg",
+                    hue_diff_deg(h0, h_storm)
+                );
+            }
+        }
+
+        // 3. Non-finite or out-of-range cloud values stay finite and bounded.
+        for bad_cloud in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 2.5] {
+            let mut shade = Shade::from(WorldClock::at(42, 0));
+            shade.cloud = bad_cloud;
+            let (haze, sun, lux) = palette(shade);
+            assert!(
+                haze.is_finite()
+                    && sun.is_finite()
+                    && lux.is_finite()
+                    && lux > 0.0
+                    && haze.min_element() >= 0.0
+                    && haze.max_element() <= 1.0
+                    && sun.min_element() >= 0.0
+                    && sun.max_element() <= 1.0,
+                "bad_cloud={bad_cloud}: haze={haze} sun={sun} lux={lux}"
+            );
+        }
     }
 }

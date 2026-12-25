@@ -58,6 +58,9 @@ fn cobble_plaza_tiles(outer_h: f32) -> f32 {
 // each cardinal axis so none of the four road mouths crosses an atan2 branch cut.
 fn cobble_sector_turn(rel: vec2<f32>) -> f32 {
     let abs_rel = abs(rel);
+    if max(abs_rel.x, abs_rel.y) <= 1e-6 {
+        return 0.0;
+    }
     if abs_rel.x >= abs_rel.y {
         if rel.x >= 0.0 {
             return atan2(rel.y, rel.x) / COBBLE_TAU;
@@ -88,10 +91,13 @@ fn align_entering_road(
         return AlignedCobble(rect_uv, rect_t);
     }
     let r = max(length(rel), 1e-4);
-    let local_turn = atan2(across, along) / COBBLE_TAU;
+    let local_turn = atan2(across, max(along, 1e-5)) / COBBLE_TAU;
     let polar_uv = vec2<f32>((quadrant + local_turn) * apron_tiles * COBBLE_TILE_M, r);
     let polar_t = vec3<f32>(-rel.y / r, 0.0, rel.x / r);
-    let blended_t = normalize(mix(polar_t, rect_t.xyz, blend));
+    let blended_t = safe_normalize(
+        mix(polar_t, rect_t.xyz, blend),
+        safe_normalize(rect_t.xyz, vec3<f32>(1.0, 0.0, 0.0)),
+    );
     return AlignedCobble(mix(polar_uv, rect_uv, blend), vec4<f32>(blended_t, rect_t.w));
 }
 
@@ -207,7 +213,8 @@ fn steadied(n: vec3<f32>, perceptual: f32) -> f32 {
     let spread = 0.25 * (dot(dx, dx) + dot(dy, dy));
     let alpha = perceptual * perceptual;
     let widened = saturate(alpha * alpha + min(2.0 * spread, 0.18));
-    return sqrt(sqrt(widened));
+    let safe_w = max(widened, 0.0);
+    return sqrt(max(sqrt(safe_w), 0.0));
 }
 
 @fragment
@@ -224,7 +231,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let p = in.world_position.xyz;
     let v = surface.V;
     let distance_m = length(view.world_position - p);
-    let face = normalize(in.world_normal);
+    let face = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
     let level = smoothstep(0.7, 0.95, face.y);
     let shelter = saturate(surface.diffuse_occlusion.r);
 
@@ -248,8 +255,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     if ripple_weight > 0.001 {
         ring = rings(p.xz, globals.time) * ripple_weight;
     }
-    let water = normalize(face + vec3<f32>(ring.x, 0.0, ring.y));
-    let n = normalize(mix(surface.N, water, 0.95 * puddle));
+    let water = safe_normalize(face + vec3<f32>(ring.x, 0.0, ring.y), face);
+    let n = safe_normalize(mix(surface.N, water, 0.95 * puddle), face);
     var rough = surface.material.perceptual_roughness;
     rough = mix(rough, max(0.18, rough * 0.48), film);
     rough = mix(rough, mix(0.18, PUDDLE_ROUGHNESS, puddle), puddle);
@@ -324,7 +331,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
             lamps.gleam += contrib.gleam;
         }
     }
-    lamps.gleam = min(lamps.gleam, vec3<f32>(GLEAM_LIMIT));
+    lamps.gleam = clamp_gleam(lamps.gleam);
     lit = max(lit - view.exposure * occluded_pbr, vec3<f32>(0.0));
 
     // Contact shadows take away sunlight only.
@@ -341,7 +348,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     // The street mirrors the open sky. Houses hide it near the horizon.
     let ray = reflect(-v, n);
     let open = mix(0.25, 1.0, smoothstep(0.03, 0.5, ray.y)) * smoothstep(-0.25, 0.05, ray.y);
-    let mirror = heavens(normalize(vec3<f32>(ray.x, max(ray.y, 0.0), ray.z)), rough);
+    let mirror = heavens(
+        safe_normalize(vec3<f32>(ray.x, max(ray.y, 0.0), ray.z), vec3<f32>(0.0, 1.0, 0.0)),
+        rough,
+    );
     let reflect_tint = mix(vec3<f32>(1.0), NOIR_REFLECT_TINT, masonry.nocturne * puddle);
     lit += mirror * sky_light * reflect_tint * EnvBRDFApprox(f0, F_AB(rough, facing))
          * (open * mix(shelter, 1.0, 0.75 * puddle));

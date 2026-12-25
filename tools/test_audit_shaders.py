@@ -594,5 +594,94 @@ class CliBehaviorTest(unittest.TestCase):
             audit_shaders.audit_paths = orig  # type: ignore[assignment]
 
 
+class MathDomainAndUniformBindingTest(unittest.TestCase):
+    def test_min_requires_both_operands_nonnegative_in_both_orders(self) -> None:
+        bad_src = """
+        fn bad(x: f32) -> f32 {
+            let y1 = min(abs(x), -2.0);
+            let y2 = min(-2.0, abs(x));
+            let a = sqrt(y1);
+            let b = sqrt(y2);
+            let c = sqrt(min(abs(x), -2.0));
+            let d = sqrt(min(-2.0, abs(x)));
+            let e = sqrt(min(abs(x), x));
+            return a + b + c + d + e;
+        }
+        """
+        report = audit_shaders.audit_shader_source(bad_src, "bad_min.wgsl", strict=True)
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(report["error_count"], 5)
+        self.assertTrue(all(f["rule"] == "math-domain-hazard" for f in report["findings"]))
+
+        ok_src = """
+        fn ok(x: f32) -> f32 {
+            let y1 = min(abs(x), 1.0);
+            let y2 = min(1.0, abs(x));
+            let y3 = min(abs(x), 2.0);
+            let a = sqrt(y1);
+            let b = sqrt(y2);
+            let c = sqrt(y3);
+            let d = sqrt(1.0 - y1);
+            return a + b + c + d;
+        }
+        """
+        ok_report = audit_shaders.audit_shader_source(ok_src, "ok_min.wgsl", strict=True)
+        self.assertEqual(ok_report["status"], "pass")
+        self.assertEqual(ok_report["findings"], [])
+
+    def test_nonnegative_product_is_accepted_and_signed_product_is_rejected(self) -> None:
+        ok_src = """
+        fn ok(x: f32, y: f32) -> f32 {
+            let a = sqrt(max(0.0, x) * 2.0);
+            let b = sqrt(2.0 * max(0.0, x));
+            let c = sqrt(abs(x - y) * saturate(y) * 3.0);
+            let d = sqrt((1.0 - saturate(x)) * max(0.0, y));
+            return a + b + c + d;
+        }
+        """
+        ok_report = audit_shaders.audit_shader_source(ok_src, "ok_mul.wgsl", strict=True)
+        self.assertEqual(ok_report["status"], "pass")
+        self.assertEqual(ok_report["findings"], [])
+
+        bad_src = """
+        fn bad(x: f32, y: f32) -> f32 {
+            let a = sqrt(max(0.0, x) * -2.0);
+            let b = sqrt(max(0.0, x) * y);
+            let c = sqrt(max(0.0, x) * 2.0 - 1.0);
+            return a + b + c;
+        }
+        """
+        bad_report = audit_shaders.audit_shader_source(bad_src, "bad_mul.wgsl", strict=True)
+        self.assertEqual(bad_report["status"], "fail")
+        self.assertEqual(bad_report["error_count"], 3)
+        self.assertTrue(all(f["rule"] == "math-domain-hazard" for f in bad_report["findings"]))
+
+    def test_non_struct_uniform_host_shareability_validation(self) -> None:
+        bad_src = """
+        struct InnerBad {
+            flag: bool,
+        }
+        @group(0) @binding(0) var<uniform> data: bool;
+        @group(0) @binding(1) var<uniform> mask: vec4<bool>;
+        @group(0) @binding(2) var<uniform> flags: array<bool, 4>;
+        @group(0) @binding(3) var<uniform> counter: atomic<u32>;
+        @group(0) @binding(4) var<uniform> nested: array<InnerBad, 2>;
+        """
+        report = audit_shaders.audit_shader_source(bad_src, "bad_uniform_types.wgsl", strict=True)
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(report["error_count"], 5)
+        self.assertTrue(
+            all(f["rule"] == "binding-uniform-consistency" for f in report["findings"])
+        )
+
+        ok_src = """
+        @group(0) @binding(0) var<uniform> data: vec4<f32>;
+        @group(0) @binding(1) var<uniform> arr: array<vec4<f32>, 4>;
+        """
+        ok_report = audit_shaders.audit_shader_source(ok_src, "ok_uniform_types.wgsl", strict=True)
+        self.assertEqual(ok_report["status"], "pass")
+        self.assertEqual(ok_report["findings"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
