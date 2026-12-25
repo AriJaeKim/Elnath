@@ -45,6 +45,7 @@ MAX_PROPOSAL_TARGET_BYTES = 128
 MAX_RESIDENT_ID_CHARS = 64
 MAX_TAPE_RECORDS = 10_000
 MAX_TAPE_LINE_BYTES = 8_192
+U64_MAX = (1 << 64) - 1
 
 VALID_MOODS = frozenset({"calm", "warm", "guarded", "weary", "curious", "concerned"})
 VALID_EXPRESSION_HINTS = frozenset(
@@ -188,6 +189,20 @@ def is_sfw_text(text: str) -> bool:
 
 def is_exact_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_u64(value: Any) -> bool:
+    return is_exact_int(value) and 0 <= value <= U64_MAX
+
+
+def split_lf_lines(text: str) -> list[str]:
+    """Split strictly on LF (stripping optional trailing CR), matching Rust str::lines()."""
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
 def canonical_context_json(context: dict[str, Any]) -> str:
@@ -414,7 +429,7 @@ def authored_fallback(context: dict[str, Any]) -> dict[str, Any]:
 def parse_jsonl_strict(tape_text: str) -> tuple[list[dict[str, Any]], list[str]]:
     records: list[dict[str, Any]] = []
     errors: list[str] = []
-    for idx, raw_line in enumerate(tape_text.splitlines(), start=1):
+    for idx, raw_line in enumerate(split_lf_lines(tape_text), start=1):
         trimmed = raw_line.strip()
         if not trimmed:
             continue
@@ -453,8 +468,8 @@ def replay_offline(
             continue
         tick = entry["tick"]
         ctx = entry["context"]
-        if not is_exact_int(tick) or tick < 0:
-            errors.append(f"context[{i}]: tick must be a non-negative integer")
+        if not is_u64(tick):
+            errors.append(f"context[{i}]: tick must be an integer in 0..={U64_MAX}")
             continue
         ctx_errors = validate_context(ctx)
         if ctx_errors:
@@ -512,8 +527,8 @@ def validate_tape_text(
             )
 
         tick = rec.get("tick")
-        if not is_exact_int(tick) or tick < 0:
-            errors.append(f"record {idx}: tick must be a non-negative integer")
+        if not is_u64(tick):
+            errors.append(f"record {idx}: tick must be an integer in 0..={U64_MAX}")
 
         resident_id = rec.get("resident_id")
         if (
@@ -524,7 +539,7 @@ def validate_tape_text(
         ):
             errors.append(f"record {idx}: invalid resident_id")
 
-        if is_exact_int(tick) and tick >= 0 and isinstance(resident_id, str):
+        if is_u64(tick) and isinstance(resident_id, str):
             key = (tick, resident_id)
             if key in seen_keys:
                 errors.append(
@@ -937,7 +952,7 @@ def _load_contexts_file(path: Path) -> list[dict[str, Any]]:
             raise ValueError("contexts JSON must be a list")
         return data
     items: list[dict[str, Any]] = []
-    for line_no, line in enumerate(raw.splitlines(), start=1):
+    for line_no, line in enumerate(split_lf_lines(raw), start=1):
         line = line.strip()
         if not line:
             continue

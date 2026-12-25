@@ -139,6 +139,68 @@ class DecisionTapeValidationTests(unittest.TestCase):
         self.assertFalse(rep["ok"])
         self.assertTrue(any("duplicate JSON key" in e for e in rep["errors"]))
 
+    def test_rejects_tick_above_u64_max(self):
+        ctx = sample_context()
+        u64_max = (1 << 64) - 1
+        u64_max_rec = sample_record(ctx, tick=u64_max)
+        u64_max_rep = harness.validate_tape_text(
+            to_jsonl([u64_max_rec]),
+            contexts=[{"tick": u64_max, "context": ctx}],
+        )
+        self.assertTrue(u64_max_rep["ok"], u64_max_rep["errors"])
+
+        over_u64_rec = sample_record(ctx, tick=1 << 64)
+        over_u64_rep = harness.validate_tape_text(to_jsonl([over_u64_rec]))
+        self.assertFalse(over_u64_rep["ok"])
+        self.assertTrue(
+            any("tick must be an integer" in e for e in over_u64_rep["errors"])
+        )
+
+        valid_rec = sample_record(ctx, tick=60)
+        over_u64_ctx_rep = harness.validate_tape_text(
+            to_jsonl([valid_rec]),
+            contexts=[{"tick": 1 << 64, "context": ctx}],
+        )
+        self.assertFalse(over_u64_ctx_rep["ok"])
+        self.assertTrue(
+            any("tick must be an integer" in e for e in over_u64_ctx_rep["errors"])
+        )
+
+    def test_jsonl_preserves_unicode_line_and_paragraph_separators(self):
+        unicode_sep_ctx = sample_context(
+            player_utterance="Line one\u2028line two\u2029line three"
+        )
+        unicode_sep_rec = sample_record(
+            unicode_sep_ctx,
+            tick=90,
+            reply={
+                "line": "Calm rain\u2028over the plaza\u2029tonight.",
+                "mood": "calm",
+                "expression_hint": "relaxed",
+            },
+        )
+        unicode_sep_jsonl = json.dumps(unicode_sep_rec, ensure_ascii=False) + "\r\n"
+        unicode_sep_rep = harness.validate_tape_text(
+            unicode_sep_jsonl,
+            contexts=[{"tick": 90, "context": unicode_sep_ctx}],
+        )
+        self.assertTrue(unicode_sep_rep["ok"], unicode_sep_rep["errors"])
+        self.assertEqual(unicode_sep_rep["total_records"], 1)
+        self.assertEqual(unicode_sep_rep["context_hashes_verified"], 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx_path = Path(tmp) / "contexts.jsonl"
+            ctx_path.write_text(
+                json.dumps(
+                    {"tick": 90, "context": unicode_sep_ctx}, ensure_ascii=False
+                )
+                + "\r\n",
+                encoding="utf-8",
+            )
+            loaded = harness._load_contexts_file(ctx_path)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["context"], unicode_sep_ctx)
+
     def test_rejects_duplicate_tick_resident_and_context_hash_mismatch(self):
         ctx = sample_context()
         rec = sample_record(ctx, tick=60)
