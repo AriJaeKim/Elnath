@@ -25,6 +25,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - [x] Follow the desktop traveler with petals and pollen or rain. Replace effects on Atlas crossings. Fade plaza and forge lanterns at dusk and light painted surfaces and bundled characters.
 - [x] Generate local PCM for movement, completed work, commissions and weather. M toggles sound and updates the controls strip. Keep capture mode silent and verify replay separately.
+- [x] Synthesize surface-aware procedural footsteps (`DryCobble`, `WetCobble`, `MeadowGrass`, `TimberPorch`), roof-muffled rain (`RainMuffled` + `shelter_factor` under eaves/porches), and dusk/night nocturnal ambience (`Nocturne`) at startup with zero hot-path allocations. See the [evidence](evidence/2026-12-25-sp-l6-surface-spatial-audio.md).
 - [x] Generate dodge, light strike, heavy strike, guard and tea clips. Fade the loops between all four weathers and on M without a volume jump.
 - [x] Sway trees, bushes, plaza and forge lanterns and street banners with the weather wind and the F7 preview. Hang the plaza and forge lanterns from an arm. Keep every pose bounded, at rest in calm air and out of replay.
 - [ ] Playtest the sway in calm, breeze and gale. Measure frame time with 808 swaying entities. Consider separate branch motion, moving porch lanterns, and F7 for meadow grass, petals, rain and the wind sound.
@@ -46,9 +47,10 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
-- [ ] **3D Desktop Client (`feat/valley-desktop`)** *(in progress)*
-  - Native Rust Bevy `0.20.1` client (`--features desktop --bin valley`) reusing the authoritative `Game` / `Journal` in `src/`.
-  - Stylized 3D valley, readable controls, visible character & repair state, HUD, route guidance, bidirectional save compatibility with terminal client, and offscreen/hidden smoke test + screenshots.
+- [x] **3D Desktop Client (`crates/elnath_client`, `cargo run --locked -p elnath_client`)**
+  - Native Rust Bevy `0.20.1` desktop binary in `crates/elnath_client` reusing the authoritative `Atlas` / `Simulation` in `crates/elnath_sim` and `elnath_net` (solo and connected modes; terminal `elnath` keeps its separate flooded-road `Journal`).
+  - Stylized 3D valley, readable controls, 0-alloc steady-state HUD (`HudCache`), `--help`/`--version` exit 0, 64 KiB `--profile` cap, horizon/impostor steady-state culling, customizer, avatars, and hidden Vulkan smoke / `--qa-suite` / `--qa-holdout` / `--motion-qa` / `--render-qa` checks.
+  - [ ] Human playtest and bidirectional save convergence with the terminal flooded-road client remain open.
 - [x] **CI & Security Hygiene (workflow configuration)**
   - Check formatting, headless Clippy and tests, the architecture map, standard-library Python tests and OSV on `Cargo.lock` for every push and PR.
   - Run CodeQL on PRs to `main`. Run CodeQL and OpenSSF Scorecard on pushes to `main` and weekly. Also run Scorecard on branch protection changes.
@@ -81,7 +83,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 | **Networking** | Two-client reconnect test on `Lightyear 0.31.0` + `bevy_replicon 0.45.11`, clear authority boundary (no client-predicted repair/rewards), tick time & bandwidth instrumentation. |
 | **Content & NPCs** | CPU experiment implemented. Core `content::tests` checks typed v1 JSON, references, reachability and version rejection. Sim `content_ir::tests` checks the pack that adds authored goals and greeting IDs per personality. Sim `tests/npc_replay.rs` checks recorded goals, digest parity and counted authored fallback. Asset-pipeline JSON export, runtime content loading and external model decisions remain open. |
 | **Client & XR** | Desktop vertical slice verified. The isolated schema 1 XR bridge has 12 headless tests covering validation, replay, saves and per-actor snap turns that consume no simulation tick. Keep desktop input as the fallback. Defer live OpenXR hardware integration until Bevy 0.20 / wgpu 30 support lands (`bevy_mod_openxr` 0.6.0 targets Bevy 0.19 / wgpu 29). Stereo rendering and tracked interaction remain unverified. |
-| **License and asset provenance audit** | [Automated checks](SYSTEMS.md#license-and-asset-provenance) passed locally for 884 packages and 41 files. CI checks declarations and hashes. Keep Lightyear's optional `leafwing` feature off. Block unapproved dependencies and assets until reviewed or replaced. Review authorship and notices before distribution. |
+| **License and asset provenance audit** | [Automated checks](SYSTEMS.md#license-and-asset-provenance) passed locally for 884 packages and 42 files. CI checks declarations and hashes. Keep Lightyear's optional `leafwing` feature off. Block unapproved dependencies and assets until reviewed or replaced. Review authorship and notices before distribution. |
 
 ---
 
@@ -100,30 +102,33 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware.
     - [x] Separate wool, velvet, cotton, silk, lace, leather and metal responses in the shader, with lamp highlights, rain and a warning for unknown names. Hidden Vulkan captures of one local avatar. See the [evidence](evidence/2026-12-24-silver-palace-yura-materials.md).
     - [ ] Review hair, leather and lace for shimmer in motion with a human playtest.
-  - [ ] Add sheer tights by denier with Fresnel skin show-through.
+  - [x] Add sheer tights by denier with Fresnel skin show-through (`silk.rs` `TIGHTS` / `silk.wesl` on the default avatar Yura and local avatars; [evidence](evidence/2026-12-24-silver-palace-yura-materials.md); human motion review open).
   - [ ] Weight cloth, hair and ribbon motion.
     - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
     - [x] Keep coat, apron and skirt spring chains off the thighs and pelvis under `--secondary xpbd`. Synthetic rigs, plus Yura's apron and suit-hem chains in the hidden XPBD motion run.
     - [ ] Check both on a dressed avatar with real coat chains, and review Yura's apron and suit hem under XPBD in a human playtest.
     - [x] Order the procedural sleeve over the jacket, scarf and skirt. CPU sweeps only.
     - [x] Let stock spring chains sleep at rest and hold the rest pose for far cameras.
-    - [ ] Let the player's `--secondary xpbd` chains sleep.
+    - [x] Let the player's `--secondary xpbd` chains sleep at rest and hold the rest pose for far cameras (`> 11 m`, disabled during captures) with zero per-frame heap allocations once warm, and skip sleeping/far cloth GPU uploads and CPU-path soft-tissue uploads on far LODs. See the [evidence](evidence/2026-12-25-perf-l6-secondary-lod-sleep.md).
     - [ ] Run the GPU probe check on a dressed avatar with a sidecar. Neither shipped rig has one.
   - [ ] Raise atmosphere, lighting contrast, contact shadows and environment detail.
-    - [x] PR 2A: generate [Victorian PBR sheets](../assets/textures/README.md#victorian-pbr-sheets) for cobble, brick, plaster, timber and slate.
+    - [x] PR 2A: generate [Victorian PBR sheets](../assets/textures/README.md#victorian-pbr-sheets) for cobble, brick, plaster, timber and slate. Opt-in `--silver-palace-detail`, `--seed`, `--all` and procedural `wrought_iron_brass` trim added in `tools/generate_victorian_pbr_textures.py` ([evidence](evidence/2026-12-25-sp-victorian-pbr-gen-polish.md)).
     - [x] PR 2B: wire the sheets into `ExtendedMaterial<StandardMaterial, _>` with tangents, mips and a repeating sampler. Add rain film, puddles, lamp highlights, specular antialiasing, SSAO, contact shadows and a sky reflection. [Evidence](evidence/2026-12-24-silver-palace-world-pbr-noir.md). Hidden GPU runs only.
-    - [x] PR 3: retone sky, haze, foliage and stone to muted slate and amber, add glow around gas lamps and set the final AgX grade. Hidden GPU runs only.
+    - [x] PR 3: retone sky, haze, foliage and stone to muted slate and amber, add glow around gas lamps and set the final AgX grade. Enhanced with micro-puddle breakup, cool Dusk/Night noir blue-slate crevice contrast, amber core-to-rim gaslamp falloff, and cottage/forge roof rain occlusion ([evidence](evidence/sp-l2-noir-atmosphere-and-horizon-perf.md)). Hidden GPU runs only.
     - [ ] Review wet streets, lamp glow and the new palette in motion with a human playtest.
     - [ ] Stop lamp light and highlights at walls. Lamps cast no shadow.
-    - [ ] Give Silk ambient occlusion and contact shadows, so characters take them like the street does.
+    - [x] Give Silk ambient occlusion and contact shadows with warm face protection, plus distance-gated head PCF and skip-when-unused sweep/portrait sampling (`silk.wesl`, [evidence](evidence/sp-l1-silk-ssao-and-perf.md)).
     - [ ] Line up cobble courses where road slabs meet the plaza.
+    - [x] Add clean-room gray-clay prop/architecture detail linter (`tools/lint_architecture_detail.py`, [evidence](evidence/2026-12-25-qa-grayclay-detail-linter.md)) and clean-room Yura Face SDF / Iris HDMF map generator (`tools/generate_yura_face_maps.py`, [evidence](evidence/2026-12-25-sp-yura-face-sdf-iris-gen.md)).
+    - [ ] Bake the generated Yura Face SDF & Iris HDMF maps into `assets/avatars/yura.vrm` and verify under Dawn/Midday/Dusk/Night Vulkan captures.
 - [x] Add [offline layer contact lint](SYSTEMS.md#layer-contact-lint) for separate meshes. Mocked CLI tests pass. A run with an external Sculta binary and fitted assets remains open.
 - [ ] **VRM 1.0 & Cel-Shading Pass (`bevy_vrm1 0.11.1`)**
   - [x] Make [Yura](../assets/avatars/README.md#yura) the default player avatar. `--avatar` still overrides her, and both traveler files stay. Hidden Vulkan smoke, `--qa-suite`, `--qa-holdout` and stock and XPBD motion QA cover her. A human playtest remains open.
-    - [ ] Export or patch Yura with MIT and explicit permission fields in the VRM metadata. The current file names only the author and the standard VRM license page. `tools/patch_vrm_metadata.py` (`--check`, `--apply-mit --out`) now validates and patches VRM 1.0 MIT/SFW metadata while preserving the BIN chunk byte-for-byte (verified on synthetic fixtures; `yura.vrm` not yet patched here).
-    - [ ] Hide or mark the K rows that do nothing on the current avatar, or add body morphs and layers to Yura.
+    - [x] Export or patch Yura with MIT and explicit permission fields in the VRM metadata. `tools/patch_vrm_metadata.py` (`--check`, `--apply-mit --out`) validated and stamped `assets/avatars/yura.vrm` in Rollup K while preserving the BIN chunk byte-for-byte (`0d3faa5c...`; see [Rollup K evidence](evidence/2026-12-25-rollup-k.md)).
+    - [x] Hide or mark the K rows that do nothing on the current avatar (`RigCaps` unions `PlayerRig` + `--overlay` roots, dimming unsupported rows with `"-     --"` and ignoring `J`/`L` edits; see [evidence](evidence/fix-l3-hud-perf-cli-help-customizer.md)). Adding body morphs and layers to Yura remains open.
     - [x] Measure frame time with Yura and give dense avatars distance tiers. She draws 867,696 triangles up close, 217,560 from 16 m and 72,281 from 34 m. The traveler draws 74,816, 26,435 and 13,188. See the [evidence](evidence/2026-12-25-perf-mesh-lod.md).
-    - [ ] Set a triangle budget for new avatars. Review the tier changes in a human playtest. Run `tools/optimize_meshes.py --optimize` with a real `gltfpack`. Stop the soft-tissue uploads of parts on the CPU path while a far tier shows.
+    - [x] Stop the soft-tissue uploads of parts on the CPU path while a far tier shows (`soft_tissue.rs` LOD distance hysteresis + `Mesh3d` tier-swap neutral restore & sleep skip; [evidence](evidence/2026-12-25-perf-l6-secondary-lod-sleep.md)).
+    - [ ] Set a triangle budget for new avatars. Review the tier changes in a human playtest. Run `tools/optimize_meshes.py --optimize` with a real `gltfpack`.
     - [ ] Sample the back of Yura's head in the scalp check. It uses the body skin material.
     - [ ] Check the hand poses and the tea cup on Yura by eye.
   - [x] Render the [original MIT avatar](../assets/avatars/README.md) and idle clip in the region preview with Silk outlines and `bevy_vrm1` spring bones and look-at. Hidden Vulkan smoke covers initialization and playback. Human motion review remains open.
@@ -201,6 +206,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Lower the graded leg limit in `gait_continuity.rs` from 21 to 20 rad/s to match the session limit.
   - [x] CPU inspection via `elnath_cli --inspect-builtin` and `--inspect-playtest plan.json`. Paginated hierarchy, filtered action receipts and independent BLAKE3 replay check for one region over at most 3600 ticks. See [plan format](../README.md#inspect-a-cpu-playtest) and `crates/elnath_net/tests/inspect_cli.rs`.
   - [x] **Live & Wired**. `--inspect-json FILE` on any capture mode writes a bounded client scene report: paginated ECS nodes, avatar, cloth, weather and clock state, filtered log events, and state and scene hashes. See [Systems](SYSTEMS.md#client-scene-inspection).
+  - [x] Offline developer QA & release-hygiene tooling (`tools/`): `compare_qa_reports.py` (regression comparator across `--qa-suite`/`--qa-holdout`/`--render-qa`/`--motion-qa`), `audit_locales.py` (Fluent key/placeholder/select parity), `lint_hotpaths.py` (Rust hot-path/determinism/unbounded-read linter), `audit_shaders.py` (WGSL/WESL static linter), `audit_save_compat.py` (save/protocol schema pin auditor), and `package_playtest.py` (reproducible Windows playtest release packager).
   - [ ] Query a running client, so one session can read every page. Check cloth counters on a custom VRM with a regional table.
   - [ ] Async playtest jobs and progress polling, windowless rendering and video/audio capture. `Baylel-Games/susuki` and `CoplayDev/unity-mcp` remain design references.
 - [ ] **Physics & Motion (`bevy_rapier3d 0.37.0`)**
@@ -303,7 +309,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] [World digest and checkpoint profiling](SYSTEMS.md#m3-atlas-profiling). `profile_atlas` covers 1, 9, 25 and 64 visited regions, and `profile_generated_atlas` covers 1, 4 and 16 generated regions in release mode. Digests now stream into BLAKE3 and a save encodes its payload once. Median digest after a tick at 16 regions fell from 337.2 to 144.7 µs and save after a tick from 294.8 to 189.6 µs. Save bytes and digests are unchanged for seeds 0, 8, 42 and 99. A save right after a digest rose from 45.2 to 133.2 µs and restore with terrain in memory from 1990.6 to 2422.9 µs.
   - [ ] A changed world still hashes its full payload, so digest cost grows with visited regions. Hashing per region would change the digest format and needs a versioned save.
   - [x] Region prefetch cache in `Atlas` and `DistantRegionLod` in `elnath_worldgen`, both library only. A staged crossing calls the generator 0 times and keeps the digest and save bytes of on-demand generation.
-  - [x] `Prefetcher` worker threads and the `RegionGenerator` erosion corner cache in `elnath_worldgen`, library only. Worker timing, order and panics leave digests, save bytes and crossings unchanged over seeds 7, 42 and 99.
+  - [x] `Prefetcher` worker threads and the `RegionGenerator` erosion corner cache in `elnath_worldgen`, wired into `elnath_client` (`horizon::install`) and `elnath_server` (`serving_app`). Worker timing, order and panics leave digests, save bytes and crossings unchanged over seeds 7, 42 and 99.
   - [x] [Desktop horizon](SYSTEMS.md#implementation-boundaries). Two rings of neighbour regions with full-grid terrain and water, 16 m summaries beyond, and 8×8 hemi-octahedral tree impostors. It changes no journal, save or replay.
   - [x] Distant ground, water and tree cards follow the hour, weather and F8 style through one shared uniform. Nights dim them, rain and storms bring the haze closer. Nothing within 68 m changes.
   - [ ] Review distant land in motion for each hour, weather and style. Decide whether the painted sky needs overcast clouds.
@@ -318,7 +324,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] `tests/economy_stress.rs` runs daily trade between three regions on seeds 7, 42 and 99: gathering, crafting, boosts, orders, barter, stall purchases, gifts and border crossings. The 30/90-day test runs by default. The 365-day sweep is `#[ignore]`. [Results and limits](SYSTEMS.md#m3-trade-between-regions).
   - [x] Stall rebalance. Buying a piece costs three raw units against two for crafting it. Each kind has eight slots and a piece keeps its slot for 14 days, so unsold discards over 30 days fall from 94–98% of output to 26–29% on generated villages (seeds 7, 42 and 99). In `economy_stress`, 365-day discards fall from 87–89% of output (4,925 to 6,170 pieces) to 42% (545 to 552).
   - [x] Resident raw-material use. Practice at a full stall no longer spends a supply, so residents use one unit per piece they make. In `economy_stress` that is 1,307 to 1,310 units over 365 days instead of 6,784 to 8,077. [Results](SYSTEMS.md#m3-trade-between-regions). Discards did not improve: 27–32% of output at day 30, 38–39% at day 90 and 43% at day 365. They follow shelf life and sales, which did not change.
-  - [ ] Resident stores, for a design decision. Residents keep gathering and the saved material has no other use. A generated 16-resident village on seed 42 holds 21,360 units after a year without a customer. A stocked workshop also draws residents to work 2.5 to 2.8 times as often, earning trade experience at that rate. A cap, a price or another use for supplies would address both. [365-day cap & sink sensitivity study](evidence/m3-economy-cap-study.md) (`tools/economy_report.py`) now compares baseline against five cap/sink/tax tunings and recommends `cap_48_stop_gather` (48-raw cap + stop gathering at cap; 30d faucet/sink `1.0034`, Gini `0.0186`, `100.0%` player affordability) pending Ariel's selection before editing Rust rules.
+  - [ ] Resident stores, for a design decision. Residents keep gathering and the saved material has no other use. A generated 16-resident village on seed 42 holds 21,360 units after a year without a customer. A stocked workshop also draws residents to work 2.5 to 2.8 times as often, earning trade experience at that rate. A cap, a price or another use for supplies would address both. [365-day cap & sink sensitivity study](evidence/m3-economy-cap-study.md) (`tools/economy_report.py`) and [Option B active daily sink sweep & Rust fixed-point spec](evidence/2026-12-25-economy-option-b-spec.md) (`tools/economy_option_b.py`) now compare baseline against cap/sink/tax tunings pending Ariel's selection before editing Rust rules.
   - [x] Fair stall slots. Open slots go first to the makers of that trade who have made fewer pieces, using the saved piece counts. All 29 makers on seeds 7, 42 and 99 now list a piece within 30 days, with and without a customer, and makers of one trade stay within two pieces of each other for a year. At most four slots wait at a time, so a maker who never works cannot empty the stall.
   - [ ] Trust saturation, for a design decision. In `economy_stress` all six maker-resident trust scores reach the cap of 100 by day 78 and have no further use for gifts or orders.
   - [x] [Forecast](SYSTEMS.md#economy-simulator) 30, 90 and 365 days for up to 256 players and residents, with optional `marimo` and `plotly` exports. It flags unlimited resident stores and resident craft tiers that all end at Legendary or Masterwork.

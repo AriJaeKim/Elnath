@@ -11,6 +11,24 @@ import unittest
 import audit_provenance as audit
 
 
+def cargo_metadata(packages, workspace_members=None, deps=None):
+    """Build a valid Cargo metadata fixture with workspace_members and resolve.nodes."""
+    normalized = []
+    for i, pkg in enumerate(packages):
+        item = dict(pkg)
+        item.setdefault("id", item.get("name") or f"pkg-{i}")
+        normalized.append(item)
+    deps = deps or {}
+    ids = [pkg["id"] for pkg in normalized]
+    return {
+        "packages": normalized,
+        "workspace_members": list(workspace_members) if workspace_members is not None else [ids[0]],
+        "resolve": {
+            "nodes": [{"id": pkg_id, "dependencies": list(deps.get(pkg_id, []))} for pkg_id in ids]
+        },
+    }
+
+
 class LicenseTests(unittest.TestCase):
     def test_choices_and_requirements(self):
         for expression in ("MIT OR GPL-3.0", "GPL-3.0 OR MIT", "MIT/Apache-2.0",
@@ -45,8 +63,21 @@ class LicenseTests(unittest.TestCase):
         for fields in ({}, {"license": None}, {"license_file": "LICENSE"},
                        {"license": "MIT", "license_file": "COPYING"}):
             errors = []
-            audit.audit_crates({"packages": [{"name": "fixture", **fields}]}, errors)
+            audit.audit_crates(cargo_metadata([{"name": "fixture", **fields}]), errors)
             self.assertTrue(errors)
+
+    def test_requires_resolve_and_workspace_members(self):
+        pkg = {"id": "game", "name": "game", "license": "ISC"}
+        for bad in (
+            {"packages": [pkg]},
+            {"packages": [pkg], "workspace_members": ["game"], "resolve": None},
+            {"packages": [pkg], "workspace_members": None, "resolve": {"nodes": []}},
+            {"packages": [pkg], "workspace_members": ["game"], "resolve": []},
+            {"packages": [pkg], "workspace_members": "game", "resolve": {"nodes": []}},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "resolve"):
+                    audit.audit_crates(bad, [])
 
     def test_direct_and_transitive(self):
         metadata = {
@@ -154,7 +185,10 @@ class AssetTests(unittest.TestCase):
         script.parent.mkdir()
         script.write_bytes(Path(audit.__file__).read_bytes())
         fixture = self.root / "metadata.json"
-        fixture.write_text('{"packages":[{"name":"ok","license":"MIT"}]}', encoding="utf-8")
+        fixture.write_text(
+            json.dumps(cargo_metadata([{"name": "ok", "license": "MIT"}])),
+            encoding="utf-8",
+        )
         result = subprocess.run(
             [sys.executable, "-I", "-B", script, "--metadata-json", fixture],
             capture_output=True, text=True,
@@ -174,6 +208,8 @@ class AssetTests(unittest.TestCase):
     def test_untracked_and_ignored_assets(self):
         (self.root / ".gitignore").write_text("assets/private.png\n", encoding="utf-8")
         (self.root / "assets" / "private.png").write_bytes(b"private")
+        self.assertIn("untracked asset", self.check_records({self.name: self.record}))
+        (self.root / "assets" / "private.png").unlink()
         self.assertEqual(self.check_records({self.name: self.record}), "")
         (self.root / "assets" / "stray.png").write_bytes(b"stray")
         self.assertIn("untracked asset", self.check_records({self.name: self.record}))
@@ -185,11 +221,12 @@ class AssetTests(unittest.TestCase):
         self.assertIn("generator", self.check_records({self.name: self.record | {"generator": "tools/gen.py"}}))
 
     def test_crlf_normalization_case_insensitive_suffix(self):
-        name = "assets/NOTES.MD"
-        (self.root / name).write_bytes(b"line1\r\nline2\r\n")
-        audit.run(self.root, "git", "add", name)
-        rec = dict(self.record, sha256=hashlib.sha256(b"line1\nline2\n").hexdigest())
-        self.assertEqual(self.check_records({self.name: self.record, name: rec}), "")
+        records = {self.name: self.record}
+        for name in ("assets/NOTES.MD", "assets/diagram.SVG", "assets/prop.gltf", "assets/PROP2.GLTF"):
+            (self.root / name).write_bytes(b"line1\r\nline2\r\n")
+            audit.run(self.root, "git", "add", name)
+            records[name] = dict(self.record, sha256=hashlib.sha256(b"line1\nline2\n").hexdigest())
+        self.assertEqual(self.check_records(records), "")
 
 
 class RepositoryTests(unittest.TestCase):
@@ -232,17 +269,26 @@ class RepositoryTests(unittest.TestCase):
     def test_cli_pass(self):
         packages = [{"name": str(i), "license": expr}
                     for i, expr in enumerate(["MIT", "MIT", "MIT OR GPL-3.0"])]
-        report = self.run_cli(json.dumps({"packages": packages}), 0)
+        report = self.run_cli(json.dumps(cargo_metadata(packages)), 0)
         self.assertEqual(report["audited_crates"], 3)
         self.assertEqual(report["unique_spdx_expressions"], 2)
-        self.assertFalse(report["graph_checked"])
+        self.assertTrue(report["graph_checked"])
 
     def test_cli_license_failure(self):
-        report = self.run_cli('{"packages":[{"name":"bad","license":"MIT AND GPL-3.0"}]}', 1)
+        raw = json.dumps(cargo_metadata([{"name": "bad", "license": "MIT AND GPL-3.0"}]))
+        report = self.run_cli(raw, 1)
         self.assertIn("bad", report["errors"][0])
 
     def test_cli_io_and_schema_failures(self):
-        for raw in (None, "{", "{}", '{"packages":[]}', '{"packages":[null]}'):
+        for raw in (
+            None,
+            "{",
+            "{}",
+            '{"packages":[]}',
+            '{"packages":[null]}',
+            '{"packages":[{"id":"a","name":"a","license":"MIT"}]}',
+            '{"packages":[{"id":"a","name":"a","license":"MIT"}],"workspace_members":["a"],"resolve":null}',
+        ):
             with self.subTest(raw=raw):
                 self.run_cli(raw, 1)
 

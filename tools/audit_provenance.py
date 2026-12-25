@@ -21,6 +21,7 @@ DIRECT_LICENSES = {
     "BSD-2-Clause", "BSD-3-Clause", "Zlib", "PostgreSQL",
 }
 TRANSITIVE_LICENSES = DIRECT_LICENSES | {"BSL-1.0", "ISC", "MIT-0", "Unicode-3.0"}
+TEXT_CRLF_SUFFIXES = {".md", ".ftl", ".svg", ".gltf"}
 
 
 def approved(expression, allowed=TRANSITIVE_LICENSES):
@@ -114,26 +115,41 @@ def inactive_leafwing(package, nodes, members):
 
 
 def audit_crates(metadata, errors):
-    packages = metadata["packages"]
+    if not isinstance(metadata, dict):
+        raise ValueError("expected a Cargo metadata object")
+    packages = metadata.get("packages")
     if not isinstance(packages, list) or not packages:
         raise ValueError("expected a nonempty Cargo packages array")
-    members, direct, nodes = set(), set(), {}
-    graph_checked = False
-    # Small offline test fixtures can supply packages alone.
-    if "resolve" in metadata or "workspace_members" in metadata:
-        graph_checked = True
-        members = set(metadata["workspace_members"])
-        graph = metadata["resolve"]["nodes"]
-        nodes = {node["id"]: node for node in graph}
-        if (not members or not members <= nodes.keys() or len(nodes) != len(graph)
-                or len(packages) != len(nodes) or {p["id"] for p in packages} != nodes.keys()):
-            raise ValueError("inconsistent Cargo package and resolve IDs")
-        for key, node in nodes.items():
-            deps = node["dependencies"]
-            if not isinstance(deps, list) or not set(deps) <= nodes.keys():
-                raise ValueError(f"invalid dependencies for {key}")
-            if key in members:
-                direct.update(deps)
+    resolve = metadata.get("resolve")
+    workspace_members = metadata.get("workspace_members")
+    if not isinstance(resolve, dict) or not isinstance(workspace_members, list):
+        raise ValueError(
+            "expected Cargo metadata with a resolve object and workspace_members array "
+            "(do not use --no-deps)"
+        )
+    graph = resolve.get("nodes")
+    if not isinstance(graph, list):
+        raise ValueError("expected a Cargo resolve.nodes array")
+    if not all(isinstance(member, str) for member in workspace_members):
+        raise ValueError("expected string entries in Cargo workspace_members")
+    members = set(workspace_members)
+    if not all(isinstance(node, dict) and isinstance(node.get("id"), str) for node in graph):
+        raise ValueError("expected Cargo resolve nodes with string IDs")
+    nodes = {node["id"]: node for node in graph}
+    if not all(isinstance(p, dict) and isinstance(p.get("id"), str) for p in packages):
+        raise ValueError("expected Cargo packages with string IDs")
+    if (not members or not members <= nodes.keys() or len(nodes) != len(graph)
+            or len(packages) != len(nodes) or {p["id"] for p in packages} != nodes.keys()):
+        raise ValueError("inconsistent Cargo package and resolve IDs")
+    direct = set()
+    for key, node in nodes.items():
+        deps = node.get("dependencies")
+        if (not isinstance(deps, list) or not all(isinstance(d, str) for d in deps)
+                or not set(deps) <= nodes.keys()):
+            raise ValueError(f"invalid dependencies for {key}")
+        if key in members:
+            direct.update(deps)
+    graph_checked = True
 
     expressions, inactive = set(), []
     for package in packages:
@@ -165,7 +181,7 @@ def audit_assets(root, errors):
     if MANIFEST not in tracked:
         raise ValueError("manifest must be tracked by Git")
     untracked = set(
-        run(root, "git", "ls-files", "--others", "--exclude-standard", "-z", "--", "assets")
+        run(root, "git", "ls-files", "--others", "-z", "--", "assets")
         .split("\0")
     )
     untracked.discard("")
@@ -210,7 +226,7 @@ def audit_assets(root, errors):
             errors.append(f"{name}: missing or non-regular file")
             continue
         data = path.read_bytes()
-        if path.suffix.lower() in {".md", ".ftl"}:
+        if path.suffix.lower() in TEXT_CRLF_SUFFIXES:
             data = data.replace(b"\r\n", b"\n")
         digest = hashlib.sha256(data).hexdigest()
         if record["sha256"] != digest:

@@ -32,12 +32,14 @@ fn maker_label(s: &Speech, maker: Maker) -> String {
 pub struct Feedback {
     message: String,
     until_tick: u64,
+    generation: u64,
 }
 
 impl Feedback {
     pub fn show(&mut self, tick: u64, message: impl Into<String>) {
         self.message = message.into();
         self.until_tick = tick.saturating_add(3 * u64::from(TICKS_PER_SECOND));
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub fn speech(&mut self, tick: u64, speaker: &str, line: &str) {
@@ -97,6 +99,10 @@ pub enum Field {
 pub(crate) const LIME: Color = Color::srgb_u8(215, 255, 57);
 pub(crate) const AQUA: Color = Color::srgb_u8(97, 246, 222);
 pub(crate) const INK: Color = Color::srgb_u8(16, 18, 31);
+pub(crate) const DIM_INK: Color = Color::srgb_u8(22, 24, 36);
+pub(crate) const MUTED: Color = Color::srgb_u8(116, 122, 146);
+pub(crate) const DIM_SELECT_BG: Color = Color::srgb_u8(72, 78, 98);
+pub(crate) const DIM_SELECT_FG: Color = Color::srgb_u8(206, 212, 228);
 // Mirrors the workshop reach for prompts only. Simulation::step validates C.
 const STATION_HINT_MM: i64 = 1_500;
 
@@ -625,102 +631,387 @@ fn progress(s: &Speech, task: Task, material: ItemKind, ticks: u16, total: u16) 
     tr!(s, key, item = s.item(kind), percent = percent)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ClockKey {
+    minute: u16,
+    time: TimeOfDay,
+    weather: Weather,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EventKey {
+    Online {
+        slot: u16,
+        others: usize,
+        bridge: elnath_sim::BridgeState,
+    },
+    Solo {
+        event: Option<LocalEvent>,
+        shortage: u16,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CraftKey {
+    None,
+    Near(ItemKind),
+    Far(ItemKind, i64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UseKey {
+    studio_open: bool,
+    dose: Option<ItemKind>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToastKey {
+    Progress {
+        task: Task,
+        material: ItemKind,
+        percent: u8,
+    },
+    Message(u64),
+    Empty,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BondKey {
+    met: bool,
+    trust: u32,
+    reputation: i32,
+    space: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MemoriesKey {
+    region: elnath_core::RegionId,
+    history: Option<(u32, u32, u32)>,
+    firsthand: Option<Event>,
+    heard: Option<(usize, usize, Event)>,
+}
+
+fn product_slot(kind: ItemKind) -> Option<usize> {
+    match kind {
+        ItemKind::Pot => Some(0),
+        ItemKind::Blade => Some(1),
+        ItemKind::HerbalTonic => Some(2),
+        ItemKind::WayfarerRation => Some(3),
+        _ => None,
+    }
+}
+
+fn skill_slot(skill: Skill) -> usize {
+    match skill {
+        Skill::Foraging => 0,
+        Skill::Smithing => 1,
+        Skill::Pottery => 2,
+        Skill::Athletics => 3,
+        Skill::Alchemy => 4,
+        Skill::Cooking => 5,
+    }
+}
+
+/// Zero-allocation snapshot of every HUD input. Only fields whose key moved
+/// re-localize and write their `Text` component.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HudState {
+    region: elnath_core::RegionId,
+    position: [i32; 3],
+    clock: ClockKey,
+    event: EventKey,
+    pack_count: usize,
+    materials: [usize; 3],
+    products: [(usize, Option<u8>); 4],
+    skills: [u8; 6],
+    gather: ItemKind,
+    craft: CraftKey,
+    order: Option<Option<elnath_core::Commission>>,
+    use_key: UseKey,
+    boosts: elnath_sim::Boosts,
+    gift: Option<ItemKind>,
+    toast: ToastKey,
+    prompt: Option<bool>,
+    bond: Option<Option<BondKey>>,
+    memories: Option<MemoriesKey>,
+    profile: Option<(elnath_core::RegionId, elnath_core::NpcId, Option<Goal>)>,
+    name: Option<(elnath_core::RegionId, elnath_core::NpcId, i64)>,
+    story: Option<(elnath_core::RegionId, elnath_core::NpcId, Option<Memory>)>,
+}
+
+impl HudState {
+    fn field_dirty(&self, prev: &Self, field: &Field, feedback_dirty: bool) -> bool {
+        match field {
+            Field::Region => self.region != prev.region,
+            Field::Position => self.position != prev.position,
+            Field::Clock => self.clock != prev.clock,
+            Field::Event => self.event != prev.event,
+            Field::Pack => self.pack_count != prev.pack_count,
+            Field::Materials => self.materials != prev.materials,
+            Field::Product(kind) => {
+                product_slot(*kind).is_none_or(|slot| self.products[slot] != prev.products[slot])
+            }
+            Field::Level(skill) => {
+                let slot = skill_slot(*skill);
+                self.skills[slot] != prev.skills[slot]
+            }
+            Field::Gather => self.gather != prev.gather,
+            Field::Craft => self.craft != prev.craft,
+            Field::Order => self.order != prev.order,
+            Field::Use => self.use_key != prev.use_key,
+            Field::Boost => self.boosts != prev.boosts,
+            Field::Gift => self.gift != prev.gift,
+            Field::Toast => self.toast != prev.toast || feedback_dirty,
+            Field::Prompt => self.prompt != prev.prompt,
+            Field::Bond => self.bond != prev.bond,
+            Field::Memories => self.memories != prev.memories,
+            Field::Profile => self.profile != prev.profile,
+            Field::Name => self.name != prev.name,
+            Field::Story => self.story != prev.story,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct HudCache {
+    state: Option<HudState>,
+}
+
+type HudFieldQuery<'w, 's> =
+    Query<'w, 's, (Ref<'static, Field>, &'static mut Text, &'static mut Node)>;
+type HudFieldSet<'w, 's> = (Query<'w, 's, (), Added<Field>>, HudFieldQuery<'w, 's>);
+
 pub fn refresh(
     journal: Option<Res<RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
     valley: Res<Valley>,
     (feedback, s): (Res<Feedback>, Res<Speech>),
-    controls: Res<Controls>,
-    studio: Option<Res<crate::customizer::Studio>>,
-    mut fields: Query<(&Field, &mut Text, &mut Node)>,
+    (controls, studio, mut cache): (
+        Res<Controls>,
+        Option<Res<crate::customizer::Studio>>,
+        Local<HudCache>,
+    ),
+    (added, mut fields): HudFieldSet,
 ) {
-    let (player, pack, skills, material, task, tick, clock, event) = if let Some(view) = &snapshot {
-        let owner = &view.owner;
-        let task = owner.task.map(|(t, elapsed)| {
-            let total = match t {
-                Task::Gather => owner.work_ticks[0],
-                Task::Craft(_) => owner.work_ticks[1],
-                Task::Barter { .. } => elnath_sim::BARTER_TICKS,
-            };
-            (t, elapsed, total)
-        });
-        let others = view
-            .poses
-            .keys()
-            .filter(|w| matches!(w, elnath_net::Who::Actor(slot) if *slot != owner.slot))
-            .count();
-        (
-            view.me,
-            &owner.inventory,
-            &owner.skills,
-            owner.material,
-            task,
-            view.tick,
-            view.clock(),
-            format!(
-                "{}\n{}",
-                tr!(
-                    s,
-                    "online",
-                    player = u32::from(owner.slot) + 1,
-                    count = others.to_string()
-                ),
-                bridge_label(&s, view.bridge)
-            ),
-        )
-    } else {
-        let sim = journal.as_ref().unwrap().sim();
-        let at = sim.actor(0).unwrap();
-        let task = sim
-            .task(0)
-            .map(|(t, elapsed)| (t, elapsed, sim.task_ticks(0, t).unwrap()));
-        (
-            at,
-            sim.inventory(0).unwrap(),
-            sim.skills(0).unwrap(),
-            sim.material(at),
-            task,
-            sim.tick(),
-            sim.clock(),
-            event_label(&s, sim.local_event(), sim.shortage()),
-        )
-    };
-    let pos = Vec3::from_array(player.metres());
+    let (player, pack, skills, material, task, tick, clock, event_key) =
+        if let Some(view) = &snapshot {
+            let owner = &view.owner;
+            let task = owner.task.map(|(t, elapsed)| {
+                let total = match t {
+                    Task::Gather => owner.work_ticks[0],
+                    Task::Craft(_) => owner.work_ticks[1],
+                    Task::Barter { .. } => elnath_sim::BARTER_TICKS,
+                };
+                (t, elapsed, total)
+            });
+            let others = view
+                .poses
+                .keys()
+                .filter(|w| matches!(w, elnath_net::Who::Actor(slot) if *slot != owner.slot))
+                .count();
+            (
+                view.me,
+                &owner.inventory,
+                &owner.skills,
+                owner.material,
+                task,
+                view.tick,
+                view.clock(),
+                EventKey::Online {
+                    slot: owner.slot,
+                    others,
+                    bridge: view.bridge,
+                },
+            )
+        } else {
+            let sim = journal.as_ref().unwrap().sim();
+            let at = sim.actor(0).unwrap();
+            let task = sim
+                .task(0)
+                .map(|(t, elapsed)| (t, elapsed, sim.task_ticks(0, t).unwrap()));
+            (
+                at,
+                sim.inventory(0).unwrap(),
+                sim.skills(0).unwrap(),
+                sim.material(at),
+                task,
+                sim.tick(),
+                sim.clock(),
+                EventKey::Solo {
+                    event: sim.local_event(),
+                    shortage: sim.shortage(),
+                },
+            )
+        };
     let local = journal.as_ref().and_then(|j| j.nearest());
+    let online_nearest = if local.is_none() {
+        snapshot.as_ref().and_then(|v| v.nearest(&valley))
+    } else {
+        None
+    };
     let nearest = local
         .map(|(r, d)| (&r.profile, d, interaction(r)))
         .or_else(|| {
-            let (slot, d, action) = snapshot.as_ref()?.nearest(&valley)?;
+            let (slot, d, action) = online_nearest?;
             Some((&valley.houses[slot].resident, d, action))
         });
     let boosts = match &snapshot {
-        Some(s) => s.owner.boosts,
+        Some(v) => v.owner.boosts,
         None => journal.as_ref().unwrap().sim().boosts(0).unwrap(),
     };
     let items = pack.items();
-    let count = |kind| items.iter().filter(|item| item.kind == kind).count();
+    let mut materials = [0_usize; 3];
+    let mut products = [(0_usize, None); 4];
+    for item in items {
+        match item.kind {
+            ItemKind::Reed => materials[0] += 1,
+            ItemKind::Clay => materials[1] += 1,
+            ItemKind::Ore => materials[2] += 1,
+            kind => {
+                if let Some(slot) = product_slot(kind) {
+                    products[slot].0 += 1;
+                    products[slot].1 = item.provenance.map(|stamp| stamp.quality);
+                }
+            }
+        }
+    }
+    let skill_levels = [
+        skills.level(Skill::Foraging),
+        skills.level(Skill::Smithing),
+        skills.level(Skill::Pottery),
+        skills.level(Skill::Athletics),
+        skills.level(Skill::Alchemy),
+        skills.level(Skill::Cooking),
+    ];
+    let craft = match workshop(&valley, player, controls.selection) {
+        Some((kind, distance_mm)) if distance_mm <= STATION_HINT_MM => CraftKey::Near(kind),
+        Some((kind, distance_mm)) => CraftKey::Far(kind, distance_mm),
+        None => CraftKey::None,
+    };
+    let order = nearest.map(|(npc, _, _)| {
+        if let Some(j) = &journal {
+            j.sim().slot(npc.id).and_then(|i| j.sim().commission(i))
+        } else {
+            let view = snapshot.as_ref().unwrap();
+            online_nearest
+                .and_then(|(slot, _, _)| view.owner.commissions.get(slot).copied().flatten())
+        }
+    });
+    let newest_dose_kind = newest_dose(pack).map(|slot| items[slot].kind);
+    let newest_craft_kind = newest_craft(pack).map(|slot| items[slot].kind);
+    let toast = if let Some((t, ticks, total)) = task {
+        let percent = (100 * u32::from(ticks) / u32::from(total.max(1))).min(100) as u8;
+        ToastKey::Progress {
+            task: t,
+            material,
+            percent,
+        }
+    } else if tick < feedback.until_tick {
+        ToastKey::Message(feedback.generation)
+    } else {
+        ToastKey::Empty
+    };
+    let state = HudState {
+        region: valley.id,
+        position: player.0,
+        clock: ClockKey {
+            minute: (u64::from(clock.second_of_day) * 1440 / DAY_SECONDS) as u16,
+            time: clock.time,
+            weather: clock.weather,
+        },
+        event: event_key,
+        pack_count: items.len(),
+        materials,
+        products,
+        skills: skill_levels,
+        gather: material,
+        craft,
+        order,
+        use_key: UseKey {
+            studio_open: studio.as_ref().is_some_and(|st| st.open),
+            dose: newest_dose_kind,
+        },
+        boosts,
+        gift: newest_craft_kind,
+        toast,
+        prompt: match nearest {
+            Some((_, d, action)) if d <= REACH_SQ_MM => {
+                Some(matches!(action, RegionIntent::Greet(_)))
+            }
+            _ => None,
+        },
+        bond: local.map(|(r, _)| {
+            r.routine.people.get(&0).map(|person| BondKey {
+                met: person.met(),
+                trust: person.trust,
+                reputation: person.reputation,
+                space: clock.day < person.boundaries.space_until,
+            })
+        }),
+        memories: local.map(|(r, _)| MemoriesKey {
+            region: valley.id,
+            history: r
+                .routine
+                .people
+                .get(&0)
+                .map(|p| (p.greetings, p.favours, p.gifts)),
+            firsthand: r.routine.episodes.last().map(|ep| ep.event),
+            heard: r
+                .routine
+                .confidences(0)
+                .last()
+                .map(|news| (news.teller, news.witness, news.episode.event)),
+        }),
+        profile: nearest.map(|(npc, _, _)| (valley.id, npc.id, local.map(|(r, _)| r.routine.goal))),
+        name: nearest.map(|(npc, d, _)| (valley.id, npc.id, d)),
+        story: nearest.map(|(npc, _, _)| (valley.id, npc.id, npc.memories.last().copied())),
+    };
+
+    let force_all = s.is_changed() || valley.is_changed();
+    let feedback_dirty = feedback.is_changed() && matches!(state.toast, ToastKey::Message(_));
+    if !force_all && !feedback_dirty && cache.state.as_ref() == Some(&state) && added.is_empty() {
+        return;
+    }
+    let prev = cache.state.replace(state);
+    let pos = Vec3::from_array(player.metres());
     for (field, mut text, mut node) in &mut fields {
-        let value = match (field, nearest) {
+        let dirty = force_all
+            || field.is_added()
+            || prev
+                .as_ref()
+                .is_none_or(|prior| state.field_dirty(prior, &field, feedback_dirty));
+        if !dirty {
+            continue;
+        }
+        let value = match (&*field, nearest) {
             (Field::Pack, _) => tr!(
                 s,
                 "pack",
-                count = format!("{:02}", items.len()),
+                count = format!("{:02}", state.pack_count),
                 slots = INVENTORY_SLOTS.to_string()
             ),
             (Field::Materials, _) => tr!(
                 s,
                 "materials",
-                reed = format!("{:02}", count(ItemKind::Reed)),
-                clay = format!("{:02}", count(ItemKind::Clay)),
-                ore = format!("{:02}", count(ItemKind::Ore))
+                reed = format!("{:02}", state.materials[0]),
+                clay = format!("{:02}", state.materials[1]),
+                ore = format!("{:02}", state.materials[2])
             ),
             (Field::Product(kind), _) => {
-                let latest = items
-                    .iter()
-                    .rev()
-                    .find(|item| item.kind == *kind)
-                    .and_then(|item| item.provenance);
-                let quality = latest.map_or_else(|| "--".into(), |stamp| stamp.quality.to_string());
+                let (count, latest) = product_slot(*kind).map_or_else(
+                    || {
+                        let count = items.iter().filter(|item| item.kind == *kind).count();
+                        let latest = items
+                            .iter()
+                            .rev()
+                            .find(|item| item.kind == *kind)
+                            .and_then(|item| item.provenance)
+                            .map(|stamp| stamp.quality);
+                        (count, latest)
+                    },
+                    |slot| state.products[slot],
+                );
+                let quality = latest.map_or_else(|| "--".into(), |q| q.to_string());
                 let label = match kind {
                     ItemKind::HerbalTonic => s.label("short-tonic"),
                     ItemKind::WayfarerRation => s.label("short-ration"),
@@ -730,69 +1021,60 @@ pub fn refresh(
                     s,
                     "product",
                     item = label,
-                    count = format!("{:02}", count(*kind)),
+                    count = format!("{:02}", count),
                     quality = quality
                 )
             }
-            (Field::Level(skill), _) => skill_label(&s, *skill, skills.level(*skill)),
+            (Field::Level(skill), _) => skill_label(&s, *skill, state.skills[skill_slot(*skill)]),
             (Field::Gather, _) => tr!(s, "gather", item = s.item(material)),
-            (Field::Craft, _) => match workshop(&valley, player, controls.selection) {
-                Some((kind, distance_mm)) => {
+            (Field::Craft, _) => match state.craft {
+                CraftKey::Near(kind) => {
                     let recipe = kind.recipe().unwrap();
                     let [a, b] = recipe.inputs;
-                    if distance_mm <= STATION_HINT_MM {
-                        tr!(
-                            s,
-                            "craft",
-                            item = s.item(kind),
-                            a = s.item(a),
-                            b = s.item(b)
-                        )
-                    } else {
-                        let station = match recipe.station {
-                            BuildingKind::Cottage => "cottage",
-                            BuildingKind::Forge => "forge",
-                        };
-                        tr!(
-                            s,
-                            "craft-far",
-                            item = s.item(kind),
-                            station = s.label(station),
-                            distance = format!("{:.1}", distance_mm as f32 / 1000.)
-                        )
-                    }
+                    tr!(
+                        s,
+                        "craft",
+                        item = s.item(kind),
+                        a = s.item(a),
+                        b = s.item(b)
+                    )
                 }
-                None => s.label("reason-find"),
+                CraftKey::Far(kind, distance_mm) => {
+                    let recipe = kind.recipe().unwrap();
+                    let station = match recipe.station {
+                        BuildingKind::Cottage => "cottage",
+                        BuildingKind::Forge => "forge",
+                    };
+                    tr!(
+                        s,
+                        "craft-far",
+                        item = s.item(kind),
+                        station = s.label(station),
+                        distance = format!("{:.1}", distance_mm as f32 / 1000.)
+                    )
+                }
+                CraftKey::None => s.label("reason-find"),
             },
-            (Field::Order, Some((npc, _, _))) => {
-                let order = if let Some(j) = &journal {
-                    j.sim().slot(npc.id).and_then(|i| j.sim().commission(i))
-                } else {
-                    let s = snapshot.as_ref().unwrap();
-                    s.nearest(&valley)
-                        .and_then(|(slot, _, _)| s.owner.commissions.get(slot).copied().flatten())
-                };
-                order.map_or_else(
-                    || s.label("order-done"),
-                    |order| {
-                        tr!(
-                            s,
-                            "order",
-                            item = s.item(order.kind),
-                            quality = order.minimum_quality
-                        )
-                    },
-                )
-            }
+            (Field::Order, Some(_)) => state.order.flatten().map_or_else(
+                || s.label("order-done"),
+                |order| {
+                    tr!(
+                        s,
+                        "order",
+                        item = s.item(order.kind),
+                        quality = order.minimum_quality
+                    )
+                },
+            ),
             (Field::Order, None) => String::new(),
-            (Field::Use, _) if studio.as_ref().is_some_and(|s| s.open) => s.label("previous-row"),
-            (Field::Use, _) => match newest_dose(pack) {
-                Some(slot) => tr!(s, "use", item = s.item(items[slot].kind)),
+            (Field::Use, _) if state.use_key.studio_open => s.label("previous-row"),
+            (Field::Use, _) => match state.use_key.dose {
+                Some(kind) => tr!(s, "use", item = s.item(kind)),
                 None => s.label("use-newest"),
             },
             (Field::Boost, _) => tr!(s, "boost", gathers = boosts.gathers, crafts = boosts.crafts),
-            (Field::Gift, _) => match newest_craft(pack) {
-                Some(slot) => tr!(s, "give", item = s.item(items[slot].kind)),
+            (Field::Gift, _) => match state.gift {
+                Some(kind) => tr!(s, "give", item = s.item(kind)),
                 None => s.label("give-newest"),
             },
             (Field::Toast, _) => {
@@ -805,7 +1087,23 @@ pub fn refresh(
                 }
             }
             (Field::Clock, _) => clock_label(&s, clock),
-            (Field::Event, _) => event.clone(),
+            (Field::Event, _) => match state.event {
+                EventKey::Online {
+                    slot,
+                    others,
+                    bridge,
+                } => format!(
+                    "{}\n{}",
+                    tr!(
+                        s,
+                        "online",
+                        player = u32::from(slot) + 1,
+                        count = others.to_string()
+                    ),
+                    bridge_label(&s, bridge)
+                ),
+                EventKey::Solo { event, shortage } => event_label(&s, event, shortage),
+            },
             (Field::Prompt, Some((_, d, action))) if d <= REACH_SQ_MM => s.label(match action {
                 RegionIntent::Greet(_) => "prompt-greet",
                 _ => "prompt-help",
@@ -888,7 +1186,7 @@ pub fn refresh(
             (Field::Name, None) => s.label("nobody"),
             (Field::Story, None) => s.label("approach"),
         };
-        if matches!(field, Field::Toast | Field::Event | Field::Memories) {
+        if matches!(&*field, Field::Toast | Field::Event | Field::Memories) {
             let display = if value.is_empty() {
                 Display::None
             } else {
@@ -1661,5 +1959,100 @@ pub(crate) mod tests {
             );
             assert!(glyphs.size.y > 30., "{message} stayed on one line");
         }
+    }
+
+    #[test]
+    fn steady_state_hud_refresh_does_zero_allocations_and_zero_redundant_rewrites() {
+        #[derive(Resource, Default)]
+        struct Meter {
+            before: u64,
+            allocs: u64,
+        }
+        fn meter_start(mut meter: ResMut<Meter>) {
+            meter.before = crate::heap::count();
+        }
+        fn meter_stop(mut meter: ResMut<Meter>) {
+            meter.allocs += crate::heap::count() - meter.before;
+        }
+
+        let mut world = World::new();
+        let bundle = elnath_worldgen::generate(REGION).unwrap();
+        let atlas = elnath_sim::Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        world.insert_resource(Valley::new(&bundle.region));
+        world.insert_resource(RegionJournal::new(atlas));
+        world.insert_resource(Speech::new("en-US"));
+        world.insert_resource(Feedback::default());
+        world.insert_resource(Controls::default());
+        world.insert_resource(crate::customizer::Studio::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(Meter::default());
+
+        let mut startup = Schedule::default();
+        startup.add_systems(spawn);
+        startup.run(&mut world);
+
+        let mut update = Schedule::default();
+        update.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        update.add_systems((meter_start, refresh, fit, meter_stop).chain());
+
+        // First refresh populates every field.
+        update.run(&mut world);
+        let init_allocs = world.resource::<Meter>().allocs;
+        assert!(init_allocs > 0, "initial HUD population must format text");
+        let changed_after_init = |world: &mut World| {
+            let mut q = world.query::<(&Field, Ref<Text>)>();
+            q.iter(world)
+                .map(|(_, t)| t.last_changed())
+                .collect::<Vec<_>>()
+        };
+        let initial_ticks = changed_after_init(&mut world);
+        assert!(initial_ticks.len() >= 20);
+
+        // Warm one steady frame so Bevy's system state is settled.
+        update.run(&mut world);
+        assert_eq!(changed_after_init(&mut world), initial_ticks);
+
+        // Steady-state ticks must perform zero heap allocations and zero Text writes.
+        world.resource_mut::<Meter>().allocs = 0;
+        for _ in 0..60 {
+            update.run(&mut world);
+        }
+        let steady_allocs = world.resource::<Meter>().allocs;
+        assert_eq!(
+            steady_allocs, 0,
+            "steady-state HUD refresh allocated {steady_allocs} times across 60 frames (init was {init_allocs})"
+        );
+        assert_eq!(changed_after_init(&mut world), initial_ticks);
+
+        // Changing a single HUD input updates only the affected field.
+        world.resource_mut::<Feedback>().show(0, "Quiet bell");
+        update.run(&mut world);
+        let after_toast = changed_after_init(&mut world);
+        let rewrites = initial_ticks
+            .iter()
+            .zip(&after_toast)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(rewrites, 1, "only Field::Toast should rewrite");
+
+        // Subsequent steady frames with the active toast also allocate zero times.
+        world.resource_mut::<Meter>().allocs = 0;
+        for _ in 0..30 {
+            update.run(&mut world);
+        }
+        assert_eq!(world.resource::<Meter>().allocs, 0);
+
+        // Switching locale invalidates the cache and refreshes localized fields.
+        world.insert_resource(Speech::new("ja-JP"));
+        update.run(&mut world);
+        let pack_text = world
+            .query::<(&Field, &Text)>()
+            .iter(&world)
+            .find(|(f, _)| matches!(f, Field::Pack))
+            .unwrap()
+            .1
+            .0
+            .clone();
+        assert!(pack_text.starts_with("KABAN"), "{pack_text}");
     }
 }

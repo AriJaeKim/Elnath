@@ -16,11 +16,13 @@ use crate::{
 use bevy::{
     asset::RenderAssetUsages,
     gltf::GltfMaterialName,
-    math::Vec3A,
+    math::{Affine3A, Vec3A},
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
 };
-use std::ops::Range;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{ops::Range, sync::Mutex};
 
 const H: f32 = 1. / 120.;
 const THICKNESS: f32 = 0.003;
@@ -35,7 +37,7 @@ pub(super) const STILL_SHIFT_M: f32 = 0.0005;
 pub(super) const STILL_TURN_RAD: f32 = 0.002;
 // Wind drift since then that wakes the cloth, so gusts keep moving a standing
 // character. The lightest gust cycle spans about 0.3 m/s^2.
-const STILL_WIND_MPS2: f32 = 0.05;
+pub(super) const STILL_WIND_MPS2: f32 = 0.05;
 // Half a second for the weave to settle by itself, then bleed the rest off
 // and freeze once no particle moves more than 2.4 mm/s for 12 steps.
 const SETTLE_STEPS: u32 = 60;
@@ -199,6 +201,13 @@ pub(super) struct Stats {
     pub free_mm: [f32; 4],
 }
 
+#[derive(Clone, Copy)]
+struct Presented {
+    display_gen: u64,
+    inv: Affine3A,
+    panels: usize,
+}
+
 #[derive(Default)]
 pub(super) struct Cloth {
     nodes: Vec<Node>,
@@ -224,13 +233,26 @@ pub(super) struct Cloth {
     // Indexed by Layer.
     weaves: [Weave; LAYERS.len()],
     clearance_m: [f32; LAYERS.len()],
-    // Anchor poses at the start of the current quiet window.
+    // Anchor poses at the start of the current quiet window, or at the last
+    // far-hold reseed.
     still: Vec<Anchor>,
     // Wind when that window opened, in m/s^2.
     still_wind: Vec3,
     quiet: u32,
     calm: u32,
     far: bool,
+    far_fitted: bool,
+    far_measured: bool,
+    display_settled: bool,
+    asleep_measured: bool,
+    display_gen: u64,
+    presented: Mutex<Option<Presented>>,
+    #[cfg(test)]
+    reseeds: u64,
+    #[cfg(test)]
+    mesh_uploads: AtomicU64,
+    #[cfg(test)]
+    normal_rebuilds: AtomicU64,
     old: Option<Body>,
     // Layer anchors at the last fixed step, indexed by Layer.
     seats: [Transform; LAYERS.len()],
@@ -345,6 +367,7 @@ impl Cloth {
         let mut c = Self {
             weaves,
             clearance_m: LAYERS.map(Layer::clearance_m),
+            still: Vec::with_capacity(21),
             ..default()
         };
         for layer in LAYERS {
@@ -446,6 +469,10 @@ impl Cloth {
 
     pub fn reset(&mut self) {
         self.old = None;
+        self.far_fitted = false;
+        self.far_measured = false;
+        self.display_gen = self.display_gen.wrapping_add(1);
+        *self.presented.lock().unwrap() = None;
         self.wake();
     }
 
@@ -454,21 +481,29 @@ impl Cloth {
         self.quiet = 0;
         self.calm = 0;
         self.stats.asleep = false;
+        self.display_settled = false;
+        self.asleep_measured = false;
+    }
+
+    fn anchors_still(from: &[Anchor], to: &[Anchor]) -> bool {
+        if from.len() != to.len() || to.len() <= 2 {
+            return false;
+        }
+        let shift = STILL_SHIFT_M * to[2].pose.scale.y;
+        // 1 - |cos(angle / 2)| for a small angle.
+        let turn = STILL_TURN_RAD * STILL_TURN_RAD / 8.;
+        from.iter().zip(to).all(|(from, to)| {
+            from.pose.translation.distance(to.pose.translation) <= shift
+                && 1. - from.pose.rotation.dot(to.pose.rotation).abs() <= turn
+                && (from.pose.scale - to.pose.scale).abs().max_element() <= 1e-4
+        })
     }
 
     // Count steps since the anchors or the wind last left the quiet window. Comparing
     // with where the window opened means a slow creep still wakes the cloth.
     fn watch(&mut self, a: &[Anchor]) {
-        let shift = STILL_SHIFT_M * a[2].pose.scale.y;
-        // 1 - |cos(angle / 2)| for a small angle.
-        let turn = STILL_TURN_RAD * STILL_TURN_RAD / 8.;
-        let still = self.still.len() == a.len()
-            && self.still_wind.distance(self.wind) <= STILL_WIND_MPS2
-            && self.still.iter().zip(a).all(|(from, to)| {
-                from.pose.translation.distance(to.pose.translation) <= shift
-                    && 1. - from.pose.rotation.dot(to.pose.rotation).abs() <= turn
-                    && (from.pose.scale - to.pose.scale).abs().max_element() <= 1e-4
-            });
+        let still = self.still_wind.distance(self.wind) <= STILL_WIND_MPS2
+            && Self::anchors_still(&self.still, a);
         if still {
             self.quiet = self.quiet.saturating_add(1);
         } else {
@@ -480,11 +515,25 @@ impl Cloth {
 
     // Distance to the nearest camera, or None to always solve in full.
     pub fn set_camera_distance(&mut self, distance_m: Option<f32>) {
+        let was_far = self.far;
         self.far = holds(self.far, distance_m);
+        if self.far != was_far {
+            self.far_fitted = false;
+            self.far_measured = false;
+            self.display_settled = false;
+            self.asleep_measured = false;
+            if !self.far {
+                self.still.clear();
+            }
+        }
     }
 
     pub fn reseed(&mut self, a: &[Anchor]) {
         self.wake();
+        #[cfg(test)]
+        {
+            self.reseeds += 1;
+        }
         let body = threadfit::envelope(a);
         let reach = Reach::new(&body, &body);
         for n in &mut self.nodes {
@@ -498,6 +547,7 @@ impl Cloth {
         }
         self.old = Some(body);
         self.seats = LAYERS.map(|layer| Self::seat(layer, a));
+        self.display_gen = self.display_gen.wrapping_add(1);
     }
 
     fn fit_solver(&mut self, body: &Body, reach: &Reach) {
@@ -517,16 +567,47 @@ impl Cloth {
     // the drape added to their guide. Only the fixed solver copies projected
     // positions back to its history.
     pub fn prepare_display(&mut self, a: &[Anchor], measure: bool) {
-        let body = threadfit::envelope(a);
         if self.far {
-            // One static fit per frame instead of up to four solver steps.
+            if self.far_fitted
+                && self.old.is_some()
+                && !self.display.is_empty()
+                && Self::anchors_still(&self.still, a)
+            {
+                if measure && !self.far_measured {
+                    let body = threadfit::envelope(a);
+                    self.measure(&body);
+                    self.far_measured = true;
+                }
+                return;
+            }
+            // One static fit on pose change instead of up to four solver steps.
             // It also leaves the history at rest for when the camera returns.
             self.reseed(a);
+            self.still.clear();
+            self.still.extend_from_slice(a);
+            self.far_fitted = true;
             if measure {
+                let body = threadfit::envelope(a);
                 self.measure(&body);
+                self.far_measured = true;
+            } else {
+                self.far_measured = false;
             }
             return;
         }
+        if self.stats.asleep
+            && self.display_settled
+            && !self.display.is_empty()
+            && Self::anchors_still(&self.still, a)
+        {
+            if measure && !self.asleep_measured {
+                let body = threadfit::envelope(a);
+                self.measure(&body);
+                self.asleep_measured = true;
+            }
+            return;
+        }
+        let body = threadfit::envelope(a);
         let carry = LAYERS.map(|layer| {
             let from = self.seats[layer as usize];
             let to = Self::seat(layer, a);
@@ -545,8 +626,16 @@ impl Cloth {
             }
         }));
         self.project_faces(&body, &Reach::new(&body, &body), false);
+        self.display_gen = self.display_gen.wrapping_add(1);
         if measure {
             self.measure(&body);
+        }
+        if self.stats.asleep && Self::anchors_still(&self.still, a) {
+            self.display_settled = true;
+            self.asleep_measured = measure;
+        } else {
+            self.display_settled = false;
+            self.asleep_measured = false;
         }
     }
 
@@ -963,6 +1052,8 @@ impl Cloth {
             }
             self.stats.asleep = true;
         }
+        self.display_settled = false;
+        self.asleep_measured = false;
         true
     }
 
@@ -1136,11 +1227,27 @@ impl Cloth {
             .map(|t| t.affine().inverse())
             .filter(|m| m.is_finite())
         else {
+            *self.presented.lock().unwrap() = None;
             *visibility = Visibility::Hidden;
             return false;
         };
+        let cached = *self.presented.lock().unwrap();
+        if let Some(prev) = cached
+            && prev.display_gen == self.display_gen
+            && prev.panels == self.panels.len()
+            && (prev.inv == inv
+                || ((self.stats.asleep || self.far) && super::kawaii::still(&prev.inv, &inv)))
+            && self
+                .panels
+                .iter()
+                .all(|(handle, _)| meshes.contains(handle))
+        {
+            *visibility = Visibility::Inherited;
+            return true;
+        }
         for (handle, range) in &self.panels {
             let Some(mut mesh) = meshes.get_mut(handle) else {
+                *self.presented.lock().unwrap() = None;
                 *visibility = Visibility::Hidden;
                 return false;
             };
@@ -1149,12 +1256,15 @@ impl Cloth {
             let Some(VertexAttributeValues::Float32x3(rows)) =
                 mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
             else {
+                *self.presented.lock().unwrap() = None;
                 *visibility = Visibility::Hidden;
                 return false;
             };
             for (row, i) in rows.iter_mut().zip(range.clone()) {
                 *row = at(i).to_array();
             }
+            #[cfg(test)]
+            self.mesh_uploads.fetch_add(1, Ordering::Relaxed);
             if let Some(VertexAttributeValues::Float32x3(rows)) =
                 mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
             {
@@ -1163,8 +1273,15 @@ impl Cloth {
                     rows,
                     faces.map(|ids| (ids.map(|i| i - range.start), ids.map(at))),
                 );
+                #[cfg(test)]
+                self.normal_rebuilds.fetch_add(1, Ordering::Relaxed);
             }
         }
+        *self.presented.lock().unwrap() = Some(Presented {
+            display_gen: self.display_gen,
+            inv,
+            panels: self.panels.len(),
+        });
         *visibility = Visibility::Inherited;
         true
     }
@@ -2135,6 +2252,135 @@ mod tests {
         c.set_camera_distance(Some(HOLD_FAR_M + 0.1));
         c.set_camera_distance(None);
         assert!(c.step(&a) && c.stats.steps == 3);
+    }
+
+    #[test]
+    fn sleeping_and_far_cloth_skip_gpu_uploads_normals_and_redundant_reseeds() {
+        let mut c = Cloth::pattern();
+        let a = standing();
+        c.reseed(&a);
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default());
+        mesh.insert_indices(Indices::U32(
+            c.faces.iter().flatten().map(|&i| i as u32).collect(),
+        ));
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.; 3]; c.nodes.len()]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; c.nodes.len()]);
+        let handle = meshes.add(mesh);
+        c.panels.push((handle, 0..c.nodes.len()));
+        let mut visibility = Visibility::Hidden;
+
+        // Settle into sleep.
+        for _ in 0..1200 {
+            assert!(c.step(&a));
+        }
+        assert!(c.stats.asleep);
+        // First prepare + present after sleep uploads once.
+        c.prepare_display(&a, false);
+        assert!(c.present(
+            &mut meshes,
+            Some(&GlobalTransform::IDENTITY),
+            &mut visibility
+        ));
+        assert_eq!(visibility, Visibility::Inherited);
+        let uploads_after_sleep = c.mesh_uploads.load(Ordering::Relaxed);
+        let normals_after_sleep = c.normal_rebuilds.load(Ordering::Relaxed);
+        assert_eq!((uploads_after_sleep, normals_after_sleep), (1, 1));
+
+        // Subsequent asleep frames (including sub-threshold jitter) skip uploads and normal rebuilds.
+        let mut jitter = a;
+        jitter[0].pose.translation.x += STILL_SHIFT_M * 0.25;
+        let allocs = crate::heap::allocs(|| {
+            for _ in 0..60 {
+                assert!(c.step(&jitter));
+                c.prepare_display(&jitter, false);
+                assert!(c.present(
+                    &mut meshes,
+                    Some(&GlobalTransform::IDENTITY),
+                    &mut visibility
+                ));
+            }
+        });
+        assert_eq!(allocs, 0);
+        assert_eq!(
+            c.mesh_uploads.load(Ordering::Relaxed),
+            uploads_after_sleep,
+            "asleep cloth must skip GPU vertex-buffer writes"
+        );
+        assert_eq!(
+            c.normal_rebuilds.load(Ordering::Relaxed),
+            normals_after_sleep,
+            "asleep cloth must skip normal recomputation"
+        );
+
+        // Motion wakes the cloth and resumes vertex-buffer writes & normal rebuilds immediately.
+        let kicked = swept(Sweep::KneeLift, 0.35);
+        assert!(c.step(&kicked));
+        assert!(!c.stats.asleep);
+        c.prepare_display(&kicked, false);
+        assert!(c.present(
+            &mut meshes,
+            Some(&GlobalTransform::IDENTITY),
+            &mut visibility
+        ));
+        assert_eq!(
+            c.mesh_uploads.load(Ordering::Relaxed),
+            uploads_after_sleep + 1
+        );
+        assert_eq!(
+            c.normal_rebuilds.load(Ordering::Relaxed),
+            normals_after_sleep + 1
+        );
+
+        // Far hold (> 11 m): one reseed + upload on entry, then 0 reseeds, 0 uploads, 0 normals while still.
+        c.set_camera_distance(Some(HOLD_FAR_M + 1.));
+        let reseeds_before_far = c.reseeds;
+        let uploads_before_far = c.mesh_uploads.load(Ordering::Relaxed);
+        let normals_before_far = c.normal_rebuilds.load(Ordering::Relaxed);
+        assert!(c.step(&a));
+        c.prepare_display(&a, false);
+        assert!(c.present(
+            &mut meshes,
+            Some(&GlobalTransform::IDENTITY),
+            &mut visibility
+        ));
+        assert_eq!(c.reseeds, reseeds_before_far + 1);
+        assert_eq!(
+            c.mesh_uploads.load(Ordering::Relaxed),
+            uploads_before_far + 1
+        );
+        assert_eq!(
+            c.normal_rebuilds.load(Ordering::Relaxed),
+            normals_before_far + 1
+        );
+
+        let far_allocs = crate::heap::allocs(|| {
+            for _ in 0..60 {
+                assert!(c.step(&jitter));
+                c.prepare_display(&jitter, false);
+                assert!(c.present(
+                    &mut meshes,
+                    Some(&GlobalTransform::IDENTITY),
+                    &mut visibility
+                ));
+            }
+        });
+        assert_eq!(far_allocs, 0);
+        assert_eq!(
+            c.reseeds,
+            reseeds_before_far + 1,
+            "far-held still cloth must skip redundant 19-pass reseeds"
+        );
+        assert_eq!(
+            c.mesh_uploads.load(Ordering::Relaxed),
+            uploads_before_far + 1,
+            "far-held still cloth must skip GPU vertex-buffer writes"
+        );
+        assert_eq!(
+            c.normal_rebuilds.load(Ordering::Relaxed),
+            normals_before_far + 1,
+            "far-held still cloth must skip normal recomputation"
+        );
     }
 
     #[test]
