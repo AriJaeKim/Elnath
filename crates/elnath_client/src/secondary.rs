@@ -238,12 +238,12 @@ fn breathe(
 }
 
 /// How long a chain and everything it reads must keep still before it sleeps.
-const SETTLE_S: f32 = 0.25;
+pub(super) const SETTLE_S: f32 = 0.25;
 /// Wind drift that wakes a chain, in units of VRM gravity power. It turns the
 /// softest shipped joint about as far as [`cloth::STILL_TURN_RAD`].
 const STILL_WIND: f32 = 0.002;
 /// Time constant of the ease from the last solved pose into the held one.
-const HOLD_EASE_S: f32 = 0.3;
+pub(super) const HOLD_EASE_S: f32 = 0.3;
 /// Extra stiffness a chain returns from a hold with. The solver drags in world
 /// space, so a chain let go at rest on a running avatar would snap back.
 const RETURN_STIFFNESS: f32 = 160.;
@@ -252,7 +252,7 @@ const RETURN_EASE_S: f32 = 0.4;
 /// The fade is over once this little is left. The softest joint has 0.4.
 const RETURN_DONE: f32 = 0.004;
 /// A joint this close to its held pose has arrived.
-const HELD_RAD: f32 = 0.001;
+pub(super) const HELD_RAD: f32 = 0.001;
 /// The plugin keeps its tail history private, but registers it for reflection.
 const JOINT_STATE: &str = "bevy_vrm1::vrm::spring_bone::SpringJointState";
 
@@ -343,7 +343,8 @@ impl LocalSleep {
 #[derive(Resource, Default)]
 struct Borrowed(Vec<(Entity, SpringJointProps)>);
 
-type Eyes<'w, 's> = Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Camera3d>>;
+pub(super) type Eyes<'w, 's> =
+    Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Camera3d>>;
 type Joints<'w, 's> = Query<
     'w,
     's,
@@ -357,14 +358,14 @@ type Joints<'w, 's> = Query<
 
 /// Captures always measure the full solver.
 #[derive(bevy::ecs::system::SystemParam)]
-struct Captures<'w> {
+pub(super) struct Captures<'w> {
     motion: Option<Res<'w, crate::motion_qa::Run>>,
     render: Option<Res<'w, crate::render_qa::Run>>,
     skin: Option<Res<'w, render::Metrics>>,
 }
 
 impl Captures<'_> {
-    fn running(&self) -> bool {
+    pub(super) fn running(&self) -> bool {
         self.motion.is_some() || self.render.is_some() || self.skin.is_some()
     }
 }
@@ -906,5 +907,164 @@ mod tests {
             .spawn((Camera3d::default(), Transform::from_xyz(60., 0., 0.)));
         rig.cost(120, bench::Rig::run);
         assert_eq!(rig.cost(120, |rig, i| rig.run(i + 120)).1, 0.);
+    }
+
+    #[test]
+    fn xpbd_chains_sleep_hold_wake_and_allocate_zero_heap_once_warm() {
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+        use std::time::Duration;
+
+        #[derive(Resource, Default)]
+        struct Meter {
+            before: u64,
+            allocs: u64,
+        }
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Meter>()
+            .insert_resource(Mode::Xpbd);
+        register(&mut app);
+        app.add_systems(
+            PostUpdate,
+            (
+                (|mut m: ResMut<Meter>| m.before = crate::heap::count())
+                    .after(load)
+                    .before(VrmSystemSets::SpringBone),
+                (|mut m: ResMut<Meter>| m.allocs += crate::heap::count() - m.before)
+                    .after(VrmSystemSets::SpringBone)
+                    .before(restore),
+            ),
+        )
+        .edit_schedule(PostUpdate, |s| {
+            s.set_executor(SingleThreadedExecutor::new());
+        });
+
+        let world = app.world_mut();
+        let owner = world
+            .spawn((
+                crate::avatar::PlayerRig,
+                bevy_vrm1::prelude::Initialized,
+                Transform::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        let hem = spring::test_hem(world, owner);
+        // Populate initial GlobalTransforms for every spawned entity.
+        let mut queue = vec![(owner, GlobalTransform::IDENTITY)];
+        while let Some((e, parent_global)) = queue.pop() {
+            let local = *world.get::<Transform>(e).unwrap();
+            let global = if e == owner {
+                GlobalTransform::from(local)
+            } else {
+                parent_global.mul_transform(local)
+            };
+            world.entity_mut(e).insert(global);
+            if let Some(children) = world.get::<Children>(e) {
+                let kids: Vec<Entity> = children.iter().collect();
+                for kid in kids {
+                    queue.push((kid, global));
+                }
+            }
+        }
+
+        let tick = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs_f32(STEP_S));
+            app.update();
+        };
+        let measure = |app: &mut App, frames: u32, step_fn: &mut dyn FnMut(&mut App, u32)| {
+            app.world_mut().resource_mut::<Meter>().allocs = 0;
+            for i in 0..frames {
+                step_fn(app, i);
+                tick(app);
+            }
+            app.world().resource::<Meter>().allocs
+        };
+
+        // Warm up and settle at rest until XPBD chains sleep.
+        for _ in 0..240 {
+            tick(&mut app);
+        }
+        let owned = app.world().get::<spring::Owned>(owner).unwrap();
+        assert!(owned.is_asleep(), "resting XPBD rig should be asleep");
+        assert!(!owned.is_far());
+        let settled_rot = app
+            .world()
+            .get::<Transform>(hem.chains[0].2[0])
+            .unwrap()
+            .rotation;
+
+        // Steady-state sleeping ticks allocate 0 heap buffers and hold exact pose.
+        let sleep_allocs = measure(&mut app, 60, &mut |_, _| {});
+        assert_eq!(sleep_allocs, 0, "sleeping XPBD ticks must allocate 0 heap");
+        assert!(app.world().get::<spring::Owned>(owner).unwrap().is_asleep());
+        assert_eq!(
+            app.world()
+                .get::<Transform>(hem.chains[0].2[0])
+                .unwrap()
+                .rotation,
+            settled_rot
+        );
+
+        // Motion wakes XPBD immediately on the same tick and stays 0-alloc once warm.
+        let thigh = hem.thighs[0];
+        let mut move_thigh = move |app: &mut App, i: u32| {
+            let pitch = 0.5 * ((i as f32 + 1.) * 0.1).sin();
+            app.world_mut()
+                .get_mut::<Transform>(thigh)
+                .unwrap()
+                .rotation = Quat::from_rotation_x(-pitch);
+        };
+        move_thigh(&mut app, 0);
+        tick(&mut app);
+        assert!(
+            !app.world().get::<spring::Owned>(owner).unwrap().is_asleep(),
+            "motion must wake XPBD rig on the same tick"
+        );
+        // Steady-state awake ticks allocate 0 heap.
+        let awake_allocs = measure(&mut app, 60, &mut move_thigh);
+        assert_eq!(awake_allocs, 0, "awake XPBD ticks must allocate 0 heap");
+
+        // Wind gust wakes a sleeping XPBD rig.
+        app.world_mut()
+            .get_mut::<Transform>(thigh)
+            .unwrap()
+            .rotation = Quat::IDENTITY;
+        for _ in 0..240 {
+            tick(&mut app);
+        }
+        assert!(app.world().get::<spring::Owned>(owner).unwrap().is_asleep());
+        app.insert_resource(EnvironmentWind {
+            acceleration: Vec3::new(6., 0., 0.),
+            ..default()
+        });
+        tick(&mut app);
+        assert!(
+            !app.world().get::<spring::Owned>(owner).unwrap().is_asleep(),
+            "wind gust must wake sleeping XPBD rig"
+        );
+
+        // Distance hold beyond 11 m eases to rest pose, allocates 0 heap, and resumes cleanly.
+        let eye = app
+            .world_mut()
+            .spawn((Camera3d::default(), GlobalTransform::from_xyz(0., 0., 25.)))
+            .id();
+        for _ in 0..180 {
+            tick(&mut app);
+        }
+        let owned = app.world().get::<spring::Owned>(owner).unwrap();
+        assert!(owned.is_far() && owned.is_held());
+        let far_allocs = measure(&mut app, 60, &mut |_, _| {});
+        assert_eq!(far_allocs, 0, "far-held XPBD ticks must allocate 0 heap");
+
+        // Returning near resumes the solver cleanly.
+        *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() =
+            GlobalTransform::from_xyz(0., 0., 3.);
+        tick(&mut app);
+        tick(&mut app);
+        let owned = app.world().get::<spring::Owned>(owner).unwrap();
+        assert!(!owned.is_far() && !owned.stats.invalid);
     }
 }

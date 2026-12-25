@@ -29,8 +29,18 @@ pub(super) struct Anchor {
 #[derive(Default)]
 pub(super) struct Batch {
     pub reset: Option<&'static str>,
+    #[cfg(test)]
     pub steps: usize,
+    #[cfg(test)]
     pub spring_fractions: Vec<f32>,
+    #[cfg(test)]
+    pub display: f32,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct StepBatch {
+    pub reset: Option<&'static str>,
+    pub steps: usize,
     pub display: f32,
 }
 
@@ -64,6 +74,27 @@ pub(super) fn interpolate(a: Transform, b: Transform, t: f32) -> Transform {
 }
 
 impl Clock {
+    /// Keep the clock timestamp and packet current while a solver sleeps,
+    /// without disturbing the saved rest poses or allocating.
+    pub fn hold_at(&mut self, now: f64, packet: Option<u64>) {
+        if self.time.is_some() && now.is_finite() {
+            self.time = Some(now);
+            self.packet = packet;
+            self.debt_s = 0.;
+            self.half_step = false;
+        }
+    }
+
+    /// Whether advancing to `(now, packet)` would trigger a seek or packet-gap reset.
+    pub fn would_discontinue(&self, now: f64, packet: Option<u64>) -> bool {
+        !now.is_finite()
+            || self.time.is_some_and(|t| now < t)
+            || packet
+                .zip(self.packet)
+                .is_some_and(|(t, p)| t < p || t.saturating_sub(p) > MAX_PACKET_GAP_TICKS)
+    }
+
+    #[cfg(test)]
     pub fn advance(
         &mut self,
         now: f64,
@@ -78,8 +109,31 @@ impl Clock {
         now: f64,
         packet: Option<u64>,
         source: Vec<Transform>,
-        mut step: impl FnMut(&[Anchor]),
+        step: impl FnMut(&[Anchor]),
     ) -> Option<Batch> {
+        let mut spring_fractions = Vec::new();
+        let batch = self.advance_into(now, packet, &source, &mut spring_fractions, step)?;
+        Some(Batch {
+            reset: batch.reset,
+            #[cfg(test)]
+            steps: batch.steps,
+            #[cfg(test)]
+            spring_fractions,
+            #[cfg(test)]
+            display: batch.display,
+        })
+    }
+
+    /// Zero-allocation clock step reusing `self.source`, `self.anchors`, and `spring_fractions`.
+    pub fn advance_into(
+        &mut self,
+        now: f64,
+        packet: Option<u64>,
+        source: &[Transform],
+        spring_fractions: &mut Vec<f32>,
+        mut step: impl FnMut(&[Anchor]),
+    ) -> Option<StepBatch> {
+        spring_fractions.clear();
         if !now.is_finite() || !source.iter().all(valid) {
             *self = default();
             return None;
@@ -95,14 +149,14 @@ impl Clock {
         {
             Some("packet_gap")
         } else if dt == 0. {
-            return Some(Batch {
+            return Some(StepBatch {
                 display: self.display(),
                 ..default()
             });
         } else if self
             .source
             .iter()
-            .zip(&source)
+            .zip(source)
             .any(|(a, b)| a.translation.distance(b.translation) > TELEPORT_M)
         {
             Some("teleport")
@@ -111,14 +165,13 @@ impl Clock {
         };
         self.time = Some(now);
         self.packet = packet;
-        let mut batch = Batch { reset, ..default() };
+        let mut batch = StepBatch { reset, ..default() };
         if reset.is_some() {
             self.debt_s = 0.;
             self.half_step = false;
-            self.anchors = source
-                .iter()
-                .map(|&pose| Anchor { pose, ..default() })
-                .collect();
+            self.anchors.clear();
+            self.anchors
+                .extend(source.iter().map(|&pose| Anchor { pose, ..default() }));
         } else {
             let elapsed = self.debt_s + dt;
             self.debt_s = elapsed.min(MAX_STEPS as f64 * STEP_S);
@@ -128,7 +181,7 @@ impl Clock {
             while self.debt_s + 1e-9 >= STEP_S && batch.steps < MAX_STEPS {
                 self.debt_s = (self.debt_s - STEP_S).max(0.);
                 let fraction = (1. - self.debt_s / dt).clamp(0., 1.) as f32;
-                for ((a, &from), &to) in self.anchors.iter_mut().zip(&self.source).zip(&source) {
+                for ((a, &from), &to) in self.anchors.iter_mut().zip(&self.source).zip(source) {
                     let pose = interpolate(from, to, fraction);
                     let v = (pose.translation - a.pose.translation) / sample_s;
                     let mut delta = pose.rotation * a.pose.rotation.inverse();
@@ -149,11 +202,12 @@ impl Clock {
                 batch.steps += 1;
                 self.half_step = !self.half_step;
                 if !self.half_step {
-                    batch.spring_fractions.push(fraction);
+                    spring_fractions.push(fraction);
                 }
             }
         }
-        self.source = source;
+        self.source.clear();
+        self.source.extend_from_slice(source);
         batch.display = self.display();
         Some(batch)
     }
