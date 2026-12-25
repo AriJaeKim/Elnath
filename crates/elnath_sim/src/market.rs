@@ -543,6 +543,11 @@ impl OrderBook {
         self.config
     }
 
+    /// Update the order book's fee sink and optional per-resident inventory cap.
+    ///
+    /// Headless library/test entry point: lowering `resident_inventory_cap` below a
+    /// resident's existing holdings never seizes or drops items; it only blocks new
+    /// resident deposits and new resident buy orders until holdings fall below the cap.
     pub fn set_config(&mut self, config: MarketConfig) -> Result<(), &'static str> {
         if !config.valid() {
             return Err("Fee basis points exceed maximum");
@@ -615,17 +620,25 @@ impl OrderBook {
         Some(cap.saturating_sub(self.resident_committed_items(resident_slot)))
     }
 
-    /// Mint/credit coins into a participant's available balance (checked for overflow).
+    /// Mint/credit coins into a participant's available balance, preserving
+    /// `coins + escrowed_coins <= u64::MAX` so any open buy order can always cancel
+    /// without overflowing `coins`.
     pub fn deposit_coins(
         &mut self,
         participant: MarketParticipant,
         amount: u64,
     ) -> Result<(), &'static str> {
-        let account = self.accounts.entry(participant).or_default();
-        account.coins = account
-            .coins
+        let (current_coins, current_escrow) = self
+            .accounts
+            .get(&participant)
+            .map_or((0, 0), |a| (a.coins, a.escrowed_coins));
+        let new_coins = current_coins
             .checked_add(amount)
             .ok_or("Coin balance overflow")?;
+        if new_coins.checked_add(current_escrow).is_none() {
+            return Err("Coin balance overflow");
+        }
+        self.accounts.entry(participant).or_default().coins = new_coins;
         Ok(())
     }
 
@@ -774,8 +787,13 @@ impl OrderBook {
         }
         for &ask_id in &self.match_scratch {
             let seller = self.orders[&ask_id].owner;
-            let seller_coins = self.accounts.get(&seller).map_or(0, |a| a.coins);
-            if u128::from(seller_coins) + total_gross > u128::from(u64::MAX) {
+            let (seller_coins, seller_escrow) = self
+                .accounts
+                .get(&seller)
+                .map_or((0, 0), |a| (a.coins, a.escrowed_coins));
+            if u128::from(seller_coins) + u128::from(seller_escrow) + total_gross
+                > u128::from(u64::MAX)
+            {
                 self.match_scratch.clear();
                 return Err("Seller coin balance overflow");
             }
@@ -946,7 +964,7 @@ impl OrderBook {
                 return Err("Sell order requires distinct item slots");
             }
         }
-        let seller_coins = {
+        let (seller_coins, seller_escrow) = {
             let seller = self.accounts.get(&owner).ok_or("No item in that slot")?;
             for &idx in item_indices {
                 let item = seller.items.get(idx).ok_or("No item in that slot")?;
@@ -954,7 +972,7 @@ impl OrderBook {
                     return Err("Sell item kind mismatch");
                 }
             }
-            seller.coins
+            (seller.coins, seller.escrowed_coins)
         };
 
         // Pre-validate matchable bids before mutating any state.
@@ -984,7 +1002,9 @@ impl OrderBook {
             self.match_scratch.clear();
             return Err("Fee sink overflow");
         }
-        if u128::from(seller_coins) + total_seller_net > u128::from(u64::MAX) {
+        if u128::from(seller_coins) + u128::from(seller_escrow) + total_seller_net
+            > u128::from(u64::MAX)
+        {
             self.match_scratch.clear();
             return Err("Seller coin balance overflow");
         }
@@ -1105,6 +1125,18 @@ impl OrderBook {
         if existing.owner != owner {
             return Err("Not order owner");
         }
+        if existing.side == OrderSide::Buy {
+            let account = self
+                .accounts
+                .get(&owner)
+                .ok_or("Missing order owner account")?;
+            if account.escrowed_coins < existing.escrowed_coins {
+                return Err("Account escrow underflow");
+            }
+            if account.coins.checked_add(existing.escrowed_coins).is_none() {
+                return Err("Coin balance overflow");
+            }
+        }
         let order = self.orders.remove(&order_id).expect("checked order");
         match order.side {
             OrderSide::Buy => {
@@ -1116,7 +1148,10 @@ impl OrderBook {
                 }
                 let account = self.accounts.get_mut(&owner).expect("order owner account");
                 account.escrowed_coins -= order.escrowed_coins;
-                account.coins += order.escrowed_coins;
+                account.coins = account
+                    .coins
+                    .checked_add(order.escrowed_coins)
+                    .expect("validated coin refund");
                 Ok((order.escrowed_coins, 0))
             }
             OrderSide::Sell => {
@@ -1244,6 +1279,9 @@ impl OrderBook {
             return Err("Order book index cardinality mismatch");
         }
         for (&participant, account) in &self.accounts {
+            if account.coins.checked_add(account.escrowed_coins).is_none() {
+                return Err("Account total coin overflow");
+            }
             let expected = per_owner_escrow.remove(&participant).unwrap_or(0);
             if u128::from(account.escrowed_coins) != expected {
                 return Err("Account escrow mismatch");
@@ -1509,5 +1547,108 @@ mod tests {
         assert_eq!(restored, book);
         assert_eq!(restored.digest().unwrap(), before_digest);
         assert_eq!(restored.save().unwrap(), bytes);
+
+        // Lowering the cap below existing holdings never seizes items, and blocks new buys/deposits.
+        book.set_config(MarketConfig {
+            fee_bps: 250,
+            resident_inventory_cap: Some(1),
+        })
+        .unwrap();
+        assert_eq!(book.resident_committed_items(0), 2);
+        assert_eq!(book.resident_remaining_capacity(0), Some(0));
+        assert_eq!(
+            book.deposit_item(res, Item::raw(ItemKind::Ore)),
+            Err("Resident inventory cap reached")
+        );
+        assert!(book.valid());
+    }
+
+    #[test]
+    fn order_book_prevents_coin_overflow_on_deposit_fill_cancel_and_tampered_restore() {
+        let mut book = OrderBook::new(MarketConfig {
+            fee_bps: 0,
+            resident_inventory_cap: None,
+        })
+        .unwrap();
+        let alice = MarketParticipant::Actor(0);
+        let bob = MarketParticipant::Actor(1);
+
+        // Place a resting buy order locking 100 coins in escrow.
+        book.deposit_coins(alice, 100).unwrap();
+        let buy = book
+            .place_buy_order(alice, ItemKind::Reed, 100, 1, 1)
+            .unwrap();
+        assert!(buy.resting);
+        assert_eq!(book.account(alice).unwrap().coins, 0);
+        assert_eq!(book.account(alice).unwrap().escrowed_coins, 100);
+
+        // Topping up past u64::MAX - escrowed_coins is rejected atomically.
+        let before = book.digest().unwrap();
+        assert_eq!(
+            book.deposit_coins(alice, u64::MAX - 99),
+            Err("Coin balance overflow")
+        );
+        assert_eq!(book.digest().unwrap(), before);
+
+        // Topping up to exact u64::MAX - 100 succeeds, and cancelling refunds without overflow.
+        book.deposit_coins(alice, u64::MAX - 100).unwrap();
+        assert_eq!(book.account(alice).unwrap().coins, u64::MAX - 100);
+        assert_eq!(book.cancel_order(alice, buy.order_id), Ok((100, 0)));
+        assert_eq!(book.account(alice).unwrap().coins, u64::MAX);
+        assert_eq!(book.account(alice).unwrap().escrowed_coins, 0);
+        assert!(book.valid());
+
+        // Seller-credit pre-check also accounts for the seller's own escrowed coins.
+        let mut book2 = OrderBook::new(MarketConfig {
+            fee_bps: 0,
+            resident_inventory_cap: None,
+        })
+        .unwrap();
+        book2.deposit_coins(alice, u64::MAX - 50).unwrap();
+        book2.deposit_coins(bob, 1_000).unwrap();
+        book2.deposit_item(alice, Item::raw(ItemKind::Ore)).unwrap();
+        // Alice locks 100 coins in a resting Reed bid, leaving coins = u64::MAX - 150, escrow = 100.
+        book2
+            .place_buy_order(alice, ItemKind::Reed, 100, 1, 1)
+            .unwrap();
+        // Alice rests an Ore ask at 80 (would push coins + escrow to u64::MAX + 30 if filled).
+        book2
+            .place_sell_order(alice, ItemKind::Ore, 80, &[0], 2)
+            .unwrap();
+        let before_fill = book2.digest().unwrap();
+        assert_eq!(
+            book2.place_buy_order(bob, ItemKind::Ore, 80, 1, 3),
+            Err("Seller coin balance overflow")
+        );
+        assert_eq!(book2.digest().unwrap(), before_fill);
+
+        // Likewise when Alice is the aggressor selling into Bob's resting bid.
+        book2
+            .deposit_item(alice, Item::raw(ItemKind::Clay))
+            .unwrap();
+        book2
+            .place_buy_order(bob, ItemKind::Clay, 80, 1, 4)
+            .unwrap();
+        let before_sell = book2.digest().unwrap();
+        assert_eq!(
+            book2.place_sell_order(alice, ItemKind::Clay, 80, &[0], 5),
+            Err("Seller coin balance overflow")
+        );
+        assert_eq!(book2.digest().unwrap(), before_sell);
+
+        // Tampered snapshot with coins = u64::MAX and escrowed_coins = 100 (resealed with valid digest)
+        // is rejected by OrderBook::restore.
+        let mut tampered_book = OrderBook::new(MarketConfig::default()).unwrap();
+        tampered_book.deposit_coins(alice, 100).unwrap();
+        tampered_book
+            .place_buy_order(alice, ItemKind::Reed, 100, 1, 1)
+            .unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&tampered_book.save().unwrap()).unwrap();
+        value[1]["book"]["accounts"][0]["account"]["coins"] = serde_json::json!(u64::MAX);
+        let new_hash = digest(&value[1]).unwrap();
+        value[0] = serde_json::json!(new_hash);
+        let tampered_bytes = serde_json::to_vec(&value).unwrap();
+        assert!(OrderBook::restore(&tampered_bytes).is_err());
     }
 }
