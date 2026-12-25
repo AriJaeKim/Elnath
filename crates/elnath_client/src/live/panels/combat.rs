@@ -3,7 +3,7 @@
 //! heap allocations.
 use crate::{dialogue::Speech, dialogue::tr, hud, live::RegionJournal};
 use bevy::{ecs::change_detection::Tick, prelude::*};
-use elnath_sim::fighter::{MAX_FIGHTER_HP, SPIRIT_MAX_HP, SpiritPhase};
+use elnath_sim::fighter::SpiritPhase;
 use std::fmt::Write as _;
 
 const TRACK_PX: i32 = 341;
@@ -397,7 +397,6 @@ fn refresh(
         }
     }
     cache.last_key = Some(key);
-    let _ = (MAX_FIGHTER_HP, SPIRIT_MAX_HP);
 }
 
 #[cfg(test)]

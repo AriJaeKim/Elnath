@@ -354,10 +354,12 @@ impl Simulation {
     }
 
     /// Take an actor out of this region. Their slot parks at the spawn with
-    /// nothing in hand, and no resident keeps waiting on them.
+    /// nothing in hand, no resident keeps waiting on them, and any Training
+    /// Spirit encounter ends here.
     pub(crate) fn depart(&mut self, slot: usize) -> (Body, Crafter) {
         let body = std::mem::replace(&mut self.state.actors[slot], self.spawn);
-        let crafter = std::mem::take(&mut self.state.crafters[slot]);
+        let mut crafter = std::mem::take(&mut self.state.crafters[slot]);
+        crafter.exit_encounter();
         let residents = self.state.residents.iter_mut();
         for (resident, encoded) in residents.zip(&mut self.encoded.routines) {
             if resident.routine.responding_to == Some(slot) {

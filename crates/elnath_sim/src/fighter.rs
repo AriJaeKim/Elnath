@@ -5,12 +5,12 @@
 use crate::action_fsm::{ACTIVE_TICKS, STARTUP_TICKS};
 use crate::combat::{
     ActiveAttackContacts, CombatActionState, GUARD_BROKEN_DURATION_TICKS, MAX_ACTIVE_CONTACTS,
-    STAGGER_DURATION_TICKS, StrikeSpec,
+    POST_STAGGER_IMMUNITY_TICKS, STAGGER_DURATION_TICKS, StrikeSpec,
 };
-use crate::dodge::DODGE_TICKS;
+use crate::dodge::{DODGE_TICKS, MAX_DELAY_AFTER_DODGE};
 use crate::hitbox::{STRIKE_RECOVERY_TICKS, StrikeWeight, Target};
 use crate::terrain::Body;
-use elnath_core::MAX_PRIMITIVE_COOLDOWN_TICKS;
+use elnath_core::{MAX_PRIMITIVE_COOLDOWN_TICKS, STAMINA_REGEN_DELAY_TICKS};
 use serde::{Deserialize, Serialize};
 
 /// Baseline maximum health points for an actor.
@@ -22,6 +22,12 @@ pub const BASE_POISE_THRESHOLD: u32 = 100;
 pub const GUARD_STANCE_DURATION_TICKS: u8 = 22;
 /// Longest legal post-strike recovery including heavy whiff penalty.
 pub const MAX_RECOVERY_PHASE_TICKS: u8 = STRIKE_RECOVERY_TICKS + 12;
+
+/// Final recovery ticks from which a dodge may start (`MECHANICS_LOCK.md` §4).
+pub const DODGE_CANCEL_RECOVERY_TICKS: u8 = 6;
+/// Longest [`Fighter::combat_recovery_ticks`]: a full stamina delay counted
+/// down to the longest one an actor may hold outside combat.
+pub const MAX_COMBAT_RECOVERY_TICKS: u8 = STAMINA_REGEN_DELAY_TICKS - MAX_DELAY_AFTER_DODGE;
 
 /// Training Spirit maximum HP (`MECHANICS_LOCK.md` §4).
 pub const SPIRIT_MAX_HP: u32 = 60;
@@ -130,6 +136,9 @@ impl TrainingSpirit {
         if self.poise_threshold != SPIRIT_POISE_THRESHOLD
             || self.poise_damage > self.poise_threshold
             || self.staggered_ticks > STAGGER_DURATION_TICKS
+            || self.post_stagger_immunity_ticks > POST_STAGGER_IMMUNITY_TICKS
+            // Every combo hit costs a spirit at least 1 HP, and it never heals.
+            || u32::from(self.combo_hits) > self.max_hp - self.hp
         {
             return false;
         }
@@ -182,6 +191,10 @@ pub struct Fighter {
     pub pending_strike: Option<PendingStrike>,
     #[serde(default)]
     pub training_spirit: Option<TrainingSpirit>,
+    /// Ticks until a stamina delay left by combat is one an idle actor may
+    /// hold. Keeps the fighter in the save until then. Blocks nothing.
+    #[serde(default)]
+    pub combat_recovery_ticks: u8,
 }
 
 impl Default for Fighter {
@@ -203,11 +216,46 @@ impl Default for Fighter {
             next_attack_id: 0,
             pending_strike: None,
             training_spirit: None,
+            combat_recovery_ticks: 0,
         }
     }
 }
 
 impl Fighter {
+    /// Why this fighter has no control of their body, if they have none.
+    pub(crate) fn check_control(&self) -> Result<(), &'static str> {
+        match self.action {
+            CombatActionState::Staggered { .. } => Err("Staggered"),
+            CombatActionState::GuardBroken { .. } => Err("Guard broken"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether a dodge may start: from ready, or late in a strike's recovery.
+    pub(crate) fn check_evade(&self) -> Result<(), &'static str> {
+        self.check_control()?;
+        match self.action {
+            CombatActionState::Startup | CombatActionState::Active => Err("Already mid-strike"),
+            CombatActionState::Recovery { .. }
+                if self.phase_ticks > DODGE_CANCEL_RECOVERY_TICKS =>
+            {
+                Err("Still recovering from a strike")
+            }
+            CombatActionState::Guard { .. } => Err("Already guarding"),
+            _ => Ok(()),
+        }
+    }
+
+    /// End an encounter on victory, defeat, leash break or exit: full HP and
+    /// poise, no spirit and no timers. Only PvP consent outlives it.
+    pub(crate) fn reset_encounter(&mut self) {
+        *self = Self {
+            pvp_opted_in: self.pvp_opted_in,
+            duel_id: self.duel_id,
+            ..Self::default()
+        };
+    }
+
     /// True when every field is at its untouched default, allowing JSON saves
     /// to omit the `fighter` field completely.
     pub fn is_idle(&self) -> bool {
@@ -226,7 +274,10 @@ impl Fighter {
         {
             return false;
         }
-        if self.duel_id == Some(0) || self.cooldown_ticks > MAX_PRIMITIVE_COOLDOWN_TICKS {
+        if self.duel_id == Some(0)
+            || self.cooldown_ticks > MAX_PRIMITIVE_COOLDOWN_TICKS
+            || self.combat_recovery_ticks > MAX_COMBAT_RECOVERY_TICKS
+        {
             return false;
         }
         if self.training_spirit.is_some_and(|spirit| !spirit.valid()) {

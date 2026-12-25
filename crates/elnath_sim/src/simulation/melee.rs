@@ -258,17 +258,18 @@ pub(super) fn check(
             {
                 return Err("Cannot use combat skill in sanctuary");
             }
-            if matches!(fighter.action, CombatActionState::Staggered { .. }) {
-                return Err("Staggered");
-            }
-            if matches!(fighter.action, CombatActionState::GuardBroken { .. }) {
-                return Err("Guard broken");
-            }
+            fighter.check_control()?;
             if matches!(
                 fighter.action,
                 CombatActionState::Startup | CombatActionState::Active
             ) {
                 return Err("Already mid-strike");
+            }
+            // Raising a raised guard again would renew its Just Guard window.
+            if skill == PRIMITIVE_GUARD_STANCE
+                && matches!(fighter.action, CombatActionState::Guard { .. })
+            {
+                return Err("Already guarding");
             }
             if fighter.cooldown_ticks > 0 {
                 return Err("Skill on cooldown");
@@ -283,6 +284,7 @@ pub(super) fn check(
             if !primitive_unlocked(crafter, skill, reg) {
                 return Err("Skill not unlocked by active class");
             }
+            fighter.check_control()?;
             if crafter.inventory().is_full() {
                 return Err("Inventory full");
             }
@@ -299,11 +301,12 @@ pub(super) fn check(
     }
 }
 
+/// Start a checked skill. `locked` is where a [`Target::Actor`] stands now.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
-    _actor: usize,
     crafter: &mut Crafter,
     actor_pos: PositionMm,
+    locked: Option<PositionMm>,
     ground: ItemKind,
     residents: &[Resident],
     skill: SkillPrimitiveId,
@@ -352,10 +355,14 @@ pub(super) fn apply(
             fighter.active_contacts = ActiveAttackContacts::empty();
         }
         PRIMITIVE_GUARD_STANCE => {
+            // A stance never turns, so a lock without an aim is resolved here.
+            // Strikes track theirs through startup in `resolve`.
             let facing = if resolved_aim != [0, 0] {
                 resolved_aim
             } else {
-                [1_000, 0]
+                locked
+                    .and_then(|at| direction_permille(actor_pos, at))
+                    .unwrap_or([1_000, 0])
             };
             let fighter = crafter.fighter_mut();
             fighter.cooldown_ticks = prim.cooldown_ticks.min(MAX_PRIMITIVE_COOLDOWN_TICKS);
@@ -423,18 +430,14 @@ pub(super) fn resolve(
 
         let mut just_started_strike_aim: Option<[i16; 2]> = None;
 
-        if dodge.is_some() {
-            // Dodge cancels any active/queued strike or guard (`MECHANICS_LOCK.md` §4).
-            if !matches!(
-                fighter.action,
-                CombatActionState::Staggered { .. } | CombatActionState::GuardBroken { .. }
-            ) {
-                fighter.action = CombatActionState::Neutral;
-                fighter.phase_ticks = 0;
-                fighter.pending_strike = None;
-                fighter.active_strike = None;
-                fighter.active_contacts = ActiveAttackContacts::empty();
-            }
+        if dodge.is_some() && fighter.check_control().is_ok() {
+            // `Fighter::check_evade` only lets a dodge cut late recovery short.
+            // A stagger taken during a dodge still counts down below.
+            fighter.action = CombatActionState::Neutral;
+            fighter.phase_ticks = 0;
+            fighter.pending_strike = None;
+            fighter.active_strike = None;
+            fighter.active_contacts = ActiveAttackContacts::empty();
         } else {
             match fighter.action {
                 CombatActionState::Startup => {
@@ -781,51 +784,32 @@ pub(super) fn resolve(
     // Step 3: Encounter outcome (defeat before victory on ties) & leash checks
     // -------------------------------------------------------------------------
     for slot in 0..actor_count {
-        let defeated = crafters[slot].fighter().hp == 0;
-        if defeated {
-            if let Some(spirit) = crafters[slot].fighter().training_spirit {
-                actors[slot] = spirit.entrance;
-            }
-            let (pvp_opted_in, duel_id) = {
-                let f = crafters[slot].fighter();
-                (f.pvp_opted_in, f.duel_id)
-            };
-            *crafters[slot].fighter_mut() = Fighter {
-                pvp_opted_in,
-                duel_id,
-                ..Fighter::default()
-            };
-            crafters[slot].reset_combat_defeat();
-            continue;
-        }
-
-        let spirit_defeated = crafters[slot]
-            .fighter()
-            .training_spirit
-            .is_some_and(|s| s.hp == 0);
-        if spirit_defeated {
-            crafters[slot].practise_discipline(DISCIPLINE_COMBAT, COMBAT_XP_PER_VICTORY);
-            let fighter = crafters[slot].fighter_mut();
-            fighter.training_spirit = None;
-            fighter.hp = fighter.max_hp;
-            fighter.poise_damage = 0;
-            fighter.combo_hits = 0;
-            continue;
-        }
-
+        let (body, crafter) = (&mut actors[slot], &mut crafters[slot]);
+        let fighter = crafter.fighter();
+        let spirit = fighter.training_spirit;
         // Leash break when outside 6 m from the clearing marker (once not mid-swing).
         let mid_swing = matches!(
-            crafters[slot].fighter().action,
+            fighter.action,
             CombatActionState::Startup | CombatActionState::Active
         );
-        if !mid_swing
-            && let Some(spirit) = crafters[slot].fighter().training_spirit
-            && (horizontal_dist_mm(actors[slot].position, spirit.marker.position) > SPIRIT_LEASH_MM
-                || horizontal_dist_mm(spirit.body.position, spirit.marker.position)
-                    > SPIRIT_LEASH_MM)
+        let strayed = |at: PositionMm, spirit: &TrainingSpirit| {
+            horizontal_dist_mm(at, spirit.marker.position) > SPIRIT_LEASH_MM
+        };
+        if fighter.hp == 0 {
+            if let Some(spirit) = spirit {
+                *body = spirit.entrance;
+            }
+            crafter.fighter_mut().reset_encounter();
+            crafter.reset_combat_defeat();
+        } else if spirit.is_some_and(|s| s.hp == 0) {
+            crafter.practise_discipline(DISCIPLINE_COMBAT, COMBAT_XP_PER_VICTORY);
+            crafter.fighter_mut().reset_encounter();
+        } else if !mid_swing
+            && spirit.is_some_and(|s| strayed(body.position, &s) || strayed(s.body.position, &s))
         {
-            crafters[slot].fighter_mut().training_spirit = None;
+            crafter.fighter_mut().reset_encounter();
         }
+        crafter.settle_combat();
     }
 }
 

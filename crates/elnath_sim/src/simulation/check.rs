@@ -91,10 +91,16 @@ impl Simulation {
         }
         match intent {
             Expedition { .. } => return Err("Expedition requires an atlas"),
-            Move(delta) => validate_move(delta, MM_PER_TICK)?,
+            Move(delta) => {
+                validate_move(delta, MM_PER_TICK)?;
+                // Standing still stays legal, so a refused frame can always idle.
+                if delta != [0; 3] {
+                    crafter.fighter().check_control()?;
+                }
+            }
             Help(id) | Greet(id) => self.reach(actor, id)?,
             Gather if crafter.inventory().is_full() => return Err("Inventory full"),
-            Gather => {}
+            Gather => crafter.fighter().check_control()?,
             Craft(kind) => {
                 let recipe = kind.recipe().ok_or("Not a craftable item")?;
                 let obstacles = &self.terrain.obstacles;
@@ -124,7 +130,10 @@ impl Simulation {
                 }
             }
             Dodge(_) if !actor.grounded() => return Err("Dodge needs footing"),
-            Dodge(direction) => crafter.check_dodge(direction)?,
+            Dodge(direction) => {
+                crafter.fighter().check_evade()?;
+                crafter.check_dodge(direction)?;
+            }
             UseSkill { skill, target, aim } => melee::check(self, slot, skill, target, aim)?,
             CraftAction {
                 recipe,

@@ -242,6 +242,11 @@ impl Simulation {
                 .items()
                 .iter()
                 .all(|&item| self.off_market(item, state))
+            && crafter.fighter().training_spirit.is_none_or(|spirit| {
+                [spirit.marker, spirit.entrance, spirit.body]
+                    .into_iter()
+                    .all(|body| self.terrain.valid(body))
+            })
     }
 
     /// Replace a fresh simulation's state with a saved one that fits it. Stores

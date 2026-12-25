@@ -1,4 +1,5 @@
 //! What one actor carries, has practised and is in the middle of doing.
+use crate::combat::CombatActionState;
 use crate::dodge::MAX_DELAY_AFTER_DODGE;
 use crate::fighter::Fighter;
 use crate::{
@@ -283,6 +284,28 @@ impl Crafter {
             self.stamina = next;
         }
     }
+    /// Leave any Training Spirit encounter under way, as on leaving a region.
+    pub(crate) fn exit_encounter(&mut self) {
+        if self.fighter.training_spirit.is_some() {
+            self.fighter.reset_encounter();
+            self.settle_combat();
+        }
+    }
+
+    /// Match the fighter's bookkeeping to the end of a tick: mark a stamina
+    /// delay that only combat explains, and restart attack ids between fights.
+    pub(crate) fn settle_combat(&mut self) {
+        self.fighter.combat_recovery_ticks = match self.dodge {
+            Some(_) => 0,
+            None => (self.stamina.regen_delay()).saturating_sub(MAX_DELAY_AFTER_DODGE),
+        };
+        if self.fighter.action == CombatActionState::Neutral
+            && self.fighter.training_spirit.is_none()
+        {
+            self.fighter.next_attack_id = 0;
+        }
+    }
+
     /// Cleanly restore stamina and clear dodge on reversible PvE defeat reset.
     pub(crate) fn reset_combat_defeat(&mut self) {
         self.stamina = Stamina::default();

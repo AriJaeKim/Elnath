@@ -3,10 +3,10 @@
 mod heap;
 
 use elnath_core::specialization::{ActivityLock, CharacterSpecialization, SpecializationError};
-use elnath_sim::combat::CombatActionState;
+use elnath_sim::combat::{CombatActionState, POST_STAGGER_IMMUNITY_TICKS, STAGGER_DURATION_TICKS};
 use elnath_sim::fighter::{
-    Fighter, SPIRIT_DAMAGE, SPIRIT_LEASH_MM, SPIRIT_MAX_HP, SPIRIT_RECOVERY_TICKS,
-    SPIRIT_TELEGRAPH_TICKS, SpiritPhase,
+    DODGE_CANCEL_RECOVERY_TICKS, Fighter, SPIRIT_DAMAGE, SPIRIT_LEASH_MM, SPIRIT_MAX_HP,
+    SPIRIT_RECOVERY_TICKS, SPIRIT_TELEGRAPH_TICKS, SpiritPhase,
 };
 use elnath_sim::*;
 use elnath_worldgen::generate;
@@ -16,7 +16,10 @@ const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
 /// Flat 64 m region with one small cottage at (12 m, 12 m) so sanctuary covers
 /// the northwest corner while the eastern half is wide open non-sanctuary ground.
 fn clearing_bundle(seed: u64) -> WorldBundle {
-    let id = RegionId { seed, x: 0, z: 0 };
+    clearing_region(RegionId { seed, x: 0, z: 0 })
+}
+
+fn clearing_region(id: RegionId) -> WorldBundle {
     let lot = LotId {
         region: id,
         slot: 0,
@@ -700,4 +703,435 @@ fn target_lock_aim_and_leash_break_and_zero_alloc_steady_tick() {
         "spirit must despawn when actor leaves 6 m leash"
     );
     let _ = SPIRIT_DAMAGE;
+}
+
+const CLEARING: [i32; 2] = [36_000, 36_000];
+const DODGE: RegionIntent = RegionIntent::Dodge([0, 1_000]);
+
+fn skill(skill: SkillPrimitiveId) -> RegionIntent {
+    RegionIntent::UseSkill {
+        skill,
+        target: None,
+        aim: [1_000, 0],
+    }
+}
+
+/// One actor with living rules on, standing in the clearing.
+fn duelist(bundle: &WorldBundle) -> Simulation {
+    let mut sim = Simulation::new(bundle, 1).unwrap();
+    sim.enable_living();
+    walk_to(&mut sim, 0, CLEARING);
+    sim
+}
+
+/// The payload of a save, without its digest envelope.
+fn payload(saved: &[u8]) -> &str {
+    let text = std::str::from_utf8(saved).unwrap();
+    &text[68..text.len() - 1]
+}
+
+/// Seal an edited payload again, so that only validation can refuse it.
+fn resealed(payload: String) -> Vec<u8> {
+    let raw = serde_json::value::RawValue::from_string(payload).unwrap();
+    seal(&raw, 0).unwrap().1
+}
+
+/// Restore `sim` with one piece of its save replaced.
+fn forged(
+    bundle: &WorldBundle,
+    sim: &Simulation,
+    from: &str,
+    to: &str,
+) -> Result<Simulation, &'static str> {
+    let saved = sim.save().unwrap();
+    let text = payload(&saved);
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    Simulation::restore(bundle, &resealed(text.replace(from, to)))
+}
+
+fn round_trip(bundle: &WorldBundle, sim: &Simulation) {
+    let restored = Simulation::restore(bundle, &sim.save().unwrap())
+        .unwrap_or_else(|reason| panic!("tick {}: {reason}: {:?}", sim.tick(), sim.fighter(0)));
+    assert_eq!(restored.digest().unwrap(), sim.digest().unwrap());
+}
+
+/// Idle until every timer has run out, then expect a save without a fighter.
+fn settles_to_zero_bytes(sim: &mut Simulation) {
+    for _ in 0..60 {
+        sim.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(sim.fighter(0).unwrap(), &Fighter::default());
+    assert!(!payload(&sim.save().unwrap()).contains("\"fighter\""));
+}
+
+#[test]
+fn stagger_and_guard_break_refuse_every_escape() {
+    let bundle = clearing_bundle(20);
+    let mut sim = duelist(&bundle);
+    // Any cooldown keeps the fighter in the save, where the edit finds it.
+    sim.step(&[skill(PRIMITIVE_FORAGE_HARVEST)]).unwrap();
+    for (action, ticks, reason) in [
+        ("Staggered", STAGGER_DURATION_TICKS, "Staggered"),
+        ("GuardBroken", 24, "Guard broken"),
+    ] {
+        let held = format!("\"action\":{{\"{action}\":{{\"remaining_ticks\":{ticks}}}}}");
+        let mut held = forged(&bundle, &sim, "\"action\":\"Neutral\"", &held).unwrap();
+        for tick in 0..ticks {
+            for escape in [
+                DODGE,
+                RegionIntent::Move([1, 0, 0]),
+                RegionIntent::Gather,
+                skill(PRIMITIVE_FORAGE_HARVEST),
+                skill(PRIMITIVE_LIGHT_STRIKE),
+                skill(PRIMITIVE_HEAVY_STRIKE),
+                skill(PRIMITIVE_GUARD_STANCE),
+            ] {
+                assert_eq!(held.check(0, escape), Err(reason), "{tick}: {escape:?}");
+            }
+            let before = held.digest().unwrap();
+            assert_eq!(held.step(&[DODGE]), Err(reason));
+            assert_eq!(held.digest().unwrap(), before);
+            held.step(&[IDLE]).unwrap();
+        }
+        for freed in [DODGE, RegionIntent::Move([1, 0, 0]), RegionIntent::Gather] {
+            assert_eq!(held.check(0, freed), Ok(()), "{freed:?}");
+        }
+    }
+
+    // A dodge already under way does not freeze the stagger's countdown.
+    sim.step(&[DODGE]).unwrap();
+    let held = "\"action\":{\"Staggered\":{\"remaining_ticks\":18}}";
+    let mut held = forged(&bundle, &sim, "\"action\":\"Neutral\"", held).unwrap();
+    for _ in 0..STAGGER_DURATION_TICKS {
+        assert_ne!(held.fighter(0).unwrap().action, CombatActionState::Neutral);
+        held.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(held.fighter(0).unwrap().action, CombatActionState::Neutral);
+}
+
+#[test]
+fn a_dodge_starts_only_from_ready_or_late_recovery() {
+    let bundle = clearing_bundle(21);
+    for strike in [PRIMITIVE_LIGHT_STRIKE, PRIMITIVE_HEAVY_STRIKE] {
+        let mut sim = duelist(&bundle);
+        assert_eq!(sim.check(0, DODGE), Ok(()));
+        sim.step(&[skill(strike)]).unwrap();
+        let (mut startup, mut active, mut early) = (0, 0, 0);
+        loop {
+            let fighter = *sim.fighter(0).unwrap();
+            let refusal = match fighter.action {
+                CombatActionState::Startup => {
+                    startup += 1;
+                    "Already mid-strike"
+                }
+                CombatActionState::Active => {
+                    active += 1;
+                    "Already mid-strike"
+                }
+                CombatActionState::Recovery { .. }
+                    if fighter.phase_ticks > DODGE_CANCEL_RECOVERY_TICKS =>
+                {
+                    early += 1;
+                    "Still recovering from a strike"
+                }
+                _ => break,
+            };
+            assert_eq!(sim.check(0, DODGE), Err(refusal), "{fighter:?}");
+            assert_eq!(sim.step(&[DODGE]), Err(refusal));
+            sim.step(&[IDLE]).unwrap();
+        }
+        assert_eq!((startup, active, early), (6, 3, 6));
+        // Every one of the last six recovery ticks lets a dodge through.
+        for left in (1..=DODGE_CANCEL_RECOVERY_TICKS).rev() {
+            let fighter = sim.fighter(0).unwrap();
+            assert!(matches!(fighter.action, CombatActionState::Recovery { .. }));
+            assert_eq!(fighter.phase_ticks, left);
+            let mut dodging = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+            dodging.step(&[DODGE]).unwrap();
+            assert!(dodging.dodge(0).is_some());
+            assert_eq!(
+                dodging.fighter(0).unwrap().action,
+                CombatActionState::Neutral
+            );
+            round_trip(&bundle, &dodging);
+            sim.step(&[IDLE]).unwrap();
+        }
+        assert_eq!(sim.check(0, DODGE), Ok(()));
+    }
+}
+
+#[test]
+fn a_raised_guard_refuses_a_dodge_and_a_second_guard() {
+    let bundle = clearing_bundle(22);
+    let mut sim = duelist(&bundle);
+    let guard = skill(PRIMITIVE_GUARD_STANCE);
+    sim.step(&[guard]).unwrap();
+    let mut raised = 0;
+    while let CombatActionState::Guard { guard_ticks, .. } = sim.fighter(0).unwrap().action {
+        assert_eq!(guard_ticks, raised, "the stance is never renewed");
+        raised += 1;
+        assert_eq!(sim.check(0, guard), Err("Already guarding"));
+        assert_eq!(sim.check(0, DODGE), Err("Already guarding"));
+        sim.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(raised, 22);
+    assert_eq!(sim.check(0, guard), Ok(()));
+    assert_eq!(sim.check(0, DODGE), Ok(()));
+}
+
+#[test]
+fn a_target_locked_guard_faces_the_locked_actor() {
+    let bundle = clearing_bundle(23);
+    for (guard, other) in [(0, 1), (1, 0)] {
+        for (offset, expected) in [([0, 2_000], [0, 1]), ([-1_500, -1_500], [-1, -1])] {
+            let mut sim = Simulation::new(&bundle, 2).unwrap();
+            sim.enable_living();
+            walk_to(&mut sim, guard, CLEARING);
+            walk_to(
+                &mut sim,
+                other,
+                [CLEARING[0] + offset[0], CLEARING[1] + offset[1]],
+            );
+            let mut frame = [IDLE; 2];
+            frame[guard] = RegionIntent::UseSkill {
+                skill: PRIMITIVE_GUARD_STANCE,
+                target: Some(Target::Actor(other)),
+                aim: [0, 0],
+            };
+            sim.step(&frame).unwrap();
+            let CombatActionState::Guard { facing, .. } = sim.fighter(guard).unwrap().action else {
+                panic!("guard not raised");
+            };
+            // Both walks stop within 50 mm, so compare to within a few degrees.
+            let length = if expected[0] == 0 { 1_000 } else { 707 };
+            for axis in 0..2 {
+                let off = i32::from(facing[axis]) - expected[axis] * length;
+                assert!(off.abs() < 60, "slot {guard}: {facing:?} for {offset:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_tick_after_a_bystander_just_guard_saves_and_restores() {
+    let bundle = clearing_bundle(24);
+    let mut sim = Simulation::new(&bundle, 2).unwrap();
+    sim.enable_living();
+    walk_to(&mut sim, 0, CLEARING);
+    walk_to(&mut sim, 1, [CLEARING[0], CLEARING[1] + 600]);
+    // Actor 0 wakes a spirit whose first swing lands 30 ticks later.
+    sim.step(&[skill(PRIMITIVE_LIGHT_STRIKE), IDLE]).unwrap();
+    for _ in 1..26 {
+        sim.step(&[IDLE; 2]).unwrap();
+    }
+    sim.step(&[IDLE, skill(PRIMITIVE_GUARD_STANCE)]).unwrap();
+    let mut before = sim.stamina(1).unwrap().current();
+    let (mut blocked, mut marked) = (false, false);
+    for _ in 0..60 {
+        sim.step(&[IDLE; 2]).unwrap();
+        round_trip(&bundle, &sim);
+        let stamina = sim.stamina(1).unwrap();
+        let fighter = *sim.fighter(1).unwrap();
+        blocked |= stamina.current() < before;
+        before = stamina.current();
+        assert_eq!(fighter.hp, MAX_FIGHTER_HP, "a Just Guard takes no chip");
+        // Nothing but the marker accounts for the delay on these ticks.
+        marked |= fighter.combat_recovery_ticks > 0
+            && fighter
+                == Fighter {
+                    combat_recovery_ticks: fighter.combat_recovery_ticks,
+                    ..Fighter::default()
+                };
+    }
+    assert!(blocked, "the spirit must reach the bystander's guard");
+    assert!(
+        marked,
+        "the guard must end before the delay is short enough"
+    );
+    assert_eq!(sim.fighter(1).unwrap(), &Fighter::default());
+}
+
+#[test]
+fn restore_refuses_a_spirit_off_valid_ground() {
+    let bundle = clearing_bundle(25);
+    let mut sim = duelist(&bundle);
+    sim.step(&[skill(PRIMITIVE_LIGHT_STRIKE)]).unwrap();
+    round_trip(&bundle, &sim);
+    let spirit = *sim.training_spirit(0).unwrap();
+    for (name, body) in [
+        ("marker", spirit.marker),
+        ("entrance", spirit.entrance),
+        ("body", spirit.body),
+    ] {
+        let [x, y, z] = body.position.0;
+        let at = |[x, y, z]: [i32; 3]| format!("\"{name}\":{{\"position\":[{x},{y},{z}]");
+        // Outside the region, under the ground, hanging and inside the cottage.
+        for bad in [
+            [-5_000, y, z],
+            [x, y - 2_000, z],
+            [x, y + 2_000, z],
+            [12_000, y, 12_000],
+        ] {
+            assert_eq!(
+                forged(&bundle, &sim, &at([x, y, z]), &at(bad)).err(),
+                Some("Invalid checkpoint population"),
+                "{name} at {bad:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn crossing_a_border_leaves_the_spirit_behind() {
+    let source = |id| Ok::<_, &'static str>(clearing_region(id));
+    let mut atlas = Atlas::new(26, 1, source).unwrap();
+    atlas.step(&[IDLE]).unwrap();
+    atlas.enable_living();
+    // The atlas does not hand its revision to loaded regions yet.
+    let saved = atlas.save().unwrap();
+    let marker = "}]],\"living_rev\":1}";
+    let living = payload(&saved).strip_suffix(marker).unwrap();
+    let living = format!("{living},\"living\":{{\"rev\":1}}{marker}");
+    let mut atlas = Atlas::restore(source, &resealed(living)).unwrap();
+
+    let stride = MM_PER_TICK as i16;
+    let position = |atlas: &Atlas| atlas.whereabouts(0).unwrap().1.0;
+    while position(&atlas)[2] < 36_000 {
+        atlas.step(&[RegionIntent::Move([0, 0, stride])]).unwrap();
+    }
+    while position(&atlas)[0] < 61_500 {
+        atlas.step(&[RegionIntent::Move([stride, 0, 0])]).unwrap();
+    }
+    atlas.step(&[skill(PRIMITIVE_LIGHT_STRIKE)]).unwrap();
+    let fighter = |atlas: &Atlas| {
+        let at = atlas.whereabouts(0).unwrap().0;
+        *atlas.region(at).unwrap().fighter(0).unwrap()
+    };
+    let mut crossed = false;
+    for _ in 0..60 {
+        assert!(fighter(&atlas).training_spirit.is_some());
+        let crossings = atlas.step(&[RegionIntent::Move([stride, 0, 0])]).unwrap();
+        if let Some(crossing) = crossings.first() {
+            assert_eq!(crossing.outcome, Ok(()));
+            crossed = true;
+            break;
+        }
+    }
+    assert!(crossed);
+    assert_eq!(atlas.whereabouts(0).unwrap().0, [1, 0]);
+    assert!(fighter(&atlas).training_spirit.is_none());
+    let left = atlas.region([0, 0]).unwrap();
+    assert_eq!(left.fighter(0).unwrap(), &Fighter::default());
+    for _ in 0..40 {
+        let restored = Atlas::restore(source, &atlas.save().unwrap()).unwrap();
+        assert_eq!(restored.digest().unwrap(), atlas.digest().unwrap());
+        atlas.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(fighter(&atlas), Fighter::default());
+}
+
+#[test]
+fn a_leash_break_resets_both_combatants() {
+    let bundle = clearing_bundle(27);
+    let mut sim = duelist(&bundle);
+    sim.step(&[skill(PRIMITIVE_LIGHT_STRIKE)]).unwrap();
+    while sim.fighter(0).unwrap().hp == MAX_FIGHTER_HP {
+        sim.step(&[IDLE]).unwrap();
+    }
+    assert!(sim.fighter(0).unwrap().poise_damage > 0);
+    while let Some(spirit) = sim.training_spirit(0) {
+        assert!(spirit.hp < SPIRIT_MAX_HP);
+        assert!(sim.fighter(0).unwrap().hp < MAX_FIGHTER_HP);
+        sim.step(&[RegionIntent::Move([-(MM_PER_TICK as i16), 0, 0])])
+            .unwrap();
+        round_trip(&bundle, &sim);
+    }
+    assert!(!sim.in_sanctuary([sim.actor(0).unwrap().0[0], CLEARING[1]]));
+    assert_eq!(sim.fighter(0).unwrap(), &Fighter::default());
+    settles_to_zero_bytes(&mut sim);
+
+    // The next strike meets a fresh spirit.
+    sim.step(&[skill(PRIMITIVE_LIGHT_STRIKE)]).unwrap();
+    assert_eq!(sim.training_spirit(0).unwrap().hp, SPIRIT_MAX_HP);
+}
+
+#[test]
+fn heavy_strikes_stagger_and_defeat_the_spirit() {
+    let bundle = clearing_bundle(28);
+    let mut sim = duelist(&bundle);
+    let heavy = skill(PRIMITIVE_HEAVY_STRIKE);
+    sim.step(&[heavy]).unwrap();
+    let mut staggered = false;
+    let mut xp = 0;
+    for _ in 0..2_000 {
+        let Some(spirit) = sim.training_spirit(0) else {
+            break;
+        };
+        staggered |= spirit.staggered_ticks > 0;
+        xp = sim.disciplines(0).unwrap().xp(DISCIPLINE_COMBAT);
+        let input = if sim.check(0, heavy).is_ok() {
+            heavy
+        } else {
+            IDLE
+        };
+        sim.step(&[input]).unwrap();
+        round_trip(&bundle, &sim);
+    }
+    assert!(staggered, "heavy strikes must break the spirit's poise");
+    assert!(sim.training_spirit(0).is_none(), "the spirit must fall");
+    // One for the last hit and two for the victory.
+    assert_eq!(sim.disciplines(0).unwrap().xp(DISCIPLINE_COMBAT), xp + 3);
+    let fighter = sim.fighter(0).unwrap();
+    assert_eq!((fighter.hp, fighter.poise_damage), (MAX_FIGHTER_HP, 0));
+    assert_eq!(fighter.action, CombatActionState::Neutral);
+    settles_to_zero_bytes(&mut sim);
+}
+
+#[test]
+fn the_spirit_staggers_an_idle_fighter_who_cannot_dodge_out() {
+    let bundle = clearing_bundle(29);
+    let mut sim = duelist(&bundle);
+    sim.step(&[skill(PRIMITIVE_LIGHT_STRIKE)]).unwrap();
+    let staggered = |sim: &Simulation| {
+        matches!(
+            sim.fighter(0).unwrap().action,
+            CombatActionState::Staggered { .. }
+        )
+    };
+    for _ in 0..600 {
+        if staggered(&sim) {
+            break;
+        }
+        sim.step(&[IDLE]).unwrap();
+    }
+    let mut ticks = 0;
+    while staggered(&sim) {
+        ticks += 1;
+        assert_eq!(sim.check(0, DODGE), Err("Staggered"));
+        sim.step(&[IDLE]).unwrap();
+        round_trip(&bundle, &sim);
+    }
+    assert_eq!(ticks, STAGGER_DURATION_TICKS);
+    assert_eq!(sim.check(0, DODGE), Ok(()));
+}
+
+#[test]
+fn a_saved_spirit_has_bounded_combo_and_immunity() {
+    let bundle = clearing_bundle(30);
+    let mut sim = duelist(&bundle);
+    sim.step(&[skill(PRIMITIVE_LIGHT_STRIKE)]).unwrap();
+    let fresh = *sim.training_spirit(0).unwrap();
+    let with = |hp, combo_hits, post_stagger_immunity_ticks| {
+        let mut spirit = fresh;
+        spirit.hp = hp;
+        spirit.combo_hits = combo_hits;
+        spirit.post_stagger_immunity_ticks = post_stagger_immunity_ticks;
+        spirit.valid()
+    };
+    assert!(with(SPIRIT_MAX_HP, 0, POST_STAGGER_IMMUNITY_TICKS));
+    assert!(!with(SPIRIT_MAX_HP, 0, POST_STAGGER_IMMUNITY_TICKS + 1));
+    // Each combo hit costs at least 1 HP.
+    assert!(with(SPIRIT_MAX_HP - 2, 2, 0));
+    assert!(!with(SPIRIT_MAX_HP - 2, 3, 0));
+    assert!(!with(SPIRIT_MAX_HP, 1, 0));
 }

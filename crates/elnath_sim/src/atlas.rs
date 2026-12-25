@@ -785,12 +785,14 @@ impl Atlas {
     ) -> Result<(), &'static str> {
         self.load(to)?;
         let tick = self.tick;
-        let crafter = self
+        let mut crafter = self
             .region(from)
             .ok_or("Actor outside the world")?
             .occupant(actor)
             .1
             .clone();
+        // A Training Spirit stands on this region's ground, so it stays behind.
+        crafter.exit_encounter();
         let arrival = self.region(to).ok_or("Region not loaded")?;
         if arrival.width_mm() != width {
             return Err("Neighbouring regions differ in size");

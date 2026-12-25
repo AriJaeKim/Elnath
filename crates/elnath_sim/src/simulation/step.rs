@@ -432,8 +432,16 @@ impl Simulation {
             living,
             ..
         } = &mut self.state;
-        for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
+        for (i, crafter) in crafters.iter_mut().enumerate() {
             let input = inputs.get(i).copied();
+            let locked = match input {
+                Some(UseSkill {
+                    target: Some(Target::Actor(other)),
+                    ..
+                }) => actors.get(other).map(|body| body.position),
+                _ => None,
+            };
+            let actor = &mut actors[i];
             let _completed = match input {
                 Some(Gather) => {
                     // Raw materials come from the ground the actor stood on before this tick.
@@ -509,9 +517,9 @@ impl Simulation {
                     let ground =
                         material_at(&self.materials, self.side, self.spacing_mm, actor.position);
                     melee::apply(
-                        i,
                         crafter,
                         actor.position,
+                        locked,
                         ground,
                         residents,
                         skill,
