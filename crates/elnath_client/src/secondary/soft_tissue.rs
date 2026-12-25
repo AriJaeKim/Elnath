@@ -919,6 +919,8 @@ struct Part {
     weight: [f32; REGIONS],
     /// Offsets in the mesh itself.
     shown: Offsets,
+    /// Whether this CPU-path part was far/LOD-gated on the previous frame.
+    far_gated: bool,
     peak_m: f32,
 }
 
@@ -1485,6 +1487,7 @@ fn bind(world: &mut World, owner: Entity) -> Option<SoftTissue> {
             weight: peaks(&vertices),
             vertices,
             shown: default(),
+            far_gated: false,
             peak_m: 0.,
         });
     }
@@ -1609,15 +1612,28 @@ fn animate(
                     .min_by(f32::total_cmp)
             })
             .flatten();
+        let was_far = soft.far;
         soft.far = far_tier(soft.far, distance_m);
+        if soft.far != was_far {
+            soft.sleep.wake();
+        }
+        let mut cpu_gate_flipped = false;
+        for part in &mut soft.parts {
+            let part_far =
+                gate_lod && !part.gpu && (soft.far || part_swapped_away(part, &drawn_meshes));
+            if part_far != part.far_gated {
+                part.far_gated = part_far;
+                cpu_gate_flipped = true;
+            }
+        }
+        if cpu_gate_flipped {
+            soft.sleep.wake();
+        }
 
         let all_cpu_far = gate_lod
             && soft.gpu.is_none()
             && !soft.parts.is_empty()
-            && soft
-                .parts
-                .iter()
-                .all(|part| !part.gpu && (soft.far || part_swapped_away(part, &drawn_meshes)));
+            && soft.parts.iter().all(|part| !part.gpu && part.far_gated);
         if all_cpu_far {
             soft.sleeping_far = true;
             soft.sleep.wake();
@@ -1652,15 +1668,21 @@ fn animate(
         }
 
         let poses = soft.poses(&globals);
-        let any_cpu_needs_far_restore = gate_lod
+        let any_cpu_stale = gate_lod
             && soft.parts.iter().any(|part| {
-                !part.gpu
-                    && (soft.far || part_swapped_away(part, &drawn_meshes))
-                    && stale(&default(), &part.shown, &part.weight)
+                if part.gpu {
+                    return false;
+                }
+                let target = if part.far_gated {
+                    default()
+                } else {
+                    soft.shown
+                };
+                stale(&target, &part.shown, &part.weight)
             });
         if gate_lod
             && soft.sleep.asleep
-            && !any_cpu_needs_far_restore
+            && !any_cpu_stale
             && !soft.solver.clock.would_discontinue(now, None)
             && let Some(poses) = poses
             && poses_still(&soft.sleep.poses, &poses)
@@ -1721,9 +1743,7 @@ fn animate(
             }
         }
         for part in &mut soft.parts {
-            let part_far =
-                gate_lod && !part.gpu && (soft.far || part_swapped_away(part, &drawn_meshes));
-            let target = if (part.gpu && shader) || part_far {
+            let target = if (part.gpu && shader) || part.far_gated {
                 default()
             } else {
                 offsets
@@ -2976,5 +2996,141 @@ mod tests {
         assert!(!soft.sleep.asleep);
         assert!(soft.offset_uploads > uploads_before);
         assert!(app.world().resource::<BufferWrites>().0 > writes_before);
+    }
+
+    #[test]
+    fn mixed_gpu_cpu_avatar_restores_biased_cpu_offsets_when_returning_near_while_asleep() {
+        let mut app = app();
+        app.init_resource::<Assets<Silk>>()
+            .init_resource::<Assets<ShaderBuffer>>();
+
+        // Build a rig with hips + both thighs so hip flexion creates a steady-state belly bias.
+        let world = app.world_mut();
+        let origins = [
+            Vec3::new(0., 0.9, 0.),
+            Vec3::new(0., 1.1, 0.),
+            Vec3::new(0.08, 0.85, 0.),
+            Vec3::new(-0.08, 0.85, 0.),
+        ];
+        let joints = origins.map(|o| world.spawn(GlobalTransform::from_translation(o)).id());
+        let bind = world
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(SkinnedMeshInverseBindposes::from(
+                origins.map(|o| Mat4::from_translation(-o)).to_vec(),
+            ));
+        let owner = world
+            .spawn((
+                VrmHandle(default()),
+                Initialized,
+                HipsBoneEntity(joints[0]),
+                ChestBoneEntity(joints[1]),
+                LeftUpperLegBoneEntity(joints[2]),
+                RightUpperLegBoneEntity(joints[3]),
+            ))
+            .id();
+        let skin = SkinnedMesh {
+            inverse_bindposes: bind,
+            joints: joints.to_vec(),
+        };
+        let gpu_source = world.resource_mut::<Assets<Mesh>>().add(masked());
+        let cpu_source = world.resource_mut::<Assets<Mesh>>().add(masked());
+        let silk = world.resource_mut::<Assets<Silk>>().add(Silk::default());
+        let gpu_part = world
+            .spawn((
+                ChildOf(owner),
+                Mesh3d(gpu_source),
+                MeshMaterial3d(silk),
+                skin.clone(),
+            ))
+            .id();
+        let cpu_part = world.spawn((ChildOf(owner), Mesh3d(cpu_source), skin)).id();
+
+        // Start far (20 m) with flexed hips (crouch/sit steady-state bias).
+        let eye = world
+            .spawn((Camera3d::default(), GlobalTransform::from_xyz(0., 1., 20.)))
+            .id();
+        let hip_bend = Quat::from_rotation_x(-1.6);
+        for leg in [joints[2], joints[3]] {
+            let at = world.get::<GlobalTransform>(leg).unwrap().translation();
+            world.entity_mut(leg).insert(GlobalTransform::from(
+                Transform::from_translation(at).with_rotation(hip_bend),
+            ));
+        }
+
+        let step = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f64(1. / HZ));
+            app.update();
+        };
+
+        // Step until settled and asleep while far.
+        for _ in 0..240 {
+            step(&mut app);
+        }
+        let cpu_posed = app.world().get::<Mesh3d>(cpu_part).unwrap().0.clone();
+        let gpu_posed = app.world().get::<Mesh3d>(gpu_part).unwrap().0.clone();
+        assert_ne!(cpu_posed, gpu_posed);
+
+        let soft = app.world().get::<SoftTissue>(owner).unwrap();
+        assert!(soft.gpu.is_some());
+        assert!(soft.far);
+        assert!(
+            soft.sleep.asleep,
+            "mixed avatar holding steady flexion at 20 m should be asleep"
+        );
+        let live_belly = soft.shown[BELLY_REGION];
+        assert!(
+            live_belly.length() > 1e-4,
+            "expected non-zero hip-flexion belly bias, got {live_belly:?}"
+        );
+        // CPU mesh stays neutral while far.
+        assert_eq!(
+            positions(
+                app.world()
+                    .resource::<Assets<Mesh>>()
+                    .get(&cpu_posed)
+                    .unwrap()
+            ),
+            REST
+        );
+        let uploads_far = soft.uploads;
+
+        // Move camera to 5 m while the avatar remains completely motionless.
+        *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() =
+            GlobalTransform::from_xyz(0., 1., 5.);
+        step(&mut app);
+
+        let soft = app.world().get::<SoftTissue>(owner).unwrap();
+        assert!(!soft.far);
+        assert!(
+            soft.uploads > uploads_far,
+            "returning near must rewrite CPU mesh with live biased offsets"
+        );
+        let cpu_positions = positions(
+            app.world()
+                .resource::<Assets<Mesh>>()
+                .get(&cpu_posed)
+                .unwrap(),
+        );
+        assert_ne!(
+            cpu_positions, REST,
+            "CPU mesh must not stay stuck at neutral after returning near"
+        );
+        let cpu_vertex = soft
+            .parts
+            .iter()
+            .find(|p| !p.gpu)
+            .unwrap()
+            .vertices
+            .iter()
+            .find(|v| v.index == 3)
+            .unwrap();
+        let expected_shift = cpu_vertex.shift(&soft.shown);
+        let drawn_shift = Vec3::from(cpu_positions[3]) - Vec3::from(REST[3]);
+        assert!(
+            expected_shift.length() > 1e-4 && drawn_shift.distance(expected_shift) < 1e-6,
+            "CPU shift {drawn_shift:?} must match live solver offset {expected_shift:?}"
+        );
     }
 }

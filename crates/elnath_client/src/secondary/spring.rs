@@ -1049,7 +1049,7 @@ fn solve(
             })
             .flatten();
         if rig
-            .frame(now, dt_s, packet, distance_m, &mut bones)
+            .frame(now, dt_s, packet, distance_m, capturing, &mut bones)
             .is_none()
         {
             rig.stats.invalid = true;
@@ -1091,9 +1091,13 @@ impl Owned {
         dt_s: f32,
         packet: Option<u64>,
         distance_m: Option<f32>,
+        capturing: bool,
         bones: &mut Bones,
     ) -> Option<()> {
-        let far = cloth::holds(self.sleep.far, distance_m);
+        if capturing {
+            self.sleep.wake();
+        }
+        let far = !capturing && cloth::holds(self.sleep.far, distance_m);
         if far != self.sleep.far {
             self.sleep.far = far;
             self.sleep.wake();
@@ -1179,7 +1183,8 @@ impl Owned {
         }
 
         let discontinue = self.clock.would_discontinue(now, packet);
-        if self.sleep.asleep
+        if !capturing
+            && self.sleep.asleep
             && !edited
             && !discontinue
             && transforms_still(&self.sleep.anchors, &self.scratch.anchors)
@@ -1279,7 +1284,7 @@ impl Owned {
         self.previous.clear();
         self.previous.extend_from_slice(&self.scratch.source);
 
-        if batch.reset.is_some() || edited || dt_s <= 0. {
+        if capturing || batch.reset.is_some() || edited || dt_s <= 0. {
             self.sleep.wake();
         } else {
             let pairs_calm = self.nodes.iter().filter_map(|n| n.pair.as_ref()).all(|p| {

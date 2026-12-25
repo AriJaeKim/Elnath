@@ -1066,5 +1066,18 @@ mod tests {
         tick(&mut app);
         let owned = app.world().get::<spring::Owned>(owner).unwrap();
         assert!(!owned.is_far() && !owned.stats.invalid);
+
+        // Active QA captures disable both XPBD sleep and far hold.
+        app.init_resource::<render::Metrics>();
+        *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() =
+            GlobalTransform::from_xyz(0., 0., 25.);
+        for _ in 0..240 {
+            tick(&mut app);
+        }
+        let owned = app.world().get::<spring::Owned>(owner).unwrap();
+        assert!(
+            !owned.is_asleep() && !owned.is_far(),
+            "QA captures must disable XPBD sleep and far hold"
+        );
     }
 }
