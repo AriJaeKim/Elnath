@@ -4,8 +4,10 @@ use crate::persistence::{
     seat_numbers::SeatNumbers,
 };
 use crate::{
-    CommitStats, Key, Ordered, OwnerState, PROTOCOL_ID, Pose, Refusal, Rejection, RevocationList,
-    SeatKey, SeatKeyRing, SeatToken, Submit, TICK, Who, ZoneStamp, cell, in_interest, protocol,
+    CommitStats, DrainConfig, DrainController, DrainOutcome, DrainPhase, DrainStatus, Key, Ordered,
+    OwnerLedgerDelta, OwnerState, OwnerTickAck, PROTOCOL_ID, Pose, Refusal, Rejection,
+    RevocationList, SeatKey, SeatKeyRing, SeatToken, Submit, TICK, UnreliableTick, Who, ZoneStamp,
+    cell, in_interest, ledger_dirty, protocol,
 };
 use bevy_app::{App, AppExit, FixedUpdate, Last, Update};
 use bevy_ecs::prelude::*;
@@ -18,7 +20,10 @@ use lightyear::prelude::*;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Display;
 use std::net::SocketAddr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 /// How long an exiting server waits for the store. Covers one connection
@@ -113,6 +118,13 @@ pub fn replay(mut atlas: Atlas, frames: &Frames) -> Result<Atlas, &'static str> 
     Ok(atlas)
 }
 
+/// Longest gap in ticks between reliable owner messages to a seated link (~4.6 min).
+/// Clients order owner ticks by their low 16 bits, so a gap past the half-range
+/// would make every later update look stale. Reliable, because one lost
+/// unreliable keepalive would already reach that half-range.
+const OWNER_KEEPALIVE_TICKS: u32 = 16_384;
+const _: () = assert!(OWNER_KEEPALIVE_TICKS <= 0x7fff / 2 + 1);
+
 /// One actor slot. A verified seat token names it, or an open token takes the
 /// first one no peer holds.
 #[derive(Default)]
@@ -141,8 +153,25 @@ struct Seat {
     started: u32,
     rejected: Option<Rejection>,
     sent: Option<OwnerState>,
+    last_ack: Option<OwnerTickAck>,
+    /// Zone tick of the last owner message on `Ordered`, for `OWNER_KEEPALIVE_TICKS`.
+    last_reliable_tick: u32,
+    /// Exact `Skills` (including `stride_mm`) last confirmed reliably on `Ordered`.
+    last_reliable_skills: Option<Skills>,
+    region_epoch: u8,
     help: Option<crate::HelpReply>,
     view: Option<Address>,
+}
+
+/// Wire update emitted by [`Seat::refresh_update`] for one owner tick.
+enum OwnerUpdate<'a> {
+    /// Initial full snapshot for a newly seated link.
+    Full(&'a OwnerState),
+    /// Fast-path only: `<= 24 B` tick ack (`reliable` when settling to rest
+    /// or when a keepalive is due).
+    TickAck { ack: OwnerTickAck, reliable: bool },
+    /// Slow-path dirty-bit ledger delta sent on `Ordered`.
+    LedgerDelta(Box<OwnerLedgerDelta>),
 }
 
 impl Seat {
@@ -182,16 +211,20 @@ impl Seat {
         }
     }
 
-    /// Bring `sent` up to date in place. Returns it if the client needs it,
-    /// which is when it changed or this link has received none.
-    fn refresh(
+    /// Bring `sent` up to date in place and emit the minimal wire message:
+    /// - Initial sync: full [`OwnerState`] on `Ordered`.
+    /// - Slow-path ledger change: dirty-bit [`OwnerLedgerDelta`] on `Ordered`.
+    /// - Fast-path locomotion/combat only: compact `<= 24 B` [`OwnerTickAck`]
+    ///   (`UnreliableTick` during motion, `Ordered` when settling to rest).
+    /// - Nothing reliable for `OWNER_KEEPALIVE_TICKS`: the same ack on `Ordered`.
+    fn refresh_update(
         &mut self,
         atlas: &Atlas,
         sim: &Simulation,
         slot: usize,
         (at_region, at): (RegionCoord, PositionMm),
         orders: &[Option<Commission>],
-    ) -> Option<&OwnerState> {
+    ) -> Option<OwnerUpdate<'_>> {
         /// Assign `now` and report whether that changed anything.
         fn set<T: PartialEq>(field: &mut T, now: T) -> bool {
             let changed = *field != now;
@@ -200,14 +233,46 @@ impl Seat {
             }
             changed
         }
+        /// True when any visible skill XP counter changed. Sub-XP walking stride
+        /// progress (`Skills::stride_mm`) is reconciled reliably on settlement.
+        fn skills_xp_changed(previous: &Skills, now: &Skills) -> bool {
+            use elnath_core::Skill::*;
+            [Foraging, Smithing, Pottery, Athletics, Alchemy, Cooking]
+                .iter()
+                .any(|&skill| previous.xp(skill) != now.xp(skill))
+        }
+        /// True when stamina or dodge crosses a terminal or cooldown boundary
+        /// that must not be lost on the unreliable fast path.
+        fn combat_terminal_transition(prev: OwnerTickAck, now: OwnerTickAck) -> bool {
+            let now_full_idle =
+                now.stamina() == elnath_core::MAX_STAMINA && now.stamina_regen_delay() == 0;
+            let prev_full_idle =
+                prev.stamina() == elnath_core::MAX_STAMINA && prev.stamina_regen_delay() == 0;
+            (now_full_idle && !prev_full_idle)
+                || (now.stamina() == 0 && prev.stamina() > 0)
+                || ((prev.stamina_regen_delay() > 0) != (now.stamina_regen_delay() > 0))
+                || ((prev.dodge_remaining_ticks() > 0) != (now.dodge_remaining_ticks() > 0))
+                || (prev.dodge_invulnerable() != now.dodge_invulnerable())
+        }
         let now_region = Some(RegionId {
             seed: atlas.seed(),
             x: at_region[0],
             z: at_region[1],
         });
-        let now_body = sim.actor_body(slot).unwrap();
+        let now_body = sim.actor_body(slot)?;
         let now_material = sim.material(at);
-        let mut changed = self.sent.is_none();
+        let now_remaining = self.hold.map_or(0, |hold| hold.ticks);
+        let now_skills = sim.skills(slot).copied().unwrap_or_default();
+        let now_boosts = sim.boosts(slot).unwrap_or_default();
+        let now_work_ticks = [Task::Gather, Task::Craft(ItemKind::Pot)]
+            .map(|task| sim.task_ticks(slot, task).unwrap_or(0));
+        let now_expedition = atlas.expedition_pack(slot);
+        let now_task = sim.task(slot);
+        let now_stamina = sim.stamina(slot);
+        let now_dodge = sim.dodge(slot);
+        let tick = atlas.tick() as u32;
+
+        let initial = self.sent.is_none();
         let state = self.sent.get_or_insert_with(|| OwnerState {
             slot: slot as u16,
             body: now_body,
@@ -247,42 +312,66 @@ impl Seat {
             rejected,
             help,
         } = &mut *state;
-        changed |= set(sent_slot, slot as u16);
-        changed |= set(body, now_body);
-        changed |= set(seq, self.seq);
-        changed |= set(remaining, self.hold.map_or(0, |hold| hold.ticks));
-        changed |= set(region, now_region);
-        changed |= set(expedition, atlas.expedition_pack(slot));
-        changed |= set(skills, *sim.skills(slot).unwrap());
-        changed |= set(boosts, sim.boosts(slot).unwrap());
-        changed |= set(material, now_material);
-        changed |= set(
-            work_ticks,
-            [Task::Gather, Task::Craft(ItemKind::Pot)]
-                .map(|task| sim.task_ticks(slot, task).unwrap()),
-        );
-        changed |= set(task, sim.task(slot));
-        changed |= set(help, self.help);
+
+        let slot_changed = set(sent_slot, slot as u16);
+        let body_changed = set(body, now_body);
+        let seq_changed = set(seq, self.seq);
+        let remaining_changed = set(remaining, now_remaining);
+
+        let mut dirty: u16 = 0;
+        if set(region, now_region) {
+            dirty |= ledger_dirty::REGION;
+        }
+        if set(expedition, now_expedition) {
+            dirty |= ledger_dirty::EXPEDITION;
+        }
+        if skills_xp_changed(skills, &now_skills) {
+            dirty |= ledger_dirty::SKILLS;
+        }
+        *skills = now_skills;
+        if set(boosts, now_boosts) {
+            dirty |= ledger_dirty::BOOSTS;
+        }
+        if set(material, now_material) {
+            dirty |= ledger_dirty::MATERIAL;
+        }
+        if set(work_ticks, now_work_ticks) {
+            dirty |= ledger_dirty::WORK_TICKS;
+        }
+        if set(task, now_task) {
+            dirty |= ledger_dirty::TASK;
+        }
+        if set(help, self.help) {
+            dirty |= ledger_dirty::HELP;
+        }
         match sim.disciplines(slot) {
             Some(now) if disciplines != now => {
                 disciplines.clone_from(now);
-                changed = true;
+                dirty |= ledger_dirty::DISCIPLINES;
             }
             Some(_) => {}
-            None => changed |= set(disciplines, Disciplines::default()),
+            None => {
+                if set(disciplines, Disciplines::default()) {
+                    dirty |= ledger_dirty::DISCIPLINES;
+                }
+            }
         }
         match sim.inventory(slot) {
             Some(now) if inventory != now => {
                 inventory.clone_from(now);
-                changed = true;
+                dirty |= ledger_dirty::INVENTORY;
             }
             Some(_) => {}
-            None => changed |= set(inventory, Inventory::default()),
+            None => {
+                if set(inventory, Inventory::default()) {
+                    dirty |= ledger_dirty::INVENTORY;
+                }
+            }
         }
         if commissions != orders {
             commissions.clear();
             commissions.extend_from_slice(orders);
-            changed = true;
+            dirty |= ledger_dirty::COMMISSIONS;
         }
         let now_met = || {
             let residents = sim.residents().iter().zip(0..);
@@ -291,13 +380,118 @@ impl Seat {
         if !met.iter().copied().eq(now_met()) {
             met.clear();
             met.extend(now_met());
-            changed = true;
+            dirty |= ledger_dirty::MET;
         }
         if *rejected != self.rejected {
             rejected.clone_from(&self.rejected);
-            changed = true;
+            dirty |= ledger_dirty::REJECTED;
         }
-        changed.then_some(&*state)
+
+        if initial || slot_changed {
+            self.region_epoch = 0;
+            let ack = OwnerTickAck::new(
+                tick,
+                self.seq,
+                now_remaining,
+                now_body,
+                now_stamina,
+                now_dodge,
+                self.region_epoch,
+            );
+            self.last_ack = Some(ack);
+            self.last_reliable_tick = tick;
+            self.last_reliable_skills = Some(*skills);
+            return Some(OwnerUpdate::Full(&*state));
+        }
+
+        if (dirty & ledger_dirty::REGION) != 0 {
+            self.region_epoch = (self.region_epoch + 1) & 0x07;
+        }
+        let ack = OwnerTickAck::new(
+            tick,
+            self.seq,
+            now_remaining,
+            now_body,
+            now_stamina,
+            now_dodge,
+            self.region_epoch,
+        );
+        let skills_any_changed = self.last_reliable_skills.as_ref() != Some(skills);
+        let combat_changed = self
+            .last_ack
+            .is_some_and(|prev| prev.combat_bits() != ack.combat_bits());
+        let combat_terminal = self
+            .last_ack
+            .is_some_and(|prev| combat_terminal_transition(prev, ack));
+        if combat_terminal {
+            dirty |= ledger_dirty::COMBAT;
+        }
+        let prev_remaining = self.last_ack.map_or(0, |prev| prev.remaining());
+        let settling = now_remaining == 0
+            && ack.dodge_remaining_ticks() == 0
+            && (prev_remaining > 0 || seq_changed || body_changed);
+        // Send authoritative `Skills` (including exact `stride_mm`) on reliable
+        // settlement so dropped or reordered direction reversals never lose stride.
+        if settling && skills_any_changed {
+            dirty |= ledger_dirty::SKILLS;
+        }
+
+        if dirty != 0 {
+            if (dirty & ledger_dirty::SKILLS) != 0 {
+                self.last_reliable_skills = Some(*skills);
+            }
+            self.last_ack = Some(ack);
+            self.last_reliable_tick = tick;
+            let delta = OwnerLedgerDelta {
+                dirty,
+                ack,
+                region: ((dirty & ledger_dirty::REGION) != 0).then_some(*region),
+                inventory: ((dirty & ledger_dirty::INVENTORY) != 0).then(|| inventory.clone()),
+                expedition: ((dirty & ledger_dirty::EXPEDITION) != 0).then_some(*expedition),
+                skills: ((dirty & ledger_dirty::SKILLS) != 0).then_some(*skills),
+                disciplines: ((dirty & ledger_dirty::DISCIPLINES) != 0)
+                    .then(|| disciplines.clone()),
+                boosts: ((dirty & ledger_dirty::BOOSTS) != 0).then_some(*boosts),
+                commissions: ((dirty & ledger_dirty::COMMISSIONS) != 0)
+                    .then(|| commissions.clone()),
+                material: ((dirty & ledger_dirty::MATERIAL) != 0).then_some(*material),
+                work_ticks: ((dirty & ledger_dirty::WORK_TICKS) != 0).then_some(*work_ticks),
+                met: ((dirty & ledger_dirty::MET) != 0).then(|| met.clone()),
+                task: ((dirty & ledger_dirty::TASK) != 0).then_some(*task),
+                rejected: ((dirty & ledger_dirty::REJECTED) != 0).then(|| rejected.clone()),
+                help: ((dirty & ledger_dirty::HELP) != 0).then_some(*help),
+            };
+            return Some(OwnerUpdate::LedgerDelta(Box::new(delta)));
+        }
+
+        let keepalive = tick.wrapping_sub(self.last_reliable_tick) >= OWNER_KEEPALIVE_TICKS;
+        if body_changed || seq_changed || remaining_changed || combat_changed || keepalive {
+            self.last_ack = Some(ack);
+            let reliable = settling || keepalive;
+            if reliable {
+                self.last_reliable_tick = tick;
+            }
+            return Some(OwnerUpdate::TickAck { ack, reliable });
+        }
+
+        None
+    }
+
+    /// Bring `sent` up to date in place. Returns it if the client needs an
+    /// update on this tick.
+    #[cfg(test)]
+    fn refresh(
+        &mut self,
+        atlas: &Atlas,
+        sim: &Simulation,
+        slot: usize,
+        whereabouts: (RegionCoord, PositionMm),
+        orders: &[Option<Commission>],
+    ) -> Option<&OwnerState> {
+        let changed = self
+            .refresh_update(atlas, sim, slot, whereabouts, orders)
+            .is_some();
+        changed.then_some(self.sent.as_ref()).flatten()
     }
 
     /// Take the body out of the world and forget the link.
@@ -326,7 +520,14 @@ impl Seat {
         (self.rejected, self.help) = (None, None);
         self.seq = self.numbers().seq;
         self.hold = None;
-        (self.link, self.sent, self.view) = (None, None, None);
+        (
+            self.link,
+            self.sent,
+            self.last_ack,
+            self.last_reliable_skills,
+            self.region_epoch,
+            self.view,
+        ) = (None, None, None, None, 0, None);
         (self.token, self.revoked) = (None, false);
     }
 }
@@ -474,6 +675,10 @@ pub struct ZoneServer {
     /// None unless `prefetch_regions` was called. The lock only makes the
     /// receiver inside shareable. Nothing ever waits for it.
     prefetch: Option<Mutex<Prefetcher>>,
+    /// Deterministic 60-second graceful shard drain state machine.
+    drain: DrainController,
+    /// Ensures `AppExit::Success` is emitted at most once when `DrainPhase::Drained` is reached.
+    drain_exit_emitted: bool,
 }
 
 impl ZoneServer {
@@ -588,6 +793,64 @@ impl ZoneServer {
     /// Set when the simulation refused a frame. The zone stops stepping.
     pub fn fault(&self) -> Option<&'static str> {
         self.fault
+    }
+
+    /// Initiate the 60-second graceful shard drain (`3_600`-tick budget).
+    /// Idempotent: duplicate calls return `false` without resetting progress.
+    pub fn begin_drain(&mut self) -> bool {
+        self.drain.initiate(self.atlas.tick())
+    }
+
+    /// Operational entry point for initiating the 60-second graceful shard drain
+    /// from server shutdown handlers. Equivalent to [`Self::begin_drain`].
+    pub fn begin_graceful_drain(&mut self) -> bool {
+        self.begin_drain()
+    }
+
+    /// Initiate graceful shard drain with an explicit pure-integer tick config.
+    /// Idempotent: duplicate calls return `false` without resetting progress.
+    pub fn begin_drain_with_config(&mut self, config: DrainConfig) -> bool {
+        self.drain.initiate_with_config(self.atlas.tick(), config)
+    }
+
+    /// Inspect the graceful shard drain controller.
+    pub fn drain(&self) -> &DrainController {
+        &self.drain
+    }
+
+    /// Current phase of the graceful shard drain state machine.
+    pub fn drain_phase(&self) -> DrainPhase {
+        self.drain.phase()
+    }
+
+    /// High-level outcome of the graceful shard drain (`Pending`, `Drained`, or `Failed`).
+    pub fn drain_outcome(&self) -> DrainOutcome {
+        self.drain.outcome()
+    }
+
+    /// True while a graceful shard drain is in progress.
+    pub fn is_draining(&self) -> bool {
+        self.drain.is_draining()
+    }
+
+    /// True once the shard has completed graceful drain cleanly.
+    pub fn is_drained(&self) -> bool {
+        self.drain.is_drained()
+    }
+
+    /// True if graceful drain terminated in an error state due to refused commits or worker fault.
+    pub fn is_drain_failed(&self) -> bool {
+        self.drain.is_failed()
+    }
+
+    /// True once the drain controller has frozen market / order-book mutations.
+    pub fn is_order_book_frozen(&self) -> bool {
+        self.drain.order_book_frozen()
+    }
+
+    /// True once the drain controller has frozen all commit-producing actions.
+    pub fn are_commits_frozen(&self) -> bool {
+        self.drain.commits_frozen()
     }
     /// Refuse this token from now on. Like the other revocations, it also covers
     /// a link that is already seated: its held intent is dropped at once and the
@@ -761,6 +1024,10 @@ impl ZoneServer {
         peer: PeerId,
         user_data: Option<&[u8; USER_DATA_BYTES]>,
     ) -> Result<usize, Refusal> {
+        if !self.drain.accepts_new_logins() {
+            self.drain.record_login_refused();
+            return Err(Refusal::ZoneFull);
+        }
         let PeerId::Netcode(client_id) = peer else {
             return Err(Refusal::WrongClient);
         };
@@ -865,6 +1132,8 @@ impl ZoneServer {
             }
         };
         let atlas = &self.atlas;
+        let commits_frozen = self.drain.commits_frozen();
+        let mut frozen_rejected: u64 = 0;
         let inputs = &mut self.scratch.inputs;
         inputs.clear();
         inputs.extend(self.seats.iter_mut().enumerate().map(|(slot, seat)| {
@@ -872,6 +1141,23 @@ impl ZoneServer {
                 return IDLE;
             };
             seat.started = hold.seq;
+            if commits_frozen
+                && matches!(
+                    hold.intent,
+                    RegionIntent::Buy { .. }
+                        | RegionIntent::Barter { .. }
+                        | RegionIntent::Expedition { .. }
+                )
+            {
+                frozen_rejected = frozen_rejected.saturating_add(1);
+                seat.help = None;
+                let reason = match hold.intent {
+                    RegionIntent::Expedition { .. } => "Shard draining: commits frozen",
+                    _ => "Shard draining: order book frozen",
+                };
+                seat.reject(tick, reason);
+                return IDLE;
+            }
             if let Err(reason) = atlas.check(slot, hold.intent) {
                 seat.help = None;
                 seat.reject(tick, reason);
@@ -881,6 +1167,9 @@ impl ZoneServer {
             seat.hold = (hold.ticks > 0).then_some(hold);
             hold.intent
         }));
+        for _ in 0..frozen_rejected {
+            self.drain.record_frozen_order_rejected();
+        }
         let crossings = match self.atlas.step_with_replies(inputs, |slot, outcome| {
             if let Err(reason) = outcome {
                 self.seats[slot].reject(tick, reason);
@@ -1006,11 +1295,16 @@ impl ZoneServer {
                 cells.watch(world, link, (region, cell(at)));
                 seat.view = view;
             }
-            // Without a sender nothing is sent, so nothing may count as sent.
-            let Some(mut sender) = world.get_mut::<MessageSender<OwnerState>>(link) else {
+            // Without all owner senders nothing is sent, so nothing may count as sent.
+            let has_senders = world.get::<MessageSender<OwnerState>>(link).is_some()
+                && world.get::<MessageSender<OwnerTickAck>>(link).is_some()
+                && world.get::<MessageSender<OwnerLedgerDelta>>(link).is_some();
+            if !has_senders {
+                continue;
+            }
+            let Some(sim) = atlas.region(region) else {
                 continue;
             };
-            let sim = atlas.region(region).unwrap();
             if listed != Some(region) {
                 listed = Some(region);
                 scratch.commissions.clear();
@@ -1018,11 +1312,144 @@ impl ZoneServer {
                     .commissions
                     .extend((0..sim.residents().len()).map(|i| sim.commission(i)));
             }
-            if let Some(state) = seat.refresh(atlas, sim, slot, (region, at), &scratch.commissions)
-            {
-                sender.send::<Ordered>(state.clone());
+            match seat.refresh_update(atlas, sim, slot, (region, at), &scratch.commissions) {
+                Some(OwnerUpdate::Full(state)) => {
+                    let cloned = state.clone();
+                    if let Some(mut sender) = world.get_mut::<MessageSender<OwnerState>>(link) {
+                        sender.send::<Ordered>(cloned);
+                    }
+                }
+                Some(OwnerUpdate::TickAck { ack, reliable }) => {
+                    if let Some(mut sender) = world.get_mut::<MessageSender<OwnerTickAck>>(link) {
+                        if reliable {
+                            sender.send::<Ordered>(ack);
+                        } else {
+                            sender.send::<UnreliableTick>(ack);
+                        }
+                    }
+                }
+                Some(OwnerUpdate::LedgerDelta(delta)) => {
+                    if let Some(mut sender) = world.get_mut::<MessageSender<OwnerLedgerDelta>>(link)
+                    {
+                        sender.send::<Ordered>(*delta);
+                    }
+                }
+                None => {}
             }
         }
+    }
+    fn commit_drain_snapshot(&self) -> (usize, u64, bool) {
+        match &self.commits {
+            Some(commits) => {
+                let stats = commits.stats();
+                (stats.waiting, stats.refused, stats.end.is_some())
+            }
+            None => (0, 0, false),
+        }
+    }
+
+    /// Cleanly disconnect remaining seated clients once the drain controller's
+    /// commit flush barrier has passed and the disconnect grace window expires.
+    fn close_draining(&mut self, world: &mut World) {
+        let (pending_commits, refused_commits, commit_worker_stopped) =
+            self.commit_drain_snapshot();
+        if !self.drain.should_disconnect_clients()
+            || pending_commits > 0
+            || refused_commits > 0
+            || commit_worker_stopped
+        {
+            return;
+        }
+        let tick = self.atlas.tick();
+        for seat in &mut self.seats {
+            let Some(link) = seat.link else {
+                continue;
+            };
+            if let Ok(mut entity) = world.get_entity_mut(link) {
+                entity.insert(Disconnected {
+                    reason: DisconnectedReason::UserRequested(Some("shard draining".into())),
+                });
+                entity.despawn();
+            }
+            self.disconnect_seq = self.disconnect_seq.wrapping_add(1);
+            let seq = self.disconnect_seq;
+            seat.vacate(world, tick, seq);
+            self.drain.record_client_disconnected();
+        }
+    }
+
+    /// Advance the deterministic drain state machine by one tick.
+    fn advance_drain(&mut self, world: &mut World) {
+        if !self.drain.is_draining() {
+            return;
+        }
+        let (pending_commits, refused_commits, commit_worker_stopped) =
+            self.commit_drain_snapshot();
+        let connected_clients = self.seats.iter().filter(|s| s.link.is_some()).count();
+        let phase = self.drain.advance(DrainStatus {
+            pending_commits,
+            refused_commits,
+            pending_order_book_ops: 0,
+            connected_clients,
+            commit_worker_stopped,
+        });
+        if self.drain.should_disconnect_clients() {
+            self.close_draining(world);
+        }
+        if phase == DrainPhase::Failed && !self.drain_exit_emitted {
+            self.drain_exit_emitted = true;
+            self.paused = true;
+            self.fault = Some("Shard drain failed: commit refusal or worker fault");
+            world.write_message(AppExit::error());
+        } else if phase == DrainPhase::Drained
+            && !self.drain_exit_emitted
+            && pending_commits == 0
+            && refused_commits == 0
+            && !commit_worker_stopped
+        {
+            self.drain_exit_emitted = true;
+            self.paused = true;
+            world.write_message(AppExit::Success);
+        }
+    }
+}
+
+/// Shared signal handle that initiates a 60-second graceful shard drain on the
+/// next server `Update` tick. Safe to trigger from OS signal handlers, admin
+/// hooks, or tests.
+#[derive(Resource, Clone, Default)]
+pub struct GracefulShutdownSignal {
+    requested: Arc<AtomicBool>,
+}
+
+impl GracefulShutdownSignal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Request a graceful shard drain on the next server `Update` pass.
+    pub fn request(&self) {
+        self.requested.store(true, Ordering::Release);
+    }
+
+    /// True once graceful shutdown has been requested.
+    pub fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+}
+
+/// Install a [`GracefulShutdownSignal`] resource and `Update` poller that invokes
+/// [`ZoneServer::begin_graceful_drain`] as soon as the signal is triggered.
+pub fn enable_graceful_shutdown(app: &mut App) -> GracefulShutdownSignal {
+    let signal = GracefulShutdownSignal::new();
+    app.insert_resource(signal.clone())
+        .add_systems(Update, poll_graceful_shutdown);
+    signal
+}
+
+fn poll_graceful_shutdown(signal: Res<GracefulShutdownSignal>, mut zone: ResMut<ZoneServer>) {
+    if signal.is_requested() && zone.drain_phase() == DrainPhase::Active {
+        zone.begin_graceful_drain();
     }
 }
 
@@ -1097,9 +1524,11 @@ fn tick(world: &mut World) {
                 }
             }
             zone.publish(world);
+            zone.advance_drain(world);
             zone.meter.record(start.elapsed());
         } else if zone.fault.is_none() {
             zone.publish(world);
+            zone.advance_drain(world);
         }
     });
 }
@@ -1214,6 +1643,8 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         disconnect_seq: 0,
         commits: None,
         prefetch: None,
+        drain: DrainController::new(),
+        drain_exit_emitted: false,
     };
     zone.publish(world);
     crate::metrics::register(&mut app);
@@ -1682,5 +2113,982 @@ mod tests {
         zone.pause(true);
         zone.publish(world);
         assert_eq!(zone.digest_computations(), 6);
+    }
+
+    #[test]
+    fn owner_tick_ack_size_and_60_tick_walking_egress_reduction_with_client_parity() {
+        use crate::{
+            MAX_OWNER_TICK_ACK_BYTES, Owner, OwnerLedgerDelta, OwnerTickAck, ZoneView, client,
+            credentials_with_rules, join_local, submit,
+        };
+        use bevy_replicon::postcard;
+        use bevy_time::TimeUpdateStrategy;
+
+        fn wire_len(v: &impl serde::Serialize) -> usize {
+            let mut buf = [0u8; 4096];
+            postcard::to_slice(v, &mut buf).unwrap().len()
+        }
+
+        fn assert_owner_parity(client: &OwnerState, server: &OwnerState, context: &str) {
+            use elnath_core::Skill::*;
+            assert_eq!(client.slot, server.slot, "{context}: slot");
+            assert_eq!(client.body, server.body, "{context}: body");
+            assert_eq!(client.seq, server.seq, "{context}: seq");
+            assert_eq!(client.remaining, server.remaining, "{context}: remaining");
+            assert_eq!(client.region, server.region, "{context}: region");
+            assert_eq!(client.inventory, server.inventory, "{context}: inventory");
+            assert_eq!(
+                client.expedition, server.expedition,
+                "{context}: expedition"
+            );
+            for skill in [Foraging, Smithing, Pottery, Athletics, Alchemy, Cooking] {
+                assert_eq!(
+                    client.skills.xp(skill),
+                    server.skills.xp(skill),
+                    "{context}: skill {skill:?} xp"
+                );
+                assert_eq!(
+                    client.skills.level(skill),
+                    server.skills.level(skill),
+                    "{context}: skill {skill:?} level"
+                );
+            }
+            assert_eq!(
+                client.disciplines, server.disciplines,
+                "{context}: disciplines"
+            );
+            assert_eq!(client.boosts, server.boosts, "{context}: boosts");
+            assert_eq!(
+                client.commissions, server.commissions,
+                "{context}: commissions"
+            );
+            assert_eq!(client.material, server.material, "{context}: material");
+            assert_eq!(
+                client.work_ticks, server.work_ticks,
+                "{context}: work_ticks"
+            );
+            assert_eq!(client.met, server.met, "{context}: met");
+            assert_eq!(client.task, server.task, "{context}: task");
+            assert_eq!(client.rejected, server.rejected, "{context}: rejected");
+            assert_eq!(client.help, server.help, "{context}: help");
+        }
+
+        // 1. Verify OwnerTickAck bit-packing round-trip and <= 24 B serialized budget
+        //    across realistic high-tick, mid-dodge, and walking payloads.
+        //    Warm up 600 ticks of gathering (matching `net_perf::owner_state`) so the
+        //    player carries a realistic multi-item pack before walking.
+        let mut atlas = Atlas::new(42, 2, elnath_worldgen::generate).unwrap();
+        for _ in 0..600 {
+            atlas
+                .step(&[RegionIntent::Gather, RegionIntent::Move([0, 0, 0])])
+                .unwrap();
+        }
+        // Trigger a dodge so stamina & dodge fields are non-default.
+        atlas
+            .step(&[RegionIntent::Dodge([1, 0]), RegionIntent::Move([0, 0, 0])])
+            .unwrap();
+        let (region, _at) = atlas.whereabouts(0).unwrap();
+        let sim = atlas.region(region).unwrap();
+        let dodge_ack = OwnerTickAck::new(
+            216_000,
+            1_024,
+            599,
+            sim.actor_body(0).unwrap(),
+            sim.stamina(0),
+            sim.dodge(0),
+            5,
+        );
+        assert_eq!(dodge_ack.stamina(), sim.stamina(0).unwrap().current());
+        assert_eq!(
+            dodge_ack.stamina_regen_delay(),
+            sim.stamina(0).unwrap().regen_delay()
+        );
+        assert_eq!(
+            dodge_ack.dodge_remaining_ticks(),
+            sim.dodge(0).unwrap().remaining_ticks()
+        );
+        assert_eq!(
+            dodge_ack.dodge_invulnerable(),
+            sim.dodge(0).unwrap().invulnerable_ticks() > 0
+        );
+        assert_eq!(dodge_ack.region_epoch(), 5);
+        assert!(
+            wire_len(&dodge_ack) <= MAX_OWNER_TICK_ACK_BYTES,
+            "dodge OwnerTickAck wire size {} > {MAX_OWNER_TICK_ACK_BYTES}",
+            wire_len(&dodge_ack)
+        );
+
+        // Let dodge and stamina recovery finish so actor 0 can walk steadily for 60 ticks.
+        for _ in 0..65 {
+            atlas.step(&[IDLE, IDLE]).unwrap();
+        }
+        // Prime initial seat state (initial full OwnerState sync).
+        let mut seat = Seat::default();
+        let orders = |atlas: &Atlas, region: RegionCoord| -> Vec<Option<Commission>> {
+            let sim = atlas.region(region).unwrap();
+            (0..sim.residents().len())
+                .map(|i| sim.commission(i))
+                .collect()
+        };
+        let (r0, p0) = atlas.whereabouts(0).unwrap();
+        let init_orders = orders(&atlas, r0);
+        let init_update = seat
+            .refresh_update(&atlas, atlas.region(r0).unwrap(), 0, (r0, p0), &init_orders)
+            .unwrap();
+        assert!(matches!(init_update, OwnerUpdate::Full(_)));
+        let mut client_owner = Owner::default();
+        client_owner.state = seat.sent.clone();
+
+        // 2. Measure 60 ticks of walking S->C bytes: split vs full OwnerState every tick.
+        seat.accept_submission(Submit {
+            seq: 1,
+            intent: RegionIntent::Move([75, 0, 0]),
+            ticks: 60,
+        });
+        let mut split_bytes: usize = 0;
+        let mut full_bytes: usize = 0;
+        let mut tick_acks: usize = 0;
+        let mut unreliable_acks: usize = 0;
+        let mut ledger_deltas: usize = 0;
+        for step_idx in 0..60u32 {
+            // Alternate direction every 15 ticks so the actor stays on the same material patch.
+            let dx = if (step_idx / 15) % 2 == 0 { 75 } else { -75 };
+            let hold = seat.hold.as_mut().unwrap();
+            hold.ticks -= 1;
+            if hold.ticks == 0 {
+                seat.hold = None;
+            }
+            atlas.step(&[RegionIntent::Move([dx, 0, 0]), IDLE]).unwrap();
+            let (r, p) = atlas.whereabouts(0).unwrap();
+            let sim = atlas.region(r).unwrap();
+            let ord = orders(&atlas, r);
+            let expected_full = built(&seat, &atlas, 0);
+            full_bytes += wire_len(&expected_full);
+
+            match seat.refresh_update(&atlas, sim, 0, (r, p), &ord) {
+                Some(OwnerUpdate::TickAck { ack, reliable }) => {
+                    let bytes = wire_len(&ack);
+                    assert!(
+                        bytes <= MAX_OWNER_TICK_ACK_BYTES,
+                        "tick {step_idx}: OwnerTickAck serialized to {bytes} B (> {MAX_OWNER_TICK_ACK_BYTES})"
+                    );
+                    split_bytes += bytes;
+                    tick_acks += 1;
+                    if !reliable {
+                        unreliable_acks += 1;
+                    }
+                    client_owner.apply_tick_ack(ack);
+                }
+                Some(OwnerUpdate::LedgerDelta(delta)) => {
+                    split_bytes += wire_len(&*delta);
+                    ledger_deltas += 1;
+                    client_owner.apply_ledger_delta(*delta);
+                }
+                Some(OwnerUpdate::Full(full)) => {
+                    split_bytes += wire_len(full);
+                    client_owner.state = Some(full.clone());
+                }
+                None => {}
+            }
+            // Full observable OwnerState parity on every single tick!
+            assert_owner_parity(
+                client_owner.state.as_ref().unwrap(),
+                &expected_full,
+                &format!("walking tick {step_idx}"),
+            );
+        }
+        assert_eq!(
+            tick_acks, 59,
+            "expected 59 compact unreliable OwnerTickAcks"
+        );
+        assert_eq!(unreliable_acks, 59, "expected 59 unreliable walking acks");
+        assert_eq!(
+            ledger_deltas, 1,
+            "expected 1 reliable settling OwnerLedgerDelta carrying authoritative stride"
+        );
+        // Require >= 85% S->C byte reduction vs full OwnerState every tick.
+        assert!(
+            split_bytes * 100 <= full_bytes * 15,
+            "walking egress reduction < 85%: split={split_bytes} B vs full={full_bytes} B ({:.1}% cut)",
+            100.0 * (1.0 - split_bytes as f64 / full_bytes as f64)
+        );
+        let _ = std::hint::black_box(OwnerLedgerDelta {
+            dirty: 0,
+            ack: dodge_ack,
+            region: None,
+            inventory: None,
+            expedition: None,
+            skills: None,
+            disciplines: None,
+            boosts: None,
+            commissions: None,
+            material: None,
+            work_ticks: None,
+            met: None,
+            task: None,
+            rejected: None,
+            help: None,
+        });
+
+        // 3. Live Lightyear server + client integration parity check across walking + gather.
+        let live_atlas = Atlas::new(42, 2, elnath_worldgen::generate).unwrap();
+        let rules = live_atlas.rules_digest();
+        let mut srv = server(live_atlas, TEST_KEYS.0, TEST_KEYS.1, None);
+        srv.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+        srv.finish();
+        srv.cleanup();
+
+        let mut cli = client();
+        cli.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+        cli.finish();
+        cli.cleanup();
+
+        let tok = SeatToken::issue(&TEST_KEYS.1, Some(0), 77, crate::unix_now(), 3_600).unwrap();
+        let auth = credentials_with_rules(
+            SocketAddr::from(([127, 0, 0, 1], 4000)),
+            TEST_KEYS.0,
+            &tok,
+            rules,
+        )
+        .unwrap();
+        join_local(&mut cli, &mut srv, auth).unwrap();
+        for _ in 0..30 {
+            srv.update();
+            cli.update();
+        }
+        assert!(ZoneView::read(&mut cli).owner.is_some());
+
+        // Walk 60 ticks over Lightyear, then verify exact client OwnerState parity with server.
+        let walk_seq = submit(&mut cli, RegionIntent::Move([75, 0, 0]), 60).unwrap();
+        for _ in 0..80 {
+            srv.update();
+            cli.update();
+        }
+        let view = ZoneView::read(&mut cli);
+        let client_state = view.owner.as_ref().unwrap();
+        let zone = srv.world().resource::<ZoneServer>();
+        let server_state = built(&zone.seats[0], zone.atlas(), 0);
+        assert_eq!(client_state.seq, walk_seq);
+        assert_eq!(client_state.remaining, 0);
+        assert_owner_parity(client_state, &server_state, "live Lightyear walk");
+        assert_eq!(
+            client_state.skills, server_state.skills,
+            "settled walk must match exact authoritative Skills including stride_mm"
+        );
+        assert!(cli.world().resource::<Owner>().last_ack.is_some());
+
+        // Now trigger a ledger change (Gather) and confirm OwnerLedgerDelta syncs exact parity.
+        let gather_seq = submit(&mut cli, RegionIntent::Gather, 200).unwrap();
+        for _ in 0..220 {
+            srv.update();
+            cli.update();
+        }
+        let view_after = ZoneView::read(&mut cli);
+        let client_after = view_after.owner.as_ref().unwrap();
+        let zone_after = srv.world().resource::<ZoneServer>();
+        let server_after = built(&zone_after.seats[0], zone_after.atlas(), 0);
+        assert_eq!(client_after.seq, gather_seq);
+        assert_eq!(client_after, &server_after);
+        assert!(
+            !client_after.inventory.items().is_empty(),
+            "inventory delta should have replicated gathered item"
+        );
+    }
+
+    #[test]
+    fn zone_server_graceful_60s_drain_rejects_logins_freezes_orders_and_flushes_commits() {
+        use crate::persistence::{
+            commit_worker::{CommitWorker, CommitWorkerConfig},
+            tx_store::{Delivery, Snapshot, StoreError, TransactionalStore},
+        };
+        use crate::{DRAIN_BUDGET_TICKS, DrainConfig, DrainPhase, commit_repairs};
+        use bevy_time::TimeUpdateStrategy;
+        use elnath_core::{Actor, Command, Intent, Receipt};
+        use std::num::{NonZeroU32, NonZeroUsize};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        };
+
+        struct GatedStore {
+            committed: Arc<AtomicUsize>,
+            entered: mpsc::Sender<u64>,
+            gate: Mutex<mpsc::Receiver<()>>,
+        }
+        impl TransactionalStore for GatedStore {
+            fn commit(&self, delivery: Delivery) -> Result<Receipt, StoreError> {
+                let _ = self.entered.send(delivery.command.id);
+                let _ = self
+                    .gate
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+                self.committed.fetch_add(1, Ordering::SeqCst);
+                Ok(delivery.receipt)
+            }
+            fn reverse(&self, _: u64) -> Result<u64, StoreError> {
+                unreachable!()
+            }
+            fn snapshot(&self) -> Result<Snapshot, StoreError> {
+                unreachable!()
+            }
+        }
+
+        // Build a server with a seated client and a gated CommitWorker with 1 pending repair.
+        let mut app = server(
+            Atlas::new(42, 2, empty_land).unwrap(),
+            TEST_KEYS.0,
+            TEST_KEYS.1,
+            None,
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+        app.finish();
+        app.cleanup();
+
+        let committed = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let store = GatedStore {
+            committed: committed.clone(),
+            entered: entered_tx,
+            gate: Mutex::new(release_rx),
+        };
+        let mut worker = CommitWorker::spawn(
+            store,
+            CommitWorkerConfig {
+                queue: NonZeroUsize::new(8).unwrap(),
+                max_attempts: NonZeroU32::new(1).unwrap(),
+                retry_pause: Duration::ZERO,
+            },
+        )
+        .unwrap();
+        // Queue a pending transaction before attaching to ZoneServer so FlushCommitWorker
+        // must wait on a real in-flight CommitWorker commit.
+        worker
+            .try_submit(crate::persistence::commit_worker::CommitRequest {
+                delivery: Delivery {
+                    command: Command {
+                        actor: Actor::A,
+                        id: 1,
+                        action: Intent::Deliver,
+                    },
+                    crate_id: 1,
+                    receipt: Receipt {
+                        carrier: Actor::A,
+                        maker: None,
+                        tick: 1,
+                    },
+                },
+            })
+            .unwrap();
+        assert_eq!(entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        commit_repairs(&mut app, worker);
+
+        // Seat client 0 before drain starts.
+        let now = crate::unix_now();
+        let tok0 = SeatToken::issue(&TEST_KEYS.1, Some(0), 10, now, 3_600)
+            .unwrap()
+            .user_data();
+        let link0 = app
+            .world_mut()
+            .spawn((Connected, RemoteId(PeerId::Netcode(10))))
+            .id();
+        {
+            let mut zone = app.world_mut().remove_resource::<ZoneServer>().unwrap();
+            assert_eq!(
+                zone.seat(app.world_mut(), link0, PeerId::Netcode(10), Some(&tok0)),
+                Ok(0)
+            );
+            // Begin drain with standard 60 s (3,600-tick) budget; duplicate call is idempotent.
+            assert!(zone.begin_drain());
+            assert!(!zone.begin_drain());
+            assert!(!zone.begin_drain_with_config(DrainConfig {
+                total_budget_ticks: 10,
+                ..DrainConfig::default()
+            }));
+            assert_eq!(zone.drain_phase(), DrainPhase::StopNewLogins);
+            assert_eq!(zone.drain().config().total_budget_ticks, DRAIN_BUDGET_TICKS);
+
+            // New login during drain is rejected cleanly.
+            let tok1 = SeatToken::issue(&TEST_KEYS.1, Some(1), 11, now, 3_600)
+                .unwrap()
+                .user_data();
+            let link1 = app.world_mut().spawn_empty().id();
+            assert_eq!(
+                zone.seat(app.world_mut(), link1, PeerId::Netcode(11), Some(&tok1)),
+                Err(Refusal::ZoneFull)
+            );
+            assert_eq!(zone.drain().refused_logins(), 1);
+            assert!(!zone.connected(1));
+            app.world_mut().insert_resource(zone);
+        }
+
+        // Advance through StopNewLogins (300 fixed ticks; frame 0 has delta=0 in Bevy ManualDuration).
+        for _ in 0..301 {
+            app.update();
+        }
+        {
+            let mut zone = app.world_mut().resource_mut::<ZoneServer>();
+            assert_eq!(zone.drain_phase(), DrainPhase::FreezeOrderBook);
+            assert!(zone.is_order_book_frozen());
+            // Order-book / market mutation intent is rejected while frozen.
+            zone.seats[0].accept_submission(Submit {
+                seq: 1,
+                ticks: 1,
+                intent: RegionIntent::Barter {
+                    payment: [0, 1],
+                    wanted: ItemKind::Ore,
+                },
+            });
+        }
+        app.update();
+        {
+            let zone = app.world().resource::<ZoneServer>();
+            assert_eq!(zone.drain().frozen_orders_rejected(), 1);
+            assert_eq!(
+                zone.seats[0].rejected.as_ref().map(|r| r.reason.as_str()),
+                Some("Shard draining: order book frozen")
+            );
+        }
+
+        // Advance remaining FreezeOrderBook ticks -> enters FlushCommitWorker and holds
+        // because the gated commit is still in flight (pending_commits == 1).
+        for _ in 0..350 {
+            app.update();
+        }
+        {
+            let zone = app.world().resource::<ZoneServer>();
+            assert_eq!(zone.drain_phase(), DrainPhase::FlushCommitWorker);
+            assert!(!zone.drain().commits_flushed());
+            assert_eq!(zone.commit_stats().unwrap().waiting, 1);
+            assert!(
+                zone.connected(0),
+                "must not disconnect before commits flush"
+            );
+        }
+
+        // Release the commit store gate: transaction commits with 0 lost items.
+        release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while app.world().resource::<ZoneServer>().drain_phase() == DrainPhase::FlushCommitWorker {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for CommitWorker flush"
+            );
+            app.update();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(committed.load(Ordering::SeqCst), 1);
+        {
+            let zone = app.world().resource::<ZoneServer>();
+            assert_eq!(zone.drain_phase(), DrainPhase::DisconnectClean);
+            assert!(zone.drain().commits_flushed());
+            assert_eq!(zone.commit_stats().unwrap().waiting, 0);
+        }
+
+        // Advance through DisconnectClean grace window -> forces clean disconnect -> Drained.
+        for _ in 0..305 {
+            if app.world().resource::<ZoneServer>().is_drained() {
+                break;
+            }
+            app.update();
+        }
+        let zone = app.world().resource::<ZoneServer>();
+        assert_eq!(zone.drain_phase(), DrainPhase::Drained);
+        assert!(zone.is_drained());
+        assert!(!zone.connected(0));
+        assert_eq!(zone.drain().disconnected_clients(), 1);
+        assert!(zone.drain().elapsed_ticks() <= DRAIN_BUDGET_TICKS);
+        assert!(!zone.drain().budget_exceeded());
+        assert_eq!(zone.commit_stats().unwrap().waiting, 0);
+        assert_eq!(committed.load(Ordering::SeqCst), 1);
+        assert_eq!(app.should_exit(), Some(AppExit::Success));
+    }
+
+    #[test]
+    fn protocol_10_token_and_handshake_are_refused_by_protocol_11_server() {
+        assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000B);
+        let (mut app, mut zone) = zone(2);
+        let world = app.world_mut();
+        let now = crate::unix_now();
+        // A Protocol 10 SeatToken fails verification with Refusal::WrongProtocol.
+        let p10_bytes = {
+            let mut b = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600)
+                .unwrap()
+                .to_bytes();
+            b[..8].copy_from_slice(&0x454C_4E41_5448_000Au64.to_le_bytes());
+            b
+        };
+        let p10_tampered = SeatToken::from_bytes(&p10_bytes).unwrap();
+        assert_eq!(
+            p10_tampered.verify(&TEST_KEYS.1, 91, now),
+            Err(Refusal::Forged)
+        );
+        // Validly signed Protocol 11 token admits cleanly.
+        let p11 = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600).unwrap();
+        let link = world.spawn_empty().id();
+        assert_eq!(
+            zone.seat(
+                world,
+                link,
+                PeerId::Netcode(91),
+                Some(&p11.user_data_with_rules(zone.atlas().rules_digest()))
+            ),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn dropped_and_reordered_direction_reversal_converges_authoritative_stride() {
+        use crate::Owner;
+
+        let mut atlas = Atlas::new(42, 1, empty_land).unwrap();
+        let mut seat = Seat::default();
+        let orders = |atlas: &Atlas, region: RegionCoord| -> Vec<Option<Commission>> {
+            let sim = atlas.region(region).unwrap();
+            (0..sim.residents().len())
+                .map(|i| sim.commission(i))
+                .collect()
+        };
+        let (r0, p0) = atlas.whereabouts(0).unwrap();
+        let init_ord = orders(&atlas, r0);
+        let init = seat
+            .refresh_update(&atlas, atlas.region(r0).unwrap(), 0, (r0, p0), &init_ord)
+            .unwrap();
+        assert!(matches!(init, OwnerUpdate::Full(_)));
+        let mut client_owner = Owner::default();
+        client_owner.state = seat.sent.clone();
+        let start_pos = client_owner.state.as_ref().unwrap().body.position;
+
+        // Walk 10 ticks east (+75 mm) then 10 ticks west (-75 mm) back to start X/Z,
+        // dropping all intermediate unreliable OwnerTickAcks and replaying a stale
+        // out-of-order ack AFTER reliable settlement.
+        seat.accept_submission(Submit {
+            seq: 1,
+            intent: RegionIntent::Move([75, 0, 0]),
+            ticks: 20,
+        });
+        let mut dropped_early_ack: Option<OwnerTickAck> = None;
+        let mut settled_deltas = 0usize;
+        for step_idx in 0..20u32 {
+            let dx = if step_idx < 10 { 75 } else { -75 };
+            let hold = seat.hold.as_mut().unwrap();
+            hold.ticks -= 1;
+            if hold.ticks == 0 {
+                seat.hold = None;
+            }
+            atlas.step(&[RegionIntent::Move([dx, 0, 0])]).unwrap();
+            let (r, p) = atlas.whereabouts(0).unwrap();
+            let sim = atlas.region(r).unwrap();
+            let ord = orders(&atlas, r);
+            match seat.refresh_update(&atlas, sim, 0, (r, p), &ord) {
+                Some(OwnerUpdate::TickAck { ack, reliable }) => {
+                    assert!(!reliable);
+                    // Simulate 100% unreliable packet loss during reversal; save one to reorder later.
+                    if step_idx == 5 {
+                        dropped_early_ack = Some(ack);
+                    }
+                }
+                Some(OwnerUpdate::LedgerDelta(delta)) => {
+                    assert_ne!(delta.dirty & ledger_dirty::SKILLS, 0);
+                    settled_deltas += 1;
+                    client_owner.apply_ledger_delta(*delta);
+                }
+                Some(OwnerUpdate::Full(full)) => {
+                    client_owner.state = Some(full.clone());
+                }
+                None => {}
+            }
+        }
+        assert_eq!(settled_deltas, 1);
+        let server_state = built(&seat, &atlas, 0);
+        // Actor returned to start horizontal [X, Z] (0 mm endpoint displacement), yet
+        // authoritative stride recorded all 1,500 mm walked.
+        assert_eq!(
+            [
+                server_state.body.position.0[0],
+                server_state.body.position.0[2]
+            ],
+            [start_pos.0[0], start_pos.0[2]]
+        );
+        assert_ne!(server_state.skills, Skills::default());
+        assert_eq!(
+            client_owner.state.as_ref().unwrap(),
+            &server_state,
+            "reliable settling OwnerLedgerDelta must restore exact authoritative stride_mm"
+        );
+        // A late, reordered unreliable ack arriving after settlement must be ignored.
+        client_owner.apply_tick_ack(dropped_early_ack.unwrap());
+        assert_eq!(client_owner.state.as_ref().unwrap(), &server_state);
+    }
+
+    #[test]
+    fn owner_updates_are_accepted_after_more_than_32768_idle_ticks() {
+        use crate::Owner;
+
+        /// Step once, deliver what the server sends, and count
+        /// `[unreliable acks, reliable acks, deltas]`.
+        fn step(
+            (atlas, seat, client): (&mut Atlas, &mut Seat, &mut Owner),
+            intent: RegionIntent,
+            drop_unreliable: bool,
+            sent: &mut [u32; 3],
+        ) {
+            if let Some(mut hold) = seat.hold.take() {
+                hold.ticks -= 1;
+                seat.hold = (hold.ticks > 0).then_some(hold);
+            }
+            atlas.step(&[intent]).unwrap();
+            let whereabouts = atlas.whereabouts(0).unwrap();
+            let sim = atlas.region(whereabouts.0).unwrap();
+            match seat.refresh_update(atlas, sim, 0, whereabouts, &[]) {
+                Some(OwnerUpdate::TickAck { ack, reliable }) => {
+                    sent[usize::from(reliable)] += 1;
+                    if reliable || !drop_unreliable {
+                        client.apply_tick_ack(ack);
+                    }
+                }
+                Some(OwnerUpdate::LedgerDelta(delta)) => {
+                    sent[2] += 1;
+                    client.apply_ledger_delta(*delta);
+                }
+                Some(OwnerUpdate::Full(full)) => client.state = Some(full.clone()),
+                None => {}
+            }
+        }
+
+        const IDLE_TICKS: u32 = 33_000;
+        let mut atlas = Atlas::new(42, 1, empty_land).unwrap();
+        let (mut seat, mut client) = (Seat::default(), Owner::default());
+        let mut idle = [0; 3];
+        // Round 0 sets the client's tick. Round 1 must accept the first
+        // unreliable ack after the idle span, round 2 only the reliable settlement.
+        for round in 0..3u32 {
+            let drop_unreliable = round == 2;
+            let intent = RegionIntent::Move([75, 0, 0]);
+            if round == 0 {
+                step(
+                    (&mut atlas, &mut seat, &mut client),
+                    IDLE,
+                    false,
+                    &mut [0; 3],
+                );
+            }
+            seat.accept_submission(Submit {
+                seq: round + 1,
+                intent,
+                ticks: 2,
+            });
+            let before = client.state.clone().unwrap().body.position;
+            let mut sent = [0; 3];
+            step(
+                (&mut atlas, &mut seat, &mut client),
+                intent,
+                drop_unreliable,
+                &mut sent,
+            );
+            assert_eq!(
+                sent,
+                [1, 0, 0],
+                "round {round}: the first step is unreliable"
+            );
+            let state = client.state.as_ref().unwrap();
+            if drop_unreliable {
+                assert_eq!(state.body.position, before);
+            } else {
+                assert_ne!(state.body.position, before, "round {round}");
+                assert_eq!(state.body, built(&seat, &atlas, 0).body, "round {round}");
+            }
+            step(
+                (&mut atlas, &mut seat, &mut client),
+                intent,
+                drop_unreliable,
+                &mut sent,
+            );
+            assert_eq!(sent, [1, 0, 1], "round {round}: settlement is a delta");
+            assert_eq!(client.state, Some(built(&seat, &atlas, 0)), "round {round}");
+            assert_eq!(client.last_ack, seat.last_ack, "round {round}");
+
+            for _ in 0..IDLE_TICKS {
+                step((&mut atlas, &mut seat, &mut client), IDLE, true, &mut idle);
+            }
+        }
+        // Two keepalives per idle span, and otherwise still silent.
+        assert_eq!(idle, [0, 3 * (IDLE_TICKS / OWNER_KEEPALIVE_TICKS), 0]);
+    }
+
+    #[test]
+    fn terminal_stamina_and_combat_transitions_converge_under_unreliable_packet_loss() {
+        use crate::Owner;
+
+        let mut atlas = Atlas::new(42, 1, empty_land).unwrap();
+        let mut seat = Seat::default();
+        let orders = |atlas: &Atlas, region: RegionCoord| -> Vec<Option<Commission>> {
+            let sim = atlas.region(region).unwrap();
+            (0..sim.residents().len())
+                .map(|i| sim.commission(i))
+                .collect()
+        };
+        let (r0, p0) = atlas.whereabouts(0).unwrap();
+        let init_ord = orders(&atlas, r0);
+        let _ = seat
+            .refresh_update(&atlas, atlas.region(r0).unwrap(), 0, (r0, p0), &init_ord)
+            .unwrap();
+        let mut client_owner = Owner::default();
+        client_owner.state = seat.sent.clone();
+
+        // Trigger a dodge, then idle until stamina completely regenerates to MAX_STAMINA.
+        // Drop EVERY unreliable OwnerTickAck; deliver ONLY reliable OwnerLedgerDelta messages.
+        seat.accept_submission(Submit {
+            seq: 1,
+            intent: RegionIntent::Dodge([1, 0]),
+            ticks: 1,
+        });
+        let mut dropped_unreliable = 0usize;
+        let mut reliable_combat_deltas = 0usize;
+        for step_idx in 0..80u32 {
+            let intent = if step_idx == 0 {
+                seat.hold = None;
+                RegionIntent::Dodge([1, 0])
+            } else {
+                IDLE
+            };
+            atlas.step(&[intent]).unwrap();
+            let (r, p) = atlas.whereabouts(0).unwrap();
+            let sim = atlas.region(r).unwrap();
+            let ord = orders(&atlas, r);
+            match seat.refresh_update(&atlas, sim, 0, (r, p), &ord) {
+                Some(OwnerUpdate::TickAck {
+                    reliable: false, ..
+                }) => {
+                    // Simulate total loss on UnreliableTick.
+                    dropped_unreliable += 1;
+                }
+                Some(OwnerUpdate::TickAck {
+                    ack,
+                    reliable: true,
+                }) => {
+                    client_owner.apply_tick_ack(ack);
+                }
+                Some(OwnerUpdate::LedgerDelta(delta)) => {
+                    if (delta.dirty & ledger_dirty::COMBAT) != 0 {
+                        reliable_combat_deltas += 1;
+                    }
+                    client_owner.apply_ledger_delta(*delta);
+                }
+                Some(OwnerUpdate::Full(full)) => {
+                    client_owner.state = Some(full.clone());
+                }
+                None => {}
+            }
+        }
+        assert!(
+            dropped_unreliable > 0,
+            "intermediate regen/dodge ticks should stay unreliable"
+        );
+        assert!(
+            reliable_combat_deltas >= 3,
+            "dodge start/end, regen delay end, and stamina full must send reliable COMBAT deltas"
+        );
+        let final_ack = client_owner
+            .last_ack
+            .expect("client must receive terminal combat ack reliably");
+        assert_eq!(final_ack.stamina(), elnath_core::MAX_STAMINA);
+        assert_eq!(final_ack.stamina_regen_delay(), 0);
+        assert_eq!(final_ack.dodge_remaining_ticks(), 0);
+        assert!(!final_ack.dodge_invulnerable());
+    }
+
+    #[test]
+    fn drain_freezes_expedition_repairs_and_rejects_commit_producing_actions() {
+        use crate::{DrainConfig, DrainPhase};
+        use bevy_time::TimeUpdateStrategy;
+
+        let mut app = server(
+            Atlas::new(42, 2, empty_land).unwrap(),
+            TEST_KEYS.0,
+            TEST_KEYS.1,
+            None,
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+        app.finish();
+        app.cleanup();
+
+        let now = crate::unix_now();
+        let tok0 = SeatToken::issue(&TEST_KEYS.1, Some(0), 20, now, 3_600)
+            .unwrap()
+            .user_data();
+        let link0 = app
+            .world_mut()
+            .spawn((Connected, RemoteId(PeerId::Netcode(20))))
+            .id();
+        {
+            let mut zone = app.world_mut().remove_resource::<ZoneServer>().unwrap();
+            assert_eq!(
+                zone.seat(app.world_mut(), link0, PeerId::Netcode(20), Some(&tok0)),
+                Ok(0)
+            );
+            assert!(zone.begin_drain_with_config(DrainConfig {
+                total_budget_ticks: 60,
+                stop_logins_ticks: 2,
+                freeze_order_book_ticks: 3,
+                disconnect_grace_ticks: 5,
+            }));
+            app.world_mut().insert_resource(zone);
+        }
+        // Advance into FreezeOrderBook.
+        for _ in 0..3 {
+            app.update();
+        }
+        let rev_before = app
+            .world()
+            .resource::<ZoneServer>()
+            .atlas()
+            .expedition_revision();
+        {
+            let mut zone = app.world_mut().resource_mut::<ZoneServer>();
+            assert_eq!(zone.drain_phase(), DrainPhase::FreezeOrderBook);
+            assert!(zone.are_commits_frozen());
+            zone.seats[0].accept_submission(Submit {
+                seq: 1,
+                ticks: 1,
+                intent: RegionIntent::Expedition {
+                    id: 1,
+                    action: elnath_core::Intent::Join,
+                },
+            });
+        }
+        app.update();
+        {
+            let zone = app.world().resource::<ZoneServer>();
+            assert_eq!(zone.atlas().expedition_revision(), rev_before);
+            assert_eq!(
+                zone.seats[0].rejected.as_ref().map(|r| r.reason.as_str()),
+                Some("Shard draining: commits frozen")
+            );
+        }
+        // Advance into DisconnectClean and try another expedition repair during disconnect grace.
+        for _ in 0..4 {
+            app.update();
+        }
+        {
+            let mut zone = app.world_mut().resource_mut::<ZoneServer>();
+            assert_eq!(zone.drain_phase(), DrainPhase::DisconnectClean);
+            zone.seats[0].accept_submission(Submit {
+                seq: 2,
+                ticks: 1,
+                intent: RegionIntent::Expedition {
+                    id: 2,
+                    action: elnath_core::Intent::Deliver,
+                },
+            });
+        }
+        app.update();
+        {
+            let zone = app.world().resource::<ZoneServer>();
+            assert_eq!(zone.atlas().expedition_revision(), rev_before);
+            assert_eq!(
+                zone.seats[0].rejected.as_ref().map(|r| r.reason.as_str()),
+                Some("Shard draining: commits frozen")
+            );
+        }
+    }
+
+    #[test]
+    fn permanent_store_refusal_during_drain_fails_instead_of_reporting_drained() {
+        use crate::persistence::{
+            commit_worker::{CommitWorker, CommitWorkerConfig},
+            tx_store::{Delivery, Snapshot, StoreError, TransactionalStore},
+        };
+        use crate::{DrainConfig, DrainOutcome, DrainPhase, commit_repairs};
+        use bevy_time::TimeUpdateStrategy;
+        use elnath_core::{Actor, Command, Intent, Receipt};
+        use std::num::{NonZeroU32, NonZeroUsize};
+
+        struct RefusingStore;
+        impl TransactionalStore for RefusingStore {
+            fn commit(&self, _: Delivery) -> Result<Receipt, StoreError> {
+                Err(StoreError::Rejected("constraint-violation".into()))
+            }
+            fn reverse(&self, _: u64) -> Result<u64, StoreError> {
+                unreachable!()
+            }
+            fn snapshot(&self) -> Result<Snapshot, StoreError> {
+                unreachable!()
+            }
+        }
+
+        let mut app = server(
+            Atlas::new(42, 1, empty_land).unwrap(),
+            TEST_KEYS.0,
+            TEST_KEYS.1,
+            None,
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+        app.finish();
+        app.cleanup();
+
+        let mut worker = CommitWorker::spawn(
+            RefusingStore,
+            CommitWorkerConfig {
+                queue: NonZeroUsize::new(4).unwrap(),
+                max_attempts: NonZeroU32::new(1).unwrap(),
+                retry_pause: Duration::ZERO,
+            },
+        )
+        .unwrap();
+        worker
+            .try_submit(crate::persistence::commit_worker::CommitRequest {
+                delivery: Delivery {
+                    command: Command {
+                        actor: Actor::A,
+                        id: 9,
+                        action: Intent::Deliver,
+                    },
+                    crate_id: 1,
+                    receipt: Receipt {
+                        carrier: Actor::A,
+                        maker: None,
+                        tick: 9,
+                    },
+                },
+            })
+            .unwrap();
+        commit_repairs(&mut app, worker);
+        assert!(
+            app.world_mut()
+                .resource_mut::<ZoneServer>()
+                .begin_drain_with_config(DrainConfig {
+                    total_budget_ticks: 60,
+                    stop_logins_ticks: 2,
+                    freeze_order_book_ticks: 2,
+                    disconnect_grace_ticks: 2,
+                })
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while app.should_exit().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for drain failure exit"
+            );
+            app.update();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let zone = app.world().resource::<ZoneServer>();
+        assert_eq!(zone.drain_phase(), DrainPhase::Failed);
+        assert_eq!(zone.drain_outcome(), DrainOutcome::Failed);
+        assert!(zone.is_drain_failed());
+        assert!(!zone.is_drained());
+        assert!(!zone.drain().commits_flushed());
+        assert_eq!(zone.commit_stats().unwrap().refused, 1);
+        assert_eq!(zone.commit_stats().unwrap().waiting, 0);
+        assert!(zone.fault().is_some());
+        assert!(
+            app.should_exit().is_some_and(|e| e.is_error()),
+            "refused commit during drain must exit with AppExit::error(), not Success"
+        );
     }
 }

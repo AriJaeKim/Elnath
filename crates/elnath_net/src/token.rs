@@ -749,12 +749,14 @@ mod tests {
         let old = SeatToken::sign(&KEY, PROTOCOL_ID - 1, Some(5), 42, NOW, NOW + 10);
         assert_eq!(old.verify(&KEY, 42, NOW), Err(Refusal::WrongProtocol));
         // Protocol 6 had no market, protocol 7 numbered submissions per link,
-        // protocol 8 paid one slot for a piece, and protocol 9 lacked rules_digest.
+        // protocol 8 paid one slot for a piece, protocol 9 lacked rules_digest,
+        // and protocol 10 lacked split owner egress channels/messages.
         for version in [
             0x454C_4E41_5448_0006,
             0x454C_4E41_5448_0007,
             0x454C_4E41_5448_0008,
             0x454C_4E41_5448_0009,
+            0x454C_4E41_5448_000A,
         ] {
             let shipped = SeatToken::sign(&KEY, version, Some(5), 42, NOW, NOW + 10);
             assert_eq!(shipped.verify(&KEY, 42, NOW), Err(Refusal::WrongProtocol));
