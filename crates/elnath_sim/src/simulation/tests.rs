@@ -905,14 +905,21 @@ fn gate_0b_one_shot_intents_classify_validate_and_return_not_yet_implemented() {
         RegionIntent::CraftAction {
             recipe: crate::RECIPE_BLADE,
             step: CraftStep::Start,
+            option: crate::craft_session::StepOption::None,
+            catalyst: crate::craft_session::Catalyst::None,
         },
         RegionIntent::AdvanceClass {
             class: crate::CLASS_VANGUARD,
+            confirm: false,
         },
         RegionIntent::SetFocus {
+            slot: 0,
             discipline: Some(crate::DISCIPLINE_HAIRSTYLING),
         },
-        RegionIntent::SetFocus { discipline: None },
+        RegionIntent::SetFocus {
+            slot: 1,
+            discipline: None,
+        },
         RegionIntent::DuelAccept {
             challenger: 1,
             duel_id: 7,
@@ -958,20 +965,31 @@ fn gate_0b_one_shot_intents_classify_validate_and_return_not_yet_implemented() {
             RegionIntent::CraftAction {
                 recipe: RecipeId(999),
                 step: CraftStep::Work,
+                option: crate::craft_session::StepOption::None,
+                catalyst: crate::craft_session::Catalyst::None,
             },
             "Unknown recipe",
         ),
         (
             RegionIntent::AdvanceClass {
                 class: ClassId(999),
+                confirm: false,
             },
             "Unknown class",
         ),
         (
             RegionIntent::SetFocus {
+                slot: 0,
                 discipline: Some(DisciplineId(999)),
             },
             "Unknown discipline",
+        ),
+        (
+            RegionIntent::SetFocus {
+                slot: 3,
+                discipline: None,
+            },
+            "Focus slot out of range",
         ),
         (
             RegionIntent::DuelAccept {

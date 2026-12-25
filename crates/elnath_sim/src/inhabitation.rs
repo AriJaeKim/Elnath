@@ -1375,11 +1375,15 @@ mod tests {
             RegionIntent::CraftAction {
                 recipe: RECIPE_POT,
                 step: CraftStep::Work,
+                option: crate::craft_session::StepOption::None,
+                catalyst: crate::craft_session::Catalyst::None,
             },
             RegionIntent::AdvanceClass {
                 class: CLASS_VANGUARD,
+                confirm: false,
             },
             RegionIntent::SetFocus {
+                slot: 0,
                 discipline: Some(DISCIPLINE_FORAGING),
             },
             RegionIntent::DuelAccept {
@@ -1387,6 +1391,36 @@ mod tests {
                 duel_id: 7,
             },
             RegionIntent::TogglePvp { enabled: true },
+            RegionIntent::DuelOffer { opponent: 1 },
+            RegionIntent::InscribeScroll {
+                belt: 0,
+                delivery: crate::skill_forge::Delivery::Thrust,
+                footwork: crate::skill_forge::Footwork::Planted,
+                trigger: crate::skill_forge::Trigger::Immediate,
+                catalyst: crate::skill_forge::Catalyst::None,
+                follow_up: crate::skill_forge::FollowUp::None,
+            },
+            RegionIntent::UseTechnique {
+                belt: 0,
+                target: Some(Target::Actor(1)),
+                aim: [1, 0],
+            },
+            RegionIntent::TendPlot {
+                plot: 0,
+                action: crate::PlotAction::Water,
+            },
+            RegionIntent::InvestigateClue {
+                clue: crate::arc::ClueId(1),
+            },
+            RegionIntent::ResolveArc {
+                path: crate::arc::ResolutionPath::Dialogue,
+            },
+            RegionIntent::PostNotice {
+                kind: crate::notice::NoticeKind::Commission,
+                wanted: ItemKind::Pot,
+                quantity: 1,
+                min_quality: 50,
+            },
         ]
     }
 
@@ -1394,8 +1428,8 @@ mod tests {
     fn strict_zero_privilege_parity_across_all_region_intents_and_seats() {
         let sim = test_simulation();
         let intents = all_region_intent_samples(&sim);
-        // Ensure every single one of the 17 RegionIntent variants is covered.
-        assert!(intents.len() >= 17);
+        // Ensure every single one of the 24 RegionIntent variants is covered.
+        assert!(intents.len() >= 24);
 
         for seat in SeatKind::ALL {
             assert!(!seat.has_capability_bypass());

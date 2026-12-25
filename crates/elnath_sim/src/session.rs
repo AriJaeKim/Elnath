@@ -36,6 +36,10 @@ enum Mode {
     Atlas,
 }
 
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+
 #[derive(PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recording {
@@ -53,6 +57,8 @@ struct Recording {
         with = "elnath_core::rules_digest_serde"
     )]
     rules_digest: RulesDigest,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    living_rev: u8,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,6 +115,9 @@ impl Recording {
         }
         if self.rules_digest != elnath_core::builtin_rules_digest() {
             return Err(invalid("Rules digest mismatch"));
+        }
+        if self.living_rev > crate::LIVING_REV {
+            return Err(invalid("Unsupported living revision"));
         }
         check_limits(self.actors, self.final_tick)?;
         if matches!(self.mode, Mode::Atlas) && self.initial_region != [0, 0] {
@@ -203,12 +212,27 @@ impl SessionJournal {
                 final_tick: 0,
                 entries: Vec::new(),
                 rules_digest: elnath_core::builtin_rules_digest(),
+                living_rev: 0,
             },
         }
     }
 
     pub fn rules_digest(&self) -> RulesDigest {
         self.recording.rules_digest
+    }
+
+    pub fn living_rev(&self) -> u8 {
+        self.recording.living_rev
+    }
+
+    /// Opt this session and its underlying world into the living-world revision.
+    /// Not called by [`Self::new_region`] or [`Self::new_atlas`].
+    pub fn enable_living(&mut self) {
+        self.recording.living_rev = crate::LIVING_REV;
+        match &mut self.world {
+            World::Region(sim) => sim.enable_living(),
+            World::Atlas(atlas) => atlas.enable_living(),
+        }
     }
 
     pub fn atlas(&self) -> Option<&Atlas> {
@@ -327,6 +351,10 @@ impl SessionJournal {
             }
             Mode::Atlas => Self::new_atlas(log.seed, log.actors, source)?,
         };
+        if log.living_rev > 0 {
+            replay.enable_living();
+            replay.recording.living_rev = log.living_rev;
+        }
         let mut entries = log.entries.iter().peekable();
         while let Some(entry) = entries.next() {
             let end = entries.peek().map_or(log.final_tick, |next| next.tick);
