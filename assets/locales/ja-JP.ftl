@@ -256,3 +256,9 @@ help-detail = Komakai kage no kirikae
 help-customize = Henshuu. U/I erabu, J/L kaeru
 help-sound = Oto ari / nashi
 help-locale = Gengo. Geemu no kidou ji ni erabu
+
+# Progressive onboarding scaffold (presentation only)
+scaffold-move = Hiroba o aruite miyou
+scaffold-interact = Chikaku no juunin ni aisatsu shiyou
+scaffold-gather-craft = Zairyou o atsumeru ka koubou de tsukurou
+scaffold-socialize = Sakuhin o okuru ka juunin o tetsudaou

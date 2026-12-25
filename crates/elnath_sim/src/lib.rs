@@ -1,7 +1,9 @@
 //! The flooded road, one command per turn on its recorded 30 Hz tick, and
 //! the continuous region simulation on the authoritative 60 Hz tick.
 pub mod action_fsm;
+pub mod arc;
 mod atlas;
+pub mod chronicle;
 pub mod combat;
 pub mod ecology;
 mod expedition;

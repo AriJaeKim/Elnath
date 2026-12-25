@@ -25,6 +25,220 @@ pub const NAMES: [&str; 5] = ["aa", "ih", "ou", "ee", "oh"];
 pub type Weights = [f32; 5];
 const SILENT: Weights = [0.; 5];
 
+/// Five VRM 1.0 mouth vowel visemes aligned with [`NAMES`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(usize)]
+pub enum Vowel {
+    Aa = 0,
+    Ih = 1,
+    Ou = 2,
+    Ee = 3,
+    Oh = 4,
+}
+
+impl Vowel {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Prolonged sound mark (chōonpu `ー`), which inherits the preceding vowel.
+pub const PROLONGED_SOUND_MARK: char = 'ー';
+
+/// Full Hiragana (`U+3041..=U+3096`) vowel LUT. Katakana `U+30A1..=U+30F6`
+/// mirrors the exact same 86-entry layout at `+0x60`.
+/// Sokuon (`っ`/`ッ`) and moraic nasal (`ん`/`ン`) map to `None` (closed lip).
+const HIRAGANA_LUT: [Option<Vowel>; 86] = {
+    use Vowel::*;
+    [
+        // U+3041..=U+304A: ぁ あ ぃ い ぅ う ぇ え ぉ お
+        Some(Aa),
+        Some(Aa),
+        Some(Ih),
+        Some(Ih),
+        Some(Ou),
+        Some(Ou),
+        Some(Ee),
+        Some(Ee),
+        Some(Oh),
+        Some(Oh),
+        // U+304B..=U+3054: か が き ぎ く ぐ け げ こ ご
+        Some(Aa),
+        Some(Aa),
+        Some(Ih),
+        Some(Ih),
+        Some(Ou),
+        Some(Ou),
+        Some(Ee),
+        Some(Ee),
+        Some(Oh),
+        Some(Oh),
+        // U+3055..=U+305E: さ ざ し じ す ず せ ぜ そ ぞ
+        Some(Aa),
+        Some(Aa),
+        Some(Ih),
+        Some(Ih),
+        Some(Ou),
+        Some(Ou),
+        Some(Ee),
+        Some(Ee),
+        Some(Oh),
+        Some(Oh),
+        // U+305F..=U+3069: た だ ち ぢ っ つ づ て で と ど
+        Some(Aa),
+        Some(Aa),
+        Some(Ih),
+        Some(Ih),
+        None,
+        Some(Ou),
+        Some(Ou),
+        Some(Ee),
+        Some(Ee),
+        Some(Oh),
+        Some(Oh),
+        // U+306A..=U+306E: な に ぬ ね の
+        Some(Aa),
+        Some(Ih),
+        Some(Ou),
+        Some(Ee),
+        Some(Oh),
+        // U+306F..=U+307D: は ば ぱ ひ び ぴ ふ ぶ ぷ へ べ ぺ ほ ぼ ぽ
+        Some(Aa),
+        Some(Aa),
+        Some(Aa),
+        Some(Ih),
+        Some(Ih),
+        Some(Ih),
+        Some(Ou),
+        Some(Ou),
+        Some(Ou),
+        Some(Ee),
+        Some(Ee),
+        Some(Ee),
+        Some(Oh),
+        Some(Oh),
+        Some(Oh),
+        // U+307E..=U+3082: ま み む め も
+        Some(Aa),
+        Some(Ih),
+        Some(Ou),
+        Some(Ee),
+        Some(Oh),
+        // U+3083..=U+3088: ゃ や ゅ ゆ ょ よ
+        Some(Aa),
+        Some(Aa),
+        Some(Ou),
+        Some(Ou),
+        Some(Oh),
+        Some(Oh),
+        // U+3089..=U+308D: ら り る れ ろ
+        Some(Aa),
+        Some(Ih),
+        Some(Ou),
+        Some(Ee),
+        Some(Oh),
+        // U+308E..=U+3093: ゎ わ ゐ ゑ を ん
+        Some(Aa),
+        Some(Aa),
+        Some(Ih),
+        Some(Ee),
+        Some(Oh),
+        None,
+        // U+3094..=U+3096: ゔ ゕ ゖ
+        Some(Ou),
+        Some(Aa),
+        Some(Ee),
+    ]
+};
+
+/// Deterministic O(1) Hiragana and Katakana to VRM vowel viseme LUT.
+///
+/// Covers full Gojūon, dakuten/handakuten, small kana, voiced w-katakana
+/// (`ヷ`/`ヸ`/`ヹ`/`ヺ`), and Katakana phonetic extensions (`U+31F0..=U+31FF`).
+/// Returns `None` for non-kana, sokuon (`っ`/`ッ`), moraic nasal (`ん`/`ン`),
+/// and standalone prolonged sound mark (`ー` — use [`kana_to_viseme_with_prev`]
+/// or [`syllable`] to inherit the prior vowel).
+pub const fn kana_to_viseme(ch: char) -> Option<Vowel> {
+    let cp = ch as u32;
+    if cp >= 0x3041 && cp <= 0x3096 {
+        return HIRAGANA_LUT[(cp - 0x3041) as usize];
+    }
+    if cp >= 0x30A1 && cp <= 0x30F6 {
+        return HIRAGANA_LUT[(cp - 0x30A1) as usize];
+    }
+    match ch {
+        'ヷ' | 'ㇵ' | 'ㇻ' => Some(Vowel::Aa),
+        'ヸ' | 'ㇱ' | 'ㇶ' | 'ㇼ' => Some(Vowel::Ih),
+        'ㇰ' | 'ㇲ' | 'ㇴ' | 'ㇷ' | 'ㇺ' | 'ㇽ' => Some(Vowel::Ou),
+        'ヹ' | 'ㇸ' | 'ㇾ' => Some(Vowel::Ee),
+        'ヺ' | 'ㇳ' | 'ㇹ' | 'ㇿ' => Some(Vowel::Oh),
+        _ => None,
+    }
+}
+
+/// Like [`kana_to_viseme`], but resolves the prolonged sound mark (`ー`) by
+/// inheriting `prev`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ready for streaming Kana viseme callers alongside syllable()"
+    )
+)]
+pub const fn kana_to_viseme_with_prev(ch: char, prev: Option<Vowel>) -> Option<Vowel> {
+    if ch == PROLONGED_SOUND_MARK {
+        prev
+    } else {
+        kana_to_viseme(ch)
+    }
+}
+
+const fn is_combining_voicing_mark(ch: char) -> bool {
+    matches!(ch, '\u{3099}' | '\u{309A}')
+}
+
+const fn is_small_yoon_kana(ch: char) -> bool {
+    matches!(
+        ch,
+        'ぁ' | 'ぃ'
+            | 'ぅ'
+            | 'ぇ'
+            | 'ぉ'
+            | 'ゃ'
+            | 'ゅ'
+            | 'ょ'
+            | 'ァ'
+            | 'ィ'
+            | 'ゥ'
+            | 'ェ'
+            | 'ォ'
+            | 'ャ'
+            | 'ュ'
+            | 'ョ'
+    )
+}
+
+const fn is_dialogue_pause(ch: char) -> bool {
+    ch.is_ascii_punctuation()
+        || matches!(
+            ch,
+            '、' | '。'
+                | '，'
+                | '．'
+                | '・'
+                | '：'
+                | '；'
+                | '？'
+                | '！'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '（'
+                | '）'
+        )
+}
+
 // Rough F1/F2 centres in Hz. Measure each broad resonance independently:
 // a louder fundamental should not win just because it carries more power.
 const FORMANTS: [(f32, f32); 5] = [
@@ -87,31 +301,69 @@ pub fn damp(current: &mut Weights, target: Weights, dt_s: f32) {
     }
 }
 
-// Latin-script dialogue approximation. Pauses and closed lips matter as much
-// as the vowels. Read directly from the short HUD string without allocation.
+// Latin-script and Japanese Kana dialogue approximation. Pauses and closed
+// lips matter as much as the vowels. Read directly from the short HUD string
+// without heap allocation.
 fn sounds(text: &str) -> impl Iterator<Item = (Option<usize>, f32)> + '_ {
-    let mut chars = text.chars().map(|c| c.to_ascii_lowercase()).peekable();
+    let mut chars = text.chars().peekable();
+    let mut last_vowel: Option<Vowel> = None;
     std::iter::from_fn(move || {
-        let c = chars.next()?;
-        let shape = match (c, chars.peek().copied()) {
-            ('o', Some('o' | 'u')) => {
-                chars.next();
-                Some(2)
+        let c = loop {
+            let next = chars.next()?;
+            if !is_combining_voicing_mark(next) {
+                break next;
             }
-            ('e', Some('e' | 'a')) => {
+        };
+        let shape = if c == PROLONGED_SOUND_MARK {
+            last_vowel.map(Vowel::index)
+        } else if let Some(vowel) = kana_to_viseme(c) {
+            while chars.peek().copied().is_some_and(is_combining_voicing_mark) {
                 chars.next();
-                Some(3)
             }
-            ('a', _) => Some(0),
-            ('i' | 'y', _) => Some(1),
-            ('u', _) => Some(2),
-            ('e', _) => Some(3),
-            ('o', _) => Some(4),
-            _ => None,
+            let resolved = match chars.peek().copied() {
+                Some(next) if is_small_yoon_kana(next) => {
+                    chars.next();
+                    kana_to_viseme(next).unwrap_or(vowel)
+                }
+                _ => vowel,
+            };
+            last_vowel = Some(resolved);
+            Some(resolved.index())
+        } else {
+            let lower = c.to_ascii_lowercase();
+            let next_lower = chars.peek().map(|n| n.to_ascii_lowercase());
+            let latin = match (lower, next_lower) {
+                ('o', Some('o' | 'u')) => {
+                    chars.next();
+                    Some(Vowel::Ou)
+                }
+                ('e', Some('e' | 'a')) => {
+                    chars.next();
+                    Some(Vowel::Ee)
+                }
+                ('a', _) => Some(Vowel::Aa),
+                ('i' | 'y', _) => Some(Vowel::Ih),
+                ('u', _) => Some(Vowel::Ou),
+                ('e', _) => Some(Vowel::Ee),
+                ('o', _) => Some(Vowel::Oh),
+                _ => None,
+            };
+            if let Some(v) = latin {
+                last_vowel = Some(v);
+                Some(v.index())
+            } else {
+                if matches!(c, 'っ' | 'ッ' | 'ん' | 'ン')
+                    || c.is_whitespace()
+                    || is_dialogue_pause(c)
+                {
+                    last_vowel = None;
+                }
+                None
+            }
         };
         let duration_s = if shape.is_some() {
             0.135
-        } else if c.is_ascii_punctuation() {
+        } else if is_dialogue_pause(c) {
             0.16
         } else {
             0.055
@@ -204,5 +456,143 @@ mod tests {
         assert!(value[0] > 0. && value[0] < before[0]);
         damp(&mut value, SILENT, 2.);
         assert!(value.iter().sum::<f32>() < 1e-5);
+    }
+
+    #[test]
+    fn kana_lut_covers_full_gojuon_dakuten_handakuten_and_small_kana() {
+        let cases = [
+            (
+                Vowel::Aa,
+                "ぁあかがさざただなはばぱまゃやらゎわゕァアカガサザタダナハバパマャヤラヮワヵヷ",
+            ),
+            (
+                Vowel::Ih,
+                "ぃいきぎしじちぢにひびぴみりゐィイキギシジチヂニヒビピミリヰヸ",
+            ),
+            (
+                Vowel::Ou,
+                "ぅうくぐすずつづぬふぶぷむゅゆるゔゥウクグスズツヅヌフブプムュユルヴ",
+            ),
+            (
+                Vowel::Ee,
+                "ぇえけげせぜてでねへべぺめれゑゖェエケゲセゼテデネヘベペメレヱヶヹ",
+            ),
+            (
+                Vowel::Oh,
+                "ぉおこごそぞとどのほぼぽもょよろをォオコゴソゾトドノホボポモョヨロヲヺ",
+            ),
+        ];
+        let mut total_checked = 0usize;
+        for (expected, chars) in cases {
+            for ch in chars.chars() {
+                assert_eq!(kana_to_viseme(ch), Some(expected), "kana {ch}");
+                total_checked += 1;
+            }
+        }
+        // 86 Hiragana - 2 (っ,ん) + 86 Katakana - 2 (ッ,ン) + 4 voiced w-katakana = 172.
+        assert_eq!(total_checked, 172);
+        for non_vowel in ['っ', 'ッ', 'ん', 'ン', 'ー', '漢', 'a', ' ', '。'] {
+            assert_eq!(kana_to_viseme(non_vowel), None, "char {non_vowel}");
+        }
+    }
+
+    #[test]
+    fn kana_prolonged_sound_mark_and_yoon_drive_syllables_without_panics() {
+        // Prolonged sound mark inherits prior vowel directly and in syllable().
+        for vowel in [Vowel::Aa, Vowel::Ih, Vowel::Ou, Vowel::Ee, Vowel::Oh] {
+            assert_eq!(
+                kana_to_viseme_with_prev(PROLONGED_SOUND_MARK, Some(vowel)),
+                Some(vowel)
+            );
+        }
+        assert_eq!(kana_to_viseme_with_prev(PROLONGED_SOUND_MARK, None), None);
+
+        // "ラーメン": ラ(Aa), ー(Aa), メ(Ee), ン(None)
+        let ramen = "ラーメン";
+        assert_eq!(syllable(ramen, 0.05)[Vowel::Aa.index()], 0.88);
+        assert_eq!(syllable(ramen, 0.18)[Vowel::Aa.index()], 0.88);
+        assert_eq!(syllable(ramen, 0.30)[Vowel::Ee.index()], 0.88);
+        assert_eq!(syllable(ramen, 0.42), SILENT);
+
+        // "コーヒー": コ(Oh), ー(Oh), ヒ(Ih), ー(Ih)
+        let coffee = "コーヒー";
+        assert_eq!(syllable(coffee, 0.05)[Vowel::Oh.index()], 0.88);
+        assert_eq!(syllable(coffee, 0.18)[Vowel::Oh.index()], 0.88);
+        assert_eq!(syllable(coffee, 0.30)[Vowel::Ih.index()], 0.88);
+        assert_eq!(syllable(coffee, 0.44)[Vowel::Ih.index()], 0.88);
+
+        // Leading or post-pause chōonpu stays silent (does not leak across pauses).
+        assert_eq!(syllable("ー", 0.01), SILENT);
+        assert_eq!(syllable("あ。ー", 0.31), SILENT);
+
+        // Yōon contractions adopt the gliding small kana's vowel.
+        assert_eq!(syllable("きゃ", 0.05)[Vowel::Aa.index()], 0.88);
+        assert_eq!(syllable("しゅ", 0.05)[Vowel::Ou.index()], 0.88);
+        assert_eq!(syllable("ちょー", 0.18)[Vowel::Oh.index()], 0.88);
+
+        // Mixed Kana, Romaji, Kanji, and emoji remain bounded and panic-free.
+        let mixed = "こんにちは、Hello! 品質58のケーク🍰";
+        assert!(duration(mixed) > 0.0);
+        for step in 0..80 {
+            check(syllable(mixed, step as f32 * 0.05));
+        }
+    }
+
+    #[test]
+    fn decomposed_dakuten_and_handakuten_match_composed_timing_and_vowels() {
+        let pairs = [
+            ("ぎゃ", "き\u{3099}ゃ"),
+            ("ぎゅ", "き\u{3099}ゅ"),
+            ("ぎょ", "き\u{3099}ょ"),
+            ("ぎゃー", "き\u{3099}ゃー"),
+            ("じゃ", "し\u{3099}ゃ"),
+            (
+                "ぱぴぷぺぽ",
+                "は\u{309A}ひ\u{309A}ふ\u{309A}へ\u{309A}ほ\u{309A}",
+            ),
+            (
+                "がぎぐげご",
+                "か\u{3099}き\u{3099}く\u{3099}け\u{3099}こ\u{3099}",
+            ),
+            ("びゃぴゅぽ", "ひ\u{3099}ゃひ\u{309A}ゅほ\u{309A}"),
+            (
+                "ギュジョピャヴァ",
+                "キ\u{3099}ュシ\u{3099}ョヒ\u{309A}ャウ\u{3099}ァ",
+            ),
+            ("ヷヸヹヺ", "ワ\u{3099}ヰ\u{3099}ヱ\u{3099}ヲ\u{3099}"),
+        ];
+
+        for (composed, decomposed) in pairs {
+            let composed_sounds: Vec<_> = sounds(composed).collect();
+            let decomposed_sounds: Vec<_> = sounds(decomposed).collect();
+            assert_eq!(
+                decomposed_sounds, composed_sounds,
+                "interval/vowel mismatch for {composed:?} vs {decomposed:?}"
+            );
+            let composed_dur = duration(composed);
+            let decomposed_dur = duration(decomposed);
+            assert!(
+                (decomposed_dur - composed_dur).abs() < 1e-6,
+                "duration mismatch for {composed:?}: {decomposed_dur} vs {composed_dur}"
+            );
+            let steps = ((composed_dur / 0.025).ceil() as usize) + 4;
+            for step in 0..steps {
+                let t = step as f32 * 0.025;
+                assert_eq!(
+                    syllable(decomposed, t),
+                    syllable(composed, t),
+                    "syllable mismatch at t={t} for {composed:?}"
+                );
+            }
+        }
+
+        // Decomposed ぎゃ contracts into a single Aa interval with no extra silence.
+        assert_eq!(
+            sounds("き\u{3099}ゃ").collect::<Vec<_>>(),
+            vec![(Some(Vowel::Aa.index()), 0.135)]
+        );
+        // Orphan combining voicing marks produce zero duration and stay silent.
+        assert_eq!(duration("\u{3099}\u{309A}"), 0.0);
+        assert_eq!(syllable("\u{3099}", 0.0), SILENT);
     }
 }
