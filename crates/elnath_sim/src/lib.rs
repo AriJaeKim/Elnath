@@ -2,6 +2,7 @@
 //! the continuous region simulation on the authoritative 60 Hz tick.
 pub mod action_fsm;
 mod atlas;
+pub mod combat;
 mod expedition;
 #[cfg(test)]
 #[path = "../tests/support/heap.rs"]
