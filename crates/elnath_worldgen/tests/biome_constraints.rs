@@ -581,6 +581,49 @@ fn solver_leaves_region_unmodified_when_preconditions_fail() {
     }
 }
 
+#[test]
+fn interior_road_step_between_approach_and_landmark_limits_is_repaired() {
+    let mut region = generate(home(42)).unwrap().region;
+    let side = usize::from(region.side);
+    let spacing = region.spacing_mm as usize;
+    let road0 = &region.settlement.roads[0];
+    let rx = road0.centre.0[0] as usize / spacing;
+    let rz = road0.centre.0[2] as usize / spacing;
+
+    // Distinct limits: approach slope (150 mm) is strictly tighter than landmark slope (400 mm).
+    // Raise an interior road cell by 250 mm so 150 < 250 < 400.
+    region.heights_mm[rz * side + rx] += 250;
+
+    let constraints = LandmarkConstraints {
+        max_landmark_slope_mm_per_step: 400,
+        max_approach_slope_mm_per_step: 150,
+        ..LandmarkConstraints::default()
+    };
+
+    let broken = WorldBundle::new(region.clone()).unwrap();
+    let broken_nav = NavBake::bake(&broken).unwrap();
+    let broken_report = validate_landmarks(&broken, &broken_nav, &constraints);
+    assert!(!broken_report.is_valid());
+    assert!(
+        broken_report
+            .violations
+            .iter()
+            .any(|v| matches!(v, ConstraintViolation::RoadSlopeExceeded { .. })),
+        "expected RoadSlopeExceeded, got {:?}",
+        broken_report.violations
+    );
+
+    let repaired = solve_landmark_constraints(&mut region, &constraints).unwrap();
+    assert!(repaired.cells_graded > 0);
+    assert!(
+        repaired.report.is_valid(),
+        "repaired region still had violations: {:?}",
+        repaired.report.violations
+    );
+    assert_eq!(repaired.report.max_road_slope_mm, 0);
+    assert!(repaired.report.max_approach_slope_mm <= constraints.max_approach_slope_mm_per_step);
+}
+
 /// Opt-in release timing benchmark for biome classification, landmark
 /// validation and constrained generation on the six pinned profile seeds.
 #[test]
