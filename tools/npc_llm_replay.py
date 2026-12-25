@@ -27,6 +27,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 DECISION_TAPE_SCHEMA_VERSION = 1
+DECISION_TAPE_SCHEMA_VERSION_V2 = 2
+SUPPORTED_SCHEMA_VERSIONS = frozenset(
+    {DECISION_TAPE_SCHEMA_VERSION, DECISION_TAPE_SCHEMA_VERSION_V2}
+)
 
 DEFAULT_LOOPBACK_ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
 DEFAULT_MODEL_NAME = "local-npc"
@@ -63,6 +67,17 @@ VALID_PROPOSAL_KINDS = frozenset(
     }
 )
 VALID_SOURCES = frozenset({"local_llm", "authored_fallback", "recorded_tape"})
+VALID_SEAT_KINDS = frozenset({"human", "ai_resident", "ai_visitor"})
+VALID_POLICY_VERDICTS = frozenset(
+    {
+        "accepted",
+        "fallback_authored",
+        "rejected_whitelist",
+        "rejected_injection",
+        "rejected_stale",
+        "rejected_policy",
+    }
+)
 VALID_FALLBACK_REASONS = frozenset(
     {
         "offline",
@@ -107,11 +122,14 @@ RECORD_REQUIRED_KEYS = frozenset(
     {"schema_version", "tick", "resident_id", "context_hash", "reply", "source"}
 )
 RECORD_ALLOWED_KEYS = RECORD_REQUIRED_KEYS | {"fallback_reason"}
+V2_PROVENANCE_KEYS = frozenset({"seat_kind", "observation_digest", "policy_verdict"})
+RECORD_V2_REQUIRED_KEYS = RECORD_REQUIRED_KEYS | V2_PROVENANCE_KEYS
+RECORD_V2_ALLOWED_KEYS = RECORD_ALLOWED_KEYS | V2_PROVENANCE_KEYS
 REPLY_REQUIRED_KEYS = frozenset({"line", "mood", "expression_hint"})
 REPLY_ALLOWED_KEYS = REPLY_REQUIRED_KEYS | {"proposal"}
 PROPOSAL_ALLOWED_KEYS = frozenset({"kind", "target"})
 
-_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
 
 
@@ -232,7 +250,7 @@ def validate_context(context: Any) -> list[str]:
         val = context[list_key]
         if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
             errors.append(f"context.{list_key} must be an array of strings")
-    if context["mood"] not in VALID_MOODS:
+    if not isinstance(context["mood"], str) or context["mood"] not in VALID_MOODS:
         errors.append(f"context.mood invalid: {context['mood']!r}")
     for str_key in (
         "player_action",
@@ -284,12 +302,12 @@ def validate_reply(reply: Any, prefix: str = "reply") -> list[str]:
         if not is_sfw_text(line):
             errors.append(f"{prefix}.line failed SFW policy check")
 
-    if reply.get("mood") not in VALID_MOODS:
-        errors.append(f"{prefix}.mood invalid: {reply.get('mood')!r}")
-    if reply.get("expression_hint") not in VALID_EXPRESSION_HINTS:
-        errors.append(
-            f"{prefix}.expression_hint invalid: {reply.get('expression_hint')!r}"
-        )
+    mood = reply.get("mood")
+    if not isinstance(mood, str) or mood not in VALID_MOODS:
+        errors.append(f"{prefix}.mood invalid: {mood!r}")
+    expr_hint = reply.get("expression_hint")
+    if not isinstance(expr_hint, str) or expr_hint not in VALID_EXPRESSION_HINTS:
+        errors.append(f"{prefix}.expression_hint invalid: {expr_hint!r}")
 
     if "proposal" in reply and reply["proposal"] is not None:
         proposal = reply["proposal"]
@@ -301,10 +319,9 @@ def validate_reply(reply: Any, prefix: str = "reply") -> list[str]:
                 errors.append(
                     f"{prefix}.proposal has unknown fields: {', '.join(p_extra)}"
                 )
-            if proposal.get("kind") not in VALID_PROPOSAL_KINDS:
-                errors.append(
-                    f"{prefix}.proposal.kind invalid: {proposal.get('kind')!r}"
-                )
+            proposal_kind = proposal.get("kind")
+            if not isinstance(proposal_kind, str) or proposal_kind not in VALID_PROPOSAL_KINDS:
+                errors.append(f"{prefix}.proposal.kind invalid: {proposal_kind!r}")
             if "target" in proposal and proposal["target"] is not None:
                 target = proposal["target"]
                 if not isinstance(target, str) or not target:
@@ -489,16 +506,19 @@ def replay_offline(
                 f"(expected {expected_hash}, tape has {rec['context_hash']})"
             )
             continue
-        replayed.append(
-            {
-                "tick": tick,
-                "resident_id": resident_id,
-                "context_hash": expected_hash,
-                "reply": rec["reply"],
-                "source": "recorded_tape",
-                "fallback_reason": rec.get("fallback_reason"),
-            }
-        )
+        entry_out: dict[str, Any] = {
+            "tick": tick,
+            "resident_id": resident_id,
+            "context_hash": expected_hash,
+            "reply": rec["reply"],
+            "source": "recorded_tape",
+            "fallback_reason": rec.get("fallback_reason"),
+        }
+        if rec.get("schema_version") == DECISION_TAPE_SCHEMA_VERSION_V2:
+            entry_out["seat_kind"] = rec.get("seat_kind")
+            entry_out["observation_digest"] = rec.get("observation_digest")
+            entry_out["policy_verdict"] = rec.get("policy_verdict")
+        replayed.append(entry_out)
     return replayed, errors
 
 
@@ -509,22 +529,54 @@ def validate_tape_text(
     seen_keys: set[tuple[int, str]] = set()
     source_counts: Counter[str] = Counter()
     fallback_reasons: Counter[str] = Counter()
+    schema_counts: Counter[int] = Counter()
+    seat_kind_counts: Counter[str] = Counter()
+    policy_verdict_counts: Counter[str] = Counter()
 
     for idx, rec in enumerate(records, start=1):
         keys = set(rec.keys())
-        missing = sorted(RECORD_REQUIRED_KEYS - keys)
-        extra = sorted(keys - RECORD_ALLOWED_KEYS)
+        schema = rec.get("schema_version")
+        if not is_exact_int(schema) or schema not in SUPPORTED_SCHEMA_VERSIONS:
+            errors.append(
+                f"record {idx}: unsupported schema_version {schema!r} "
+                f"(expected {DECISION_TAPE_SCHEMA_VERSION} or {DECISION_TAPE_SCHEMA_VERSION_V2})"
+            )
+            required_keys = RECORD_REQUIRED_KEYS
+            allowed_keys = RECORD_V2_ALLOWED_KEYS
+        elif schema == DECISION_TAPE_SCHEMA_VERSION_V2:
+            schema_counts[schema] += 1
+            required_keys = RECORD_V2_REQUIRED_KEYS
+            allowed_keys = RECORD_V2_ALLOWED_KEYS
+        else:
+            schema_counts[schema] += 1
+            required_keys = RECORD_REQUIRED_KEYS
+            allowed_keys = RECORD_ALLOWED_KEYS
+
+        missing = sorted(required_keys - keys)
+        extra = sorted(keys - allowed_keys)
         if missing:
             errors.append(f"record {idx}: missing fields: {', '.join(missing)}")
         if extra:
             errors.append(f"record {idx}: unknown fields: {', '.join(extra)}")
 
-        schema = rec.get("schema_version")
-        if not is_exact_int(schema) or schema != DECISION_TAPE_SCHEMA_VERSION:
-            errors.append(
-                f"record {idx}: unsupported schema_version {schema!r} "
-                f"(expected {DECISION_TAPE_SCHEMA_VERSION})"
-            )
+        if schema == DECISION_TAPE_SCHEMA_VERSION_V2:
+            seat_kind = rec.get("seat_kind")
+            if not isinstance(seat_kind, str) or seat_kind not in VALID_SEAT_KINDS:
+                errors.append(f"record {idx}: invalid seat_kind {seat_kind!r}")
+            else:
+                seat_kind_counts[seat_kind] += 1
+
+            obs_digest = rec.get("observation_digest")
+            if not isinstance(obs_digest, str) or not _HEX64_RE.fullmatch(obs_digest):
+                errors.append(
+                    f"record {idx}: observation_digest must be 64 lowercase hex digits"
+                )
+
+            verdict = rec.get("policy_verdict")
+            if not isinstance(verdict, str) or verdict not in VALID_POLICY_VERDICTS:
+                errors.append(f"record {idx}: invalid policy_verdict {verdict!r}")
+            else:
+                policy_verdict_counts[verdict] += 1
 
         tick = rec.get("tick")
         if not is_u64(tick):
@@ -548,14 +600,14 @@ def validate_tape_text(
             seen_keys.add(key)
 
         ctx_hash = rec.get("context_hash")
-        if not isinstance(ctx_hash, str) or not _HEX64_RE.match(ctx_hash):
+        if not isinstance(ctx_hash, str) or not _HEX64_RE.fullmatch(ctx_hash):
             errors.append(f"record {idx}: context_hash must be 64 lowercase hex digits")
 
         errors.extend(validate_reply(rec.get("reply"), prefix=f"record {idx}.reply"))
 
         source = rec.get("source")
         reason = rec.get("fallback_reason")
-        if source not in VALID_SOURCES:
+        if not isinstance(source, str) or source not in VALID_SOURCES:
             errors.append(f"record {idx}: invalid source {source!r}")
         else:
             source_counts[source] += 1
@@ -564,13 +616,15 @@ def validate_tape_text(
                     f"record {idx}: local_llm record must not set fallback_reason"
                 )
             elif source == "authored_fallback":
-                if reason not in VALID_FALLBACK_REASONS:
+                if not isinstance(reason, str) or reason not in VALID_FALLBACK_REASONS:
                     errors.append(
                         f"record {idx}: authored_fallback requires valid fallback_reason"
                     )
                 else:
                     fallback_reasons[reason] += 1
-            elif reason is not None and reason not in VALID_FALLBACK_REASONS:
+            elif reason is not None and (
+                not isinstance(reason, str) or reason not in VALID_FALLBACK_REASONS
+            ):
                 errors.append(f"record {idx}: invalid fallback_reason {reason!r}")
 
     canonical_lines = [
@@ -607,10 +661,14 @@ def validate_tape_text(
         "ok": len(errors) == 0,
         "errors": errors,
         "total_records": len(records),
+        "v1_record_count": schema_counts[DECISION_TAPE_SCHEMA_VERSION],
+        "v2_record_count": schema_counts[DECISION_TAPE_SCHEMA_VERSION_V2],
         "local_llm_count": source_counts["local_llm"],
         "authored_fallback_count": source_counts["authored_fallback"],
         "recorded_tape_count": source_counts["recorded_tape"],
         "fallback_reasons": dict(sorted(fallback_reasons.items())),
+        "seat_kinds": dict(sorted(seat_kind_counts.items())),
+        "policy_verdicts": dict(sorted(policy_verdict_counts.items())),
         "context_hashes_verified": context_hashes_verified,
         "replay_equivalent": replay_equivalent,
         "tape_digest": tape_digest,
@@ -639,8 +697,17 @@ def verify_replay_equivalence(
         ]
 
     for idx, (a, b) in enumerate(zip(rec_a, rec_b), start=1):
-        for field in ("tick", "resident_id", "context_hash", "reply"):
-            if a[field] != b[field]:
+        for field in (
+            "schema_version",
+            "tick",
+            "resident_id",
+            "context_hash",
+            "reply",
+            "seat_kind",
+            "observation_digest",
+            "policy_verdict",
+        ):
+            if a.get(field) != b.get(field):
                 errors.append(
                     f"record {idx}: field '{field}' differs between tape_a and tape_b"
                 )
@@ -918,13 +985,18 @@ def run_self_check() -> dict[str, Any]:
             "fallback_reason": "offline",
         },
         {
-            "schema_version": DECISION_TAPE_SCHEMA_VERSION,
+            "schema_version": DECISION_TAPE_SCHEMA_VERSION_V2,
             "tick": contexts[2]["tick"],
             "resident_id": contexts[2]["context"]["resident_id"],
             "context_hash": compute_context_hash(contexts[2]["context"]),
             "reply": authored_fallback(contexts[2]["context"]),
             "source": "authored_fallback",
             "fallback_reason": "timeout",
+            "seat_kind": "ai_resident",
+            "observation_digest": hashlib.sha256(
+                b"elnath:self_check:obs:180"
+            ).hexdigest(),
+            "policy_verdict": "fallback_authored",
         },
     ]
 

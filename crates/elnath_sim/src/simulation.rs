@@ -430,11 +430,12 @@ struct State {
     rules_digest: RulesDigest,
 }
 
-/// See `step::converse`.
+/// See `step::converse` and `step::fast_forward`.
 #[derive(Default)]
 struct Crowd {
     gathered: Vec<usize>,
     told: Vec<(usize, HeardFrom)>,
+    gossip_positions: Vec<(PositionMm, bool)>,
 }
 
 pub struct Simulation {

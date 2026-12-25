@@ -123,13 +123,137 @@ fn spoil_at_midnight(residents: &mut [Resident], next: u64) {
     }
 }
 
+/// Propagate spatial episodic gossip on [`GOSSIP_INTERVAL_TICKS`] boundaries.
+/// Shared by active [`Simulation::step_with_decisions`] and dormant
+/// [`Simulation::fast_forward`].
+fn step_npc_gossip(
+    npc_memories: &mut ResidentMemoryBank,
+    encoded: &mut Fragment,
+    resident_count: usize,
+    position_of: impl Fn(usize) -> PositionMm,
+    next: u64,
+) {
+    if !npc_memories.is_empty() && next.is_multiple_of(GOSSIP_INTERVAL_TICKS) {
+        encoded.clear();
+        npc_memories.propagate_gossip_with(
+            resident_count,
+            position_of,
+            next,
+            GOSSIP_HEARING_RADIUS_MM,
+        );
+    }
+}
+
+/// Exact horizontal walking budget (mm) accumulated across `(from_tick, to_tick]`,
+/// matching the sum of [`stride_mm`] over every tick in that interval.
+fn walk_budget_mm(from_tick: u64, to_tick: u64) -> i64 {
+    let dt = to_tick.saturating_sub(from_tick);
+    if dt == 0 {
+        return 0;
+    }
+    let rate = u64::from(TICKS_PER_SECOND);
+    let full = u128::from(dt / rate) * u128::from(WALK_MM_PER_SECOND);
+    let rem = dt % rate;
+    let mut tail = 0u128;
+    let start = to_tick - rem;
+    for offset in 1..=rem {
+        tail += u128::from(stride_mm(start + offset) as u64);
+    }
+    (full + tail).min(i64::MAX as u128) as i64
+}
+
+fn within_xz(a: [i32; 2], b: [i32; 2], reach_mm: i64) -> bool {
+    let (dx, dz) = (
+        i128::from(a[0]) - i128::from(b[0]),
+        i128::from(a[1]) - i128::from(b[1]),
+    );
+    let r = i128::from(reach_mm);
+    dx * dx + dz * dz <= r * r
+}
+
+/// Advance a resident's dormant horizontal position toward `goal` along the
+/// same obstacle/navigation waypoints used by active [`Resident::steering`],
+/// stopping inside [`ARRIVAL_MM`] just like [`Simulation::step_with_decisions`].
+fn advance_dormant_xz(
+    mut cur: [i32; 2],
+    goal: [i32; 2],
+    mut remaining_mm: i64,
+    scene: &Scene<'_>,
+    memo: &mut RouteMemo,
+) -> ([i32; 2], bool) {
+    // Active 60 Hz stepping stops once distance <= ARRIVAL_MM (500 mm),
+    // typically 462..=500 mm from the goal. Targeting ARRIVAL_MM - 19 keeps
+    // dormant arrival strictly inside ARRIVAL_MM even with integer truncation.
+    const TARGET_ARRIVAL_MM: i64 = ARRIVAL_MM - 19;
+    const MAX_LEGS: usize = 32;
+    let mut moved = false;
+    for _ in 0..MAX_LEGS {
+        if remaining_mm <= 0 || within_xz(cur, goal, ARRIVAL_MM) {
+            break;
+        }
+        let mut wp = scene
+            .obstacles
+            .step_clear(cur)
+            .or_else(|| scene.navigator.next(scene.obstacles, memo, cur, goal))
+            .unwrap_or_else(|| scene.obstacles.waypoint(cur, goal));
+        if wp == cur {
+            wp = goal;
+        }
+        let (dx, dz) = (i64::from(wp[0] - cur[0]), i64::from(wp[1] - cur[1]));
+        let dist = (dx * dx + dz * dz).isqrt();
+        if dist == 0 {
+            break;
+        }
+        if wp == goal {
+            let need = dist.saturating_sub(TARGET_ARRIVAL_MM).max(1);
+            let step = remaining_mm.min(need);
+            let next = [
+                cur[0] + (dx * step / dist) as i32,
+                cur[1] + (dz * step / dist) as i32,
+            ];
+            if next != cur {
+                cur = next;
+                moved = true;
+            }
+            break;
+        }
+        if remaining_mm >= dist {
+            cur = wp;
+            moved = true;
+            remaining_mm -= dist;
+        } else {
+            let next = [
+                cur[0] + (dx * remaining_mm / dist) as i32,
+                cur[1] + (dz * remaining_mm / dist) as i32,
+            ];
+            if next != cur {
+                cur = next;
+                moved = true;
+            }
+            break;
+        }
+    }
+    (cur, moved)
+}
+
+/// Resolve true grounded terrain elevation at `pos` X/Z for dormant gossip.
+fn ground_dormant_position(terrain: &Terrain, pos: PositionMm) -> PositionMm {
+    let clear = standing_place(&terrain.obstacles, terrain.width_mm, xz(pos));
+    terrain
+        .spawn(PositionMm([clear[0], 0, clear[1]]))
+        .or_else(|_| terrain.spawn(PositionMm([pos.0[0], 0, pos.0[2]])))
+        .map_or(pos, |body| body.position)
+}
+
 impl Simulation {
     /// Catch an empty region up to `to` without physics. The clock, weather and
     /// settlement events advance exactly as in `step`. Residents decide once per
     /// elapsed second as if each had reached where it was going, and plaza
-    /// company, bonds and hearsay follow from those decisions. Walking is not
-    /// simulated: afterwards a resident stands at their destination when the
-    /// elapsed time covers the walk, and otherwise where they were.
+    /// company, bonds and hearsay follow from those decisions. Episodic
+    /// `npc_memories` gossip evaluates movement-derived, terrain-grounded
+    /// resident positions at each [`GOSSIP_INTERVAL_TICKS`] boundary. Walking is
+    /// not physics-stepped: afterwards a resident stands at their destination
+    /// when the elapsed time covers the walk, and otherwise where they were.
     pub(crate) fn fast_forward(&mut self, to: u64) {
         let rate = u64::from(TICKS_PER_SECOND);
         let State {
@@ -139,6 +263,7 @@ impl Simulation {
             residents,
             events,
             market,
+            npc_memories,
             ..
         } = &mut self.state;
         let elapsed = to.saturating_sub(*tick);
@@ -146,19 +271,61 @@ impl Simulation {
             return;
         }
         self.encoded.clear_second();
-        let Crowd { gathered, told } = &mut self.crowd;
+        let scene = Scene {
+            actors,
+            obstacles: &self.terrain.obstacles,
+            navigator: &self.navigator,
+            width: self.terrain.width_mm,
+            stride_mm: 0,
+        };
+        let places = &self.places;
+        let routes = &mut self.routes;
+        let terrain = &self.terrain;
+        let Crowd {
+            gathered,
+            told,
+            gossip_positions,
+        } = &mut self.crowd;
+        let track_gossip = !npc_memories.is_empty();
+        if track_gossip {
+            gossip_positions.clear();
+            gossip_positions.extend(residents.iter().map(|r| (r.body.position, false)));
+        }
+        let mut prev_tick = *tick;
         for second in *tick / rate + 1..=to / rate {
             let next = second * rate;
+            if track_gossip && prev_tick < next - 1 {
+                let budget = walk_budget_mm(prev_tick, next - 1);
+                for (slot, ((resident, place), memo)) in residents
+                    .iter()
+                    .zip(places)
+                    .zip(routes.iter_mut())
+                    .enumerate()
+                {
+                    let goal = resident.destination(place, &scene);
+                    let (pos, moved) = &mut gossip_positions[slot];
+                    let ([nx, nz], stepped) =
+                        advance_dormant_xz(xz(*pos), goal, budget, &scene, memo);
+                    if stepped {
+                        pos.0[0] = nx;
+                        pos.0[2] = nz;
+                        *moved = true;
+                    }
+                }
+            }
             *clock = WorldClock::at(self.region.seed, next);
-            let goodwill = residents.iter().map(|r| r.routine.goodwill()).sum();
+            let goodwill = residents
+                .iter()
+                .map(|r| r.routine.goodwill_at(clock.day))
+                .sum();
             events.advance(clock, second, goodwill, residents.len());
             let local = events.active();
             gathered.clear();
             for slot in 0..residents.len() {
-                let room = stall_turn(residents, &self.places, slot, next, market);
+                let room = stall_turn(residents, places, slot, next, market);
                 if decide(
                     &mut residents[slot],
-                    self.places[slot].trade,
+                    places[slot].trade,
                     true,
                     DecisionTime {
                         local,
@@ -175,17 +342,46 @@ impl Simulation {
             }
             converse(residents, gathered, told, next, clock);
             spoil_at_midnight(residents, next);
+            if track_gossip {
+                let step_from = (next - 1).max(prev_tick);
+                let budget = walk_budget_mm(step_from, next);
+                for (slot, ((resident, place), memo)) in residents
+                    .iter()
+                    .zip(places)
+                    .zip(routes.iter_mut())
+                    .enumerate()
+                {
+                    let goal = resident.destination(place, &scene);
+                    let (pos, moved) = &mut gossip_positions[slot];
+                    let ([nx, nz], stepped) =
+                        advance_dormant_xz(xz(*pos), goal, budget, &scene, memo);
+                    if stepped {
+                        pos.0[0] = nx;
+                        pos.0[2] = nz;
+                        *moved = true;
+                    }
+                }
+                prev_tick = next;
+                if next.is_multiple_of(GOSSIP_INTERVAL_TICKS) {
+                    for (pos, moved) in gossip_positions.iter_mut() {
+                        if *moved {
+                            *pos = ground_dormant_position(terrain, *pos);
+                            *moved = false;
+                        }
+                    }
+                    step_npc_gossip(
+                        npc_memories,
+                        &mut self.encoded.npc_memories,
+                        residents.len(),
+                        |slot| gossip_positions[slot].0,
+                        next,
+                    );
+                }
+            }
         }
-        let scene = Scene {
-            actors,
-            obstacles: &self.terrain.obstacles,
-            navigator: &self.navigator,
-            width: self.terrain.width_mm,
-            stride_mm: 0,
-        };
         let reach_mm = (u128::from(elapsed) * u128::from(WALK_MM_PER_SECOND) / u128::from(rate))
             .min(i64::MAX as u128) as i64;
-        for (resident, places) in residents.iter_mut().zip(&self.places) {
+        for (resident, places) in residents.iter_mut().zip(places) {
             let [x, z] = resident.destination(places, &scene);
             if within(resident.body.position, [x, z], reach_mm)
                 && let Ok(body) = self.terrain.spawn(PositionMm([x, 0, z]))
@@ -331,14 +527,17 @@ impl Simulation {
         if deciding {
             self.encoded.clear_second();
             *clock = WorldClock::at(self.region.seed, next);
-            let goodwill = residents.iter().map(|r| r.routine.goodwill()).sum();
+            let goodwill = residents
+                .iter()
+                .map(|r| r.routine.goodwill_at(clock.day))
+                .sum();
             let second = next / u64::from(TICKS_PER_SECOND);
             events.advance(clock, second, goodwill, residents.len());
         }
         // Every resident decides this second under the same event.
         let local = events.active();
         // Residents who spent the last second standing together at the plaza.
-        let Crowd { gathered, told } = &mut self.crowd;
+        let Crowd { gathered, told, .. } = &mut self.crowd;
         gathered.clear();
         let errands = self.places.iter().zip(&mut self.routes);
         for (slot, (places, memo)) in errands.enumerate() {
@@ -390,16 +589,409 @@ impl Simulation {
         }
         converse(residents, gathered, told, next, clock);
         spoil_at_midnight(residents, next);
-        if !npc_memories.is_empty() && next.is_multiple_of(GOSSIP_INTERVAL_TICKS) {
-            self.encoded.npc_memories.clear();
-            npc_memories.propagate_gossip_with(
-                residents.len(),
-                |slot| residents[slot].body.position,
-                next,
-                GOSSIP_HEARING_RADIUS_MM,
-            );
-        }
+        step_npc_gossip(
+            npc_memories,
+            &mut self.encoded.npc_memories,
+            residents.len(),
+            |slot| residents[slot].body.position,
+            next,
+        );
         *tick = next;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Actor, Background, Building, BuildingKind, Memory, Motivation, Npc, Personality, Region,
+        RegionId, Settlement, Weather,
+    };
+
+    fn three_resident_hamlet(seed: u64) -> WorldBundle {
+        let id = RegionId { seed, x: 0, z: 0 };
+        let lot = |slot| LotId { region: id, slot };
+        // Three cottages 3.5 m apart along X: 0 <-> 1 (3.5 m <= 6 m), 1 <-> 2 (3.5 m <= 6 m),
+        // and 0 <-> 2 (7.0 m > 6 m), so gossip reaches resident 1 on hop 1 and resident 2 on hop 2.
+        let xs = [4_000, 7_500, 11_000];
+        let names = ["Ren", "Mio", "Aya"];
+        let buildings = xs
+            .into_iter()
+            .zip(names)
+            .enumerate()
+            .map(|(slot, (x, name))| {
+                let home = lot(slot as u8);
+                Building {
+                    id: home,
+                    base: PositionMm([x, 0, 5_000]),
+                    kind: BuildingKind::Cottage,
+                    size_mm: [1_000; 3],
+                    layers: Vec::new(),
+                    resident: Profile {
+                        npc: Npc {
+                            id: NpcId::Resident(home),
+                            personality: Personality::Patient,
+                            background: Background::HillFarmer,
+                            motivation: Motivation::FeedNeighbours,
+                            memories: vec![Memory::Settled(home)],
+                        },
+                        name: name.to_string(),
+                        secondary_trait: Personality::Cautious,
+                        history: format!("{name} settled here."),
+                        daily_drive: "Tends the plot.".to_string(),
+                        home,
+                        workplace: home,
+                    },
+                }
+            })
+            .collect();
+        WorldBundle::new(Region {
+            schema: 2,
+            generator: 2,
+            id,
+            side: 5,
+            spacing_mm: 4_000,
+            water_mm: vec![None; 25],
+            heights_mm: vec![0; 25],
+            biome_weights: vec![[255, 0, 0, 0]; 25],
+            scatter: Vec::new(),
+            settlement: Settlement {
+                centre: PositionMm([7_500, 0, 8_000]),
+                plaza: None,
+                roads: Vec::new(),
+                buildings,
+            },
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn active_stepping_and_fast_forward_produce_identical_npc_memories() {
+        let bundle = three_resident_hamlet(42);
+        let mut active = Simulation::new(&bundle, 1).unwrap();
+        // Record a firsthand episodic memory on resident 0.
+        active
+            .record_npc_memory(
+                0,
+                MemorySubject::Actor(0),
+                MemoryEvent::BridgeRepair {
+                    carrier: Actor::A,
+                    maker: Some(Actor::B),
+                },
+                1_000,
+            )
+            .unwrap();
+        let saved = active.save().unwrap();
+        let mut dormant = Simulation::restore(&bundle, &saved).unwrap();
+
+        // Advance 15 seconds (3 GOSSIP_INTERVAL_TICKS boundaries) actively vs via fast_forward.
+        let target_tick = 3 * GOSSIP_INTERVAL_TICKS;
+        for _ in 0..target_tick {
+            active.step(&[]).unwrap();
+        }
+        dormant.fast_forward(target_tick);
+
+        // Hop 1 reached resident 1 (at tick 300) and hop 2 reached resident 2 (at tick 600).
+        let r1 = active.npc_memories().ring(1).unwrap().newest().unwrap();
+        let r2 = active.npc_memories().ring(2).unwrap().newest().unwrap();
+        assert_eq!((r1.hops, r1.recorded_tick), (1, GOSSIP_INTERVAL_TICKS));
+        assert_eq!((r2.hops, r2.recorded_tick), (2, 2 * GOSSIP_INTERVAL_TICKS));
+
+        // Exact npc_memories parity and canonical digest parity between active and fast_forward.
+        assert_eq!(active.npc_memories(), dormant.npc_memories());
+        assert_eq!(
+            active.npc_memories().digest().unwrap(),
+            dormant.npc_memories().digest().unwrap()
+        );
+
+        // Cached encoded_delta matches uncached save/restore after fast_forward.
+        let dormant_saved = dormant.save().unwrap();
+        let restored = Simulation::restore(&bundle, &dormant_saved).unwrap();
+        assert_eq!(restored.npc_memories(), active.npc_memories());
+        assert_eq!(
+            serde_json::to_vec(&dormant.encoded_delta().unwrap()).unwrap(),
+            serde_json::to_vec(&dormant.delta()).unwrap()
+        );
+    }
+
+    fn custom_hamlet(
+        seed: u64,
+        side: u16,
+        spacing_mm: u32,
+        heights_mm: Vec<i32>,
+        plaza: PositionMm,
+        homes: &[(PositionMm, &str, Personality)],
+    ) -> WorldBundle {
+        let id = RegionId { seed, x: 0, z: 0 };
+        let cells = usize::from(side) * usize::from(side);
+        let buildings = homes
+            .iter()
+            .enumerate()
+            .map(|(slot, &(base, name, personality))| {
+                let home = LotId {
+                    region: id,
+                    slot: slot as u8,
+                };
+                Building {
+                    id: home,
+                    base,
+                    kind: BuildingKind::Cottage,
+                    size_mm: [1_000; 3],
+                    layers: Vec::new(),
+                    resident: Profile {
+                        npc: Npc {
+                            id: NpcId::Resident(home),
+                            personality,
+                            background: Background::HillFarmer,
+                            motivation: Motivation::TeachAnApprentice,
+                            memories: vec![Memory::Settled(home)],
+                        },
+                        name: name.to_string(),
+                        secondary_trait: personality,
+                        history: format!("{name} settled here."),
+                        daily_drive: "Tends the plot.".to_string(),
+                        home,
+                        workplace: home,
+                    },
+                }
+            })
+            .collect();
+        WorldBundle::new(Region {
+            schema: 2,
+            generator: 2,
+            id,
+            side,
+            spacing_mm,
+            water_mm: vec![None; cells],
+            heights_mm,
+            biome_weights: vec![[255, 0, 0, 0]; cells],
+            scatter: Vec::new(),
+            settlement: Settlement {
+                centre: plaza,
+                plaza: Some(crate::Paving {
+                    centre: plaza,
+                    size_xz_mm: [4_000; 2],
+                }),
+                roads: Vec::new(),
+                buildings,
+            },
+        })
+        .unwrap()
+    }
+
+    fn fair_seed_for_gossip() -> u64 {
+        (0..10_000)
+            .find(|&seed| {
+                WorldClock::at(seed, 0).weather <= Weather::Breeze
+                    && WorldClock::at(seed, 2 * GOSSIP_INTERVAL_TICKS).weather <= Weather::Breeze
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn fast_forward_gossip_respects_partial_interval_from_tick_299_to_300() {
+        // Two cottages 26 m apart with a shared plaza midway between them (13 m each).
+        // Walking to the plaza takes ~5.8 s, so at tick 299 (4.98 s) they are still
+        // moving toward the plaza; start them far enough apart (36 m, plaza at 22 m)
+        // that at tick 299 they are > 6 m apart even though their plaza destinations
+        // are within 2.4 m of each other!
+        let seed = fair_seed_for_gossip();
+        let side = 12u16;
+        let spacing = 4_000u32;
+        let bundle = custom_hamlet(
+            seed,
+            side,
+            spacing,
+            vec![0; usize::from(side) * usize::from(side)],
+            PositionMm([22_000, 0, 22_000]),
+            &[
+                (PositionMm([4_000, 0, 22_000]), "Ren", Personality::Sociable),
+                (
+                    PositionMm([40_000, 0, 22_000]),
+                    "Mio",
+                    Personality::Sociable,
+                ),
+            ],
+        );
+        let mut active = Simulation::new(&bundle, 1).unwrap();
+        // Force both residents to head toward the shared plaza.
+        for resident in &mut active.state.residents {
+            resident.routine.goal = Goal::Socialize;
+        }
+        active
+            .record_npc_memory(
+                0,
+                MemorySubject::Actor(0),
+                MemoryEvent::BridgeRepair {
+                    carrier: Actor::A,
+                    maker: Some(Actor::B),
+                },
+                1_000,
+            )
+            .unwrap();
+
+        // Actively step 299 ticks (just before the first GOSSIP_INTERVAL_TICKS = 300).
+        for _ in 0..(GOSSIP_INTERVAL_TICKS - 1) {
+            active.step(&[]).unwrap();
+        }
+        assert_eq!(active.tick(), 299);
+        // Physically still outside hearing range (> 6 m apart) at tick 299!
+        let p0 = active.residents()[0].position();
+        let p1 = active.residents()[1].position();
+        assert!(
+            !crate::within_hearing_radius(p0, p1, GOSSIP_HEARING_RADIUS_MM),
+            "expected residents outside hearing radius at tick 299: {p0:?} vs {p1:?}"
+        );
+
+        let saved_299 = active.save().unwrap();
+        let mut dormant = Simulation::restore(&bundle, &saved_299).unwrap();
+
+        // Advance the single partial-interval tick 299 -> 300 actively vs via fast_forward.
+        active.step(&[]).unwrap();
+        dormant.fast_forward(GOSSIP_INTERVAL_TICKS);
+
+        // Neither active nor fast_forward may propagate gossip across > 6 m on a 1-tick jump!
+        assert!(active.npc_memories().ring(1).is_none());
+        assert!(dormant.npc_memories().ring(1).is_none());
+        assert_eq!(active.npc_memories(), dormant.npc_memories());
+    }
+
+    #[test]
+    fn fast_forward_gossip_tracks_moving_residents_across_gossip_boundaries() {
+        // Residents start 36 m apart (x = 4 m and x = 40 m), walking to the shared
+        // plaza at x = 22 m (18 m each, ~8 s walk).
+        // - At tick 300 (5 s = 11.25 m each): x ≈ 15.25 m and 28.75 m -> 13.5 m apart (> 6 m) -> NO gossip!
+        // - At tick 600 (10 s > 8 s): both arrived at plaza ring (~2.4 m apart <= 6 m) -> GOSSIP!
+        let seed = fair_seed_for_gossip();
+        let side = 12u16;
+        let spacing = 4_000u32;
+        let bundle = custom_hamlet(
+            seed,
+            side,
+            spacing,
+            vec![0; usize::from(side) * usize::from(side)],
+            PositionMm([22_000, 0, 22_000]),
+            &[
+                (PositionMm([4_000, 0, 22_000]), "Ren", Personality::Sociable),
+                (
+                    PositionMm([40_000, 0, 22_000]),
+                    "Mio",
+                    Personality::Sociable,
+                ),
+            ],
+        );
+        let mut active = Simulation::new(&bundle, 1).unwrap();
+        // Advance to dusk so Sociable residents choose Goal::Socialize (plaza) naturally.
+        let dusk_tick = 150 * u64::from(TICKS_PER_SECOND);
+        active.state.tick = dusk_tick;
+        active.state.clock = WorldClock::at(seed, dusk_tick);
+        for resident in &mut active.state.residents {
+            resident.routine.goal = Goal::Socialize;
+        }
+        active
+            .record_npc_memory(0, MemorySubject::Actor(0), MemoryEvent::HelpedTask, 800)
+            .unwrap();
+        let saved = active.save().unwrap();
+        let mut dormant = Simulation::restore(&bundle, &saved).unwrap();
+
+        // After 5 s (1 gossip boundary): still > 6 m apart -> neither propagates!
+        let t1 = dusk_tick + GOSSIP_INTERVAL_TICKS;
+        for _ in 0..GOSSIP_INTERVAL_TICKS {
+            active.step(&[]).unwrap();
+        }
+        dormant.fast_forward(t1);
+        assert!(
+            active.npc_memories().ring(1).is_none(),
+            "active should not gossip before moving residents enter range"
+        );
+        assert_eq!(active.npc_memories(), dormant.npc_memories());
+
+        // After 10 s total (2nd gossip boundary): both reached plaza -> gossip propagates at t2!
+        let t2 = dusk_tick + 2 * GOSSIP_INTERVAL_TICKS;
+        for _ in 0..GOSSIP_INTERVAL_TICKS {
+            active.step(&[]).unwrap();
+        }
+        let mut dormant_full = Simulation::restore(&bundle, &saved).unwrap();
+        dormant_full.fast_forward(t2);
+        let r1_active = active.npc_memories().ring(1).unwrap().newest().unwrap();
+        let r1_dormant = dormant_full
+            .npc_memories()
+            .ring(1)
+            .unwrap()
+            .newest()
+            .unwrap();
+        assert_eq!(r1_active.recorded_tick, t2);
+        assert_eq!(r1_dormant.recorded_tick, t2);
+        assert_eq!(active.npc_memories(), dormant_full.npc_memories());
+    }
+
+    #[test]
+    fn fast_forward_gossip_respects_uneven_terrain_elevation() {
+        // Two cottages 5.6 m apart horizontally (well within the 6.0 m hearing
+        // radius in X/Z) on a walkable terraced hillside:
+        // - x <= 6 m sits at y = 0 m (Resident 0's door, plot, and bench)
+        // - x = 8 m ramps through y = 1.5 m (36.8 deg walkable slope)
+        // - x >= 10 m sits at y = 3.0 m (Resident 1's door, plot, and bench)
+        // Both buildings record base.y = 0, so inferring y from building bases
+        // would compute dy = 0 (dist = 5.6 m <= 6.0 m) and falsely gossip, while
+        // real terrain elevation separates them by >= 2.7 m vertically (3D dist
+        // >= 6.2 m > 6.0 m) so neither active stepping nor fast_forward gossips!
+        let seed = fair_seed_for_gossip();
+        let side = 10u16;
+        let spacing = 2_000u32;
+        let mut heights = vec![0i32; usize::from(side) * usize::from(side)];
+        for z in 0..usize::from(side) {
+            heights[z * usize::from(side) + 4] = 1_500;
+            for x in 5..usize::from(side) {
+                heights[z * usize::from(side) + x] = 3_000;
+            }
+        }
+        let bundle = custom_hamlet(
+            seed,
+            side,
+            spacing,
+            heights,
+            PositionMm([6_000, 0, 14_000]),
+            &[
+                (PositionMm([4_000, 0, 5_000]), "Ren", Personality::Patient),
+                (PositionMm([9_600, 0, 5_000]), "Mio", Personality::Patient),
+            ],
+        );
+        let mut active = Simulation::new(&bundle, 1).unwrap();
+        active
+            .record_npc_memory(
+                0,
+                MemorySubject::Actor(0),
+                MemoryEvent::BridgeRepair {
+                    carrier: Actor::A,
+                    maker: Some(Actor::B),
+                },
+                1_000,
+            )
+            .unwrap();
+        let saved = active.save().unwrap();
+        let mut dormant = Simulation::restore(&bundle, &saved).unwrap();
+
+        let target_tick = 2 * GOSSIP_INTERVAL_TICKS;
+        for _ in 0..target_tick {
+            active.step(&[]).unwrap();
+        }
+        dormant.fast_forward(target_tick);
+
+        // Verify horizontal distance is within 6 m while 3D terrain distance exceeds 6 m.
+        let p0 = active.residents()[0].position();
+        let p1 = active.residents()[1].position();
+        assert!(within_xz(xz(p0), xz(p1), GOSSIP_HEARING_RADIUS_MM));
+        assert!(!crate::within_hearing_radius(
+            p0,
+            p1,
+            GOSSIP_HEARING_RADIUS_MM
+        ));
+
+        // Neither active nor fast_forward may propagate across the elevation gap!
+        assert!(active.npc_memories().ring(1).is_none());
+        assert!(dormant.npc_memories().ring(1).is_none());
+        assert_eq!(active.npc_memories(), dormant.npc_memories());
     }
 }

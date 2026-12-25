@@ -83,7 +83,7 @@ class CrateRules(unittest.TestCase):
                 "scores[Gather as usize] -= 6; scores[Explore as usize] -= 6; "
                 "scores[Socialize as usize] -= 4; scores[Work as usize] += 4; scores[Rest as usize] += 4;",
                 "Weather::Storm => scores[Rest as usize] += 12,",
-                "person.trust = (person.trust + 2).min(MAX_TRUST);",
+                "person.add_trust(2, clock.day);",
                 "Work if self.supplies > 0 && room => { self.supplies -= 1;",
                 "self.store(SELLER_NET_RAW as u16);",
                 "SELLER_NET_RAW: usize = BUY_COST - STALL_TAX_RAW;",

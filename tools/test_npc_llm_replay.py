@@ -294,6 +294,104 @@ class DecisionTapeValidationTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("reply" in e for e in errs))
 
+    def test_v2_provenance_rejects_unhashable_types_and_trailing_newline_digests(self):
+        ctx = sample_context()
+        valid_obs_digest = "ab" * 32
+
+        def sample_v2(**overrides):
+            rec = sample_record(ctx, tick=120, source="local_llm")
+            rec["schema_version"] = harness.DECISION_TAPE_SCHEMA_VERSION_V2
+            rec["seat_kind"] = "ai_resident"
+            rec["observation_digest"] = valid_obs_digest
+            rec["policy_verdict"] = "accepted"
+            rec.update(overrides)
+            return rec
+
+        # Valid v2 record passes cleanly.
+        valid_rep = harness.validate_tape_text(to_jsonl([sample_v2()]))
+        self.assertTrue(valid_rep["ok"], valid_rep["errors"])
+        self.assertEqual(valid_rep["v2_record_count"], 1)
+        self.assertEqual(valid_rep["seat_kinds"], {"ai_resident": 1})
+        self.assertEqual(valid_rep["policy_verdicts"], {"accepted": 1})
+
+        # Unhashable array/object values for seat_kind and policy_verdict must
+        # return clean validation errors without raising TypeError.
+        bad_seat_rep = harness.validate_tape_text(
+            to_jsonl([sample_v2(seat_kind=["ai_resident"])])
+        )
+        self.assertFalse(bad_seat_rep["ok"])
+        self.assertTrue(any("invalid seat_kind" in e for e in bad_seat_rep["errors"]))
+
+        bad_verdict_rep = harness.validate_tape_text(
+            to_jsonl([sample_v2(policy_verdict={"verdict": "accepted"})])
+        )
+        self.assertFalse(bad_verdict_rep["ok"])
+        self.assertTrue(
+            any("invalid policy_verdict" in e for e in bad_verdict_rep["errors"])
+        )
+
+        # Unhashable types on source, fallback_reason, and reply enum fields also fail cleanly.
+        bad_source_rep = harness.validate_tape_text(
+            to_jsonl([sample_v2(source=["local_llm"])])
+        )
+        self.assertFalse(bad_source_rep["ok"])
+        self.assertTrue(any("invalid source" in e for e in bad_source_rep["errors"]))
+
+        bad_reason_rep = harness.validate_tape_text(
+            to_jsonl(
+                [
+                    sample_v2(
+                        source="authored_fallback",
+                        fallback_reason={"reason": "timeout"},
+                    )
+                ]
+            )
+        )
+        self.assertFalse(bad_reason_rep["ok"])
+        self.assertTrue(
+            any("authored_fallback requires valid fallback_reason" in e for e in bad_reason_rep["errors"])
+        )
+
+        bad_reply_enums_rep = harness.validate_tape_text(
+            to_jsonl(
+                [
+                    sample_v2(
+                        reply={
+                            "line": "Fresh clay by the kiln.",
+                            "mood": ["calm"],
+                            "expression_hint": {"hint": "happy"},
+                            "proposal": {"kind": ["wave"]},
+                        }
+                    )
+                ]
+            )
+        )
+        self.assertFalse(bad_reply_enums_rep["ok"])
+        self.assertTrue(any(".mood invalid" in e for e in bad_reply_enums_rep["errors"]))
+        self.assertTrue(
+            any(".expression_hint invalid" in e for e in bad_reply_enums_rep["errors"])
+        )
+        self.assertTrue(
+            any(".proposal.kind invalid" in e for e in bad_reply_enums_rep["errors"])
+        )
+
+        # Trailing newline in observation_digest or context_hash must be rejected.
+        nl_obs_rep = harness.validate_tape_text(
+            to_jsonl([sample_v2(observation_digest=valid_obs_digest + "\n")])
+        )
+        self.assertFalse(nl_obs_rep["ok"])
+        self.assertTrue(
+            any("observation_digest must be 64 lowercase hex digits" in e for e in nl_obs_rep["errors"])
+        )
+
+        nl_ctx_rep = harness.validate_tape_text(
+            to_jsonl([sample_v2(context_hash=harness.compute_context_hash(ctx) + "\n")])
+        )
+        self.assertFalse(nl_ctx_rep["ok"])
+        self.assertTrue(
+            any("context_hash must be 64 lowercase hex digits" in e for e in nl_ctx_rep["errors"])
+        )
+
 
 class LoopbackGuardAndProbeTests(unittest.TestCase):
     def test_loopback_url_guard_allows_only_loopback(self):

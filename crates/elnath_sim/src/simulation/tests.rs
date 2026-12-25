@@ -766,6 +766,91 @@ fn a_save_from_before_the_cap_loads_with_full_stores_and_round_trips() {
 }
 
 #[test]
+fn legacy_checkpoint_with_over_cap_known_players_migrates_deterministically() {
+    use crate::{Relationship, routine::MAX_KNOWN_PLAYERS};
+
+    let bundle = bundle();
+    let total_actors = MAX_KNOWN_PLAYERS + 10; // 74 players
+    let mut sim = Simulation::new(&bundle, total_actors).unwrap();
+    for _ in 0..2 * TICKS_PER_SECOND {
+        sim.step(&[]).unwrap();
+    }
+    let tick = sim.tick();
+    assert!(tick >= 100);
+
+    // Build a pre-cap legacy checkpoint with 72 valid relationships where
+    // actor 0 is actively attended (`responding_to = Some(0)`) with the oldest
+    // `last_seen = 1`, actors 1..=10 share `last_seen = 5`, and actors 11..=71
+    // have newer `last_seen`.
+    {
+        let known = |last_seen| {
+            let mut rel = Relationship::default();
+            rel.greetings = 1;
+            rel.last_seen = last_seen;
+            rel
+        };
+        let routine = &mut sim.state.residents[0].routine;
+        routine.people.clear();
+        routine.people.insert(0, known(1));
+        for actor in 1..=10 {
+            routine.people.insert(actor, known(5));
+        }
+        for actor in 11..72 {
+            routine.people.insert(actor, known(10 + actor as u64));
+        }
+        routine.responding_to = Some(0);
+        assert_eq!(routine.people.len(), 72);
+    }
+
+    let legacy_bytes = sim.save().unwrap();
+    let mut restored_a = Simulation::restore(&bundle, &legacy_bytes).unwrap();
+    let mut restored_b = Simulation::restore(&bundle, &legacy_bytes).unwrap();
+
+    // Deterministic migration trims 72 -> 64 while preserving responding_to (actor 0).
+    let people = &restored_a.residents()[0].routine.people;
+    assert_eq!(people.len(), MAX_KNOWN_PLAYERS);
+    assert_eq!(restored_a.residents()[0].routine.responding_to, Some(0));
+    assert!(people.contains_key(&0));
+    // Among the 10 tied oldest non-attended actors (1..=10), the lowest 8 slots
+    // (1..=8) are evicted deterministically, keeping 0 and 9..=71.
+    for evicted in 1..=8 {
+        assert!(!people.contains_key(&evicted), "expected {evicted} evicted");
+    }
+    for retained in 9..72 {
+        assert!(
+            people.contains_key(&retained),
+            "expected {retained} retained"
+        );
+    }
+
+    // Restored checkpoints agree byte-for-byte and round-trip cleanly.
+    let migrated_bytes = restored_a.save().unwrap();
+    assert_eq!(migrated_bytes, restored_b.save().unwrap());
+    let mut again = Simulation::restore(&bundle, &migrated_bytes).unwrap();
+    for _ in 0..TICKS_PER_SECOND {
+        restored_a.step(&[]).unwrap();
+        restored_b.step(&[]).unwrap();
+        again.step(&[]).unwrap();
+    }
+    assert_eq!(restored_a.save().unwrap(), again.save().unwrap());
+    assert_eq!(restored_a.save().unwrap(), restored_b.save().unwrap());
+
+    // An over-cap checkpoint containing a forged/invalid entry (even one that
+    // would be evicted) MUST still be rejected before trimming.
+    sim.state.residents[0]
+        .routine
+        .people
+        .get_mut(&1)
+        .unwrap()
+        .trust = crate::MAX_TRUST + 1;
+    let forged_bytes = sim.save().unwrap();
+    assert_eq!(
+        Simulation::restore(&bundle, &forged_bytes).err(),
+        Some("Invalid checkpoint population")
+    );
+}
+
+#[test]
 fn a_stepped_midnight_and_a_skipped_one_spoil_the_same_stores() {
     let bundle = bundle();
     for day in 1..=3 {
