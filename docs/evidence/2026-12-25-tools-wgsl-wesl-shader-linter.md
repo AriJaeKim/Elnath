@@ -1,7 +1,7 @@
 # WGSL/WESL shader static linter
 
 - Date: 2026-12-25 JST
-- Tested commit: 866a851fe158ed2979bfd69b3ebeeae496e71182
+- Tested commit: 370354ff00c30a0aa9224f4a2f63b607642fe243
 - Base: origin/main at 94645d3910886a651b5c870d6837d8bcd8920b35
 - Host: Microsoft Windows 11 Pro, AMD Ryzen 7 7800X3D 8-Core Processor, Python 3.14.7. No GPU and no Rust build.
 
@@ -11,7 +11,7 @@
 |---|---|---|---|
 | `python -I -B tools/audit_shaders.py --json` | pass, exit 0 (9 shaders, 0 errors, 0 warnings) | 0 | 0 |
 | `python -I -B tools/audit_shaders.py --strict` | pass, exit 0 (9 shaders, 0 errors, 0 warnings) | 0 | 0 |
-| `python -I -B -m unittest discover -s tools -p "test_audit_shaders.py" -v` | 17 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_audit_shaders.py" -v` | 24 | 0 | 0 |
 | `python -I -B tools/generate_architecture_map.py --check` | pass, exit 0 | 0 | 0 |
 | `python -I -B tools/audit_provenance.py` | pass, exit 0 | 0 | 0 |
 | `git diff --check origin/main..HEAD` | pass, exit 0 | 0 | 0 |
@@ -40,5 +40,5 @@ None in the game runtime. `tools/audit_shaders.py` is a standalone developer CLI
 - Pure Python stdlib static analysis only. Does not compile WGSL/WESL through `naga`, `wesl`, or a Vulkan/DX12 driver.
 - `discard-uniformity` checks intra-function control flow (`discard;` followed by implicit-derivative calls in the same function scope) and does not trace inter-procedural helper calls that contain `discard;`.
 - `prepass-import-guard` infers prepass pipeline participation statically from shader markers (`PREPASS_PIPELINE`, `PREPASS_FRAGMENT`, `bevy_pbr::prepass`) rather than parsing Rust `Material` trait registrations; completely unguarded SSAO/contact-shadow imports are always errors regardless of pipeline.
-- `smoothstep-constant-order` evaluates constant scalar/vector expressions and unambiguous file-scope `const` definitions; runtime expressions with non-identical edges are not evaluated.
+- `smoothstep-constant-order` evaluates constant scalar/vector expressions (with WGSL truncating integer division vs float division) and lexically scoped module/function/block `const` definitions while respecting parameter/`let`/`var`/inner-`const` shadowing; runtime expressions with non-identical edges are not evaluated.
 - Verified on Windows only. No Rust build, no hidden GPU run, and no human playtest apply to this tooling slice.
