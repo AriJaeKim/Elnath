@@ -1,0 +1,344 @@
+"""Offline unit tests for tools/patch_vrm_metadata.py on synthetic GLB/VRM fixtures."""
+from __future__ import annotations
+
+from contextlib import redirect_stderr, redirect_stdout
+import copy
+import hashlib
+import io
+import json
+from pathlib import Path
+import struct
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import patch_vrm_metadata as pvm
+import validate_props as vp
+sys.path.pop(0)
+
+SYNTHETIC_POSITIONS = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+SYNTHETIC_NORMALS = (0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
+SYNTHETIC_JOINTS = (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+SYNTHETIC_WEIGHTS = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+SYNTHETIC_SOFT_MASK = (0.25, 0.5, 0.75)
+# Minimal 1x1 PNG bytes embedded inside the BIN chunk to verify texture byte preservation.
+TINY_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0dIDATx\x9cc`\x00"
+    b"\x00\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def make_synthetic_vrm(meta: dict | None = None, *, extra_chunk: tuple[int, bytes] | None = None) -> tuple[dict, bytes, bytes]:
+    """Build a synthetic VRM 1.0 fixture with geometry, normals, skin, _SOFT_* masks and PNG texture."""
+    pos_bytes = struct.pack("<9f", *SYNTHETIC_POSITIONS)
+    norm_bytes = struct.pack("<9f", *SYNTHETIC_NORMALS)
+    joint_bytes = struct.pack("<12B", *SYNTHETIC_JOINTS)
+    weight_bytes = struct.pack("<12f", *SYNTHETIC_WEIGHTS)
+    soft_bytes = struct.pack("<3f", *SYNTHETIC_SOFT_MASK)
+    png_bytes = TINY_PNG
+
+    chunks_data = [pos_bytes, norm_bytes, joint_bytes, weight_bytes, soft_bytes, png_bytes]
+    buffer_views = []
+    blob = bytearray()
+    for part in chunks_data:
+        while len(blob) % 4 != 0:
+            blob.append(0)
+        buffer_views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(part)})
+        blob.extend(part)
+    while len(blob) % 4 != 0:
+        blob.append(0)
+    bin_bytes = bytes(blob)
+
+    bone_names = vp.REQUIRED_BONES
+    nodes = [{"mesh": 0, "skin": 0, "rotation": [0, 0, 0, 1]}] + [
+        {"name": bone} for bone in bone_names
+    ]
+    attributes = {
+        "POSITION": 0,
+        "NORMAL": 1,
+        "JOINTS_0": 2,
+        "WEIGHTS_0": 3,
+        **{mask_name: 4 for mask_name in vp.SOFT_MASKS},
+    }
+    default_meta = {
+        "name": "Synthetic Avatar",
+        "version": "1.0",
+        "authors": ["Ariel"],
+        "licenseUrl": vp.VRM_LICENSE_URL,
+    }
+    doc = {
+        "asset": {"version": "2.0", "generator": "synthetic-test"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": nodes,
+        "skins": [{"joints": list(range(1, len(bone_names) + 1))}],
+        "meshes": [{"name": "Body", "primitives": [{"attributes": attributes, "material": 0}]}],
+        "materials": [{
+            "name": "Skin",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [1, 1, 1, 1],
+                "baseColorTexture": {"index": 0},
+            },
+        }],
+        "textures": [{"source": 0}],
+        "images": [{"bufferView": 5, "mimeType": "image/png"}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+             "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5121, "count": 3, "type": "VEC4"},
+            {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC4"},
+            {"bufferView": 4, "componentType": 5126, "count": 3, "type": "SCALAR"},
+        ],
+        "bufferViews": buffer_views,
+        "buffers": [{"byteLength": len(bin_bytes)}],
+        "extensionsUsed": ["VRMC_vrm"],
+        "extensions": {
+            "VRMC_vrm": {
+                "specVersion": "1.0",
+                "meta": copy.deepcopy(default_meta if meta is None else meta),
+                "humanoid": {"humanBones": {b: {"node": i + 1} for i, b in enumerate(bone_names)}},
+            }
+        },
+    }
+    trailing = [(vp.BIN_CHUNK, bin_bytes)]
+    if extra_chunk is not None:
+        trailing.append(extra_chunk)
+    glb_bytes = pvm.pack_glb_chunks(doc, trailing)
+    return doc, bin_bytes, glb_bytes
+
+
+class PatchVrmMetadataTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def run_cli(self, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = pvm.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_round_trip_bin_preservation_and_alignment(self):
+        """BIN chunk, _SOFT_* masks, textures and extra chunks survive byte-for-byte with 4-byte padding."""
+        custom_chunk = (0x54534554, b"TESTDATA")  # 8 bytes, 4-byte aligned
+        for pad_variant in range(4):
+            # Vary meta.name length by 0..3 bytes to force every JSON length mod 4 residue.
+            meta = {
+                "name": "Avatar" + ("x" * pad_variant),
+                "version": "2.1",
+                "authors": ["Ariel"],
+                "licenseUrl": vp.VRM_LICENSE_URL,
+                "contactInformation": "https://example.invalid/contact",
+            }
+            orig_doc, orig_bin, orig_glb = make_synthetic_vrm(meta, extra_chunk=custom_chunk)
+            src = self.root / f"in_{pad_variant}.vrm"
+            dst = self.root / f"out_{pad_variant}.vrm"
+            src.write_bytes(orig_glb)
+            src_hash_before = hashlib.sha256(src.read_bytes()).hexdigest()
+
+            code, stdout, stderr = self.run_cli("--apply-mit", str(src), "--out", str(dst))
+            self.assertEqual(code, 0, (stdout, stderr))
+            self.assertEqual(hashlib.sha256(src.read_bytes()).hexdigest(), src_hash_before)
+
+            out_bytes = dst.read_bytes()
+            magic, version, total_len = struct.unpack_from("<4sII", out_bytes, 0)
+            self.assertEqual((magic, version, total_len), (b"glTF", 2, len(out_bytes)))
+            self.assertEqual(len(out_bytes) % 4, 0)
+
+            # Inspect raw JSON chunk header and 0x20 padding bytes directly.
+            json_len, json_type = struct.unpack_from("<II", out_bytes, 12)
+            self.assertEqual(json_type, vp.JSON_CHUNK)
+            self.assertEqual(json_len % 4, 0)
+            raw_json_chunk = out_bytes[20:20 + json_len]
+            stripped = raw_json_chunk.rstrip(b" ")
+            pad_bytes = raw_json_chunk[len(stripped):]
+            self.assertTrue(len(pad_bytes) < 4 and set(pad_bytes) <= {0x20})
+
+            parsed_doc, trailing = pvm.parse_glb_chunks(out_bytes)
+            self.assertEqual(len(trailing), 2)
+            self.assertEqual(trailing[0][0], vp.BIN_CHUNK)
+            self.assertEqual(trailing[0][1], orig_bin)
+            self.assertEqual(trailing[1], custom_chunk)
+
+            # Verify geometry, normals, skins, materials, textures, and _SOFT_* masks are identical.
+            for section in ("meshes", "skins", "accessors", "bufferViews", "buffers", "materials", "textures", "images", "nodes"):
+                self.assertEqual(parsed_doc[section], orig_doc[section])
+            # Extra meta fields are preserved.
+            out_meta = parsed_doc["extensions"]["VRMC_vrm"]["meta"]
+            self.assertEqual(out_meta["version"], "2.1")
+            self.assertEqual(out_meta["contactInformation"], "https://example.invalid/contact")
+            self.assertEqual(out_meta["authors"], ["Ariel"])
+            self.assertEqual(out_meta["name"], meta["name"])
+
+            # validate_props must pass with zero errors and zero warnings!
+            vp_report = vp.check_file(dst, require_soft_masks=True)
+            self.assertEqual((vp_report["errors"], vp_report["warnings"]), ([], []))
+
+    def test_apply_mit_is_idempotent(self):
+        """Applying --apply-mit twice produces byte-for-byte identical output."""
+        _, _, orig_glb = make_synthetic_vrm()
+        src = self.root / "raw.vrm"
+        once = self.root / "once.vrm"
+        twice = self.root / "twice.vrm"
+        src.write_bytes(orig_glb)
+
+        code1, _, err1 = self.run_cli("--apply-mit", str(src), "--out", str(once))
+        self.assertEqual(code1, 0, err1)
+        code2, _, err2 = self.run_cli("--apply-mit", str(once), "--out", str(twice))
+        self.assertEqual(code2, 0, err2)
+
+        self.assertEqual(once.read_bytes(), twice.read_bytes())
+
+    def test_check_pass_and_fail_detection(self):
+        """--check fails when any explicit required field is missing or invalid, and passes when complete."""
+        _, _, bare_glb = make_synthetic_vrm()
+        bare_path = self.root / "bare.vrm"
+        bare_path.write_bytes(bare_glb)
+
+        # Bare fixture (like unpatched yura.vrm) fails --check.
+        code, stdout, _ = self.run_cli("--check", str(bare_path), "--json")
+        self.assertEqual(code, 1)
+        report = json.loads(stdout)
+        self.assertFalse(report["valid"])
+        for field in (
+            "commercialUsage",
+            "modification",
+            "creditNotation",
+            "allowExcessivelyViolentUsage",
+            "allowExcessivelySexualUsage",
+            "allowPoliticalOrReligiousUsage",
+            "allowAntisocialOrHateUsage",
+            "avatarPermission",
+            "allowRedistribution",
+        ):
+            self.assertTrue(any(field in e for e in report["errors"]), (field, report["errors"]))
+
+        # Patched fixture passes both --check and --check --require-mit.
+        patched_path = self.root / "patched.vrm"
+        self.assertEqual(self.run_cli("--apply-mit", str(bare_path), "--out", str(patched_path))[0], 0)
+        code_ok, out_ok, _ = self.run_cli("--check", str(patched_path))
+        self.assertEqual(code_ok, 0, out_ok)
+        self.assertIn("PASS", out_ok)
+        code_mit, out_mit, _ = self.run_cli("--check", str(patched_path), "--require-mit")
+        self.assertEqual(code_mit, 0, out_mit)
+
+        # Removing any single required field must fail --check.
+        base_meta = {
+            "name": "Complete",
+            "authors": ["Elnath"],
+            **pvm.MIT_SFW_META,
+        }
+        for key in pvm.REQUIRED_EXPLICIT_FIELDS:
+            broken_meta = dict(base_meta)
+            del broken_meta[key]
+            _, _, data = make_synthetic_vrm(broken_meta)
+            bad_file = self.root / f"missing_{key}.vrm"
+            bad_file.write_bytes(data)
+            res = pvm.check_vrm_file(bad_file)
+            self.assertFalse(res["valid"], f"Expected failure when {key} is missing")
+            self.assertTrue(any(key in e for e in res["errors"]), (key, res["errors"]))
+
+    def test_check_rejects_invalid_types_and_non_mit_under_require_mit(self):
+        base_meta = {"name": "Typed", "authors": ["Elnath"], **pvm.MIT_SFW_META}
+        bad_mutations = [
+            ("licenseUrl", "https://example.com/custom"),
+            ("authors", []),
+            ("authors", ["   "]),
+            ("name", "  "),
+            ("commercialUsage", "freeForAll"),
+            ("modification", "anything"),
+            ("creditNotation", "optional"),
+            ("allowRedistribution", 1),  # int must not pass for bool
+            ("allowExcessivelySexualUsage", "false"),
+        ]
+        for key, bad_val in bad_mutations:
+            mutated = dict(base_meta)
+            mutated[key] = bad_val
+            _, _, data = make_synthetic_vrm(mutated)
+            path = self.root / f"bad_{key}_{type(bad_val).__name__}.vrm"
+            path.write_bytes(data)
+            with self.subTest(key=key, bad_val=bad_val):
+                report = pvm.check_vrm_file(path)
+                self.assertFalse(report["valid"])
+
+        # Valid VRM 1.0 metadata that violates public MIT/SFW policy passes plain --check
+        # but fails --check --require-mit.
+        non_sfw = dict(base_meta)
+        non_sfw["allowExcessivelySexualUsage"] = True
+        non_sfw["modification"] = "prohibited"
+        _, _, data = make_synthetic_vrm(non_sfw)
+        non_sfw_path = self.root / "non_sfw.vrm"
+        non_sfw_path.write_bytes(data)
+        self.assertTrue(pvm.check_vrm_file(non_sfw_path, require_mit=False)["valid"])
+        mit_report = pvm.check_vrm_file(non_sfw_path, require_mit=True)
+        self.assertFalse(mit_report["valid"])
+        self.assertTrue(any("allowExcessivelySexualUsage" in e for e in mit_report["errors"]))
+        self.assertTrue(any("modification" in e for e in mit_report["errors"]))
+
+    def test_author_and_name_overrides_and_defaults(self):
+        """Missing name/authors get clean defaults; --name and --author override explicitly."""
+        _, _, empty_meta_glb = make_synthetic_vrm({"licenseUrl": vp.VRM_LICENSE_URL})
+        src = self.root / "nameless.vrm"
+        out_default = self.root / "defaulted.vrm"
+        out_custom = self.root / "custom.vrm"
+        src.write_bytes(empty_meta_glb)
+
+        self.assertEqual(self.run_cli("--apply-mit", str(src), "--out", str(out_default))[0], 0)
+        rep_def = pvm.check_vrm_file(out_default, require_mit=True)
+        self.assertTrue(rep_def["valid"])
+        self.assertEqual(rep_def["meta"]["name"], "nameless")
+        self.assertEqual(rep_def["meta"]["authors"], list(pvm.DEFAULT_AUTHORS))
+
+        code, _, err = self.run_cli(
+            "--apply-mit", str(src), "--out", str(out_custom),
+            "--name", "Yura Public", "--author", "Ariel", "--author", "Elnath contributors",
+        )
+        self.assertEqual(code, 0, err)
+        rep_custom = pvm.check_vrm_file(out_custom, require_mit=True)
+        self.assertTrue(rep_custom["valid"])
+        self.assertEqual(rep_custom["meta"]["name"], "Yura Public")
+        self.assertEqual(rep_custom["meta"]["authors"], ["Ariel", "Elnath contributors"])
+
+    def test_safety_guards_and_broken_containers(self):
+        """Refuses in-place overwrite, existing output without --overwrite, and malformed GLBs."""
+        _, _, valid_glb = make_synthetic_vrm()
+        src = self.root / "src.vrm"
+        dst = self.root / "dst.vrm"
+        src.write_bytes(valid_glb)
+
+        # Refuses in-place overwrite.
+        code, _, stderr = self.run_cli("--apply-mit", str(src), "--out", str(src))
+        self.assertEqual(code, 2)
+        self.assertIn("in-place", stderr)
+
+        # First write succeeds; second without --overwrite fails; with --overwrite succeeds.
+        self.assertEqual(self.run_cli("--apply-mit", str(src), "--out", str(dst))[0], 0)
+        code_dup, _, stderr_dup = self.run_cli("--apply-mit", str(src), "--out", str(dst))
+        self.assertEqual(code_dup, 2)
+        self.assertIn("already exists", stderr_dup)
+        self.assertEqual(self.run_cli("--apply-mit", str(src), "--out", str(dst), "--overwrite")[0], 0)
+
+        # Broken GLB containers are rejected cleanly.
+        for label, bad_bytes in (
+            ("truncated", b"glTF\x02\x00"),
+            ("bad_magic", b"NOPE" + valid_glb[4:]),
+            ("bad_version", b"glTF" + struct.pack("<I", 1) + valid_glb[8:]),
+            ("bad_length", valid_glb + b"\x00\x00\x00\x00"),
+            ("misaligned_chunk", valid_glb[:12] + struct.pack("<I", 13) + valid_glb[16:]),
+        ):
+            bad_path = self.root / f"{label}.vrm"
+            bad_path.write_bytes(bad_bytes)
+            with self.subTest(label=label):
+                self.assertEqual(self.run_cli("--check", str(bad_path))[0], 1)
+                self.assertEqual(
+                    self.run_cli("--apply-mit", str(bad_path), "--out", str(self.root / f"out_{label}.vrm"))[0],
+                    2,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

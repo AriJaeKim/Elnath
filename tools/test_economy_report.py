@@ -1,0 +1,165 @@
+"""Offline unit tests for tools/economy_report.py."""
+from __future__ import annotations
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import re
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import economy_report as er
+import economy_sim as eco
+sys.path.pop(0)
+
+
+class EconomyReportTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def run_cli(self, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = er.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_baseline_matches_economy_sim_exactly(self):
+        """BASELINE_POLICY must match economy_sim.simulate on every reported metric."""
+        cfg = eco.Config(days=90, players=16, residents=16, seed=42)
+        ref = eco.simulate(cfg)
+        got = er.simulate_policy(cfg, er.BASELINE_POLICY)
+        self.assertEqual(len(ref["horizons"]), len(got["horizons"]))
+        for r_row, g_row in zip(ref["horizons"], got["horizons"]):
+            self.assertEqual(r_row["day"], g_row["day"])
+            self.assertEqual(r_row["economy"], g_row["economy"])
+            self.assertEqual(r_row["tiers"], g_row["tiers"])
+            self.assertEqual(r_row["stall"], g_row["stall"])
+            self.assertEqual(r_row["largest_store"], g_row["largest_store"])
+            self.assertEqual(r_row["flags"], g_row["flags"])
+            for k, v in r_row["created_raw"].items():
+                self.assertEqual(g_row["created_raw"][k], v)
+            for k, v in r_row["destroyed_raw"].items():
+                self.assertEqual(g_row["destroyed_raw"][k], v)
+
+    def test_candidate_matrix_clears_resident_runaway_inflation(self):
+        """Baseline raises RUNAWAY_INFLATION:residents; all 5 candidates resolve it cleanly."""
+        study = er.run_study(days=365, seed=42, scenario="seats16", include_sensitivity=False)
+        rows = study["matrix"]
+        self.assertEqual(len(rows), 6)
+        base = rows[0]
+        self.assertEqual(base["policy_id"], "baseline")
+        self.assertIn("RUNAWAY_INFLATION:residents", base["flags"])
+        self.assertGreater(base["resident_stockpile_ceiling"], 500)
+
+        policies_by_id = {p["id"]: p for p in study["policies"]}
+        passing_count = 0
+        for row in rows[1:]:
+            with self.subTest(policy=row["policy_id"]):
+                cap = policies_by_id[row["policy_id"]]["store_cap_raw"]
+                self.assertNotIn("RUNAWAY_INFLATION:residents", row["flags"])
+                self.assertLessEqual(row["resident_stockpile_ceiling"], cap)
+                self.assertLessEqual(row["resident_recent_faucet_to_sink"], eco.RUNAWAY_RATIO)
+                self.assertEqual(row["stall_state"], "balanced")
+                self.assertGreaterEqual(row["affordability_pct"], 95.0)
+                if row["gates"]["passes_all"]:
+                    passing_count += 1
+
+        self.assertGreaterEqual(passing_count, 4)
+        self.assertTrue(study["recommendation"]["passes_all_gates"])
+        self.assertNotEqual(study["recommendation"]["recommended_policy_id"], "baseline")
+
+    def test_stop_gather_at_cap_prevents_overflow_without_players(self):
+        """Without players, stop_gather_at_cap halts gathering at the cap with zero overflow."""
+        cfg = eco.Config(days=90, players=0, residents=16, seed=42)
+        policy = er.Policy(id="stop40", label="Stop 40", store_cap_raw=40, stop_gather_at_cap=True)
+        report = er.simulate_policy(cfg, policy)
+        final = report["horizons"][-1]
+        self.assertLessEqual(final["largest_store"], 40)
+        self.assertEqual(final["destroyed_raw"]["store_overflow"], 0)
+        self.assertNotIn("RUNAWAY_INFLATION:residents", final["flags"])
+
+    def test_each_sink_mechanism_is_exercised_and_conserved(self):
+        cfg = eco.Config(days=60, players=8, residents=16, seed=42)
+        for policy, expected_sink_key in (
+            (er.CANDIDATE_POLICIES[0], "store_overflow"),
+            (er.CANDIDATE_POLICIES[2], "workshop_upkeep"),
+            (er.CANDIDATE_POLICIES[2], "market_tax"),
+            (er.CANDIDATE_POLICIES[3], "store_spoilage"),
+            (er.CANDIDATE_POLICIES[4], "practice_materials"),
+        ):
+            with self.subTest(policy=policy.id, sink=expected_sink_key):
+                rep = er.simulate_policy(cfg, policy)
+                self.assertGreater(rep["horizons"][-1]["destroyed_raw"][expected_sink_key], 0)
+
+        # Ledger conservation catches tampered holdings.
+        with patch.object(er.PolicyPlayer, "value", return_value=999), self.assertRaises(eco.LedgerError):
+            er.simulate_policy(eco.Config(days=2, players=2, residents=4, seed=42), er.CANDIDATE_POLICIES[2])
+
+    def test_determinism_and_seed_sensitivity(self):
+        s1 = er.run_study(days=45, seed=42, scenario="solo", include_sensitivity=False)
+        s2 = er.run_study(days=45, seed=42, scenario="solo", include_sensitivity=False)
+        s3 = er.run_study(days=45, seed=7, scenario="solo", include_sensitivity=False)
+        self.assertEqual(s1["matrix"], s2["matrix"])
+        self.assertEqual(s1["recommendation"], s2["recommendation"])
+        self.assertEqual(er.render_markdown(s1), er.render_markdown(s2))
+        self.assertNotEqual(s1["matrix"], s3["matrix"])
+
+    def test_policy_validation(self):
+        bad_kwargs = (
+            {"store_cap_raw": 0},
+            {"store_cap_raw": eco.MAX_SUPPLIES + 1},
+            {"store_cap_raw": True},
+            {"stop_gather_at_cap": 1},
+            {"daily_upkeep_raw": -1},
+            {"market_tax_raw": 3, "buy_cost_raw": 3},
+            {"daily_spoilage_rate": -0.1},
+            {"daily_spoilage_rate": 1.5},
+            {"daily_spoilage_rate": float("nan")},
+            {"practice_spend_every": -2},
+            {"buy_cost_raw": 0},
+        )
+        for kwargs in bad_kwargs:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                er.Policy(id="bad", label="Bad", **kwargs)
+
+    def test_cli_exports_embedded_json_and_overwrite_guard(self):
+        md_path = self.root / "study.md"
+        json_path = self.root / "study.json"
+        code, stdout, stderr = self.run_cli(
+            "--days", "30", "--scenario", "solo", "--no-sensitivity",
+            "--markdown", str(md_path), "--json", str(json_path),
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stdout, "")
+
+        md_text = md_path.read_text(encoding="utf-8")
+        self.assertIn("Candidate Policy Matrix", md_text)
+        match = re.search(r"```json\n(.*?)\n```", md_text, re.S)
+        self.assertIsNotNone(match)
+        embedded = json.loads(match.group(1))
+        full = json.loads(json_path.read_text(encoding="utf-8"))
+        self.assertEqual(embedded["recommendation"], full["recommendation"])
+        self.assertEqual(len(embedded["matrix"]), 6)
+
+        # Refuses overwrite without --overwrite, succeeds with --overwrite.
+        code_refuse, _, err_refuse = self.run_cli(
+            "--days", "30", "--scenario", "solo", "--no-sensitivity", "--markdown", str(md_path),
+        )
+        self.assertEqual(code_refuse, 2)
+        self.assertIn("error:", err_refuse)
+
+        code_ow, _, err_ow = self.run_cli(
+            "--days", "30", "--scenario", "solo", "--no-sensitivity",
+            "--markdown", str(md_path), "--overwrite",
+        )
+        self.assertEqual(code_ow, 0, err_ow)
+
+
+if __name__ == "__main__":
+    unittest.main()
