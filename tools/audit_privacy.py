@@ -43,28 +43,28 @@ PATTERNS: tuple[tuple[str, re.Pattern[str], set[str]], ...] = (
     ),
     (
         "local-posix-home-path",
-        re.compile(r"(?<![A-Za-z0-9_:])/(?:Users|home)/[A-Za-z0-9._-]+/"),
+        re.compile(r"(?<![A-Za-z0-9_:])/(?:Users|home)/[A-Za-z0-9._-]+(?:/|\b)"),
         PATH_TEST_ALLOWLIST,
     ),
     (
         "windows-default-hostname",
-        re.compile(r"\b(?:DESKTOP|LAPTOP|WIN)-[A-Z0-9]{6,}\b"),
+        re.compile(r"(?i)\b(?:DESKTOP|LAPTOP|WIN)-[A-Z0-9]{6,}\b"),
         HOSTNAME_TEST_ALLOWLIST,
     ),
     (
         "personal-pc-hostname",
-        re.compile(r"(?i)\b[A-Za-z]+s-PC\b"),
+        re.compile(r"(?i)\b(?!Windows\b)[A-Za-z]+s-PC\b"),
         HOSTNAME_TEST_ALLOWLIST,
     ),
     (
-        "taildrop-reference",
+        "local-mesh-transfer",
         re.compile(r"(?i)\btail(?:scale|drop)\b"),
-        {"tools/test_audit_privacy.py"},
+        {"tools/audit_privacy.py", "tools/test_audit_privacy.py"},
     ),
 )
 
 EMAIL_RE = re.compile(
-    r"(?<![A-Za-z0-9._%+-/])([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"
+    r"(?<![A-Za-z0-9._%+/\-])([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"
 )
 ALLOWED_EMAIL_DOMAINS = (
     "users.noreply.github.com",
