@@ -424,6 +424,28 @@ class PatchVrmMetadataTests(unittest.TestCase):
         self.assertEqual(self.run_cli("--apply-mit", str(ok_src), "--out", str(ok_out))[0], 0)
         self.assertTrue(pvm.check_vrm_file(ok_out, require_mit=True)["valid"])
 
+    def test_thumbnail_image_rejected_when_images_missing_or_not_list(self):
+        """thumbnailImage: 0 must fail --check, --require-mit, and --apply-mit if glTF images is missing or non-list."""
+        base_meta = {"name": "ThumbCheck", "authors": ["Elnath"], **pvm.MIT_SFW_META, "thumbnailImage": 0}
+        for label, images_override in (("missing", None), ("non_list", {"bad": True}), ("empty_list", [])):
+            doc, bin_bytes, _ = make_synthetic_vrm(base_meta)
+            if images_override is None:
+                doc.pop("images", None)
+            else:
+                doc["images"] = images_override
+            src = self.root / f"thumb_{label}.vrm"
+            out = self.root / f"thumb_{label}_out.vrm"
+            src.write_bytes(pvm.pack_glb_chunks(doc, [(vp.BIN_CHUNK, bin_bytes)]))
+            with self.subTest(label=label):
+                rep = pvm.check_vrm_file(src, require_mit=False)
+                self.assertFalse(rep["valid"])
+                self.assertTrue(any("thumbnailImage" in e for e in rep["errors"]), rep["errors"])
+                rep_mit = pvm.check_vrm_file(src, require_mit=True)
+                self.assertFalse(rep_mit["valid"])
+                code, _, _ = self.run_cli("--apply-mit", str(src), "--out", str(out))
+                self.assertEqual(code, 2)
+                self.assertFalse(out.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
