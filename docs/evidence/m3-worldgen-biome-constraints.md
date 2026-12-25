@@ -1,7 +1,7 @@
 # Deterministic multi-biome profiles, landmark slope/clearance constraints and 64-seed invariant hardening
 
 - Date: 2026-12-25 JST
-- Tested commit: `97af428e119d59f079cc082fee1d2c72b0261b7a`
+- Tested commit: `d8c7cf4c4982e2081226067cfc4ac4c6ca7e0f3c`
 - Base: `origin/main` at `94645d3910886a651b5c870d6837d8bcd8920b35`
 - Host: `DESKTOP-5PR6M9A`, Windows 11 Home, Intel Core i7-11370H @ 3.30 GHz, 31.8 GB RAM, Rust 1.100.1, CPU only (`CARGO_BUILD_JOBS=2`). Debug build unless `--release` is stated. No GPU run or human playtest.
 
@@ -11,8 +11,8 @@
 |---|---|---|---|
 | `cargo fmt --all -- --check` | pass, exit 0 | | |
 | `cargo clippy --locked -p elnath_core -p elnath_worldgen --all-targets -- -D warnings` | pass, exit 0 | | |
-| `cargo test --locked -p elnath_worldgen -- --test-threads=2` | 59 | 0 | 3: opt-in wall-clock profiles (`profile_bake_and_routes`, `profile_generation_bake_and_routes`, `profile_biome_and_constraints`) |
-| `cargo test --release --locked -p elnath_worldgen --test biome_constraints -- --ignored --nocapture --test-threads=1` | 1 | 0 | 0 |
+| `cargo test --locked -p elnath_worldgen -- --test-threads=2` | 60 | 0 | 3: opt-in wall-clock profiles (`profile_bake_and_routes`, `profile_generation_bake_and_routes`, `profile_biome_and_constraints`) |
+| `cargo test --release --locked -p elnath_worldgen --test biome_constraints -- --ignored --nocapture --test-threads=1` (on `97af428`; unchanged `validate_landmarks_verified` / `generate_constrained` hot path) | 1 | 0 | 0 |
 | `cargo test --release --locked -p elnath_worldgen --test profile -- --ignored --nocapture --test-threads=1` (on `632f060`; unchanged `generate`/`NavBake` hot path) | 1 | 0 | 0 |
 | `python -I -B tools/generate_architecture_map.py --check` | pass, exit 0 | | |
 | `python -I -B -m unittest discover -s tools -p "test_architecture_map.py"` | 7 | 0 | 0 |
@@ -20,10 +20,10 @@
 | `python -I -B -m unittest discover -s tools -p "test_provenance_audit.py"` | 22 | 0 | 0 |
 | `git diff --check 94645d39..HEAD` | pass, exit 0 | | |
 
-Test breakdown for `cargo test --locked -p elnath_worldgen -- --test-threads=2` (59 passed, 0 failed, 3 ignored):
+Test breakdown for `cargo test --locked -p elnath_worldgen -- --test-threads=2` (60 passed, 0 failed, 3 ignored):
 - Unit tests (`src/lib.rs`): 12 passed (6 existing + 2 `biome::tests` + 4 `constraints::tests`)
 - Binary unit tests (`src/main.rs`): 2 passed
-- `tests/biome_constraints.rs`: 11 passed, 1 ignored (`profile_biome_and_constraints`, run in `--release` below)
+- `tests/biome_constraints.rs`: 12 passed, 1 ignored (`profile_biome_and_constraints`, run in `--release` below)
 - `tests/lod.rs`: 5 passed
 - `tests/nav.rs`: 7 passed, 1 ignored (`profile_bake_and_routes`)
 - `tests/nav_bake.rs`: 7 passed
@@ -60,7 +60,7 @@ Release build (`--release --locked`), single thread, 101 repeats after 10 warm-u
 - **File disjointness:** Rust changes are strictly confined to `crates/elnath_worldgen` (`src/biome.rs`, `src/constraints.rs`, `src/lib.rs`, `src/nav.rs`, `tests/biome_constraints.rs`). No edits to `elnath_core`, `elnath_sim`, `elnath_net`, `elnath_client`, or `assets/`.
 - **Named constants with units & fail-closed validation:** All elevation, moisture, slope, clearance and budget limits use explicit `_mm`, `_milli`, or `_per_step` units. `validate_landmarks` and `validate_landmarks_verified` verify `NavBake::matches_region` at `constraints.agent_clearance_mm` and reject tampered bundles, modified nav cells/components, clearance mismatches, out-of-bounds footprints, flooded/steep landmarks, steep road approaches, building clearance violations (compared in `i64` without unsigned-to-signed wrap), disconnected doors/workbenches/road approaches, and invalid scatter anchors. `solve_landmark_constraints` validates all preconditions up front, runs on a transactional working copy (zero mutation on `Err`), uses `i64`/`u128`/`checked_*` arithmetic throughout, and restricts apron slope relaxation to a bounded neighborhood around affected landmark/approach cells.
 - **64-seed invariant coverage:** All 64 seeds (9 edge seeds including `0`, `u32::MAX`, `u64::MAX - 1`, `u64::MAX`, plus 55 golden-ratio spread seeds) plus 3×3 coordinate grids (`seeds 0, 7, 42, 99`) cover all four `BiomeKind` variants (`MeadowValley`, `HighlandPine`, `RiversideStone`, `CoastalMist`), stay within scatter budgets, pass every landmark slope/clearance/connectivity invariant, and recover both flooded wilderness seeds (`SPREAD * 7`, `SPREAD * 23`) to dry, walkable, border-connected spawn points.
-- **Independent blind review:** Blind Astra 6.3 review on `d939451` returned `REVISE` with 6 findings (3 P1, 3 P2); all 6 are fixed and covered by targeted regression tests in `97af428`. Final re-review on exact HEAD is due before rollup merge.
+- **Independent blind review:** Blind Astra 6.3 review on `d939451` returned `REVISE` with 6 findings (3 P1, 3 P2), all resolved in `97af428`. Follow-up re-review verified all 6 resolved and flagged 1 remaining P1 in `solve_landmark_constraints` when `max_approach_slope_mm_per_step < max_landmark_slope_mm_per_step` on interior road edges; resolved and covered by `interior_road_step_between_approach_and_landmark_limits_is_repaired` in `d8c7cf4`. Final sign-off on exact HEAD is due before rollup merge.
 
 ## Callers checked
 
