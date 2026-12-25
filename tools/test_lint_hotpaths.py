@@ -1,0 +1,527 @@
+"""Unit tests for tools/lint_hotpaths.py (pure Python stdlib)."""
+
+from __future__ import annotations
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lint_hotpaths
+sys.path.pop(0)
+
+
+class HotpathLinterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def write_crate_file(self, crate: str, rel_under_src: str, content: str) -> Path:
+        path = self.root / "crates" / crate / "src" / rel_under_src
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def run_cli(self, *args: str) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = lint_hotpaths.main(["--root", str(self.root), *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_ignores_comments_doc_comments_and_nested_block_comments(self) -> None:
+        self.write_crate_file(
+            "elnath_sim",
+            "comments.rs",
+            """//! Module doc with std::fs::read("a") and x.unwrap()
+/// Function doc with SystemTime::now() and HashMap::new()
+pub fn clean(v: Option<u32>) -> u32 {
+    // let _ = v.unwrap();
+    /* block comment: v.expect("boom");
+       /* nested block: std::collections::HashMap::new(); Instant::now(); */
+       std::fs::read_to_string("cfg")
+    */
+    v.unwrap_or(0)
+}
+""",
+        )
+        code, out, err = self.run_cli("--strict", "--json")
+        self.assertEqual(code, 0, msg=out + err)
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["total"], 0)
+
+    def test_ignores_strings_raw_strings_and_chars_while_preserving_lifetimes(self) -> None:
+        self.write_crate_file(
+            "elnath_sim",
+            "literals.rs",
+            r'''
+pub fn literals<'a>(r#type: &'a str, val: Option<&'a str>) -> &'a str {
+    let _a = "foo.unwrap() and bar.expect(\"x\")";
+    let _b = "escaped quote \" std::fs::read(p) SystemTime::now()";
+    let _c = r"HashMap::new() and x.unwrap()";
+    let _d = r#"multiline
+        Instant::now()
+        std::fs::read_to_string("a")
+    "#;
+    let _e = b"fs::read(p)";
+    let _f = br#"foo.expect("bar")"#;
+    let _g = c"x.unwrap()";
+    let _h = cr#"y.unwrap()"#;
+    let _ch1 = '\'';
+    let _ch2 = '"';
+    let _ch3 = b'"';
+    let _ = r#type;
+    val.unwrap()
+}
+''',
+        )
+        code, out, _ = self.run_cli("--json")
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["total"], 1)
+        finding = report["findings"][0]
+        self.assertEqual(finding["rule"], "hotpath.unwrap")
+        self.assertEqual(finding["line"], 18)
+
+    def test_excludes_inline_cfg_test_items_and_keeps_cfg_not_test(self) -> None:
+        self.write_crate_file(
+            "elnath_sim",
+            "cfg_test.rs",
+            """
+#[cfg(test)]
+use std::collections::HashMap;
+
+pub struct State {
+    pub tick: u64,
+    #[cfg(test)]
+    pub probe: f32,
+}
+
+#[cfg(test)]
+pub(crate) fn test_helper(v: Option<u32>) -> u32 {
+    let _ = std::time::SystemTime::now();
+    v.unwrap()
+}
+
+#[test]
+fn standalone_test() {
+    let _ = std::fs::read("x").unwrap();
+}
+
+#[cfg(all(test, unix))]
+fn unix_test_only() {
+    let _ = std::time::Instant::now();
+}
+
+#[cfg(not(test))]
+pub fn runtime_only(v: Option<u32>) -> u32 {
+    v.unwrap()
+}
+
+#[cfg(all(not(test), unix))]
+pub fn runtime_unix(v: Option<u32>) -> u32 {
+    v.expect("runtime unix")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn inside_mod() {
+        let _m: HashMap<u32, u32> = HashMap::new();
+        let _ = std::fs::read_to_string("f").unwrap();
+    }
+}
+""",
+        )
+        code, out, _ = self.run_cli("--json")
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        rules = [(f["rule"], f["line"]) for f in report["findings"]]
+        self.assertEqual(
+            rules,
+            [
+                ("hotpath.unwrap", 29),
+                ("hotpath.expect", 34),
+            ],
+        )
+
+    def test_excludes_outline_and_nested_cfg_test_modules_and_inner_attr(self) -> None:
+        self.write_crate_file(
+            "elnath_client",
+            "feature.rs",
+            """
+#[cfg(test)]
+#[path = "feature_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+mod inline_tests {
+    mod sub_case;
+}
+
+pub fn safe() -> u32 { 1 }
+""",
+        )
+        self.write_crate_file(
+            "elnath_client",
+            "feature_tests.rs",
+            'pub fn t() { let _ = std::fs::read("x").unwrap(); }\n',
+        )
+        self.write_crate_file(
+            "elnath_client",
+            "feature/inline_tests/sub_case.rs",
+            'pub fn t() { let _ = Some(1).expect("test"); }\n',
+        )
+        self.write_crate_file(
+            "elnath_client",
+            "inner_test.rs",
+            '#! [cfg(test)]\npub fn t() { Some(1).unwrap(); }\n',
+        )
+        code, out, err = self.run_cli("--strict", "--json")
+        self.assertEqual(code, 0, msg=out + err)
+        report = json.loads(out)
+        self.assertEqual(report["files_scanned"], 1)
+        self.assertEqual(report["files_skipped_test"], 3)
+        self.assertEqual(report["summary"]["total"], 0)
+
+    def test_detects_runtime_unwrap_and_expect_and_respects_crate_scope(self) -> None:
+        for crate in ("elnath_net", "elnath_sim", "elnath_worldgen", "elnath_client"):
+            self.write_crate_file(
+                crate,
+                "rt.rs",
+                """
+pub fn run(a: Option<u32>, b: Result<u32, ()>) -> u32 {
+    let x = a.unwrap();
+    let y = b.expect("bad");
+    let z = a.unwrap_or(0) + a.unwrap_or_else(|| 1) + a.unwrap_or_default();
+    x + y + z
+}
+""",
+            )
+        # elnath_core is excluded from RUNTIME_PANIC_CRATES per spec.
+        self.write_crate_file(
+            "elnath_core",
+            "core_only.rs",
+            "pub fn f(a: Option<u32>) -> u32 { a.unwrap() }\n",
+        )
+        code, out, _ = self.run_cli("--json")
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["by_rule"], {"hotpath.expect": 4, "hotpath.unwrap": 4})
+        self.assertNotIn("elnath_core", report["summary"]["by_crate"])
+
+    def test_detects_determinism_hazards_in_core_sim_worldgen_only(self) -> None:
+        self.write_crate_file(
+            "elnath_sim",
+            "hazards.rs",
+            """
+use std::collections::{HashMap, HashSet};
+use std::time::{Instant, SystemTime};
+
+pub struct SimState {
+    pub weight: f32,
+    pub table: HashMap<u32, u32>,
+    pub visited: HashSet<u32>,
+}
+
+pub enum SimDelta {
+    Step(f64),
+}
+
+pub fn tick(state: &SimState, extra: &HashSet<u32>, items: &[u32]) -> u64 {
+    let _now = SystemTime::now();
+    let _t0 = Instant::now();
+    let mut local_set = HashSet::new();
+    local_set.insert(1_u32);
+    let _ok_membership = local_set.contains(&1);
+    let mut sum = 0_u64;
+    for k in &local_set {
+        sum += u64::from(*k);
+    }
+    for k in extra.iter() {
+        sum += u64::from(*k);
+    }
+    for k in state.visited.iter() {
+        sum += u64::from(*k);
+    }
+    let _ = items.iter().count();
+    sum
+}
+
+impl SimState {
+    pub fn drain_visited(&mut self) -> usize {
+        self.visited.iter().count()
+    }
+}
+
+pub fn helper_math(a: f32, b: f64) -> f32 {
+    a + (b as f32)
+}
+""",
+        )
+        # Non-deterministic crates (client/net) should not trigger determinism rules.
+        self.write_crate_file(
+            "elnath_client",
+            "render.rs",
+            """
+use std::collections::{HashMap, HashSet};
+use std::time::{Instant, SystemTime};
+pub struct Frame { pub dt: f32, pub map: HashMap<u32, u32> }
+pub fn draw() {
+    let _ = SystemTime::now();
+    let _ = Instant::now();
+    let s: HashSet<u32> = HashSet::new();
+    for _ in s.iter() {}
+}
+""",
+        )
+        code, out, _ = self.run_cli("--json")
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        by_rule = report["summary"]["by_rule"]
+        self.assertEqual(by_rule.get("determinism.hashmap"), 2)
+        self.assertEqual(by_rule.get("determinism.system_time"), 1)
+        self.assertEqual(by_rule.get("determinism.instant_now"), 1)
+        self.assertEqual(by_rule.get("determinism.float_in_sim_state"), 2)
+        # local_set for-loop, extra.iter(), self.visited.iter()
+        self.assertEqual(by_rule.get("determinism.hashset_iter"), 3)
+        self.assertNotIn("elnath_client", report["summary"]["by_crate"])
+
+    def test_hashset_local_name_does_not_collide_with_struct_field_iter(self) -> None:
+        self.write_crate_file(
+            "elnath_core",
+            "dedup.rs",
+            """
+use std::collections::HashSet;
+pub struct Recipe { pub inputs: Vec<u32> }
+pub fn check(recipe: &Recipe) -> usize {
+    let mut inputs = HashSet::new();
+    inputs.insert(1_u32);
+    let _ = inputs.contains(&1);
+    recipe.inputs.iter().count()
+}
+""",
+        )
+        code, out, err = self.run_cli("--strict", "--json")
+        self.assertEqual(code, 0, msg=out + err)
+        self.assertEqual(json.loads(out)["summary"]["total"], 0)
+
+    def test_detects_unbounded_fs_reads_and_allows_bounded_take(self) -> None:
+        self.write_crate_file(
+            "elnath_net",
+            "io_cases.rs",
+            """
+use std::fs::{self, File, read_to_string};
+use std::io::{self, Read};
+use std::path::Path;
+
+const MAX_BYTES: u64 = 4096;
+
+pub fn bad_std_read(p: &Path) -> io::Result<Vec<u8>> {
+    std::fs::read(p)
+}
+
+pub fn bad_short_read(p: &Path) -> io::Result<String> {
+    fs::read_to_string(p)
+}
+
+pub fn bad_imported_read(p: &Path) -> io::Result<String> {
+    read_to_string(p)
+}
+
+pub fn bad_method_read(p: &Path) -> io::Result<String> {
+    let mut s = String::new();
+    File::open(p)?.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+pub fn good_chained_take(p: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(p)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub fn good_bound_take(p: &Path) -> io::Result<String> {
+    let mut s = String::new();
+    let mut limited = File::open(p)?.take(MAX_BYTES + 1);
+    limited.read_to_string(&mut s)?;
+    Ok(s)
+}
+""",
+        )
+        code, out, _ = self.run_cli("--json")
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["by_rule"], {"io.unbounded_fs_read": 4})
+        lines = [f["line"] for f in report["findings"]]
+        self.assertEqual(lines, [9, 13, 17, 22])
+
+    def test_baseline_ratchet_mode_pass_shift_regress_and_improve(self) -> None:
+        target = self.write_crate_file(
+            "elnath_sim",
+            "debt.rs",
+            """
+pub fn a(v: Option<u32>) -> u32 {
+    v.unwrap()
+}
+pub fn b(v: Option<u32>) -> u32 {
+    v.expect("debt")
+}
+""",
+        )
+        baseline_path = self.root / "baseline.json"
+
+        # 1. Generate baseline and verify exact pass.
+        code, _, err = self.run_cli("--write-baseline", str(baseline_path))
+        self.assertEqual(code, 0, msg=err)
+        code, out, _ = self.run_cli("--baseline", str(baseline_path), "--json")
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["baseline"]["status"], "pass")
+        self.assertEqual(report["baseline"]["regression_count"], 0)
+
+        # 2. Shift lines with comments: baseline still passes.
+        target.write_text("// shifted line 1\n// shifted line 2\n" + target.read_text(encoding="utf-8"), encoding="utf-8")
+        code, out, _ = self.run_cli("--baseline", str(baseline_path), "--strict", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["baseline"]["status"], "pass")
+
+        # 3. Introduce a new regression: fails with exit 1.
+        target.write_text(
+            target.read_text(encoding="utf-8") + "\npub fn c(v: Option<u32>) -> u32 { v.unwrap() }\n",
+            encoding="utf-8",
+        )
+        code, out, _ = self.run_cli("--baseline", str(baseline_path), "--json")
+        self.assertEqual(code, 1)
+        report = json.loads(out)
+        self.assertEqual(report["baseline"]["status"], "regressed")
+        self.assertEqual(report["baseline"]["regression_count"], 1)
+        self.assertEqual(report["baseline"]["regressions"][0]["rule"], "hotpath.unwrap")
+        self.assertEqual(report["baseline"]["regressions"][0]["delta"], 1)
+
+        # 4. Pay down debt below baseline: exits 0 normally, exits 1 with --strict (ratchet reminder).
+        target.write_text("pub fn a(v: Option<u32>) -> u32 { v.unwrap_or(0) }\n", encoding="utf-8")
+        code, out, _ = self.run_cli("--baseline", str(baseline_path), "--json")
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["baseline"]["status"], "ratchet_available")
+        self.assertEqual(report["baseline"]["resolved_count"], 2)
+
+        code_strict, _, _ = self.run_cli("--baseline", str(baseline_path), "--strict", "--json")
+        self.assertEqual(code_strict, 1)
+
+    def test_baseline_accepts_full_json_report_and_rejects_invalid_baseline(self) -> None:
+        self.write_crate_file(
+            "elnath_worldgen",
+            "gen.rs",
+            "pub fn f(v: Option<u32>) -> u32 { v.unwrap() }\n",
+        )
+        code, out, _ = self.run_cli("--json")
+        self.assertEqual(code, 0)
+        full_report = self.root / "full_report.json"
+        full_report.write_text(out, encoding="utf-8")
+
+        code2, out2, _ = self.run_cli("--baseline", str(full_report), "--json")
+        self.assertEqual(code2, 0)
+        self.assertEqual(json.loads(out2)["baseline"]["status"], "pass")
+
+        bad_baseline = self.root / "bad.json"
+        bad_baseline.write_text('{"counts": {"a.rs": {"hotpath.unwrap": -1}}}', encoding="utf-8")
+        code3, _, err3 = self.run_cli("--baseline", str(bad_baseline))
+        self.assertEqual(code3, 2)
+        self.assertIn("Invalid baseline count", err3)
+
+        missing = self.root / "does_not_exist.json"
+        code4, _, err4 = self.run_cli("--baseline", str(missing))
+        self.assertEqual(code4, 2)
+        self.assertIn("lint_hotpaths error", err4)
+
+    def test_strict_flag_without_baseline_and_cp1252_stdout(self) -> None:
+        self.write_crate_file(
+            "elnath_net",
+            "日本語.rs",
+            "pub fn f(v: Option<u32>) -> u32 { v.unwrap() }\n",
+        )
+        raw = io.BytesIO()
+        cp1252_out = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+        err_buf = io.StringIO()
+        with redirect_stdout(cp1252_out), redirect_stderr(err_buf):
+            code = lint_hotpaths.main(["--root", str(self.root), "--strict"])
+        cp1252_out.flush()
+        self.assertEqual(code, 1)
+        text = raw.getvalue().decode("cp1252")
+        self.assertIn("hotpath.unwrap", text)
+
+    def test_cfg_test_if_else_and_struct_init_field_and_tuple_struct_float(self) -> None:
+        self.write_crate_file(
+            "elnath_core",
+            "misc.rs",
+            """
+pub struct Meters(pub f64);
+pub struct Flags {
+    pub count: u32,
+    #[cfg(test)]
+    pub misses: u32,
+}
+pub fn build(cond: bool) -> Flags {
+    #[cfg(test)]
+    if cond {
+        let _ = std::time::SystemTime::now();
+    } else {
+        let _ = std::time::Instant::now();
+    }
+    Flags {
+        count: 1,
+        #[cfg(test)]
+        misses: std::time::Instant::now().elapsed().as_secs() as u32,
+    }
+}
+""",
+        )
+        code, out, _ = self.run_cli("--json")
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(
+            report["summary"]["by_rule"],
+            {"determinism.float_in_sim_state": 1},
+        )
+        self.assertEqual(report["findings"][0]["line"], 2)
+
+    def test_standalone_file_path_runs_all_rule_groups(self) -> None:
+        standalone = self.root / "scratch.rs"
+        standalone.write_text(
+            """
+use std::collections::HashSet;
+pub fn f(v: Option<u32>) {
+    let _ = v.unwrap();
+    let _ = std::time::SystemTime::now();
+    let _ = std::fs::read("x");
+    for _ in HashSet::from([1_u32]).iter() {}
+}
+""",
+            encoding="utf-8",
+        )
+        code, out, _ = self.run_cli("--json", str(standalone))
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(
+            set(report["summary"]["by_rule"]),
+            {
+                "hotpath.unwrap",
+                "determinism.system_time",
+                "io.unbounded_fs_read",
+                "determinism.hashset_iter",
+            },
+        )
+        self.assertIsNone(report["findings"][0]["crate"])
+
+
+if __name__ == "__main__":
+    unittest.main()
