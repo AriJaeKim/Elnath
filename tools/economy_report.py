@@ -731,7 +731,7 @@ def run_study(
         raise ValueError(f"Unknown scenario {scenario!r}; expected one of {sorted(eco.SCENARIOS)}")
     t0 = time.perf_counter()
     players, residents = eco.SCENARIOS[scenario]
-    primary_cfg = eco.Config(days=days, players=players, residents=residents, seed=seed)
+    primary_cfg = eco.Config(days=days, players=players, residents=residents, seed=seed, sinks=False)
 
     reports = [simulate_policy(primary_cfg, p) for p in policies]
     baseline_final = reports[0]["horizons"][-1]
@@ -749,7 +749,7 @@ def run_study(
             if sc_name == scenario:
                 base_sum, rec_sum = primary_base_summary, primary_rec_summary
             else:
-                sc_cfg = eco.Config(days=days, players=sc_p, residents=sc_r, seed=seed)
+                sc_cfg = eco.Config(days=days, players=sc_p, residents=sc_r, seed=seed, sinks=False)
                 base_r = simulate_policy(sc_cfg, BASELINE_POLICY)
                 rec_r = simulate_policy(sc_cfg, rec_policy)
                 base_sum = _summarize_final(base_r, base_r["horizons"][-1])
@@ -765,7 +765,7 @@ def run_study(
             if check_seed == seed:
                 base_sum, rec_sum = primary_base_summary, primary_rec_summary
             else:
-                sd_cfg = eco.Config(days=days, players=players, residents=residents, seed=check_seed)
+                sd_cfg = eco.Config(days=days, players=players, residents=residents, seed=check_seed, sinks=False)
                 base_r = simulate_policy(sd_cfg, BASELINE_POLICY)
                 rec_r = simulate_policy(sd_cfg, rec_policy)
                 base_sum = _summarize_final(base_r, base_r["horizons"][-1])
@@ -976,7 +976,7 @@ def render_markdown(study: dict) -> str:
         "## Implementation Notes & Open Product Decisions",
         "",
         f"- **Gate outcomes ({days} {day_word}):** {gate_summary}",
-        "- **Rust changes needed once Ariel selects a row:** No Rust files were edited in this study. Implementing the chosen policy touches `crates/elnath_sim/src/routine.rs` (`store_cap`, gather-stop / daily upkeep) and optionally `crates/elnath_sim/src/simulation.rs` (1-raw market fee on `Buy`, keeping `BUY_COST = 3`), plus updating `economy_stress.rs` and `tools/economy_sim.py`.",
+        "- **Rust rules:** Ariel chose `cap_64_spoilage_1250bps_tax_1`, which is not a row here. `crates/elnath_sim/src/routine.rs` implements it. The baseline is the game before that choice.",
         "- **Limitations:** Forecast model with assumed player habits (`play_seconds=120`, `buy_chance=0.5`); no player-to-player currency market or price discovery yet.",
         "",
         "## Machine-Readable JSON Summary",

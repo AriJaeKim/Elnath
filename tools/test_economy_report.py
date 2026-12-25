@@ -30,8 +30,8 @@ class EconomyReportTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_baseline_matches_economy_sim_exactly(self):
-        """BASELINE_POLICY must match economy_sim.simulate on every reported metric."""
-        cfg = eco.Config(days=90, players=16, residents=16, seed=42)
+        """BASELINE_POLICY must match economy_sim.simulate without the sinks on every reported metric."""
+        cfg = eco.Config(days=90, players=16, residents=16, seed=42, sinks=False)
         ref = eco.simulate(cfg)
         got = er.simulate_policy(cfg, er.BASELINE_POLICY)
         self.assertEqual(len(ref["horizons"]), len(got["horizons"]))

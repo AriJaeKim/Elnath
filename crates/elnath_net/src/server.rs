@@ -32,6 +32,15 @@ const PREFETCH_HORIZON_MM: i32 = 32_000;
 /// next. A player who comes nearer waits behind no more than those.
 const PREFETCHES_PER_WORKER: usize = 2;
 
+/// Runs kept by `ZoneServer::frames`. Recording stops there, so what is kept
+/// always replays from the first tick. One run is one tick when every tick has
+/// new input, which is 136 s.
+pub const MAX_RECORDED_FRAMES: usize = 8_192;
+
+/// How long a seat taken with an open token stays reserved after its link ends.
+/// A seat named by a token stays reserved for its peer.
+pub const OPEN_SEAT_HOLD_TICKS: u64 = 60 * elnath_core::TICKS_PER_SECOND as u64;
+
 fn help_line(
     sim: &Simulation,
     actor: usize,
@@ -87,7 +96,7 @@ pub struct Closure {
     pub tick: u64,
 }
 
-/// Every applied frame, run-length encoded as `(ticks, one intent per slot)`.
+/// Applied frames from the first tick, run-length encoded as `(ticks, one intent per slot)`.
 pub type Frames = Vec<(u32, Vec<RegionIntent>)>;
 
 /// Replay from the same initial atlas (new world or restored checkpoint).
@@ -101,11 +110,18 @@ pub fn replay(mut atlas: Atlas, frames: &Frames) -> Result<Atlas, &'static str> 
 }
 
 /// One actor slot. A verified seat token names it, or an open token takes the
-/// first one no peer has held since startup.
+/// first one no peer holds.
 #[derive(Default)]
 struct Seat {
-    /// The last peer seated here, kept across disconnects.
+    /// The last peer seated here, kept across disconnects. An open claim ends
+    /// `OPEN_SEAT_HOLD_TICKS` after its link does.
     owner: Option<PeerId>,
+    /// `owner` came with an open token.
+    open_claim: bool,
+    /// Zone tick at which the owner's link ended.
+    disconnected_at: Option<u64>,
+    /// Monotonic disconnect order to break same-tick ties while paused.
+    disconnected_seq: u64,
     link: Option<Entity>,
     /// The token that seated `link`, checked again when a revocation is added.
     token: Option<SeatToken>,
@@ -273,15 +289,29 @@ impl Seat {
     }
 
     /// Take the body out of the world and forget the link.
-    fn vacate(&mut self, world: &mut World) {
+    fn vacate(&mut self, world: &mut World, tick: u64, seq: u64) {
         if let Some(body) = self.body.take() {
             world.despawn(body.entity);
         }
-        self.disconnect();
+        self.disconnect(tick, seq);
     }
 
-    /// Forget a dead link and its hold.
-    fn disconnect(&mut self) {
+    /// Give up the reservation. The numbers stay, so a submission to an earlier
+    /// occupant remains a duplicate.
+    fn release(&mut self) {
+        (
+            self.owner,
+            self.open_claim,
+            self.disconnected_at,
+            self.disconnected_seq,
+        ) = (None, false, None, 0);
+    }
+
+    /// Forget a dead link, its hold and its replies.
+    fn disconnect(&mut self, tick: u64, seq: u64) {
+        self.disconnected_at = self.owner.map(|_| tick);
+        self.disconnected_seq = if self.owner.is_some() { seq } else { 0 };
+        (self.rejected, self.help) = (None, None);
         self.seq = self.numbers().seq;
         self.hold = None;
         (self.link, self.sent, self.view) = (None, None, None);
@@ -411,6 +441,8 @@ pub struct ZoneServer {
     cells: Cells,
     scratch: Scratch,
     frames: Frames,
+    record_frames: bool,
+    frames_truncated: bool,
     paused: bool,
     fault: Option<&'static str>,
     seat_keys: SeatKeyRing,
@@ -419,6 +451,7 @@ pub struct ZoneServer {
     refused: u64,
     closures: VecDeque<Closure>,
     closed: u64,
+    disconnect_seq: u64,
     /// None unless `commit_repairs` was called.
     commits: Option<RepairCommits>,
     /// None unless `prefetch_regions` was called. The lock only makes the
@@ -460,15 +493,51 @@ impl ZoneServer {
     pub fn endpoint(&self) -> Entity {
         self.endpoint
     }
-    /// The slot a peer holds, connected or not.
+    /// The slot a peer holds, connected or not. A peer can have reserved several
+    /// by name: its connected one comes first, then the one it left last.
     pub fn slot(&self, peer: PeerId) -> Option<usize> {
-        self.seats.iter().position(|seat| seat.owner == Some(peer))
+        let seats = self.seats.iter().enumerate();
+        seats
+            .filter(|(_, seat)| seat.owner == Some(peer))
+            .max_by_key(|(_, seat)| {
+                (
+                    seat.link.is_some(),
+                    seat.disconnected_at,
+                    seat.disconnected_seq,
+                )
+            })
+            .map(|(slot, _)| slot)
     }
     pub fn connected(&self, slot: usize) -> bool {
         self.seats.get(slot).is_some_and(|seat| seat.link.is_some())
     }
+    /// The applied frames, at most `MAX_RECORDED_FRAMES` runs. Together they
+    /// replay the zone from its first tick to its last recorded one.
     pub fn frames(&self) -> &Frames {
         &self.frames
+    }
+    /// The zone ran on after `frames` was full.
+    pub fn frames_truncated(&self) -> bool {
+        self.frames_truncated
+    }
+    /// Free the recorded frames and record no more. A live server calls this.
+    pub fn stop_recording(&mut self) {
+        self.record_frames = false;
+        self.frames = Frames::new();
+        self.frames_truncated = false;
+    }
+
+    fn record_frame(&mut self) {
+        if !self.record_frames || self.frames_truncated {
+            return;
+        }
+        let room = self.frames.len() < MAX_RECORDED_FRAMES;
+        match self.frames.last_mut() {
+            Some((ticks, last)) if *last == self.scratch.inputs && *ticks < u32::MAX => *ticks += 1,
+            _ if room => self.frames.push((1, self.scratch.inputs.clone())),
+            // A later tick equal to the last run must not extend it.
+            _ => self.frames_truncated = true,
+        }
     }
     /// Stop or resume stepping. Links, replication and owner state keep flowing.
     pub fn pause(&mut self, paused: bool) {
@@ -541,7 +610,9 @@ impl ZoneServer {
                 });
                 link.despawn();
             }
-            seat.vacate(world);
+            self.disconnect_seq = self.disconnect_seq.wrapping_add(1);
+            let seq = self.disconnect_seq;
+            seat.vacate(world, tick, seq);
             if let Some(peer) = seat.owner {
                 let slot = slot as u16;
                 log_recent(&mut self.closures, Closure { slot, peer, tick });
@@ -628,6 +699,19 @@ impl ZoneServer {
         }
     }
 
+    /// Free the seats whose open claim has run out.
+    fn expire_open_claims(&mut self) {
+        let now = self.atlas.tick();
+        for seat in &mut self.seats {
+            let ended = seat
+                .disconnected_at
+                .is_some_and(|at| now.saturating_sub(at) >= OPEN_SEAT_HOLD_TICKS);
+            if seat.open_claim && ended {
+                seat.release();
+            }
+        }
+    }
+
     fn seat(
         &mut self,
         world: &mut World,
@@ -660,11 +744,22 @@ impl ZoneServer {
         {
             return Err(Refusal::SeatTaken);
         }
+        // One live seat per peer: a live one elsewhere refuses this link, and an
+        // idle open claim is released below. An idle named seat stays reserved,
+        // or an open token could take its saved actor and pack.
+        let elsewhere = |i: usize, seat: &Seat| i != slot && seat.owner == Some(peer);
+        if self
+            .seats
+            .iter()
+            .enumerate()
+            .any(|(i, seat)| elsewhere(i, seat) && seat.link.is_some())
+        {
+            return Err(Refusal::SeatTaken);
+        }
         let (region, at) = self.atlas.whereabouts(slot).ok_or(Refusal::NoSuchSeat)?;
-        // One seat per peer: release any other idle seat this peer held.
         for (i, seat) in self.seats.iter_mut().enumerate() {
-            if i != slot && seat.owner == Some(peer) && seat.link.is_none() {
-                seat.owner = None;
+            if elsewhere(i, seat) && seat.open_claim {
+                seat.release();
             }
         }
         if self.seats[slot].body.is_none() {
@@ -673,9 +768,13 @@ impl ZoneServer {
         }
         world.entity_mut(link).insert(ReplicationSender);
         self.cells.watch(world, link, (region, cell(at)));
+        // A peer that once named this seat keeps it for good.
         let seat = &mut self.seats[slot];
+        let named = seat.owner == Some(peer) && !seat.open_claim;
+        let open_claim = token.seat.is_none() && !named;
         *seat = Seat {
             owner: Some(peer),
+            open_claim,
             link: Some(link),
             token: Some(token),
             body: seat.body,
@@ -764,10 +863,8 @@ impl ZoneServer {
                 });
             }
         }
-        match self.frames.last_mut() {
-            Some((ticks, last)) if *last == self.scratch.inputs && *ticks < u32::MAX => *ticks += 1,
-            _ => self.frames.push((1, self.scratch.inputs.clone())),
-        }
+        self.record_frame();
+        self.expire_open_claims();
     }
 
     /// Copy the simulation into the replicated world and the owner channel.
@@ -869,12 +966,19 @@ type Unseen = (With<ClientOf>, With<Connected>, Without<Seated>);
 /// each frame, so what a revoked link sent is never read.
 pub(crate) fn links(world: &mut World, joining: &mut QueryState<Joining, Unseen>) {
     world.resource_scope(|world, mut zone: Mut<ZoneServer>| {
-        for seat in &mut zone.seats {
+        let tick = zone.atlas.tick();
+        let ZoneServer {
+            seats,
+            disconnect_seq,
+            ..
+        } = &mut *zone;
+        for seat in seats {
             if seat
                 .link
                 .is_some_and(|link| world.get::<Connected>(link).is_none())
             {
-                seat.vacate(world);
+                *disconnect_seq = disconnect_seq.wrapping_add(1);
+                seat.vacate(world, tick, *disconnect_seq);
             }
         }
         zone.close_revoked(world);
@@ -1023,6 +1127,8 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         },
         scratch: Scratch::default(),
         frames: Frames::new(),
+        record_frames: true,
+        frames_truncated: false,
         paused: false,
         fault: None,
         seat_keys: SeatKeyRing::new(seat_key),
@@ -1031,6 +1137,7 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         refused: 0,
         closures: VecDeque::new(),
         closed: 0,
+        disconnect_seq: 0,
         commits: None,
         prefetch: None,
     };
@@ -1081,30 +1188,30 @@ mod tests {
         // Started, with ticks left to run.
         seat.accept_submission(input(1, 9));
         seat.started = 1;
-        seat.disconnect();
+        seat.disconnect(0, 1);
         assert_eq!((seat.seq, seat.hold), (1, None));
         // Accepted, but the link died before a tick.
         seat.accept_submission(input(2, 9));
-        seat.disconnect();
+        seat.disconnect(0, 2);
         assert_eq!((seat.seq, seat.hold), (1, None));
         seat.accept_submission(input(2, 9));
         assert_eq!(seat.hold, Some(input(2, 9)));
         // A release has nothing left to start.
         seat.accept_submission(input(3, 0));
-        seat.disconnect();
+        seat.disconnect(0, 3);
         assert_eq!((seat.seq, seat.hold), (3, None));
         // Giving back a later hold does not give back what a release canceled.
         seat.accept_submission(input(4, 9));
         seat.accept_submission(input(5, 0));
         seat.accept_submission(input(6, 9));
-        seat.disconnect();
+        seat.disconnect(0, 4);
         assert_eq!((seat.seq, seat.hold), (5, None));
         seat.accept_submission(input(4, 9));
         assert_eq!((seat.seq, seat.hold), (5, None));
         // Nor what the hold itself replaced before a tick.
         seat.accept_submission(input(6, 9));
         seat.accept_submission(input(7, 9));
-        seat.disconnect();
+        seat.disconnect(0, 5);
         assert_eq!((seat.seq, seat.hold), (6, None));
         seat.accept_submission(input(6, 9));
         assert_eq!((seat.seq, seat.hold), (6, None));
@@ -1113,8 +1220,151 @@ mod tests {
         // The number before zero is the largest one.
         (seat.seq, seat.started, seat.hold) = (u32::MAX, u32::MAX - 1, None);
         seat.accept_submission(input(0, 9));
-        seat.disconnect();
+        seat.disconnect(0, 6);
         assert_eq!((seat.seq, seat.hold), (u32::MAX, None));
+    }
+
+    const TEST_KEYS: (Key, SeatKey) = ([7; 32], [9; 32]);
+
+    fn zone(actors: usize) -> (App, ZoneServer) {
+        zone_of(Atlas::new(42, actors, elnath_worldgen::generate).unwrap())
+    }
+
+    fn zone_of(atlas: Atlas) -> (App, ZoneServer) {
+        let mut app = server(atlas, TEST_KEYS.0, TEST_KEYS.1, None);
+        let zone = app.world_mut().remove_resource::<ZoneServer>().unwrap();
+        (app, zone)
+    }
+
+    /// One tick in which every tick's input differs from the one before.
+    fn walk(zone: &mut ZoneServer) {
+        let step = if zone.atlas.tick().is_multiple_of(2) {
+            75
+        } else {
+            -75
+        };
+        zone.seats[0].hold = Some(Submit {
+            seq: 1,
+            ticks: 1,
+            intent: RegionIntent::Move([step, 0, 0]),
+        });
+        zone.step();
+        assert_eq!(zone.fault, None);
+    }
+
+    /// Generated ground with nobody living on it, so ticks are cheap.
+    fn empty_land(id: RegionId) -> Result<WorldBundle, &'static str> {
+        let bundle = elnath_worldgen::generate(id).map_err(|_| "no terrain")?;
+        let mut region = bundle.region;
+        region.settlement.buildings.clear();
+        WorldBundle::new(region).map_err(|_| "invalid land")
+    }
+
+    #[test]
+    fn frames_stay_bounded_over_20000_ticks_and_replay_what_they_kept() {
+        const TICKS: u64 = 20_480;
+        let (_app, mut zone) = zone_of(Atlas::new(42, 1, empty_land).unwrap());
+        let start = zone.atlas.tick();
+        let mut at_cap = None;
+        for tick in 1..=TICKS {
+            walk(&mut zone);
+            assert!(zone.frames.len() <= MAX_RECORDED_FRAMES);
+            if tick == MAX_RECORDED_FRAMES as u64 {
+                assert!(!zone.frames_truncated());
+                at_cap = Some(zone.atlas.digest().unwrap());
+            }
+        }
+        assert_eq!(zone.atlas.tick(), start + TICKS);
+        assert_eq!(zone.frames().len(), MAX_RECORDED_FRAMES);
+        assert!(zone.frames_truncated());
+        // Half of the later ticks repeat the last run. None of them extended it.
+        assert_eq!(zone.frames().last().unwrap().0, 1);
+        let initial = Atlas::new(42, 1, empty_land).unwrap();
+        let replayed = replay(initial, zone.frames()).unwrap();
+        assert_eq!(replayed.tick(), start + MAX_RECORDED_FRAMES as u64);
+        assert_eq!(Some(replayed.digest().unwrap()), at_cap);
+
+        // A live server frees the buffer and never fills it again.
+        zone.stop_recording();
+        for _ in 0..100 {
+            walk(&mut zone);
+        }
+        assert_eq!(zone.frames.capacity(), 0);
+        assert!(!zone.frames_truncated());
+    }
+
+    #[test]
+    fn a_peer_with_a_live_seat_cannot_take_a_second_one() {
+        let (mut app, mut zone) = zone(2);
+        let world = app.world_mut();
+        let link = world.spawn_empty().id();
+        let peer = PeerId::Netcode(5);
+        let now = crate::unix_now();
+        let token = SeatToken::issue(&TEST_KEYS.1, Some(1), 5, now, 60)
+            .unwrap()
+            .user_data();
+        (zone.seats[0].owner, zone.seats[0].link) = (Some(peer), Some(link));
+        zone.seats[0].open_claim = true;
+        let rival = world.spawn_empty().id();
+        assert_eq!(
+            zone.seat(world, rival, peer, Some(&token)),
+            Err(Refusal::SeatTaken)
+        );
+        assert_eq!(zone.seats[0].link, Some(link));
+        assert_eq!(zone.seats[1].owner, None);
+        // Once that link is gone, the named seat replaces the open claim.
+        zone.seats[0].vacate(world, 0, 1);
+        assert_eq!(zone.seat(world, rival, peer, Some(&token)), Ok(1));
+        assert_eq!(
+            (zone.seats[0].owner, zone.seats[0].open_claim),
+            (None, false)
+        );
+        assert_eq!(zone.slot(peer), Some(1));
+        assert!(!zone.seats[1].open_claim);
+    }
+
+    #[test]
+    fn a_peer_that_moves_between_named_seats_keeps_the_first_from_open_tokens() {
+        let (mut app, mut zone) = zone(3);
+        let world = app.world_mut();
+        let now = crate::unix_now();
+        let mut join = |zone: &mut ZoneServer, named, id| {
+            let token = SeatToken::issue(&TEST_KEYS.1, named, id, now, 60)
+                .unwrap()
+                .user_data();
+            let link = world.spawn_empty().id();
+            zone.seat(world, link, PeerId::Netcode(id), Some(&token))
+        };
+        let mover = PeerId::Netcode(5);
+        assert_eq!(join(&mut zone, Some(0), 5), Ok(0));
+        zone.seats[0].disconnect(1, 1);
+        assert_eq!(join(&mut zone, Some(1), 5), Ok(1));
+        assert_eq!(
+            (zone.seats[0].owner, zone.seats[0].open_claim),
+            (Some(mover), false)
+        );
+        // The connected seat is the one the peer holds.
+        assert_eq!(zone.slot(mover), Some(1));
+
+        // Unrelated open tokens get the seat nobody named, then none.
+        assert_eq!(join(&mut zone, None, 6), Ok(2));
+        assert_eq!(join(&mut zone, None, 7), Err(Refusal::ZoneFull));
+        assert_eq!(zone.seats[0].owner, Some(mover));
+
+        // An open token returns the peer to the seat it left last, and seat 0
+        // still answers to its name.
+        zone.seats[1].disconnect(2, 2);
+        assert_eq!(join(&mut zone, None, 5), Ok(1));
+        assert!(!zone.seats[1].open_claim);
+        zone.seats[1].disconnect(3, 3);
+        assert_eq!(join(&mut zone, Some(0), 5), Ok(0));
+        assert_eq!(zone.seats[1].owner, Some(mover));
+        assert_eq!(join(&mut zone, None, 7), Err(Refusal::ZoneFull));
+        // Same-tick disconnects while paused still return the seat left last,
+        // even when its slot index is lower.
+        zone.seats[0].disconnect(3, 4);
+        assert_eq!(zone.slot(mover), Some(0));
+        assert_eq!(join(&mut zone, None, 5), Ok(0));
     }
 
     /// The state as it was built from nothing before `refresh` existed.

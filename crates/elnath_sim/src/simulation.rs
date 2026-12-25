@@ -1,8 +1,8 @@
 //! Continuous region simulation. Actor slots and settlement order are stable across ticks.
 use crate::{
-    Biome, BuildingKind, Event, Goal, HeardFrom, Intent, Inventory, Item, ItemKind, ListingId,
-    LocalEvent, LotId, MM_PER_TICK, NpcId, PositionMm, Region, Routine, Skill, Skills,
-    TICKS_PER_SECOND, VerifiedBundle, WorldBundle, WorldClock,
+    Biome, BuildingKind, DAY_TICKS, Event, Goal, HeardFrom, Intent, Inventory, Item, ItemKind,
+    ListingId, LocalEvent, LotId, MAX_RESIDENT_SUPPLIES, MM_PER_TICK, NpcId, PositionMm, Region,
+    Routine, Skill, Skills, TICKS_PER_SECOND, VerifiedBundle, WorldBundle, WorldClock,
     craft::{BARTER_COST, BUY_COST, Crafter, Task, ground_covered},
     digest,
     events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
@@ -23,7 +23,8 @@ use crate::{NpcDecisionSource, routine::DecisionTime};
 use elnath_core::Resident as Profile;
 use elnath_worldgen::NavBake;
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, collections::HashMap};
+use serde_json::value::{RawValue, to_raw_value};
+use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
 
 /// Schema 5 adds directed trust, reputation and boundaries, hearsay and the
 /// settlement's event state. Schema 4 added each actor's inventory, skills and
@@ -305,6 +306,14 @@ fn materials(region: &Region) -> Vec<ItemKind> {
     region.biome_weights.iter().map(dominant).collect()
 }
 
+/// The material of the sample nearest `at`.
+fn material_at(materials: &[ItemKind], side: i32, spacing_mm: i32, at: PositionMm) -> ItemKind {
+    let sample =
+        |v: i32| ((v.saturating_add(spacing_mm / 2)) / spacing_mm).clamp(0, side - 1) as usize;
+    let [x, _, z] = at.0;
+    materials[sample(z) * side as usize + sample(x)]
+}
+
 /// Walking distance for the tick that ends at `next`. The walking speed is
 /// not a whole number of millimetres per 60 Hz tick, so strides alternate and
 /// add up to exactly [`WALK_MM_PER_SECOND`] over every second.
@@ -365,7 +374,81 @@ pub struct Simulation {
     crowd: Crowd,
     /// Where a new actor stands. An actor away in another region is parked here.
     spawn: Body,
+    /// JSON of the parts of `state` that rarely change. Never saved.
+    encoded: Fragments,
     state: State,
+}
+
+/// The JSON of one part of a region's state, made on demand.
+#[derive(Default)]
+struct Fragment(OnceLock<Box<RawValue>>);
+
+impl Fragment {
+    fn get(&self, part: &impl Serialize) -> serde_json::Result<&RawValue> {
+        if let Some(json) = self.0.get() {
+            return Ok(json);
+        }
+        let json = to_raw_value(part)?;
+        Ok(self.0.get_or_init(|| json))
+    }
+
+    /// Whatever changes the part calls this in the same breath.
+    fn clear(&mut self) {
+        self.0.take();
+    }
+}
+
+/// Residents decide, and the settlement's events and stall move, once a second.
+/// Between those ticks only somebody a player deals with changes, so an occupied
+/// region encodes the rest once a second instead of every tick. Bodies and
+/// skills change with every stride and are never kept here.
+/// [`Simulation::delta`] and [`Simulation::save`] do not read this.
+#[derive(Default)]
+struct Fragments {
+    /// One per resident, in resident order.
+    routines: Vec<Fragment>,
+    events: Fragment,
+    market: Fragment,
+    npc_memories: Fragment,
+    order_book: Fragment,
+}
+
+impl Fragments {
+    fn new(residents: usize) -> Self {
+        Self {
+            routines: (0..residents).map(|_| Fragment::default()).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// A second passed: every routine, the events and perhaps the stall moved.
+    fn clear_second(&mut self) {
+        self.routines.iter_mut().for_each(Fragment::clear);
+        self.events.clear();
+        self.market.clear();
+    }
+}
+
+/// [`RegionDelta`] over [`Fragments`]. Field for field it encodes to the same bytes.
+#[derive(Serialize)]
+pub(crate) struct EncodedDelta<'a> {
+    region_hash: &'a str,
+    tick: u64,
+    residents: Vec<EncodedResident<'a>>,
+    events: &'a RawValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    market: Option<&'a RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    npc_memories: Option<&'a RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order_book: Option<&'a RawValue>,
+}
+
+#[derive(Serialize)]
+struct EncodedResident<'a> {
+    routine: &'a RawValue,
+    skills: &'a Skills,
+    body: &'a Body,
 }
 
 /// A resident's saved state without the profile and lots the seed regenerates.
@@ -444,6 +527,20 @@ pub(crate) struct RegionDelta<'a> {
 }
 
 impl RegionDelta<'_> {
+    /// See [`Routine::clamp_supplies`]. Returns whether any store shrank.
+    pub fn clamp_supplies(&mut self) -> bool {
+        self.residents.iter_mut().fold(false, |any, resident| {
+            let over = resident.routine.supplies > MAX_RESIDENT_SUPPLIES;
+            any | (over && resident.routine.to_mut().clamp_supplies())
+        })
+    }
+
+    #[cfg(test)]
+    pub fn supplies_mut(&mut self) -> impl Iterator<Item = &mut u16> {
+        let residents = self.residents.iter_mut();
+        residents.map(|resident| &mut resident.routine.to_mut().supplies)
+    }
+
     pub fn into_owned(self) -> RegionDelta<'static> {
         let residents = self.residents.into_iter().map(|resident| ResidentDelta {
             routine: Cow::Owned(resident.routine.into_owned()),
@@ -574,6 +671,16 @@ fn converse(
     }
 }
 
+/// Part of every store spoils on the tick a day ends. That tick is always a
+/// whole second, so [`Simulation::step`] and a skipped night agree.
+fn spoil_at_midnight(residents: &mut [Resident], next: u64) {
+    if next.is_multiple_of(DAY_TICKS) {
+        for resident in residents {
+            resident.routine.spoil();
+        }
+    }
+}
+
 impl Simulation {
     pub fn new(bundle: &WorldBundle, actors: usize) -> Result<Self, &'static str> {
         if !bundle.verify() {
@@ -692,6 +799,7 @@ impl Simulation {
             trail: Trail::default(),
             crowd: Crowd::default(),
             spawn,
+            encoded: Fragments::new(residents.len()),
             state: State {
                 schema: CHECKPOINT_SCHEMA,
                 region_hash: bundle.blake3.clone(),
@@ -834,6 +942,7 @@ impl Simulation {
         if !event.valid_for_world(self.state.actors.len()) {
             return Err("Invalid episodic memory event");
         }
+        self.encoded.npc_memories.clear();
         self.state.npc_memories.record_firsthand(
             resident_slot,
             self.state.tick,
@@ -848,6 +957,7 @@ impl Simulation {
     /// Headless library/test entry point (also triggered automatically by
     /// [`Simulation::step`] every [`GOSSIP_INTERVAL_TICKS`] when `npc_memories` is non-empty).
     pub fn propagate_npc_gossip(&mut self, hearing_radius_mm: i64) -> usize {
+        self.encoded.npc_memories.clear();
         let State {
             tick,
             residents,
@@ -868,6 +978,7 @@ impl Simulation {
     /// resident's existing holdings never seizes or drops items; it only blocks new
     /// resident deposits and new resident buy orders until holdings fall below the cap.
     pub fn configure_order_book(&mut self, config: MarketConfig) -> Result<(), &'static str> {
+        self.encoded.order_book.clear();
         self.state.order_book.set_config(config)
     }
 
@@ -881,6 +992,7 @@ impl Simulation {
         coins: u64,
     ) -> Result<(), &'static str> {
         self.validate_market_participant(participant)?;
+        self.encoded.order_book.clear();
         self.state.order_book.deposit_coins(participant, coins)
     }
 
@@ -912,6 +1024,7 @@ impl Simulation {
         {
             return Err("Duplicate resident item");
         }
+        self.encoded.order_book.clear();
         self.state.order_book.deposit_item(participant, item)
     }
 
@@ -932,6 +1045,9 @@ impl Simulation {
         };
         self.validate_market_participant(owner)?;
         let tick = self.state.tick;
+        // A fill may also leave its resident a memory.
+        self.encoded.order_book.clear();
+        self.encoded.npc_memories.clear();
         let outcome = self.state.order_book.execute(command, tick)?;
         if let OrderOutcome::Placed(ref receipt) = outcome {
             let as_subject = |who: MarketParticipant| match who {
@@ -985,12 +1101,7 @@ impl Simulation {
     }
     /// The raw material `RegionIntent::Gather` yields at `at`.
     pub fn material(&self, at: PositionMm) -> ItemKind {
-        let sample = |v: i32| {
-            ((v.saturating_add(self.spacing_mm / 2)) / self.spacing_mm).clamp(0, self.side - 1)
-                as usize
-        };
-        let [x, _, z] = at.0;
-        self.materials[sample(z) * self.side as usize + sample(x)]
+        material_at(&self.materials, self.side, self.spacing_mm, at)
     }
     /// The doorstep a resident rests, shelters and spawns at, and the bench
     /// outside the workplace. Both are clear of every building.
@@ -1169,8 +1280,9 @@ impl Simulation {
                 .all(|&item| self.off_market(item, state))
     }
 
-    /// Replace a fresh simulation's state with a saved one that fits it.
-    fn adopt(mut self, state: State) -> Result<Self, &'static str> {
+    /// Replace a fresh simulation's state with a saved one that fits it. Stores
+    /// saved before [`MAX_RESIDENT_SUPPLIES`] existed are cut down to it.
+    fn adopt(mut self, mut state: State) -> Result<Self, &'static str> {
         let sim = &mut self;
         let (actors, population) = (state.actors.len(), state.residents.len());
         let second = state.tick / u64::from(TICKS_PER_SECOND);
@@ -1228,6 +1340,10 @@ impl Simulation {
         {
             return Err("Invalid checkpoint population");
         }
+        for resident in &mut state.residents {
+            resident.routine.clamp_supplies();
+        }
+        sim.encoded = Fragments::new(population);
         sim.state = state;
         Ok(self)
     }
@@ -1254,6 +1370,34 @@ impl Simulation {
             order_book: (!self.state.order_book.is_empty())
                 .then_some(RefOrBox::Borrowed(&self.state.order_book)),
         }
+    }
+
+    /// [`Self::delta`] with the JSON of whatever has not changed since last time.
+    pub(crate) fn encoded_delta(&self) -> serde_json::Result<EncodedDelta<'_>> {
+        let (state, encoded) = (&self.state, &self.encoded);
+        let residents = state.residents.iter().zip(&encoded.routines);
+        let residents = residents.map(|(resident, routine)| {
+            Ok(EncodedResident {
+                routine: routine.get(&resident.routine)?,
+                skills: &resident.skills,
+                body: &resident.body,
+            })
+        });
+        Ok(EncodedDelta {
+            region_hash: &state.region_hash,
+            tick: state.tick,
+            residents: residents.collect::<serde_json::Result<_>>()?,
+            events: encoded.events.get(&state.events)?,
+            market: (!state.market.is_empty())
+                .then(|| encoded.market.get(&state.market))
+                .transpose()?,
+            npc_memories: (!state.npc_memories.is_empty())
+                .then(|| encoded.npc_memories.get(&state.npc_memories))
+                .transpose()?,
+            order_book: (!state.order_book.is_empty())
+                .then(|| encoded.order_book.get(&state.order_book))
+                .transpose()?,
+        })
     }
 
     /// Rebuild a region from its regenerated bundle and saved delta, with every
@@ -1352,9 +1496,11 @@ impl Simulation {
     pub(crate) fn depart(&mut self, slot: usize) -> (Body, Crafter) {
         let body = std::mem::replace(&mut self.state.actors[slot], self.spawn);
         let crafter = std::mem::take(&mut self.state.crafters[slot]);
-        for resident in &mut self.state.residents {
+        let residents = self.state.residents.iter_mut();
+        for (resident, encoded) in residents.zip(&mut self.encoded.routines) {
             if resident.routine.responding_to == Some(slot) {
                 resident.routine.responding_to = None;
+                encoded.clear();
             }
         }
         (body, crafter)
@@ -1386,6 +1532,7 @@ impl Simulation {
         if elapsed == 0 {
             return;
         }
+        self.encoded.clear_second();
         let Crowd { gathered, told } = &mut self.crowd;
         for second in *tick / rate + 1..=to / rate {
             let next = second * rate;
@@ -1414,6 +1561,7 @@ impl Simulation {
                 }
             }
             converse(residents, gathered, told, next, clock);
+            spoil_at_midnight(residents, next);
         }
         let scene = Scene {
             actors,
@@ -1513,13 +1661,6 @@ impl Simulation {
         for (slot, input) in inputs.iter().enumerate() {
             self.check(slot, *input)?;
         }
-        let grounds: Vec<(usize, ItemKind)> = inputs
-            .iter()
-            .enumerate()
-            .filter(|(_, input)| matches!(input, Gather))
-            .map(|(i, _)| (i, self.material(self.state.actors[i].position)))
-            .collect();
-        let mut grounds = grounds.into_iter().peekable();
         let State {
             tick,
             clock,
@@ -1536,8 +1677,9 @@ impl Simulation {
             match input {
                 Some(Gather) => {
                     // Raw materials come from the ground the actor stood on before this tick.
-                    let ground = grounds.next_if(|&(at, _)| at == i).map(|(_, kind)| kind);
-                    crafter.work(Task::Gather, i, *tick, ground.unwrap_or(ItemKind::Reed));
+                    let ground =
+                        material_at(&self.materials, self.side, self.spacing_mm, actor.position);
+                    crafter.work(Task::Gather, i, *tick, ground);
                 }
                 Some(Craft(kind)) => crafter.work(Task::Craft(kind), i, *tick, kind),
                 Some(Barter { payment, wanted }) => {
@@ -1555,12 +1697,11 @@ impl Simulation {
                 // A burst runs on when its actor sends nothing.
                 Some(Dodge(_)) | None => burst.unwrap_or_default(),
                 Some(action @ (Help(id) | Greet(id))) => {
-                    residents[self.slots[&id]].routine.meet(
-                        i,
-                        matches!(action, Help(_)),
-                        *tick,
-                        clock,
-                    );
+                    let slot = self.slots[&id];
+                    self.encoded.routines[slot].clear();
+                    residents[slot]
+                        .routine
+                        .meet(i, matches!(action, Help(_)), *tick, clock);
                     [0; 3]
                 }
                 Some(Buy { payment, listing }) => {
@@ -1569,6 +1710,8 @@ impl Simulation {
                     if let Some(item) = market.take(listing) {
                         let paid = crafter.pay(payment, item);
                         let seller = self.slots[&NpcId::Resident(listing.maker)];
+                        self.encoded.market.clear();
+                        self.encoded.routines[seller].clear();
                         residents[seller].routine.sell(i, item, paid, clock);
                     }
                     [0; 3]
@@ -1579,7 +1722,9 @@ impl Simulation {
                 }
                 Some(Gift(id, slot)) => {
                     if let Some(item) = crafter.give(slot) {
-                        let resident = &mut residents[self.slots[&id]];
+                        let slot = self.slots[&id];
+                        self.encoded.routines[slot].clear();
+                        let resident = &mut residents[slot];
                         let routine = &mut resident.routine;
                         let local = events.active();
                         // Slot order breaks ties. A second delivery is still a gift.
@@ -1591,6 +1736,7 @@ impl Simulation {
                             crafter.commission_xp(item.kind);
                         }
                         if local == Some(LocalEvent::SupplyShortage) {
+                            self.encoded.events.clear();
                             events.relieve(SHORTAGE_GIFT_RELIEF);
                         }
                     }
@@ -1613,6 +1759,7 @@ impl Simulation {
             stride_mm: stride_mm(next),
         };
         if deciding {
+            self.encoded.clear_second();
             *clock = WorldClock::at(self.region.seed, next);
             let goodwill = residents.iter().map(|r| r.routine.goodwill()).sum();
             let second = next / u64::from(TICKS_PER_SECOND);
@@ -1672,7 +1819,9 @@ impl Simulation {
             resident.skills.travel(covered);
         }
         converse(residents, gathered, told, next, clock);
+        spoil_at_midnight(residents, next);
         if !npc_memories.is_empty() && next.is_multiple_of(GOSSIP_INTERVAL_TICKS) {
+            self.encoded.npc_memories.clear();
             npc_memories.propagate_gossip_with(
                 residents.len(),
                 |slot| residents[slot].body.position,
@@ -2431,6 +2580,51 @@ mod tests {
             Simulation::new(&WorldBundle::new(region).unwrap(), 0).err(),
             Some("Resident home or workplace is not a settlement lot")
         );
+    }
+
+    #[test]
+    fn a_save_from_before_the_cap_loads_with_full_stores_and_round_trips() {
+        let bundle = bundle();
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        sim.step(&[]).unwrap();
+        sim.state.residents[0].routine.supplies = 200;
+        let old = sim.save().unwrap();
+        let mut loaded = Simulation::restore(&bundle, &old).unwrap();
+        assert_eq!(
+            loaded.residents()[0].routine.supplies,
+            MAX_RESIDENT_SUPPLIES
+        );
+        // Only the store changed.
+        sim.state.residents[0].routine.supplies = MAX_RESIDENT_SUPPLIES;
+        assert_eq!(loaded.save().unwrap(), sim.save().unwrap());
+        let mut again = Simulation::restore(&bundle, &loaded.save().unwrap()).unwrap();
+        for _ in 0..2 * TICKS_PER_SECOND {
+            loaded.step(&[]).unwrap();
+            again.step(&[]).unwrap();
+        }
+        assert_eq!(loaded.save().unwrap(), again.save().unwrap());
+    }
+
+    #[test]
+    fn a_stepped_midnight_and_a_skipped_one_spoil_the_same_stores() {
+        let bundle = bundle();
+        for day in 1..=3 {
+            let mut stepped = Simulation::new(&bundle, 0).unwrap();
+            stepped.fast_forward(day * DAY_TICKS - 1);
+            stepped.state.residents[0].routine.supplies = MAX_RESIDENT_SUPPLIES;
+            let saved = stepped.save().unwrap();
+            let mut skipped = Simulation::restore(&bundle, &saved).unwrap();
+            stepped.step(&[]).unwrap();
+            skipped.fast_forward(day * DAY_TICKS);
+            let store = |sim: &Simulation| sim.residents()[0].routine.supplies;
+            assert_eq!(store(&stepped), store(&skipped), "day {day}");
+            // One session may also have used a supply in that second.
+            assert!((55..=56).contains(&store(&stepped)), "day {day}");
+            // Nothing more spoils until the next midnight.
+            let before = store(&stepped);
+            stepped.step(&[]).unwrap();
+            assert_eq!(store(&stepped), before);
+        }
     }
 
     mod economy_invariants;
