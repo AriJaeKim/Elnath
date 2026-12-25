@@ -434,7 +434,7 @@ impl Simulation {
         } = &mut self.state;
         for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
             let input = inputs.get(i).copied();
-            let _completed = match input {
+            let completed = match input {
                 Some(Gather) => {
                     // Raw materials come from the ground the actor stood on before this tick.
                     let ground =
@@ -450,6 +450,7 @@ impl Simulation {
                     None
                 }
             };
+            progression::award_completed(living.rev, crafter, completed);
             let start = match input {
                 Some(Dodge(direction)) => Some(direction),
                 _ => None,

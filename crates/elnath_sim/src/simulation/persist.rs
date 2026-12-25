@@ -80,8 +80,15 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for RefOrBox<'_, T> {
     }
 }
 
+fn has_living_subsystems(living: &LivingRegion) -> bool {
+    !living.wilds.is_empty()
+        || !living.plots.is_empty()
+        || !living.civics.is_empty()
+        || !living.duels.is_empty()
+}
+
 fn living_empty(living: &Option<RefOrBox<'_, LivingRegion>>) -> bool {
-    living.as_deref().is_none_or(LivingRegion::is_empty)
+    living.as_deref().is_none_or(|l| !has_living_subsystems(l))
 }
 
 /// Everything one region holds that its seed does not: its last simulated
@@ -349,7 +356,7 @@ impl Simulation {
                 .then_some(RefOrBox::Borrowed(&self.state.npc_memories)),
             order_book: (!self.state.order_book.is_empty())
                 .then_some(RefOrBox::Borrowed(&self.state.order_book)),
-            living: (!self.state.living.is_empty())
+            living: has_living_subsystems(&self.state.living)
                 .then_some(RefOrBox::Borrowed(&self.state.living)),
         }
     }
@@ -379,7 +386,7 @@ impl Simulation {
             order_book: (!state.order_book.is_empty())
                 .then(|| encoded.order_book.get(&state.order_book))
                 .transpose()?,
-            living: (!state.living.is_empty())
+            living: has_living_subsystems(&state.living)
                 .then(|| encoded.living.get(&state.living))
                 .transpose()?,
         })
