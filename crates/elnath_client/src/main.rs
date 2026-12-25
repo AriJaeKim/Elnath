@@ -27,6 +27,7 @@ mod look;
 mod masonry;
 mod mesh_lod;
 mod motion_qa;
+mod npc_llm;
 mod online;
 mod paint;
 mod practice;
