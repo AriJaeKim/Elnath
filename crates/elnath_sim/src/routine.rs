@@ -819,6 +819,8 @@ mod tests {
                 quality: quality(2),
                 skill_level: 2,
             }),
+            purity: 0,
+            craft_stamp: None,
         };
         routine.receive(0, pot, 60, &day, None);
         routine.fill(0, pot, &day);
@@ -848,6 +850,8 @@ mod tests {
                 quality: quality(2),
                 skill_level: 2,
             }),
+            purity: 0,
+            craft_stamp: None,
         };
         let mut routine = Routine::default();
         routine.receive(0, Item::raw(ItemKind::Reed), 60, &dusk, None);
@@ -1012,6 +1016,8 @@ mod tests {
                 quality: quality(0),
                 skill_level: 0,
             }),
+            purity: 0,
+            craft_stamp: None,
         };
         let given = |item, local| {
             let mut routine = Routine::default();

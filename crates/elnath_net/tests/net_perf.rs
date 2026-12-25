@@ -99,6 +99,26 @@ fn intents() -> Vec<RegionIntent> {
             },
         },
         Dodge([-3, 4]),
+        UseSkill {
+            skill: elnath_core::PRIMITIVE_LIGHT_STRIKE,
+            target: Some(elnath_sim::Target::Actor(1)),
+            aim: [1, 0],
+        },
+        CraftAction {
+            recipe: elnath_core::RECIPE_BLADE,
+            step: elnath_core::CraftStep::Start,
+        },
+        AdvanceClass {
+            class: elnath_core::CLASS_BLADESMITH,
+        },
+        SetFocus {
+            discipline: Some(elnath_core::DISCIPLINE_HAIRSTYLING),
+        },
+        DuelAccept {
+            challenger: 1,
+            duel_id: 9,
+        },
+        TogglePvp { enabled: true },
     ]
 }
 
@@ -120,6 +140,7 @@ fn owner_state() -> OwnerState {
         inventory: sim.inventory(0).unwrap().clone(),
         expedition: atlas.expedition_pack(0),
         skills: *sim.skills(0).unwrap(),
+        disciplines: sim.disciplines(0).cloned().unwrap_or_default(),
         boosts: sim.boosts(0).unwrap(),
         commissions: vec![sim.commission(0), None, sim.commission(1)],
         material: ItemKind::Clay,
@@ -209,11 +230,11 @@ impl Drop for Dir {
 
 #[test]
 fn message_bytes_are_pinned() {
-    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_0009);
+    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000A);
     let mut submits = Vec::new();
     for (i, intent) in intents().into_iter().enumerate() {
         let submit = Submit {
-            seq: 1 << (3 * i),
+            seq: 1u32.wrapping_shl((3 * i) as u32),
             intent,
             ticks: 20 * i as u16,
         };
@@ -227,6 +248,7 @@ fn message_bytes_are_pinned() {
         bridge: atlas.bridge(),
         tick: 1 << 20,
         digest: atlas.digest().unwrap(),
+        rules_digest: atlas.rules_digest(),
     };
     world.extend(wire(&stamp));
     world.extend(wire(&Pose(PositionMm([-1, 900, 127_999]), [-3, 70_000])));
@@ -241,6 +263,44 @@ fn message_bytes_are_pinned() {
     }
     let pins = [&submits, &world, &owner].map(|bytes| (bytes.len(), hash(bytes)));
     assert_eq!(pins, MESSAGES.map(|(len, hash)| (len, hash.to_string())));
+
+    // Positional postcard never omits Disciplines, Item purity, or CraftStamp.
+    let reg = elnath_core::RulesRegistry::builtin();
+    let mut populated = owner_state();
+    populated
+        .disciplines
+        .practise(elnath_core::DISCIPLINE_HAIRSTYLING, 9, reg)
+        .unwrap();
+    let stamp = elnath_core::CraftStamp::new(
+        elnath_core::RECIPE_BLADE,
+        elnath_core::DISCIPLINE_SMITHING,
+        reg,
+    );
+    let mut bag = elnath_core::Inventory::default();
+    bag.add(elnath_core::Item::raw_with_purity(ItemKind::Ore, 77))
+        .unwrap();
+    bag.add(elnath_core::Item::crafted_stamped(
+        ItemKind::Blade,
+        elnath_core::Maker::Actor(0),
+        120,
+        2,
+        1,
+        88,
+        stamp,
+    ))
+    .unwrap();
+    populated.inventory = bag;
+    let pop_bytes = wire(&populated);
+    assert_eq!(
+        postcard::from_bytes::<OwnerState>(&pop_bytes).unwrap(),
+        populated
+    );
+    let crafter = elnath_sim::Crafter::default();
+    let crafter_bytes = wire(&crafter);
+    assert_eq!(
+        postcard::from_bytes::<elnath_sim::Crafter>(&crafter_bytes).unwrap(),
+        crafter
+    );
 }
 
 #[test]
@@ -400,30 +460,30 @@ fn replicated_state_and_saved_files_are_pinned() {
     );
 }
 
-/// Bytes and BLAKE3 of `Submit`, then `ZoneStamp`, `Pose` and `Who`, then `OwnerState`.
+/// Bytes and BLAKE3 of `Submit`, then `ZoneStamp`, `Pose` and `Who`, then `OwnerState` (Protocol 10).
 const MESSAGES: [(usize, &str); 3] = [
     (
-        100,
-        "2772db29158911f586ffa46181e077f833f09117d897f577e5cfe3bf4c7b0c73",
+        143,
+        "ec33cf79eddfe06a70ad5d3f9ddb26f579516f63f5d6af15b7f589dffb103fd5",
     ),
     (
-        88,
-        "362f7e30a82a5ef26304f86d73e39aedc31da587d66f025c247cb9e5a04a0bda",
+        120,
+        "a0305a7abd44e6da022eb8313e6159bdfbcaf32d31cd9f102617dde989ff1c87",
     ),
     (
-        872,
-        "a44486b22de9f7b97060aa7380842c3df6448ebd8630f9c053971f358856caf3",
+        1040,
+        "9d8fd7b6241785ab39c10248e85df47cd7855fe89d34a8b813925646e910625b",
     ),
 ];
-/// Token user data with fingerprints, then a revocation file.
+/// Token user data with fingerprints, then a revocation file (Protocol 10).
 const TOKENS: [(usize, &str); 2] = [
     (
         18432,
-        "052be58e00da0d9ecb059798b0978918c563d81d6d8149b9f7d3540542278853",
+        "e706609759e9c8e58f0435b75a10040d5748539cf5750f9a976f2a7b1f52821e",
     ),
     (
         27374,
-        "46ddc99c927011bf5c603bd32da9f3d89b288d9a0342cdc5f2a798a94b6e4d4c",
+        "9259af05adfe55e1a4a21a5674496ffc950eed08084da012229725d7c9943766",
     ),
 ];
 /// Final file length, and the BLAKE3 of every revision in order.
@@ -432,15 +492,15 @@ const STORE: (usize, &str) = (
     "2116ec2135a395af9697ef2b1aa97a2eddef1793b826d9b1291ebe0f205ef112",
 );
 /// Owner states received and everything the clients saw, for each zone. Then the
-/// atlas and seat number files of the generated one.
+/// atlas and seat number files of the generated one (Protocol 10).
 const ZONES: [(usize, &str); 4] = [
     (
-        986,
-        "8987abae8ef5a8b22fa8fbf73168ba42f97ac623f36b204997b96c08953969b4",
+        969,
+        "77157746986a1217bf42058eed4a42747d0eb35ffafdaa7069a495e3a5c9143f",
     ),
     (
         559,
-        "98a04eb40994b9d9797eb8a13ccae709eaee8030bb7c3c97bcb88fa21e9f18a0",
+        "a5fc9e2d57dea52e90864ef638b9096d25d95b0346b3b1f78a7ab7fe406446e7",
     ),
     (
         3980,
@@ -616,6 +676,7 @@ fn profile_net() {
             bridge: atlas.bridge(),
             tick: 100_000,
             digest: atlas.digest().unwrap(),
+            rules_digest: atlas.rules_digest(),
         },
     );
     codec("OwnerState", &owner_state());

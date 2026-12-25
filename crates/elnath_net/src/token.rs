@@ -6,6 +6,7 @@
 //! The MAC is BLAKE3 in keyed mode over a domain tag and the 34 field bytes.
 //! Wall-clock time is read only to admit a link, never by the simulation.
 use crate::PROTOCOL_ID;
+use elnath_core::{RulesDigest, ZERO_RULES_DIGEST, builtin_rules_digest};
 use lightyear::netcode::{ConnectToken, Key, USER_DATA_BYTES};
 use lightyear::prelude::Authentication;
 use std::collections::{HashMap, hash_map::Entry};
@@ -20,6 +21,9 @@ pub type SeatKey = [u8; 32];
 pub const LOOPBACK_SEAT_KEY: SeatKey = *b"elnath loopback seat key fixture";
 /// Encoded size: protocol, seat, client id, issue and expiry times, then the MAC.
 pub const SEAT_TOKEN_BYTES: usize = FIELD_BYTES + MAC_BYTES;
+/// Canonical BLAKE3 rules digest carried beside the seat token in Protocol 10 user data.
+pub const HANDSHAKE_RULES_DIGEST_BYTES: usize = 32;
+const HANDSHAKE_USER_DATA_BYTES: usize = SEAT_TOKEN_BYTES + HANDSHAKE_RULES_DIGEST_BYTES;
 /// Lifetime of tokens issued by the development helpers.
 pub const DEFAULT_TOKEN_TTL_SECS: u64 = 24 * 60 * 60;
 /// Tolerated issuer clock lead over the zone's clock.
@@ -46,6 +50,8 @@ pub enum Refusal {
     /// The MAC does not match: tampered, or signed with another seat key.
     Forged,
     WrongProtocol,
+    /// Client rules digest does not match the zone's authoritative rules registry.
+    RulesDigestMismatch,
     /// Signed for another netcode client id.
     WrongClient,
     NotYetValid,
@@ -66,6 +72,7 @@ impl std::fmt::Display for Refusal {
             Self::Malformed => "malformed seat token",
             Self::Forged => "seat token signature does not match this zone's seat key",
             Self::WrongProtocol => "seat token issued for another protocol",
+            Self::RulesDigestMismatch => "rules digest does not match this zone",
             Self::WrongClient => "seat token issued to another client id",
             Self::NotYetValid => "seat token issued in the future",
             Self::Expired => "seat token expired",
@@ -238,21 +245,41 @@ impl SeatToken {
         Self::from_bytes(&bytes)
     }
 
-    /// Netcode user data: the token, then zeros.
+    /// Netcode user data: the 66-byte seat token, the built-in 32-byte rules
+    /// digest, then zeros.
     pub fn user_data(&self) -> [u8; USER_DATA_BYTES] {
+        self.user_data_with_rules(builtin_rules_digest())
+    }
+
+    /// Netcode user data carrying an explicit 32-byte `rules_digest` beside the seat token.
+    pub fn user_data_with_rules(&self, rules_digest: RulesDigest) -> [u8; USER_DATA_BYTES] {
         let mut out = [0; USER_DATA_BYTES];
         out[..SEAT_TOKEN_BYTES].copy_from_slice(&self.to_bytes());
+        out[SEAT_TOKEN_BYTES..HANDSHAKE_USER_DATA_BYTES].copy_from_slice(&rules_digest);
         out
     }
 
-    pub fn from_user_data(data: &[u8; USER_DATA_BYTES]) -> Result<Self, Refusal> {
+    /// Decode the seat token and Protocol 10 rules digest from netcode user data.
+    pub fn from_user_data_with_rules(
+        data: &[u8; USER_DATA_BYTES],
+    ) -> Result<(Self, RulesDigest), Refusal> {
         if data.iter().all(|&b| b == 0) {
             return Err(Refusal::Missing);
         }
-        if data[SEAT_TOKEN_BYTES..].iter().any(|&b| b != 0) {
+        if data[HANDSHAKE_USER_DATA_BYTES..].iter().any(|&b| b != 0) {
             return Err(Refusal::Malformed);
         }
-        Self::from_bytes(&data[..SEAT_TOKEN_BYTES])
+        let token = Self::from_bytes(&data[..SEAT_TOKEN_BYTES])?;
+        let mut rules_digest = ZERO_RULES_DIGEST;
+        rules_digest.copy_from_slice(&data[SEAT_TOKEN_BYTES..HANDSHAKE_USER_DATA_BYTES]);
+        if rules_digest == ZERO_RULES_DIGEST {
+            return Err(Refusal::RulesDigestMismatch);
+        }
+        Ok((token, rules_digest))
+    }
+
+    pub fn from_user_data(data: &[u8; USER_DATA_BYTES]) -> Result<Self, Refusal> {
+        Self::from_user_data_with_rules(data).map(|(token, _)| token)
     }
 }
 
@@ -564,15 +591,32 @@ pub fn loopback_token(seat: Option<u16>, client_id: u64) -> Result<SeatToken, &'
     )
 }
 
-/// Netcode credentials for `token.client_id` that carry the seat token to the
-/// zone at `server_addr`. `netcode_key` is the server's netcode key.
+/// Netcode credentials for `token.client_id` that carry the seat token and
+/// built-in rules digest to the zone at `server_addr`. `netcode_key` is the
+/// server's netcode key.
 pub fn credentials(
     server_addr: SocketAddr,
     netcode_key: Key,
     token: &SeatToken,
 ) -> Result<Authentication, String> {
-    build_connect_token(server_addr, netcode_key, token, NETCODE_TOKEN_EXPIRE_SECS)
-        .map(Authentication::Token)
+    credentials_with_rules(server_addr, netcode_key, token, builtin_rules_digest())
+}
+
+/// Netcode credentials carrying an explicit `rules_digest` in the Protocol 10 handshake.
+pub fn credentials_with_rules(
+    server_addr: SocketAddr,
+    netcode_key: Key,
+    token: &SeatToken,
+    rules_digest: RulesDigest,
+) -> Result<Authentication, String> {
+    build_connect_token_with_rules(
+        server_addr,
+        netcode_key,
+        token,
+        NETCODE_TOKEN_EXPIRE_SECS,
+        rules_digest,
+    )
+    .map(Authentication::Token)
 }
 
 pub(crate) fn build_connect_token(
@@ -581,10 +625,26 @@ pub(crate) fn build_connect_token(
     token: &SeatToken,
     expire_secs: i32,
 ) -> Result<ConnectToken, String> {
+    build_connect_token_with_rules(
+        server_addr,
+        netcode_key,
+        token,
+        expire_secs,
+        builtin_rules_digest(),
+    )
+}
+
+pub(crate) fn build_connect_token_with_rules(
+    server_addr: SocketAddr,
+    netcode_key: Key,
+    token: &SeatToken,
+    expire_secs: i32,
+    rules_digest: RulesDigest,
+) -> Result<ConnectToken, String> {
     ConnectToken::build(server_addr, PROTOCOL_ID, token.client_id, netcode_key)
         .timeout_seconds(NETCODE_TIMEOUT_SECS)
         .expire_seconds(expire_secs)
-        .user_data(token.user_data())
+        .user_data(token.user_data_with_rules(rules_digest))
         .generate()
         .map_err(|error| format!("Connect token not built: {error}"))
 }
@@ -688,16 +748,38 @@ mod tests {
         assert_eq!(token().verify(&other, 42, NOW), Err(Refusal::Forged));
         let old = SeatToken::sign(&KEY, PROTOCOL_ID - 1, Some(5), 42, NOW, NOW + 10);
         assert_eq!(old.verify(&KEY, 42, NOW), Err(Refusal::WrongProtocol));
-        // Protocol 6 had no market, protocol 7 numbered submissions per link and
-        // protocol 8 paid one slot for a piece.
+        // Protocol 6 had no market, protocol 7 numbered submissions per link,
+        // protocol 8 paid one slot for a piece, and protocol 9 lacked rules_digest.
         for version in [
             0x454C_4E41_5448_0006,
             0x454C_4E41_5448_0007,
             0x454C_4E41_5448_0008,
+            0x454C_4E41_5448_0009,
         ] {
             let shipped = SeatToken::sign(&KEY, version, Some(5), 42, NOW, NOW + 10);
             assert_eq!(shipped.verify(&KEY, 42, NOW), Err(Refusal::WrongProtocol));
         }
+    }
+
+    #[test]
+    fn handshake_user_data_carries_rules_digest_and_rejects_zero_digest() {
+        let token = token();
+        let data = token.user_data();
+        assert_eq!(
+            SeatToken::from_user_data_with_rules(&data),
+            Ok((token, builtin_rules_digest()))
+        );
+        let custom = [0xAB; 32];
+        let custom_data = token.user_data_with_rules(custom);
+        assert_eq!(
+            SeatToken::from_user_data_with_rules(&custom_data),
+            Ok((token, custom))
+        );
+        let zero_data = token.user_data_with_rules(ZERO_RULES_DIGEST);
+        assert_eq!(
+            SeatToken::from_user_data_with_rules(&zero_data),
+            Err(Refusal::RulesDigestMismatch)
+        );
     }
 
     #[test]

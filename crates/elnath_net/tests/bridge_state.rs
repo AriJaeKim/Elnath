@@ -24,7 +24,7 @@ impl Udp {
 #[test]
 fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
     assert_eq!(SEAT_TOKEN_BYTES, 66);
-    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_0009);
+    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000A);
     let path = std::env::temp_dir().join(format!(
         "elnath-bridge-{}-{}.save",
         std::process::id(),
@@ -36,14 +36,14 @@ fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
     // The inner seat token is valid for this zone. Only the outer netcode
     // version differs, so the handshake must stop before seat admission.
     let seat = SeatToken::issue(&SEATS, Some(0), 40, unix_now(), 3600).unwrap();
-    let legacy = ConnectToken::build(addr(u.port), 0x454C_4E41_5448_0008, seat.client_id, KEY)
+    let legacy = ConnectToken::build(addr(u.port), 0x454C_4E41_5448_0009, seat.client_id, KEY)
         .user_data(seat.user_data())
         .generate()
         .unwrap();
     let mut old = manual(client());
     join_udp(&mut old, Authentication::Token(legacy)).unwrap();
     let start = u.zone().atlas().tick();
-    u.until("protocol 8 handshake window", |u| {
+    u.until("protocol 9 handshake window", |u| {
         old.update();
         u.zone().atlas().tick() >= start + 60
     });
@@ -52,6 +52,29 @@ fn one_crate_two_credits_survive_lost_reply_late_join_and_restart() {
     let view = ZoneView::read(&mut old);
     assert!(view.owner.is_none() && view.stamp.is_none() && view.poses.is_empty());
     drop(old);
+    // Protocol 10 connect token with a mismatched rules_digest reaches admission
+    // and is cleanly refused with Refusal::RulesDigestMismatch without seating.
+    let bad_seat = SeatToken::issue(&SEATS, Some(0), 39, unix_now(), 3600).unwrap();
+    let mut wrong_rules = u.zone().atlas().rules_digest();
+    wrong_rules[0] ^= 0xFF;
+    let bad_auth = credentials_with_rules(addr(u.port), KEY, &bad_seat, wrong_rules).unwrap();
+    let mut mismatched = manual(client());
+    join_udp(&mut mismatched, bad_auth).unwrap();
+    u.until("rules digest mismatch refusal", |u| {
+        mismatched.update();
+        u.zone().refused() == 1
+    });
+    assert_eq!(u.zone().slot(PeerId::Netcode(bad_seat.client_id)), None);
+    assert_eq!(
+        u.zone().refusals().copied().collect::<Vec<_>>(),
+        vec![(
+            PeerId::Netcode(bad_seat.client_id),
+            Refusal::RulesDigestMismatch
+        )]
+    );
+    let view = ZoneView::read(&mut mismatched);
+    assert!(view.owner.is_none() && view.stamp.is_none() && view.poses.is_empty());
+    drop(mismatched);
     let a = u.connect(0);
     let b = u.connect(1);
     u.converge(&[(a, 0), (b, 1)]);

@@ -1,8 +1,8 @@
 //! What one actor carries, has practised and is in the middle of doing.
 use crate::dodge::MAX_DELAY_AFTER_DODGE;
 use crate::{
-    CRAFT_TICKS, DODGE_COST, Dodge, Inventory, Item, ItemKind, MAX_STREAK, PositionMm, Skill,
-    Skills, Stamina, TICKS_PER_SECOND,
+    CRAFT_TICKS, DODGE_COST, Disciplines, Dodge, Inventory, Item, ItemKind, MAX_STREAK, PositionMm,
+    RulesRegistry, Skill, Skills, Stamina, TICKS_PER_SECOND,
 };
 use serde::{Deserialize, Serialize};
 
@@ -54,23 +54,69 @@ impl Boosts {
 }
 
 /// Any other intent, or none, abandons the task and its progress.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Crafter {
     inventory: Inventory,
     skills: Skills,
     task: Option<Task>,
     progress: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     streak: Option<(ItemKind, u8)>,
-    #[serde(default, skip_serializing_if = "Boosts::empty")]
+    #[serde(default)]
     boosts: Boosts,
     // Kept here so both saves and a border crossing carry them. Omitted while
-    // full and idle, which leaves earlier saves and digests unchanged.
-    #[serde(default, skip_serializing_if = "Stamina::is_idle")]
+    // full and idle in human-readable JSON, leaving earlier saves unchanged.
+    #[serde(default)]
     stamina: Stamina,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     dodge: Option<Dodge>,
+    // Separate bounded discipline XP map; omitted when empty ONLY in
+    // human-readable JSON, never omitted in positional binary messages.
+    #[serde(default)]
+    disciplines: Disciplines,
+}
+
+// Omit optional/default fields ONLY in human-readable JSON so legacy saves and
+// digests remain byte-identical while positional binary codecs (postcard)
+// always serialize every field in fixed order.
+impl Serialize for Crafter {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let hr = s.is_human_readable();
+        let include_streak = !hr || self.streak.is_some();
+        let include_boosts = !hr || !self.boosts.empty();
+        let include_stamina = !hr || !self.stamina.is_idle();
+        let include_dodge = !hr || self.dodge.is_some();
+        let include_disciplines = !hr || !self.disciplines.is_empty();
+        let fields = 4
+            + usize::from(include_streak)
+            + usize::from(include_boosts)
+            + usize::from(include_stamina)
+            + usize::from(include_dodge)
+            + usize::from(include_disciplines);
+        let mut out = s.serialize_struct("Crafter", fields)?;
+        out.serialize_field("inventory", &self.inventory)?;
+        out.serialize_field("skills", &self.skills)?;
+        out.serialize_field("task", &self.task)?;
+        out.serialize_field("progress", &self.progress)?;
+        if include_streak {
+            out.serialize_field("streak", &self.streak)?;
+        }
+        if include_boosts {
+            out.serialize_field("boosts", &self.boosts)?;
+        }
+        if include_stamina {
+            out.serialize_field("stamina", &self.stamina)?;
+        }
+        if include_dodge {
+            out.serialize_field("dodge", &self.dodge)?;
+        }
+        if include_disciplines {
+            out.serialize_field("disciplines", &self.disciplines)?;
+        }
+        out.end()
+    }
 }
 
 impl Crafter {
@@ -79,6 +125,9 @@ impl Crafter {
     }
     pub fn skills(&self) -> &Skills {
         &self.skills
+    }
+    pub fn disciplines(&self) -> &Disciplines {
+        &self.disciplines
     }
     /// The task under way and the ticks already spent on it.
     pub fn task(&self) -> Option<(Task, u16)> {
@@ -91,6 +140,19 @@ impl Crafter {
 
     pub fn stamina(&self) -> Stamina {
         self.stamina
+    }
+    /// Whether this actor can spend `cost` stamina without underflowing.
+    pub fn can_spend_stamina(&self, cost: u16) -> Result<(), &'static str> {
+        if self.stamina.can_spend(cost) {
+            Ok(())
+        } else {
+            Err("Not enough stamina")
+        }
+    }
+    /// Atomically charge `cost` stamina if affordable, changing nothing on refusal.
+    #[cfg(test)]
+    pub(crate) fn try_spend_stamina(&mut self, cost: u16) -> Result<(), &'static str> {
+        self.stamina.spend(cost)
     }
     /// The dodge under way, including its recovery.
     pub fn dodge(&self) -> Option<Dodge> {
@@ -105,8 +167,7 @@ impl Crafter {
         if direction == [0; 2] {
             return Err("Dodge needs a direction");
         }
-        let mut after = self.stamina;
-        after.spend(DODGE_COST)
+        self.can_spend_stamina(DODGE_COST)
     }
 
     /// One tick of stamina and of any dodge, starting one in the checked
@@ -114,8 +175,9 @@ impl Crafter {
     pub(crate) fn exert(&mut self, start: Option<[i16; 2]>) -> Option<[i16; 3]> {
         match start {
             Some(direction) => {
-                self.stamina.spend(DODGE_COST).expect("validated stamina");
-                self.dodge = Some(Dodge::new(direction));
+                if self.stamina.spend(DODGE_COST).is_ok() {
+                    self.dodge = Some(Dodge::new(direction));
+                }
             }
             None => self.stamina.recover(),
         }
@@ -286,8 +348,18 @@ impl Crafter {
     }
 
     pub(crate) fn valid(&self, actors: usize, tick: u64) -> bool {
-        self.inventory.valid(actors, tick)
+        self.valid_with_rules(actors, tick, RulesRegistry::builtin())
+    }
+
+    pub(crate) fn valid_with_rules(
+        &self,
+        actors: usize,
+        tick: u64,
+        registry: &RulesRegistry,
+    ) -> bool {
+        self.inventory.valid_with_rules(actors, tick, registry)
             && self.skills.valid()
+            && self.disciplines.valid_for(registry)
             && self.boosts.gathers <= DOSE
             && self.boosts.crafts <= DOSE
             && self.stamina.valid()
@@ -449,5 +521,149 @@ mod tests {
         assert!(crafter.valid(1, 0));
         crafter.progress = GATHER_TICKS;
         assert!(!crafter.valid(1, 0));
+    }
+
+    #[test]
+    fn failed_and_cancelled_crafts_never_underflow_or_leak_stamina() {
+        let mut crafter = Crafter::default();
+        let initial = crafter.stamina();
+
+        // Crafting without materials must never spend or leak stamina.
+        for tick in 0..CRAFT_TICKS {
+            crafter.work(
+                Task::Craft(ItemKind::Blade),
+                0,
+                u64::from(tick),
+                ItemKind::Ore,
+            );
+        }
+        assert_eq!(crafter.stamina(), initial);
+        assert!(crafter.inventory().items().is_empty());
+
+        // Partial craft cancelled mid-way leaves stamina untouched.
+        crafter.inventory.add(Item::raw(ItemKind::Ore)).unwrap();
+        crafter.inventory.add(Item::raw(ItemKind::Reed)).unwrap();
+        for tick in 0..(CRAFT_TICKS / 2) {
+            crafter.work(
+                Task::Craft(ItemKind::Blade),
+                0,
+                u64::from(tick),
+                ItemKind::Ore,
+            );
+        }
+        crafter.rest();
+        assert_eq!(crafter.stamina(), initial);
+        assert_eq!(crafter.inventory().items().len(), 2);
+
+        // Over-spending stamina fails atomically without underflow.
+        assert_eq!(
+            crafter.try_spend_stamina(u16::MAX),
+            Err("Not enough stamina")
+        );
+        assert_eq!(crafter.stamina(), initial);
+
+        // Unvalidated exert when stamina is too low does not panic or underflow.
+        for _ in 0..3 {
+            crafter.try_spend_stamina(DODGE_COST).unwrap();
+        }
+        let low = crafter.stamina();
+        assert_eq!(crafter.check_dodge([1, 0]), Err("Not enough stamina"));
+        assert_eq!(crafter.exert(Some([1, 0])), None);
+        assert_eq!(crafter.stamina(), low);
+        assert_eq!(crafter.dodge(), None);
+    }
+
+    #[test]
+    fn crafter_omits_empty_disciplines_in_json_and_validates_entries() {
+        let mut crafter = Crafter::default();
+        let empty_json = serde_json::to_string(&crafter).unwrap();
+        assert!(!empty_json.contains("disciplines"));
+        assert_eq!(
+            serde_json::from_str::<Crafter>(&empty_json).unwrap(),
+            crafter
+        );
+
+        let reg = RulesRegistry::builtin();
+        crafter
+            .disciplines
+            .practise(crate::DISCIPLINE_HAIRSTYLING, 4, reg)
+            .unwrap();
+        assert!(crafter.valid(1, 0));
+        let full_json = serde_json::to_string(&crafter).unwrap();
+        assert!(full_json.contains(r#""disciplines":{"5":4}"#));
+        assert_eq!(
+            serde_json::from_str::<Crafter>(&full_json).unwrap(),
+            crafter
+        );
+
+        // Unknown discipline ID in deserialized Crafter is rejected by Crafter::valid.
+        let bad_json = full_json.replace(r#""5":4"#, r#""999":4"#);
+        let forged: Crafter = serde_json::from_str(&bad_json).unwrap();
+        assert!(!forged.valid(1, 0));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            failure_persistence: None,
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+        #[test]
+        fn proptest_crafter_stamina_accounting_never_leaks_or_underflows(
+            actions in proptest::collection::vec(0u8..6u8, 0..160)
+        ) {
+            let mut crafter = Crafter::default();
+            for (tick, action) in actions.into_iter().enumerate() {
+                match action {
+                    0 => {
+                        let before = crafter.stamina();
+                        if crafter.dodge().is_none() {
+                            if !crafter.inventory().can_craft(ItemKind::Pot)
+                                && crafter.inventory().items().len() + 2 <= crate::INVENTORY_SLOTS
+                            {
+                                let _ = crafter.inventory.add(Item::raw(ItemKind::Clay));
+                                let _ = crafter.inventory.add(Item::raw(ItemKind::Reed));
+                            }
+                            if crafter.inventory().can_craft(ItemKind::Pot) {
+                                crafter.work(Task::Craft(ItemKind::Pot), 0, tick as u64, ItemKind::Clay);
+                            }
+                            crafter.exert(None);
+                            proptest::prop_assert_eq!(crafter.stamina().current(), before.current().saturating_add(if before.regen_delay() == 0 { crate::STAMINA_REGEN_PER_TICK } else { 0 }).min(crate::MAX_STAMINA));
+                        } else {
+                            crafter.exert(None);
+                        }
+                    }
+                    1 => {
+                        let before = crafter.stamina();
+                        crafter.rest();
+                        proptest::prop_assert_eq!(crafter.stamina(), before);
+                        crafter.exert(None);
+                    }
+                    2 => {
+                        let before = crafter.stamina();
+                        if crafter.dodge().is_none() && crafter.check_dodge([1, 0]).is_ok() {
+                            crafter.rest();
+                            crafter.exert(Some([1, 0]));
+                            proptest::prop_assert_eq!(
+                                crafter.stamina().current(),
+                                before.current() - DODGE_COST
+                            );
+                        } else {
+                            crafter.exert(None);
+                        }
+                    }
+                    3 => {
+                        let before = crafter.stamina();
+                        let _ = crafter.try_spend_stamina(u16::MAX);
+                        proptest::prop_assert_eq!(crafter.stamina(), before);
+                        crafter.exert(None);
+                    }
+                    _ => {
+                        crafter.exert(None);
+                    }
+                }
+                proptest::prop_assert!(crafter.stamina().valid());
+                proptest::prop_assert!(crafter.valid(1, tick as u64));
+            }
+        }
     }
 }

@@ -4,8 +4,8 @@
 //! what the seed cannot regenerate and no terrain.
 use crate::{
     Actor, BridgeState, Command, Crafter, ExpeditionPack, Hit, Outcome, PositionMm, Receipt,
-    RegionId, RegionIntent, Simulation, Swing, Target, VerifiedBundle, WorldBundle, WorldClock,
-    digest,
+    RegionId, RegionIntent, RulesDigest, Simulation, Swing, Target, VerifiedBundle, WorldBundle,
+    WorldClock, digest,
     expedition::{Expedition, Log},
     seal,
     simulation::{EncodedDelta, MAX_ACTORS, RegionDelta},
@@ -152,6 +152,13 @@ struct Save<'a, D = RegionDelta<'static>, C = Crafter> {
     // Omit untouched expeditions so schema-1 saves keep their exact digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expedition: Option<Cow<'a, Log>>,
+    // Omit built-in rules digest in JSON so legacy 248fc13 saves stay byte-identical.
+    #[serde(
+        default = "elnath_core::builtin_rules_digest",
+        skip_serializing_if = "elnath_core::is_builtin_rules_digest",
+        with = "elnath_core::rules_digest_serde"
+    )]
+    rules_digest: RulesDigest,
 }
 
 /// What a caller should generate next, from [`Atlas::prefetch_plan`].
@@ -169,6 +176,7 @@ type Source = Box<dyn Fn(RegionId) -> Option<WorldBundle> + Send + Sync>;
 pub struct Atlas {
     seed: u64,
     tick: u64,
+    rules_digest: RulesDigest,
     source: Source,
     expedition: Expedition,
     regions: BTreeMap<RegionCoord, RegionEntry>,
@@ -217,6 +225,7 @@ impl Atlas {
             expedition: Expedition::new()?,
             seed,
             tick,
+            rules_digest: elnath_core::builtin_rules_digest(),
             source: Box::new(move |id| source(id).ok()),
             regions: BTreeMap::new(),
             hash: OnceLock::new(),
@@ -268,6 +277,10 @@ impl Atlas {
 
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+    /// Canonical BLAKE3 digest of the built-in rules registry pinned to this atlas.
+    pub fn rules_digest(&self) -> RulesDigest {
+        self.rules_digest
     }
     /// The world tick. Every active region is at this tick.
     pub fn tick(&self) -> u64 {
@@ -822,6 +835,7 @@ impl Atlas {
             actors: actors.collect(),
             expedition: self.expedition.snapshot().map(Cow::Borrowed),
             regions,
+            rules_digest: self.rules_digest,
         }
     }
 
@@ -927,9 +941,13 @@ impl Atlas {
             actors: save.actors.iter().map(ActorSave::by_ref).collect(),
             regions: encoded,
             expedition: save.expedition.as_deref().map(Cow::Borrowed),
+            rules_digest: save.rules_digest,
         };
         if digest(&canonical).as_ref().ok() != Some(&hash) {
             return Err("Atlas digest mismatch");
+        }
+        if save.rules_digest != elnath_core::builtin_rules_digest() {
+            return Err("Rules digest mismatch");
         }
         let encoded = canonical.regions;
         let ordered = save.regions.windows(2).all(|pair| pair[0].0 < pair[1].0);
@@ -950,6 +968,7 @@ impl Atlas {
             return Err("Duplicate resident piece");
         }
         let mut atlas = Self::empty(save.seed, save.tick, source)?;
+        atlas.rules_digest = save.rules_digest;
         if let Some(log) = save.expedition {
             atlas
                 .expedition

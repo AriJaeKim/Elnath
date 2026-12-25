@@ -1,6 +1,8 @@
 //! Tick-zero recordings. A change applies to the whole frame until the next
 //! change, just as the solo journal holds an intent. Actor IDs are frame indices.
-use crate::{Atlas, Crossing, RegionCoord, RegionId, RegionIntent, Simulation, WorldBundle};
+use crate::{
+    Atlas, Crossing, RegionCoord, RegionId, RegionIntent, RulesDigest, Simulation, WorldBundle,
+};
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{MapAccess, Visitor, value::MapAccessDeserializer},
@@ -45,6 +47,12 @@ struct Recording {
     final_tick: u64,
     #[serde(deserialize_with = "entry_objects")]
     entries: Vec<Entry>,
+    #[serde(
+        default = "elnath_core::builtin_rules_digest",
+        skip_serializing_if = "elnath_core::is_builtin_rules_digest",
+        with = "elnath_core::rules_digest_serde"
+    )]
+    rules_digest: RulesDigest,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,6 +106,9 @@ impl Recording {
     fn validate(&self) -> io::Result<()> {
         if self.schema != SCHEMA {
             return Err(invalid("Unsupported session schema"));
+        }
+        if self.rules_digest != elnath_core::builtin_rules_digest() {
+            return Err(invalid("Rules digest mismatch"));
         }
         check_limits(self.actors, self.final_tick)?;
         if matches!(self.mode, Mode::Atlas) && self.initial_region != [0, 0] {
@@ -191,8 +202,13 @@ impl SessionJournal {
                 actors,
                 final_tick: 0,
                 entries: Vec::new(),
+                rules_digest: elnath_core::builtin_rules_digest(),
             },
         }
+    }
+
+    pub fn rules_digest(&self) -> RulesDigest {
+        self.recording.rules_digest
     }
 
     pub fn atlas(&self) -> Option<&Atlas> {

@@ -61,14 +61,14 @@ VALID_EXPEDITION_ACTORS = frozenset({"A", "B"})
 VALID_SESSION_MODES = frozenset({"Region", "Atlas"})
 
 ATLAS_SAVE_REQUIRED_KEYS = frozenset({"schema", "seed", "tick", "actors", "regions"})
-ATLAS_SAVE_OPTIONAL_KEYS = frozenset({"expedition"})
+ATLAS_SAVE_OPTIONAL_KEYS = frozenset({"expedition", "rules_digest"})
 ACTOR_SAVE_REQUIRED_KEYS = frozenset({"region", "body", "crafter"})
 ACTOR_ID_KEYS = ("id", "actor_id", "slot")
 BODY_REQUIRED_KEYS = frozenset({"position", "vertical_qmm", "grounded"})
 CRAFTER_REQUIRED_KEYS = frozenset({"inventory", "skills", "task", "progress"})
-CRAFTER_OPTIONAL_KEYS = frozenset({"streak", "boosts", "stamina", "dodge"})
+CRAFTER_OPTIONAL_KEYS = frozenset({"streak", "boosts", "stamina", "dodge", "disciplines"})
 REGION_DELTA_REQUIRED_KEYS = frozenset({"region_hash", "tick", "residents", "events"})
-REGION_DELTA_OPTIONAL_KEYS = frozenset({"market"})
+REGION_DELTA_OPTIONAL_KEYS = frozenset({"market", "npc_memories", "order_book"})
 RESIDENT_DELTA_REQUIRED_KEYS = frozenset({"routine", "skills", "body"})
 EXPEDITION_REQUIRED_KEYS = frozenset({"commands", "digest"})
 
@@ -82,7 +82,7 @@ CHECKPOINT_REQUIRED_KEYS = frozenset({
     "residents",
     "events",
 })
-CHECKPOINT_OPTIONAL_KEYS = frozenset({"market"})
+CHECKPOINT_OPTIONAL_KEYS = frozenset({"market", "npc_memories", "order_book", "rules_digest"})
 CLOCK_REQUIRED_KEYS = frozenset({"day", "second_of_day", "time", "weather"})
 
 SESSION_DOC_KEYS = frozenset({"session", "expected_digest"})
@@ -95,6 +95,7 @@ SESSION_RECORDING_KEYS = frozenset({
     "final_tick",
     "entries",
 })
+SESSION_RECORDING_OPTIONAL_KEYS = frozenset({"rules_digest"})
 SESSION_ENTRY_KEYS = frozenset({"tick", "inputs"})
 
 SEAT_FILE_KEYS = frozenset({"schema", "seed", "checkpoints"})
@@ -699,6 +700,10 @@ def _validate_atlas_save(
 
     if "seed" in payload:
         _check_int_range(payload["seed"], 0, U64_MAX, "atlas save.seed", errors)
+    if "rules_digest" in payload and not is_valid_blake3_hex(payload["rules_digest"]):
+        errors.append(
+            f"atlas save.rules_digest: invalid BLAKE3 hex digest (expected {BLAKE3_HEX_CHARS} lowercase hex chars)"
+        )
     save_tick: int | None = None
     if "tick" in payload and _check_int_range(payload["tick"], 0, U64_MAX, "atlas save.tick", errors):
         save_tick = payload["tick"]  # type: ignore[assignment]
@@ -880,6 +885,10 @@ def _validate_checkpoint_save(
         errors.append(
             f"checkpoint save.region_hash: invalid BLAKE3 hex digest (expected {BLAKE3_HEX_CHARS} lowercase hex chars)"
         )
+    if "rules_digest" in payload and not is_valid_blake3_hex(payload["rules_digest"]):
+        errors.append(
+            f"checkpoint save.rules_digest: invalid BLAKE3 hex digest (expected {BLAKE3_HEX_CHARS} lowercase hex chars)"
+        )
     if "tick" in payload:
         _check_int_range(payload["tick"], 0, U64_MAX, "checkpoint save.tick", errors)
 
@@ -997,9 +1006,13 @@ def _validate_session_journal(
     rec_missing = sorted(SESSION_RECORDING_KEYS - session.keys())
     if rec_missing:
         errors.append(f"session journal.session: missing required fields {rec_missing}")
-    rec_unknown = sorted(session.keys() - SESSION_RECORDING_KEYS)
+    rec_unknown = sorted(session.keys() - SESSION_RECORDING_KEYS - SESSION_RECORDING_OPTIONAL_KEYS)
     if rec_unknown:
         errors.append(f"session journal.session: unknown fields {rec_unknown}")
+    if "rules_digest" in session and not is_valid_blake3_hex(session["rules_digest"]):
+        errors.append(
+            f"session journal.session.rules_digest: invalid BLAKE3 hex digest (expected {BLAKE3_HEX_CHARS} lowercase hex chars)"
+        )
 
     expected_schema = schemas["session_schema"]
     schema_val = session.get("schema")
@@ -1288,7 +1301,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if not args.check_repo and not args.save_json:
-        parser.error("specify at least one of --check-repo or --save-json")
+        args.check_repo = True
     if args.max_bytes <= 0 or args.max_bytes > MAX_SAVE_BYTES:
         parser.error(f"--max-bytes must be between 1 and {MAX_SAVE_BYTES}")
 

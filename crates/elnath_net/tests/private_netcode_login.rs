@@ -120,6 +120,7 @@ fn private_udp_rejects_bad_handshakes_then_seats_moves_and_converges() {
         bridge: zone(&server).atlas().bridge(),
         tick: zone(&server).atlas().tick(),
         digest: zone(&server).atlas().digest().unwrap(),
+        rules_digest: zone(&server).atlas().rules_digest(),
     };
     let truth = zone(&server).visible_to(1);
     let last = until(&mut server, &mut client, |v| {

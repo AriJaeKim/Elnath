@@ -150,6 +150,9 @@ impl Simulation {
         if state.region_hash != bundle.blake3 || digest(&state).ok() != Some(hash) {
             return Err("Checkpoint digest mismatch");
         }
+        if state.rules_digest != elnath_core::builtin_rules_digest() {
+            return Err("Rules digest mismatch");
+        }
         Self::new(bundle, state.actors.len())?.adopt(state)
     }
 
@@ -368,6 +371,7 @@ impl Simulation {
                 .order_book
                 .map(RefOrBox::into_owned)
                 .unwrap_or_default(),
+            rules_digest: elnath_core::builtin_rules_digest(),
         };
         sim.adopt(state)
     }

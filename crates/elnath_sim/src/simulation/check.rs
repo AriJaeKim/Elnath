@@ -125,6 +125,55 @@ impl Simulation {
             }
             Dodge(_) if !actor.grounded() => return Err("Dodge needs footing"),
             Dodge(direction) => crafter.check_dodge(direction)?,
+            UseSkill { skill, target, aim } => {
+                if RulesRegistry::builtin().primitive(skill).is_none() {
+                    return Err("Unknown skill primitive");
+                }
+                if target.is_none() && aim == [0; 2] {
+                    return Err("Skill aim needs a direction");
+                }
+                if let Some(target) = target {
+                    let valid_target = match target {
+                        Target::Actor(other) => other < self.state.actors.len(),
+                        Target::Resident(res) => res < self.state.residents.len(),
+                    };
+                    if !valid_target {
+                        return Err("Unknown target");
+                    }
+                }
+                return Err(NOT_YET_IMPLEMENTED);
+            }
+            CraftAction { recipe, step: _ } => {
+                if RulesRegistry::builtin().recipe(recipe).is_none() {
+                    return Err("Unknown recipe");
+                }
+                return Err(NOT_YET_IMPLEMENTED);
+            }
+            AdvanceClass { class } => {
+                if RulesRegistry::builtin().class(class).is_none() {
+                    return Err("Unknown class");
+                }
+                return Err(NOT_YET_IMPLEMENTED);
+            }
+            SetFocus { discipline } => {
+                if discipline.is_some_and(|id| RulesRegistry::builtin().discipline(id).is_none()) {
+                    return Err("Unknown discipline");
+                }
+                return Err(NOT_YET_IMPLEMENTED);
+            }
+            DuelAccept {
+                challenger,
+                duel_id,
+            } => {
+                if challenger >= self.state.actors.len() || challenger == slot {
+                    return Err("Invalid duel challenger");
+                }
+                if duel_id == 0 {
+                    return Err("Invalid duel id");
+                }
+                return Err(NOT_YET_IMPLEMENTED);
+            }
+            TogglePvp { .. } => return Err(NOT_YET_IMPLEMENTED),
         }
         Ok(())
     }

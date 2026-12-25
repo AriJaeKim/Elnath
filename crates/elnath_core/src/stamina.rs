@@ -41,8 +41,17 @@ impl Stamina {
         *self == Self::default()
     }
 
-    /// Pay `cost` and restart the delay, or change nothing.
+    /// Whether `cost` can be paid without underflowing.
+    pub fn can_spend(&self, cost: u16) -> bool {
+        self.current >= cost
+    }
+
+    /// Pay `cost` and restart the delay, or change nothing. A zero cost is a
+    /// no-op so full stamina never acquires a nonzero regen delay.
     pub fn spend(&mut self, cost: u16) -> Result<(), &'static str> {
+        if cost == 0 {
+            return Ok(());
+        }
         self.current = self.current.checked_sub(cost).ok_or("Not enough stamina")?;
         self.delay = STAMINA_REGEN_DELAY_TICKS;
         Ok(())
@@ -53,7 +62,10 @@ impl Stamina {
         if self.delay > 0 {
             self.delay -= 1;
         } else {
-            self.current = (self.current + STAMINA_REGEN_PER_TICK).min(MAX_STAMINA);
+            self.current = self
+                .current
+                .saturating_add(STAMINA_REGEN_PER_TICK)
+                .min(MAX_STAMINA);
         }
     }
 
@@ -113,6 +125,44 @@ mod tests {
         }
         for (current, delay) in [(600, 0), (0, 30), (599, 0)] {
             assert!(Stamina { current, delay }.valid(), "{current} {delay}");
+        }
+    }
+
+    #[test]
+    fn zero_cost_spend_is_a_valid_noop() {
+        let mut stamina = Stamina::default();
+        assert_eq!(stamina.spend(0), Ok(()));
+        assert!(stamina.is_idle() && stamina.valid());
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            failure_persistence: None,
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+        #[test]
+        fn proptest_stamina_never_underflows_or_breaks_validity(
+            ops in proptest::collection::vec(proptest::option::of(0u16..=900u16), 0..120)
+        ) {
+            let mut stamina = Stamina::default();
+            for op in ops {
+                match op {
+                    Some(cost) => {
+                        let before = stamina;
+                        match stamina.spend(cost) {
+                            Ok(()) => {
+                                proptest::prop_assert_eq!(stamina.current(), before.current() - cost);
+                            }
+                            Err(_) => {
+                                proptest::prop_assert_eq!(stamina, before);
+                            }
+                        }
+                    }
+                    None => stamina.recover(),
+                }
+                proptest::prop_assert!(stamina.valid());
+                proptest::prop_assert!(stamina.current() <= MAX_STAMINA);
+            }
         }
     }
 }

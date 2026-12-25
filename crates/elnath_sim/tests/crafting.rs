@@ -589,6 +589,8 @@ fn a_pot_is_gathered_crafted_and_gifted_with_its_maker_remembered() {
             quality: 30,
             skill_level: 0,
         }),
+        purity: 0,
+        craft_stamp: None,
     };
     // The clay and reeds are used up and the pot carries its maker history.
     assert_eq!(sim.inventory(0).unwrap().items(), [made]);

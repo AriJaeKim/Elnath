@@ -941,6 +941,7 @@ pub(crate) mod tests {
             remaining: 0,
             inventory: default(),
             skills: default(),
+            disciplines: default(),
             boosts: default(),
             commissions: vec![],
             material: ItemKind::Clay,

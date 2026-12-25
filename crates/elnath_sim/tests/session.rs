@@ -407,3 +407,24 @@ fn positional_arrays_cannot_stand_in_for_schema_objects() {
     }
     fs::remove_file(file).unwrap();
 }
+
+#[test]
+fn session_journal_rejects_mismatched_rules_digest_and_omits_default() {
+    let file = path("rules-digest");
+    let mut session = SessionJournal::new_atlas(8, 1, generate).unwrap();
+    assert_eq!(session.rules_digest(), elnath_core::builtin_rules_digest());
+    session.step(&[Gather]).unwrap();
+    session.save(&file).unwrap();
+    let raw = fs::read_to_string(&file).unwrap();
+    assert!(!raw.contains("rules_digest"));
+
+    let mut doc: Value = serde_json::from_str(&raw).unwrap();
+    doc["session"]["rules_digest"] = json!("0".repeat(64));
+    fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let error = SessionJournal::load_verified(&file, generate)
+        .err()
+        .expect("mismatched rules digest")
+        .to_string();
+    assert!(error.contains("Rules digest mismatch"), "{error}");
+    fs::remove_file(file).unwrap();
+}

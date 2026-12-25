@@ -246,6 +246,8 @@ mod tests {
                 quality,
                 skill_level: 1,
             }),
+            purity: 0,
+            craft_stamp: None,
         }
     }
 

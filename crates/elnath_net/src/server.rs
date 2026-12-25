@@ -9,7 +9,7 @@ use crate::{
 };
 use bevy_app::{App, AppExit, FixedUpdate, Last, Update};
 use bevy_ecs::prelude::*;
-use elnath_core::{Inventory, ItemKind, PositionMm, RegionId, Skills, WorldBundle};
+use elnath_core::{Disciplines, Inventory, ItemKind, PositionMm, RegionId, Skills, WorldBundle};
 use elnath_sim::{Atlas, Boosts, Commission, RegionCoord, RegionIntent, Simulation, Task};
 use elnath_worldgen::Prefetcher;
 use lightyear::netcode::USER_DATA_BYTES;
@@ -155,13 +155,11 @@ impl Seat {
         if !crate::newer(submit.seq, self.seq) {
             return;
         }
-        submit.ticks = submit.ticks.min(
-            if matches!(submit.intent, RegionIntent::Expedition { .. }) {
-                1
-            } else {
-                crate::MAX_HOLD_TICKS
-            },
-        );
+        submit.ticks = submit.ticks.min(if submit.intent.is_one_shot() {
+            1
+        } else {
+            crate::MAX_HOLD_TICKS
+        });
         self.seq = submit.seq;
         self.help = None;
         self.hold = (submit.ticks > 0).then_some(submit);
@@ -215,6 +213,7 @@ impl Seat {
             inventory: Inventory::default(),
             expedition: None,
             skills: Skills::default(),
+            disciplines: Disciplines::default(),
             boosts: Boosts::default(),
             commissions: Vec::new(),
             material: now_material,
@@ -234,6 +233,7 @@ impl Seat {
             inventory,
             expedition,
             skills,
+            disciplines,
             boosts,
             commissions,
             material,
@@ -259,6 +259,14 @@ impl Seat {
         );
         changed |= set(task, sim.task(slot));
         changed |= set(help, self.help);
+        match sim.disciplines(slot) {
+            Some(now) if disciplines != now => {
+                disciplines.clone_from(now);
+                changed = true;
+            }
+            Some(_) => {}
+            None => changed |= set(disciplines, Disciplines::default()),
+        }
         match sim.inventory(slot) {
             Some(now) if inventory != now => {
                 inventory.clone_from(now);
@@ -722,9 +730,13 @@ impl ZoneServer {
         let PeerId::Netcode(client_id) = peer else {
             return Err(Refusal::WrongClient);
         };
-        let token = SeatToken::from_user_data(user_data.ok_or(Refusal::Missing)?)?;
+        let (token, client_rules_digest) =
+            SeatToken::from_user_data_with_rules(user_data.ok_or(Refusal::Missing)?)?;
         SeatKeyRing::verify(&self.seat_keys, &token, client_id, crate::unix_now())?;
         self.revocations.check_token(&token)?;
+        if client_rules_digest != self.atlas.rules_digest() {
+            return Err(Refusal::RulesDigestMismatch);
+        }
         let slot = match token.seat {
             Some(seat) => usize::from(seat),
             None => self
@@ -877,6 +889,7 @@ impl ZoneServer {
                         tick,
                         digest,
                         bridge: self.atlas.bridge(),
+                        rules_digest: self.atlas.rules_digest(),
                     });
                     self.stamped = Some(tick);
                 }
@@ -1382,6 +1395,7 @@ mod tests {
                 z: region[1],
             }),
             skills: *sim.skills(slot).unwrap(),
+            disciplines: sim.disciplines(slot).cloned().unwrap_or_default(),
             boosts: sim.boosts(slot).unwrap(),
             commissions: (0..sim.residents().len())
                 .map(|i| sim.commission(i))
@@ -1459,5 +1473,84 @@ mod tests {
         // Both answers were exercised.
         assert!(sent.iter().all(|&n| n > 18), "{sent:?}");
         assert!(sent[1] < 900, "{sent:?}");
+    }
+
+    #[test]
+    fn mismatched_rules_digest_in_handshake_is_refused_before_seating() {
+        let (mut app, mut zone) = zone(2);
+        let world = app.world_mut();
+        let link = world.spawn_empty().id();
+        let peer = PeerId::Netcode(11);
+        let now = crate::unix_now();
+        let token = SeatToken::issue(&TEST_KEYS.1, Some(0), 11, now, 60).unwrap();
+        let mut wrong_digest = zone.atlas().rules_digest();
+        wrong_digest[0] ^= 0x01;
+        let bad_user_data = token.user_data_with_rules(wrong_digest);
+        let before = zone.atlas().digest().unwrap();
+
+        assert_eq!(
+            zone.seat(world, link, peer, Some(&bad_user_data)),
+            Err(Refusal::RulesDigestMismatch)
+        );
+        assert_eq!(zone.slot(peer), None);
+        assert!(!zone.connected(0));
+        assert_eq!(zone.atlas().digest().unwrap(), before);
+
+        // Matching rules digest seats cleanly.
+        let good_user_data = token.user_data_with_rules(zone.atlas().rules_digest());
+        assert_eq!(zone.seat(world, link, peer, Some(&good_user_data)), Ok(0));
+        assert!(zone.connected(0));
+    }
+
+    #[test]
+    fn one_shot_intents_clamp_held_ticks_to_one_and_reject_stubbed_cleanly() {
+        let (_app, mut zone) = zone(2);
+        let one_shots = [
+            RegionIntent::UseSkill {
+                skill: elnath_core::PRIMITIVE_LIGHT_STRIKE,
+                target: None,
+                aim: [1, 0],
+            },
+            RegionIntent::CraftAction {
+                recipe: elnath_core::RECIPE_BLADE,
+                step: elnath_core::CraftStep::Start,
+            },
+            RegionIntent::AdvanceClass {
+                class: elnath_core::CLASS_VANGUARD,
+            },
+            RegionIntent::SetFocus {
+                discipline: Some(elnath_core::DISCIPLINE_HAIRSTYLING),
+            },
+            RegionIntent::DuelAccept {
+                challenger: 1,
+                duel_id: 1,
+            },
+            RegionIntent::TogglePvp { enabled: true },
+        ];
+        for (i, intent) in one_shots.into_iter().enumerate() {
+            let seq = (i + 1) as u32;
+            zone.seats[0].accept_submission(Submit {
+                seq,
+                intent,
+                ticks: 120,
+            });
+            // Held key submission is clamped to exactly 1 tick per sequence.
+            assert_eq!(zone.seats[0].hold.unwrap().ticks, 1, "{intent:?}");
+            zone.step();
+            assert_eq!(zone.fault(), None);
+            assert_eq!(zone.seats[0].hold, None);
+            assert_eq!(
+                zone.seats[0].rejected.as_ref().map(|r| r.reason.as_str()),
+                Some(elnath_sim::NOT_YET_IMPLEMENTED),
+                "{intent:?}"
+            );
+            // Re-submitting the same sequence cannot refire.
+            zone.seats[0].accept_submission(Submit {
+                seq,
+                intent,
+                ticks: 120,
+            });
+            assert_eq!(zone.seats[0].hold, None);
+        }
     }
 }

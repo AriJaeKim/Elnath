@@ -172,6 +172,12 @@ pub enum Kind {
     Barter,
     Buy,
     Dodge,
+    UseSkill,
+    CraftAction,
+    AdvanceClass,
+    SetFocus,
+    DuelAccept,
+    TogglePvp,
 }
 
 impl From<RegionIntent> for Kind {
@@ -188,6 +194,12 @@ impl From<RegionIntent> for Kind {
             RegionIntent::Barter { .. } => Self::Barter,
             RegionIntent::Buy { .. } => Self::Buy,
             RegionIntent::Dodge(_) => Self::Dodge,
+            RegionIntent::UseSkill { .. } => Self::UseSkill,
+            RegionIntent::CraftAction { .. } => Self::CraftAction,
+            RegionIntent::AdvanceClass { .. } => Self::AdvanceClass,
+            RegionIntent::SetFocus { .. } => Self::SetFocus,
+            RegionIntent::DuelAccept { .. } => Self::DuelAccept,
+            RegionIntent::TogglePvp { .. } => Self::TogglePvp,
         }
     }
 }

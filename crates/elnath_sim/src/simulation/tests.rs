@@ -787,5 +787,155 @@ fn a_stepped_midnight_and_a_skipped_one_spoil_the_same_stores() {
     }
 }
 
+#[test]
+fn gate_0b_one_shot_intents_classify_validate_and_return_not_yet_implemented() {
+    let mut sim = Simulation::new(&bundle(), 2).unwrap();
+    let before = sim.digest().unwrap();
+
+    // Continuous intents vs one-shot intents.
+    for continuous in [
+        RegionIntent::Move([75, 0, 0]),
+        RegionIntent::Gather,
+        RegionIntent::Craft(ItemKind::Pot),
+        RegionIntent::Barter {
+            payment: [0, 1],
+            wanted: ItemKind::Clay,
+        },
+    ] {
+        assert_eq!(continuous.cadence(), IntentCadence::Continuous);
+        assert!(!continuous.is_one_shot());
+    }
+
+    let stubbed_valid = [
+        RegionIntent::UseSkill {
+            skill: crate::PRIMITIVE_LIGHT_STRIKE,
+            target: None,
+            aim: [1, 0],
+        },
+        RegionIntent::UseSkill {
+            skill: crate::PRIMITIVE_HAIR_STYLE,
+            target: Some(Target::Actor(1)),
+            aim: [0, 0],
+        },
+        RegionIntent::CraftAction {
+            recipe: crate::RECIPE_BLADE,
+            step: CraftStep::Start,
+        },
+        RegionIntent::AdvanceClass {
+            class: crate::CLASS_VANGUARD,
+        },
+        RegionIntent::SetFocus {
+            discipline: Some(crate::DISCIPLINE_HAIRSTYLING),
+        },
+        RegionIntent::SetFocus { discipline: None },
+        RegionIntent::DuelAccept {
+            challenger: 1,
+            duel_id: 7,
+        },
+        RegionIntent::TogglePvp { enabled: true },
+    ];
+    for intent in stubbed_valid {
+        assert_eq!(intent.cadence(), IntentCadence::OneShot);
+        assert!(intent.is_one_shot());
+        assert_eq!(sim.check(0, intent), Err(NOT_YET_IMPLEMENTED), "{intent:?}");
+        assert_eq!(sim.step(&[intent]), Err(NOT_YET_IMPLEMENTED), "{intent:?}");
+    }
+    assert_eq!(sim.tick(), 0);
+    assert_eq!(sim.digest().unwrap(), before);
+
+    // Invalid payloads are rejected with specific validation errors.
+    let invalid_cases = [
+        (
+            RegionIntent::UseSkill {
+                skill: SkillPrimitiveId(999),
+                target: None,
+                aim: [1, 0],
+            },
+            "Unknown skill primitive",
+        ),
+        (
+            RegionIntent::UseSkill {
+                skill: crate::PRIMITIVE_LIGHT_STRIKE,
+                target: None,
+                aim: [0, 0],
+            },
+            "Skill aim needs a direction",
+        ),
+        (
+            RegionIntent::UseSkill {
+                skill: crate::PRIMITIVE_LIGHT_STRIKE,
+                target: Some(Target::Actor(9)),
+                aim: [1, 0],
+            },
+            "Unknown target",
+        ),
+        (
+            RegionIntent::CraftAction {
+                recipe: RecipeId(999),
+                step: CraftStep::Work,
+            },
+            "Unknown recipe",
+        ),
+        (
+            RegionIntent::AdvanceClass {
+                class: ClassId(999),
+            },
+            "Unknown class",
+        ),
+        (
+            RegionIntent::SetFocus {
+                discipline: Some(DisciplineId(999)),
+            },
+            "Unknown discipline",
+        ),
+        (
+            RegionIntent::DuelAccept {
+                challenger: 0,
+                duel_id: 1,
+            },
+            "Invalid duel challenger",
+        ),
+        (
+            RegionIntent::DuelAccept {
+                challenger: 1,
+                duel_id: 0,
+            },
+            "Invalid duel id",
+        ),
+    ];
+    for (intent, expected) in invalid_cases {
+        assert_eq!(sim.check(0, intent), Err(expected), "{intent:?}");
+    }
+}
+
+#[test]
+fn checkpoint_pins_rules_digest_and_rejects_mismatched_rulesets() {
+    let b = bundle();
+    let sim = Simulation::new(&b, 1).unwrap();
+    assert_eq!(sim.rules_digest(), elnath_core::builtin_rules_digest());
+    let saved = sim.save().unwrap();
+    assert!(
+        !std::str::from_utf8(&saved)
+            .unwrap()
+            .contains("rules_digest")
+    );
+
+    // Tampered rules_digest is cleanly rejected even with a valid outer seal.
+    assert_eq!(
+        resealed(&b, |state| {
+            state["rules_digest"] = json!("0".repeat(64));
+        }),
+        Err("Rules digest mismatch")
+    );
+    // Explicit matching rules_digest is accepted.
+    let builtin_hex = elnath_core::rules_digest_hex(&elnath_core::builtin_rules_digest());
+    assert_eq!(
+        resealed(&b, |state| {
+            state["rules_digest"] = json!(builtin_hex);
+        }),
+        Ok(())
+    );
+}
+
 mod economy_invariants;
 mod stall_turnover;

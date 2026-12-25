@@ -16,6 +16,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - The default player avatar is Yura. Residents and other online players wear the layered traveler. The renderer combines both rigs, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
+- Protocol 10 freezes the Gate 0B contract (`rules_digest` in handshake `user_data` and `ZoneStamp`, `OwnerState.disciplines`, `Item` `purity`/`craft_stamp`, six stubbed one-shot `RegionIntent` variants with per-sequence clamping). Protocol 9 and older builds are refused; reissue their tokens.
 - Protocol 9 changes the `Buy` payment from one raw slot to three. Protocol 8 and older builds are refused. Reissue their tokens.
 - Protocol 8 numbered submissions per seat across reconnects, so a resent `Gift` cannot run twice. A server with `--save` keeps the numbers across restarts in `<save>.seats`. Messages and the atlas save were unchanged.
 - Protocol 7 adds the market `Barter` and `Buy` intents and the timed barter task.
@@ -75,6 +76,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 ## Planning Gate (M0 → M3)
 
 - [x] Gate 0A split region internals under `crates/elnath_sim/src/simulation/` and moved practice transitions to `elnath_sim::action_fsm`. MECHANICS_LOCK section 4 protects settlements, workshops, stalls and bridge repair. Frontier PvE and consensual PvP with impact checks remain design only.
+- [x] Gate 0B froze the P1-A..D runtime contract: pinned `proptest =1.12.0` workspace dev-dep, added validated `elnath_core::RulesRegistry` + BLAKE3 `rules_digest` (4 core disciplines + `Hairstyling` data-only proof, 2 Tier-1 + 1 Tier-2 classes, 4 recipes, 7 skill primitives), bounded `Disciplines` separate from legacy `Skills`, `Item` `purity` (`0..=100`) and versioned `CraftStamp`, atomic `Crafter` stamina guards, six stubbed one-shot `RegionIntent` variants (`NotYetImplemented` + per-sequence clamping), and Protocol 10 (`0x454C_4E41_5448_000A`) handshake `rules_digest` verification while preserving byte-identical `248fc13` legacy saves. See [evidence](evidence/2026-12-25-gate-0b-contract-freeze.md).
 
 Each area requires a supported path or bounded experiment with pass/fail evidence and an explicit fallback:
 

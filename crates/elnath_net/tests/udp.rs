@@ -174,6 +174,7 @@ fn a_client_joins_moves_and_converges_over_loopback_udp() {
             bridge: zone.atlas().bridge(),
             tick: zone.atlas().tick(),
             digest: zone.atlas().digest().unwrap(),
+            rules_digest: zone.atlas().rules_digest(),
         };
         let truth = zone.visible_to(0);
         let view = ZoneView::read(client);
