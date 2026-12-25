@@ -278,15 +278,9 @@ impl Atlas {
     pub fn seed(&self) -> u64 {
         self.seed
     }
-    /// Canonical BLAKE3 digest of the rules registry pinned to this atlas.
+    /// Canonical BLAKE3 digest of the built-in rules registry pinned to this atlas.
     pub fn rules_digest(&self) -> RulesDigest {
         self.rules_digest
-    }
-    /// Pin an explicit rules digest (for custom rulesets and handshake tests).
-    pub fn with_rules_digest(mut self, rules_digest: RulesDigest) -> Self {
-        self.rules_digest = rules_digest;
-        self.hash.take();
-        self
     }
     /// The world tick. Every active region is at this tick.
     pub fn tick(&self) -> u64 {
@@ -927,15 +921,6 @@ impl Atlas {
         source: impl Fn(RegionId) -> Result<WorldBundle, E> + Send + Sync + 'static,
         bytes: &[u8],
     ) -> Result<Self, &'static str> {
-        Self::restore_with_rules_digest(source, bytes, elnath_core::builtin_rules_digest())
-    }
-
-    /// Rebuild a world requiring an exact `expected_rules_digest`.
-    pub fn restore_with_rules_digest<E>(
-        source: impl Fn(RegionId) -> Result<WorldBundle, E> + Send + Sync + 'static,
-        bytes: &[u8],
-        expected_rules_digest: RulesDigest,
-    ) -> Result<Self, &'static str> {
         let (hash, save): (String, Save) =
             serde_json::from_slice(bytes).map_err(|_| "Invalid atlas save")?;
         if save.schema != ATLAS_SCHEMA {
@@ -961,7 +946,7 @@ impl Atlas {
         if digest(&canonical).as_ref().ok() != Some(&hash) {
             return Err("Atlas digest mismatch");
         }
-        if save.rules_digest != expected_rules_digest {
+        if save.rules_digest != elnath_core::builtin_rules_digest() {
             return Err("Rules digest mismatch");
         }
         let encoded = canonical.regions;
