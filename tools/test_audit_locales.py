@@ -18,7 +18,7 @@ class RealRepositoryLocalesTests(unittest.TestCase):
         self.assertEqual(report["status"], "pass", report["errors"])
         self.assertEqual(report["errors"], [])
         self.assertEqual(report["base_locale"], "en-US")
-        self.assertEqual(report["total_keys"], 244)
+        self.assertEqual(report["total_keys"], 248)
         self.assertEqual(report["help_key_count"], 28)
 
         locales = report["locales"]
@@ -28,7 +28,7 @@ class RealRepositoryLocalesTests(unittest.TestCase):
             info = locales[locale]
             self.assertTrue(info["utf8_valid"])
             self.assertTrue(info["lf_only"])
-            self.assertEqual(info["total_keys"], 244)
+            self.assertEqual(info["total_keys"], 248)
             self.assertEqual(info["help_key_count"], 28)
             self.assertEqual(info["duplicate_keys"], [])
             self.assertEqual(info["empty_keys"], [])
@@ -45,7 +45,7 @@ class RealRepositoryLocalesTests(unittest.TestCase):
         self.assertEqual(human.returncode, 0, human.stderr)
         self.assertEqual(human.stderr, "")
         self.assertIn("Fluent locale parity audit: PASS", human.stdout)
-        self.assertIn("244 keys, 28 help-* card keys", human.stdout)
+        self.assertIn("248 keys, 28 help-* card keys", human.stdout)
         self.assertIn("Errors: 0", human.stdout)
 
         as_json = subprocess.run(
@@ -57,7 +57,7 @@ class RealRepositoryLocalesTests(unittest.TestCase):
         self.assertEqual(as_json.stderr, "")
         payload = json.loads(as_json.stdout)
         self.assertEqual(payload["status"], "pass")
-        self.assertEqual(payload["total_keys"], 244)
+        self.assertEqual(payload["total_keys"], 248)
         self.assertEqual(payload["help_key_count"], 28)
         self.assertEqual(payload["errors"], [])
 
