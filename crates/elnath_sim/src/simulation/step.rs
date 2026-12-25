@@ -432,8 +432,16 @@ impl Simulation {
             living,
             ..
         } = &mut self.state;
-        for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
+        for (i, crafter) in crafters.iter_mut().enumerate() {
             let input = inputs.get(i).copied();
+            let locked = match input {
+                Some(UseSkill {
+                    target: Some(Target::Actor(other)),
+                    ..
+                }) => actors.get(other).map(|body| body.position),
+                _ => None,
+            };
+            let actor = &mut actors[i];
             let completed = match input {
                 Some(Gather) => {
                     // Raw materials come from the ground the actor stood on before this tick.
@@ -507,7 +515,18 @@ impl Simulation {
                     [0; 3]
                 }
                 Some(UseSkill { skill, target, aim }) => {
-                    melee::apply(i, crafter, skill, target, aim);
+                    let ground =
+                        material_at(&self.materials, self.side, self.spacing_mm, actor.position);
+                    melee::apply(
+                        crafter,
+                        actor.position,
+                        locked,
+                        ground,
+                        residents,
+                        skill,
+                        target,
+                        aim,
+                    );
                     [0; 3]
                 }
                 Some(CraftAction {
@@ -596,7 +615,14 @@ impl Simulation {
             }
         }
         mastery::tick(actors, crafters, &self.terrain.obstacles);
-        melee::resolve(actors, crafters, &self.sanctuary, &mut living.duels, next);
+        melee::resolve(
+            actors,
+            crafters,
+            &self.terrain,
+            &self.sanctuary,
+            &mut living.duels,
+            next,
+        );
         wilds::tick(&mut living.wilds, actors, &self.sanctuary, next);
         let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));
         let scene = Scene {
