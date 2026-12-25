@@ -4,12 +4,15 @@ use bevy::{
     camera::visibility::DynamicSkinnedMeshBounds,
     gltf::GltfMaterialName,
     light::NotShadowCaster,
-    mesh::{MeshVertexBufferLayoutRef, morph::MeshMorphWeights, skinning::SkinnedMesh},
+    mesh::{
+        MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexAttributeValues,
+        morph::MeshMorphWeights, skinning::SkinnedMesh,
+    },
     pbr::{MaterialPipeline, MaterialPipelineKey, MeshPipelineKey},
     prelude::*,
     render::{
         render_resource::{
-            AsBindGroup, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+            AsBindGroup, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError, VertexFormat,
         },
         storage::ShaderBuffer,
     },
@@ -211,8 +214,16 @@ pub struct Silk {
     pub highlight: LinearRgba,
     #[uniform(0)]
     pub rim_fill: Vec3,
+    /// Opt-in derivative-smoothed surface crease strength (`0.0` = disabled).
+    /// Sits in the 4-byte std140 tail padding after `rim_fill` (offset 60).
+    #[uniform(0)]
+    pub crease_strength: f32,
     #[uniform(0)]
     pub rim_key: Vec3,
+    /// Normal-gradient fold threshold for surface crease lines (offset 76).
+    /// Sits in the 4-byte std140 tail padding after `rim_key`.
+    #[uniform(0)]
+    pub crease_threshold: f32,
     #[uniform(0)]
     pub torso: Vec4,
     #[uniform(0)]
@@ -270,6 +281,227 @@ const LACE: u32 = 13;
 const METAL: u32 = 14;
 /// Shades like the default kind but takes its sun shadow with the head.
 const DETAIL: u32 = 15;
+
+/// Deduplicated outward smooth normal baked once onto shared meshes (`hullOf` pattern)
+/// so inverted-hull silhouettes extrude cleanly across UV seams and hard edges while
+/// keeping authored shading normals intact and sharing LOD / soft-tissue mesh handles.
+pub(crate) const ATTRIBUTE_HULL_NORMAL: MeshVertexAttribute = MeshVertexAttribute::new(
+    "Silk_Hull_Normal",
+    0x511c_4875_6c6c_0001,
+    VertexFormat::Float32x3,
+);
+const HULL_NORMAL_LOCATION: u32 = 11;
+/// Spatial weld tolerance for coincident seam vertices (0.1 mm).
+const HULL_DEDUP_QUANT_M: f32 = 1e-4;
+const HULL_NORMAL_EPS_SQ: f32 = 1e-12;
+/// Cosine threshold above which two normals in the same position bucket count as identical.
+const HULL_DUPLICATE_COS: f32 = 0.9999;
+const HULL_MAX_UNIQUE_PER_BUCKET: usize = 16;
+
+/// Derivative-smoothed (`fwidth`) surface fold/crease line settings per material.
+///
+/// Excluded (`strength == 0.0`) on faces, hair, eyes, lashes, details, bare skin,
+/// sheer tights, hulls, and default/unknown surfaces so portraits and hair stay crisp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CreaseParams {
+    pub strength: f32,
+    pub threshold: f32,
+}
+
+const CREASE_DEFAULT_THRESHOLD: f32 = 0.30;
+const CREASE_MIN_THRESHOLD: f32 = 0.10;
+const CREASE_MAX_THRESHOLD: f32 = 0.85;
+
+impl CreaseParams {
+    pub(crate) const OFF: Self = Self {
+        strength: 0.0,
+        threshold: 0.0,
+    };
+
+    pub(crate) fn sanitized(self) -> Self {
+        if !self.strength.is_finite() || self.strength <= 0.0 {
+            return Self::OFF;
+        }
+        let threshold = if self.threshold.is_finite() && self.threshold > 0.0 {
+            self.threshold
+                .clamp(CREASE_MIN_THRESHOLD, CREASE_MAX_THRESHOLD)
+        } else {
+            CREASE_DEFAULT_THRESHOLD
+        };
+        Self {
+            strength: self.strength.clamp(0.0, 1.0),
+            threshold,
+        }
+    }
+}
+
+pub(crate) fn crease(kind: u32) -> CreaseParams {
+    match kind {
+        CLOTH => CreaseParams {
+            strength: 0.42,
+            threshold: 0.30,
+        },
+        SATIN => CreaseParams {
+            strength: 0.34,
+            threshold: 0.32,
+        },
+        LACE => CreaseParams {
+            strength: 0.24,
+            threshold: 0.36,
+        },
+        LEATHER => CreaseParams {
+            strength: 0.48,
+            threshold: 0.28,
+        },
+        METAL | JEWEL => CreaseParams {
+            strength: 0.44,
+            threshold: 0.26,
+        },
+        _ => CreaseParams::OFF,
+    }
+}
+
+fn safe_unit_normal(raw: [f32; 3]) -> Option<Vec3> {
+    let v = Vec3::from_array(raw);
+    if !v.is_finite() {
+        return None;
+    }
+    let len_sq = v.length_squared();
+    (len_sq > HULL_NORMAL_EPS_SQ).then(|| v / len_sq.sqrt())
+}
+
+fn quantize_position(raw: [f32; 3]) -> Option<[i64; 3]> {
+    let p = Vec3::from_array(raw);
+    if !p.is_finite() {
+        return None;
+    }
+    let scaled = p / HULL_DEDUP_QUANT_M;
+    if !scaled.is_finite() || scaled.abs().max_element() > 1e15 {
+        return None;
+    }
+    Some([
+        scaled.x.round() as i64,
+        scaled.y.round() as i64,
+        scaled.z.round() as i64,
+    ])
+}
+
+/// Computes deduplicated outward smooth normals for inverted-hull extrusion (`hullOf` pattern).
+///
+/// Coincident vertices across UV seams and hard shading edges share one averaged outward
+/// normal so extruded silhouettes never crack. Duplicate normals on the same flat face are
+/// collapsed once per bucket so split UVs do not bias corner miters, and opposing zero-thickness
+/// sheets retain each side's own outward normal without cancelling to zero or NaN.
+pub(crate) fn deduplicated_hull_normals(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+) -> Vec<[f32; 3]> {
+    let count = positions.len().min(normals.len());
+    let mut out = vec![[0.0, 1.0, 0.0]; count];
+    if count == 0 {
+        return out;
+    }
+    let mut keyed: Vec<([i64; 3], usize)> = Vec::with_capacity(count);
+    for idx in 0..count {
+        if let Some(key) = quantize_position(positions[idx]) {
+            keyed.push((key, idx));
+        } else {
+            out[idx] = safe_unit_normal(normals[idx]).unwrap_or(Vec3::Y).to_array();
+        }
+    }
+    keyed.sort_by_key(|&(key, idx)| (key, idx));
+
+    let mut start = 0;
+    while start < keyed.len() {
+        let key = keyed[start].0;
+        let mut end = start + 1;
+        while end < keyed.len() && keyed[end].0 == key {
+            end += 1;
+        }
+        let mut unique = [Vec3::ZERO; HULL_MAX_UNIQUE_PER_BUCKET];
+        let mut unique_len = 0_usize;
+        let mut sum = Vec3::ZERO;
+        for &(_, idx) in &keyed[start..end] {
+            let Some(vn) = safe_unit_normal(normals[idx]) else {
+                continue;
+            };
+            let seen = unique[..unique_len]
+                .iter()
+                .any(|u| u.dot(vn) > HULL_DUPLICATE_COS);
+            if !seen {
+                sum += vn;
+                if unique_len < HULL_MAX_UNIQUE_PER_BUCKET {
+                    unique[unique_len] = vn;
+                    unique_len += 1;
+                }
+            }
+        }
+        let smooth = (sum.length_squared() > HULL_NORMAL_EPS_SQ).then(|| sum.normalize());
+        for &(_, idx) in &keyed[start..end] {
+            let own = safe_unit_normal(normals[idx]);
+            let chosen = match (smooth, own) {
+                (Some(s), Some(o)) if s.dot(o) >= 0.0 => s,
+                (Some(s), None) => s,
+                (_, Some(o)) => o,
+                (None, None) => Vec3::Y,
+            };
+            out[idx] = chosen.to_array();
+        }
+        start = end;
+    }
+    out
+}
+
+fn needs_hull_normal_bake(mesh: &Mesh) -> bool {
+    if !matches!(
+        mesh.try_contains_attribute(ATTRIBUTE_HULL_NORMAL),
+        Ok(false)
+    ) {
+        return false;
+    }
+    let Ok(VertexAttributeValues::Float32x3(positions)) =
+        mesh.try_attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return false;
+    };
+    let Ok(VertexAttributeValues::Float32x3(normals)) = mesh.try_attribute(Mesh::ATTRIBUTE_NORMAL)
+    else {
+        return false;
+    };
+    !positions.is_empty() && positions.len() == normals.len()
+}
+
+/// Bakes `ATTRIBUTE_HULL_NORMAL` once onto a mesh. Returns `true` when newly inserted.
+///
+/// Uses fallible CPU attribute access so meshes already extracted to the render world
+/// or missing position/normal attributes return `false` without panicking, allowing the
+/// shader to fall back cleanly to the vertex normal.
+pub(crate) fn bake_hull_normals(mesh: &mut Mesh) -> bool {
+    if !matches!(
+        mesh.try_contains_attribute(ATTRIBUTE_HULL_NORMAL),
+        Ok(false)
+    ) {
+        return false;
+    }
+    let Ok(VertexAttributeValues::Float32x3(positions)) =
+        mesh.try_attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return false;
+    };
+    let Ok(VertexAttributeValues::Float32x3(normals)) = mesh.try_attribute(Mesh::ATTRIBUTE_NORMAL)
+    else {
+        return false;
+    };
+    if positions.is_empty() || positions.len() != normals.len() {
+        return false;
+    }
+    let hull_normals = deduplicated_hull_normals(positions, normals);
+    mesh.try_insert_attribute(
+        ATTRIBUTE_HULL_NORMAL,
+        VertexAttributeValues::Float32x3(hull_normals),
+    )
+    .is_ok()
+}
 
 /// Which parts motion QA reads as the head and as hair or headgear.
 /// `name` is the glTF material name. Only the bare hair paints, numbered locks
@@ -361,6 +593,15 @@ impl Material for Silk {
             descriptor.vertex.buffers[0].attributes.extend(weights);
             descriptor.vertex.shader_defs.push("SOFT_TISSUE".into());
         }
+        if key.bind_group_data && layout.0.contains(ATTRIBUTE_HULL_NORMAL) {
+            let hull_layout = layout
+                .0
+                .get_layout(&[ATTRIBUTE_HULL_NORMAL.at_shader_location(HULL_NORMAL_LOCATION)])?;
+            descriptor.vertex.buffers[0]
+                .attributes
+                .extend(hull_layout.attributes);
+            descriptor.vertex.shader_defs.push("HULL_NORMALS".into());
+        }
         Ok(())
     }
 }
@@ -381,6 +622,7 @@ pub(crate) struct Fabrics<'w> {
     sources: Res<'w, Assets<MToonMaterial>>,
     materials: ResMut<'w, Assets<Silk>>,
     images: ResMut<'w, Assets<Image>>,
+    meshes: Option<ResMut<'w, Assets<Mesh>>>,
 }
 
 // glTF doesn't classify MToon extension textures as data. Reinterpret the
@@ -513,6 +755,7 @@ pub(crate) fn dress(
         sources,
         mut materials,
         mut images,
+        mut meshes,
     } = fabrics;
     // Split primitives and both eyes can share one imported sheet.
     let mut eye_maps = std::collections::HashMap::new();
@@ -597,6 +840,7 @@ pub(crate) fn dress(
                 }))
             })
         });
+        let crease_params = crease(kind).sanitized();
         let silk = materials.add(Silk {
             color,
             shade,
@@ -605,7 +849,9 @@ pub(crate) fn dress(
             kind,
             style: *mode as u32,
             rim_fill: rim.fill,
+            crease_strength: crease_params.strength,
             rim_key: rim.key,
+            crease_threshold: crease_params.threshold,
             vowels: Vec4::ZERO,
             expression: Vec4::ZERO,
             fabric: fabric(name, kind),
@@ -624,12 +870,23 @@ pub(crate) fn dress(
             commands.entity(part.entity).insert(Portrait(root));
         }
         if outline && (!custom || custom_outline(source)) {
+            if let Some(meshes) = meshes.as_deref_mut()
+                && meshes.get(&part.mesh.0).is_some_and(needs_hull_normal_bake)
+                && let Some(mut mesh) = meshes.get_mut(&part.mesh.0)
+            {
+                bake_hull_normals(&mut mesh);
+            }
             let tint = source.base_color.to_linear();
+            let outline_width_m = if source.outline.width_factor.is_finite() {
+                source.outline.width_factor.max(0.0)
+            } else {
+                0.0
+            };
             let ink = materials.add(Silk {
                 kind: HULL,
                 style: *mode as u32,
                 custom: custom.into(),
-                outline_width_m: source.outline.width_factor,
+                outline_width_m,
                 color: if kind == FACE {
                     LinearRgba::rgb(0.14, 0.031, 0.05)
                 } else {
@@ -2146,5 +2403,570 @@ mod tests {
             assert!(b <= prev && (0.0..=1.0).contains(&b));
             prev = b;
         }
+    }
+
+    #[test]
+    fn crease_line_defaults_exclude_faces_hair_eyes_and_skin() {
+        // Opt-in default: manually constructed Silk materials carry zero crease ink.
+        let default_silk = Silk::default();
+        assert_eq!(default_silk.crease_strength, 0.0);
+        assert_eq!(default_silk.crease_threshold, 0.0);
+
+        for excluded in [
+            0, FACE, HAIR, IRIS, LASH, SCLERA, DETAIL, SKIN, TIGHTS, HULL,
+        ] {
+            assert_eq!(crease(excluded), CreaseParams::OFF, "kind {excluded}");
+        }
+        for enabled in [CLOTH, SATIN, LACE, LEATHER, METAL, JEWEL] {
+            let c = crease(enabled).sanitized();
+            assert!(
+                (0.1..=0.6).contains(&c.strength),
+                "kind {enabled} strength {}",
+                c.strength
+            );
+            assert!(
+                (CREASE_MIN_THRESHOLD..=CREASE_MAX_THRESHOLD).contains(&c.threshold),
+                "kind {enabled} threshold {}",
+                c.threshold
+            );
+        }
+
+        // Sanitization rejects non-finite or non-positive strength and clamps threshold.
+        for bad in [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                CreaseParams {
+                    strength: bad,
+                    threshold: 0.3,
+                }
+                .sanitized(),
+                CreaseParams::OFF
+            );
+        }
+        assert_eq!(
+            CreaseParams {
+                strength: 2.5,
+                threshold: 0.01,
+            }
+            .sanitized(),
+            CreaseParams {
+                strength: 1.0,
+                threshold: CREASE_MIN_THRESHOLD,
+            }
+        );
+        assert_eq!(
+            CreaseParams {
+                strength: 0.5,
+                threshold: f32::NAN,
+            }
+            .sanitized(),
+            CreaseParams {
+                strength: 0.5,
+                threshold: CREASE_DEFAULT_THRESHOLD,
+            }
+        );
+
+        // Dressing applies crease params only to enabled opaque surfaces, never face/hair/hulls.
+        let mut app = dressing_app();
+        let world = app.world_mut();
+        let root = world.spawn(CustomAvatar).id();
+        let spawn = |world: &mut World, name: &str, alpha_mode: AlphaMode| {
+            let mut source = MToonMaterial {
+                alpha_mode,
+                ..default()
+            };
+            source.outline.mode = OutlineWidthMode::WorldCoordinates;
+            source.outline.width_factor = 0.00055;
+            let handle = world.resource_mut::<Assets<MToonMaterial>>().add(source);
+            world
+                .spawn((
+                    ChildOf(root),
+                    GltfMaterialName(name.into()),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(handle),
+                ))
+                .id()
+        };
+        let face = spawn(world, "CS.face", AlphaMode::Opaque);
+        let hair = spawn(world, "CS.lock0.hair", AlphaMode::Opaque);
+        let trans_hair = spawn(world, "CS.lock1.hair", AlphaMode::Blend);
+        let lash = spawn(world, "CS.lash", AlphaMode::Opaque);
+        let skin = spawn(world, "CS.skin", AlphaMode::Opaque);
+        let tights = spawn(world, "VH.Tights.tights", AlphaMode::Opaque);
+        let wool = spawn(world, "VH.Suit.wool", AlphaMode::Opaque);
+        let leather = spawn(world, "VH.BootLeather.leather", AlphaMode::Opaque);
+        let metal = spawn(world, "VH.Silver.metal", AlphaMode::Opaque);
+        app.update();
+
+        let world = app.world();
+        let silk_of = |e: Entity| {
+            let handle = world.get::<MeshMaterial3d<Silk>>(e).unwrap();
+            world.resource::<Assets<Silk>>().get(&handle.0).unwrap()
+        };
+        for clean in [face, hair, lash, skin, tights] {
+            assert_eq!(silk_of(clean).crease_strength, 0.0);
+        }
+        // Transparent hair stays in MToon, never converted to opaque Silk.
+        assert!(world.get::<MeshMaterial3d<Silk>>(trans_hair).is_none());
+        for lined in [wool, leather, metal] {
+            let mat = silk_of(lined);
+            assert!(mat.crease_strength > 0.0 && mat.crease_threshold > 0.0);
+            let hull = world.get::<Children>(lined).unwrap()[0];
+            assert_eq!(silk_of(hull).kind, HULL);
+            assert_eq!(silk_of(hull).crease_strength, 0.0);
+        }
+    }
+
+    #[test]
+    fn surface_crease_shader_is_uniform_guarded_bounded_and_distance_faded() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        let (_, rest) = shader.split_once("fn surface_crease(").unwrap();
+        let body = rest.split_once("\n}\n").unwrap().0;
+        let (before_guard, after_guard) = body
+            .split_once("if silk.crease_strength <= 0.0 {\n        return 0.0;\n    }")
+            .unwrap();
+        assert!(!before_guard.contains("fwidth("));
+        assert!(after_guard.contains("fwidth(n)"));
+        assert!(after_guard.contains("fwidth(nv)"));
+
+        let style_gain = shader_vec3("CREASE_STYLE_GAIN");
+        // ZZZ is crisper than Hybrid, which is crisper than Endfield.
+        assert!(style_gain.z > style_gain.x && style_gain.x > style_gain.y);
+        assert!(style_gain.min_element() > 0.2 && style_gain.max_element() <= 1.0);
+        let near = shader_f32("CREASE_NEAR_M");
+        let far = shader_f32("CREASE_FAR_M");
+        let aa_min = shader_f32("CREASE_AA_MIN");
+        let aa_max = shader_f32("CREASE_AA_MAX");
+        let fold_band = shader_f32("CREASE_FOLD_BAND");
+        let max_darken = shader_f32("CREASE_MAX_DARKEN");
+        assert!(near > 0.0 && far > near);
+        assert!(aa_min > 0.0 && aa_max > aa_min);
+        assert!(fold_band > 0.0 && max_darken > 0.0 && max_darken <= 0.6);
+
+        let smoothstep = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let eval = |strength: f32,
+                    threshold: f32,
+                    nv: f32,
+                    fw_nv: f32,
+                    fold_rate: f32,
+                    distance_m: f32,
+                    style: usize| {
+            if strength <= 0.0 {
+                return 0.0;
+            }
+            let threshold = threshold.clamp(CREASE_MIN_THRESHOLD, CREASE_MAX_THRESHOLD);
+            let fold = smoothstep(threshold, threshold + fold_band, fold_rate);
+            let contour_edge = (0.65 * threshold).clamp(0.08, 0.35);
+            let aa = (0.75 * fw_nv).clamp(aa_min, aa_max);
+            let contour = (1.0 - smoothstep(contour_edge - aa, contour_edge + aa, nv))
+                * smoothstep(0.06, 0.22, fold_rate);
+            let raw = fold.max(0.85 * contour);
+            let dist_fade = 1.0 - smoothstep(near, far, distance_m);
+            (raw * strength.clamp(0.0, 1.0) * style_gain[style] * dist_fade).clamp(0.0, max_darken)
+        };
+
+        // Disabled materials and flat surfaces produce zero darkening.
+        assert_eq!(eval(0.0, 0.30, 0.05, 0.05, 0.8, 2.0, 2), 0.0);
+        assert_eq!(eval(0.5, 0.30, 0.8, 0.01, 0.0, 2.0, 2), 0.0);
+        // Past far distance, crease lines fade completely to zero.
+        assert_eq!(eval(1.0, 0.25, 0.0, 0.05, 1.0, far, 2), 0.0);
+        assert_eq!(eval(1.0, 0.25, 0.0, 0.05, 1.0, far + 10.0, 2), 0.0);
+        // Sharp folds darken cleanly across styles and stay bounded by CREASE_MAX_DARKEN.
+        let endfield = eval(0.42, 0.30, 0.7, 0.02, 0.65, 2.0, 1);
+        let hybrid = eval(0.42, 0.30, 0.7, 0.02, 0.65, 2.0, 0);
+        let zzz = eval(0.42, 0.30, 0.7, 0.02, 0.65, 2.0, 2);
+        assert!(0.0 < endfield && endfield < hybrid && hybrid < zzz && zzz <= max_darken);
+        // Monotonic distance fade between near and far.
+        let mut prev = 1.0_f32;
+        for step in 0..=20 {
+            let d = near + (far - near) * (step as f32 / 20.0);
+            let v = eval(0.5, 0.30, 0.1, 0.04, 0.6, d, 2);
+            assert!(v.is_finite() && v <= prev + 1e-6 && v <= max_darken);
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn deduplicated_hull_normals_weld_seams_resist_skew_and_stay_unit_outward() {
+        // 1. Cube corner: 3 coincident vertices on orthogonal faces get identical miter normal.
+        let pos = [[1.0, 2.0, 3.0], [1.00001, 2.0, 3.0], [1.0, 1.99999, 3.0]];
+        let nrm = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let welded = deduplicated_hull_normals(&pos, &nrm);
+        let expected = Vec3::ONE.normalize();
+        for n in &welded {
+            let v = Vec3::from_array(*n);
+            assert!(v.abs_diff_eq(expected, 1e-5), "{v} != {expected}");
+        }
+        assert_eq!(welded[0], welded[1]);
+        assert_eq!(welded[1], welded[2]);
+
+        // 2. UV-split flat face: two +Z vertices and one +X vertex at the same edge must
+        // collapse the duplicate +Z normal so the corner miter stays balanced at 45 degrees.
+        let seam_pos = [[0.5, 0.0, 0.0]; 3];
+        let seam_nrm = [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        let seam = deduplicated_hull_normals(&seam_pos, &seam_nrm);
+        let bisect = Vec3::new(1.0, 0.0, 1.0).normalize();
+        for n in &seam {
+            assert!(Vec3::from_array(*n).abs_diff_eq(bisect, 1e-5), "{n:?}");
+        }
+
+        // 3. Zero-thickness double-sided sheet: opposing normals (+Z, -Z) never cancel to 0/NaN.
+        let sheet_pos = [[0.0, 1.0, 0.0]; 2];
+        let sheet_nrm = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+        let sheet = deduplicated_hull_normals(&sheet_pos, &sheet_nrm);
+        assert!(Vec3::from_array(sheet[0]).abs_diff_eq(Vec3::Z, 1e-5));
+        assert!(Vec3::from_array(sheet[1]).abs_diff_eq(Vec3::NEG_Z, 1e-5));
+
+        // 4. Degenerate & non-finite inputs always yield finite unit normals.
+        let bad_pos = [
+            [f32::NAN, 0.0, 0.0],
+            [f32::INFINITY, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let bad_nrm = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 2.0],
+            [f32::NAN, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let safe = deduplicated_hull_normals(&bad_pos, &bad_nrm);
+        assert_eq!(safe.len(), 4);
+        for n in safe {
+            let v = Vec3::from_array(n);
+            assert!(v.is_finite() && (v.length() - 1.0).abs() < 1e-5, "{v}");
+        }
+
+        // 5. Mesh baking is idempotent and `dress` bakes shared meshes only for outlined parts.
+        let mut app = dressing_app();
+        app.init_resource::<Assets<Mesh>>();
+        let make_mesh = |world: &mut World| {
+            let mut mesh = Mesh::new(
+                bevy::mesh::PrimitiveTopology::TriangleList,
+                bevy::asset::RenderAssetUsages::default(),
+            );
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos.to_vec());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm.to_vec());
+            world.resource_mut::<Assets<Mesh>>().add(mesh)
+        };
+        let world = app.world_mut();
+        let root = world.spawn(Aster).id();
+        let skin_mesh = make_mesh(world);
+        let iris_mesh = make_mesh(world);
+        let skin_mat = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        let iris_mat = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        let skin_entity = world
+            .spawn((
+                ChildOf(root),
+                GltfMaterialName("skin".into()),
+                Mesh3d(skin_mesh.clone()),
+                SkinnedMesh::default(),
+                MeshMaterial3d(skin_mat),
+            ))
+            .id();
+        world.spawn((
+            ChildOf(root),
+            GltfMaterialName("iris".into()),
+            Mesh3d(iris_mesh.clone()),
+            SkinnedMesh::default(),
+            MeshMaterial3d(iris_mat),
+        ));
+        app.update();
+
+        let world = app.world();
+        // Hull shares the exact same mesh handle so mesh_lod and soft_tissue stay coupled.
+        let hull = world.get::<Children>(skin_entity).unwrap()[0];
+        assert_eq!(world.get::<Mesh3d>(hull).unwrap().0, skin_mesh);
+        let meshes = world.resource::<Assets<Mesh>>();
+        let baked = meshes.get(&skin_mesh).unwrap();
+        assert!(baked.contains_attribute(ATTRIBUTE_HULL_NORMAL));
+        // Iris carries no hull, so its mesh is untouched.
+        assert!(
+            !meshes
+                .get(&iris_mesh)
+                .unwrap()
+                .contains_attribute(ATTRIBUTE_HULL_NORMAL)
+        );
+        // Re-baking is a no-op.
+        let mut cloned = baked.clone();
+        assert!(!bake_hull_normals(&mut cloned));
+    }
+
+    #[test]
+    fn hull_push_width_stays_within_one_to_three_pixels_and_world_cap() {
+        let shader = include_str!("silk.wesl");
+        let px_min = shader_f32("HULL_PX_MIN");
+        let px_near = shader_f32("HULL_PX_NEAR");
+        let px_far = shader_f32("HULL_PX_FAR");
+        let px_max = shader_f32("HULL_PX_MAX");
+        let near_m = shader_f32("HULL_NEAR_M");
+        let far_m = shader_f32("HULL_FAR_M");
+        let max_w = shader_f32("HULL_MAX_WIDTH_M");
+
+        assert_eq!(px_min, 1.0);
+        assert_eq!(px_max, 3.0);
+        assert!(px_min <= px_far && px_far < px_near && px_near <= px_max);
+        assert!(near_m > 0.0 && far_m > near_m);
+        assert_eq!(max_w, 0.022);
+        assert!(shader.contains("@if(HULL_NORMALS)"));
+        assert!(shader.contains("@location(11) normal: vec3<f32>"));
+
+        let smoothstep = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let eval_width = |clip_w: f32,
+                          viewport_h: f32,
+                          proj_y: f32,
+                          custom: bool,
+                          outline_width_m: f32,
+                          alpha: f32| {
+            let depth = clip_w.max(0.0);
+            let t = smoothstep(near_m, far_m, depth);
+            let pixels = (px_near + (px_far - px_near) * t).clamp(px_min, px_max);
+            let denom = (viewport_h * proj_y.abs()).max(1e-4);
+            let mut width = (2.0 * pixels * depth / denom).min(max_w);
+            if custom {
+                let outline_m = outline_width_m.max(0.0);
+                width *= (outline_m / 0.00055).clamp(0.0, 1.0) * alpha.clamp(0.0, 1.0);
+            }
+            (pixels, width.clamp(0.0, max_w))
+        };
+
+        // Across 1080p viewports and all depths, pixel thickness stays in [1, 3] px
+        // and world extrusion stays finite in [0, HULL_MAX_WIDTH_M].
+        let viewport_h = 1080.0_f32;
+        let proj_y = 1.732_050_8_f32; // ~60 deg vertical FOV
+        for clip_w in [-5.0, 0.0, 0.25, 0.65, 2.0, 5.0, 9.0, 30.0, 500.0] {
+            let (px, bundled) = eval_width(clip_w, viewport_h, proj_y, false, 0.0, 1.0);
+            assert!((1.0..=3.0).contains(&px), "{clip_w} {px}");
+            assert!(bundled.is_finite() && (0.0..=max_w).contains(&bundled));
+            if clip_w <= 0.0 {
+                assert_eq!(bundled, 0.0);
+            } else {
+                assert!(bundled > 0.0);
+                let screen_px = bundled * viewport_h * proj_y / (2.0 * clip_w);
+                assert!(screen_px <= 3.0 + 1e-4, "{clip_w} {screen_px}");
+            }
+            // Custom masked stroke respects alpha and rejects negative width.
+            let (_, masked_half) = eval_width(clip_w, viewport_h, proj_y, true, 0.00055, 0.5);
+            assert!((masked_half - 0.5 * bundled).abs() < 1e-6);
+            let (_, zero_neg) = eval_width(clip_w, viewport_h, proj_y, true, -0.01, 1.0);
+            assert_eq!(zero_neg, 0.0);
+        }
+        // Degenerate viewport or projection never yields NaN/Inf.
+        for (vh, py) in [(0.0, proj_y), (viewport_h, 0.0), (0.0, 0.0)] {
+            let (_, w) = eval_width(2.0, vh, py, false, 0.0, 1.0);
+            assert!(w.is_finite() && (0.0..=max_w).contains(&w));
+        }
+    }
+
+    #[test]
+    fn hull_normal_bake_handles_extracted_and_missing_attribute_meshes_without_panicking() {
+        use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology};
+
+        // 1. Extracted mesh: CPU attributes moved to RenderWorld must never panic.
+        let mut extracted = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        extracted.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]; 3]);
+        extracted.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3]);
+        extracted.take_gpu_data().unwrap();
+        assert!(
+            extracted
+                .try_contains_attribute(ATTRIBUTE_HULL_NORMAL)
+                .is_err()
+        );
+        assert!(!needs_hull_normal_bake(&extracted));
+        assert!(!bake_hull_normals(&mut extracted));
+
+        // 2. Missing-attribute, empty, and mismatched meshes return false cleanly.
+        let mut empty = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        let mut positions_only = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        positions_only.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]; 3]);
+        let mut normals_only = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        normals_only.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3]);
+        let mut mismatched = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        mismatched.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]; 3]);
+        mismatched.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 2]);
+
+        for mesh in [
+            &mut empty,
+            &mut positions_only,
+            &mut normals_only,
+            &mut mismatched,
+        ] {
+            assert!(!needs_hull_normal_bake(mesh));
+            assert!(!bake_hull_normals(mesh));
+            assert!(matches!(
+                mesh.try_contains_attribute(ATTRIBUTE_HULL_NORMAL),
+                Ok(false)
+            ));
+        }
+
+        // 3. `dress` handles both extracted and missing-attribute meshes cleanly and still
+        // spawns the InkHull so the shader falls back to the vertex normal.
+        let mut app = dressing_app();
+        app.init_resource::<Assets<Mesh>>();
+        let world = app.world_mut();
+        let root = world.spawn(Aster).id();
+        let extracted_handle = world.resource_mut::<Assets<Mesh>>().add(extracted);
+        let missing_handle = world.resource_mut::<Assets<Mesh>>().add(positions_only);
+        let spawn_skin = |world: &mut World, mesh: Handle<Mesh>| {
+            let mat = world
+                .resource_mut::<Assets<MToonMaterial>>()
+                .add(MToonMaterial::default());
+            world
+                .spawn((
+                    ChildOf(root),
+                    GltfMaterialName("skin".into()),
+                    Mesh3d(mesh),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(mat),
+                ))
+                .id()
+        };
+        let extracted_entity = spawn_skin(world, extracted_handle.clone());
+        let missing_entity = spawn_skin(world, missing_handle.clone());
+        app.update();
+
+        let world = app.world();
+        for entity in [extracted_entity, missing_entity] {
+            assert!(world.get::<MeshMaterial3d<Silk>>(entity).is_some());
+            let hull = world.get::<Children>(entity).unwrap()[0];
+            assert!(world.get::<InkHull>(hull).is_some());
+        }
+        let meshes = world.resource::<Assets<Mesh>>();
+        assert!(
+            meshes
+                .get(&extracted_handle)
+                .unwrap()
+                .try_contains_attribute(ATTRIBUTE_HULL_NORMAL)
+                .is_err()
+        );
+        assert!(matches!(
+            meshes
+                .get(&missing_handle)
+                .unwrap()
+                .try_contains_attribute(ATTRIBUTE_HULL_NORMAL),
+            Ok(false)
+        ));
+    }
+
+    #[test]
+    fn hull_push_direction_preserves_morphed_and_deformed_normals() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        let (_, surface_rest) = shader.split_once("fn surface(").unwrap();
+        let surface_body = surface_rest.split_once("\n}\n").unwrap().0;
+        let (before_morph, after_morph) = surface_body.split_once("@if(MORPH_TARGETS)").unwrap();
+        assert!(before_morph.contains("let rest_local_normal = v.normal;"));
+        assert!(after_morph.contains("push_n = hull_push_direction(rest_n, n, posed_hull);"));
+        assert!(shader.contains("fn hull_push_direction("));
+
+        let smoothstep = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let eval = |rest_n: Vec3, deformed_n: Vec3, posed_hull: Vec3| -> Vec3 {
+            let rest_len = rest_n.length();
+            let def_len = deformed_n.length();
+            if def_len <= 1e-6 {
+                return Vec3::Y;
+            }
+            let n = deformed_n / def_len;
+            let hull_len = posed_hull.length();
+            if rest_len <= 1e-6 || hull_len <= 1e-6 {
+                return n;
+            }
+            let a = rest_n / rest_len;
+            let hull_n = posed_hull / hull_len;
+            if hull_n.dot(a) <= 0.0 {
+                return n;
+            }
+            let c = a.dot(n).clamp(-1.0, 1.0);
+            let keep = smoothstep(0.0, 0.5, c);
+            if keep <= 0.0 {
+                return n;
+            }
+            let v = a.cross(n);
+            let rotated = hull_n * c + v.cross(hull_n) + v * (v.dot(hull_n) / (1.0 + c));
+            let blended = n.lerp(rotated, keep);
+            let out_len = blended.length();
+            if out_len > 1e-6 && blended.dot(n) > 0.0 {
+                blended / out_len
+            } else {
+                n
+            }
+        };
+
+        // 1. Undeformed cube corner keeps the exact welded miter normal.
+        let corner_hull = Vec3::ONE.normalize();
+        let undeformed = eval(Vec3::X, Vec3::X, corner_hull);
+        assert!(undeformed.abs_diff_eq(corner_hull, 1e-5));
+
+        // 2. Smooth vertex (hull == rest) tracks any morphed/deformed normal with zero lag.
+        for deg in [15.0_f32, 45.0, 75.0, 120.0, 180.0] {
+            let deformed = Quat::from_rotation_x(deg.to_radians()) * Vec3::Z;
+            let out = eval(Vec3::Z, deformed, Vec3::Z);
+            assert!(out.is_finite() && (out.length() - 1.0).abs() < 1e-5);
+            assert!(
+                out.abs_diff_eq(deformed, 1e-5),
+                "deg={deg}: out={out} deformed={deformed}"
+            );
+        }
+
+        // 3. Coherent 30 deg morph/regional rotation across a hard edge transports both seam
+        // sides identically and preserves outward orientation relative to the deformed surface.
+        let rot = Quat::from_rotation_y(30.0_f32.to_radians());
+        let miter = Vec3::new(1.0, 0.0, 1.0).normalize();
+        let side_a = eval(Vec3::X, rot * Vec3::X, miter);
+        let side_b = eval(Vec3::Z, rot * Vec3::Z, miter);
+        let expected_miter = rot * miter;
+        assert!(side_a.abs_diff_eq(expected_miter, 1e-5));
+        assert!(side_b.abs_diff_eq(expected_miter, 1e-5));
+        assert!(side_a.dot(rot * Vec3::X) > 0.7);
+        assert!(side_b.dot(rot * Vec3::Z) > 0.7);
+
+        // 4. Severe deformation (>60 deg) blends smoothly back to `deformed_n`, and >=90 deg
+        // drops the rest miter entirely without NaN or inversion.
+        for deg in [65.0_f32, 80.0, 90.0, 135.0, 180.0] {
+            let deformed = Quat::from_rotation_y(deg.to_radians()) * Vec3::X;
+            let out = eval(Vec3::X, deformed, miter);
+            assert!(out.is_finite() && (out.length() - 1.0).abs() < 1e-5);
+            assert!(
+                out.dot(deformed) > 0.7,
+                "deg={deg} dot={}",
+                out.dot(deformed)
+            );
+            if deg >= 90.0 {
+                assert!(out.abs_diff_eq(deformed, 1e-5), "deg={deg}");
+            }
+        }
+
+        // 5. Inverted or degenerate baked hull normals fall back cleanly to `deformed_n`.
+        assert!(eval(Vec3::Z, Vec3::X, Vec3::NEG_Z).abs_diff_eq(Vec3::X, 1e-5));
+        assert!(eval(Vec3::ZERO, Vec3::X, miter).abs_diff_eq(Vec3::X, 1e-5));
+        assert!(eval(Vec3::Z, Vec3::X, Vec3::ZERO).abs_diff_eq(Vec3::X, 1e-5));
+        assert_eq!(eval(Vec3::Z, Vec3::ZERO, miter), Vec3::Y);
     }
 }

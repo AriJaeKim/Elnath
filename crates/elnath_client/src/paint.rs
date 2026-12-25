@@ -157,19 +157,32 @@ impl Paint {
 }
 
 // Also catches water streamed in after the weather last changed. Only touch
-// stale materials so unchanged ones aren't uploaded again.
-pub(crate) fn soak(shade: Res<Shade>, mut materials: ResMut<Assets<Paint>>) {
+// stale materials so unchanged ones aren't uploaded again. Reuses its scratch
+// buffer so steady-state and wet-transition frames allocate 0 bytes.
+pub(crate) fn soak(
+    shade: Res<Shade>,
+    mut materials: ResMut<Assets<Paint>>,
+    mut last_wet: Local<Option<u32>>,
+    mut stale: Local<Vec<AssetId<Paint>>>,
+) {
     let wet = shade.wet;
-    let stale: Vec<_> = materials
-        .iter()
-        .filter(|(_, paint)| paint.surface == Paint::WATER.surface && paint.wet != wet)
-        .map(|(id, _)| id)
-        .collect();
-    for id in stale {
+    let wet_bits = wet.to_bits();
+    if *last_wet == Some(wet_bits) && !materials.is_changed() {
+        return;
+    }
+    stale.clear();
+    stale.extend(
+        materials
+            .iter()
+            .filter(|(_, paint)| paint.surface == Paint::WATER.surface && paint.wet != wet)
+            .map(|(id, _)| id),
+    );
+    for id in stale.drain(..) {
         if let Some(mut paint) = materials.get_mut(id) {
             paint.wet = wet;
         }
     }
+    *last_wet = Some(wet_bits);
 }
 
 impl Material for Paint {
@@ -236,5 +249,90 @@ mod tests {
             }
             assert_eq!(materials.get(&timber).unwrap().wet, 0.);
         }
+    }
+
+    #[test]
+    fn steady_state_and_wet_transition_soak_allocate_zero_heap() {
+        #[derive(Resource, Default)]
+        struct Meter {
+            before: u64,
+            allocs: u64,
+        }
+        fn meter_start(mut meter: ResMut<Meter>) {
+            meter.before = crate::heap::count();
+        }
+        fn meter_stop(mut meter: ResMut<Meter>) {
+            meter.allocs += crate::heap::count() - meter.before;
+        }
+
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<Paint>()
+            .init_resource::<Meter>()
+            .edit_schedule(Update, |s| {
+                s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            })
+            .add_systems(Update, (meter_start, soak, meter_stop).chain());
+
+        let (water_a, water_b, timber) = {
+            let mut materials = app.world_mut().resource_mut::<Assets<Paint>>();
+            (
+                materials.add(Paint::WATER),
+                materials.add(Paint::WATER),
+                materials.add(Paint::TIMBER),
+            )
+        };
+        app.insert_resource(sky(Weather::Rain));
+
+        // Warm up the reused scratch buffer and Bevy's asset event queue across
+        // one change and one steady frame.
+        app.update();
+        app.update();
+
+        // Steady-state ticks must perform 0 heap allocations.
+        app.world_mut().resource_mut::<Meter>().allocs = 0;
+        for _ in 0..60 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Meter>().allocs,
+            0,
+            "steady-state paint::soak must perform 0 heap allocations"
+        );
+
+        // Continuous wet-transition ticks must also reuse the scratch buffer with 0 allocs.
+        app.world_mut().resource_mut::<Meter>().allocs = 0;
+        for i in 1..=60 {
+            app.world_mut().resource_mut::<Shade>().wet = i as f32 / 60.;
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Meter>().allocs,
+            0,
+            "wet-transition paint::soak must perform 0 heap allocations"
+        );
+        {
+            let materials = app.world().resource::<Assets<Paint>>();
+            assert!((materials.get(&water_a).unwrap().wet - 1.).abs() < 1e-6);
+            assert!((materials.get(&water_b).unwrap().wet - 1.).abs() < 1e-6);
+            assert_eq!(materials.get(&timber).unwrap().wet, 0.);
+        }
+
+        // Newly streamed water material is still caught when weather has not changed.
+        let streamed = app
+            .world_mut()
+            .resource_mut::<Assets<Paint>>()
+            .add(Paint::WATER);
+        app.update();
+        assert!(
+            (app.world()
+                .resource::<Assets<Paint>>()
+                .get(&streamed)
+                .unwrap()
+                .wet
+                - 1.)
+                .abs()
+                < 1e-6
+        );
     }
 }

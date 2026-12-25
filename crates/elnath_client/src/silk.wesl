@@ -30,7 +30,9 @@ struct Silk {
     shade: vec4<f32>,
     highlight: vec4<f32>,
     rim_fill: vec3<f32>,
+    crease_strength: f32, // 0 off (face/hair/eyes/skin); >0 opt-in fold/crease ink
     rim_key: vec3<f32>,
+    crease_threshold: f32, // normal-derivative fold threshold in [0.10, 0.85]
     torso: vec4<f32>,
     limbs: vec2<f32>,
     kind: u32,
@@ -110,6 +112,23 @@ const SHADE_WARM: vec3<f32> = vec3<f32>(1.06, 0.975, 0.96);
 const SPREAD_LIMIT: f32 = 0.18;
 const SUN_SPECULAR_LIMIT: f32 = 1.4;
 const LAMP_SPECULAR_LIMIT: f32 = 1.2;
+// Clean-room derivative-smoothed surface crease/contour lines (Hybrid, Endfield, ZZZ).
+const CREASE_STYLE_GAIN: vec3<f32> = vec3<f32>(0.65, 0.45, 1.00);
+// Fade crease lines past mid-range so distant figures stay clean.
+const CREASE_NEAR_M: f32 = 6.0;
+const CREASE_FAR_M: f32 = 14.0;
+const CREASE_AA_MIN: f32 = 0.015;
+const CREASE_AA_MAX: f32 = 0.14;
+const CREASE_FOLD_BAND: f32 = 0.24;
+const CREASE_MAX_DARKEN: f32 = 0.55;
+// Inverted-hull silhouette pixel budget (crisp 1-3 px across distances).
+const HULL_PX_MIN: f32 = 1.0;
+const HULL_PX_NEAR: f32 = 2.2;
+const HULL_PX_FAR: f32 = 1.05;
+const HULL_PX_MAX: f32 = 3.0;
+const HULL_NEAR_M: f32 = 0.65;
+const HULL_FAR_M: f32 = 9.0;
+const HULL_MAX_WIDTH_M: f32 = 0.022;
 
 // The color pass keeps only what the depth prepass drew, so both must reach the
 // same depth to the last bit. Keep `@invariant` on both structs.
@@ -226,6 +245,15 @@ fn soften(w: SoftWeights) -> vec3<f32> {
         + w.c.x*soft[8].xyz;
 }
 
+// Deduplicated outward smooth normal baked once onto the shared mesh (hullOf pattern)
+// so UV seams and hard edges push outward cleanly without cracking silhouettes.
+@if(HULL_NORMALS)
+struct HullNormal {
+    @location(11) normal: vec3<f32>,
+}
+@if(HULL_NORMALS && !PREPASS_PIPELINE)
+var<private> hull_push_normal: vec3<f32>;
+
 // Repeats `surface` up to the clip position. Keep both in the same order.
 @if(PREPASS_PIPELINE)
 fn depth(input: DepthVertex, vertex_id: u32) -> DepthSurface {
@@ -297,33 +325,97 @@ fn fragment(in: DepthSurface, @builtin(front_facing) front: bool) -> FragmentOut
 }
 
 @if(PREPASS_PIPELINE && MORPH_TARGETS)
-@vertex fn vertex(input: DepthVertex, @if(SOFT_TISSUE) weights: SoftWeights) -> DepthSurface {
+@vertex fn vertex(input: DepthVertex, @if(SOFT_TISSUE) weights: SoftWeights, @if(HULL_NORMALS) hull: HullNormal) -> DepthSurface {
     @if(SOFT_TISSUE)
     soft_shift = soften(weights);
     return depth(input,input.index);
 }
 @elif(PREPASS_PIPELINE)
-@vertex fn vertex(input: DepthVertex, @builtin(vertex_index) id: u32, @if(SOFT_TISSUE) weights: SoftWeights) -> DepthSurface {
+@vertex fn vertex(input: DepthVertex, @builtin(vertex_index) id: u32, @if(SOFT_TISSUE) weights: SoftWeights, @if(HULL_NORMALS) hull: HullNormal) -> DepthSurface {
     @if(SOFT_TISSUE)
     soft_shift = soften(weights);
     return depth(input,id);
 }
 @elif(MORPH_TARGETS)
-@vertex fn vertex(input: Vertex, @if(SOFT_TISSUE) weights: SoftWeights) -> Surface {
+@vertex fn vertex(input: Vertex, @if(SOFT_TISSUE) weights: SoftWeights, @if(HULL_NORMALS) hull: HullNormal) -> Surface {
     @if(SOFT_TISSUE)
     soft_shift = soften(weights);
+    @if(HULL_NORMALS)
+    hull_push_normal = hull.normal;
     return surface(input,input.index);
 }
 @else
-@vertex fn vertex(input: Vertex, @builtin(vertex_index) id: u32, @if(SOFT_TISSUE) weights: SoftWeights) -> Surface {
+@vertex fn vertex(input: Vertex, @builtin(vertex_index) id: u32, @if(SOFT_TISSUE) weights: SoftWeights, @if(HULL_NORMALS) hull: HullNormal) -> Surface {
     @if(SOFT_TISSUE)
     soft_shift = soften(weights);
+    @if(HULL_NORMALS)
+    hull_push_normal = hull.normal;
     return surface(input,id);
+}
+
+@if(!PREPASS_PIPELINE)
+fn hull_push_width(clip_w: f32, viewport_h: f32, proj_y: f32, vertex_alpha: f32) -> f32 {
+    // Taper to ~1 px at plaza distance while staying strictly within 1-3 px and
+    // clamping world-space thickness so distant fingers and hair tips stay crisp.
+    let depth = max(clip_w, 0.0);
+    let pixels = clamp(
+        mix(HULL_PX_NEAR, HULL_PX_FAR, smoothstep(HULL_NEAR_M, HULL_FAR_M, depth)),
+        HULL_PX_MIN,
+        HULL_PX_MAX,
+    );
+    let denom = max(viewport_h * abs(proj_y), 1e-4);
+    var width = min(2.0 * pixels * depth / denom, HULL_MAX_WIDTH_M);
+    if silk.custom != 0u {
+        let outline_m = max(silk.outline_width_m, 0.0);
+        @if(VERTEX_COLORS) {
+            // A masked 0.55 mm stroke gets the full silhouette budget.
+            // Only the authored alpha tapers it at the jaw and digits.
+            width *= saturate(outline_m / 0.00055) * saturate(vertex_alpha);
+        }
+        @else {
+            width *= outline_m / (outline_m + 0.00045);
+        }
+    }
+    return clamp(width, 0.0, HULL_MAX_WIDTH_M);
+}
+
+// Transport the baked rest-pose smooth hull normal along the deformation from
+// `rest_n` to the morphed/regionally deformed normal `deformed_n`, fading back
+// to `deformed_n` past 60 deg so animated silhouettes stay aligned with the mesh.
+@if(HULL_NORMALS && !PREPASS_PIPELINE)
+fn hull_push_direction(rest_n: vec3<f32>, deformed_n: vec3<f32>, posed_hull: vec3<f32>) -> vec3<f32> {
+    let rest_len = length(rest_n);
+    let def_len = length(deformed_n);
+    if def_len <= 1e-6 {
+        return vec3<f32>(0.0, 1.0, 0.0);
+    }
+    let n = deformed_n / def_len;
+    let hull_len = length(posed_hull);
+    if rest_len <= 1e-6 || hull_len <= 1e-6 {
+        return n;
+    }
+    let a = rest_n / rest_len;
+    let hull_n = posed_hull / hull_len;
+    if dot(hull_n, a) <= 0.0 {
+        return n;
+    }
+    let c = clamp(dot(a, n), -1.0, 1.0);
+    let keep = smoothstep(0.0, 0.5, c);
+    if keep <= 0.0 {
+        return n;
+    }
+    let v = cross(a, n);
+    let rotated = hull_n * c + cross(v, hull_n) + v * (dot(v, hull_n) / (1.0 + c));
+    let blended = mix(n, rotated, keep);
+    let out_len = length(blended);
+    return select(n, blended / out_len, out_len > 1e-6 && dot(blended, n) > 0.0);
 }
 
 @if(!PREPASS_PIPELINE)
 fn surface(input: Vertex, vertex_id: u32) -> Surface {
     var v = decompress_vertex(input, input.instance_index);
+    @if(HULL_NORMALS)
+    let rest_local_normal = v.normal;
     // Follow Bevy's skinned mesh path for both the surface and its hull.
     @if(MORPH_TARGETS) {
         let descriptor = mesh[input.instance_index].morph_descriptor_index;
@@ -374,21 +466,20 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
     }
     var clip = position_world_to_clip(p);
     if silk.kind == HULL {
-        // Taper to a single pixel at plaza distance. Limit the world-space
-        // shell so distant fingers and hair tips cannot grow into blobs.
-        let pixels = mix(1.55, 1.05, smoothstep(0.65, 9.0, clip.w));
-        var width = min(2.0 * pixels * clip.w / (view.viewport.w * view.clip_from_view[1].y), 0.022);
-        if silk.custom != 0u {
-            @if(VERTEX_COLORS) {
-                // A masked 0.55 mm stroke gets the full silhouette budget.
-                // Only the authored alpha tapers it at the jaw and digits.
-                width *= saturate(silk.outline_width_m / 0.00055) * saturate(v.color.a);
-            }
-            @else {
-                width *= silk.outline_width_m / (silk.outline_width_m + 0.00045);
-            }
+        var push_n = n;
+        @if(HULL_NORMALS) {
+            let rest_n = (pose * vec4<f32>(rest_local_normal, 0.0)).xyz;
+            let posed_hull = (pose * vec4<f32>(hull_push_normal, 0.0)).xyz;
+            push_n = hull_push_direction(rest_n, n, posed_hull);
         }
-        clip = position_world_to_clip(p + n * width);
+        let n_len = length(push_n);
+        push_n = select(vec3<f32>(0.0, 1.0, 0.0), push_n / n_len, n_len > 1e-6);
+        @if(VERTEX_COLORS)
+        let alpha = v.color.a;
+        @else
+        let alpha = 1.0;
+        let width = hull_push_width(clip.w, view.viewport.w, view.clip_from_view[1].y, alpha);
+        clip = position_world_to_clip(p + push_n * width);
     }
     @if(VERTEX_UVS_A)
     let uv = v.uv;
@@ -902,6 +993,26 @@ fn sun_color() -> vec3<f32> {
     return clamp(pow(max(ratio, vec3<f32>(0.0)), vec3<f32>(SUN_RESPONSE)), vec3<f32>(0.45), vec3<f32>(1.1));
 }
 
+// Derivative-smoothed surface fold and internal contour lines.
+// Uniform early-out keeps faces, hair, eyes, lashes and opt-out materials at zero cost.
+@if(!PREPASS_PIPELINE)
+fn surface_crease(n: vec3<f32>, eye: vec3<f32>, distance_m: f32, style: u32) -> f32 {
+    if silk.crease_strength <= 0.0 {
+        return 0.0;
+    }
+    let nv = saturate(dot(n, eye));
+    let threshold = clamp(silk.crease_threshold, 0.10, 0.85);
+    let fold_rate = length(fwidth(n));
+    let fold = smoothstep(threshold, threshold + CREASE_FOLD_BAND, fold_rate);
+    let contour_edge = clamp(0.65 * threshold, 0.08, 0.35);
+    let aa = clamp(0.75 * fwidth(nv), CREASE_AA_MIN, CREASE_AA_MAX);
+    let contour = (1.0 - smoothstep(contour_edge - aa, contour_edge + aa, nv))
+        * smoothstep(0.06, 0.22, fold_rate);
+    let raw = max(fold, 0.85 * contour);
+    let dist_fade = 1.0 - smoothstep(CREASE_NEAR_M, CREASE_FAR_M, distance_m);
+    return clamp(raw * saturate(silk.crease_strength) * CREASE_STYLE_GAIN[style] * dist_fade, 0.0, CREASE_MAX_DARKEN);
+}
+
 // Brightest channel of the edge light. Past this, bloom outlines the whole body.
 const RIM_LIMIT: f32 = 0.70;
 
@@ -1162,6 +1273,12 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     // don't swallow the outline.
     let painted = portrait || silk.kind == LASH || silk.kind == DETAIL;
     color *= 1.0 - select(EDGE_SHADE[style], 0.0, painted) * daylight * (1.0 - side) * smoothstep(0.30, 0.80, grazing);
+    let crease = surface_crease(n, eye, distance_m, style);
+    if crease > 0.0 {
+        // Tint creases toward the material's own shadow hue instead of muddy grey.
+        let crease_tint = mix(shade * 0.45, vec3<f32>(0.08, 0.06, 0.11), 0.35);
+        color = mix(color, color * crease_tint, crease);
+    }
     var lit = color * wash * ao_tint;
     // Sky light reaches upward-facing edges first, and a cast shadow leaves
     // only that sky rim, except on a face, whose eyes and lashes share its floor.
