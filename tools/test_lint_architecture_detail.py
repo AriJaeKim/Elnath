@@ -272,6 +272,21 @@ class LintArchitectureDetailTests(unittest.TestCase):
         self.assertIn("GROUNDING_SUNK", self.finding_codes(rep_sunk))
         self.assertAlmostEqual(rep_sunk["metrics"]["min_y_mm"], -35.0, places=1)
 
+    def test_grounding_ignores_unreferenced_vertices_in_indexed_primitives(self):
+        # Box floats 100 mm above ground, while an unused vertex sits at Y = 0.0 m.
+        positions, normals, indices = _subdivided_box_geometry(y_min=0.100)
+        positions.append((0.0, 0.0, 0.0))
+        normals.append((0.0, 1.0, 0.0))
+        doc, blob = _build_glb_from_meshes([
+            {"name": "floating_with_stray_vert", "positions": positions, "normals": normals, "indices": indices},
+        ])
+        path = self.write("floating_stray_vert.glb", _pack_glb(doc, blob))
+        report = linter.lint_file(path)
+        self.assertEqual(report["status"], "fail")
+        self.assertIn("GROUNDING_FLOATING", self.finding_codes(report))
+        self.assertAlmostEqual(report["metrics"]["min_y_mm"], 100.0, places=1)
+        self.assertAlmostEqual(report["metrics"]["bounds_min_m"][1], 0.1, places=4)
+
     def test_grounding_applies_node_transforms_and_multi_part_props(self):
         # Local y=0 lifted +25 mm by node translation -> floating.
         lifted = self.write(
@@ -411,6 +426,17 @@ class LintArchitectureDetailTests(unittest.TestCase):
         code_bad, out_bad, _ = self.run_cli("--format", "json", str(lod1_file), "--lod", str(lod1_file))
         self.assertEqual(code_bad, 1)
         self.assertIn("LOD_NOT_REDUCED", self.finding_codes(json.loads(out_bad)["files"][0]))
+
+        # External --lod propagates fail findings (e.g. grounded LOD0 + floating LOD1 fails and tags LOD1 path).
+        floating_lod1 = self.write("ext_lod1_floating.glb", _valid_prop_glb(y_min=0.050, subdiv=2))
+        code_flt, out_flt, _ = self.run_cli("--format", "json", str(lod0_file), "--lod", str(floating_lod1))
+        self.assertEqual(code_flt, 1)
+        rep_flt = json.loads(out_flt)["files"][0]
+        self.assertEqual(rep_flt["status"], "fail")
+        self.assertIn("GROUNDING_FLOATING", self.finding_codes(rep_flt))
+        flt_finding = next(f for f in rep_flt["findings"] if f["code"] == "GROUNDING_FLOATING")
+        self.assertIn(str(floating_lod1), flt_finding["location"])
+        self.assertIn(str(floating_lod1), flt_finding["message"])
 
         # LOD reduction too small (192 -> 144, 75% retained > 60%) and too aggressive (432 -> 12, 2.8% < 5%).
         p_mid, n_mid, i_mid = _subdivided_box_geometry(subdiv=3)  # 108 tris -> wait: 6*9*2=108

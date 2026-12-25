@@ -876,19 +876,6 @@ def lint_file(
                         world_pos[v_i + 2] = pz
                         if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)):
                             non_finite_pos += 1
-                            continue
-                        if px < min_x:
-                            min_x = px
-                        if px > max_x:
-                            max_x = px
-                        if py < min_y:
-                            min_y = py
-                        if py > max_y:
-                            max_y = py
-                        if pz < min_z:
-                            min_z = pz
-                        if pz > max_z:
-                            max_z = pz
                 else:
                     for v_i in range(0, vert_count * 3, 3):
                         x, y, z = pos_raw[v_i], pos_raw[v_i + 1], pos_raw[v_i + 2]
@@ -906,19 +893,6 @@ def lint_file(
                         world_pos[v_i + 2] = pz
                         if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)):
                             non_finite_pos += 1
-                            continue
-                        if px < min_x:
-                            min_x = px
-                        if px > max_x:
-                            max_x = px
-                        if py < min_y:
-                            min_y = py
-                        if py > max_y:
-                            max_y = py
-                        if pz < min_z:
-                            min_z = pz
-                        if pz > max_z:
-                            max_z = pz
 
                 if non_finite_pos:
                     findings.append(_finding(
@@ -996,11 +970,17 @@ def lint_file(
                 out_of_range = 0
                 prim_degenerate = 0
                 prim_area_m2 = 0.0
+                has_indices = "indices" in prim
+                referenced_verts: set[int] = set()
 
                 for i0, i1, i2 in triangles:
                     if i0 >= vert_count or i1 >= vert_count or i2 >= vert_count:
                         out_of_range += 1
                         continue
+                    if has_indices:
+                        referenced_verts.add(i0)
+                        referenced_verts.add(i1)
+                        referenced_verts.add(i2)
                     if i0 == i1 or i1 == i2 or i0 == i2:
                         prim_degenerate += 1
                         continue
@@ -1024,6 +1004,38 @@ def lint_file(
                         prim_degenerate += 1
                     else:
                         prim_area_m2 += 0.5 * math.sqrt(cross_sq)
+
+                # Measure bounds strictly over referenced vertices for indexed primitives
+                # (or all vertices for non-indexed primitives).
+                if has_indices:
+                    if mode not in (
+                        PRIMITIVE_MODE_TRIANGLES,
+                        PRIMITIVE_MODE_TRIANGLE_STRIP,
+                        PRIMITIVE_MODE_TRIANGLE_FAN,
+                    ):
+                        bound_indices: set[int] | range = {idx for idx in indices if idx < vert_count}
+                    else:
+                        bound_indices = referenced_verts
+                else:
+                    bound_indices = range(vert_count)
+
+                for v_idx in bound_indices:
+                    base = v_idx * 3
+                    px, py, pz = world_pos[base], world_pos[base + 1], world_pos[base + 2]
+                    if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)):
+                        continue
+                    if px < min_x:
+                        min_x = px
+                    if px > max_x:
+                        max_x = px
+                    if py < min_y:
+                        min_y = py
+                    if py > max_y:
+                        max_y = py
+                    if pz < min_z:
+                        min_z = pz
+                    if pz > max_z:
+                        max_z = pz
 
                 if out_of_range:
                     findings.append(_finding(
@@ -1216,12 +1228,23 @@ def lint_file(
                         "LOD_FILE_INVALID",
                         "error",
                         "lod",
-                        f"lod:external (LOD{tier_idx})",
+                        f"lod:external (LOD{tier_idx}: {lod_path})",
                         f"External LOD{tier_idx} file {lod_path} failed to load: {sub_report['findings'][0]['message']}",
                         "Fix the malformed external LOD glTF/GLB asset.",
                     ))
                     ext_entries = []
                     break
+                if sub_report["status"] == "fail":
+                    for sub_finding in sub_report["findings"]:
+                        if sub_finding["severity"] == "error":
+                            findings.append(_finding(
+                                sub_finding["code"],
+                                sub_finding["severity"],
+                                sub_finding["category"],
+                                f"lod:external (LOD{tier_idx}: {lod_path}) {sub_finding['location']}",
+                                f"External LOD{tier_idx} ({lod_path}): {sub_finding['message']}",
+                                sub_finding["suggestion"],
+                            ))
                 ext_entries.append((tier_idx, int(sub_report["metrics"].get("triangles", 0)), str(lod_path)))
             if len(ext_entries) >= 2:
                 lod_reports.append(_check_lod_chain("external", ext_entries, cfg, findings))
