@@ -2,12 +2,13 @@
 use bevy_app::{AppExit, ScheduleRunnerPlugin, Update};
 use bevy_ecs::prelude::*;
 use elnath_net::{
-    DEFAULT_TOKEN_TTL_SECS, Key, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, LoginIssuer, LoginService,
-    MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, PROTOCOL_ID, Refusal, RevocationList,
-    SeatKey, SeatKeyRing, SeatToken, TICK, ZoneServer,
+    DEFAULT_TOKEN_TTL_SECS, DrainPhase, GracefulShutdownSignal, Key, LOOPBACK_KEY,
+    LOOPBACK_SEAT_KEY, LoginIssuer, LoginService, MAX_REVOCATION_ENTRIES,
+    NETCODE_TOKEN_EXPIRE_SECS, PROTOCOL_ID, Refusal, RevocationList, SeatKey, SeatKeyRing,
+    SeatToken, TICK, ZoneServer,
     commit_worker::{CommitWorker, CommitWorkerConfig},
-    enable_revocation_reload, load_caller_key_file, load_netcode_key_file, load_revocations,
-    load_seat_key_file,
+    enable_graceful_shutdown, enable_revocation_reload, load_caller_key_file,
+    load_netcode_key_file, load_revocations, load_seat_key_file,
     pg_store::PgStore,
     serve_login, server, unix_now, update_revocations,
 };
@@ -426,6 +427,8 @@ fn serving_app(
     if let Some(path) = &options.revocations {
         enable_revocation_reload(&mut app, path.clone());
     }
+    // Wire operational 60-second graceful shard drain on shutdown signal.
+    let _ = enable_graceful_shutdown(&mut app);
     // The same regions as the atlas's own `generate`, with eroded corners reused.
     let generator = RegionGenerator::default();
     let generate = move |id| generator.generate(id).map_err(|error| error.to_string());
@@ -445,6 +448,37 @@ fn serving_app(
         policy.len()
     );
     Ok(app)
+}
+
+/// Start a drain on the first Ctrl+C and exit on the second. A server that
+/// cannot register this could only be killed without a drain, so it must not run.
+fn install_ctrl_c_drain_handler(signal: GracefulShutdownSignal) -> Result<(), String> {
+    let second = std::sync::atomic::AtomicBool::new(false);
+    bevy_app::ctrlc::try_set_handler(move || {
+        if second.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            eprintln!("Received second Ctrl+C; exiting immediately");
+            std::process::exit(130);
+        }
+        eprintln!("Received Ctrl+C; initiating 60-second graceful shard drain");
+        signal.request();
+    })
+    .map_err(|error| format!("Could not register the Ctrl+C drain handler: {error}"))
+}
+
+fn log_drain_phase(zone: Res<ZoneServer>, mut last: Local<Option<DrainPhase>>) {
+    let phase = zone.drain_phase();
+    if *last == Some(phase) {
+        return;
+    }
+    if phase != DrainPhase::Active {
+        println!(
+            "Shard drain phase={phase:?} tick={} elapsed_ticks={} outcome={:?}",
+            zone.atlas().tick(),
+            zone.drain().elapsed_ticks(),
+            zone.drain_outcome()
+        );
+    }
+    *last = Some(phase);
 }
 
 fn log_metrics(zone: Res<ZoneServer>, mut previous: Local<u64>) {
@@ -618,9 +652,12 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     }
     let road_is_open = atlas.repair().is_some();
     let mut app = serving_app(atlas, seats, &options)?;
-    if save.is_some() || pg_world.is_some() {
-        app.add_plugins(bevy_app::TerminalCtrlCHandlerPlugin);
-    }
+    let signal = app
+        .world()
+        .get_resource::<GracefulShutdownSignal>()
+        .cloned()
+        .ok_or("Graceful shutdown is not enabled")?;
+    install_ctrl_c_drain_handler(signal)?;
     if let Some(save) = save {
         elnath_net::enable_zone_saves(&mut app, save);
     }
@@ -638,7 +675,13 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         .add_plugins(ScheduleRunnerPlugin::run_loop(TICK))
         .add_systems(
             Update,
-            (stop_on_fault, log_metrics, log_refusals, log_closures),
+            (
+                stop_on_fault,
+                log_metrics,
+                log_refusals,
+                log_closures,
+                log_drain_phase,
+            ),
         )
         .run())
 }
@@ -1072,5 +1115,55 @@ mod tests {
         std::fs::remove_file(&good).unwrap();
         assert!(read_seat_key(Some(&good)).is_err());
         assert_eq!(read_seat_key(None).unwrap(), LOOPBACK_SEAT_KEY);
+    }
+
+    #[test]
+    fn ctrl_c_handler_registration_failure_is_returned() {
+        // A process can register one handler, so the second attempt must fail.
+        install_ctrl_c_drain_handler(GracefulShutdownSignal::default()).unwrap();
+        let error = install_ctrl_c_drain_handler(GracefulShutdownSignal::default()).unwrap_err();
+        assert!(
+            error.starts_with("Could not register the Ctrl+C drain handler: "),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn serving_app_graceful_shutdown_signal_drives_full_drain_to_exit() {
+        use bevy_time::TimeUpdateStrategy;
+        use elnath_net::{DrainConfig, DrainOutcome};
+
+        let args = options("--bind 127.0.0.1:5000").unwrap();
+        let mut app = serving_app(common::hamlet(2), LOOPBACK_SEAT_KEY, &args).unwrap();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+        app.add_systems(Update, log_drain_phase);
+        app.finish();
+        app.cleanup();
+
+        assert_eq!(
+            app.world().resource::<ZoneServer>().drain_phase(),
+            DrainPhase::Active
+        );
+        // Request the signal directly. No OS Ctrl+C event is raised here, and
+        // `install_ctrl_c_drain_handler` is not called.
+        app.world().resource::<GracefulShutdownSignal>().request();
+        app.update();
+        assert_eq!(
+            app.world().resource::<ZoneServer>().drain_phase(),
+            DrainPhase::StopNewLogins
+        );
+        // Run to completion with default 60 s budget (no connected clients, 0 pending commits):
+        // 300 StopNewLogins + 300 FreezeOrderBook + 1 FlushCommitWorker + 1 DisconnectClean = 602 ticks.
+        let mut ticks = 0u32;
+        while app.should_exit().is_none() && ticks < 700 {
+            app.update();
+            ticks += 1;
+        }
+        let zone = app.world().resource::<ZoneServer>();
+        assert_eq!(zone.drain_phase(), DrainPhase::Drained);
+        assert_eq!(zone.drain_outcome(), DrainOutcome::Drained);
+        assert_eq!(zone.drain().config(), DrainConfig::default());
+        assert!(zone.is_drained());
+        assert_eq!(app.should_exit(), Some(AppExit::Success));
     }
 }

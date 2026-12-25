@@ -1,6 +1,7 @@
 //! Independent 128 m regions with a shared world-space height and water field.
 mod biome;
 mod constraints;
+pub mod hydrology;
 mod lod;
 mod nav;
 mod prefetch;

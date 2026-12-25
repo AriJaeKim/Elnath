@@ -1,6 +1,9 @@
 //! A client holds no simulation. It submits intents and reads what the server
 //! replicates to it.
-use crate::{Ordered, OwnerState, Pose, Submit, TICK, Who, ZoneServer, ZoneStamp, newer, protocol};
+use crate::{
+    Ordered, OwnerLedgerDelta, OwnerState, OwnerTickAck, Pose, Submit, TICK, Who, ZoneServer,
+    ZoneStamp, newer, newer_tick, protocol,
+};
 use bevy_app::{App, Update};
 use bevy_ecs::prelude::*;
 use elnath_core::PositionMm;
@@ -16,6 +19,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 #[derive(Resource, Default)]
 pub struct Owner {
     pub state: Option<OwnerState>,
+    /// Latest compact tick/combat acknowledgement received from the server.
+    pub last_ack: Option<OwnerTickAck>,
     link: Option<Entity>,
     /// `leave` was called on `link`. What still arrives on it is ignored.
     left: bool,
@@ -24,19 +29,86 @@ pub struct Owner {
     seat: Option<(u16, u32)>,
     /// The latest submission and the slot it was for. Outlives its link.
     last: Option<(u16, Submit)>,
+    /// Wrapping low-16-bit tick of the latest applied `OwnerTickAck` / `OwnerLedgerDelta`.
+    /// The server's reliable `OWNER_KEEPALIVE_TICKS` ack keeps it within the
+    /// `newer_tick` half-range however long the owner stays idle.
+    last_tick: Option<u16>,
+    /// 3-bit region crossing epoch matching the server's `Seat::region_epoch`.
+    region_epoch: u8,
 }
 
 impl Owner {
     /// Forget the seat of a link that ended. The link stays, so its disconnect
     /// packets are still sent, and `last` stays for `resend` on the next one.
     fn unseat(&mut self) {
-        (self.state, self.seat) = (None, None);
+        (
+            self.state,
+            self.seat,
+            self.last_ack,
+            self.last_tick,
+            self.region_epoch,
+        ) = (None, None, None, None, 0);
+    }
+
+    pub(crate) fn apply_ledger_delta(&mut self, delta: OwnerLedgerDelta) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let region_changed = (delta.dirty & crate::ledger_dirty::REGION) != 0;
+        let skills_changed = (delta.dirty & crate::ledger_dirty::SKILLS) != 0;
+        let tick = delta.ack.tick();
+        delta.apply_ledger(state);
+        self.region_epoch = delta.ack.region_epoch();
+        if region_changed
+            || self
+                .last_tick
+                .is_none_or(|prev| prev == tick || newer_tick(tick, prev))
+        {
+            if region_changed || skills_changed {
+                delta.ack.apply_without_stride(state);
+            } else {
+                delta.ack.apply(state);
+            }
+            self.last_tick = Some(tick);
+            self.last_ack = Some(delta.ack);
+        }
+    }
+
+    pub(crate) fn apply_tick_ack(&mut self, ack: OwnerTickAck) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        if ack.region_epoch() != self.region_epoch {
+            return;
+        }
+        let tick = ack.tick();
+        if let Some(prev) = self.last_tick
+            && !newer_tick(tick, prev)
+        {
+            // While the server is paused, `ack.tick() == prev` may still carry a
+            // newer submission sequence or hold countdown.
+            let same_tick_progress = tick == prev
+                && (newer(ack.seq(), state.seq)
+                    || (ack.seq() == state.seq && ack.remaining() < state.remaining));
+            if !same_tick_progress {
+                return;
+            }
+        }
+        ack.apply(state);
+        self.last_tick = Some(tick);
+        self.last_ack = Some(ack);
     }
 }
 
+type OwnerInboxes<'w> = (
+    Option<&'w mut MessageReceiver<OwnerState>>,
+    Option<&'w mut MessageReceiver<OwnerLedgerDelta>>,
+    Option<&'w mut MessageReceiver<OwnerTickAck>>,
+);
+
 fn receive(
     mut owner: ResMut<Owner>,
-    mut inbox: Query<&mut MessageReceiver<OwnerState>>,
+    mut inboxes: Query<OwnerInboxes<'_>>,
     ended: Query<(), With<Disconnected>>,
 ) {
     let Some(link) = owner.link else {
@@ -48,11 +120,27 @@ fn receive(
         }
         return;
     }
-    if let Ok(mut inbox) = inbox.get_mut(link)
-        && let Some(state) = inbox.receive().last()
+    let Ok((full_inbox, delta_inbox, ack_inbox)) = inboxes.get_mut(link) else {
+        return;
+    };
+    if let Some(mut full_inbox) = full_inbox
+        && let Some(state) = full_inbox.receive().last()
     {
         owner.seat.get_or_insert((state.slot, state.seq));
         owner.state = Some(state);
+        owner.last_ack = None;
+        owner.last_tick = None;
+        owner.region_epoch = 0;
+    }
+    if let Some(mut delta_inbox) = delta_inbox {
+        for delta in delta_inbox.receive() {
+            owner.apply_ledger_delta(delta);
+        }
+    }
+    if let Some(mut ack_inbox) = ack_inbox {
+        for ack in ack_inbox.receive() {
+            owner.apply_tick_ack(ack);
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 //! Wire and content types shared by the renderer, offline tools and simulation.
+pub mod agronomy;
 mod character;
 pub mod chronicle;
 mod content;

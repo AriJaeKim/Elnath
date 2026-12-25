@@ -441,10 +441,97 @@ fn is_secret(word: &str) -> bool {
         || word
             .split_once(['=', ':'])
             .is_some_and(|(name, value)| is_marker(name) && !value.is_empty())
+        || has_ip_or_uuid(word)
         || word.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| {
             (run.len() >= 16 && run.bytes().all(|b| b.is_ascii_hexdigit()))
                 || (run.len() >= 24 && run.contains(|c: char| c.is_ascii_digit()))
         })
+}
+
+fn has_ip_or_uuid(word: &str) -> bool {
+    is_ip_or_uuid(word)
+        || word
+            .split_once('=')
+            .is_some_and(|(_, value)| is_ip_or_uuid(value))
+        || word
+            .split_once(':')
+            .is_some_and(|(_, value)| is_ip_or_uuid(value))
+}
+
+fn trim_token(raw: &str) -> &str {
+    raw.trim_matches(|c: char| {
+        matches!(
+            c,
+            '(' | ')' | '{' | '}' | '<' | '>' | ',' | ';' | '.' | '!' | '?' | '\''
+        )
+    })
+}
+
+fn is_ip_or_uuid(raw: &str) -> bool {
+    let trimmed = trim_token(raw);
+    if trimmed.is_empty() {
+        return false;
+    }
+    if is_ipv6_token(trimmed) {
+        return true;
+    }
+    let unbracketed = trimmed.trim_matches(['[', ']']);
+    is_ipv4_token(unbracketed) || is_uuid(unbracketed)
+}
+
+fn is_ipv4_token(token: &str) -> bool {
+    let addr = match token.rsplit_once(':') {
+        Some((lhs, port)) if !port.is_empty() && port.parse::<u16>().is_ok() => lhs,
+        _ => token,
+    };
+    addr.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+fn is_ipv6_token(token: &str) -> bool {
+    let (body, bracketed) = if let Some(rest) = token.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        let valid_after = after.is_empty()
+            || after
+                .strip_prefix(':')
+                .is_some_and(|port| !port.is_empty() && port.parse::<u16>().is_ok());
+        if !valid_after {
+            return false;
+        }
+        (addr, true)
+    } else {
+        (token, false)
+    };
+    let addr = match body.split_once('%') {
+        Some((lhs, zone)) if !zone.is_empty() => lhs,
+        Some(_) => return false,
+        None => body,
+    };
+    if addr.parse::<std::net::Ipv6Addr>().is_err() {
+        return false;
+    }
+    if bracketed || addr == "::" || addr.starts_with("::") || addr.ends_with("::") {
+        return true;
+    }
+    // Avoid false positives on two-segment all-alpha Rust paths like `a::b` or `cafe::beef`.
+    let has_digit = addr.bytes().any(|b| b.is_ascii_digit());
+    let single_colons: usize = addr.split("::").map(|part| part.matches(':').count()).sum();
+    has_digit || single_colons > 0
+}
+
+fn is_uuid(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    if bytes[8] != b'-' || bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
+        return false;
+    }
+    bytes
+        .iter()
+        .enumerate()
+        .all(|(i, byte)| matches!(i, 8 | 13 | 18 | 23) || byte.is_ascii_hexdigit())
 }
 
 /// Ids are depth-first ordinals over the whole scene, so a node keeps its id
@@ -1052,6 +1139,86 @@ mod tests {
         // A cap applied first would have left part of the credential.
         let late = format!("{} {hex}", "x".repeat(150));
         assert!(!redact(&late, MESSAGE_CHARS).contains("0123"));
+    }
+
+    #[test]
+    fn redaction_hides_ipv4_ipv6_and_uuids_without_false_positives() {
+        for (text, expected) in [
+            // IPv4 addresses (bare, with port, key=value, key:value, punctuated)
+            ("Connected 192.168.1.42 ok", "Connected <redacted> ok"),
+            ("peer 10.0.0.1 joined", "peer <redacted> joined"),
+            ("socket 127.0.0.1:7777 ready", "socket <redacted> ready"),
+            ("peer=192.168.1.42:4000 ok", "<redacted> ok"),
+            ("remote:10.0.0.1 done", "<redacted> done"),
+            ("from (192.168.1.42), next", "from <redacted> next"),
+            (r#"addr "192.168.1.42" ok"#, r#"addr "<redacted>" ok"#),
+            // IPv6 addresses (compressed, link-local, full, bracketed+port, zone ID, IPv4-mapped)
+            ("peer 2001:db8::1 ok", "peer <redacted> ok"),
+            (
+                "link fe80::1ff:fe23:4567:890a ready",
+                "link <redacted> ready",
+            ),
+            ("loopback ::1 ready", "loopback <redacted> ready"),
+            ("unspecified :: ready", "unspecified <redacted> ready"),
+            ("short ::ABCD ready", "short <redacted> ready"),
+            ("prefix FEAB:: ready", "prefix <redacted> ready"),
+            ("peer=:: next", "<redacted> next"),
+            ("ip:::ABCD next", "<redacted> next"),
+            ("bind:FEAB:: next", "<redacted> next"),
+            ("sock [2001:db8::1]:7777 ok", "sock <redacted> ok"),
+            ("sock [::]:4000 ok", "sock <redacted> ok"),
+            ("iface fe80::1%eth0 ok", "iface <redacted> ok"),
+            (
+                "full 2001:0db8:85a3:0000:0000:8a2e:0370:7334 ok",
+                "full <redacted> ok",
+            ),
+            ("mapped ::ffff:192.0.2.128 ok", "mapped <redacted> ok"),
+            ("addr=2001:db8::1 ok", "<redacted> ok"),
+            ("ip:fe80::1ff:fe23:4567:890a ok", "<redacted> ok"),
+            // UUIDs (canonical 8-4-4-4-12 hex, lower/upper, key=value, punctuated)
+            (
+                "id 550e8400-e29b-41d4-a716-446655440000 ok",
+                "id <redacted> ok",
+            ),
+            (
+                "id 550E8400-E29B-41D4-A716-446655440000 ok",
+                "id <redacted> ok",
+            ),
+            (
+                "session=550e8400-e29b-41d4-a716-446655440000 ok",
+                "<redacted> ok",
+            ),
+            ("req:(550e8400-e29b-41d4-a716-446655440000).", "<redacted>"),
+            // Non-secret strings must NOT be falsely redacted
+            ("version 0.2.1 ready", "version 0.2.1 ready"),
+            ("release v1.20.4 ok", "release v1.20.4 ok"),
+            ("clock 08:00 sunrise", "clock 08:00 sunrise"),
+            ("time 08:00:00 utc", "time 08:00:00 utc"),
+            ("iso 2026-12-25T08:00:00Z ok", "iso 2026-12-25T08:00:00Z ok"),
+            ("region-0-0 npc-42 actor_0", "region-0-0 npc-42 actor_0"),
+            (
+                "quest-1234-5678 item-pot-001",
+                "quest-1234-5678 item-pot-001",
+            ),
+            (
+                "invalid 999.1.2.3 and 1.2.3.4.5",
+                "invalid 999.1.2.3 and 1.2.3.4.5",
+            ),
+            (
+                "non-uuid 550e8400-e29b-41d4-a716-44665544000g ok",
+                "non-uuid 550e8400-e29b-41d4-a716-44665544000g ok",
+            ),
+            (
+                "paths std::io foo::bar a::b cafe::beef ok",
+                "paths std::io foo::bar a::b cafe::beef ok",
+            ),
+            (
+                "elnath_client::secondary::render",
+                "elnath_client::secondary::render",
+            ),
+        ] {
+            assert_eq!(redact(text, MESSAGE_CHARS), expected, "{text}");
+        }
     }
 
     #[test]

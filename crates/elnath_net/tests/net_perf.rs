@@ -230,7 +230,7 @@ impl Drop for Dir {
 
 #[test]
 fn message_bytes_are_pinned() {
-    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000A);
+    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000B);
     let mut submits = Vec::new();
     for (i, intent) in intents().into_iter().enumerate() {
         let submit = Submit {
@@ -475,15 +475,15 @@ const MESSAGES: [(usize, &str); 3] = [
         "9d8fd7b6241785ab39c10248e85df47cd7855fe89d34a8b813925646e910625b",
     ),
 ];
-/// Token user data with fingerprints, then a revocation file (Protocol 10).
+/// Token user data with fingerprints, then a revocation file (Protocol 11).
 const TOKENS: [(usize, &str); 2] = [
     (
         18432,
-        "e706609759e9c8e58f0435b75a10040d5748539cf5750f9a976f2a7b1f52821e",
+        "d0ec4ac7b7fbd110094cbcb4eef9612c14c5b9283f0b65c37b6d5cf7275f0e3c",
     ),
     (
         27374,
-        "9259af05adfe55e1a4a21a5674496ffc950eed08084da012229725d7c9943766",
+        "1d372cf1990431ac76a071b1b829639e63db8237bbee246e34e639510db236c2",
     ),
 ];
 /// Final file length, and the BLAKE3 of every revision in order.

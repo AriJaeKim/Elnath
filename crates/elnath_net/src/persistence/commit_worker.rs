@@ -142,6 +142,10 @@ pub struct CommitWorker {
     completions: Mutex<Receiver<CommitOutcome>>,
     /// Accepted requests without an outcome, oldest first.
     pending: VecDeque<CommitRequest>,
+    /// Count of requests confirmed durable by the store (`Ok(Receipt)`).
+    confirmed: u64,
+    /// Count of requests that ended in a store error or `OutcomeUnknown`.
+    failed: u64,
     thread: JoinHandle<()>,
 }
 
@@ -166,6 +170,8 @@ impl CommitWorker {
             requests,
             completions: Mutex::new(completions),
             pending: VecDeque::new(),
+            confirmed: 0,
+            failed: 0,
             thread,
         })
     }
@@ -187,6 +193,39 @@ impl CommitWorker {
         self.pending.len()
     }
 
+    /// True once every accepted request has settled and been drained (`0` pending).
+    pub fn is_flushed(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Non-blocking check for whether the background worker thread has already exited.
+    pub fn is_stopped(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// Number of accepted requests confirmed durable (`Ok(Receipt)`) so far.
+    pub fn confirmed(&self) -> u64 {
+        self.confirmed
+    }
+
+    /// Number of accepted requests that returned a store error or `OutcomeUnknown` so far.
+    pub fn failed(&self) -> u64 {
+        self.failed
+    }
+
+    /// True if any drained commit outcome ended in a store error or worker fault.
+    pub fn has_failures(&self) -> bool {
+        self.failed > 0
+    }
+
+    /// Non-blocking flush poll for graceful shard drain: drains all ready
+    /// outcomes in submission order and returns `(outcomes, remaining_pending)`.
+    pub fn poll_flush(&mut self) -> (Vec<CommitOutcome>, usize) {
+        let outcomes = self.drain_results();
+        let remaining = self.pending.len();
+        (outcomes, remaining)
+    }
+
     /// The outcomes that are ready, in submission order. Never waits for the
     /// store. If the worker has died, this also reports each request it left
     /// open as `OutcomeUnknown`.
@@ -197,10 +236,17 @@ impl CommitWorker {
             match completions.try_recv() {
                 Ok(outcome) => {
                     self.pending.pop_front();
+                    if outcome.result.is_ok() {
+                        self.confirmed = self.confirmed.saturating_add(1);
+                    } else {
+                        self.failed = self.failed.saturating_add(1);
+                    }
                     outcomes.push(outcome);
                 }
                 Err(TryRecvError::Empty) => return outcomes,
                 Err(TryRecvError::Disconnected) => {
+                    let lost = self.pending.len() as u64;
+                    self.failed = self.failed.saturating_add(lost);
                     outcomes.extend(self.pending.drain(..).map(unknown));
                     return outcomes;
                 }
@@ -220,6 +266,7 @@ impl CommitWorker {
             mut completions,
             mut pending,
             thread,
+            ..
         } = self;
         let deadline = Instant::now() + timeout.min(MAX_SHUTDOWN);
         // Ends the worker's loop once the queue is empty.
@@ -747,5 +794,60 @@ mod tests {
     fn the_handle_can_be_a_bevy_resource() {
         fn resource<T: Send + Sync + 'static>() {}
         resource::<CommitWorker>();
+    }
+
+    #[test]
+    fn poll_flush_and_is_flushed_track_commit_drain_barrier_without_losing_items() {
+        let (store, commits, release) = gated(|delivery| Ok(delivery.receipt));
+        let mut worker = CommitWorker::spawn(store, config(4, 1)).unwrap();
+        assert!(worker.is_flushed());
+        assert!(!worker.is_stopped());
+
+        for id in [10, 11, 12] {
+            worker.try_submit(request(id)).unwrap();
+        }
+        assert_eq!(commits.recv_timeout(LIMIT).unwrap(), 10);
+        assert!(!worker.is_flushed());
+        let (early, remaining) = worker.poll_flush();
+        assert!(early.is_empty());
+        assert_eq!(remaining, 3);
+
+        for _ in 0..3 {
+            release.send(()).unwrap();
+        }
+        let started = Instant::now();
+        let mut flushed_outcomes = Vec::new();
+        while !worker.is_flushed() {
+            assert!(started.elapsed() < LIMIT);
+            let (ready, _) = worker.poll_flush();
+            flushed_outcomes.extend(ready);
+            thread::sleep(POLL);
+        }
+        assert!(worker.is_flushed());
+        assert_eq!(worker.confirmed(), 3);
+        assert_eq!(worker.failed(), 0);
+        assert!(!worker.has_failures());
+        assert_eq!(ids(&flushed_outcomes), [10, 11, 12]);
+        assert!(flushed_outcomes.iter().all(|o| o.result.is_ok()));
+        assert_eq!(worker.shutdown(LIMIT).end, WorkerEnd::Finished);
+    }
+
+    #[test]
+    fn has_failures_tracks_permanent_refusals_and_worker_panics() {
+        let store = Mock(|delivery: Delivery| match delivery.command.id {
+            1 => Ok(delivery.receipt),
+            _ => Err(StoreError::Rejected("constraint".into())),
+        });
+        let mut worker = CommitWorker::spawn(store, config(4, 1)).unwrap();
+        worker.try_submit(request(1)).unwrap();
+        worker.try_submit(request(2)).unwrap();
+        let outcomes = drain(&mut worker, 2);
+        assert!(outcomes[0].result.is_ok());
+        assert!(matches!(outcomes[1].result, Err(StoreError::Rejected(_))));
+        assert!(worker.is_flushed());
+        assert_eq!(worker.confirmed(), 1);
+        assert_eq!(worker.failed(), 1);
+        assert!(worker.has_failures());
+        assert_eq!(worker.shutdown(LIMIT).end, WorkerEnd::Finished);
     }
 }
