@@ -89,6 +89,14 @@ impl Simulation {
         if crafter.dodge().is_some() && !matches!(intent, Move(_)) {
             return Err("Still dodging");
         }
+        if crafter.has_active_craft_session()
+            && matches!(
+                intent,
+                Gather | Craft(_) | Barter { .. } | Buy { .. } | Gift(..) | UseItem(_)
+            )
+        {
+            return Err("Finish or cancel your craft first");
+        }
         match intent {
             Expedition { .. } => return Err("Expedition requires an atlas"),
             Move(delta) => validate_move(delta, MM_PER_TICK)?,
