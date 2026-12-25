@@ -2,6 +2,7 @@
 use crate::{
     Chase, Player, RegionVisual, Valley,
     detail::{self, Effects},
+    facade::EAVE_M,
     scenery::{self, Shade},
     silk::RenderStyleMode,
     sound::MAX_FADE_STEP,
@@ -12,7 +13,7 @@ use bevy::{
     prelude::*,
     render::render_resource::ShaderType,
 };
-use elnath_core::BuildingKind;
+use elnath_core::{Building, BuildingKind};
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
 use std::{
     f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU},
@@ -363,15 +364,89 @@ pub(crate) struct Particle {
 #[derive(Component)]
 pub(crate) struct Lantern(f32);
 
+/// Victorian amber gaslamp tint, reach and extra nocturnal punch at night.
+const GASLAMP_COLOR: Color = Color::srgb(1.0, 0.66, 0.30);
+const GASLAMP_RANGE_M: f32 = 9.5;
+const GASLAMP_RADIUS_M: f32 = 0.24;
+const NIGHT_LAMP_GAIN: f32 = 1.25;
+
+/// Half-length clearance (m) so rain streaks do not poke through roof undersides.
+const RAIN_OCCLUDE_MARGIN_M: f32 = 0.25;
+/// Front porch hood overhang past the doorway wall (m), matching `facade::door`.
+const PORCH_HOOD_HALF_W_M: f32 = 0.9;
+const PORCH_HOOD_DEPTH_M: f32 = 0.755;
+const PORCH_HOOD_TOP_M: f32 = 2.46;
+
+/// Precomputed axis-aligned roof and porch shelter volume for one building.
+#[derive(Clone, Copy, Debug)]
+struct RoofFootprint {
+    center_xz: Vec2,
+    half_xz: Vec2,
+    base_y: f32,
+    eave_y: f32,
+    peak_y: f32,
+    front_wall_z: f32,
+}
+
+impl RoofFootprint {
+    fn from_building(building: &Building) -> Self {
+        let [w, peak, d] = building.size_mm.map(|mm| mm as f32 / 1000.);
+        let base = Vec3::from_array(building.base.metres());
+        let wall_h: f32 = building
+            .layers
+            .iter()
+            .filter(|layer| !matches!(layer.mesh.as_str(), "thatched_gable" | "tile_roof"))
+            .map(|layer| layer.height_mm as f32 / 1000.)
+            .sum();
+        let eave_h = if wall_h > 0. { wall_h.min(peak) } else { peak };
+        Self {
+            center_xz: base.xz(),
+            half_xz: Vec2::new(w * 0.5 + EAVE_M, d * 0.5 + EAVE_M),
+            base_y: base.y,
+            eave_y: base.y + eave_h,
+            peak_y: base.y + peak,
+            front_wall_z: base.z + d * 0.5,
+        }
+    }
+
+    /// True when `point` lies beneath this building's pitched roof, eaves or
+    /// front porch hood and should not receive falling rain particles.
+    fn occludes(&self, point: Vec3) -> bool {
+        if point.y > self.peak_y + RAIN_OCCLUDE_MARGIN_M {
+            return false;
+        }
+        let dx = (point.x - self.center_xz.x).abs();
+        let dz = (point.z - self.center_xz.y).abs();
+        if dx <= self.half_xz.x && dz <= self.half_xz.y {
+            // Swept gable profile matching `facade::roof`: ridge at 0, break at 0.31, eave at 0.5.
+            let u = (dx / (2. * self.half_xz.x).max(1e-4)).clamp(0., 0.5);
+            let frac = if u <= 0.31 {
+                1. - (1. - 0.24) * (u / 0.31)
+            } else {
+                0.24 * (0.5 - u) / (0.5 - 0.31)
+            };
+            let roof_y = self.eave_y + frac * (self.peak_y - self.eave_y);
+            if point.y <= roof_y + RAIN_OCCLUDE_MARGIN_M {
+                return true;
+            }
+        }
+        // Front doorway porch hood on +Z.
+        dx <= PORCH_HOOD_HALF_W_M
+            && point.z >= self.front_wall_z
+            && point.z <= self.front_wall_z + PORCH_HOOD_DEPTH_M
+            && point.y <= self.base_y + PORCH_HOOD_TOP_M + RAIN_OCCLUDE_MARGIN_M
+    }
+}
+
 /// A shadowless street light that `illuminate` raises to `lumens` at dusk.
 pub(crate) fn lantern(lumens: f32) -> impl Bundle {
     (
         Lantern(lumens),
         PointLight {
-            color: Color::srgb(1., 0.7, 0.4),
+            color: GASLAMP_COLOR,
             intensity: 0.,
-            range: 7.5,
-            radius: 0.24,
+            range: GASLAMP_RANGE_M,
+            radius: GASLAMP_RADIUS_M,
             ..default()
         },
         children![detail::mist()],
@@ -446,6 +521,7 @@ struct Palette {
     gold: Handle<StandardMaterial>,
     rose: Handle<StandardMaterial>,
     paper: Handle<StandardMaterial>,
+    roofs: Vec<RoofFootprint>,
 }
 
 /// Returns the lamp paper. Anything else wearing it glows with the lanterns.
@@ -472,6 +548,11 @@ pub fn spawn(
             base_color: Color::srgb(0.95, 0.56, 0.21),
             ..default()
         }),
+        roofs: valley
+            .houses
+            .iter()
+            .map(RoofFootprint::from_building)
+            .collect(),
     };
     // A fixed pool. Weather changes reuse the same meshes, materials and entities.
     let fleck = meshes.add(Sphere::new(0.5).mesh().ico(0).unwrap());
@@ -534,25 +615,33 @@ fn illuminate(
     sky: Res<Sky>,
     time: Res<Time>,
     suite: Option<Res<crate::qa::Suite>>,
-    mut gain: Local<Option<f32>>,
+    mut state: Local<Option<(f32, f32)>>,
     mut lights: Query<(&Lantern, &mut PointLight)>,
     palette: Res<Palette>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let previous = state.map(|(level, _)| level);
     let level = fade(
         sky.0.time,
-        if suite.is_some() { None } else { *gain },
+        if suite.is_some() { None } else { previous },
         time.delta_secs(),
     );
-    if *gain == Some(level) && !palette.is_changed() {
+    let warmth = if sky.0.time == TimeOfDay::Night {
+        NIGHT_LAMP_GAIN
+    } else {
+        1.0
+    };
+    let next = (level, warmth);
+    if *state == Some(next) && !palette.is_changed() {
         return;
     }
-    *gain = Some(level);
+    *state = Some(next);
+    let gain = level * warmth;
     for (lamp, mut light) in &mut lights {
-        light.intensity = lamp.0 * level;
+        light.intensity = lamp.0 * gain;
     }
     if let Some(mut paper) = materials.get_mut(&palette.paper) {
-        paper.emissive = LinearRgba::rgb(4. * level, 1.45 * level, 0.26 * level);
+        paper.emissive = LinearRgba::rgb(4.6 * gain, 1.55 * gain, 0.22 * gain);
     }
 }
 
@@ -686,6 +775,10 @@ fn animate(
         let span = Vec3::new(EXTENT_M, 8., EXTENT_M);
         let low = anchor - Vec3::new(EXTENT_M * 0.5, 1., EXTENT_M * 0.5);
         let point = low + (seed * span + drift - low).rem_euclid(span);
+        if !mote && palette.roofs.iter().any(|roof| roof.occludes(point)) {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        }
         let edge = (point - anchor).xz().length();
         let scale = strength
             * (8. - edge).clamp(0., 1.)
@@ -1529,5 +1622,112 @@ mod tests {
         assert_eq!(fade(TimeOfDay::Dusk, Some(0.), 0.5), 0.25);
         assert_eq!(fade(TimeOfDay::Night, Some(0.75), 0.5), 1.);
         assert_eq!(fade(TimeOfDay::Dawn, Some(1.), 0.5), 0.75);
+    }
+
+    #[test]
+    fn roof_footprints_occlude_rain_under_cottage_and_forge_roofs() {
+        let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
+        let valley = Valley::new(&bundle.region);
+        assert!(
+            valley
+                .houses
+                .iter()
+                .any(|h| h.kind == BuildingKind::Cottage)
+        );
+        assert!(valley.houses.iter().any(|h| h.kind == BuildingKind::Forge));
+
+        let roofs: Vec<_> = valley
+            .houses
+            .iter()
+            .map(RoofFootprint::from_building)
+            .collect();
+        for (house, roof) in valley.houses.iter().zip(&roofs) {
+            let base = Vec3::from_array(house.base.metres());
+            let [w, peak, d] = house.size_mm.map(|mm| mm as f32 / 1000.);
+            // Inside the building walls and under the eave overhang must be dry.
+            assert!(roof.occludes(base + Vec3::new(0., 1.5, 0.)));
+            assert!(roof.occludes(base + Vec3::new(w * 0.5 + EAVE_M * 0.5, 1.5, 0.)));
+            // Under the front doorway porch hood must be dry.
+            assert!(roof.occludes(base + Vec3::new(0., 1.5, d * 0.5 + PORCH_HOOD_DEPTH_M * 0.5)));
+            // Well above the ridge peak and outside the eaves must receive rain.
+            assert!(!roof.occludes(base + Vec3::new(0., peak + 1.5, 0.)));
+            assert!(!roof.occludes(base + Vec3::new(w * 0.5 + EAVE_M + 1.0, 1.5, 0.)));
+        }
+
+        // Run `animate` in a storm centred on a house and confirm no raindrop
+        // spawns visible underneath any roof footprint.
+        let house = &valley.houses[0];
+        let anchor = Vec3::from_array(house.base.metres()) + Vec3::Y * 1.5;
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Update, animate);
+        {
+            let world = app.world_mut();
+            let mut meshes = world.remove_resource::<Assets<Mesh>>().unwrap();
+            let mut materials = world.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            spawn(
+                &mut world.commands(),
+                &mut meshes,
+                &mut materials,
+                &valley,
+                anchor,
+            );
+            world
+                .commands()
+                .spawn((Player, Transform::from_translation(anchor)));
+            world.commands().spawn((
+                Chase {
+                    yaw: 0.,
+                    distance: 4.,
+                },
+                Transform::from_translation(anchor + Vec3::new(0., 2., 4.)),
+            ));
+            world.insert_resource(meshes);
+            world.insert_resource(materials);
+            world.flush();
+        }
+        let mut time = Time::<()>::default();
+        time.advance_by(Duration::from_secs(2));
+        time.advance_by(FRAME);
+        app.insert_resource(time)
+            .insert_resource(Shade::from(phase(TimeOfDay::Night, Weather::Storm)));
+        app.update();
+
+        let visible_rain = drawn(&mut app);
+        assert!(!visible_rain.is_empty());
+        assert!(visible_rain.iter().all(|f| f.streak));
+        for fleck in &visible_rain {
+            assert!(
+                !roofs
+                    .iter()
+                    .any(|roof| roof.occludes(fleck.pose.translation)),
+                "rain streak fell inside roof at {}",
+                fleck.pose.translation
+            );
+        }
+    }
+
+    #[test]
+    fn gaslamps_emit_warm_amber_pools_with_stronger_night_contrast() {
+        let mut app = pool_app();
+        app.add_systems(Update, illuminate);
+        let run = |app: &mut App, time_of_day: TimeOfDay| -> (f32, Color, f32) {
+            app.insert_resource(crate::qa::Suite::new("unused.vrm".into()))
+                .insert_resource(Sky(phase(time_of_day, Weather::Rain)));
+            app.update();
+            let world = app.world_mut();
+            let light = world.query::<&PointLight>().iter(world).next().unwrap();
+            (light.intensity, light.color, light.range)
+        };
+        let (day_lux, _, _) = run(&mut app, TimeOfDay::Midday);
+        let (dusk_lux, dusk_color, range) = run(&mut app, TimeOfDay::Dusk);
+        let (night_lux, _, _) = run(&mut app, TimeOfDay::Night);
+        assert_eq!(day_lux, 0.);
+        assert!(dusk_lux > 0. && night_lux > dusk_lux);
+        assert!(range >= GASLAMP_RANGE_M);
+        let amber = dusk_color.to_srgba();
+        assert!(amber.red > amber.green && amber.green > amber.blue);
     }
 }
