@@ -1,15 +1,15 @@
 //! A solo practice dummy. The bout lives in this client only: strikes are not
 //! region intents, so saves, the journal and replay digests never contain them.
-use crate::action_fsm::{
-    ACTIVE_TICKS, ActionEvent, ActionFsm, ActionPhase, ActionState, DODGE_TOTAL_TICKS,
-    STARTUP_TICKS, StrikePhase,
-};
 use crate::facade::{CURTAINS, Finish, Kit, Part, TRIM, WOOD, batch, cuboid, lathe};
 use crate::{
     Player, RegionVisual, Valley, dialogue::Speech, dialogue::tr, hud, live, live::RegionJournal,
     paint::Paint, sound::Cue, tea::TeaBreak,
 };
 use bevy::{input::InputSystems, prelude::*};
+use elnath_sim::action_fsm::{
+    ACTIVE_TICKS, ActionEvent, ActionFsm, ActionPhase, ActionState, DODGE_TOTAL_TICKS,
+    STARTUP_TICKS, StrikePhase,
+};
 use elnath_sim::{
     CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM, DUMMY_HEALTH, PositionMm, PracticeDummy, RegionId,
     STRIKE_RECOVERY_TICKS, Strike, StrikeOutcome, StrikeWeight,

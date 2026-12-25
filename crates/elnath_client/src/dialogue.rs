@@ -457,7 +457,8 @@ mod tests {
     fn border_and_dodge_refusals_match_the_simulation_and_are_translated() {
         let atlas = concat!(
             include_str!("../../elnath_sim/src/atlas.rs"),
-            include_str!("../../elnath_sim/src/simulation.rs"),
+            include_str!("../../elnath_sim/src/simulation/check.rs"),
+            include_str!("../../elnath_sim/src/simulation/state.rs"),
             include_str!("../../elnath_core/src/stamina.rs"),
         );
         let japanese = Speech::new("ja-JP");

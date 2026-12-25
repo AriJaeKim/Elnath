@@ -1,0 +1,374 @@
+//! Checkpoint validation, atlas deltas and their wire encoding.
+use super::*;
+
+/// [`RegionDelta`] over [`Fragments`]. Field for field it encodes to the same bytes.
+#[derive(Serialize)]
+pub(crate) struct EncodedDelta<'a> {
+    region_hash: &'a str,
+    tick: u64,
+    residents: Vec<EncodedResident<'a>>,
+    events: &'a RawValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    market: Option<&'a RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    npc_memories: Option<&'a RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order_book: Option<&'a RawValue>,
+}
+
+#[derive(Serialize)]
+struct EncodedResident<'a> {
+    routine: &'a RawValue,
+    skills: &'a Skills,
+    body: &'a Body,
+}
+
+/// A resident's saved state without the profile and lots the seed regenerates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ResidentDelta<'a> {
+    routine: Cow<'a, Routine>,
+    skills: Skills,
+    body: Body,
+}
+
+/// Borrowed reference or boxed owned value, keeping [`RegionDelta`] small even
+/// when optional region subsystems are attached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RefOrBox<'a, T> {
+    Borrowed(&'a T),
+    Owned(Box<T>),
+}
+
+impl<T> std::ops::Deref for RefOrBox<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        match self {
+            Self::Borrowed(v) => v,
+            Self::Owned(v) => v,
+        }
+    }
+}
+
+impl<T: Clone> RefOrBox<'_, T> {
+    fn into_owned(self) -> T {
+        match self {
+            Self::Borrowed(v) => v.clone(),
+            Self::Owned(v) => *v,
+        }
+    }
+
+    fn into_static(self) -> RefOrBox<'static, T> {
+        match self {
+            Self::Borrowed(v) => RefOrBox::Owned(Box::new(v.clone())),
+            Self::Owned(v) => RefOrBox::Owned(v),
+        }
+    }
+}
+
+impl<T: Serialize> Serialize for RefOrBox<'_, T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (**self).serialize(serializer)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for RefOrBox<'_, T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(|v| Self::Owned(Box::new(v)))
+    }
+}
+
+/// Everything one region holds that its seed does not: its last simulated
+/// tick, each resident's routine, skills and body, and the settlement's
+/// events. No terrain, profile or lot is in here, only the digest of the
+/// bundle this state was simulated on. It borrows from a loaded region and
+/// owns what a save or an unloaded region holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegionDelta<'a> {
+    pub region_hash: Cow<'a, str>,
+    pub tick: u64,
+    residents: Vec<ResidentDelta<'a>>,
+    events: Cow<'a, LocalEvents>,
+    #[serde(default, skip_serializing_if = "Market::is_empty")]
+    pub(crate) market: Cow<'a, Market>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) npc_memories: Option<RefOrBox<'a, ResidentMemoryBank>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) order_book: Option<RefOrBox<'a, OrderBook>>,
+}
+
+impl RegionDelta<'_> {
+    /// See [`Routine::clamp_supplies`]. Returns whether any store shrank.
+    pub fn clamp_supplies(&mut self) -> bool {
+        self.residents.iter_mut().fold(false, |any, resident| {
+            let over = resident.routine.supplies > MAX_RESIDENT_SUPPLIES;
+            any | (over && resident.routine.to_mut().clamp_supplies())
+        })
+    }
+
+    #[cfg(test)]
+    pub fn supplies_mut(&mut self) -> impl Iterator<Item = &mut u16> {
+        let residents = self.residents.iter_mut();
+        residents.map(|resident| &mut resident.routine.to_mut().supplies)
+    }
+
+    pub fn into_owned(self) -> RegionDelta<'static> {
+        let residents = self.residents.into_iter().map(|resident| ResidentDelta {
+            routine: Cow::Owned(resident.routine.into_owned()),
+            skills: resident.skills,
+            body: resident.body,
+        });
+        RegionDelta {
+            region_hash: Cow::Owned(self.region_hash.into_owned()),
+            tick: self.tick,
+            residents: residents.collect(),
+            events: Cow::Owned(self.events.into_owned()),
+            market: Cow::Owned(self.market.into_owned()),
+            npc_memories: self.npc_memories.map(RefOrBox::into_static),
+            order_book: self.order_book.map(RefOrBox::into_static),
+        }
+    }
+}
+
+impl Simulation {
+    pub fn digest(&self) -> serde_json::Result<String> {
+        digest(&self.state)
+    }
+
+    /// A local checkpoint. The original verified region supplies the static collision scene.
+    pub fn save(&self) -> serde_json::Result<Vec<u8>> {
+        seal(&self.state, 0).map(|(_, bytes)| bytes)
+    }
+
+    pub fn restore(bundle: &WorldBundle, bytes: &[u8]) -> Result<Self, &'static str> {
+        let (hash, state): (String, State) =
+            serde_json::from_slice(bytes).map_err(|_| "Invalid checkpoint")?;
+        if state.schema != CHECKPOINT_SCHEMA {
+            return Err("Unsupported checkpoint schema");
+        }
+        if state.region_hash != bundle.blake3 || digest(&state).ok() != Some(hash) {
+            return Err("Checkpoint digest mismatch");
+        }
+        Self::new(bundle, state.actors.len())?.adopt(state)
+    }
+
+    /// A local stamp must match a real workshop and its saved production.
+    /// Travelling items retain their original lot without loading remote terrain.
+    fn authentic(&self, item: Item, residents: &[Resident]) -> bool {
+        let Some(id) = ListingId::of(item) else {
+            return true;
+        };
+        if id.maker.region != self.region {
+            return id.maker.region.seed == self.region.seed;
+        }
+        let Some(slot) = self.slot(NpcId::Resident(id.maker)) else {
+            return false;
+        };
+        let trade = self.places[slot].trade;
+        let maker = &residents[slot];
+        let stamp = item.provenance.expect("resident listing");
+        item.kind
+            .recipe()
+            .is_some_and(|recipe| recipe.skill == trade)
+            && maker.routine.goods_made >= u32::from(stamp.streak)
+            && maker.skills.level(trade) >= stamp.skill_level
+    }
+
+    fn valid_memories(&self, resident: &Resident, state: &State) -> bool {
+        let routine = &resident.routine;
+        let heard = routine.heard.iter().map(|news| &news.episode);
+        routine.episodes.iter().chain(heard).all(|episode| {
+            let item = match episode.event {
+                Event::SoldAtMarket { item, .. } => {
+                    let Some(id) = ListingId::of(item) else {
+                        return false;
+                    };
+                    if NpcId::Resident(id.maker) != resident.profile.id {
+                        return false;
+                    }
+                    item
+                }
+                Event::ReceivedGift { item, .. } | Event::FilledCommission { item, .. } => item,
+                _ => return true,
+            };
+            self.off_market(item, state)
+        })
+    }
+
+    pub(super) fn off_market(&self, item: Item, state: &State) -> bool {
+        self.authentic(item, &state.residents)
+            && ListingId::of(item).is_none_or(|id| state.market.position(id).is_none())
+    }
+
+    pub(super) fn valid_crafter(&self, crafter: &Crafter, state: &State) -> bool {
+        crafter.valid(state.actors.len(), state.tick)
+            && crafter
+                .inventory()
+                .items()
+                .iter()
+                .all(|&item| self.off_market(item, state))
+    }
+
+    /// Replace a fresh simulation's state with a saved one that fits it. Stores
+    /// saved before [`MAX_RESIDENT_SUPPLIES`] existed are cut down to it.
+    fn adopt(mut self, mut state: State) -> Result<Self, &'static str> {
+        let sim = &mut self;
+        let (actors, population) = (state.actors.len(), state.residents.len());
+        let second = state.tick / u64::from(TICKS_PER_SECOND);
+        if state.clock != WorldClock::at(sim.region.seed, state.tick)
+            || !state.events.valid(&state.clock, second)
+            || population != sim.slots.len()
+            || !state.market.valid(state.tick, |item| {
+                ListingId::of(item).is_some_and(|id| id.maker.region == sim.region)
+                    && sim.authentic(item, &state.residents)
+            })
+            || state.crafters.len() != actors
+            || !crate::market::unique_ownership(
+                &state.crafters,
+                [&state.market],
+                [&state.order_book],
+            )
+            || !state
+                .npc_memories
+                .valid_for_world(actors, population, state.tick)
+            || !state
+                .order_book
+                .valid_for_world(actors, population, state.tick)
+            || state
+                .order_book
+                .all_items()
+                .any(|item| !sim.off_market(item, &state))
+            || state
+                .crafters
+                .iter()
+                .any(|crafter| !sim.valid_crafter(crafter, &state))
+            || state
+                .residents
+                .iter()
+                .zip(&sim.state.residents)
+                .enumerate()
+                .any(|(slot, (saved, initial))| {
+                    saved.profile != initial.profile
+                        || saved.home != initial.home
+                        || saved.workplace != initial.workplace
+                        || saved.routine.neighbours.contains_key(&slot)
+                        // Nobody hears their own story, or anything from themselves.
+                        || saved
+                            .routine
+                            .heard
+                            .iter()
+                            .any(|heard| heard.teller == slot || heard.witness == slot)
+                        || !saved
+                            .routine
+                            .valid(actors, population, state.tick, state.clock.day)
+                        || !sim.valid_memories(saved, &state)
+                        || !saved.skills.valid()
+                        || !sim.terrain.valid(saved.body)
+                })
+            || state.actors.iter().any(|&body| !sim.terrain.valid(body))
+        {
+            return Err("Invalid checkpoint population");
+        }
+        for resident in &mut state.residents {
+            resident.routine.clamp_supplies();
+        }
+        sim.encoded = Fragments::new(population);
+        sim.state = state;
+        Ok(self)
+    }
+
+    /// What the seed cannot regenerate. Actors are saved by the atlas.
+    pub(crate) fn delta(&self) -> RegionDelta<'_> {
+        let residents = self.state.residents.iter().map(|resident| ResidentDelta {
+            routine: Cow::Borrowed(&resident.routine),
+            skills: resident.skills,
+            body: resident.body,
+        });
+        RegionDelta {
+            region_hash: Cow::Borrowed(&self.state.region_hash),
+            tick: self.state.tick,
+            residents: residents.collect(),
+            events: Cow::Borrowed(&self.state.events),
+            market: Cow::Borrowed(&self.state.market),
+            npc_memories: (!self.state.npc_memories.is_empty())
+                .then_some(RefOrBox::Borrowed(&self.state.npc_memories)),
+            order_book: (!self.state.order_book.is_empty())
+                .then_some(RefOrBox::Borrowed(&self.state.order_book)),
+        }
+    }
+
+    /// [`Self::delta`] with the JSON of whatever has not changed since last time.
+    pub(crate) fn encoded_delta(&self) -> serde_json::Result<EncodedDelta<'_>> {
+        let (state, encoded) = (&self.state, &self.encoded);
+        let residents = state.residents.iter().zip(&encoded.routines);
+        let residents = residents.map(|(resident, routine)| {
+            Ok(EncodedResident {
+                routine: routine.get(&resident.routine)?,
+                skills: &resident.skills,
+                body: &resident.body,
+            })
+        });
+        Ok(EncodedDelta {
+            region_hash: &state.region_hash,
+            tick: state.tick,
+            residents: residents.collect::<serde_json::Result<_>>()?,
+            events: encoded.events.get(&state.events)?,
+            market: (!state.market.is_empty())
+                .then(|| encoded.market.get(&state.market))
+                .transpose()?,
+            npc_memories: (!state.npc_memories.is_empty())
+                .then(|| encoded.npc_memories.get(&state.npc_memories))
+                .transpose()?,
+            order_book: (!state.order_book.is_empty())
+                .then(|| encoded.order_book.get(&state.order_book))
+                .transpose()?,
+        })
+    }
+
+    /// Rebuild a region from its regenerated bundle and saved delta, with every
+    /// actor parked. Rejects whatever `restore` would reject.
+    pub(crate) fn rebuild(
+        bundle: &VerifiedBundle,
+        actors: usize,
+        delta: RegionDelta<'_>,
+    ) -> Result<Self, &'static str> {
+        let sim = Self::from_verified(bundle, actors)?;
+        // A changed generator must not put saved residents on different ground.
+        if delta.region_hash != bundle.blake3 {
+            return Err("Region differs from the one saved");
+        }
+        if delta.residents.len() != sim.state.residents.len() {
+            return Err("Invalid checkpoint population");
+        }
+        let residents = sim.state.residents.iter().zip(delta.residents);
+        let residents = residents.map(|(initial, saved)| Resident {
+            routine: saved.routine.into_owned(),
+            skills: saved.skills,
+            body: saved.body,
+            profile: initial.profile.clone(),
+            home: initial.home,
+            workplace: initial.workplace,
+        });
+        let state = State {
+            schema: CHECKPOINT_SCHEMA,
+            region_hash: delta.region_hash.into_owned(),
+            tick: delta.tick,
+            clock: WorldClock::at(sim.region.seed, delta.tick),
+            actors: sim.state.actors.clone(),
+            crafters: sim.state.crafters.clone(),
+            residents: residents.collect(),
+            events: delta.events.into_owned(),
+            market: delta.market.into_owned(),
+            npc_memories: delta
+                .npc_memories
+                .map(RefOrBox::into_owned)
+                .unwrap_or_default(),
+            order_book: delta
+                .order_book
+                .map(RefOrBox::into_owned)
+                .unwrap_or_default(),
+        };
+        sim.adopt(state)
+    }
+}

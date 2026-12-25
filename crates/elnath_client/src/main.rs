@@ -1,5 +1,4 @@
 //! Native preview of the same region exported by the offline CLI.
-mod action_fsm;
 mod ajian_gestures;
 mod atmosphere;
 mod avatar;

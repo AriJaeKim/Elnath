@@ -127,6 +127,8 @@ M0 real-model smoke covers both NPCs before and after repair, unknown contributo
 
 ## 4. Reversible encounter and progression
 
+**Sanctuaries and consent.** Settlements, workshops, stalls and the entire flooded-road bridge repair loop are strictly non-combat sanctuaries. No duel, opt-in or encounter can override that boundary. Outside sanctuaries, the server may run PvE encounters in frontier and biome zones. PvP requires mutual consent to the same mode and rules: 1v1 or team duels, normalized or open-gear arenas, or opt-in frontier PvP. At impact the server rechecks sanctuary membership for attacker and target and current consent for every PvP participant. Reject contact if either side is protected or consent has lapsed, including for attacks already in flight. These permissions leave the M0 through M3 repair rules and the solo clearing unchanged.
+
 **M1 optional training clearing.** Enter alone from a safe branch with no cargo, pending exchange or active crossing. Exit always returns to the entrance. No repair prerequisite, PvP, durability loss, loot or lasting stat changes. Both controls drive the same server timeline. Compare completion, missed cues, accidental target changes, controller comfort and ability to explain a loss.
 
 | Rule | Proposed value in simulation ticks |

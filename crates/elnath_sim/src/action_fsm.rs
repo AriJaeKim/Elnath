@@ -4,13 +4,13 @@
 //!
 //! `elnath_sim` stays the authority on damage, dodge and hitstop lengths. Its
 //! counts arrive as [`ActionEvent`] payloads.
-pub(crate) use elnath_sim::StrikeWeight as StrikeKind;
-use elnath_sim::{DODGE_RECOVERY_TICKS, DODGE_TICKS, STRIKE_RECOVERY_TICKS};
+pub use crate::StrikeWeight as StrikeKind;
+use crate::{DODGE_RECOVERY_TICKS, DODGE_TICKS, STRIKE_RECOVERY_TICKS};
 use std::ops::Range;
 
 // The MECHANICS_LOCK §4 strike, in ticks. `elnath_sim` owns the recovery.
-pub(crate) const STARTUP_TICKS: u8 = 6;
-pub(crate) const ACTIVE_TICKS: u8 = 3;
+pub const STARTUP_TICKS: u8 = 6;
+pub const ACTIVE_TICKS: u8 = 3;
 /// Recovery ticks, counted from contact, that a dodge may cut short. All of
 /// them: the region starts a dodge whatever the arm is doing.
 const RECOVERY_DODGE_WINDOW: Range<u8> = 0..STRIKE_RECOVERY_TICKS;
@@ -18,14 +18,14 @@ const RECOVERY_DODGE_WINDOW: Range<u8> = 0..STRIKE_RECOVERY_TICKS;
 const RECOVERY_GUARD_WINDOW: Range<u8> = STRIKE_RECOVERY_TICKS / 2..STRIKE_RECOVERY_TICKS;
 
 /// A whole region dodge: its motion, then its recovery.
-pub(crate) const DODGE_TOTAL_TICKS: u8 = DODGE_TICKS + DODGE_RECOVERY_TICKS;
+pub const DODGE_TOTAL_TICKS: u8 = DODGE_TICKS + DODGE_RECOVERY_TICKS;
 /// Dodge ticks, counting the one that started it as 1, that no strike touches.
 /// The same ticks as `Dodge::invulnerable_ticks`.
 const DODGE_INVULNERABLE_WINDOW: Range<u8> = 3..9;
 
 /// Where a strike is. Each phase counts its own ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StrikePhase {
+pub enum StrikePhase {
     Windup,
     Active,
     Recovery,
@@ -33,7 +33,7 @@ pub(crate) enum StrikePhase {
 
 /// What a hitstop holds still, and so what follows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SuspendedKind {
+pub enum SuspendedKind {
     /// The attacker's recovery.
     Recovery(StrikeKind),
     /// The target's flinch.
@@ -42,7 +42,7 @@ pub(crate) enum SuspendedKind {
 
 /// The leaf states.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ActionState {
+pub enum ActionState {
     #[default]
     Idle,
     Locomotion,
@@ -72,7 +72,7 @@ pub(crate) enum ActionState {
 /// The parent of each leaf. Callers that only need the kind of moment match
 /// this instead of listing leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ActionPhase {
+pub enum ActionPhase {
     /// Standing or walking, free to act.
     Neutral,
     Resting,
@@ -87,7 +87,7 @@ pub(crate) enum ActionPhase {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ActionEvent {
+pub enum ActionEvent {
     /// One simulation tick passed.
     Tick,
     /// Whether the body walks. Remembered through every other state.
@@ -115,14 +115,14 @@ pub(crate) enum ActionEvent {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ActionFsm {
+pub struct ActionFsm {
     state: ActionState,
     moving: bool,
     guarding: bool,
 }
 
 impl ActionState {
-    pub(crate) fn phase(self) -> ActionPhase {
+    pub fn phase(self) -> ActionPhase {
         match self {
             Self::Idle | Self::Locomotion => ActionPhase::Neutral,
             Self::TeaBreak => ActionPhase::Resting,
@@ -173,16 +173,16 @@ impl ActionState {
 }
 
 impl ActionFsm {
-    pub(crate) fn state(&self) -> ActionState {
+    pub fn state(&self) -> ActionState {
         self.state
     }
 
-    pub(crate) fn phase(&self) -> ActionPhase {
+    pub fn phase(&self) -> ActionPhase {
         self.state.phase()
     }
 
     /// Ticks of flinch left, counting one a hitstop still holds.
-    pub(crate) fn flinch_ticks(&self) -> u8 {
+    pub fn flinch_ticks(&self) -> u8 {
         match self.state {
             ActionState::Flinch { remaining_ticks } => remaining_ticks,
             ActionState::Hitstop {
@@ -195,7 +195,7 @@ impl ActionFsm {
 
     /// Applies one event. A refused event returns false and changes nothing.
     /// `Tick`, `Move` and `Guard` are never refused.
-    pub(crate) fn apply(&mut self, event: ActionEvent) -> bool {
+    pub fn apply(&mut self, event: ActionEvent) -> bool {
         let next = match event {
             ActionEvent::Tick => self.ticked(),
             ActionEvent::Move(moving) => {
@@ -331,7 +331,7 @@ fn freeze(remaining_ticks: u8, suspended_kind: SuspendedKind) -> ActionState {
 #[cfg(test)]
 mod tests {
     use super::{ActionEvent as E, ActionState as S, *};
-    use elnath_sim::{HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS};
+    use crate::{HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS};
 
     const DODGE: E = E::Dodge {
         tick: 1,
@@ -629,11 +629,8 @@ mod tests {
 
     #[test]
     fn events_never_allocate() {
-        let mut end = ActionFsm::default();
-        assert_eq!(
-            crate::heap::allocs(|| end = scripted(7, 10_000, |_, _| ())),
-            0
-        );
+        let (end, used) = crate::heap::allocated(|| scripted(7, 10_000, |_, _| ()));
+        assert_eq!(used.calls, 0);
         std::hint::black_box(end);
     }
 }
