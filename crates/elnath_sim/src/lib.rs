@@ -7,6 +7,8 @@ pub mod chronicle;
 pub mod combat;
 pub mod ecology;
 mod expedition;
+pub mod fauna;
+pub mod fishing;
 #[cfg(test)]
 #[path = "../tests/support/heap.rs"]
 mod heap;
