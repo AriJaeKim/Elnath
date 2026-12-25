@@ -1,24 +1,29 @@
 //! Prepass-excluded water optics, dual-layer Voronoi shore caustics, and
 //! wrap-diffuse snow subsurface scattering (Wave P3-D / P53).
 //!
+//! The shader does the optics. The same formulas in Rust are the reference its
+//! tests check, so they are compiled for tests only.
+//!
+//! The plaza pool wears [`WaterOptics`]. [`soak`] keeps its rain and night
+//! lanes on the [`Shade`] every other surface reads. The tint of the hour and
+//! the haze come from the camera's fog, as they do on terrain and masonry.
+//!
 //! Strictly presentation-only: reads no simulation authority, writes no
 //! `Journal` intents, and performs zero heap allocations during optical
 //! evaluation. Every formula mirrors `water.wesl` so deterministic CPU unit
 //! tests verify optical and NaN/Inf invariants without requiring a GPU.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "standalone Wave P3-D client slice; wired in Wave P3 client rollup"
-    )
-)]
 
+use crate::scenery::Shade;
+#[cfg(test)]
+use crate::scenery::{hour, hour_light, slate};
 use bevy::{
     asset::uuid_handle,
     prelude::*,
     render::render_resource::{AsBindGroup, ShaderType},
     shader::ShaderRef,
 };
+use elnath_sim::TimeOfDay;
+#[cfg(test)]
 use std::f32::consts::TAU;
 
 /// Handle for the embedded `water.wesl` fragment shader.
@@ -29,8 +34,10 @@ pub const MIN_DENOM: f32 = 1e-5;
 /// Standard air-to-water normal-incidence Schlick Fresnel reflectance (`n ≈ 1.333`).
 pub const DEFAULT_FRESNEL_F0: f32 = 0.02;
 /// Time wrap period in seconds keeping trigonometric phases bounded for extreme times.
+#[cfg(test)]
 pub const TIME_WRAP_PERIOD_S: f32 = 4096.0;
 /// Maximum finite coordinate/time magnitude accepted before period wrapping.
+#[cfg(test)]
 pub const MAX_WRAP_INPUT: f32 = 1.0e9;
 /// Maximum finite water depth evaluated in metres.
 pub const MAX_DEPTH_M: f32 = 1000.0;
@@ -50,53 +57,114 @@ pub const MAX_CAUSTIC_SCALE: f32 = 4.0;
 pub const DEFAULT_FOAM_BAND_M: f32 = 0.35;
 /// Default Beer-Lambert extinction `(R, G, B)` in `1/m` (red absorbs fastest).
 pub const DEFAULT_EXTINCTION_INV_M: Vec3 = Vec3::new(0.42, 0.14, 0.06);
+/// Default linear RGB snow subsurface scattering tint.
+pub const DEFAULT_SNOW_SSS: Vec3 = Vec3::new(0.55, 0.72, 0.92);
 /// Default caustic depth fade distance in metres.
 pub const DEFAULT_CAUSTIC_FADE_DEPTH_M: f32 = 3.5;
 
 // Exact Pythagorean unit wave directions matching `water.wesl`.
+#[cfg(test)]
 const RIPPLE_DIR_1: Vec2 = Vec2::new(0.8, 0.6);
+#[cfg(test)]
 const RIPPLE_DIR_2: Vec2 = Vec2::new(-0.28, 0.96);
+#[cfg(test)]
 const RIPPLE_OCTAVE_2_WEIGHT: f32 = 0.55;
+#[cfg(test)]
 const RIPPLE_OCTAVE_2_FREQ: f32 = 1.73;
+#[cfg(test)]
 const RIPPLE_OCTAVE_2_SPEED: f32 = -1.37;
+#[cfg(test)]
 const RIPPLE_RAIN_BOOST: f32 = 0.35;
 
+#[cfg(test)]
 const CAUSTIC_SCALE_A: f32 = 0.85;
+#[cfg(test)]
 const CAUSTIC_SCALE_B: f32 = 1.31;
+#[cfg(test)]
 const CAUSTIC_SPEED_A: Vec2 = Vec2::new(0.14, 0.09);
+#[cfg(test)]
 const CAUSTIC_SPEED_B: Vec2 = Vec2::new(-0.11, 0.16);
+#[cfg(test)]
 const CAUSTIC_EDGE_WIDTH: f32 = 0.32;
+#[cfg(test)]
 const CAUSTIC_SHARPNESS: f32 = 2.6;
+#[cfg(test)]
 const CAUSTIC_RAIN_ATTEN: f32 = 0.70;
+#[cfg(test)]
 const CAUSTIC_NIGHT_ATTEN: f32 = 0.85;
 
+#[cfg(test)]
 const FOAM_COLOR: Vec3 = Vec3::new(0.82, 0.88, 0.92);
+#[cfg(test)]
 const SKY_ZENITH_COLOR: Vec3 = Vec3::new(0.24, 0.38, 0.56);
+#[cfg(test)]
 const SKY_HORIZON_COLOR: Vec3 = Vec3::new(0.62, 0.72, 0.82);
+#[cfg(test)]
+const HAZE_LEVEL: f32 = 0.8;
 
 /// Inserts the embedded `water.wesl` shader into `shaders` under [`SHADER`].
 pub fn insert_shader(shaders: &mut Assets<Shader>) -> bool {
     shaders
         .insert(
             SHADER.id(),
-            Shader::from_wesl(include_str!("water.wesl"), "elnath_water.wesl"),
+            Shader::from_wesl(
+                concat!(include_str!("water.wesl"), "\n", include_str!("mist.wgsl")),
+                "elnath_water.wesl",
+            ),
         )
         .is_ok()
 }
 
-/// Registers the embedded `water.wesl` shader and `MaterialPlugin<WaterOptics>`.
-#[cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "MaterialPlugin requires RenderApp; wired in Wave P3 client rollup"
-    )
-)]
+/// Registers the embedded `water.wesl` shader, `MaterialPlugin<WaterOptics>` and
+/// the weather. The plugin needs a renderer; tests call [`controls`] alone.
 pub fn register(app: &mut App) {
     if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
         let _ = insert_shader(&mut shaders);
     }
     app.add_plugins(MaterialPlugin::<WaterOptics>::default());
+    controls(app);
+}
+
+/// Keeps every [`WaterOptics`] on the weather and hour the atmosphere shows.
+pub(crate) fn controls(app: &mut App) {
+    app.add_systems(Update, soak.after(crate::atmosphere::ease));
+}
+
+/// Gives an entity its own water. Without a material store, as in tests that
+/// have no renderer, the entity is left bare.
+pub(crate) fn pour(optics: WaterOptics) -> impl EntityCommand {
+    move |mut entity: EntityWorldMut| {
+        let material = entity.world_scope(|world| {
+            let mut waters = world.get_resource_mut::<Assets<WaterOptics>>()?;
+            Some(waters.add(optics))
+        });
+        if let Some(material) = material {
+            entity.insert(MeshMaterial3d(material));
+        }
+    }
+}
+
+/// Also catches water streamed in after the weather last changed. Only stale
+/// materials are touched, so settled water is not uploaded again.
+fn soak(
+    shade: Res<Shade>,
+    mut waters: ResMut<Assets<WaterOptics>>,
+    mut stale: Local<Vec<AssetId<WaterOptics>>>,
+) {
+    if !shade.is_changed() && !waters.is_changed() {
+        return;
+    }
+    stale.extend(
+        waters
+            .iter()
+            .filter(|(_, water)| **water != water.under(&shade))
+            .map(|(id, _)| id),
+    );
+    for id in stale.drain(..) {
+        if let Some(mut water) = waters.get_mut(id) {
+            *water = water.under(&shade);
+        }
+    }
 }
 
 /// Prepass-excluded water optics uniform and Bevy [`Material`].
@@ -150,12 +218,14 @@ impl WaterOpticsBuilder {
     }
 
     /// Sets RGB shallow linear tint and Schlick Fresnel `F0`.
+    #[cfg(test)]
     pub fn shallow_tint_and_f0(mut self, value: Vec4) -> Self {
         self.raw.shallow_tint_and_f0 = value;
         self
     }
 
     /// Sets RGB deep linear tint and caustic intensity scale.
+    #[cfg(test)]
     pub fn deep_tint_and_caustics(mut self, value: Vec4) -> Self {
         self.raw.deep_tint_and_caustics = value;
         self
@@ -193,7 +263,7 @@ impl Default for WaterOptics {
             deep_tint_and_caustics: Vec4::new(0.02, 0.06, 0.11, 0.55),
             ripple_and_rain: Vec4::new(0.045, 2.4, 1.6, 0.0),
             climate_and_snow: Vec4::new(0.0, DEFAULT_CAUSTIC_FADE_DEPTH_M, 0.45, 0.0),
-            snow_sss_and_alpha: Vec4::new(0.55, 0.72, 0.92, 0.18),
+            snow_sss_and_alpha: DEFAULT_SNOW_SSS.extend(0.18),
         }
     }
 }
@@ -204,6 +274,22 @@ impl WaterOptics {
         WaterOpticsBuilder::default()
     }
 
+    /// The same water in the weather and at the hour on screen. Rain follows the
+    /// wetness that rings painted water and soaks the paving. Neither the
+    /// weather nor the clock has a snow state yet, so coverage is always 0.
+    pub(crate) fn under(&self, shade: &Shade) -> Self {
+        let night = f32::from(shade.time == TimeOfDay::Night);
+        let mut ripple = self.ripple_and_rain;
+        ripple.w = shade.wet;
+        let mut climate = self.climate_and_snow;
+        climate.x = night;
+        climate.w = 0.;
+        WaterOpticsBuilder { raw: *self }
+            .ripple_and_rain(ripple)
+            .climate_and_snow(climate)
+            .build()
+    }
+
     /// Water meshes are excluded from the depth/normal prepass so underlying
     /// opaque geometry remains intact for depth-based absorption and foam.
     pub const fn prepass_enabled() -> bool {
@@ -211,36 +297,43 @@ impl WaterOptics {
     }
 
     /// Read-only accessor for RGB Beer-Lambert extinction (`1/m`) and foam band (`m`).
+    #[cfg(test)]
     pub const fn extinction_and_foam(&self) -> Vec4 {
         self.extinction_and_foam
     }
 
     /// Read-only accessor for RGB shallow tint and Schlick Fresnel `F0`.
+    #[cfg(test)]
     pub const fn shallow_tint_and_f0(&self) -> Vec4 {
         self.shallow_tint_and_f0
     }
 
     /// Read-only accessor for RGB deep tint and caustic intensity scale.
+    #[cfg(test)]
     pub const fn deep_tint_and_caustics(&self) -> Vec4 {
         self.deep_tint_and_caustics
     }
 
     /// Read-only accessor for ripple amplitude, frequency, speed, and rain wetness.
+    #[cfg(test)]
     pub const fn ripple_and_rain(&self) -> Vec4 {
         self.ripple_and_rain
     }
 
     /// Read-only accessor for night factor, caustic depth fade, snow SSS wrap, and coverage.
+    #[cfg(test)]
     pub const fn climate_and_snow(&self) -> Vec4 {
         self.climate_and_snow
     }
 
     /// Read-only accessor for snow SSS tint and minimum water alpha.
+    #[cfg(test)]
     pub const fn snow_sss_and_alpha(&self) -> Vec4 {
         self.snow_sss_and_alpha
     }
 
     /// Returns `true` iff every scalar lane in the uniform struct is finite.
+    #[cfg(test)]
     pub fn is_finite(&self) -> bool {
         self.extinction_and_foam.is_finite()
             && self.shallow_tint_and_f0.is_finite()
@@ -395,11 +488,13 @@ impl WaterOptics {
     }
 
     /// Alias for [`Self::sanitized`] returning a finite, domain-clamped copy.
+    #[cfg(test)]
     pub fn validated(&self) -> Self {
         self.sanitized()
     }
 
     /// CPU reference evaluator matching `water.wesl` fragment shading.
+    #[cfg(test)]
     pub fn evaluate_surface(&self, sample: WaterSurfaceSample) -> WaterOpticsOutput {
         let u = self.sanitized();
         let view_dir = safe_normalize(sample.view_dir, Vec3::Y);
@@ -440,9 +535,10 @@ impl WaterOptics {
         let lit_body = body + shallow_rgb * caustics;
         let refl_dir = (-view_dir).reflect(normal);
         let sky_t = refl_dir.y.clamp(0.0, 1.0);
-        let sky_refl = SKY_HORIZON_COLOR.lerp(SKY_ZENITH_COLOR, sky_t) * (1.0 - 0.72 * night);
-        let mut rgb = lit_body.lerp(sky_refl, fresnel);
-        rgb = rgb.lerp(FOAM_COLOR, foam * 0.75);
+        let day = hour_light(sample.fog);
+        let sky_refl = SKY_HORIZON_COLOR.lerp(SKY_ZENITH_COLOR, sky_t) * hour(sample.fog);
+        let mut rgb = (lit_body * day).lerp(sky_refl, fresnel);
+        rgb = rgb.lerp(FOAM_COLOR * day, foam * 0.75);
 
         let snow_sss = snow_sss_tint(
             normal,
@@ -452,7 +548,8 @@ impl WaterOptics {
             u.snow_sss_and_alpha.truncate(),
             u.climate_and_snow.w,
         );
-        rgb += snow_sss;
+        rgb += snow_sss * day;
+        rgb = rgb.lerp(slate(sample.fog) * HAZE_LEVEL, mist(sample.distance_m));
 
         let avg_t = (transmittance.x + transmittance.y + transmittance.z) * (1.0 / 3.0);
         let optical_alpha = (1.0 - avg_t + fresnel * 0.65 + foam * 0.75).clamp(0.0, 1.0);
@@ -490,16 +587,22 @@ impl Material for WaterOptics {
 
 /// Input sample for the CPU water optics reference evaluator.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(test)]
 pub struct WaterSurfaceSample {
     pub world_xz: Vec2,
     pub depth_m: f32,
     pub time_s: f32,
     pub view_dir: Vec3,
     pub sun_dir: Vec3,
+    /// Linear fog colour of the camera, from `scenery::palette`.
+    pub fog: Vec3,
+    /// Distance from the camera in metres.
+    pub distance_m: f32,
 }
 
 /// Optical outputs computed by [`WaterOptics::evaluate_surface`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(test)]
 pub struct WaterOpticsOutput {
     pub normal: Vec3,
     pub transmittance: Vec3,
@@ -520,11 +623,13 @@ fn sanitize_clamp(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
 }
 
 #[inline]
+#[cfg(test)]
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
 #[inline]
+#[cfg(test)]
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let span = (edge1 - edge0).max(MIN_DENOM);
     let t = ((x - edge0) / span).clamp(0.0, 1.0);
@@ -532,6 +637,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 #[inline]
+#[cfg(test)]
 fn wrap_period(value: f32, period: f32) -> f32 {
     if !value.is_finite() {
         return 0.0;
@@ -546,6 +652,7 @@ fn wrap_period(value: f32, period: f32) -> f32 {
 }
 
 #[inline]
+#[cfg(test)]
 fn wrap_world_xz(world_xz: Vec2) -> Vec2 {
     Vec2::new(
         wrap_period(world_xz.x, TIME_WRAP_PERIOD_S),
@@ -553,9 +660,17 @@ fn wrap_world_xz(world_xz: Vec2) -> Vec2 {
     )
 }
 
+/// Mirrors `mist` in `mist.wgsl`.
+#[cfg(test)]
+fn mist(distance_m: f32) -> f32 {
+    let near = sanitize_clamp(distance_m, 0.0, 0.0, 68.0);
+    0.94 * (1.0 - (-0.00044 * (near - 6.0).max(0.0).powi(2)).exp())
+}
+
 /// Normalizes `v`, scaling by `max_abs` before squaring so large finite inputs
 /// never overflow `length_squared()`, and returning `fallback` for near-zero or
 /// non-finite inputs.
+#[cfg(test)]
 pub fn safe_normalize(v: Vec3, fallback: Vec3) -> Vec3 {
     if !v.is_finite() {
         return fallback;
@@ -574,6 +689,7 @@ pub fn safe_normalize(v: Vec3, fallback: Vec3) -> Vec3 {
 
 /// Beer-Lambert optical transmittance `exp(-depth_m * extinction_rgb)` with
 /// clamped finite depth (`>= 0.0`) and non-negative extinction.
+#[cfg(test)]
 pub fn beer_lambert_transmittance(depth_m: f32, extinction_rgb: Vec3) -> Vec3 {
     let d = sanitize_clamp(depth_m, 0.0, 0.0, MAX_DEPTH_M);
     let ext = Vec3::new(
@@ -600,6 +716,7 @@ pub fn beer_lambert_transmittance(depth_m: f32, extinction_rgb: Vec3) -> Vec3 {
 }
 
 /// Shallow-shore foam mask active when `0.0 <= depth_m < foam_band_m`.
+#[cfg(test)]
 pub fn shore_foam_mask(depth_m: f32, foam_band_m: f32) -> f32 {
     if !foam_band_m.is_finite() || foam_band_m <= MIN_DENOM {
         return 0.0;
@@ -614,6 +731,7 @@ pub fn shore_foam_mask(depth_m: f32, foam_band_m: f32) -> f32 {
 }
 
 /// Schlick Fresnel reflectance (`F0 + (1 - F0) * (1 - cos_theta)^5`).
+#[cfg(test)]
 pub fn schlick_fresnel(cos_theta: f32, f0: f32) -> f32 {
     let c = sanitize_clamp(cos_theta, 0.0, 0.0, 1.0);
     let base = sanitize_clamp(f0, DEFAULT_FRESNEL_F0, 0.0, 1.0);
@@ -627,6 +745,7 @@ pub fn schlick_fresnel(cos_theta: f32, f0: f32) -> f32 {
 ///
 /// Always returns a finite, upward-facing unit normal even for zero-length
 /// inputs, zero amplitude/frequency, or extreme/non-finite timestamps.
+#[cfg(test)]
 pub fn analytic_ripple_normal(
     world_xz: Vec2,
     time_s: f32,
@@ -661,6 +780,7 @@ pub fn analytic_ripple_normal(
 }
 
 #[inline]
+#[cfg(test)]
 fn voronoi_hash2(cell: Vec2) -> Vec2 {
     let qx = cell.dot(Vec2::new(127.1, 311.7));
     let qy = cell.dot(Vec2::new(269.5, 183.3));
@@ -671,6 +791,7 @@ fn voronoi_hash2(cell: Vec2) -> Vec2 {
 }
 
 #[inline]
+#[cfg(test)]
 fn voronoi_edge(p: Vec2) -> f32 {
     let base = p.floor();
     let f = Vec2::new(p.x - base.x, p.y - base.y);
@@ -696,6 +817,7 @@ fn voronoi_edge(p: Vec2) -> f32 {
 
 /// Stylized dual-layer Voronoi/interference shore caustics projected by world
 /// XZ and time, smoothly faded by depth, rain wetness, and night factor.
+#[cfg(test)]
 pub fn shore_caustics(
     world_xz: Vec2,
     time_s: f32,
@@ -729,6 +851,7 @@ pub fn shore_caustics(
 }
 
 /// Wrap-diffuse subsurface scattering tint for snowy banks and frozen shore rime.
+#[cfg(test)]
 pub fn snow_sss_tint(
     normal: Vec3,
     light_dir: Vec3,
@@ -759,6 +882,111 @@ pub fn snow_sss_tint(
 mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
+
+    fn sky(time: TimeOfDay, weather: elnath_sim::Weather) -> Shade {
+        elnath_sim::WorldClock {
+            time,
+            weather,
+            ..elnath_sim::WorldClock::at(42, 0)
+        }
+        .into()
+    }
+
+    fn lanes(app: &mut App) -> Vec<[f32; 3]> {
+        let waters = app.world().resource::<Assets<WaterOptics>>();
+        waters
+            .iter()
+            .map(|(_, w)| {
+                [
+                    w.ripple_and_rain.w,
+                    w.climate_and_snow.x,
+                    w.climate_and_snow.w,
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn weather_and_hour_reach_every_water_once() {
+        use elnath_sim::Weather::*;
+        #[derive(Resource, Default)]
+        struct Writes(usize);
+        let mut app = App::new();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<WaterOptics>()
+            .init_resource::<Writes>()
+            .insert_resource(sky(TimeOfDay::Midday, Clear))
+            .add_systems(
+                Last,
+                |mut events: MessageReader<AssetEvent<WaterOptics>>, mut writes: ResMut<Writes>| {
+                    writes.0 += events
+                        .read()
+                        .filter(|e| matches!(e, AssetEvent::Modified { .. }))
+                        .count();
+                },
+            );
+        controls(&mut app);
+        for _ in 0..2 {
+            app.world_mut()
+                .commands()
+                .spawn_empty()
+                .queue(pour(WaterOptics::default()));
+        }
+        app.update();
+        assert_eq!(lanes(&mut app), [[0.; 3]; 2]);
+
+        for (time, weather) in [
+            (TimeOfDay::Midday, Rain),
+            (TimeOfDay::Night, Storm),
+            (TimeOfDay::Night, Clear),
+        ] {
+            let shade = sky(time, weather);
+            let night = f32::from(time == TimeOfDay::Night);
+            let want = [shade.wet, night, 0.];
+            app.insert_resource(shade);
+            for _ in 0..3 {
+                app.update();
+            }
+            assert_eq!(lanes(&mut app), [want; 2]);
+        }
+
+        // Settled water is left alone, even when the shade is written again.
+        let settled = app.world().resource::<Writes>().0;
+        for _ in 0..5 {
+            app.world_mut().resource_mut::<Shade>().set_changed();
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Writes>().0, settled);
+
+        // Water streamed in later catches up without a change of weather.
+        app.insert_resource(sky(TimeOfDay::Night, Rain));
+        app.update();
+        app.world_mut()
+            .commands()
+            .spawn_empty()
+            .queue(pour(WaterOptics::default()));
+        app.update();
+        app.update();
+        assert!(lanes(&mut app).iter().all(|l| l[0] > 0. && l[1] == 1.));
+    }
+
+    #[test]
+    fn the_plaza_pool_wears_water_optics() {
+        let mut app = crate::live::tests::client();
+        let pools = |app: &mut App| {
+            let world = app.world_mut();
+            world
+                .query_filtered::<&MeshMaterial3d<WaterOptics>, With<crate::RegionVisual>>()
+                .iter(world)
+                .count()
+        };
+        // No material store, as here, leaves the disk bare and must not panic.
+        assert_eq!(pools(&mut app), 0);
+        app.init_resource::<Assets<WaterOptics>>();
+        app.world_mut().remove_resource::<crate::Valley>();
+        bevy::ecs::system::RunSystemOnce::run_system_once(app.world_mut(), crate::stream).unwrap();
+        assert_eq!(pools(&mut app), 1);
+    }
 
     #[test]
     fn water_optics_wgsl_size_alignment_and_offsets_match_16_byte_layout() {
@@ -968,6 +1196,8 @@ mod tests {
             time_s: 12.5,
             view_dir: Vec3::new(0.4, 0.5, -0.7),
             sun_dir: Vec3::new(0.3, 0.8, 0.5),
+            fog: crate::scenery::NOON_FOG,
+            distance_m: 12.,
         };
         let mut out = clean.evaluate_surface(sample);
         let allocs = crate::heap::allocs(|| {
@@ -982,6 +1212,107 @@ mod tests {
         assert!(out.color.is_finite());
         assert!(out.normal.is_finite());
         assert!((0.0..=1.0).contains(&out.color.w));
+    }
+
+    fn luminance(rgb: Vec3) -> f32 {
+        rgb.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+    }
+
+    /// Colour of `water` seen from above in the light of `shade`.
+    fn seen(water: WaterOptics, shade: Shade, depth_m: f32, distance_m: f32) -> Vec4 {
+        water
+            .under(&shade)
+            .evaluate_surface(WaterSurfaceSample {
+                world_xz: Vec2::new(0.4, -0.9),
+                depth_m,
+                time_s: 3.,
+                view_dir: Vec3::new(0.3, 0.8, 0.5),
+                sun_dir: Vec3::Y,
+                fog: crate::scenery::palette(shade).0,
+                distance_m,
+            })
+            .color
+    }
+
+    #[test]
+    fn foam_and_water_dim_after_dark_without_losing_opacity() {
+        use elnath_sim::Weather::*;
+        let water = WaterOptics::default();
+        for weather in [Clear, Breeze, Rain, Storm] {
+            for (depth_m, share) in [(0., 0.35), (0.83, 0.35)] {
+                let at = |time| seen(water, sky(time, weather), depth_m, 0.);
+                let (noon, dusk, night) = (
+                    at(TimeOfDay::Midday),
+                    at(TimeOfDay::Dusk),
+                    at(TimeOfDay::Night),
+                );
+                let light = |c: Vec4| luminance(c.truncate());
+                assert!(light(night) < light(noon) * share, "{weather:?} {depth_m}");
+                assert!(light(night) < light(dusk) && light(dusk) < light(noon));
+                assert_eq!(night.w, noon.w);
+            }
+        }
+        // Foam as it was mixed before took its full daylight colour.
+        let foam = seen(water, sky(TimeOfDay::Night, Clear), 0., 0.);
+        assert!(luminance(foam.truncate()) < luminance(FOAM_COLOR) * 0.75 * 0.4);
+    }
+
+    #[test]
+    fn water_takes_the_hue_of_the_hour_and_the_weather() {
+        use elnath_sim::Weather::*;
+        let at =
+            |time, weather| seen(WaterOptics::default(), sky(time, weather), 0.83, 0.).truncate();
+        let noon = at(TimeOfDay::Midday, Clear);
+        let warmth = |c: Vec3| c.x / c.z;
+        assert!(warmth(at(TimeOfDay::Dusk, Clear)) > warmth(noon) * 1.2);
+        assert!(at(TimeOfDay::Midday, Storm).distance(noon) > 0.005);
+        // A clear midday is the reference, so it leaves colours alone.
+        assert!(hour(crate::scenery::NOON_FOG).abs_diff_eq(Vec3::ONE, 1e-6));
+    }
+
+    #[test]
+    fn water_fades_into_the_haze_with_distance() {
+        for time in [TimeOfDay::Midday, TimeOfDay::Night] {
+            let shade = sky(time, elnath_sim::Weather::Clear);
+            let haze = slate(crate::scenery::palette(shade).0) * HAZE_LEVEL;
+            let off = |distance_m| {
+                seen(WaterOptics::default(), shade, 0.83, distance_m)
+                    .truncate()
+                    .distance(haze)
+            };
+            assert_eq!(off(0.), off(6.));
+            assert!(off(20.) < off(6.) && off(68.) < off(20.));
+            assert!(off(68.) < off(0.) * 0.25);
+        }
+    }
+
+    #[test]
+    fn hour_and_haze_match_the_world_shader() {
+        let world = include_str!("world.wgsl");
+        let water = include_str!("water.wesl");
+        let body = |src: &'static str, name: &str| {
+            let from = src.find(&format!("fn {name}(")).expect("function");
+            let to = src[from..].find("\n}").expect("closing brace");
+            &src[from..from + to]
+        };
+        for name in ["slate", "hour"] {
+            assert_eq!(body(water, name), body(world, name));
+        }
+        for name in ["NOON_FOG", "HAZE_CHROMA", "HAZE_LEVEL"] {
+            let line = world
+                .lines()
+                .find(|line| line.starts_with(&format!("const {name} = ")))
+                .expect("constant");
+            assert!(water.lines().any(|l| l == line), "{line}");
+        }
+        assert!(world.contains(&format!("const HAZE_LEVEL = {HAZE_LEVEL};")));
+        assert!(water.contains(&format!(
+            "const HOUR_SHARE: f32 = {};",
+            crate::scenery::HOUR_SHARE
+        )));
+        let mist_src = include_str!("mist.wgsl");
+        assert!(mist_src.contains("const FULL_HAZE = 0.94;"));
+        assert!(mist_src.contains("const NEAR_HAZE_M = 68.0;"));
     }
 
     #[test]
@@ -1161,6 +1492,10 @@ mod tests {
             "MAX_WRAP_INPUT",
             "MAX_RIPPLE_FREQ_RAD_M",
             "MAX_RIPPLE_SPEED_RAD_S",
+            "FOAM_COLOR * day",
+            "lit_body * day",
+            "* sky_light;",
+            "mist(distance_m)",
             "let max_abs = max(max(abs_v.x, abs_v.y), abs_v.z);",
             "let xz = wrap_world_xz(world_xz);",
             "let k1 = clamp(freq_rad_m, 0.0, MAX_RIPPLE_FREQ_RAD_M);",
