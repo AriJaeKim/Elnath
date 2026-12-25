@@ -484,9 +484,14 @@ impl ZoneServer {
     pub fn endpoint(&self) -> Entity {
         self.endpoint
     }
-    /// The slot a peer holds, connected or not.
+    /// The slot a peer holds, connected or not. A peer can have reserved several
+    /// by name: its connected one comes first, then the one it left last.
     pub fn slot(&self, peer: PeerId) -> Option<usize> {
-        self.seats.iter().position(|seat| seat.owner == Some(peer))
+        let seats = self.seats.iter().enumerate();
+        seats
+            .filter(|(_, seat)| seat.owner == Some(peer))
+            .max_by_key(|(_, seat)| (seat.link.is_some(), seat.disconnected_at))
+            .map(|(slot, _)| slot)
     }
     pub fn connected(&self, slot: usize) -> bool {
         self.seats.get(slot).is_some_and(|seat| seat.link.is_some())
@@ -722,8 +727,9 @@ impl ZoneServer {
         {
             return Err(Refusal::SeatTaken);
         }
-        // One seat per peer: a live one elsewhere refuses this link, and an idle
-        // one is released below.
+        // One live seat per peer: a live one elsewhere refuses this link, and an
+        // idle open claim is released below. An idle named seat stays reserved,
+        // or an open token could take its saved actor and pack.
         let elsewhere = |i: usize, seat: &Seat| i != slot && seat.owner == Some(peer);
         if self
             .seats
@@ -735,7 +741,7 @@ impl ZoneServer {
         }
         let (region, at) = self.atlas.whereabouts(slot).ok_or(Refusal::NoSuchSeat)?;
         for (i, seat) in self.seats.iter_mut().enumerate() {
-            if elsewhere(i, seat) {
+            if elsewhere(i, seat) && seat.open_claim {
                 seat.release();
             }
         }
@@ -1291,6 +1297,45 @@ mod tests {
         );
         assert_eq!(zone.slot(peer), Some(1));
         assert!(!zone.seats[1].open_claim);
+    }
+
+    #[test]
+    fn a_peer_that_moves_between_named_seats_keeps_the_first_from_open_tokens() {
+        let (mut app, mut zone) = zone(3);
+        let world = app.world_mut();
+        let now = crate::unix_now();
+        let mut join = |zone: &mut ZoneServer, named, id| {
+            let token = SeatToken::issue(&TEST_KEYS.1, named, id, now, 60)
+                .unwrap()
+                .user_data();
+            let link = world.spawn_empty().id();
+            zone.seat(world, link, PeerId::Netcode(id), Some(&token))
+        };
+        let mover = PeerId::Netcode(5);
+        assert_eq!(join(&mut zone, Some(0), 5), Ok(0));
+        zone.seats[0].disconnect(1);
+        assert_eq!(join(&mut zone, Some(1), 5), Ok(1));
+        assert_eq!(
+            (zone.seats[0].owner, zone.seats[0].open_claim),
+            (Some(mover), false)
+        );
+        // The connected seat is the one the peer holds.
+        assert_eq!(zone.slot(mover), Some(1));
+
+        // Unrelated open tokens get the seat nobody named, then none.
+        assert_eq!(join(&mut zone, None, 6), Ok(2));
+        assert_eq!(join(&mut zone, None, 7), Err(Refusal::ZoneFull));
+        assert_eq!(zone.seats[0].owner, Some(mover));
+
+        // An open token returns the peer to the seat it left last, and seat 0
+        // still answers to its name.
+        zone.seats[1].disconnect(2);
+        assert_eq!(join(&mut zone, None, 5), Ok(1));
+        assert!(!zone.seats[1].open_claim);
+        zone.seats[1].disconnect(3);
+        assert_eq!(join(&mut zone, Some(0), 5), Ok(0));
+        assert_eq!(zone.seats[1].owner, Some(mover));
+        assert_eq!(join(&mut zone, None, 7), Err(Refusal::ZoneFull));
     }
 
     /// The state as it was built from nothing before `refresh` existed.
