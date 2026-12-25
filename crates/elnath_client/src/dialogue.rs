@@ -6,10 +6,28 @@ use fluent_bundle::{FluentArgs, FluentResource, concurrent::FluentBundle};
 use std::collections::HashMap;
 use unic_langid::LanguageIdentifier;
 
-const LOCALES: [(&str, &str); 2] = [
-    ("en-US", include_str!("../../../assets/locales/en-US.ftl")),
-    ("ja-JP", include_str!("../../../assets/locales/ja-JP.ftl")),
-];
+/// A locale tag with its base file, then one file per panel. A panel's strings
+/// live in `panels/<feature>.<tag>.ftl`, so panels never edit the same file.
+macro_rules! locale {
+    ($tag:literal) => {
+        locale!(
+            $tag: "focus", "craft", "combat", "wilds", "plots", "civics", "forge", "duel"
+        )
+    };
+    ($tag:literal: $($panel:literal),+) => {
+        (
+            $tag,
+            &[
+                include_str!(concat!("../../../assets/locales/", $tag, ".ftl")),
+                $(include_str!(concat!(
+                    "../../../assets/locales/panels/", $panel, ".", $tag, ".ftl"
+                )),)+
+            ],
+        )
+    };
+}
+
+const LOCALES: [(&str, &[&str]); 2] = [locale!("en-US"), locale!("ja-JP")];
 
 #[derive(Resource)]
 pub struct Speech {
@@ -34,8 +52,9 @@ impl Default for Speech {
     }
 }
 
-/// Load what parses. A damaged entry costs its own line, never the session.
-fn load(tag: &str, source: &str) -> (FluentBundle<FluentResource>, Vec<String>) {
+/// Load what parses. A damaged entry costs its own line, never the session. A
+/// key defined twice, in one file or two, is a fault and keeps its first text.
+fn load(tag: &str, sources: &[&str]) -> (FluentBundle<FluentResource>, Vec<String>) {
     let mut faults = vec![];
     let locale = tag.parse::<LanguageIdentifier>().unwrap_or_else(|error| {
         faults.push(format!("{tag}: {error}"));
@@ -44,12 +63,15 @@ fn load(tag: &str, source: &str) -> (FluentBundle<FluentResource>, Vec<String>) 
     let mut bundle = FluentBundle::new_concurrent(vec![locale]);
     // Both locales are LTR. Invisible isolation marks would delay mouth cues.
     bundle.set_use_isolating(false);
-    let resource = FluentResource::try_new(source.to_owned()).unwrap_or_else(|(rest, errors)| {
-        faults.extend(errors.iter().map(|error| format!("{tag}: {error}")));
-        rest
-    });
-    if let Err(errors) = bundle.add_resource(resource) {
-        faults.extend(errors.iter().map(|error| format!("{tag}: {error}")));
+    for &source in sources {
+        let resource =
+            FluentResource::try_new(source.to_owned()).unwrap_or_else(|(rest, errors)| {
+                faults.extend(errors.iter().map(|error| format!("{tag}: {error}")));
+                rest
+            });
+        if let Err(errors) = bundle.add_resource(resource) {
+            faults.extend(errors.iter().map(|error| format!("{tag}: {error}")));
+        }
     }
     (bundle, faults)
 }
@@ -57,23 +79,23 @@ fn load(tag: &str, source: &str) -> (FluentBundle<FluentResource>, Vec<String>) 
 impl Speech {
     pub fn new(request: &str) -> Self {
         let requested = request.parse::<LanguageIdentifier>().ok();
-        let (tag, source) = LOCALES
+        let (tag, files) = LOCALES
             .iter()
             .copied()
             .find(|(tag, _)| requested.as_ref().is_some_and(|id| id == tag))
             .unwrap_or(LOCALES[0]);
-        let mut sources = vec![(tag, source)];
+        let mut sources = vec![(tag, files)];
         if tag != LOCALES[0].0 {
             sources.push(LOCALES[0]);
         }
         Self::from_sources(&sources)
     }
 
-    fn from_sources(sources: &[(&str, &str)]) -> Self {
+    fn from_sources(sources: &[(&str, &[&str])]) -> Self {
         let bundles = sources
             .iter()
-            .map(|(tag, source)| {
-                let (bundle, faults) = load(tag, source);
+            .map(|(tag, files)| {
+                let (bundle, faults) = load(tag, files);
                 for fault in faults {
                     error!("Damaged dialogue: {fault}");
                 }
@@ -84,13 +106,21 @@ impl Speech {
         // simulation. Index their single-line literals only for display.
         let literals = LOCALES[0]
             .1
-            .lines()
+            .iter()
+            .flat_map(|source| source.lines())
             .filter_map(|line| {
                 let (id, value) = line.split_once(" = ")?;
                 (id.starts_with("reason-") || id.starts_with("drive-")).then_some((value, id))
             })
             .collect();
         Self { bundles, literals }
+    }
+
+    /// Whether the chosen locale is Japanese, whose lines follow [`wrap_jlreq`].
+    pub fn is_japanese(&self) -> bool {
+        self.bundles
+            .first()
+            .is_some_and(|bundle| bundle.locales[0].language.as_str() == "ja")
     }
 
     pub fn literal(&self, source: &str) -> String {
@@ -247,14 +277,8 @@ impl Conversation<'_> {
 
 /// Returns `true` for JLREQ *gyōtō kinsoku* (line-start prohibited) characters:
 /// closing brackets, CJK punctuation, prolonged sound mark, small kana, and
-/// Japanese iteration marks that must not begin a wrapped line.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "ready for UTF-8 CJK/kana dialogue HUD integration"
-    )
-)]
+/// Japanese iteration marks that must not begin a wrapped line. ASCII and
+/// half-width closers count too, since Japanese lines mix them in.
 pub const fn is_line_start_prohibited(ch: char) -> bool {
     matches!(
         ch,
@@ -273,6 +297,12 @@ pub const fn is_line_start_prohibited(ch: char) -> bool {
             | '》'
             | '〉'
             | '〕'
+            | '］'
+            | '〙'
+            | '〗'
+            | '｠'
+            | '»'
+            | '〟'
             | '｝'
             | '”'
             | '’'
@@ -306,22 +336,56 @@ pub const fn is_line_start_prohibited(ch: char) -> bool {
             | 'ゞ'
             | 'ヽ'
             | 'ヾ'
+            | 'ゕ'
+            | 'ゖ'
+            | '‼'
+            | '⁇'
+            | '⁈'
+            | '⁉'
+            | '!'
+            | ')'
+            | ','
+            | '.'
+            | ':'
+            | ';'
+            | '?'
+            | ']'
+            | '}'
+            // Half-width full stop, closing bracket, comma and middle dot.
+            | '\u{FF61}'
+            | '\u{FF63}'..='\u{FF65}'
+            // Half-width small kana and sound mark, then the voicing marks.
+            | '\u{FF67}'..='\u{FF70}'
+            | '\u{FF9E}'..='\u{FF9F}'
+            // Small kana for Ainu.
+            | '\u{31F0}'..='\u{31FF}'
     )
 }
 
 /// Returns `true` for JLREQ *gyōmatsu kinsoku* (line-end prohibited) opening
 /// brackets and quotation marks that must not sit stranded at the end of a line.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "ready for UTF-8 CJK/kana dialogue HUD integration"
-    )
-)]
 pub const fn is_line_end_prohibited(ch: char) -> bool {
     matches!(
         ch,
-        '（' | '「' | '『' | '【' | '《' | '〈' | '〔' | '｛' | '“' | '‘'
+        '（' | '「'
+            | '『'
+            | '【'
+            | '《'
+            | '〈'
+            | '〔'
+            | '［'
+            | '〘'
+            | '〖'
+            | '｟'
+            | '«'
+            | '〝'
+            | '｛'
+            | '“'
+            | '‘'
+            | '('
+            | '['
+            | '{'
+            | '\u{FF62}'
     )
 }
 
@@ -362,20 +426,20 @@ const fn is_cjk_breakable(ch: char) -> bool {
     is_fullwidth(ch) || matches!(ch, '\u{FF61}'..='\u{FF9F}')
 }
 
+/// Symbols a fallback font can draw a whole em wide or more: general
+/// punctuation, arrows, shapes, dingbats and emoji.
+const fn is_wide_symbol(ch: char) -> bool {
+    matches!(ch, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205E}' | '\u{2100}'..='\u{2BFF}')
+        || matches!(ch, '\u{1F000}'..='\u{1FAFF}')
+}
+
 /// Terminal/HUD column width of a single Unicode scalar value:
-/// `0` for combining/joiner marks, `2` for full-width CJK/kana/punctuation,
-/// and `1` for ASCII/Latin/half-width characters.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "ready for UTF-8 CJK/kana dialogue HUD integration"
-    )
-)]
+/// `0` for combining/joiner marks, `2` for full-width CJK/kana/punctuation and
+/// wide symbols, and `1` for ASCII/Latin/half-width characters.
 pub const fn display_cols(ch: char) -> usize {
     if is_zero_width(ch) {
         0
-    } else if is_fullwidth(ch) {
+    } else if is_fullwidth(ch) || is_wide_symbol(ch) {
         2
     } else {
         1
@@ -383,13 +447,7 @@ pub const fn display_cols(ch: char) -> usize {
 }
 
 /// Total display column width of a single line.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "ready for UTF-8 CJK/kana dialogue HUD integration"
-    )
-)]
+#[cfg(test)]
 pub fn line_cols(text: &str) -> usize {
     text.chars().map(display_cols).sum()
 }
@@ -400,13 +458,6 @@ pub fn line_cols(text: &str) -> usize {
 /// (*gyōmatsu kinsoku*) rules via push-out (*oidashi*) for CJK/kana text while
 /// preserving standard ASCII word-wrapping and explicit paragraph newlines.
 /// Never panics and always makes forward progress even on narrow `max_cols`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "ready for UTF-8 CJK/kana dialogue HUD integration"
-    )
-)]
 pub fn wrap_jlreq(text: &str, max_cols: usize) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
@@ -482,9 +533,18 @@ fn wrap_paragraph_jlreq(para: &str, max_cols: usize, out: &mut Vec<String>) {
         }
 
         // No legal break exists before `end` (e.g. an overlong ASCII word or
-        // an unbreakable run of kinsoku characters). Guarantee forward progress
-        // without splitting combining marks.
-        let mut forced_end = if end > start { end } else { start + 1 };
+        // an unbreakable run of kinsoku characters). Step back to a cut both
+        // rules allow, or else guarantee forward progress without splitting
+        // combining marks.
+        let mut forced_end = (start + 1..=end)
+            .rev()
+            .find(|&cut| {
+                let next = chars[cut].1;
+                !is_zero_width(next)
+                    && !is_line_start_prohibited(next)
+                    && !prev_base_char(&chars, start, cut).is_some_and(is_line_end_prohibited)
+            })
+            .unwrap_or(end.max(start + 1));
         while forced_end < len && is_zero_width(chars[forced_end].1) {
             forced_end += 1;
         }
@@ -577,9 +637,10 @@ mod tests {
     #[test]
     fn bundles_match_and_every_message_renders() {
         use std::collections::BTreeSet;
-        let keys = |source: &'static str| {
-            source
-                .lines()
+        let keys = |sources: &[&'static str]| {
+            sources
+                .iter()
+                .flat_map(|source| source.lines())
                 .filter(|line| line.starts_with(char::is_alphabetic))
                 .map(|line| line.split_once('=').unwrap().0.trim())
                 .collect::<BTreeSet<_>>()
@@ -587,18 +648,18 @@ mod tests {
         let english = keys(LOCALES[0].1);
         let mut args = FluentArgs::new();
         // Supply the English variables, including those in referenced patterns.
-        for tail in LOCALES[0].1.split('$').skip(1) {
+        for tail in LOCALES[0].1.iter().flat_map(|s| s.split('$').skip(1)) {
             let name = tail
                 .split(|ch: char| !ch.is_ascii_alphanumeric())
                 .next()
                 .unwrap();
             args.set(name, 2);
         }
-        for (tag, source) in LOCALES {
-            assert!(source.is_ascii());
+        for (tag, sources) in LOCALES {
+            assert!(sources.iter().all(|source| source.is_ascii()));
             // Includes duplicate keys, which the set above would hide.
-            assert_eq!(load(tag, source).1, Vec::<String>::new());
-            assert_eq!(keys(source), english);
+            assert_eq!(load(tag, sources).1, Vec::<String>::new());
+            assert_eq!(keys(sources), english);
             let speech = Speech::new(tag);
             for id in &english {
                 let (value, faults) = speech.render(id, &args);
@@ -712,7 +773,10 @@ mod tests {
             }
         }
         // The rest of a damaged bundle still loads.
-        let (bundle, faults) = load("not a tag", "a = \u{3042}\n= broken\na = twice\nb = ok\n");
+        let (bundle, faults) = load(
+            "not a tag",
+            &["a = \u{3042}\n= broken\na = twice\nb = ok\n"],
+        );
         assert_eq!(faults.len(), 3, "{faults:?}");
         let speech = Speech {
             bundles: vec![bundle],
@@ -726,7 +790,7 @@ mod tests {
     fn a_gap_in_one_locale_reads_in_english() {
         let partial = "thanks = \u{3042}\u{308a}\u{304c}\u{3068}\u{3046}\n\
                        pack = { nowhere } { $count }\nhelp = { $count ->\n";
-        let speech = Speech::from_sources(&[("ja-JP", partial), LOCALES[0]]);
+        let speech = Speech::from_sources(&[("ja-JP", &[partial]), LOCALES[0]]);
         let args = FluentArgs::new();
         // Native script loads as it is and needs no fallback.
         assert_eq!(
@@ -758,10 +822,14 @@ mod tests {
     #[test]
     fn translations_take_the_same_variables() {
         use std::collections::{BTreeMap, BTreeSet};
-        let variables = |source: &'static str| {
+        let variables = |sources: &[&'static str]| {
             let mut found = BTreeMap::<_, BTreeSet<_>>::new();
             let mut id = "";
-            for line in source.lines().filter(|line| !line.starts_with('#')) {
+            for line in sources
+                .iter()
+                .flat_map(|source| source.lines())
+                .filter(|line| !line.starts_with('#'))
+            {
                 if line.starts_with(char::is_alphabetic) {
                     id = line.split_once('=').unwrap().0.trim();
                 }
@@ -775,6 +843,66 @@ mod tests {
         let english = variables(LOCALES[0].1);
         assert!(english["help"].contains("count") && english["pack"].len() == 2);
         assert_eq!(english, variables(LOCALES[1].1));
+    }
+
+    #[test]
+    fn panel_locales_load_and_reject_duplicate_keys() {
+        use std::{collections::BTreeSet, path::Path};
+        // The files on disk are the panels in the table, each in both locales.
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/locales/panels");
+        let mut panels = BTreeSet::new();
+        let mut count = 0;
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let (panel, tag) = name.strip_suffix(".ftl").unwrap().split_once('.').unwrap();
+            assert!(LOCALES.iter().any(|&(known, _)| known == tag), "{name}");
+            panels.insert(panel.to_owned());
+            count += 1;
+        }
+        assert_eq!(panels.len(), 8, "{panels:?}");
+        assert_eq!(count, panels.len() * LOCALES.len());
+        let args = FluentArgs::new();
+        for (tag, sources) in LOCALES {
+            assert_eq!(sources.len(), 1 + panels.len(), "{tag}");
+            let (bundle, faults) = load(tag, sources);
+            assert!(faults.is_empty(), "{faults:?}");
+            // One locale alone, so English cannot stand in for a gap.
+            let alone = Speech {
+                bundles: vec![bundle],
+                literals: default(),
+            };
+            for panel in &panels {
+                for part in ["title", "header"] {
+                    let key = format!("{panel}-panel-{part}");
+                    let (text, faults) = alone.render(&key, &args);
+                    assert!(faults.is_empty() && !text.contains('{'), "{tag} {key}");
+                    assert_eq!(Speech::new(tag).label(&key), text);
+                }
+            }
+            assert_eq!(alone.is_japanese(), tag == "ja-JP");
+        }
+        assert_ne!(
+            Speech::new("en-US").label("duel-panel-title"),
+            Speech::new("ja-JP").label("duel-panel-title")
+        );
+        // A panel key already in the base file or another panel is a fault, and
+        // the first text stays.
+        for (key, sources) in [
+            ("nearby", ["nearby = first", "nearby = second", "a = one"]),
+            ("a", ["nearby = base", "a = first", "a = second\nb = kept"]),
+        ] {
+            let (bundle, faults) = load("en-US", &sources);
+            assert_eq!(faults.len(), 1, "{faults:?}");
+            assert!(faults[0].contains(key), "{faults:?}");
+            let speech = Speech {
+                bundles: vec![bundle],
+                literals: default(),
+            };
+            assert_eq!(speech.label(key), "first");
+        }
+        let mut clash = LOCALES[0].1.to_vec();
+        clash.push("craft = Taken by the base file\n");
+        assert_eq!(load("en-US", &clash).1.len(), 1);
     }
 
     #[test]
@@ -917,6 +1045,29 @@ mod tests {
         // Combining marks stay attached to their base character.
         let accented = wrap_jlreq("cafe\u{0301} あいう", 6);
         assert_eq!(accented, vec!["cafe\u{0301}", "あいう"]);
+    }
+
+    #[test]
+    fn wrap_jlreq_applies_kinsoku_to_ascii_punctuation_and_forced_cuts() {
+        // An ASCII or half-width closer after kana stays with its line.
+        for ch in [
+            '!', '?', ')', '.', ',', ']', '\u{FF61}', '\u{FF63}', '］', '〟',
+        ] {
+            let lines = wrap_jlreq(&format!("あいうえお{ch}かき"), 10);
+            assert_eq!(lines[0], "あいうえ", "{ch}: {lines:?}");
+        }
+        for ch in ['(', '[', '［', '〝', '\u{FF62}'] {
+            let lines = wrap_jlreq(&format!("あいうえ{ch}かき"), 10);
+            assert_eq!(lines[0], "あいうえ", "{ch}: {lines:?}");
+        }
+        // A word cut by force moves the cut off its punctuation.
+        assert_eq!(wrap_jlreq("abcdefgh!", 8), vec!["abcdefg", "h!"]);
+        assert_eq!(wrap_jlreq("abcdefg(h", 8), vec!["abcdefg", "(h"]);
+        // Nothing but closers leaves no legal cut, and still makes progress.
+        assert_eq!(wrap_jlreq("！！！", 4), vec!["！！", "！"]);
+        // Wide symbols take two columns without becoming kana break points.
+        assert_eq!(line_cols("\u{1f528}…→"), 6);
+        assert_eq!(wrap_jlreq("\u{1f528}\u{1f528}\u{1f528}", 4).len(), 2);
     }
 
     #[test]

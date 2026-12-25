@@ -4,7 +4,7 @@ use super::{
 };
 #[cfg(test)]
 use crate::REGION;
-use crate::dialogue::{Speech, tr};
+use crate::dialogue::{Speech, tr, wrap_jlreq};
 use bevy::prelude::*;
 use elnath_core::{
     Background, BuildingKind, INVENTORY_SLOTS, Item, ItemKind, Maker, Memory, Motivation,
@@ -117,6 +117,21 @@ const CLOCK_ROW_LEFT_PX: i32 = 60;
 const CLOCK_ROW_WIDTH_PX: i32 = 216;
 const CLOCK_SLICE_LEFT_PX: f32 = 64.;
 const CLOCK_SLICE_RIGHT_PX: f32 = 29.;
+
+const TOAST_LEFT_PX: f32 = 494.;
+const TOAST_MAX_WIDTH_PX: f32 = 442.;
+const TOAST_PAD_PX: Vec2 = Vec2::new(14., 9.);
+const TOAST_FONT_PX: f32 = 15.;
+const RESIDENT_PLATE: &[u8] = include_bytes!("../../../assets/textures/resident.png");
+const MEMORIES_LEFT_PX: f32 = 2.;
+const MEMORIES_ACCENT_PX: f32 = 5.;
+const MEMORIES_PAD_PX: Vec2 = Vec2::new(12., 8.);
+const MEMORIES_FONT_PX: f32 = 14.;
+
+/// Width field of a PNG header, so a child can size itself from its plate.
+const fn png_width(png: &[u8]) -> u32 {
+    u32::from_be_bytes([png[16], png[17], png[18], png[19]])
+}
 
 fn plate_with(
     images: &mut Assets<Image>,
@@ -253,6 +268,69 @@ pub fn fit(mut rows: Query<(&mut Text, &Fit, &mut TextFont), Changed<Text>>) {
     }
 }
 
+/// A block of running text that breaks by JLREQ *kinsoku* rules in Japanese.
+/// Other locales keep Bevy's own wrapping.
+#[derive(Component)]
+pub struct Kinsoku {
+    size: f32,
+    /// Widest the text can be inside its box.
+    width: f32,
+    /// Window width the text cannot use, for a box that shrinks with the window.
+    margin: Option<f32>,
+    /// Columns the shown text was broken at. `None` leaves breaks to Bevy.
+    cols: Option<usize>,
+}
+
+impl Kinsoku {
+    /// Japanese needs room for one full-width character.
+    const FEWEST_COLS: usize = 2;
+
+    const fn new(size: f32, width: f32, margin: Option<f32>) -> Self {
+        Self {
+            size,
+            width,
+            margin,
+            cols: None,
+        }
+    }
+
+    /// Columns that fit. A column is one Latin advance, 0.6 em, so the two of a
+    /// full-width character leave its 1 em some slack. `None` outside Japanese,
+    /// and before the window has a size.
+    fn columns(&self, s: &Speech, target: &ComputedUiRenderTargetInfo) -> Option<usize> {
+        let window = target.logical_size().x;
+        if !s.is_japanese() || window <= 0. {
+            return None;
+        }
+        let width = self
+            .margin
+            .map_or(self.width, |margin| self.width.min(window - margin));
+        // The cast floors, and takes a negative width to zero.
+        let cols = (width / (Fit::char_em('0') * self.size)) as usize;
+        (cols >= Self::FEWEST_COLS).then_some(cols)
+    }
+
+    /// Break `text` for the current locale and window, and tell Bevy whether it
+    /// still has lines to break.
+    fn lay(
+        &mut self,
+        text: String,
+        s: &Speech,
+        target: &ComputedUiRenderTargetInfo,
+        layout: &mut Mut<TextLayout>,
+    ) -> String {
+        self.cols = self.columns(s, target);
+        let (text, linebreak) = match self.cols {
+            Some(cols) => (wrap_jlreq(&text, cols).join("\n"), LineBreak::NoWrap),
+            None => (text, LineBreak::WordOrCharacter),
+        };
+        if layout.linebreak != linebreak {
+            layout.linebreak = linebreak;
+        }
+        text
+    }
+}
+
 pub(crate) fn row(
     text: impl Into<String>,
     size: f32,
@@ -352,19 +430,24 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
-            left: px(494),
+            left: px(TOAST_LEFT_PX),
             bottom: px(24),
-            max_width: px(442),
-            padding: UiRect::axes(px(14), px(9)),
+            max_width: px(TOAST_MAX_WIDTH_PX),
+            padding: UiRect::axes(px(TOAST_PAD_PX.x), px(TOAST_PAD_PX.y)),
             ..default()
         },
         BackgroundColor(LIME),
         TextColor(INK),
-        TextFont::from_font_size(15.),
+        TextFont::from_font_size(TOAST_FONT_PX),
         // Unrecognized diagnostics can hold a word longer than the badge.
         TextLayout::linebreak(LineBreak::WordOrCharacter),
         Text::default(),
         Field::Toast,
+        Kinsoku::new(
+            TOAST_FONT_PX,
+            TOAST_MAX_WIDTH_PX - 2. * TOAST_PAD_PX.x,
+            Some(TOAST_LEFT_PX + 2. * TOAST_PAD_PX.x),
+        ),
     ));
     commands
         .spawn(plate(
@@ -427,7 +510,7 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
     commands
         .spawn(plate(
             &mut images,
-            include_bytes!("../../../assets/textures/resident.png"),
+            RESIDENT_PLATE,
             Val::Auto,
             px(22),
             px(20),
@@ -445,19 +528,27 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
                 Node {
                     position_type: PositionType::Absolute,
                     top: px(206),
-                    left: px(2),
+                    left: px(MEMORIES_LEFT_PX),
                     right: px(0),
-                    padding: UiRect::axes(px(12), px(8)),
-                    border: UiRect::left(px(5)),
+                    padding: UiRect::axes(px(MEMORIES_PAD_PX.x), px(MEMORIES_PAD_PX.y)),
+                    border: UiRect::left(px(MEMORIES_ACCENT_PX)),
                     ..default()
                 },
                 BorderColor::all(AQUA),
                 BackgroundColor(INK),
                 TextColor(Color::WHITE),
-                TextFont::from_font_size(14.),
+                TextFont::from_font_size(MEMORIES_FONT_PX),
                 TextLayout::linebreak(LineBreak::WordOrCharacter),
                 Text::default(),
                 Field::Memories,
+                Kinsoku::new(
+                    MEMORIES_FONT_PX,
+                    png_width(RESIDENT_PLATE) as f32
+                        - MEMORIES_LEFT_PX
+                        - MEMORIES_ACCENT_PX
+                        - 2. * MEMORIES_PAD_PX.x,
+                    None,
+                ),
             ));
         });
     commands
@@ -871,8 +962,21 @@ pub struct HudCache {
     state: Option<HudState>,
 }
 
-type HudFieldQuery<'w, 's> =
-    Query<'w, 's, (Ref<'static, Field>, &'static mut Text, &'static mut Node)>;
+type HudWrap = (
+    &'static mut Kinsoku,
+    &'static ComputedUiRenderTargetInfo,
+    &'static mut TextLayout,
+);
+type HudFieldQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Ref<'static, Field>,
+        &'static mut Text,
+        &'static mut Node,
+        Option<HudWrap>,
+    ),
+>;
 type HudFieldSet<'w, 's> = (Query<'w, 's, (), Added<Field>>, HudFieldQuery<'w, 's>);
 
 pub fn refresh(
@@ -1056,14 +1160,24 @@ pub fn refresh(
 
     let force_all = s.is_changed() || valley.is_changed();
     let feedback_dirty = feedback.is_changed() && matches!(state.toast, ToastKey::Message(_));
-    if !force_all && !feedback_dirty && cache.state.as_ref() == Some(&state) && added.is_empty() {
+    // A resize or a new UI scale moves the Japanese line breaks.
+    let resized = fields
+        .iter()
+        .any(|(.., wrap)| wrap.is_some_and(|(k, target, _)| k.cols != k.columns(&s, target)));
+    if !force_all
+        && !feedback_dirty
+        && !resized
+        && cache.state.as_ref() == Some(&state)
+        && added.is_empty()
+    {
         return;
     }
     let prev = cache.state.replace(state);
     let pos = Vec3::from_array(player.metres());
-    for (field, mut text, mut node) in &mut fields {
+    for (field, mut text, mut node, wrap) in &mut fields {
         let dirty = force_all
             || field.is_added()
+            || (resized && wrap.is_some())
             || prev
                 .as_ref()
                 .is_none_or(|prior| state.field_dirty(prior, &field, feedback_dirty));
@@ -1283,6 +1397,10 @@ pub fn refresh(
                 node.display = display;
             }
         }
+        let value = match wrap {
+            Some((mut kinsoku, target, mut layout)) => kinsoku.lay(value, &s, target, &mut layout),
+            None => value,
+        };
         if text.0 != value {
             text.0 = value;
         }
@@ -2079,6 +2197,245 @@ pub(crate) mod tests {
                 glyphs.size.x
             );
             assert!(glyphs.size.y > 30., "{message} stayed on one line");
+        }
+    }
+
+    /// [`layout`] with the live [`refresh`] running over a solo world.
+    fn live_layout(locale: &str, journal: RegionJournal) -> App {
+        let bundle = elnath_worldgen::generate(REGION).unwrap();
+        let mut app = layout(Speech::new(locale));
+        app.insert_resource(Valley::new(&bundle.region))
+            .insert_resource(journal)
+            .init_resource::<Feedback>()
+            .init_resource::<Controls>()
+            .add_systems(Update, refresh.before(fit));
+        app.update();
+        app
+    }
+
+    fn solo() -> RegionJournal {
+        RegionJournal::new(
+            elnath_sim::Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap(),
+        )
+    }
+
+    /// The shown text, its line breaking, its size and the room it has.
+    fn block(app: &mut App, toast: bool) -> (String, LineBreak, Vec2, Vec2) {
+        for _ in 0..3 {
+            app.update();
+        }
+        let world = app.world_mut();
+        world
+            .query::<(
+                &Field,
+                &Text,
+                &TextLayout,
+                &bevy::text::TextLayoutInfo,
+                &ComputedNode,
+            )>()
+            .iter(world)
+            .find(|(field, ..)| match field {
+                Field::Toast => toast,
+                Field::Memories => !toast,
+                _ => false,
+            })
+            .map(|(_, text, layout, glyphs, node)| {
+                let room = node.content_box().size();
+                (text.0.clone(), layout.linebreak, glyphs.size, room)
+            })
+            .unwrap()
+    }
+
+    fn resize(app: &mut App, width: u32) {
+        let world = app.world_mut();
+        let mut cameras = world.query::<&mut Camera>();
+        let mut camera = cameras.single_mut(world).unwrap();
+        let target = camera.computed.target_info.as_mut().unwrap();
+        target.physical_size.x = width;
+    }
+
+    #[test]
+    fn ja_toast_never_starts_a_line_with_closing_punctuation() {
+        use crate::dialogue::{is_line_end_prohibited, is_line_start_prohibited, line_cols};
+        let mut app = live_layout("ja-JP", solo());
+        // One phrase per offset puts each mark at every column in turn.
+        for pad in 0..24 {
+            for phrase in [
+                "素材が足りません。葦と粘土を「小屋」の前で集めてください！",
+                "ちょっと待って、ラーメンは（まだ）です…。",
+                "Hinshitsu 58 ijou no ken o tanomeru? Arigatou!",
+            ] {
+                let message = format!("{}{}", "あ".repeat(pad), phrase.repeat(3));
+                app.world_mut()
+                    .resource_mut::<Feedback>()
+                    .show(0, &*message);
+                app.update();
+                let world = app.world_mut();
+                let (_, text, layout) = world
+                    .query::<(&Field, &Text, &TextLayout)>()
+                    .iter(world)
+                    .find(|(field, ..)| matches!(field, Field::Toast))
+                    .unwrap();
+                assert_eq!(layout.linebreak, LineBreak::NoWrap);
+                let lines: Vec<_> = text.0.lines().collect();
+                assert!(lines.len() > 1, "{text:?}");
+                for line in &lines {
+                    assert!(line_cols(line) <= 46, "{line}");
+                    assert!(!line.starts_with(is_line_start_prohibited), "{line}");
+                    assert!(!line.ends_with(is_line_end_prohibited), "{line}");
+                }
+                // Breaks replace spaces and drop nothing else.
+                let bare = |text: &str| text.split_whitespace().collect::<String>();
+                assert_eq!(bare(&text.0), bare(&message));
+            }
+        }
+        // Real glyphs stay in the badge, and in a window narrower than it.
+        for (scale, width) in [(1., 1280), (1., 760), (1.5, 1280), (2., 1280)] {
+            app.world_mut().resource_mut::<UiScale>().0 = scale;
+            resize(&mut app, width);
+            for message in [
+                "素材が足りません。もう一度、小屋の前で作ってください。".repeat(3),
+                "Hinshitsu 58 ijou no ken o tanomeru? ".repeat(4),
+                "x".repeat(200),
+                "é🔨".repeat(60),
+            ] {
+                app.world_mut()
+                    .resource_mut::<Feedback>()
+                    .show(0, &*message);
+                let (text, linebreak, size, room) = block(&mut app, true);
+                assert_eq!(linebreak, LineBreak::NoWrap);
+                assert!(text.contains('\n'), "{text}");
+                assert!(size.x <= room.x + 1., "x{scale} {width}: {size} in {room}");
+                let edge = (TOAST_LEFT_PX + TOAST_PAD_PX.x) * scale + size.x;
+                assert!(edge <= width as f32, "x{scale} {width}: {edge} px");
+            }
+        }
+    }
+
+    #[test]
+    fn english_toast_text_is_unchanged() {
+        let mut app = live_layout("en-US", solo());
+        for message in [
+            "Thanks! Could you bring me some clay of quality 58 or better? ".repeat(3),
+            "素材が足りません。葦と粘土を集めてください。".repeat(3),
+            "x".repeat(200),
+            "Two\nlines".into(),
+        ] {
+            app.world_mut()
+                .resource_mut::<Feedback>()
+                .show(0, &*message);
+            let (text, linebreak, size, room) = block(&mut app, true);
+            assert_eq!(text, message);
+            assert_eq!(linebreak, LineBreak::WordOrCharacter);
+            assert!(size.x <= room.x + 1. && size.y > 30., "{size} in {room}");
+        }
+        // The rule follows the locale both ways while the toast is up.
+        let message = "Ryoute de motsu shina wa kaban ni hairanai node chuui.";
+        app.world_mut().resource_mut::<Feedback>().show(0, message);
+        for (locale, linebreak) in [
+            ("en-US", LineBreak::WordOrCharacter),
+            ("ja-JP", LineBreak::NoWrap),
+            ("en-US", LineBreak::WordOrCharacter),
+        ] {
+            app.insert_resource(Speech::new(locale));
+            let shown = block(&mut app, true);
+            assert_eq!(shown.1, linebreak, "{locale}");
+            assert_eq!(shown.0 == message, locale == "en-US", "{locale}");
+        }
+    }
+
+    #[test]
+    fn wrapped_memories_fit_their_panel_at_every_ui_scale() {
+        use crate::live::{REACH_SQ_MM, tests as live};
+        // Meet the plaza visitor, then show that world in a real layout.
+        let mut played = live::client_in("ja-JP");
+        for _ in 0..120 {
+            let journal = played.world().resource::<RegionJournal>();
+            if journal.nearest().is_some_and(|(_, d)| d <= REACH_SQ_MM) {
+                break;
+            }
+            live::frame(&mut played, 250);
+        }
+        live::press(&mut played, KeyCode::KeyE);
+        live::frame(&mut played, 100);
+        let journal = played
+            .world_mut()
+            .remove_resource::<RegionJournal>()
+            .unwrap();
+        let mut app = live_layout("ja-JP", journal);
+        let speech = Speech::new("ja-JP");
+        // The longest event each line of the panel can name.
+        let longest = {
+            let sim = app.world().resource::<RegionJournal>().sim();
+            let clock = sim.clock();
+            let stamp = elnath_core::CraftedProvenance {
+                maker_id: Maker::Actor(0),
+                quality: 100,
+                skill_level: 10,
+                tick_crafted: 99_999_999,
+                streak: 1,
+            };
+            let episode = Episode {
+                day: clock.day,
+                time: clock.time,
+                weather: clock.weather,
+                event: Event::FilledCommission {
+                    from: 0,
+                    item: Item {
+                        kind: ItemKind::WayfarerRation,
+                        provenance: Some(stamp),
+                        purity: 100,
+                        craft_stamp: None,
+                    },
+                },
+            };
+            let mut routine = Routine::default();
+            let person = routine.people.entry(0).or_default();
+            person.trust = elnath_sim::CONFIDE_TRUST;
+            person.boundaries.confides = true;
+            routine.episodes.push(episode);
+            routine.heard.push(HeardFrom {
+                teller: 1,
+                witness: 2,
+                heard: 60,
+                hops: 2,
+                episode,
+            });
+            memories(&speech, &routine, sim.residents())
+        };
+        for scale in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2., 3.] {
+            app.world_mut().resource_mut::<UiScale>().0 = scale;
+            // What the live world shows. A new locale makes refresh write it all.
+            app.insert_resource(Speech::new("ja-JP"));
+            let (text, linebreak, size, room) = block(&mut app, false);
+            assert!(text.contains("Aisatsu 1"), "{text}");
+            assert_eq!(linebreak, LineBreak::NoWrap);
+            assert!(size.x <= room.x + 1., "x{scale}: {size} in {room}");
+            // Then the longest text, laid out by the same component. The world's
+            // own inputs stay put, so the live refresh leaves it alone.
+            for memory in [longest.clone(), "「思い出」です。".repeat(12)] {
+                let world = app.world_mut();
+                for (field, mut text, mut kinsoku, target, mut layout) in world
+                    .query::<(
+                        &Field,
+                        &mut Text,
+                        &mut Kinsoku,
+                        &ComputedUiRenderTargetInfo,
+                        &mut TextLayout,
+                    )>()
+                    .iter_mut(world)
+                {
+                    if matches!(field, Field::Memories) {
+                        text.0 = kinsoku.lay(memory.clone(), &speech, target, &mut layout);
+                    }
+                }
+                let (text, linebreak, size, room) = block(&mut app, false);
+                assert_eq!(linebreak, LineBreak::NoWrap);
+                assert!(text.lines().count() > memory.lines().count(), "{text}");
+                assert!(size.x <= room.x + 1., "x{scale}: {size} in {room}");
+                let plate = png_width(RESIDENT_PLATE) as f32 * scale;
+                assert!(room.x < plate, "x{scale}: {room} in a {plate} px plate");
+            }
         }
     }
 

@@ -9,6 +9,12 @@ base locale (en-US):
   - zero missing or extra keys relative to the base locale
   - exact { $var } placeholder set parity per message key
   - exact total key count and help-* controls-card key count summary
+
+Panel files, assets/locales/panels/<feature>.<locale>.ftl, load into the same
+bundle as their locale's base file. When that directory exists it also checks:
+  - every panel has one file per base-file locale, and no others
+  - the same encoding, syntax, key and placeholder rules within each panel
+  - no key is defined twice across a locale's base and panel files
 """
 
 from __future__ import annotations
@@ -25,9 +31,11 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LOCALES_DIR = ROOT / "assets" / "locales"
 DEFAULT_BASE_LOCALE = "en-US"
 HELP_KEY_PREFIX = "help-"
+PANELS_DIR_NAME = "panels"
 
 KEY_HEADER_RE = re.compile(r"^(-?[A-Za-z][A-Za-z0-9_-]*)[ \t]*=(.*)$")
 VAR_IDENT_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+PANEL_FILE_RE = re.compile(r"^([a-z][a-z0-9_-]*)\.([A-Za-z0-9-]+)\.ftl$")
 
 
 @dataclass(frozen=True)
@@ -320,11 +328,119 @@ def _display_dir(locales_dir: Path) -> str:
         return locales_dir.as_posix()
 
 
+def _compare_with_base(
+    base: LocaleFileResult | None, res: LocaleFileResult, errors: list[str]
+) -> dict[str, object]:
+    """Check `res` against `base`, append any errors and return its report."""
+    missing_keys: list[str] = []
+    extra_keys: list[str] = []
+    placeholder_mismatches: dict[str, dict[str, list[str]]] = {}
+
+    if base is not None and base is not res and base.utf8_valid and res.utf8_valid:
+        base_keys = set(base.messages)
+        locale_keys = set(res.messages)
+        missing_keys = sorted(base_keys - locale_keys)
+        extra_keys = sorted(locale_keys - base_keys)
+
+        for key in missing_keys:
+            errors.append(f"{res.file}: missing key '{key}' (present in {base.file})")
+        for key in extra_keys:
+            errors.append(f"{res.file}: extra key '{key}' (not in {base.file})")
+
+        for key in sorted(base_keys & locale_keys):
+            expected = base.messages[key].placeholders
+            actual = res.messages[key].placeholders
+            if expected != actual:
+                missing_vars = sorted(expected - actual)
+                extra_vars = sorted(actual - expected)
+                placeholder_mismatches[key] = {
+                    "expected": sorted(expected),
+                    "actual": sorted(actual),
+                    "missing": missing_vars,
+                    "extra": extra_vars,
+                }
+                expected_fmt = [f"${v}" for v in sorted(expected)]
+                actual_fmt = [f"${v}" for v in sorted(actual)]
+                parts = []
+                if missing_vars:
+                    parts.append("missing: " + ", ".join(f"${v}" for v in missing_vars))
+                if extra_vars:
+                    parts.append("extra: " + ", ".join(f"${v}" for v in extra_vars))
+                detail = "; ".join(parts)
+                errors.append(
+                    f"{res.file}: placeholder mismatch for key '{key}': "
+                    f"expected {expected_fmt}, found {actual_fmt} ({detail})"
+                )
+
+    return {
+        "file": res.file,
+        "utf8_valid": res.utf8_valid,
+        "lf_only": res.lf_only,
+        "total_keys": res.total_keys,
+        "help_key_count": res.help_key_count,
+        "duplicate_keys": res.duplicate_keys,
+        "empty_keys": res.empty_keys,
+        "missing_keys": missing_keys,
+        "extra_keys": extra_keys,
+        "placeholder_mismatches": placeholder_mismatches,
+    }
+
+
+def _audit_panels(
+    panels_dir: Path,
+    base_files: dict[str, LocaleFileResult],
+    base_locale: str,
+    errors: list[str],
+) -> dict[str, dict[str, dict[str, object]]]:
+    """Audit `<feature>.<locale>.ftl` files and return reports by feature and locale."""
+    panels: dict[str, dict[str, LocaleFileResult]] = {}
+    # Where each locale's bundle first defines a key. Its base file loads first.
+    owners = {
+        locale: dict.fromkeys(res.messages, res.file)
+        for locale, res in base_files.items()
+    }
+    for path in sorted(panels_dir.iterdir(), key=lambda p: p.name):
+        match = PANEL_FILE_RE.match(path.name)
+        if match is None or path.is_symlink() or not path.is_file():
+            errors.append(
+                f"{PANELS_DIR_NAME}/{path.name}: "
+                "must be a regular file named <feature>.<locale>.ftl"
+            )
+            continue
+        feature, locale = match.groups()
+        res = parse_ftl_file(path)
+        res.locale = locale
+        errors.extend(f"{PANELS_DIR_NAME}/{err}" for err in res.errors)
+        res.file = f"{PANELS_DIR_NAME}/{path.name}"
+        if locale not in base_files:
+            errors.append(f"{res.file}: no base locale file '{locale}.ftl'")
+        owned = owners.setdefault(locale, {})
+        for key in res.messages:
+            first = owned.setdefault(key, res.file)
+            if first != res.file:
+                errors.append(f"{res.file}: duplicate key '{key}' (already in {first})")
+        panels.setdefault(feature, {})[locale] = res
+
+    reports: dict[str, dict[str, dict[str, object]]] = {}
+    for feature, files in panels.items():
+        for locale in base_files:
+            if locale not in files:
+                errors.append(
+                    f"{PANELS_DIR_NAME}/{feature}.{locale}.ftl: missing panel locale file"
+                )
+        base = files.get(base_locale)
+        reports[feature] = {
+            locale: _compare_with_base(base, res, errors)
+            for locale, res in files.items()
+        }
+    return reports
+
+
 def audit_locales(
     locales_dir: Path = DEFAULT_LOCALES_DIR,
     base_locale: str = DEFAULT_BASE_LOCALE,
 ) -> dict[str, object]:
-    """Audit all Fluent (.ftl) files in `locales_dir` against `base_locale`."""
+    """Audit the Fluent (.ftl) files in `locales_dir`, and its panels, against `base_locale`."""
     errors: list[str] = []
     locale_reports: dict[str, dict[str, object]] = {}
 
@@ -337,6 +453,8 @@ def audit_locales(
             "total_keys": 0,
             "help_key_count": 0,
             "locales": locale_reports,
+            "panel_key_count": 0,
+            "panels": {},
             "errors": errors,
         }
 
@@ -350,6 +468,8 @@ def audit_locales(
             "total_keys": 0,
             "help_key_count": 0,
             "locales": locale_reports,
+            "panel_key_count": 0,
+            "panels": {},
             "errors": errors,
         }
 
@@ -366,68 +486,20 @@ def audit_locales(
     if base is None:
         errors.append(f"base locale '{base_locale}.ftl' not found in {locales_dir}")
 
-    base_keys = set(base.messages) if base is not None and base.utf8_valid else set()
-
     for locale, res in parsed.items():
-        missing_keys: list[str] = []
-        extra_keys: list[str] = []
-        placeholder_mismatches: dict[str, dict[str, list[str]]] = {}
+        locale_reports[locale] = _compare_with_base(base, res, errors)
 
-        if base is not None and base.utf8_valid and locale != base_locale and res.utf8_valid:
-            locale_keys = set(res.messages)
-            missing_keys = sorted(base_keys - locale_keys)
-            extra_keys = sorted(locale_keys - base_keys)
-
-            for key in missing_keys:
-                errors.append(
-                    f"{res.file}: missing key '{key}' (present in {base.file})"
-                )
-            for key in extra_keys:
-                errors.append(
-                    f"{res.file}: extra key '{key}' (not in {base.file})"
-                )
-
-            for key in sorted(base_keys & locale_keys):
-                expected = base.messages[key].placeholders
-                actual = res.messages[key].placeholders
-                if expected != actual:
-                    missing_vars = sorted(expected - actual)
-                    extra_vars = sorted(actual - expected)
-                    placeholder_mismatches[key] = {
-                        "expected": sorted(expected),
-                        "actual": sorted(actual),
-                        "missing": missing_vars,
-                        "extra": extra_vars,
-                    }
-                    expected_fmt = [f"${v}" for v in sorted(expected)]
-                    actual_fmt = [f"${v}" for v in sorted(actual)]
-                    parts = []
-                    if missing_vars:
-                        parts.append(
-                            "missing: " + ", ".join(f"${v}" for v in missing_vars)
-                        )
-                    if extra_vars:
-                        parts.append(
-                            "extra: " + ", ".join(f"${v}" for v in extra_vars)
-                        )
-                    detail = "; ".join(parts)
-                    errors.append(
-                        f"{res.file}: placeholder mismatch for key '{key}': "
-                        f"expected {expected_fmt}, found {actual_fmt} ({detail})"
-                    )
-
-        locale_reports[locale] = {
-            "file": res.file,
-            "utf8_valid": res.utf8_valid,
-            "lf_only": res.lf_only,
-            "total_keys": res.total_keys,
-            "help_key_count": res.help_key_count,
-            "duplicate_keys": res.duplicate_keys,
-            "empty_keys": res.empty_keys,
-            "missing_keys": missing_keys,
-            "extra_keys": extra_keys,
-            "placeholder_mismatches": placeholder_mismatches,
-        }
+    panels_dir = locales_dir / PANELS_DIR_NAME
+    panels = (
+        _audit_panels(panels_dir, parsed, base_locale, errors)
+        if panels_dir.is_dir()
+        else {}
+    )
+    panel_key_count = sum(
+        files[base_locale]["total_keys"]
+        for files in panels.values()
+        if base_locale in files
+    )
 
     return {
         "status": "fail" if errors else "pass",
@@ -436,6 +508,8 @@ def audit_locales(
         "total_keys": base.total_keys if base is not None else 0,
         "help_key_count": base.help_key_count if base is not None else 0,
         "locales": locale_reports,
+        "panel_key_count": panel_key_count,
+        "panels": panels,
         "errors": errors,
     }
 
@@ -463,6 +537,16 @@ def format_human_report(report: dict[str, object]) -> str:
                 f"  - {info['file']}: {info['total_keys']} keys "
                 f"({info['help_key_count']} {HELP_KEY_PREFIX}*), {utf8_tag}, {lf_tag}"
             )
+    panels = report.get("panels")
+    if isinstance(panels, dict) and panels:
+        lines.append(
+            f"Panels checked: {len(panels)} ({report['panel_key_count']} keys per locale)"
+        )
+        for feature, files in panels.items():
+            counts = ", ".join(
+                f"{locale} {info['total_keys']} keys" for locale, info in files.items()
+            )
+            lines.append(f"  - {feature}: {counts}")
     errors = report.get("errors")
     if isinstance(errors, list) and errors:
         lines.append(f"Errors ({len(errors)}):")

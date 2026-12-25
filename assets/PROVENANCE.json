@@ -44,6 +44,102 @@
     "origin": "Original Elnath ja-JP dialogue, HUD and customizer strings",
     "author": "Ariel"
   },
+  "assets/locales/panels/civics.en-US.ftl": {
+    "sha256": "b3f3b1cb20ba991d37c1f25c140df6d62100d9853fde05d20c85f17d9b63bc10",
+    "license": "MIT",
+    "origin": "Original Elnath en-US civics panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/civics.ja-JP.ftl": {
+    "sha256": "9596305d88d1b28d00d70b3d5fab5926b07bcd890e55e41bf5f2bb961727682a",
+    "license": "MIT",
+    "origin": "Original Elnath ja-JP civics panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/combat.en-US.ftl": {
+    "sha256": "e8d67c4b94fc14da85d9c9811b40502e0a8c98090af1b19049ff1f271d744f5c",
+    "license": "MIT",
+    "origin": "Original Elnath en-US combat panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/combat.ja-JP.ftl": {
+    "sha256": "430f87f314d5ce46bfbd35f895da2144567ee7b6315dd3be6ccac05985c7bec0",
+    "license": "MIT",
+    "origin": "Original Elnath ja-JP combat panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/craft.en-US.ftl": {
+    "sha256": "95ce1e03245a34b95736400581cb06f8725b06983112d37b4dbfb2863f26fcf5",
+    "license": "MIT",
+    "origin": "Original Elnath en-US craft panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/craft.ja-JP.ftl": {
+    "sha256": "fc74a4145a8eb2249c2c8f022637295c1444fbdd9774bf3c64d86ad712c24105",
+    "license": "MIT",
+    "origin": "Original Elnath ja-JP craft panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/duel.en-US.ftl": {
+    "sha256": "63ad811834a78353db3bf686338fbb9822e85cb7896620e36942e17d3dd92cf6",
+    "license": "MIT",
+    "origin": "Original Elnath en-US duel panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/duel.ja-JP.ftl": {
+    "sha256": "e1ea9f03b50829004c08190bbdf82b9a1b44009fd8171e385384cd683d25f7da",
+    "license": "MIT",
+    "origin": "Original Elnath ja-JP duel panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/focus.en-US.ftl": {
+    "sha256": "6fdd8ff793ae7419b7151f46fed58db3700c3d630128ac6d9847996842a87c8e",
+    "license": "MIT",
+    "origin": "Original Elnath en-US focus panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/focus.ja-JP.ftl": {
+    "sha256": "eec8fff2aec5ee3f0cf14373656cfad2c819650990a327e236ae0de717dc55f6",
+    "license": "MIT",
+    "origin": "Original Elnath ja-JP focus panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/forge.en-US.ftl": {
+    "sha256": "0563017d57e84ce280bd4bdbcc6155c3acf3803a1f190fb5557e17a77d0ff1d8",
+    "license": "MIT",
+    "origin": "Original Elnath en-US forge panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/forge.ja-JP.ftl": {
+    "sha256": "ed03724268e7067faf8c5de49cb375eaa64212976d3b2fe7067dc310566a2502",
+    "license": "MIT",
+    "origin": "Original Elnath ja-JP forge panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/plots.en-US.ftl": {
+    "sha256": "5bfa10bbe942ab07308756f5880ea8583a2b2ba7372f9f0bb3a16c0d0c6f9f7e",
+    "license": "MIT",
+    "origin": "Original Elnath en-US plots panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/plots.ja-JP.ftl": {
+    "sha256": "d4054389ff1647d71a28e31cfd70a50cd76544d1b336bc9ba33f3a0d3d340a8b",
+    "license": "MIT",
+    "origin": "Original Elnath ja-JP plots panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/wilds.en-US.ftl": {
+    "sha256": "743ada2f5c456f975c4195cf6fca3132236fef50bc83f205384299a2e94e2b0d",
+    "license": "MIT",
+    "origin": "Original Elnath en-US wilds panel strings",
+    "author": "Ariel"
+  },
+  "assets/locales/panels/wilds.ja-JP.ftl": {
+    "sha256": "854bee95723dba1b71090b277bc55ab5c8c3a2efeea933f87ff463cb2605ae48",
+    "license": "MIT",
+    "origin": "Original Elnath ja-JP wilds panel strings",
+    "author": "Ariel"
+  },
   "assets/textures/README.md": {
     "sha256": "82adf4a0cdf79823e1c4e629aa974cdc05c28506f6a107284e73fa411568d36c",
     "license": "MIT",

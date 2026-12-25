@@ -36,6 +36,18 @@ class RealRepositoryLocalesTests(unittest.TestCase):
             self.assertEqual(info["extra_keys"], [])
             self.assertEqual(info["placeholder_mismatches"], {})
 
+    def test_repo_panels_are_paired_with_exact_key_counts(self):
+        report = audit.audit_locales()
+        self.assertEqual(
+            sorted(report["panels"]),
+            ["civics", "combat", "craft", "duel", "focus", "forge", "plots", "wilds"],
+        )
+        self.assertEqual(report["panel_key_count"], 16)
+        for feature, files in report["panels"].items():
+            self.assertEqual(sorted(files), ["en-US", "ja-JP"], feature)
+            for info in files.values():
+                self.assertEqual(info["total_keys"], 2, info["file"])
+
     def test_cli_human_and_json_output_on_repo(self):
         human = subprocess.run(
             [sys.executable, "-I", "-B", audit.__file__],
@@ -46,6 +58,7 @@ class RealRepositoryLocalesTests(unittest.TestCase):
         self.assertEqual(human.stderr, "")
         self.assertIn("Fluent locale parity audit: PASS", human.stdout)
         self.assertIn("248 keys, 28 help-* card keys", human.stdout)
+        self.assertIn("Panels checked: 8 (16 keys per locale)", human.stdout)
         self.assertIn("Errors: 0", human.stdout)
 
         as_json = subprocess.run(
@@ -393,6 +406,106 @@ class SyntheticFixtureTests(unittest.TestCase):
         self.assertTrue(
             any("missing required default variant" in err for err in report["errors"]),
             report["errors"],
+        )
+
+    def panel_report(self, panels: dict[str, str]) -> dict[str, object]:
+        """Audit `panels` beside a valid two-locale base with one key, `greet`."""
+        self.write_ftl("en-US.ftl", "greet = Hello\n")
+        self.write_ftl("ja-JP.ftl", "greet = Konnichiwa\n")
+        (self.dir / "panels").mkdir()
+        for name, content in panels.items():
+            self.write_ftl(f"panels/{name}", content)
+        return audit.audit_locales(self.dir)
+
+    def test_panels_directory_is_optional(self):
+        self.write_ftl("en-US.ftl", "greet = Hello\n")
+        report = audit.audit_locales(self.dir)
+        self.assertEqual(report["status"], "pass", report["errors"])
+        self.assertEqual(report["panels"], {})
+        self.assertEqual(report["panel_key_count"], 0)
+
+    def test_matching_panel_pairs_pass_and_leave_base_counts_alone(self):
+        report = self.panel_report(
+            {
+                "duel.en-US.ftl": "duel-title = Duel { $who }\n",
+                "duel.ja-JP.ftl": "duel-title = { $who } to kettou\n",
+                "focus.en-US.ftl": "focus-title = Focus\nfocus-head = Slots\n",
+                "focus.ja-JP.ftl": "focus-head = Waku\nfocus-title = Shuuchuu\n",
+            }
+        )
+        self.assertEqual(report["status"], "pass", report["errors"])
+        self.assertEqual(report["total_keys"], 1)
+        self.assertEqual(report["panel_key_count"], 3)
+        self.assertEqual(sorted(report["panels"]), ["duel", "focus"])
+
+    def test_panel_faults_are_reported_once_with_their_path(self):
+        good = {"duel.en-US.ftl": "duel-title = Duel { $who }\n"}
+        ja = "duel-title = Kettou { $who }\n"
+        cases = {
+            "missing pair": (
+                good,
+                "panels/duel.ja-JP.ftl: missing panel locale file",
+            ),
+            "missing base pair": (
+                {"duel.ja-JP.ftl": ja},
+                "panels/duel.en-US.ftl: missing panel locale file",
+            ),
+            "missing key": (
+                {**good, "duel.ja-JP.ftl": "# none\n"},
+                "panels/duel.ja-JP.ftl: missing key 'duel-title' "
+                "(present in panels/duel.en-US.ftl)",
+            ),
+            "extra key": (
+                {**good, "duel.ja-JP.ftl": ja + "duel-stray = Yobun\n"},
+                "panels/duel.ja-JP.ftl: extra key 'duel-stray' "
+                "(not in panels/duel.en-US.ftl)",
+            ),
+            "placeholder mismatch": (
+                {**good, "duel.ja-JP.ftl": "duel-title = Kettou\n"},
+                "panels/duel.ja-JP.ftl: placeholder mismatch for key 'duel-title': "
+                "expected ['$who'], found [] (missing: $who)",
+            ),
+            "repeated in one file": (
+                {**good, "duel.ja-JP.ftl": ja + ja},
+                "panels/duel.ja-JP.ftl: duplicate key 'duel-title' at line 2 "
+                "(first defined at line 1)",
+            ),
+            "unknown locale": (
+                {**good, "duel.ja-JP.ftl": ja, "duel.fr-FR.ftl": ja},
+                "panels/duel.fr-FR.ftl: no base locale file 'fr-FR.ftl'",
+            ),
+            "bad name": (
+                {**good, "duel.ja-JP.ftl": ja, "notes.txt": "x"},
+                "panels/notes.txt: must be a regular file named <feature>.<locale>.ftl",
+            ),
+        }
+        for name, (panels, expected) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                self.dir = Path(directory)
+                report = self.panel_report(panels)
+                self.assertEqual(report["status"], "fail")
+                self.assertEqual(report["errors"], [expected])
+
+    def test_catches_keys_repeated_across_base_and_panels(self):
+        report = self.panel_report(
+            {
+                "duel.en-US.ftl": "title = Duel\ngreet = Bow\n",
+                "duel.ja-JP.ftl": "title = Kettou\ngreet = Rei\n",
+                "focus.en-US.ftl": "title = Focus\n",
+                "focus.ja-JP.ftl": "title = Shuuchuu\n",
+            }
+        )
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(
+            sorted(report["errors"]),
+            [
+                "panels/duel.en-US.ftl: duplicate key 'greet' (already in en-US.ftl)",
+                "panels/duel.ja-JP.ftl: duplicate key 'greet' (already in ja-JP.ftl)",
+                "panels/focus.en-US.ftl: duplicate key 'title' "
+                "(already in panels/duel.en-US.ftl)",
+                "panels/focus.ja-JP.ftl: duplicate key 'title' "
+                "(already in panels/duel.ja-JP.ftl)",
+            ],
         )
 
     def test_cli_returns_nonzero_on_failure(self):
