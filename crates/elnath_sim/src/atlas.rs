@@ -8,7 +8,7 @@ use crate::{
     digest,
     expedition::{Expedition, Log},
     seal,
-    simulation::{MAX_ACTORS, RegionDelta},
+    simulation::{EncodedDelta, MAX_ACTORS, RegionDelta},
     terrain::Body,
 };
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,8 @@ pub struct DigestStats {
 
 // Only JSON produced from a typed delta is cached. Never splice input bytes
 // into the canonical encoding. Evicting terrain preserves this exact delta.
-// An occupied region changes every tick, so its JSON is encoded in place.
+// An occupied region changes every tick, so only its simulation keeps JSON, of
+// the parts that did not change.
 struct RegionEntry {
     slot: Slot,
     json: OnceLock<Box<RawValue>>,
@@ -76,7 +77,7 @@ struct RegionEntry {
 #[serde(untagged)]
 enum RegionJson<'a> {
     Cached(&'a RawValue),
-    Typed(RegionDelta<'a>),
+    Active(EncodedDelta<'a>),
 }
 
 impl RegionEntry {
@@ -99,9 +100,9 @@ impl RegionEntry {
                 occupants: 1..,
             } => {
                 stats.encoded_regions += 1;
-                return Ok(Some(RegionJson::Typed(sim.delta())));
+                return Ok(Some(RegionJson::Active(sim.encoded_delta()?)));
             }
-            Slot::Loaded { sim, .. } => to_raw_value(&sim.delta())?,
+            Slot::Loaded { sim, .. } => to_raw_value(&sim.encoded_delta()?)?,
             Slot::Stored(delta) if delta.tick == 0 => return Ok(None),
             Slot::Stored(delta) => to_raw_value(delta)?,
         };
@@ -882,7 +883,7 @@ impl Atlas {
         let save = self.snapshot(self.encoded_regions(&mut DigestStats::default())?);
         let delta_bytes = save.regions.iter().map(|(_, region)| match region {
             RegionJson::Cached(json) => json.get().len(),
-            RegionJson::Typed(_) => TYPICAL_REGION_BYTES,
+            RegionJson::Active(_) => TYPICAL_REGION_BYTES,
         });
         // Leave room for coordinates, the envelope and typical actor records.
         let capacity = delta_bytes.sum::<usize>()
@@ -955,12 +956,22 @@ impl Atlas {
                 .restore(log.into_owned(), save.actors.len())?;
         }
         atlas.actors = save.actors.iter().map(|actor| actor.region).collect();
+        // A save from before the supply cap loads with its stores cut down to
+        // it. The JSON and hash made from the file no longer describe those.
+        let mut clamped = false;
         atlas.regions = save
             .regions
             .into_iter()
             .zip(encoded)
-            .map(|((at, delta), (_, json))| {
-                let (slot, json) = (Slot::Stored(delta), OnceLock::from(json));
+            .map(|((at, mut delta), (_, json))| {
+                let over = delta.clamp_supplies();
+                clamped |= over;
+                let json = if over {
+                    OnceLock::new()
+                } else {
+                    OnceLock::from(json)
+                };
+                let slot = Slot::Stored(delta);
                 (at, RegionEntry { slot, json })
             })
             .collect();
@@ -976,7 +987,9 @@ impl Atlas {
             atlas.occupy(at, 1);
         }
         // Only reuse the canonical hash after all restore checks succeeded.
-        atlas.hash = OnceLock::from(hash);
+        if !clamped {
+            atlas.hash = OnceLock::from(hash);
+        }
         Ok(atlas)
     }
 }
@@ -1036,6 +1049,313 @@ mod tests {
         // Reintroduce the pre-sale stock in the dormant delta.
         save.regions[0].1.market = Cow::Owned(before_market);
         assert_eq!(check(&save), Some("Duplicate resident piece"));
+    }
+
+    /// Flat ground 16 m wide with a cottage and a forge beside the spawn, so a
+    /// few hundred ticks reach every action and the border.
+    fn hamlet(id: RegionId) -> Result<WorldBundle, &'static str> {
+        use crate::{Building, BuildingKind, LotId, Region, Settlement};
+        let mut region = generate(RegionId { x: 0, z: 0, ..id })
+            .map_err(|_| "no terrain")?
+            .region;
+        let mut resident = region.settlement.buildings[0].resident.clone();
+        let mut building = |slot: u8, kind, z| {
+            let lot = LotId { region: id, slot };
+            resident.npc.id = crate::NpcId::Resident(lot);
+            resident.npc.memories = vec![crate::Memory::Settled(lot)];
+            (resident.home, resident.workplace) = (lot, lot);
+            Building {
+                id: lot,
+                base: PositionMm([8_000, 0, z]),
+                kind,
+                size_mm: [2_000, 3_000, 2_000],
+                layers: Vec::new(),
+                resident: resident.clone(),
+            }
+        };
+        let buildings = vec![
+            building(0, BuildingKind::Cottage, 5_800),
+            building(1, BuildingKind::Forge, 10_200),
+        ];
+        region = Region {
+            id,
+            side: 5,
+            spacing_mm: 4_000,
+            water_mm: vec![None; 25],
+            heights_mm: vec![0; 25],
+            biome_weights: vec![[255, 0, 0, 0]; 25],
+            scatter: Vec::new(),
+            settlement: Settlement {
+                centre: PositionMm([8_000, 0, 8_000]),
+                plaza: None,
+                roads: Vec::new(),
+                buildings,
+            },
+            ..region
+        };
+        WorldBundle::new(region).map_err(|_| "invalid hamlet")
+    }
+
+    /// Two actors whose every tick checks the cached digest against a full one.
+    struct Checked {
+        atlas: Atlas,
+        ticks: u64,
+        changes: usize,
+        seen: BTreeSet<&'static str>,
+    }
+
+    impl Checked {
+        fn check(&self, after: &str) {
+            let tick = self.atlas.tick;
+            let full = self.atlas.digest_uncached().unwrap();
+            assert_eq!(self.atlas.digest().unwrap(), full, "{after}, tick {tick}");
+            // The cached answer to an unchanged world.
+            assert_eq!(self.atlas.digest().unwrap(), full, "{after}, tick {tick}");
+        }
+
+        fn step(&mut self, name: &'static str, inputs: [RegionIntent; 2]) -> usize {
+            let crossed = self
+                .atlas
+                .step(&inputs)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            self.ticks += 1;
+            self.seen.insert(name);
+            self.check(name);
+            if self.ticks.is_multiple_of(20) {
+                self.headless_change();
+            }
+            crossed.len()
+        }
+
+        /// Repeat an action until `done`.
+        fn until(
+            &mut self,
+            name: &'static str,
+            inputs: [RegionIntent; 2],
+            done: impl Fn(&Atlas) -> bool,
+        ) {
+            for _ in 0..1_200 {
+                if done(&self.atlas) {
+                    return;
+                }
+                self.step(name, inputs);
+            }
+            panic!("{name} never finished");
+        }
+
+        /// Wait for a resident to come within reach, then act once.
+        fn meet(&mut self, name: &'static str, action: impl Fn(crate::NpcId) -> RegionIntent) {
+            for _ in 0..1_200 {
+                let sim = self.atlas.region([0; 2]).unwrap();
+                let mut people = sim.residents().iter().map(|r| action(r.profile.npc.id));
+                if let Some(act) = people.find(|&act| self.atlas.check(0, act).is_ok()) {
+                    self.step(name, [act, Move([0; 3])]);
+                    return;
+                }
+                self.step("wait", [Move([0; 3]); 2]);
+            }
+            panic!("{name}: nobody came");
+        }
+
+        /// The writers that no player action reaches.
+        fn headless_change(&mut self) {
+            use crate::{
+                Item, ItemKind::Clay, MarketConfig, MarketParticipant as Who, MemoryEvent,
+                MemorySubject, OrderCommand,
+            };
+            let at = self.atlas.actors[0];
+            let turn = self.changes;
+            self.changes += 1;
+            let sim = self.atlas.sim_mut(at).unwrap();
+            let name = match turn % 7 {
+                0 => {
+                    let subject = MemorySubject::Actor(0);
+                    sim.record_npc_memory(0, subject, MemoryEvent::HelpedTask, 500)
+                        .unwrap();
+                    "record_npc_memory"
+                }
+                1 => {
+                    sim.propagate_npc_gossip(i64::MAX);
+                    "propagate_npc_gossip"
+                }
+                2 => {
+                    sim.configure_order_book(MarketConfig {
+                        fee_bps: 100 + turn as u16,
+                        resident_inventory_cap: None,
+                    })
+                    .unwrap();
+                    "configure_order_book"
+                }
+                3 => {
+                    sim.deposit_market_coins(Who::Actor(0), 500).unwrap();
+                    "deposit_market_coins"
+                }
+                4 => {
+                    sim.deposit_market_item(Who::Resident(0), Item::raw(Clay))
+                        .unwrap();
+                    "deposit_market_item"
+                }
+                // The actor may have crossed since the deposits, so an order
+                // brings its own stock.
+                5 => {
+                    sim.deposit_market_item(Who::Resident(0), Item::raw(Clay))
+                        .unwrap();
+                    sim.submit_order_book_command(&OrderCommand::PlaceSell {
+                        owner: Who::Resident(0),
+                        item_kind: Clay,
+                        limit_price: 40,
+                        item_indices: vec![0],
+                    })
+                    .unwrap();
+                    "sell order"
+                }
+                _ => {
+                    sim.deposit_market_coins(Who::Actor(0), 500).unwrap();
+                    sim.submit_order_book_command(&OrderCommand::PlaceBuy {
+                        owner: Who::Actor(0),
+                        item_kind: Clay,
+                        limit_price: 50,
+                        quantity: 1,
+                    })
+                    .unwrap();
+                    "buy order"
+                }
+            };
+            self.seen.insert(name);
+            self.check(name);
+        }
+    }
+
+    #[test]
+    fn the_cached_digest_is_the_full_digest_after_every_kind_of_change() {
+        use crate::{Intent, ItemKind::*};
+        const DAY: u64 = crate::DAY_TICKS;
+        const EAST: RegionIntent = Move([crate::MM_PER_TICK as i16, 0, 0]);
+        const WEST: RegionIntent = Move([-(crate::MM_PER_TICK as i16), 0, 0]);
+        const STAY: RegionIntent = Move([0; 3]);
+        let mut atlas = Atlas::new(8, 2, hamlet).unwrap();
+        // A stocked stall, with a midnight inside the run.
+        atlas.tick = 6 * DAY - 150;
+        let start = atlas.tick;
+        atlas.sim_mut([0; 2]).unwrap().fast_forward(start);
+        let mut world = Checked {
+            atlas,
+            ticks: 0,
+            changes: 0,
+            seen: BTreeSet::new(),
+        };
+        world.check("fast_forward");
+        let held = |atlas: &Atlas, kind| {
+            let bag = atlas.region([0; 2]).unwrap().inventory(0).unwrap();
+            bag.items().iter().position(|item| item.kind == kind)
+        };
+        let count = |atlas: &Atlas| {
+            let bag = atlas.region([0; 2]).unwrap().inventory(0).unwrap();
+            bag.items().len()
+        };
+
+        let turn = RegionIntent::Expedition {
+            id: 0,
+            action: Intent::Join,
+        };
+        world.step("expedition", [turn; 2]);
+        world.until("gather", [Gather; 2], |atlas| count(atlas) == 8);
+        let barter = Barter {
+            payment: [0, 1],
+            wanted: Clay,
+        };
+        world.until("barter", [barter, STAY], |atlas| {
+            held(atlas, Clay).is_some()
+        });
+        world.until("craft", [Craft(HerbalTonic), STAY], |atlas| {
+            held(atlas, HerbalTonic).is_some()
+        });
+        let tonic = held(&world.atlas, HerbalTonic).unwrap();
+        world.step("use", [UseItem(tonic), STAY]);
+        let piece = world.atlas.region([0; 2]).unwrap().market()[0];
+        let listing = ListingId::of(piece).unwrap();
+        let buy = Buy {
+            payment: [0, 1, 2],
+            listing,
+        };
+        world.step("buy", [buy; 2]);
+        assert!(held(&world.atlas, piece.kind).is_some());
+        world.meet("greet", Greet);
+        world.meet("help", Help);
+        world.meet("gift", |id| Gift(id, 0));
+        world.step("dodge", [Dodge([1, 0]), STAY]);
+        world.until("dodging", [STAY; 2], |atlas| atlas.check(0, Gather).is_ok());
+
+        // One leaves, then both, so the first region falls dormant and wakes.
+        let place = |atlas: &Atlas, actor| atlas.whereabouts(actor).unwrap().0;
+        world.until("cross", [STAY, EAST], |atlas| place(atlas, 1) == [1, 0]);
+        world.until("cross", [EAST, STAY], |atlas| place(atlas, 0) == [1, 0]);
+        assert!(matches!(
+            world.atlas.status([0; 2]),
+            Some(RegionStatus::Dormant { .. })
+        ));
+        for _ in 0..200 {
+            world.step("two regions", [STAY; 2]);
+        }
+        world.until("return", [WEST, STAY], |atlas| place(atlas, 0) == [0, 0]);
+        world.atlas.unload_dormant();
+        world.check("unload_dormant");
+        for _ in 0..200 {
+            world.step("two regions", [Gather, STAY]);
+        }
+        let bytes = world.atlas.save().unwrap();
+        world.atlas = Atlas::restore(hamlet, &bytes).unwrap();
+        world.check("restore");
+        world.step("restored", [STAY; 2]);
+
+        assert!(world.atlas.tick > 6 * DAY, "no midnight in the run");
+        assert!(world.ticks >= 200 && world.changes >= 14);
+        for name in [
+            "record_npc_memory",
+            "propagate_npc_gossip",
+            "configure_order_book",
+            "deposit_market_coins",
+            "deposit_market_item",
+            "sell order",
+            "buy order",
+        ] {
+            assert!(world.seen.contains(name), "{name}");
+        }
+        println!("{} ticks, {} headless changes", world.ticks, world.changes);
+    }
+
+    #[test]
+    fn an_over_cap_save_loads_at_the_cap_in_occupied_and_dormant_regions() {
+        let mut atlas = Atlas::new(8, 1, hamlet).unwrap();
+        for _ in 0..1_200 {
+            if atlas.actors[0] == [1, 0] {
+                break;
+            }
+            atlas
+                .step(&[Move([crate::MM_PER_TICK as i16, 0, 0])])
+                .unwrap();
+        }
+        assert!(matches!(
+            atlas.status([0; 2]),
+            Some(RegionStatus::Dormant { .. })
+        ));
+        // Both regions as they would be with `supplies` in every store.
+        let stocked = |supplies: u16| {
+            let mut save = atlas.full_snapshot();
+            assert_eq!(save.regions.len(), 2);
+            for (_, region) in &mut save.regions {
+                region.supplies_mut().for_each(|store| *store = supplies);
+            }
+            serde_json::to_vec(&(digest(&save).unwrap(), &save)).unwrap()
+        };
+        let loaded = Atlas::restore(hamlet, &stocked(200)).unwrap();
+        assert_eq!(loaded.digest().unwrap(), loaded.digest_uncached().unwrap());
+        // The same bytes as a save that was at the cap all along.
+        let capped = loaded.save().unwrap();
+        assert_eq!(capped, stocked(crate::MAX_RESIDENT_SUPPLIES));
+        let again = Atlas::restore(hamlet, &capped).unwrap();
+        assert_eq!(again.save().unwrap(), capped);
+        assert_eq!(again.digest().unwrap(), loaded.digest().unwrap());
     }
 
     #[test]

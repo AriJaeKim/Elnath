@@ -17,6 +17,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 pub struct Owner {
     pub state: Option<OwnerState>,
     link: Option<Entity>,
+    /// `leave` was called on `link`. What still arrives on it is ignored.
+    left: bool,
     /// This link's slot and newest submission number. The server's first
     /// message sets both.
     seat: Option<(u16, u32)>,
@@ -24,12 +26,33 @@ pub struct Owner {
     last: Option<(u16, Submit)>,
 }
 
-fn receive(mut owner: ResMut<Owner>, mut inbox: Query<&mut MessageReceiver<OwnerState>>) {
-    for mut inbox in &mut inbox {
-        if let Some(state) = inbox.receive().last() {
-            owner.seat.get_or_insert((state.slot, state.seq));
-            owner.state = Some(state);
+impl Owner {
+    /// Forget the seat of a link that ended. The link stays, so its disconnect
+    /// packets are still sent, and `last` stays for `resend` on the next one.
+    fn unseat(&mut self) {
+        (self.state, self.seat) = (None, None);
+    }
+}
+
+fn receive(
+    mut owner: ResMut<Owner>,
+    mut inbox: Query<&mut MessageReceiver<OwnerState>>,
+    ended: Query<(), With<Disconnected>>,
+) {
+    let Some(link) = owner.link else {
+        return;
+    };
+    if owner.left || ended.contains(link) {
+        if owner.state.is_some() || owner.seat.is_some() {
+            owner.unseat();
         }
+        return;
+    }
+    if let Ok(mut inbox) = inbox.get_mut(link)
+        && let Some(state) = inbox.receive().last()
+    {
+        owner.seat.get_or_insert((state.slot, state.seq));
+        owner.state = Some(state);
     }
 }
 
@@ -83,13 +106,19 @@ pub fn join_udp(client: &mut App, auth: Authentication) -> Result<(), String> {
     connect(client, auth, (UdpIo::default(), LocalAddr(any)))
 }
 
-/// Tell the server this client is going. Its slot stays reserved for its id.
+/// Tell the server this client is going. A named seat stays reserved for its id,
+/// an open one for `OPEN_SEAT_HOLD_TICKS`. Until the next join, `submit` and
+/// `resend` return `None` and `ZoneView::read` is empty.
 pub fn leave(client: &mut App) {
     let world = client.world_mut();
-    if let Some(link) = world.resource::<Owner>().link {
+    if let Some(link) = world.resource::<Owner>().link
+        && world.get::<Disconnected>(link).is_none()
+    {
         world.trigger(Disconnect { entity: link });
     }
-    world.resource_mut::<Owner>().state = None;
+    let mut owner = world.resource_mut::<Owner>();
+    owner.left = true;
+    owner.unseat();
 }
 
 /// Ask the server to apply `intent` for `ticks` ticks, replacing any earlier
@@ -121,6 +150,10 @@ fn send(client: &mut App, submit: Submit) -> Option<u32> {
     let world = client.world_mut();
     let owner = world.resource::<Owner>();
     let (link, (slot, newest)) = (owner.link?, owner.seat?);
+    // The link can end before `receive` has seen it.
+    if world.get::<Disconnected>(link).is_some() {
+        return None;
+    }
     world
         .get_mut::<MessageSender<Submit>>(link)?
         .send::<Ordered>(submit);
@@ -132,8 +165,8 @@ fn send(client: &mut App, submit: Submit) -> Option<u32> {
     Some(submit.seq)
 }
 
-/// Everything this client currently knows about the zone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Everything this client currently knows about the zone. Empty without a link.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ZoneView {
     pub stamp: Option<ZoneStamp>,
     /// Bodies inside this client's area of interest.
@@ -147,6 +180,11 @@ struct Shared<'a>(&'a Option<ZoneStamp>, Vec<(&'a Who, &'a PositionMm)>);
 impl ZoneView {
     pub fn read(client: &mut App) -> Self {
         let world = client.world_mut();
+        let owner = world.resource::<Owner>();
+        let live = |link| !owner.left && world.get::<Disconnected>(link).is_none();
+        if !owner.link.is_some_and(live) {
+            return Self::default();
+        }
         let mut stamps = world.query_filtered::<&ZoneStamp, With<Remote>>();
         let mut bodies = world.query_filtered::<(&Who, &Pose), With<Remote>>();
         // The ordered owner channel and replicated components can arrive
@@ -218,7 +256,7 @@ mod tests {
                 link: Some(link),
                 last,
                 seat,
-                state: None,
+                ..Default::default()
             });
             [resend(&mut app), submit(&mut app, intent, ticks)]
         };

@@ -558,7 +558,7 @@ impl World {
                     pack.push(piece);
                     ledger.bought[piece.kind as usize] += 1;
                     let seller = sim.slot(NpcId::Resident(listing.maker)).unwrap();
-                    *self.books.restocked.entry((at, seller)).or_default() += BUY_COST as u64;
+                    *self.books.restocked.entry((at, seller)).or_default() += SELLER_NET_RAW as u64;
                     *self.books.bought.entry(at).or_default() += 1;
                     event = Some(1);
                     self.jobs[maker].pop_front();
@@ -705,16 +705,18 @@ impl World {
             for (slot, resident) in region.residents.iter().enumerate() {
                 let routine = &resident.routine;
                 let shop = (*at, slot);
-                // Supplies gathered or paid in are in store or went into one piece
-                // each. A session trains, and makes at most one piece.
+                // A store holds what was gathered or paid in, less one supply per
+                // piece, what spoiled and what did not fit. A session trains, and
+                // makes at most one piece.
                 let restocked = self.books.restocked.get(&shop).copied().unwrap_or(0);
                 let xp = |skill| u64::from(resident.skills.xp(skill));
                 let sessions = xp(Skill::Pottery) + xp(Skill::Smithing);
-                assert_eq!(
-                    u64::from(routine.completed[Goal::Gather as usize]) + restocked,
-                    u64::from(routine.goods_made) + u64::from(routine.supplies),
+                assert!(
+                    u64::from(routine.goods_made) + u64::from(routine.supplies)
+                        <= u64::from(routine.completed[Goal::Gather as usize]) + restocked,
                     "{shop:?}"
                 );
+                assert!(routine.supplies <= MAX_RESIDENT_SUPPLIES, "{shop:?}");
                 let practice = sessions.checked_sub(u64::from(routine.goods_made));
                 practised += practice.expect("a piece made without a session");
                 for skill in [Skill::Pottery, Skill::Smithing] {

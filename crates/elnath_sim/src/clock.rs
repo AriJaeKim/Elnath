@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// A compressed local day in simulation seconds, never wall time.
 pub const DAY_SECONDS: u64 = 240;
+pub const DAY_TICKS: u64 = DAY_SECONDS * TICKS_PER_SECOND as u64;
 /// Weather holds for one period. Eight periods make a day.
 pub const WEATHER_PERIOD_SECONDS: u64 = 30;
 
@@ -100,7 +101,6 @@ impl WorldClock {
 mod tests {
     use super::*;
 
-    const DAY_TICKS: u64 = DAY_SECONDS * TICKS_PER_SECOND as u64;
     const PERIOD_TICKS: u64 = WEATHER_PERIOD_SECONDS * TICKS_PER_SECOND as u64;
 
     #[test]

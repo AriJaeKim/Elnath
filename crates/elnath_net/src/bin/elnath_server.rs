@@ -419,9 +419,10 @@ fn serving_app(
             .resource_mut::<ZoneServer>()
             .rotate_seat_key(primary, true);
     }
-    app.world_mut()
-        .resource_mut::<ZoneServer>()
-        .merge_revocations(&policy)?;
+    let mut zone = app.world_mut().resource_mut::<ZoneServer>();
+    zone.merge_revocations(&policy)?;
+    // Nothing here replays the zone.
+    zone.stop_recording();
     if let Some(path) = &options.revocations {
         enable_revocation_reload(&mut app, path.clone());
     }

@@ -32,7 +32,7 @@ pub use atlas::{
     ATLAS_SCHEMA, Atlas, BORDER_REACH_MM, Crossing, DORMANT_LOADED_MAX, DigestStats,
     PREFETCH_CACHE_MAX, PrefetchPlan, RegionCoord, RegionStatus,
 };
-pub use clock::{DAY_SECONDS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
+pub use clock::{DAY_SECONDS, DAY_TICKS, TimeOfDay, WEATHER_PERIOD_SECONDS, Weather, WorldClock};
 pub use craft::{BARTER_COST, BARTER_TICKS, BUY_COST, Boosts, Crafter, Task};
 pub use dodge::{DODGE_DISTANCE_MM, DODGE_RECOVERY_TICKS, DODGE_TICKS, Dodge};
 pub use events::{
@@ -64,7 +64,8 @@ pub use npc_memory::{
     within_hearing_radius,
 };
 pub use routine::{
-    Bond, Episode, Event, FRIEND_SECONDS, MAX_BONDS, MAX_EPISODES, Relationship, Routine,
+    Bond, DAILY_SPOILAGE_BPS, Episode, Event, FRIEND_SECONDS, MAX_BONDS, MAX_EPISODES,
+    MAX_RESIDENT_SUPPLIES, Relationship, Routine, SELLER_NET_RAW, STALL_TAX_RAW,
 };
 pub use session::SessionJournal;
 pub use simulation::{CHECKPOINT_SCHEMA, RegionIntent, Resident, Simulation, Whereabouts};
