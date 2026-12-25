@@ -54,10 +54,16 @@ impl LivingRegion {
 
 /// Midnight hook called from both [`super::Simulation::step_with_decisions`]
 /// and [`super::Simulation::fast_forward`] on every [`crate::DAY_TICKS`] boundary.
-pub(super) fn midnight(region: &mut LivingRegion, encoded: &mut Fragment, day: u64) {
+pub(super) fn midnight(
+    region: &mut LivingRegion,
+    encoded: &mut Fragment,
+    clock: &super::WorldClock,
+    hydrology: plots::MidnightHydrology<'_>,
+) {
+    let day = clock.day;
     let mut changed = false;
     changed |= wilds::midnight(&mut region.wilds, day);
-    changed |= plots::midnight(&mut region.plots, day);
+    changed |= plots::midnight(&mut region.plots, clock, hydrology);
     changed |= civics::midnight(&mut region.civics, day);
     if changed {
         encoded.clear();

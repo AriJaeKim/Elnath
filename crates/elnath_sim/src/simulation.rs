@@ -447,23 +447,55 @@ fn spawn_place(region: &Region, terrain: &Terrain) -> [i32; 2] {
         .map_or(centre, |(_, at)| at)
 }
 
-/// The raw material found at each height sample, row-major like the region.
-fn materials(region: &Region) -> Vec<ItemKind> {
+/// Derived, unsaved surface metadata for a region: gathered materials,
+/// elevation samples, paved road/plaza footprints, and lazy hydrology/plot
+/// site cache. Never serialized into checkpoints or deltas.
+struct RegionSurface {
+    items: Vec<ItemKind>,
+    side: u16,
+    heights_mm: Vec<i32>,
+    paved: Vec<SanctuaryRect>,
+    hydrology: OnceLock<plots::HydrologyCache>,
+}
+
+/// The raw material and unsaved surface metadata found across a region.
+fn materials(region: &Region) -> RegionSurface {
     const BIOMES: [Biome; 4] = [Biome::Grass, Biome::Dirt, Biome::Rock, Biome::Snow];
     let dominant = |weights: &[u8; 4]| {
         // The first channel wins a tie.
         let strongest = (0..4).rev().max_by_key(|&channel| weights[channel]);
         ItemKind::gathered(BIOMES[strongest.unwrap_or(0)])
     };
-    region.biome_weights.iter().map(dominant).collect()
+    let mut paved = Vec::with_capacity(
+        region.settlement.roads.len() + usize::from(region.settlement.plaza.is_some()),
+    );
+    for road in &region.settlement.roads {
+        paved.push(SanctuaryRect::from_centre_size(
+            xz(road.centre),
+            road.size_xz_mm,
+        ));
+    }
+    if let Some(plaza) = &region.settlement.plaza {
+        paved.push(SanctuaryRect::from_centre_size(
+            xz(plaza.centre),
+            plaza.size_xz_mm,
+        ));
+    }
+    RegionSurface {
+        items: region.biome_weights.iter().map(dominant).collect(),
+        side: region.side,
+        heights_mm: region.heights_mm.clone(),
+        paved,
+        hydrology: OnceLock::new(),
+    }
 }
 
 /// The material of the sample nearest `at`.
-fn material_at(materials: &[ItemKind], side: i32, spacing_mm: i32, at: PositionMm) -> ItemKind {
+fn material_at(surface: &RegionSurface, side: i32, spacing_mm: i32, at: PositionMm) -> ItemKind {
     let sample =
         |v: i32| ((v.saturating_add(spacing_mm / 2)) / spacing_mm).clamp(0, side - 1) as usize;
     let [x, _, z] = at.0;
-    materials[sample(z) * side as usize + sample(x)]
+    surface.items[sample(z) * side as usize + sample(x)]
 }
 
 /// Walking distance for the tick that ends at `next`. The walking speed is
@@ -524,7 +556,7 @@ pub struct Simulation {
     navigator: Navigator,
     /// One per resident, in resident order. Never saved: see [`RouteMemo`].
     routes: Vec<RouteMemo>,
-    materials: Vec<ItemKind>,
+    materials: RegionSurface,
     shore: Shore,
     side: i32,
     spacing_mm: i32,

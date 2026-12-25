@@ -162,7 +162,10 @@ fn sample_living_region(region_id: RegionId, tick: u64, day: u64) -> LivingRegio
             ecology: Some(ecology),
             wildlife,
         },
-        plots: Plots { plots: plots_map },
+        plots: Plots {
+            plots: plots_map,
+            owners: BTreeMap::from([(0, 0)]),
+        },
         civics: Civics {
             notices,
             broadsheets,
