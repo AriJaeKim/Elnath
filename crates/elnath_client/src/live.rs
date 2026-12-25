@@ -5,7 +5,8 @@ use crate::{Chase, Resident, Valley, follow, hud, paint, scenery};
 use bevy::{
     ecs::system::SystemParam, input::InputSystems, light::SimulationLightSystems, prelude::*,
 };
-use elnath_core::{Inventory, Item, ItemKind, RegionId, Skill, VerifiedBundle};
+use elnath_core::{Inventory, Item, ItemKind, Maker, RegionId, Skill, VerifiedBundle};
+use elnath_net::OwnerState;
 use elnath_sim::{Atlas, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND};
 
 mod panels;
@@ -409,39 +410,94 @@ fn produced(item: &Item) -> PlayerAction {
     }
 }
 
-fn copies(pack: &Inventory, item: &Item) -> usize {
-    pack.items().iter().filter(|held| *held == item).count()
+/// Whether submission number `seq` is `target` or a later one. They wrap.
+fn reached(seq: u32, target: u32) -> bool {
+    seq.wrapping_sub(target) <= u32::MAX / 2
 }
 
-/// A gift sent to the server under its own submission number.
-#[derive(Clone, Copy)]
-pub(crate) struct PendingGift {
+/// How many items left the pack between two snapshots, not counting finished
+/// work. When a craft and its product may both have come and gone unseen, this
+/// is the lowest number that fits.
+fn items_spent(old: &OwnerState, new: &OwnerState) -> usize {
+    use Skill::*;
+    let gained = |skill| new.skills.xp(skill).saturating_sub(old.skills.xp(skill)) as usize;
+    let held = old.inventory.items();
+    let made_here = |item: &&Item| {
+        let maker = item.provenance.map(|stamp| stamp.maker_id);
+        matches!(maker, Some(Maker::Actor(_))) && !held.contains(item)
+    };
+    let now = new.inventory.items();
+    let made = now.iter().filter(made_here).count();
+    // A gather adds one item. A craft turns two into one.
+    let missing = (held.len() + gained(Foraging)).saturating_sub(made + now.len());
+    // Other practice is a filled order, or a craft whose product is gone too.
+    // Each of those used up a submission of its own.
+    let practised: usize = [Smithing, Pottery, Alchemy, Cooking]
+        .map(gained)
+        .iter()
+        .sum();
+    missing - practised.saturating_sub(made).min(missing / 2)
+}
+
+/// One submission that takes items out of the pack or is refused.
+struct Spend {
     seq: u32,
-    item: Item,
-    /// How many equal items the pack held when it was sent.
-    copies: usize,
+    /// How many fewer items the pack holds afterwards.
+    items: usize,
+    gift: bool,
 }
 
-impl PendingGift {
-    pub fn new(seq: u32, slot: usize, pack: &Inventory) -> Option<Self> {
-        let item = *pack.items().get(slot)?;
-        let copies = copies(pack, &item);
-        Some(Self { seq, item, copies })
+/// Submissions that spend items, oldest first, until the server's answer to
+/// each is known. Packs and refusals arrive in order, but an acknowledgement
+/// can overtake them. So a missing item always belongs to the oldest one here,
+/// never to a gift sent after it.
+#[derive(Default)]
+pub(crate) struct Spending(Vec<Spend>);
+
+impl Spending {
+    pub fn submitted(&mut self, seq: u32, intent: RegionIntent) {
+        let items = match intent {
+            RegionIntent::Gift(..) | RegionIntent::UseItem(_) => 1,
+            // Both hand over one item for the payment.
+            RegionIntent::Barter { payment, .. } => payment.len() - 1,
+            RegionIntent::Buy { payment, .. } => payment.len() - 1,
+            _ => return,
+        };
+        let gift = matches!(intent, RegionIntent::Gift(..));
+        self.0.push(Spend { seq, items, gift });
     }
 
-    /// The server's answer to this submission, or `None` until it is known.
-    /// Acknowledgements can overtake the refusal or the new pack, so the
-    /// number alone proves nothing: the item itself has to be gone.
-    pub fn accepted(&self, owner: &elnath_net::OwnerState) -> Option<bool> {
-        // Numbers wrap, as they do on the server.
-        let reached = |seq: u32| seq.wrapping_sub(self.seq) <= u32::MAX / 2;
-        // A later refusal may have replaced this one's. Do not guess.
-        if owner.rejected.as_ref().is_some_and(|r| reached(r.seq)) {
-            return Some(false);
+    /// Settle what the step from `old` to `new` answers. Returns whether it
+    /// confirms a gift. Anything uncertain confirms none.
+    pub fn settle(&mut self, old: &OwnerState, new: &OwnerState) -> bool {
+        if self.0.is_empty() {
+            return false;
         }
-        let running = owner.seq == self.seq && owner.remaining != 0;
-        (reached(owner.seq) && !running && copies(&owner.inventory, &self.item) < self.copies)
-            .then_some(true)
+        let mut spent = items_spent(old, new);
+        if let Some(refused) = new.rejected.as_ref().map(|r| r.seq) {
+            self.0.retain(|sent| sent.seq != refused);
+            // This refusal may have replaced an earlier one. Unless every
+            // submission left is paid for, which one failed is unknown.
+            let owed: usize = self.0.iter().map(|sent| sent.items).sum();
+            let older = |sent: &Spend| reached(refused, sent.seq);
+            if spent < owed && self.0.iter().any(older) {
+                self.0.retain(|sent| !older(sent));
+                return false;
+            }
+        }
+        let mut settled = 0;
+        let mut gifted = false;
+        for sent in &self.0 {
+            let running = new.seq == sent.seq && new.remaining != 0;
+            if !reached(new.seq, sent.seq) || running || spent < sent.items {
+                break;
+            }
+            spent -= sent.items;
+            gifted |= sent.gift;
+            settled += 1;
+        }
+        self.0.drain(..settled);
+        gifted
     }
 }
 
@@ -4049,18 +4105,102 @@ pub(crate) mod tests {
         }
     }
 
+    /// The tonic goes to an item use whose new pack is late. Then the gift is
+    /// acknowledged and that pack arrives, both ahead of the gift's answer.
     #[test]
-    fn a_pending_gift_waits_for_its_answer() {
-        use elnath_net::Rejection;
-        let mut sent = network_snapshot().owner;
-        for kind in [ItemKind::Clay, ItemKind::Reed, ItemKind::Clay] {
-            sent.inventory.add(Item::raw(kind)).unwrap();
+    fn a_delayed_gift_refusal_never_earns_credit() {
+        use crate::online::{Snapshot, deliver};
+        use KeyCode::*;
+        // One spare material and one tonic, carried to a visitor.
+        let mut solo = client();
+        look_north(&mut solo);
+        for (key, quarters) in [
+            (KeyF, 5),
+            (KeyF, 5),
+            (KeyA, 14),
+            (KeyS, 11),
+            (KeyF, 5),
+            (KeyW, 11),
+            (KeyD, 9),
+            (KeyW, 2),
+            (KeyR, 1),
+            (KeyC, 8),
+            (KeyS, 2),
+            (KeyD, 5),
+        ] {
+            hold(&mut solo, key, quarters);
         }
-        // Submission numbers wrap.
-        let seq = u32::MAX;
-        sent.seq = seq - 1;
-        assert!(PendingGift::new(seq, 3, &sent.inventory).is_none());
-        let gift = PendingGift::new(seq, 0, &sent.inventory).unwrap();
+        let pack = sim(&solo).inventory(0).unwrap().clone();
+        assert_eq!((pack.items().len(), newest_dose(&pack)), (2, Some(1)));
+        wait_for_visitor(&mut solo);
+        let (visitor, _) = solo.world().resource::<RegionJournal>().nearest().unwrap();
+        let id = visitor.profile.id;
+        // Slot 1 still shows the tonic on screen. On the server it is empty.
+        for (slot, accepted) in [(1, false), (0, true)] {
+            let (mut app, mut server) = connect(handover(&solo), "en-US");
+            for _ in 0..20 {
+                frame(&mut app, 17);
+                server.update();
+            }
+            let before = scaffold(&app);
+            let gift = RegionIntent::Gift(id, slot);
+            for action in [RegionIntent::UseItem(1), gift] {
+                app.world_mut().resource_mut::<QueuedIntent>().0 = Some(action);
+                frame(&mut app, 17);
+            }
+            // The use ran. Show its acknowledgement and hold its pack back.
+            let mut used = None;
+            for _ in 0..20 {
+                server.update();
+                deliver(&mut app, |owner| {
+                    if owner.inventory != pack {
+                        used = Some(owner.inventory.clone());
+                        owner.inventory = pack.clone();
+                    }
+                });
+                if used.is_some() {
+                    break;
+                }
+            }
+            let used = used.expect("the server ran the item use");
+            assert_eq!(used.items(), &pack.items()[..1]);
+            frame(&mut app, 17);
+            let owner = &app.world().resource::<Snapshot>().owner;
+            assert_eq!((&owner.inventory, &owner.rejected), (&pack, &None));
+            let sent = owner.seq.wrapping_add(1);
+            assert_eq!(app.world().resource::<Controls>().last, Some(gift));
+            // The gift's acknowledgement and the use's pack, but no answer.
+            deliver(&mut app, |owner| {
+                (owner.seq, owner.remaining) = (sent, 0);
+                owner.inventory = used.clone();
+            });
+            frame(&mut app, 17);
+            let owner = &app.world().resource::<Snapshot>().owner;
+            assert_eq!((owner.seq, &owner.inventory), (sent, &used));
+            assert_eq!(owner.rejected, None);
+            assert_eq!(scaffold(&app), before, "slot {slot}, unanswered");
+            // Now the server's own answer.
+            for _ in 0..20 {
+                server.update();
+                frame(&mut app, 17);
+            }
+            let owner = &app.world().resource::<Snapshot>().owner;
+            let refused = owner.rejected.as_ref().map(|r| r.seq);
+            assert_eq!(refused, (!accepted).then_some(sent));
+            assert_eq!(owner.inventory.items().is_empty(), accepted);
+            let mut wanted = before;
+            if accepted {
+                wanted.record_action(PlayerAction::Interacted);
+                wanted.record_action(PlayerAction::Socialized);
+                assert_ne!(wanted, before);
+            }
+            assert_eq!(scaffold(&app), wanted, "slot {slot}, answered");
+        }
+    }
+
+    #[test]
+    fn a_gift_waits_for_its_own_answer() {
+        use elnath_net::Rejection;
         let refusal = |seq| {
             Some(Rejection {
                 seq,
@@ -4068,31 +4208,134 @@ pub(crate) mod tests {
                 reason: "no".into(),
             })
         };
-        // An older refusal and an unrelated loss say nothing about it.
+        let mut sent = network_snapshot().owner;
+        for kind in [ItemKind::Clay, ItemKind::Reed, ItemKind::Clay] {
+            sent.inventory.add(Item::raw(kind)).unwrap();
+        }
+        // Submission numbers wrap.
+        let seq = u32::MAX;
+        sent.seq = seq - 1;
+        // An older refusal says nothing about it.
         sent.rejected = refusal(seq - 1);
-        let mut other = sent.clone();
-        other.inventory.take(1).unwrap();
-        assert_eq!(gift.accepted(&other), None);
-        // Acknowledged ahead of the refusal or the new pack.
-        other.seq = seq;
-        assert_eq!(gift.accepted(&other), None);
-        let mut refused = other.clone();
+        let gift = || {
+            let mut spending = Spending::default();
+            spending.submitted(seq, RegionIntent::Gift(elnath_core::NpcId::Potter, 0));
+            spending
+        };
+        // Acknowledged ahead of its answer, then refused.
+        let mut acked = sent.clone();
+        acked.seq = seq;
+        let mut refused = acked.clone();
         refused.rejected = refusal(seq);
-        assert_eq!(gift.accepted(&refused), Some(false));
-        // Gone, but not acknowledged or still running.
-        let mut gone = sent.clone();
+        let mut spending = gift();
+        assert!(!spending.settle(&sent, &acked));
+        assert_eq!(spending.0.len(), 1);
+        assert!(!spending.settle(&acked, &refused));
+        assert!(spending.0.is_empty());
+        // Accepted, with the answer after the next acknowledgement.
+        acked.seq = seq.wrapping_add(1);
+        let mut gone = acked.clone();
         gone.inventory.take(0).unwrap();
-        assert_eq!(gift.accepted(&gone), None);
-        (gone.seq, gone.remaining) = (seq, 1);
-        assert_eq!(gift.accepted(&gone), None);
-        gone.remaining = 0;
-        assert_eq!(gift.accepted(&gone), Some(true));
-        // The pack may arrive after the next submission's acknowledgement.
-        gone.seq = seq.wrapping_add(1);
-        assert_eq!(gift.accepted(&gone), Some(true));
-        // A later refusal may hide this one's.
+        let mut spending = gift();
+        assert!(!spending.settle(&sent, &acked));
+        assert!(spending.settle(&acked, &gone));
+        assert!(!spending.settle(&acked, &gone), "credit is given once");
+        // Not acknowledged, or still running.
+        let mut early = gone.clone();
+        early.seq = seq - 1;
+        assert!(!gift().settle(&sent, &early));
+        (early.seq, early.remaining) = (seq, 1);
+        assert!(!gift().settle(&sent, &early));
+        // An item is gone, and the use after the gift was refused. Only the
+        // gift can have taken it.
         gone.rejected = refusal(seq.wrapping_add(1));
-        assert_eq!(gift.accepted(&gone), Some(false));
+        let mut spending = gift();
+        spending.submitted(seq.wrapping_add(1), RegionIntent::UseItem(0));
+        assert!(spending.settle(&sent, &gone));
+        assert!(spending.0.is_empty());
+    }
+
+    /// Every run of four actions, with every choice of which answers are late.
+    #[test]
+    fn no_order_of_late_answers_credits_a_refused_gift() {
+        use elnath_net::Rejection;
+        #[derive(Clone, Copy, Debug)]
+        enum Act {
+            Use,
+            BadUse,
+            Gift,
+            FilledOrder,
+            BadGift,
+            Gather,
+            Craft,
+        }
+        use Act::*;
+        const ACTS: [Act; 7] = [Use, BadUse, Gift, FilledOrder, BadGift, Gather, Craft];
+        const LENGTH: u32 = 4;
+        let mut start = network_snapshot().owner;
+        start.seq = u32::MAX - 1;
+        for kind in [ItemKind::Clay, ItemKind::Reed, ItemKind::Ore] {
+            start.inventory.add(Item::raw(kind)).unwrap();
+        }
+        let id = elnath_core::NpcId::Potter;
+        for run in 0..ACTS.len().pow(LENGTH) {
+            let acts = [0, 1, 2, 3].map(|i| ACTS[run / ACTS.len().pow(i) % ACTS.len()]);
+            for late in 0..1 << LENGTH {
+                let mut server = start.clone();
+                let mut client = start.clone();
+                let mut spending = Spending::default();
+                let (mut given, mut credited) = (0, 0);
+                for (i, act) in acts.into_iter().enumerate() {
+                    server.seq = server.seq.wrapping_add(1);
+                    let intent = match act {
+                        Use | BadUse => RegionIntent::UseItem(0),
+                        Gift | FilledOrder | BadGift => RegionIntent::Gift(id, 0),
+                        Gather => RegionIntent::Gather,
+                        Craft => RegionIntent::Craft(ItemKind::Pot),
+                    };
+                    spending.submitted(server.seq, intent);
+                    let pack = &mut server.inventory;
+                    let done = match act {
+                        // The newest item, so a fresh craft can go unseen.
+                        Use | Gift | FilledOrder => {
+                            pack.take(pack.items().len().wrapping_sub(1)).is_some()
+                        }
+                        BadUse | BadGift => false,
+                        Gather => pack.add(Item::raw(ItemKind::Clay)).is_ok(),
+                        Craft => pack.craft(ItemKind::Pot, 1, i as u64, 0).is_ok(),
+                    };
+                    match act {
+                        Gather if done => server.skills.practise(Skill::Foraging),
+                        FilledOrder | Craft if done => server.skills.practise(Skill::Pottery),
+                        _ => {}
+                    }
+                    given += usize::from(done && matches!(act, Gift | FilledOrder));
+                    if !done {
+                        server.rejected = Some(Rejection {
+                            seq: server.seq,
+                            tick: i as u64,
+                            reason: "no".into(),
+                        });
+                    }
+                    // The acknowledgement always arrives. The rest may be late.
+                    let mut acked = client.clone();
+                    acked.seq = server.seq;
+                    assert!(!spending.settle(&client, &acked), "{acts:?} {late:b}");
+                    client = acked;
+                    if late & (1 << i) == 0 {
+                        credited += usize::from(spending.settle(&client, &server));
+                        client = server.clone();
+                        assert!(credited <= given, "{acts:?} {late:b}");
+                    }
+                    // Nothing late, so every accepted gift counts at once.
+                    if late == 0 {
+                        assert_eq!(credited, given, "{acts:?}");
+                    }
+                }
+                credited += usize::from(spending.settle(&client, &server));
+                assert!(credited <= given, "{acts:?} {late:b}");
+            }
+        }
     }
 
     #[test]

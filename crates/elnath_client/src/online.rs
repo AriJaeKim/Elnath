@@ -5,7 +5,7 @@ use crate::{
     avatar::DressingRoom,
     dialogue::Conversation,
     fallback::Avatars,
-    live::{Controls, InputState, Motion, PendingGift, REACH_SQ_MM, sample},
+    live::{Controls, InputState, Motion, REACH_SQ_MM, Spending, sample},
     scaffold::{OnboardingScaffold, PlayerAction},
 };
 use bevy::prelude::*;
@@ -77,8 +77,8 @@ struct Connection {
     sent: RegionIntent,
     sent_tick: u64,
     seq: u32,
-    /// The last gift sent, until the server's answer to it is known.
-    gift: Option<PendingGift>,
+    /// What was sent that spends items and has no answer yet.
+    spending: Spending,
 }
 
 impl Drop for Connection {
@@ -163,8 +163,18 @@ pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
         sent: IDLE,
         sent_tick: 0,
         seq: 0,
-        gift: None,
+        spending: default(),
     });
+}
+
+/// Take in what has arrived, then change what the next frame will read. Stands
+/// in for packets that arrive late or out of order.
+#[cfg(test)]
+pub(crate) fn deliver(app: &mut App, change: impl FnOnce(&mut OwnerState)) {
+    let mut link = app.world_mut().non_send_mut::<Connection>();
+    link.client.update();
+    let mut owner = link.client.world_mut().resource_mut::<net::Owner>();
+    change(owner.state.as_mut().expect("a seated client"));
 }
 
 pub fn register(app: &mut App) {
@@ -285,12 +295,9 @@ fn receive(
             conversation.rejection(next.tick, &rejected.reason);
         }
         // Before `send` can put another submission in flight.
-        if let Some(accepted) = link.gift.and_then(|gift| gift.accepted(&next.owner)) {
-            link.gift = None;
-            if accepted {
-                scaffold.record_action(PlayerAction::Interacted);
-                scaffold.record_action(PlayerAction::Socialized);
-            }
+        if link.spending.settle(&snapshot.owner, &next.owner) {
+            scaffold.record_action(PlayerAction::Interacted);
+            scaffold.record_action(PlayerAction::Socialized);
         }
         if let RegionIntent::Gift(id, _) = link.sent
             && next.owner.seq == link.seq
@@ -395,9 +402,7 @@ fn send(
         link.sent = intent;
         link.sent_tick = snapshot.tick;
         link.seq = seq;
-        if let RegionIntent::Gift(_, slot) = intent {
-            link.gift = PendingGift::new(seq, slot, &snapshot.owner.inventory);
-        }
+        link.spending.submitted(seq, intent);
     }
 }
 
