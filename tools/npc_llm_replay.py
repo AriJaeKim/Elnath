@@ -943,8 +943,13 @@ def run_self_check() -> dict[str, Any]:
     return report
 
 
+def read_utf8_raw(path: Path) -> str:
+    """Read UTF-8 bytes without universal newline translation (matches Rust fs::read_to_string)."""
+    return path.read_bytes().decode("utf-8")
+
+
 def _load_contexts_file(path: Path) -> list[dict[str, Any]]:
-    raw = path.read_text(encoding="utf-8")
+    raw = read_utf8_raw(path)
     stripped = raw.strip()
     if stripped.startswith("["):
         data = loads_strict_json(stripped)
@@ -1069,7 +1074,7 @@ def main(argv: list[str] | None = None) -> int:
 
     tape_path: Path = args.validate
     try:
-        tape_text = tape_path.read_text(encoding="utf-8")
+        tape_text = read_utf8_raw(tape_path)
         contexts = _load_contexts_file(args.contexts) if args.contexts else None
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -1078,8 +1083,8 @@ def main(argv: list[str] | None = None) -> int:
     report = validate_tape_text(tape_text, contexts=contexts)
     if args.compare is not None:
         try:
-            other_text = args.compare.read_text(encoding="utf-8")
-        except OSError as exc:
+            other_text = read_utf8_raw(args.compare)
+        except (OSError, ValueError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
         equiv_ok, equiv_errors = verify_replay_equivalence(tape_text, other_text)
