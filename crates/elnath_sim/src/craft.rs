@@ -230,6 +230,64 @@ impl Crafter {
     pub fn fighter(&self) -> &Fighter {
         &self.fighter
     }
+    pub(crate) fn fighter_mut(&mut self) -> &mut Fighter {
+        &mut self.fighter
+    }
+    pub(crate) fn practise_discipline(
+        &mut self,
+        discipline: elnath_core::DisciplineId,
+        amount: u32,
+    ) {
+        let _ = self
+            .disciplines
+            .practise(discipline, amount, RulesRegistry::builtin());
+    }
+    /// Immediate single-item gather performed by `PRIMITIVE_FORAGE_HARVEST`.
+    pub(crate) fn forage_harvest(&mut self, ground: ItemKind) {
+        if self.inventory.add(Item::raw(ground)).is_ok() {
+            self.skills.practise(Skill::Foraging);
+            self.practise_discipline(elnath_core::DISCIPLINE_FORAGING, 1);
+        }
+    }
+    /// Apply a combat stamina change (guard drain, guard break, or perfect
+    /// evade refund) while preserving `Stamina::valid` and `Dodge::valid`.
+    pub(crate) fn apply_combat_stamina(&mut self, next_current: u16) {
+        let current = self.stamina.current();
+        if next_current == current {
+            return;
+        }
+        if next_current < current {
+            let drain = current - next_current;
+            let _ = self.stamina.spend(drain);
+            return;
+        }
+        // Refund path (e.g. Perfect Evade). While a dodge is active, cap to
+        // `MAX_STAMINA - DODGE_COST` and keep `regen_delay` so `Dodge::valid`
+        // remains satisfied across save/restore.
+        let cap = if self.dodge.is_some() {
+            crate::MAX_STAMINA - DODGE_COST
+        } else {
+            crate::MAX_STAMINA
+        };
+        let target = next_current.min(cap);
+        if target > current {
+            let mut next = Stamina::default();
+            let missing = crate::MAX_STAMINA - target;
+            if missing > 0 {
+                let _ = next.spend(missing);
+                let desired_delay = self.stamina.regen_delay();
+                while next.regen_delay() > desired_delay {
+                    next.recover();
+                }
+            }
+            self.stamina = next;
+        }
+    }
+    /// Cleanly restore stamina and clear dodge on reversible PvE defeat reset.
+    pub(crate) fn reset_combat_defeat(&mut self) {
+        self.stamina = Stamina::default();
+        self.dodge = None;
+    }
     pub fn belt(&self) -> &TechniqueBelt {
         &self.belt
     }
@@ -501,8 +559,11 @@ impl Crafter {
             && match self.dodge {
                 // Dodging drops the task, and nothing starts one until it ends.
                 Some(dodge) => dodge.valid(self.stamina) && self.task.is_none(),
-                // A longer delay means a dodge was erased before its recovery.
-                None => self.stamina.regen_delay() <= MAX_DELAY_AFTER_DODGE,
+                // A longer delay means a dodge was erased before its recovery,
+                // except when an active combat/skill state legitimately spent stamina.
+                None => {
+                    self.stamina.regen_delay() <= MAX_DELAY_AFTER_DODGE || !self.fighter.is_idle()
+                }
             }
             && self.streak.is_none_or(|(kind, n)| {
                 (1..=MAX_STREAK).contains(&n)

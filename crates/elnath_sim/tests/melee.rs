@@ -1,0 +1,703 @@
+//! Acceptance suite for Live-Wiring Slice 2A: PvE Melee Combat.
+#[path = "support/heap.rs"]
+mod heap;
+
+use elnath_core::specialization::{ActivityLock, CharacterSpecialization, SpecializationError};
+use elnath_sim::combat::CombatActionState;
+use elnath_sim::fighter::{
+    Fighter, SPIRIT_DAMAGE, SPIRIT_LEASH_MM, SPIRIT_MAX_HP, SPIRIT_RECOVERY_TICKS,
+    SPIRIT_TELEGRAPH_TICKS, SpiritPhase,
+};
+use elnath_sim::*;
+use elnath_worldgen::generate;
+
+const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
+
+/// Flat 64 m region with one small cottage at (12 m, 12 m) so sanctuary covers
+/// the northwest corner while the eastern half is wide open non-sanctuary ground.
+fn clearing_bundle(seed: u64) -> WorldBundle {
+    let id = RegionId { seed, x: 0, z: 0 };
+    let lot = LotId {
+        region: id,
+        slot: 0,
+    };
+    let cottage = Building {
+        id: lot,
+        base: PositionMm([12_000, 0, 12_000]),
+        kind: BuildingKind::Cottage,
+        size_mm: [4_000, 3_000, 4_000],
+        layers: Vec::new(),
+        resident: elnath_core::Resident {
+            npc: Npc {
+                id: NpcId::Resident(lot),
+                personality: Personality::Patient,
+                background: Background::RiverPotter,
+                motivation: Motivation::TeachAnApprentice,
+                memories: vec![Memory::Settled(lot)],
+            },
+            name: "Ren".to_string(),
+            secondary_trait: Personality::Curious,
+            history: "Tends the kiln.".to_string(),
+            daily_drive: "Fires clay.".to_string(),
+            home: lot,
+            workplace: lot,
+        },
+    };
+    WorldBundle::new(Region {
+        schema: 2,
+        generator: 2,
+        id,
+        side: 9,
+        spacing_mm: 8_000,
+        water_mm: vec![None; 81],
+        heights_mm: vec![0; 81],
+        biome_weights: vec![[255, 0, 0, 0]; 81],
+        scatter: Vec::new(),
+        settlement: Settlement {
+            centre: PositionMm([12_000, 0, 12_000]),
+            plaza: None,
+            roads: Vec::new(),
+            buildings: vec![cottage],
+        },
+    })
+    .unwrap()
+}
+
+/// Walk `slot` along X/Z to within 50 mm of `goal`.
+fn walk_to(sim: &mut Simulation, slot: usize, goal: [i32; 2]) {
+    let actors = sim.fighter(1).map_or(1, |_| 2);
+    for _ in 0..2_000 {
+        let pos = sim.actor(slot).unwrap();
+        let dx = i64::from(goal[0] - pos.0[0]);
+        let dz = i64::from(goal[1] - pos.0[2]);
+        let dist = (dx * dx + dz * dz).isqrt() + 1;
+        if dist <= 50 {
+            return;
+        }
+        let step = dist.min(i64::from(MM_PER_TICK));
+        let delta = [(dx * step / dist) as i16, 0, (dz * step / dist) as i16];
+        let mut frame = vec![IDLE; actors];
+        frame[slot] = RegionIntent::Move(delta);
+        sim.step(&frame).unwrap();
+    }
+    panic!(
+        "actor {slot} did not reach {goal:?}; ended at {:?}",
+        sim.actor(slot)
+    );
+}
+
+#[test]
+fn a_strike_first_connects_on_tick_t_plus_6() {
+    let bundle = clearing_bundle(11);
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    // Rev-0 gate stays untouched before enabling living_rev.
+    let clearing = [36_000, 36_000];
+    walk_to(&mut sim, 0, clearing);
+    assert!(!sim.in_sanctuary(clearing));
+    assert_eq!(
+        sim.check(
+            0,
+            RegionIntent::UseSkill {
+                skill: PRIMITIVE_LIGHT_STRIKE,
+                target: None,
+                aim: [1_000, 0],
+            }
+        ),
+        Err(NOT_YET_IMPLEMENTED)
+    );
+
+    sim.enable_living();
+    assert_eq!(sim.living_rev(), LIVING_REV);
+    assert!(sim.training_spirit(0).is_none());
+
+    // Submit Light Strike on tick T (step commits tick T = t_enter).
+    sim.step(&[RegionIntent::UseSkill {
+        skill: PRIMITIVE_LIGHT_STRIKE,
+        target: None,
+        aim: [1_000, 0],
+    }])
+    .unwrap();
+    let t_enter = sim.tick();
+    assert_eq!(sim.fighter(0).unwrap().action, CombatActionState::Startup);
+    let spirit = sim
+        .training_spirit(0)
+        .expect("strike in clearing wakes the training spirit");
+    assert_eq!(spirit.hp, SPIRIT_MAX_HP);
+    let spirit_start = spirit.body.position;
+
+    // Ticks T+1 ..= T+5 remain in startup: zero damage dealt.
+    for offset in 1..=5 {
+        sim.step(&[IDLE]).unwrap();
+        assert_eq!(sim.tick(), t_enter + offset);
+        assert_eq!(
+            sim.fighter(0).unwrap().action,
+            CombatActionState::Startup,
+            "tick T+{offset}"
+        );
+        assert_eq!(
+            sim.training_spirit(0).unwrap().hp,
+            SPIRIT_MAX_HP,
+            "must not connect before T+6 (tick T+{offset})"
+        );
+    }
+
+    // Tick T+6: strike enters Active and connects for the first time!
+    sim.step(&[IDLE]).unwrap();
+    assert_eq!(sim.tick(), t_enter + 6);
+    assert_eq!(sim.fighter(0).unwrap().action, CombatActionState::Active);
+    let spirit_after = sim.training_spirit(0).unwrap();
+    assert!(
+        spirit_after.hp < SPIRIT_MAX_HP,
+        "expected first contact on tick T+6, hp stayed {}",
+        spirit_after.hp
+    );
+    // Pushback moved the spirit along +X through terrain.walk.
+    assert!(
+        spirit_after.body.position.0[0] > spirit_start.0[0],
+        "expected terrain.walk pushback: before {:?} after {:?}",
+        spirit_start,
+        spirit_after.body.position
+    );
+}
+
+#[test]
+fn simultaneous_strikes_trade_regardless_of_slot_order() {
+    let bundle = clearing_bundle(12);
+    let clearing = [36_000, 36_000];
+    let bystander = [36_000, 50_000];
+
+    let run_in_slot = |fighter_slot: usize| {
+        let mut sim = Simulation::new(&bundle, 2).unwrap();
+        sim.enable_living();
+        let other_slot = 1 - fighter_slot;
+        walk_to(&mut sim, fighter_slot, clearing);
+        walk_to(&mut sim, other_slot, bystander);
+
+        // Tick T: wake Training Spirit with first strike; spirit starts 30-tick telegraph on tick T.
+        let mut frame = [IDLE; 2];
+        frame[fighter_slot] = RegionIntent::UseSkill {
+            skill: PRIMITIVE_LIGHT_STRIKE,
+            target: None,
+            aim: [1_000, 0],
+        };
+        sim.step(&frame).unwrap();
+        let t_enter = sim.tick();
+        assert!(matches!(
+            sim.training_spirit(fighter_slot).unwrap().phase,
+            SpiritPhase::Telegraph {
+                remaining_ticks: SPIRIT_TELEGRAPH_TICKS,
+                ..
+            }
+        ));
+
+        // Advance to T+23 (spirit has 7 telegraph ticks left, player cooldown is 0).
+        for _ in 0..23 {
+            sim.step(&[IDLE; 2]).unwrap();
+        }
+        assert_eq!(sim.tick(), t_enter + 23);
+        let spirit_hp_before_trade = sim.training_spirit(fighter_slot).unwrap().hp;
+        let player_hp_before_trade = sim.fighter(fighter_slot).unwrap().hp;
+        assert_eq!(player_hp_before_trade, MAX_FIGHTER_HP);
+        assert!(spirit_hp_before_trade < SPIRIT_MAX_HP);
+
+        // Tick T+24: player enters 6-tick startup so player Active lands on T+30,
+        // the exact tick the spirit's 30-tick telegraph transitions to Active.
+        let mut strike_frame = [IDLE; 2];
+        strike_frame[fighter_slot] = RegionIntent::UseSkill {
+            skill: PRIMITIVE_LIGHT_STRIKE,
+            target: None,
+            aim: [1_000, 0],
+        };
+        sim.step(&strike_frame).unwrap();
+        for _ in 0..5 {
+            sim.step(&[IDLE; 2]).unwrap();
+        }
+        assert_eq!(sim.tick(), t_enter + 29);
+        assert_eq!(
+            sim.fighter(fighter_slot).unwrap().hp,
+            player_hp_before_trade
+        );
+        assert_eq!(
+            sim.training_spirit(fighter_slot).unwrap().hp,
+            spirit_hp_before_trade
+        );
+
+        // Tick T+30: simultaneous trade!
+        sim.step(&[IDLE; 2]).unwrap();
+        assert_eq!(sim.tick(), t_enter + 30);
+
+        let f = *sim.fighter(fighter_slot).unwrap();
+        let s = *sim.training_spirit(fighter_slot).unwrap();
+        let pos = sim.actor(fighter_slot).unwrap();
+        assert!(
+            f.hp < player_hp_before_trade,
+            "slot {fighter_slot}: player should take spirit trade damage on T+30"
+        );
+        assert!(
+            s.hp < spirit_hp_before_trade,
+            "slot {fighter_slot}: spirit should take player trade damage on T+30"
+        );
+        assert!(
+            matches!(s.phase, SpiritPhase::Active { .. }) || s.staggered_ticks > 0,
+            "spirit should be Active or staggered from simultaneous trade on T+30: {s:?}"
+        );
+        (
+            player_hp_before_trade - f.hp,
+            spirit_hp_before_trade - s.hp,
+            f.poise_damage,
+            s.poise_damage,
+            pos,
+            s.body.position,
+        )
+    };
+
+    let slot0 = run_in_slot(0);
+    let slot1 = run_in_slot(1);
+    assert_eq!(
+        slot0, slot1,
+        "simultaneous trade outcome must not depend on actor slot order"
+    );
+}
+
+#[test]
+fn sanctuary_rejects_strikes_already_in_flight() {
+    let bundle = clearing_bundle(13);
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+
+    // Find the exact eastern sanctuary edge along z = 12_000.
+    let mut edge_x = 12_000;
+    while sim.in_sanctuary([edge_x, 12_000]) {
+        edge_x += 100;
+    }
+    // Stand just outside sanctuary (~120 mm past the edge).
+    let just_outside = [edge_x + 120, 12_000];
+    assert!(!sim.in_sanctuary(just_outside));
+    assert!(sim.in_sanctuary([edge_x - 100, 12_000]));
+    walk_to(&mut sim, 0, just_outside);
+    assert!(!sim.in_sanctuary([sim.actor(0).unwrap().0[0], sim.actor(0).unwrap().0[2]]));
+
+    // Start strike while outside sanctuary (wakes spirit to the east, outside sanctuary).
+    sim.step(&[RegionIntent::UseSkill {
+        skill: PRIMITIVE_LIGHT_STRIKE,
+        target: None,
+        aim: [1_000, 0],
+    }])
+    .unwrap();
+    assert_eq!(sim.training_spirit(0).unwrap().hp, SPIRIT_MAX_HP);
+
+    // During startup ticks T+1..=T+5, walk west back INTO sanctuary!
+    for _ in 0..5 {
+        sim.step(&[RegionIntent::Move([-(MM_PER_TICK as i16), 0, 0])])
+            .unwrap();
+    }
+    let pos = sim.actor(0).unwrap();
+    assert!(
+        sim.in_sanctuary([pos.0[0], pos.0[2]]),
+        "actor must be inside sanctuary before T+6 impact: {pos:?}"
+    );
+
+    // Active ticks T+6, T+7, T+8: in-flight strike must be rejected by sanctuary!
+    for _ in 0..3 {
+        sim.step(&[IDLE]).unwrap();
+        assert_eq!(
+            sim.training_spirit(0).unwrap().hp,
+            SPIRIT_MAX_HP,
+            "sanctuary must reject in-flight strike at impact"
+        );
+    }
+    assert_eq!(
+        sim.disciplines(0).unwrap().xp(DISCIPLINE_COMBAT),
+        0,
+        "suppressed in-flight strike must award 0 Combat XP"
+    );
+}
+
+#[test]
+fn one_swing_hits_a_target_once() {
+    let bundle = clearing_bundle(14);
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+    walk_to(&mut sim, 0, [36_000, 36_000]);
+
+    sim.step(&[RegionIntent::UseSkill {
+        skill: PRIMITIVE_LIGHT_STRIKE,
+        target: None,
+        aim: [1_000, 0],
+    }])
+    .unwrap();
+    for _ in 0..5 {
+        sim.step(&[IDLE]).unwrap();
+    }
+    // Tick T+6: Active tick 1 -> connects once.
+    sim.step(&[IDLE]).unwrap();
+    let hp_after_first = sim.training_spirit(0).unwrap().hp;
+    let xp_after_first = sim.disciplines(0).unwrap().xp(DISCIPLINE_COMBAT);
+    assert!(hp_after_first < SPIRIT_MAX_HP);
+    assert_eq!(xp_after_first, 1);
+    assert_eq!(sim.fighter(0).unwrap().active_contacts.len, 1);
+
+    // Tick T+7 and T+8: Active ticks 2 and 3 -> same swing must NOT hit again!
+    for tick_idx in 2..=3 {
+        sim.step(&[IDLE]).unwrap();
+        assert_eq!(
+            sim.fighter(0).unwrap().action,
+            CombatActionState::Active,
+            "still Active on active tick {tick_idx}"
+        );
+        assert_eq!(
+            sim.training_spirit(0).unwrap().hp,
+            hp_after_first,
+            "one swing must not hit the same target twice on active tick {tick_idx}"
+        );
+        assert_eq!(
+            sim.disciplines(0).unwrap().xp(DISCIPLINE_COMBAT),
+            xp_after_first
+        );
+    }
+
+    // Tick T+9: transitions to Recovery and clears active_contacts.
+    sim.step(&[IDLE]).unwrap();
+    assert!(matches!(
+        sim.fighter(0).unwrap().action,
+        CombatActionState::Recovery { .. }
+    ));
+    assert_eq!(sim.fighter(0).unwrap().active_contacts.len, 0);
+}
+
+#[test]
+fn defeat_resets_without_item_loss() {
+    let bundle = clearing_bundle(15);
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+
+    // Gather an item first via FORAGE_HARVEST so inventory is non-empty.
+    sim.step(&[RegionIntent::UseSkill {
+        skill: PRIMITIVE_FORAGE_HARVEST,
+        target: None,
+        aim: [1_000, 0],
+    }])
+    .unwrap();
+    let items_before = sim.inventory(0).unwrap().items().to_vec();
+    assert_eq!(items_before.len(), 1);
+    assert_eq!(sim.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING), 1);
+
+    // Walk to the clearing (cooldown also drains during the walk).
+    walk_to(&mut sim, 0, [36_000, 36_000]);
+    let entrance_pos = sim.actor(0).unwrap();
+
+    // Wake the Training Spirit and stand idle until defeated.
+    sim.step(&[RegionIntent::UseSkill {
+        skill: PRIMITIVE_LIGHT_STRIKE,
+        target: None,
+        aim: [1_000, 0],
+    }])
+    .unwrap();
+    assert!(sim.training_spirit(0).is_some());
+
+    let mut saw_damage = false;
+    let mut defeated_and_reset = false;
+    // Spirit deals 20..23 dmg every ~76 ticks; 1000 HP falls within ~4000 ticks.
+    for _ in 0..5_000 {
+        sim.step(&[IDLE]).unwrap();
+        let f = sim.fighter(0).unwrap();
+        if f.hp < MAX_FIGHTER_HP {
+            saw_damage = true;
+        }
+        if saw_damage && f.training_spirit.is_none() && f.hp == MAX_FIGHTER_HP {
+            defeated_and_reset = true;
+            break;
+        }
+    }
+    assert!(saw_damage, "training spirit must deal damage to idle actor");
+    assert!(
+        defeated_and_reset,
+        "actor must be defeated and reset cleanly inside the 6 m leash"
+    );
+
+    // Verify clean reset at entrance with ZERO item/loot/durability loss.
+    assert_eq!(sim.actor(0).unwrap(), entrance_pos);
+    assert_eq!(sim.fighter(0).unwrap(), &Fighter::default());
+    assert_eq!(sim.inventory(0).unwrap().items(), items_before.as_slice());
+
+    // Save/restore round-trip after defeat must remain strictly valid.
+    let saved = sim.save().unwrap();
+    let restored = Simulation::restore(&bundle, &saved).unwrap();
+    assert_eq!(restored.digest().unwrap(), sim.digest().unwrap());
+    assert_eq!(
+        restored.inventory(0).unwrap().items(),
+        items_before.as_slice()
+    );
+}
+
+#[test]
+fn combat_state_survives_save_mid_swing() {
+    let bundle = clearing_bundle(16);
+    let mut continuous = Simulation::new(&bundle, 1).unwrap();
+    continuous.enable_living();
+    walk_to(&mut continuous, 0, [36_000, 36_000]);
+
+    // Enter Light Strike at tick T, advance 3 ticks into Startup.
+    continuous
+        .step(&[RegionIntent::UseSkill {
+            skill: PRIMITIVE_LIGHT_STRIKE,
+            target: None,
+            aim: [1_000, 0],
+        }])
+        .unwrap();
+    for _ in 0..3 {
+        continuous.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(
+        continuous.fighter(0).unwrap().action,
+        CombatActionState::Startup
+    );
+
+    // Save mid-startup and restore into a second simulation.
+    let mid_startup_bytes = continuous.save().unwrap();
+    let mut restored = Simulation::restore(&bundle, &mid_startup_bytes).unwrap();
+    assert_eq!(restored.digest().unwrap(), continuous.digest().unwrap());
+
+    // Advance 3 more ticks to T+6 (first contact), then save mid-Active too!
+    for _ in 0..3 {
+        continuous.step(&[IDLE]).unwrap();
+        restored.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(
+        restored.fighter(0).unwrap().action,
+        CombatActionState::Active
+    );
+    assert_eq!(restored.fighter(0).unwrap().active_contacts.len, 1);
+    assert_eq!(restored.digest().unwrap(), continuous.digest().unwrap());
+
+    let mid_active_bytes = restored.save().unwrap();
+    let mut restored_active = Simulation::restore(&bundle, &mid_active_bytes).unwrap();
+    assert_eq!(
+        restored_active.digest().unwrap(),
+        continuous.digest().unwrap()
+    );
+
+    // Finish active window, recovery, and a spirit telegraph/strike cycle.
+    for _ in 0..(SPIRIT_TELEGRAPH_TICKS as usize + SPIRIT_RECOVERY_TICKS as usize + 5) {
+        continuous.step(&[IDLE]).unwrap();
+        restored_active.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(
+        restored_active.digest().unwrap(),
+        continuous.digest().unwrap()
+    );
+}
+
+#[test]
+fn bladesmith_becomes_reachable() {
+    let bundle = clearing_bundle(17);
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+    walk_to(&mut sim, 0, [36_000, 36_000]);
+
+    let reg = RulesRegistry::builtin();
+    // Before combat: Artisan with Smithing Lv 2 cannot advance to Tier-2 Bladesmith
+    // because Combat is still Lv 0.
+    let mut pre_disciplines = sim.disciplines(0).unwrap().clone();
+    pre_disciplines
+        .practise(DISCIPLINE_SMITHING, 5, reg)
+        .unwrap();
+    let mut spec = CharacterSpecialization::default();
+    spec.class_progress
+        .switch_tier1(CLASS_ARTISAN, &pre_disciplines, ActivityLock::None, reg)
+        .unwrap();
+    assert_eq!(
+        spec.class_progress.preview_transition(
+            CLASS_BLADESMITH,
+            &pre_disciplines,
+            ActivityLock::None,
+            reg,
+        ),
+        Err(SpecializationError::InsufficientDisciplineLevel {
+            discipline: DISCIPLINE_COMBAT,
+            required: 1,
+            current: 0,
+        })
+    );
+
+    // Fight the Training Spirit with Light Strikes until Combat reaches Lv 1 (>= 2 XP).
+    for _ in 0..3 {
+        sim.step(&[RegionIntent::UseSkill {
+            skill: PRIMITIVE_LIGHT_STRIKE,
+            target: None,
+            aim: [1_000, 0],
+        }])
+        .unwrap();
+        for _ in 0..25 {
+            sim.step(&[IDLE]).unwrap();
+        }
+    }
+    let combat_xp = sim.disciplines(0).unwrap().xp(DISCIPLINE_COMBAT);
+    assert!(
+        combat_xp >= 2,
+        "expected >= 2 Combat XP (Lv 1) from melee hits, got {combat_xp}"
+    );
+
+    // Combining live-earned Combat XP with Smithing Lv 2 unlocks Tier-2 Bladesmith!
+    let mut post_disciplines = sim.disciplines(0).unwrap().clone();
+    post_disciplines
+        .practise(DISCIPLINE_SMITHING, 5, reg)
+        .unwrap();
+    let preview = spec
+        .class_progress
+        .preview_transition(CLASS_BLADESMITH, &post_disciplines, ActivityLock::None, reg)
+        .expect("Tier-2 Bladesmith must now be reachable");
+    assert_eq!(preview.target_class, CLASS_BLADESMITH);
+    assert_eq!(preview.tier, 2);
+    let transition = spec
+        .class_progress
+        .advance_class(
+            CLASS_BLADESMITH,
+            &post_disciplines,
+            ActivityLock::None,
+            true,
+            reg,
+        )
+        .unwrap();
+    assert_eq!(transition.active_class, CLASS_BLADESMITH);
+    assert!(
+        transition
+            .newly_granted_primitives
+            .contains(&PRIMITIVE_HEAVY_STRIKE)
+    );
+}
+
+#[test]
+fn fighter_dodge_validation_and_unimplemented_primitive_refusals() {
+    // Dodge offset must be strictly < DODGE_TICKS (0..=9; 10 is recovery).
+    let valid_dodge = Fighter {
+        action: CombatActionState::Dodge {
+            offset: DODGE_TICKS - 1,
+        },
+        ..Fighter::default()
+    };
+    assert!(valid_dodge.valid());
+    let invalid_dodge = Fighter {
+        action: CombatActionState::Dodge {
+            offset: DODGE_TICKS,
+        },
+        ..Fighter::default()
+    };
+    assert!(!invalid_dodge.valid());
+
+    // Unimplemented primitives at living_rev >= 1 return specific descriptive reasons,
+    // never NOT_YET_IMPLEMENTED.
+    let bundle = clearing_bundle(18);
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+    for primitive in [
+        PRIMITIVE_FORGE_TEMPER,
+        PRIMITIVE_ALCHEMIC_DISTILL,
+        PRIMITIVE_HAIR_STYLE,
+    ] {
+        let err = sim
+            .check(
+                0,
+                RegionIntent::UseSkill {
+                    skill: primitive,
+                    target: None,
+                    aim: [1_000, 0],
+                },
+            )
+            .unwrap_err();
+        assert_ne!(err, NOT_YET_IMPLEMENTED, "{primitive:?}");
+    }
+
+    // Combat skills are refused inside sanctuary.
+    let sanctuary_err = sim
+        .check(
+            0,
+            RegionIntent::UseSkill {
+                skill: PRIMITIVE_LIGHT_STRIKE,
+                target: None,
+                aim: [1_000, 0],
+            },
+        )
+        .unwrap_err();
+    assert_eq!(sanctuary_err, "Cannot use combat skill in sanctuary");
+}
+
+#[test]
+fn target_lock_aim_and_leash_break_and_zero_alloc_steady_tick() {
+    let bundle = generate(RegionId {
+        seed: 8,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let mut sim = Simulation::new(&bundle, 2).unwrap();
+    sim.enable_living();
+
+    let clearing = sim
+        .training_clearing()
+        .expect("128 m region must have a clearing outside sanctuary");
+    assert!(!sim.in_sanctuary([clearing.0[0], clearing.0[2]]));
+    walk_to(&mut sim, 0, [clearing.0[0], clearing.0[2]]);
+    walk_to(&mut sim, 1, [clearing.0[0] + 1_500, clearing.0[2]]);
+
+    // Target-lock adapter: target = Some(Target::Actor(1)), aim = [0, 0] is accepted.
+    sim.step(&[
+        RegionIntent::UseSkill {
+            skill: PRIMITIVE_LIGHT_STRIKE,
+            target: Some(Target::Actor(1)),
+            aim: [0, 0],
+        },
+        IDLE,
+    ])
+    .unwrap();
+    assert!(sim.training_spirit(0).is_some());
+
+    // Warm up one resolve tick, then assert 0 heap allocations during steady combat
+    // stepping on a zero-resident flat arena (isolating melee::resolve from resident routing).
+    let mut flat = clearing_bundle(19).region;
+    flat.settlement.buildings.clear();
+    let flat_bundle = WorldBundle::new(flat).unwrap();
+    let mut perf_sim = Simulation::new(&flat_bundle, 2).unwrap();
+    perf_sim.enable_living();
+    walk_to(&mut perf_sim, 0, [36_000, 36_000]);
+    walk_to(&mut perf_sim, 1, [37_500, 36_000]);
+    perf_sim
+        .step(&[
+            RegionIntent::UseSkill {
+                skill: PRIMITIVE_LIGHT_STRIKE,
+                target: Some(Target::Actor(1)),
+                aim: [0, 0],
+            },
+            IDLE,
+        ])
+        .unwrap();
+    // Advance past first contact so DISCIPLINE_COMBAT map entry is warm.
+    for _ in 0..8 {
+        perf_sim.step(&[IDLE, IDLE]).unwrap();
+    }
+    let (_, used) = heap::allocated(|| {
+        for _ in 0..10 {
+            perf_sim.step(&[IDLE, IDLE]).unwrap();
+        }
+    });
+    assert_eq!(
+        used.calls, 0,
+        "steady-state melee::resolve must allocate 0 heap: {used:?}"
+    );
+
+    // Wait for strike to finish, then walk beyond the 6 m leash so the spirit despawns.
+    for _ in 0..20 {
+        sim.step(&[IDLE, IDLE]).unwrap();
+    }
+    let marker = sim.training_spirit(0).unwrap().marker.position;
+    let far = [
+        (marker.0[0] + (SPIRIT_LEASH_MM as i32) + 1_000).min(120_000),
+        marker.0[2],
+    ];
+    walk_to(&mut sim, 0, far);
+    assert!(
+        sim.training_spirit(0).is_none(),
+        "spirit must despawn when actor leaves 6 m leash"
+    );
+    let _ = SPIRIT_DAMAGE;
+}

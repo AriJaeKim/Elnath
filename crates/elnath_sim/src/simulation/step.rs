@@ -506,7 +506,18 @@ impl Simulation {
                     [0; 3]
                 }
                 Some(UseSkill { skill, target, aim }) => {
-                    melee::apply(i, crafter, skill, target, aim);
+                    let ground =
+                        material_at(&self.materials, self.side, self.spacing_mm, actor.position);
+                    melee::apply(
+                        i,
+                        crafter,
+                        actor.position,
+                        ground,
+                        residents,
+                        skill,
+                        target,
+                        aim,
+                    );
                     [0; 3]
                 }
                 Some(CraftAction {
@@ -595,7 +606,14 @@ impl Simulation {
             }
         }
         mastery::tick(crafters);
-        melee::resolve(actors, crafters, &self.sanctuary, &mut living.duels, next);
+        melee::resolve(
+            actors,
+            crafters,
+            &self.terrain,
+            &self.sanctuary,
+            &mut living.duels,
+            next,
+        );
         wilds::tick(&mut living.wilds, actors, &self.sanctuary, next);
         let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));
         let scene = Scene {
