@@ -1,9 +1,20 @@
 //! Village stock belongs to the region. A maker can finish at most one
 //! piece per decision tick, so a lot and tick identify a specific item.
+//!
+//! This module also provides [`OrderBook`], an authoritative, fixed-tick
+//! limit-order market board with price-time priority, integer coin units,
+//! double-entry escrow & settlement invariants, configurable basis-point fee
+//! sink, and a per-resident inventory cap hook.
 use crate::{
     Crafter, DAY_SECONDS, Item, ItemKind, LotId, Maker, NpcId, Resident, Skill, TICKS_PER_SECOND,
+    digest, seal,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as DeError};
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// Pots and blades each have their own slots, so one trade cannot crowd out
 /// the other.
@@ -46,18 +57,23 @@ impl ListingId {
     }
 }
 
-/// Only live inventories and stock own pieces. Sale and gift memories can
-/// refer to the same piece any number of times.
+/// Only live inventories, village stalls, and order books own resident-stamped pieces.
+/// Sale and gift memories can refer to the same piece any number of times.
 pub(crate) fn unique_ownership<'a>(
     crafters: impl IntoIterator<Item = &'a Crafter>,
     stalls: impl IntoIterator<Item = &'a Market>,
+    books: impl IntoIterator<Item = &'a OrderBook>,
 ) -> bool {
-    let carried = crafters.into_iter().flat_map(|c| c.inventory().items());
-    let listed = stalls.into_iter().flat_map(Market::items);
+    let carried = crafters
+        .into_iter()
+        .flat_map(|c| c.inventory().items())
+        .copied();
+    let listed = stalls.into_iter().flat_map(Market::items).copied();
+    let booked = books.into_iter().flat_map(OrderBook::all_items);
     let mut seen = std::collections::HashSet::new();
     carried
         .chain(listed)
-        .copied()
+        .chain(booked)
         .filter_map(ListingId::of)
         .all(|id| seen.insert(id))
 }
@@ -171,6 +187,1161 @@ impl Market {
     }
 }
 
+/// Schema version for standalone [`OrderBook`] snapshots.
+pub const ORDER_BOOK_SCHEMA: u32 = 1;
+/// Basis-point denominator for market fees (10,000 = 100%).
+pub const MARKET_FEE_BPS_SCALE: u128 = 10_000;
+/// Default market fee sink in basis points (250 = 2.5%).
+pub const DEFAULT_MARKET_FEE_BPS: u16 = 250;
+/// Hard ceiling on configurable market fees in basis points (5,000 = 50%).
+pub const MAX_MARKET_FEE_BPS: u16 = 5_000;
+/// Maximum item quantity in a single limit order.
+pub const MAX_ORDER_QUANTITY: u32 = 64;
+/// Maximum simultaneous open resting orders in one order book.
+pub const MAX_OPEN_ORDERS: usize = 4_096;
+
+/// Monotonically assigned, never-reused limit order identifier (starts at 1).
+pub type OrderId = u64;
+
+/// A market participant: either a player actor slot or a settlement resident slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MarketParticipant {
+    Actor(usize),
+    Resident(usize),
+}
+
+/// Limit order side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum OrderSide {
+    Buy,
+    Sell,
+}
+
+/// Configurable economy hooks for [`OrderBook`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketConfig {
+    /// Transaction fee sink in basis points (`0..=MAX_MARKET_FEE_BPS`).
+    pub fee_bps: u16,
+    /// Optional per-resident inventory cap hook (`None` = uncapped).
+    /// When set, resident deposits and new resident buy orders are rejected if
+    /// `held_items + escrowed_sell_items + open_buy_qty + added_qty > cap`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resident_inventory_cap: Option<usize>,
+}
+
+impl Default for MarketConfig {
+    fn default() -> Self {
+        Self {
+            fee_bps: DEFAULT_MARKET_FEE_BPS,
+            resident_inventory_cap: None,
+        }
+    }
+}
+
+impl MarketConfig {
+    pub const fn valid(self) -> bool {
+        self.fee_bps <= MAX_MARKET_FEE_BPS
+    }
+}
+
+/// Double-entry account balance and held items for one participant.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketAccount {
+    /// Available integer coin units not locked in open buy orders.
+    pub coins: u64,
+    /// Integer coin units currently escrowed across this participant's open buy orders.
+    pub escrowed_coins: u64,
+    /// Available items held in this participant's market account (not escrowed in sell orders).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Item>,
+}
+
+/// An open resting limit order on the book.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitOrder {
+    pub id: OrderId,
+    pub owner: MarketParticipant,
+    pub side: OrderSide,
+    pub item_kind: ItemKind,
+    /// Limit price per unit in integer coin units (`>= 1`).
+    pub limit_price: u64,
+    pub original_qty: u32,
+    pub remaining_qty: u32,
+    pub created_tick: u64,
+    /// Coins locked by this resting buy order (`limit_price * remaining_qty`; `0` for sells).
+    pub escrowed_coins: u64,
+    /// Items locked by this resting sell order (`len == remaining_qty`; empty for buys).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub escrowed_items: Vec<Item>,
+}
+
+impl LimitOrder {
+    pub fn valid(&self) -> bool {
+        if self.id == 0
+            || self.limit_price == 0
+            || self.original_qty == 0
+            || self.original_qty > MAX_ORDER_QUANTITY
+            || self.remaining_qty == 0
+            || self.remaining_qty > self.original_qty
+        {
+            return false;
+        }
+        match self.side {
+            OrderSide::Buy => {
+                let expected = self.limit_price.checked_mul(u64::from(self.remaining_qty));
+                expected == Some(self.escrowed_coins) && self.escrowed_items.is_empty()
+            }
+            OrderSide::Sell => {
+                self.escrowed_coins == 0
+                    && self.escrowed_items.len() == self.remaining_qty as usize
+                    && self
+                        .escrowed_items
+                        .iter()
+                        .all(|item| item.kind == self.item_kind)
+            }
+        }
+    }
+}
+
+/// One settled item fill between a buyer and seller at integer coin precision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TradeFill {
+    pub buy_order_id: OrderId,
+    pub sell_order_id: OrderId,
+    pub buyer: MarketParticipant,
+    pub seller: MarketParticipant,
+    pub item_kind: ItemKind,
+    pub item: Item,
+    /// Execution price per unit (resting order's limit price) in integer coins.
+    pub price_coins: u64,
+    /// Fee routed to `fee_sink_coins` in integer coins.
+    pub fee_coins: u64,
+    pub tick: u64,
+}
+
+/// Authoritative order-book command submitted on a fixed simulation tick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrderCommand {
+    PlaceBuy {
+        owner: MarketParticipant,
+        item_kind: ItemKind,
+        limit_price: u64,
+        quantity: u32,
+    },
+    PlaceSell {
+        owner: MarketParticipant,
+        item_kind: ItemKind,
+        limit_price: u64,
+        item_indices: Vec<usize>,
+    },
+    Cancel {
+        owner: MarketParticipant,
+        order_id: OrderId,
+    },
+}
+
+/// Result of placing a buy or sell limit order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderReceipt {
+    pub order_id: OrderId,
+    pub resting: bool,
+    pub filled_qty: u32,
+    pub remaining_qty: u32,
+    pub fills: Vec<TradeFill>,
+}
+
+/// Result of executing an [`OrderCommand`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrderOutcome {
+    Placed(OrderReceipt),
+    Cancelled {
+        order_id: OrderId,
+        refunded_coins: u64,
+        refunded_items: usize,
+    },
+}
+
+/// Aggregate conservation snapshot across all participants, open orders, and the fee sink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarketLedgerTotals {
+    pub available_coins: u128,
+    pub account_escrowed_coins: u128,
+    pub order_escrowed_coins: u128,
+    pub fee_sink_coins: u128,
+    pub total_coins: u128,
+    pub held_items: usize,
+    pub escrowed_items: usize,
+    pub total_items: usize,
+}
+
+/// Integer fee for one settled unit at `price_coins` and `fee_bps` (zero floats).
+pub const fn fee_for_price(price_coins: u64, fee_bps: u16) -> u64 {
+    ((price_coins as u128 * fee_bps as u128) / MARKET_FEE_BPS_SCALE) as u64
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountEntry {
+    participant: MarketParticipant,
+    account: MarketAccount,
+}
+
+#[derive(Serialize)]
+struct OrderBookWireRef<'a> {
+    config: MarketConfig,
+    next_order_id: OrderId,
+    fee_sink_coins: u64,
+    accounts: Vec<AccountEntryRef<'a>>,
+    orders: &'a BTreeMap<OrderId, LimitOrder>,
+}
+
+#[derive(Serialize)]
+struct AccountEntryRef<'a> {
+    participant: MarketParticipant,
+    account: &'a MarketAccount,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderBookWireOwned {
+    config: MarketConfig,
+    next_order_id: OrderId,
+    fee_sink_coins: u64,
+    accounts: Vec<AccountEntry>,
+    orders: BTreeMap<OrderId, LimitOrder>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderBookSnapshot<'a> {
+    schema: u32,
+    book: Cow<'a, OrderBook>,
+}
+
+type BidKey = (Reverse<u64>, u64, OrderId);
+type AskKey = (u64, u64, OrderId);
+
+/// Authoritative, deterministic, fixed-tick limit-order market board with
+/// price-time priority, integer coin units, and double-entry escrow accounting.
+#[derive(Clone, Debug)]
+pub struct OrderBook {
+    config: MarketConfig,
+    next_order_id: OrderId,
+    fee_sink_coins: u64,
+    accounts: BTreeMap<MarketParticipant, MarketAccount>,
+    orders: BTreeMap<OrderId, LimitOrder>,
+    /// Price-time index of resting bids per item kind (rebuilt on restore).
+    bids: BTreeMap<ItemKind, BTreeSet<BidKey>>,
+    /// Price-time index of resting asks per item kind (rebuilt on restore).
+    asks: BTreeMap<ItemKind, BTreeSet<AskKey>>,
+    /// Reusable scratch buffer of matched resting order IDs (zero alloc once warm).
+    match_scratch: Vec<OrderId>,
+}
+
+impl Default for OrderBook {
+    fn default() -> Self {
+        Self::new(MarketConfig::default()).expect("default market config is valid")
+    }
+}
+
+impl PartialEq for OrderBook {
+    fn eq(&self, other: &Self) -> bool {
+        self.config == other.config
+            && self.next_order_id == other.next_order_id
+            && self.fee_sink_coins == other.fee_sink_coins
+            && self.accounts == other.accounts
+            && self.orders == other.orders
+    }
+}
+
+impl Eq for OrderBook {}
+
+impl Serialize for OrderBook {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let accounts = self
+            .accounts
+            .iter()
+            .map(|(&participant, account)| AccountEntryRef {
+                participant,
+                account,
+            })
+            .collect();
+        let wire = OrderBookWireRef {
+            config: self.config,
+            next_order_id: self.next_order_id,
+            fee_sink_coins: self.fee_sink_coins,
+            accounts,
+            orders: &self.orders,
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for OrderBook {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = OrderBookWireOwned::deserialize(deserializer)?;
+        let mut accounts = BTreeMap::new();
+        let mut prev: Option<MarketParticipant> = None;
+        for entry in wire.accounts {
+            if prev.is_some_and(|p| p >= entry.participant) {
+                return Err(DeError::custom(
+                    "Market accounts must be strictly ordered and unique",
+                ));
+            }
+            prev = Some(entry.participant);
+            accounts.insert(entry.participant, entry.account);
+        }
+        let mut book = Self {
+            config: wire.config,
+            next_order_id: wire.next_order_id,
+            fee_sink_coins: wire.fee_sink_coins,
+            accounts,
+            orders: wire.orders,
+            bids: BTreeMap::new(),
+            asks: BTreeMap::new(),
+            match_scratch: Vec::new(),
+        };
+        book.rebuild_indices();
+        if let Err(err) = book.check_invariants() {
+            return Err(DeError::custom(err));
+        }
+        Ok(book)
+    }
+}
+
+impl OrderBook {
+    pub fn new(config: MarketConfig) -> Result<Self, &'static str> {
+        if !config.valid() {
+            return Err("Fee basis points exceed maximum");
+        }
+        Ok(Self {
+            config,
+            next_order_id: 1,
+            fee_sink_coins: 0,
+            accounts: BTreeMap::new(),
+            orders: BTreeMap::new(),
+            bids: BTreeMap::new(),
+            asks: BTreeMap::new(),
+            match_scratch: Vec::new(),
+        })
+    }
+
+    /// True when the book is untouched from its default empty state (omitted from saves).
+    pub fn is_empty(&self) -> bool {
+        self.accounts.is_empty()
+            && self.orders.is_empty()
+            && self.fee_sink_coins == 0
+            && self.next_order_id == 1
+            && self.config == MarketConfig::default()
+    }
+
+    pub fn config(&self) -> MarketConfig {
+        self.config
+    }
+
+    pub fn set_config(&mut self, config: MarketConfig) -> Result<(), &'static str> {
+        if !config.valid() {
+            return Err("Fee basis points exceed maximum");
+        }
+        self.config = config;
+        Ok(())
+    }
+
+    pub fn fee_sink_coins(&self) -> u64 {
+        self.fee_sink_coins
+    }
+
+    pub fn account(&self, participant: MarketParticipant) -> Option<&MarketAccount> {
+        self.accounts.get(&participant)
+    }
+
+    pub fn order(&self, order_id: OrderId) -> Option<&LimitOrder> {
+        self.orders.get(&order_id)
+    }
+
+    pub fn open_order_count(&self) -> usize {
+        self.orders.len()
+    }
+
+    /// Best (highest) resting bid price for `item_kind`, if any.
+    pub fn best_bid(&self, item_kind: ItemKind) -> Option<u64> {
+        self.bids
+            .get(&item_kind)
+            .and_then(BTreeSet::first)
+            .map(|&(Reverse(price), _, _)| price)
+    }
+
+    /// Best (lowest) resting ask price for `item_kind`, if any.
+    pub fn best_ask(&self, item_kind: ItemKind) -> Option<u64> {
+        self.asks
+            .get(&item_kind)
+            .and_then(BTreeSet::first)
+            .map(|&(price, _, _)| price)
+    }
+
+    /// All items currently held or escrowed across every account and open sell order.
+    pub fn all_items(&self) -> impl Iterator<Item = Item> + '_ {
+        let held = self
+            .accounts
+            .values()
+            .flat_map(|account| account.items.iter().copied());
+        let escrowed = self
+            .orders
+            .values()
+            .flat_map(|order| order.escrowed_items.iter().copied());
+        held.chain(escrowed)
+    }
+
+    /// Total items a resident holds, has escrowed for sale, or has reserved via open buy orders.
+    pub fn resident_committed_items(&self, resident_slot: usize) -> usize {
+        let who = MarketParticipant::Resident(resident_slot);
+        let held = self.accounts.get(&who).map_or(0, |a| a.items.len());
+        let open_reserved: usize = self
+            .orders
+            .values()
+            .filter(|order| order.owner == who)
+            .map(|order| order.remaining_qty as usize)
+            .sum();
+        held.saturating_add(open_reserved)
+    }
+
+    /// Remaining resident item capacity under `config.resident_inventory_cap` (`None` if uncapped).
+    pub fn resident_remaining_capacity(&self, resident_slot: usize) -> Option<usize> {
+        let cap = self.config.resident_inventory_cap?;
+        Some(cap.saturating_sub(self.resident_committed_items(resident_slot)))
+    }
+
+    /// Mint/credit coins into a participant's available balance (checked for overflow).
+    pub fn deposit_coins(
+        &mut self,
+        participant: MarketParticipant,
+        amount: u64,
+    ) -> Result<(), &'static str> {
+        let account = self.accounts.entry(participant).or_default();
+        account.coins = account
+            .coins
+            .checked_add(amount)
+            .ok_or("Coin balance overflow")?;
+        Ok(())
+    }
+
+    /// Withdraw available (non-escrowed) coins from a participant's account.
+    pub fn withdraw_coins(
+        &mut self,
+        participant: MarketParticipant,
+        amount: u64,
+    ) -> Result<(), &'static str> {
+        let account = self
+            .accounts
+            .get_mut(&participant)
+            .ok_or("Insufficient coins")?;
+        if account.coins < amount {
+            return Err("Insufficient coins");
+        }
+        account.coins -= amount;
+        Ok(())
+    }
+
+    /// Deposit an item into a participant's market account, enforcing the optional
+    /// per-resident inventory cap hook.
+    pub fn deposit_item(
+        &mut self,
+        participant: MarketParticipant,
+        item: Item,
+    ) -> Result<(), &'static str> {
+        if let MarketParticipant::Resident(slot) = participant
+            && let Some(cap) = self.config.resident_inventory_cap
+            && self.resident_committed_items(slot) >= cap
+        {
+            return Err("Resident inventory cap reached");
+        }
+        self.accounts
+            .entry(participant)
+            .or_default()
+            .items
+            .push(item);
+        Ok(())
+    }
+
+    /// Withdraw an available (non-escrowed) item from a participant's account by index.
+    pub fn withdraw_item(&mut self, participant: MarketParticipant, index: usize) -> Option<Item> {
+        let account = self.accounts.get_mut(&participant)?;
+        (index < account.items.len()).then(|| account.items.remove(index))
+    }
+
+    /// Pre-allocate scratch storage for zero-allocation hot-path matching.
+    pub fn preallocate_scratch(&mut self, expected_matches_per_order: usize) {
+        if self.match_scratch.capacity() < expected_matches_per_order {
+            self.match_scratch
+                .reserve(expected_matches_per_order - self.match_scratch.capacity());
+        }
+    }
+
+    /// Place a limit buy order, escrowing `limit_price * quantity` coins and matching
+    /// against resting asks in strict price-time priority.
+    pub fn place_buy_order(
+        &mut self,
+        owner: MarketParticipant,
+        item_kind: ItemKind,
+        limit_price: u64,
+        quantity: u32,
+        tick: u64,
+    ) -> Result<OrderReceipt, &'static str> {
+        let mut fills = Vec::new();
+        let (order_id, resting, filled_qty, remaining_qty) =
+            self.place_buy_order_into(owner, item_kind, limit_price, quantity, tick, &mut fills)?;
+        Ok(OrderReceipt {
+            order_id,
+            resting,
+            filled_qty,
+            remaining_qty,
+            fills,
+        })
+    }
+
+    /// Zero-alloc-friendly variant of [`Self::place_buy_order`] that appends settled
+    /// fills into a caller-supplied reusable buffer.
+    pub fn place_buy_order_into(
+        &mut self,
+        owner: MarketParticipant,
+        item_kind: ItemKind,
+        limit_price: u64,
+        quantity: u32,
+        tick: u64,
+        fills: &mut Vec<TradeFill>,
+    ) -> Result<(OrderId, bool, u32, u32), &'static str> {
+        if limit_price == 0 {
+            return Err("Limit price must be positive");
+        }
+        if quantity == 0 || quantity > MAX_ORDER_QUANTITY {
+            return Err("Invalid order quantity");
+        }
+        let required_escrow = limit_price
+            .checked_mul(u64::from(quantity))
+            .ok_or("Order notional overflow")?;
+        let next_id = self
+            .next_order_id
+            .checked_add(1)
+            .ok_or("Order ID space exhausted")?;
+        if let MarketParticipant::Resident(slot) = owner
+            && let Some(cap) = self.config.resident_inventory_cap
+        {
+            let committed = self.resident_committed_items(slot);
+            if committed.saturating_add(quantity as usize) > cap {
+                return Err("Resident inventory cap reached");
+            }
+        }
+        {
+            let buyer = self.accounts.get(&owner).ok_or("Insufficient coins")?;
+            if buyer.coins < required_escrow {
+                return Err("Insufficient coins");
+            }
+            if buyer.escrowed_coins.checked_add(required_escrow).is_none() {
+                return Err("Escrow balance overflow");
+            }
+        }
+
+        // Pre-validate all resting asks that would match before mutating any state.
+        self.match_scratch.clear();
+        let mut needed = quantity;
+        let mut total_fees: u128 = 0;
+        let mut total_gross: u128 = 0;
+        if let Some(ask_keys) = self.asks.get(&item_kind) {
+            for &(ask_price, _, ask_id) in ask_keys {
+                if needed == 0 || ask_price > limit_price {
+                    break;
+                }
+                let ask = &self.orders[&ask_id];
+                if ask.owner == owner {
+                    self.match_scratch.clear();
+                    return Err("Order would cross own resting order");
+                }
+                let fill_qty = needed.min(ask.remaining_qty);
+                let fee_each = fee_for_price(ask_price, self.config.fee_bps);
+                total_fees += u128::from(fee_each) * u128::from(fill_qty);
+                total_gross += u128::from(ask_price) * u128::from(fill_qty);
+                self.match_scratch.push(ask_id);
+                needed -= fill_qty;
+            }
+        }
+        if u128::from(self.fee_sink_coins) + total_fees > u128::from(u64::MAX) {
+            self.match_scratch.clear();
+            return Err("Fee sink overflow");
+        }
+        for &ask_id in &self.match_scratch {
+            let seller = self.orders[&ask_id].owner;
+            let seller_coins = self.accounts.get(&seller).map_or(0, |a| a.coins);
+            if u128::from(seller_coins) + total_gross > u128::from(u64::MAX) {
+                self.match_scratch.clear();
+                return Err("Seller coin balance overflow");
+            }
+        }
+        let will_rest = needed > 0;
+        if will_rest && self.orders.len() >= MAX_OPEN_ORDERS {
+            self.match_scratch.clear();
+            return Err("Order book full");
+        }
+
+        // All preconditions verified: commit escrow and settlement atomically.
+        let order_id = self.next_order_id;
+        self.next_order_id = next_id;
+        {
+            let buyer = self.accounts.get_mut(&owner).expect("validated buyer");
+            buyer.coins -= required_escrow;
+            buyer.escrowed_coins += required_escrow;
+        }
+
+        let mut remaining_qty = quantity;
+        let mut remaining_escrow = required_escrow;
+        for idx in 0..self.match_scratch.len() {
+            let ask_id = self.match_scratch[idx];
+            if remaining_qty == 0 {
+                break;
+            }
+            let (ask_price, ask_tick, seller, fill_qty) = {
+                let ask = &self.orders[&ask_id];
+                (
+                    ask.limit_price,
+                    ask.created_tick,
+                    ask.owner,
+                    remaining_qty.min(ask.remaining_qty),
+                )
+            };
+            let fee_each = fee_for_price(ask_price, self.config.fee_bps);
+            let seller_net_each = ask_price - fee_each;
+            let improvement_each = limit_price - ask_price;
+
+            let ask_order = self.orders.get_mut(&ask_id).expect("indexed ask");
+            let remove_ask = ask_order.remaining_qty == fill_qty;
+            ask_order.remaining_qty -= fill_qty;
+            for _ in 0..fill_qty {
+                let item = ask_order.escrowed_items.remove(0);
+                {
+                    let buyer = self.accounts.get_mut(&owner).expect("validated buyer");
+                    buyer.escrowed_coins -= limit_price;
+                    buyer.coins += improvement_each;
+                    buyer.items.push(item);
+                }
+                {
+                    let seller_acc = self.accounts.entry(seller).or_default();
+                    seller_acc.coins += seller_net_each;
+                }
+                self.fee_sink_coins += fee_each;
+                fills.push(TradeFill {
+                    buy_order_id: order_id,
+                    sell_order_id: ask_id,
+                    buyer: owner,
+                    seller,
+                    item_kind,
+                    item,
+                    price_coins: ask_price,
+                    fee_coins: fee_each,
+                    tick,
+                });
+            }
+            remaining_qty -= fill_qty;
+            remaining_escrow -= limit_price * u64::from(fill_qty);
+            if remove_ask {
+                self.orders.remove(&ask_id);
+                if let Some(set) = self.asks.get_mut(&item_kind) {
+                    set.remove(&(ask_price, ask_tick, ask_id));
+                    if set.is_empty() {
+                        self.asks.remove(&item_kind);
+                    }
+                }
+            }
+        }
+        self.match_scratch.clear();
+
+        if remaining_qty > 0 {
+            let order = LimitOrder {
+                id: order_id,
+                owner,
+                side: OrderSide::Buy,
+                item_kind,
+                limit_price,
+                original_qty: quantity,
+                remaining_qty,
+                created_tick: tick,
+                escrowed_coins: remaining_escrow,
+                escrowed_items: Vec::new(),
+            };
+            self.orders.insert(order_id, order);
+            self.bids
+                .entry(item_kind)
+                .or_default()
+                .insert((Reverse(limit_price), tick, order_id));
+        }
+
+        let filled_qty = quantity - remaining_qty;
+        Ok((order_id, remaining_qty > 0, filled_qty, remaining_qty))
+    }
+
+    /// Place a limit sell order by escrowing specific items from `owner`'s account
+    /// (preserving exact maker provenance) and matching against resting bids in
+    /// strict price-time priority.
+    pub fn place_sell_order(
+        &mut self,
+        owner: MarketParticipant,
+        item_kind: ItemKind,
+        limit_price: u64,
+        item_indices: &[usize],
+        tick: u64,
+    ) -> Result<OrderReceipt, &'static str> {
+        let mut fills = Vec::new();
+        let (order_id, resting, filled_qty, remaining_qty) = self.place_sell_order_into(
+            owner,
+            item_kind,
+            limit_price,
+            item_indices,
+            tick,
+            &mut fills,
+        )?;
+        Ok(OrderReceipt {
+            order_id,
+            resting,
+            filled_qty,
+            remaining_qty,
+            fills,
+        })
+    }
+
+    /// Zero-alloc-friendly variant of [`Self::place_sell_order`] that appends settled
+    /// fills into a caller-supplied reusable buffer.
+    pub fn place_sell_order_into(
+        &mut self,
+        owner: MarketParticipant,
+        item_kind: ItemKind,
+        limit_price: u64,
+        item_indices: &[usize],
+        tick: u64,
+        fills: &mut Vec<TradeFill>,
+    ) -> Result<(OrderId, bool, u32, u32), &'static str> {
+        if limit_price == 0 {
+            return Err("Limit price must be positive");
+        }
+        if item_indices.is_empty() || item_indices.len() > MAX_ORDER_QUANTITY as usize {
+            return Err("Invalid order quantity");
+        }
+        let quantity = item_indices.len() as u32;
+        if limit_price.checked_mul(u64::from(quantity)).is_none() {
+            return Err("Order notional overflow");
+        }
+        let next_id = self
+            .next_order_id
+            .checked_add(1)
+            .ok_or("Order ID space exhausted")?;
+
+        // Stack-sort indices for duplicate check & safe descending removal (zero heap alloc).
+        let mut sorted = [0usize; MAX_ORDER_QUANTITY as usize];
+        let count = item_indices.len();
+        sorted[..count].copy_from_slice(item_indices);
+        sorted[..count].sort_unstable();
+        for pair in sorted[..count].windows(2) {
+            if pair[0] == pair[1] {
+                return Err("Sell order requires distinct item slots");
+            }
+        }
+        let seller_coins = {
+            let seller = self.accounts.get(&owner).ok_or("No item in that slot")?;
+            for &idx in item_indices {
+                let item = seller.items.get(idx).ok_or("No item in that slot")?;
+                if item.kind != item_kind {
+                    return Err("Sell item kind mismatch");
+                }
+            }
+            seller.coins
+        };
+
+        // Pre-validate matchable bids before mutating any state.
+        self.match_scratch.clear();
+        let mut needed = quantity;
+        let mut total_fees: u128 = 0;
+        let mut total_seller_net: u128 = 0;
+        if let Some(bid_keys) = self.bids.get(&item_kind) {
+            for &(Reverse(bid_price), _, bid_id) in bid_keys {
+                if needed == 0 || bid_price < limit_price {
+                    break;
+                }
+                let bid = &self.orders[&bid_id];
+                if bid.owner == owner {
+                    self.match_scratch.clear();
+                    return Err("Order would cross own resting order");
+                }
+                let fill_qty = needed.min(bid.remaining_qty);
+                let fee_each = fee_for_price(bid_price, self.config.fee_bps);
+                total_fees += u128::from(fee_each) * u128::from(fill_qty);
+                total_seller_net += u128::from(bid_price - fee_each) * u128::from(fill_qty);
+                self.match_scratch.push(bid_id);
+                needed -= fill_qty;
+            }
+        }
+        if u128::from(self.fee_sink_coins) + total_fees > u128::from(u64::MAX) {
+            self.match_scratch.clear();
+            return Err("Fee sink overflow");
+        }
+        if u128::from(seller_coins) + total_seller_net > u128::from(u64::MAX) {
+            self.match_scratch.clear();
+            return Err("Seller coin balance overflow");
+        }
+        let will_rest = needed > 0;
+        if will_rest && self.orders.len() >= MAX_OPEN_ORDERS {
+            self.match_scratch.clear();
+            return Err("Order book full");
+        }
+
+        // All preconditions verified: extract items in caller order and remove in descending index order.
+        let order_id = self.next_order_id;
+        self.next_order_id = next_id;
+        let mut selected = [Item::raw(ItemKind::Reed); MAX_ORDER_QUANTITY as usize];
+        {
+            let seller = self.accounts.get_mut(&owner).expect("validated seller");
+            for (dst, &idx) in selected[..count].iter_mut().zip(item_indices) {
+                *dst = seller.items[idx];
+            }
+            for &idx in sorted[..count].iter().rev() {
+                seller.items.remove(idx);
+            }
+        }
+
+        let mut next_item = 0usize;
+        let mut remaining_qty = quantity;
+        for idx in 0..self.match_scratch.len() {
+            let bid_id = self.match_scratch[idx];
+            if remaining_qty == 0 {
+                break;
+            }
+            let (bid_price, bid_tick, buyer, fill_qty) = {
+                let bid = &self.orders[&bid_id];
+                (
+                    bid.limit_price,
+                    bid.created_tick,
+                    bid.owner,
+                    remaining_qty.min(bid.remaining_qty),
+                )
+            };
+            let fee_each = fee_for_price(bid_price, self.config.fee_bps);
+            let seller_net_each = bid_price - fee_each;
+
+            let bid_order = self.orders.get_mut(&bid_id).expect("indexed bid");
+            let remove_bid = bid_order.remaining_qty == fill_qty;
+            bid_order.remaining_qty -= fill_qty;
+            bid_order.escrowed_coins -= bid_price * u64::from(fill_qty);
+            for _ in 0..fill_qty {
+                let item = selected[next_item];
+                next_item += 1;
+                {
+                    let buyer_acc = self.accounts.get_mut(&buyer).expect("indexed buyer");
+                    buyer_acc.escrowed_coins -= bid_price;
+                    buyer_acc.items.push(item);
+                }
+                {
+                    let seller_acc = self.accounts.get_mut(&owner).expect("validated seller");
+                    seller_acc.coins += seller_net_each;
+                }
+                self.fee_sink_coins += fee_each;
+                fills.push(TradeFill {
+                    buy_order_id: bid_id,
+                    sell_order_id: order_id,
+                    buyer,
+                    seller: owner,
+                    item_kind,
+                    item,
+                    price_coins: bid_price,
+                    fee_coins: fee_each,
+                    tick,
+                });
+            }
+            remaining_qty -= fill_qty;
+            if remove_bid {
+                self.orders.remove(&bid_id);
+                if let Some(set) = self.bids.get_mut(&item_kind) {
+                    set.remove(&(Reverse(bid_price), bid_tick, bid_id));
+                    if set.is_empty() {
+                        self.bids.remove(&item_kind);
+                    }
+                }
+            }
+        }
+        self.match_scratch.clear();
+
+        if remaining_qty > 0 {
+            let order = LimitOrder {
+                id: order_id,
+                owner,
+                side: OrderSide::Sell,
+                item_kind,
+                limit_price,
+                original_qty: quantity,
+                remaining_qty,
+                created_tick: tick,
+                escrowed_coins: 0,
+                escrowed_items: selected[next_item..count].to_vec(),
+            };
+            self.orders.insert(order_id, order);
+            self.asks
+                .entry(item_kind)
+                .or_default()
+                .insert((limit_price, tick, order_id));
+        }
+
+        let filled_qty = quantity - remaining_qty;
+        Ok((order_id, remaining_qty > 0, filled_qty, remaining_qty))
+    }
+
+    /// Cancel an open order owned by `owner` and refund its exact remaining escrow.
+    pub fn cancel_order(
+        &mut self,
+        owner: MarketParticipant,
+        order_id: OrderId,
+    ) -> Result<(u64, usize), &'static str> {
+        let Some(existing) = self.orders.get(&order_id) else {
+            return Err("Unknown order");
+        };
+        if existing.owner != owner {
+            return Err("Not order owner");
+        }
+        let order = self.orders.remove(&order_id).expect("checked order");
+        match order.side {
+            OrderSide::Buy => {
+                if let Some(set) = self.bids.get_mut(&order.item_kind) {
+                    set.remove(&(Reverse(order.limit_price), order.created_tick, order.id));
+                    if set.is_empty() {
+                        self.bids.remove(&order.item_kind);
+                    }
+                }
+                let account = self.accounts.get_mut(&owner).expect("order owner account");
+                account.escrowed_coins -= order.escrowed_coins;
+                account.coins += order.escrowed_coins;
+                Ok((order.escrowed_coins, 0))
+            }
+            OrderSide::Sell => {
+                if let Some(set) = self.asks.get_mut(&order.item_kind) {
+                    set.remove(&(order.limit_price, order.created_tick, order.id));
+                    if set.is_empty() {
+                        self.asks.remove(&order.item_kind);
+                    }
+                }
+                let refunded_items = order.escrowed_items.len();
+                let account = self.accounts.entry(owner).or_default();
+                account.items.extend(order.escrowed_items);
+                Ok((0, refunded_items))
+            }
+        }
+    }
+
+    /// Execute one [`OrderCommand`] at authoritative simulation `tick`.
+    pub fn execute(
+        &mut self,
+        command: &OrderCommand,
+        tick: u64,
+    ) -> Result<OrderOutcome, &'static str> {
+        match command {
+            OrderCommand::PlaceBuy {
+                owner,
+                item_kind,
+                limit_price,
+                quantity,
+            } => self
+                .place_buy_order(*owner, *item_kind, *limit_price, *quantity, tick)
+                .map(OrderOutcome::Placed),
+            OrderCommand::PlaceSell {
+                owner,
+                item_kind,
+                limit_price,
+                item_indices,
+            } => self
+                .place_sell_order(*owner, *item_kind, *limit_price, item_indices, tick)
+                .map(OrderOutcome::Placed),
+            OrderCommand::Cancel { owner, order_id } => {
+                self.cancel_order(*owner, *order_id)
+                    .map(|(refunded_coins, refunded_items)| OrderOutcome::Cancelled {
+                        order_id: *order_id,
+                        refunded_coins,
+                        refunded_items,
+                    })
+            }
+        }
+    }
+
+    /// Compute exact integer coin and item totals for conservation verification.
+    pub fn ledger_totals(&self) -> MarketLedgerTotals {
+        let mut available_coins: u128 = 0;
+        let mut account_escrowed_coins: u128 = 0;
+        let mut held_items: usize = 0;
+        for account in self.accounts.values() {
+            available_coins += u128::from(account.coins);
+            account_escrowed_coins += u128::from(account.escrowed_coins);
+            held_items += account.items.len();
+        }
+        let mut order_escrowed_coins: u128 = 0;
+        let mut escrowed_items: usize = 0;
+        for order in self.orders.values() {
+            order_escrowed_coins += u128::from(order.escrowed_coins);
+            escrowed_items += order.escrowed_items.len();
+        }
+        let fee_sink_coins = u128::from(self.fee_sink_coins);
+        MarketLedgerTotals {
+            available_coins,
+            account_escrowed_coins,
+            order_escrowed_coins,
+            fee_sink_coins,
+            total_coins: available_coins + account_escrowed_coins + fee_sink_coins,
+            held_items,
+            escrowed_items,
+            total_items: held_items + escrowed_items,
+        }
+    }
+
+    /// Verify every internal double-entry, escrow, price-time, and uncrossed-book invariant.
+    pub fn check_invariants(&self) -> Result<(), &'static str> {
+        if !self.config.valid() {
+            return Err("Invalid market config");
+        }
+        if self.next_order_id == 0 {
+            return Err("Invalid next_order_id");
+        }
+        if self.orders.len() > MAX_OPEN_ORDERS {
+            return Err("Open order count exceeds limit");
+        }
+        let mut per_owner_escrow: BTreeMap<MarketParticipant, u128> = BTreeMap::new();
+        let mut indexed_bids = 0usize;
+        let mut indexed_asks = 0usize;
+        for (&id, order) in &self.orders {
+            if order.id != id || id >= self.next_order_id || !order.valid() {
+                return Err("Invalid resting limit order");
+            }
+            match order.side {
+                OrderSide::Buy => {
+                    *per_owner_escrow.entry(order.owner).or_insert(0) +=
+                        u128::from(order.escrowed_coins);
+                    let present = self.bids.get(&order.item_kind).is_some_and(|set| {
+                        set.contains(&(Reverse(order.limit_price), order.created_tick, id))
+                    });
+                    if !present {
+                        return Err("Bid index out of sync");
+                    }
+                    indexed_bids += 1;
+                }
+                OrderSide::Sell => {
+                    let present = self.asks.get(&order.item_kind).is_some_and(|set| {
+                        set.contains(&(order.limit_price, order.created_tick, id))
+                    });
+                    if !present {
+                        return Err("Ask index out of sync");
+                    }
+                    indexed_asks += 1;
+                }
+            }
+        }
+        let total_bid_entries: usize = self.bids.values().map(BTreeSet::len).sum();
+        let total_ask_entries: usize = self.asks.values().map(BTreeSet::len).sum();
+        if total_bid_entries != indexed_bids || total_ask_entries != indexed_asks {
+            return Err("Order book index cardinality mismatch");
+        }
+        for (&participant, account) in &self.accounts {
+            let expected = per_owner_escrow.remove(&participant).unwrap_or(0);
+            if u128::from(account.escrowed_coins) != expected {
+                return Err("Account escrow mismatch");
+            }
+        }
+        if !per_owner_escrow.is_empty() {
+            return Err("Orphan escrowed order without owner account");
+        }
+        for &kind in self.bids.keys() {
+            if let (Some(bid), Some(ask)) = (self.best_bid(kind), self.best_ask(kind))
+                && bid >= ask
+            {
+                return Err("Crossed order book");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn valid(&self) -> bool {
+        self.check_invariants().is_ok()
+    }
+
+    pub fn valid_for_world(&self, actors: usize, residents: usize, tick: u64) -> bool {
+        let valid_participant = |p: MarketParticipant| match p {
+            MarketParticipant::Actor(slot) => slot < actors,
+            MarketParticipant::Resident(slot) => slot < residents,
+        };
+        self.valid()
+            && self.accounts.iter().all(|(&p, account)| {
+                valid_participant(p) && account.items.iter().all(|item| item.valid(actors, tick))
+            })
+            && self.orders.values().all(|order| {
+                valid_participant(order.owner)
+                    && order.created_tick <= tick
+                    && order
+                        .escrowed_items
+                        .iter()
+                        .all(|item| item.valid(actors, tick))
+            })
+    }
+
+    fn rebuild_indices(&mut self) {
+        self.bids.clear();
+        self.asks.clear();
+        for (&id, order) in &self.orders {
+            match order.side {
+                OrderSide::Buy => {
+                    self.bids.entry(order.item_kind).or_default().insert((
+                        Reverse(order.limit_price),
+                        order.created_tick,
+                        id,
+                    ));
+                }
+                OrderSide::Sell => {
+                    self.asks.entry(order.item_kind).or_default().insert((
+                        order.limit_price,
+                        order.created_tick,
+                        id,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Canonical BLAKE3 digest over the order book's serialized state.
+    pub fn digest(&self) -> serde_json::Result<String> {
+        let snapshot = OrderBookSnapshot {
+            schema: ORDER_BOOK_SCHEMA,
+            book: Cow::Borrowed(self),
+        };
+        digest(&snapshot)
+    }
+
+    /// Seal a standalone snapshot with its BLAKE3 digest.
+    pub fn save(&self) -> serde_json::Result<Vec<u8>> {
+        let snapshot = OrderBookSnapshot {
+            schema: ORDER_BOOK_SCHEMA,
+            book: Cow::Borrowed(self),
+        };
+        seal(&snapshot, 0).map(|(_, bytes)| bytes)
+    }
+
+    /// Restore and validate a standalone snapshot.
+    pub fn restore(bytes: &[u8]) -> Result<Self, &'static str> {
+        let (hash, snapshot): (String, OrderBookSnapshot<'static>) =
+            serde_json::from_slice(bytes).map_err(|_| "Invalid order book snapshot")?;
+        if snapshot.schema != ORDER_BOOK_SCHEMA {
+            return Err("Unsupported order book schema");
+        }
+        if digest(&snapshot).ok() != Some(hash) {
+            return Err("Order book digest mismatch");
+        }
+        let book = snapshot.book.into_owned();
+        book.check_invariants()?;
+        Ok(book)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +1395,119 @@ mod tests {
         let (market, tick) = stall(0, 8);
         assert!(market.has_turn(Skill::Smithing, tick, 0, [0].into_iter()));
         assert!(market.has_turn(Skill::Cooking, tick, 9, [0].into_iter()));
+    }
+
+    #[test]
+    fn order_book_enforces_price_time_priority_escrow_and_conservation() {
+        let mut book = OrderBook::new(MarketConfig {
+            fee_bps: 500, // 5%
+            resident_inventory_cap: Some(4),
+        })
+        .unwrap();
+        let buyer = MarketParticipant::Actor(0);
+        let seller_a = MarketParticipant::Actor(1);
+        let seller_b = MarketParticipant::Resident(0);
+
+        book.deposit_coins(buyer, 1_000).unwrap();
+        let pot_a = Item::crafted(ItemKind::Pot, Maker::Actor(1), 10, 2, 1);
+        let pot_b = Item::crafted(ItemKind::Pot, Maker::Actor(1), 20, 4, 3);
+        let pot_c = Item::crafted(ItemKind::Pot, Maker::Actor(1), 30, 5, 5);
+        book.deposit_item(seller_a, pot_a).unwrap();
+        book.deposit_item(seller_a, pot_b).unwrap();
+        book.deposit_item(seller_b, pot_c).unwrap();
+        let initial = book.ledger_totals();
+        assert_eq!(initial.total_coins, 1_000);
+        assert_eq!(initial.total_items, 3);
+
+        // Seller B asks 100 at tick 1; Seller A asks 100 at tick 2 (later time) and 80 at tick 3 (better price).
+        let r_b = book
+            .place_sell_order(seller_b, ItemKind::Pot, 100, &[0], 1)
+            .unwrap();
+        let r_a1 = book
+            .place_sell_order(seller_a, ItemKind::Pot, 100, &[0], 2)
+            .unwrap();
+        let r_a2 = book
+            .place_sell_order(seller_a, ItemKind::Pot, 80, &[0], 3)
+            .unwrap();
+        assert_eq!(book.best_ask(ItemKind::Pot), Some(80));
+        assert_eq!(book.ledger_totals().total_items, 3);
+
+        // Buyer bids 120 for 2 pots at tick 4: fills r_a2 (price 80) first, then r_b (price 100, earlier than r_a1).
+        let receipt = book
+            .place_buy_order(buyer, ItemKind::Pot, 120, 2, 4)
+            .unwrap();
+        assert!(!receipt.resting);
+        assert_eq!(receipt.filled_qty, 2);
+        assert_eq!(receipt.fills.len(), 2);
+        assert_eq!(
+            (
+                receipt.fills[0].sell_order_id,
+                receipt.fills[0].price_coins,
+                receipt.fills[0].fee_coins,
+                receipt.fills[0].item
+            ),
+            (r_a2.order_id, 80, 4, pot_b)
+        );
+        assert_eq!(
+            (
+                receipt.fills[1].sell_order_id,
+                receipt.fills[1].price_coins,
+                receipt.fills[1].fee_coins,
+                receipt.fills[1].item
+            ),
+            (r_b.order_id, 100, 5, pot_c)
+        );
+        // Price improvement refunded: buyer paid 80 + 100 = 180, has 820 left and 0 escrowed.
+        assert_eq!(book.account(buyer).unwrap().coins, 820);
+        assert_eq!(book.account(buyer).unwrap().escrowed_coins, 0);
+        assert_eq!(book.account(seller_a).unwrap().coins, 76);
+        assert_eq!(book.account(seller_b).unwrap().coins, 95);
+        assert_eq!(book.fee_sink_coins(), 9);
+        assert_eq!(book.best_ask(ItemKind::Pot), Some(100));
+
+        // Cancel remaining ask r_a1 and verify exact item refund & conservation.
+        assert_eq!(book.cancel_order(seller_a, r_a1.order_id), Ok((0, 1)));
+        assert_eq!(book.account(seller_a).unwrap().items, [pot_a]);
+        assert_eq!(book.open_order_count(), 0);
+
+        let after = book.ledger_totals();
+        assert_eq!(after.total_coins, initial.total_coins);
+        assert_eq!(after.total_items, initial.total_items);
+        assert_eq!(after.account_escrowed_coins, 0);
+        assert_eq!(after.order_escrowed_coins, 0);
+        assert!(book.valid());
+    }
+
+    #[test]
+    fn order_book_enforces_resident_inventory_cap_and_snapshot_equality() {
+        let mut book = OrderBook::new(MarketConfig {
+            fee_bps: 250,
+            resident_inventory_cap: Some(2),
+        })
+        .unwrap();
+        let res = MarketParticipant::Resident(0);
+        book.deposit_coins(res, 500).unwrap();
+        book.deposit_item(res, Item::raw(ItemKind::Reed)).unwrap();
+        assert_eq!(book.resident_remaining_capacity(0), Some(1));
+
+        // Buying 2 exceeds cap of 2; buying 1 fits and reserves the final slot.
+        assert_eq!(
+            book.place_buy_order(res, ItemKind::Reed, 50, 2, 1),
+            Err("Resident inventory cap reached")
+        );
+        let buy = book.place_buy_order(res, ItemKind::Reed, 50, 1, 1).unwrap();
+        assert!(buy.resting);
+        assert_eq!(book.resident_remaining_capacity(0), Some(0));
+        assert_eq!(
+            book.deposit_item(res, Item::raw(ItemKind::Clay)),
+            Err("Resident inventory cap reached")
+        );
+
+        let before_digest = book.digest().unwrap();
+        let bytes = book.save().unwrap();
+        let restored = OrderBook::restore(&bytes).unwrap();
+        assert_eq!(restored, book);
+        assert_eq!(restored.digest().unwrap(), before_digest);
+        assert_eq!(restored.save().unwrap(), bytes);
     }
 }

@@ -17,6 +17,7 @@ mod hitbox;
 pub mod inspect;
 mod journal;
 mod market;
+mod npc_memory;
 mod obstacle;
 mod route;
 mod routine;
@@ -47,7 +48,21 @@ pub use hitbox::{
     StrikeWeight, Swing, Target, WIDE_SWING_COS_PERMILLE,
 };
 pub use journal::Journal;
-pub use market::{ListingId, MARKET_CAPACITY, SHELF_LIFE_DAYS, SLOTS_PER_KIND};
+pub use market::{
+    DEFAULT_MARKET_FEE_BPS, LimitOrder, ListingId, MARKET_CAPACITY, MARKET_FEE_BPS_SCALE,
+    MAX_MARKET_FEE_BPS, MAX_OPEN_ORDERS, MAX_ORDER_QUANTITY, MarketAccount, MarketConfig,
+    MarketLedgerTotals, MarketParticipant, ORDER_BOOK_SCHEMA, OrderBook, OrderCommand, OrderId,
+    OrderOutcome, OrderReceipt, OrderSide, SHELF_LIFE_DAYS, SLOTS_PER_KIND, TradeFill,
+    fee_for_price,
+};
+pub use npc_memory::{
+    EpisodicMemory, GOSSIP_ATTENUATION_BPS, GOSSIP_HEARING_RADIUS_MM, GOSSIP_INTERVAL_TICKS,
+    MAX_GOSSIP_HOPS, MAX_MEMORIES_PER_RESIDENT, MAX_NET_SENTIMENT, MAX_SENTIMENT_DELTA,
+    MEMORY_DECAY_HALF_LIFE_TICKS, MemoryDedupeKey, MemoryEvent, MemoryEventKind, MemorySubject,
+    NPC_MEMORY_SCHEMA, ResidentMemoryBank, ResidentMemoryIter, ResidentMemoryRing,
+    SENTIMENT_BPS_SCALE, attenuate_sentiment, clamp_sentiment_delta, decayed_sentiment,
+    within_hearing_radius,
+};
 pub use routine::{
     Bond, Episode, Event, FRIEND_SECONDS, MAX_BONDS, MAX_EPISODES, Relationship, Routine,
 };
