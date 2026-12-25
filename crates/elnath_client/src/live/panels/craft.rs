@@ -1,3 +1,998 @@
-use bevy::prelude::App;
+//! Mastery crafting HUD panel. Reads progress, `quality_preview`,
+//! `purity_preview`, and current window directly from `MasteryView` without
+//! recalculating crafting math in the UI, and submits `CraftAction` steps
+//! through `live::QueuedIntent`.
+use crate::{
+    Valley,
+    dialogue::{Speech, tr},
+    hud,
+    live::{Controls, QueuedIntent, RegionJournal, workshop},
+};
+use bevy::{
+    ecs::change_detection::Tick,
+    picking::{events::PointerClick, hover::Hovered},
+    prelude::*,
+    ui::Pressed,
+};
+use elnath_core::{
+    CraftStep, ItemKind, RecipeId, RulesRegistry,
+    craft_session::{Catalyst, StepOption},
+};
+use elnath_sim::{MasteryView, RegionIntent, Simulation};
+use std::fmt::Write as _;
 
-pub(super) fn register(_: &mut App) {}
+const PANEL_WIDTH_PX: i32 = 368;
+const PANEL_HEIGHT_PX: i32 = 132;
+const PANEL_BOTTOM_PX: i32 = 317;
+const PANEL_LEFT_PX: i32 = 32;
+const TRACK_PX: i32 = 341;
+const STATION_HINT_MM: i64 = 1_500;
+
+/// Warm coral for thermal warning windows; matches `stamina::SPENT` (WCAG 2.1 AA).
+const WARN: Color = Color::srgb_u8(255, 142, 110);
+/// Opaque dark slate recess for the progress track; matches `stamina::TRACK`.
+const TRACK: Color = Color::srgb_u8(44, 48, 64);
+/// Step button fill states meeting WCAG 2.1 AA contrast with white / ink labels.
+const BUTTON_BG: Color = Color::srgb_u8(36, 40, 56);
+const BUTTON_HOVER_BG: Color = Color::srgb_u8(54, 60, 82);
+const BUTTON_PRESSED_BG: Color = hud::AQUA;
+
+const PLACEHOLDER_A: &str = "\u{001d}";
+const PLACEHOLDER_B: &str = "\u{001e}";
+const PLACEHOLDER_C: &str = "\u{001f}";
+
+const ACTIVE_STEPS: [CraftStep; 5] = [
+    CraftStep::Work,
+    CraftStep::Refine,
+    CraftStep::Temper,
+    CraftStep::Finish,
+    CraftStep::Cancel,
+];
+
+const WINDOW_KEYS: [&str; 16] = [
+    "craft-window-idle",
+    "craft-window-heat",
+    "craft-window-austenite",
+    "craft-window-quench",
+    "craft-window-temper",
+    "craft-window-overheat",
+    "craft-window-shape",
+    "craft-window-fire",
+    "craft-window-cone10",
+    "craft-window-extract",
+    "craft-window-seal",
+    "craft-window-sealed",
+    "craft-window-scorch",
+    "craft-window-boil",
+    "craft-window-maillard",
+    "craft-window-steep",
+];
+
+#[derive(Component)]
+struct CraftPanel;
+
+#[derive(Component)]
+struct Fill;
+
+#[derive(Component)]
+enum Line {
+    Title,
+    Window,
+    Progress,
+    Preview,
+}
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+struct StepButton(CraftStep);
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+struct ButtonLabel(CraftStep);
+
+pub(super) fn register(app: &mut App) {
+    if crate::qa::staged(app.world()) {
+        return;
+    }
+    app.add_systems(Startup, spawn)
+        .add_systems(Update, (handle_buttons, refresh).chain());
+}
+
+fn spawn(mut commands: Commands) {
+    // Directly above the stamina bar, clear of the clock plate and practice board.
+    commands
+        .spawn((
+            CraftPanel,
+            hud::panel(
+                PANEL_WIDTH_PX,
+                PANEL_HEIGHT_PX,
+                PANEL_BOTTOM_PX,
+                Val::Auto,
+                px(PANEL_LEFT_PX),
+                hud::AQUA,
+            ),
+            Visibility::Hidden,
+        ))
+        .with_children(|p| {
+            p.spawn((hud::row("", 14., hud::LIME, [10, 6], 185), Line::Title));
+            p.spawn((hud::row("", 13., hud::AQUA, [200, 7], 151), Line::Window));
+            p.spawn((
+                hud::row("", 14., Color::WHITE, [10, 26], 341),
+                Line::Progress,
+            ));
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(10),
+                    top: px(48),
+                    width: px(TRACK_PX),
+                    height: px(7),
+                    ..default()
+                },
+                BackgroundColor(TRACK),
+            ))
+            .with_child((
+                Fill,
+                Node {
+                    height: percent(100),
+                    ..default()
+                },
+                BackgroundColor(hud::AQUA),
+            ));
+            p.spawn((hud::row("", 14., hud::AQUA, [10, 61], 341), Line::Preview));
+
+            // Idle-only Start button when near a workshop with living_rev >= 1.
+            p.spawn((
+                StepButton(CraftStep::Start),
+                Hovered::default(),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(10),
+                    top: px(88),
+                    width: px(140),
+                    height: px(30),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(px(1)),
+                    ..default()
+                },
+                BackgroundColor(BUTTON_BG),
+                BorderColor::all(hud::AQUA),
+                Visibility::Hidden,
+            ))
+            .observe(on_step_click)
+            .with_child((
+                ButtonLabel(CraftStep::Start),
+                Text::new(""),
+                TextFont::from_font_size(13.),
+                TextColor(Color::WHITE),
+                TextLayout::no_wrap(),
+            ));
+
+            // Five active-session step buttons: Work, Refine, Temper, Finish, Cancel.
+            for (idx, step) in ACTIVE_STEPS.into_iter().enumerate() {
+                let left = 10 + (idx as i32) * 69;
+                p.spawn((
+                    StepButton(step),
+                    Hovered::default(),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(left),
+                        top: px(88),
+                        width: px(64),
+                        height: px(30),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                    BackgroundColor(BUTTON_BG),
+                    BorderColor::all(hud::AQUA),
+                    Visibility::Hidden,
+                ))
+                .observe(on_step_click)
+                .with_child((
+                    ButtonLabel(step),
+                    Text::new(""),
+                    TextFont::from_font_size(13.),
+                    TextColor(Color::WHITE),
+                    TextLayout::no_wrap(),
+                ));
+            }
+        });
+}
+
+fn recipe_for_output(kind: ItemKind) -> Option<RecipeId> {
+    RulesRegistry::builtin()
+        .recipes
+        .values()
+        .find(|recipe| recipe.output == kind)
+        .map(|recipe| recipe.id)
+}
+
+fn recipe_index(recipe: RecipeId) -> usize {
+    match RulesRegistry::builtin().recipe(recipe).map(|r| r.output) {
+        Some(ItemKind::Pot) => 0,
+        Some(ItemKind::Blade) => 1,
+        Some(ItemKind::HerbalTonic) => 2,
+        Some(ItemKind::WayfarerRation) => 3,
+        _ => 0,
+    }
+}
+
+fn nearby_recipe(
+    sim: &Simulation,
+    valley: Option<&Valley>,
+    controls: Option<&Controls>,
+) -> Option<RecipeId> {
+    if sim.living_rev() == 0 {
+        return None;
+    }
+    let at = sim.actor(0)?;
+    let (kind, distance_mm) = workshop(valley?, at, controls.map_or(0, |c| c.selection))?;
+    (distance_mm <= STATION_HINT_MM)
+        .then(|| recipe_for_output(kind))
+        .flatten()
+}
+
+fn tone(view: MasteryView) -> Color {
+    if view.is_warning_window() {
+        WARN
+    } else if view.is_sweet_window() {
+        hud::LIME
+    } else {
+        hud::AQUA
+    }
+}
+
+fn queue_step(
+    step: CraftStep,
+    sim: &Simulation,
+    valley: Option<&Valley>,
+    controls: Option<&Controls>,
+    queued: &mut QueuedIntent,
+) {
+    if queued.0.is_some() {
+        return;
+    }
+    let view = sim
+        .owner_mastery(0)
+        .map(|owner| owner.mastery)
+        .unwrap_or_default();
+    let intent = match step {
+        CraftStep::Start if !view.is_active() => {
+            nearby_recipe(sim, valley, controls).map(|recipe| RegionIntent::CraftAction {
+                recipe,
+                step: CraftStep::Start,
+                option: StepOption::None,
+                catalyst: Catalyst::None,
+            })
+        }
+        step if step != CraftStep::Start && view.is_active() => {
+            view.active_recipe.map(|recipe| RegionIntent::CraftAction {
+                recipe,
+                step,
+                option: StepOption::None,
+                catalyst: view.catalyst,
+            })
+        }
+        _ => None,
+    };
+    if let Some(intent) = intent {
+        queued.0 = Some(intent);
+    }
+}
+
+fn on_step_click(
+    click: On<PointerClick>,
+    buttons: Query<&StepButton>,
+    journal: Option<Res<RegionJournal>>,
+    valley: Option<Res<Valley>>,
+    controls: Option<Res<Controls>>,
+    mut queued: Option<ResMut<QueuedIntent>>,
+) {
+    let (Ok(button), Some(journal), Some(queued)) =
+        (buttons.get(click.entity), journal, queued.as_deref_mut())
+    else {
+        return;
+    };
+    queue_step(
+        button.0,
+        journal.sim(),
+        valley.as_deref(),
+        controls.as_deref(),
+        queued,
+    );
+}
+
+#[allow(clippy::type_complexity)]
+fn handle_buttons(
+    journal: Option<Res<RegionJournal>>,
+    valley: Option<Res<Valley>>,
+    controls: Option<Res<Controls>>,
+    mut queued: Option<ResMut<QueuedIntent>>,
+    pressed: Query<&StepButton, Added<Pressed>>,
+    mut styled: Query<
+        (&Hovered, Has<Pressed>, &mut BackgroundColor),
+        (With<StepButton>, Or<(Changed<Hovered>, Added<Pressed>)>),
+    >,
+) {
+    for (hovered, is_pressed, mut bg) in &mut styled {
+        let color = if is_pressed {
+            BUTTON_PRESSED_BG
+        } else if hovered.get() {
+            BUTTON_HOVER_BG
+        } else {
+            BUTTON_BG
+        };
+        bg.set_if_neq(BackgroundColor(color));
+    }
+
+    let (Some(journal), Some(queued)) = (journal, queued.as_deref_mut()) else {
+        return;
+    };
+    for button in &pressed {
+        queue_step(
+            button.0,
+            journal.sim(),
+            valley.as_deref(),
+            controls.as_deref(),
+            queued,
+        );
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RenderKey {
+    visible: bool,
+    active: bool,
+    recipe: Option<RecipeId>,
+    progress_pct: u8,
+    temp_c: i32,
+    quality_preview: Option<u8>,
+    purity_preview: Option<u8>,
+    window: u8,
+}
+
+#[derive(Default)]
+struct RefreshCache {
+    speech_tick: Option<Tick>,
+    title: String,
+    preview_none: String,
+    progress_parts: Option<(String, String, String, String)>,
+    idle_recipe_parts: Option<(String, String)>,
+    preview_parts: Option<(String, String, String)>,
+    recipes: [String; 4],
+    windows: [String; 16],
+    buttons: [String; 6],
+    last_key: Option<RenderKey>,
+}
+
+impl RefreshCache {
+    fn reload(&mut self, speech: &Speech, tick: Tick) {
+        self.title = speech.label("craft-panel-title");
+        self.preview_none = speech.label("craft-preview-none");
+
+        let prog = tr!(
+            speech,
+            "craft-progress",
+            recipe = PLACEHOLDER_A,
+            percent = PLACEHOLDER_B,
+            temp = PLACEHOLDER_C
+        );
+        self.progress_parts = prog.split_once(PLACEHOLDER_A).and_then(|(p0, rest)| {
+            rest.split_once(PLACEHOLDER_B).and_then(|(p1, rest)| {
+                rest.split_once(PLACEHOLDER_C)
+                    .map(|(p2, p3)| (p0.to_owned(), p1.to_owned(), p2.to_owned(), p3.to_owned()))
+            })
+        });
+
+        let idle = tr!(speech, "craft-idle-recipe", recipe = PLACEHOLDER_A);
+        self.idle_recipe_parts = idle
+            .split_once(PLACEHOLDER_A)
+            .map(|(pre, suf)| (pre.to_owned(), suf.to_owned()));
+
+        let prev = tr!(
+            speech,
+            "craft-preview",
+            quality = PLACEHOLDER_A,
+            purity = PLACEHOLDER_B
+        );
+        self.preview_parts = prev.split_once(PLACEHOLDER_A).and_then(|(p0, rest)| {
+            rest.split_once(PLACEHOLDER_B)
+                .map(|(p1, p2)| (p0.to_owned(), p1.to_owned(), p2.to_owned()))
+        });
+
+        self.recipes = [
+            speech.item(ItemKind::Pot),
+            speech.item(ItemKind::Blade),
+            speech.item(ItemKind::HerbalTonic),
+            speech.item(ItemKind::WayfarerRation),
+        ];
+        for (slot, key) in self.windows.iter_mut().zip(WINDOW_KEYS) {
+            *slot = speech.label(key);
+        }
+        self.buttons = [
+            speech.label("craft-btn-start"),
+            speech.label("craft-btn-work"),
+            speech.label("craft-btn-refine"),
+            speech.label("craft-btn-temper"),
+            speech.label("craft-btn-finish"),
+            speech.label("craft-btn-cancel"),
+        ];
+        self.speech_tick = Some(tick);
+    }
+
+    fn button_label(&self, step: CraftStep) -> &str {
+        match step {
+            CraftStep::Start => &self.buttons[0],
+            CraftStep::Work => &self.buttons[1],
+            CraftStep::Refine => &self.buttons[2],
+            CraftStep::Temper => &self.buttons[3],
+            CraftStep::Finish => &self.buttons[4],
+            CraftStep::Cancel => &self.buttons[5],
+        }
+    }
+
+    fn window_label(&self, window: u8) -> &str {
+        self.windows
+            .get(usize::from(window))
+            .map_or(&self.windows[0], String::as_str)
+    }
+
+    fn max_recipe_len(&self) -> usize {
+        self.recipes.iter().map(String::len).max().unwrap_or(0)
+    }
+
+    fn max_window_len(&self) -> usize {
+        self.windows.iter().map(String::len).max().unwrap_or(0)
+    }
+}
+
+fn reserve_at_least(buf: &mut String, min_cap: usize) {
+    if buf.capacity() < min_cap {
+        buf.reserve(min_cap - buf.len());
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn refresh(
+    journal: Option<Res<RegionJournal>>,
+    valley: Option<Res<Valley>>,
+    controls: Option<Res<Controls>>,
+    speech: Res<Speech>,
+    mut cache: Local<RefreshCache>,
+    mut panel: Single<&mut Visibility, (With<CraftPanel>, Without<StepButton>)>,
+    fill: Single<(&mut Node, &mut BackgroundColor), With<Fill>>,
+    added: Query<(), Added<Line>>,
+    mut lines: Query<(&Line, &mut Text), Without<ButtonLabel>>,
+    mut buttons: Query<(&StepButton, &mut Visibility), Without<CraftPanel>>,
+    mut button_labels: Query<(&ButtonLabel, &mut Text), Without<Line>>,
+) {
+    let Some(journal) = journal else {
+        panel.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    let sim = journal.sim();
+    let view = sim
+        .owner_mastery(0)
+        .map(|owner| owner.mastery)
+        .unwrap_or_default();
+    let active = view.is_active();
+    let idle_recipe = (!active)
+        .then(|| nearby_recipe(sim, valley.as_deref(), controls.as_deref()))
+        .flatten();
+    let visible = active || idle_recipe.is_some();
+    let shown_recipe = if active {
+        view.active_recipe
+    } else {
+        idle_recipe
+    };
+    let progress_pct = if active { view.progress_percent() } else { 0 };
+    let temp_c = view.temp_dc / 10;
+
+    let speech_tick = Some(speech.last_changed());
+    let locale_changed = cache.speech_tick != speech_tick;
+    if locale_changed {
+        cache.reload(&speech, speech.last_changed());
+    }
+
+    let key = RenderKey {
+        visible,
+        active,
+        recipe: shown_recipe,
+        progress_pct,
+        temp_c,
+        quality_preview: view.quality_preview,
+        purity_preview: view.purity_preview,
+        window: view.window,
+    };
+    let has_added = !added.is_empty();
+    if !locale_changed && !has_added && cache.last_key == Some(key) {
+        return;
+    }
+
+    panel.set_if_neq(if visible {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+
+    for (button, mut vis) in &mut buttons {
+        let show = visible
+            && match button.0 {
+                CraftStep::Start => !active,
+                _ => active,
+            };
+        vis.set_if_neq(if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+
+    if locale_changed || has_added {
+        for (label, mut text) in &mut button_labels {
+            let value = cache.button_label(label.0);
+            reserve_at_least(&mut text.0, value.len());
+            text.0.clear();
+            text.0.push_str(value);
+        }
+    }
+
+    let (mut node, mut color) = fill.into_inner();
+    let width = percent(f32::from(progress_pct));
+    if node.width != width {
+        node.width = width;
+    }
+    color.set_if_neq(BackgroundColor(tone(view)));
+
+    for (line, mut text) in &mut lines {
+        match line {
+            Line::Title => {
+                if locale_changed || has_added {
+                    reserve_at_least(&mut text.0, cache.title.len());
+                    text.0.clear();
+                    text.0.push_str(&cache.title);
+                }
+            }
+            Line::Window => {
+                let win = cache.window_label(view.window);
+                reserve_at_least(&mut text.0, cache.max_window_len());
+                text.0.clear();
+                text.0.push_str(win);
+            }
+            Line::Progress => {
+                let recipe_name = shown_recipe
+                    .map(|id| cache.recipes[recipe_index(id)].as_str())
+                    .unwrap_or("");
+                if active {
+                    if let Some((p0, p1, p2, p3)) = &cache.progress_parts {
+                        let cap = p0.len()
+                            + cache.max_recipe_len()
+                            + p1.len()
+                            + 3
+                            + p2.len()
+                            + 6
+                            + p3.len();
+                        reserve_at_least(&mut text.0, cap);
+                        text.0.clear();
+                        let _ = write!(
+                            &mut text.0,
+                            "{p0}{recipe_name}{p1}{progress_pct}{p2}{temp_c}{p3}"
+                        );
+                    }
+                } else if let Some((pre, suf)) = &cache.idle_recipe_parts {
+                    let cap = pre.len() + cache.max_recipe_len() + suf.len();
+                    reserve_at_least(&mut text.0, cap);
+                    text.0.clear();
+                    let _ = write!(&mut text.0, "{pre}{recipe_name}{suf}");
+                }
+            }
+            Line::Preview => {
+                let preview_cap = cache
+                    .preview_parts
+                    .as_ref()
+                    .map_or(0, |(p0, p1, p2)| p0.len() + 3 + p1.len() + 3 + p2.len())
+                    .max(cache.preview_none.len());
+                reserve_at_least(&mut text.0, preview_cap);
+                text.0.clear();
+                if let (Some(q), Some(p), Some((p0, p1, p2))) = (
+                    view.quality_preview,
+                    view.purity_preview,
+                    &cache.preview_parts,
+                ) {
+                    let _ = write!(&mut text.0, "{p0}{q}{p1}{p}{p2}");
+                } else {
+                    text.0.push_str(&cache.preview_none);
+                }
+            }
+        }
+    }
+    cache.last_key = Some(key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hud::tests::{
+        wcag_composite_linear, wcag_composite_srgb, wcag_contrast_ratio, wcag_contrast_rgb,
+    };
+    use bevy::ecs::system::RunSystemOnce;
+    use elnath_core::{BuildingKind, RECIPE_BLADE, RegionId};
+    use elnath_sim::{Atlas, TICKS_PER_SECOND, Task};
+
+    fn walk_to(atlas: &mut Atlas, target: [i32; 2]) {
+        for _ in 0..(20 * TICKS_PER_SECOND) {
+            let at = atlas
+                .region(atlas.whereabouts(0).unwrap().0)
+                .unwrap()
+                .actor(0)
+                .unwrap();
+            let dx = i64::from(target[0] - at.0[0]);
+            let dz = i64::from(target[1] - at.0[2]);
+            let dist = (dx * dx + dz * dz).isqrt();
+            if dist <= 120 {
+                return;
+            }
+            let denom = dist + 1;
+            let step = i64::from(elnath_sim::MM_PER_TICK).min(dist);
+            let mx = (dx * step / denom) as i16;
+            let mz = (dz * step / denom) as i16;
+            atlas.step(&[RegionIntent::Move([mx, 0, mz])]).unwrap();
+        }
+    }
+
+    /// Opt region `[0, 0]` inside `atlas` into `living_rev = 1` via a resealed save
+    /// (live `Atlas::enable_living()` region propagation lands in Wire 1A).
+    fn enable_region_living(mut atlas: Atlas) -> Atlas {
+        atlas.enable_living();
+        let saved = atlas.save().unwrap();
+        let text = std::str::from_utf8(&saved).unwrap();
+        let payload = &text[68..text.len() - 1];
+        let marker = "}]],\"living_rev\":1}";
+        let with_living = format!(
+            "{},\"living\":{{\"rev\":1}}}}]],\"living_rev\":1}}",
+            payload.strip_suffix(marker).unwrap()
+        );
+        let raw = serde_json::value::RawValue::from_string(with_living).unwrap();
+        let resealed = elnath_core::seal(&raw, 0).unwrap().1;
+        Atlas::restore(elnath_worldgen::generate, &resealed).unwrap()
+    }
+
+    /// Build a solo `Atlas` with `living_rev = 1`, ore + reed in pack, and actor 0
+    /// standing within reach of a Forge (using the deterministic village test region).
+    fn forge_journal(active: bool) -> (RegionJournal, Valley) {
+        let seed = crate::REGION.seed;
+        let bundle = elnath_worldgen::generate(RegionId { seed, x: 0, z: 0 }).unwrap();
+        let valley = Valley::new(&bundle.region);
+        let forge_slot = bundle
+            .region
+            .settlement
+            .buildings
+            .iter()
+            .position(|b| b.kind == BuildingKind::Forge)
+            .expect("seed region has a forge");
+
+        let mut atlas = Atlas::new(seed, 1, elnath_worldgen::generate).unwrap();
+
+        // Gather 4 raw materials at spawn/stall and barter into 1 Ore + 1 Reed.
+        let gather_ticks = atlas
+            .region([0, 0])
+            .unwrap()
+            .task_ticks(0, Task::Gather)
+            .unwrap();
+        for _ in 0..(4 * gather_ticks) {
+            atlas.step(&[RegionIntent::Gather]).unwrap();
+        }
+        let barter_ticks = elnath_sim::BARTER_TICKS;
+        for wanted in [ItemKind::Ore, ItemKind::Reed] {
+            let swap = RegionIntent::Barter {
+                payment: [0, 1],
+                wanted,
+            };
+            for _ in 0..barter_ticks {
+                atlas.step(&[swap]).unwrap();
+            }
+        }
+        let forge_bench = atlas
+            .region([0, 0])
+            .unwrap()
+            .bench(forge_slot)
+            .expect("forge bench");
+        walk_to(&mut atlas, forge_bench);
+        let mut atlas = enable_region_living(atlas);
+
+        if active {
+            atlas
+                .step(&[RegionIntent::CraftAction {
+                    recipe: RECIPE_BLADE,
+                    step: CraftStep::Start,
+                    option: StepOption::None,
+                    catalyst: Catalyst::FluxSalt,
+                }])
+                .unwrap();
+            for _ in 0..3 {
+                atlas
+                    .step(&[RegionIntent::CraftAction {
+                        recipe: RECIPE_BLADE,
+                        step: CraftStep::Work,
+                        option: StepOption::None,
+                        catalyst: Catalyst::None,
+                    }])
+                    .unwrap();
+            }
+        }
+        (RegionJournal::new(atlas), valley)
+    }
+
+    #[test]
+    fn craft_panel_reads_view_previews_and_submits_craft_actions_via_queued_intent() {
+        let (journal, valley) = forge_journal(true);
+        let view = journal.sim().owner_mastery(0).unwrap().mastery;
+        assert!(view.is_active());
+        let expected_q = view.quality_preview.unwrap();
+        let expected_p = view.purity_preview.unwrap();
+        let expected_pct = view.progress_percent();
+
+        for (locale, expected_preview_prefix) in [("en-US", "Quality "), ("ja-JP", "Hinshitsu ")] {
+            let mut world = World::new();
+            let (journal, valley) = forge_journal(true);
+            world.insert_resource(journal);
+            world.insert_resource(valley);
+            world.insert_resource(Controls::default());
+            world.insert_resource(QueuedIntent::default());
+            world.insert_resource(Speech::new(locale));
+
+            let mut startup = Schedule::default();
+            startup.add_systems(spawn);
+            startup.run(&mut world);
+
+            let mut update = Schedule::default();
+            update.add_systems((handle_buttons, refresh).chain());
+            update.run(&mut world);
+
+            // Panel is visible and progress/preview/window read directly from MasteryView.
+            let vis = *world
+                .query_filtered::<&Visibility, With<CraftPanel>>()
+                .single(&world)
+                .unwrap();
+            assert_eq!(vis, Visibility::Inherited, "{locale}");
+
+            let fill_width = world
+                .query_filtered::<&Node, With<Fill>>()
+                .single(&world)
+                .unwrap()
+                .width;
+            assert_eq!(fill_width, percent(f32::from(expected_pct)), "{locale}");
+
+            let mut progress_text = String::new();
+            let mut preview_text = String::new();
+            let mut window_text = String::new();
+            for (line, text) in world.query::<(&Line, &Text)>().iter(&world) {
+                match line {
+                    Line::Progress => progress_text = text.0.clone(),
+                    Line::Preview => preview_text = text.0.clone(),
+                    Line::Window => window_text = text.0.clone(),
+                    Line::Title => {}
+                }
+            }
+            assert!(
+                progress_text.contains(&format!("{expected_pct}%")),
+                "{locale}: {progress_text}"
+            );
+            assert!(
+                preview_text.starts_with(expected_preview_prefix)
+                    && preview_text.contains(&expected_q.to_string())
+                    && preview_text.contains(&expected_p.to_string()),
+                "{locale}: {preview_text}"
+            );
+            let expected_window = world.resource::<Speech>().label(view.window_key());
+            assert_eq!(window_text, expected_window, "{locale}");
+
+            // Pressing each active step button queues the matching CraftAction.
+            for step in ACTIVE_STEPS {
+                world.resource_mut::<QueuedIntent>().0 = None;
+                let entity = world
+                    .query::<(Entity, &StepButton)>()
+                    .iter(&world)
+                    .find(|(_, btn)| btn.0 == step)
+                    .unwrap()
+                    .0;
+                world.entity_mut(entity).insert(Pressed);
+                update.run(&mut world);
+                assert_eq!(
+                    world.resource::<QueuedIntent>().0,
+                    Some(RegionIntent::CraftAction {
+                        recipe: RECIPE_BLADE,
+                        step,
+                        option: StepOption::None,
+                        catalyst: Catalyst::FluxSalt,
+                    }),
+                    "{locale} {step:?}"
+                );
+                world.entity_mut(entity).remove::<Pressed>();
+                update.run(&mut world);
+            }
+        }
+
+        // Idle near forge with living_rev >= 1 shows Start button and queues CraftStep::Start.
+        let (idle_journal, _) = forge_journal(false);
+        let mut world = World::new();
+        world.insert_resource(idle_journal);
+        world.insert_resource(valley);
+        world.insert_resource(Controls::default());
+        world.insert_resource(QueuedIntent::default());
+        world.insert_resource(Speech::new("en-US"));
+
+        let mut startup = Schedule::default();
+        startup.add_systems(spawn);
+        startup.run(&mut world);
+
+        let mut update = Schedule::default();
+        update.add_systems((handle_buttons, refresh).chain());
+        update.run(&mut world);
+
+        let start_entity = world
+            .query::<(Entity, &StepButton)>()
+            .iter(&world)
+            .find(|(_, btn)| btn.0 == CraftStep::Start)
+            .unwrap()
+            .0;
+        assert_eq!(
+            *world.get::<Visibility>(start_entity).unwrap(),
+            Visibility::Inherited
+        );
+        world.entity_mut(start_entity).insert(Pressed);
+        update.run(&mut world);
+        assert_eq!(
+            world.resource::<QueuedIntent>().0,
+            Some(RegionIntent::CraftAction {
+                recipe: RECIPE_BLADE,
+                step: CraftStep::Start,
+                option: StepOption::None,
+                catalyst: Catalyst::None,
+            })
+        );
+    }
+
+    #[test]
+    fn steady_state_and_updating_craft_refresh_allocate_zero_heap() {
+        #[derive(Resource, Default)]
+        struct Meter {
+            before: u64,
+            allocs: u64,
+        }
+        fn meter_start(mut meter: ResMut<Meter>) {
+            meter.before = crate::heap::count();
+        }
+        fn meter_stop(mut meter: ResMut<Meter>) {
+            meter.allocs += crate::heap::count() - meter.before;
+        }
+
+        let (journal_idle, valley) = forge_journal(false);
+        let (journal_active, _) = forge_journal(true);
+
+        let mut world = World::new();
+        world.insert_resource(journal_active);
+        world.insert_resource(valley);
+        world.insert_resource(Controls::default());
+        world.insert_resource(Speech::new("en-US"));
+        world.insert_resource(Meter::default());
+
+        let mut startup = Schedule::default();
+        startup.add_systems(spawn);
+        startup.run(&mut world);
+
+        let mut update = Schedule::default();
+        update.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        update.add_systems((meter_start, refresh, meter_stop).chain());
+
+        // Warm populate.
+        update.run(&mut world);
+        update.run(&mut world);
+
+        // Steady-state unchanged frames allocate 0 heap.
+        world.resource_mut::<Meter>().allocs = 0;
+        for _ in 0..60 {
+            update.run(&mut world);
+        }
+        assert_eq!(
+            world.resource::<Meter>().allocs,
+            0,
+            "steady-state craft::refresh must allocate 0 heap"
+        );
+
+        // Transitioning active -> idle -> active allocates 0 heap.
+        let (journal_active_2, _) = forge_journal(true);
+        world.resource_mut::<Meter>().allocs = 0;
+        world.insert_resource(journal_idle);
+        update.run(&mut world);
+        world.insert_resource(journal_active_2);
+        update.run(&mut world);
+        assert_eq!(
+            world.resource::<Meter>().allocs,
+            0,
+            "updating craft::refresh must allocate 0 heap"
+        );
+    }
+
+    #[test]
+    fn craft_palette_meets_wcag_aa_contrast() {
+        let ink = wcag_composite_srgb(hud::INK, hud::INK);
+        let track = wcag_composite_srgb(TRACK, TRACK);
+
+        for (name, fg, bg) in [
+            ("WHITE on INK", Color::WHITE, hud::INK),
+            ("LIME on INK", hud::LIME, hud::INK),
+            ("AQUA on INK", hud::AQUA, hud::INK),
+            ("WHITE on BUTTON_BG", Color::WHITE, BUTTON_BG),
+            ("WHITE on BUTTON_HOVER_BG", Color::WHITE, BUTTON_HOVER_BG),
+            ("INK on BUTTON_PRESSED_BG", hud::INK, BUTTON_PRESSED_BG),
+        ] {
+            let ratio = wcag_contrast_ratio(fg, bg);
+            assert!(ratio >= 4.5, "{name} contrast {ratio:.2}:1 < 4.5:1");
+        }
+
+        for (name, base) in [("LIME", hud::LIME), ("AQUA", hud::AQUA), ("WARN", WARN)] {
+            let srgb_vs_track = wcag_contrast_rgb(wcag_composite_srgb(base, TRACK), track);
+            let lin_vs_track = wcag_contrast_rgb(wcag_composite_linear(base, TRACK), track);
+            let srgb_vs_ink = wcag_contrast_rgb(wcag_composite_srgb(base, hud::INK), ink);
+            assert!(
+                srgb_vs_track >= 3.0 && lin_vs_track >= 3.0 && srgb_vs_ink >= 3.0,
+                "craft fill {name} contrast failed AA: srgb/track={srgb_vs_track:.2}, lin/track={lin_vs_track:.2}, srgb/ink={srgb_vs_ink:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn craft_panel_stays_clear_of_existing_hud_plates() {
+        use bevy::ui::UiGlobalTransform;
+        for tag in ["en-US", "ja-JP"] {
+            let mut app = crate::hud::tests::layout(Speech::new(tag));
+            let (journal, valley) = forge_journal(true);
+            app.insert_resource(journal);
+            app.insert_resource(valley);
+            app.insert_resource(Controls::default());
+            app.world_mut().run_system_once(spawn).unwrap();
+            app.world_mut().run_system_once(refresh).unwrap();
+            let texts = crate::hud::tests::placed(&mut app);
+            let world = app.world_mut();
+            let plate = world
+                .query_filtered::<Entity, With<CraftPanel>>()
+                .single(world)
+                .unwrap();
+
+            let own: Vec<_> = texts.iter().filter(|text| text.0 == plate).collect();
+            assert_eq!(own.len(), 4, "{tag}");
+            for (_, area, edge, text) in &own {
+                assert!(area.width() > 1. && area.max.x <= *edge, "{tag} {text}");
+            }
+
+            let rect = |world: &World, entity| {
+                let size = world.get::<ComputedNode>(entity).unwrap().size;
+                let at = world.get::<UiGlobalTransform>(entity).unwrap().translation;
+                Rect::from_center_size(at, size)
+            };
+            let mine = rect(world, plate);
+            let others: Vec<_> = world
+                .query_filtered::<Entity, (With<Node>, Without<ChildOf>, Without<GlobalZIndex>)>()
+                .iter(world)
+                .filter(|&other| other != plate)
+                .collect();
+            assert!(others.len() > 3);
+            for other in others {
+                let other = rect(world, other);
+                assert!(mine.intersect(other).is_empty(), "{tag} {mine:?} {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn staged_qa_suites_run_without_the_craft_panel() {
+        let mut app = App::new();
+        app.insert_resource(crate::qa::Suite::new("traveler.vrm".into()));
+        register(&mut app);
+        app.update();
+        let mut panels = app.world_mut().query::<&CraftPanel>();
+        assert_eq!(panels.iter(app.world()).count(), 0);
+    }
+}

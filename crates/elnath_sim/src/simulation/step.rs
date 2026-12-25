@@ -516,7 +516,7 @@ impl Simulation {
                     option,
                     catalyst,
                 }) => {
-                    mastery::apply(i, crafter, recipe, step, option, catalyst);
+                    mastery::apply(i, crafter, *tick, recipe, step, option, catalyst);
                     [0; 3]
                 }
                 Some(AdvanceClass { class, confirm }) => {
@@ -595,7 +595,7 @@ impl Simulation {
                 crafter.travel(from, actor.position);
             }
         }
-        mastery::tick(crafters);
+        mastery::tick(actors, crafters, &self.terrain.obstacles);
         melee::resolve(actors, crafters, &self.sanctuary, &mut living.duels, next);
         wilds::tick(&mut living.wilds, actors, &self.sanctuary, next);
         let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));

@@ -215,11 +215,17 @@ impl Crafter {
     pub fn inventory(&self) -> &Inventory {
         &self.inventory
     }
+    pub(crate) fn inventory_mut(&mut self) -> &mut Inventory {
+        &mut self.inventory
+    }
     pub fn skills(&self) -> &Skills {
         &self.skills
     }
     pub fn disciplines(&self) -> &Disciplines {
         &self.disciplines
+    }
+    pub(crate) fn disciplines_mut(&mut self) -> &mut Disciplines {
+        &mut self.disciplines
     }
     pub fn specialization(&self) -> &CharacterSpecialization {
         &self.specialization
@@ -229,6 +235,21 @@ impl Crafter {
     }
     pub fn craft_session(&self) -> Option<&CraftSession> {
         self.session.as_deref()
+    }
+    pub(crate) fn has_active_craft_session(&self) -> bool {
+        self.session.as_deref().is_some_and(CraftSession::is_active)
+    }
+    pub(crate) fn craft_session_mut(&mut self) -> Option<&mut CraftSession> {
+        self.session.as_deref_mut()
+    }
+    pub(crate) fn set_craft_session(&mut self, session: Option<CraftSession>) {
+        self.session = session.map(Box::new);
+    }
+    pub(crate) fn craft_streak_for(&self, kind: ItemKind) -> u8 {
+        match self.streak {
+            Some((last, n)) if last == kind => n,
+            _ => 0,
+        }
     }
     pub fn fighter(&self) -> &Fighter {
         &self.fighter
