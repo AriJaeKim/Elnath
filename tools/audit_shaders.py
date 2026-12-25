@@ -67,9 +67,14 @@ CONTACT_SHADOWS_IMPORT_RE = re.compile(r"\b(contact_shadows\w*)\b")
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 INT_SUFFIX_RE = re.compile(r"^(-?(?:0[xX][0-9a-fA-F]+|\d+))[uUiI]?$")
 FLOAT_LIT_RE = re.compile(
-    r"^(?:\d+\.\d*|\.\d+|\d+(?:[eE][+-]?\d+))(?:[eE][+-]?\d+)?[fFhH]?$"
+    r"^(?:(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?[fFhH]?|\d+[eE][+-]?\d+[fFhH]?|\d+[fFhH])$"
 )
 MAX_SAT_VARS = 12
+MAX_NESTING_DEPTH = 200
+
+
+class ShaderParseDepthError(ValueError):
+    """Raised when shader nesting depth exceeds MAX_NESTING_DEPTH."""
 
 
 # ---------------------------------------------------------------------------
@@ -171,33 +176,41 @@ def parse_bool_expr(text: str) -> BoolExpr:
 
     idx = 0
 
-    def parse_or() -> BoolExpr:
+    def parse_or(depth: int = 0) -> BoolExpr:
         nonlocal idx
-        parts = [parse_and()]
+        if depth > MAX_NESTING_DEPTH:
+            raise ShaderParseDepthError(
+                f"boolean expression nesting depth exceeds {MAX_NESTING_DEPTH}"
+            )
+        parts = [parse_and(depth)]
         while idx < len(tokens) and tokens[idx] == "||":
             idx += 1
-            parts.append(parse_and())
+            parts.append(parse_and(depth))
         return bool_or(*parts)
 
-    def parse_and() -> BoolExpr:
+    def parse_and(depth: int = 0) -> BoolExpr:
         nonlocal idx
-        parts = [parse_unary()]
+        parts = [parse_unary(depth)]
         while idx < len(tokens) and tokens[idx] == "&&":
             idx += 1
-            parts.append(parse_unary())
+            parts.append(parse_unary(depth))
         return bool_and(*parts)
 
-    def parse_unary() -> BoolExpr:
+    def parse_unary(depth: int = 0) -> BoolExpr:
         nonlocal idx
+        if depth > MAX_NESTING_DEPTH:
+            raise ShaderParseDepthError(
+                f"boolean expression nesting depth exceeds {MAX_NESTING_DEPTH}"
+            )
         if idx >= len(tokens):
             raise ValueError("unexpected end of condition")
         tok = tokens[idx]
         if tok == "!":
             idx += 1
-            return bool_not(parse_unary())
+            return bool_not(parse_unary(depth + 1))
         if tok == "(":
             idx += 1
-            inner = parse_or()
+            inner = parse_or(depth + 1)
             if idx >= len(tokens) or tokens[idx] != ")":
                 raise ValueError("unclosed parenthesis")
             idx += 1
@@ -214,10 +227,12 @@ def parse_bool_expr(text: str) -> BoolExpr:
         raise ValueError(f"unexpected token {tok!r}")
 
     try:
-        expr = parse_or()
+        expr = parse_or(0)
         if idx != len(tokens):
             raise ValueError("trailing tokens")
         return expr
+    except ShaderParseDepthError:
+        raise
     except ValueError:
         cleaned = " ".join(text.split())
         return BoolVar(cleaned) if cleaned else TRUE_EXPR
@@ -226,13 +241,15 @@ def parse_bool_expr(text: str) -> BoolExpr:
 def collect_vars(expr: BoolExpr, out: set[str] | None = None) -> set[str]:
     if out is None:
         out = set()
-    if isinstance(expr, BoolVar):
-        out.add(expr.name)
-    elif isinstance(expr, BoolNot):
-        collect_vars(expr.operand, out)
-    elif isinstance(expr, (BoolAnd, BoolOr)):
-        for op in expr.operands:
-            collect_vars(op, out)
+    stack: list[BoolExpr] = [expr]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, BoolVar):
+            out.add(cur.name)
+        elif isinstance(cur, BoolNot):
+            stack.append(cur.operand)
+        elif isinstance(cur, (BoolAnd, BoolOr)):
+            stack.extend(cur.operands)
     return out
 
 
@@ -250,20 +267,101 @@ def eval_bool(expr: BoolExpr, env: dict[str, bool]) -> bool:
     return True
 
 
-def _direct_literals(expr: BoolExpr) -> tuple[set[str], set[str]]:
-    """Extract top-level positive and negative unit literals from a conjunction."""
-    pos: set[str] = set()
-    neg: set[str] = set()
-    stack = [expr]
+def _collect_conjuncts(
+    expr: BoolExpr,
+    fixed_map: dict[str, bool],
+) -> tuple[bool, set[BoolExpr], set[BoolExpr]]:
+    """Decompose top-level conjunctions and De Morgan `!(a || b)` into sets.
+
+    Returns (has_false, pos_set, neg_set) where every `e in pos_set` must be
+    True and every `e in neg_set` must be False.
+    """
+    pos: set[BoolExpr] = set()
+    neg: set[BoolExpr] = set()
+    stack: list[BoolExpr] = [expr]
+    for name, val in fixed_map.items():
+        stack.append(BoolVar(name) if val else BoolNot(BoolVar(name)))
+
     while stack:
         cur = stack.pop()
+        if isinstance(cur, BoolConst):
+            if not cur.value:
+                return True, pos, neg
+            continue
         if isinstance(cur, BoolAnd):
             stack.extend(cur.operands)
-        elif isinstance(cur, BoolVar):
-            pos.add(cur.name)
-        elif isinstance(cur, BoolNot) and isinstance(cur.operand, BoolVar):
-            neg.add(cur.operand.name)
-    return pos, neg
+        elif isinstance(cur, BoolNot):
+            inner = cur.operand
+            if isinstance(inner, BoolConst):
+                if inner.value:
+                    return True, pos, neg
+                continue
+            if isinstance(inner, BoolNot):
+                stack.append(inner.operand)
+                continue
+            neg.add(inner)
+            if isinstance(inner, BoolOr):
+                # !(a || b || ...) == !a && !b && ...
+                for op in inner.operands:
+                    stack.append(bool_not(op))
+        else:
+            pos.add(cur)
+    return False, pos, neg
+
+
+def _is_entailed(
+    target: BoolExpr,
+    pos: set[BoolExpr],
+    neg: set[BoolExpr],
+    depth: int = 0,
+) -> bool:
+    """Return True when `pos` (must-be-true) and `neg` (must-be-false) entail `target`."""
+    if depth > MAX_NESTING_DEPTH:
+        return False
+    if isinstance(target, BoolConst):
+        return target.value
+    if target in pos:
+        return True
+    if isinstance(target, BoolNot):
+        inner = target.operand
+        if isinstance(inner, BoolConst):
+            return not inner.value
+        if inner in neg:
+            return True
+        if isinstance(inner, BoolNot):
+            return _is_entailed(inner.operand, pos, neg, depth + 1)
+        if isinstance(inner, BoolOr):
+            return all(_is_entailed(bool_not(op), pos, neg, depth + 1) for op in inner.operands)
+        if isinstance(inner, BoolAnd):
+            return any(_is_entailed(bool_not(op), pos, neg, depth + 1) for op in inner.operands)
+        return False
+    if isinstance(target, BoolAnd):
+        return all(_is_entailed(op, pos, neg, depth + 1) for op in target.operands)
+    if isinstance(target, BoolOr):
+        return any(_is_entailed(op, pos, neg, depth + 1) for op in target.operands)
+    return False
+
+
+def _has_structural_contradiction(expr: BoolExpr, fixed_map: dict[str, bool]) -> bool:
+    """Detect direct structural contradictions regardless of variable count.
+
+    Handles `@if(cond)` vs `@else` (even when `cond` is a conjunction flattened
+    into `BoolAnd`) and mutually exclusive `@elif` siblings (`!(c1 || c2 || ...)`).
+    """
+    has_false, pos, neg = _collect_conjuncts(expr, fixed_map)
+    if has_false:
+        return True
+    if pos & neg:
+        return True
+    for neg_target in neg:
+        if _is_entailed(neg_target, pos, neg):
+            return True
+    for pos_item in pos:
+        if isinstance(pos_item, BoolOr) and all(
+            _is_entailed(bool_not(op), pos, neg) for op in pos_item.operands
+        ):
+            return True
+    return False
 
 
 def is_satisfiable(expr: BoolExpr, fixed: dict[str, bool] | None = None) -> bool:
@@ -271,18 +369,12 @@ def is_satisfiable(expr: BoolExpr, fixed: dict[str, bool] | None = None) -> bool
     fixed_map = dict(fixed or {})
     if isinstance(expr, BoolConst):
         return expr.value
+    if _has_structural_contradiction(expr, fixed_map):
+        return False
     variables = sorted(collect_vars(expr) - fixed_map.keys())
     if len(variables) > MAX_SAT_VARS:
-        # Conservative fallback when condition has many variables: check direct
-        # unit contradictions, otherwise treat as satisfiable.
-        pos, neg = _direct_literals(expr)
-        if pos & neg:
-            return False
-        for name, val in fixed_map.items():
-            if val and name in neg:
-                return False
-            if not val and name in pos:
-                return False
+        # Conservative fallback for complex formulas exceeding the SAT limit
+        # after structural contradiction checks pass.
         return True
     count = len(variables)
     env = dict(fixed_map)
@@ -427,39 +519,126 @@ def split_top_level_args(text: str) -> list[str]:
             args.append(text[start:i].strip())
             start = i + 1
     tail = text[start:].strip()
-    if tail or args:
+    if tail:
         args.append(tail)
     return args
+
+
+def _split_top_level_semis(text: str) -> list[tuple[int, str]]:
+    """Split a string by top-level ';' returning (start_offset, segment) pairs."""
+    parts: list[tuple[int, str]] = []
+    depth_paren = 0
+    depth_brack = 0
+    depth_brace = 0
+    start = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth_paren += 1
+        elif ch == ")":
+            depth_paren = max(0, depth_paren - 1)
+        elif ch == "[":
+            depth_brack += 1
+        elif ch == "]":
+            depth_brack = max(0, depth_brack - 1)
+        elif ch == "{":
+            depth_brace += 1
+        elif ch == "}":
+            depth_brace = max(0, depth_brace - 1)
+        elif ch == ";" and depth_paren == 0 and depth_brack == 0 and depth_brace == 0:
+            parts.append((start, text[start:i]))
+            start = i + 1
+    parts.append((start, text[start:]))
+    return parts
 
 
 # ---------------------------------------------------------------------------
 # Constant arithmetic / vector expression evaluator (for smoothstep & bindings)
 # ---------------------------------------------------------------------------
 
-ConstValue = float | tuple[float, ...]
+ScalarValue = int | float
+ConstValue = ScalarValue | tuple[ScalarValue, ...]
+ConstScope = dict[str, ConstValue | None]
 
 
-CONST_DECL_RE = re.compile(
-    r"\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?=\s*([^;]+);"
+CONST_STMT_RE = re.compile(
+    r"^const\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([^=]+?))?\s*=\s*(.+)$",
+    re.DOTALL,
 )
+LET_STMT_RE = re.compile(r"^let\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+VAR_STMT_RE = re.compile(r"^var(?:\s*<[^>]*>)?\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+OVERRIDE_STMT_RE = re.compile(r"^override\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 
 
-def _eval_const_expr(expr: str, constants: dict[str, ConstValue]) -> ConstValue | None:
+def _parse_const_stmt(stmt: str) -> tuple[str, str | None, str] | None:
+    match = CONST_STMT_RE.match(stmt.strip())
+    if not match:
+        return None
+    name = match.group(1)
+    type_ann = match.group(2).strip() if match.group(2) is not None else None
+    expr = match.group(3).strip()
+    return name, type_ann, expr
+
+
+def _coerce_const_type(val: ConstValue, type_ann: str | None) -> ConstValue | None:
+    if type_ann is None:
+        return val
+    compact = re.sub(r"\s+", "", type_ann)
+    if compact in {"f32", "f16"}:
+        if isinstance(val, tuple):
+            return None
+        try:
+            res = float(val)
+        except OverflowError:
+            return None
+        return res if math.isfinite(res) else None
+    if compact in {"i32", "u32"}:
+        if isinstance(val, tuple):
+            return None
+        if isinstance(val, float) and not math.isfinite(val):
+            return None
+        return int(val)
+    vec_type = re.fullmatch(r"vec([234])(?:<(f32|f16|i32|u32)>|([fhiu]))", compact)
+    if vec_type and isinstance(val, tuple):
+        if len(val) != int(vec_type.group(1)):
+            return None
+        kind = vec_type.group(2) or vec_type.group(3)
+        if kind in {"f32", "f16", "f", "h"}:
+            try:
+                floats = tuple(float(c) for c in val)
+            except OverflowError:
+                return None
+            return floats if all(math.isfinite(c) for c in floats) else None
+        if kind in {"i32", "u32", "i", "u"}:
+            if any(isinstance(c, float) and not math.isfinite(c) for c in val):
+                return None
+            return tuple(int(c) for c in val)
+    return val
+
+
+def _is_finite_scalar(val: ScalarValue) -> bool:
+    return isinstance(val, int) or math.isfinite(val)
+
+
+def _eval_const_expr(expr: str, constants: ConstScope) -> ConstValue | None:
     """Safely evaluate WGSL constant scalar/vector arithmetic expressions."""
     tokens = _tokenize_arith(expr)
     if not tokens:
         return None
     idx = 0
 
-    def parse_add() -> ConstValue | None:
+    def parse_add(depth: int = 0) -> ConstValue | None:
         nonlocal idx
-        left = parse_mul()
+        if depth > MAX_NESTING_DEPTH:
+            raise ShaderParseDepthError(
+                f"constant expression nesting depth exceeds {MAX_NESTING_DEPTH}"
+            )
+        left = parse_mul(depth)
         if left is None:
             return None
         while idx < len(tokens) and tokens[idx] in {"+", "-"}:
             op = tokens[idx]
             idx += 1
-            right = parse_mul()
+            right = parse_mul(depth)
             if right is None:
                 return None
             left = _apply_binop(op, left, right)
@@ -467,15 +646,15 @@ def _eval_const_expr(expr: str, constants: dict[str, ConstValue]) -> ConstValue 
                 return None
         return left
 
-    def parse_mul() -> ConstValue | None:
+    def parse_mul(depth: int = 0) -> ConstValue | None:
         nonlocal idx
-        left = parse_unary()
+        left = parse_unary(depth)
         if left is None:
             return None
         while idx < len(tokens) and tokens[idx] in {"*", "/"}:
             op = tokens[idx]
             idx += 1
-            right = parse_unary()
+            right = parse_unary(depth)
             if right is None:
                 return None
             left = _apply_binop(op, left, right)
@@ -483,32 +662,40 @@ def _eval_const_expr(expr: str, constants: dict[str, ConstValue]) -> ConstValue 
                 return None
         return left
 
-    def parse_unary() -> ConstValue | None:
+    def parse_unary(depth: int = 0) -> ConstValue | None:
         nonlocal idx
+        if depth > MAX_NESTING_DEPTH:
+            raise ShaderParseDepthError(
+                f"constant expression nesting depth exceeds {MAX_NESTING_DEPTH}"
+            )
         if idx >= len(tokens):
             return None
         tok = tokens[idx]
         if tok == "+":
             idx += 1
-            return parse_unary()
+            return parse_unary(depth + 1)
         if tok == "-":
             idx += 1
-            val = parse_unary()
+            val = parse_unary(depth + 1)
             if val is None:
                 return None
             if isinstance(val, tuple):
                 return tuple(-c for c in val)
             return -val
-        return parse_primary()
+        return parse_primary(depth)
 
-    def parse_primary() -> ConstValue | None:
+    def parse_primary(depth: int = 0) -> ConstValue | None:
         nonlocal idx
+        if depth > MAX_NESTING_DEPTH:
+            raise ShaderParseDepthError(
+                f"constant expression nesting depth exceeds {MAX_NESTING_DEPTH}"
+            )
         if idx >= len(tokens):
             return None
         tok = tokens[idx]
         if tok == "(":
             idx += 1
-            val = parse_add()
+            val = parse_add(depth + 1)
             if val is None or idx >= len(tokens) or tokens[idx] != ")":
                 return None
             idx += 1
@@ -521,33 +708,58 @@ def _eval_const_expr(expr: str, constants: dict[str, ConstValue]) -> ConstValue 
         # Scalar casts f32(x), f16(x), i32(x), u32(x)
         if tok in {"f32", "f16", "i32", "u32"} and idx + 1 < len(tokens) and tokens[idx + 1] == "(":
             idx += 2
-            val = parse_add()
-            if val is None or isinstance(val, tuple) or idx >= len(tokens) or tokens[idx] != ")":
+            val = parse_add(depth + 1)
+            if val is None or isinstance(val, tuple):
+                return None
+            if idx < len(tokens) and tokens[idx] == ",":
+                idx += 1
+            if idx >= len(tokens) or tokens[idx] != ")":
                 return None
             idx += 1
-            return float(val)
+            if tok in {"f32", "f16"}:
+                try:
+                    return float(val)
+                except OverflowError:
+                    return None
+            if isinstance(val, float) and not math.isfinite(val):
+                return None
+            return int(val)
         # Vector constructor vec2/vec3/vec4 with optional <T>
         vec_match = re.fullmatch(r"vec([234])([fhiu])?", tok)
         if vec_match:
             arity = int(vec_match.group(1))
+            vec_suffix = vec_match.group(2)
+            elem_type: str | None = None
+            if vec_suffix in {"f", "h"}:
+                elem_type = "float"
+            elif vec_suffix in {"i", "u"}:
+                elem_type = "int"
             idx += 1
             # Skip optional <type>
             if idx < len(tokens) and tokens[idx] == "<":
                 idx += 1
+                type_toks: list[str] = []
                 while idx < len(tokens) and tokens[idx] != ">":
+                    type_toks.append(tokens[idx])
                     idx += 1
                 if idx >= len(tokens):
                     return None
                 idx += 1
+                type_name = "".join(type_toks)
+                if type_name in {"f32", "f16"}:
+                    elem_type = "float"
+                elif type_name in {"i32", "u32"}:
+                    elem_type = "int"
             if idx >= len(tokens) or tokens[idx] != "(":
                 return None
             idx += 1
-            components: list[float] = []
+            components: list[ScalarValue] = []
             if idx < len(tokens) and tokens[idx] == ")":
                 idx += 1
-                return tuple(0.0 for _ in range(arity))
+                zero: ScalarValue = 0 if elem_type == "int" else 0.0
+                return tuple(zero for _ in range(arity))
             while True:
-                part = parse_add()
+                part = parse_add(depth + 1)
                 if part is None:
                     return None
                 if isinstance(part, tuple):
@@ -556,20 +768,37 @@ def _eval_const_expr(expr: str, constants: dict[str, ConstValue]) -> ConstValue 
                     components.append(part)
                 if idx < len(tokens) and tokens[idx] == ",":
                     idx += 1
+                    if idx < len(tokens) and tokens[idx] == ")":
+                        idx += 1
+                        break
                     continue
                 if idx < len(tokens) and tokens[idx] == ")":
                     idx += 1
                     break
                 return None
             if len(components) == 1:
-                return tuple(components[0] for _ in range(arity))
-            if len(components) == arity:
-                return tuple(components)
-            return None
+                components = [components[0] for _ in range(arity)]
+            elif len(components) != arity:
+                return None
+            if elem_type == "float":
+                try:
+                    return tuple(float(c) for c in components)
+                except OverflowError:
+                    return None
+            if elem_type == "int":
+                if any(isinstance(c, float) and not math.isfinite(c) for c in components):
+                    return None
+                return tuple(int(c) for c in components)
+            if any(isinstance(c, float) for c in components):
+                try:
+                    return tuple(float(c) for c in components)
+                except OverflowError:
+                    return None
+            return tuple(components)
         # Named constant reference
-        if tok in constants:
+        val = constants.get(tok)
+        if val is not None:
             idx += 1
-            val = constants[tok]
             # Handle simple swizzle like CONST.x / CONST.y / CONST.z / CONST.w
             if (
                 isinstance(val, tuple)
@@ -586,13 +815,13 @@ def _eval_const_expr(expr: str, constants: dict[str, ConstValue]) -> ConstValue 
             return val
         return None
 
-    result = parse_add()
+    result = parse_add(0)
     if result is None or idx != len(tokens):
         return None
     if isinstance(result, tuple):
-        if not all(math.isfinite(c) for c in result):
+        if not all(_is_finite_scalar(c) for c in result):
             return None
-    elif not math.isfinite(result):
+    elif not _is_finite_scalar(result):
         return None
     return result
 
@@ -625,7 +854,7 @@ def _tokenize_arith(text: str) -> list[str] | None:
     return tokens
 
 
-def _parse_numeric_literal(tok: str) -> float | None:
+def _parse_numeric_literal(tok: str) -> ScalarValue | None:
     if FLOAT_LIT_RE.fullmatch(tok):
         stripped = tok.rstrip("fFhH")
         try:
@@ -636,7 +865,7 @@ def _parse_numeric_literal(tok: str) -> float | None:
     if int_match:
         raw = int_match.group(1)
         try:
-            return float(int(raw, 0))
+            return int(raw, 0)
         except ValueError:
             return None
     return None
@@ -673,39 +902,158 @@ def _apply_binop(op: str, a: ConstValue, b: ConstValue) -> ConstValue | None:
     return _scalar_binop(op, a, b)
 
 
-def _scalar_binop(op: str, a: float, b: float) -> float | None:
-    if op == "+":
-        return a + b
-    if op == "-":
-        return a - b
-    if op == "*":
-        return a * b
-    if op == "/":
-        if b == 0.0:
-            return None
-        return a / b
+def _scalar_binop(op: str, a: ScalarValue, b: ScalarValue) -> ScalarValue | None:
+    both_int = isinstance(a, int) and isinstance(b, int)
+    try:
+        if op == "+":
+            return (a + b) if both_int else (float(a) + float(b))
+        if op == "-":
+            return (a - b) if both_int else (float(a) - float(b))
+        if op == "*":
+            return (a * b) if both_int else (float(a) * float(b))
+        if op == "/":
+            if b == 0:
+                return None
+            if both_int:
+                # WGSL integer division truncates toward zero.
+                q = abs(a) // abs(b)
+                return -q if (a < 0) ^ (b < 0) else q
+            return float(a) / float(b)
+    except OverflowError:
+        return None
     return None
 
 
-def collect_file_constants(clean: str) -> dict[str, ConstValue]:
-    """Collect unambiguous scalar/vector `const` definitions in declaration order."""
-    constants: dict[str, ConstValue] = {}
+def _collect_module_const_decls(
+    clean: str,
+    start: int,
+    end: int,
+    decls: list[tuple[str, str | None, str]],
+    seen: set[str],
+    ambiguous: set[str],
+    non_const_names: set[str],
+    depth: int = 0,
+) -> None:
+    """Walk module scope (excluding function/struct bodies) to gather consts."""
+    if depth > MAX_NESTING_DEPTH:
+        raise ShaderParseDepthError(
+            f"module block nesting depth exceeds {MAX_NESTING_DEPTH}"
+        )
+    pos = start
+    while pos < end:
+        pos = skip_ws(clean, pos, end)
+        if pos >= end:
+            break
+        if clean[pos] == ";":
+            pos += 1
+            continue
+
+        while pos < end and clean[pos] == "@":
+            ident_match = IDENT_RE.match(clean, pos + 1)
+            if not ident_match:
+                pos += 1
+                break
+            _, next_pos = _read_attr_args(clean, ident_match.end(), end)
+            pos = skip_ws(clean, next_pos, end)
+
+        if pos >= end:
+            break
+
+        if clean[pos] == "{":
+            close = match_delim(clean, pos, end, "{", "}")
+            _collect_module_const_decls(
+                clean,
+                pos + 1,
+                close,
+                decls,
+                seen,
+                ambiguous,
+                non_const_names,
+                depth + 1,
+            )
+            pos = close + 1
+            continue
+
+        kw_match = IDENT_RE.match(clean, pos)
+        kw = kw_match.group(0) if kw_match else ""
+
+        if kw == "fn":
+            name_pos = skip_ws(clean, kw_match.end(), end)
+            body_open = _find_fn_body_open(clean, name_pos, end)
+            if body_open is not None:
+                body_close = match_delim(clean, body_open, end, "{", "}")
+                pos = body_close + 1
+                continue
+
+        if kw == "struct":
+            brace = clean.find("{", pos, end)
+            if brace >= 0:
+                close = match_delim(clean, brace, end, "{", "}")
+                after = skip_ws(clean, close + 1, end)
+                if after < end and clean[after] == ";":
+                    after += 1
+                pos = after
+                continue
+
+        semi = _find_statement_end(clean, pos, end)
+        stmt = clean[pos:semi].strip()
+        if kw == "const":
+            parsed = _parse_const_stmt(stmt)
+            if parsed is not None:
+                name, type_ann, expr = parsed
+                if name in seen:
+                    ambiguous.add(name)
+                else:
+                    seen.add(name)
+                    decls.append((name, type_ann, expr))
+        elif kw == "var":
+            m = VAR_STMT_RE.match(stmt)
+            if m:
+                non_const_names.add(m.group(1))
+        elif kw == "override":
+            m = OVERRIDE_STMT_RE.match(stmt)
+            if m:
+                non_const_names.add(m.group(1))
+        pos = semi + 1 if semi < end else end
+
+
+def collect_module_constants(clean: str) -> ConstScope:
+    """Collect unambiguous module-scope scalar/vector `const` definitions."""
+    decls: list[tuple[str, str | None, str]] = []
     seen: set[str] = set()
     ambiguous: set[str] = set()
-    for match in CONST_DECL_RE.finditer(clean):
-        name = match.group(1)
-        if name in seen:
-            ambiguous.add(name)
-            constants.pop(name, None)
-            continue
-        seen.add(name)
-        expr = match.group(2).strip()
-        val = _eval_const_expr(expr, constants)
-        if val is not None:
-            constants[name] = val
-    for name in ambiguous:
-        constants.pop(name, None)
+    non_const_names: set[str] = set()
+    _collect_module_const_decls(
+        clean, 0, len(clean), decls, seen, ambiguous, non_const_names, 0
+    )
+
+    constants: ConstScope = {}
+    unresolved = [
+        (name, type_ann, expr)
+        for (name, type_ann, expr) in decls
+        if name not in ambiguous and name not in non_const_names
+    ]
+    while unresolved:
+        progressed = False
+        next_unresolved: list[tuple[str, str | None, str]] = []
+        for name, type_ann, expr in unresolved:
+            val = _eval_const_expr(expr, constants)
+            if val is not None:
+                coerced = _coerce_const_type(val, type_ann)
+                if coerced is not None:
+                    constants[name] = coerced
+                    progressed = True
+                    continue
+            next_unresolved.append((name, type_ann, expr))
+        if not progressed:
+            break
+        unresolved = next_unresolved
     return constants
+
+
+def collect_file_constants(clean: str) -> ConstScope:
+    """Backward-compatible alias for module-scope constant collection."""
+    return collect_module_constants(clean)
 
 
 # ---------------------------------------------------------------------------
@@ -736,6 +1084,7 @@ class FunctionItem:
     body_start: int
     body_end: int
     guard: BoolExpr
+    params: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -754,18 +1103,7 @@ class Finding:
         }
 
 
-def _normalize_group(raw: str) -> str:
-    compact = re.sub(r"\s+", "", raw)
-    int_match = INT_SUFFIX_RE.fullmatch(compact)
-    if int_match:
-        try:
-            return str(int(int_match.group(1), 0))
-        except ValueError:
-            pass
-    return compact
-
-
-def _normalize_binding(raw: str, constants: dict[str, ConstValue]) -> str:
+def _normalize_slot_index(raw: str, constants: ConstScope) -> str:
     compact = re.sub(r"\s+", "", raw)
     int_match = INT_SUFFIX_RE.fullmatch(compact)
     if int_match:
@@ -774,9 +1112,48 @@ def _normalize_binding(raw: str, constants: dict[str, ConstValue]) -> str:
         except ValueError:
             pass
     val = _eval_const_expr(compact, constants)
+    if isinstance(val, int):
+        return str(val)
     if isinstance(val, float) and val.is_integer():
         return str(int(val))
     return compact
+
+
+def _normalize_group(raw: str, constants: ConstScope | None = None) -> str:
+    return _normalize_slot_index(raw, constants or {})
+
+
+def _normalize_binding(raw: str, constants: ConstScope) -> str:
+    return _normalize_slot_index(raw, constants)
+
+
+def _extract_fn_params(clean: str, start: int, end: int) -> tuple[str, ...]:
+    """Extract parameter identifier names from a WGSL function signature."""
+    open_idx = skip_ws(clean, start, end)
+    if open_idx >= end or clean[open_idx] != "(":
+        return ()
+    close_idx = match_delim(clean, open_idx, end, "(", ")")
+    inner = clean[open_idx + 1:close_idx]
+    names: list[str] = []
+    for raw_param in split_top_level_args(inner):
+        p = 0
+        n = len(raw_param)
+        while True:
+            p = skip_ws(raw_param, p, n)
+            if p < n and raw_param[p] == "@":
+                attr_match = IDENT_RE.match(raw_param, p + 1)
+                if not attr_match:
+                    break
+                _, p = _read_attr_args(raw_param, attr_match.end(), n)
+                continue
+            break
+        ident_match = IDENT_RE.match(raw_param, p)
+        if not ident_match:
+            continue
+        after_ident = skip_ws(raw_param, ident_match.end(), n)
+        if after_ident < n and raw_param[after_ident] == ":":
+            names.append(ident_match.group(0))
+    return tuple(names)
 
 
 def _read_attr_args(clean: str, pos: int, end: int) -> tuple[str | None, int]:
@@ -794,12 +1171,17 @@ def _scan_module(
     end: int,
     scope_guard: BoolExpr,
     line_starts: list[int],
-    constants: dict[str, ConstValue],
+    constants: ConstScope,
     imports: list[ImportItem],
     bindings: list[BindingItem],
     functions: list[FunctionItem],
+    depth: int = 0,
 ) -> None:
     """Walk top-level WGSL/WESL declarations while tracking @if/@elif/@else guards."""
+    if depth > MAX_NESTING_DEPTH:
+        raise ShaderParseDepthError(
+            f"module block nesting depth exceeds {MAX_NESTING_DEPTH}"
+        )
     pos = start
     branch_chain: list[BoolExpr] = []
 
@@ -850,7 +1232,7 @@ def _scan_module(
                 cond_expr = neg_prior
                 cond_kind = "else"
             elif attr_name == "group" and args is not None:
-                group_arg = _normalize_group(args)
+                group_arg = _normalize_group(args, constants)
             elif attr_name == "binding" and args is not None:
                 binding_arg = _normalize_binding(args, constants)
                 binding_line = offset_to_line(line_starts, attr_start)
@@ -892,6 +1274,7 @@ def _scan_module(
                 imports,
                 bindings,
                 functions,
+                depth + 1,
             )
             update_chain()
             pos = close + 1
@@ -919,6 +1302,8 @@ def _scan_module(
             name_pos = skip_ws(clean, kw_match.end(), end)
             name_match = IDENT_RE.match(clean, name_pos)
             fn_name = name_match.group(0) if name_match else "<anonymous>"
+            after_name = name_match.end() if name_match else name_pos
+            params = _extract_fn_params(clean, after_name, end)
             body_open = _find_fn_body_open(clean, name_pos, end)
             if body_open is not None:
                 body_close = match_delim(clean, body_open, end, "{", "}")
@@ -930,6 +1315,7 @@ def _scan_module(
                         body_start=body_open + 1,
                         body_end=body_close,
                         guard=effective_guard,
+                        params=params,
                     )
                 )
                 update_chain()
@@ -1031,8 +1417,13 @@ def _scan_function_events(
     scope_guard: BoolExpr,
     line_starts: list[int],
     events: list[DiscardEvent | CallEvent],
+    depth: int = 0,
 ) -> None:
     """Walk statements in a function body, preserving @if/@elif/@else guards."""
+    if depth > MAX_NESTING_DEPTH:
+        raise ShaderParseDepthError(
+            f"function block nesting depth exceeds {MAX_NESTING_DEPTH}"
+        )
     pos = start
     branch_chain: list[BoolExpr] = []
 
@@ -1097,7 +1488,7 @@ def _scan_function_events(
         if clean[pos] == "{":
             close = match_delim(clean, pos, end, "{", "}")
             _scan_function_events(
-                clean, pos + 1, close, effective_guard, line_starts, events
+                clean, pos + 1, close, effective_guard, line_starts, events, depth + 1
             )
             update_chain()
             pos = close + 1
@@ -1135,7 +1526,7 @@ def _scan_function_events(
             )
             close = match_delim(clean, brace_at, end, "{", "}")
             _scan_function_events(
-                clean, brace_at + 1, close, effective_guard, line_starts, events
+                clean, brace_at + 1, close, effective_guard, line_starts, events, depth + 1
             )
             cur = close + 1
             # Consume chained runtime `else if (...) { ... }` / `else { ... }`
@@ -1174,7 +1565,7 @@ def _scan_function_events(
                 )
                 else_close = match_delim(clean, else_brace, end, "{", "}")
                 _scan_function_events(
-                    clean, else_brace + 1, else_close, effective_guard, line_starts, events
+                    clean, else_brace + 1, else_close, effective_guard, line_starts, events, depth + 1
                 )
                 cur = else_close + 1
             update_chain()
@@ -1360,21 +1751,25 @@ def check_prepass_import_guards(
                 )
 
 
-def check_smoothstep_order(
+def _check_smoothstep_in_span(
     clean: str,
-    constants: dict[str, ConstValue],
+    start: int,
+    end: int,
+    constants: ConstScope,
     line_starts: list[int],
     findings: list[Finding],
 ) -> None:
-    for match in SMOOTHSTEP_RE.finditer(clean):
-        open_idx = match.end() - 1
-        close_idx = match_delim(clean, open_idx, len(clean), "(", ")")
+    span = clean[start:end]
+    for match in SMOOTHSTEP_RE.finditer(span):
+        abs_start = start + match.start()
+        open_idx = start + match.end() - 1
+        close_idx = match_delim(clean, open_idx, end, "(", ")")
         inner = clean[open_idx + 1:close_idx]
         args = split_top_level_args(inner)
-        if len(args) != 3:
+        if len(args) != 3 or any(not arg for arg in args):
             continue
         edge0_raw, edge1_raw, _ = args
-        line = offset_to_line(line_starts, match.start())
+        line = offset_to_line(line_starts, abs_start)
         val0 = _eval_const_expr(edge0_raw, constants)
         val1 = _eval_const_expr(edge1_raw, constants)
 
@@ -1407,6 +1802,211 @@ def check_smoothstep_order(
                         ),
                     )
                 )
+
+
+def _apply_local_decl(
+    stmt_text: str,
+    has_cond_attr: bool,
+    local_env: ConstScope,
+    declared_here: set[str],
+) -> None:
+    """Update `local_env` with a local `const`, `let`, or `var` declaration."""
+    stripped = stmt_text.strip()
+    parsed_const = _parse_const_stmt(stripped)
+    if parsed_const is not None:
+        name, type_ann, expr = parsed_const
+        if name in declared_here or (has_cond_attr and name in local_env):
+            local_env[name] = None
+        else:
+            val = _eval_const_expr(expr, local_env)
+            local_env[name] = (
+                _coerce_const_type(val, type_ann) if val is not None else None
+            )
+        declared_here.add(name)
+        return
+    let_match = LET_STMT_RE.match(stripped)
+    if let_match:
+        name = let_match.group(1)
+        local_env[name] = None
+        declared_here.add(name)
+        return
+    var_match = VAR_STMT_RE.match(stripped)
+    if var_match:
+        name = var_match.group(1)
+        local_env[name] = None
+        declared_here.add(name)
+
+
+def _check_smoothstep_in_block(
+    clean: str,
+    start: int,
+    end: int,
+    env: ConstScope,
+    line_starts: list[int],
+    findings: list[Finding],
+    depth: int = 0,
+) -> None:
+    """Audit `smoothstep(...)` inside a lexical block with scoped `const` resolution."""
+    if depth > MAX_NESTING_DEPTH:
+        raise ShaderParseDepthError(
+            f"function block nesting depth exceeds {MAX_NESTING_DEPTH}"
+        )
+    local_env: ConstScope = dict(env)
+    declared_here: set[str] = set()
+    pos = start
+
+    while pos < end:
+        pos = skip_ws(clean, pos, end)
+        if pos >= end:
+            break
+        if clean[pos] == ";":
+            pos += 1
+            continue
+
+        has_cond_attr = False
+        while pos < end and clean[pos] == "@":
+            ident_match = IDENT_RE.match(clean, pos + 1)
+            if not ident_match:
+                pos += 1
+                break
+            attr_name = ident_match.group(0)
+            if attr_name in {"if", "elif", "else"}:
+                has_cond_attr = True
+            _, next_pos = _read_attr_args(clean, ident_match.end(), end)
+            pos = skip_ws(clean, next_pos, end)
+
+        if pos >= end:
+            break
+
+        if clean[pos] == "{":
+            close = match_delim(clean, pos, end, "{", "}")
+            _check_smoothstep_in_block(
+                clean, pos + 1, close, local_env, line_starts, findings, depth + 1
+            )
+            pos = close + 1
+            continue
+
+        stmt_start = pos
+        paren = 0
+        brack = 0
+        brace_at: int | None = None
+        semi_at: int | None = None
+        k = pos
+        while k < end:
+            ch = clean[k]
+            if ch == "(":
+                paren += 1
+            elif ch == ")":
+                paren = max(0, paren - 1)
+            elif ch == "[":
+                brack += 1
+            elif ch == "]":
+                brack = max(0, brack - 1)
+            elif ch == "{" and paren == 0 and brack == 0:
+                brace_at = k
+                break
+            elif ch == ";" and paren == 0 and brack == 0:
+                semi_at = k
+                break
+            k += 1
+
+        if brace_at is not None:
+            close = match_delim(clean, brace_at, end, "{", "}")
+            kw_match = IDENT_RE.match(clean, stmt_start)
+            if kw_match and kw_match.group(0) == "for":
+                header_open = skip_ws(clean, kw_match.end(), brace_at)
+                if header_open < brace_at and clean[header_open] == "(":
+                    header_close = match_delim(clean, header_open, brace_at, "(", ")")
+                    loop_env: ConstScope = dict(local_env)
+                    loop_declared: set[str] = set()
+                    parts = _split_top_level_semis(clean[header_open + 1:header_close])
+                    if parts:
+                        init_off, init_seg = parts[0]
+                        init_abs = header_open + 1 + init_off
+                        _check_smoothstep_in_span(
+                            clean,
+                            init_abs,
+                            init_abs + len(init_seg),
+                            loop_env,
+                            line_starts,
+                            findings,
+                        )
+                        _apply_local_decl(init_seg, False, loop_env, loop_declared)
+                    for part_off, part_seg in parts[1:]:
+                        part_abs = header_open + 1 + part_off
+                        _check_smoothstep_in_span(
+                            clean,
+                            part_abs,
+                            part_abs + len(part_seg),
+                            loop_env,
+                            line_starts,
+                            findings,
+                        )
+                    _check_smoothstep_in_block(
+                        clean,
+                        brace_at + 1,
+                        close,
+                        loop_env,
+                        line_starts,
+                        findings,
+                        depth + 1,
+                    )
+                    pos = close + 1
+                    continue
+            _check_smoothstep_in_span(
+                clean, stmt_start, brace_at, local_env, line_starts, findings
+            )
+            _check_smoothstep_in_block(
+                clean, brace_at + 1, close, local_env, line_starts, findings, depth + 1
+            )
+            pos = close + 1
+            continue
+
+        stmt_body_end = semi_at if semi_at is not None else end
+        stmt_end = (semi_at + 1) if semi_at is not None else end
+        # Evaluate RHS / statement expressions BEFORE binding the declared name.
+        _check_smoothstep_in_span(
+            clean, stmt_start, stmt_body_end, local_env, line_starts, findings
+        )
+        _apply_local_decl(
+            clean[stmt_start:stmt_body_end], has_cond_attr, local_env, declared_here
+        )
+        pos = stmt_end
+
+
+def check_smoothstep_order(
+    clean: str,
+    constants: ConstScope,
+    line_starts: list[int],
+    findings: list[Finding],
+    functions: list[FunctionItem] | None = None,
+) -> None:
+    if functions is None:
+        _check_smoothstep_in_span(clean, 0, len(clean), constants, line_starts, findings)
+        return
+
+    # Check module-level smoothstep calls (outside all function bodies).
+    body_ranges = sorted((fn.body_start, fn.body_end) for fn in functions)
+    cursor = 0
+    for body_start, body_end in body_ranges:
+        if cursor < body_start:
+            _check_smoothstep_in_span(
+                clean, cursor, body_start, constants, line_starts, findings
+            )
+        cursor = max(cursor, body_end)
+    if cursor < len(clean):
+        _check_smoothstep_in_span(
+            clean, cursor, len(clean), constants, line_starts, findings
+        )
+
+    # Check each function body with its own lexical scope and parameter shadowing.
+    for fn in functions:
+        fn_env: ConstScope = dict(constants)
+        for param in fn.params:
+            fn_env[param] = None
+        _check_smoothstep_in_block(
+            clean, fn.body_start, fn.body_end, fn_env, line_starts, findings, 0
+        )
 
 
 def _edges_violate_order(a: ConstValue, b: ConstValue) -> str | None:
@@ -1471,7 +2071,7 @@ def audit_shader_source(
     loc = len(normalized.splitlines())
     code_loc = sum(1 for line in clean.splitlines() if line.strip())
 
-    constants = collect_file_constants(clean)
+    constants = collect_module_constants(clean)
     imports: list[ImportItem] = []
     bindings: list[BindingItem] = []
     functions: list[FunctionItem] = []
@@ -1490,7 +2090,7 @@ def audit_shader_source(
     findings: list[Finding] = []
     check_discard_uniformity(clean, functions, line_starts, findings)
     check_prepass_import_guards(clean, imports, findings)
-    check_smoothstep_order(clean, constants, line_starts, findings)
+    check_smoothstep_order(clean, constants, line_starts, findings, functions)
     check_duplicate_bindings(bindings, findings)
     findings.sort(key=lambda f: (f.line, f.rule, f.message))
 
@@ -1525,7 +2125,7 @@ def discover_shaders(paths: list[Path]) -> list[Path]:
         if not target.exists():
             raise FileNotFoundError(f"path does not exist: {target}")
         if target.is_dir():
-            for child in sorted(target.iterdir()):
+            for child in sorted(target.rglob("*")):
                 if child.is_file() and child.suffix.lower() in SHADER_SUFFIXES:
                     resolved = child.resolve()
                     if resolved not in seen:
@@ -1635,7 +2235,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         report = audit_paths(args.paths, strict=args.strict)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         print(f"shader audit failed: {error}", file=sys.stderr)
         return 2
 
