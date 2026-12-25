@@ -229,3 +229,84 @@ fn toggling_the_card_during_play_leaves_the_journal_and_save_unchanged() {
     assert_replay(&app);
     assert_replay(&plain);
 }
+
+#[test]
+fn cli_help_and_version_flags_resolve_cleanly_without_echoing_invalid_args() {
+    use crate::{CliAction, Options};
+    let parse = |args: &[&str]| Options::parse_cli(args.iter().map(std::ffi::OsString::from));
+
+    for flag in ["--help", "-h"] {
+        assert!(matches!(parse(&[flag]), Some(CliAction::Help)), "{flag}");
+        assert!(
+            matches!(parse(&["--locale", "en-US", flag]), Some(CliAction::Help)),
+            "{flag} after valid flag"
+        );
+        assert!(
+            matches!(parse(&[flag, "--ignored-tail"]), Some(CliAction::Help)),
+            "{flag} wins over trailing args"
+        );
+        assert!(Options::parse([flag].into_iter().map(Into::into)).is_none());
+    }
+
+    for flag in ["--version", "-V"] {
+        assert!(matches!(parse(&[flag]), Some(CliAction::Version)), "{flag}");
+        assert!(
+            matches!(parse(&["--detail", "low", flag]), Some(CliAction::Version)),
+            "{flag} after valid flag"
+        );
+        assert!(Options::parse([flag].into_iter().map(Into::into)).is_none());
+    }
+
+    assert!(matches!(parse(&[]), Some(CliAction::Run(_))));
+
+    for bad in [
+        &["--unknown"][..],
+        &["--unknown", "secret-token-value"],
+        &["--locale"],
+        &["--locale", "--help"],
+        &["--unknown", "--help"],
+        &["--save", "a", "--connect", "127.0.0.1:5000"],
+    ] {
+        assert!(parse(bad).is_none(), "{bad:?}");
+    }
+
+    let help_text = cli_help();
+    for flag in [
+        "--locale",
+        "--save",
+        "--connect",
+        "--token",
+        "--connect-token-file",
+        "--avatar",
+        "--profile",
+        "--overlay",
+        "--voice-pcm",
+        "--voice-cues",
+        "--secondary",
+        "--render-style",
+        "--detail",
+        "--smoke",
+        "--qa-suite",
+        "--qa-holdout",
+        "--render-qa",
+        "--render-qa-part",
+        "--motion-qa",
+        "--expect-inventory",
+        "--inspect-json",
+        "--inspect-page",
+        "--inspect-events",
+        "-h, --help",
+        "-V, --version",
+    ] {
+        assert!(help_text.contains(flag), "missing {flag} in cli_help");
+    }
+
+    let version_text = cli_version();
+    assert!(version_text.contains(env!("CARGO_PKG_NAME")));
+    assert!(version_text.contains(env!("CARGO_PKG_VERSION")));
+    assert!(version_text.contains(&format!("PROTOCOL_ID 0x{:016X}", elnath_net::PROTOCOL_ID)));
+
+    let err_text = cli_error();
+    assert!(err_text.contains("Usage: elnath_client"));
+    assert!(!err_text.contains("secret-token-value"));
+}
