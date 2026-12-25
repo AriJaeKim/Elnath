@@ -115,6 +115,748 @@ const DASH_ELBOW_SHARE: f32 = 0.5;
 const TUCK: [[f32; 3]; 2] = [[-0.68, 1.18, -0.22], [-0.28, 0.1, 0.]];
 const REACH: [[f32; 3]; 2] = [[-0.22, 0.42, -0.16], [-0.06, 0., 0.]];
 
+// Bollo (GDC 2018) quintic inertialization duration bounds, in seconds.
+const MIN_INERTIAL_DURATION_S: f32 = 1e-4;
+const MAX_INERTIAL_DURATION_S: f32 = 10.;
+
+// 180-degree pivot plant-and-turn presentation constants.
+/// Minimum heading reversal delta (135 deg) while moving to trigger a pivot.
+pub(crate) const PIVOT_TRIGGER_RAD: f32 = 3. * PI / 4.;
+/// Visual pivot completion duration (115 ms, strictly <= 120 ms visual lag).
+pub(crate) const PIVOT_DURATION_S: f32 = 0.115;
+const PIVOT_MIN_SPEED_MPS: f32 = 0.4;
+const PIVOT_STOP_MPS: f32 = 0.05;
+const PIVOT_WINDOW_S: f32 = 0.10;
+const PIVOT_CROUCH_M: f32 = 0.045;
+const PIVOT_BANK_RAD: f32 = 0.16;
+
+// World-space stance-foot pinning constants.
+const PIN_SWING_EPS: f32 = 1e-4;
+const PIN_SWING_RELEASE: f32 = 0.15;
+const PIN_TELEPORT_M: f32 = 1.0;
+const PIN_MAX_OFFSET_M: f32 = 0.35;
+const PIN_BREAK_OFFSET_M: f32 = 0.45;
+const PIN_MAX_REACH_RATIO: f32 = 0.78;
+const PIN_UNPIN_S: f32 = 0.08;
+
+/// Zero-allocation, pure-`Copy` scalar Bollo (GDC 2018) quintic inertialization
+/// polynomial decaying `(x0, v0, a0)` to `(0, 0, 0)` over `duration_s` with
+/// C2 boundary conditions.
+///
+/// Evaluated in normalized time `u = t / T` as `(1 - u)^3 (c0 + c1 u + c2 u^2)`
+/// so `t >= T` converges to exact `0.0` without dividing by `T^5`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct QuinticBlend {
+    c0: f32,
+    c1: f32,
+    c2: f32,
+    duration_s: f32,
+    elapsed_s: f32,
+}
+
+impl QuinticBlend {
+    /// Exact C2 quintic satisfying `x(0) = x0`, `v(0) = v0`, `a(0) = a0` and
+    /// `x(T) = v(T) = a(T) = 0`. Non-finite inputs or `duration_s <= 0` settle
+    /// immediately to `0.0`.
+    pub(crate) fn new(x0: f32, v0: f32, a0: f32, duration_s: f32) -> Self {
+        if !(x0.is_finite() && v0.is_finite() && a0.is_finite() && duration_s.is_finite())
+            || duration_s <= 0.
+        {
+            return Self::default();
+        }
+        let t1 = duration_s.clamp(MIN_INERTIAL_DURATION_S, MAX_INERTIAL_DURATION_S);
+        let v_hat = v0 * t1;
+        let a_hat = a0 * t1 * t1;
+        let c0 = x0;
+        let c1 = 3. * x0 + v_hat;
+        let c2 = 6. * x0 + 3. * v_hat + 0.5 * a_hat;
+        if !(c0.is_finite() && c1.is_finite() && c2.is_finite()) {
+            return Self::default();
+        }
+        Self {
+            c0,
+            c1,
+            c2,
+            duration_s: t1,
+            elapsed_s: 0.,
+        }
+    }
+
+    /// Bollo (GDC 2018) zero-overshoot quintic: clamps duration when velocity
+    /// already approaches zero (`t1 <= -5 x0 / v0`), bounds incoming velocity
+    /// relative to `|x0|` under minimum-duration saturation, and clamps initial
+    /// acceleration `a0` so the quadratic factor never crosses zero on `[0, T]`.
+    pub(crate) fn clamped(x0: f32, v0: f32, a0: f32, duration_s: f32) -> Self {
+        if !(x0.is_finite() && v0.is_finite() && a0.is_finite() && duration_s.is_finite())
+            || duration_s <= 0.
+        {
+            return Self::default();
+        }
+        if x0.abs() < 1e-7 && v0.abs() < 1e-7 && a0.abs() < 1e-7 {
+            return Self::default();
+        }
+        let sign = if x0 > 0. {
+            1.
+        } else if x0 < 0. {
+            -1.
+        } else if v0 > 0. {
+            1.
+        } else if v0 < 0. {
+            -1.
+        } else if a0 >= 0. {
+            1.
+        } else {
+            -1.
+        };
+        let sx0 = x0 * sign;
+        let mut sv0 = v0 * sign;
+        let sa0 = a0 * sign;
+        let mut t1 = duration_s.clamp(MIN_INERTIAL_DURATION_S, MAX_INERTIAL_DURATION_S);
+        // Leave a small margin below 5.0 so f32 rounding in Q(u) near u = 1
+        // cannot dip across zero.
+        const MAX_APPROACH_FACTOR: f32 = 4.999;
+        if sv0 < 0. {
+            let max_t = if sx0 > 0. {
+                (-MAX_APPROACH_FACTOR * sx0 / sv0)
+                    .clamp(MIN_INERTIAL_DURATION_S, MAX_INERTIAL_DURATION_S)
+            } else {
+                MIN_INERTIAL_DURATION_S
+            };
+            t1 = t1.min(max_t);
+            let min_sv0 = -MAX_APPROACH_FACTOR * sx0 / t1;
+            sv0 = sv0.max(min_sv0);
+        }
+        let sa0_min = (-20. * sx0 - 8. * sv0 * t1) / (t1 * t1);
+        if !sa0_min.is_finite() {
+            return Self::default();
+        }
+        let clamped_sa0 = if sv0 <= 0. {
+            sa0.clamp(sa0_min, sa0_min.max(0.))
+        } else {
+            sa0.max(sa0_min)
+        };
+        let mut blend = Self::new(x0, sv0 * sign, clamped_sa0 * sign, t1);
+        if blend.is_active() {
+            let q1 = (blend.c0 + blend.c1 + blend.c2) * sign;
+            if q1 < 0. {
+                blend.c2 -= q1 * sign;
+            }
+        }
+        blend
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.duration_s > 0. && self.elapsed_s < self.duration_s
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn duration_s(&self) -> f32 {
+        self.duration_s
+    }
+
+    pub(crate) fn progress(&self) -> f32 {
+        if self.duration_s > 0. {
+            (self.elapsed_s / self.duration_s).clamp(0., 1.)
+        } else {
+            1.
+        }
+    }
+
+    pub(crate) fn advance(&mut self, dt_s: f32) {
+        if !dt_s.is_finite() || dt_s <= 0. || !self.is_active() {
+            return;
+        }
+        self.elapsed_s = (self.elapsed_s + dt_s).min(self.duration_s);
+    }
+
+    pub(crate) fn value(&self) -> f32 {
+        if !self.is_active() {
+            return 0.;
+        }
+        let u = (self.elapsed_s / self.duration_s).clamp(0., 1.);
+        let s = 1. - u;
+        s * s * s * (self.c0 + u * (self.c1 + u * self.c2))
+    }
+
+    pub(crate) fn velocity(&self) -> f32 {
+        if !self.is_active() {
+            return 0.;
+        }
+        let u = (self.elapsed_s / self.duration_s).clamp(0., 1.);
+        let s = 1. - u;
+        let p0 = self.c1 - 3. * self.c0;
+        let p1 = 2. * self.c2 - 4. * self.c1;
+        let p2 = -5. * self.c2;
+        s * s * (p0 + u * (p1 + u * p2)) / self.duration_s
+    }
+
+    pub(crate) fn acceleration(&self) -> f32 {
+        if !self.is_active() {
+            return 0.;
+        }
+        let u = (self.elapsed_s / self.duration_s).clamp(0., 1.);
+        let s = 1. - u;
+        let p0 = self.c1 - 3. * self.c0;
+        let p1 = 2. * self.c2 - 4. * self.c1;
+        let p2 = -5. * self.c2;
+        let q0 = p1 - 2. * p0;
+        let q1 = 2. * p2 - 3. * p1;
+        let q2 = -4. * p2;
+        s * (q0 + u * (q1 + u * q2)) / (self.duration_s * self.duration_s)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Scalar Bollo quintic inertializer that composes mid-blend discontinuities
+/// with any remaining offset, velocity, and acceleration.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Inertializer {
+    blend: QuinticBlend,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Inertializer {
+    pub(crate) fn trigger(&mut self, delta_x: f32, delta_v: f32, duration_s: f32) {
+        if !(delta_x.is_finite() && delta_v.is_finite() && duration_s.is_finite()) {
+            self.blend.reset();
+            return;
+        }
+        let x0 = self.blend.value() + delta_x;
+        let v0 = self.blend.velocity() + delta_v;
+        let a0 = self.blend.acceleration();
+        self.blend = QuinticBlend::clamped(x0, v0, a0, duration_s);
+    }
+
+    pub(crate) fn advance(&mut self, dt_s: f32) {
+        self.blend.advance(dt_s);
+    }
+
+    pub(crate) fn offset(&self) -> f32 {
+        self.blend.value()
+    }
+
+    pub(crate) fn velocity(&self) -> f32 {
+        self.blend.velocity()
+    }
+
+    pub(crate) fn acceleration(&self) -> f32 {
+        self.blend.acceleration()
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.blend.is_active()
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.blend.reset();
+    }
+}
+
+/// Zero-allocation, pure-`Copy` 3D vector Bollo quintic inertializer.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Vec3Inertializer {
+    axes: [QuinticBlend; 3],
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Vec3Inertializer {
+    pub(crate) fn new(x0: Vec3, v0: Vec3, a0: Vec3, duration_s: f32) -> Self {
+        Self {
+            axes: [
+                QuinticBlend::new(x0.x, v0.x, a0.x, duration_s),
+                QuinticBlend::new(x0.y, v0.y, a0.y, duration_s),
+                QuinticBlend::new(x0.z, v0.z, a0.z, duration_s),
+            ],
+        }
+    }
+
+    pub(crate) fn clamped(x0: Vec3, v0: Vec3, a0: Vec3, duration_s: f32) -> Self {
+        Self {
+            axes: [
+                QuinticBlend::clamped(x0.x, v0.x, a0.x, duration_s),
+                QuinticBlend::clamped(x0.y, v0.y, a0.y, duration_s),
+                QuinticBlend::clamped(x0.z, v0.z, a0.z, duration_s),
+            ],
+        }
+    }
+
+    pub(crate) fn advance(&mut self, dt_s: f32) {
+        for axis in &mut self.axes {
+            axis.advance(dt_s);
+        }
+    }
+
+    pub(crate) fn value(&self) -> Vec3 {
+        Vec3::new(
+            self.axes[0].value(),
+            self.axes[1].value(),
+            self.axes[2].value(),
+        )
+    }
+
+    pub(crate) fn velocity(&self) -> Vec3 {
+        Vec3::new(
+            self.axes[0].velocity(),
+            self.axes[1].velocity(),
+            self.axes[2].velocity(),
+        )
+    }
+
+    pub(crate) fn acceleration(&self) -> Vec3 {
+        Vec3::new(
+            self.axes[0].acceleration(),
+            self.axes[1].acceleration(),
+            self.axes[2].acceleration(),
+        )
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.axes.iter().any(QuinticBlend::is_active)
+    }
+}
+
+/// Zero-allocation, pure-`Copy` quaternion Bollo quintic inertializer decaying a
+/// shortest-arc rotation offset to `Quat::IDENTITY` along its axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct QuatInertializer {
+    axis: Vec3,
+    angle: QuinticBlend,
+}
+
+impl Default for QuatInertializer {
+    fn default() -> Self {
+        Self {
+            axis: Vec3::Y,
+            angle: QuinticBlend::default(),
+        }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl QuatInertializer {
+    pub(crate) fn new(delta: Quat, angular_vel: Vec3, angular_acc: Vec3, duration_s: f32) -> Self {
+        Self::build(delta, angular_vel, angular_acc, duration_s, false)
+    }
+
+    pub(crate) fn clamped(
+        delta: Quat,
+        angular_vel: Vec3,
+        angular_acc: Vec3,
+        duration_s: f32,
+    ) -> Self {
+        Self::build(delta, angular_vel, angular_acc, duration_s, true)
+    }
+
+    fn build(
+        delta: Quat,
+        angular_vel: Vec3,
+        angular_acc: Vec3,
+        duration_s: f32,
+        clamp: bool,
+    ) -> Self {
+        if !(delta.is_finite()
+            && angular_vel.is_finite()
+            && angular_acc.is_finite()
+            && duration_s.is_finite())
+            || duration_s <= 0.
+        {
+            return Self::default();
+        }
+        let norm = if delta.length_squared() > 1e-12 {
+            delta.normalize()
+        } else {
+            Quat::IDENTITY
+        };
+        let shortest = if norm.w < 0. { -norm } else { norm };
+        let (axis, theta) = shortest.to_axis_angle();
+        let unit_axis = axis
+            .try_normalize()
+            .or_else(|| angular_vel.try_normalize())
+            .unwrap_or(Vec3::Y);
+        let v0 = angular_vel.dot(unit_axis);
+        let a0 = angular_acc.dot(unit_axis);
+        let angle = if clamp {
+            QuinticBlend::clamped(theta, v0, a0, duration_s)
+        } else {
+            QuinticBlend::new(theta, v0, a0, duration_s)
+        };
+        Self {
+            axis: unit_axis,
+            angle,
+        }
+    }
+
+    pub(crate) fn advance(&mut self, dt_s: f32) {
+        self.angle.advance(dt_s);
+    }
+
+    pub(crate) fn value(&self) -> Quat {
+        if !self.angle.is_active() {
+            return Quat::IDENTITY;
+        }
+        let theta = self.angle.value();
+        if theta.is_finite() && self.axis.is_normalized() {
+            Quat::from_axis_angle(self.axis, theta)
+        } else {
+            Quat::IDENTITY
+        }
+    }
+
+    pub(crate) fn angle_rad(&self) -> f32 {
+        self.angle.value()
+    }
+
+    pub(crate) fn angular_speed_rad_s(&self) -> f32 {
+        self.angle.velocity()
+    }
+
+    pub(crate) fn angular_accel_rad_s2(&self) -> f32 {
+        self.angle.acceleration()
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.angle.is_active()
+    }
+}
+
+const PIVOT_HISTORY_CAP: usize = 32;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PivotSample {
+    yaw_rad: f32,
+    age_s: f32,
+}
+
+/// Presentation-only 180-degree pivot plant-and-turn state. Detects rapid
+/// heading reversals (`>= 135 deg`) while moving within a bounded,
+/// non-refreshing `100 ms` window and decays the visual yaw offset over
+/// `<= 120 ms` using Bollo quintic inertialization (`0`-tick simulation delay).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PivotTurn {
+    yaw_blend: QuinticBlend,
+    samples: [PivotSample; PIVOT_HISTORY_CAP],
+    head: usize,
+    turn_sign: f32,
+}
+
+fn wrap_pi(angle: f32) -> f32 {
+    if !angle.is_finite() {
+        return 0.;
+    }
+    let wrapped = (angle + PI).rem_euclid(TAU) - PI;
+    if wrapped.is_finite() { wrapped } else { 0. }
+}
+
+impl PivotTurn {
+    pub(crate) fn update(&mut self, speed_mps: f32, yaw_delta_rad: f32, dt_s: f32, cancel: bool) {
+        if !(speed_mps.is_finite() && yaw_delta_rad.is_finite()) {
+            self.reset();
+            return;
+        }
+        let dt = if dt_s.is_finite() && dt_s > 0. {
+            dt_s
+        } else {
+            0.
+        };
+        if cancel || speed_mps < PIVOT_STOP_MPS {
+            self.reset();
+            return;
+        }
+        self.yaw_blend.advance(dt);
+        for sample in &mut self.samples {
+            if sample.yaw_rad != 0. {
+                sample.age_s += dt;
+                if !sample.age_s.is_finite() || sample.age_s > PIVOT_WINDOW_S {
+                    *sample = PivotSample::default();
+                }
+            }
+        }
+        let dy = wrap_pi(yaw_delta_rad);
+        if dy.abs() > 0.05 {
+            for sample in &mut self.samples {
+                if sample.yaw_rad * dy < 0. {
+                    *sample = PivotSample::default();
+                }
+            }
+            self.samples[self.head] = PivotSample {
+                yaw_rad: dy,
+                age_s: 0.,
+            };
+            self.head = (self.head + 1) % PIVOT_HISTORY_CAP;
+        }
+        let accum_yaw: f32 = self.samples.iter().map(|s| s.yaw_rad).sum();
+        if speed_mps >= PIVOT_MIN_SPEED_MPS && accum_yaw.abs() >= PIVOT_TRIGGER_RAD {
+            let reversal = accum_yaw.clamp(-PI, PI);
+            let combined = wrap_pi(self.yaw_blend.value() - reversal);
+            self.yaw_blend = QuinticBlend::clamped(
+                combined,
+                self.yaw_blend.velocity(),
+                self.yaw_blend.acceleration(),
+                PIVOT_DURATION_S,
+            );
+            self.turn_sign = if reversal >= 0. { 1. } else { -1. };
+            self.samples = [PivotSample::default(); PIVOT_HISTORY_CAP];
+            self.head = 0;
+        }
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.yaw_blend.is_active()
+    }
+
+    pub(crate) fn yaw_offset_rad(&self) -> f32 {
+        self.yaw_blend.value().clamp(-PI, PI)
+    }
+
+    pub(crate) fn crouch_drop_m(&self) -> f32 {
+        if self.is_active() {
+            PIVOT_CROUCH_M * (PI * self.yaw_blend.progress()).sin().powi(2)
+        } else {
+            0.
+        }
+    }
+
+    pub(crate) fn bank_rad(&self) -> f32 {
+        if self.is_active() {
+            self.turn_sign * PIVOT_BANK_RAD * (PI * self.yaw_blend.progress()).sin().powi(2)
+        } else {
+            0.
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct FootPin {
+    locked: bool,
+    world_pos: Vec3,
+    last_offset_xz: Vec2,
+    release: [QuinticBlend; 2],
+    release_weight: QuinticBlend,
+}
+
+/// World-space stance-foot pinning state per skeleton. Locks each foot's world
+/// position during planted stance phases to suppress foot slide, releases
+/// smoothly via Bollo quintic inertialization during swing, and clamps/resets
+/// across jumps, dashes, or teleports. Zero heap allocations (`Copy`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FootPinState {
+    feet: [FootPin; 2],
+    last_actor_pos: Vec3,
+    last_phase: f32,
+    last_speed: f32,
+    last_dash: f32,
+    initialized: bool,
+    has_gait_sample: bool,
+    actor_moved: bool,
+    stationary_gait_steps: u8,
+    // The Foot-IK weight each leg was last posed with.
+    #[cfg(test)]
+    ik_weights: [f32; 2],
+}
+
+impl FootPinState {
+    pub(crate) fn reset(&mut self) {
+        self.feet = [FootPin::default(); 2];
+        self.has_gait_sample = false;
+        self.actor_moved = false;
+        self.stationary_gait_steps = 0;
+    }
+
+    /// Updates tracked actor translation and detects teleports (`> 1.0 m` in a
+    /// single step) or non-finite transforms. Returns `(teleported, delta)`.
+    pub(crate) fn step_actor(&mut self, actor_pos: Vec3, actor_rot: Quat) -> (bool, Vec3) {
+        if !actor_pos.is_finite() || !actor_rot.is_normalized() {
+            self.reset();
+            self.initialized = false;
+            return (true, Vec3::ZERO);
+        }
+        if !self.initialized {
+            self.last_actor_pos = actor_pos;
+            self.initialized = true;
+            self.reset();
+            return (false, Vec3::ZERO);
+        }
+        let delta = actor_pos - self.last_actor_pos;
+        self.last_actor_pos = actor_pos;
+        if !delta.is_finite() || delta.length_squared() > PIN_TELEPORT_M * PIN_TELEPORT_M {
+            self.reset();
+            return (true, delta);
+        }
+        (false, delta)
+    }
+
+    /// Detects a stationary treadmill (gait state advancing while actor
+    /// translation stays fixed) without clearing pins across duplicate
+    /// presentation frames (e.g. 120/144 Hz rendering against 60 Hz sim).
+    pub(crate) fn detect_treadmill(
+        &mut self,
+        moving: bool,
+        phase: f32,
+        speed: f32,
+        dash: f32,
+        actor_step: Vec3,
+    ) -> bool {
+        let finite = phase.is_finite() && speed.is_finite() && dash.is_finite();
+        let moved_xz = actor_step.xz().length_squared() >= 1e-10;
+        if moved_xz {
+            self.actor_moved = true;
+            self.stationary_gait_steps = 0;
+            if finite {
+                self.last_phase = phase;
+                self.last_speed = speed;
+                self.last_dash = dash;
+                self.has_gait_sample = true;
+            }
+            return false;
+        }
+        if !finite {
+            return false;
+        }
+        let gait_changed = self.has_gait_sample
+            && ((phase - self.last_phase).abs() > 1e-6
+                || (speed - self.last_speed).abs() > 1e-6
+                || (dash - self.last_dash).abs() > 1e-6);
+        self.last_phase = phase;
+        self.last_speed = speed;
+        self.last_dash = dash;
+        self.has_gait_sample = true;
+        if !moving {
+            self.stationary_gait_steps = 0;
+            return false;
+        }
+        if !gait_changed {
+            // Duplicate presentation frame at the same simulation tick: preserve pins.
+            return false;
+        }
+        self.stationary_gait_steps = self.stationary_gait_steps.saturating_add(1);
+        let threshold = if self.actor_moved { 3 } else { 1 };
+        self.stationary_gait_steps >= threshold
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_locked(&self, side: usize) -> bool {
+        self.feet.get(side).is_some_and(|p| p.locked)
+    }
+
+    /// Share of the Foot-IK a lifted foot still keeps: 1 at liftoff, exactly 0
+    /// once its release has run out.
+    pub(crate) fn release_weight(&self, side: usize) -> f32 {
+        self.feet
+            .get(side)
+            .map_or(0., |p| p.release_weight.value().clamp(0., 1.))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_releasing(&self, side: usize) -> bool {
+        self.feet.get(side).is_some_and(|p| {
+            p.release[0].is_active() || p.release[1].is_active() || p.release_weight.is_active()
+        })
+    }
+
+    /// Resolves the model-space XZ target for foot `side`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "pure Copy pin step with explicit frame inputs"
+    )]
+    pub(crate) fn resolve_foot(
+        &mut self,
+        side: usize,
+        planted: bool,
+        treadmill: bool,
+        force_release: bool,
+        nominal_local: Vec3,
+        hip_local_xz: Vec2,
+        max_horiz_reach_m: f32,
+        actor_pos: Vec3,
+        actor_rot: Quat,
+        scale: f32,
+        dt_s: f32,
+    ) -> Vec2 {
+        let nominal_xz = Vec2::new(nominal_local.x, nominal_local.z);
+        let Some(pin) = self.feet.get_mut(side) else {
+            return nominal_xz;
+        };
+        if force_release
+            || treadmill
+            || !nominal_local.is_finite()
+            || !hip_local_xz.is_finite()
+            || !actor_pos.is_finite()
+            || !actor_rot.is_normalized()
+            || !scale.is_finite()
+            || scale <= 0.
+        {
+            *pin = FootPin::default();
+            return nominal_xz;
+        }
+        let dt = if dt_s.is_finite() && dt_s > 0. {
+            dt_s
+        } else {
+            0.
+        };
+        let reach = max_horiz_reach_m.max(0.05);
+        if planted {
+            if !pin.locked {
+                pin.world_pos = actor_pos + actor_rot * (nominal_local * scale);
+                pin.locked = true;
+                pin.last_offset_xz = Vec2::ZERO;
+                pin.release = [QuinticBlend::default(); 2];
+                pin.release_weight = QuinticBlend::default();
+                return nominal_xz;
+            }
+            let pinned_local = actor_rot.inverse() * (pin.world_pos - actor_pos) / scale;
+            let raw_offset = Vec2::new(
+                pinned_local.x - nominal_local.x,
+                pinned_local.z - nominal_local.z,
+            );
+            if !raw_offset.is_finite() || raw_offset.length() > PIN_BREAK_OFFSET_M {
+                pin.locked = false;
+                let from = pin.last_offset_xz;
+                pin.release = [
+                    QuinticBlend::clamped(from.x, 0., 0., PIN_UNPIN_S),
+                    QuinticBlend::clamped(from.y, 0., 0., PIN_UNPIN_S),
+                ];
+                pin.release_weight = QuinticBlend::new(1., 0., 0., PIN_UNPIN_S);
+                pin.last_offset_xz = Vec2::ZERO;
+                pin.release[0].advance(dt);
+                pin.release[1].advance(dt);
+                pin.release_weight.advance(dt);
+                return nominal_xz + Vec2::new(pin.release[0].value(), pin.release[1].value());
+            }
+            let clamped_offset = raw_offset.clamp_length_max(PIN_MAX_OFFSET_M);
+            let candidate = nominal_xz + clamped_offset;
+            let target = hip_local_xz + (candidate - hip_local_xz).clamp_length_max(reach);
+            pin.last_offset_xz = target - nominal_xz;
+            target
+        } else {
+            if pin.locked {
+                pin.locked = false;
+                let from = pin.last_offset_xz;
+                pin.release = [
+                    QuinticBlend::clamped(from.x, 0., 0., PIN_UNPIN_S),
+                    QuinticBlend::clamped(from.y, 0., 0., PIN_UNPIN_S),
+                ];
+                pin.release_weight = QuinticBlend::new(1., 0., 0., PIN_UNPIN_S);
+                pin.last_offset_xz = Vec2::ZERO;
+            }
+            pin.release[0].advance(dt);
+            pin.release[1].advance(dt);
+            pin.release_weight.advance(dt);
+            nominal_xz + Vec2::new(pin.release[0].value(), pin.release[1].value())
+        }
+    }
+}
+
 pub fn register(app: &mut App) {
     if app.world().contains_resource::<Assets<Mesh>>() {
         app.add_systems(Update, bind).add_systems(
@@ -212,6 +954,7 @@ pub(crate) struct Gait {
     pub(crate) blow: crate::practice::Blow,
     /// The player holds a cup. The arms are `tea`'s, the stance is a gesture.
     pub(crate) tea: bool,
+    pivot: PivotTurn,
     gestures: gesture_track::Gestures,
     hands: hand_pose::Layer,
 }
@@ -311,6 +1054,12 @@ impl Gait {
             self.coast_rate += self.stride_rate;
         }
         self.flying = airborne;
+        self.pivot.update(
+            speed,
+            yaw,
+            STEP_S,
+            self.flying || self.dodging || self.dashing,
+        );
         let landing = velocity.y < 0. && clearance_m < -velocity.y * REACH_S;
         let tucked = f32::from(airborne && !landing);
         settle(
@@ -468,6 +1217,11 @@ impl Gait {
         [0, 1, 2].map(|i| at(REACH, i) + (at(TUCK, i) - at(REACH, i)) * self.tuck)
     }
 
+    #[cfg(test)]
+    pub(crate) fn pivot(&self) -> PivotTurn {
+        self.pivot
+    }
+
     fn weights(&self) -> (f32, f32) {
         (smooth(self.speed / WALK_MPS), run_share(self.speed))
     }
@@ -524,6 +1278,7 @@ pub(crate) struct Skeleton {
     head: Joint,
     sides: [Side; 2],
     hands: hand_pose::Hands,
+    pins: FootPinState,
 }
 
 impl Skeleton {
@@ -642,6 +1397,7 @@ impl Skeleton {
                 ..side
             }),
             hands: default(),
+            pins: FootPinState::default(),
         }
     }
 
@@ -680,11 +1436,18 @@ impl Skeleton {
         schedule.add_systems((restore_clip, pose).chain());
         let cycle = (0..frames as u32)
             .map(|i| {
-                world.get_mut::<Response>(root).unwrap().gait.phase = TAU * i as f32 / frames;
+                if let Some(mut response) = world.get_mut::<Response>(root) {
+                    response.gait.phase = TAU * i as f32 / frames;
+                }
                 schedule.run(&mut world);
                 joints
                     .iter()
-                    .map(|&(name, e)| (name, world.get::<Transform>(e).unwrap().rotation))
+                    .map(|&(name, e)| {
+                        let rot = world
+                            .get::<Transform>(e)
+                            .map_or(Quat::IDENTITY, |t| t.rotation);
+                        (name, rot)
+                    })
                     .collect()
             })
             .collect();
@@ -890,6 +1653,7 @@ fn bind(
                 neck: root.get::<NeckBoneEntity>().and_then(|n| joint(n.0)),
                 head: bone!(HeadBoneEntity),
                 hands: hand_pose::Hands::bind(&root, joint),
+                pins: FootPinState::default(),
                 sides: [
                     Side {
                         thigh: bone!(LeftUpperLegBoneEntity),
@@ -1164,19 +1928,23 @@ fn pose(
         Option<Res<crate::secondary::render::Metrics>>,
         Option<Res<crate::tea::TeaBreak>>,
     ),
-    journal: Option<Res<crate::RegionJournal>>,
-    rigs: Query<(
+    (journal, time): (Option<Res<crate::RegionJournal>>, Option<Res<Time>>),
+    mut rigs: Query<(
         Entity,
         &ChildOf,
-        &Response,
-        &Skeleton,
+        &mut Response,
+        &mut Skeleton,
         Has<crate::avatar::PlayerRig>,
     )>,
     mut bones: Query<&mut Transform>,
     mut saved: ResMut<ClipPose>,
 ) {
     let Some(valley) = valley else { return };
-    for (entity, parent, response, rig, player) in &rigs {
+    let pin_dt = time.as_deref().map_or(STEP_S, |t| {
+        let dt = t.delta_secs();
+        if dt.is_finite() && dt >= 0. { dt } else { 0. }
+    });
+    for (entity, parent, mut response, mut rig, player) in &mut rigs {
         let clip = if player && qa.is_some() {
             journal.as_ref().map_or(0, |j| j.sim().tick())
         } else {
@@ -1191,6 +1959,10 @@ fn pose(
         let Ok(root) = bones.get(entity) else {
             continue;
         };
+        let (teleported, actor_step) = rig.pins.step_actor(actor.translation, actor.rotation);
+        if teleported {
+            response.gait.pivot.reset();
+        }
         let scale = root.scale.y.max(0.01);
         let height = |local: Vec3| {
             let at = actor.translation + actor.rotation * (local * scale);
@@ -1245,8 +2017,16 @@ fn pose(
             + GESTURE_HANDOVER_M * gesture.map_or(0., |g| g.weight);
         let bob = |phase: f32| walking * phase.sin().powi(2) * 0.025;
         let dash = gait.dash;
-        let crouch =
-            0.003 + 0.135 * gait.crouch + DASH_DROP_M * dash + gesture.map_or(0., |g| g.drop_m());
+        let pivot_yaw = gait.pivot.yaw_offset_rad();
+        let pivot_quat = Quat::from_axis_angle(Vec3::Y, pivot_yaw.clamp(-PI, PI));
+        let pivot_crouch = gait.pivot.crouch_drop_m();
+        let pivot_bank = gait.pivot.bank_rad();
+        let crouch = 0.003
+            + 0.135 * gait.crouch
+            + DASH_DROP_M * dash
+            + pivot_crouch
+            + gesture.map_or(0., |g| g.drop_m());
+        let swings = [0, 1].map(|i| gait.foot_path(i, phase, 1. - air).1);
         let rolls = [0, 1].map(|i| {
             let (travel, swing) = gait.foot_path(i, phase, 1. - air);
             let advance = legs[i].advance(travel / scale);
@@ -1410,7 +2190,8 @@ fn pose(
         let mut trunk = full.scaled(1. - air);
         trunk.chest.pitch = full.chest.pitch;
         trunk.head.pitch = full.head.pitch;
-        let (hips_turn, hips_shift) = posture(phase, 1. - air);
+        let (hips_turn_base, hips_shift) = posture(phase, 1. - air);
+        let hips_turn = (pivot_quat * hips_turn_base).normalize();
         let chest = trunk.chest.within(trunk.hips);
         let head = trunk.head.within(trunk.chest);
         let lean = gait.lean
@@ -1430,6 +2211,184 @@ fn pose(
             let weight = tea.weight() * (1. - moving) * (1. - gait.blow.weight);
             (weight > 0.).then_some((weight, rig.tea_arms(tea.lift())?))
         });
+        // Procedural leg deltas before curb/slope Foot-IK and world-space pinning.
+        let mut thigh_deltas = [Quat::IDENTITY; 2];
+        let mut shin_deltas = [Quat::IDENTITY; 2];
+        let mut foot_deltas = [Quat::IDENTITY; 2];
+        let mut m_thighs = [Quat::IDENTITY; 2];
+        let mut m_shins = [Quat::IDENTITY; 2];
+        let mut m_foots = [Quat::IDENTITY; 2];
+        let mut ik_weights = [0_f32; 2];
+        let mut rocker_pitches = [0_f32; 2];
+        let mut foot_grounds = [crate::ik::FootGround {
+            hip: Vec3::ZERO,
+            knee: Vec3::ZERO,
+            ankle: Vec3::ZERO,
+            ground_y_m: 0.,
+            ground_normal: Vec3::Y,
+            ankle_clearance_m: 0.,
+            forward: Vec3::Z,
+            pelvis_drop_m: 0.,
+            weight: 0.,
+        }; 2];
+        let mut target_xzs = [Vec2::ZERO; 2];
+        let pivot_pos = hips + hips_shift + Vec3::Y * pelvis;
+        let treadmill = rig.pins.detect_treadmill(
+            walking >= REST_WEIGHT || dash > 1e-4,
+            phase,
+            gait.speed,
+            dash,
+            actor_step,
+        );
+        let fwd_foot = pivot_quat * Vec3::Z;
+        let right_foot = pivot_quat * Vec3::X;
+        let pin_disabled = teleported || gait.flying || air > 0.25 || gait.dashing || gait.dodging;
+        for i in 0..2 {
+            let side = rig.sides[i];
+            let sign = if i == 0 { 1. } else { -1. };
+            // Solved in leg pitch. Apply as turns from the bind pose.
+            let ([hip, knee, ankle, splay], [upper, lower]) = (joints[i], legs[i].pitch);
+            let (hip, knee, ankle) = (hip - upper, knee + upper - lower, ankle + lower);
+            let lift = if i == 0 { high } else { 0. };
+            let bend = squat + lift;
+            let shin = (hip + knee) * (1. - bend);
+            let hip = hip * (1. - bend) - 1.31 * squat - 1.922 * lift;
+            thigh_deltas[i] = (turn(Vec3::Z, splay * (1. - bend))
+                * pitch(hip)
+                * turn(Vec3::Z, -sign * 0.103 * squat))
+            .normalize();
+            shin_deltas[i] = (pitch(knee * (1. - bend) + 1.85 * lift)
+                * Quat::from_rotation_x(2.60 * squat))
+            .normalize();
+            // The sole faces the ground whatever the pelvis and the leg do.
+            let level = pitch(-shin)
+                * turn(Vec3::Z, -splay * (1. - bend))
+                * hips_turn_base.inverse()
+                * pitch(shin);
+            foot_deltas[i] =
+                (level * pitch(ankle * (1. - bend) - 1.29 * squat) * turn(Vec3::Z, rolls[i]))
+                    .normalize();
+            m_thighs[i] = (hips_turn * thigh_deltas[i]).normalize();
+            m_shins[i] = (m_thighs[i] * shin_deltas[i]).normalize();
+            m_foots[i] = (m_shins[i] * foot_deltas[i]).normalize();
+
+            let hip_m = pivot_pos + hips_turn * (side.thigh.model.translation - hips);
+            let knee_m =
+                hip_m + m_thighs[i] * (side.shin.model.translation - side.thigh.model.translation);
+            let ankle_m =
+                knee_m + m_shins[i] * (side.foot.model.translation - side.shin.model.translation);
+
+            let sample_ground =
+                |local: Vec3| ((height(local) - actor.translation.y) / scale).clamp(-0.22, 0.22);
+            let ground_patch = |xz: Vec2| {
+                let p = Vec3::new(xz.x, 0., xz.y);
+                let at_y = sample_ground(p);
+                let heel_h = sample_ground(p - fwd_foot * 0.08);
+                let toe_h = sample_ground(p + fwd_foot * 0.16);
+                let floor_y = at_y.max((2. * heel_h + toe_h) / 3.);
+                let slope_rad = ((heel_h - toe_h) / 0.24).atan().clamp(-0.5, 0.5);
+                let left_h = sample_ground(p + right_foot * 0.065);
+                let right_h = sample_ground(p - right_foot * 0.065);
+                let roll_rad = ((left_h - right_h) / 0.13).atan().clamp(-0.45, 0.45);
+                let normal = pivot_quat
+                    * Vec3::new(-roll_rad.tan(), 1., slope_rad.tan())
+                        .try_normalize()
+                        .unwrap_or(Vec3::Y);
+                (floor_y, slope_rad, roll_rad, normal)
+            };
+
+            let (roll_off, ankle_rocker) = rolled(&legs[i], i, phase, 1. - air);
+            rocker_pitches[i] = roll_off;
+            let rocker_xz = (pivot_quat * Vec3::new(0., 0., ankle_rocker.z)).xz();
+            let planted = swings[i] <= PIN_SWING_EPS && !pin_disabled && bend < 0.01;
+
+            let (proc_ground_y, _proc_slope, _proc_roll, proc_normal) =
+                ground_patch(Vec2::new(ankle_m.x, ankle_m.z));
+            let nominal_anchor = Vec3::new(
+                ankle_m.x - rocker_xz.x,
+                proc_ground_y,
+                ankle_m.z - rocker_xz.y,
+            );
+            let max_horiz_reach = (legs[i].upper + legs[i].lower) * PIN_MAX_REACH_RATIO;
+            let pinned_xz = rig.pins.resolve_foot(
+                i,
+                planted,
+                treadmill,
+                pin_disabled || bend >= 0.01,
+                nominal_anchor,
+                Vec2::new(hip_m.x, hip_m.z),
+                max_horiz_reach,
+                actor.translation,
+                actor.rotation,
+                scale,
+                pin_dt,
+            );
+            let target_xz = pinned_xz + rocker_xz;
+            target_xzs[i] = target_xz;
+
+            // A slow swing can outlast the release, so the release weight takes
+            // the solver to zero by itself.
+            let swing_fade = if planted {
+                1.
+            } else {
+                rig.pins.release_weight(i) * (1. - swings[i] / PIN_SWING_RELEASE).clamp(0., 1.)
+            };
+            let ik_w = swing_fade * (1. - air) * (1. - bend).clamp(0., 1.);
+            ik_weights[i] = ik_w;
+            #[cfg(test)]
+            {
+                rig.pins.ik_weights[i] = ik_w;
+            }
+
+            let (ground_y_m, slope_ik, roll_ik, ground_normal) = ground_patch(target_xz);
+            let base_clearance = (legs[i].lever + ankle_rocker.y).max(0.);
+            let proc_floor_ankle_y = proc_ground_y + base_clearance / proc_normal.y.max(0.2);
+            let procedural_lift = (ankle_m.y - proc_floor_ankle_y).max(0.);
+            foot_grounds[i] = crate::ik::FootGround {
+                hip: hip_m,
+                knee: knee_m,
+                ankle: ankle_m,
+                ground_y_m,
+                ground_normal,
+                ankle_clearance_m: base_clearance + procedural_lift * ground_normal.y.max(0.2),
+                forward: fwd_foot,
+                pelvis_drop_m: 0.,
+                weight: ik_w,
+            };
+            if ik_w > 1e-4
+                && let Some(mut shadow) = side.shadow.and_then(|id| bones.get_mut(id).ok())
+            {
+                let ankle_pos = Vec3::new(target_xz.x, 0., target_xz.y);
+                let centre = ankle_pos + fwd_foot * 0.04;
+                let shadow_y = sample_ground(centre);
+                let strength = lerp(hold, 1. - air, plant) * (1. - swings[i]);
+                shadow.translation = Vec3::new(centre.x, shadow_y + 0.0006 / scale, centre.z);
+                shadow.rotation = pivot_quat * pitch(slope_ik) * turn(Vec3::Z, roll_ik);
+                shadow.scale = Vec3::new(0.115 * strength, 1., 0.205 * strength);
+            }
+        }
+        let ik_poses = crate::ik::solve_feet_ground_ik(foot_grounds, target_xzs);
+        let ik_pelvis_drop = ik_poses
+            .iter()
+            .flatten()
+            .map(|p| p.pelvis_drop_m)
+            .fold(0_f32, f32::max);
+        pelvis -= ik_pelvis_drop;
+        for i in 0..2 {
+            if let Some(ik_pose) = ik_poses[i]
+                && ik_weights[i] > 1e-4
+            {
+                let m_thigh_new = (ik_pose.leg.root_delta * m_thighs[i]).normalize();
+                let m_shin_new =
+                    (ik_pose.leg.mid_delta * ik_pose.leg.root_delta * m_shins[i]).normalize();
+                thigh_deltas[i] = (hips_turn.inverse() * m_thigh_new).normalize();
+                shin_deltas[i] = (m_thigh_new.inverse() * m_shin_new).normalize();
+                let m_foot_ik =
+                    (ik_pose.foot_delta * pivot_quat * pitch(rocker_pitches[i])).normalize();
+                let m_foot_new = m_foots[i].slerp(m_foot_ik, ik_weights[i]).normalize();
+                foot_deltas[i] = (m_shin_new.inverse() * m_foot_new).normalize();
+            }
+        }
         let mut apply = |joint: Joint, delta: Quat, weight: f32| {
             let Ok(mut bone) = bones.get_mut(joint.entity) else {
                 return;
@@ -1455,7 +2414,7 @@ fn pose(
             .max(gait.blow.weight);
         let chest_share = if rig.chest.is_some() { 0.45 } else { 0. };
         let bend = |weight| {
-            turn(Vec3::Z, (gait.bank + chest.roll) * weight)
+            turn(Vec3::Z, (gait.bank + pivot_bank + chest.roll) * weight)
                 * pitch((lean + chest.pitch) * weight)
                 * turn(Vec3::Y, chest.yaw * weight)
         };
@@ -1473,35 +2432,9 @@ fn pose(
         for i in 0..2 {
             let side = rig.sides[i];
             let sign = if i == 0 { 1. } else { -1. };
-            // Solved in leg pitch. Apply as turns from the bind pose.
-            let ([hip, knee, ankle, splay], [upper, lower]) = (joints[i], legs[i].pitch);
-            let (hip, knee, ankle) = (hip - upper, knee + upper - lower, ankle + lower);
-            let lift = if i == 0 { high } else { 0. };
-            let bend = squat + lift;
-            let shin = (hip + knee) * (1. - bend);
-            let hip = hip * (1. - bend) - 1.31 * squat - 1.922 * lift;
-            apply(
-                side.thigh,
-                turn(Vec3::Z, splay * (1. - bend))
-                    * pitch(hip)
-                    * turn(Vec3::Z, -sign * 0.103 * squat),
-                1.,
-            );
-            apply(
-                side.shin,
-                pitch(knee * (1. - bend) + 1.85 * lift) * Quat::from_rotation_x(2.60 * squat),
-                1.,
-            );
-            // The sole faces the ground whatever the pelvis and the leg do.
-            let level = pitch(-shin)
-                * turn(Vec3::Z, -splay * (1. - bend))
-                * hips_turn.inverse()
-                * pitch(shin);
-            apply(
-                side.foot,
-                level * pitch(ankle * (1. - bend) - 1.29 * squat) * turn(Vec3::Z, rolls[i]),
-                1.,
-            );
+            apply(side.thigh, thigh_deltas[i], 1.);
+            apply(side.shin, shin_deltas[i], 1.);
+            apply(side.foot, foot_deltas[i], 1.);
             let arm = cadence.arm(i, stride);
             let action = if i == 1 {
                 gait.gather * 0.7 + reach * 0.98
@@ -1605,6 +2538,7 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
         neck: None,
         head: joint(1.4),
         hands: default(),
+        pins: FootPinState::default(),
         sides: [0, 1].map(|_| Side {
             thigh: joint(0.83),
             shin: joint(0.47),
@@ -1990,5 +2924,597 @@ mod tests {
             assert!(r.is_normalized() && r.angle_between(rest.rotation) <= 2.2001);
             assert!((r * Vec3::X).abs_diff_eq(pitch(angle) * Vec3::Y, 1e-5));
         }
+    }
+
+    #[test]
+    fn bollo_quintic_c0_c1_c2_continuity_and_exact_convergence() {
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<QuinticBlend>();
+        assert_copy::<Inertializer>();
+        assert_copy::<Vec3Inertializer>();
+        assert_copy::<QuatInertializer>();
+        assert_copy::<PivotTurn>();
+        assert_copy::<FootPinState>();
+
+        for (x0, v0, a0, duration) in [
+            (1.25_f32, -2.5_f32, 4.0_f32, 0.25_f32),
+            (-0.8, 3.0, -6.0, 0.15),
+            (0.4, 1.5, 2.0, 0.40),
+        ] {
+            let b0 = QuinticBlend::new(x0, v0, a0, duration);
+            assert!(b0.is_active());
+            assert!((b0.duration_s() - duration).abs() < 1e-6);
+            // Exact C0/C1/C2 at t = 0.
+            assert!((b0.value() - x0).abs() < 1e-5);
+            assert!((b0.velocity() - v0).abs() < 1e-4);
+            assert!((b0.acceleration() - a0).abs() < 1e-3);
+
+            // Finite-difference check of C1 & C2 across interior and boundaries.
+            let h = 1e-3;
+            let sample = |t: f32| {
+                let mut b = b0;
+                b.advance(t);
+                (b.value(), b.velocity(), b.acceleration())
+            };
+            let (x_h, v_h, a_h) = sample(h);
+            assert!(((x_h - x0) / h - 0.5 * (v0 + v_h)).abs() < 1e-2);
+            assert!(((v_h - v0) / h - 0.5 * (a0 + a_h)).abs() < 0.2);
+
+            for k in 1..20 {
+                let t = duration * k as f32 / 20.;
+                let (_, v, a) = sample(t);
+                let (xm, vm, _) = sample((t - h).max(0.));
+                let (xp, vp, _) = sample((t + h).min(duration));
+                let span = (t + h).min(duration) - (t - h).max(0.);
+                assert!(((xp - xm) / span - v).abs() < 0.05);
+                assert!(((vp - vm) / span - a).abs() < 1.0);
+            }
+
+            // Approaching t = T: C0, C1, and C2 converge smoothly as O((T-t)^3),
+            // O((T-t)^2), and O(T-t) respectively.
+            let (x_near, v_near, a_near) = sample(duration - 1e-4);
+            let (x_end, v_end, a_end) = sample(duration - 1e-5);
+            assert!(
+                x_end.abs() < 1e-6 && v_end.abs() < 1e-4 && a_end.abs() < 0.15,
+                "t=T-1e-5: x={x_end} v={v_end} a={a_end}"
+            );
+            assert!(
+                x_end.abs() <= x_near.abs() + 1e-9
+                    && v_end.abs() <= v_near.abs() + 1e-9
+                    && a_end.abs() <= 0.15 * a_near.abs() + 1e-4,
+                "non-monotone C2 tail: ({x_near},{v_near},{a_near}) -> ({x_end},{v_end},{a_end})"
+            );
+
+            // Exact 0.0 at t >= T.
+            let mut done = b0;
+            done.advance(duration);
+            assert!(!done.is_active());
+            assert_eq!(done.value(), 0.);
+            assert_eq!(done.velocity(), 0.);
+            assert_eq!(done.acceleration(), 0.);
+            done.advance(1.0);
+            assert_eq!(done.value(), 0.);
+        }
+
+        // Non-finite inputs and negative/zero dt are sanitized.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0., -0.5] {
+            let b = QuinticBlend::new(1., 0., 0., bad);
+            assert!(!b.is_active() && b.value() == 0.);
+        }
+        let mut b = QuinticBlend::new(1., 0., 0., 0.2);
+        b.advance(f32::NAN);
+        b.advance(f32::INFINITY);
+        b.advance(-0.1);
+        assert!((b.value() - 1.).abs() < 1e-6);
+        b.reset();
+        assert!(!b.is_active() && b.value() == 0.);
+
+        // Scalar Inertializer composes mid-blend discontinuities continuously.
+        let mut inert = Inertializer::default();
+        inert.trigger(1.0, -0.5, 0.2);
+        inert.advance(0.05);
+        let before = inert.offset();
+        let vel_before = inert.velocity();
+        inert.trigger(0.5, 0.2, 0.15);
+        assert!((inert.offset() - (before + 0.5)).abs() < 1e-5);
+        assert!((inert.velocity() - (vel_before + 0.2)).abs() < 1e-4);
+        assert!(inert.acceleration().is_finite());
+        assert!(inert.is_active());
+        inert.advance(0.2);
+        assert!(!inert.is_active() && inert.offset() == 0.);
+        inert.reset();
+        assert!(!inert.is_active());
+
+        // 3D vector inertializer C0/C1/C2 and exact zero convergence.
+        let x3 = Vec3::new(0.4, -0.3, 0.9);
+        let v3 = Vec3::new(-1.0, 0.5, -2.0);
+        let a3 = Vec3::new(2.0, -1.0, 3.0);
+        let mut v_inert = Vec3Inertializer::new(x3, v3, a3, 0.2);
+        assert!(v_inert.is_active());
+        assert!(v_inert.value().distance(x3) < 1e-5);
+        assert!(v_inert.velocity().distance(v3) < 1e-4);
+        assert!(v_inert.acceleration().distance(a3) < 1e-3);
+        v_inert.advance(0.2);
+        assert!(!v_inert.is_active());
+        assert_eq!(v_inert.value(), Vec3::ZERO);
+
+        // Quaternion inertializer stays unit-length and converges to IDENTITY.
+        let delta = Quat::from_axis_angle(Vec3::Y, 1.8);
+        let mut q_inert = QuatInertializer::new(delta, Vec3::Y * -3.0, Vec3::Y * 4.0, 0.2);
+        assert!(q_inert.is_active());
+        assert!(q_inert.value().angle_between(delta) < 1e-4);
+        assert!((q_inert.angle_rad() - 1.8).abs() < 1e-4);
+        assert!((q_inert.angular_speed_rad_s() - (-3.0)).abs() < 1e-4);
+        assert!((q_inert.angular_accel_rad_s2() - 4.0).abs() < 1e-3);
+        for _ in 0..12 {
+            q_inert.advance(0.02);
+            assert!(q_inert.value().is_normalized());
+        }
+        assert!(!q_inert.is_active());
+        assert_eq!(q_inert.value(), Quat::IDENTITY);
+    }
+
+    #[test]
+    fn bollo_quintic_clamped_a0_has_zero_overshoot_and_zero_allocs() {
+        for sign in [1.0_f32, -1.0_f32] {
+            for v0 in [-40.0_f32, -12.0, -3.0, 0.0, 2.0] {
+                for a0 in [-300.0_f32, -40.0, 0.0, 40.0, 300.0] {
+                    let b0 = QuinticBlend::clamped(sign * 1.0, sign * v0, sign * a0, 0.25);
+                    let t1 = b0.duration_s();
+                    assert!(t1 > 0. && t1 <= 0.25 + 1e-6);
+                    for i in 0..=200 {
+                        let mut b = b0;
+                        b.advance(t1 * i as f32 / 200.);
+                        let x = b.value();
+                        assert!(
+                            x * sign >= -1e-5,
+                            "overshoot for sign={sign} v0={v0} a0={a0}: x={x} at i={i}"
+                        );
+                    }
+                    let mut end = b0;
+                    end.advance(t1);
+                    assert_eq!(end.value(), 0.);
+                    assert_eq!(end.velocity(), 0.);
+                    assert_eq!(end.acceleration(), 0.);
+                }
+            }
+        }
+
+        // Clamped 3D & quaternion variants also never overshoot zero.
+        let mut vc = Vec3Inertializer::clamped(
+            Vec3::new(0.5, -0.5, 1.0),
+            Vec3::new(-15., 15., -25.),
+            Vec3::new(-100., 100., -200.),
+            0.2,
+        );
+        let mut qc = QuatInertializer::clamped(
+            Quat::from_axis_angle(Vec3::Y, 2.4),
+            Vec3::Y * -30.,
+            Vec3::Y * -200.,
+            0.2,
+        );
+        for _ in 0..100 {
+            vc.advance(0.002);
+            qc.advance(0.002);
+            let v = vc.value();
+            assert!(v.x >= -1e-5 && v.y <= 1e-5 && v.z >= -1e-5);
+            assert!(qc.angle_rad() >= -1e-5 && qc.value().is_normalized());
+        }
+        assert_eq!(vc.value(), Vec3::ZERO);
+        assert_eq!(qc.value(), Quat::IDENTITY);
+
+        let allocs = crate::heap::allocs(|| {
+            let mut inert = Inertializer::default();
+            for i in 0..10_000 {
+                let mut qb = QuinticBlend::clamped(1.0, -8.0, -50.0, 0.15);
+                qb.advance(STEP_S);
+                std::hint::black_box((qb.value(), qb.velocity(), qb.acceleration()));
+                if i % 100 == 0 {
+                    inert.trigger(0.3, -1.0, 0.12);
+                }
+                inert.advance(STEP_S);
+                std::hint::black_box(inert.offset());
+                let mut v3 = Vec3Inertializer::clamped(Vec3::ONE, -Vec3::ONE, Vec3::ZERO, 0.15);
+                v3.advance(STEP_S);
+                std::hint::black_box(v3.value());
+                let mut q = QuatInertializer::clamped(
+                    Quat::from_rotation_y(1.5),
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    0.15,
+                );
+                q.advance(STEP_S);
+                std::hint::black_box(q.value());
+            }
+        });
+        assert_eq!(allocs, 0);
+    }
+
+    #[test]
+    fn pivot_180_detects_reversal_completes_within_120ms_and_handles_dt_spikes() {
+        // Turns < 135 deg while moving do not trigger a 180-deg pivot.
+        let mut pivot = PivotTurn::default();
+        pivot.update(WALK_MPS, PI / 2., STEP_S, false);
+        assert!(!pivot.is_active() && pivot.yaw_offset_rad() == 0.);
+
+        // Rapid 180-deg reversal while moving triggers plant-and-turn.
+        pivot.reset();
+        pivot.update(RUN_MPS, PI, STEP_S, false);
+        assert!(pivot.is_active());
+        assert!(pivot.yaw_offset_rad().abs() > 2.5);
+
+        // Must complete within <= 0.12 s (120 ms visual lag).
+        let mut elapsed = 0_f32;
+        while pivot.is_active() {
+            pivot.update(RUN_MPS, 0., 0.005, false);
+            elapsed += 0.005;
+            assert!(pivot.yaw_offset_rad().is_finite());
+            assert!(pivot.crouch_drop_m().is_finite() && pivot.crouch_drop_m() >= 0.);
+            assert!(pivot.bank_rad().is_finite());
+            assert!(elapsed <= 0.120 + 1e-4, "pivot exceeded 120 ms: {elapsed}");
+        }
+        assert_eq!(pivot.yaw_offset_rad(), 0.);
+        assert_eq!(pivot.crouch_drop_m(), 0.);
+        assert_eq!(pivot.bank_rad(), 0.);
+
+        // Multi-tick reversal >= 135 deg within window also triggers.
+        pivot.reset();
+        pivot.update(WALK_MPS, 1.25, STEP_S, false);
+        assert!(!pivot.is_active());
+        pivot.update(WALK_MPS, 1.25, STEP_S, false);
+        assert!(pivot.is_active());
+
+        // Resets cleanly on stop, dodge, or airborne cancellation.
+        pivot.update(0., 0., STEP_S, false);
+        assert!(!pivot.is_active() && pivot.yaw_offset_rad() == 0.);
+        pivot.update(RUN_MPS, -PI, STEP_S, false);
+        assert!(pivot.is_active());
+        pivot.update(RUN_MPS, 0., STEP_S, true);
+        assert!(!pivot.is_active() && pivot.yaw_offset_rad() == 0.);
+
+        // Wired through Gait::advance (zero-tick sim delay, resets on dodge/airborne).
+        let mut gait = Gait::default();
+        let fwd = Vec3::Z * WALK_MPS;
+        for _ in 0..10 {
+            gait.advance(fwd, Vec3::ZERO, 0., 0., None);
+        }
+        assert!(!gait.pivot().is_active());
+        gait.advance(-fwd, -2. * fwd, PI, 0., None);
+        assert!(gait.pivot().is_active());
+        for _ in 0..8 {
+            gait.advance(-fwd, Vec3::ZERO, 0., 0., None);
+        }
+        assert!(!gait.pivot().is_active());
+
+        // Zero-NaN behavior across arbitrary dt spikes and non-finite inputs.
+        pivot.reset();
+        pivot.update(RUN_MPS, PI, STEP_S, false);
+        for dt in [
+            0.,
+            -0.5,
+            1e-9,
+            0.03,
+            0.5,
+            10.,
+            1e20,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            pivot.update(RUN_MPS, 0., dt, false);
+            assert!(pivot.yaw_offset_rad().is_finite());
+            assert!(pivot.crouch_drop_m().is_finite());
+            assert!(pivot.bank_rad().is_finite());
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            pivot.update(bad, PI, STEP_S, false);
+            assert!(!pivot.is_active() && pivot.yaw_offset_rad() == 0.);
+            pivot.update(RUN_MPS, bad, STEP_S, false);
+            assert!(!pivot.is_active() && pivot.yaw_offset_rad() == 0.);
+        }
+    }
+
+    #[test]
+    fn foot_pin_state_locks_releases_and_clamps_across_teleports_with_zero_allocs() {
+        let mut pins = FootPinState::default();
+        let mut actor_pos = Vec3::new(1., 0., 1.);
+        let rot = Quat::IDENTITY;
+        let (teleported, _) = pins.step_actor(actor_pos, rot);
+        assert!(!teleported);
+
+        // Lock left foot at touchdown.
+        let nominal0 = Vec3::new(0.09, 0., 0.15);
+        let xz0 = pins.resolve_foot(
+            0,
+            true,
+            false,
+            false,
+            nominal0,
+            Vec2::new(0.09, 0.),
+            0.55,
+            actor_pos,
+            rot,
+            1.,
+            STEP_S,
+        );
+        assert!(pins.is_locked(0));
+        assert!((xz0 - Vec2::new(0.09, 0.15)).length() < 1e-6);
+
+        // Actor moves forward 0.05 m; pinned foot shifts back 0.05 m in local space
+        // so its world-space position stays locked.
+        actor_pos.z += 0.05;
+        let (teleported, _) = pins.step_actor(actor_pos, rot);
+        assert!(!teleported);
+        let xz1 = pins.resolve_foot(
+            0,
+            true,
+            false,
+            false,
+            Vec3::new(0.09, 0., 0.12),
+            Vec2::new(0.09, 0.),
+            0.55,
+            actor_pos,
+            rot,
+            1.,
+            STEP_S,
+        );
+        assert!((actor_pos.z + xz1.y - 1.15).abs() < 1e-5);
+
+        // Swing phase unpins smoothly via Bollo quintic and converges to nominal.
+        let mut last = xz1;
+        for _ in 0..8 {
+            last = pins.resolve_foot(
+                0,
+                false,
+                false,
+                false,
+                Vec3::new(0.09, 0., 0.12),
+                Vec2::new(0.09, 0.),
+                0.55,
+                actor_pos,
+                rot,
+                1.,
+                STEP_S,
+            );
+            assert!(last.is_finite());
+        }
+        assert!(!pins.is_locked(0) && !pins.is_releasing(0));
+        assert!((last - Vec2::new(0.09, 0.12)).length() < 1e-5);
+
+        // Teleport (> 1.0 m jump) immediately clears all locks without stretch.
+        let _ = pins.resolve_foot(
+            0,
+            true,
+            false,
+            false,
+            nominal0,
+            Vec2::new(0.09, 0.),
+            0.55,
+            actor_pos,
+            rot,
+            1.,
+            STEP_S,
+        );
+        assert!(pins.is_locked(0));
+        actor_pos.z += 5.0;
+        let (teleported, _) = pins.step_actor(actor_pos, rot);
+        assert!(teleported && !pins.is_locked(0));
+
+        // Zero heap allocations in steady-state stepping.
+        let allocs = crate::heap::allocs(|| {
+            let mut p = Vec3::ZERO;
+            for step in 0..5_000 {
+                p.z += WALK_MPS * STEP_S;
+                let _ = pins.step_actor(p, rot);
+                let planted = (step % 40) < 20;
+                std::hint::black_box(pins.resolve_foot(
+                    0,
+                    planted,
+                    false,
+                    false,
+                    Vec3::new(0.09, 0., 0.1),
+                    Vec2::new(0.09, 0.),
+                    0.55,
+                    p,
+                    rot,
+                    1.,
+                    STEP_S,
+                ));
+            }
+        });
+        assert_eq!(allocs, 0);
+    }
+
+    #[test]
+    fn bollo_quintic_clamped_handles_tiny_offset_and_min_duration_saturation() {
+        // Exact finding regression: tiny offset x0 = 1e-7 with large incoming
+        // velocity v0 = -1.0 must never overshoot zero (previously dipped to -0.003125).
+        let tiny = QuinticBlend::clamped(1e-7, -1.0, 0.0, 0.1);
+        assert!(tiny.is_active());
+        let t1 = tiny.duration_s();
+        assert!(
+            (MIN_INERTIAL_DURATION_S..=0.1).contains(&t1),
+            "unexpected duration {t1}"
+        );
+        let mut mid = tiny;
+        mid.advance(t1 * 0.5);
+        assert!(
+            mid.value() >= 0.0,
+            "tiny-offset midpoint overshot zero: {}",
+            mid.value()
+        );
+        for i in 0..=200 {
+            let mut b = tiny;
+            b.advance(t1 * i as f32 / 200.);
+            let x = b.value();
+            assert!(
+                x.is_finite() && x >= 0.0,
+                "tiny-offset overshoot at {i}: {x}"
+            );
+        }
+        let mut end = tiny;
+        end.advance(t1);
+        assert_eq!(end.value(), 0.0);
+
+        // Symmetric negative tiny offset + minimum-duration saturation cases.
+        for (x0, v0, a0, duration, sign) in [
+            (-1e-7_f32, 1.0_f32, 0.0_f32, 0.1_f32, -1.0_f32),
+            (1e-9, -1.0, 0.0, 0.1, 1.0),
+            (1e-4, -100.0, 0.0, 0.1, 1.0),
+            (1e-4, -100.0, -500.0, 0.25, 1.0),
+            (-1e-4, 100.0, 500.0, 0.25, -1.0),
+            (0.0, -1.0, 0.0, 0.1, -1.0),
+            (0.0, 1.0, -100.0, 0.1, 1.0),
+        ] {
+            let b0 = QuinticBlend::clamped(x0, v0, a0, duration);
+            assert!(b0.is_active());
+            let d = b0.duration_s();
+            assert!((MIN_INERTIAL_DURATION_S..=duration).contains(&d));
+            if x0.abs() > 0.
+                && v0 * sign < 0.
+                && (-4.999 * x0.abs() / (v0 * sign)) < MIN_INERTIAL_DURATION_S
+            {
+                assert!(
+                    (d - MIN_INERTIAL_DURATION_S).abs() < 1e-7,
+                    "expected min-duration saturation for ({x0}, {v0}), got {d}"
+                );
+            }
+            for i in 0..=200 {
+                let mut b = b0;
+                b.advance(d * i as f32 / 200.);
+                let x = b.value();
+                assert!(
+                    x.is_finite() && x * sign >= 0.0,
+                    "overshoot for ({x0}, {v0}, {a0}, {duration}) at {i}: x={x}"
+                );
+            }
+            let mut done = b0;
+            done.advance(d);
+            assert_eq!(done.value(), 0.0);
+        }
+    }
+
+    #[test]
+    fn pivot_180_does_not_false_trigger_on_gradual_turns() {
+        for (speed, dy) in [(WALK_MPS, 0.06_f32), (RUN_MPS, 0.06), (RUN_MPS, -0.06)] {
+            let mut pivot = PivotTurn::default();
+            for tick in 0..60 {
+                pivot.update(speed, dy, STEP_S, false);
+                assert!(
+                    !pivot.is_active() && pivot.yaw_offset_rad() == 0.,
+                    "false pivot on gradual turn speed={speed} dy={dy} at tick {tick}: yaw={}",
+                    pivot.yaw_offset_rad()
+                );
+            }
+        }
+
+        // Two 1.25 rad turns spaced beyond the 100 ms window must NOT combine.
+        let mut pivot = PivotTurn::default();
+        pivot.update(RUN_MPS, 1.25, STEP_S, false);
+        assert!(!pivot.is_active());
+        for _ in 0..7 {
+            pivot.update(RUN_MPS, 0., STEP_S, false);
+        }
+        pivot.update(RUN_MPS, 1.25, STEP_S, false);
+        assert!(
+            !pivot.is_active(),
+            "expired yaw sample leaked across 100 ms window"
+        );
+    }
+
+    #[test]
+    fn teleport_resets_pivot_turn_and_yaw_window_permanently() {
+        let mut app = App::new();
+        app.insert_resource(Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(16, 16, 1.),
+            houses: vec![],
+        })
+        .init_resource::<ClipPose>()
+        .add_systems(Update, (restore_clip, pose).chain());
+        let world = app.world_mut();
+        let actor = world.spawn(Transform::from_xyz(2., 0., 2.)).id();
+        let [root, ..] = test_rig(world, actor);
+
+        // Warm up steady running and trigger an active 180-deg pivot.
+        let fwd = Vec3::Z * RUN_MPS;
+        {
+            let mut resp = app.world_mut().get_mut::<Response>(root).unwrap();
+            for _ in 0..10 {
+                resp.gait.advance(fwd, Vec3::ZERO, 0., 0., None);
+            }
+            resp.gait.advance(-fwd, -2. * fwd, PI, 0., None);
+            assert!(resp.gait.pivot().is_active());
+        }
+        app.update();
+        assert!(
+            app.world()
+                .get::<Response>(root)
+                .unwrap()
+                .gait
+                .pivot()
+                .is_active(),
+            "pivot should remain active before teleport"
+        );
+
+        // Teleport > PIN_TELEPORT_M: must permanently clear PivotTurn, not just suppress 1 frame.
+        app.world_mut()
+            .get_mut::<Transform>(actor)
+            .unwrap()
+            .translation
+            .z += 5.0;
+        app.update();
+        {
+            let p = app.world().get::<Response>(root).unwrap().gait.pivot();
+            assert!(!p.is_active() && p.yaw_offset_rad() == 0.);
+        }
+
+        // Next non-teleport frame must NOT resume the cancelled pivot.
+        app.world_mut()
+            .get_mut::<Transform>(actor)
+            .unwrap()
+            .translation
+            .z += RUN_MPS * STEP_S;
+        app.world_mut()
+            .get_mut::<Response>(root)
+            .unwrap()
+            .gait
+            .advance(-fwd, Vec3::ZERO, 0., 0., None);
+        app.update();
+        {
+            let p = app.world().get::<Response>(root).unwrap().gait.pivot();
+            assert!(
+                !p.is_active() && p.yaw_offset_rad() == 0.,
+                "pivot resumed after teleport: yaw={}",
+                p.yaw_offset_rad()
+            );
+        }
+
+        // Teleport must also clear accumulated sub-threshold yaw history.
+        app.world_mut()
+            .get_mut::<Response>(root)
+            .unwrap()
+            .gait
+            .advance(-fwd, Vec3::ZERO, 1.25, 0., None);
+        app.world_mut()
+            .get_mut::<Transform>(actor)
+            .unwrap()
+            .translation
+            .z += 5.0;
+        app.update();
+        app.world_mut()
+            .get_mut::<Response>(root)
+            .unwrap()
+            .gait
+            .advance(-fwd, Vec3::ZERO, 1.25, 0., None);
+        assert!(
+            !app.world()
+                .get::<Response>(root)
+                .unwrap()
+                .gait
+                .pivot()
+                .is_active(),
+            "pre-teleport accumulated yaw leaked across teleport"
+        );
     }
 }
