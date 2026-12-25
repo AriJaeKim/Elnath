@@ -77,6 +77,8 @@ pub enum Mp3Error {
     /// Sample rate, layer, or channel count changed mid-stream or trailed off
     /// into a corrupt/truncated frame.
     FormatChanged,
+    /// A frame referenced bit-reservoir data not available from prior decoded frames.
+    ReservoirUnavailable,
     /// Actual decoded MPEG audio frame count did not match the Xing/Info header.
     FrameCountMismatch { decoded: u64, declared: u32 },
     /// Final trimmed interleaved PCM sample count did not match the Xing/Info/LAME header.
@@ -110,6 +112,9 @@ impl fmt::Display for Mp3Error {
             ),
             Self::FormatChanged => {
                 f.write_str("MP3 stream changed format mid-stream or ended with a corrupt frame")
+            }
+            Self::ReservoirUnavailable => {
+                f.write_str("MP3 frame depends on unavailable bit-reservoir data")
             }
             Self::FrameCountMismatch { decoded, declared } => write!(
                 f,
@@ -296,7 +301,7 @@ impl Mp3Clip {
                     {
                         return Err(Mp3Error::FormatChanged);
                     }
-                    continue;
+                    return Err(Mp3Error::ReservoirUnavailable);
                 }
                 Err(_) => {
                     return Err(Mp3Error::FormatChanged);
@@ -625,6 +630,24 @@ mod tests {
         frame
     }
 
+    /// Build a valid MPEG-1 Layer III (128 kbps, no CRC, no padding) frame with
+    /// an explicit 9-bit `main_data_begin` bit-reservoir back-pointer.
+    fn mpeg1_l3_frame_with_main_data_begin(
+        sample_rate_hz: u32,
+        stereo: bool,
+        main_data_begin: u16,
+    ) -> Vec<u8> {
+        assert!(
+            main_data_begin <= 0x1FF,
+            "MPEG-1 Layer III main_data_begin is 9 bits (0..=511)"
+        );
+        let mut frame = mpeg1_l3_frame(sample_rate_hz, stereo);
+        // Side info starts at byte 4 (no CRC); first 9 bits are `main_data_begin`.
+        frame[4] = (main_data_begin >> 1) as u8;
+        frame[5] = ((main_data_begin & 1) << 7) as u8;
+        frame
+    }
+
     /// Build a Xing or Info VBR header frame with LAME `ENC_DELAY` / `ENC_PADDING`.
     fn xing_lame_frame(
         tag_id: &[u8; 4],
@@ -817,6 +840,65 @@ mod tests {
             Mp3Clip::decode(&tag_only),
             Err(Mp3Error::EmptyAudio | Mp3Error::NoValidFrames)
         ));
+    }
+
+    #[test]
+    fn rejects_reservoir_unavailable_frames_including_with_valid_declared_frame_count() {
+        for stereo in [false, true] {
+            let good_frame = mpeg1_l3_frame(48_000, stereo);
+            let leading_reservoir_frame = mpeg1_l3_frame_with_main_data_begin(48_000, stereo, 16);
+            // A 48 kHz 128 kbps frame holds at most 363 bytes of main data (mono) or
+            // 348 bytes (stereo), so after 1 frame a 511-byte back-pointer exceeds
+            // the available reservoir and triggers ReservoirUnavailable mid-stream.
+            let midstream_reservoir_frame =
+                mpeg1_l3_frame_with_main_data_begin(48_000, stereo, 511);
+
+            // Xing declares 5 audio frames, and 5 decodable frames follow, plus 1 extra
+            // leading undecodable ReservoirUnavailable frame (6 physical frames total).
+            // Must reject with ReservoirUnavailable rather than silently skipping it.
+            let mut xing_leading_extra = xing_lame_frame(b"Xing", stereo, 5, 576, 1200);
+            xing_leading_extra.extend_from_slice(&leading_reservoir_frame);
+            for _ in 0..5 {
+                xing_leading_extra.extend_from_slice(&good_frame);
+            }
+            assert!(
+                matches!(
+                    Mp3Clip::decode(&xing_leading_extra),
+                    Err(Mp3Error::ReservoirUnavailable)
+                ),
+                "leading ReservoirUnavailable frame must not bypass declared frame count for stereo={stereo}"
+            );
+
+            // Info declares 5 audio frames, with 1 extra mid-stream ReservoirUnavailable
+            // frame inserted after the first normal frame (6 physical frames total).
+            let mut info_midstream_extra = xing_lame_frame(b"Info", stereo, 5, 576, 1200);
+            info_midstream_extra.extend_from_slice(&good_frame);
+            info_midstream_extra.extend_from_slice(&midstream_reservoir_frame);
+            for _ in 0..4 {
+                info_midstream_extra.extend_from_slice(&good_frame);
+            }
+            assert!(
+                matches!(
+                    Mp3Clip::decode(&info_midstream_extra),
+                    Err(Mp3Error::ReservoirUnavailable)
+                ),
+                "mid-stream ReservoirUnavailable frame must be rejected for stereo={stereo}"
+            );
+
+            // Non-Xing stream starting with a ReservoirUnavailable frame must also be rejected.
+            let mut plain_leading = Vec::new();
+            plain_leading.extend_from_slice(&leading_reservoir_frame);
+            for _ in 0..3 {
+                plain_leading.extend_from_slice(&good_frame);
+            }
+            assert!(
+                matches!(
+                    Mp3Clip::decode(&plain_leading),
+                    Err(Mp3Error::ReservoirUnavailable)
+                ),
+                "plain stream starting with ReservoirUnavailable must fail for stereo={stereo}"
+            );
+        }
     }
 
     #[test]
