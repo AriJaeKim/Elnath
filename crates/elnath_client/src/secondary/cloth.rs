@@ -20,13 +20,9 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
 };
-use std::{
-    ops::Range,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{ops::Range, sync::Mutex};
 
 const H: f32 = 1. / 120.;
 const THICKNESS: f32 = 0.003;
@@ -251,8 +247,11 @@ pub(super) struct Cloth {
     asleep_measured: bool,
     display_gen: u64,
     presented: Mutex<Option<Presented>>,
+    #[cfg(test)]
     reseeds: u64,
+    #[cfg(test)]
     mesh_uploads: AtomicU64,
+    #[cfg(test)]
     normal_rebuilds: AtomicU64,
     old: Option<Body>,
     // Layer anchors at the last fixed step, indexed by Layer.
@@ -531,7 +530,10 @@ impl Cloth {
 
     pub fn reseed(&mut self, a: &[Anchor]) {
         self.wake();
-        self.reseeds += 1;
+        #[cfg(test)]
+        {
+            self.reseeds += 1;
+        }
         let body = threadfit::envelope(a);
         let reach = Reach::new(&body, &body);
         for n in &mut self.nodes {
@@ -1261,6 +1263,7 @@ impl Cloth {
             for (row, i) in rows.iter_mut().zip(range.clone()) {
                 *row = at(i).to_array();
             }
+            #[cfg(test)]
             self.mesh_uploads.fetch_add(1, Ordering::Relaxed);
             if let Some(VertexAttributeValues::Float32x3(rows)) =
                 mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
@@ -1270,6 +1273,7 @@ impl Cloth {
                     rows,
                     faces.map(|ids| (ids.map(|i| i - range.start), ids.map(at))),
                 );
+                #[cfg(test)]
                 self.normal_rebuilds.fetch_add(1, Ordering::Relaxed);
             }
         }
