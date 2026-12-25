@@ -1,9 +1,15 @@
 //! Only fixed ticks change the region. A render frame may contain zero or many.
 use crate::dialogue::{Conversation, Speech, tr};
+use crate::scaffold::{OnboardingScaffold, PlayerAction};
 use crate::{Chase, Resident, Valley, follow, hud, paint, scenery};
-use bevy::{input::InputSystems, light::SimulationLightSystems, prelude::*};
-use elnath_core::{Inventory, ItemKind, RegionId, VerifiedBundle};
+use bevy::{
+    ecs::system::SystemParam, input::InputSystems, light::SimulationLightSystems, prelude::*,
+};
+use elnath_core::{Inventory, Item, ItemKind, Maker, RegionId, Skill, VerifiedBundle};
+use elnath_net::OwnerState;
 use elnath_sim::{Atlas, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND};
+
+mod panels;
 
 pub struct RegionPlugin;
 
@@ -14,6 +20,8 @@ impl Plugin for RegionPlugin {
         crate::sound::controls(app);
         crate::silk::controls(app);
         crate::detail::controls(app);
+        crate::input::register(app);
+        panels::register(app);
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
             .init_resource::<crate::customizer::Studio>()
             .add_systems(Startup, crate::customizer::spawn)
@@ -27,6 +35,8 @@ impl Plugin for RegionPlugin {
             )
             .init_resource::<scenery::RimLight>()
             .init_resource::<Controls>()
+            .init_resource::<QueuedIntent>()
+            .init_resource::<OnboardingScaffold>()
             .init_resource::<hud::Feedback>()
             .init_resource::<Speech>()
             .add_systems(PreUpdate, sample.after(InputSystems))
@@ -47,6 +57,7 @@ impl Plugin for RegionPlugin {
             );
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
+            app.add_systems(Update, observe);
         } else {
             crate::practice::register(app);
             crate::stamina::register(app);
@@ -188,8 +199,18 @@ pub fn interaction(resident: &elnath_sim::Resident) -> RegionIntent {
     }
 }
 
+/// One action from a panel, submitted once in solo or connected play. Only for
+/// one-shot intents: movement and held work belong to `Controls`. It stays here
+/// while an earlier one waits, so check that it is empty before setting it.
+#[derive(Resource, Default)]
+pub(crate) struct QueuedIntent(pub Option<RegionIntent>);
+
 #[derive(Resource, Default)]
 pub(crate) struct Controls {
+    /// Taken from `QueuedIntent`. It goes out before any key.
+    queued: Option<RegionIntent>,
+    /// What `intent` returned last.
+    last: Option<RegionIntent>,
     direction: Vec2,
     jump: bool,
     interact: bool,
@@ -201,12 +222,25 @@ pub(crate) struct Controls {
     work: Option<KeyCode>,
 }
 
+/// What `sample` reads besides the keyboard, and the prompt it keeps current.
+#[derive(SystemParam)]
+pub(crate) struct Desk<'w> {
+    capture: Option<Res<'w, crate::smoke::Capture>>,
+    pad: Res<'w, crate::input::PadState>,
+    glyphs: Res<'w, crate::glyphs::ActiveGlyphFamily>,
+    queued: ResMut<'w, QueuedIntent>,
+    scaffold: ResMut<'w, OnboardingScaffold>,
+    tea: Option<ResMut<'w, crate::tea::TeaBreak>>,
+}
+
+/// Controller buttons arrive as keys from `input::read_pad`. Only the stick,
+/// which has no key, is read here.
 pub(crate) fn sample(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut camera: Single<&mut Chase>,
     studio: Res<crate::customizer::Studio>,
-    capture: Option<Res<crate::smoke::Capture>>,
+    mut desk: Desk,
     mut framing: ResMut<crate::framing::Framing>,
     mut controls: ResMut<Controls>,
 ) {
@@ -217,13 +251,22 @@ pub(crate) fn sample(
     let zoom = axis(ArrowUp, ArrowDown) * dt;
     // The open editor has its own camera. Leave the gameplay one, and the
     // walking direction taken from it, as they were.
-    if studio.open && capture.is_none() {
+    let captured = desk.capture.is_some();
+    if studio.open && !captured {
         framing.nudge(orbit, zoom);
     } else {
         camera.yaw += orbit;
         camera.distance = (camera.distance + zoom * 6.).clamp(3., 13.);
     }
-    let movement = Vec2::new(axis(KeyA, KeyD), axis(KeyW, KeyS)).normalize_or_zero();
+    let mut movement = Vec2::new(axis(KeyA, KeyD), axis(KeyW, KeyS)).normalize_or_zero();
+    let stick = desk.pad.stick();
+    if movement == Vec2::ZERO && stick != Vec2::ZERO {
+        movement = Vec2::new(stick.x, -stick.y);
+        // Walking puts the cup down, as the movement keys do.
+        if let Some(tea) = &mut desk.tea {
+            tea.set_if_neq(default());
+        }
+    }
     controls.direction = Vec2::from_angle(-camera.yaw).rotate(movement);
     // Preserve rising edges across frames shorter than a tick.
     controls.jump |= keys.just_pressed(Space);
@@ -242,6 +285,11 @@ pub(crate) fn sample(
         .find(|&key| keys.just_pressed(key))
         .or(controls.work)
         .filter(|key| keys.pressed(*key));
+    if controls.queued.is_none() && desk.queued.0.is_some() {
+        controls.queued = desk.queued.0.take();
+    }
+    desk.scaffold.set_glyph_family(desk.glyphs.active());
+    desk.scaffold.set_suppressed(studio.open || captured);
 }
 
 pub(crate) struct InputState<'a> {
@@ -264,6 +312,21 @@ impl Controls {
         state: InputState,
         valley: &Valley,
     ) -> Result<RegionIntent, &'static str> {
+        let chosen = self.choose(state, valley);
+        self.last = chosen.ok();
+        chosen
+    }
+
+    fn choose(&mut self, state: InputState, valley: &Valley) -> Result<RegionIntent, &'static str> {
+        if let Some(queued) = self.queued {
+            // Connected play takes an action equal to the last one for a
+            // repeat and drops it. An idle step between them keeps both.
+            if self.last == Some(queued) {
+                return Ok(RegionIntent::Move([0; 3]));
+            }
+            self.queued = None;
+            return Ok(queued);
+        }
         if std::mem::take(&mut self.use_item) {
             return newest_dose(state.pack)
                 .map(RegionIntent::UseItem)
@@ -332,14 +395,195 @@ impl Motion {
     }
 }
 
+/// Whether the player changed place on the ground between two steps. Falling
+/// or landing alone does not count.
+fn travelled(old: (RegionId, PositionMm), new: (RegionId, PositionMm)) -> bool {
+    let ground = |at: PositionMm| [at.0[0], at.0[2]];
+    old.0 != new.0 || ground(old.1) != ground(new.1)
+}
+
+fn produced(item: &Item) -> PlayerAction {
+    if item.provenance.is_some() {
+        PlayerAction::Crafted
+    } else {
+        PlayerAction::Gathered
+    }
+}
+
+/// Whether submission number `seq` is `target` or a later one. They wrap.
+fn reached(seq: u32, target: u32) -> bool {
+    seq.wrapping_sub(target) <= u32::MAX / 2
+}
+
+/// How many items left the pack between two snapshots, not counting finished
+/// work. When a craft and its product may both have come and gone unseen, this
+/// is the lowest number that fits.
+fn items_spent(old: &OwnerState, new: &OwnerState) -> usize {
+    use Skill::*;
+    let gained = |skill| new.skills.xp(skill).saturating_sub(old.skills.xp(skill)) as usize;
+    let held = old.inventory.items();
+    let made_here = |item: &&Item| {
+        let maker = item.provenance.map(|stamp| stamp.maker_id);
+        matches!(maker, Some(Maker::Actor(_))) && !held.contains(item)
+    };
+    let now = new.inventory.items();
+    let made = now.iter().filter(made_here).count();
+    // A gather adds one item. A craft turns two into one.
+    let missing = (held.len() + gained(Foraging)).saturating_sub(made + now.len());
+    // Other practice is a filled order, or a craft whose product is gone too.
+    // Each of those used up a submission of its own.
+    let practised: usize = [Smithing, Pottery, Alchemy, Cooking]
+        .map(gained)
+        .iter()
+        .sum();
+    missing - practised.saturating_sub(made).min(missing / 2)
+}
+
+/// One submission that takes items out of the pack or is refused.
+struct Spend {
+    seq: u32,
+    /// How many fewer items the pack holds afterwards.
+    items: usize,
+    gift: bool,
+}
+
+/// Submissions that spend items, oldest first, until the server's answer to
+/// each is known. Packs and refusals arrive in order, but an acknowledgement
+/// can overtake them. So a missing item always belongs to the oldest one here,
+/// never to a gift sent after it.
+#[derive(Default)]
+pub(crate) struct Spending(Vec<Spend>);
+
+impl Spending {
+    pub fn submitted(&mut self, seq: u32, intent: RegionIntent) {
+        let items = match intent {
+            RegionIntent::Gift(..) | RegionIntent::UseItem(_) => 1,
+            // Both hand over one item for the payment.
+            RegionIntent::Barter { payment, .. } => payment.len() - 1,
+            RegionIntent::Buy { payment, .. } => payment.len() - 1,
+            _ => return,
+        };
+        let gift = matches!(intent, RegionIntent::Gift(..));
+        self.0.push(Spend { seq, items, gift });
+    }
+
+    /// Settle what the step from `old` to `new` answers. Returns whether it
+    /// confirms a gift. Anything uncertain confirms none.
+    pub fn settle(&mut self, old: &OwnerState, new: &OwnerState) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let mut spent = items_spent(old, new);
+        if let Some(refused) = new.rejected.as_ref().map(|r| r.seq) {
+            self.0.retain(|sent| sent.seq != refused);
+            // This refusal may have replaced an earlier one. Unless every
+            // submission left is paid for, which one failed is unknown.
+            let owed: usize = self.0.iter().map(|sent| sent.items).sum();
+            let older = |sent: &Spend| reached(refused, sent.seq);
+            if spent < owed && self.0.iter().any(older) {
+                self.0.retain(|sent| !older(sent));
+                return false;
+            }
+        }
+        let mut settled = 0;
+        let mut gifted = false;
+        for sent in &self.0 {
+            let running = new.seq == sent.seq && new.remaining != 0;
+            if !reached(new.seq, sent.seq) || running || spent < sent.items {
+                break;
+            }
+            spent -= sent.items;
+            gifted |= sent.gift;
+            settled += 1;
+        }
+        self.0.drain(..settled);
+        gifted
+    }
+}
+
+/// What `observe` compares between two snapshots. Fixed size, so keeping it
+/// copies no list.
+#[derive(Clone, Copy)]
+struct Seen {
+    at: (RegionId, PositionMm),
+    seq: u32,
+    helped: bool,
+    met: usize,
+    foraging_xp: u32,
+    /// When the newest craft seen was made. Giving it away does not lower it.
+    crafted_tick: Option<u64>,
+}
+
+impl Seen {
+    fn new(snapshot: &crate::online::Snapshot) -> Self {
+        let owner = &snapshot.owner;
+        let stamps = owner.inventory.items().iter().map(crafted_tick);
+        Self {
+            at: (snapshot.region, snapshot.me),
+            seq: owner.seq,
+            helped: owner.help.is_some(),
+            met: owner.met.len(),
+            foraging_xp: owner.skills.xp(Skill::Foraging),
+            crafted_tick: stamps.max().flatten(),
+        }
+    }
+}
+
+fn crafted_tick(item: &Item) -> Option<u64> {
+    item.provenance.map(|stamp| stamp.tick_crafted)
+}
+
+/// Connected play advances the prompts from the server's snapshots, so an
+/// unconfirmed or refused action never counts. Gifts are settled in
+/// `online::receive`, against their own submission.
+fn observe(
+    snapshot: Res<crate::online::Snapshot>,
+    mut scaffold: ResMut<OnboardingScaffold>,
+    mut seen: Local<Option<Seen>>,
+) {
+    if scaffold.is_complete() || !snapshot.is_changed() {
+        return;
+    }
+    let mut new = Seen::new(&snapshot);
+    let Some(old) = *seen else {
+        *seen = Some(new);
+        return;
+    };
+    new.crafted_tick = new.crafted_tick.max(old.crafted_tick);
+    *seen = Some(new);
+    if travelled(old.at, new.at) {
+        scaffold.record_action(PlayerAction::Moved);
+    }
+    // The reply comes with the acknowledgement of its own Help.
+    let helped = new.helped && (new.seq != old.seq || !old.helped);
+    if helped || (old.at.0 == new.at.0 && new.met > old.met) {
+        scaffold.record_action(PlayerAction::Interacted);
+    }
+    if helped {
+        scaffold.record_action(PlayerAction::Socialized);
+    }
+    // The same rule as `online::finished`. A new product is always last.
+    if let Some(item) = snapshot.owner.inventory.items().last()
+        && match crafted_tick(item) {
+            Some(tick) => Some(tick) > old.crafted_tick,
+            None => new.foraging_xp > old.foraging_xp,
+        }
+    {
+        scaffold.record_action(produced(item));
+    }
+}
+
 pub(crate) fn advance(
     mut journal: ResMut<RegionJournal>,
     mut controls: ResMut<Controls>,
     mut conversation: Conversation,
     mut sounds: MessageWriter<crate::sound::Cue>,
     valley: Res<Valley>,
+    mut scaffold: ResMut<OnboardingScaffold>,
     mut actors: Query<(&mut Motion, &Transform, Option<&Resident>)>,
 ) {
+    let at = journal.sim().actor(0).unwrap();
+    let start = (journal.region(), at);
     let facing = actors
         .iter()
         .find(|(.., resident)| resident.is_none())
@@ -362,7 +606,7 @@ pub(crate) fn advance(
             }
         });
     let input = InputState {
-        at: journal.sim().actor(0).unwrap(),
+        at,
         pack: journal.sim().inventory(0).unwrap(),
         nearby: journal
             .nearest()
@@ -376,7 +620,8 @@ pub(crate) fn advance(
     let result = chosen.and_then(|intent| {
         let gift = match intent {
             RegionIntent::Gift(_, slot) | RegionIntent::UseItem(slot) => {
-                Some(journal.sim().inventory(0).unwrap().items()[slot])
+                // A panel's slot can be stale. The submission then says why.
+                (journal.sim().inventory(0)).and_then(|pack| pack.items().get(slot).copied())
             }
             _ => None,
         };
@@ -387,6 +632,11 @@ pub(crate) fn advance(
         }
         Ok((intent, gift))
     });
+    // Prompts advance on what the simulation accepted, never on a key.
+    let end = journal.sim().actor(0).map(|at| (journal.region(), at));
+    if result.is_ok() && end.is_some_and(|end| travelled(start, end)) {
+        scaffold.record_action(PlayerAction::Moved);
+    }
     match result {
         Err(reason) => {
             // Rejection is atomic. Record an idle tick so time and replay keep moving.
@@ -406,6 +656,8 @@ pub(crate) fn advance(
             );
         }
         Ok((RegionIntent::Gift(id, _), Some(item))) => {
+            scaffold.record_action(PlayerAction::Interacted);
+            scaffold.record_action(PlayerAction::Socialized);
             let slot = journal.sim().slot(id).unwrap();
             let recipient = &journal.sim().residents()[slot];
             let reply = recipient.gift_reply(0, item);
@@ -422,6 +674,10 @@ pub(crate) fn advance(
             conversation.present_reply(journal.sim().tick(), slot, &label, reply);
         }
         Ok((action @ (RegionIntent::Greet(id) | RegionIntent::Help(id)), _)) => {
+            scaffold.record_action(PlayerAction::Interacted);
+            if matches!(action, RegionIntent::Help(_)) {
+                scaffold.record_action(PlayerAction::Socialized);
+            }
             let sim = journal.sim();
             if let Some(reply) = sim.reply(0, action) {
                 let slot = sim.slot(id).unwrap();
@@ -437,6 +693,7 @@ pub(crate) fn advance(
             if journal.sim().task(0).is_none() =>
         {
             let item = journal.sim().inventory(0).unwrap().items().last().unwrap();
+            scaffold.record_action(produced(item));
             sounds.write(if item.provenance.is_some() {
                 crate::sound::Cue::Forge
             } else {
@@ -3377,5 +3634,798 @@ pub(crate) mod tests {
             assert!(text.contains(&resident.profile.name));
             assert!(text.contains(&resident.profile.daily_drive));
         }
+    }
+
+    fn plug(app: &mut App, name: &'static str) -> Entity {
+        app.world_mut()
+            .spawn((Gamepad::default(), Name::new(name)))
+            .id()
+    }
+
+    fn pad(app: &mut App, id: Entity) -> Mut<'_, Gamepad> {
+        app.world_mut().get_mut(id).unwrap()
+    }
+
+    fn push(app: &mut App, id: Entity, stick: Vec2) {
+        let mut pad = pad(app, id);
+        pad.analog_mut().set(GamepadAxis::LeftStickX, stick.x);
+        pad.analog_mut().set(GamepadAxis::LeftStickY, stick.y);
+    }
+
+    /// One frame, after which the button edges are gone as in a running app.
+    fn pad_frame(app: &mut App, id: Entity, ms: u64) {
+        frame(app, ms);
+        if let Some(mut pad) = app.world_mut().get_mut::<Gamepad>(id) {
+            pad.digital_mut().clear();
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Touch {
+        Stick(Vec2),
+        Button(GamepadButton),
+        Chord(GamepadButton, GamepadButton),
+    }
+
+    /// What `hold` does, on a controller.
+    fn pad_hold(app: &mut App, id: Entity, touch: Touch, quarters: usize) {
+        let mut set = |down: bool| {
+            let level = f32::from(down);
+            match touch {
+                Touch::Stick(stick) => push(app, id, stick * level),
+                Touch::Button(button) | Touch::Chord(_, button) => {
+                    let mut pad = pad(app, id);
+                    if let Touch::Chord(trigger, _) = touch {
+                        pad.analog_mut().set(trigger, level);
+                    }
+                    if down {
+                        pad.digital_mut().press(button);
+                    } else {
+                        pad.digital_mut().release(button);
+                    }
+                }
+            }
+            for _ in 0..if down { quarters } else { 1 } {
+                pad_frame(app, id, if down { 250 } else { 17 });
+            }
+        };
+        set(true);
+        set(false);
+    }
+
+    fn look_north(app: &mut App) {
+        let world = app.world_mut();
+        world.query::<&mut Chase>().single_mut(world).unwrap().yaw = 0.;
+    }
+
+    fn scaffold(app: &App) -> OnboardingScaffold {
+        *app.world().resource()
+    }
+
+    /// Both journals hold the same entries and both worlds the same bytes.
+    fn assert_same_play(one: &App, other: &App) {
+        let [ours, theirs] = [one, other].map(|app| app.world().resource::<RegionJournal>());
+        assert_eq!(ours.changes, theirs.changes);
+        assert_eq!(ours.atlas.digest().unwrap(), theirs.atlas.digest().unwrap());
+        assert_eq!(ours.atlas.save().unwrap(), theirs.atlas.save().unwrap());
+        assert_replay(one);
+        assert_replay(other);
+    }
+
+    #[test]
+    fn gamepad_and_keyboard_submit_identical_intents() {
+        use crate::input::{HotbarAction, HotbarBank, HotbarDirection, HotbarResource, HotbarSlot};
+        use GamepadButton::{
+            DPadDown, DPadLeft, DPadUp, East, LeftTrigger2 as LT, North, RightTrigger2 as RT,
+            South, West,
+        };
+        use KeyCode::*;
+        use Touch::*;
+        /// Action keys pressed, in order. The stick has no key.
+        #[derive(Resource, Default)]
+        struct Pressed(Vec<KeyCode>);
+        let mut keyboard = client();
+        let mut gamepad = client();
+        for app in [&mut keyboard, &mut gamepad] {
+            look_north(app);
+            app.init_resource::<Pressed>().add_systems(
+                PreUpdate,
+                (|keys: Res<ButtonInput<KeyCode>>, mut pressed: ResMut<Pressed>| {
+                    pressed.0.extend(
+                        keys.get_just_pressed()
+                            .filter(|key| !matches!(key, KeyW | KeyA | KeyS | KeyD)),
+                    );
+                })
+                .after(InputSystems),
+            );
+        }
+        let id = plug(&mut gamepad, "Xbox Wireless Controller");
+        let [up, down, left, right] = [Vec2::Y, -Vec2::Y, -Vec2::X, Vec2::X].map(Stick);
+        let both = |keyboard: &mut App, gamepad: &mut App, steps: &[(KeyCode, Touch, usize)]| {
+            for &(key, touch, quarters) in steps {
+                hold(keyboard, key, quarters);
+                pad_hold(gamepad, id, touch, quarters);
+                assert_eq!(lines(keyboard), lines(gamepad), "{touch:?}");
+            }
+        };
+        // The cottage route on seed 42, then back to the plaza with one craft.
+        both(
+            &mut keyboard,
+            &mut gamepad,
+            &[
+                (KeyF, Chord(LT, North), 5),
+                (KeyA, left, 14),
+                (KeyS, down, 11),
+                // The d-pad shares the four hotbar slots.
+                (KeyF, Chord(LT, DPadUp), 5),
+                (KeyW, up, 11),
+                (KeyD, right, 9),
+                (KeyW, up, 2),
+                (KeyC, Chord(LT, South), 8),
+                (KeyS, down, 2),
+                (KeyD, right, 5),
+            ],
+        );
+        for app in [&mut keyboard, &mut gamepad] {
+            assert_eq!(newest_craft(sim(app).inventory(0).unwrap()), Some(0));
+            wait_for_visitor(app);
+        }
+        both(
+            &mut keyboard,
+            &mut gamepad,
+            &[
+                (KeyE, Chord(LT, East), 1),
+                (KeyE, Chord(LT, East), 1),
+                (KeyG, Chord(RT, North), 1),
+                (KeyR, Chord(LT, DPadLeft), 1),
+                // Nothing to drink: the same refusal on both.
+                (KeyU, Chord(RT, East), 1),
+                (Space, Button(South), 1),
+                (KeyJ, Chord(RT, West), 4),
+                (ShiftLeft, Chord(RT, DPadDown), 4),
+            ],
+        );
+        // Without a trigger a face button other than South does nothing.
+        for button in [North, East, West] {
+            pad_hold(&mut gamepad, id, Button(button), 1);
+            frame(&mut keyboard, 250);
+            frame(&mut keyboard, 17);
+        }
+        // Actions without a slot by default work once bound.
+        let mut hotbar = gamepad.world_mut().resource_mut::<HotbarResource>();
+        for (direction, action) in [
+            (HotbarDirection::North, HotbarAction::HeavyStrike),
+            (HotbarDirection::East, HotbarAction::ToggleShield),
+            (HotbarDirection::South, HotbarAction::TeaBreak),
+        ] {
+            hotbar
+                .0
+                .bind(HotbarSlot::new(HotbarBank::Left, direction), action);
+        }
+        both(
+            &mut keyboard,
+            &mut gamepad,
+            &[
+                (KeyN, Chord(LT, North), 4),
+                (KeyH, Chord(LT, East), 1),
+                (KeyT, Chord(LT, South), 2),
+            ],
+        );
+        let changes = &keyboard.world().resource::<RegionJournal>().changes;
+        for wanted in [
+            |intent: &RegionIntent| matches!(intent, RegionIntent::Gather),
+            |intent: &RegionIntent| matches!(intent, RegionIntent::Craft(_)),
+            |intent: &RegionIntent| matches!(intent, RegionIntent::Greet(_)),
+            |intent: &RegionIntent| matches!(intent, RegionIntent::Help(_)),
+            |intent: &RegionIntent| matches!(intent, RegionIntent::Gift(..)),
+            |intent: &RegionIntent| matches!(intent, RegionIntent::Dodge(_)),
+        ] {
+            assert!(changes.iter().any(|(_, intent)| wanted(intent)));
+        }
+        assert_same_play(&keyboard, &gamepad);
+        let [keys, buttons] =
+            [&keyboard, &gamepad].map(|app| app.world().resource::<Pressed>().0.clone());
+        assert_eq!(keys, buttons);
+        assert_eq!(
+            keys,
+            [
+                KeyF, KeyF, KeyC, KeyE, KeyE, KeyG, KeyR, KeyU, Space, KeyJ, ShiftLeft, KeyN, KeyH,
+                KeyT
+            ]
+        );
+    }
+
+    #[test]
+    fn a_controller_never_leaves_a_key_stuck() {
+        use GamepadButton::*;
+        let mut app = client();
+        let held = |app: &App, key| app.world().resource::<ButtonInput<KeyCode>>().pressed(key);
+        let id = plug(&mut app, "Xbox Wireless Controller");
+        let start = |app: &mut App| {
+            let mut pad = pad(app, id);
+            pad.analog_mut().set(LeftTrigger2, 1.);
+            pad.digital_mut().press(North);
+            pad_frame(app, id, 17);
+        };
+        start(&mut app);
+        assert!(held(&app, KeyCode::KeyF));
+        // Letting the trigger go first does not cut the work short.
+        pad(&mut app, id).analog_mut().set(LeftTrigger2, 0.);
+        pad_frame(&mut app, id, 17);
+        assert!(held(&app, KeyCode::KeyF));
+        // A second controller held at rest changes nothing.
+        let spare = plug(&mut app, "DualSense Wireless Controller");
+        pad_frame(&mut app, id, 17);
+        assert!(held(&app, KeyCode::KeyF));
+        // Unplugged in mid-press, Bevy takes the component away.
+        app.world_mut().entity_mut(id).remove::<Gamepad>();
+        frame(&mut app, 17);
+        assert!(!held(&app, KeyCode::KeyF));
+        app.world_mut().despawn(spare);
+        // A key a finger already holds stays the finger's.
+        app.world_mut().entity_mut(id).insert(Gamepad::default());
+        press(&mut app, KeyCode::KeyF);
+        frame(&mut app, 17);
+        start(&mut app);
+        pad(&mut app, id).digital_mut().release(North);
+        pad_frame(&mut app, id, 17);
+        assert!(held(&app, KeyCode::KeyF));
+    }
+
+    #[test]
+    fn stick_drift_inside_deadzone_leaves_replay_unchanged() {
+        use crate::glyphs::{ActiveGlyphFamily, GlyphFamily};
+        use KeyCode::*;
+        let mut drifting = client();
+        let mut plain = client();
+        let id = plug(&mut drifting, "Xbox Wireless Controller");
+        for (step, key) in [KeyF, KeyW, Space, KeyA, KeyE, KeyD]
+            .into_iter()
+            .enumerate()
+        {
+            // Worn sticks rest off centre and wander, up to 0.14 of 0.15.
+            let drift = Vec2::from_angle(step as f32) * 0.14;
+            push(&mut drifting, id, drift);
+            let mut worn = pad(&mut drifting, id);
+            worn.analog_mut().set(GamepadAxis::RightStickX, drift.y);
+            worn.analog_mut().set(GamepadAxis::RightStickY, drift.x);
+            for app in [&mut drifting, &mut plain] {
+                hold(app, key, 3);
+                for _ in 0..20 {
+                    frame(app, 17);
+                }
+            }
+            let state = drifting.world().resource::<crate::input::PadState>();
+            assert_eq!(state.stick(), Vec2::ZERO);
+            let glyphs = drifting.world().resource::<ActiveGlyphFamily>();
+            assert_eq!(glyphs.active(), GlyphFamily::KeyboardMouse);
+        }
+        assert!(sim(&drifting).tick() > 300);
+        assert_same_play(&drifting, &plain);
+    }
+
+    #[test]
+    fn glyphs_follow_last_active_device() {
+        use crate::glyphs::{ActiveGlyphFamily, GlyphFamily};
+        use bevy::input::mouse::AccumulatedMouseMotion;
+        let mut app = client();
+        app.init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<ButtonInput<MouseButton>>();
+        let family = |app: &App| {
+            let family = app.world().resource::<ActiveGlyphFamily>().active();
+            assert_eq!(scaffold(app).glyph_family(), family);
+            family
+        };
+        let xbox = plug(&mut app, "Xbox Wireless Controller");
+        let sony = plug(&mut app, "DualSense Wireless Controller");
+        let tap = |app: &mut App, id, button| {
+            pad(app, id).digital_mut().press(button);
+            pad_frame(app, id, 17);
+            pad(app, id).digital_mut().release(button);
+            pad_frame(app, id, 17);
+        };
+        pad_frame(&mut app, xbox, 17);
+        assert_eq!(family(&app), GlyphFamily::KeyboardMouse);
+        // South also presses Space. That must not pass for the keyboard.
+        tap(&mut app, xbox, GamepadButton::South);
+        assert_eq!(family(&app), GlyphFamily::Xbox);
+        tap(&mut app, sony, GamepadButton::North);
+        assert_eq!(family(&app), GlyphFamily::PlayStation);
+        hold(&mut app, KeyCode::KeyW, 1);
+        assert_eq!(family(&app), GlyphFamily::KeyboardMouse);
+        // The stick has to stay out for two frames.
+        push(&mut app, xbox, Vec2::new(0., 0.6));
+        pad_frame(&mut app, xbox, 17);
+        assert_eq!(family(&app), GlyphFamily::KeyboardMouse);
+        pad_frame(&mut app, xbox, 17);
+        assert_eq!(family(&app), GlyphFamily::Xbox);
+        push(&mut app, xbox, Vec2::ZERO);
+        // So does the mouse. One knock of the desk is not enough.
+        app.insert_resource(AccumulatedMouseMotion {
+            delta: Vec2::new(12., 5.),
+        });
+        frame(&mut app, 17);
+        assert_eq!(family(&app), GlyphFamily::Xbox);
+        frame(&mut app, 17);
+        assert_eq!(family(&app), GlyphFamily::KeyboardMouse);
+        app.insert_resource(AccumulatedMouseMotion::default());
+        tap(&mut app, sony, GamepadButton::South);
+        assert_eq!(family(&app), GlyphFamily::PlayStation);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        frame(&mut app, 17);
+        assert_eq!(family(&app), GlyphFamily::KeyboardMouse);
+    }
+
+    #[test]
+    fn scaffold_advances_only_on_accepted_actions() {
+        use crate::online::Snapshot;
+        use crate::scaffold::ScaffoldTier::*;
+        use KeyCode::*;
+        let mut app = client();
+        let fresh = OnboardingScaffold::new();
+        wait_until_alone(&mut app);
+        // Pressed, but refused, without effect or let go too early.
+        for key in [KeyG, KeyU, KeyC, KeyE, KeyR, Space, KeyJ] {
+            hold(&mut app, key, 1);
+            assert_eq!(scaffold(&app), fresh, "{key:?}");
+        }
+        hold(&mut app, KeyF, 2);
+        assert!(sim(&app).inventory(0).unwrap().items().is_empty());
+        assert_eq!(scaffold(&app), fresh);
+        // Finished work counts, though the first prompt still asks for a walk.
+        hold(&mut app, KeyF, 5);
+        assert_eq!(sim(&app).inventory(0).unwrap().items().len(), 1);
+        assert_ne!(scaffold(&app), fresh);
+        assert_eq!(scaffold(&app).tier(), Move);
+        let elsewhere = handover(&app);
+        hold(&mut app, KeyD, 1);
+        assert_eq!(scaffold(&app).tier(), Interact);
+        hold(&mut app, KeyA, 1);
+        wait_for_visitor(&mut app);
+        assert_eq!(scaffold(&app).tier(), Interact);
+        hold(&mut app, KeyE, 1);
+        assert_eq!(scaffold(&app).tier(), Socialize);
+        hold(&mut app, KeyE, 1);
+        assert_eq!(scaffold(&app).tier(), Complete);
+        assert_replay(&app);
+
+        // Connected play counts what the server confirms.
+        let (mut app, mut server) = connect(elsewhere, "en-US");
+        let mut play = |app: &mut App, key, frames| connected_hold(app, &mut server, key, frames);
+        for key in [KeyG, KeyU, KeyC, Space] {
+            play(&mut app, key, 6);
+            assert_eq!(scaffold(&app), fresh, "{key:?}");
+        }
+        // This one passes the desktop and only the server refuses it.
+        let id = app.world().resource::<Valley>().houses[0].resident.id;
+        app.world_mut().resource_mut::<QueuedIntent>().0 = Some(RegionIntent::Gift(id, 9));
+        play(&mut app, KeyR, 12);
+        let owner = &app.world().resource::<Snapshot>().owner;
+        assert!(owner.rejected.is_some());
+        assert_eq!(scaffold(&app), fresh);
+        play(&mut app, KeyF, 80);
+        assert_ne!(scaffold(&app), fresh);
+        assert_eq!(scaffold(&app).tier(), Move);
+        play(&mut app, KeyD, 10);
+        assert_eq!(scaffold(&app).tier(), Interact);
+        play(&mut app, KeyA, 10);
+        for _ in 0..2_000 {
+            let world = app.world();
+            let snapshot = world.resource::<Snapshot>();
+            let near = snapshot.nearest(world.resource::<Valley>());
+            if near.is_some_and(|(_, d, _)| d <= REACH_SQ_MM) {
+                break;
+            }
+            play(&mut app, F24, 1);
+        }
+        assert_eq!(scaffold(&app).tier(), Interact);
+        play(&mut app, KeyE, 12);
+        assert_eq!(scaffold(&app).tier(), Socialize);
+        play(&mut app, KeyE, 12);
+        assert_eq!(scaffold(&app).tier(), Complete);
+    }
+
+    #[test]
+    fn connected_gift_credit_follows_its_own_submission() {
+        use crate::online::Snapshot;
+        use KeyCode::*;
+        // One tonic, carried to a visitor on the plaza.
+        let mut solo = client();
+        look_north(&mut solo);
+        for (key, quarters) in [
+            (KeyF, 5),
+            (KeyA, 14),
+            (KeyS, 11),
+            (KeyF, 5),
+            (KeyW, 11),
+            (KeyD, 9),
+            (KeyW, 2),
+            (KeyR, 1),
+            (KeyC, 8),
+            (KeyS, 2),
+            (KeyD, 5),
+        ] {
+            hold(&mut solo, key, quarters);
+        }
+        assert_eq!(newest_dose(sim(&solo).inventory(0).unwrap()), Some(0));
+        wait_for_visitor(&mut solo);
+        let (visitor, _) = solo.world().resource::<RegionJournal>().nearest().unwrap();
+        let id = visitor.profile.id;
+        let gift = |slot| RegionIntent::Gift(id, slot);
+        let dose = RegionIntent::UseItem(0);
+        // Slot 9 is empty, and so is slot 0 once the tonic is gone.
+        for (name, actions, credited, refused) in [
+            ("use, refused gift", [dose, gift(9)], false, true),
+            (
+                "use, refused gift of the same slot",
+                [dose, gift(0)],
+                false,
+                true,
+            ),
+            ("refused gift, use", [gift(9), dose], false, true),
+            ("gift, refused use", [gift(0), dose], true, true),
+            (
+                "gift, idle",
+                [gift(0), RegionIntent::Move([0; 3])],
+                true,
+                false,
+            ),
+        ] {
+            let (mut app, mut server) = connect(handover(&solo), "en-US");
+            for _ in 0..20 {
+                frame(&mut app, 17);
+                server.update();
+            }
+            let before = scaffold(&app);
+            // The second waits in `Controls`, so it goes out in the very frame
+            // that brings the answer to the first.
+            for action in actions {
+                let mut queued = app.world_mut().resource_mut::<QueuedIntent>();
+                assert_eq!(queued.0.replace(action), None, "{name}");
+                frame(&mut app, 17);
+            }
+            assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+            assert!(app.world().resource::<Controls>().queued.is_some());
+            for _ in 0..20 {
+                server.update();
+                frame(&mut app, 17);
+            }
+            let owner = &app.world().resource::<Snapshot>().owner;
+            assert!(owner.inventory.items().is_empty(), "{name}");
+            assert_eq!(owner.rejected.is_some(), refused, "{name}");
+            let mut wanted = before;
+            if credited {
+                wanted.record_action(PlayerAction::Interacted);
+                wanted.record_action(PlayerAction::Socialized);
+                assert_ne!(wanted, before);
+            }
+            assert_eq!(scaffold(&app), wanted, "{name}");
+        }
+    }
+
+    /// The tonic goes to an item use whose new pack is late. Then the gift is
+    /// acknowledged and that pack arrives, both ahead of the gift's answer.
+    #[test]
+    fn a_delayed_gift_refusal_never_earns_credit() {
+        use crate::online::{Snapshot, deliver};
+        use KeyCode::*;
+        // One spare material and one tonic, carried to a visitor.
+        let mut solo = client();
+        look_north(&mut solo);
+        for (key, quarters) in [
+            (KeyF, 5),
+            (KeyF, 5),
+            (KeyA, 14),
+            (KeyS, 11),
+            (KeyF, 5),
+            (KeyW, 11),
+            (KeyD, 9),
+            (KeyW, 2),
+            (KeyR, 1),
+            (KeyC, 8),
+            (KeyS, 2),
+            (KeyD, 5),
+        ] {
+            hold(&mut solo, key, quarters);
+        }
+        let pack = sim(&solo).inventory(0).unwrap().clone();
+        assert_eq!((pack.items().len(), newest_dose(&pack)), (2, Some(1)));
+        wait_for_visitor(&mut solo);
+        let (visitor, _) = solo.world().resource::<RegionJournal>().nearest().unwrap();
+        let id = visitor.profile.id;
+        // Slot 1 still shows the tonic on screen. On the server it is empty.
+        for (slot, accepted) in [(1, false), (0, true)] {
+            let (mut app, mut server) = connect(handover(&solo), "en-US");
+            for _ in 0..20 {
+                frame(&mut app, 17);
+                server.update();
+            }
+            let before = scaffold(&app);
+            let gift = RegionIntent::Gift(id, slot);
+            for action in [RegionIntent::UseItem(1), gift] {
+                app.world_mut().resource_mut::<QueuedIntent>().0 = Some(action);
+                frame(&mut app, 17);
+            }
+            // The use ran. Show its acknowledgement and hold its pack back.
+            let mut used = None;
+            for _ in 0..20 {
+                server.update();
+                deliver(&mut app, |owner| {
+                    if owner.inventory != pack {
+                        used = Some(owner.inventory.clone());
+                        owner.inventory = pack.clone();
+                    }
+                });
+                if used.is_some() {
+                    break;
+                }
+            }
+            let used = used.expect("the server ran the item use");
+            assert_eq!(used.items(), &pack.items()[..1]);
+            frame(&mut app, 17);
+            let owner = &app.world().resource::<Snapshot>().owner;
+            assert_eq!((&owner.inventory, &owner.rejected), (&pack, &None));
+            let sent = owner.seq.wrapping_add(1);
+            assert_eq!(app.world().resource::<Controls>().last, Some(gift));
+            // The gift's acknowledgement and the use's pack, but no answer.
+            deliver(&mut app, |owner| {
+                (owner.seq, owner.remaining) = (sent, 0);
+                owner.inventory = used.clone();
+            });
+            frame(&mut app, 17);
+            let owner = &app.world().resource::<Snapshot>().owner;
+            assert_eq!((owner.seq, &owner.inventory), (sent, &used));
+            assert_eq!(owner.rejected, None);
+            assert_eq!(scaffold(&app), before, "slot {slot}, unanswered");
+            // Now the server's own answer.
+            for _ in 0..20 {
+                server.update();
+                frame(&mut app, 17);
+            }
+            let owner = &app.world().resource::<Snapshot>().owner;
+            let refused = owner.rejected.as_ref().map(|r| r.seq);
+            assert_eq!(refused, (!accepted).then_some(sent));
+            assert_eq!(owner.inventory.items().is_empty(), accepted);
+            let mut wanted = before;
+            if accepted {
+                wanted.record_action(PlayerAction::Interacted);
+                wanted.record_action(PlayerAction::Socialized);
+                assert_ne!(wanted, before);
+            }
+            assert_eq!(scaffold(&app), wanted, "slot {slot}, answered");
+        }
+    }
+
+    #[test]
+    fn a_gift_waits_for_its_own_answer() {
+        use elnath_net::Rejection;
+        let refusal = |seq| {
+            Some(Rejection {
+                seq,
+                tick: 0,
+                reason: "no".into(),
+            })
+        };
+        let mut sent = network_snapshot().owner;
+        for kind in [ItemKind::Clay, ItemKind::Reed, ItemKind::Clay] {
+            sent.inventory.add(Item::raw(kind)).unwrap();
+        }
+        // Submission numbers wrap.
+        let seq = u32::MAX;
+        sent.seq = seq - 1;
+        // An older refusal says nothing about it.
+        sent.rejected = refusal(seq - 1);
+        let gift = || {
+            let mut spending = Spending::default();
+            spending.submitted(seq, RegionIntent::Gift(elnath_core::NpcId::Potter, 0));
+            spending
+        };
+        // Acknowledged ahead of its answer, then refused.
+        let mut acked = sent.clone();
+        acked.seq = seq;
+        let mut refused = acked.clone();
+        refused.rejected = refusal(seq);
+        let mut spending = gift();
+        assert!(!spending.settle(&sent, &acked));
+        assert_eq!(spending.0.len(), 1);
+        assert!(!spending.settle(&acked, &refused));
+        assert!(spending.0.is_empty());
+        // Accepted, with the answer after the next acknowledgement.
+        acked.seq = seq.wrapping_add(1);
+        let mut gone = acked.clone();
+        gone.inventory.take(0).unwrap();
+        let mut spending = gift();
+        assert!(!spending.settle(&sent, &acked));
+        assert!(spending.settle(&acked, &gone));
+        assert!(!spending.settle(&acked, &gone), "credit is given once");
+        // Not acknowledged, or still running.
+        let mut early = gone.clone();
+        early.seq = seq - 1;
+        assert!(!gift().settle(&sent, &early));
+        (early.seq, early.remaining) = (seq, 1);
+        assert!(!gift().settle(&sent, &early));
+        // An item is gone, and the use after the gift was refused. Only the
+        // gift can have taken it.
+        gone.rejected = refusal(seq.wrapping_add(1));
+        let mut spending = gift();
+        spending.submitted(seq.wrapping_add(1), RegionIntent::UseItem(0));
+        assert!(spending.settle(&sent, &gone));
+        assert!(spending.0.is_empty());
+    }
+
+    /// Every run of four actions, with every choice of which answers are late.
+    #[test]
+    fn no_order_of_late_answers_credits_a_refused_gift() {
+        use elnath_net::Rejection;
+        #[derive(Clone, Copy, Debug)]
+        enum Act {
+            Use,
+            BadUse,
+            Gift,
+            FilledOrder,
+            BadGift,
+            Gather,
+            Craft,
+        }
+        use Act::*;
+        const ACTS: [Act; 7] = [Use, BadUse, Gift, FilledOrder, BadGift, Gather, Craft];
+        const LENGTH: u32 = 4;
+        let mut start = network_snapshot().owner;
+        start.seq = u32::MAX - 1;
+        for kind in [ItemKind::Clay, ItemKind::Reed, ItemKind::Ore] {
+            start.inventory.add(Item::raw(kind)).unwrap();
+        }
+        let id = elnath_core::NpcId::Potter;
+        for run in 0..ACTS.len().pow(LENGTH) {
+            let acts = [0, 1, 2, 3].map(|i| ACTS[run / ACTS.len().pow(i) % ACTS.len()]);
+            for late in 0..1 << LENGTH {
+                let mut server = start.clone();
+                let mut client = start.clone();
+                let mut spending = Spending::default();
+                let (mut given, mut credited) = (0, 0);
+                for (i, act) in acts.into_iter().enumerate() {
+                    server.seq = server.seq.wrapping_add(1);
+                    let intent = match act {
+                        Use | BadUse => RegionIntent::UseItem(0),
+                        Gift | FilledOrder | BadGift => RegionIntent::Gift(id, 0),
+                        Gather => RegionIntent::Gather,
+                        Craft => RegionIntent::Craft(ItemKind::Pot),
+                    };
+                    spending.submitted(server.seq, intent);
+                    let pack = &mut server.inventory;
+                    let done = match act {
+                        // The newest item, so a fresh craft can go unseen.
+                        Use | Gift | FilledOrder => {
+                            pack.take(pack.items().len().wrapping_sub(1)).is_some()
+                        }
+                        BadUse | BadGift => false,
+                        Gather => pack.add(Item::raw(ItemKind::Clay)).is_ok(),
+                        Craft => pack.craft(ItemKind::Pot, 1, i as u64, 0).is_ok(),
+                    };
+                    match act {
+                        Gather if done => server.skills.practise(Skill::Foraging),
+                        FilledOrder | Craft if done => server.skills.practise(Skill::Pottery),
+                        _ => {}
+                    }
+                    given += usize::from(done && matches!(act, Gift | FilledOrder));
+                    if !done {
+                        server.rejected = Some(Rejection {
+                            seq: server.seq,
+                            tick: i as u64,
+                            reason: "no".into(),
+                        });
+                    }
+                    // The acknowledgement always arrives. The rest may be late.
+                    let mut acked = client.clone();
+                    acked.seq = server.seq;
+                    assert!(!spending.settle(&client, &acked), "{acts:?} {late:b}");
+                    client = acked;
+                    if late & (1 << i) == 0 {
+                        credited += usize::from(spending.settle(&client, &server));
+                        client = server.clone();
+                        assert!(credited <= given, "{acts:?} {late:b}");
+                    }
+                    // Nothing late, so every accepted gift counts at once.
+                    if late == 0 {
+                        assert_eq!(credited, given, "{acts:?}");
+                    }
+                }
+                credited += usize::from(spending.settle(&client, &server));
+                assert!(credited <= given, "{acts:?} {late:b}");
+            }
+        }
+    }
+
+    #[test]
+    fn scaffold_leaves_replay_unchanged() {
+        use KeyCode::*;
+        let mut guided = client();
+        let mut plain = client();
+        plain
+            .world_mut()
+            .resource_mut::<OnboardingScaffold>()
+            .dismiss();
+        for app in [&mut guided, &mut plain] {
+            hold(app, KeyG, 1);
+            hold(app, KeyF, 5);
+            hold(app, KeyD, 1);
+            hold(app, KeyA, 1);
+            wait_for_visitor(app);
+            hold(app, KeyE, 1);
+            hold(app, KeyE, 1);
+        }
+        assert!(scaffold(&guided).is_complete());
+        assert_same_play(&guided, &plain);
+    }
+
+    #[test]
+    fn queued_intent_reaches_solo_and_online_once() {
+        use crate::online::Snapshot;
+        const DODGE: RegionIntent = RegionIntent::Dodge([1000, 0]);
+        const JUMP: RegionIntent = RegionIntent::Move([0, 1, 0]);
+        let queue = |app: &mut App, intent| {
+            let mut queued = app.world_mut().resource_mut::<QueuedIntent>();
+            assert_eq!(queued.0.replace(intent), None);
+        };
+        let mut app = client();
+        let count = |app: &App, wanted| {
+            let journal = app.world().resource::<RegionJournal>();
+            journal
+                .changes
+                .iter()
+                .filter(|(_, intent)| *intent == wanted)
+                .count()
+        };
+        queue(&mut app, DODGE);
+        for _ in 0..60 {
+            frame(&mut app, 17);
+        }
+        assert_eq!(count(&app, DODGE), 1);
+        // The second waits its turn, and an equal one is not merged with it.
+        queue(&mut app, JUMP);
+        frame(&mut app, 0);
+        queue(&mut app, JUMP);
+        for _ in 0..60 {
+            frame(&mut app, 17);
+        }
+        assert_eq!(count(&app, JUMP), 2);
+        // A slot the pack does not have is refused, not a panic.
+        queue(&mut app, RegionIntent::UseItem(9));
+        frame(&mut app, 34);
+        assert_eq!(count(&app, RegionIntent::UseItem(9)), 0);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        assert_replay(&app);
+
+        let atlas = Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        let (mut app, mut server) = connect(atlas, "en-US");
+        let seq = |app: &App| app.world().resource::<Snapshot>().owner.seq;
+        // The server's own count of accepted dodges is the stamina they cost.
+        let mut settle = |app: &mut App, frames| {
+            let mut dodges = 0;
+            let mut dodging = false;
+            for _ in 0..frames {
+                frame(app, 17);
+                server.update();
+                let zone = server.world().resource::<elnath_net::ZoneServer>();
+                let now = zone.sim(0).unwrap().dodge(0).is_some();
+                dodges += usize::from(now && !dodging);
+                dodging = now;
+            }
+            dodges
+        };
+        settle(&mut app, 10);
+        let before = seq(&app);
+        queue(&mut app, DODGE);
+        assert_eq!(settle(&mut app, 90), 1);
+        // The dodge and the idle step after it.
+        assert_eq!(seq(&app), before + 2);
+        queue(&mut app, JUMP);
+        frame(&mut app, 0);
+        queue(&mut app, JUMP);
+        assert_eq!(settle(&mut app, 60), 0);
+        assert_eq!(seq(&app), before + 6);
+        assert_eq!(app.world().resource::<Snapshot>().owner.rejected, None);
     }
 }

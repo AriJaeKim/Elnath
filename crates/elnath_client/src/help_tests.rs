@@ -137,6 +137,66 @@ fn connected_play_lists_every_control_but_the_solo_ones() {
 }
 
 #[test]
+fn the_card_follows_the_controller_and_the_onboarding_prompt() {
+    use crate::live::tests::hold;
+    for locale in ["en-US", "ja-JP"] {
+        let speech = Speech::new(locale);
+        let mut app = solo(locale);
+        let id = app
+            .world_mut()
+            .spawn((Gamepad::default(), Name::new("Xbox Wireless Controller")))
+            .id();
+        let select = |app: &mut App| {
+            for down in [true, false] {
+                let mut pad = app.world_mut().get_mut::<Gamepad>(id).unwrap();
+                if down {
+                    pad.digital_mut().press(GamepadButton::Select);
+                } else {
+                    pad.digital_mut().release(GamepadButton::Select);
+                }
+                frame(app, 17);
+                app.world_mut()
+                    .get_mut::<Gamepad>(id)
+                    .unwrap()
+                    .digital_mut()
+                    .clear();
+            }
+        };
+        tap(&mut app, KeyCode::F1);
+        let rows = card(&mut app).unwrap();
+        let walk = format!("[WASD] {}", speech.label("scaffold-move"));
+        assert_eq!(rows.last(), Some(&walk));
+        select(&mut app);
+        assert_eq!(card(&mut app), None);
+        select(&mut app);
+        let rows = card(&mut app).unwrap();
+        let walk = format!("[LS] {}", speech.label("scaffold-move"));
+        assert_eq!(rows.last(), Some(&walk));
+        assert_eq!(rows[1], speech.label("help-close").replace("F1", "VIEW"));
+        // Heavy strikes, the shield and tea have no slot, so their keys stay.
+        for cap in ["LS", "LT+Y", "RT+Y", "MENU", "RT+X / N", "H", "T", "F6"] {
+            assert!(rows.iter().any(|row| row == cap), "{cap}");
+        }
+        // The open card is redrawn when the device or the prompt changes.
+        hold(&mut app, KeyCode::KeyD, 1);
+        let rows = card(&mut app).unwrap();
+        let greet = format!("[E] {}", speech.label("scaffold-interact"));
+        assert_eq!(rows.last(), Some(&greet));
+        assert!(rows.iter().any(|row| row == "WASD"));
+        // Card and prompt together end above the practice readout at 527 px.
+        let world = app.world_mut();
+        let node = world
+            .query_filtered::<&Node, With<Card>>()
+            .single(world)
+            .unwrap();
+        let Val::Px(height) = node.height else {
+            panic!("{:?}", node.height)
+        };
+        assert!(20. + height < 527., "{height}");
+    }
+}
+
+#[test]
 fn every_line_on_the_card_is_translated_and_fits_at_full_size() {
     let used: BTreeSet<&str> = GROUPS
         .iter()

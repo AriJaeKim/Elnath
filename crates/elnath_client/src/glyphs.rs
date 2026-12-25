@@ -4,13 +4,6 @@
 //! and controller families only on explicit button presses or sustained stick
 //! deflection (`>= 0.35` for `>= 2` consecutive frames), preventing prompt
 //! flicker from idle analog drift.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; presentation-only drift-immune glyph switcher"
-    )
-)]
 
 pub use crate::input::GlyphFamily;
 use crate::input::{
@@ -39,11 +32,35 @@ pub enum PromptControl {
     Gift,
     UseItem,
     Dodge,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no prompt names a raw button yet")
+    )]
     LeftTrigger,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no prompt names a raw button yet")
+    )]
     RightTrigger,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no prompt names a raw button yet")
+    )]
     North,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no prompt names a raw button yet")
+    )]
     East,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no prompt names a raw button yet")
+    )]
     South,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no prompt names a raw button yet")
+    )]
     West,
     Help,
     Customize,
@@ -305,6 +322,7 @@ impl ActiveGlyphFamily {
         self.active
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "prompts pass the live hotbar"))]
     pub const fn label(&self, control: PromptControl) -> &'static str {
         glyph_label(self.active, control)
     }
@@ -317,6 +335,10 @@ impl ActiveGlyphFamily {
         glyph_label_with_hotbar(self.active, control, hotbar)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no panel lists hotbar slots yet")
+    )]
     pub const fn binding_label(&self, slot: HotbarSlot) -> Option<&'static str> {
         glyph_label_for_binding(self.active, slot)
     }

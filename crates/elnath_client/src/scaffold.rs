@@ -4,13 +4,6 @@
 //! automatically as the player naturally acts (`Move -> Interact ->
 //! GatherOrCraft -> Socialize -> Complete`) without modal popups or tutorial
 //! walls. Strictly presentation-only: touches no simulation, journal, or save.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; presentation-only single-prompt onboarding scaffold"
-    )
-)]
 
 use crate::{
     dialogue::Speech,
@@ -108,6 +101,7 @@ impl OnboardingScaffold {
         }
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by tests"))]
     pub const fn tier(&self) -> ScaffoldTier {
         self.tier
     }
@@ -116,6 +110,7 @@ impl OnboardingScaffold {
         self.tier.is_complete()
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by tests"))]
     pub const fn glyph_family(&self) -> GlyphFamily {
         self.glyph_family
     }
@@ -130,11 +125,16 @@ impl OnboardingScaffold {
         self.suppressed = suppressed;
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by tests"))]
     pub const fn is_suppressed(&self) -> bool {
         self.suppressed
     }
 
     /// Permanently dismisses onboarding prompts for this session.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no setting turns the prompts off yet")
+    )]
     pub fn dismiss(&mut self) {
         self.completed_mask = ALL_BITS;
         self.tier = ScaffoldTier::Complete;

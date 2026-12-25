@@ -3,10 +3,14 @@
 use crate::{
     customizer::{self, Studio},
     dialogue::Speech,
+    glyphs::{ActiveGlyphFamily, GlyphFamily, PromptControl, glyph_label_for_action},
     hud::{self, AQUA, LIME},
+    input::{CrossHotbarLite, HotbarAction, HotbarResource},
     online::Snapshot,
+    scaffold::{OnboardingScaffold, ScaffoldPrompt},
 };
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
+use std::borrow::Cow;
 
 /// Printed on `--help` / `-h` and on argument errors. Never echoes raw args.
 pub(crate) const CLI_USAGE: &str = "\
@@ -80,11 +84,39 @@ pub fn register(app: &mut App, capture: bool) {
     }
 }
 
+/// What to press. Caps are not translated.
+#[derive(Clone, Copy)]
+enum Cap {
+    /// The same on every device: only the keyboard has it.
+    Key(&'static str),
+    Control(PromptControl),
+    Action(HotbarAction),
+    Pair(HotbarAction, HotbarAction),
+}
+
+impl Cap {
+    fn text(self, glyphs: &ActiveGlyphFamily, hotbar: &CrossHotbarLite) -> Cow<'static, str> {
+        // An action with no controller slot still has its key.
+        let action = |action| {
+            glyphs
+                .action_label(hotbar, action)
+                .or_else(|| glyph_label_for_action(GlyphFamily::KeyboardMouse, hotbar, action))
+                .unwrap_or_default()
+        };
+        match self {
+            Self::Key(key) => key.into(),
+            Self::Control(control) => glyphs.label_with_hotbar(control, hotbar).into(),
+            Self::Action(one) => action(one).into(),
+            Self::Pair(one, other) => format!("{} / {}", action(one), action(other)).into(),
+        }
+    }
+}
+
 struct Group {
     title: &'static str,
     solo_only: bool,
-    /// Key caps, which are not translated, and the message beside each.
-    rows: &'static [(&'static str, &'static str)],
+    /// Each cap and the message beside it.
+    rows: &'static [(Cap, &'static str)],
 }
 
 const GROUPS: [Group; 4] = [
@@ -92,77 +124,136 @@ const GROUPS: [Group; 4] = [
         title: "help-movement",
         solo_only: false,
         rows: &[
-            ("WASD", "help-walk"),
-            ("SPACE", "help-jump"),
-            ("LEFT/RIGHT", "help-orbit"),
-            ("UP/DOWN", "help-zoom"),
+            (Cap::Control(PromptControl::Move), "help-walk"),
+            (Cap::Control(PromptControl::Jump), "help-jump"),
+            (Cap::Key("LEFT/RIGHT"), "help-orbit"),
+            (Cap::Key("UP/DOWN"), "help-zoom"),
         ],
     },
     Group {
         title: "help-village",
         solo_only: false,
         rows: &[
-            ("E", "help-greet"),
-            ("F", "help-gather"),
-            ("C", "help-craft"),
-            ("R", "help-recipe"),
-            ("G", "help-gift"),
-            ("U", "help-use"),
+            (Cap::Control(PromptControl::Interact), "help-greet"),
+            (Cap::Control(PromptControl::Gather), "help-gather"),
+            (Cap::Control(PromptControl::Craft), "help-craft"),
+            (Cap::Control(PromptControl::CycleRecipe), "help-recipe"),
+            (Cap::Control(PromptControl::Gift), "help-gift"),
+            (Cap::Control(PromptControl::UseItem), "help-use"),
         ],
     },
     Group {
         title: "help-practice",
         solo_only: true,
         rows: &[
-            ("SHIFT", "help-dodge"),
-            ("J / N", "help-strikes"),
-            ("H", "help-shield"),
-            ("T", "help-tea"),
+            (Cap::Control(PromptControl::Dodge), "help-dodge"),
+            (
+                Cap::Pair(HotbarAction::LightStrike, HotbarAction::HeavyStrike),
+                "help-strikes",
+            ),
+            (Cap::Action(HotbarAction::ToggleShield), "help-shield"),
+            (Cap::Action(HotbarAction::TeaBreak), "help-tea"),
         ],
     },
     Group {
         title: "help-visuals",
         solo_only: false,
         rows: &[
-            ("F6", "help-face"),
-            ("F7", "help-wind"),
-            ("F8", "help-style"),
-            ("F9", "help-detail"),
-            ("K", "help-customize"),
-            ("M", "help-sound"),
+            (Cap::Key("F6"), "help-face"),
+            (Cap::Key("F7"), "help-wind"),
+            (Cap::Key("F8"), "help-style"),
+            (Cap::Key("F9"), "help-detail"),
+            (Cap::Control(PromptControl::Customize), "help-customize"),
+            (Cap::Key("M"), "help-sound"),
             // No key changes the language. It is a launch option.
-            ("--locale", "help-locale"),
+            (Cap::Key("--locale"), "help-locale"),
         ],
     },
 ];
 
-#[derive(Component)]
-pub(crate) struct Card;
+/// The device and onboarding prompt the open card shows.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub(crate) struct Card {
+    family: GlyphFamily,
+    prompt: Option<ScaffoldPrompt>,
+}
+
+#[derive(SystemParam)]
+struct Prompts<'w> {
+    glyphs: Res<'w, ActiveGlyphFamily>,
+    hotbar: Res<'w, HotbarResource>,
+    scaffold: Res<'w, OnboardingScaffold>,
+}
 
 fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
     studio: Res<Studio>,
     speech: Res<Speech>,
     online: Option<Res<Snapshot>>,
-    card: Option<Single<Entity, With<Card>>>,
+    prompts: Prompts,
+    card: Option<Single<(Entity, &Card)>>,
     mut commands: Commands,
 ) {
     let pressed = keys.just_pressed(KeyCode::F1);
-    if let Some(card) = card {
-        if pressed || studio.open {
-            commands.entity(*card).despawn();
+    let current = Card {
+        family: prompts.glyphs.active(),
+        prompt: prompts.scaffold.active_prompt(),
+    };
+    let open = if let Some(card) = card {
+        let (id, shown) = *card;
+        let closing = pressed || studio.open;
+        if !closing && *shown == current {
+            return;
         }
-    } else if pressed && !studio.open {
-        spawn(&mut commands, &speech, online.is_some());
+        commands.entity(id).despawn();
+        !closing
+    } else {
+        pressed && !studio.open
+    };
+    if open {
+        let (glyphs, hotbar) = (&prompts.glyphs, &prompts.hotbar.0);
+        spawn_for(
+            &mut commands,
+            &speech,
+            online.is_some(),
+            glyphs,
+            hotbar,
+            current,
+        );
     }
+}
+
+/// The keyboard card without a prompt, for the HUD layout check.
+#[cfg(test)]
+pub(crate) fn spawn(commands: &mut Commands, speech: &Speech, connected: bool) {
+    let glyphs = ActiveGlyphFamily::new();
+    let card = Card {
+        family: glyphs.active(),
+        prompt: None,
+    };
+    spawn_for(
+        commands,
+        speech,
+        connected,
+        &glyphs,
+        &CrossHotbarLite::DEFAULT,
+        card,
+    );
 }
 
 /// Fills the column between the left and right HUD plates, above the toast
 /// and the practice readout.
-pub(crate) fn spawn(commands: &mut Commands, speech: &Speech, connected: bool) {
+fn spawn_for(
+    commands: &mut Commands,
+    speech: &Speech,
+    connected: bool,
+    glyphs: &ActiveGlyphFamily,
+    hotbar: &CrossHotbarLite,
+    card: Card,
+) {
     const WIDTH: i32 = 490;
     const ROW: i32 = 17;
-    const HEADING: i32 = 25;
+    const HEADING: i32 = 22;
     let groups = || {
         GROUPS
             .iter()
@@ -171,10 +262,11 @@ pub(crate) fn spawn(commands: &mut Commands, speech: &Speech, connected: bool) {
     let height = 44
         + groups()
             .map(|group| HEADING + ROW * group.rows.len() as i32)
-            .sum::<i32>();
+            .sum::<i32>()
+        + if card.prompt.is_some() { ROW } else { 0 };
     commands
         .spawn((
-            Card,
+            card,
             hud::panel(WIDTH, height, 700 - height, Val::Auto, px(412), AQUA),
             GlobalZIndex(40),
         ))
@@ -185,19 +277,25 @@ pub(crate) fn spawn(commands: &mut Commands, speech: &Speech, connected: bool) {
                 "help-solo"
             });
             p.spawn(hud::row(title, 17., LIME, [16, 9], 330));
-            let close = speech.label("help-close");
+            // The message names the key. A controller has its own button.
+            let key = glyphs.label_with_hotbar(PromptControl::Help, hotbar);
+            let close = speech.label("help-close").replace("F1", key);
             p.spawn(hud::row(close, 14., AQUA, [362, 11], 110));
             let mut y = 34;
             for group in groups() {
                 let title = speech.label(group.title);
                 p.spawn(hud::row(title, 14., LIME, [16, y + 5], 456));
                 y += HEADING;
-                for &(key, action) in group.rows {
-                    p.spawn(hud::row(key, 14., AQUA, [16, y], 92));
+                for &(cap, action) in group.rows {
+                    let cap = cap.text(glyphs, hotbar);
+                    p.spawn(hud::row(cap, 14., AQUA, [16, y], 92));
                     let action = speech.label(action);
                     p.spawn(hud::row(action, 14., Color::WHITE, [116, y], 356));
                     y += ROW;
                 }
+            }
+            if let Some(prompt) = card.prompt {
+                p.spawn(hud::row(prompt.format(speech), 14., LIME, [16, y + 3], 456));
             }
         });
 }

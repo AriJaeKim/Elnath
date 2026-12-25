@@ -7,12 +7,8 @@
 //!
 //! Every vector shares one space, best the avatar's model space: `f32` loses
 //! the promised accuracy kilometres from its origin.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no caller until locomotion.rs may be edited")
-)]
 
-use bevy::math::{Mat3, Quat, Vec3};
+use bevy::math::{Mat3, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI};
 
 /// Shorter bones have no usable direction.
@@ -245,16 +241,25 @@ pub(crate) struct FootPose {
     pub foot_delta: Quat,
 }
 
-/// Plants one ankle on sloped ground. `None` for input `solve_two_bone_ik`
-/// would refuse, or a normal that does not point up.
+/// Plants one ankle on sloped ground directly beneath `foot.ankle`. `None` for
+/// input `solve_two_bone_ik` would refuse, or a normal that does not point up.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn foot_ground_ik(foot: &FootGround) -> Option<FootPose> {
+    foot_ground_target_ik(foot, Vec2::new(foot.ankle.x, foot.ankle.z))
+}
+
+/// Plants one ankle on sloped or stepped ground at horizontal `target_xz` (for
+/// world-space foot pinning and curb/slope adjustment). `None` for non-finite
+/// inputs, degenerate bones, or a normal that does not point up.
+pub(crate) fn foot_ground_target_ik(foot: &FootGround, target_xz: Vec2) -> Option<FootPose> {
     let numbers = [
         foot.ground_y_m,
         foot.ankle_clearance_m,
         foot.pelvis_drop_m,
         foot.weight,
     ];
-    if !(numbers.iter().all(|n| n.is_finite()) && foot.forward.is_finite()) {
+    if !(numbers.iter().all(|n| n.is_finite()) && foot.forward.is_finite() && target_xz.is_finite())
+    {
         return None;
     }
     let normal = foot.ground_normal.try_normalize().filter(|n| n.y > 0.)?;
@@ -263,7 +268,7 @@ pub(crate) fn foot_ground_ik(foot: &FootGround) -> Option<FootPose> {
     let normal = slope * Vec3::Y;
     // Straight up, the plane through the ankle is further away on a slope.
     let ankle_y = foot.ground_y_m + foot.ankle_clearance_m.max(0.) / normal.y;
-    let target = foot.ankle.with_y(ankle_y);
+    let target = Vec3::new(target_xz.x, ankle_y, target_xz.y);
 
     let [a, b] = [
         (foot.knee - foot.hip).length(),
@@ -309,6 +314,34 @@ pub(crate) fn foot_ground_ik(foot: &FootGround) -> Option<FootPose> {
         pelvis_drop_m: drop,
         leg,
         foot_delta: Quat::IDENTITY.slerp(slope, weight),
+    })
+}
+
+/// Two-pass foot ground IK for a pair of legs sharing one pelvis drop. Pass 1
+/// determines the largest required drop; pass 2 re-solves any leg whose first
+/// pass used a smaller drop so both feet stay planted together.
+pub(crate) fn solve_feet_ground_ik(
+    feet: [FootGround; 2],
+    targets_xz: [Vec2; 2],
+) -> [Option<FootPose>; 2] {
+    let first = [
+        foot_ground_target_ik(&feet[0], targets_xz[0]),
+        foot_ground_target_ik(&feet[1], targets_xz[1]),
+    ];
+    let shared_drop = first
+        .iter()
+        .flatten()
+        .map(|pose| pose.pelvis_drop_m)
+        .fold(0_f32, f32::max);
+    [0, 1].map(|i| match first[i] {
+        Some(pose) if shared_drop > pose.pelvis_drop_m + 1e-6 => foot_ground_target_ik(
+            &FootGround {
+                pelvis_drop_m: shared_drop,
+                ..feet[i]
+            },
+            targets_xz[i],
+        ),
+        other => other,
     })
 }
 
@@ -759,6 +792,128 @@ mod tests {
         let pose = solve_two_bone_ik(&limb).unwrap();
         assert!(pose.tip.distance(limb.target) < ACCURACY_M);
         assert!(pose.mid.y < limb.root.y.min(limb.target.y));
+    }
+
+    #[test]
+    fn curb_45mm_and_slope_15deg_reach_target_without_nan_or_knee_lock() {
+        const CURB_M: f32 = 0.045;
+        let knee_flex = |root: Vec3, pose: &FootPose| {
+            let hip = root - Vec3::Y * pose.pelvis_drop_m;
+            (pose.leg.mid - hip).angle_between(pose.leg.tip - pose.leg.mid)
+        };
+
+        // Asymmetric 0.045 m curb: left foot stepped up on curb, right on road,
+        // and vice versa (standing on curb with right foot dropping -0.045 m).
+        for heights in [[CURB_M, 0.], [0., -CURB_M], [-CURB_M, CURB_M]] {
+            let feet = [0, 1].map(|i| {
+                let mut f = planted();
+                let sign = if i == 0 { 1. } else { -1. };
+                f.hip.x = sign * 0.09;
+                f.knee.x = sign * 0.09;
+                f.ankle.x = sign * 0.09;
+                f.ground_y_m = heights[i];
+                f
+            });
+            let targets = feet.map(|f| Vec2::new(f.ankle.x, f.ankle.z));
+            let poses = solve_feet_ground_ik(feet, targets);
+            let shared_drop = poses[0]
+                .unwrap()
+                .pelvis_drop_m
+                .max(poses[1].unwrap().pelvis_drop_m);
+            for (i, (foot, pose)) in feet.iter().zip(poses).enumerate() {
+                let pose = pose.expect("curb IK must succeed");
+                assert!((pose.pelvis_drop_m - shared_drop).abs() < 1e-5);
+                let expected_y = foot.ground_y_m + foot.ankle_clearance_m;
+                assert!(
+                    (pose.leg.tip.y - expected_y).abs() < ACCURACY_M,
+                    "foot {i} curb height err: got {}, expected {expected_y}",
+                    pose.leg.tip.y
+                );
+                let flex = knee_flex(foot.hip, &pose);
+                assert!(
+                    (KNEE_FLEX_RAD[0] - 1e-3..=KNEE_FLEX_RAD[1] + 1e-3).contains(&flex),
+                    "foot {i} knee flex out of bounds: {flex}"
+                );
+                assert!(
+                    pose.leg.root_delta.is_normalized()
+                        && pose.leg.mid_delta.is_normalized()
+                        && pose.foot_delta.is_normalized()
+                );
+            }
+        }
+
+        // Smooth continuous sweep across +/-0.045 m curb without knee-lock pop.
+        let mut prev_flex: Option<f32> = None;
+        for step in -45..=45 {
+            let h = step as f32 * 0.001;
+            let foot = FootGround {
+                ground_y_m: h,
+                ..planted()
+            };
+            let pose = foot_ground_ik(&foot).expect("curb sweep must succeed");
+            let flex = knee_flex(foot.hip, &pose);
+            assert!((KNEE_FLEX_RAD[0] - 1e-3..=KNEE_FLEX_RAD[1] + 1e-3).contains(&flex));
+            if let Some(before) = prev_flex {
+                assert!(
+                    (flex - before).abs() < 0.05,
+                    "knee pop at {h}m: {before} -> {flex}"
+                );
+            }
+            prev_flex = Some(flex);
+        }
+
+        // +/-15 degree slopes across 8 headings.
+        for heading in 0..8 {
+            let yaw = Quat::from_rotation_y(heading as f32 * TAU / 8.);
+            for deg in [-15_f32, 15_f32] {
+                let normal = yaw * Quat::from_rotation_x(deg.to_radians()) * Vec3::Y;
+                let foot = FootGround {
+                    ground_y_m: 0.02 * deg.signum(),
+                    ground_normal: normal,
+                    ..planted()
+                };
+                let pose = foot_ground_ik(&foot).expect("15-deg slope IK must succeed");
+                let below = foot.ankle.with_y(foot.ground_y_m);
+                let clearance = (pose.leg.tip - below).dot(normal);
+                assert!(
+                    (clearance - foot.ankle_clearance_m).abs() < ACCURACY_M,
+                    "slope {deg} deg heading {heading}: clearance {clearance}"
+                );
+                assert!((pose.foot_delta * Vec3::Y).distance(normal) < 1e-3);
+                let flex = knee_flex(foot.hip, &pose);
+                assert!((KNEE_FLEX_RAD[0] - 1e-3..=KNEE_FLEX_RAD[1] + 1e-3).contains(&flex));
+            }
+        }
+    }
+
+    #[test]
+    fn foot_ground_target_ik_reaches_pinned_xz_and_never_allocates() {
+        let mut left = planted();
+        let mut right = planted();
+        left.hip.x = 0.09;
+        left.knee.x = 0.09;
+        left.ankle.x = 0.09;
+        right.hip.x = -0.09;
+        right.knee.x = -0.09;
+        right.ankle.x = -0.09;
+        left.ground_y_m = 0.045;
+        right.ground_y_m = -0.03;
+        let targets = [Vec2::new(0.11, 0.14), Vec2::new(-0.08, -0.12)];
+        let poses = solve_feet_ground_ik([left, right], targets);
+        for (i, pose) in poses.iter().enumerate() {
+            let pose = pose.expect("pinned target IK must succeed");
+            assert!(
+                (Vec2::new(pose.leg.tip.x, pose.leg.tip.z) - targets[i]).length() < ACCURACY_M,
+                "foot {i} missed pinned XZ target"
+            );
+        }
+        assert_eq!(foot_ground_target_ik(&left, Vec2::new(f32::NAN, 0.)), None);
+        let allocs = crate::heap::allocs(|| {
+            for _ in 0..2_000 {
+                std::hint::black_box(solve_feet_ground_ik([left, right], targets));
+            }
+        });
+        assert_eq!(allocs, 0);
     }
 
     #[test]
