@@ -199,13 +199,15 @@ pub(crate) fn subtract_spans(range: [f32; 2], cuts: &[[f32; 2]]) -> Vec<[f32; 2]
 
 /// Appends watertight bevelled dressed-stone curbstones along the uninterrupted edges
 /// of a road or plaza, cleanly stopping at every intersecting street or plaza mouth.
+/// Returns each emitted curb span's top-surface `(centre, size_xz)` so `Paving` keeps
+/// character soles and foot shadows flush with the raised stone top.
 pub(crate) fn append_curb_runs(
     brush: &mut Brush,
     centre: Vec3,
     size: Vec2,
     cut_rects: &[Rect],
     plaza: bool,
-) {
+) -> Vec<(Vec3, Vec2)> {
     const BEVEL_M: f32 = 0.022;
     const MARGIN_M: f32 = 0.015;
     let profile = [
@@ -218,8 +220,9 @@ pub(crate) fn append_curb_runs(
     let caps = fan(profile.len());
     let half = size / 2.;
     let turned = size.x > size.y;
+    let mut slabs = Vec::new();
 
-    let emit_x_edge = |brush: &mut Brush, side: f32| {
+    let emit_x_edge = |brush: &mut Brush, slabs: &mut Vec<(Vec3, Vec2)>, side: f32| {
         let edge_x = centre.x + side * (half.x - CURB_WIDTH_M);
         let strip_min_x = edge_x.min(edge_x + side * CURB_WIDTH_M) - MARGIN_M;
         let strip_max_x = edge_x.max(edge_x + side * CURB_WIDTH_M) + MARGIN_M;
@@ -235,42 +238,57 @@ pub(crate) fn append_curb_runs(
             Quat::from_rotation_y(PI)
         };
         let pose = Transform::from_xyz(edge_x, centre.y, centre.z).with_rotation(rot);
+        let slab_x = edge_x + side * CURB_WIDTH_M * 0.5;
         for [z0, z1] in spans {
             let z_range = if side > 0. { [z0, z1] } else { [-z1, -z0] };
             extrude(brush, &profile, &caps, z_range, pose, |_| STONES[1]);
+            slabs.push((
+                Vec3::new(slab_x, centre.y + CURB_HEIGHT_M, centre.z + (z0 + z1) * 0.5),
+                Vec2::new(CURB_WIDTH_M, z1 - z0),
+            ));
         }
     };
 
-    let emit_z_edge = |brush: &mut Brush, side: f32| {
-        let edge_z = centre.z + side * (half.y - CURB_WIDTH_M);
-        let strip_min_z = edge_z.min(edge_z + side * CURB_WIDTH_M) - MARGIN_M;
-        let strip_max_z = edge_z.max(edge_z + side * CURB_WIDTH_M) + MARGIN_M;
-        let cuts: Vec<[f32; 2]> = cut_rects
-            .iter()
-            .filter(|r| r.max.y > strip_min_z && r.min.y < strip_max_z)
-            .map(|r| [r.min.x - centre.x - MARGIN_M, r.max.x - centre.x + MARGIN_M])
-            .collect();
-        let spans = subtract_spans([-half.x, half.x], &cuts);
-        let rot = Quat::from_rotation_y(-side * FRAC_PI_2);
-        let pose = Transform::from_xyz(centre.x, centre.y, edge_z).with_rotation(rot);
-        for [x0, x1] in spans {
-            let z_range = if side > 0. { [-x1, -x0] } else { [x0, x1] };
-            extrude(brush, &profile, &caps, z_range, pose, |_| STONES[1]);
-        }
-    };
+    let emit_z_edge =
+        |brush: &mut Brush, slabs: &mut Vec<(Vec3, Vec2)>, side: f32, end_trim: f32| {
+            let edge_z = centre.z + side * (half.y - CURB_WIDTH_M);
+            let strip_min_z = edge_z.min(edge_z + side * CURB_WIDTH_M) - MARGIN_M;
+            let strip_max_z = edge_z.max(edge_z + side * CURB_WIDTH_M) + MARGIN_M;
+            let cuts: Vec<[f32; 2]> = cut_rects
+                .iter()
+                .filter(|r| r.max.y > strip_min_z && r.min.y < strip_max_z)
+                .map(|r| [r.min.x - centre.x - MARGIN_M, r.max.x - centre.x + MARGIN_M])
+                .collect();
+            let span_half = (half.x - end_trim).max(0.);
+            let spans = subtract_spans([-span_half, span_half], &cuts);
+            let rot = Quat::from_rotation_y(-side * FRAC_PI_2);
+            let pose = Transform::from_xyz(centre.x, centre.y, edge_z).with_rotation(rot);
+            let slab_z = edge_z + side * CURB_WIDTH_M * 0.5;
+            for [x0, x1] in spans {
+                let z_range = if side > 0. { [-x1, -x0] } else { [x0, x1] };
+                extrude(brush, &profile, &caps, z_range, pose, |_| STONES[1]);
+                slabs.push((
+                    Vec3::new(centre.x + (x0 + x1) * 0.5, centre.y + CURB_HEIGHT_M, slab_z),
+                    Vec2::new(x1 - x0, CURB_WIDTH_M),
+                ));
+            }
+        };
 
     if plaza {
-        emit_x_edge(brush, -1.);
-        emit_x_edge(brush, 1.);
-        emit_z_edge(brush, -1.);
-        emit_z_edge(brush, 1.);
+        emit_x_edge(brush, &mut slabs, -1.);
+        emit_x_edge(brush, &mut slabs, 1.);
+        // Trim Z-edge runs by CURB_WIDTH_M at both ends so they butt cleanly against the
+        // X-edge runs without overlapping 0.16 m corner squares or crossing bevels.
+        emit_z_edge(brush, &mut slabs, -1., CURB_WIDTH_M);
+        emit_z_edge(brush, &mut slabs, 1., CURB_WIDTH_M);
     } else if turned {
-        emit_z_edge(brush, -1.);
-        emit_z_edge(brush, 1.);
+        emit_z_edge(brush, &mut slabs, -1., 0.);
+        emit_z_edge(brush, &mut slabs, 1., 0.);
     } else {
-        emit_x_edge(brush, -1.);
-        emit_x_edge(brush, 1.);
+        emit_x_edge(brush, &mut slabs, -1.);
+        emit_x_edge(brush, &mut slabs, 1.);
     }
+    slabs
 }
 
 /// Extrudes a watertight wrought-iron scroll ribbon of width `2 * half_thickness`
@@ -1064,7 +1082,8 @@ mod tests {
     fn curb_runs_are_watertight_grounded_and_clear_intersections() {
         let mut brush = Brush::default();
         let cross = Rect::from_center_size(Vec2::ZERO, Vec2::new(12., 3.));
-        append_curb_runs(&mut brush, Vec3::ZERO, Vec2::new(3., 24.), &[cross], false);
+        let slabs = append_curb_runs(&mut brush, Vec3::ZERO, Vec2::new(3., 24.), &[cross], false);
+        assert_eq!(slabs.len(), 4);
         let mesh = brush.finish();
         assert!(volume(&mesh).expect("watertight curbs") > 0.);
         let pts = vectors(&mesh, Mesh::ATTRIBUTE_POSITION);
@@ -1077,6 +1096,55 @@ mod tests {
         assert!((hi_y - CURB_HEIGHT_M).abs() < TOLERANCE_M);
         // No curb vertex lies inside the crossing street mouth.
         assert!(pts.iter().all(|p| p.z.abs() >= 1.5 - 1e-3));
+    }
+
+    #[test]
+    fn plaza_curb_corners_butt_cleanly_without_overlapping() {
+        let mut brush = Brush::default();
+        let plaza_size = Vec2::new(10., 8.);
+        let road_east = Rect::from_center_size(Vec2::new(8., 0.), Vec2::new(8., 3.));
+        let slabs = append_curb_runs(&mut brush, Vec3::ZERO, plaza_size, &[road_east], true);
+        assert_eq!(slabs.len(), 5);
+        let mesh = brush.finish();
+        let vol = volume(&mesh).expect("watertight plaza curbs");
+        assert!(vol > 0.);
+
+        let rects: Vec<Rect> = slabs
+            .iter()
+            .map(|&(c, s)| Rect::from_center_size(c.xz(), s))
+            .collect();
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                let overlap = a.intersect(*b);
+                let area = overlap.size().x.max(0.) * overlap.size().y.max(0.);
+                assert!(
+                    area <= 1e-6,
+                    "plaza curb spans overlap by {area} m^2: {a:?} vs {b:?}"
+                );
+            }
+        }
+
+        // Trimmed Z-edge runs stop at +-(half.x - CURB_WIDTH_M) so corners do not double-cover.
+        let z_runs: Vec<_> = rects
+            .iter()
+            .filter(|r| (r.size().y - CURB_WIDTH_M).abs() < 1e-4)
+            .collect();
+        assert_eq!(z_runs.len(), 2);
+        let expected_half_x = plaza_size.x / 2. - CURB_WIDTH_M;
+        for run in z_runs {
+            assert!((run.min.x + expected_half_x).abs() < 1e-4);
+            assert!((run.max.x - expected_half_x).abs() < 1e-4);
+        }
+
+        // Mesh volume matches the exact non-overlapping profile area times emitted span lengths.
+        const BEVEL_M: f32 = 0.022;
+        let profile_area = CURB_WIDTH_M * (CURB_HEIGHT_M + CURB_SKIRT_M) - 0.5 * BEVEL_M * BEVEL_M;
+        let total_len: f32 = slabs.iter().map(|&(_, s)| s.x.max(s.y)).sum();
+        assert!(
+            (vol - profile_area * total_len).abs() < 1e-3,
+            "volume {vol} != expected {}",
+            profile_area * total_len
+        );
     }
 
     #[test]

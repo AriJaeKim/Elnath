@@ -162,6 +162,9 @@ const DOOR_OPENING_TOP_M: f32 = 2.04;
 const DOOR_ARCH_RISE_M: f32 = 0.22;
 const WINDOW_SASH_Z_M: f32 = -0.14;
 const STEP_TOP_M: f32 = 0.26;
+/// Height the stone door threshold rises proud of `STEP_TOP_M` / `PLINTH_TOP_M`
+/// so the portal floor never z-fights with the wall fill, plinth top or top step.
+const DOOR_THRESHOLD_PROUD_M: f32 = 0.008;
 const PLINTH_LEDGE_M: f32 = 0.14;
 const PLINTH_TOP_M: f32 = 0.26;
 /// Walls at least this tall get a second storey above the string course.
@@ -1358,12 +1361,15 @@ fn door(kit: &mut Kit, front: Transform, portal: Opening, forge: bool, stone: u3
             stone,
         );
     });
-    // Projecting stone threshold sill bridging the top step into the recess.
+    // Projecting stone threshold sill sitting cleanly proud of STEP_TOP_M and PLINTH_TOP_M
+    // so its top face has zero coplanar overlap with the portal wall fill, plinth or top step.
+    const THRESHOLD_H: f32 = 0.07;
+    let threshold_top = STEP_TOP_M + DOOR_THRESHOLD_PROUD_M;
     kit.solid(
         ("door threshold", Stone, stone),
         front,
-        [0., STEP_TOP_M - 0.035, -0.05],
-        [2. * portal.half + 0.28, 0.07, DOOR_RECESS_M + 0.14],
+        [0., threshold_top - THRESHOLD_H / 2., -0.05],
+        [2. * portal.half + 0.28, THRESHOLD_H, DOOR_RECESS_M + 0.14],
     );
     // Moulded stone impost caps where the door jambs meet the arch spring line.
     for side in [-1., 1.] {
@@ -2079,6 +2085,55 @@ pub(crate) mod tests {
                 .filter(|part| part.name == "window lintels")
                 .count();
             assert!(lintels >= 4);
+        }
+    }
+
+    #[test]
+    fn door_threshold_sits_strictly_above_step_plinth_and_wall_fill_top() {
+        for house in houses().take(12) {
+            let front = house.size_mm[2] as f32 / 2000.;
+            let parts = pieces(house);
+            let [threshold_lo, threshold_hi] = parts
+                .iter()
+                .find(|part| part.name == "door threshold")
+                .map(bounds)
+                .expect("door threshold");
+            let plinth_top = parts
+                .iter()
+                .filter(|part| part.name == "plinth")
+                .map(|part| bounds(part)[1].y)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let wall_fill_top = parts
+                .iter()
+                .filter(|part| part.name == "wall")
+                .flat_map(|part| vectors(&part.mesh, Mesh::ATTRIBUTE_POSITION))
+                .filter(|p| {
+                    p.x.abs() <= DOOR_OPENING_HALF_M + TOLERANCE_M
+                        && p.z >= front - WINDOW_RECESS_M - TOLERANCE_M
+                        && p.y <= 0.5
+                })
+                .fold(f32::NEG_INFINITY, |hi, p| hi.max(p.y));
+
+            assert!(
+                threshold_hi.y >= STEP_TOP_M + DOOR_THRESHOLD_PROUD_M - TOLERANCE_M,
+                "threshold top {} must sit proud of STEP_TOP_M ({STEP_TOP_M})",
+                threshold_hi.y
+            );
+            assert!(
+                threshold_hi.y > plinth_top + 0.005,
+                "threshold top {} coplanar with plinth top {plinth_top}",
+                threshold_hi.y
+            );
+            assert!(
+                threshold_hi.y > wall_fill_top + 0.005,
+                "threshold top {} coplanar with portal wall fill top {wall_fill_top}",
+                threshold_hi.y
+            );
+            assert!(
+                threshold_lo.y > PLINTH_LEDGE_M + 0.01,
+                "threshold bottom {} coplanar with plinth ledge {PLINTH_LEDGE_M}",
+                threshold_lo.y
+            );
         }
     }
 }

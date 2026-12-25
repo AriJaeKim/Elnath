@@ -56,6 +56,21 @@ impl Paving {
         });
     }
 
+    pub(crate) fn add_curbs(
+        &mut self,
+        brush: &mut Brush,
+        centre: Vec3,
+        size: Vec2,
+        cut_rects: &[Rect],
+        plaza: bool,
+    ) {
+        for (curb_centre, curb_size) in
+            street::append_curb_runs(brush, centre, size, cut_rects, plaza)
+        {
+            self.slab(curb_centre, curb_size);
+        }
+    }
+
     pub(crate) fn height(&self, xz: Vec2, terrain: f32) -> f32 {
         let mut top = terrain;
         for slab in &self.slabs {
@@ -344,7 +359,7 @@ pub fn spawn(
             mesh
         };
         commands.spawn(piece(&meshes.add(inlay_mesh), &setts, inlay_at, Vec3::ONE));
-        street::append_curb_runs(&mut curb_brush, at, size, &others, plaza);
+        surfaces.add_curbs(&mut curb_brush, at, size, &others, plaza);
 
         if plaza {
             // A shallow tiled pool sits flush with the walkable plaza.
@@ -1025,6 +1040,56 @@ mod tests {
         assert!((paving.height(Vec2::ZERO, 0.) - 0.013).abs() < 1e-5);
         // Outer curb/lane border falls back to base height.
         assert!((paving.height(Vec2::new(1.45, 6.), 0.) - 0.012).abs() < 1e-5);
+    }
+
+    #[test]
+    fn curb_spans_register_in_paving_and_raise_feet_to_curb_top() {
+        let mut paving = Paving::default();
+        let mut brush = Brush::default();
+        let road_at = Vec3::Y * 0.012;
+        let road_size = Vec2::new(3., 24.);
+        let inset = road_size - Vec2::splat(2. * street::CURB_WIDTH_M);
+        let road_top = road_at.y + 0.001;
+        let crossing = Rect::from_center_size(Vec2::ZERO, Vec2::new(12., 3.));
+
+        paving.slab(road_at, road_size);
+        paving.crowned_slab(Vec3::Y * road_top, inset, vec![[-1.5, 1.5]]);
+        paving.add_curbs(&mut brush, road_at, road_size, &[crossing], false);
+
+        let curb_top = road_at.y + street::CURB_HEIGHT_M;
+        for sample in [Vec2::new(1.42, 6.), Vec2::new(-1.42, -6.)] {
+            let h = paving.height(sample, 0.);
+            assert!(
+                h >= road_top + street::CURB_HEIGHT_M - 0.002,
+                "curb height {h} sank below curb top at {sample}"
+            );
+            assert!((h - curb_top).abs() < 1e-5, "got {h}, expected {curb_top}");
+        }
+        // Inside the crossing mouth no curb is emitted, so paving stays flush.
+        assert!((paving.height(Vec2::new(1.42, 0.), 0.) - road_at.y).abs() < 1e-5);
+        // Outside the curb, terrain height is returned untouched.
+        assert_eq!(paving.height(Vec2::new(1.65, 6.), 0.), 0.);
+
+        // Plaza curbs raise all four perimeter edges without leaking into the plaza interior.
+        let plaza_at = Vec3::new(30., 0.018, 0.);
+        let plaza_size = Vec2::splat(10.);
+        paving.slab(plaza_at, plaza_size);
+        paving.add_curbs(&mut brush, plaza_at, plaza_size, &[], true);
+        let plaza_curb_top = plaza_at.y + street::CURB_HEIGHT_M;
+        for offset in [
+            Vec2::new(4.92, 0.),
+            Vec2::new(-4.92, 0.),
+            Vec2::new(0., 4.92),
+            Vec2::new(0., -4.92),
+            Vec2::new(4.92, 4.92),
+        ] {
+            let h = paving.height(plaza_at.xz() + offset, 0.);
+            assert!(
+                (h - plaza_curb_top).abs() < 1e-5,
+                "plaza curb at {offset}: got {h}, expected {plaza_curb_top}"
+            );
+        }
+        assert!((paving.height(plaza_at.xz(), 0.) - plaza_at.y).abs() < 1e-5);
     }
 
     #[test]
