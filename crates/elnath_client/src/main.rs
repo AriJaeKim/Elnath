@@ -102,6 +102,7 @@ struct Options {
     inspect: Option<PathBuf>,
     inspect_page: Option<introspect::Query>,
     inspect_events: Option<introspect::Filter>,
+    photo: Option<PathBuf>,
 }
 pub(crate) enum CliAction {
     Help,
@@ -187,6 +188,11 @@ impl Options {
                 options.inspect_page = Some(introspect::Query::parse(value.to_str()?)?);
             } else if flag == "--inspect-events" && options.inspect_events.is_none() {
                 options.inspect_events = Some(introspect::Filter::parse(value.to_str()?)?);
+            } else if flag == "--photo"
+                && options.photo.is_none()
+                && value.extension()?.eq_ignore_ascii_case("png")
+            {
+                options.photo = Some(value);
             } else if flag == "--voice-pcm" && options.voice.is_none() {
                 options.voice = Some(value);
             } else if flag == "--voice-cues" && options.voice_cues.is_none() {
@@ -224,6 +230,8 @@ impl Options {
             || qa && options.save.is_some()
             || options.token.is_some() && options.connect.is_none()
             || options.inspect.is_some() && options.output.is_none()
+            // A capture holds the camera, so it has no photo mode.
+            || options.photo.is_some() && options.output.is_some()
             || (options.inspect_page.is_some() || options.inspect_events.is_some())
                 && options.inspect.is_none()
             || options.voice_cues.is_some() && options.voice.is_none()))
@@ -264,6 +272,7 @@ fn main() -> AppExit {
         inspect,
         inspect_page,
         inspect_events,
+        photo,
     } = match Options::parse_cli(std::env::args_os().skip(1)) {
         Some(CliAction::Help) => {
             println!("{}", help::cli_help());
@@ -409,6 +418,12 @@ fn main() -> AppExit {
             inspect_events.unwrap_or_default(),
         );
     }
+    if let Some(path) = &photo
+        && let Err(err) = introspect::check_output(path)
+    {
+        eprintln!("Cannot write the photo: {err}. Choose a new file.");
+        return AppExit::error();
+    }
     app.add_plugins((
         DefaultPlugins
             .set(secondary::soft_tissue::gltf_plugin())
@@ -467,6 +482,13 @@ fn main() -> AppExit {
         return AppExit::error();
     }
     paint::register(&mut app);
+    water::register(&mut app);
+    framing::register(&mut app);
+    photo_export::register(&mut app, photo);
+    // The suites hold time still, so a burst would hang in every picture.
+    if !(qa_suite || motion_qa || render_qa) {
+        vfx::register(&mut app);
+    }
     masonry::register(&mut app);
     detail::register(&mut app);
     silk::register(&mut app);
@@ -835,6 +857,26 @@ mod tests {
                 parse(&args.split(' ').collect::<Vec<_>>()).is_none(),
                 "{args}"
             );
+        }
+    }
+
+    #[test]
+    fn photo_takes_one_png_and_no_capture() {
+        let parse = |args: &[&str]| Options::parse(args.iter().map(std::ffi::OsString::from));
+        assert!(parse(&[]).unwrap().photo.is_none());
+        for [flag, value] in [["--save", "solo.save"], ["--connect", "127.0.0.1:5000"]] {
+            let options = parse(&["--photo", "me.PNG", flag, value]).unwrap();
+            assert_eq!(options.photo, Some("me.PNG".into()));
+        }
+        for args in [
+            &["--photo"][..],
+            &["--photo", "me.jpg"],
+            &["--photo", "me"],
+            &["--photo", "a.png", "--photo", "b.png"],
+            &["--photo", "a.png", "--smoke", "out"],
+            &["--qa-suite", "out", "--photo", "a.png"],
+        ] {
+            assert!(parse(args).is_none(), "{args:?}");
         }
     }
 

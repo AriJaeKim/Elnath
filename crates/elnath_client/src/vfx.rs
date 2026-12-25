@@ -6,15 +6,18 @@
 //! `DistortionRing`), stepped 12 fps / 24 fps anime hold-frame timing,
 //! impact hit-stop freeze frames, velocity-aligned stretch quads, and
 //! deterministic LCG seeding with zero `SystemTime`/`Instant`/thread-local RNG.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "standalone Wave P3-D client slice; wired in Wave P3 client rollup"
-    )
-)]
+//!
+//! [`register`] feeds the pool from the [`Cue`] messages the sound bank plays.
+//! It reads the simulation tick as a seed and writes nothing back. Each bucket
+//! is one mesh, rewritten in place while it has particles and hidden otherwise.
 
-use bevy::math::{Vec3, Vec4};
+use crate::{Chase, Player, Valley, live::RegionJournal, online::Snapshot, sound::Cue};
+use bevy::{
+    camera::visibility::NoFrustumCulling,
+    light::{NotShadowCaster, NotShadowReceiver},
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+    prelude::*,
+};
 use std::f32::consts::TAU;
 
 /// Hard maximum active particle capacity for the sakuga pool.
@@ -310,6 +313,7 @@ impl SakugaSlot {
 
 /// Fixed-capacity (`<= 512`), 3-draw *sakuga* particle pool with zero runtime
 /// heap allocations after construction.
+#[derive(Resource)]
 pub struct SakugaPool {
     slots: Vec<SakugaSlot>,
     draw_scratch: Vec<SakugaQuad>,
@@ -335,16 +339,19 @@ impl SakugaPool {
     }
 
     /// Hard capacity of the pool (`512`).
+    #[cfg(test)]
     pub const fn capacity(&self) -> usize {
         MAX_SAKUGA_PARTICLES
     }
 
     /// Number of currently active particles (`<= 512`).
+    #[cfg(test)]
     pub const fn active_count(&self) -> usize {
         self.active_count
     }
 
     /// Remaining impact hit-stop freeze frames.
+    #[cfg(test)]
     pub const fn freeze_ticks(&self) -> u16 {
         self.freeze_ticks
     }
@@ -437,7 +444,28 @@ impl SakugaPool {
         priority: u8,
         cadence: SakugaCadence,
     ) -> usize {
-        if !origin.is_finite() || !speed_mps.is_finite() || speed_mps < 0.0 {
+        self.burst(
+            count,
+            speed_mps,
+            SakugaSpawn {
+                bucket,
+                priority,
+                cadence,
+                position: origin,
+                velocity: Vec3::ZERO,
+                gravity_mps2: -5.0,
+                drag_per_s: 2.2,
+                stretch_gain: 0.45,
+                color: Vec4::new(1.4, 0.95, 0.45, 1.0),
+                ..default()
+            },
+        )
+    }
+
+    /// Spawns `count` particles like `like`, each with its own direction,
+    /// speed, lifetime and size. `like.velocity` is added to all of them.
+    fn burst(&mut self, count: usize, speed_mps: f32, like: SakugaSpawn) -> usize {
+        if !like.position.is_finite() || !speed_mps.is_finite() || speed_mps < 0.0 {
             return 0;
         }
         let capped_speed = speed_mps.min(MAX_SPEED_MPS);
@@ -448,17 +476,10 @@ impl SakugaPool {
             let lifetime_s = self.rng.range_f32(0.22, 0.55);
             let base_size_m = self.rng.range_f32(0.06, 0.18);
             let desc = SakugaSpawn {
-                bucket,
-                priority,
-                cadence,
-                position: origin,
-                velocity: dir * speed,
-                gravity_mps2: -5.0,
-                drag_per_s: 2.2,
+                velocity: like.velocity + dir * speed,
                 lifetime_s,
                 base_size_m,
-                stretch_gain: 0.45,
-                color: Vec4::new(1.4, 0.95, 0.45, 1.0),
+                ..like
             };
             if self.spawn(desc).is_some() {
                 spawned += 1;
@@ -542,6 +563,7 @@ impl SakugaPool {
     }
 
     /// Counts active particles per draw bucket in canonical [`SakugaBucket::ALL`] order.
+    #[cfg(test)]
     pub fn bucket_counts(&self) -> [usize; BUCKET_COUNT] {
         let mut counts = [0; BUCKET_COUNT];
         for slot in &self.slots {
@@ -602,9 +624,438 @@ fn clamp_vec3_length(v: Vec3, max_len: f32) -> Vec3 {
     }
 }
 
+/// Height of the hands above the feet, where blows and sparks land.
+const HANDS_M: f32 = 1.1;
+/// How far in front of the traveler a blow lands.
+const STRIKE_REACH_M: f32 = 0.8;
+const LIGHT_HIT_STOP: u16 = 2;
+const HEAVY_HIT_STOP: u16 = 4;
+/// A ring ends this many times wider than it starts.
+const RING_GROWTH: f32 = 4.0;
+/// Width of a ring's lit band against its radius.
+const RING_BAND: f32 = 0.35;
+const RING_SIDES: usize = 24;
+
+/// One mesh on screen per draw bucket.
+#[derive(Component)]
+struct Sheet(SakugaBucket);
+
+/// Particles for play and plain captures. Suites that hold time skip this.
+pub(crate) fn register(app: &mut App) {
+    app.insert_resource(SakugaPool::new(0))
+        .add_message::<Cue>()
+        .add_systems(Startup, lay_sheets)
+        // After the camera, so quads face the view this frame is drawn from.
+        .add_systems(Update, (emit, step, draw).chain().after(crate::follow));
+}
+
+fn lay_sheets(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for bucket in SakugaBucket::ALL {
+        // One empty triangle, so the renderer never uploads an empty buffer.
+        let mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0_f32; 3]; 3])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0_f32; 4]; 3])
+            .with_inserted_indices(Indices::U32(vec![0, 1, 2]));
+        commands.spawn((
+            Sheet(bucket),
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                unlit: true,
+                cull_mode: None,
+                alpha_mode: match bucket {
+                    SakugaBucket::AdditiveSpark => AlphaMode::Add,
+                    _ => AlphaMode::Blend,
+                },
+                ..default()
+            })),
+            Transform::default(),
+            Visibility::Hidden,
+            (NoFrustumCulling, NotShadowCaster, NotShadowReceiver),
+        ));
+    }
+}
+
+/// The same actor, tick and cue always throw the same particles.
+fn cue_seed(actor: Entity, tick: u64, cue: Cue, nth: u64) -> u64 {
+    actor.to_bits().rotate_left(32)
+        ^ tick.wrapping_mul(VfxRng::MULTIPLIER)
+        ^ ((cue as u64) << 32 | nth)
+}
+
+fn emit(
+    mut cues: MessageReader<Cue>,
+    mut pool: ResMut<SakugaPool>,
+    player: Single<(Entity, &Transform), With<Player>>,
+    valley: Res<Valley>,
+    (journal, snapshot): (Option<Res<RegionJournal>>, Option<Res<Snapshot>>),
+) {
+    // A new region has a new origin, so old particles would land elsewhere.
+    if valley.is_changed() {
+        pool.clear();
+    }
+    let tick = snapshot
+        .map(|s| s.tick)
+        .or_else(|| journal.map(|j| j.sim().tick()))
+        .unwrap_or_default();
+    let (actor, at) = *player;
+    for (nth, &cue) in (0..).zip(cues.read()) {
+        pool.rng = VfxRng::new(cue_seed(actor, tick, cue, nth));
+        pool.answer(cue, at);
+    }
+}
+
+impl SakugaPool {
+    /// What a cue looks like. A cue carries no position, so every effect sits
+    /// at the traveler's feet or in front of the traveler's hands.
+    fn answer(&mut self, cue: Cue, at: &Transform) {
+        use SakugaBucket::AdditiveSpark;
+        use SakugaCadence::Fps24;
+        let forward = at.rotation * Vec3::Z;
+        let hands = at.translation + Vec3::Y * HANDS_M + forward * STRIKE_REACH_M;
+        match cue {
+            Cue::Step => self.dust(at.translation, 3, 0.5),
+            Cue::Jump => self.dust(at.translation, 8, 1.0),
+            Cue::Dodge => self.dust(at.translation, 12, 1.6),
+            Cue::Land => {
+                self.dust(at.translation, 14, 1.6);
+                self.ring(at.translation + Vec3::Y * 0.05, Vec3::Y, 0.3);
+            }
+            Cue::Gather => {
+                self.burst(
+                    10,
+                    0.7,
+                    SakugaSpawn {
+                        position: at.translation + Vec3::Y * 0.5 + forward * 0.5,
+                        velocity: Vec3::Y * 0.9,
+                        gravity_mps2: 0.4,
+                        color: Vec4::new(0.5, 1.2, 0.55, 0.9),
+                        ..default()
+                    },
+                );
+            }
+            Cue::Forge => {
+                self.spawn_burst(hands, 24, 3.0, AdditiveSpark, 160, Fps24);
+            }
+            Cue::LightStrike => {
+                self.spawn_burst(hands, 16, 4.0, AdditiveSpark, 180, Fps24);
+                self.trigger_hit_stop(LIGHT_HIT_STOP);
+            }
+            Cue::HeavyStrike => {
+                self.spawn_burst(hands, 32, 6.0, AdditiveSpark, 200, Fps24);
+                self.ring(hands, forward, 0.7);
+                self.trigger_hit_stop(HEAVY_HIT_STOP);
+            }
+            Cue::Guard => {
+                self.spawn_burst(hands, 10, 3.0, AdditiveSpark, 180, Fps24);
+                self.ring(hands, forward, 0.6);
+            }
+            Cue::Order | Cue::Wind | Cue::Rain | Cue::TeaSip => {}
+        }
+    }
+
+    fn dust(&mut self, feet: Vec3, count: usize, speed_mps: f32) {
+        self.burst(
+            count,
+            speed_mps,
+            SakugaSpawn {
+                bucket: SakugaBucket::AlphaRibbon,
+                priority: 60,
+                position: feet + Vec3::Y * 0.12,
+                velocity: Vec3::Y * 0.4,
+                gravity_mps2: 0.3,
+                drag_per_s: 4.0,
+                color: Vec4::new(0.55, 0.5, 0.42, 0.3),
+                ..default()
+            },
+        );
+    }
+
+    /// A shock ring lying across `normal`. The slow drift along it carries the
+    /// direction through the pool, which keeps only a velocity.
+    fn ring(&mut self, center: Vec3, normal: Vec3, alpha: f32) {
+        self.spawn(SakugaSpawn {
+            bucket: SakugaBucket::DistortionRing,
+            priority: 220,
+            position: center,
+            velocity: normal * 0.05,
+            gravity_mps2: 0.0,
+            drag_per_s: 0.0,
+            lifetime_s: 0.42,
+            base_size_m: 0.25,
+            stretch_gain: 0.0,
+            color: Vec4::new(0.9, 0.88, 0.8, alpha),
+            ..default()
+        });
+    }
+}
+
+fn step(time: Res<Time>, mut pool: ResMut<SakugaPool>) {
+    pool.step(time.delta_secs());
+}
+
+fn draw(
+    mut pool: ResMut<SakugaPool>,
+    eye: Single<&Transform, (With<Chase>, Without<Sheet>)>,
+    mut sheets: Query<(&Sheet, &Mesh3d, &mut Transform, &mut Visibility)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let (slices, quads) = pool.build_draw_batches();
+    for (sheet, mesh, mut at, mut visibility) in &mut sheets {
+        let slice = slices[sheet.0.index()];
+        let quads = &quads[slice.start..slice.start + slice.len];
+        let Some(first) = quads.first() else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let Some(mut mesh) = meshes.get_mut(&mesh.0) else {
+            continue;
+        };
+        // Blended meshes sort by their origin, so it goes with the particles.
+        at.translation = first.center;
+        weave(
+            &mut mesh,
+            slice.bucket,
+            quads,
+            first.center,
+            eye.translation,
+        );
+        visibility.set_if_neq(Visibility::Inherited);
+    }
+}
+
+/// Rewrites one bucket's mesh in the buffers it already has.
+fn weave(mesh: &mut Mesh, bucket: SakugaBucket, quads: &[SakugaQuad], origin: Vec3, eye: Vec3) {
+    let ring = bucket == SakugaBucket::DistortionRing;
+    if let Some(VertexAttributeValues::Float32x3(out)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        out.clear();
+        for quad in quads {
+            let center = quad.center - origin;
+            if ring {
+                let (u, v) = quad.stretch_axis.any_orthonormal_pair();
+                let outer = quad.width_m * (1.0 + (RING_GROWTH - 1.0) * quad.stepped_t);
+                for side in 0..RING_SIDES {
+                    let (sin, cos) = (side as f32 / RING_SIDES as f32 * TAU).sin_cos();
+                    let spoke = (u * cos + v * sin) * outer;
+                    out.push((center + spoke * (1.0 - RING_BAND)).to_array());
+                    out.push((center + spoke).to_array());
+                }
+            } else {
+                let along = quad.stretch_axis;
+                let across = along
+                    .cross(eye - quad.center)
+                    .try_normalize()
+                    .unwrap_or_else(|| along.any_orthonormal_vector());
+                let along = along * quad.length_m * 0.5;
+                let across = across * quad.width_m * 0.5;
+                for corner in [Vec3::ZERO, along, across, -along, -across] {
+                    out.push((center + corner).to_array());
+                }
+            }
+        }
+    }
+    if let Some(VertexAttributeValues::Float32x4(out)) = mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
+        out.clear();
+        for quad in quads {
+            // Lit in the middle or on the outer rim, clear at the other edge.
+            let lit = quad.color.to_array();
+            let clear = quad.color.truncate().extend(0.0).to_array();
+            if ring {
+                for _ in 0..RING_SIDES {
+                    out.extend([clear, lit]);
+                }
+            } else {
+                out.extend([lit, clear, clear, clear, clear]);
+            }
+        }
+    }
+    if let Some(Indices::U32(out)) = mesh.indices_mut() {
+        out.clear();
+        for nth in 0..quads.len() as u32 {
+            if ring {
+                let sides = RING_SIDES as u32;
+                let base = nth * sides * 2;
+                for side in 0..sides {
+                    let a = base + side * 2;
+                    let b = base + (side + 1) % sides * 2;
+                    out.extend([a, a + 1, b, b, a + 1, b + 1]);
+                }
+            } else {
+                let base = nth * 5;
+                for corner in 0..4 {
+                    out.extend([base, base + 1 + corner, base + 1 + (corner + 1) % 4]);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::tests::{assert_replay, client, frame, press, sim};
+
+    /// A client that has already drawn one frame with its particles wired.
+    fn lively() -> App {
+        let mut app = client();
+        app.insert_resource(SakugaPool::new(0))
+            .add_message::<Cue>()
+            .add_systems(Update, (emit, step, draw).chain().after(crate::follow));
+        bevy::ecs::system::RunSystemOnce::run_system_once(app.world_mut(), lay_sheets).unwrap();
+        frame(&mut app, 16);
+        app
+    }
+
+    fn sheets(app: &mut App) -> Vec<(SakugaBucket, Visibility, usize, usize)> {
+        let world = app.world_mut();
+        let mut query = world.query::<(&Sheet, &Mesh3d, &Visibility)>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        query
+            .iter(world)
+            .map(|(sheet, mesh, visibility)| {
+                let mesh = meshes.get(&mesh.0).unwrap();
+                let vertices = mesh.count_vertices();
+                assert!(mesh.indices().unwrap().iter().all(|i| i < vertices));
+                assert!(
+                    mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                        .and_then(|a| a.as_float3())
+                        .unwrap()
+                        .iter()
+                        .flatten()
+                        .all(|x| x.is_finite())
+                );
+                let triangles = mesh.indices().unwrap().len() / 3;
+                (sheet.0, *visibility, vertices, triangles)
+            })
+            .collect()
+    }
+
+    const EVERY_CUE: [Cue; 13] = [
+        Cue::Step,
+        Cue::Jump,
+        Cue::Land,
+        Cue::Gather,
+        Cue::Forge,
+        Cue::Order,
+        Cue::Wind,
+        Cue::Rain,
+        Cue::Dodge,
+        Cue::LightStrike,
+        Cue::HeavyStrike,
+        Cue::Guard,
+        Cue::TeaSip,
+    ];
+
+    #[test]
+    fn vfx_pool_never_exceeds_512_and_leaves_replay_unchanged() {
+        let mut plain = client();
+        frame(&mut plain, 16);
+        let mut apps = [plain, lively(), lively()];
+        let mut fullest = 0;
+        for i in 0..60 {
+            for app in &mut apps {
+                if i == 2 {
+                    press(app, KeyCode::KeyW);
+                }
+                for _ in 0..4 {
+                    for cue in EVERY_CUE {
+                        app.world_mut().write_message(cue);
+                    }
+                }
+                frame(app, 16);
+            }
+            let [plain, a, b] = &mut apps;
+            assert_eq!(sim(plain).tick(), sim(a).tick());
+            assert_eq!(sim(plain).digest().unwrap(), sim(a).digest().unwrap());
+
+            let mut pool = a.world_mut().resource_mut::<SakugaPool>();
+            let active = pool.active_count();
+            assert!(active <= MAX_SAKUGA_PARTICLES);
+            assert_eq!(pool.bucket_counts().iter().sum::<usize>(), active);
+            fullest = fullest.max(active);
+            let quads = pool.build_draw_batches().1.to_vec();
+            assert!(quads.len() <= MAX_SAKUGA_PARTICLES);
+            let mut twin = b.world_mut().resource_mut::<SakugaPool>();
+            assert_eq!(quads, twin.build_draw_batches().1, "frame {i}");
+        }
+        assert_eq!(fullest, MAX_SAKUGA_PARTICLES, "the cap was never tested");
+        assert_replay(&apps[1]);
+    }
+
+    #[test]
+    fn cues_fill_three_sheets_that_hide_once_the_burst_is_over() {
+        let mut app = lively();
+        assert!(sheets(&mut app).iter().all(|s| s.1 == Visibility::Hidden));
+        for cue in [Cue::Order, Cue::Wind, Cue::Rain, Cue::TeaSip] {
+            app.world_mut().write_message(cue);
+        }
+        frame(&mut app, 16);
+        assert_eq!(app.world().resource::<SakugaPool>().active_count(), 0);
+
+        app.world_mut().write_message(Cue::Land);
+        app.world_mut().write_message(Cue::HeavyStrike);
+        frame(&mut app, 16);
+        assert_eq!(
+            sheets(&mut app),
+            [
+                (
+                    SakugaBucket::AdditiveSpark,
+                    Visibility::Inherited,
+                    32 * 5,
+                    32 * 4
+                ),
+                (
+                    SakugaBucket::AlphaRibbon,
+                    Visibility::Inherited,
+                    14 * 5,
+                    14 * 4
+                ),
+                (
+                    SakugaBucket::DistortionRing,
+                    Visibility::Inherited,
+                    2 * 48,
+                    2 * 48
+                ),
+            ]
+        );
+        for _ in 0..60 {
+            frame(&mut app, 16);
+        }
+        assert_eq!(app.world().resource::<SakugaPool>().active_count(), 0);
+        assert!(sheets(&mut app).iter().all(|s| s.1 == Visibility::Hidden));
+    }
+
+    #[test]
+    fn a_new_region_clears_the_old_particles() {
+        let mut app = lively();
+        app.world_mut().write_message(Cue::Land);
+        frame(&mut app, 16);
+        assert!(app.world().resource::<SakugaPool>().active_count() > 0);
+        app.world_mut().resource_mut::<Valley>().set_changed();
+        frame(&mut app, 16);
+        assert_eq!(app.world().resource::<SakugaPool>().active_count(), 0);
+    }
+
+    #[test]
+    fn the_seed_separates_actor_tick_and_cue() {
+        let [a, b] = [1, 2].map(|i| Entity::from_raw_u32(i).unwrap());
+        let seeds = [
+            cue_seed(a, 7, Cue::Step, 0),
+            cue_seed(b, 7, Cue::Step, 0),
+            cue_seed(a, 8, Cue::Step, 0),
+            cue_seed(a, 7, Cue::Land, 0),
+            cue_seed(a, 7, Cue::Step, 1),
+        ];
+        for (i, seed) in seeds.iter().enumerate() {
+            assert!(!seeds[..i].contains(seed));
+        }
+        assert_eq!(seeds[0], cue_seed(a, 7, Cue::Step, 0));
+    }
 
     #[test]
     fn vfx_rng_is_deterministic_finite_and_bounded() {

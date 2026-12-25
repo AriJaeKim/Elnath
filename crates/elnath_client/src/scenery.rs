@@ -6,6 +6,7 @@ use super::{
     masonry::{COBBLE_TILE_M, Masonry, Stuff, clad},
     paint::Paint,
     street::{self, PropKind},
+    water::{DEFAULT_EXTINCTION_INV_M, WaterOptics},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -281,6 +282,15 @@ pub(crate) fn terrain_mesh(region: &Region) -> Mesh {
     terrain
 }
 
+/// Still water in a shallow basin. The defaults suit a lake shore: their foam
+/// would cover two fifths of this pool's radius, and their swell is too tall.
+fn pool_water() -> WaterOptics {
+    WaterOptics::builder()
+        .extinction_and_foam(DEFAULT_EXTINCTION_INV_M.extend(0.08))
+        .ripple_and_rain(Vec4::new(0.012, 5., 1.2, 0.))
+        .build()
+}
+
 pub fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -384,13 +394,14 @@ pub fn spawn(
             let water = pool + Vec3::Y * 0.006;
             let disk = Circle::new(1.76);
             surfaces.pool.push((disk, water));
-            commands.spawn((
-                crate::RegionVisual,
-                Mesh3d(meshes.add(crate::garden::pool(disk.radius))),
-                MeshMaterial3d(materials.add(Paint::WATER)),
-                Transform::from_translation(water),
-                NotShadowCaster,
-            ));
+            commands
+                .spawn((
+                    crate::RegionVisual,
+                    Mesh3d(meshes.add(crate::garden::pool(disk.radius))),
+                    Transform::from_translation(water),
+                    NotShadowCaster,
+                ))
+                .queue(crate::water::pour(pool_water()));
         }
     }
     commands.insert_resource(surfaces);
