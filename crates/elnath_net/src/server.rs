@@ -37,6 +37,10 @@ const PREFETCHES_PER_WORKER: usize = 2;
 /// new input, which is 136 s.
 pub const MAX_RECORDED_FRAMES: usize = 8_192;
 
+/// Steady-state cadence in ticks for full-atlas BLAKE3 `ZoneStamp::digest`
+/// recomputation on live servers (1 Hz at 60 Hz simulation rate).
+pub const DIGEST_CADENCE_TICKS: u64 = elnath_core::TICKS_PER_SECOND as u64;
+
 /// How long a seat taken with an open token stays reserved after its link ends.
 /// A seat named by a token stays reserved for its peer.
 pub const OPEN_SEAT_HOLD_TICKS: u64 = 60 * elnath_core::TICKS_PER_SECOND as u64;
@@ -445,6 +449,11 @@ pub struct ZoneServer {
     residents: BTreeMap<RegionCoord, Vec<Body>>,
     stamp: Entity,
     stamped: Option<u64>,
+    cached_digest: Option<String>,
+    cached_digest_tick: Option<u64>,
+    digest_interval: u64,
+    digest_dirty: bool,
+    digest_computations: u64,
     endpoint: Entity,
     cells: Cells,
     scratch: Scratch,
@@ -528,11 +537,33 @@ impl ZoneServer {
     pub fn frames_truncated(&self) -> bool {
         self.frames_truncated
     }
-    /// Free the recorded frames and record no more. A live server calls this.
+    /// Steady-state `ZoneStamp::digest` cadence in ticks for live servers (1 Hz).
+    pub const DIGEST_CADENCE_TICKS: u64 = DIGEST_CADENCE_TICKS;
+
+    /// Configure the `ZoneStamp::digest` recomputation interval in ticks
+    /// (`1` = every tick, `Self::DIGEST_CADENCE_TICKS` = 1 Hz).
+    pub fn set_digest_interval(&mut self, interval_ticks: u64) {
+        self.digest_interval = interval_ticks.max(1);
+    }
+
+    /// Current `ZoneStamp::digest` recomputation interval in ticks.
+    pub fn digest_interval(&self) -> u64 {
+        self.digest_interval
+    }
+
+    /// Number of full-atlas BLAKE3 digests computed by `publish` so far.
+    pub fn digest_computations(&self) -> u64 {
+        self.digest_computations
+    }
+
+    /// Free the recorded frames, record no more, and switch `ZoneStamp::digest`
+    /// recomputation to the deterministic 1 Hz cadence (`DIGEST_CADENCE_TICKS`).
+    /// A live server calls this.
     pub fn stop_recording(&mut self) {
         self.record_frames = false;
         self.frames = Frames::new();
         self.frames_truncated = false;
+        self.digest_interval = DIGEST_CADENCE_TICKS;
     }
 
     fn record_frame(&mut self) {
@@ -549,6 +580,9 @@ impl ZoneServer {
     }
     /// Stop or resume stepping. Links, replication and owner state keep flowing.
     pub fn pause(&mut self, paused: bool) {
+        if paused && !self.paused && self.cached_digest_tick != Some(self.atlas.tick()) {
+            self.digest_dirty = true;
+        }
         self.paused = paused;
     }
     /// Set when the simulation refused a frame. The zone stops stepping.
@@ -859,8 +893,9 @@ impl ZoneServer {
             }
         };
         for crossing in crossings {
-            if let Err(reason) = crossing.outcome {
-                self.seats[crossing.actor].reject(tick, reason);
+            match crossing.outcome {
+                Ok(()) => self.digest_dirty = true,
+                Err(reason) => self.seats[crossing.actor].reject(tick, reason),
             }
         }
         for (actor, &action) in self.scratch.inputs.iter().enumerate() {
@@ -882,18 +917,38 @@ impl ZoneServer {
     /// Copy the simulation into the replicated world and the owner channel.
     fn publish(&mut self, world: &mut World) {
         let tick = self.atlas.tick();
-        if self.stamped != Some(tick) {
-            match self.atlas.digest() {
-                Ok(digest) => {
-                    world.entity_mut(self.stamp).insert(ZoneStamp {
-                        tick,
-                        digest,
-                        bridge: self.atlas.bridge(),
-                        rules_digest: self.atlas.rules_digest(),
-                    });
-                    self.stamped = Some(tick);
+        let needs_recompute = self.cached_digest.is_none()
+            || self.digest_dirty
+            || tick == 0
+            || tick.is_multiple_of(self.digest_interval);
+        let refresh_digest = needs_recompute && self.cached_digest_tick != Some(tick);
+        if self.stamped != Some(tick) || refresh_digest {
+            let digest = if refresh_digest {
+                match self.atlas.digest() {
+                    Ok(digest) => {
+                        self.cached_digest = Some(digest.clone());
+                        self.cached_digest_tick = Some(tick);
+                        self.digest_computations = self.digest_computations.saturating_add(1);
+                        self.digest_dirty = false;
+                        Some(digest)
+                    }
+                    Err(_) => {
+                        self.fault = Some("Simulation state would not encode");
+                        None
+                    }
                 }
-                Err(_) => self.fault = Some("Simulation state would not encode"),
+            } else {
+                self.digest_dirty = false;
+                self.cached_digest.clone()
+            };
+            if let Some(digest) = digest {
+                world.entity_mut(self.stamp).insert(ZoneStamp {
+                    tick,
+                    digest,
+                    bridge: self.atlas.bridge(),
+                    rules_digest: self.atlas.rules_digest(),
+                });
+                self.stamped = Some(tick);
             }
         }
         let Self {
@@ -1035,6 +1090,7 @@ fn tick(world: &mut World) {
                     world.write_message(AppExit::error());
                     return;
                 }
+                zone.digest_dirty = true;
                 let ZoneServer { atlas, commits, .. } = &mut *zone;
                 if let Some(commits) = commits {
                     commits.note(atlas);
@@ -1132,6 +1188,11 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         residents: BTreeMap::new(),
         stamp,
         stamped: None,
+        cached_digest: None,
+        cached_digest_tick: None,
+        digest_interval: 1,
+        digest_dirty: false,
+        digest_computations: 0,
         endpoint,
         cells: Cells {
             everyone,
@@ -1552,5 +1613,74 @@ mod tests {
             });
             assert_eq!(zone.seats[0].hold, None);
         }
+    }
+
+    #[test]
+    fn live_zone_stamp_digest_recomputes_at_1hz_with_exact_60th_tick_parity() {
+        let (mut app, mut zone) = zone_of(Atlas::new(42, 1, empty_land).unwrap());
+        let world = app.world_mut();
+        // Initial `server()` construction computes the tick-0 digest once.
+        assert_eq!(zone.atlas().tick(), 0);
+        assert_eq!(zone.digest_computations(), 1);
+        let tick0_digest = zone.atlas().digest().unwrap();
+        assert_eq!(
+            world.get::<ZoneStamp>(zone.stamp).unwrap().digest,
+            tick0_digest
+        );
+
+        // Live servers switch to 1 Hz digest cadence via `stop_recording()`.
+        zone.stop_recording();
+        assert_eq!(zone.digest_interval(), ZoneServer::DIGEST_CADENCE_TICKS);
+        assert_eq!(ZoneServer::DIGEST_CADENCE_TICKS, 60);
+
+        let mut last_recomputed_digest = tick0_digest;
+        let mut expected_computations = 1u64;
+        for tick in 1..=240u64 {
+            walk(&mut zone);
+            assert_eq!(zone.atlas().tick(), tick);
+            zone.publish(world);
+            let stamp = world.get::<ZoneStamp>(zone.stamp).unwrap();
+            assert_eq!(stamp.tick, tick);
+            if tick.is_multiple_of(ZoneServer::DIGEST_CADENCE_TICKS) {
+                expected_computations += 1;
+                let exact = zone.atlas().digest().unwrap();
+                assert_eq!(stamp.digest, exact, "parity at tick {tick}");
+                assert_ne!(
+                    stamp.digest, last_recomputed_digest,
+                    "digest should advance at tick {tick}"
+                );
+                last_recomputed_digest = exact;
+            } else {
+                // Steady-state intermediate ticks reuse the cached digest with zero recomputes.
+                assert_eq!(
+                    stamp.digest, last_recomputed_digest,
+                    "cached digest reused at tick {tick}"
+                );
+            }
+            assert_eq!(
+                zone.digest_computations(),
+                expected_computations,
+                "computation count at tick {tick}"
+            );
+        }
+        // Over 240 ticks (4 s), only tick 0 + 4 boundary ticks = 5 digests computed.
+        assert_eq!(zone.digest_computations(), 5);
+
+        // Pausing mid-second triggers an immediate exact refresh without extra churn.
+        walk(&mut zone);
+        zone.publish(world);
+        assert_eq!(zone.atlas().tick(), 241);
+        assert_eq!(zone.digest_computations(), 5);
+        zone.pause(true);
+        zone.publish(world);
+        assert_eq!(zone.digest_computations(), 6);
+        assert_eq!(
+            world.get::<ZoneStamp>(zone.stamp).unwrap().digest,
+            zone.atlas().digest().unwrap()
+        );
+        // Subsequent paused publishes at the same tick do not recompute.
+        zone.pause(true);
+        zone.publish(world);
+        assert_eq!(zone.digest_computations(), 6);
     }
 }
