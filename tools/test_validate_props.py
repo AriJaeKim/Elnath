@@ -252,6 +252,7 @@ class ValidateProps(unittest.TestCase):
             report = props.check_file(path)
             self.assertEqual(report["errors"], [], name)
             self.assertEqual(len(report["soft_masks"]), masks)
+            self.assertFalse([w for w in report["warnings"] if "unit length" in w], name)
             self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), digest)
 
     def test_exit_codes_and_report(self):

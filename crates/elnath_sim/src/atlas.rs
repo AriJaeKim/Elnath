@@ -942,6 +942,9 @@ impl Atlas {
         if !crate::market::unique_ownership(
             save.actors.iter().map(|actor| &actor.crafter),
             save.regions.iter().map(|(_, delta)| &*delta.market),
+            save.regions
+                .iter()
+                .filter_map(|(_, delta)| delta.order_book.as_deref()),
         ) {
             return Err("Duplicate resident piece");
         }
@@ -1049,5 +1052,167 @@ mod tests {
         let restored = Atlas::restore(generate, &pretty).unwrap();
         assert_eq!(restored.save().unwrap(), canonical);
         assert_eq!(restored.digest().unwrap(), tuple.0);
+    }
+
+    #[test]
+    fn atlas_persists_non_empty_npc_memories_and_order_book_and_rejects_cross_region_duplicates() {
+        use crate::{
+            Item, ItemKind, MarketConfig, MarketParticipant, MemoryEvent, MemorySubject,
+            OrderCommand, OrderOutcome, OrderReceipt,
+        };
+
+        let mut atlas = Atlas::new(8, 2, generate).unwrap();
+        atlas.tick = DAY_SECONDS * u64::from(TICKS_PER_SECOND);
+        let tick = atlas.tick;
+        atlas.sim_mut([0, 0]).unwrap().fast_forward(tick);
+        for _ in 0..crate::BUY_COST as u32 * TICKS_PER_SECOND {
+            atlas.step(&[Gather]).unwrap();
+        }
+        let bought_item = atlas.region([0, 0]).unwrap().market()[0];
+        let listing = ListingId::of(bought_item).unwrap();
+        atlas
+            .step(&[Buy {
+                payment: [0, 1, 2],
+                listing,
+            }])
+            .unwrap();
+
+        // Populate non-empty npc_memories and order_book on region [0, 0].
+        {
+            let sim = atlas.sim_mut([0, 0]).unwrap();
+            sim.configure_order_book(MarketConfig {
+                fee_bps: 300,
+                resident_inventory_cap: Some(8),
+            })
+            .unwrap();
+            sim.deposit_market_coins(MarketParticipant::Actor(0), 500)
+                .unwrap();
+            sim.deposit_market_coins(MarketParticipant::Actor(1), 200)
+                .unwrap();
+            sim.deposit_market_item(MarketParticipant::Resident(0), Item::raw(ItemKind::Clay))
+                .unwrap();
+            let sell = sim
+                .submit_order_book_command(&OrderCommand::PlaceSell {
+                    owner: MarketParticipant::Resident(0),
+                    item_kind: ItemKind::Clay,
+                    limit_price: 40,
+                    item_indices: vec![0],
+                })
+                .unwrap();
+            assert!(matches!(
+                sell,
+                OrderOutcome::Placed(OrderReceipt { resting: true, .. })
+            ));
+            let buy = sim
+                .submit_order_book_command(&OrderCommand::PlaceBuy {
+                    owner: MarketParticipant::Actor(0),
+                    item_kind: ItemKind::Clay,
+                    limit_price: 50,
+                    quantity: 1,
+                })
+                .unwrap();
+            assert!(matches!(
+                buy,
+                OrderOutcome::Placed(OrderReceipt {
+                    resting: false,
+                    filled_qty: 1,
+                    ..
+                })
+            ));
+            // Also leave one resting buy order on the book.
+            let resting_buy = sim
+                .submit_order_book_command(&OrderCommand::PlaceBuy {
+                    owner: MarketParticipant::Actor(1),
+                    item_kind: ItemKind::Reed,
+                    limit_price: 25,
+                    quantity: 2,
+                })
+                .unwrap();
+            assert!(matches!(
+                resting_buy,
+                OrderOutcome::Placed(OrderReceipt { resting: true, .. })
+            ));
+            sim.record_npc_memory(
+                0,
+                MemorySubject::Actor(1),
+                MemoryEvent::BridgeRepair {
+                    carrier: Actor::A,
+                    maker: Some(Actor::B),
+                },
+                1_000,
+            )
+            .unwrap();
+        }
+        atlas.hash = OnceLock::new();
+
+        // Active region Atlas save/restore round-trip preserves exact bytes, digest, and data.
+        let active_digest = atlas.digest().unwrap();
+        let active_bytes = atlas.save().unwrap();
+        let active_str = std::str::from_utf8(&active_bytes).unwrap();
+        assert!(active_str.contains("npc_memories"));
+        assert!(active_str.contains("order_book"));
+        let active_restored = Atlas::restore(generate, &active_bytes).unwrap();
+        assert_eq!(active_restored.digest().unwrap(), active_digest);
+        assert_eq!(active_restored.save().unwrap(), active_bytes);
+        assert_eq!(
+            active_restored
+                .region([0, 0])
+                .unwrap()
+                .npc_memories()
+                .ring(0)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            active_restored
+                .region([0, 0])
+                .unwrap()
+                .order_book()
+                .open_order_count(),
+            1
+        );
+
+        // Walk both actors east into [1, 0] so [0, 0] becomes dormant, then round-trip
+        // through RegionDelta::into_owned / RefOrBox / Simulation::rebuild.
+        for _ in 0..3000 {
+            if atlas.whereabouts(0).unwrap().0 == [1, 0]
+                && atlas.whereabouts(1).unwrap().0 == [1, 0]
+            {
+                break;
+            }
+            atlas
+                .step(&[Move([crate::MM_PER_TICK as i16, 0, 0]); 2])
+                .unwrap();
+        }
+        assert!(matches!(
+            atlas.status([0, 0]),
+            Some(RegionStatus::Dormant { .. })
+        ));
+        let dormant_digest = atlas.digest().unwrap();
+        let dormant_bytes = atlas.save().unwrap();
+        let dormant_restored = Atlas::restore(generate, &dormant_bytes).unwrap();
+        assert_eq!(dormant_restored.digest().unwrap(), dormant_digest);
+        assert_eq!(dormant_restored.save().unwrap(), dormant_bytes);
+
+        // Cross-region duplicate check: injecting actor 0's carried resident piece into
+        // [0, 0]'s dormant order_book must be rejected by Atlas::restore.
+        let mut save = atlas.full_snapshot();
+        let mut forged_book = save.regions[0]
+            .1
+            .order_book
+            .as_deref()
+            .expect("non-empty order book")
+            .clone();
+        forged_book
+            .deposit_item(MarketParticipant::Actor(1), bought_item)
+            .unwrap();
+        save.regions[0].1.order_book =
+            Some(crate::simulation::RefOrBox::Owned(Box::new(forged_book)));
+        let forged_bytes = serde_json::to_vec(&(digest(&save).unwrap(), &save)).unwrap();
+        assert_eq!(
+            Atlas::restore(generate, &forged_bytes).err(),
+            Some("Duplicate resident piece")
+        );
     }
 }

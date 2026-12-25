@@ -17,11 +17,23 @@ use std::f32::consts::{PI, TAU};
 
 #[path = "ajian_gait.rs"]
 mod ajian_gait;
+#[path = "gesture_track.rs"]
+mod gesture_track;
 #[path = "hand_pose.rs"]
 mod hand_pose;
+use crate::ajian_gestures::Legs;
 use ajian_gait::{Cadence, SHOE_ENDS_M, Turn, rocker, shoe_ends, soft_over};
+use gesture_track::{Hold, Take};
+pub(crate) use hand_pose::{CUP_GRIP_M, SAUCER_GRIP_M};
 
+/// The nod and reach of an avatar that is too busy for a full gesture.
 const SOCIAL_S: f32 = 0.65;
+/// A gesture starts from a stand and ends once the player walks off, in m/s.
+const STANDING_MPS: f32 = 0.05;
+/// A gesturing palm turns away from its greeting as the arm comes down.
+const PALM_PHASE: f32 = 0.85;
+/// Rounds the pelvis over the change of the standing leg, in model metres.
+const GESTURE_HANDOVER_M: f32 = 0.01;
 const RUN_MPS: f32 = elnath_sim::MM_PER_TICK as f32 * 0.001 / STEP_S;
 const WALK_MPS: f32 = 1.55;
 
@@ -131,11 +143,14 @@ pub(crate) fn react(
     // A second reader of confirmed results, independent of audio playback.
     use crate::sound::Cue;
     for product in products.read() {
-        if matches!(product, Cue::Gather | Cue::Forge) {
-            for (parent, mut response) in &mut rigs {
-                if matches!(actors.get(parent.parent()), Ok((true, _))) {
-                    response.gait.hands.carry();
-                }
+        let held = match product {
+            Cue::Gather => hand_pose::Held::Bundle,
+            Cue::Forge => hand_pose::Held::Tool,
+            _ => continue,
+        };
+        for (parent, mut response) in &mut rigs {
+            if matches!(actors.get(parent.parent()), Ok((true, _))) {
+                response.gait.hands.carry(held);
             }
         }
     }
@@ -145,8 +160,11 @@ pub(crate) fn react(
                 continue;
             };
             if player || resident.is_some_and(|r| r.slot == cue.slot) {
-                response.gait.social_s = SOCIAL_S;
-                response.gait.offer = player && cue.happy;
+                response.gait.gestures.ask(match (cue.happy, player) {
+                    (false, _) => Take::Wave,
+                    (true, true) => Take::Offer,
+                    (true, false) => Take::Bow,
+                });
             }
         }
     }
@@ -192,6 +210,9 @@ pub(crate) struct Gait {
     dash: f32,
     dash_rate: f32,
     pub(crate) blow: crate::practice::Blow,
+    /// The player holds a cup. The arms are `tea`'s, the stance is a gesture.
+    pub(crate) tea: bool,
+    gestures: gesture_track::Gestures,
     hands: hand_pose::Layer,
 }
 
@@ -331,20 +352,40 @@ impl Gait {
         } else {
             0.
         };
+        let striking = self.blow.weight > 0.;
+        let free =
+            speed < STANDING_MPS && !(self.flying || self.dodging || self.dashing || striking);
+        if let Some(refused) = self.gestures.advance(free, Hold::of(work, self.tea)) {
+            self.social_s = SOCIAL_S;
+            self.offer = refused == Take::Offer;
+        }
+        let (walk, run) = self.weights();
         let action = hand_pose::Action {
             work,
             work_s: self.work_s,
-            social_s: self.social_s,
-            offer: self.offer,
+            social: self.social(),
             dodging: self.dodging,
-            striking: self.blow.weight > 0.,
+            striking,
             flying: self.flying,
-            run: self.weights().1,
+            walk,
+            run,
         };
         self.hands.advance(&action, STEP_S);
         let pulse = 0.78 - 0.22 * (TAU * self.work_s * 2.).cos();
         self.gather += (pulse * f32::from(work == Some(Task::Gather)) - self.gather) * 0.18;
         self.craft += (pulse * f32::from(matches!(work, Some(Task::Craft(_)))) - self.craft) * 0.18;
+    }
+
+    // What the hands show, from the full gesture or its short stand-in.
+    fn social(&self) -> Option<hand_pose::Social> {
+        let (offer, phase) = match self.gestures.playing() {
+            Some((take, phase)) if take != Take::Bow && phase < PALM_PHASE => {
+                (take == Take::Offer, phase)
+            }
+            _ if self.social_s > 0. => (self.offer, 1. - self.social_s / SOCIAL_S),
+            _ => return None,
+        };
+        Some(hand_pose::Social { offer, phase })
     }
 
     fn stride_m(&self) -> f32 {
@@ -368,6 +409,13 @@ impl Gait {
             self.contact_phase(self.phase).0 >= 0.5,
             self.speed > 0.35,
         )
+    }
+
+    /// How much of a coordinated gesture shows, 0 to 1.
+    #[cfg(test)]
+    pub(crate) fn gesture_weight(&self) -> f32 {
+        let gesture = self.gestures.sample(Legs::default());
+        gesture.map_or(0., |g| g.weight)
     }
 
     pub(crate) fn stance(&self) -> [f32; 2] {
@@ -433,6 +481,17 @@ impl Joint {
         let basis = self.model.rotation;
         (self.rest.rotation * basis.inverse() * delta * basis).normalize()
     }
+
+    // The same delta on top of the current pose, which the clip and the gait
+    // keep shaping underneath.
+    fn over(self, posed: Quat, delta: Quat) -> Quat {
+        let target = self.rotated(delta) * self.rest.rotation.inverse() * posed;
+        if posed.is_normalized() && target.is_finite() {
+            target.normalize()
+        } else {
+            posed
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -444,6 +503,7 @@ struct Side {
     // Where the shoe starts and ends along +Z from the ankle.
     ends: [f32; 2],
     shadow: Option<Entity>,
+    shoulder: Option<Joint>,
     arm: Joint,
     elbow: Joint,
     wrist: Option<Joint>,
@@ -454,6 +514,7 @@ pub(crate) struct Skeleton {
     hips: Joint,
     spine: Joint,
     chest: Option<Joint>,
+    neck: Option<Joint>,
     head: Joint,
     sides: [Side; 2],
     hands: hand_pose::Hands,
@@ -476,12 +537,25 @@ impl Skeleton {
         self.head.entity
     }
 
-    /// Elbow and wrist of the left arm, then the right.
-    pub(crate) fn forearms(&self) -> Option<[[Entity; 2]; 2]> {
-        let [left, right] = self
-            .sides
-            .map(|side| Some([side.elbow.entity, side.wrist?.entity]));
-        Some([left?, right?])
+    /// Where the left and the right hand hold something, in world space. A grip
+    /// is metres along the hand from the wrist, then out of the palm. It follows
+    /// the wrist as posed, so a bent hand takes its prop along.
+    pub(crate) fn grips(
+        &self,
+        grips_m: [Vec2; 2],
+        global: impl Fn(Entity) -> Option<GlobalTransform>,
+    ) -> Option<[Vec3; 2]> {
+        let grip = |i: usize| {
+            let wrist = self.sides[i].wrist?;
+            // The bind pose holds the arms out with the palms down.
+            let along = (wrist.model.translation - self.sides[i].elbow.model.translation)
+                .try_normalize()?;
+            let at = wrist.model.translation + along * grips_m[i].x - Vec3::Y * grips_m[i].y;
+            let local = wrist.model.compute_affine().inverse().transform_point3(at);
+            let at = global(wrist.entity)?.transform_point(local);
+            at.is_finite().then_some(at)
+        };
+        Some([grip(0)?, grip(1)?])
     }
 
     fn tea_arms(&self, lift: f32) -> Option<[[Quat; 3]; 2]> {
@@ -506,7 +580,14 @@ impl Skeleton {
             ("head", &mut self.head),
         ];
         out.extend(self.chest.as_mut().map(|chest| ("chest", chest)));
+        out.extend(self.neck.as_mut().map(|neck| ("neck", neck)));
         let [left, right] = &mut self.sides;
+        for (name, shoulder) in [
+            ("left_shoulder", &mut left.shoulder),
+            ("right_shoulder", &mut right.shoulder),
+        ] {
+            out.extend(shoulder.as_mut().map(|shoulder| (name, shoulder)));
+        }
         out.extend([
             ("left_thigh", &mut left.thigh),
             ("left_shin", &mut left.shin),
@@ -531,11 +612,24 @@ impl Skeleton {
             .collect()
     }
 
+    /// Where `eye` is from the head as the head is turned now. +X is the actor's
+    /// left and +Z straight ahead.
+    pub(crate) fn seen_from(
+        &self,
+        eye: Vec3,
+        global: impl Fn(Entity) -> Option<GlobalTransform>,
+    ) -> Option<Vec3> {
+        let head = global(self.head.entity)?;
+        let facing = head.rotation() * self.head.model.rotation.inverse();
+        Some(facing.inverse() * (eye - head.translation()))
+    }
+
     fn without_hands(&self) -> Self {
         Self {
             hips: self.hips,
             spine: self.spine,
             chest: self.chest,
+            neck: self.neck,
             head: self.head,
             sides: self.sides.map(|side| Side {
                 shadow: None,
@@ -756,6 +850,7 @@ fn bind(
                 hips: bone!(HipsBoneEntity),
                 spine: bone!(SpineBoneEntity),
                 chest: root.get::<ChestBoneEntity>().and_then(|c| joint(c.0)),
+                neck: root.get::<NeckBoneEntity>().and_then(|n| joint(n.0)),
                 head: bone!(HeadBoneEntity),
                 hands: hand_pose::Hands::bind(&root, joint),
                 sides: [
@@ -766,6 +861,9 @@ fn bind(
                         sole_y: 0.,
                         ends: SHOE_ENDS_M,
                         shadow: None,
+                        shoulder: root
+                            .get::<LeftShoulderBoneEntity>()
+                            .and_then(|s| joint(s.0)),
                         arm: bone!(LeftUpperArmBoneEntity),
                         elbow: bone!(LeftLowerArmBoneEntity),
                         wrist: root.get::<LeftHandBoneEntity>().and_then(|h| joint(h.0)),
@@ -777,6 +875,9 @@ fn bind(
                         sole_y: 0.,
                         ends: SHOE_ENDS_M,
                         shadow: None,
+                        shoulder: root
+                            .get::<RightShoulderBoneEntity>()
+                            .and_then(|s| joint(s.0)),
                         arm: bone!(RightUpperArmBoneEntity),
                         elbow: bone!(RightLowerArmBoneEntity),
                         wrist: root.get::<RightHandBoneEntity>().and_then(|h| joint(h.0)),
@@ -964,9 +1065,10 @@ struct Reach {
 }
 
 impl Reach {
-    fn new(leg: &Leg, step: Step, hips: Vec3, pelvis: Quat, sway: f32) -> Self {
+    // `shift` is the pelvis off its rest, without its height.
+    fn new(leg: &Leg, step: Step, hips: Vec3, pelvis: Quat, shift: Vec3) -> Self {
         let arm = leg.thigh - hips;
-        let shift = pelvis * arm - arm + Vec3::X * sway;
+        let shift = pelvis * arm - arm + shift;
         let bind = leg.foot.x - leg.thigh.x;
         Self {
             step: Step {
@@ -1074,6 +1176,15 @@ fn pose(
         let phase = gait.phase + gait.coast;
         let hips = rig.hips.model.translation;
         let legs = [0, 1].map(|i| Leg::new(&rig.sides[i], gait.flight_pose([1., -1.][i])));
+        // Laid over the gait. Its pelvis goes through the same leg solver, so the
+        // soles stay where the ground and the stride put them.
+        let gesture = gait.gestures.sample(Legs {
+            thigh_m: legs[0].upper,
+            shin_m: legs[0].lower,
+            hip_m: legs[0].thigh - hips,
+        });
+        let stance =
+            |amplitude: f32| gesture.map_or((Quat::IDENTITY, Vec3::ZERO), |g| g.pelvis(amplitude));
         // The feet stay on the actor's line of travel while the pelvis turns and
         // shifts over them.
         let ankle_at = |leg: &Leg, advance: f32| leg.foot + Vec3::Z * advance;
@@ -1093,10 +1204,12 @@ fn pose(
             (floor, slope, roll)
         };
         let clear = 0.09;
-        let handover = walking * (HANDOVER_M[0] + HANDOVER_M[1] * run);
+        let handover = walking * (HANDOVER_M[0] + HANDOVER_M[1] * run)
+            + GESTURE_HANDOVER_M * gesture.map_or(0., |g| g.weight);
         let bob = |phase: f32| walking * phase.sin().powi(2) * 0.025;
         let dash = gait.dash;
-        let crouch = 0.003 + 0.135 * gait.crouch + DASH_DROP_M * dash;
+        let crouch =
+            0.003 + 0.135 * gait.crouch + DASH_DROP_M * dash + gesture.map_or(0., |g| g.drop_m());
         let rolls = [0, 1].map(|i| {
             let (travel, swing) = gait.foot_path(i, phase, 1. - air);
             let advance = legs[i].advance(travel / scale);
@@ -1114,7 +1227,8 @@ fn pose(
         // The pelvis at a share of the stride, and a leg solved from it.
         let posture = |phase: f32, amplitude: f32| {
             let trunk = gait.carriage(phase).trunk().scaled(walking * amplitude);
-            (turned(trunk.hips), trunk.sway)
+            let (facing, shift) = stance(amplitude);
+            (facing * turned(trunk.hips), shift + Vec3::X * trunk.sway)
         };
         // A pitched foot turns about its toe or heel while it is on the ground. In
         // the swing it only has to stay high enough to keep that end off it.
@@ -1259,7 +1373,7 @@ fn pose(
         let mut trunk = full.scaled(1. - air);
         trunk.chest.pitch = full.chest.pitch;
         trunk.head.pitch = full.head.pitch;
-        let hips_turn = turned(trunk.hips);
+        let (hips_turn, hips_shift) = posture(phase, 1. - air);
         let chest = trunk.chest.within(trunk.hips);
         let head = trunk.head.within(trunk.chest);
         let lean = gait.lean
@@ -1288,7 +1402,7 @@ fn pose(
                 .push((joint.entity, bone.rotation, bone.translation));
             bone.rotation = blend(bone.rotation, joint.rotated(delta), weight);
             if joint.entity == rig.hips.entity {
-                let offset = Vec3::new(trunk.sway, pelvis, 0.);
+                let offset = hips_shift + Vec3::Y * pelvis;
                 let parent = joint.model.compute_affine() * joint.rest.compute_affine().inverse();
                 let local = parent.inverse().transform_vector3(offset);
                 if local.is_finite() {
@@ -1399,13 +1513,39 @@ fn pose(
                 apply(side.elbow, arms[i][1], weight);
             }
         }
-        let tea = tea.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
-        rig.hands.blend_hands(&gait.hands, tea, |id, pose| {
+        let mut repose = |id: Entity, pose: &dyn Fn(Quat) -> Quat| {
             if let Ok(mut bone) = bones.get_mut(id) {
                 saved.0.push((id, bone.rotation, bone.translation));
                 bone.rotation = pose(bone.rotation);
             }
-        });
+        };
+        let mut wrists = [None; 2];
+        if let Some(gesture) = gesture {
+            let turns = gesture.trunk(rig.chest.is_some(), rig.neck.is_some());
+            let trunk = [Some(rig.spine), rig.chest, rig.neck, Some(rig.head)];
+            for (joint, delta) in trunk.into_iter().zip(turns) {
+                if let Some(joint) = joint {
+                    repose(joint.entity, &|posed| joint.over(posed, delta));
+                }
+            }
+            for (i, side) in rig.sides.iter().enumerate() {
+                let Some([blade, upper, fore, wrist]) = gesture.arm(i, side.shoulder.is_some())
+                else {
+                    continue;
+                };
+                if let Some(shoulder) = side.shoulder {
+                    repose(shoulder.entity, &|posed| shoulder.over(posed, blade));
+                }
+                for (joint, delta) in [(side.arm, upper), (side.elbow, fore)] {
+                    repose(joint.entity, &|posed| {
+                        blend(posed, joint.rotated(delta), gesture.weight)
+                    });
+                }
+                wrists[i] = Some((gesture.weight, wrist));
+            }
+        }
+        let tea = tea.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
+        rig.hands.blend_hands(&gait.hands, wrists, tea, repose);
     }
 }
 
@@ -1425,6 +1565,7 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
         hips: joint(0.85),
         spine: joint(1.),
         chest: None,
+        neck: None,
         head: joint(1.4),
         hands: default(),
         sides: [0, 1].map(|_| Side {
@@ -1434,6 +1575,7 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
             sole_y: 0.,
             ends: SHOE_ENDS_M,
             shadow: None,
+            shoulder: None,
             arm: joint(1.26),
             elbow: joint(1.26),
             wrist: None,
@@ -1624,6 +1766,50 @@ mod tests {
             assert!((0.0..=1.).contains(&gait.crouch));
         }
         assert!(gait.crouch + gait.air < 1e-5);
+    }
+
+    #[test]
+    fn a_grip_follows_the_wrist_and_the_view_follows_the_head() {
+        let mut world = World::new();
+        let actor = world.spawn_empty().id();
+        let [root, ..] = test_rig(&mut world, actor);
+        let mut rig = world.get::<Skeleton>(root).unwrap().without_hands();
+        for (side, sign) in rig.sides.iter_mut().zip([1., -1.]) {
+            let model = Transform::from_xyz(sign * 0.658, 1.26, 0.);
+            side.elbow.model.translation = Vec3::new(sign * 0.426, 1.26, 0.);
+            side.wrist = Some(Joint {
+                entity: side.foot.entity,
+                model,
+                rest: model,
+            });
+        }
+        let grips = [SAUCER_GRIP_M, CUP_GRIP_M];
+        for bent in [
+            Quat::IDENTITY,
+            pitch(0.7),
+            turn(Vec3::Z, -1.2) * pitch(-0.4),
+        ] {
+            let at = Vec3::new(2., 1., -3.);
+            let wrist = Transform::from_translation(at).with_rotation(bent);
+            let held = rig.grips(grips, |_| Some(wrist.into())).unwrap();
+            for ((held, grip), sign) in held.into_iter().zip(grips).zip([1., -1.]) {
+                let expected = at + bent * Vec3::new(sign * grip.x, -grip.y, 0.);
+                assert!(held.distance(expected) < 1e-5, "{held} {expected}");
+            }
+        }
+        assert!(rig.grips(grips, |_| None).is_none());
+        rig.sides[0].wrist = None;
+        assert!(
+            rig.grips(grips, |_| Some(GlobalTransform::IDENTITY))
+                .is_none()
+        );
+
+        // Turned to its left, the head has a camera straight ahead on its right.
+        let head = Transform::from_xyz(0., 1.4, 0.).with_rotation(turn(Vec3::Y, 0.5));
+        let eye = Vec3::new(0., 1.4, 3.);
+        let seen = rig.seen_from(eye, |_| Some(head.into())).unwrap();
+        assert!(seen.distance(3. * Vec3::new(-0.5_f32.sin(), 0., 0.5_f32.cos())) < 1e-5);
+        assert!(rig.seen_from(eye, |_| None).is_none());
     }
 
     #[test]
