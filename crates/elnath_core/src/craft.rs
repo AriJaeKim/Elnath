@@ -93,7 +93,7 @@ pub fn quality(skill_level: u8) -> u8 {
     BASE_QUALITY + QUALITY_PER_LEVEL * skill_level.min(MAX_SKILL_LEVEL)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ItemKind {
     Reed,
     Clay,
