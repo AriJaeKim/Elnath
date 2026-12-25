@@ -1,6 +1,6 @@
 plots-panel-title = TEA GARDEN
 plots-panel-header = GARDEN PLOTS
-plots-panel-close = [P] CLOSE
+plots-panel-close = [T] CLOSE
 plots-cultivar-selected = SEED: { $cultivar }   [Q] CYCLE
 plots-cultivar-yabukita = Yabukita
 plots-cultivar-samidori = Samidori

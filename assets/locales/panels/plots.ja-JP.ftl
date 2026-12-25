@@ -1,7 +1,7 @@
 # Romaji for the built-in Latin HUD font.
 plots-panel-title = CHAEN
 plots-panel-header = HATAKE NO KUKAKU
-plots-panel-close = [P] TOJIRU
+plots-panel-close = [T] TOJIRU
 plots-cultivar-selected = HINSHU: { $cultivar }   [Q] KIRIKAE
 plots-cultivar-yabukita = Yabukita
 plots-cultivar-samidori = Samidori

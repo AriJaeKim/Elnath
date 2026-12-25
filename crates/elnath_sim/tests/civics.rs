@@ -264,20 +264,6 @@ fn active_and_dormant_regions_publish_identical_archives() {
         atlas.step(&[]).unwrap();
     }
     atlas.enable_living();
-    let saved = atlas.save().unwrap();
-    let payload = unseal_payload(&saved);
-    let marker = "}]],\"living_rev\":1}";
-    assert!(payload.ends_with(marker));
-    let living_json = serde_json::to_string(&LivingRegion {
-        rev: LIVING_REV,
-        ..LivingRegion::default()
-    })
-    .unwrap();
-    let with_living = format!(
-        "{},\"living\":{living_json}}}]],\"living_rev\":1}}",
-        payload.strip_suffix(marker).unwrap()
-    );
-    let mut atlas = Atlas::restore(village, &reseal_raw(with_living)).unwrap();
     assert_eq!(atlas.region(HOME).unwrap().living_rev(), LIVING_REV);
 
     // Walk actor 0 east across the border so HOME becomes dormant.

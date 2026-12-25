@@ -651,6 +651,10 @@ fn nearest_open_air(open_air: &[Option<(f32, Vec2)>], index: usize) -> Option<(f
 ///
 /// Restores chromatic interreflection in occluded corners so red brick and warm
 /// plaster do not collapse to muddy gray. Strictly finite and bounded in `[0, 1]`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU GI helper verified in svf_gi unit tests")
+)]
 #[inline]
 pub(crate) fn gtao_multi_bounce(ao: f32, albedo: Vec3) -> Vec3 {
     let ao_safe = if ao.is_finite() {
@@ -675,6 +679,10 @@ pub(crate) fn gtao_multi_bounce(ao: f32, albedo: Vec3) -> Vec3 {
 /// Attenuates grazing sky/environment specular reflections inside occluded alleys
 /// and overhangs while converging smoothly to diffuse `ao` on rough surfaces.
 /// Strictly finite and bounded in `[0, 1]`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU GI helper verified in svf_gi unit tests")
+)]
 #[inline]
 pub(crate) fn specular_occlusion(n_dot_v: f32, ao: f32, roughness: f32) -> f32 {
     let ndv = sanitize_unit(n_dot_v);

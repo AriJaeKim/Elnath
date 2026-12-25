@@ -408,17 +408,7 @@ mod tests {
         let mut atlas = Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
         atlas.step(&[RegionIntent::Move([0; 3])]).unwrap();
         atlas.enable_living();
-        let saved = atlas.save().unwrap();
-        let text = std::str::from_utf8(&saved).unwrap();
-        let payload = &text[68..text.len() - 1];
-        let marker = "}]],\"living_rev\":1}";
-        let with_living = format!(
-            "{},\"living\":{{\"rev\":1}}}}]],\"living_rev\":1}}",
-            payload.strip_suffix(marker).unwrap()
-        );
-        let raw = serde_json::value::RawValue::from_string(with_living).unwrap();
-        let (_, bytes) = elnath_sim::seal(&raw, 0).unwrap();
-        Atlas::restore(elnath_worldgen::generate, &bytes).unwrap()
+        atlas
     }
 
     fn walk_to_clearing(atlas: &mut Atlas) {

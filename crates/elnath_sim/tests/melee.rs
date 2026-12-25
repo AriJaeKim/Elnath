@@ -987,12 +987,6 @@ fn crossing_a_border_leaves_the_spirit_behind() {
     let mut atlas = Atlas::new(26, 1, source).unwrap();
     atlas.step(&[IDLE]).unwrap();
     atlas.enable_living();
-    // The atlas does not hand its revision to loaded regions yet.
-    let saved = atlas.save().unwrap();
-    let marker = "}]],\"living_rev\":1}";
-    let living = payload(&saved).strip_suffix(marker).unwrap();
-    let living = format!("{living},\"living\":{{\"rev\":1}}{marker}");
-    let mut atlas = Atlas::restore(source, &resealed(living)).unwrap();
 
     let stride = MM_PER_TICK as i16;
     let position = |atlas: &Atlas| atlas.whereabouts(0).unwrap().1.0;

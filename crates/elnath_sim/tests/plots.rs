@@ -82,17 +82,7 @@ fn satoyama_valley(id: RegionId) -> Result<WorldBundle, &'static str> {
     .map_err(|_| "Failed to build valley bundle")
 }
 
-fn unseal_payload(bytes: &[u8]) -> &str {
-    let s = std::str::from_utf8(bytes).unwrap();
-    &s[68..s.len() - 1]
-}
-
-fn reseal_raw(payload_json: String) -> Vec<u8> {
-    let raw = serde_json::value::RawValue::from_string(payload_json).unwrap();
-    seal(&raw, 0).unwrap().1
-}
-
-/// Enable `living.rev = 1` on `[0, 0]` inside an `Atlas` via a sealed save round-trip.
+/// Enable `living_rev = 1` on `atlas` and its loaded regions.
 fn living_atlas(
     seed: u64,
     actors: usize,
@@ -101,24 +91,7 @@ fn living_atlas(
     let mut atlas = Atlas::new(seed, actors, source).unwrap();
     atlas.step(&[]).unwrap();
     atlas.enable_living();
-    let saved = atlas.save().unwrap();
-    let payload = unseal_payload(&saved);
-    let marker = "}]],\"living_rev\":1}";
-    assert!(
-        payload.ends_with(marker),
-        "expected living_rev tail in atlas save"
-    );
-    let patched = format!(
-        "{},\"living\":{{\"rev\":{LIVING_REV}}}}}],\"living_rev\":{LIVING_REV}}}",
-        payload.strip_suffix("}]],\"living_rev\":1}").unwrap()
-    );
-    // Re-wrap inner region tuple closing bracket accurately.
-    let patched = patched.replacen(
-        &format!(",\"living\":{{\"rev\":{LIVING_REV}}}}}],\"living_rev\":{LIVING_REV}}}"),
-        &format!(",\"living\":{{\"rev\":{LIVING_REV}}}}}]],\"living_rev\":{LIVING_REV}}}"),
-        1,
-    );
-    Atlas::restore(source, &reseal_raw(patched)).unwrap()
+    atlas
 }
 
 fn step_toward(cur: PositionMm, target: PositionMm) -> [i16; 3] {
@@ -723,4 +696,25 @@ fn hydrology_bake_region_timing_and_prune_flow() {
         sim.living().plots.plots[&0].stage(),
         GrowthStage::Vegetative
     );
+}
+
+#[test]
+fn plots_valid_rejects_out_of_range_owner_slot() {
+    use elnath_core::agronomy::TeaPlot;
+    use elnath_sim::Plots;
+    use std::collections::BTreeMap;
+
+    let valid = Plots {
+        plots: BTreeMap::from([(0, TeaPlot::new(Cultivar::Yabukita, 1))]),
+        owners: BTreeMap::from([(0, 0)]),
+    };
+    assert!(valid.valid(1, 1));
+    assert!(!valid.valid(0, 1));
+
+    let out_of_bounds_owner = Plots {
+        plots: BTreeMap::from([(0, TeaPlot::new(Cultivar::Yabukita, 1))]),
+        owners: BTreeMap::from([(0, 2)]),
+    };
+    assert!(!out_of_bounds_owner.valid(2, 1));
+    assert!(out_of_bounds_owner.valid(3, 1));
 }

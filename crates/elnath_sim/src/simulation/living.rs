@@ -46,7 +46,7 @@ impl LivingRegion {
     pub fn valid(&self, actors: usize, tick: u64, day: u64) -> bool {
         self.rev <= LIVING_REV
             && self.wilds.valid(actors, day)
-            && self.plots.valid(day)
+            && self.plots.valid(actors, day)
             && self.civics.valid(day)
             && self.duels.valid(actors, tick)
     }

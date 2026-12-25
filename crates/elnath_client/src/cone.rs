@@ -77,10 +77,12 @@ pub(crate) const CONE_INTENSITY_PER_LUMEN: f32 = 9.0 * 0.3;
 pub(crate) const CONE_DEFAULT_INTENSITY: f32 = cone_intensity_from_lumens(STREET_LUMENS);
 
 /// Marks an analytic Pegoraro–Parker gaslamp cone mesh bound to a [`crate::atmosphere::Lantern`].
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GaslampCone {
-    /// The parent lantern entity whose `PointLight.intensity` and world position drive this cone.
+    /// The parent lantern entity whose `PointLight.intensity` drives this cone.
     pub(crate) lamp: Entity,
+    /// Rest-position [`crate::svf_gi::PlazaSvfGi`] shelter contrast gain sampled once at spawn/attach.
+    pub(crate) shelter_gain: f32,
 }
 
 /// GPU uniform and additive Bevy [`Material`] for instanced analytic gaslamp cones.

@@ -223,6 +223,9 @@ pub(super) fn check(
     let crafter = &sim.state.crafters[actor];
     match step {
         CraftStep::Start => {
+            if !catalyst.is_none() {
+                return Err("Catalysts are not yet available");
+            }
             if crafter.has_active_craft_session() {
                 return Err("Finish or cancel your craft first");
             }
@@ -320,6 +323,9 @@ pub(super) fn apply(
     };
     match step {
         CraftStep::Start => {
+            if !catalyst.is_none() {
+                return;
+            }
             let Some((slots, count)) = find_input_slots(crafter.inventory(), &recipe_def.inputs)
             else {
                 return;
@@ -413,18 +419,24 @@ pub(super) fn tick(actors: &[Body], crafters: &mut [Crafter], obstacles: &Obstac
 pub fn view(crafter: &Crafter) -> MasteryView {
     let registry = RulesRegistry::builtin();
     match crafter.craft_session() {
-        Some(session) => MasteryView {
-            active_recipe: Some(session.recipe_id),
-            temp_dc: session.temp_dc,
-            elapsed_ticks: session.elapsed_ticks,
-            impurity_bp: session.impurity_bp,
-            catalyst: session.catalyst,
-            status: Some(session.status),
-            work_progress_bp: session.work_progress_bp,
-            quality_preview: session.quality_preview(registry),
-            purity_preview: session.purity_preview(registry),
-            window: classify_window(session),
-        },
+        Some(session) => {
+            let (quality_preview, purity_preview) = match session.previews(registry) {
+                Some((quality, purity)) => (Some(quality), Some(purity)),
+                None => (None, None),
+            };
+            MasteryView {
+                active_recipe: Some(session.recipe_id),
+                temp_dc: session.temp_dc,
+                elapsed_ticks: session.elapsed_ticks,
+                impurity_bp: session.impurity_bp,
+                catalyst: session.catalyst,
+                status: Some(session.status),
+                work_progress_bp: session.work_progress_bp,
+                quality_preview,
+                purity_preview,
+                window: classify_window(session),
+            }
+        }
         None => MasteryView::default(),
     }
 }

@@ -72,12 +72,15 @@ impl Plots {
         Some((owner, plot))
     }
 
-    pub fn valid(&self, day: u64) -> bool {
+    pub fn valid(&self, actors: usize, day: u64) -> bool {
         self.plots.len() <= MAX_REGION_PLOTS
             && self.owners.len() == self.plots.len()
             && self.plots.iter().all(|(&slot, plot)| {
                 usize::from(slot) < MAX_REGION_PLOTS
-                    && self.owners.contains_key(&slot)
+                    && self
+                        .owners
+                        .get(&slot)
+                        .is_some_and(|&owner| usize::from(owner) < actors)
                     && u64::from(plot.last_updated_day()) <= day
             })
     }

@@ -7,7 +7,7 @@ use crate::{
     scenery::{self, Shade},
     silk::RenderStyleMode,
     sound::MAX_FADE_STEP,
-    svf_gi::{self, PlazaSvfGi, SvfGiSample},
+    svf_gi::{self, PlazaSvfGi},
     sway::{Hold, Sway},
 };
 use bevy::{light::NotShadowCaster, prelude::*, render::render_resource::ShaderType};
@@ -23,8 +23,6 @@ pub(crate) struct Sky(pub WorldClock);
 
 pub fn register(app: &mut App) {
     app.init_resource::<Assets<GaslampConeUniform>>()
-        .init_resource::<PlazaSvfGi>()
-        .init_resource::<LocalGiBalance>()
         .add_systems(
             Update,
             (attach_missing_cones, illuminate, glow)
@@ -35,7 +33,7 @@ pub fn register(app: &mut App) {
         .add_systems(Update, (read_sky, ease).chain().before(scenery::lighting))
         .add_systems(
             Update,
-            (fade_flecks, animate, update_local_gi)
+            (fade_flecks, animate)
                 .after(ease)
                 .after(crate::follow)
                 .after(crate::qa::stage_shot),
@@ -372,42 +370,10 @@ pub(crate) struct Lantern(f32);
 #[derive(Component)]
 struct ConeAttached;
 
-/// Warm stone/plaster surface albedo used for Jimenez multi-bounce sky-fill restoration.
-const LOCAL_GI_WALL_ALBEDO: Vec3 = Vec3::new(0.68, 0.56, 0.44);
-/// Reference cloth/stone roughness used for Frostbite local specular occlusion.
-const LOCAL_GI_ROUGHNESS: f32 = 0.55;
-
-/// Presentation-only local sky-view and eave-shelter lighting balance sampled at the
-/// traveler's world position from [`PlazaSvfGi`].
-///
-/// Never mutates simulation state, saves, or replay digests.
-#[derive(Resource, Clone, Copy, Debug, PartialEq)]
-pub(crate) struct LocalGiBalance {
-    pub(crate) sample: SvfGiSample,
-    /// Multi-bounce sky ambient fill factor in `[0, 1]`.
-    pub(crate) sky_fill: Vec3,
-    /// Frostbite specular occlusion factor in `[0, 1]`.
-    pub(crate) spec_occlusion: f32,
-    /// Warm lantern fill contrast gain (`>= 1.0`, higher under eaves and in alleys).
-    pub(crate) lantern_fill_gain: f32,
-}
-
-impl Default for LocalGiBalance {
-    fn default() -> Self {
-        Self::from_sample(SvfGiSample::OPEN_SKY, 1.0)
-    }
-}
-
-impl LocalGiBalance {
-    #[inline]
-    pub(crate) fn from_sample(sample: SvfGiSample, n_dot_v: f32) -> Self {
-        Self {
-            sample,
-            sky_fill: svf_gi::gtao_multi_bounce(sample.svf, LOCAL_GI_WALL_ALBEDO),
-            spec_occlusion: svf_gi::specular_occlusion(n_dot_v, sample.svf, LOCAL_GI_ROUGHNESS),
-            lantern_fill_gain: svf_gi::lantern_shelter_gain(sample),
-        }
-    }
+fn shelter_gain_at(plaza_svf: &PlazaSvfGi, valley: Option<&Valley>, pos: Vec3) -> f32 {
+    let ground_y = valley.map_or(0.0, |v| v.ground.get_height_at(pos.x, pos.z));
+    let sample = plaza_svf.sample_world_xyz(pos, ground_y, plaza_svf.eave_height_m());
+    svf_gi::lantern_shelter_gain(sample)
 }
 
 /// Victorian amber gaslamp tint, reach and extra nocturnal punch at night.
@@ -594,7 +560,6 @@ pub fn spawn(
         .map(RoofFootprint::from_building)
         .collect();
     let plaza_svf_gi = PlazaSvfGi::from_roofs(&roofs);
-    commands.insert_resource(plaza_svf_gi);
     let palette = Palette {
         rain: pigment(RAIN),
         gold: pigment(GOLD),
@@ -641,13 +606,17 @@ pub fn spawn(
         let lamp_id = lamp_entity.id();
         if let Some(cones) = cones.as_deref_mut() {
             lamp_entity.insert(ConeAttached);
+            let shelter_gain = shelter_gain_at(&plaza_svf_gi, Some(valley), light.translation);
             let material = cones.add(GaslampConeUniform::instanced(
                 cone::cone_intensity_from_lumens(lumens),
                 0.0,
             ));
             commands.spawn((
                 ChildOf(lamp_id),
-                GaslampCone { lamp: lamp_id },
+                GaslampCone {
+                    lamp: lamp_id,
+                    shelter_gain,
+                },
                 NotShadowCaster,
                 Mesh3d(cone_mesh.clone()),
                 MeshMaterial3d(material),
@@ -671,6 +640,7 @@ pub fn spawn(
         }
     }
     let paper = palette.paper.clone();
+    commands.insert_resource(plaza_svf_gi);
     commands.insert_resource(palette);
     paper
 }
@@ -734,8 +704,17 @@ fn illuminate(
     }
 }
 
-type NewLanterns<'w, 's> =
-    Query<'w, 's, (Entity, &'static Lantern), (Added<Lantern>, Without<ConeAttached>)>;
+type NewLanterns<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Lantern,
+        Option<&'static Sway>,
+        Option<&'static Transform>,
+    ),
+    (Added<Lantern>, Without<ConeAttached>),
+>;
 
 /// Attaches analytic [`GaslampCone`] meshes to newly spawned lanterns that did not
 /// originate in [`spawn`] (e.g. street prop lanterns from `scenery::spawn`).
@@ -743,12 +722,22 @@ fn attach_missing_cones(
     mut commands: Commands,
     palette: Option<Res<Palette>>,
     cones: Option<ResMut<Assets<GaslampConeUniform>>>,
+    (plaza_svf, valley): (Option<Res<PlazaSvfGi>>, Option<Res<Valley>>),
     lamps: NewLanterns,
 ) {
     let (Some(palette), Some(mut cones)) = (palette, cones) else {
         return;
     };
-    for (lamp, lantern) in &lamps {
+    let svf = plaza_svf.as_deref();
+    let ground = valley.as_deref();
+    for (lamp, lantern, sway, transform) in &lamps {
+        let rest_pos = sway
+            .map(|s| s.rest.translation)
+            .or_else(|| transform.map(|t| t.translation));
+        let shelter_gain = match (svf, rest_pos) {
+            (Some(gi), Some(pos)) => shelter_gain_at(gi, ground, pos),
+            _ => 1.0,
+        };
         let material = cones.add(GaslampConeUniform::instanced(
             cone::cone_intensity_from_lumens(lantern.0),
             0.0,
@@ -756,7 +745,7 @@ fn attach_missing_cones(
         commands.entity(lamp).insert(ConeAttached);
         commands.spawn((
             ChildOf(lamp),
-            GaslampCone { lamp },
+            GaslampCone { lamp, shelter_gain },
             NotShadowCaster,
             Mesh3d(palette.cone_mesh.clone()),
             MeshMaterial3d(material),
@@ -767,11 +756,11 @@ fn attach_missing_cones(
 }
 
 /// Updates analytic Pegoraro–Parker gaslamp cones from live lamp `PointLight.intensity`,
-/// weather rain scatter density, and local [`PlazaSvfGi`] shelter. Zero heap allocations.
+/// weather rain scatter density, and rest-position [`PlazaSvfGi`] shelter gain.
+/// Zero heap allocations and zero re-uploads when swaying lamps settle.
 fn glow(
     (effects, shade): (Res<Effects>, Res<Shade>),
-    (plaza_svf, valley): (Option<Res<PlazaSvfGi>>, Option<Res<Valley>>),
-    lamps: Query<(&PointLight, &Transform), With<Lantern>>,
+    lamps: Query<&PointLight, With<Lantern>>,
     mut cones: Query<(
         &GaslampCone,
         &MeshMaterial3d<GaslampConeUniform>,
@@ -781,25 +770,14 @@ fn glow(
 ) {
     let enabled = cone::cones_enabled(*effects);
     let rain = shade.rain;
-    let svf = plaza_svf.as_deref();
-    let ground = valley.as_deref();
     for (cone, material, mut visible) in &mut cones {
-        let Ok((light, lamp_pose)) = lamps.get(cone.lamp) else {
+        let Ok(light) = lamps.get(cone.lamp) else {
             visible.set_if_neq(Visibility::Hidden);
             continue;
         };
         let active = enabled && light.intensity > 0.0;
         let intensity = if active {
-            let shelter_gain = svf.map_or(1.0, |gi| {
-                let ground_y = ground.map_or(0.0, |v| {
-                    v.ground
-                        .get_height_at(lamp_pose.translation.x, lamp_pose.translation.z)
-                });
-                let sample =
-                    gi.sample_world_xyz(lamp_pose.translation, ground_y, gi.eave_height_m());
-                svf_gi::lantern_shelter_gain(sample)
-            });
-            cone::cone_intensity_from_lumens(light.intensity) * shelter_gain
+            cone::cone_intensity_from_lumens(light.intensity) * cone.shelter_gain
         } else {
             0.0
         };
@@ -817,31 +795,6 @@ fn glow(
             Visibility::Hidden
         });
     }
-}
-
-/// Samples the live 64 KiB [`PlazaSvfGi`] map at the traveler's world position each frame
-/// to maintain presentation-only sky fill, specular occlusion, and lantern contrast balance.
-/// Zero heap allocations; never touches simulation or replay state.
-fn update_local_gi(
-    plaza_svf: Option<Res<PlazaSvfGi>>,
-    valley: Option<Res<Valley>>,
-    player: Option<Single<&Transform, With<Player>>>,
-    camera: Option<Single<&Transform, With<Chase>>>,
-    mut balance: ResMut<LocalGiBalance>,
-) {
-    let (Some(gi), Some(player)) = (plaza_svf, player) else {
-        return;
-    };
-    let pos = player.translation;
-    let ground_y = valley
-        .as_deref()
-        .map_or(0.0, |v| v.ground.get_height_at(pos.x, pos.z));
-    let sample = gi.sample_world_xyz(pos, ground_y, gi.eave_height_m());
-    let n_dot_v = camera.map_or(1.0, |cam| {
-        let view_dir = (cam.translation - pos).normalize_or(Vec3::Y);
-        sample.bent_normal.dot(view_dir).clamp(0.0, 1.0)
-    });
-    balance.set_if_neq(LocalGiBalance::from_sample(sample, n_dot_v));
 }
 
 type Flecks<'w, 's> = Query<
@@ -1507,7 +1460,6 @@ mod tests {
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<GaslampConeUniform>>()
             .init_resource::<Assets<Masonry>>()
-            .init_resource::<LocalGiBalance>()
             .add_systems(
                 Startup,
                 |mut commands: Commands,
@@ -2132,13 +2084,20 @@ mod tests {
             assert!((night.2.scatter_params.x - MIST_RAIN).abs() < 1e-5);
         }
 
-        // Steady-state glow update performs zero heap allocations and zero redundant uploads.
+        // Steady-state glow update performs zero heap allocations and zero redundant uploads,
+        // even when swaying lanterns move every frame.
         let tick_before = app
             .world()
             .resource_ref::<Assets<GaslampConeUniform>>()
             .last_changed();
         {
             let world = app.world_mut();
+            for mut pose in world
+                .query_filtered::<&mut Transform, With<Lantern>>()
+                .iter_mut(world)
+            {
+                pose.translation += Vec3::new(0.12, -0.02, 0.08);
+            }
             let mut glow_sys = IntoSystem::into_system(glow);
             glow_sys.initialize(world);
             glow_sys.run((), world).unwrap();
@@ -2156,7 +2115,7 @@ mod tests {
             .last_changed();
         assert_eq!(
             tick_before, tick_after,
-            "steady-state cone update must not re-upload unchanged uniforms"
+            "swaying lamps must not trigger per-frame uniform re-uploads"
         );
 
         // Effects::NONE disables cones even at Night/Storm.
@@ -2214,10 +2173,9 @@ mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<GaslampConeUniform>>()
-            .init_resource::<LocalGiBalance>()
-            .add_systems(Update, update_local_gi);
+            .insert_resource(Effects::FULL)
+            .add_systems(Update, attach_missing_cones);
 
-        let player_entity;
         {
             let world = app.world_mut();
             let mut meshes = world.remove_resource::<Assets<Mesh>>().unwrap();
@@ -2233,17 +2191,6 @@ mod tests {
                 &valley,
                 centre,
             );
-            player_entity = world
-                .commands()
-                .spawn((Player, Transform::from_translation(open_plaza_pos)))
-                .id();
-            world.commands().spawn((
-                Chase {
-                    yaw: 0.0,
-                    distance: 4.0,
-                },
-                Transform::from_translation(open_plaza_pos + Vec3::new(0.0, 1.5, 4.0)),
-            ));
             world.insert_resource(meshes);
             world.insert_resource(materials);
             world.insert_resource(cones);
@@ -2296,48 +2243,46 @@ mod tests {
             );
         }
 
-        // Exercise live presentation consumer (`update_local_gi`) in open plaza vs under eave.
+        // Verify attach_missing_cones caches rest-position shelter_gain from PlazaSvfGi:
+        // a lamp hung under an eave gets a higher cached shelter_gain than one in the open plaza.
+        let open_lamp = app
+            .world_mut()
+            .spawn((
+                RegionVisual,
+                lantern(STREET_LUMENS),
+                Transform::from_translation(open_plaza_pos),
+            ))
+            .id();
+        let eave_lamp = app
+            .world_mut()
+            .spawn((
+                RegionVisual,
+                lantern(STREET_LUMENS),
+                Transform::from_translation(open_plaza_pos),
+                Sway {
+                    hold: Hold::Lantern,
+                    rest: Transform::from_translation(under_eave_pos),
+                    pivot: under_eave_pos + Vec3::Y * 0.5,
+                },
+            ))
+            .id();
         app.update();
-        let open_balance = *app.world().resource::<LocalGiBalance>();
 
-        app.world_mut()
-            .entity_mut(player_entity)
-            .get_mut::<Transform>()
-            .unwrap()
-            .translation = under_eave_pos;
-        app.update();
-        let eave_balance = *app.world().resource::<LocalGiBalance>();
-
-        assert!(
-            eave_balance.sample.eave_shelter > open_balance.sample.eave_shelter + 0.5,
-            "live LocalGiBalance must reflect higher eave shelter under eave"
-        );
-        assert!(
-            eave_balance.sky_fill.length() < open_balance.sky_fill.length(),
-            "sky fill must darken under eave ({:?} vs {:?})",
-            eave_balance.sky_fill,
-            open_balance.sky_fill
-        );
-        assert!(
-            eave_balance.lantern_fill_gain > open_balance.lantern_fill_gain,
-            "lantern contrast gain must increase under eave ({} vs {})",
-            eave_balance.lantern_fill_gain,
-            open_balance.lantern_fill_gain
-        );
-
-        // Steady-state update_local_gi performs 0 heap allocations.
-        {
-            let world = app.world_mut();
-            let mut gi_sys = IntoSystem::into_system(update_local_gi);
-            gi_sys.initialize(world);
-            gi_sys.run((), world).unwrap();
-            let allocs = crate::heap::allocs(|| {
-                gi_sys.run((), world).unwrap();
-            });
-            assert_eq!(
-                allocs, 0,
-                "steady-state update_local_gi must perform 0 heap allocations"
-            );
+        let mut open_gain = None;
+        let mut eave_gain = None;
+        let world = app.world_mut();
+        for cone in world.query::<&GaslampCone>().iter(world) {
+            if cone.lamp == open_lamp {
+                open_gain = Some(cone.shelter_gain);
+            } else if cone.lamp == eave_lamp {
+                eave_gain = Some(cone.shelter_gain);
+            }
         }
+        let open_gain = open_gain.expect("open plaza lantern should get a GaslampCone");
+        let eave_gain = eave_gain.expect("eave lantern should get a GaslampCone");
+        assert!(
+            eave_gain > open_gain + 0.08,
+            "eave lamp cached shelter_gain ({eave_gain}) must exceed open plaza ({open_gain})"
+        );
     }
 }

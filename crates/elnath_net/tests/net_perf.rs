@@ -466,8 +466,9 @@ fn replicated_state_and_saved_files_are_pinned() {
 
 /// Bytes and BLAKE3 of `Submit`, then `ZoneStamp`, `Pose` and `Who`, then `OwnerState`.
 /// `Submit` reflects S0's +4 B additions to stubbed `CraftAction`/`AdvanceClass`/`SetFocus`
-/// ahead of `N0`'s `PROTOCOL_ID` bump. Protocol 12 added `mastery` and `board` to
-/// `OwnerState` only, so the first two pins are those of Protocol 11.
+/// ahead of `N0`'s `PROTOCOL_ID` bump. Protocol 12 added `mastery` (with 1B preview/progress/window
+/// fields) and `board` (with 2C `PlotsView::owners`) to `OwnerState` only, so the first two pins
+/// are unchanged from Protocol 11.
 const MESSAGES: [(usize, &str); 3] = [
     (
         147,
@@ -478,8 +479,8 @@ const MESSAGES: [(usize, &str); 3] = [
         "a0305a7abd44e6da022eb8313e6159bdfbcaf32d31cd9f102617dde989ff1c87",
     ),
     (
-        1344,
-        "7184e4f4ec63591f57a31e4045074e54621fbbff3489446cf2fba746e224a229",
+        1384,
+        "38ff4a28f60ad06836ae414a5ccaefc2d513fc91e5dbd034735f869207c86066",
     ),
 ];
 /// Token user data with fingerprints, then a revocation file (Protocol 12).
@@ -504,11 +505,11 @@ const STORE: (usize, &str) = (
 const ZONES: [(usize, &str); 4] = [
     (
         969,
-        "609d5913941f0b17444efe3100a20011e19e8c66f4309ee2062ce874e8950894",
+        "4c8eecd93581548d0fe5d86cd0b572e2a8735b573ae9da27962a3a7189e37a37",
     ),
     (
         559,
-        "458834c9fdf436f9d0e553a79e162ac763ff7dab3dc54d7cd25f7c764dfddc8f",
+        "49d730491ff492bbdc8186a3aa36197fa8157818d4127e9539d7af2dcdd95c01",
     ),
     (
         3980,

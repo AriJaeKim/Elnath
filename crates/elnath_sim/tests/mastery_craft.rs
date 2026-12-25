@@ -257,11 +257,24 @@ fn a_mastered_blade_beats_quick_craft_quality() {
     walk(&mut sim, &[[14_950, 15_450]]);
     gather(&mut sim, CLAY_PIT);
     gather(&mut sim, REED_BED);
+    // Non-None catalysts are rejected on Start until a catalyst inventory cost exists.
+    assert!(
+        sim.check(
+            0,
+            craft_action(
+                RECIPE_HERBAL_TONIC,
+                CraftStep::Start,
+                StepOption::None,
+                Catalyst::PureSolvent,
+            )
+        )
+        .is_err()
+    );
     sim.step(&[craft_action(
         RECIPE_HERBAL_TONIC,
         CraftStep::Start,
         StepOption::None,
-        Catalyst::PureSolvent,
+        Catalyst::None,
     )])
     .unwrap();
     sim.step(&[craft_action(
@@ -282,6 +295,8 @@ fn a_mastered_blade_beats_quick_craft_quality() {
 
     gather(&mut sim, CLAY_PIT);
     gather(&mut sim, REED_BED);
+    let foraging_before_pot = sim.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING);
+    assert_eq!(foraging_before_pot, 6);
     sim.step(&[craft_action(
         RECIPE_POT,
         CraftStep::Start,
@@ -296,7 +311,10 @@ fn a_mastered_blade_beats_quick_craft_quality() {
         Catalyst::None,
     )])
     .unwrap();
-    assert_eq!(sim.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING), 1);
+    assert_eq!(
+        sim.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING),
+        foraging_before_pot + 1
+    );
 }
 
 #[test]
@@ -559,12 +577,12 @@ fn session_resumes_exactly_after_save_and_restore() {
     sim.enable_living();
     prepare_blade_at_forge(&mut sim);
 
-    // Start with FluxSalt catalyst, heat, refine, and begin oil quench.
+    // Start session, heat, refine, and begin oil quench.
     sim.step(&[craft_action(
         RECIPE_BLADE,
         CraftStep::Start,
         StepOption::None,
-        Catalyst::FluxSalt,
+        Catalyst::None,
     )])
     .unwrap();
     for _ in 0..5 {
@@ -572,7 +590,7 @@ fn session_resumes_exactly_after_save_and_restore() {
             RECIPE_BLADE,
             CraftStep::Work,
             StepOption::TargetTempDc(8_500),
-            Catalyst::FluxSalt,
+            Catalyst::None,
         )])
         .unwrap();
     }
@@ -658,8 +676,11 @@ fn legacy_craft_output_is_unchanged() {
 
     assert_eq!(rev0.inventory(0), rev1.inventory(0));
     assert_eq!(rev0.skills(0), rev1.skills(0));
-    assert_eq!(rev0.disciplines(0), rev1.disciplines(0));
-    assert!(rev1.disciplines(0).unwrap().is_empty());
+    assert!(rev0.disciplines(0).unwrap().is_empty());
+    // At living_rev >= 1, Slice 1A awards +1 discipline XP per completed Gather/Craft
+    // (4 gathers + 1 Pot -> 5 Foraging, 1 Blade -> 1 Smithing) without altering output.
+    assert_eq!(rev1.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING), 5);
+    assert_eq!(rev1.disciplines(0).unwrap().xp(DISCIPLINE_SMITHING), 1);
 
     // Plain Craft(kind) must NEVER route through quick_craft: purity stays 0 and craft_stamp stays None.
     let items = rev1.inventory(0).unwrap().items();

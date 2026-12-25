@@ -10,7 +10,7 @@ use crate::{
 };
 use bevy::{
     ecs::change_detection::Tick,
-    picking::{events::PointerClick, hover::Hovered},
+    picking::{events::PointerClick, hover::Hovered, pointer::PointerButton},
     prelude::*,
     ui::Pressed,
 };
@@ -289,6 +289,9 @@ fn on_step_click(
     controls: Option<Res<Controls>>,
     mut queued: Option<ResMut<QueuedIntent>>,
 ) {
+    if click.button != PointerButton::Primary {
+        return;
+    }
     let (Ok(button), Some(journal), Some(queued)) =
         (buttons.get(click.entity), journal, queued.as_deref_mut())
     else {
@@ -303,19 +306,17 @@ fn on_step_click(
     );
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn handle_buttons(
     journal: Option<Res<RegionJournal>>,
     valley: Option<Res<Valley>>,
     controls: Option<Res<Controls>>,
     mut queued: Option<ResMut<QueuedIntent>>,
     pressed: Query<&StepButton, Added<Pressed>>,
-    mut styled: Query<
-        (&Hovered, Has<Pressed>, &mut BackgroundColor),
-        (With<StepButton>, Or<(Changed<Hovered>, Added<Pressed>)>),
-    >,
+    mut styled: Query<(&Hovered, Has<Pressed>, &mut BackgroundColor, &Children), With<StepButton>>,
+    mut labels: Query<&mut TextColor, With<ButtonLabel>>,
 ) {
-    for (hovered, is_pressed, mut bg) in &mut styled {
+    for (hovered, is_pressed, mut bg, children) in &mut styled {
         let color = if is_pressed {
             BUTTON_PRESSED_BG
         } else if hovered.get() {
@@ -324,6 +325,12 @@ fn handle_buttons(
             BUTTON_BG
         };
         bg.set_if_neq(BackgroundColor(color));
+        let label_color = if is_pressed { hud::INK } else { Color::WHITE };
+        for child in children.iter() {
+            if let Ok(mut text_color) = labels.get_mut(child) {
+                text_color.set_if_neq(TextColor(label_color));
+            }
+        }
     }
 
     let (Some(journal), Some(queued)) = (journal, queued.as_deref_mut()) else {
@@ -641,21 +648,10 @@ mod tests {
         }
     }
 
-    /// Opt region `[0, 0]` inside `atlas` into `living_rev = 1` via a resealed save
-    /// (live `Atlas::enable_living()` region propagation lands in Wire 1A).
+    /// Opt `atlas` and its loaded regions into `living_rev = 1`.
     fn enable_region_living(mut atlas: Atlas) -> Atlas {
         atlas.enable_living();
-        let saved = atlas.save().unwrap();
-        let text = std::str::from_utf8(&saved).unwrap();
-        let payload = &text[68..text.len() - 1];
-        let marker = "}]],\"living_rev\":1}";
-        let with_living = format!(
-            "{},\"living\":{{\"rev\":1}}}}]],\"living_rev\":1}}",
-            payload.strip_suffix(marker).unwrap()
-        );
-        let raw = serde_json::value::RawValue::from_string(with_living).unwrap();
-        let resealed = elnath_core::seal(&raw, 0).unwrap().1;
-        Atlas::restore(elnath_worldgen::generate, &resealed).unwrap()
+        atlas
     }
 
     /// Build a solo `Atlas` with `living_rev = 1`, ore + reed in pack, and actor 0
@@ -707,7 +703,7 @@ mod tests {
                     recipe: RECIPE_BLADE,
                     step: CraftStep::Start,
                     option: StepOption::None,
-                    catalyst: Catalyst::FluxSalt,
+                    catalyst: Catalyst::None,
                 }])
                 .unwrap();
             for _ in 0..3 {
@@ -805,12 +801,38 @@ mod tests {
                         recipe: RECIPE_BLADE,
                         step,
                         option: StepOption::None,
-                        catalyst: Catalyst::FluxSalt,
+                        catalyst: Catalyst::None,
                     }),
                     "{locale} {step:?}"
                 );
+                assert_eq!(
+                    world.get::<BackgroundColor>(entity).unwrap().0,
+                    BUTTON_PRESSED_BG,
+                    "{locale} {step:?} pressed bg"
+                );
+                let label_entity = world
+                    .query::<(Entity, &ButtonLabel)>()
+                    .iter(&world)
+                    .find(|(_, lbl)| lbl.0 == step)
+                    .unwrap()
+                    .0;
+                assert_eq!(
+                    world.get::<TextColor>(label_entity).unwrap().0,
+                    hud::INK,
+                    "{locale} {step:?} pressed label color"
+                );
                 world.entity_mut(entity).remove::<Pressed>();
                 update.run(&mut world);
+                assert_eq!(
+                    world.get::<BackgroundColor>(entity).unwrap().0,
+                    BUTTON_BG,
+                    "{locale} {step:?} released bg"
+                );
+                assert_eq!(
+                    world.get::<TextColor>(label_entity).unwrap().0,
+                    Color::WHITE,
+                    "{locale} {step:?} released label color"
+                );
             }
         }
 

@@ -77,6 +77,10 @@ fn mastery() -> OwnerMastery {
             impurity_bp: 4_000,
             catalyst: craft_session::Catalyst::None,
             status: Some(SessionStatus::Active),
+            work_progress_bp: 6_250,
+            quality_preview: Some(88),
+            purity_preview: Some(92),
+            window: 2,
         },
         fighter: FighterView {
             hp: 850,
@@ -145,6 +149,7 @@ fn board() -> RegionBoard {
         },
         plots: PlotsView {
             plots: vec![(5, TeaPlot::new(Cultivar::Yabukita, 3))],
+            owners: vec![(5, 0)],
         },
         civics: CivicsView {
             notices: vec![notice],
