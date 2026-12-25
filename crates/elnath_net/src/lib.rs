@@ -3,6 +3,7 @@
 //! back replicated poses, filtered by area-of-interest cell.
 mod client;
 mod login;
+mod login_service;
 mod metrics;
 mod movement;
 mod persistence;
@@ -11,8 +12,13 @@ mod server;
 mod token;
 pub use login::{
     IssuedConnectToken, LoginIssuer, decode_connect_token_hex, encode_connect_token_hex,
-    load_connect_token_file, load_netcode_key_file, load_seat_key_file, loopback_connect_addr,
-    parse_netcode_key,
+    load_caller_key_file, load_connect_token_file, load_netcode_key_file, load_seat_key_file,
+    loopback_connect_addr, parse_netcode_key,
+};
+pub use login_service::{
+    CallerKey, Channel, LOGIN_PATH, LoginError, LoginGrant, LoginRequest, LoginService,
+    MAX_ISSUES_PER_CLIENT, MAX_LOGIN_BODY_BYTES, MAX_TRACKED_CLIENTS, RATE_WINDOW_SECS,
+    serve_login,
 };
 pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};
@@ -23,7 +29,7 @@ pub use persistence::{
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, resend, submit};
 pub use revocations::{enable_revocation_reload, load_revocations, update_revocations};
-pub use server::{Frames, ZoneServer, commit_repairs, prefetch_regions, replay, server};
+pub use server::{Closure, Frames, ZoneServer, commit_repairs, prefetch_regions, replay, server};
 pub use token::{
     DEFAULT_TOKEN_TTL_SECS, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY, MAX_ACCEPTED_SEAT_KEYS,
     MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, Refusal, RevocationList, SEAT_TOKEN_BYTES,
