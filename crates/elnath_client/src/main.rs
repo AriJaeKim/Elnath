@@ -29,6 +29,8 @@ mod masonry;
 mod mesh_lod;
 mod motion_qa;
 mod mp3;
+mod music;
+mod music_bus;
 mod npc_llm;
 mod online;
 mod paint;
