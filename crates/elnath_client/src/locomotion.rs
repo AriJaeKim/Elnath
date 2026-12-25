@@ -660,6 +660,9 @@ pub(crate) struct FootPinState {
     has_gait_sample: bool,
     actor_moved: bool,
     stationary_gait_steps: u8,
+    // The Foot-IK weight each leg was last posed with.
+    #[cfg(test)]
+    ik_weights: [f32; 2],
 }
 
 impl FootPinState {
@@ -746,6 +749,15 @@ impl FootPinState {
         self.feet.get(side).is_some_and(|p| p.locked)
     }
 
+    /// Share of the Foot-IK a lifted foot still keeps: 1 at liftoff, exactly 0
+    /// once its release has run out.
+    pub(crate) fn release_weight(&self, side: usize) -> f32 {
+        self.feet
+            .get(side)
+            .map_or(0., |p| p.release_weight.value().clamp(0., 1.))
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_releasing(&self, side: usize) -> bool {
         self.feet.get(side).is_some_and(|p| {
             p.release[0].is_active() || p.release[1].is_active() || p.release_weight.is_active()
@@ -2314,16 +2326,19 @@ fn pose(
             let target_xz = pinned_xz + rocker_xz;
             target_xzs[i] = target_xz;
 
-            let pin_releasing = rig.pins.is_releasing(i);
+            // A slow swing can outlast the release, so the release weight takes
+            // the solver to zero by itself.
             let swing_fade = if planted {
                 1.
-            } else if pin_releasing {
-                (1. - swings[i] / PIN_SWING_RELEASE).clamp(0., 1.)
             } else {
-                0.
+                rig.pins.release_weight(i) * (1. - swings[i] / PIN_SWING_RELEASE).clamp(0., 1.)
             };
             let ik_w = swing_fade * (1. - air) * (1. - bend).clamp(0., 1.);
             ik_weights[i] = ik_w;
+            #[cfg(test)]
+            {
+                rig.pins.ik_weights[i] = ik_w;
+            }
 
             let (ground_y_m, slope_ik, roll_ik, ground_normal) = ground_patch(target_xz);
             let base_clearance = (legs[i].lever + ankle_rocker.y).max(0.);

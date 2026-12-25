@@ -261,6 +261,25 @@ impl Rig {
         }
     }
 
+    // Both posed ankles in the world, for an unturned actor at `pos`.
+    fn ankles(&self, pos: Vec3) -> [Vec3; 2] {
+        let world = self.app.world();
+        let skel = world.get::<Skeleton>(self.root).unwrap();
+        let bone = |j: Joint| *world.get::<Transform>(j.entity).unwrap();
+        let pivot = bone(skel.hips).translation;
+        let hips = bone(skel.hips).rotation;
+        skel.sides.map(|side| {
+            let [thigh, shin, foot] =
+                [side.thigh, side.shin, side.foot].map(|j| j.model.translation);
+            let hip = bone(side.thigh).rotation;
+            let knee = hip * bone(side.shin).rotation;
+            let ankle = thigh + pivot - skel.hips.rest.translation
+                + hip * (shin - thigh)
+                + knee * (foot - shin);
+            pos + pivot + hips * (ankle - pivot)
+        })
+    }
+
     // One exact period without repeating its first frame.
     fn cycle(&mut self, speed: f32) -> (Vec<Frame>, f32) {
         self.gait().set_speed(speed);
@@ -1454,22 +1473,8 @@ fn stance_to_swing_liftoff_keeps_posed_ankle_continuous() {
             .unwrap()
             .translation = *pos;
         rig.app.update();
-        let world = rig.app.world();
-        let skel = world.get::<Skeleton>(rig.root).unwrap();
-        let bone = |j: Joint| *world.get::<Transform>(j.entity).unwrap();
-        let pivot = bone(skel.hips).translation;
-        let hips = bone(skel.hips).rotation;
-        let ankles = [0, 1].map(|i| {
-            let side = skel.sides[i];
-            let [thigh, shin, foot] =
-                [side.thigh, side.shin, side.foot].map(|j| j.model.translation);
-            let hip = bone(side.thigh).rotation;
-            let knee = hip * bone(side.shin).rotation;
-            let ankle = thigh + pivot - skel.hips.rest.translation
-                + hip * (shin - thigh)
-                + knee * (foot - shin);
-            *pos + pivot + hips * (ankle - pivot)
-        });
+        let ankles = rig.ankles(*pos);
+        let skel = rig.app.world().get::<Skeleton>(rig.root).unwrap();
         let locked = [skel.pins.is_locked(0), skel.pins.is_locked(1)];
         let releasing = [skel.pins.is_releasing(0), skel.pins.is_releasing(1)];
         (ankles, locked, releasing)
@@ -1521,6 +1526,101 @@ fn stance_to_swing_liftoff_keeps_posed_ankle_continuous() {
         liftoffs_checked >= 2,
         "expected >=2 stance->swing liftoffs, checked {liftoffs_checked}"
     );
+}
+
+#[test]
+fn release_expiry_fades_foot_ik_and_the_posed_ankle_to_nothing() {
+    use std::time::Duration;
+
+    const RENDER_S: f32 = 1. / 144.;
+    let grade = 15_f32.to_radians().tan();
+    for (label, grade) in [("flat", 0.), ("uphill", grade), ("downhill", -grade)] {
+        for side in 0..2 {
+            let mut rig = Rig::built(grade, &YURA);
+            {
+                let mut ground = crate::HeightMap::new(16, 16, 1.);
+                for (i, h) in ground.data_mut().iter_mut().enumerate() {
+                    *h = (i / 16) as f32 * grade;
+                }
+                rig.app.world_mut().resource_mut::<Valley>().ground = ground;
+            }
+            rig.app.insert_resource(Time::<()>::default());
+            rig.gait().set_speed(WALK_MPS);
+            let mut pos = Vec3::new(4., 0., 2.);
+            let render = |rig: &mut Rig, pos: Vec3, dt: f32| {
+                let world = rig.app.world_mut();
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(Duration::from_secs_f32(dt));
+                world.get_mut::<Transform>(rig.actor).unwrap().translation = pos;
+                rig.app.update();
+                let pins = rig.app.world().get::<Skeleton>(rig.root).unwrap().pins;
+                (
+                    rig.ankles(pos)[side],
+                    pins.ik_weights[side],
+                    pins.is_locked(side),
+                    pins.is_releasing(side),
+                )
+            };
+            // Walk slower than the stride, so the pin holds an offset at liftoff.
+            let mut was_locked = false;
+            let mut lifted = None;
+            for tick in 0..200 {
+                pos.z += 0.85 * WALK_MPS * STEP_S;
+                pos.y = rig.app.world().resource::<Valley>().point(pos.xz()).y;
+                rig.gait()
+                    .advance(Vec3::Z * WALK_MPS, Vec3::ZERO, 0., 0.004, None);
+                let (ankle, weight, locked, releasing) = render(&mut rig, pos, STEP_S);
+                if tick > 40 && was_locked && !locked {
+                    assert!(releasing);
+                    lifted = Some((ankle, weight));
+                    break;
+                }
+                was_locked = locked;
+            }
+            // Hold the simulation on the first swing frame. The swing no longer
+            // fades the solver, so only the release can.
+            let (mut ankle, mut weight) = lifted.expect("the foot never lifted");
+            assert!(weight > 0.3, "{label} foot {side}: liftoff weight {weight}");
+            let mut elapsed = STEP_S;
+            let start = ankle;
+            let (mut last_active, mut max_step, mut expiry_step) = (weight, 0_f32, None);
+            for _ in 0..20 {
+                let (next_ankle, next_weight, locked, releasing) = render(&mut rig, pos, RENDER_S);
+                elapsed += RENDER_S;
+                let step = (next_ankle - ankle).length();
+                assert!(!locked);
+                assert!(
+                    next_weight <= weight && weight - next_weight < 0.18,
+                    "{label} foot {side} at {elapsed:.4} s: weight {weight} to {next_weight}"
+                );
+                max_step = max_step.max(step);
+                if releasing {
+                    last_active = next_weight;
+                } else {
+                    assert!(elapsed >= PIN_UNPIN_S - 1e-4);
+                    assert_eq!(next_weight, 0.);
+                    expiry_step.get_or_insert(step);
+                }
+                (ankle, weight) = (next_ankle, next_weight);
+            }
+            let expiry_step = expiry_step.expect("the release never expired");
+            let travel = (ankle - start).length();
+            println!(
+                "{label} foot {side}: last active weight {last_active:.5}, ankle travel {:.2} mm, step {:.2} mm at most, {:.4} mm at expiry",
+                travel * 1000.,
+                max_step * 1000.,
+                expiry_step * 1000.
+            );
+            assert!(last_active < 0.02, "{label} foot {side}: {last_active}");
+            // A share of the whole travel, which a snap would cover in one frame.
+            assert!(
+                travel > 0.01 && max_step < 0.25 * travel,
+                "{label} foot {side}: step {max_step} m of {travel} m"
+            );
+            assert!(expiry_step < 0.0005, "{label} foot {side}: {expiry_step} m");
+        }
+    }
 }
 
 #[test]
@@ -1577,9 +1677,14 @@ fn curb_45mm_and_15deg_slope_foot_ik_plants_cleanly_without_knee_lock() {
         let mut rig = Rig::built(grade, &YURA);
         rig.gait().set_speed(WALK_MPS);
         let slope_cos = 1. / grade.hypot(1.);
+        let (mut planted_checks, mut double_support) = ([0_usize; 2], 0_usize);
+        let mut worst = [0_f32; 2];
         for k in 0..24 {
             rig.gait().phase = TAU * k as f32 / 24.;
             let frame = rig.frame(0.);
+            let planted = rig.gait().stance().map(|s| s >= 1. - PIN_SWING_EPS);
+            double_support += usize::from(planted == [true; 2]);
+            // A trailing foot rolls onto its toe, so only the lower mid-sole is flat.
             assert!(
                 frame.low() > -0.002 && frame.low() <= 0.016,
                 "walking slope {deg} deg k={k}: mid-sole clearance {:.4} m out of [-2, 16] mm",
@@ -1590,8 +1695,8 @@ fn curb_45mm_and_15deg_slope_foot_ik_plants_cleanly_without_knee_lock() {
             let bone = |j: Joint| *world.get::<Transform>(j.entity).unwrap();
             let pivot = bone(skel.hips).translation;
             let hips = bone(skel.hips).rotation;
-            let mut min_shoe_clear = f32::INFINITY;
-            for side in skel.sides {
+            for (i, side) in skel.sides.into_iter().enumerate() {
+                let mut shoe_clear = f32::INFINITY;
                 let [thigh, shin, foot] =
                     [side.thigh, side.shin, side.foot].map(|j| j.model.translation);
                 let hip = bone(side.thigh).rotation;
@@ -1610,14 +1715,31 @@ fn curb_45mm_and_15deg_slope_foot_ik_plants_cleanly_without_knee_lock() {
                     placed(sole + turn * Vec3::Z * side.ends[1]),
                 ] {
                     let clear = (pt.y - grade * pt.z) * slope_cos;
-                    min_shoe_clear = min_shoe_clear.min(clear);
+                    shoe_clear = shoe_clear.min(clear);
+                }
+                // Each foot answers for itself. A minimum over both would let a
+                // grounded shoe hide a planted one that floats.
+                assert!(
+                    shoe_clear >= -0.003,
+                    "walking slope {deg} deg k={k}: foot {i} sinks {shoe_clear:.4} m"
+                );
+                if planted[i] {
+                    planted_checks[i] += 1;
+                    worst[i] = worst[i].max(shoe_clear.abs());
+                    assert!(
+                        shoe_clear.abs() <= 0.003,
+                        "walking slope {deg} deg k={k}: planted foot {i} shoe clearance {shoe_clear:.4} m exceeded +/-3 mm"
+                    );
                 }
             }
-            assert!(
-                min_shoe_clear.abs() <= 0.003,
-                "walking slope {deg} deg k={k}: planted shoe contact clearance {min_shoe_clear:.4} m exceeded +/-3 mm"
-            );
         }
+        println!(
+            "walking slope {deg} deg: planted checks {planted_checks:?}, double support {double_support}, worst shoe clearance {worst:?} m"
+        );
+        assert!(
+            planted_checks.iter().all(|&n| n >= 12) && double_support >= 2,
+            "walking slope {deg} deg: planted checks {planted_checks:?}, double support {double_support}"
+        );
     }
 }
 
