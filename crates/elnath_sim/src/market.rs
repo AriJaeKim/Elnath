@@ -378,9 +378,21 @@ pub struct MarketLedgerTotals {
     pub total_items: usize,
 }
 
-/// Integer fee for one settled unit at `price_coins` and `fee_bps` (zero floats).
+/// Integer ceiling fee for one settled unit at `price_coins` and `fee_bps` (zero floats).
+///
+/// Uses integer ceiling division `(price * fee_bps + 9_999) / 10_000` in `u128` so
+/// low-price trades cannot evade fees by rounding down to `0`, returns `0` when
+/// `price_coins == 0` or `fee_bps == 0`, and caps the fee at `price_coins`.
 pub const fn fee_for_price(price_coins: u64, fee_bps: u16) -> u64 {
-    ((price_coins as u128 * fee_bps as u128) / MARKET_FEE_BPS_SCALE) as u64
+    if price_coins == 0 || fee_bps == 0 {
+        return 0;
+    }
+    let fee = ((price_coins as u128) * (fee_bps as u128)).div_ceil(MARKET_FEE_BPS_SCALE);
+    if fee > price_coins as u128 {
+        price_coins
+    } else {
+        fee as u64
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1650,5 +1662,85 @@ mod tests {
         value[0] = serde_json::json!(new_hash);
         let tampered_bytes = serde_json::to_vec(&value).unwrap();
         assert!(OrderBook::restore(&tampered_bytes).is_err());
+    }
+
+    #[test]
+    fn fee_for_price_uses_ceiling_division_prevents_small_trade_evasion_and_handles_u64_max() {
+        // Zero price or zero fee_bps always yields zero fee.
+        assert_eq!(fee_for_price(0, 0), 0);
+        assert_eq!(fee_for_price(0, DEFAULT_MARKET_FEE_BPS), 0);
+        assert_eq!(fee_for_price(0, u16::MAX), 0);
+        assert_eq!(fee_for_price(1, 0), 0);
+        assert_eq!(fee_for_price(u64::MAX, 0), 0);
+
+        // At DEFAULT_MARKET_FEE_BPS (250 = 2.5%), trades of 1..=40 coins cannot evade
+        // fees via floor division: each pays 1 coin, and 41 coins pays 2 coins.
+        for price in 1..=40u64 {
+            let fee = fee_for_price(price, DEFAULT_MARKET_FEE_BPS);
+            assert_eq!(fee, 1, "price={price} at {DEFAULT_MARKET_FEE_BPS} bps");
+            assert!(fee <= price);
+        }
+        assert_eq!(fee_for_price(41, DEFAULT_MARKET_FEE_BPS), 2);
+        assert_eq!(fee_for_price(80, DEFAULT_MARKET_FEE_BPS), 2);
+        assert_eq!(fee_for_price(81, DEFAULT_MARKET_FEE_BPS), 3);
+
+        // Extreme u64::MAX overflow safety & `fee <= price` cap.
+        let expected_max_250 = (u128::from(u64::MAX) * u128::from(DEFAULT_MARKET_FEE_BPS))
+            .div_ceil(MARKET_FEE_BPS_SCALE) as u64;
+        assert_eq!(
+            fee_for_price(u64::MAX, DEFAULT_MARKET_FEE_BPS),
+            expected_max_250
+        );
+        assert_eq!(
+            fee_for_price(u64::MAX, MAX_MARKET_FEE_BPS),
+            (1u64 << 63) // ceil((2^64 - 1) * 0.5) == 2^63
+        );
+        assert_eq!(fee_for_price(u64::MAX, 10_000), u64::MAX);
+        // Even if fee_bps exceeds 10_000 (defensive cap), fee never exceeds price.
+        assert_eq!(fee_for_price(u64::MAX, u16::MAX), u64::MAX);
+        assert_eq!(fee_for_price(1, u16::MAX), 1);
+        assert_eq!(fee_for_price(17, u16::MAX), 17);
+
+        // End-to-end OrderBook settlement for small trades (price = 1..=40 at 250 bps)
+        // preserves strict double-entry coin conservation: fee_sink + seller_net == buyer_paid.
+        let mut book = OrderBook::new(MarketConfig {
+            fee_bps: DEFAULT_MARKET_FEE_BPS,
+            resident_inventory_cap: None,
+        })
+        .unwrap();
+        let buyer = MarketParticipant::Actor(0);
+        let seller = MarketParticipant::Actor(1);
+        let total_deposit = 10_000u64;
+        book.deposit_coins(buyer, total_deposit).unwrap();
+        for i in 1..=40u64 {
+            let item = Item::crafted(ItemKind::Pot, Maker::Actor(1), i, 1, 1);
+            book.deposit_item(seller, item).unwrap();
+        }
+        let initial = book.ledger_totals();
+        let mut total_paid = 0u64;
+        for price in 1..=40u64 {
+            book.place_sell_order(seller, ItemKind::Pot, price, &[0], price)
+                .unwrap();
+            let receipt = book
+                .place_buy_order(buyer, ItemKind::Pot, price, 1, price)
+                .unwrap();
+            assert_eq!(receipt.filled_qty, 1);
+            assert_eq!(receipt.fills[0].fee_coins, 1);
+            total_paid += price;
+        }
+        assert_eq!(book.fee_sink_coins(), 40);
+        assert_eq!(book.account(seller).unwrap().coins, total_paid - 40);
+        assert_eq!(
+            book.account(buyer).unwrap().coins,
+            total_deposit - total_paid
+        );
+        assert_eq!(
+            book.fee_sink_coins() + book.account(seller).unwrap().coins,
+            total_paid
+        );
+        let after = book.ledger_totals();
+        assert_eq!(after.total_coins, initial.total_coins);
+        assert_eq!(after.total_items, initial.total_items);
+        assert!(book.valid());
     }
 }
