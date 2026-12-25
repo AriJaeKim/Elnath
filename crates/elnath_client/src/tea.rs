@@ -9,9 +9,10 @@ use crate::{
     facade::{Finish, IRON, Kit, Part, TRIM, batch, cuboid, lathe, turned},
     garden::Brush,
     live::RegionJournal,
-    locomotion::{Skeleton, smooth},
+    locomotion::{CUP_GRIP_M, SAUCER_GRIP_M, Skeleton, smooth},
     paint::Paint,
     practice::Bout,
+    secondary::Response,
     sound::Cue,
 };
 use bevy::{
@@ -220,6 +221,7 @@ fn drink(
     mut tea: ResMut<TeaBreak>,
     mut cues: MessageWriter<Cue>,
     mut faces: Query<&mut Performance, With<PlayerRig>>,
+    mut bodies: Query<&mut Response, With<PlayerRig>>,
 ) {
     // K opens the editor later in this frame.
     let busy =
@@ -233,6 +235,9 @@ fn drink(
     }
     for mut face in &mut faces {
         face.calm = CALM * tea.weight();
+    }
+    for mut body in &mut bodies {
+        body.gait.tea = tea.clock.is_some();
     }
 }
 
@@ -507,16 +512,12 @@ fn serve(
             let (root, rig) = rigs.iter().next()?;
             let root = globals.get(root).ok()?.compute_transform();
             let scale = root.scale.y;
-            let mut palms = [Vec3::ZERO; 2];
-            for (palm, joints) in palms.iter_mut().zip(rig.forearms()?) {
-                let [elbow, wrist] = joints.map(|e| globals.get(e).map(|g| g.translation()));
-                let (elbow, wrist) = (elbow.ok()?, wrist.ok()?);
-                *palm = wrist + (wrist - elbow).try_normalize()? * 0.075 * scale;
-            }
-            let saucer = palms[0] + Vec3::Y * 0.02 * scale;
+            let [saucer, hand] = rig.grips([SAUCER_GRIP_M, CUP_GRIP_M], |e| {
+                globals.get(e).ok().copied()
+            })?;
             let seat = saucer + Vec3::Y * SEAT_M * scale;
             // Exactly on the saucer at rest and in the hand once raised.
-            let cup = seat.lerp(palms[1] - Vec3::Y * 0.02 * scale, tea.lift());
+            let cup = seat.lerp(hand, tea.lift());
             (saucer.is_finite() && cup.is_finite()).then_some((root.rotation, scale, saucer, cup))
         })
         .flatten();
