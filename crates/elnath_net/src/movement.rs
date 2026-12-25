@@ -237,6 +237,7 @@ mod tests {
             remaining: 0,
             inventory: Default::default(),
             skills: Default::default(),
+            disciplines: Default::default(),
             material: ItemKind::Clay,
             work_ticks: [60, 120],
             met: vec![],
@@ -251,7 +252,7 @@ mod tests {
     fn owner_prefix_without_the_help_trailer_works_in_both_directions() {
         use crate::{HelpLine, HelpReply, Rejection};
         use bevy_replicon::postcard::{from_bytes, take_from_bytes, to_slice};
-        use elnath_core::{Inventory, Skills};
+        use elnath_core::{Disciplines, Inventory, Skills};
         use elnath_sim::{Body, Boosts, Commission, Task};
         // Field order without the help trailer, independent of the extended struct.
         type Legacy = (
@@ -263,6 +264,7 @@ mod tests {
             Inventory,
             Option<elnath_sim::ExpeditionPack>,
             Skills,
+            Disciplines,
             Boosts,
             Vec<Option<Commission>>,
             ItemKind,

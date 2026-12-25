@@ -1,5 +1,5 @@
 //! Items, their maker history and the skills that practice improves.
-use crate::{Biome, BuildingKind, LotId};
+use crate::{Biome, BuildingKind, CraftStamp, LotId, RulesRegistry};
 use serde::{Deserialize, Serialize};
 
 /// Items one actor can carry. Each item takes one slot.
@@ -10,6 +10,7 @@ const LEVEL_XP: [u32; MAX_SKILL_LEVEL as usize] = [2, 5, 9, 14, 20];
 /// Ground covered on foot for one point of athletics practice.
 pub const ATHLETICS_MM_PER_XP: u32 = 25_000;
 pub const MAX_QUALITY: u8 = 100;
+pub const MAX_PURITY: u8 = 100;
 const BASE_QUALITY: u8 = 30;
 const QUALITY_PER_LEVEL: u8 = 14;
 
@@ -297,11 +298,41 @@ impl Serialize for CraftedProvenance {
 }
 
 /// Raw materials carry no provenance. Crafted items always do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
     pub kind: ItemKind,
     pub provenance: Option<CraftedProvenance>,
+    /// Material or crafted purity in `0..=100`. Omitted in JSON when zero;
+    /// always encoded in binary messages.
+    #[serde(default)]
+    pub purity: u8,
+    /// Optional versioned craft stamp validated against the active rules
+    /// registry. Raw items never carry a craft stamp. Omitted in JSON when
+    /// `None`; always encoded in binary messages.
+    #[serde(default)]
+    pub craft_stamp: Option<CraftStamp>,
+}
+
+// Omit default purity and absent craft stamps only in human-readable JSON.
+// Positional binary messages (postcard) always serialize every field in order.
+impl Serialize for Item {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let include_purity = !s.is_human_readable() || self.purity != 0;
+        let include_stamp = !s.is_human_readable() || self.craft_stamp.is_some();
+        let fields = 2 + usize::from(include_purity) + usize::from(include_stamp);
+        let mut item = s.serialize_struct("Item", fields)?;
+        item.serialize_field("kind", &self.kind)?;
+        item.serialize_field("provenance", &self.provenance)?;
+        if include_purity {
+            item.serialize_field("purity", &self.purity)?;
+        }
+        if include_stamp {
+            item.serialize_field("craft_stamp", &self.craft_stamp)?;
+        }
+        item.end()
+    }
 }
 
 impl Item {
@@ -323,20 +354,60 @@ impl Item {
                 skill_level,
                 streak: streak.min(MAX_STREAK),
             }),
+            purity: 0,
+            craft_stamp: None,
         }
+    }
+
+    /// Stamp a completed recipe with explicit purity and a versioned [`CraftStamp`].
+    pub fn crafted_stamped(
+        kind: ItemKind,
+        maker_id: Maker,
+        tick_crafted: u64,
+        skill_level: u8,
+        streak: u8,
+        purity: u8,
+        craft_stamp: CraftStamp,
+    ) -> Self {
+        let mut item = Self::crafted(kind, maker_id, tick_crafted, skill_level, streak);
+        item.purity = purity.min(MAX_PURITY);
+        item.craft_stamp = Some(craft_stamp);
+        item
     }
 
     pub fn raw(kind: ItemKind) -> Self {
         Self {
             kind,
             provenance: None,
+            purity: 0,
+            craft_stamp: None,
         }
     }
 
-    /// Whether this item could exist at `tick` in a world with `makers` actors.
+    /// Raw material with explicit purity in `0..=100`. Keeps `provenance: None`
+    /// so existing raw-item checks remain intact.
+    pub fn raw_with_purity(kind: ItemKind, purity: u8) -> Self {
+        Self {
+            kind,
+            provenance: None,
+            purity: purity.min(MAX_PURITY),
+            craft_stamp: None,
+        }
+    }
+
+    /// Whether this item could exist at `tick` in a world with `makers` actors
+    /// under the built-in rules registry.
     pub fn valid(&self, makers: usize, tick: u64) -> bool {
+        self.valid_with_rules(makers, tick, RulesRegistry::builtin())
+    }
+
+    /// Whether this item could exist at `tick` under `registry`.
+    pub fn valid_with_rules(&self, makers: usize, tick: u64, registry: &RulesRegistry) -> bool {
+        if self.purity > MAX_PURITY {
+            return false;
+        }
         match self.provenance {
-            None => self.kind.recipe().is_none(),
+            None => self.kind.recipe().is_none() && self.craft_stamp.is_none(),
             Some(made) => {
                 self.kind.recipe().is_some()
                     && match made.maker_id {
@@ -354,6 +425,9 @@ impl Item {
                     && made.skill_level <= MAX_SKILL_LEVEL
                     && made.streak <= MAX_STREAK
                     && made.quality == quality(made.skill_level)
+                    && self
+                        .craft_stamp
+                        .is_none_or(|stamp| stamp.valid(self.kind, registry))
             }
         }
     }
@@ -434,7 +508,15 @@ impl Inventory {
     }
 
     pub fn valid(&self, makers: usize, tick: u64) -> bool {
-        self.items.len() <= INVENTORY_SLOTS && self.items.iter().all(|i| i.valid(makers, tick))
+        self.valid_with_rules(makers, tick, RulesRegistry::builtin())
+    }
+
+    pub fn valid_with_rules(&self, makers: usize, tick: u64, registry: &RulesRegistry) -> bool {
+        self.items.len() <= INVENTORY_SLOTS
+            && self
+                .items
+                .iter()
+                .all(|i| i.valid_with_rules(makers, tick, registry))
     }
 }
 
@@ -566,5 +648,85 @@ mod tests {
         let wire = r#"{"items":[{"kind":"Pot","provenance":{"maker_id":1,"tick_crafted":7,"quality":30,"skill_level":0}}]}"#;
         assert_eq!(serde_json::to_string(&bag).unwrap(), wire);
         assert_eq!(serde_json::from_str::<Inventory>(wire).unwrap(), bag);
+    }
+
+    #[test]
+    fn item_purity_and_versioned_craft_stamp_validate_and_preserve_raw_provenance() {
+        let reg = RulesRegistry::builtin();
+        let raw_pure = Item::raw_with_purity(ItemKind::Ore, 85);
+        assert_eq!(raw_pure.provenance, None);
+        assert_eq!(raw_pure.purity, 85);
+        assert_eq!(raw_pure.craft_stamp, None);
+        assert!(raw_pure.valid(1, 0));
+        let raw_json = serde_json::to_string(&raw_pure).unwrap();
+        assert_eq!(raw_json, r#"{"kind":"Ore","provenance":null,"purity":85}"#);
+        assert_eq!(serde_json::from_str::<Item>(&raw_json).unwrap(), raw_pure);
+
+        // Purity > 100 is rejected.
+        let mut bad_purity = raw_pure;
+        bad_purity.purity = MAX_PURITY + 1;
+        assert!(!bad_purity.valid(1, 0));
+
+        // Raw item with a craft stamp is rejected.
+        let blade_stamp = CraftStamp::new(crate::RECIPE_BLADE, crate::DISCIPLINE_SMITHING, reg);
+        let mut forged_raw = raw_pure;
+        forged_raw.craft_stamp = Some(blade_stamp);
+        assert!(!forged_raw.valid(1, 0));
+
+        // Stamped crafted item validates cleanly and round-trips JSON.
+        let stamped =
+            Item::crafted_stamped(ItemKind::Blade, Maker::Actor(0), 120, 2, 1, 72, blade_stamp);
+        assert!(stamped.valid(1, 120));
+        let stamped_json = serde_json::to_string(&stamped).unwrap();
+        assert!(stamped_json.contains(r#""purity":72"#));
+        assert!(stamped_json.contains(r#""craft_stamp":"#));
+        assert_eq!(
+            serde_json::from_str::<Item>(&stamped_json).unwrap(),
+            stamped
+        );
+
+        // Wrong version, mismatched recipe output, wrong discipline, or wrong digest prefix fail.
+        let mut bad_ver = stamped;
+        bad_ver.craft_stamp.as_mut().unwrap().version = 2;
+        assert!(!bad_ver.valid(1, 120));
+
+        let mut wrong_recipe = stamped;
+        wrong_recipe.craft_stamp.as_mut().unwrap().recipe_id = crate::RECIPE_POT;
+        assert!(!wrong_recipe.valid(1, 120));
+
+        let mut wrong_disc = stamped;
+        wrong_disc.craft_stamp.as_mut().unwrap().discipline = crate::DISCIPLINE_ALCHEMY;
+        assert!(!wrong_disc.valid(1, 120));
+
+        let mut wrong_digest = stamped;
+        wrong_digest
+            .craft_stamp
+            .as_mut()
+            .unwrap()
+            .rules_digest_prefix[0] ^= 0xff;
+        assert!(!wrong_digest.valid(1, 120));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            failure_persistence: None,
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+        #[test]
+        fn proptest_raw_item_purity_stays_bounded_and_roundtrips(purity in 0u8..=255u8) {
+            let item = Item::raw_with_purity(ItemKind::Clay, purity);
+            proptest::prop_assert!(item.purity <= MAX_PURITY);
+            proptest::prop_assert_eq!(item.provenance, None);
+            proptest::prop_assert_eq!(item.craft_stamp, None);
+            proptest::prop_assert!(item.valid(1, 0));
+            let json = serde_json::to_string(&item).unwrap();
+            if item.purity == 0 {
+                proptest::prop_assert!(!json.contains("purity"));
+            } else {
+                proptest::prop_assert!(json.contains("purity"));
+            }
+            let decoded: Item = serde_json::from_str(&json).unwrap();
+            proptest::prop_assert_eq!(decoded, item);
+        }
     }
 }

@@ -34,14 +34,17 @@ pub use server::{
     prefetch_regions, replay, server,
 };
 pub use token::{
-    DEFAULT_TOKEN_TTL_SECS, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY, MAX_ACCEPTED_SEAT_KEYS,
-    MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, Refusal, RevocationList, SEAT_TOKEN_BYTES,
-    SeatKey, SeatKeyRing, SeatToken, credentials, loopback_token, parse_seat_key, unix_now,
+    DEFAULT_TOKEN_TTL_SECS, HANDSHAKE_RULES_DIGEST_BYTES, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY,
+    MAX_ACCEPTED_SEAT_KEYS, MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, Refusal,
+    RevocationList, SEAT_TOKEN_BYTES, SeatKey, SeatKeyRing, SeatToken, credentials,
+    credentials_with_rules, loopback_token, parse_seat_key, unix_now,
 };
 
 use bevy_app::App;
 use bevy_ecs::component::Component;
-use elnath_core::{Inventory, ItemKind, PositionMm, RegionId, Skills, TICKS_PER_SECOND};
+use elnath_core::{
+    Disciplines, Inventory, ItemKind, PositionMm, RegionId, RulesDigest, Skills, TICKS_PER_SECOND,
+};
 use elnath_sim::{RegionIntent, Task};
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -52,12 +55,16 @@ pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
-/// Version 9 pays for a market piece with three slots instead of one.
-/// Version 8 kept the version 7 messages but numbered submissions per seat
-/// instead of per link. A version 7 client restarts at one after a reconnect,
-/// so its inputs would be ignored. The handshake refuses every older version.
-/// The seat token layout is unchanged, but tokens bind to this protocol.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0009;
+/// Version 10 freezes the Gate 0B contract: carries the 32-byte BLAKE3
+/// `rules_digest` in the netcode handshake user data and `ZoneStamp`, refuses
+/// mismatched digests before seating, adds `disciplines` to `OwnerState`,
+/// adds `purity` and optional `craft_stamp` to `Item`, adds the six frozen
+/// one-shot `RegionIntent` variants, and clamps every one-shot submission to
+/// one tick per sequence. The 66-byte `SeatToken` layout is unchanged, and
+/// tokens bind to this protocol.
+/// Version 9 paid for a market piece with three slots instead of one.
+/// Version 8 numbered submissions per seat instead of per link.
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_000A;
 
 // Submission numbers wrap. Half the range is ambiguous and never newer.
 fn newer(seq: u32, previous: u32) -> bool {
@@ -100,13 +107,15 @@ pub enum Who {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pose(pub PositionMm, pub elnath_sim::RegionCoord);
 
-/// The server's tick and the BLAKE3 digest of its whole simulation after that tick.
+/// The server's tick, rules digest, and BLAKE3 digest of its whole simulation after that tick.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneStamp {
     /// The same public board for every admitted seat, even outside pose AOI.
     pub bridge: elnath_sim::BridgeState,
     pub tick: u64,
     pub digest: String,
+    /// Canonical BLAKE3 digest of the zone's active rules registry.
+    pub rules_digest: RulesDigest,
 }
 
 /// Apply `intent` on each of the next `ticks` server ticks. A later submission
@@ -147,6 +156,8 @@ pub struct OwnerState {
     /// Only participants have an expedition pack.
     pub expedition: Option<elnath_sim::ExpeditionPack>,
     pub skills: Skills,
+    /// Bounded per-character discipline XP map (always serialized in binary).
+    pub disciplines: Disciplines,
     pub boosts: elnath_sim::Boosts,
     /// Public orders in resident slot order. None once filled today.
     pub commissions: Vec<Option<elnath_sim::Commission>>,

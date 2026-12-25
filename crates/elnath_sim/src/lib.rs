@@ -72,7 +72,10 @@ pub use routine::{
     MAX_RESIDENT_SUPPLIES, Relationship, Routine, SELLER_NET_RAW, STALL_TAX_RAW,
 };
 pub use session::SessionJournal;
-pub use simulation::{CHECKPOINT_SCHEMA, RegionIntent, Resident, Simulation, Whereabouts};
+pub use simulation::{
+    CHECKPOINT_SCHEMA, IntentCadence, NOT_YET_IMPLEMENTED, RegionIntent, Resident, Simulation,
+    Whereabouts,
+};
 pub use social::{
     Boundaries, CONFIDE_TRUST, GOSSIP_DAYS, HeardFrom, MAX_HEARSAY, MAX_HOPS, MAX_REPUTATION,
     MAX_TRUST, NOTEWORTHY_QUALITY, noteworthy,

@@ -1,8 +1,10 @@
 //! Continuous region simulation. Actor slots and settlement order are stable across ticks.
 use crate::{
-    Biome, BuildingKind, DAY_TICKS, Event, Goal, HeardFrom, Intent, Inventory, Item, ItemKind,
-    ListingId, LocalEvent, LotId, MAX_RESIDENT_SUPPLIES, MM_PER_TICK, NpcId, PositionMm, Region,
-    Routine, Skill, Skills, TICKS_PER_SECOND, VerifiedBundle, WorldBundle, WorldClock,
+    Biome, BuildingKind, ClassId, CraftStep, DAY_TICKS, DisciplineId, Disciplines, Event, Goal,
+    HeardFrom, Intent, Inventory, Item, ItemKind, ListingId, LocalEvent, LotId,
+    MAX_RESIDENT_SUPPLIES, MM_PER_TICK, NpcId, PositionMm, RecipeId, Region, Routine, RulesDigest,
+    RulesRegistry, Skill, SkillPrimitiveId, Skills, TICKS_PER_SECOND, VerifiedBundle, WorldBundle,
+    WorldClock,
     craft::{BARTER_COST, BUY_COST, Crafter, Task, ground_covered},
     digest,
     events::{LocalEvents, SHORTAGE_GIFT_RELIEF},
@@ -42,6 +44,9 @@ pub(crate) use persist::{EncodedDelta, RegionDelta};
 /// had none of them and let bodies stand inside houses. Schema 2 counted 30 Hz
 /// ticks. All earlier formats are rejected.
 pub const CHECKPOINT_SCHEMA: u32 = 5;
+/// Explicit rejection string returned by stubbed Gate 0B one-shot intents until
+/// Integrator 1 wires `P1-A..D`.
+pub const NOT_YET_IMPLEMENTED: &str = "NotYetImplemented";
 pub(crate) const MAX_ACTORS: usize = 1_000_000;
 const WALK_MM_PER_SECOND: u64 = 2_250;
 const ARRIVAL_MM: i64 = 500;
@@ -70,6 +75,14 @@ const AT_LOT_MM: i64 = 800;
 const AT_PLAZA_MM: i64 = 2_400;
 /// Plaza partners rotate after this many seconds.
 const CHAT_ROTATION_SECONDS: u64 = 5;
+
+/// Whether a [`RegionIntent`] may be held across ticks or is one-shot per
+/// submission sequence so held keys cannot refire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntentCadence {
+    Continuous,
+    OneShot,
+}
 
 /// One semantic action per connected actor per fixed tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +121,63 @@ pub enum RegionIntent {
     /// is accepted but does not steer, and after it only `Move` is accepted
     /// until the recovery ends.
     Dodge([i16; 2]),
+    /// Invoke a validated skill primitive once (stubbed until P1-A integration).
+    UseSkill {
+        skill: SkillPrimitiveId,
+        target: Option<Target>,
+        aim: [i16; 2],
+    },
+    /// Perform one interactive craft step on a validated recipe (stubbed until P1-B integration).
+    CraftAction {
+        recipe: RecipeId,
+        step: CraftStep,
+    },
+    /// Advance to a validated class definition (stubbed until P1-C integration).
+    AdvanceClass {
+        class: ClassId,
+    },
+    /// Set or clear active discipline training focus (stubbed until P1-C integration).
+    SetFocus {
+        discipline: Option<DisciplineId>,
+    },
+    /// Accept a consensual duel invitation by challenger slot and duel ID (stubbed until P1-D).
+    DuelAccept {
+        challenger: usize,
+        duel_id: u64,
+    },
+    /// Toggle opt-in frontier PvP consent (stubbed until P1-D integration).
+    TogglePvp {
+        enabled: bool,
+    },
+}
+
+impl RegionIntent {
+    /// Classify whether this intent may be held or executes at most once per
+    /// submission sequence so held keys cannot refire.
+    pub fn cadence(self) -> IntentCadence {
+        match self {
+            Self::Move(_) | Self::Gather | Self::Craft(_) | Self::Barter { .. } => {
+                IntentCadence::Continuous
+            }
+            Self::Greet(_)
+            | Self::Help(_)
+            | Self::Gift(..)
+            | Self::UseItem(_)
+            | Self::Expedition { .. }
+            | Self::Buy { .. }
+            | Self::Dodge(_)
+            | Self::UseSkill { .. }
+            | Self::CraftAction { .. }
+            | Self::AdvanceClass { .. }
+            | Self::SetFocus { .. }
+            | Self::DuelAccept { .. }
+            | Self::TogglePvp { .. } => IntentCadence::OneShot,
+        }
+    }
+
+    pub fn is_one_shot(self) -> bool {
+        self.cadence() == IntentCadence::OneShot
+    }
 }
 
 impl TryFrom<Intent> for RegionIntent {
@@ -352,6 +422,12 @@ struct State {
     npc_memories: ResidentMemoryBank,
     #[serde(default, skip_serializing_if = "OrderBook::is_empty")]
     order_book: OrderBook,
+    #[serde(
+        default = "elnath_core::builtin_rules_digest",
+        skip_serializing_if = "elnath_core::is_builtin_rules_digest",
+        with = "elnath_core::rules_digest_serde"
+    )]
+    rules_digest: RulesDigest,
 }
 
 /// See `step::converse`.

@@ -16,6 +16,9 @@ bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std"] }
 bevy_app = { version = "=0.20.1", default-features = false, features = ["std"] }
 bevy_rapier3d = { version = "=0.37.0", default-features = false, features = ["dim3", "enhanced-determinism"] }
 
+[dev-dependencies]
+proptest.workspace = true
+
 [[bin]]
 name = "elnath"
 path = "src/main.rs"

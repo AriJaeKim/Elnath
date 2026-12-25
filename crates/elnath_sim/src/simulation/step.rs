@@ -301,7 +301,18 @@ impl Simulation {
                     }
                     [0; 3]
                 }
-                Some(Gather | Craft(_) | Barter { .. } | Expedition { .. }) => [0; 3],
+                Some(
+                    Gather
+                    | Craft(_)
+                    | Barter { .. }
+                    | Expedition { .. }
+                    | UseSkill { .. }
+                    | CraftAction { .. }
+                    | AdvanceClass { .. }
+                    | SetFocus { .. }
+                    | DuelAccept { .. }
+                    | TogglePvp { .. },
+                ) => [0; 3],
             };
             let from = actor.position;
             self.terrain.walk(actor, delta);

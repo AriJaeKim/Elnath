@@ -132,6 +132,7 @@ impl Simulation {
                 market: Market::default(),
                 npc_memories: ResidentMemoryBank::default(),
                 order_book: OrderBook::default(),
+                rules_digest: elnath_core::builtin_rules_digest(),
             },
         })
     }
@@ -227,6 +228,14 @@ impl Simulation {
 
     pub fn inventory(&self, slot: usize) -> Option<&Inventory> {
         self.state.crafters.get(slot).map(Crafter::inventory)
+    }
+    /// Canonical BLAKE3 digest of the rules registry pinned to this simulation.
+    pub fn rules_digest(&self) -> RulesDigest {
+        self.state.rules_digest
+    }
+    /// Bounded per-character discipline XP map.
+    pub fn disciplines(&self, slot: usize) -> Option<&Disciplines> {
+        self.state.crafters.get(slot).map(Crafter::disciplines)
     }
     /// What this actor has practised.
     pub fn skills(&self, slot: usize) -> Option<&Skills> {

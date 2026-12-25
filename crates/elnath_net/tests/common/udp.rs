@@ -131,6 +131,7 @@ impl Udp {
             bridge: atlas.bridge(),
             tick: atlas.tick(),
             digest: atlas.digest().unwrap(),
+            rules_digest: atlas.rules_digest(),
         };
         self.until("public board, digest and private inventories", |u| {
             players.iter().all(|&(who, slot)| {

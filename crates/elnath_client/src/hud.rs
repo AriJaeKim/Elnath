@@ -1238,6 +1238,8 @@ pub(crate) mod tests {
         let item = Item {
             kind: ItemKind::Pot,
             provenance: None,
+            purity: 0,
+            craft_stamp: None,
         };
         for tag in ["en-US", "ja-JP"] {
             let s = Speech::new(tag);
