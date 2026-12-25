@@ -24,6 +24,55 @@ const CLOSEST_ZOOM: f32 = 0.7;
 const WIDEST_ZOOM: f32 = 1.4;
 const NEAREST_M: f32 = 0.35;
 const GROUND_CLEARANCE_M: f32 = 0.25;
+/// Default gameplay chase vertical FOV in degrees (matches `main::setup`).
+const CHASE_FOV_DEG: f32 = 55.;
+/// Optical portrait vertical FOV targets for K-studio views, in degrees.
+/// Full/Back ~35 mm (38 deg), Bust ~54 mm (25 deg), Face ~80 mm (17 deg).
+const FULL_FOV_DEG: f32 = 38.;
+const BUST_FOV_DEG: f32 = 25.;
+const FACE_FOV_DEG: f32 = 17.;
+const BACK_FOV_DEG: f32 = 38.;
+/// Lateral offset of the left and right occlusion whisker feelers, in metres.
+const BOOM_WHISKER_OFFSET_M: f32 = 0.28;
+/// Clearance kept in front of an occluding wall, in metres.
+const BOOM_WALL_MARGIN_M: f32 = 0.2;
+/// Slow critically-damped occlusion pull-out time constant, in seconds.
+/// Inward occlusion clamps immediately to `raw_reach` so the camera never
+/// enters a newly encountered wall.
+const BOOM_PULL_OUT_TAU_S: f32 = 0.35;
+const BOOM_SETTLE_M: f32 = 1e-4;
+const BOOM_SETTLE_MPS: f32 = 1e-3;
+
+/// Distance-compensated reach `r' = r_0 * tan(FOV_0 / 2) / tan(FOV_1 / 2)`
+/// preserving framed subject height at a narrower portrait lens.
+fn compensated_reach(base_reach_m: f32, base_fov_deg: f32, target_fov_deg: f32) -> f32 {
+    let base_tan = (base_fov_deg.to_radians() * 0.5).tan();
+    let target_tan = (target_fov_deg.to_radians() * 0.5).tan();
+    if !base_reach_m.is_finite()
+        || !base_tan.is_finite()
+        || !target_tan.is_finite()
+        || target_tan <= 1e-6
+    {
+        return base_reach_m.max(NEAREST_M);
+    }
+    base_reach_m * (base_tan / target_tan)
+}
+
+/// Tight-wall fallback FOV: widens from `wanted_fov_rad` up to `CHASE_FOV_DEG`
+/// when `boom()` clamps the camera closer than `wanted_reach_m`, keeping the
+/// portrait framed without cropping or fisheye distortion.
+fn tight_wall_fov_rad(wanted_fov_rad: f32, wanted_reach_m: f32, clamped_reach_m: f32) -> f32 {
+    let max_fov = CHASE_FOV_DEG.to_radians();
+    if !wanted_fov_rad.is_finite() || !wanted_reach_m.is_finite() || !clamped_reach_m.is_finite() {
+        return max_fov;
+    }
+    let base = wanted_fov_rad.clamp(1_f32.to_radians(), max_fov);
+    if clamped_reach_m >= wanted_reach_m || clamped_reach_m <= 1e-4 || wanted_reach_m <= 1e-4 {
+        return base;
+    }
+    let half_tan = (base * 0.5).tan() * (wanted_reach_m / clamped_reach_m);
+    (2. * half_tan.atan()).clamp(base, max_fov)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum View {
@@ -42,14 +91,29 @@ impl View {
         (Self::Back, KeyCode::Digit4, "studio-view-back"),
     ];
 
+    /// Optical vertical FOV target for this K-studio shot, in degrees.
+    pub(crate) fn fov_deg(self) -> f32 {
+        match self {
+            Self::Full => FULL_FOV_DEG,
+            Self::Bust => BUST_FOV_DEG,
+            Self::Face => FACE_FOV_DEG,
+            Self::Back => BACK_FOV_DEG,
+        }
+    }
+
+    fn fov_rad(self) -> f32 {
+        self.fov_deg().to_radians()
+    }
+
     /// Yaw is measured from the way the traveler faces.
     fn shot(self) -> Shot {
-        let [yaw, reach, eye, look, side] = match self {
+        let [yaw, base_reach, eye, look, side] = match self {
             Self::Full => [0.5, 2.45, 1.2, 0.93, 0.],
             Self::Bust => [0.3, 1.2, 1.42, 1.34, 0.],
             Self::Face => [0.2, 0.7, 1.57, 1.55, 0.04],
             Self::Back => [PI, 2.35, 1.32, 0.95, 0.],
         };
+        let reach = compensated_reach(base_reach, CHASE_FOV_DEG, self.fov_deg());
         Shot {
             yaw,
             reach,
@@ -84,23 +148,120 @@ impl Shot {
         }
     }
 
-    fn place(self, feet: Vec3, valley: &Valley) -> Transform {
+    fn place_at_reach(self, feet: Vec3, valley: &Valley, reach: f32) -> Transform {
         let rotation = Quat::from_rotation_y(self.yaw);
         let back = rotation * Vec3::Z;
-        let reach = boom(valley, feet, back, self.reach, NEAREST_M);
         let mut eye = feet + back * reach + Vec3::Y * self.eye;
         eye.y = eye.y.max(valley.point(eye.xz()).y + GROUND_CLEARANCE_M);
         let look = feet + Vec3::Y * self.look + rotation * Vec3::X * self.side;
         Transform::from_translation(eye).looking_at(look, Vec3::Y)
     }
+
+    #[cfg(test)]
+    fn place(self, feet: Vec3, valley: &Valley) -> Transform {
+        let back = Quat::from_rotation_y(self.yaw) * Vec3::Z;
+        let reach = boom(valley, feet, back, self.reach, NEAREST_M);
+        self.place_at_reach(feet, valley, reach)
+    }
+
+    fn place_with_lens(
+        self,
+        feet: Vec3,
+        valley: &Valley,
+        wanted_fov_rad: f32,
+        spring: &mut BoomSpring,
+        dt_s: f32,
+    ) -> (Transform, f32) {
+        let back = Quat::from_rotation_y(self.yaw) * Vec3::Z;
+        let raw_reach = boom(valley, feet, back, self.reach, NEAREST_M);
+        let raw_ratio = if self.reach > 1e-4 {
+            (raw_reach / self.reach).clamp(0., 1.)
+        } else {
+            1.
+        };
+        let smoothed_ratio = spring.step(raw_ratio, dt_s).min(raw_ratio);
+        let reach = (self.reach * smoothed_ratio).clamp(NEAREST_M.min(raw_reach), raw_reach);
+        let eff_fov = tight_wall_fov_rad(wanted_fov_rad, self.reach, reach);
+        (self.place_at_reach(feet, valley, reach), eff_fov)
+    }
 }
 
-/// Shorten the boom before it passes through a wall.
+/// Asymmetric occlusion boom damper: inward occlusion clamps immediately to the
+/// unobstructed reach (synchronizing spring state with zero outward velocity so
+/// the camera never enters a wall), while outward recovery glides smoothly with
+/// critically-damped `BOOM_PULL_OUT_TAU_S` to prevent jarring pop.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct BoomSpring {
+    current: Option<f32>,
+    velocity: f32,
+}
+
+impl BoomSpring {
+    pub(crate) fn step(&mut self, target: f32, dt_s: f32) -> f32 {
+        if !target.is_finite() {
+            return self.current.unwrap_or(1.);
+        }
+        let Some(cur) = self.current else {
+            self.current = Some(target);
+            self.velocity = 0.;
+            return target;
+        };
+        if target <= cur {
+            // Immediate inward clamp on occlusion (even when dt == 0) so the
+            // camera never renders inside a newly encountered wall.
+            self.current = Some(target);
+            self.velocity = 0.;
+            return target;
+        }
+        let dt = dt_s.clamp(0., 1.);
+        if dt <= 0. {
+            return cur;
+        }
+        let omega = 1. / BOOM_PULL_OUT_TAU_S;
+        let offset = cur - target;
+        let slope = (self.velocity + omega * offset) * dt;
+        let decay = (-omega * dt).exp();
+        let left = (offset + slope) * decay;
+        self.velocity = (self.velocity - omega * slope) * decay;
+        let next = if left.abs() < BOOM_SETTLE_M && self.velocity.abs() < BOOM_SETTLE_MPS {
+            self.velocity = 0.;
+            target
+        } else {
+            (target + left).min(target)
+        };
+        self.current = Some(next);
+        next
+    }
+
+    fn reset(&mut self) {
+        self.current = None;
+        self.velocity = 0.;
+    }
+}
+
+/// Shorten the boom before a 3-ray whisker fan (center + ±0.28 m lateral
+/// feelers) passes through a wall.
 pub(crate) fn boom(valley: &Valley, from: Vec3, back: Vec3, wanted: f32, nearest: f32) -> f32 {
-    (1..=32)
-        .map(|i| wanted * i as f32 / 32.)
-        .find(|d| !valley.clear((from + back * *d).xz()))
-        .map_or(wanted, |d| (d - 0.2).max(nearest))
+    let nearest = nearest.max(0.);
+    if !wanted.is_finite() || wanted <= nearest {
+        return nearest;
+    }
+    let origin = from.xz();
+    let Some(dir) = back.xz().try_normalize() else {
+        return wanted;
+    };
+    let right = Vec2::new(-dir.y, dir.x);
+    let ramp_m = nearest.max(0.25);
+    let mut limit = wanted;
+    for lateral in [0., -BOOM_WHISKER_OFFSET_M, BOOM_WHISKER_OFFSET_M] {
+        if let Some(hit_d) = (1..=32).map(|i| wanted * i as f32 / 32.).find(|&d| {
+            let spread = lateral * (d / ramp_m).clamp(0., 1.);
+            !valley.clear(origin + dir * d + right * spread)
+        }) {
+            limit = limit.min((hit_d - BOOM_WALL_MARGIN_M).max(nearest));
+        }
+    }
+    limit
 }
 
 /// The signed shortest way round.
@@ -122,10 +283,15 @@ pub(crate) struct Framing {
     /// Set when the next frame must ease away from the pose on screen.
     recut: bool,
     from: Shot,
+    from_fov_rad: f32,
     turn: f32,
     progress: f32,
     /// The pose on screen. Empty while the gameplay camera has control.
     shown: Option<Shot>,
+    /// The vertical FOV on screen in radians. Empty while gameplay has control.
+    shown_fov_rad: Option<f32>,
+    /// Asymmetric occlusion hysteresis spring for K-studio camera compression.
+    boom_spring: BoomSpring,
 }
 
 impl Default for Framing {
@@ -139,9 +305,12 @@ impl Default for Framing {
             open: false,
             recut: false,
             from: Shot::default(),
+            from_fov_rad: CHASE_FOV_DEG.to_radians(),
             turn: 0.,
             progress: 1.,
             shown: None,
+            shown_fov_rad: None,
+            boom_spring: BoomSpring::default(),
         }
     }
 }
@@ -196,6 +365,7 @@ impl Framing {
                 self.choose(View::Full);
                 self.heading = heading;
                 self.spin = 0.;
+                self.boom_spring.reset();
             }
             self.recut = true;
         }
@@ -216,20 +386,32 @@ impl Framing {
         } else {
             game
         };
+        let target_fov_rad = if open {
+            self.view.fov_rad()
+        } else {
+            CHASE_FOV_DEG.to_radians()
+        };
         if std::mem::take(&mut self.recut) {
             self.from = self.shown.unwrap_or(game);
+            self.from_fov_rad = self.shown_fov_rad.unwrap_or(CHASE_FOV_DEG.to_radians());
             self.turn = 0.;
             self.progress = 0.;
         }
         self.progress = (self.progress + dt / EASE_S).min(1.);
-        self.shown = if self.progress < 1. {
+        if self.progress < 1. {
             // Continue the same way round when the target moves mid-ease.
             self.turn += wrap(target.yaw - self.from.yaw - self.turn);
             let t = self.progress;
-            Some(self.from.blend(target, self.turn, t * t * (3. - 2. * t)))
+            let eased = t * t * (3. - 2. * t);
+            self.shown = Some(self.from.blend(target, self.turn, eased));
+            self.shown_fov_rad = Some(self.from_fov_rad.lerp(target_fov_rad, eased));
         } else {
-            open.then_some(target)
-        };
+            self.shown = open.then_some(target);
+            self.shown_fov_rad = open.then_some(target_fov_rad);
+            if !open {
+                self.boom_spring.reset();
+            }
+        }
         self.shown
     }
 }
@@ -249,6 +431,7 @@ pub(crate) struct Director<'w, 's> {
     // `Chase` keeps this apart from the camera transform `follow` writes.
     rigs: Query<'w, 's, RigParts, (With<PlayerRig>, Without<Chase>)>,
     bones: Query<'w, 's, &'static RestGlobalTransform>,
+    lens: Query<'w, 's, &'static mut Projection, With<Chase>>,
 }
 
 impl Director<'_, '_> {
@@ -260,6 +443,14 @@ impl Director<'_, '_> {
             Some(rest.translation.y * rig.scale.y).filter(|y| y.is_finite())
         });
         head.map_or(1., |y| y.clamp(LOWEST_HEAD_M, HIGHEST_HEAD_M) / HEAD_M)
+    }
+
+    fn set_fov(&mut self, fov_rad: f32) {
+        if let Ok(mut projection) = self.lens.single_mut()
+            && let Projection::Perspective(lens) = &mut *projection
+        {
+            lens.fov = fov_rad;
+        }
     }
 
     /// The customizer's camera, or `None` to keep the gameplay one.
@@ -275,15 +466,31 @@ impl Director<'_, '_> {
         }
         let facing = player.rotation * Vec3::Z;
         let scale = self.scale();
-        self.framing
-            .advance(
-                self.studio.open,
-                facing.x.atan2(facing.z),
-                scale,
-                game,
-                self.time.delta_secs(),
-            )
-            .map(|shot| shot.place(player.translation, valley))
+        let dt = self.time.delta_secs().clamp(0., LONGEST_STEP_S);
+        let shot =
+            self.framing
+                .advance(self.studio.open, facing.x.atan2(facing.z), scale, game, dt);
+        match shot {
+            Some(shot) => {
+                let wanted_fov = self
+                    .framing
+                    .shown_fov_rad
+                    .unwrap_or(CHASE_FOV_DEG.to_radians());
+                let (transform, eff_fov) = shot.place_with_lens(
+                    player.translation,
+                    valley,
+                    wanted_fov,
+                    &mut self.framing.boom_spring,
+                    dt,
+                );
+                self.set_fov(eff_fov);
+                Some(transform)
+            }
+            None => {
+                self.set_fov(CHASE_FOV_DEG.to_radians());
+                None
+            }
+        }
     }
 }
 
@@ -388,6 +595,18 @@ mod tests {
             .unwrap()
     }
 
+    fn camera_fov_deg(app: &mut App) -> f32 {
+        let world = app.world_mut();
+        let projection = world
+            .query_filtered::<&Projection, With<Chase>>()
+            .single(world)
+            .unwrap();
+        match projection {
+            Projection::Perspective(lens) => lens.fov.to_degrees(),
+            _ => panic!("expected perspective camera"),
+        }
+    }
+
     fn chase(app: &mut App) -> [f32; 2] {
         let world = app.world_mut();
         let chase = world.query::<&Chase>().single(world).unwrap();
@@ -430,6 +649,11 @@ mod tests {
             let world = app.world();
             let pose = target.place(feet.translation, world.resource::<Valley>());
             assert_eq!(camera(&mut app), pose, "{view:?}");
+            assert!(
+                (camera_fov_deg(&mut app) - view.fov_deg()).abs() < 1e-3,
+                "{view:?}: {}",
+                camera_fov_deg(&mut app)
+            );
             poses.push(seen(&mut app));
         }
         let opened = poses.remove(0);
@@ -442,7 +666,7 @@ mod tests {
         // The full view is a three-quarter one, and the rear view is square on.
         assert!(full.x > 1. && back.x.abs() < 0.01, "{full} {back}");
         let reach = [full, bust, face, back].map(|p| p.xz().length());
-        assert!(reach[2] < reach[1] - 0.3 && reach[1] < reach[0] - 1.);
+        assert!(reach[2] < reach[1] - 0.3 && reach[1] < reach[0] - 0.8);
         for (i, a) in poses.iter().enumerate() {
             for b in &poses[i + 1..] {
                 assert!((a.xz().length() - b.xz().length()).abs() > 0.05);
@@ -536,6 +760,7 @@ mod tests {
             frame(&mut baseline, FRAME_MS);
         }
         assert_eq!(camera(&mut app), camera(&mut baseline));
+        assert!((camera_fov_deg(&mut app) - CHASE_FOV_DEG).abs() < 1e-4);
         assert_eq!(app.world().resource::<Framing>().shown, None);
         assert_eq!(chase(&mut app), before);
         assert_eq!(
@@ -721,10 +946,15 @@ mod tests {
             .id();
         tap(&mut app, KeyK);
         settle(&mut app);
+        let full = View::Full.shot().reach;
         let reach = |app: &App| app.world().resource::<Framing>().shown.unwrap().reach;
-        assert!((reach(&app) - 2.45 * 0.9).abs() < 1e-4);
+        assert!((reach(&app) - full * 0.9).abs() < 1e-4);
         // A broken rig falls back or clamps. It never yields a wild camera.
-        for (y, limits) in [(f32::NAN, [2.45, 2.45]), (900., [4., 5.]), (0., [1., 1.5])] {
+        for (y, limits) in [
+            (f32::NAN, [full, full]),
+            (900., [full * 1.6, full * 1.8]),
+            (0., [full * 0.45, full * 0.55]),
+        ] {
             app.world_mut().entity_mut(head).insert(rest(y));
             frame(&mut app, FRAME_MS);
             assert!((limits[0]..=limits[1]).contains(&reach(&app)), "{y}");
@@ -732,7 +962,7 @@ mod tests {
         }
         app.world_mut().entity_mut(rig).despawn();
         frame(&mut app, FRAME_MS);
-        assert_eq!(reach(&app), 2.45);
+        assert_eq!(reach(&app), full);
     }
 
     #[test]
@@ -777,6 +1007,215 @@ mod tests {
         for (en, ja) in en.iter().zip(&ja) {
             assert!(en != ja && !ja.contains("studio-"), "{en} {ja}");
             assert!(en.len().max(ja.len()) <= 8);
+        }
+    }
+
+    #[test]
+    fn optical_portrait_fov_targets_distance_compensation_and_tight_wall_fallback() {
+        assert_eq!(View::Full.fov_deg(), 38.);
+        assert_eq!(View::Back.fov_deg(), 38.);
+        assert_eq!(View::Bust.fov_deg(), 25.);
+        assert_eq!(View::Face.fov_deg(), 17.);
+
+        // Distance-compensated reach preserves framed subject height:
+        // r' * tan(FOV_1 / 2) == r_0 * tan(55 deg / 2).
+        let base_tan = (CHASE_FOV_DEG.to_radians() * 0.5).tan();
+        for (view, base_r) in [
+            (View::Full, 2.45),
+            (View::Bust, 1.2),
+            (View::Face, 0.7),
+            (View::Back, 2.35),
+        ] {
+            let shot = view.shot();
+            let framed = shot.reach * (view.fov_rad() * 0.5).tan();
+            let expected = base_r * base_tan;
+            assert!(
+                (framed - expected).abs() < 1e-4,
+                "{view:?}: {framed} vs {expected}"
+            );
+            assert!(
+                shot.reach > base_r,
+                "{view:?} must pull back for narrower portrait FOV"
+            );
+        }
+
+        // Tight-wall fallback widens FOV cleanly when boom() clamps, capped at CHASE_FOV_DEG.
+        let face = View::Face.shot();
+        let face_fov = View::Face.fov_rad();
+        assert_eq!(
+            tight_wall_fov_rad(face_fov, face.reach, face.reach),
+            face_fov
+        );
+        let mid_clamped = face.reach * 0.5;
+        let mid_fov = tight_wall_fov_rad(face_fov, face.reach, mid_clamped);
+        assert!(mid_fov > face_fov && mid_fov < CHASE_FOV_DEG.to_radians());
+        assert!(
+            ((mid_clamped * (mid_fov * 0.5).tan()) - (face.reach * (face_fov * 0.5).tan())).abs()
+                < 1e-4
+        );
+        // At the original 55-deg distance (0.7 m) or closer, FOV caps at CHASE_FOV_DEG.
+        let tight_fov = tight_wall_fov_rad(face_fov, face.reach, 0.7);
+        assert!((tight_fov.to_degrees() - CHASE_FOV_DEG).abs() < 1e-3);
+        let extreme_fov = tight_wall_fov_rad(face_fov, face.reach, NEAREST_M);
+        assert!((extreme_fov.to_degrees() - CHASE_FOV_DEG).abs() < 1e-4);
+
+        // Default chase camera remains 55 deg untouched when K is closed.
+        let mut app = client();
+        assert!((camera_fov_deg(&mut app) - CHASE_FOV_DEG).abs() < 1e-4);
+    }
+
+    #[test]
+    fn boom_three_ray_whiskers_detect_lateral_wall_corners() {
+        let mut wall = elnath_worldgen::generate(crate::REGION)
+            .unwrap()
+            .region
+            .settlement
+            .buildings
+            .into_iter()
+            .next()
+            .unwrap();
+        wall.base = elnath_sim::PositionMm([1_000, 0, 2_000]);
+        wall.size_mm = [1_000, 3_000, 1_000];
+        let valley = Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 3, 1.),
+            houses: vec![wall],
+        };
+        // Wall forbidden X span in Valley::clear is [1.0 - 0.95, 1.0 + 0.95] = [0.05, 1.95],
+        // Z span is [2.0 - 0.95, 2.0 + 0.95] = [1.05, 2.95].
+        // Shooting along +Z from x = -0.10 leaves the center ray clear (x = -0.10 < 0.05),
+        // while the +0.28 m lateral whisker reaches x = +0.18 > 0.05 and detects the corner.
+        let origin = Vec3::new(-0.10, 0., 0.);
+        let back = Vec3::Z;
+        let wanted = 3.2;
+        assert!((1..=32).all(|i| valley.clear(Vec2::new(origin.x, wanted * i as f32 / 32.))));
+        let clamped = boom(&valley, origin, back, wanted, NEAREST_M);
+        assert!(
+            clamped < 1.3,
+            "lateral whisker must detect corner: {clamped}"
+        );
+
+        // Farther laterally (> 0.28 m clearance from the wall margin), all 3 whiskers pass.
+        let wide_origin = Vec3::new(-0.35, 0., 0.);
+        assert_eq!(boom(&valley, wide_origin, back, wanted, NEAREST_M), wanted);
+    }
+
+    #[test]
+    fn boom_spring_clamps_inward_immediately_and_recovers_outward_without_overshoot() {
+        let mut spring = BoomSpring::default();
+        assert_eq!(spring.step(1., 0.016), 1.);
+
+        // Inward occlusion clamps immediately to target with zero outward velocity.
+        let mut pull_in = spring;
+        assert_eq!(pull_in.step(0.3, 1. / 60.), 0.3);
+        assert_eq!(pull_in.velocity, 0.);
+
+        // Slow critically-damped outward recovery: barely moves in 0.045 s (< 5%),
+        // then smoothly converges over ~tau_out without ever overshooting target.
+        let early_out = pull_in.step(1., 0.045);
+        let early_out_fraction = (early_out - 0.3) / (1. - 0.3);
+        assert!(
+            early_out_fraction < 0.05,
+            "pull-out must resist popping: {early_out_fraction}"
+        );
+
+        // Step at 60 Hz for 3 seconds: monotonic, zero overshoot, exact settle at 1.0.
+        let mut prev = early_out;
+        for _ in 0..180 {
+            let now = pull_in.step(1., 1. / 60.);
+            assert!(now >= prev - 1e-6 && now <= 1., "{prev} -> {now}");
+            prev = now;
+        }
+        assert!(prev > 0.99, "pull-out should settle near 1.0: {prev}");
+    }
+
+    #[test]
+    fn sudden_wall_occlusion_never_renders_inside_wall_across_dt_spikes() {
+        let mut wall = elnath_worldgen::generate(crate::REGION)
+            .unwrap()
+            .region
+            .settlement
+            .buildings
+            .into_iter()
+            .next()
+            .unwrap();
+        // Wall centered at Z = 2.05 m, half-depth 0.5 m + clear margin 0.45 m =>
+        // blocked starting at Z = 1.10 m => boom() clamps 3.2 m to ~0.9 m.
+        wall.base = elnath_sim::PositionMm([0, 0, 2_050]);
+        wall.size_mm = [2_000, 3_000, 1_000];
+        let clear_valley = Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 3, 1.),
+            houses: vec![],
+        };
+        let blocked_valley = Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 3, 1.),
+            houses: vec![wall],
+        };
+        let shot = Shot {
+            yaw: 0.,
+            reach: 3.2,
+            eye: 1.4,
+            look: 1.3,
+            side: 0.,
+        };
+        let feet = Vec3::ZERO;
+        let expected_clamped = boom(&blocked_valley, feet, Vec3::Z, shot.reach, NEAREST_M);
+        assert!(
+            expected_clamped < 1.0,
+            "fixture must clamp ~3.2 m -> ~0.9 m: {expected_clamped}"
+        );
+
+        for dt in [0.0, 1. / 60., 0.25, 1.0] {
+            let mut spring = BoomSpring::default();
+            // Start fully unobstructed at 3.2 m.
+            let (open_tf, open_fov) = shot.place_with_lens(
+                feet,
+                &clear_valley,
+                View::Bust.fov_rad(),
+                &mut spring,
+                1. / 60.,
+            );
+            assert!((open_tf.translation.xz().length() - 3.2).abs() < 1e-4);
+            assert!((open_fov - View::Bust.fov_rad()).abs() < 1e-5);
+
+            // Suddenly encounter wall at dt: rendered reach must clamp immediately to <= raw_reach.
+            let (blocked_tf, blocked_fov) =
+                shot.place_with_lens(feet, &blocked_valley, View::Bust.fov_rad(), &mut spring, dt);
+            let rendered_reach = blocked_tf.translation.xz().length();
+            assert!(
+                rendered_reach <= expected_clamped + 1e-5,
+                "dt={dt}: rendered {rendered_reach} m exceeds unobstructed {expected_clamped} m"
+            );
+            assert!(
+                (rendered_reach - expected_clamped).abs() < 1e-4,
+                "dt={dt}: rendered {rendered_reach} m vs expected {expected_clamped} m"
+            );
+            assert!(
+                blocked_fov > open_fov,
+                "dt={dt}: tight-wall fallback must widen FOV immediately on clamp"
+            );
+            // Spring state must be synchronized to the clamped ratio with zero velocity.
+            assert_eq!(spring.velocity, 0., "dt={dt}");
+            assert!(
+                (spring.current.unwrap() - expected_clamped / shot.reach).abs() < 1e-5,
+                "dt={dt}"
+            );
+
+            // Clearing the wall recovers smoothly outward (zero movement on dt == 0,
+            // strictly monotonic and bounded <= shot.reach for positive dt).
+            let (recover_tf, _) =
+                shot.place_with_lens(feet, &clear_valley, View::Bust.fov_rad(), &mut spring, dt);
+            let recovered_reach = recover_tf.translation.xz().length();
+            if dt == 0.0 {
+                assert!((recovered_reach - expected_clamped).abs() < 1e-4);
+            } else {
+                assert!(
+                    recovered_reach > expected_clamped && recovered_reach <= shot.reach + 1e-5,
+                    "dt={dt}: recovered {recovered_reach} m"
+                );
+            }
         }
     }
 }

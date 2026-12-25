@@ -100,11 +100,57 @@ pub(crate) const LIME: Color = Color::srgb_u8(215, 255, 57);
 pub(crate) const AQUA: Color = Color::srgb_u8(97, 246, 222);
 pub(crate) const INK: Color = Color::srgb_u8(16, 18, 31);
 pub(crate) const DIM_INK: Color = Color::srgb_u8(22, 24, 36);
-pub(crate) const MUTED: Color = Color::srgb_u8(116, 122, 146);
-pub(crate) const DIM_SELECT_BG: Color = Color::srgb_u8(72, 78, 98);
-pub(crate) const DIM_SELECT_FG: Color = Color::srgb_u8(206, 212, 228);
+/// Muted text on [`DIM_INK`]: WCAG 2.1 AA >= 4.5:1 (5.43:1).
+pub(crate) const MUTED: Color = Color::srgb_u8(136, 142, 166);
+/// Selected inactive row fill: WCAG 2.1 non-text AA >= 3.0:1 vs [`DIM_INK`] (3.10:1) and [`INK`] (3.27:1).
+pub(crate) const DIM_SELECT_BG: Color = Color::srgb_u8(96, 102, 124);
+/// Selected inactive row text on [`DIM_SELECT_BG`]: WCAG 2.1 AA >= 4.5:1 (5.31:1).
+pub(crate) const DIM_SELECT_FG: Color = Color::srgb_u8(244, 247, 255);
 // Mirrors the workshop reach for prompts only. Simulation::step validates C.
 const STATION_HINT_MM: i64 = 1_500;
+/// Widened clock plate (px), flush with the 308 px region plate above it and
+/// clear of the F1 help card at x = 412 px.
+const CLOCK_PLATE_WIDTH_PX: i32 = 308;
+const CLOCK_ROW_LEFT_PX: i32 = 60;
+/// Fits every time-of-day x weather label in en-US and ja-JP at 13.0 px
+/// (widest: 25 ASCII chars = 195.0 px) while staying clear of the right accent.
+const CLOCK_ROW_WIDTH_PX: i32 = 216;
+const CLOCK_SLICE_LEFT_PX: f32 = 64.;
+const CLOCK_SLICE_RIGHT_PX: f32 = 29.;
+
+fn plate_with(
+    images: &mut Assets<Image>,
+    png: &[u8],
+    left: Val,
+    right: Val,
+    top: Val,
+    bottom: Val,
+    sliced: Option<(i32, BorderRect)>,
+) -> impl Bundle {
+    let image = Image::from_dynamic(image::load_from_memory(png).unwrap(), true, default());
+    let width = sliced.map_or_else(|| px(image.width()), |(width_px, _)| px(width_px));
+    let height = px(image.height());
+    let mut node = ImageNode::new(images.add(image));
+    if let Some((_, border)) = sliced {
+        node.image_mode = NodeImageMode::Sliced(TextureSlicer {
+            border,
+            ..default()
+        });
+    }
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            left,
+            right,
+            top,
+            bottom,
+            width,
+            height,
+            ..default()
+        },
+        node,
+    )
+}
 
 fn plate(
     images: &mut Assets<Image>,
@@ -114,20 +160,7 @@ fn plate(
     top: Val,
     bottom: Val,
 ) -> impl Bundle {
-    let image = Image::from_dynamic(image::load_from_memory(png).unwrap(), true, default());
-    (
-        Node {
-            position_type: PositionType::Absolute,
-            left,
-            right,
-            top,
-            bottom,
-            width: px(image.width()),
-            height: px(image.height()),
-            ..default()
-        },
-        ImageNode::new(images.add(image)),
-    )
+    plate_with(images, png, left, right, top, bottom, None)
 }
 
 pub(crate) fn line(
@@ -160,27 +193,62 @@ pub(crate) struct Fit {
 }
 
 impl Fit {
-    const SMALLEST: f32 = 8.;
+    const SMALLEST: f32 = 13.;
+
+    fn char_em(ch: char) -> f32 {
+        if ch.is_ascii() { 0.6 } else { 1. }
+    }
+
+    fn ems(text: &str) -> f32 {
+        text.chars().map(Self::char_em).sum()
+    }
 
     /// The largest half-pixel size that fits, so few glyph atlases are built.
     fn font_size(&self, text: &str) -> f32 {
         // Fira Mono advances 0.6 em. Fallback glyphs can take a whole em.
-        let ems: f32 = text
-            .chars()
-            .map(|ch| if ch.is_ascii() { 0.6 } else { 1. })
-            .sum();
-        if ems * self.size <= self.width {
-            return self.size;
+        let ems = Self::ems(text);
+        let target = self.size.max(Self::SMALLEST);
+        if ems * target <= self.width {
+            return target;
         }
         (self.width / ems * 2.).floor().max(2. * Self::SMALLEST) / 2.
     }
+
+    /// Truncates `text` with an ASCII ellipsis in place if it still exceeds
+    /// `self.width` at [`Self::SMALLEST`], reusing the existing buffer.
+    fn ellipsize_in_place(&self, text: &mut String) -> bool {
+        let max_ems = self.width / Self::SMALLEST;
+        if Self::ems(text) <= max_ems {
+            return false;
+        }
+        const ELLIPSIS: &str = "...";
+        let budget = (max_ems - Self::ems(ELLIPSIS)).max(0.);
+        let mut used = 0.;
+        let mut cut = 0;
+        for (idx, ch) in text.char_indices() {
+            let w = Self::char_em(ch);
+            if used + w > budget {
+                break;
+            }
+            used += w;
+            cut = idx + ch.len_utf8();
+        }
+        text.truncate(cut);
+        let trimmed = text.trim_end().len();
+        text.truncate(trimmed);
+        text.push_str(ELLIPSIS);
+        true
+    }
 }
 
-pub fn fit(mut rows: Query<(&Text, &Fit, &mut TextFont), Changed<Text>>) {
-    for (text, row, mut font) in &mut rows {
+pub fn fit(mut rows: Query<(&mut Text, &Fit, &mut TextFont), Changed<Text>>) {
+    for (mut text, row, mut font) in &mut rows {
         let size = bevy::text::FontSize::Px(row.font_size(&text.0));
         if font.font_size != size {
             font.font_size = size;
+        }
+        if Fit::ems(&text.0) * Fit::SMALLEST > row.width {
+            row.ellipsize_in_place(&mut text.0);
         }
     }
 }
@@ -192,6 +260,7 @@ pub(crate) fn row(
     [x, y]: [i32; 2],
     width: i32,
 ) -> impl Bundle {
+    let size = size.max(Fit::SMALLEST);
     (
         Node {
             position_type: PositionType::Absolute,
@@ -308,19 +377,35 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
         ))
         .with_children(|p| {
             p.spawn((row("", 14., AQUA, [18, 55], 278), Field::Region));
-            p.spawn((row("", 12., Color::WHITE, [18, 78], 278), Field::Position));
+            p.spawn((row("", 13., Color::WHITE, [18, 78], 278), Field::Position));
         });
     commands
-        .spawn(plate(
+        .spawn(plate_with(
             &mut images,
             include_bytes!("../../../assets/textures/clock.png"),
             px(22),
             Val::Auto,
             px(135),
             Val::Auto,
+            Some((
+                CLOCK_PLATE_WIDTH_PX,
+                BorderRect {
+                    min_inset: Vec2::new(CLOCK_SLICE_LEFT_PX, 0.),
+                    max_inset: Vec2::new(CLOCK_SLICE_RIGHT_PX, 0.),
+                },
+            )),
         ))
         .with_children(|p| {
-            p.spawn((row("", 12., Color::WHITE, [63, 11], 155), Field::Clock));
+            p.spawn((
+                row(
+                    "",
+                    13.,
+                    Color::WHITE,
+                    [CLOCK_ROW_LEFT_PX, 11],
+                    CLOCK_ROW_WIDTH_PX,
+                ),
+                Field::Clock,
+            ));
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -353,7 +438,7 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
             p.spawn((row("", 14., LIME, [217, 12], 119), Field::Prompt));
             p.spawn((row("", 18., LIME, [19, 35], 317), Field::Name));
             p.spawn((row("", 14., AQUA, [19, 74], 317), Field::Profile));
-            p.spawn((row("", 12.5, LIME, [19, 94], 317), Field::Bond));
+            p.spawn((row("", 13., LIME, [19, 94], 317), Field::Bond));
             p.spawn((line("", 13., Color::WHITE, 19, 116), Field::Story));
             p.spawn((row("", 14., LIME, [19, 178], 317), Field::Order));
             p.spawn((
@@ -2090,5 +2175,175 @@ pub(crate) mod tests {
             .0
             .clone();
         assert!(pack_text.starts_with("KABAN"), "{pack_text}");
+    }
+
+    fn srgb_to_linear(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn linear_to_srgb(c: f32) -> f32 {
+        if c <= 0.0031308 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    pub(crate) fn wcag_composite_srgb(fg: Color, bg: Color) -> [f32; 3] {
+        let f = fg.to_srgba();
+        let b = bg.to_srgba();
+        let a = f.alpha;
+        [
+            f.red * a + b.red * (1. - a),
+            f.green * a + b.green * (1. - a),
+            f.blue * a + b.blue * (1. - a),
+        ]
+    }
+
+    pub(crate) fn wcag_composite_linear(fg: Color, bg: Color) -> [f32; 3] {
+        let f = fg.to_srgba();
+        let b = bg.to_srgba();
+        let a = f.alpha;
+        let mix = |fc: f32, bc: f32| {
+            linear_to_srgb(srgb_to_linear(fc) * a + srgb_to_linear(bc) * (1. - a))
+        };
+        [
+            mix(f.red, b.red),
+            mix(f.green, b.green),
+            mix(f.blue, b.blue),
+        ]
+    }
+
+    pub(crate) fn wcag_contrast_rgb(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let lum = |rgb: [f32; 3]| {
+            0.2126 * srgb_to_linear(rgb[0])
+                + 0.7152 * srgb_to_linear(rgb[1])
+                + 0.0722 * srgb_to_linear(rgb[2])
+        };
+        let (la, lb) = (lum(a), lum(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    pub(crate) fn wcag_contrast_ratio(a: Color, b: Color) -> f32 {
+        wcag_contrast_rgb(wcag_composite_srgb(a, a), wcag_composite_srgb(b, b))
+    }
+
+    #[test]
+    fn clock_row_fits_every_time_and_weather_in_all_locales_without_truncation() {
+        for tag in ["en-US", "ja-JP"] {
+            let speech = Speech::new(tag);
+            let mut app = layout(Speech::new(tag));
+            for time in [
+                TimeOfDay::Dawn,
+                TimeOfDay::Morning,
+                TimeOfDay::Midday,
+                TimeOfDay::Dusk,
+                TimeOfDay::Night,
+            ] {
+                for weather in [
+                    Weather::Clear,
+                    Weather::Breeze,
+                    Weather::Rain,
+                    Weather::Storm,
+                ] {
+                    let clock = WorldClock {
+                        second_of_day: (DAY_SECONDS / 3) as u32,
+                        time,
+                        weather,
+                        ..WorldClock::at(0, 0)
+                    };
+                    let expected = clock_label(&speech, clock);
+                    {
+                        let world = app.world_mut();
+                        for (field, mut text) in
+                            world.query::<(&Field, &mut Text)>().iter_mut(world)
+                        {
+                            if matches!(field, Field::Clock) {
+                                text.0.clone_from(&expected);
+                            }
+                        }
+                    }
+                    for _ in 0..3 {
+                        app.update();
+                    }
+                    let world = app.world_mut();
+                    let (_, text, fit_row, font, node, glyphs) = world
+                        .query::<(
+                            &Field,
+                            &Text,
+                            &Fit,
+                            &TextFont,
+                            &ComputedNode,
+                            &bevy::text::TextLayoutInfo,
+                        )>()
+                        .iter(world)
+                        .find(|(field, ..)| matches!(field, Field::Clock))
+                        .unwrap();
+                    assert_eq!(text.0, expected, "{tag} {time:?}/{weather:?} was modified");
+                    assert!(
+                        !text.0.ends_with("..."),
+                        "{tag} {time:?}/{weather:?} truncated to {:?}",
+                        text.0
+                    );
+                    assert_eq!(font.font_size, bevy::text::FontSize::Px(Fit::SMALLEST));
+                    assert!(
+                        Fit::ems(&text.0) * Fit::SMALLEST <= fit_row.width,
+                        "{tag} {time:?}/{weather:?} ({:?}) exceeds Fit width {:.1} px",
+                        text.0,
+                        fit_row.width
+                    );
+                    assert!(
+                        glyphs.size.x <= fit_row.width
+                            && glyphs.size.x <= node.content_box().width() + 0.5,
+                        "{tag} {time:?}/{weather:?} ({:?}) rendered {:.1} px > row {:.1} px",
+                        text.0,
+                        glyphs.size.x,
+                        fit_row.width
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hud_palette_and_minimum_font_size_meet_wcag_aa() {
+        const {
+            assert!(Fit::SMALLEST >= 13.0);
+        }
+        let tiny = Fit {
+            size: 12.0,
+            width: 40.0,
+        };
+        assert!(tiny.font_size(&"x".repeat(200)) >= 13.0);
+        // Text color pairs >= 4.5:1.
+        for (name, fg, bg) in [
+            ("WHITE on INK", Color::WHITE, INK),
+            ("LIME on INK", LIME, INK),
+            ("AQUA on INK", AQUA, INK),
+            ("INK on LIME", INK, LIME),
+            ("MUTED on DIM_INK", MUTED, DIM_INK),
+            (
+                "DIM_SELECT_FG on DIM_SELECT_BG",
+                DIM_SELECT_FG,
+                DIM_SELECT_BG,
+            ),
+        ] {
+            let ratio = wcag_contrast_ratio(fg, bg);
+            assert!(ratio >= 4.5, "{name} contrast {ratio:.2}:1 < 4.5:1");
+        }
+        // Non-text UI accents and selection fills >= 3.0:1.
+        for (name, a, b) in [
+            ("DIM_SELECT_BG vs DIM_INK", DIM_SELECT_BG, DIM_INK),
+            ("DIM_SELECT_BG vs INK", DIM_SELECT_BG, INK),
+            ("LIME border vs INK", LIME, INK),
+            ("AQUA border vs INK", AQUA, INK),
+        ] {
+            let ratio = wcag_contrast_ratio(a, b);
+            assert!(ratio >= 3.0, "{name} contrast {ratio:.2}:1 < 3.0:1");
+        }
     }
 }

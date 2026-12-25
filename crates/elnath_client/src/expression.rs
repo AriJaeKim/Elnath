@@ -29,6 +29,26 @@ const GAZE_INNER_DEG: f32 = 12.;
 const GAZE_OUTER_DEG: f32 = 15.;
 const GAZE_DOWN_DEG: f32 = 12.;
 const GAZE_UP_DEG: f32 = 10.;
+/// Bilateral upper-eyelid follow coupled to normalized downward eye pitch.
+const GAZE_LID_FOLLOW_RATIO: f32 = 0.24;
+/// Oculomotor upper-eyelid tracking time constant, in seconds.
+const GAZE_LID_EASE_S: f32 = 0.06;
+/// Minimum single-step gaze shift that can trigger a saccadic blink, in degrees.
+const SACCADE_BLINK_THRESHOLD_DEG: f32 = 22.;
+/// Refractory cooldown after a saccadic blink so rapid gaze jumps never strobe.
+const SACCADE_BLINK_COOLDOWN_S: f32 = 0.65;
+/// Deterministic LCG saccadic blink probability from threshold up to large shifts.
+const SACCADE_BLINK_MIN_PROB: f32 = 0.7;
+const SACCADE_BLINK_MAX_PROB: f32 = 0.95;
+const SACCADE_BLINK_SPAN_DEG: f32 = 45.;
+/// Subtle bilateral FACS AU6 (orbicularis oculi cheek-raise / eye-smile)
+/// coupled to `happy`. Clamped safely below full closure so eyes stay readable.
+const AU6_CHEEK_RATIO: f32 = 0.22;
+const AU6_CHEEK_MAX: f32 = 0.22;
+const AU6_LID_RATIO: f32 = 0.14;
+const AU6_LID_MAX: f32 = 0.14;
+/// Hard ceiling on combined non-blink upper-lid closure (view + gaze follow + AU6).
+const MAX_PASSIVE_LID: f32 = 0.35;
 
 /// Corrections of the drawing for the side it is seen from, left then right.
 /// The lids are standard VRM expressions. The rest are optional shapes a rig may
@@ -86,6 +106,46 @@ fn view_correction(eye: Vec3) -> [f32; VIEW_NAMES.len()] {
         left * VIEW_CHEEK,
         right * VIEW_CHEEK,
     ]
+}
+
+/// Bilateral upper-eyelid follow for a gaze target in the head's local frame
+/// (+X left, +Y up, +Z ahead). Normalized downward pitch couples at `0.24x`.
+fn gaze_lid_follow(gaze: Vec3) -> f32 {
+    let Some(dir) = gaze.try_normalize() else {
+        return 0.;
+    };
+    if dir.z < 0. {
+        return 0.;
+    }
+    let pitch_deg = dir.y.clamp(-1., 1.).asin().to_degrees();
+    let down_norm = (-pitch_deg / GAZE_DOWN_DEG).clamp(0., 1.);
+    down_norm * GAZE_LID_FOLLOW_RATIO
+}
+
+/// Downward work-focus gaze vector in head-local space for `Gather`/`Craft`.
+fn work_down_gaze() -> Vec3 {
+    let pitch = GAZE_DOWN_DEG.to_radians();
+    Vec3::new(0., -pitch.sin(), pitch.cos())
+}
+
+/// Deterministic saccadic blink probability for a gaze shift angle in degrees.
+fn saccade_blink_probability(jump_deg: f32) -> f32 {
+    if !jump_deg.is_finite() || jump_deg <= SACCADE_BLINK_THRESHOLD_DEG {
+        return 0.;
+    }
+    let t = ((jump_deg - SACCADE_BLINK_THRESHOLD_DEG) / SACCADE_BLINK_SPAN_DEG).clamp(0., 1.);
+    SACCADE_BLINK_MIN_PROB + t * (SACCADE_BLINK_MAX_PROB - SACCADE_BLINK_MIN_PROB)
+}
+
+/// Arbitrated face weights plus bilateral FACS AU6 eye-smile coupling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Arbitrated {
+    face: Face,
+    /// Bilateral AU6 cheek-raise weight in `[0, AU6_CHEEK_MAX]`.
+    au6_cheek: f32,
+    /// Bilateral AU6 eye-smile squint in `[0, AU6_LID_MAX]`, yielded to blinks,
+    /// `surprised`, and authored `overrideBlink` rules so eyes never over-close.
+    au6_lid: f32,
 }
 
 /// A usable weight. NaN and infinity rest the channel.
@@ -158,6 +218,24 @@ impl Face {
             vowels: vowels.map(|weight| weight * speech),
         }
     }
+
+    /// Arbitrates core channels and derives bounded bilateral FACS AU6
+    /// cheek-raise / eye-smile weights from the arbitrated `happy` channel.
+    fn arbitrate_with_au6(self, settings: Option<&ExpressionSettings>) -> Arbitrated {
+        let face = self.arbitrate(settings);
+        let happy = face.emotions[HAPPY];
+        let passes = Passes::of(&face.emotions, settings);
+        // Wide-open surprise opposes orbicularis oculi cheek-raise.
+        let open_eye = (1. - face.emotions[SURPRISED]).clamp(0., 1.);
+        let au6_cheek = unit((happy * AU6_CHEEK_RATIO * open_eye).min(AU6_CHEEK_MAX));
+        let lid_room = (1. - face.blink).clamp(0., 1.) * passes.blink;
+        let au6_lid = unit((happy * AU6_LID_RATIO * open_eye).min(AU6_LID_MAX) * lid_room);
+        Arbitrated {
+            face,
+            au6_cheek,
+            au6_lid,
+        }
+    }
 }
 
 fn authored(settings: Option<&ExpressionSettings>, i: usize) -> Option<&ExpressionSetting> {
@@ -209,6 +287,15 @@ pub struct Performance {
     pub(crate) calm: f32,
     /// The camera from the head, in the frame of the head. None when nobody looks.
     eye: Option<Vec3>,
+    /// Gaze target in the head's local frame (+X left, +Y up, +Z ahead). Falls
+    /// back to `eye` when unset.
+    gaze: Option<Vec3>,
+    /// Normalized previous gaze direction for saccadic blink detection.
+    prev_gaze_dir: Option<Vec3>,
+    /// Remaining refractory cooldown after a saccadic blink, in seconds.
+    saccade_cooldown_s: f32,
+    /// Eased bilateral upper-eyelid follow from downward eye pitch.
+    gaze_lid: f32,
     view: [f32; VIEW_NAMES.len()],
 }
 
@@ -227,10 +314,19 @@ impl Performance {
             previews: default(),
             calm: 0.,
             eye: None,
+            gaze: None,
+            prev_gaze_dir: None,
+            saccade_cooldown_s: 0.,
+            gaze_lid: 0.,
             view: default(),
         };
         face.schedule_blink();
         face
+    }
+
+    fn next_unit(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        self.seed as f32 / u32::MAX as f32
     }
 
     pub fn say(&mut self, line: &str, happy: bool) {
@@ -248,8 +344,31 @@ impl Performance {
     }
 
     fn schedule_blink(&mut self) {
-        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        self.blink_s = -2.1 - 3.7 * (self.seed as f32 / u32::MAX as f32);
+        let u = self.next_unit();
+        self.blink_s = -2.1 - 3.7 * u;
+    }
+
+    /// Triggers a deterministic LCG saccadic blink on rapid `> 22°` gaze jumps,
+    /// guarded by `SACCADE_BLINK_COOLDOWN_S` so blinks never strobe.
+    fn check_saccade_blink(&mut self, gaze_dir: Option<Vec3>, dt_s: f32) -> bool {
+        self.saccade_cooldown_s = (self.saccade_cooldown_s - dt_s.max(0.)).max(0.);
+        let mut triggered = false;
+        if let (Some(prev), Some(curr)) = (self.prev_gaze_dir, gaze_dir) {
+            let jump_deg = prev.dot(curr).clamp(-1., 1.).acos().to_degrees();
+            if jump_deg > SACCADE_BLINK_THRESHOLD_DEG
+                && self.saccade_cooldown_s <= 0.
+                && self.blink_s < 0.
+            {
+                let prob = saccade_blink_probability(jump_deg);
+                if self.next_unit() < prob {
+                    self.blink_s = 0.;
+                    self.saccade_cooldown_s = SACCADE_BLINK_COOLDOWN_S;
+                    triggered = true;
+                }
+            }
+        }
+        self.prev_gaze_dir = gaze_dir;
+        triggered
     }
 
     fn blink(&mut self, dt_s: f32) -> f32 {
@@ -304,12 +423,21 @@ impl Performance {
         let mut emotions = self.previews;
         emotions[mood] = emotions[mood].max(self.mood);
         emotions[RELAXED] = emotions[RELAXED].max(self.calm);
+        let gaze_dir = self.gaze.or(self.eye).and_then(|v| v.try_normalize());
+        self.check_saccade_blink(gaze_dir, dt_s);
+        let gaze_lid_goal = gaze_dir.map_or(0., gaze_lid_follow);
+        let lid_ease = 1. - (-dt_s.max(0.) / GAZE_LID_EASE_S).exp();
+        self.gaze_lid += (gaze_lid_goal - self.gaze_lid) * lid_ease;
+        if gaze_lid_goal == 0. && self.gaze_lid < 0.001 {
+            self.gaze_lid = 0.;
+        }
         let asked = Face {
             emotions,
             blink: self.blink(dt_s),
             vowels: self.mouth,
         };
-        let face = asked.arbitrate(settings);
+        let arbitrated = asked.arbitrate_with_au6(settings);
+        let face = arbitrated.face;
         let mut set = |name: &str, asked: f32, value: f32| {
             // A zero override masks a VRMA track. Release idle channels after
             // a blink or voice clip without touching unrelated expressions.
@@ -331,29 +459,41 @@ impl Performance {
         for (i, name) in PREVIEWS.into_iter().enumerate() {
             set(name, asked.emotions[i], face.emotions[i]);
         }
-        self.correct_view(dt_s, &face, weights, settings);
+        self.correct_view(dt_s, &arbitrated, weights, settings);
     }
 
-    /// Lays the view correction under blinks and emotions, which move the same
-    /// lids, brows and cheeks and always win. A name stays in the map once it is
-    /// written, so a moving camera does not allocate.
+    /// Lays the view correction, oculomotor gaze-lid follow, and FACS AU6
+    /// eye-smile under blinks and emotions, which move the same lids, brows and
+    /// cheeks. A name stays in the map once it is written, so a moving camera
+    /// does not allocate.
     fn correct_view(
         &mut self,
         dt_s: f32,
-        face: &Face,
+        arbitrated: &Arbitrated,
         weights: &mut ExpressionOverrides,
         settings: Option<&ExpressionSettings>,
     ) {
+        let face = &arbitrated.face;
         let goal = self.eye.map_or(default(), view_correction);
-        let ease = 1. - (-dt_s / VIEW_EASE_S).exp();
+        let ease = 1. - (-dt_s.max(0.) / VIEW_EASE_S).exp();
         let calm = 1. - face.emotions.iter().sum::<f32>().min(1.);
         let Some(settings) = settings else {
             return;
         };
+        let passes = Passes::of(&face.emotions, Some(settings));
+        let lid_room = (1. - face.blink).clamp(0., 1.) * passes.blink;
+        let open_eye = (1. - face.emotions[SURPRISED]).clamp(0., 1.);
         for (i, name) in VIEW_NAMES.into_iter().enumerate() {
             self.view[i] += (goal[i] - self.view[i]) * ease;
-            let lid = if i < 2 { 1. - face.blink } else { 1. };
-            let value = unit(self.view[i] * calm * lid);
+            let value = if i < 2 {
+                let passive = (self.view[i] * calm + self.gaze_lid * open_eye) * lid_room
+                    + arbitrated.au6_lid;
+                unit(passive.min(MAX_PASSIVE_LID * lid_room))
+            } else if i >= 4 {
+                unit((self.view[i] * calm + arbitrated.au6_cheek).min(VIEW_CHEEK))
+            } else {
+                unit(self.view[i] * calm)
+            };
             if let Some(slot) = weights.0.get_mut(name) {
                 *slot = value;
             } else if value > 0.001 && settings.0.contains_key(name) {
@@ -416,16 +556,21 @@ type FaceRig = (
     &'static mut ExpressionOverrides,
     Option<&'static ExpressionSettings>,
     Has<crate::silk::CustomAvatar>,
+    Has<crate::avatar::PlayerRig>,
     Option<&'static crate::locomotion::Skeleton>,
+    Option<&'static LookAt>,
     Option<(&'static AudioPlayer<Voice>, &'static AudioSink)>,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn animate(
     time: Res<Time>,
     residents: Query<&Resident>,
     mut cues: MessageReader<Reply>,
     mut roots: Query<FaceRig>,
     voices: Option<Res<Assets<Voice>>>,
+    journal: Option<Res<crate::live::RegionJournal>>,
+    snapshot: Option<Res<crate::online::Snapshot>>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     globals: Query<&GlobalTransform>,
 ) {
@@ -434,6 +579,18 @@ fn animate(
         .iter()
         .find(|(camera, _)| camera.is_active)
         .map(|(_, at)| at.translation());
+    let player_work = journal
+        .as_deref()
+        .and_then(|j| j.sim().task(0).map(|(task, _)| task))
+        .or_else(|| {
+            snapshot
+                .as_deref()
+                .and_then(|s| s.owner.task.map(|(task, _)| task))
+        });
+    let looking_down_for_work = matches!(
+        player_work,
+        Some(elnath_sim::Task::Gather | elnath_sim::Task::Craft(_))
+    );
     for cue in cues.read() {
         for (actor, mut face, ..) in &mut roots {
             if residents
@@ -444,7 +601,9 @@ fn animate(
             }
         }
     }
-    for (_, mut face, mut weights, settings, custom, skeleton, playing) in &mut roots {
+    for (_, mut face, mut weights, settings, custom, is_player, skeleton, look_at, playing) in
+        &mut roots
+    {
         let audio = playing
             .and_then(|(clip, sink)| Some(voices.as_ref()?.get(&clip.0)?.at(sink.position())));
         if let Some(frame) = audio
@@ -455,6 +614,19 @@ fn animate(
         face.eye = eye
             .zip(skeleton)
             .and_then(|(eye, rig)| rig.seen_from(eye, |bone| globals.get(bone).ok().copied()));
+        face.gaze = if is_player && looking_down_for_work {
+            Some(work_down_gaze())
+        } else if let (Some(LookAt::Target(target)), Some(rig)) = (look_at, skeleton) {
+            globals
+                .get(*target)
+                .ok()
+                .and_then(|at| {
+                    rig.seen_from(at.translation(), |bone| globals.get(bone).ok().copied())
+                })
+                .or(face.eye)
+        } else {
+            face.eye
+        };
         face.advance(time.delta_secs(), audio, &mut weights, settings, custom);
     }
 }
@@ -1161,7 +1333,19 @@ mod tests {
         let shut = step(&mut face, 0.08);
         assert!(shut[1] < 1e-4);
         assert!(shut[5] > 0.29);
+        // Happy replaces asymmetric view correction with symmetric AU6 eye-smile.
         face.cycle();
+        for _ in 0..90 {
+            step(&mut face, -10.);
+        }
+        let happy = step(&mut face, -10.);
+        assert!((happy[0] - happy[1]).abs() < 1e-4 && (happy[0] - AU6_LID_MAX).abs() < 1e-3);
+        assert!(happy[2] < 1e-3 && happy[3] < 1e-3);
+        assert!((happy[4] - happy[5]).abs() < 1e-4 && (happy[4] - AU6_CHEEK_MAX).abs() < 1e-3);
+        // Non-smiling emotions zero out all six view channels.
+        for _ in 0..ANGRY {
+            face.cycle();
+        }
         for _ in 0..90 {
             step(&mut face, -10.);
         }
@@ -1268,5 +1452,195 @@ mod tests {
         assert_eq!(face.blink(0.08), 0.);
         assert_ne!(face.blink_s, first);
         assert!((-5.8..=-2.1).contains(&face.blink_s));
+    }
+
+    #[test]
+    fn downward_gaze_couples_into_bilateral_upper_eyelid_follow() {
+        assert_eq!(gaze_lid_follow(seen(0., 0.)), 0.);
+        assert_eq!(gaze_lid_follow(seen(0., 10.)), 0.);
+        assert!((gaze_lid_follow(seen(0., -6.)) - 0.12).abs() < 1e-5);
+        assert!((gaze_lid_follow(seen(0., -12.)) - GAZE_LID_FOLLOW_RATIO).abs() < 1e-5);
+        assert!((gaze_lid_follow(seen(0., -35.)) - GAZE_LID_FOLLOW_RATIO).abs() < 1e-5);
+        assert!((gaze_lid_follow(work_down_gaze()) - GAZE_LID_FOLLOW_RATIO).abs() < 1e-5);
+        for bad in [Vec3::ZERO, Vec3::NAN, Vec3::INFINITY, seen(180., -12.)] {
+            assert_eq!(gaze_lid_follow(bad), 0., "{bad}");
+        }
+
+        let settings = view_settings(&VIEW_NAMES[..2]);
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        face.eye = Some(seen(0., 0.));
+        face.gaze = Some(work_down_gaze());
+        for _ in 0..45 {
+            face.blink_s = -10.;
+            face.advance(1. / 60., None, &mut weights, Some(&settings), true);
+        }
+        let left = weights.0["blinkLeft"];
+        let right = weights.0["blinkRight"];
+        assert!((left - GAZE_LID_FOLLOW_RATIO).abs() < 1e-3, "{left}");
+        assert!((left - right).abs() < 1e-6, "{left} {right}");
+
+        // Active blink takes precedence so lids never over-close.
+        face.blink_s = 0.;
+        face.advance(0.08, None, &mut weights, Some(&settings), true);
+        assert_eq!(weights.0["blink"], 1.);
+        assert!(weights.0["blinkLeft"] < 1e-4 && weights.0["blinkRight"] < 1e-4);
+    }
+
+    #[test]
+    fn saccadic_blink_triggers_deterministically_above_22_deg_with_cooldown() {
+        assert_eq!(saccade_blink_probability(0.), 0.);
+        assert_eq!(saccade_blink_probability(22.), 0.);
+        assert!(saccade_blink_probability(22.5) >= SACCADE_BLINK_MIN_PROB);
+        assert!(saccade_blink_probability(80.) <= SACCADE_BLINK_MAX_PROB);
+
+        // Sub-threshold gaze jumps (<= 22 deg) never trigger saccadic blinks.
+        let mut calm = Performance::new(Entity::PLACEHOLDER);
+        calm.blink_s = -10.;
+        calm.gaze = Some(seen(0., 0.));
+        let mut weights = ExpressionOverrides::default();
+        calm.advance(1. / 60., None, &mut weights, None, true);
+        calm.gaze = Some(seen(20., 0.));
+        calm.advance(1. / 60., None, &mut weights, None, true);
+        assert!(calm.blink_s < -9., "20 deg shift must not trigger blink");
+
+        // Large (> 22 deg) saccade triggers deterministically from the LCG seed,
+        // and the refractory cooldown prevents strobing on rapid follow-up jumps.
+        let run_trace = |seed: u32| {
+            let mut face = Performance::new(Entity::PLACEHOLDER);
+            face.seed = seed;
+            face.blink_s = -10.;
+            let mut out = Vec::new();
+            let mut w = ExpressionOverrides::default();
+            face.gaze = Some(seen(-35., 0.));
+            face.advance(1. / 60., None, &mut w, None, true);
+            for step in 0..10 {
+                let yaw = if step % 2 == 0 { 35. } else { -35. };
+                face.gaze = Some(seen(yaw, 0.));
+                let triggered =
+                    face.check_saccade_blink(face.gaze.and_then(|v| v.try_normalize()), 1. / 60.);
+                out.push(triggered);
+                // Keep blink_s negative to prove cooldown—not active blink—blocks strobes.
+                face.blink_s = -10.;
+            }
+            out
+        };
+        // Find a deterministic seed that triggers on the first 70-deg jump.
+        let seed = (0_u32..64).find(|&s| run_trace(s)[0]).unwrap();
+        let trace = run_trace(seed);
+        assert_eq!(
+            trace,
+            run_trace(seed),
+            "LCG saccadic blink must be deterministic"
+        );
+        assert!(trace[0], "first >22 deg saccade should trigger");
+        assert!(
+            trace[1..].iter().all(|&t| !t),
+            "cooldown must prevent strobing during rapid jumps: {trace:?}"
+        );
+
+        // Once the cooldown expires, a fresh >22 deg jump can trigger again.
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        face.seed = seed;
+        face.blink_s = -10.;
+        assert!(!face.check_saccade_blink(Some(seen(-35., 0.).normalize()), 1. / 60.));
+        assert!(face.check_saccade_blink(Some(seen(35., 0.).normalize()), 1. / 60.));
+        face.blink_s = -10.;
+        assert!(!face.check_saccade_blink(Some(seen(-35., 0.).normalize()), 0.1));
+        assert!(face.saccade_cooldown_s > 0.);
+        // Advance past cooldown without jumping, then jump again with a known triggering seed.
+        assert!(
+            !face.check_saccade_blink(Some(seen(-35., 0.).normalize()), SACCADE_BLINK_COOLDOWN_S)
+        );
+        assert_eq!(face.saccade_cooldown_s, 0.);
+        face.seed = seed;
+        assert!(face.check_saccade_blink(Some(seen(35., 0.).normalize()), 1. / 60.));
+    }
+
+    #[test]
+    fn happy_arbitration_blends_bounded_bilateral_au6_without_overclosing_eyes() {
+        let settings = view_settings(&VIEW_NAMES);
+        let neutral = REST.arbitrate_with_au6(Some(&settings));
+        assert_eq!((neutral.au6_cheek, neutral.au6_lid), (0., 0.));
+
+        let full_happy = feeling([(HAPPY, 1.)]).arbitrate_with_au6(Some(&settings));
+        assert!((full_happy.au6_cheek - AU6_CHEEK_MAX).abs() < 1e-6);
+        assert!((full_happy.au6_lid - AU6_LID_MAX).abs() < 1e-6);
+
+        // Extreme / non-finite / concurrent blink inputs stay safely bounded.
+        for blink in [0., 0.3, 0.7, 1.] {
+            for happy in [-1., 0., 0.5, 1., 5., f32::NAN, f32::INFINITY] {
+                let asked = Face {
+                    blink,
+                    ..feeling([(HAPPY, happy)])
+                };
+                let arb = asked.arbitrate_with_au6(Some(&settings));
+                assert!((0. ..=AU6_CHEEK_MAX).contains(&arb.au6_cheek));
+                assert!((0. ..=AU6_LID_MAX).contains(&arb.au6_lid));
+                assert!(arb.face.blink + arb.au6_lid <= 1. + 1e-5, "{arb:?}");
+            }
+        }
+
+        // Combined downward gaze follow + view turn + happy AU6 stays under MAX_PASSIVE_LID.
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        face.eye = Some(seen(45., -30.));
+        face.gaze = Some(work_down_gaze());
+        face.cycle(); // happy
+        for _ in 0..90 {
+            face.blink_s = -10.;
+            face.advance(1. / 60., None, &mut weights, Some(&settings), true);
+        }
+        for lid in ["blinkLeft", "blinkRight"] {
+            let v = weights.0[lid];
+            assert!(
+                (AU6_LID_MAX..=MAX_PASSIVE_LID + 1e-5).contains(&v),
+                "{lid}={v}"
+            );
+        }
+        assert!((weights.0["viewCheekLeft"] - weights.0["viewCheekRight"]).abs() < 1e-4);
+        assert!((weights.0["viewCheekLeft"] - AU6_CHEEK_MAX).abs() < 1e-3);
+    }
+
+    #[test]
+    fn surprised_suppresses_downward_gaze_eyelid_follow() {
+        // Unrestricted overrideBlink on `surprised` must still suppress
+        // downward gaze upper-eyelid follow so surprised eyes stay wide open.
+        let mut settings = view_settings(&VIEW_NAMES[..2]);
+        settings.0.insert(
+            "surprised".into(),
+            setting("Other", false, [ExpressionOverrideType::None; 2]),
+        );
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        face.eye = Some(seen(0., 0.));
+        face.gaze = Some(work_down_gaze());
+        // Establish full downward gaze lid-follow while neutral.
+        for _ in 0..45 {
+            face.blink_s = -10.;
+            face.advance(1. / 60., None, &mut weights, Some(&settings), true);
+        }
+        assert!((weights.0["blinkLeft"] - GAZE_LID_FOLLOW_RATIO).abs() < 1e-3);
+        assert!((weights.0["blinkRight"] - GAZE_LID_FOLLOW_RATIO).abs() < 1e-3);
+
+        // Engage full `surprised` (PREVIEWS[SURPRISED]) while still looking down.
+        face.preview = Some(SURPRISED);
+        face.previews[SURPRISED] = 1.;
+        face.blink_s = -10.;
+        face.advance(1. / 60., None, &mut weights, Some(&settings), true);
+        assert_eq!(weights.0["surprised"], 1.);
+        assert!(
+            weights.0["blinkLeft"] < 1e-5 && weights.0["blinkRight"] < 1e-5,
+            "surprised=1.0 must suppress downward gaze lids: {:?}",
+            [weights.0["blinkLeft"], weights.0["blinkRight"]]
+        );
+
+        // Releasing `surprised` restores downward gaze lid follow.
+        face.preview = None;
+        face.previews[SURPRISED] = 0.;
+        face.blink_s = -10.;
+        face.advance(1. / 60., None, &mut weights, Some(&settings), true);
+        assert!((weights.0["blinkLeft"] - GAZE_LID_FOLLOW_RATIO).abs() < 1e-3);
+        assert!((weights.0["blinkRight"] - GAZE_LID_FOLLOW_RATIO).abs() < 1e-3);
     }
 }

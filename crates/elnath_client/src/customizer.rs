@@ -11,6 +11,7 @@ use std::{io::Read, path::Path};
 
 /// Upper bound on a `--profile` JSON file. A v1 `CharacterProfile` is under 1 KiB.
 pub(crate) const MAX_PROFILE_BYTES: usize = 64 * 1024;
+const ACTIVE_ROW_BG: Color = Color::srgb_u8(36, 39, 55);
 
 fn read_profile_file(path: &Path) -> Result<CharacterProfile, &'static str> {
     let file = std::fs::File::open(path).map_err(|_| "Cannot read profile")?;
@@ -427,7 +428,7 @@ pub fn edit(
         let active = caps[*i];
         bg.0 = match (active, selected) {
             (true, true) => LIME,
-            (true, false) => Color::srgb_u8(36, 39, 55),
+            (true, false) => ACTIVE_ROW_BG,
             (false, true) => DIM_SELECT_BG,
             (false, false) => DIM_INK,
         };
@@ -819,5 +820,49 @@ mod tests {
         let reset_jacket = row_text(&mut pre_rig, 11);
         assert!(reset_jacket.contains('/'), "{reset_jacket}");
         assert!(!reset_jacket.ends_with("--"), "{reset_jacket}");
+    }
+
+    #[test]
+    fn customizer_row_and_header_colors_meet_wcag_aa() {
+        use crate::hud::tests::wcag_contrast_ratio;
+        for (name, fg, bg) in [
+            ("title LIME on INK", LIME, INK),
+            ("keys AQUA on INK", AQUA, INK),
+            ("active selected INK on LIME", INK, LIME),
+            (
+                "active unselected WHITE on ACTIVE_ROW_BG",
+                Color::WHITE,
+                ACTIVE_ROW_BG,
+            ),
+            (
+                "inactive selected DIM_SELECT_FG on DIM_SELECT_BG",
+                DIM_SELECT_FG,
+                DIM_SELECT_BG,
+            ),
+            ("inactive unselected MUTED on DIM_INK", MUTED, DIM_INK),
+        ] {
+            let ratio = wcag_contrast_ratio(fg, bg);
+            assert!(ratio >= 4.5, "{name} contrast {ratio:.2}:1 < 4.5:1");
+        }
+        for (name, a, b) in [
+            (
+                "active selection LIME vs ACTIVE_ROW_BG",
+                LIME,
+                ACTIVE_ROW_BG,
+            ),
+            (
+                "inactive selection DIM_SELECT_BG vs DIM_INK",
+                DIM_SELECT_BG,
+                DIM_INK,
+            ),
+            (
+                "inactive selection DIM_SELECT_BG vs INK",
+                DIM_SELECT_BG,
+                INK,
+            ),
+        ] {
+            let ratio = wcag_contrast_ratio(a, b);
+            assert!(ratio >= 3.0, "{name} contrast {ratio:.2}:1 < 3.0:1");
+        }
     }
 }

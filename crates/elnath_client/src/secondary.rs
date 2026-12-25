@@ -24,6 +24,19 @@ const MAX_WIND_MPS: f32 = 0.65;
 /// Stock springs read wind as gravity power. A gale adds about a quarter of a
 /// unit, well under the 0.65 a sprint can.
 const STOCK_WIND: f32 = 0.025;
+/// Curb and step height tolerance (m) kept grounded before airborne dynamics.
+/// Exceeds `street::CURB_HEIGHT_M` (0.045 m) plus road crown and capsule skin
+/// while staying below tick-1 jump clearance (0.075 m) and real drops (>= 0.08 m).
+const CURB_STEP_TOLERANCE_M: f32 = 0.06;
+/// Minimum vertical speed (m/s) for a true jump takeoff or hard landing kick.
+/// Stepping over a 0.045 m curb in one 60 Hz tick yields ~2.7 m/s, whereas real
+/// jumps launch at 4.5 m/s.
+const TAKEOFF_SPEED_MPS: f32 = 3.0;
+
+fn ground_height(valley: &crate::Valley, paving: Option<&crate::scenery::Paving>, xz: Vec2) -> f32 {
+    let terrain = valley.point(xz).y;
+    paving.map_or(terrain, |p| p.height(xz, terrain))
+}
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,9 +107,21 @@ impl Response {
         let prev = self.forward.replace(forward).unwrap_or(forward);
         let yaw = prev.cross(forward).y.atan2(prev.dot(forward));
         let dv = velocity - self.velocity;
-        let takeoff = self.velocity.y < 1. && velocity.y > 2.;
-        let landing = self.velocity.y < -1. && velocity.y > -0.8;
-        self.gait.advance(velocity, dv, yaw, clearance_m, work);
+        let was_flying = self.gait.footfall().0;
+        let effective_clearance_m = if !was_flying
+            && clearance_m <= CURB_STEP_TOLERANCE_M
+            && velocity.y <= TAKEOFF_SPEED_MPS
+        {
+            0.
+        } else {
+            clearance_m
+        };
+        let takeoff = self.velocity.y < 1. && velocity.y > TAKEOFF_SPEED_MPS;
+        let landing = (was_flying || self.velocity.y < -TAKEOFF_SPEED_MPS)
+            && self.velocity.y < -1.
+            && velocity.y > -0.8;
+        self.gait
+            .advance(velocity, dv, yaw, effective_clearance_m, work);
         self.velocity = velocity;
         // Integrating the acceleration over this tick gives delta-v.
         let kick = if landing {
@@ -132,6 +157,7 @@ impl Response {
 
 pub(crate) fn solo(
     valley: Res<crate::Valley>,
+    paving: Option<Res<crate::scenery::Paving>>,
     journal: Res<live::RegionJournal>,
     bout: Option<Res<crate::practice::Bout>>,
     poses: Query<(&live::Motion, &Transform, Has<crate::Player>)>,
@@ -146,10 +172,11 @@ pub(crate) fn solo(
                 .as_ref()
                 .filter(|_| player)
                 .map_or_else(default, |bout| bout.blow());
+            let ground_y = ground_height(&valley, paving.as_deref(), pose.current.xz());
             response.sample(
                 (pose.current - pose.previous) / STEP_S,
                 pose.facing.unwrap_or(transform.rotation) * Vec3::Z,
-                pose.current.y - valley.point(pose.current.xz()).y,
+                pose.current.y - ground_y,
                 journal
                     .sim()
                     .task(0)
@@ -163,6 +190,7 @@ pub(crate) fn solo(
 fn replicated(
     snapshot: Res<Snapshot>,
     valley: Res<crate::Valley>,
+    paving: Option<Res<crate::scenery::Paving>>,
     poses: Query<(&Transform, Option<&elnath_net::Who>)>,
     mut rigs: Query<(&ChildOf, &mut Response)>,
 ) {
@@ -196,12 +224,8 @@ fn replicated(
                 .map(|(task, _)| task);
             for i in 1..=ticks {
                 let at = old.lerp(position, i as f32 / ticks as f32);
-                response.sample(
-                    velocity,
-                    pose.rotation * Vec3::Z,
-                    at.y - valley.point(at.xz()).y,
-                    work,
-                );
+                let ground_y = ground_height(&valley, paving.as_deref(), at.xz());
+                response.sample(velocity, pose.rotation * Vec3::Z, at.y - ground_y, work);
             }
         }
     }
@@ -1078,6 +1102,90 @@ mod tests {
         assert!(
             !owned.is_asleep() && !owned.is_far(),
             "QA captures must disable XPBD sleep and far hold"
+        );
+    }
+
+    #[test]
+    fn curb_step_045m_stays_grounded_while_real_jump_and_drop_enter_airborne() {
+        const CURB_M: f32 = 0.045;
+        let mut r = Response::default();
+        // Walk forward at 1.55 m/s, step up a 0.045 m curb in one tick (vy = 2.7 m/s),
+        // walk across the curb with capsule skin (0.049 m), then step back down.
+        for _ in 0..10 {
+            r.sample(Vec3::new(0., 0., 1.55), Vec3::Z, 0.004, None);
+            assert!(!r.gait.footfall().0);
+        }
+        let step_up_vy = CURB_M / STEP_S;
+        r.sample(
+            Vec3::new(0., step_up_vy, 1.55),
+            Vec3::Z,
+            CURB_M + 0.004,
+            None,
+        );
+        assert!(
+            !r.gait.footfall().0,
+            "0.045 m curb step-up must stay grounded"
+        );
+        for _ in 0..30 {
+            r.sample(Vec3::new(0., 0., 1.55), Vec3::Z, CURB_M + 0.004, None);
+            assert!(
+                !r.gait.footfall().0,
+                "walking on 0.045 m curb must stay grounded"
+            );
+        }
+        r.sample(Vec3::new(0., -step_up_vy, 1.55), Vec3::Z, 0.004, None);
+        assert!(
+            !r.gait.footfall().0,
+            "0.045 m curb step-down must stay grounded"
+        );
+
+        // Real jump (tick 1: 0.075 m clearance, 4.5 m/s upward) must enter airborne.
+        r.sample(Vec3::new(0., 4.5, 1.55), Vec3::Z, 0.075, None);
+        assert!(r.gait.footfall().0, "real jump must enter airborne");
+        // Settle back on flat ground.
+        for _ in 0..20 {
+            r.sample(Vec3::ZERO, Vec3::Z, 0.004, None);
+        }
+        assert!(!r.gait.footfall().0);
+
+        // Real drop (>= 0.085 m clearance) must enter airborne.
+        r.sample(Vec3::new(0., -1.2, 1.55), Vec3::Z, 0.09, None);
+        assert!(r.gait.footfall().0, "real drop must enter airborne");
+
+        // Verify solo() accounts for Paving curb height directly.
+        let mut app = App::new();
+        let mut paving = crate::scenery::Paving::default();
+        paving.slab(Vec3::new(1., CURB_M, 1.), Vec2::splat(2.));
+        let atlas =
+            elnath_sim::Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        app.insert_resource(crate::Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 3, 1.),
+            houses: vec![],
+        })
+        .insert_resource(paving)
+        .insert_resource(live::RegionJournal::new(atlas))
+        .add_systems(Update, solo);
+        let actor = app
+            .world_mut()
+            .spawn((
+                crate::Player,
+                Transform::from_xyz(1., CURB_M, 1.),
+                live::Motion {
+                    previous: Vec3::new(1., 0., 1.),
+                    current: Vec3::new(1., CURB_M, 1.),
+                    facing: Some(Quat::IDENTITY),
+                },
+            ))
+            .id();
+        let rig = app
+            .world_mut()
+            .spawn((ChildOf(actor), Response::default()))
+            .id();
+        app.update();
+        assert!(
+            !app.world().get::<Response>(rig).unwrap().gait.footfall().0,
+            "solo() stepping onto 0.045 m Paving curb must stay grounded"
         );
     }
 }

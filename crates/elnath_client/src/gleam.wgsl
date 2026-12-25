@@ -17,6 +17,100 @@ const LAMP_POOL_GAIN = 0.009;
 const LAMP_CORE_TINT = vec3<f32>(1.06, 0.98, 0.86);
 const LAMP_RIM_TINT = vec3<f32>(1.14, 0.76, 0.42);
 const GLEAM_LIMIT = 7.5;
+// Normal push (m) so exterior wall fragments do not self-shadow against their own AABB.
+const WALL_SURFACE_BIAS_M = 0.03;
+// Max perpendicular depth (m) inside a building wall AABB for shallow street-facing window/door recesses.
+const WALL_RECESS_ALLOW_M = 0.55;
+// Soft penumbra width (m) across solid wall-corner shadow boundaries.
+const WALL_PENUMBRA_M = 0.08;
+
+fn slab_interval(origin: f32, delta: f32, bmin: f32, bmax: f32) -> vec2<f32> {
+    if abs(delta) < 1e-6 {
+        if origin < bmin || origin > bmax {
+            return vec2<f32>(2.0, -2.0);
+        }
+        return vec2<f32>(-1e6, 1e6);
+    }
+    let inv = 1.0 / delta;
+    let t0 = (bmin - origin) * inv;
+    let t1 = (bmax - origin) * inv;
+    return vec2<f32>(min(t0, t1), max(t0, t1));
+}
+
+// Analytical visibility in [0, 1] of segment origin -> origin + seg against one
+// opaque building wall AABB (min_x, min_z, max_x, max_z) and (min_y, max_y).
+fn wall_blocker_visibility(
+    origin: vec3<f32>,
+    seg: vec3<f32>,
+    seg_len: f32,
+    b_xz: vec4<f32>,
+    b_y: vec2<f32>,
+) -> f32 {
+    let ix = slab_interval(origin.x, seg.x, b_xz.x, b_xz.z);
+    let iy = slab_interval(origin.y, seg.y, b_y.x, b_y.y);
+    let iz = slab_interval(origin.z, seg.z, b_xz.y, b_xz.w);
+    let t_enter = max(ix.x, max(iy.x, iz.x));
+    let t_exit = min(ix.y, min(iy.y, iz.y));
+    let t0 = max(t_enter, 0.0);
+    let t1 = min(t_exit, 1.0);
+    if t1 <= t0 {
+        return 1.0;
+    }
+    let span = t1 - t0;
+    let pen_m = span * seg_len;
+    if t_enter <= 0.0 {
+        // Project ray travel onto the exit wall's outward normal so shallow
+        // street-facing window/door recesses do not self-occlude at oblique angles.
+        var depth_m = pen_m;
+        if t_exit <= 1.0 {
+            if ix.y <= iy.y && ix.y <= iz.y {
+                depth_m = abs(seg.x) * span;
+            } else if iz.y <= iy.y {
+                depth_m = abs(seg.z) * span;
+            } else {
+                depth_m = abs(seg.y) * span;
+            }
+        }
+        return 1.0 - smoothstep(WALL_RECESS_ALLOW_M, WALL_RECESS_ALLOW_M + WALL_PENUMBRA_M, depth_m);
+    }
+    return 1.0 - smoothstep(0.0, WALL_PENUMBRA_M, pen_m);
+}
+
+fn lamp_eval(
+    lamp_pos: vec3<f32>,
+    lamp_color_inv_sq: vec4<f32>,
+    point: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    f0: vec3<f32>,
+    roughness: f32,
+    facing: f32,
+    visibility: f32,
+) -> Lamplight {
+    if visibility <= 0.001 {
+        return Lamplight(vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+    let delta = lamp_pos - point;
+    let d2 = max(dot(delta, delta), 0.001);
+    let falloff = max(0.0, 1.0 - d2 * lamp_color_inv_sq.w);
+    if falloff <= 0.0 {
+        return Lamplight(vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+    let l = delta * inverseSqrt(d2);
+    let slope = dot(n, l);
+    let warmth = mix(LAMP_RIM_TINT, LAMP_CORE_TINT, smoothstep(0.0, 0.65, falloff));
+    let glow = lamp_color_inv_sq.rgb * warmth
+             * (LAMP_POOL_GAIN * visibility * falloff * falloff / (LAMP_CORE_D2_M2 + d2));
+    let pool = glow * max(0.0, 0.22 + 0.78 * slope);
+    var gleam = vec3<f32>(0.0);
+    if slope > 0.0 {
+        let h = normalize(l + v);
+        let alpha = min(roughness + 0.45 * LAMP_GLASS_M * inverseSqrt(d2), 1.0);
+        let lobe = D_GGX(alpha, saturate(dot(n, h))) * V_SmithGGXCorrelated(alpha, facing, slope);
+        gleam = glow * 3.1415927 * slope * lobe * F_Schlick_vec(f0, 1.0, saturate(dot(v, h)));
+    }
+    return Lamplight(pool, gleam);
+}
 
 fn lamplight(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
              f0: vec3<f32>, roughness: f32) -> Lamplight {
@@ -27,21 +121,19 @@ fn lamplight(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
     var light = Lamplight(vec3<f32>(0.0), vec3<f32>(0.0));
     for (var i = span.first_point_light_index_offset; i < span.first_spot_light_index_offset; i++) {
         let lamp = clustered_lights.data[clusters::get_clusterable_object_id(i)];
-        let delta = lamp.position_radius.xyz - point;
-        let d2 = max(dot(delta, delta), 0.001);
-        let falloff = max(0.0, 1.0 - d2 * lamp.color_inverse_square_range.w);
-        let l = delta * inverseSqrt(d2);
-        let slope = dot(n, l);
-        let warmth = mix(LAMP_RIM_TINT, LAMP_CORE_TINT, smoothstep(0.0, 0.65, falloff));
-        let glow = lamp.color_inverse_square_range.rgb * warmth
-                 * (LAMP_POOL_GAIN * falloff * falloff / (LAMP_CORE_D2_M2 + d2));
-        light.pool += glow * max(0.0, 0.22 + 0.78 * slope);
-        if slope > 0.0 {
-            let h = normalize(l + v);
-            let alpha = min(roughness + 0.45 * LAMP_GLASS_M * inverseSqrt(d2), 1.0);
-            let lobe = D_GGX(alpha, saturate(dot(n, h))) * V_SmithGGXCorrelated(alpha, facing, slope);
-            light.gleam += glow * 3.1415927 * slope * lobe * F_Schlick_vec(f0, 1.0, saturate(dot(v, h)));
-        }
+        let contrib = lamp_eval(
+            lamp.position_radius.xyz,
+            lamp.color_inverse_square_range,
+            point,
+            n,
+            v,
+            f0,
+            roughness,
+            facing,
+            1.0,
+        );
+        light.pool += contrib.pool;
+        light.gleam += contrib.gleam;
     }
     light.gleam = min(light.gleam, vec3<f32>(GLEAM_LIMIT));
     return light;

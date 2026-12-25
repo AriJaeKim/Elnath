@@ -1,7 +1,7 @@
 //! Physically based stone, brick, plaster, slate, timber and metal. Bevy's
 //! standard material supplies the maps, sun shadows, contact shadows and
 //! ambient occlusion. `masonry.wesl` adds rain, sky reflection and lamp light.
-use crate::{atmosphere::Air, paint, scenery::Shade};
+use crate::{RegionVisual, Valley, atmosphere::Air, paint, scenery::Shade};
 use bevy::{
     asset::{uuid::Uuid, uuid_handle},
     math::Affine2,
@@ -14,9 +14,31 @@ use bevy::{
     shader::{ShaderDefVal, ShaderRef},
 };
 
+use elnath_core::{Building, RegionId};
 use elnath_sim::TimeOfDay;
 
 const MASONRY: Handle<Shader> = uuid_handle!("0b0c61d4-6a0c-4b43-9d6c-2f6a4f1f7c31");
+
+/// Maximum opaque building wall blockers packed into the `Weathered` uniform.
+/// Covers every generated settlement (up to 4x4 = 16 buildings).
+pub(crate) const MAX_WALL_BLOCKERS: usize = 16;
+/// Seam epsilon (m) for distinguishing concentric plaza rings from outer cobble slabs.
+#[cfg(test)]
+pub(crate) const COBBLE_SEAM_EPS_M: f32 = 0.002;
+/// Distance (m) over which entering road aprons ease from concentric plaza rings to straight courses.
+#[cfg(test)]
+pub(crate) const COBBLE_ROAD_TRANSITION_M: f32 = 2.4;
+/// Normal push (m) keeping exterior wall faces from self-shadowing against their own AABB.
+#[cfg(test)]
+pub(crate) const WALL_SURFACE_BIAS_M: f32 = 0.03;
+/// Max perpendicular depth (m) inside a building wall AABB allowed for street-facing window/door recesses.
+#[cfg(test)]
+pub(crate) const WALL_RECESS_ALLOW_M: f32 = 0.55;
+/// Soft penumbra width (m) across solid wall-corner shadow boundaries.
+#[cfg(test)]
+pub(crate) const WALL_PENUMBRA_M: f32 = 0.08;
+/// Footing depth (m) below building `base.y` so ground cobbles never leak under a wall blocker.
+pub(crate) const WALL_FOOTING_M: f32 = 0.5;
 
 pub(crate) type Masonry = ExtendedMaterial<StandardMaterial, Weathered>;
 
@@ -40,6 +62,19 @@ pub(crate) struct Weathered {
     /// Kept current by [`soak`].
     #[uniform(100)]
     pub(crate) nocturne: f32,
+    /// Plaza cobble seam frame: `(center_x, center_z, inner_half_m, outer_half_m)`.
+    /// Zero for non-cobble materials or regions without a plaza. Kept current by [`soak`].
+    #[uniform(100)]
+    pub(crate) plaza: Vec4,
+    /// Active building wall-blocker count in `.x` (`0..=MAX_WALL_BLOCKERS`).
+    #[uniform(100)]
+    pub(crate) blocker_meta: UVec4,
+    /// Building opaque wall footprints `(min_x, min_z, max_x, max_z)` in world metres.
+    #[uniform(100)]
+    pub(crate) blocker_xz: [Vec4; MAX_WALL_BLOCKERS],
+    /// Building opaque wall vertical spans `(min_y, max_y, 0, 0)` in world metres.
+    #[uniform(100)]
+    pub(crate) blocker_y: [Vec4; MAX_WALL_BLOCKERS],
 }
 
 /// How strongly the Victorian noir blue-slate shadow contrast engages for `time`.
@@ -143,6 +178,8 @@ pub(crate) enum Stuff {
 
 /// One repeat of the cobble sheet holds ten courses.
 pub(crate) const COBBLE_TILE_M: f32 = 1.6;
+/// Width of one granite sett course in metres (`COBBLE_TILE_M / 10`).
+pub(crate) const COBBLE_COURSE_M: f32 = COBBLE_TILE_M / 10.;
 
 impl Stuff {
     /// Index into [`SHEETS`], and the metres that one repeat covers.
@@ -175,6 +212,10 @@ impl Stuff {
             porosity,
             pooling,
             nocturne: 0.,
+            plaza: Vec4::ZERO,
+            blocker_meta: UVec4::ZERO,
+            blocker_xz: [Vec4::ZERO; MAX_WALL_BLOCKERS],
+            blocker_y: [Vec4::ZERO; MAX_WALL_BLOCKERS],
         }
     }
 
@@ -247,24 +288,405 @@ pub fn register(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Masonry>::default());
 }
 
-/// Also catches stone streamed in after the weather last changed.
+/// Fixed-capacity opaque building wall blockers synced into `Weathered`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct WallBlockers {
+    pub(crate) count: u32,
+    pub(crate) xz: [Vec4; MAX_WALL_BLOCKERS],
+    pub(crate) y: [Vec4; MAX_WALL_BLOCKERS],
+}
+
+/// Packs solid vertical wall AABBs from `buildings` into a stack-allocated uniform block.
+/// When more than `MAX_WALL_BLOCKERS` buildings exist, keeps the nearest ones to `focus_xz`.
+pub(crate) fn pack_wall_blockers(buildings: &[Building], focus_xz: Option<Vec2>) -> WallBlockers {
+    let mut out = WallBlockers::default();
+    if buildings.is_empty() {
+        return out;
+    }
+    let to_bounds = |building: &Building| -> Option<(Vec4, Vec4, Vec2)> {
+        let [w, peak, d] = building.size_mm.map(|mm| mm as f32 / 1000.);
+        if w <= 0. || d <= 0. || peak <= 0. {
+            return None;
+        }
+        let base = Vec3::from_array(building.base.metres());
+        let wall_h: f32 = building
+            .layers
+            .iter()
+            .filter(|layer| !matches!(layer.mesh.as_str(), "thatched_gable" | "tile_roof"))
+            .map(|layer| layer.height_mm as f32 / 1000.)
+            .sum();
+        let eave_h = if wall_h > 0. { wall_h.min(peak) } else { peak };
+        let xz = Vec4::new(
+            base.x - w * 0.5,
+            base.z - d * 0.5,
+            base.x + w * 0.5,
+            base.z + d * 0.5,
+        );
+        let y = Vec4::new(base.y - WALL_FOOTING_M, base.y + eave_h, 0., 0.);
+        Some((xz, y, base.xz()))
+    };
+
+    if buildings.len() <= MAX_WALL_BLOCKERS {
+        let mut idx = 0usize;
+        for building in buildings {
+            if let Some((xz, y, _)) = to_bounds(building) {
+                out.xz[idx] = xz;
+                out.y[idx] = y;
+                idx += 1;
+            }
+        }
+        out.count = idx as u32;
+        return out;
+    }
+
+    let centre = focus_xz.unwrap_or_else(|| {
+        let sum: Vec2 = buildings
+            .iter()
+            .map(|b| Vec3::from_array(b.base.metres()).xz())
+            .sum();
+        sum / buildings.len() as f32
+    });
+    let mut ranked: Vec<(f32, usize, Vec4, Vec4)> = buildings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let (xz, y, pos) = to_bounds(b)?;
+            Some((pos.distance_squared(centre), i, xz, y))
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (dst, (_, _, xz, y)) in ranked.into_iter().take(MAX_WALL_BLOCKERS).enumerate() {
+        out.xz[dst] = xz;
+        out.y[dst] = y;
+        out.count = (dst + 1) as u32;
+    }
+    out
+}
+
+#[cfg(test)]
+fn cobble_plaza_tiles(outer_h: f32) -> f32 {
+    let ref_r = outer_h + COBBLE_COURSE_M;
+    (std::f32::consts::TAU * ref_r / COBBLE_TILE_M + 0.5)
+        .floor()
+        .max(1.)
+}
+
+#[cfg(test)]
+fn cobble_sector_turn(rel: Vec2) -> f32 {
+    let abs_rel = rel.abs();
+    if abs_rel.x >= abs_rel.y {
+        if rel.x >= 0. {
+            return rel.y.atan2(rel.x) / std::f32::consts::TAU;
+        }
+        return 0.5 + (-rel.y).atan2(-rel.x) / std::f32::consts::TAU;
+    }
+    if rel.y >= 0. {
+        return 0.25 + (-rel.x).atan2(rel.y) / std::f32::consts::TAU;
+    }
+    0.75 + rel.x.atan2(-rel.y) / std::f32::consts::TAU
+}
+
+#[cfg(test)]
+fn align_entering_road(
+    rel: Vec2,
+    along: f32,
+    across: f32,
+    quadrant: f32,
+    outer_h: f32,
+    rect_t: Vec4,
+) -> (Vec2, Vec4) {
+    let apron_tiles = cobble_plaza_tiles(outer_h);
+    let base_u = quadrant * apron_tiles * COBBLE_TILE_M;
+    let rect_uv = Vec2::new(base_u + across, along);
+    let blend = smoothstep_f32(0., 1., (along - outer_h) / COBBLE_ROAD_TRANSITION_M);
+    if blend >= 1. {
+        return (rect_uv, rect_t);
+    }
+    let r = rel.length().max(1e-4);
+    let local_turn = across.atan2(along) / std::f32::consts::TAU;
+    let polar_uv = Vec2::new((quadrant + local_turn) * apron_tiles * COBBLE_TILE_M, r);
+    let polar_t = Vec3::new(-rel.y / r, 0., rel.x / r);
+    let blended_t = polar_t.lerp(rect_t.truncate(), blend).normalize();
+    (polar_uv.lerp(rect_uv, blend), blended_t.extend(rect_t.w))
+}
+
+/// CPU mirror of `align_cobble_uv` in `masonry.wesl`.
+#[cfg(test)]
+pub(crate) fn align_cobble_uv(
+    world_xz: Vec2,
+    uv: Vec2,
+    tangent: Vec4,
+    plaza: Vec4,
+) -> (Vec2, Vec4) {
+    let outer_h = plaza.w;
+    if outer_h <= 0. {
+        return (uv, tangent);
+    }
+    let rel = world_xz - plaza.xy();
+    let abs_rel = rel.abs();
+    let max_rel = abs_rel.x.max(abs_rel.y);
+
+    if max_rel <= outer_h + COBBLE_SEAM_EPS_M {
+        let r = rel.length().max(1e-4);
+        let tiles = cobble_plaza_tiles(outer_h);
+        let polar_uv = Vec2::new(cobble_sector_turn(rel) * tiles * COBBLE_TILE_M, r);
+        let polar_t = Vec4::new(-rel.y / r, 0., rel.x / r, -1.);
+        return (polar_uv, polar_t);
+    }
+
+    let ew_road = tangent.z.abs() > tangent.x.abs();
+    if ew_road {
+        if abs_rel.y <= outer_h + COBBLE_SEAM_EPS_M {
+            let east = rel.x >= 0.;
+            let along = abs_rel.x;
+            let across = if east { rel.y } else { -rel.y };
+            let quadrant = if east { 0. } else { 0.5 };
+            let rect_t = if east {
+                tangent
+            } else {
+                (-tangent.truncate()).extend(tangent.w)
+            };
+            return align_entering_road(rel, along, across, quadrant, outer_h, rect_t);
+        }
+        return (Vec2::new(rel.y, rel.x), tangent);
+    }
+    if abs_rel.x <= outer_h + COBBLE_SEAM_EPS_M {
+        let south = rel.y >= 0.;
+        let along = abs_rel.y;
+        let across = if south { -rel.x } else { rel.x };
+        let quadrant = if south { 0.25 } else { 0.75 };
+        let rect_t = if south {
+            (-tangent.truncate()).extend(-tangent.w)
+        } else {
+            tangent.truncate().extend(-tangent.w)
+        };
+        return align_entering_road(rel, along, across, quadrant, outer_h, rect_t);
+    }
+    (Vec2::new(rel.x, rel.y), tangent)
+}
+
+#[cfg(test)]
+fn smoothstep_f32(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+#[cfg(test)]
+fn slab_interval(origin: f32, delta: f32, bmin: f32, bmax: f32) -> [f32; 2] {
+    if delta.abs() < 1e-6 {
+        if origin < bmin || origin > bmax {
+            return [2., -2.];
+        }
+        return [-1e6, 1e6];
+    }
+    let inv = 1. / delta;
+    let t0 = (bmin - origin) * inv;
+    let t1 = (bmax - origin) * inv;
+    [t0.min(t1), t0.max(t1)]
+}
+
+/// CPU mirror of `wall_blocker_visibility` in `gleam.wgsl`.
+#[cfg(test)]
+pub(crate) fn wall_blocker_visibility(
+    origin: Vec3,
+    seg: Vec3,
+    seg_len: f32,
+    b_xz: Vec4,
+    b_y: Vec2,
+) -> f32 {
+    let ix = slab_interval(origin.x, seg.x, b_xz.x, b_xz.z);
+    let iy = slab_interval(origin.y, seg.y, b_y.x, b_y.y);
+    let iz = slab_interval(origin.z, seg.z, b_xz.y, b_xz.w);
+    let t_enter = ix[0].max(iy[0].max(iz[0]));
+    let t_exit = ix[1].min(iy[1].min(iz[1]));
+    let t0 = t_enter.max(0.);
+    let t1 = t_exit.min(1.);
+    if t1 <= t0 {
+        return 1.;
+    }
+    let span = t1 - t0;
+    let pen_m = span * seg_len;
+    if t_enter <= 0. {
+        let depth_m = if t_exit <= 1. {
+            if ix[1] <= iy[1] && ix[1] <= iz[1] {
+                seg.x.abs() * span
+            } else if iz[1] <= iy[1] {
+                seg.z.abs() * span
+            } else {
+                seg.y.abs() * span
+            }
+        } else {
+            pen_m
+        };
+        return 1.
+            - smoothstep_f32(
+                WALL_RECESS_ALLOW_M,
+                WALL_RECESS_ALLOW_M + WALL_PENUMBRA_M,
+                depth_m,
+            );
+    }
+    1. - smoothstep_f32(0., WALL_PENUMBRA_M, pen_m)
+}
+
+/// CPU mirror of `lamp_wall_visibility` in `masonry.wesl`.
+#[cfg(test)]
+pub(crate) fn lamp_wall_visibility(
+    point: Vec3,
+    face: Vec3,
+    lamp_pos: Vec3,
+    blockers: &WallBlockers,
+) -> f32 {
+    let count = (blockers.count as usize).min(MAX_WALL_BLOCKERS);
+    if count == 0 {
+        return 1.;
+    }
+    let origin = point + face.normalize_or_zero() * WALL_SURFACE_BIAS_M;
+    let seg = lamp_pos - origin;
+    let seg_len = seg.length();
+    if seg_len <= 1e-4 {
+        return 1.;
+    }
+    let seg_min_xz = origin.xz().min(lamp_pos.xz());
+    let seg_max_xz = origin.xz().max(lamp_pos.xz());
+    let mut vis = 1_f32;
+    for b in 0..count {
+        let b_xz = blockers.xz[b];
+        if seg_max_xz.x < b_xz.x
+            || seg_min_xz.x > b_xz.z
+            || seg_max_xz.y < b_xz.y
+            || seg_min_xz.y > b_xz.w
+        {
+            continue;
+        }
+        let b_y = blockers.y[b].xy();
+        vis = vis.min(wall_blocker_visibility(origin, seg, seg_len, b_xz, b_y));
+        if vis <= 0.001 {
+            return 0.;
+        }
+    }
+    vis
+}
+
+/// Inspects spawned cobble `RegionVisual` meshes to extract the active plaza's
+/// `(center_x, center_z, inner_half_m, outer_half_m)` without heap allocation.
+fn detect_plaza(
+    materials: &Assets<Masonry>,
+    meshes: &Assets<Mesh>,
+    paving: &Query<(&Transform, &Mesh3d, &MeshMaterial3d<Masonry>), With<RegionVisual>>,
+) -> Vec4 {
+    let mut centre = Vec2::ZERO;
+    let mut outer_h = 0_f32;
+    let mut inner_h = 0_f32;
+    for (transform, mesh_handle, mat_handle) in paving {
+        let Some(mat) = materials.get(&mat_handle.0) else {
+            continue;
+        };
+        if mat.extension.pooling <= 0.9 {
+            continue;
+        }
+        let Some(mesh) = meshes.get(&mesh_handle.0) else {
+            continue;
+        };
+        let Some(positions) = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(|values| values.as_float3())
+        else {
+            continue;
+        };
+        if positions.is_empty() {
+            continue;
+        }
+        let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
+        for &[x, _, z] in positions {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_z = min_z.min(z);
+            max_z = max_z.max(z);
+        }
+        let size_x = (max_x - min_x) * transform.scale.x.abs();
+        let size_z = (max_z - min_z) * transform.scale.z.abs();
+        if size_x > 1. && size_z > 1. && (size_x - size_z).abs() < 0.05 {
+            let half = 0.25 * (size_x + size_z);
+            centre = Vec2::new(
+                transform.translation.x + 0.5 * (min_x + max_x) * transform.scale.x,
+                transform.translation.z + 0.5 * (min_z + max_z) * transform.scale.z,
+            );
+            if positions.len() <= 8 {
+                outer_h = outer_h.max(half);
+            } else {
+                inner_h = inner_h.max(half);
+            }
+        }
+    }
+    if outer_h <= 0. {
+        return Vec4::ZERO;
+    }
+    let resolved_inner = if inner_h > 0. && inner_h < outer_h {
+        inner_h
+    } else {
+        (outer_h - COBBLE_COURSE_M).max(0.)
+    };
+    Vec4::new(centre.x, centre.y, resolved_inner, outer_h)
+}
+
+#[derive(Default)]
+pub(crate) struct SoakState {
+    weather: Option<(f32, f32)>,
+    region: Option<RegionId>,
+    plaza: Vec4,
+    blockers: WallBlockers,
+}
+
+/// Keeps every `Masonry` material synced with weather wetness, noir shadow contrast,
+/// plaza cobble seam alignment, and opaque building wall blockers for gaslamps.
 /// Steady-state frames skip the material scan via change detection.
 pub(crate) fn soak(
     shade: Res<Shade>,
     materials: Option<ResMut<Assets<Masonry>>>,
-    mut last: Local<Option<(f32, f32)>>,
+    valley: Option<Res<Valley>>,
+    meshes: Option<Res<Assets<Mesh>>>,
+    paving: Query<(&Transform, &Mesh3d, &MeshMaterial3d<Masonry>), With<RegionVisual>>,
+    mut last: Local<SoakState>,
 ) {
     let Some(mut materials) = materials else {
         return;
     };
-    let state = (shade.wet, nocturne(shade.time));
-    if *last == Some(state) && !materials.is_changed() {
+    let weather = (shade.wet, nocturne(shade.time));
+    let current_region = valley.as_ref().map(|v| v.id);
+    let plaza_missing = last.plaza.w <= 0.
+        && valley.as_ref().is_some_and(|v| !v.houses.is_empty())
+        && !paving.is_empty();
+    let region_dirty = last.region != current_region
+        || valley.as_ref().is_some_and(|v| v.is_changed())
+        || plaza_missing;
+    if last.weather == Some(weather) && !region_dirty && !materials.is_changed() {
         return;
     }
-    *last = Some(state);
+    last.weather = Some(weather);
+    if region_dirty {
+        last.region = current_region;
+        last.plaza = meshes
+            .as_deref()
+            .map_or(Vec4::ZERO, |m| detect_plaza(&materials, m, &paving));
+        let focus = (last.plaza.w > 0.).then_some(last.plaza.xy());
+        last.blockers = valley.as_deref().map_or_else(WallBlockers::default, |v| {
+            pack_wall_blockers(&v.houses, focus)
+        });
+    }
+    let plaza = last.plaza;
+    let blockers = last.blockers;
     refresh(&mut materials, |weathered| {
-        weathered.wet = state.0;
-        weathered.nocturne = state.1;
+        weathered.wet = weather.0;
+        weathered.nocturne = weather.1;
+        weathered.plaza = if weathered.pooling > 0.9 {
+            plaza
+        } else {
+            Vec4::ZERO
+        };
+        weathered.blocker_meta = UVec4::new(blockers.count, 0, 0, 0);
+        weathered.blocker_xz = blockers.xz;
+        weathered.blocker_y = blockers.y;
     });
 }
 
@@ -379,7 +801,10 @@ pub(crate) fn clad(mesh: &mut Mesh, grained: bool) {
 pub(crate) mod tests {
     use super::*;
     use crate::facade::{Finish, Kit, cuboid};
-    use bevy::mesh::{MeshVertexAttribute, VertexAttributeValues::*};
+    use bevy::{
+        ecs::system::RunSystemOnce,
+        mesh::{MeshVertexAttribute, VertexAttributeValues::*},
+    };
     use elnath_sim::{Weather, WorldClock};
 
     pub(crate) fn floats<const N: usize>(
@@ -642,5 +1067,1015 @@ pub(crate) mod tests {
             .get(&second)
             .unwrap();
         assert_eq!((mat.extension.wet, mat.extension.nocturne), (0.7, 1.0));
+    }
+
+    struct TestLamp {
+        pos: Vec3,
+        color: Vec3,
+        range_m: f32,
+    }
+
+    struct TestSurface {
+        point: Vec3,
+        face: Vec3,
+        normal: Vec3,
+        view: Vec3,
+        f0: Vec3,
+        roughness: f32,
+    }
+
+    fn single_blocker(xz: Vec4, y: Vec4) -> WallBlockers {
+        let mut blockers = WallBlockers {
+            count: 1,
+            ..Default::default()
+        };
+        blockers.xz[0] = xz;
+        blockers.y[0] = y;
+        blockers
+    }
+
+    /// Evaluates one gaslamp's post-grade diffuse pool and wet-cobble GGX gleam
+    /// with wall-blocker visibility applied, mirroring `gleam.wgsl::lamp_eval`.
+    fn eval_occluded_lamplight(
+        lamp: &TestLamp,
+        surface: &TestSurface,
+        blockers: &WallBlockers,
+    ) -> (Vec3, Vec3) {
+        const LAMP_GLASS_M: f32 = 0.14;
+        const LAMP_CORE_D2_M2: f32 = 1.35;
+        const LAMP_POOL_GAIN: f32 = 0.009;
+        const LAMP_CORE_TINT: Vec3 = Vec3::new(1.06, 0.98, 0.86);
+        const LAMP_RIM_TINT: Vec3 = Vec3::new(1.14, 0.76, 0.42);
+        const GLEAM_LIMIT: f32 = 7.5;
+
+        let vis = lamp_wall_visibility(surface.point, surface.face, lamp.pos, blockers);
+        if vis <= 0.001 {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
+        let delta = lamp.pos - surface.point;
+        let d2 = delta.length_squared().max(0.001);
+        let inv_range_sq = 1. / (lamp.range_m * lamp.range_m);
+        let falloff = (1. - d2 * inv_range_sq).max(0.);
+        if falloff <= 0. {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
+        let inv_d = d2.sqrt().recip();
+        let l = delta * inv_d;
+        let slope = surface.normal.dot(l);
+        let facing = surface.normal.dot(surface.view).max(0.02);
+        let warmth = LAMP_RIM_TINT.lerp(LAMP_CORE_TINT, smoothstep_f32(0., 0.65, falloff));
+        let glow = lamp.color
+            * warmth
+            * (LAMP_POOL_GAIN * vis * falloff * falloff / (LAMP_CORE_D2_M2 + d2));
+        let pool = glow * (0.22 + 0.78 * slope).max(0.);
+        let mut gleam = Vec3::ZERO;
+        if slope > 0. {
+            let h = (l + surface.view).normalize();
+            let alpha = (surface.roughness + 0.45 * LAMP_GLASS_M * inv_d).min(1.);
+            let a2 = alpha * alpha;
+            let n_dot_h = surface.normal.dot(h).clamp(0., 1.);
+            let denom = (n_dot_h * a2 - n_dot_h) * n_dot_h + 1.;
+            let d_ggx = a2 / (std::f32::consts::PI * denom * denom);
+            let gv = slope * (facing * (facing - facing * a2) + a2).sqrt();
+            let gl = facing * (slope * (slope - slope * a2) + a2).sqrt();
+            let v_smith = 0.5 / (gv + gl).max(1e-6);
+            let v_dot_h = surface.view.dot(h).clamp(0., 1.);
+            let f_schlick = surface.f0 + (Vec3::ONE - surface.f0) * (1. - v_dot_h).powi(5);
+            gleam = (glow * std::f32::consts::PI * slope * d_ggx * v_smith * f_schlick)
+                .min(Vec3::splat(GLEAM_LIMIT));
+        }
+        (pool, gleam)
+    }
+
+    fn cobble_phase(metres: f32, period_m: f32) -> f32 {
+        (metres / period_m).rem_euclid(1.)
+    }
+
+    fn phase_gap(a: f32, b: f32) -> f32 {
+        let diff = (a - b).abs();
+        diff.min(1. - diff)
+    }
+
+    #[test]
+    fn cobble_courses_align_across_all_four_road_plaza_seams() {
+        let inner_h = 2.24_f32;
+        let outer_h = 2.40_f32;
+        let eps = 0.004_f32;
+
+        // Check multiple plaza/road offsets, including shifted 3x3 (±6 m) and 4x4 (±12 m) layouts.
+        for (plaza_c, road_shift) in [
+            (Vec2::new(64., 64.), Vec2::ZERO),
+            (Vec2::new(58., 70.), Vec2::new(6., -6.)),
+            (Vec2::new(52., 76.), Vec2::new(12., -12.)),
+        ] {
+            let plaza = Vec4::new(plaza_c.x, plaza_c.y, inner_h, outer_h);
+            let ew_tangent = Vec4::new(0., 0., 1., -1.);
+            let ns_tangent = Vec4::new(1., 0., 0., 1.);
+            let plaza_slab_tangent = Vec4::new(1., 0., 0., 1.);
+
+            // East (+X) and West (-X) road-to-plaza outer seams across the carriageway width.
+            for side in [-1_f32, 1.] {
+                for across in [-1.5_f32, -1.0, -0.5, 0., 0.5, 1.0, 1.5] {
+                    let inside_xz = plaza_c + Vec2::new(side * (outer_h - eps), across);
+                    let outside_xz = plaza_c + Vec2::new(side * (outer_h + eps), across);
+                    let r_in = (inside_xz - plaza_c).length();
+                    let r_out = (outside_xz - plaza_c).length();
+                    let raw_plaza_uv = inside_xz - plaza_c;
+                    let raw_road_uv = Vec2::new(
+                        outside_xz.y - plaza_c.y,
+                        outside_xz.x - (plaza_c.x + road_shift.x),
+                    );
+                    let (plaza_uv, plaza_t) =
+                        align_cobble_uv(inside_xz, raw_plaza_uv, plaza_slab_tangent, plaza);
+                    let (road_uv, road_t) =
+                        align_cobble_uv(outside_xz, raw_road_uv, ew_tangent, plaza);
+
+                    assert!(
+                        ((road_uv.y - plaza_uv.y) - (r_out - r_in)).abs() < 1e-4,
+                        "E-W course V step side={side} across={across}: {road_uv} vs {plaza_uv}"
+                    );
+                    assert!(
+                        (road_t - plaza_t).length() < 2e-3,
+                        "E-W tangent basis jump side={side} across={across}: {road_t} vs {plaza_t}"
+                    );
+                    let du = (road_uv.x - plaza_uv.x).abs();
+                    assert!(
+                        du < 2e-2,
+                        "E-W across U jump side={side} across={across}: {road_uv} vs {plaza_uv}"
+                    );
+                    if across == 0. {
+                        let seam_v = 0.5 * (plaza_uv.y + road_uv.y);
+                        assert!(
+                            phase_gap(cobble_phase(seam_v, COBBLE_COURSE_M), 0.) < 1e-4,
+                            "E-W seam course phase off-grid: {seam_v}"
+                        );
+                        assert!(
+                            phase_gap(cobble_phase(seam_v, COBBLE_TILE_M), 0.5) < 1e-4,
+                            "E-W seam tile phase off-grid: {seam_v}"
+                        );
+                    }
+                }
+            }
+
+            // South (+Z) and North (-Z) road-to-plaza outer seams across the carriageway width.
+            for side in [-1_f32, 1.] {
+                for across in [-1.5_f32, -1.0, -0.5, 0., 0.5, 1.0, 1.5] {
+                    let inside_xz = plaza_c + Vec2::new(across, side * (outer_h - eps));
+                    let outside_xz = plaza_c + Vec2::new(across, side * (outer_h + eps));
+                    let r_in = (inside_xz - plaza_c).length();
+                    let r_out = (outside_xz - plaza_c).length();
+                    let raw_plaza_uv = inside_xz - plaza_c;
+                    let raw_road_uv = Vec2::new(
+                        outside_xz.x - plaza_c.x,
+                        outside_xz.y - (plaza_c.y + road_shift.y),
+                    );
+                    let (plaza_uv, plaza_t) =
+                        align_cobble_uv(inside_xz, raw_plaza_uv, plaza_slab_tangent, plaza);
+                    let (road_uv, road_t) =
+                        align_cobble_uv(outside_xz, raw_road_uv, ns_tangent, plaza);
+
+                    assert!(
+                        ((road_uv.y - plaza_uv.y) - (r_out - r_in)).abs() < 1e-4,
+                        "N-S course V step side={side} across={across}: {road_uv} vs {plaza_uv}"
+                    );
+                    assert!(
+                        (road_t - plaza_t).length() < 2e-3,
+                        "N-S tangent basis jump side={side} across={across}: {road_t} vs {plaza_t}"
+                    );
+                    let du = (road_uv.x - plaza_uv.x).abs();
+                    assert!(
+                        du < 2e-2,
+                        "N-S across U jump side={side} across={across}: {road_uv} vs {plaza_uv}"
+                    );
+                    if across == 0. {
+                        let seam_v = 0.5 * (plaza_uv.y + road_uv.y);
+                        assert!(phase_gap(cobble_phase(seam_v, COBBLE_COURSE_M), 0.) < 1e-4);
+                    }
+                }
+            }
+
+            // Road apron eases monotonically from curved plaza courses into straight road courses
+            // over COBBLE_ROAD_TRANSITION_M without UV folds or inversions on all four approaches.
+            for (ew, side) in [(true, 1_f32), (true, -1.), (false, 1.), (false, -1.)] {
+                let road_t = if ew { ew_tangent } else { ns_tangent };
+                for across in [-1.5_f32, -1.0, 0., 1.0, 1.5] {
+                    let mut prev_v = 0_f32;
+                    for step in 0..=24 {
+                        let along = outer_h + 0.01 + COBBLE_ROAD_TRANSITION_M * step as f32 / 20.;
+                        let xz = if ew {
+                            plaza_c + Vec2::new(side * along, across)
+                        } else {
+                            plaza_c + Vec2::new(across, side * along)
+                        };
+                        let (uv, t) = align_cobble_uv(xz, Vec2::ZERO, road_t, plaza);
+                        assert!(t.truncate().length() > 0.999 && t.w == -1.);
+                        if step > 0 {
+                            assert!(
+                                uv.y > prev_v + 0.05,
+                                "non-monotonic road apron V ew={ew} side={side} across={across} step={step}: {prev_v} -> {}",
+                                uv.y
+                            );
+                        }
+                        if along >= outer_h + COBBLE_ROAD_TRANSITION_M {
+                            assert!((uv.y - along).abs() < 1e-4);
+                        }
+                        prev_v = uv.y;
+                    }
+                }
+            }
+
+            // Parallel roads (12 m offset from plaza) must NOT flip across rel == 0.
+            let par_ns_neg = plaza_c + Vec2::new(12., -eps);
+            let par_ns_pos = plaza_c + Vec2::new(12., eps);
+            let (uv_a, t_a) = align_cobble_uv(par_ns_neg, Vec2::ZERO, ns_tangent, plaza);
+            let (uv_b, t_b) = align_cobble_uv(par_ns_pos, Vec2::ZERO, ns_tangent, plaza);
+            assert!((uv_b.y - uv_a.y - 2. * eps).abs() < 1e-4);
+            assert_eq!(t_a, t_b);
+
+            let par_ew_neg = plaza_c + Vec2::new(-eps, 12.);
+            let par_ew_pos = plaza_c + Vec2::new(eps, 12.);
+            let (uv_c, t_c) = align_cobble_uv(par_ew_neg, Vec2::ZERO, ew_tangent, plaza);
+            let (uv_d, t_d) = align_cobble_uv(par_ew_pos, Vec2::ZERO, ew_tangent, plaza);
+            assert!((uv_d.y - uv_c.y - 2. * eps).abs() < 1e-4);
+            assert_eq!(t_c, t_d);
+        }
+
+        // Verify real generated settlement (seed 42) aligns every road entering its plaza.
+        let bundle = elnath_worldgen::generate(RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        let plaza_paving = bundle
+            .region
+            .settlement
+            .plaza
+            .as_ref()
+            .expect("seed 42 has plaza");
+        let plaza_c = Vec3::from_array(plaza_paving.centre.metres()).xz();
+        let outer = plaza_paving.size_xz_mm[0] as f32 / 2000.;
+        let inner = outer - crate::street::CURB_WIDTH_M;
+        let plaza = Vec4::new(plaza_c.x, plaza_c.y, inner, outer);
+        for road in &bundle.region.settlement.roads {
+            let [w, d] = road.size_xz_mm.map(|mm| mm as f32 / 1000.);
+            let road_c = Vec3::from_array(road.centre.metres()).xz();
+            let turned = w > d;
+            let enters = if turned {
+                (road_c.y - plaza_c.y).abs() < outer
+            } else {
+                (road_c.x - plaza_c.x).abs() < outer
+            };
+            if !enters {
+                continue;
+            }
+            let road_t = if turned {
+                Vec4::new(0., 0., 1., -1.)
+            } else {
+                Vec4::new(1., 0., 0., 1.)
+            };
+            for side in [-1_f32, 1.] {
+                for across in [-1.0_f32, 0., 1.0] {
+                    let offset = if turned {
+                        Vec2::new(side * (outer + eps), across)
+                    } else {
+                        Vec2::new(across, side * (outer + eps))
+                    };
+                    let (uv, _) = align_cobble_uv(plaza_c + offset, Vec2::ZERO, road_t, plaza);
+                    let expected_r = offset.length();
+                    assert!(
+                        (uv.y - expected_r).abs() < 1e-3,
+                        "{uv} vs expected radius {expected_r}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cobble_inner_plaza_seam_aligns_actual_generated_ring_and_border_vertices() {
+        let bundle = elnath_worldgen::generate(RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        let valley = Valley::new(&bundle.region);
+        let centre = Vec3::from_array(bundle.region.settlement.centre.metres());
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<crate::paint::Paint>>()
+            .init_resource::<Assets<Masonry>>()
+            .init_resource::<Assets<StandardMaterial>>();
+        let paper = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut paint: ResMut<Assets<crate::paint::Paint>>,
+                      mut masonry: ResMut<Assets<Masonry>>| {
+                    crate::scenery::spawn(
+                        &mut commands,
+                        &mut meshes,
+                        (&mut paint, &mut masonry),
+                        &valley,
+                        centre,
+                        &bundle.region,
+                        &paper,
+                    );
+                },
+            )
+            .unwrap();
+
+        // Extract the actual spawned plaza ring inlay and plaza border slab meshes.
+        let mut ring_data = None;
+        let mut border_data = None;
+        let plaza = {
+            let world = app.world_mut();
+            let mut query =
+                world.query_filtered::<(&Transform, &Mesh3d, &MeshMaterial3d<Masonry>), With<RegionVisual>>();
+            let detected = detect_plaza(
+                world.resource::<Assets<Masonry>>(),
+                world.resource::<Assets<Mesh>>(),
+                &query.query(world),
+            );
+            let materials = world.resource::<Assets<Masonry>>();
+            let meshes = world.resource::<Assets<Mesh>>();
+            for (tf, mesh_h, mat_h) in query.iter(world) {
+                let Some(mat) = materials.get(&mat_h.0) else {
+                    continue;
+                };
+                if mat.extension.pooling <= 0.9 {
+                    continue;
+                }
+                let Some(mesh) = meshes.get(&mesh_h.0) else {
+                    continue;
+                };
+                let pts = floats::<3>(mesh, Mesh::ATTRIBUTE_POSITION);
+                let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+                let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
+                for &[x, _, z] in &pts {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_z = min_z.min(z);
+                    max_z = max_z.max(z);
+                }
+                let size_x = (max_x - min_x) * tf.scale.x.abs();
+                let size_z = (max_z - min_z) * tf.scale.z.abs();
+                if size_x > 1. && size_z > 1. && (size_x - size_z).abs() < 0.05 {
+                    let uvs = floats::<2>(mesh, Mesh::ATTRIBUTE_UV_0);
+                    let tans = floats::<4>(mesh, Mesh::ATTRIBUTE_TANGENT);
+                    let indices: Vec<usize> = mesh
+                        .indices()
+                        .map(|idx| idx.iter().collect())
+                        .unwrap_or_default();
+                    if pts.len() <= 8 {
+                        border_data = Some((*tf, pts, uvs, tans));
+                    } else {
+                        ring_data = Some((*tf, pts, uvs, tans, indices));
+                    }
+                }
+            }
+            detected
+        };
+
+        let plaza_c = plaza.xy();
+        let inner_h = plaza.z;
+        let outer_h = plaza.w;
+        assert!(
+            (inner_h - 2.24).abs() < 1e-3,
+            "unexpected inner_h={inner_h}"
+        );
+        assert!(
+            (outer_h - 2.40).abs() < 1e-3,
+            "unexpected outer_h={outer_h}"
+        );
+
+        let (ring_tf, ring_pts, ring_uvs, ring_tans, ring_indices) =
+            ring_data.expect("spawned plaza ring inlay mesh");
+        let (_, _, _, border_tans) = border_data.expect("spawned plaza outer border slab mesh");
+        let border_slab_t = Vec4::from(border_tans[0]);
+        assert!(border_slab_t.w > 0.);
+
+        // 1. Evaluate EVERY rendered boundary vertex of `scenery::rings` (referenced by
+        //    `ring_indices`) around all 4 edges and all 4 corners against the adjacent outer
+        //    border fragment `eps` outside.
+        let mut referenced = vec![false; ring_pts.len()];
+        for &idx in &ring_indices {
+            referenced[idx] = true;
+        }
+        let eps = 0.004_f32;
+        let mut checked_boundary = 0usize;
+        let mut saw_corner = [false; 4];
+        for (vi, ((&pt, &uv), &tan)) in ring_pts.iter().zip(&ring_uvs).zip(&ring_tans).enumerate() {
+            if !referenced[vi] {
+                continue;
+            }
+            let world_xz = ring_tf.translation.xz() + Vec2::new(pt[0], pt[2]);
+            let rel = world_xz - plaza_c;
+            let abs_rel = rel.abs();
+            let max_rel = abs_rel.x.max(abs_rel.y);
+            if (max_rel - inner_h).abs() > 1e-3 {
+                continue;
+            }
+            checked_boundary += 1;
+            if (abs_rel.x - inner_h).abs() < 1e-3 && (abs_rel.y - inner_h).abs() < 1e-3 {
+                let idx = usize::from(rel.x > 0.) + 2 * usize::from(rel.y > 0.);
+                saw_corner[idx] = true;
+            }
+
+            let ring_uv_in = Vec2::from(uv);
+            let ring_t_in = Vec4::from(tan);
+            let (ring_uv, ring_t) = align_cobble_uv(world_xz, ring_uv_in, ring_t_in, plaza);
+
+            // Step outward onto the border slab along the radial direction so the sample
+            // lies strictly outside inner_h + COBBLE_SEAM_EPS_M and inside outer_h.
+            let outward = rel.normalize();
+            let border_xz = world_xz + outward * eps;
+            let (border_uv, border_t) =
+                align_cobble_uv(border_xz, border_xz - plaza_c, border_slab_t, plaza);
+
+            let expected_dv = (border_xz - plaza_c).length() - rel.length();
+            assert!(
+                ((border_uv.y - ring_uv.y) - expected_dv).abs() < 1e-4,
+                "inner seam V jump at rel={rel}: ring={} border={} expected_dv={expected_dv}",
+                ring_uv.y,
+                border_uv.y
+            );
+            assert!(
+                (border_t - ring_t).length() < 1e-3,
+                "inner seam tangent jump at rel={rel}: ring={ring_t} border={border_t}"
+            );
+            // Full-perimeter U tile-phase continuity with zero exclusions (including r = 2.40 m).
+            let gap = phase_gap(
+                cobble_phase(border_uv.x, COBBLE_TILE_M),
+                cobble_phase(ring_uv.x, COBBLE_TILE_M),
+            );
+            assert!(
+                gap < 1e-4,
+                "inner seam U tile phase jump at rel={rel}: ring={} border={} gap={gap}",
+                ring_uv.x,
+                border_uv.x
+            );
+        }
+        assert!(
+            checked_boundary >= 96,
+            "expected full perimeter ring vertices, saw {checked_boundary}"
+        );
+        assert!(
+            saw_corner.into_iter().all(|seen| seen),
+            "all four plaza corners must be evaluated: {saw_corner:?}"
+        );
+
+        // 2. Explicitly sample actual generated ring triangles at cardinal, r = 2.40 m
+        //    transition (`(±2.24, r240_offset)`), `(±2.24, ±0.80)` m, `(±2.24, ±1.0)` m,
+        //    transposed `(0.80, 2.24)`, `(-0.80, -2.24)`, `(1.0, 2.24)`, `(-1.0, -2.24)` m,
+        //    and all four corner points — passing both ring and border fragments through
+        //    `align_cobble_uv` (matching `masonry.wesl::fragment`) and verifying exact U/V
+        //    phase and tangent continuity.
+        let sample_ring_mesh = |target_rel: Vec2| -> (Vec2, Vec4) {
+            for tri in ring_indices.as_chunks::<3>().0 {
+                let p = tri.map(|i| Vec2::new(ring_pts[i][0], ring_pts[i][2]));
+                let v0 = p[1] - p[0];
+                let v1 = p[2] - p[0];
+                let v2 = target_rel - p[0];
+                let denom = v0.perp_dot(v1);
+                if denom.abs() < 1e-8 {
+                    continue;
+                }
+                let w1 = v2.perp_dot(v1) / denom;
+                let w2 = v0.perp_dot(v2) / denom;
+                let w0 = 1. - w1 - w2;
+                if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                    let uv = Vec2::from(ring_uvs[tri[0]]) * w0
+                        + Vec2::from(ring_uvs[tri[1]]) * w1
+                        + Vec2::from(ring_uvs[tri[2]]) * w2;
+                    let t_xyz = (Vec4::from(ring_tans[tri[0]]).truncate() * w0
+                        + Vec4::from(ring_tans[tri[1]]).truncate() * w1
+                        + Vec4::from(ring_tans[tri[2]]).truncate() * w2)
+                        .normalize();
+                    return (uv, t_xyz.extend(ring_tans[tri[0]][3]));
+                }
+            }
+            panic!("point {target_rel} not covered by generated ring mesh");
+        };
+
+        let r240_offset = (2.4_f32 * 2.4 - 2.24 * 2.24).sqrt();
+        for rel in [
+            Vec2::new(2.24, 0.0),
+            Vec2::new(-2.24, 0.0),
+            Vec2::new(0.0, 2.24),
+            Vec2::new(0.0, -2.24),
+            Vec2::new(2.24, 0.80),
+            Vec2::new(2.24, -0.80),
+            Vec2::new(-2.24, 0.80),
+            Vec2::new(-2.24, -0.80),
+            Vec2::new(0.80, 2.24),
+            Vec2::new(-0.80, -2.24),
+            Vec2::new(2.24, r240_offset),
+            Vec2::new(-2.24, r240_offset),
+            Vec2::new(2.24, 1.0),
+            Vec2::new(2.24, -1.0),
+            Vec2::new(-2.24, 1.0),
+            Vec2::new(-2.24, -1.0),
+            Vec2::new(1.0, 2.24),
+            Vec2::new(-1.0, -2.24),
+            Vec2::new(2.24, 2.24),
+            Vec2::new(-2.24, 2.24),
+            Vec2::new(-2.24, -2.24),
+            Vec2::new(2.24, -2.24),
+        ] {
+            let (raw_ring_uv, raw_ring_t) = sample_ring_mesh(rel);
+            let (ring_uv, ring_t) = align_cobble_uv(plaza_c + rel, raw_ring_uv, raw_ring_t, plaza);
+            let expected_r = rel.length();
+            assert!(
+                (ring_uv.y - expected_r).abs() < 1e-4,
+                "ring V at {rel} should match radius {expected_r}, got {}",
+                ring_uv.y
+            );
+            // Radial outward crossing across the inner seam: exact U-phase and radius match.
+            let border_rel = rel + rel.normalize() * eps;
+            let (border_uv, border_t) =
+                align_cobble_uv(plaza_c + border_rel, border_rel, border_slab_t, plaza);
+            let expected_dv = border_rel.length() - expected_r;
+            assert!(
+                ((border_uv.y - ring_uv.y) - expected_dv).abs() < 1e-4,
+                "off-centre inner seam V discontinuity at {rel}: ring={} border={}",
+                ring_uv.y,
+                border_uv.y
+            );
+            assert!(
+                phase_gap(
+                    cobble_phase(border_uv.x, COBBLE_TILE_M),
+                    cobble_phase(ring_uv.x, COBBLE_TILE_M),
+                ) < 1e-4,
+                "off-centre inner seam U phase jump at {rel}: ring={} border={}",
+                ring_uv.x,
+                border_uv.x
+            );
+            assert!(
+                (border_t - ring_t).length() < 1e-3,
+                "off-centre inner seam tangent jump at {rel}: ring={ring_t} border={border_t}"
+            );
+
+            // Orthogonal edge-normal crossing on non-corner edge points (e.g. `(±2.24, ±0.80)`).
+            if (rel.x.abs() - rel.y.abs()).abs() > 1e-3 {
+                let edge_n = if rel.x.abs() > rel.y.abs() {
+                    Vec2::new(rel.x.signum(), 0.)
+                } else {
+                    Vec2::new(0., rel.y.signum())
+                };
+                let orth_rel = rel + edge_n * eps;
+                let (orth_uv, orth_t) =
+                    align_cobble_uv(plaza_c + orth_rel, orth_rel, border_slab_t, plaza);
+                let orth_dv = orth_rel.length() - expected_r;
+                assert!(
+                    ((orth_uv.y - ring_uv.y) - orth_dv).abs() < 1e-4,
+                    "edge-normal V discontinuity at {rel}: ring={} border={}",
+                    ring_uv.y,
+                    orth_uv.y
+                );
+                assert!(
+                    phase_gap(
+                        cobble_phase(orth_uv.x, COBBLE_TILE_M),
+                        cobble_phase(ring_uv.x, COBBLE_TILE_M),
+                    ) < 2e-3,
+                    "edge-normal U phase jump at {rel}: ring={} border={}",
+                    ring_uv.x,
+                    orth_uv.x
+                );
+                assert!(
+                    (orth_t - ring_t).length() < 3e-3,
+                    "edge-normal tangent jump at {rel}: ring={ring_t} border={orth_t}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gaslamp_wall_blockers_eliminate_bleed_behind_walls_and_preserve_street_pools() {
+        // Synthetic building AABB: 6 m wide (x in [-3, 3]), 5 m deep (z in [-2.5, 2.5]), 4.5 m tall.
+        let blockers = single_blocker(
+            Vec4::new(-3., -2.5, 3., 2.5),
+            Vec4::new(-WALL_FOOTING_M, 4.5, 0., 0.),
+        );
+
+        let lamp = TestLamp {
+            pos: Vec3::new(0., 2.66, 3.5),
+            color: Vec3::new(4300., 2838., 1290.),
+            range_m: 9.5,
+        };
+        let f0 = Vec3::splat(0.02);
+        let wet_rough = 0.08 * 0.08;
+
+        // 1. Unoccluded street-side wet cobbles: full illumination and specular gleam.
+        let street_pt = Vec3::new(0., 0.01, 4.2);
+        // Camera looking toward the lamp's wet-cobble reflection angle.
+        let street_l = (lamp.pos - street_pt).normalize();
+        let view_dir = Vec3::new(-street_l.x, street_l.y, -street_l.z).normalize();
+        assert_eq!(
+            lamp_wall_visibility(street_pt, Vec3::Y, lamp.pos, &blockers),
+            1.
+        );
+        let (street_pool, street_gleam) = eval_occluded_lamplight(
+            &lamp,
+            &TestSurface {
+                point: street_pt,
+                face: Vec3::Y,
+                normal: Vec3::Y,
+                view: view_dir,
+                f0,
+                roughness: wet_rough,
+            },
+            &blockers,
+        );
+        assert!(street_pool.x > 0.5 && street_pool.x > street_pool.z);
+        assert!(
+            street_gleam.x > 0.1,
+            "expected wet-cobble gleam, got {street_gleam}"
+        );
+
+        // 2. Street-facing exterior wall and shallow front window recess remain illuminated,
+        //    including oblique incidence (cos = 0.5 at 0.40 m recess depth -> 0.74 m raw ray travel
+        //    but 0.37 m perpendicular wall depth after 0.03 m bias).
+        let front_wall = Vec3::new(0., 1.5, 2.5);
+        assert_eq!(
+            lamp_wall_visibility(front_wall, Vec3::Z, lamp.pos, &blockers),
+            1.
+        );
+        let front_recess = Vec3::new(0., 1.5, 2.15); // 0.35 m behind outer +Z wall
+        assert_eq!(
+            lamp_wall_visibility(front_recess, Vec3::Z, lamp.pos, &blockers),
+            1.
+        );
+        // Oblique cos = 0.5 at 0.40 m recess depth on all four walls (+Z, -Z, +X, -X).
+        let sin_60 = 0.75_f32.sqrt();
+        for (label, recess_pt, face, oblique_dir) in [
+            (
+                "+Z recess cos=0.5",
+                Vec3::new(0., 1.5, 2.10),
+                Vec3::Z,
+                Vec3::new(sin_60, 0., 0.5),
+            ),
+            (
+                "-Z recess cos=0.5",
+                Vec3::new(0., 1.5, -2.10),
+                Vec3::NEG_Z,
+                Vec3::new(sin_60, 0., -0.5),
+            ),
+            (
+                "+X recess cos=0.5",
+                Vec3::new(2.60, 1.5, 0.),
+                Vec3::X,
+                Vec3::new(0.5, 0., sin_60),
+            ),
+            (
+                "-X recess cos=0.5",
+                Vec3::new(-2.60, 1.5, 0.),
+                Vec3::NEG_X,
+                Vec3::new(-0.5, 0., sin_60),
+            ),
+        ] {
+            let origin = recess_pt + face * WALL_SURFACE_BIAS_M;
+            let oblique_lamp = origin + oblique_dir * 4.0;
+            // Verify raw travel length inside the wall would exceed the 0.63 m old cutoff.
+            let raw_travel_m = 0.37 / 0.5;
+            assert!(raw_travel_m > WALL_RECESS_ALLOW_M + WALL_PENUMBRA_M);
+            assert_eq!(
+                lamp_wall_visibility(recess_pt, face, oblique_lamp, &blockers),
+                1.,
+                "{label} must remain illuminated by perpendicular wall depth"
+            );
+        }
+        // Deep recess (0.70 m -> 0.67 m perpendicular depth > 0.63 m) stays blocked even at cos = 0.5.
+        let deep_recess = Vec3::new(0., 1.5, 1.80);
+        let deep_lamp =
+            deep_recess + Vec3::Z * WALL_SURFACE_BIAS_M + Vec3::new(sin_60, 0., 0.5) * 4.0;
+        assert_eq!(
+            lamp_wall_visibility(deep_recess, Vec3::Z, deep_lamp, &blockers),
+            0.
+        );
+        // Penumbra recess (0.60 m -> 0.57 m perpendicular depth in (0.55, 0.63)) softens smoothly.
+        let mid_recess = Vec3::new(0., 1.5, 1.90);
+        let mid_lamp =
+            mid_recess + Vec3::Z * WALL_SURFACE_BIAS_M + Vec3::new(sin_60, 0., 0.5) * 4.0;
+        let mid_vis = lamp_wall_visibility(mid_recess, Vec3::Z, mid_lamp, &blockers);
+        assert!(
+            mid_vis > 0. && mid_vis < 1.,
+            "expected penumbra vis, got {mid_vis}"
+        );
+        // Grazing ray that exits through the adjacent +X wall (3.0 m away) stays fully blocked.
+        let grazing_lamp = Vec3::new(0., 1.5, 2.13) + Vec3::new(0.9987, 0., 0.05).normalize() * 5.0;
+        assert_eq!(
+            lamp_wall_visibility(Vec3::new(0., 1.5, 2.10), Vec3::Z, grazing_lamp, &blockers),
+            0.
+        );
+        // Low exterior lamp never leaks onto an interior floor (2.0 m behind +Z wall).
+        assert_eq!(
+            lamp_wall_visibility(
+                Vec3::new(0., 0.1, 0.5),
+                Vec3::Y,
+                Vec3::new(0., 0.2, 3.5),
+                &blockers
+            ),
+            0.
+        );
+
+        // 3. Behind the opaque building (back cobbles, back exterior wall, back recess,
+        //    and interior room): exact zero visibility, zero pool, zero specular gleam.
+        for (label, pt, face, normal) in [
+            ("back cobbles", Vec3::new(0., 0.01, -3.5), Vec3::Y, Vec3::Y),
+            (
+                "back exterior wall",
+                Vec3::new(0., 1.5, -2.5),
+                Vec3::NEG_Z,
+                Vec3::NEG_Z,
+            ),
+            (
+                "back window recess",
+                Vec3::new(0., 1.5, -2.15),
+                Vec3::NEG_Z,
+                Vec3::NEG_Z,
+            ),
+            ("interior floor", Vec3::new(0., 0.1, 0.5), Vec3::Y, Vec3::Y),
+        ] {
+            let vis = lamp_wall_visibility(pt, face, lamp.pos, &blockers);
+            assert_eq!(vis, 0., "{label} leaked visibility {vis}");
+            let (pool, gleam) = eval_occluded_lamplight(
+                &lamp,
+                &TestSurface {
+                    point: pt,
+                    face,
+                    normal,
+                    view: Vec3::new(0., 0.45, -0.89).normalize(),
+                    f0,
+                    roughness: wet_rough,
+                },
+                &blockers,
+            );
+            assert_eq!(pool, Vec3::ZERO, "{label} leaked diffuse pool {pool}");
+            assert_eq!(gleam, Vec3::ZERO, "{label} leaked wet gleam {gleam}");
+        }
+
+        // 4. Thin 0.35 m partition wall still blocks 100% of light bleed.
+        let thin = single_blocker(
+            Vec4::new(-4., -0.175, 4., 0.175),
+            Vec4::new(-WALL_FOOTING_M, 3.5, 0., 0.),
+        );
+        assert_eq!(
+            lamp_wall_visibility(
+                Vec3::new(0., 0.01, -1.2),
+                Vec3::Y,
+                Vec3::new(0., 2.5, 1.8),
+                &thin
+            ),
+            0.
+        );
+        assert_eq!(
+            lamp_wall_visibility(
+                Vec3::new(0., 0.01, 1.2),
+                Vec3::Y,
+                Vec3::new(0., 2.5, 1.8),
+                &thin
+            ),
+            1.
+        );
+
+        // 5. Exact axis-aligned rays (zero delta on two axes) never produce NaN.
+        let axis_vis = lamp_wall_visibility(
+            Vec3::new(0., 2.5, -4.),
+            Vec3::NEG_Z,
+            Vec3::new(0., 2.5, 4.),
+            &blockers,
+        );
+        assert!(axis_vis.is_finite() && axis_vis == 0.);
+        let miss_axis_vis = lamp_wall_visibility(
+            Vec3::new(5., 2.5, -4.),
+            Vec3::NEG_Z,
+            Vec3::new(5., 2.5, 4.),
+            &blockers,
+        );
+        assert!(miss_axis_vis.is_finite() && miss_axis_vis == 1.);
+
+        // 6. Real generated seed-42 settlement: every forge lamp lights its porch/street
+        //    and bleeds zero behind its forge wall.
+        let bundle = elnath_worldgen::generate(RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        let valley = Valley::new(&bundle.region);
+        let centre = Vec3::from_array(bundle.region.settlement.centre.metres());
+        let packed = pack_wall_blockers(&valley.houses, Some(centre.xz()));
+        assert_eq!(packed.count as usize, valley.houses.len());
+        assert!(packed.count > 0 && packed.count as usize <= MAX_WALL_BLOCKERS);
+
+        for house in valley
+            .houses
+            .iter()
+            .filter(|h| h.kind == elnath_core::BuildingKind::Forge)
+        {
+            let [w, _, d] = house.size_mm.map(|mm| mm as f32 / 1000.);
+            let base = Vec3::from_array(house.base.metres());
+            let lamp = base + Vec3::new(w * 0.32, 2.66, d * 0.5 + 0.75);
+            let front_cobble = base + Vec3::new(w * 0.32, 0.01, d * 0.5 + 1.1);
+            let back_cobble = base + Vec3::new(w * 0.32, 0.01, -(d * 0.5 + 1.0));
+            assert_eq!(
+                lamp_wall_visibility(front_cobble, Vec3::Y, lamp, &packed),
+                1.
+            );
+            assert_eq!(
+                lamp_wall_visibility(back_cobble, Vec3::Y, lamp, &packed),
+                0.
+            );
+        }
+
+        // 7. Defensive cap when more than MAX_WALL_BLOCKERS buildings exist.
+        let many: Vec<Building> = (0..20)
+            .map(|i| {
+                let mut b = valley.houses[0].clone();
+                b.base.0[0] = i * 10_000;
+                b.base.0[2] = 0;
+                b
+            })
+            .collect();
+        let capped = pack_wall_blockers(&many, Some(Vec2::ZERO));
+        assert_eq!(capped.count as usize, MAX_WALL_BLOCKERS);
+        // Nearest buildings (x = 0..150 m) are retained; the farthest (160..190 m) are dropped.
+        assert!((capped.xz[0].x + capped.xz[0].z) * 0.5 < 1.);
+        assert!((capped.xz[15].x + capped.xz[15].z) * 0.5 < 155.);
+    }
+
+    #[test]
+    fn soak_populates_plaza_seam_and_wall_blockers_and_skips_steady_state() {
+        let bundle = elnath_worldgen::generate(RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        let valley = Valley::new(&bundle.region);
+        let house_count = valley.houses.len() as u32;
+        let plaza_paving = bundle
+            .region
+            .settlement
+            .plaza
+            .as_ref()
+            .expect("seed 42 plaza");
+        let plaza_at = Vec3::from_array(plaza_paving.centre.metres()) + Vec3::Y * 0.02;
+        let outer = plaza_paving.size_xz_mm[0] as f32 / 2000.;
+        let inner = outer - crate::street::CURB_WIDTH_M;
+
+        #[derive(Resource, Default)]
+        struct Meter {
+            before: u64,
+            allocs: u64,
+        }
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Masonry>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Meter>()
+            .insert_resource(Shade::from(WorldClock {
+                time: TimeOfDay::Dusk,
+                weather: Weather::Rain,
+                ..WorldClock::at(42, 0)
+            }))
+            .insert_resource(valley)
+            .add_systems(
+                Update,
+                (
+                    (|mut m: ResMut<Meter>| m.before = crate::heap::count()).before(soak),
+                    soak,
+                    (|mut m: ResMut<Meter>| m.allocs += crate::heap::count() - m.before)
+                        .after(soak),
+                ),
+            )
+            .edit_schedule(Update, |s| {
+                s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            });
+
+        let cobble_mat = app
+            .world_mut()
+            .resource_mut::<Assets<Masonry>>()
+            .add(Stuff::Cobble.material());
+        let brick_mat = app
+            .world_mut()
+            .resource_mut::<Assets<Masonry>>()
+            .add(Stuff::Brick.material());
+
+        // Spawn square plaza outer slab (4 verts) and inner plaza rings (> 8 verts).
+        let outer_mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(
+            Plane3d::default()
+                .mesh()
+                .size(outer * 2., outer * 2.)
+                .build(),
+        );
+        let mut ring_mesh = Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        );
+        let ring_pts: Vec<[f32; 3]> = (0..12)
+            .map(|i| {
+                let a = std::f32::consts::TAU * i as f32 / 12.;
+                let (s, c) = a.sin_cos();
+                let edge = (inner / c.abs().max(1e-4)).min(inner / s.abs().max(1e-4));
+                [edge * c, 0., edge * s]
+            })
+            .collect();
+        ring_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, ring_pts);
+        let inner_mesh = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(ring_mesh);
+
+        app.world_mut().spawn((
+            RegionVisual,
+            Mesh3d(outer_mesh),
+            MeshMaterial3d(cobble_mat.clone()),
+            Transform::from_translation(plaza_at),
+        ));
+        app.world_mut().spawn((
+            RegionVisual,
+            Mesh3d(inner_mesh),
+            MeshMaterial3d(cobble_mat.clone()),
+            Transform::from_translation(plaza_at + Vec3::Y * 0.001),
+        ));
+
+        app.update();
+        {
+            let mats = app.world().resource::<Assets<Masonry>>();
+            let cobble = &mats.get(&cobble_mat).unwrap().extension;
+            let brick = &mats.get(&brick_mat).unwrap().extension;
+            assert!((cobble.plaza.x - plaza_at.x).abs() < 1e-3);
+            assert!((cobble.plaza.y - plaza_at.z).abs() < 1e-3);
+            assert!((cobble.plaza.z - inner).abs() < 1e-3);
+            assert!((cobble.plaza.w - outer).abs() < 1e-3);
+            assert_eq!(brick.plaza, Vec4::ZERO);
+            assert_eq!(cobble.blocker_meta.x, house_count);
+            assert_eq!(brick.blocker_meta.x, house_count);
+        }
+
+        // Steady-state frames do not mark Assets<Masonry> changed and make zero heap allocations.
+        let tick = app.world().resource_ref::<Assets<Masonry>>().last_changed();
+        app.world_mut().resource_mut::<Meter>().allocs = 0;
+        for _ in 0..4 {
+            app.update();
+            assert_eq!(
+                app.world().resource_ref::<Assets<Masonry>>().last_changed(),
+                tick
+            );
+        }
+        assert_eq!(
+            app.world().resource::<Meter>().allocs,
+            0,
+            "steady-state masonry::soak frames must not allocate"
+        );
+    }
+
+    #[test]
+    fn cobble_seam_and_wall_occlusion_shader_contracts_match_rust() {
+        let masonry_shader = include_str!("masonry.wesl");
+        let gleam_shader = include_str!("gleam.wgsl");
+        for snippet in [
+            format!("const MAX_WALL_BLOCKERS = {MAX_WALL_BLOCKERS}u;"),
+            format!("const COBBLE_SEAM_EPS_M = {COBBLE_SEAM_EPS_M};"),
+            format!("const COBBLE_TILE_M = {COBBLE_TILE_M};"),
+            format!("const COBBLE_COURSE_M = {COBBLE_COURSE_M};"),
+            format!("const COBBLE_ROAD_TRANSITION_M = {COBBLE_ROAD_TRANSITION_M};"),
+            "plaza: vec4<f32>,".to_owned(),
+            "blocker_meta: vec4<u32>,".to_owned(),
+            format!("blocker_xz: array<vec4<f32>, {MAX_WALL_BLOCKERS}>,"),
+            format!("blocker_y: array<vec4<f32>, {MAX_WALL_BLOCKERS}>,"),
+            "fn cobble_plaza_tiles(".to_owned(),
+            "fn cobble_sector_turn(".to_owned(),
+            "fn align_entering_road(".to_owned(),
+            "fn align_cobble_uv(".to_owned(),
+            "fn lamp_wall_visibility(".to_owned(),
+        ] {
+            assert!(
+                masonry_shader.contains(&snippet),
+                "masonry.wesl missing: {snippet}"
+            );
+        }
+        for snippet in [
+            format!("const WALL_SURFACE_BIAS_M = {WALL_SURFACE_BIAS_M};"),
+            format!("const WALL_RECESS_ALLOW_M = {WALL_RECESS_ALLOW_M};"),
+            format!("const WALL_PENUMBRA_M = {WALL_PENUMBRA_M};"),
+            "fn slab_interval(".to_owned(),
+            "fn wall_blocker_visibility(".to_owned(),
+            "fn lamp_eval(".to_owned(),
+            "fn lamplight(".to_owned(),
+        ] {
+            assert!(
+                gleam_shader.contains(&snippet),
+                "gleam.wgsl missing: {snippet}"
+            );
+        }
     }
 }

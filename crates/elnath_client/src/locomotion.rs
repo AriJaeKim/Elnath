@@ -295,9 +295,15 @@ impl Gait {
         }
         self.lean = (self.lean * 0.87 + acceleration * 0.04).clamp(-0.09, 0.18);
         self.bank = (self.bank * 0.87 - yaw * 0.19 * speed / RUN_MPS).clamp(-0.19, 0.19);
-        // Hysteresis keeps the jump at its apex and ignores capsule skin.
-        let airborne =
-            clearance_m > 0.105 || (clearance_m > 0.045 && (self.flying || velocity.y > 2.));
+        // Hysteresis keeps the jump at its apex, ignores capsule skin and 0.045 m curbs,
+        // and enters airborne on real drops (>= 0.08 m) or jump takeoffs (> 0.06 m at > 3.0 m/s).
+        const AIRBORNE_ENTER_M: f32 = 0.08;
+        const AIRBORNE_TAKEOFF_M: f32 = 0.06;
+        const AIRBORNE_TAKEOFF_MPS: f32 = 3.0;
+        const AIRBORNE_STAY_M: f32 = 0.055;
+        let airborne = clearance_m >= AIRBORNE_ENTER_M
+            || (self.flying && clearance_m > AIRBORNE_STAY_M)
+            || (clearance_m > AIRBORNE_TAKEOFF_M && velocity.y > AIRBORNE_TAKEOFF_MPS);
         if self.flying && !airborne {
             self.impact = ((dv.y - velocity.y) / 4.5).clamp(0.35, 1.);
         }
@@ -726,22 +732,53 @@ fn lighten(
     }
 }
 
+const FOOTPRINT_SEGMENTS: usize = 16;
+
+/// Low-poly 16-triangle radial disk footprint mesh in the XZ plane (radius 1 m, +Y normal).
+fn footprint_mesh() -> Mesh {
+    let mut positions = Vec::with_capacity(FOOTPRINT_SEGMENTS + 1);
+    let mut normals = Vec::with_capacity(FOOTPRINT_SEGMENTS + 1);
+    let mut uvs = Vec::with_capacity(FOOTPRINT_SEGMENTS + 1);
+    let mut colors = Vec::with_capacity(FOOTPRINT_SEGMENTS + 1);
+
+    positions.push([0., 0., 0.]);
+    normals.push([0., 1., 0.]);
+    uvs.push([0.5, 0.5]);
+    colors.push(contact_tone(Vec3::ZERO));
+
+    for i in 0..FOOTPRINT_SEGMENTS {
+        let angle = TAU * i as f32 / FOOTPRINT_SEGMENTS as f32;
+        let (s, c) = angle.sin_cos();
+        let pos = Vec3::new(c, 0., s);
+        positions.push(pos.to_array());
+        normals.push([0., 1., 0.]);
+        uvs.push([0.5 + 0.5 * c, 0.5 + 0.5 * s]);
+        colors.push(contact_tone(pos));
+    }
+
+    let mut indices = Vec::with_capacity(FOOTPRINT_SEGMENTS * 3);
+    for i in 0..FOOTPRINT_SEGMENTS {
+        let curr = (i + 1) as u16;
+        let next = ((i + 1) % FOOTPRINT_SEGMENTS + 1) as u16;
+        // CCW viewed from +Y so outward normal faces +Y.
+        indices.extend_from_slice(&[0, next, curr]);
+    }
+
+    let mut mesh = Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_indices(bevy::mesh::Indices::U16(indices));
+    mesh
+}
+
 impl FromWorld for ContactShadow {
     fn from_world(world: &mut World) -> Self {
-        let mut mesh = Plane3d::default()
-            .mesh()
-            .size(2., 2.)
-            .subdivisions(15)
-            .build();
-        let colors: Vec<_> = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .unwrap()
-            .as_float3()
-            .unwrap()
-            .iter()
-            .map(|&p| contact_tone(Vec3::from(p)))
-            .collect();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        let mesh = footprint_mesh();
         Self(
             world.resource_mut::<Assets<Mesh>>().add(mesh),
             world
@@ -1615,6 +1652,80 @@ mod tests {
     }
 
     #[test]
+    fn footprint_mesh_has_16_tris_and_valid_attributes() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        let shadow = ContactShadow::from_world(&mut world);
+        let mesh = world.resource::<Assets<Mesh>>().get(&shadow.0).unwrap();
+
+        assert_eq!(
+            mesh.primitive_topology(),
+            bevy::mesh::PrimitiveTopology::TriangleList
+        );
+        let indices: Vec<usize> = mesh.indices().unwrap().iter().collect();
+        assert_eq!(indices.len() % 3, 0);
+        let tri_count = indices.len() / 3;
+        assert_eq!(tri_count, 16, "Footprint mesh must be exactly 16 triangles");
+
+        let positions = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let normals = mesh
+            .attribute(Mesh::ATTRIBUTE_NORMAL)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap() {
+            bevy::mesh::VertexAttributeValues::Float32x2(v) => v,
+            other => panic!("expected Float32x2 UVs, got {other:?}"),
+        };
+        let colors = match mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap() {
+            bevy::mesh::VertexAttributeValues::Float32x4(v) => v,
+            other => panic!("expected Float32x4 colors, got {other:?}"),
+        };
+
+        assert_eq!(positions.len(), 17);
+        assert_eq!(normals.len(), positions.len());
+        assert_eq!(uvs.len(), positions.len());
+        assert_eq!(colors.len(), positions.len());
+
+        for (i, ((&p, &n), (&uv, &c))) in positions
+            .iter()
+            .zip(normals)
+            .zip(uvs.iter().zip(colors))
+            .enumerate()
+        {
+            assert!(p.iter().all(|v| v.is_finite()), "non-finite pos {i}");
+            assert!(n.iter().all(|v| v.is_finite()), "non-finite normal {i}");
+            assert!(uv.iter().all(|v| v.is_finite()), "non-finite uv {i}");
+            assert!(c.iter().all(|v| v.is_finite()), "non-finite color {i}");
+            assert_eq!(n, [0., 1., 0.]);
+            assert!((0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]));
+            let r = Vec2::new(p[0], p[2]).length();
+            if i == 0 {
+                assert_eq!(p, [0., 0., 0.]);
+                assert_eq!(c[3], 1.);
+                assert!(c[0] < 0.5);
+            } else {
+                assert!((r - 1.).abs() < 1e-5, "rim vertex {i} radius {r}");
+                assert!(c[3] < 1e-6, "rim vertex {i} alpha {}", c[3]);
+            }
+        }
+
+        // Every triangle must wind CCW from +Y so it is never back-face culled.
+        for tri in indices.as_chunks::<3>().0 {
+            let a = Vec3::from(positions[tri[0]]);
+            let b = Vec3::from(positions[tri[1]]);
+            let c = Vec3::from(positions[tri[2]]);
+            let cross = (b - a).cross(c - a);
+            assert!(cross.y > 0., "triangle {tri:?} wound downwards: {cross:?}");
+        }
+    }
+
+    #[test]
     fn fitted_soles_and_shadows_meet_the_paving() {
         let mut app = App::new();
         let mut paving = crate::scenery::Paving::default();
@@ -1729,6 +1840,34 @@ mod tests {
             gait.advance(v, Vec3::ZERO, 0., 0., None);
         }
         assert!(gait.bank.abs() + gait.lean.abs() < 1e-5);
+    }
+
+    #[test]
+    fn descending_drop_airborne_threshold_is_inclusive_at_80mm() {
+        for velocity in [Vec3::new(0., -1.2, 0.), Vec3::new(1.5, -0.8, 0.)] {
+            for (clearance_mm, clearance_m, expect_airborne) in [
+                (79, 0.079_f32, false),
+                (80, 0.08_f32, true),
+                (81, 0.081_f32, true),
+            ] {
+                let mut gait = Gait::default();
+                gait.advance(velocity, Vec3::ZERO, 0., clearance_m, None);
+                assert_eq!(
+                    gait.flying, expect_airborne,
+                    "velocity={velocity:?} clearance={clearance_mm}mm"
+                );
+                assert_eq!(
+                    gait.footfall().0,
+                    expect_airborne,
+                    "footfall flying mismatch at {clearance_mm}mm"
+                );
+                if expect_airborne {
+                    assert!(gait.air > 0., "air blend should rise at {clearance_mm}mm");
+                } else {
+                    assert_eq!(gait.air, 0., "air blend should stay 0 at {clearance_mm}mm");
+                }
+            }
+        }
     }
 
     #[test]

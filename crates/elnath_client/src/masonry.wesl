@@ -3,11 +3,21 @@ import bevy_pbr::render::{
     forward_io::VertexOutput,
     mesh_view_bindings::{clustered_lights, fog, globals, lights, view},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::apply_pbr_lighting,
-    pbr_lighting::{D_GGX, V_SmithGGXCorrelated, F_Schlick_vec, F_AB, EnvBRDFApprox},
+    pbr_functions::{apply_pbr_lighting, calculate_diffuse_color, calculate_F0_dielectric},
+    pbr_lighting::{
+        D_GGX, EnvBRDFApprox, F_AB, F_Schlick_vec, LAYER_BASE, LightingInput,
+        V_SmithGGXCorrelated, perceptualRoughnessToRoughness, point_light,
+    },
 };
 @if(CONTACT_SHADOWS && DEPTH_PREPASS)
 import bevy_pbr::{ssr::raymarch, render::mesh_view_bindings::{contact_shadows_settings, depth_prepass_texture}, render::view_transformations::position_world_to_ndc};
+
+const MAX_WALL_BLOCKERS = 16u;
+const COBBLE_SEAM_EPS_M = 0.002;
+const COBBLE_TILE_M = 1.6;
+const COBBLE_COURSE_M = 0.16;
+const COBBLE_ROAD_TRANSITION_M = 2.4;
+const COBBLE_TAU = 6.2831853;
 
 // Matches Weathered in masonry.rs.
 struct Weathered {
@@ -20,8 +30,158 @@ struct Weathered {
     pooling: f32,
     // Victorian noir dusk/night shadow-contrast strength, from 0 (day) to 1 (night).
     nocturne: f32,
+    // Plaza cobble seam frame: (center_x, center_z, inner_half_m, outer_half_m).
+    plaza: vec4<f32>,
+    // Active building wall-blocker count in .x (0..=MAX_WALL_BLOCKERS).
+    blocker_meta: vec4<u32>,
+    // Building opaque wall footprints (min_x, min_z, max_x, max_z) in world metres.
+    blocker_xz: array<vec4<f32>, 16>,
+    // Building opaque wall vertical spans (min_y, max_y, 0, 0) in world metres.
+    blocker_y: array<vec4<f32>, 16>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> masonry: Weathered;
+
+struct AlignedCobble {
+    uv: vec2<f32>,
+    tangent: vec4<f32>,
+}
+
+// Whole number of cobble tiles around the plaza circumference, anchored near
+// the road-mouth radius so both the inner inlay and outer border share one
+// continuous concentric U-phase without a ring-count step at r = 2.40 m.
+fn cobble_plaza_tiles(outer_h: f32) -> f32 {
+    let ref_r = outer_h + COBBLE_COURSE_M;
+    return max(floor(COBBLE_TAU * ref_r / COBBLE_TILE_M + 0.5), 1.0);
+}
+
+// Angle around the plaza centre as a fraction of one full turn, measured from
+// each cardinal axis so none of the four road mouths crosses an atan2 branch cut.
+fn cobble_sector_turn(rel: vec2<f32>) -> f32 {
+    let abs_rel = abs(rel);
+    if abs_rel.x >= abs_rel.y {
+        if rel.x >= 0.0 {
+            return atan2(rel.y, rel.x) / COBBLE_TAU;
+        }
+        return 0.5 + atan2(-rel.y, -rel.x) / COBBLE_TAU;
+    }
+    if rel.y >= 0.0 {
+        return 0.25 + atan2(-rel.x, rel.y) / COBBLE_TAU;
+    }
+    return 0.75 + atan2(rel.x, -rel.y) / COBBLE_TAU;
+}
+
+// Smoothly eases an entering road apron from the concentric plaza border into
+// straight street courses over COBBLE_ROAD_TRANSITION_M metres.
+fn align_entering_road(
+    rel: vec2<f32>,
+    along: f32,
+    across: f32,
+    quadrant: f32,
+    outer_h: f32,
+    rect_t: vec4<f32>,
+) -> AlignedCobble {
+    let apron_tiles = cobble_plaza_tiles(outer_h);
+    let base_u = quadrant * apron_tiles * COBBLE_TILE_M;
+    let rect_uv = vec2<f32>(base_u + across, along);
+    let blend = smoothstep(0.0, 1.0, (along - outer_h) / COBBLE_ROAD_TRANSITION_M);
+    if blend >= 1.0 {
+        return AlignedCobble(rect_uv, rect_t);
+    }
+    let r = max(length(rel), 1e-4);
+    let local_turn = atan2(across, along) / COBBLE_TAU;
+    let polar_uv = vec2<f32>((quadrant + local_turn) * apron_tiles * COBBLE_TILE_M, r);
+    let polar_t = vec3<f32>(-rel.y / r, 0.0, rel.x / r);
+    let blended_t = normalize(mix(polar_t, rect_t.xyz, blend));
+    return AlignedCobble(mix(polar_uv, rect_uv, blend), vec4<f32>(blended_t, rect_t.w));
+}
+
+// Anchors cobble UVs and tangent frames to the plaza centre so courses, mortar
+// joints and normal-map orientation cross inner-plaza and road-to-plaza seams
+// continuously along the full perimeter.
+fn align_cobble_uv(
+    world_xz: vec2<f32>,
+    uv: vec2<f32>,
+    tangent: vec4<f32>,
+    plaza: vec4<f32>,
+) -> AlignedCobble {
+    let outer_h = plaza.w;
+    if outer_h <= 0.0 {
+        return AlignedCobble(uv, tangent);
+    }
+    let rel = world_xz - plaza.xy;
+    let abs_rel = abs(rel);
+    let max_rel = max(abs_rel.x, abs_rel.y);
+
+    // Unified concentric plaza parameterization across both the inner ring inlay
+    // and outer border strip: eliminates ring-count U discontinuities across the
+    // full inner perimeter (including r = 2.40 m and corners) and hands off
+    // seamlessly to all four entering road aprons at outer_h.
+    if max_rel <= outer_h + COBBLE_SEAM_EPS_M {
+        let r = max(length(rel), 1e-4);
+        let tiles = cobble_plaza_tiles(outer_h);
+        let polar_uv = vec2<f32>(cobble_sector_turn(rel) * tiles * COBBLE_TILE_M, r);
+        let polar_t = vec4<f32>(-rel.y / r, 0.0, rel.x / r, -1.0);
+        return AlignedCobble(polar_uv, polar_t);
+    }
+
+    // Road slabs and crowned carriageways outside the plaza.
+    let ew_road = abs(tangent.z) > abs(tangent.x);
+    if ew_road {
+        if abs_rel.y <= outer_h + COBBLE_SEAM_EPS_M {
+            let east = rel.x >= 0.0;
+            let along = abs_rel.x;
+            let across = select(-rel.y, rel.y, east);
+            let quadrant = select(0.5, 0.0, east);
+            let rect_t = select(vec4<f32>(-tangent.xyz, tangent.w), tangent, east);
+            return align_entering_road(rel, along, across, quadrant, outer_h, rect_t);
+        }
+        return AlignedCobble(vec2<f32>(rel.y, rel.x), tangent);
+    }
+    if abs_rel.x <= outer_h + COBBLE_SEAM_EPS_M {
+        let south = rel.y >= 0.0;
+        let along = abs_rel.y;
+        let across = select(rel.x, -rel.x, south);
+        let quadrant = select(0.75, 0.25, south);
+        let rect_t = select(
+            vec4<f32>(tangent.xyz, -tangent.w),
+            vec4<f32>(-tangent.xyz, -tangent.w),
+            south,
+        );
+        return align_entering_road(rel, along, across, quadrant, outer_h, rect_t);
+    }
+    return AlignedCobble(vec2<f32>(rel.x, rel.y), tangent);
+}
+
+// Analytical visibility in [0, 1] from a surface point to a gaslamp against all
+// active opaque building wall blockers. Zero extra shadow-map passes.
+fn lamp_wall_visibility(point: vec3<f32>, face: vec3<f32>, lamp_pos: vec3<f32>) -> f32 {
+    let count = min(masonry.blocker_meta.x, MAX_WALL_BLOCKERS);
+    if count == 0u {
+        return 1.0;
+    }
+    let origin = point + face * WALL_SURFACE_BIAS_M;
+    let seg = lamp_pos - origin;
+    let seg_len = length(seg);
+    if seg_len <= 1e-4 {
+        return 1.0;
+    }
+    let seg_min_xz = min(origin.xz, lamp_pos.xz);
+    let seg_max_xz = max(origin.xz, lamp_pos.xz);
+    var vis = 1.0;
+    for (var b = 0u; b < count; b++) {
+        let b_xz = masonry.blocker_xz[b];
+        if seg_max_xz.x < b_xz.x || seg_min_xz.x > b_xz.z
+            || seg_max_xz.y < b_xz.y || seg_min_xz.y > b_xz.w {
+            continue;
+        }
+        let b_y = masonry.blocker_y[b].xy;
+        vis = min(vis, wall_blocker_visibility(origin, seg, seg_len, b_xz, b_y));
+        if vis <= 0.001 {
+            return 0.0;
+        }
+    }
+    return vis;
+}
 
 // Bevy lights a white surface facing the noon sun to 4.9 at the default
 // exposure. The painted world and the characters sit near 1.2.
@@ -52,7 +212,15 @@ fn steadied(n: vec3<f32>, perceptual: f32) -> f32 {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    var surface = pbr_input_from_standard_material(in, is_front);
+    var aligned = in;
+    @if(VERTEX_UVS_A && VERTEX_TANGENTS) {
+        if masonry.pooling > 0.9 && masonry.plaza.w > 0.0 {
+            let cobble = align_cobble_uv(in.world_position.xz, in.uv, in.world_tangent, masonry.plaza);
+            aligned.uv = cobble.uv;
+            aligned.world_tangent = cobble.tangent;
+        }
+    }
+    var surface = pbr_input_from_standard_material(aligned, is_front);
     let p = in.world_position.xyz;
     let v = surface.V;
     let distance_m = length(view.world_position - p);
@@ -92,12 +260,77 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     surface.material.perceptual_roughness = rough;
     let metal = surface.material.metallic;
     let body = albedo * (1.0 - metal);
+    let f0 = mix(mix(vec3<f32>(0.035), vec3<f32>(WET_F0), puddle), albedo, metal);
+    let facing = max(dot(n, v), 0.02);
+
     var lit = apply_pbr_lighting(surface).rgb;
+
+    // Single clustered-lamp pass: strip wall-occluded PBR point-light bleed from
+    // `apply_pbr_lighting` and accumulate occluded post-grade amber pools/gleam.
+    let view_z = (view.view_from_world * vec4<f32>(p, 1.0)).z;
+    let cluster_index = clusters::view_fragment_cluster_index(in.position.xy, view_z, false);
+    let span = clusters::unpack_clusterable_object_index_ranges(cluster_index);
+    var lamps = Lamplight(vec3<f32>(0.0), vec3<f32>(0.0));
+    var occluded_pbr = vec3<f32>(0.0);
+    var pbr_ready = false;
+    var pbr_input: LightingInput;
+    let lamp_rough = max(rough * rough, 0.012);
+    for (var i = span.first_point_light_index_offset; i < span.first_spot_light_index_offset; i++) {
+        let light_id = clusters::get_clusterable_object_id(i);
+        let lamp = clustered_lights.data[light_id];
+        let delta = lamp.position_radius.xyz - p;
+        let d2 = max(dot(delta, delta), 0.001);
+        if d2 * lamp.color_inverse_square_range.w >= 1.0 {
+            continue;
+        }
+        let vis = lamp_wall_visibility(p, face, lamp.position_radius.xyz);
+        if vis < 0.999 {
+            if !pbr_ready {
+                let n_dot_v = max(dot(n, v), 0.0001);
+                pbr_input.layers[LAYER_BASE].NdotV = n_dot_v;
+                pbr_input.layers[LAYER_BASE].N = n;
+                pbr_input.layers[LAYER_BASE].R = reflect(-v, n);
+                pbr_input.layers[LAYER_BASE].perceptual_roughness = rough;
+                pbr_input.layers[LAYER_BASE].roughness = perceptualRoughnessToRoughness(rough);
+                pbr_input.P = p;
+                pbr_input.V = v;
+                pbr_input.diffuse_color = calculate_diffuse_color(
+                    albedo,
+                    metal,
+                    surface.material.specular_transmission,
+                    surface.material.diffuse_transmission,
+                );
+                pbr_input.metallic = metal;
+                pbr_input.F0_dielectric = calculate_F0_dielectric(surface.material.reflectance);
+                pbr_input.F0_metallic = albedo;
+                pbr_input.F_ab = F_AB(rough, n_dot_v);
+                pbr_ready = true;
+            }
+            occluded_pbr += point_light(light_id, &pbr_input, true, true) * (1.0 - vis);
+        }
+        if vis > 0.001 {
+            let contrib = lamp_eval(
+                lamp.position_radius.xyz,
+                lamp.color_inverse_square_range,
+                p,
+                n,
+                v,
+                f0,
+                lamp_rough,
+                facing,
+                vis,
+            );
+            lamps.pool += contrib.pool;
+            lamps.gleam += contrib.gleam;
+        }
+    }
+    lamps.gleam = min(lamps.gleam, vec3<f32>(GLEAM_LIMIT));
+    lit = max(lit - view.exposure * occluded_pbr, vec3<f32>(0.0));
+
     // Contact shadows take away sunlight only.
     let soft = min(lit, view.exposure * lights.ambient_color.rgb * body * surface.diffuse_occlusion);
     lit = (soft + (lit - soft) * touching(p, lights.directional_lights[0].direction_to_light)) * EXPOSURE_MATCH;
 
-    let f0 = mix(mix(vec3<f32>(0.035), vec3<f32>(WET_F0), puddle), albedo, metal);
     let sky_light = hour();
     let sky_fill = mix(SKY_FILL, NOIR_SKY_FILL, masonry.nocturne);
     let ground_fill = mix(GROUND_FILL, NOIR_GROUND_FILL, masonry.nocturne);
@@ -107,7 +340,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
 
     // The street mirrors the open sky. Houses hide it near the horizon.
     let ray = reflect(-v, n);
-    let facing = max(dot(n, v), 0.02);
     let open = mix(0.25, 1.0, smoothstep(0.03, 0.5, ray.y)) * smoothstep(-0.25, 0.05, ray.y);
     let mirror = heavens(normalize(vec3<f32>(ray.x, max(ray.y, 0.0), ray.z)), rough);
     let reflect_tint = mix(vec3<f32>(1.0), NOIR_REFLECT_TINT, masonry.nocturne * puddle);
@@ -116,9 +348,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
 
     // Lamps glow whatever the sun does, so they come after the grade.
     lit = graded(lit, distance_m, masonry.air);
-    let lamps = lamplight(in.position.xy, p, n, v, f0, rough * rough);
     let lamp_gain = mix(1.0, 1.18, masonry.nocturne);
-    lit += lamps.pool * (body * 1.55 + 0.025) * lamp_gain * mix(1.0, shelter, 0.55)
-         + lamps.gleam * lamp_gain * mix(shelter, 1.15, puddle);
+    let wet_sheen = max(puddle, 0.70 * film * level * masonry.pooling);
+    lit += lamps.pool * (body * 0.95 + 0.010) * lamp_gain * mix(1.0, shelter, 0.55)
+         + lamps.gleam * lamp_gain * mix(shelter, 2.2, wet_sheen);
     return vec4<f32>(haze(lit, distance_m, masonry.air), 1.0);
 }

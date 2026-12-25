@@ -5,7 +5,7 @@ use crate::{
     Player, RegionVisual, Valley, dialogue::Speech, dialogue::tr, hud, live, live::RegionJournal,
     paint::Paint, sound::Cue, tea::TeaBreak,
 };
-use bevy::{input::InputSystems, prelude::*};
+use bevy::{ecs::change_detection::Tick, input::InputSystems, prelude::*};
 use elnath_sim::action_fsm::{
     ACTIVE_TICKS, ActionEvent, ActionFsm, ActionPhase, ActionState, DODGE_TOTAL_TICKS,
     STARTUP_TICKS, StrikePhase,
@@ -15,6 +15,7 @@ use elnath_sim::{
     STRIKE_RECOVERY_TICKS, Strike, StrikeOutcome, StrikeWeight,
 };
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::fmt::Write as _;
 
 /// A dummy at zero health lies down, then stands up with full health.
 const DOWN_TICKS: u16 = 120;
@@ -285,39 +286,68 @@ impl Bout {
         flinch + FALL_RAD * smooth(f32::from(fallen) / f32::from(FALL_TICKS))
     }
 
+    #[cfg(test)]
     fn readout(&self, speech: &Speech) -> Option<[String; 3]> {
-        if !self.near && self.idle_ticks >= READOUT_TICKS {
-            return None;
-        }
-        let health = tr!(
-            speech,
-            "dummy",
-            health = self.dummy.health(),
-            max = DUMMY_HEALTH
-        );
-        let last = if self.dummy.health() == 0 {
-            speech.label("dummy-down")
-        } else {
-            match self.last {
-                None if self.guard => speech.label("dummy-guard"),
-                None => speech.label("dummy-open"),
-                Some(StrikeOutcome::Hit { damage, .. }) => {
-                    tr!(speech, "strike-hit", damage = damage)
-                }
-                Some(StrikeOutcome::Blocked { damage, .. }) => {
-                    tr!(speech, "strike-guarded", damage = damage)
-                }
-                Some(StrikeOutcome::Missed) => speech.label("strike-missed"),
-                Some(StrikeOutcome::Evaded) => speech.label("strike-evaded"),
-            }
+        let key = self.readout_key()?;
+        let health = tr!(speech, "dummy", health = key.health, max = DUMMY_HEALTH);
+        let last = match key.last {
+            LastLine::Down => speech.label("dummy-down"),
+            LastLine::Guard => speech.label("dummy-guard"),
+            LastLine::Open => speech.label("dummy-open"),
+            LastLine::Hit(damage) => tr!(speech, "strike-hit", damage = damage),
+            LastLine::Blocked(damage) => tr!(speech, "strike-guarded", damage = damage),
+            LastLine::Missed => speech.label("strike-missed"),
+            LastLine::Evaded => speech.label("strike-evaded"),
         };
-        let keys = if self.guard {
+        let keys = if key.guard {
             "dummy-keys-guard"
         } else {
             "dummy-keys-open"
         };
         Some([health, last, speech.label(keys)])
     }
+
+    fn readout_key(&self) -> Option<ReadoutKey> {
+        if !self.near && self.idle_ticks >= READOUT_TICKS {
+            return None;
+        }
+        let health = self.dummy.health();
+        let last = if health == 0 {
+            LastLine::Down
+        } else {
+            match self.last {
+                None if self.guard => LastLine::Guard,
+                None => LastLine::Open,
+                Some(StrikeOutcome::Hit { damage, .. }) => LastLine::Hit(damage),
+                Some(StrikeOutcome::Blocked { damage, .. }) => LastLine::Blocked(damage),
+                Some(StrikeOutcome::Missed) => LastLine::Missed,
+                Some(StrikeOutcome::Evaded) => LastLine::Evaded,
+            }
+        };
+        Some(ReadoutKey {
+            health,
+            guard: self.guard,
+            last,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastLine {
+    Open,
+    Guard,
+    Down,
+    Hit(u16),
+    Blocked(u16),
+    Missed,
+    Evaded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReadoutKey {
+    health: u16,
+    guard: bool,
+    last: LastLine,
 }
 
 /// Solo sessions only. The staged QA suites move their cameras all around the
@@ -523,11 +553,11 @@ struct Board;
 struct Row(usize);
 
 fn board(mut commands: Commands) {
-    // Clear of the traveler, left of the pack.
+    // Clear of the traveler, left of the pack, wide enough for 13 px key hints.
     commands
         .spawn((
             Board,
-            hud::panel(292, 80, 113, Val::Auto, px(650), hud::AQUA),
+            hud::panel(324, 80, 113, Val::Auto, px(616), hud::AQUA),
             Visibility::Hidden,
         ))
         .with_children(|p| {
@@ -539,29 +569,184 @@ fn board(mut commands: Commands) {
             .into_iter()
             .enumerate()
             {
-                p.spawn((hud::row("", size, color, [12, y], 262), Row(i)));
+                p.spawn((hud::row("", size, color, [12, y], 296), Row(i)));
             }
         });
+}
+
+const READOUT_PLACEHOLDER: &str = "\u{001f}";
+
+#[derive(Default)]
+struct ReadoutCache {
+    speech_tick: Option<Tick>,
+    dummy_parts: Option<(String, String)>,
+    hit_parts: Option<(String, String)>,
+    guarded_parts: Option<(String, String)>,
+    down: String,
+    guard: String,
+    open: String,
+    missed: String,
+    evaded: String,
+    keys_guard: String,
+    keys_open: String,
+    last_key: Option<Option<ReadoutKey>>,
+}
+
+impl ReadoutCache {
+    fn reload(&mut self, speech: &Speech, tick: Tick) {
+        let split = |rendered: String| {
+            rendered
+                .split_once(READOUT_PLACEHOLDER)
+                .map(|(pre, suf)| (pre.to_owned(), suf.to_owned()))
+        };
+        self.dummy_parts = split(tr!(
+            speech,
+            "dummy",
+            health = READOUT_PLACEHOLDER,
+            max = DUMMY_HEALTH
+        ));
+        self.hit_parts = split(tr!(speech, "strike-hit", damage = READOUT_PLACEHOLDER));
+        self.guarded_parts = split(tr!(speech, "strike-guarded", damage = READOUT_PLACEHOLDER));
+        self.down = speech.label("dummy-down");
+        self.guard = speech.label("dummy-guard");
+        self.open = speech.label("dummy-open");
+        self.missed = speech.label("strike-missed");
+        self.evaded = speech.label("strike-evaded");
+        self.keys_guard = speech.label("dummy-keys-guard");
+        self.keys_open = speech.label("dummy-keys-open");
+        self.speech_tick = Some(tick);
+    }
+
+    fn row_capacity(&self, row: usize) -> usize {
+        match row {
+            0 => self
+                .dummy_parts
+                .as_ref()
+                .map_or(32, |(pre, suf)| pre.len() + 5 + suf.len()),
+            1 => [
+                self.down.len(),
+                self.guard.len(),
+                self.open.len(),
+                self.missed.len(),
+                self.evaded.len(),
+                self.hit_parts
+                    .as_ref()
+                    .map_or(16, |(pre, suf)| pre.len() + 5 + suf.len()),
+                self.guarded_parts
+                    .as_ref()
+                    .map_or(16, |(pre, suf)| pre.len() + 5 + suf.len()),
+            ]
+            .into_iter()
+            .max()
+            .unwrap_or(32),
+            _ => self.keys_guard.len().max(self.keys_open.len()),
+        }
+    }
+
+    fn write_row(&self, speech: &Speech, row: usize, key: ReadoutKey, out: &mut String) {
+        let cap = self.row_capacity(row);
+        if out.capacity() < cap {
+            out.reserve(cap - out.len());
+        }
+        out.clear();
+        match row {
+            0 => {
+                if let Some((pre, suf)) = &self.dummy_parts {
+                    let _ = write!(out, "{pre}{}{suf}", key.health);
+                } else {
+                    out.push_str(&tr!(
+                        speech,
+                        "dummy",
+                        health = key.health,
+                        max = DUMMY_HEALTH
+                    ));
+                }
+            }
+            1 => match key.last {
+                LastLine::Down => out.push_str(&self.down),
+                LastLine::Guard => out.push_str(&self.guard),
+                LastLine::Open => out.push_str(&self.open),
+                LastLine::Missed => out.push_str(&self.missed),
+                LastLine::Evaded => out.push_str(&self.evaded),
+                LastLine::Hit(damage) => {
+                    if let Some((pre, suf)) = &self.hit_parts {
+                        let _ = write!(out, "{pre}{damage}{suf}");
+                    } else {
+                        out.push_str(&tr!(speech, "strike-hit", damage = damage));
+                    }
+                }
+                LastLine::Blocked(damage) => {
+                    if let Some((pre, suf)) = &self.guarded_parts {
+                        let _ = write!(out, "{pre}{damage}{suf}");
+                    } else {
+                        out.push_str(&tr!(speech, "strike-guarded", damage = damage));
+                    }
+                }
+            },
+            _ => out.push_str(if key.guard {
+                &self.keys_guard
+            } else {
+                &self.keys_open
+            }),
+        }
+    }
 }
 
 fn refresh(
     bout: Option<Res<Bout>>,
     speech: Res<Speech>,
+    mut cache: Local<ReadoutCache>,
     mut board: Single<&mut Visibility, With<Board>>,
+    added: Query<(), Added<Row>>,
     mut rows: Query<(&Row, &mut Text)>,
 ) {
-    let lines = bout.and_then(|bout| bout.readout(&speech));
-    board.set_if_neq(if lines.is_some() {
+    let key = bout.as_deref().and_then(Bout::readout_key);
+    board.set_if_neq(if key.is_some() {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     });
-    let lines = lines.unwrap_or_default();
+
+    let speech_tick = speech.last_changed();
+    let locale_changed = cache.speech_tick != Some(speech_tick);
+    if locale_changed {
+        cache.reload(&speech, speech_tick);
+    }
+    let has_added = !added.is_empty();
+    let prev = cache.last_key;
+    if !locale_changed && !has_added && prev == Some(key) {
+        return;
+    }
+
+    let prev_key = prev.flatten();
     for (row, mut text) in &mut rows {
-        if text.0 != lines[row.0] {
-            text.0.clone_from(&lines[row.0]);
+        let cap = cache.row_capacity(row.0);
+        if text.0.capacity() < cap {
+            let len = text.0.len();
+            text.0.reserve(cap - len);
+        }
+        match key {
+            None => {
+                if !text.0.is_empty() {
+                    text.0.clear();
+                }
+            }
+            Some(current) => {
+                let dirty = locale_changed
+                    || has_added
+                    || match (row.0, prev_key) {
+                        (_, None) => true,
+                        (0, Some(old)) => old.health != current.health,
+                        (1, Some(old)) => old.last != current.last,
+                        (_, Some(old)) => old.guard != current.guard,
+                    };
+                if dirty {
+                    cache.write_row(&speech, row.0, current, &mut text.0);
+                }
+            }
         }
     }
+    cache.last_key = Some(key);
 }
 
 fn stand() -> Kit {
@@ -669,3 +854,120 @@ fn shield() -> Kit {
 #[cfg(test)]
 #[path = "practice_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod wave_q1b_tests {
+    use super::*;
+
+    #[test]
+    fn steady_state_and_updating_practice_refresh_allocate_zero_heap() {
+        #[derive(Resource, Default)]
+        struct Meter {
+            before: u64,
+            allocs: u64,
+        }
+        fn meter_start(mut meter: ResMut<Meter>) {
+            meter.before = crate::heap::count();
+        }
+        fn meter_stop(mut meter: ResMut<Meter>) {
+            meter.allocs += crate::heap::count() - meter.before;
+        }
+
+        let mut world = World::new();
+        let mut bout = Bout::new(crate::REGION, Vec3::ZERO, Vec3::Z);
+        bout.near = true;
+        world.insert_resource(bout);
+        world.insert_resource(Speech::new("en-US"));
+        world.insert_resource(Meter::default());
+
+        let mut startup = Schedule::default();
+        startup.add_systems(board);
+        startup.run(&mut world);
+
+        let mut update = Schedule::default();
+        update.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        update.add_systems((meter_start, refresh, meter_stop).chain());
+
+        let read_rows = |world: &mut World| -> [String; 3] {
+            let mut out = [String::new(), String::new(), String::new()];
+            for (row, text) in world.query::<(&Row, &Text)>().iter(world) {
+                out[row.0].clone_from(&text.0);
+            }
+            out
+        };
+
+        // Initial populate + warm steady frame.
+        update.run(&mut world);
+        update.run(&mut world);
+
+        // Steady-state visible frames must perform 0 heap allocations.
+        world.resource_mut::<Meter>().allocs = 0;
+        for _ in 0..60 {
+            update.run(&mut world);
+        }
+        assert_eq!(
+            world.resource::<Meter>().allocs,
+            0,
+            "steady-state practice::refresh must allocate 0 heap"
+        );
+
+        // Updating states (hits, blocks, misses, evades, guard toggles, hide/show)
+        // must perform 0 heap allocations and match Bout::readout exactly.
+        world.resource_mut::<Meter>().allocs = 0;
+        let outcomes = [
+            Some(StrikeOutcome::Hit {
+                damage: 10,
+                hitstop_ticks: 4,
+            }),
+            Some(StrikeOutcome::Hit {
+                damage: 15,
+                hitstop_ticks: 6,
+            }),
+            Some(StrikeOutcome::Blocked {
+                damage: 2,
+                hitstop_ticks: 3,
+            }),
+            Some(StrikeOutcome::Missed),
+            Some(StrikeOutcome::Evaded),
+            None,
+        ];
+        for outcome in outcomes {
+            {
+                let mut b = world.resource_mut::<Bout>();
+                b.last = outcome;
+                b.guard = !b.guard;
+            }
+            update.run(&mut world);
+            let expected = world
+                .resource::<Bout>()
+                .readout(world.resource::<Speech>())
+                .unwrap();
+            assert_eq!(read_rows(&mut world), expected);
+        }
+
+        // Hide and re-show also allocate 0 heap.
+        {
+            let mut b = world.resource_mut::<Bout>();
+            b.near = false;
+            b.idle_ticks = READOUT_TICKS;
+        }
+        update.run(&mut world);
+        assert_eq!(read_rows(&mut world), ["", "", ""]);
+        world.resource_mut::<Bout>().near = true;
+        update.run(&mut world);
+        assert_eq!(
+            world.resource::<Meter>().allocs,
+            0,
+            "updating practice::refresh must allocate 0 heap"
+        );
+
+        // Locale switch refreshes all rows and matches Bout::readout.
+        world.insert_resource(Speech::new("ja-JP"));
+        update.run(&mut world);
+        let expected_ja = world
+            .resource::<Bout>()
+            .readout(world.resource::<Speech>())
+            .unwrap();
+        assert_eq!(read_rows(&mut world), expected_ja);
+    }
+}

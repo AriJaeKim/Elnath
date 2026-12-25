@@ -25,6 +25,10 @@ struct Pose {
 
 // Active range of an adult hand in degrees. Negative flexion extends.
 const WRIST_LIMIT: [f32; 2] = [-30., 30.];
+/// Physiological wrist dorsiflexion during a power grip, in degrees.
+const POWER_GRIP_WRIST_DEG: f32 = -12.;
+/// Gentle wrist dorsiflexion during a Napier precision pinch, in degrees.
+const PRECISION_GRIP_WRIST_DEG: f32 = -6.;
 const FINGER_LIMITS: [[f32; 2]; 4] = [[-15., 90.], [0., 110.], [0., 80.], [-22., 22.]];
 const THUMB_LIMITS: [[f32; 2]; 4] = [[-10., 50.], [0., 60.], [-15., 80.], [-25., 35.]];
 // Thumb joints flex inward and down instead of straight down like a finger.
@@ -33,7 +37,11 @@ const THUMB_FLEX_AXIS: Vec3 = Vec3::new(0., 0.5, -0.866_025_4);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Preset {
     Relaxed,
+    /// Napier power grip: full palmar wrap with physiological wrist dorsiflexion.
     Grip,
+    /// Napier precision grip: pad-to-pad thumb-index pinch with relaxed ulnar
+    /// pinky cascade for delicate items (tonic, ration, pot).
+    Precision,
     OpenWave,
     Fist,
     /// Fingers hooked under a load, thumb over its edge.
@@ -44,6 +52,19 @@ enum Preset {
     Cup,
     /// A nearly flat palm under the saucer, thumb on its rim.
     Saucer,
+}
+
+/// Napier power-vs-precision grip classification by item kind.
+const fn grip_for_item(kind: elnath_core::ItemKind) -> Preset {
+    match kind {
+        elnath_core::ItemKind::HerbalTonic
+        | elnath_core::ItemKind::WayfarerRation
+        | elnath_core::ItemKind::Pot => Preset::Precision,
+        elnath_core::ItemKind::Blade
+        | elnath_core::ItemKind::Reed
+        | elnath_core::ItemKind::Clay
+        | elnath_core::ItemKind::Ore => Preset::Grip,
+    }
 }
 
 /// What stays in the hands after the action that produced it.
@@ -79,13 +100,24 @@ impl Preset {
                 ],
             ),
             Self::Grip => (
-                10.,
+                POWER_GRIP_WRIST_DEG,
                 [
                     [55., 65., 35., 1.],
                     [60., 70., 38., 0.],
                     [64., 72., 40., -1.],
                     [68., 72., 40., -3.],
                     [34., 24., 22., 6.],
+                ],
+            ),
+            // Pad-to-pad thumb-index pinch with relaxed ulnar pinky cascade.
+            Self::Precision => (
+                PRECISION_GRIP_WRIST_DEG,
+                [
+                    [42., 48., 28., 4.],
+                    [30., 36., 20., 0.],
+                    [22., 26., 14., -3.],
+                    [16., 20., 12., -6.],
+                    [24., 18., 14., 8.],
                 ],
             ),
             Self::OpenWave => (
@@ -325,9 +357,12 @@ impl Layer {
             // A gift takes both hands. A greeting leaves the left one busy.
             [if social.offer { OpenWave } else { held[0] }, OpenWave]
         } else if let Some(task) = action.work {
-            // Only the right arm reaches while gathering.
-            let left = if task == Task::Gather { Relaxed } else { Grip };
-            [left, Grip]
+            match task {
+                // Only the right arm reaches while gathering.
+                Task::Gather => [Relaxed, Grip],
+                Task::Craft(kind) => [grip_for_item(kind); 2],
+                Task::Barter { wanted, .. } => [grip_for_item(wanted); 2],
+            }
         } else if self.carry.is_some() {
             held
         } else if action.flying || self.sprint {
@@ -343,10 +378,14 @@ impl Layer {
                 let phase = self.carry.map_or(1., |c| c.take_s / CARRY_S);
                 Pose::sample(CARRY_HOLD, phase, Preset::Relaxed, preset)
             }
-            Preset::Grip => {
+            Preset::Grip | Preset::Precision => {
                 let gather = action.work == Some(Task::Gather);
                 let phase = (action.work_s * if gather { 1. } else { 2. }).fract();
-                Pose::sample(PICKUP_GRIP, phase, Preset::Relaxed, preset)
+                let mut pose = Pose::sample(PICKUP_GRIP, phase, Preset::Relaxed, preset);
+                if !gather {
+                    pose.wrist = preset.pose().wrist;
+                }
+                pose
             }
             Preset::OpenWave => match action.social {
                 Some(Social { offer: true, phase }) => {
@@ -502,9 +541,10 @@ mod tests {
     use super::super::STEP_S;
     use super::*;
 
-    const PRESETS: [Preset; 8] = [
+    const PRESETS: [Preset; 9] = [
         Preset::Relaxed,
         Preset::Grip,
+        Preset::Precision,
         Preset::OpenWave,
         Preset::Fist,
         Preset::Bundle,
@@ -546,6 +586,7 @@ mod tests {
         fn takes(steps: usize) -> impl Iterator<Item = Self> {
             [
                 (PICKUP_GRIP, Preset::Relaxed, Preset::Grip),
+                (PICKUP_GRIP, Preset::Relaxed, Preset::Precision),
                 (CARRY_HOLD, Preset::Relaxed, Preset::Bundle),
                 (CARRY_HOLD, Preset::Relaxed, Preset::Tool),
                 (GIFT_OFFER, Preset::OpenWave, Preset::Grip),
@@ -819,13 +860,40 @@ mod tests {
             ("airborne", air, None, [Fist; 2]),
             ("gather", gather, None, [Relaxed, Grip]),
             (
-                "craft",
+                "craft pot",
                 Action {
                     work: craft,
                     ..idle
                 },
                 None,
+                [Precision; 2],
+            ),
+            (
+                "craft blade",
+                Action {
+                    work: Some(Task::Craft(elnath_core::ItemKind::Blade)),
+                    ..idle
+                },
+                None,
                 [Grip; 2],
+            ),
+            (
+                "craft tonic",
+                Action {
+                    work: Some(Task::Craft(elnath_core::ItemKind::HerbalTonic)),
+                    ..idle
+                },
+                None,
+                [Precision; 2],
+            ),
+            (
+                "craft ration",
+                Action {
+                    work: Some(Task::Craft(elnath_core::ItemKind::WayfarerRation)),
+                    ..idle
+                },
+                None,
+                [Precision; 2],
             ),
             ("carry", idle, load, [Bundle; 2]),
             ("sprinting carry", sprint, load, [Bundle; 2]),
@@ -1176,5 +1244,73 @@ mod tests {
         assert_eq!(digit_weight(1., authored, Quat::IDENTITY), 1.);
         let corrupt = Quat::from_xyzw(0., 0., 0., 0.);
         assert_eq!(sample(&idle, corrupt), [corrupt; 2]);
+    }
+
+    #[test]
+    fn power_grip_uses_physiological_dorsiflexion() {
+        let grip = Preset::Grip.pose();
+        assert_eq!(grip.wrist, POWER_GRIP_WRIST_DEG);
+        assert!(
+            grip.wrist < 0.,
+            "power grip must extend (dorsiflex), not collapse palmarly"
+        );
+        assert!((grip.wrist - (-12.)).abs() < 1e-6);
+
+        // Verify left/right wrist quaternions reflect -12 deg dorsiflexion cleanly.
+        let left_wrist = grip.joint_delta(0, 1.);
+        let right_wrist = grip.joint_delta(0, -1.);
+        let expected_rad = 12_f32.to_radians();
+        assert!((left_wrist.angle_between(Quat::IDENTITY) - expected_rad).abs() < 1e-5);
+        assert!((right_wrist.angle_between(Quat::IDENTITY) - expected_rad).abs() < 1e-5);
+        // Left hand points along +X; dorsiflexion (+Z rotation) lifts the fingers toward +Y.
+        let left_palm_dir = left_wrist * Vec3::X;
+        assert!(
+            left_palm_dir.y > 0.15,
+            "left wrist must dorsiflex upward: {left_palm_dir}"
+        );
+
+        // Heavy-tool crafting target maintains -12 deg dorsiflexion across the cycle.
+        let layer = Layer::default();
+        for work_s in [0.05, 0.25, 0.5, 0.75] {
+            let craft_blade = Action {
+                work: Some(Task::Craft(elnath_core::ItemKind::Blade)),
+                work_s,
+                ..default()
+            };
+            let target = layer.target(Preset::Grip, &craft_blade);
+            assert_eq!(target.wrist, POWER_GRIP_WRIST_DEG, "work_s={work_s}");
+        }
+    }
+
+    #[test]
+    fn napier_precision_dispatch_and_ulnar_cascade() {
+        use elnath_core::ItemKind::*;
+        for delicate in [HerbalTonic, WayfarerRation, Pot] {
+            assert_eq!(grip_for_item(delicate), Preset::Precision, "{delicate:?}");
+            let layer = Layer::default();
+            let craft = Action {
+                work: Some(Task::Craft(delicate)),
+                ..default()
+            };
+            assert_eq!(layer.presets(&craft), [Preset::Precision; 2]);
+        }
+        for heavy in [Blade, Reed, Clay, Ore] {
+            assert_eq!(grip_for_item(heavy), Preset::Grip, "{heavy:?}");
+            let layer = Layer::default();
+            let craft = Action {
+                work: Some(Task::Craft(heavy)),
+                ..default()
+            };
+            assert_eq!(layer.presets(&craft), [Preset::Grip; 2]);
+        }
+
+        // Precision pinch curls index most and cascades progressively looser toward pinky.
+        let curl = |p: Preset, d: usize| p.pose().digits[d][..3].iter().sum::<f32>();
+        let precision = Preset::Precision;
+        assert!(precision.pose().wrist < 0.);
+        assert!(curl(precision, 0) > curl(precision, 1));
+        assert!(curl(precision, 1) > curl(precision, 2));
+        assert!(curl(precision, 2) > curl(precision, 3));
+        assert!(curl(precision, 3) < curl(Preset::Grip, 3) - 100.);
     }
 }
