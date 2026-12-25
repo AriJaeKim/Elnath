@@ -14,6 +14,10 @@ import bevy_pbr::render::{
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     pbr_lighting::{D_GGX, V_SmithGGXCorrelated, F_Schlick_vec, perceptualRoughnessToRoughness},
 };
+@if(!PREPASS_PIPELINE && SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
+@if(!PREPASS_PIPELINE && CONTACT_SHADOWS && DEPTH_PREPASS)
+import bevy_pbr::{ssr::raymarch, render::mesh_view_bindings::{contact_shadows_settings, depth_prepass_texture}, render::view_transformations::position_world_to_ndc};
 import bevy_pbr::render::{
     mesh_functions::get_world_from_local,
     mesh_bindings::mesh,
@@ -81,6 +85,14 @@ const RIM_GAIN: vec3<f32> = vec3<f32>(0.72, 0.50, 1.0);
 const RIM_SPREAD: vec3<f32> = vec3<f32>(1.0, 1.25, 0.60);
 // Shadow-side edge darkening in daylight. ZZZ already has ink.
 const EDGE_SHADE: vec3<f32> = vec3<f32>(0.30, 0.36, 0.14);
+// Screen-space AO and contact shadow strength per style: Hybrid, Endfield, ZZZ.
+const AO_GAIN: vec3<f32> = vec3<f32>(0.90, 1.00, 0.55);
+const CONTACT_GAIN: vec3<f32> = vec3<f32>(0.85, 1.00, 0.45);
+// Warm bias on skin and face AO so creases stay peachy instead of muddy gray.
+const SKIN_AO_BIAS: vec3<f32> = vec3<f32>(0.75, 1.05, 1.15);
+// Screen-space contact shadow fade range in metres; past far bound features are sub-pixel.
+const CONTACT_SHADOW_NEAR_M: f32 = 16.0;
+const CONTACT_SHADOW_FAR_M: f32 = 24.0;
 // Blood tints the terminator: light added, then a hue shift near constant luminance.
 const SCATTER_ADD: vec3<f32> = vec3<f32>(0.16, 0.036, 0.012);
 const SCATTER_TINT: vec3<f32> = vec3<f32>(1.12, 0.96, 0.90);
@@ -491,11 +503,15 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: ve
     let inner = 1.0 - smoothstep(0.0, 0.36, abs(through));
     // The painted sheet dims the ring between locks and holds a fainter crest
     // where the moving ring slips off it. Imported hair without a sheet keeps
-    // an unbroken ring.
-    let painted = textureSample(sweep, field_sampler, uv).r;
+    // an unbroken ring and skips the sweep lookup.
     let sheet = silk.has_sweep != 0u;
-    let locks = select(1.0, mix(0.45, 1.0, smoothstep(0.01, 0.30, painted)), sheet);
-    let crest = select(0.0, smoothstep(0.10, 0.72, painted), sheet);
+    var locks = 1.0;
+    var crest = 0.0;
+    if silk.has_sweep != 0u {
+        let painted = textureSample(sweep, field_sampler, uv).r;
+        locks = mix(0.45, 1.0, smoothstep(0.01, 0.30, painted));
+        crest = smoothstep(0.10, 0.72, painted);
+    }
     // Keep the ring off the silhouette, where the rim takes over, and let it
     // sink on the side away from the sun.
     let seen = smoothstep(0.10, 0.50, dot(n, eye)) * smoothstep(0.0, 0.35, dot(n, h));
@@ -570,7 +586,10 @@ fn strand_specular(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, bas
     let lobe = calm(70.0, spread);
     let surface = lobe.y * pow(max(1.0 - near * near, 0.0), lobe.x);
     let inner = pow(max(1.0 - far * far, 0.0), 14.0);
-    let mask = 0.35 + 0.65 * textureSample(sweep, field_sampler, uv).r;
+    var mask = 1.0;
+    if silk.has_sweep != 0u {
+        mask = 0.35 + 0.65 * textureSample(sweep, field_sampler, uv).r;
+    }
     return (0.55 * silk.highlight.rgb * surface + 0.16 * base * inner) * mask;
 }
 
@@ -599,6 +618,56 @@ fn rim_response(kind: u32) -> vec4<f32> {
         case JEWEL, METAL: { return vec4<f32>(0.95, 0.68, 0.18, 0.60); }
         default: { return vec4<f32>(0.70, 0.60, 0.26, 0.25); }
     }
+}
+
+// Screen-space occlusion per surface: (SSAO strength, contact shadow strength).
+// Painted eyes stay untouched and anime faces keep high luminance, while cloth,
+// hair, leather and metal take crisp crease grounding.
+fn occlusion_response(kind: u32) -> vec2<f32> {
+    switch kind {
+        case FACE: { return vec2<f32>(0.14, 0.0); }
+        case IRIS, SCLERA, LASH, DETAIL: { return vec2<f32>(0.0, 0.0); }
+        case SKIN: { return vec2<f32>(0.30, 0.35); }
+        case HAIR: { return vec2<f32>(0.52, 0.55); }
+        case CLOTH: { return vec2<f32>(0.68, 0.75); }
+        case LACE: { return vec2<f32>(0.62, 0.70); }
+        case LEATHER: { return vec2<f32>(0.64, 0.75); }
+        case TIGHTS: { return vec2<f32>(0.52, 0.58); }
+        case SATIN: { return vec2<f32>(0.56, 0.64); }
+        case JEWEL, METAL: { return vec2<f32>(0.58, 0.70); }
+        default: { return vec2<f32>(0.55, 0.60); }
+    }
+}
+
+// Screen-space ambient occlusion from Bevy's GTAO pass; falls back to 1.0 when disabled.
+@if(!PREPASS_PIPELINE)
+fn ambient_occlusion(pixel: vec2<f32>) -> f32 {
+    var open = 1.0;
+    @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+        let cell = vec2<i32>(pixel - view.viewport.xy);
+        open = saturate(textureLoad(screen_space_ambient_occlusion_texture, cell, 0i).r);
+    }
+    return open;
+}
+
+// Share of the sun that reaches a point past whatever stands right beside it.
+// Mirrors `touching` in gleam.wgsl without per-frame jitter shimmer.
+@if(!PREPASS_PIPELINE)
+fn touching(point: vec3<f32>, sun: vec3<f32>) -> f32 {
+    @if(CONTACT_SHADOWS && DEPTH_PREPASS) {
+        var march = raymarch::depth_ray_march_new_from_depth(vec2<f32>(textureDimensions(depth_prepass_texture)));
+        raymarch::depth_ray_march_from_cs(&march, position_world_to_ndc(point));
+        raymarch::depth_ray_march_to_ws(&march, point + sun * contact_shadows_settings.length);
+        march.linear_steps = contact_shadows_settings.linear_steps;
+        march.depth_thickness_linear_z = contact_shadows_settings.thickness;
+        march.march_behind_surfaces = true;
+        march.jitter = 0.5;
+        let found = raymarch::depth_ray_march_march(&march);
+        if found.hit {
+            return saturate(2.0 * found.hit_penetration_frac - 1.0);
+        }
+    }
+    return 1.0;
 }
 
 struct Response {
@@ -705,6 +774,9 @@ fn portrait(base: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let oh = silk.expression.x;
     let mood = dot(silk.expression.zw, vec2<f32>(1.0, 0.48));
     let stroke_blend = smoothstep(0.0, 0.22, dot(v, vec4<f32>(1.0)) + oh + mood);
+    if stroke_blend <= 0.0 {
+        return base;
+    }
     let p = uv * 512.0 - vec2<f32>(256.0, 421.0);
     let region = (1.0 - smoothstep(20.0, 25.0, abs(p.x))) * (1.0 - smoothstep(13.0, 18.0, abs(p.y)));
     let width = 14.0 + dot(v, vec4<f32>(1.0, 2.0, -7.0, 4.0)) - oh * 5.0 + mood * 6.0;
@@ -713,9 +785,14 @@ fn portrait(base: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let y = (p.y + (3.6 + 8.0 * mood) * x * x) / height;
     let radius = length(vec2<f32>(x, y));
     let aa = clamp(fwidth(radius) * 0.55, 0.06, 0.8);
+    let duv_x = vec2<f32>(0.0, dpdx(uv.y));
+    let duv_y = vec2<f32>(0.0, dpdy(uv.y));
+    if region <= 0.0 {
+        return base;
+    }
     let tongue = smoothstep(0.16, 0.42, y - 0.75 * x*x) * smoothstep(2.0, 6.0, height);
     let lip = mix(vec3<f32>(0.19, 0.022, 0.05), vec3<f32>(0.85, 0.18, 0.22), tongue);
-    let skin = textureSample(paint, brush, vec2<f32>(0.43, uv.y)).rgb;
+    let skin = textureSampleGrad(paint, brush, vec2<f32>(0.43, uv.y), duv_x, duv_y).rgb;
     let mouth = mix(lip, skin, smoothstep(1.0-aa, 1.0+aa, radius));
     return mix(base, mouth, region * stroke_blend);
 }
@@ -784,23 +861,33 @@ const FACE_SHADE_FLOOR: f32 = 0.35;
 const HEAD_CLEARANCE_M: f32 = 0.30;
 // About half a face wide, so a shadow edge or cascade seam fades across it.
 const HEAD_SPREAD_M: f32 = 0.09;
+// Full 7-tap head cascade PCF covers portraits, chase view, and the 7 m cascade
+// seam; fade smoothly to 1 tap past it so distant crowds avoid 7x PCF overhead.
+const HEAD_PCF_NEAR_M: f32 = 10.0;
+const HEAD_PCF_FAR_M: f32 = 16.0;
 
 // Share of the sun reaching the head past everything but the head itself.
 @if(!PREPASS_PIPELINE)
-fn head_sunlight(point: vec3<f32>, sun: vec3<f32>, pixel: vec2<f32>) -> f32 {
+fn head_sunlight(point: vec3<f32>, sun: vec3<f32>, pixel: vec2<f32>, distance_m: f32) -> f32 {
+    let clear = point + sun * HEAD_CLEARANCE_M;
+    let center_at = vec4<f32>(clear, 1.0);
+    let center = fetch_directional_shadow(0u, center_at, sun, (view.view_from_world * center_at).z, pixel);
+    if distance_m >= HEAD_PCF_FAR_M {
+        return center;
+    }
     let side = normalize(cross(sun, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(sun.y) > 0.9)));
     let over = cross(side, sun);
-    let clear = point + sun * HEAD_CLEARANCE_M;
-    var taps = array<vec2<f32>, 7>(
-        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.5, 0.866), vec2<f32>(-0.5, 0.866),
+    var ring_taps = array<vec2<f32>, 6>(
+        vec2<f32>(1.0, 0.0), vec2<f32>(0.5, 0.866), vec2<f32>(-0.5, 0.866),
         vec2<f32>(-1.0, 0.0), vec2<f32>(-0.5, -0.866), vec2<f32>(0.5, -0.866),
     );
-    var light = 0.0;
-    for (var i = 0u; i < 7u; i++) {
-        let at = vec4<f32>(clear + (side * taps[i].x + over * taps[i].y) * HEAD_SPREAD_M, 1.0);
+    var light = center;
+    for (var i = 0u; i < 6u; i++) {
+        let at = vec4<f32>(clear + (side * ring_taps[i].x + over * ring_taps[i].y) * HEAD_SPREAD_M, 1.0);
         light += fetch_directional_shadow(0u, at, sun, (view.view_from_world * at).z, pixel);
     }
-    return light / 7.0;
+    let blend = 1.0 - smoothstep(HEAD_PCF_NEAR_M, HEAD_PCF_FAR_M, distance_m);
+    return mix(center, light / 7.0, blend);
 }
 
 // Clear midday sun from scenery::palette, linear RGB times lux. The painted colors
@@ -1012,14 +1099,23 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     // Everything on the head shares one soft lookup and never shadows itself.
     let head = silk.kind == FACE || silk.kind == HAIR || silk.kind == IRIS
         || silk.kind == LASH || silk.kind == SCLERA || silk.kind == DETAIL;
+    let occlusion = occlusion_response(silk.kind);
     var sunlight = 1.0;
     if (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
         if head {
-            sunlight = head_sunlight(in.point, sun, in.clip.xy);
+            sunlight = head_sunlight(in.point, sun, in.clip.xy, distance_m);
         } else {
             let caster = vec4<f32>(in.point, 1.0);
             let view_z = (view.view_from_world * caster).z;
             sunlight = fetch_directional_shadow(0u, caster, n, view_z, in.clip.xy);
+        }
+        let contact_weight = occlusion.y * CONTACT_GAIN[style];
+        if contact_weight > 0.0 && sunlight > 0.0 && dot(n, sun) > 0.0
+            && distance_m < CONTACT_SHADOW_FAR_M
+        {
+            let contact_fade = 1.0 - smoothstep(CONTACT_SHADOW_NEAR_M, CONTACT_SHADOW_FAR_M, distance_m);
+            let contact = mix(1.0, touching(in.point, sun), contact_weight * contact_fade);
+            sunlight *= contact;
         }
     }
     if head && silk.kind != HAIR {
@@ -1030,6 +1126,16 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     accent *= mix(0.35, 1.0, sunlight);
     if silk.kind == HAIR {
         accent *= min(1.0, mix(HAIR_LIMIT.x, HAIR_LIMIT.y, sunlight) / max(max(accent.r, accent.g), max(accent.b, 0.001)));
+    }
+    var ao = 1.0;
+    var ao_tint = vec3<f32>(1.0);
+    let ao_weight = occlusion.x * AO_GAIN[style];
+    if ao_weight > 0.0 {
+        let open = ambient_occlusion(in.clip.xy);
+        let occluded = (1.0 - open) * ao_weight;
+        ao = 1.0 - occluded;
+        let skin_bias = select(vec3<f32>(1.0), SKIN_AO_BIAS, silk.kind == FACE || silk.kind == SKIN);
+        ao_tint = saturate(vec3<f32>(1.0) - occluded * skin_bias);
     }
     let sunny = vec3<f32>(1.25, 1.17, 1.13) * sun_color();
     var color = base * mix(shade, sunny, key);
@@ -1044,7 +1150,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     }
     let portrait = silk.kind == FACE || silk.kind == IRIS || silk.kind == SCLERA;
     let wash = mix(vec3<f32>(1.0), tint, select(0.62, 0.46, portrait));
-    let specular = accent * mix(wash, vec3<f32>(1.0), select(0.0, 0.86, silk.kind == IRIS));
+    let specular = accent * mix(wash, vec3<f32>(1.0), select(0.0, 0.86, silk.kind == IRIS)) * mix(0.35, 1.0, ao);
     color *= mix(vec3<f32>(1.0), SCATTER_TINT, saturate(scatter));
 
     let surface_rim = rim_response(silk.kind);
@@ -1056,11 +1162,11 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     // don't swallow the outline.
     let painted = portrait || silk.kind == LASH || silk.kind == DETAIL;
     color *= 1.0 - select(EDGE_SHADE[style], 0.0, painted) * daylight * (1.0 - side) * smoothstep(0.30, 0.80, grazing);
-    var lit = color * wash;
+    var lit = color * wash * ao_tint;
     // Sky light reaches upward-facing edges first, and a cast shadow leaves
     // only that sky rim, except on a face, whose eyes and lashes share its floor.
     let rim = mix(silk.rim_fill * mix(0.50, 1.0, 0.5 + 0.5 * n.y), silk.rim_key, side * sunlight)
-        * mix(vec3<f32>(1.0), base, surface_rim.w);
+        * mix(vec3<f32>(1.0), base, surface_rim.w) * mix(0.45, 1.0, ao);
     // Leave less room for the rim on surfaces that are already bright.
     let room = 1.0 / (1.0 + dot(lit, LUMA));
     lit += lantern(in.clip.xy, in.point, n) * (0.12 + color) + specular + glint;
