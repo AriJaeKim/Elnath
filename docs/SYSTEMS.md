@@ -274,6 +274,8 @@ On seed 42 every scenario raises, after a year, `RUNAWAY_INFLATION:residents` an
 
 `--html` needs `plotly` and writes one self-contained page. `--marimo` needs `marimo` and writes a notebook, which needs `plotly` to draw its charts. Neither library is a project dependency, and CI installs neither.
 
+`tools/economy_report.py` extends `tools/economy_sim.py` (standard library only, exact baseline parity and strict per-side ledger conservation) to compare the baseline against five concrete resident-store cap, gather-stop, daily workshop upkeep, surplus spoilage, practice material sink and 1-raw stall tax policies over 365 days across scenarios and seeds. See [`docs/evidence/m3-economy-cap-study.md`](evidence/m3-economy-cap-study.md) for the decision matrix and JSON summary.
+
 ## Prop and avatar validation
 
 `python -I -B tools/validate_props.py prop.glb body.vrm` checks `.glb`, `.gltf` and `.vrm` files without changing them. It covers header, JSON and binary bounds, finite vertex data and transforms, normal length, node cycles, attribute types, skins, materials, images, VRM 1.0 license fields, required bones and the nine `_SOFT_*` masks. Files over 256 MiB or with more than 16 MiB of JSON are refused.
@@ -283,6 +285,8 @@ If [Khronos glTF-Validator](https://github.com/KhronosGroup/glTF-Validator) is o
 Exit 0 means no errors, 1 means a file failed and 2 means a tool or report error. `--warnings-as-errors`, `--require-soft-masks` and a new `--json-out` file are optional.
 
 Both bundled avatars pass the built-in checks. The remaining warnings are license permissions left at their defaults. glTF-Validator 2.0.0-dev.3.10 accepts `traveler-layered.vrm`. It rejected an earlier `yura.vrm` for 46 zero-length normals in mesh 64, the boot soles, and has not run on the repaired file. Each was replaced in place with the area-weighted normal of its adjacent faces, which points straight up or down. Nothing else in the file changed. The Blender source still needs the same fix. The tool does not check images, morph targets or skin weights in depth, and it does not judge how a model looks.
+
+`python -I -B tools/patch_vrm_metadata.py --check path.vrm` validates explicit VRM 1.0 permission fields (`licenseUrl`, `authors`, `name`, `avatarPermission`, `commercialUsage`, `modification`, `creditNotation`, `allowRedistribution`, `allowExcessivelyViolentUsage`, `allowExcessivelySexualUsage`, `allowPoliticalOrReligiousUsage`, `allowAntisocialOrHateUsage`, with optional `--require-mit`). `--apply-mit in.vrm --out out.vrm` rewrites only `extensions.VRMC_vrm.meta` with clean MIT/SFW public-repo fields, pads the JSON chunk with `0x20` spaces to 4-byte alignment, updates the 12-byte GLB header length, preserves the BIN chunk and any trailing chunks byte-for-byte, and refuses in-place or accidental overwrites. Standard library only; reuses `tools/validate_props.py` constants and JSON validation.
 
 ## Layer contact lint
 
