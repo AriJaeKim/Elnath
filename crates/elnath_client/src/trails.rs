@@ -2,7 +2,8 @@
 //! dodge skid-marks, and lazy weather-driven erasure.
 //!
 //! Strictly presentation-only: zero runtime heap allocations and zero replay
-//! impact. Wired into locomotion foot-plants and dodge visuals during rollup.
+//! impact. Foundation module (tests only); runtime locomotion/dodge wiring is
+//! deferred to a follow-up wiring slice.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use bevy::prelude::{Resource, Vec3};

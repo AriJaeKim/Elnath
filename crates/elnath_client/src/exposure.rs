@@ -3,7 +3,8 @@
 //!
 //! Strictly presentation-only: reads `(TimeOfDay, Weather, shelter_factor)` and
 //! never mutates simulation state, journals, saves, or replay digests.
-//! Wired into the camera and lantern passes during the client rollup.
+//! Foundation module (tests only); runtime camera/lantern wiring is deferred
+//! to a follow-up wiring slice.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use bevy::prelude::{LinearRgba, Resource, Vec3};
