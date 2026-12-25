@@ -266,6 +266,21 @@ fn every_maker_gets_a_turn_within_a_month_and_all_year() {
     assert_eq!(makers, [4, 16, 9]);
 }
 
+#[test]
+fn a_region_checkpoint_over_the_store_cap_loads_at_the_cap() {
+    let bundle = super::bundle();
+    let mut sim = Simulation::new(&bundle, 0).unwrap();
+    let mut stocked = |supplies| {
+        for resident in &mut sim.state.residents {
+            resident.routine.supplies = supplies;
+        }
+        sim.save().unwrap()
+    };
+    let (over, capped) = (stocked(200), stocked(MAX_RESIDENT_SUPPLIES));
+    let loaded = Simulation::restore(&bundle, &over).unwrap();
+    assert_eq!(loaded.save().unwrap(), capped);
+}
+
 /// Eight pieces of one kind is the fullest stall the old rule could save.
 #[test]
 fn a_stall_saved_at_the_old_limit_loads_and_renews_piece_by_piece() {
