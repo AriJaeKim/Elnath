@@ -6,7 +6,7 @@ mod common;
 use bevy_app::AppExit;
 use common::{SEATS, Udp};
 use elnath_net::*;
-use elnath_sim::{Atlas, RegionIntent};
+use elnath_sim::RegionIntent;
 
 const SEED: u64 = 8;
 const SEATS_IN_ZONE: usize = 2;
@@ -59,7 +59,7 @@ fn issued_tokens_recover_their_exact_seats_after_a_saved_restart_over_udp() {
     let zone = first.zone();
     assert_eq!(zone.fault(), None);
     let replayed = replay(
-        Atlas::new(SEED, SEATS_IN_ZONE, elnath_worldgen::generate).unwrap(),
+        load_atlas(None, SEED, SEATS_IN_ZONE).unwrap(),
         zone.frames(),
     )
     .unwrap();

@@ -49,7 +49,7 @@ use bevy_ecs::component::Component;
 use elnath_core::{
     Disciplines, Inventory, ItemKind, PositionMm, RegionId, RulesDigest, Skills, TICKS_PER_SECOND,
 };
-use elnath_sim::{RegionIntent, Task};
+use elnath_sim::{OwnerMastery, RegionBoard, RegionIntent, Task};
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -59,7 +59,10 @@ pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
-/// Version 11 splits 60 Hz owner egress into the compact `<= 24 B`
+/// Version 12 adds the living-world views `mastery` and `board` to `OwnerState`
+/// and `OwnerLedgerDelta` (dirty bits 14 and 15), and `Who::Wildlife`. The tick
+/// ack, the channels and the handshake layout are those of version 11.
+/// Version 11 split 60 Hz owner egress into the compact `<= 24 B`
 /// `OwnerTickAck` on `UnreliableTick` (`ChannelMode::SequencedUnreliable`) and
 /// dirty-bit `OwnerLedgerDelta` on `Ordered`, keeping `OwnerState` for initial
 /// link sync and keeping the 66-byte `SeatToken` + 32-byte `rules_digest`
@@ -72,7 +75,7 @@ pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND
 /// one tick per sequence.
 /// Version 9 paid for a market piece with three slots instead of one.
 /// Version 8 numbered submissions per seat instead of per link.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_000B;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_000C;
 
 // Submission numbers wrap. Half the range is ambiguous and never newer.
 fn newer(seq: u32, previous: u32) -> bool {
@@ -108,13 +111,16 @@ pub fn in_interest(from: [i32; 2], to: [i32; 2]) -> bool {
         && from[1].abs_diff(to[1]) <= AOI_RADIUS_CELLS as u32
 }
 
-/// Which body a replicated entity is: a player slot or a resident index.
+/// Which body a replicated entity is: a player slot, a resident index or a
+/// wildlife slot. All three are replicated with a [`Pose`].
 #[derive(
     Component, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub enum Who {
     Actor(u16),
     Resident(u16),
+    /// `WildlifeView::slot` in the region of its `Pose`.
+    Wildlife(u16),
 }
 
 /// Local position and region after the stamped tick.
@@ -181,6 +187,11 @@ pub struct OwnerState {
     pub met: Vec<u16>,
     pub task: Option<(Task, u16)>,
     pub rejected: Option<Rejection>,
+    /// The owner's session, class, fighter and techniques. A counter that runs
+    /// every tick may trail the server by up to `MASTERY_INTERVAL_TICKS - 1`.
+    pub mastery: OwnerMastery,
+    /// Public living-world state of the owner's region.
+    pub board: RegionBoard,
     /// Only for a completed Help with this sequence. Lightyear
     /// messages are individually framed. A postcard reader without it consumes
     /// just the prefix, and a sender without it omits this trailer.
@@ -250,6 +261,8 @@ pub mod ledger_dirty {
     /// or zero, regen delay start/end, dodge start/end, invulnerability window).
     /// Payload rides in `OwnerLedgerDelta::ack`.
     pub const COMBAT: u16 = 1 << 13;
+    pub const MASTERY: u16 = 1 << 14;
+    pub const BOARD: u16 = 1 << 15;
 }
 
 /// Compact `<= 24 B` unreliable per-tick acknowledgement sent during walking
@@ -420,6 +433,8 @@ pub struct OwnerLedgerDelta {
     pub task: Option<Option<(Task, u16)>>,
     pub rejected: Option<Option<Rejection>>,
     pub help: Option<Option<HelpReply>>,
+    pub mastery: Option<OwnerMastery>,
+    pub board: Option<RegionBoard>,
 }
 
 impl OwnerLedgerDelta {
@@ -491,6 +506,16 @@ impl OwnerLedgerDelta {
         {
             state.help = help;
         }
+        if (self.dirty & MASTERY) != 0
+            && let Some(mastery) = &self.mastery
+        {
+            state.mastery.clone_from(mastery);
+        }
+        if (self.dirty & BOARD) != 0
+            && let Some(board) = &self.board
+        {
+            state.board.clone_from(board);
+        }
     }
 }
 
@@ -502,8 +527,8 @@ struct UnreliableTick;
 
 /// Registered identically on both sides. Lightyear's `ProtocolCheckPlugin`
 /// hashes the exact channel, component, and message sets on connect, so
-/// `PROTOCOL_ID` (Version 11) cleanly separates builds with split owner egress
-/// (`UnreliableTick`, `OwnerTickAck`, `OwnerLedgerDelta`) from Protocol 10.
+/// `PROTOCOL_ID` (Version 12) cleanly separates builds whose owner messages
+/// carry the living-world views from Protocol 11.
 fn protocol(app: &mut App) {
     app.component::<Who>().replicate();
     app.component::<Pose>().replicate();
