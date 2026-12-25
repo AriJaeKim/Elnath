@@ -219,6 +219,51 @@ class RustScanning(unittest.TestCase):
         self.assertIn("`base::truly_unused`", orphans)
         self.assertIn("| `app` | `crates/app/src/sub_tests.rs` | unit | 1 |", text)
 
+    def test_stdlib_receiver_methods_not_misattributed_to_workspace_types(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/app", "crates/base"]\n',
+                "crates/base/Cargo.toml": '[package]\nname = "base"\n',
+                "crates/base/src/lib.rs": (
+                    "pub struct Custom;\n"
+                    "impl Custom {\n"
+                    "    pub fn is_none(&self) -> bool { true }\n"
+                    "    pub fn clear(&mut self) {}\n"
+                    "    pub fn contains(&self, _x: u32) -> bool { false }\n"
+                    "    pub fn finish(&self) {}\n"
+                    "    pub fn as_str(&self) -> &'static str { \"\" }\n"
+                    "}\n"
+                ),
+                "crates/app/Cargo.toml": (
+                    '[package]\nname = "app"\n[dependencies]\nbase = { path = "../base" }\n'
+                ),
+                "crates/app/src/main.rs": (
+                    "fn main() {\n"
+                    "    let opt: Option<u32> = None;\n"
+                    "    let mut items = vec![1u32];\n"
+                    "    let _ = opt.is_none();\n"
+                    "    let _ = items.contains(&1);\n"
+                    "    items.clear();\n"
+                    "    let _ = String::new().as_str();\n"
+                    "    let _ = std::collections::hash_map::DefaultHasher::new().finish();\n"
+                    "}\n"
+                ),
+            }
+            for rel, body in files.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8")
+            text = gen.generate(root)
+        tree = text.split("### `app` from `app::main`")[1].split("```text\n")[1].split("```")[0]
+        self.assertEqual(
+            [line.strip() for line in tree.strip().splitlines()],
+            ["app::main  crates/app/src/main.rs:1"],
+        )
+        orphans = text.split("### Public functions no binary reaches")[1].split("## 4.")[0]
+        for method in ("is_none", "clear", "contains", "finish", "as_str"):
+            self.assertIn(f"`base::Custom::{method}`", orphans)
+
 
 if __name__ == "__main__":
     unittest.main()
