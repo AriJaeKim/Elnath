@@ -46,9 +46,10 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
-- [ ] **3D Desktop Client (`feat/valley-desktop`)** *(in progress)*
-  - Native Rust Bevy `0.20.1` client (`--features desktop --bin valley`) reusing the authoritative `Game` / `Journal` in `src/`.
-  - Stylized 3D valley, readable controls, visible character & repair state, HUD, route guidance, bidirectional save compatibility with terminal client, and offscreen/hidden smoke test + screenshots.
+- [x] **3D Desktop Client (`crates/elnath_client`, `cargo run --locked -p elnath_client`)**
+  - Native Rust Bevy `0.20.1` desktop binary in `crates/elnath_client` reusing the authoritative `Atlas` / `Simulation` in `crates/elnath_sim` and `elnath_net` (solo and connected modes; terminal `elnath` keeps its separate flooded-road `Journal`).
+  - Stylized 3D valley, readable controls, HUD, horizon, customizer, avatars, and hidden Vulkan smoke / `--qa-suite` / `--qa-holdout` / `--motion-qa` / `--render-qa` checks.
+  - [ ] Human playtest and bidirectional save convergence with the terminal flooded-road client remain open.
 - [x] **CI & Security Hygiene (workflow configuration)**
   - Check formatting, headless Clippy and tests, the architecture map, standard-library Python tests and OSV on `Cargo.lock` for every push and PR.
   - Run CodeQL on PRs to `main`. Run CodeQL and OpenSSF Scorecard on pushes to `main` and weekly. Also run Scorecard on branch protection changes.
@@ -81,7 +82,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 | **Networking** | Two-client reconnect test on `Lightyear 0.31.0` + `bevy_replicon 0.45.11`, clear authority boundary (no client-predicted repair/rewards), tick time & bandwidth instrumentation. |
 | **Content & NPCs** | CPU experiment implemented. Core `content::tests` checks typed v1 JSON, references, reachability and version rejection. Sim `content_ir::tests` checks the pack that adds authored goals and greeting IDs per personality. Sim `tests/npc_replay.rs` checks recorded goals, digest parity and counted authored fallback. Asset-pipeline JSON export, runtime content loading and external model decisions remain open. |
 | **Client & XR** | Desktop vertical slice verified. The isolated schema 1 XR bridge has 12 headless tests covering validation, replay, saves and per-actor snap turns that consume no simulation tick. Keep desktop input as the fallback. Defer live OpenXR hardware integration until Bevy 0.20 / wgpu 30 support lands (`bevy_mod_openxr` 0.6.0 targets Bevy 0.19 / wgpu 29). Stereo rendering and tracked interaction remain unverified. |
-| **License and asset provenance audit** | [Automated checks](SYSTEMS.md#license-and-asset-provenance) passed locally for 884 packages and 41 files. CI checks declarations and hashes. Keep Lightyear's optional `leafwing` feature off. Block unapproved dependencies and assets until reviewed or replaced. Review authorship and notices before distribution. |
+| **License and asset provenance audit** | [Automated checks](SYSTEMS.md#license-and-asset-provenance) passed locally for 884 packages and 42 files. CI checks declarations and hashes. Keep Lightyear's optional `leafwing` feature off. Block unapproved dependencies and assets until reviewed or replaced. Review authorship and notices before distribution. |
 
 ---
 
@@ -100,7 +101,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Re-do face and clothing textures. Add piping, lace, embroidery, seams and hardware.
     - [x] Separate wool, velvet, cotton, silk, lace, leather and metal responses in the shader, with lamp highlights, rain and a warning for unknown names. Hidden Vulkan captures of one local avatar. See the [evidence](evidence/2026-12-24-silver-palace-yura-materials.md).
     - [ ] Review hair, leather and lace for shimmer in motion with a human playtest.
-  - [ ] Add sheer tights by denier with Fresnel skin show-through.
+  - [x] Add sheer tights by denier with Fresnel skin show-through (`silk.rs` `TIGHTS` / `silk.wesl` on the default avatar Yura and local avatars; [evidence](evidence/2026-12-24-silver-palace-yura-materials.md); human motion review open).
   - [ ] Weight cloth, hair and ribbon motion.
     - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
     - [x] Keep coat, apron and skirt spring chains off the thighs and pelvis under `--secondary xpbd`. Synthetic rigs, plus Yura's apron and suit-hem chains in the hidden XPBD motion run.
@@ -303,7 +304,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] [World digest and checkpoint profiling](SYSTEMS.md#m3-atlas-profiling). `profile_atlas` covers 1, 9, 25 and 64 visited regions, and `profile_generated_atlas` covers 1, 4 and 16 generated regions in release mode. Digests now stream into BLAKE3 and a save encodes its payload once. Median digest after a tick at 16 regions fell from 337.2 to 144.7 µs and save after a tick from 294.8 to 189.6 µs. Save bytes and digests are unchanged for seeds 0, 8, 42 and 99. A save right after a digest rose from 45.2 to 133.2 µs and restore with terrain in memory from 1990.6 to 2422.9 µs.
   - [ ] A changed world still hashes its full payload, so digest cost grows with visited regions. Hashing per region would change the digest format and needs a versioned save.
   - [x] Region prefetch cache in `Atlas` and `DistantRegionLod` in `elnath_worldgen`, both library only. A staged crossing calls the generator 0 times and keeps the digest and save bytes of on-demand generation.
-  - [x] `Prefetcher` worker threads and the `RegionGenerator` erosion corner cache in `elnath_worldgen`, library only. Worker timing, order and panics leave digests, save bytes and crossings unchanged over seeds 7, 42 and 99.
+  - [x] `Prefetcher` worker threads and the `RegionGenerator` erosion corner cache in `elnath_worldgen`, wired into `elnath_client` (`horizon::install`) and `elnath_server` (`serving_app`). Worker timing, order and panics leave digests, save bytes and crossings unchanged over seeds 7, 42 and 99.
   - [x] [Desktop horizon](SYSTEMS.md#implementation-boundaries). Two rings of neighbour regions with full-grid terrain and water, 16 m summaries beyond, and 8×8 hemi-octahedral tree impostors. It changes no journal, save or replay.
   - [x] Distant ground, water and tree cards follow the hour, weather and F8 style through one shared uniform. Nights dim them, rain and storms bring the haze closer. Nothing within 68 m changes.
   - [ ] Review distant land in motion for each hour, weather and style. Decide whether the painted sky needs overcast clouds.

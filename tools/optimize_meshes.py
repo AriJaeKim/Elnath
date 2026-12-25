@@ -64,24 +64,44 @@ def load(path):
     return doc, memoryview(data)[rest + 8:rest + 8 + length]
 
 
+def is_count(value):
+    return type(value) is int and value >= 0
+
+
+def accessor_at(doc, index):
+    accessors = doc["accessors"]
+    require(is_count(index) and index < len(accessors), f"accessor {index} is out of bounds")
+    return accessors[index]
+
+
 def values(doc, blob, index, codes, width):
     """Reads one dense accessor, tightly packed or interleaved."""
-    accessor = doc["accessors"][index]
+    accessor = accessor_at(doc, index)
     code = codes.get(accessor["componentType"])
-    require(code and WIDTHS[accessor["type"]] == width, f"accessor {index} has the wrong type")
+    require(code and WIDTHS.get(accessor.get("type")) == width, f"accessor {index} has the wrong type")
     require("sparse" not in accessor and "bufferView" in accessor,
             f"accessor {index} is sparse or empty")
-    view = doc["bufferViews"][accessor["bufferView"]]
-    require(view.get("buffer") == 0 and "uri" not in doc["buffers"][0],
+    bv_index = accessor["bufferView"]
+    views = doc["bufferViews"]
+    require(is_count(bv_index) and bv_index < len(views), f"accessor {index} has an invalid bufferView")
+    view = views[bv_index]
+    require(type(view.get("buffer")) is int and view.get("buffer") == 0 and "uri" not in doc["buffers"][0],
             f"accessor {index} is outside the file")
     size = SIZES[accessor["componentType"]] * width
     stride = view.get("byteStride", size)
-    start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    view_offset = view.get("byteOffset", 0)
+    acc_offset = accessor.get("byteOffset", 0)
+    view_length = view["byteLength"]
     count = accessor["count"]
+    require(
+        all(is_count(v) for v in (count, view_offset, acc_offset, view_length, stride))
+        and stride >= size,
+        f"accessor {index} is out of bounds",
+    )
+    start = view_offset + acc_offset
     end = start + (stride * (count - 1) + size if count else 0)
-    limit = view.get("byteOffset", 0) + view["byteLength"]
-    require(count >= 0 and start >= 0 and stride >= size and end <= min(limit, len(blob)),
-            f"accessor {index} is out of bounds")
+    limit = view_offset + view_length
+    require(end <= min(limit, len(blob)), f"accessor {index} is out of bounds")
     raw = (blob[start:end] if stride == size
            else b"".join(blob[at:at + size] for at in range(start, end, stride)))
     out = array(code)
@@ -105,15 +125,24 @@ def misses(indices, size=CACHE_VERTICES):
 def primitive(doc, blob, part, faults):
     """Measures one primitive and appends what is wrong with it to `faults`."""
     attributes = part["attributes"]
-    count = doc["accessors"][attributes["POSITION"]]["count"]
+    count = accessor_at(doc, attributes["POSITION"])["count"]
+    require(is_count(count), "POSITION has an invalid vertex count")
+    joints_sets, weights_sets = set(), set()
     for name, index in attributes.items():
-        if doc["accessors"][index]["count"] != count:
-            faults.append(f"{name} has {doc['accessors'][index]['count']} of {count} vertices")
+        attr_count = accessor_at(doc, index)["count"]
+        if attr_count != count:
+            faults.append(f"{name} has {attr_count} of {count} vertices")
+        prefix, sep, suffix = name.partition("_")
+        if sep == "_" and suffix.isascii() and suffix.isdigit():
+            if prefix == "JOINTS":
+                joints_sets.add(suffix)
+            elif prefix == "WEIGHTS":
+                weights_sets.add(suffix)
     targets = part.get("targets", [])
     for i, target in enumerate(targets):
-        if any(doc["accessors"][index]["count"] != count for index in target.values()):
+        if any(accessor_at(doc, index)["count"] != count for index in target.values()):
             faults.append(f"morph target {i} does not match {count} vertices")
-    if ("JOINTS_0" in attributes) != ("WEIGHTS_0" in attributes):
+    if joints_sets != weights_sets:
         faults.append("joints and weights are not paired")
     masks = {name for name in attributes if name.startswith("_SOFT_")}
     if masks and masks != SOFT_MASKS:
@@ -167,30 +196,48 @@ def inspect(path):
     )
 
 
+def find_binary(spec):
+    """An installed executable. A bare name never resolves to the current folder."""
+    found = shutil.which(spec)
+    if not found:
+        return None
+    found = Path(found).absolute()
+    if Path(spec).name == spec and found.parent.resolve() == Path.cwd().resolve():
+        return None
+    return found
+
+
 def contract(path):
     """What an optimized file must still say. VRM data names nodes by number."""
     doc, _ = load(path)
     names = [node.get("name") for node in doc.get("nodes", [])]
     parts = [part for mesh in doc.get("meshes", []) for part in mesh["primitives"]]
+    skins = []
+    for skin in doc.get("skins", []):
+        joints = []
+        for joint in skin["joints"]:
+            require(is_count(joint) and joint < len(names), f"skin joint {joint} is out of bounds")
+            joints.append((joint, names[joint]))
+        skins.append((skin.get("skeleton"), joints))
     return {
-        "extensions": sorted(doc.get("extensionsUsed", [])),
+        "extensions": (sorted(doc.get("extensionsUsed", [])), sorted(doc.get("extensionsRequired", []))),
         "VRM data": doc.get("extensions", {}),
         "node names": names,
-        "skins": [[names[joint] for joint in skin["joints"]] for skin in doc.get("skins", [])],
-        "materials": Counter(json.dumps(m, sort_keys=True) for m in doc.get("materials", [])),
-        "morph targets": sorted({(part.get("material", -1), len(part.get("targets", [])))
-                                 for part in parts}),
-        "attributes": sorted({(part.get("material", -1), name)
-                              for part in parts for name in part["attributes"]}),
+        "skins": skins,
+        "materials": [json.dumps(m, sort_keys=True) for m in doc.get("materials", [])],
+        "morph targets": Counter((part.get("material", -1), len(part.get("targets", [])))
+                                 for part in parts),
+        "attributes": Counter((part.get("material", -1), name)
+                              for part in parts for name in part["attributes"]),
         "asset licence": doc.get("asset", {}).get("copyright"),
     }
 
 
 def optimize(source, output, binary):
     """Runs gltfpack on a copy and keeps the result only if nothing was lost."""
-    found = shutil.which(binary)
+    found = find_binary(binary)
     require(found, "gltfpack is not installed. Pass --gltfpack-bin or set GLTFPACK_BIN.")
-    require(not output.exists(), f"{output} exists")
+    require(not (output.exists() or output.is_symlink()), f"{output} exists")
     before = contract(source)
     with TemporaryDirectory() as folder:
         # gltfpack picks the container by suffix and does not know .vrm.
@@ -198,7 +245,7 @@ def optimize(source, output, binary):
         shutil.copyfile(source, copy)
         try:
             result = subprocess.run(
-                [str(Path(found).absolute()), "-i", str(copy), "-o", str(packed), *GLTFPACK_FLAGS],
+                [str(found), "-i", str(copy), "-o", str(packed), *GLTFPACK_FLAGS],
                 capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired as exc:
             raise ValueError(f"gltfpack timed out after {TIMEOUT_SECONDS} s") from exc

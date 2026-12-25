@@ -332,6 +332,95 @@ class ValidateProps(unittest.TestCase):
         self.assertIsNone(props.find_validator("gltf_validator"))
         self.assertIsNotNone(props.find_validator("./gltf_validator"))
 
+    def test_attribute_name_families_indices_and_joints_component_types(self):
+        # Reject unindexed indexed-family names and indexed singleton names.
+        for bad_name in ("TEXCOORD", "COLOR", "JOINTS", "WEIGHTS", "POSITION_0",
+                         "POSITION_foo", "NORMAL_0", "TANGENT_1", "TEXCOORD_foo",
+                         "TEXCOORD_", "TEXCOORD_0_1", "TEXCOORD_\u00b2"):
+            with self.subTest(bad_name=bad_name):
+                document, binary = model()
+                document["meshes"][0]["primitives"][0]["attributes"][bad_name] = 0
+                self.assert_error(self.check((document, binary)), "not a glTF attribute")
+
+        # Valid indexed attributes and JOINTS_0 with UNSIGNED_BYTE (5121) and UNSIGNED_SHORT (5123).
+        for joints_ct, joints_bytes in ((5121, bytes(12)), (5123, bytes(24))):
+            with self.subTest(joints_ct=joints_ct):
+                document, binary = model()
+                uv_bytes = struct.pack("<6f", 0, 0, 1, 0, 0, 1)
+                weights_bytes = struct.pack("<12f", *(1, 0, 0, 0) * 3)
+                for chunk, ct, kind, attr in (
+                    (uv_bytes, 5126, "VEC2", "TEXCOORD_0"),
+                    (joints_bytes, joints_ct, "VEC4", "JOINTS_0"),
+                    (weights_bytes, 5126, "VEC4", "WEIGHTS_0"),
+                ):
+                    offset = len(binary)
+                    binary += chunk + bytes(-len(chunk) % 4)
+                    document["bufferViews"].append(
+                        {"buffer": 0, "byteOffset": offset, "byteLength": len(chunk)})
+                    document["accessors"].append({
+                        "bufferView": len(document["bufferViews"]) - 1,
+                        "componentType": ct, "count": 3, "type": kind,
+                    })
+                    document["meshes"][0]["primitives"][0]["attributes"][attr] = len(document["accessors"]) - 1
+                document["buffers"][0]["byteLength"] = len(binary)
+                self.assertEqual(self.check((document, binary))["errors"], [])
+
+        # Reject invalid JOINTS_0 component types (FLOAT, UNSIGNED_INT, BYTE).
+        for bad_ct, chunk in ((5126, bytes(48)), (5125, bytes(48)), (5120, bytes(12))):
+            with self.subTest(bad_joints_ct=bad_ct):
+                document, binary = model()
+                weights_bytes = struct.pack("<12f", *(1, 0, 0, 0) * 3)
+                for data, ct, attr in ((chunk, bad_ct, "JOINTS_0"), (weights_bytes, 5126, "WEIGHTS_0")):
+                    offset = len(binary)
+                    binary += data
+                    document["bufferViews"].append(
+                        {"buffer": 0, "byteOffset": offset, "byteLength": len(data)})
+                    document["accessors"].append({
+                        "bufferView": len(document["bufferViews"]) - 1,
+                        "componentType": ct, "count": 3, "type": "VEC4",
+                    })
+                    document["meshes"][0]["primitives"][0]["attributes"][attr] = len(document["accessors"]) - 1
+                document["buffers"][0]["byteLength"] = len(binary)
+                self.assert_error(self.check((document, binary)), "expected 5121 or 5123")
+
+        # Valid indices: SCALAR with 5121, 5123, 5125.
+        for idx_ct, fmt in ((5121, "<3B"), (5123, "<3H"), (5125, "<3I")):
+            with self.subTest(valid_idx_ct=idx_ct):
+                document, binary = model()
+                idx_bytes = struct.pack(fmt, 0, 1, 2)
+                offset = len(binary)
+                binary += idx_bytes + bytes(-len(idx_bytes) % 4)
+                document["bufferViews"].append(
+                    {"buffer": 0, "byteOffset": offset, "byteLength": len(idx_bytes)})
+                document["accessors"].append({
+                    "bufferView": len(document["bufferViews"]) - 1,
+                    "componentType": idx_ct, "count": 3, "type": "SCALAR",
+                })
+                document["meshes"][0]["primitives"][0]["indices"] = len(document["accessors"]) - 1
+                document["buffers"][0]["byteLength"] = len(binary)
+                self.assertEqual(self.check((document, binary))["errors"], [])
+
+        # Reject invalid indices: non-SCALAR type or unsupported componentType.
+        for bad_type, bad_ct, idx_bytes in (
+            ("VEC3", 5123, bytes(18)),
+            ("SCALAR", 5126, struct.pack("<3f", 0, 1, 2)),
+            ("SCALAR", 5120, struct.pack("<3b", 0, 1, 2)),
+            ("SCALAR", 5122, struct.pack("<3h", 0, 1, 2)),
+        ):
+            with self.subTest(bad_idx=(bad_type, bad_ct)):
+                document, binary = model()
+                offset = len(binary)
+                binary += idx_bytes + bytes(-len(idx_bytes) % 4)
+                document["bufferViews"].append(
+                    {"buffer": 0, "byteOffset": offset, "byteLength": len(idx_bytes)})
+                document["accessors"].append({
+                    "bufferView": len(document["bufferViews"]) - 1,
+                    "componentType": bad_ct, "count": 3, "type": bad_type,
+                })
+                document["meshes"][0]["primitives"][0]["indices"] = len(document["accessors"]) - 1
+                document["buffers"][0]["byteLength"] = len(binary)
+                self.assert_error(self.check((document, binary)), "expected SCALAR with 5121, 5123 or 5125")
+
 
 if __name__ == "__main__":
     unittest.main()
