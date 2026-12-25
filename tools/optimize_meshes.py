@@ -23,10 +23,30 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+    try:
+        from validate_props import (
+            AVATAR_TRIANGLE_BUDGETS,
+            DEFAULT_AVATAR_BUDGET_TIER,
+            evaluate_avatar_budget,
+            format_budget_line,
+        )
+    finally:
+        sys.path.remove(_TOOLS_DIR)
+else:
+    from validate_props import (
+        AVATAR_TRIANGLE_BUDGETS,
+        DEFAULT_AVATAR_BUDGET_TIER,
+        evaluate_avatar_budget,
+        format_budget_line,
+    )
+
 # Matches the cache behind the ratios that crates/elnath_client/src/mesh_lod.rs prints.
 CACHE_VERTICES = 16
 TIMEOUT_SECONDS = 600
-TRIANGLES = 4
+TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN = 4, 5, 6
 GLB_JSON, GLB_BIN = 0x4E4F534A, 0x004E4942
 INDEX_CODES = {5121: "B", 5123: "H", 5125: "I"}
 SIZES = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}
@@ -153,15 +173,18 @@ def primitive(doc, blob, part, faults):
             faults.append(f"{name} leaves 0..1")
     row = dict(vertices=count, triangles=0, shaded=0, used=0, targets=len(targets),
                soft=len(masks), skinned="JOINTS_0" in attributes)
-    if part.get("mode", TRIANGLES) != TRIANGLES:
+    mode = part.get("mode", TRIANGLES)
+    if mode not in (TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN):
         return row
     indices = (values(doc, blob, part["indices"], INDEX_CODES, 1)
                if "indices" in part else range(count))
-    if len(indices) % 3:
+    if mode == TRIANGLES and len(indices) % 3:
         faults.append(f"{len(indices)} indices do not form triangles")
     if len(indices) and max(indices) >= count:
         faults.append(f"index {max(indices)} is past {count} vertices")
-    row.update(triangles=len(indices) // 3, shaded=misses(indices), used=len(set(indices)))
+    # The same count as tools/validate_props.py.
+    triangles = len(indices) // 3 if mode == TRIANGLES else max(0, len(indices) - 2)
+    row.update(triangles=triangles, shaded=misses(indices), used=len(set(indices)))
     return row
 
 
@@ -169,7 +192,23 @@ def ratio(top, bottom):
     return round(top / bottom, 3) if bottom else None
 
 
-def inspect(path):
+def is_vrm(path):
+    return Path(path).suffix.lower() == ".vrm"
+
+
+def enforce_budget(report):
+    """Turns the avatar budget verdict of `report` into a fault or a warning."""
+    budget = report["avatar_budget"]
+    text = f"avatar triangle budget ({budget['tier']}): {budget['message']}"
+    if budget["status"] == "fail":
+        report["faults"].append(text)
+    elif budget["status"] == "warn":
+        report["budget_warnings"].append(text)
+
+
+def inspect(path, avatar_tier=DEFAULT_AVATAR_BUDGET_TIER, enforce_avatar_budget=False,
+            is_avatar=False):
+    """Measures one file. `is_avatar` marks a VRM that lost its suffix."""
     doc, blob = load(path)
     faults, rows = [], []
     for m, mesh in enumerate(doc.get("meshes", [])):
@@ -179,7 +218,10 @@ def inspect(path):
             faults += [f"mesh {m} primitive {p}: {fault}" for fault in found]
     total = {key: sum(row[key] for row in rows)
              for key in ("vertices", "triangles", "shaded", "used")}
-    return dict(
+    extensions = sorted(doc.get("extensionsUsed", []))
+    is_avatar = is_avatar or is_vrm(path) or "VRMC_vrm" in extensions
+    budget = evaluate_avatar_budget(total["triangles"], tier=avatar_tier, is_avatar=is_avatar)
+    report = dict(
         file=str(path),
         primitives=len(rows),
         triangles=total["triangles"],
@@ -191,9 +233,14 @@ def inspect(path):
         skinned_primitives=sum(row["skinned"] for row in rows),
         morph_primitives=sum(row["targets"] > 0 for row in rows),
         soft_primitives=sum(row["soft"] > 0 for row in rows),
-        extensions=sorted(doc.get("extensionsUsed", [])),
+        extensions=extensions,
         faults=faults,
+        budget_warnings=[],
+        avatar_budget=budget,
     )
+    if enforce_avatar_budget:
+        enforce_budget(report)
+    return report
 
 
 def find_binary(spec):
@@ -233,8 +280,13 @@ def contract(path):
     }
 
 
-def optimize(source, output, binary):
-    """Runs gltfpack on a copy and keeps the result only if nothing was lost."""
+def optimize(source, output, binary, avatar_tier=DEFAULT_AVATAR_BUDGET_TIER,
+             enforce_avatar_budget=False):
+    """Runs gltfpack on a copy and keeps the result only if nothing was lost.
+
+    An enforced budget judges the packed file. A failure is reported as a fault
+    and `output` is not written.
+    """
     found = find_binary(binary)
     require(found, "gltfpack is not installed. Pass --gltfpack-bin or set GLTFPACK_BIN.")
     require(not (output.exists() or output.is_symlink()), f"{output} exists")
@@ -254,11 +306,35 @@ def optimize(source, output, binary):
         after = contract(packed)
         lost = [key for key in before if before[key] != after[key]]
         require(not lost, f"gltfpack changed {', '.join(lost)}. Nothing was written.")
-        report = inspect(packed)
+        report = inspect(packed, avatar_tier=avatar_tier,
+                         is_avatar=is_vrm(source) or is_vrm(output))
+        report["file"] = str(output)
         require(not report["faults"], f"gltfpack wrote a broken file: {report['faults']}")
+        if enforce_avatar_budget:
+            enforce_budget(report)
+            if report["faults"]:
+                report["faults"].append("Nothing was written.")
+                return report
         with output.open("xb") as stream:
             stream.write(packed.read_bytes())
-    return dict(report, file=str(output))
+    return report
+
+
+def format_budget_report_text(reports):
+    """Render a human-readable avatar triangle-budget report for CLI stdout."""
+    lines = []
+    for report in reports:
+        budget = report["avatar_budget"]
+        lines.append(
+            f"{report['file']}: triangles={report['triangles']:,} "
+            f"acmr={report['acmr']} atvr={report['atvr']}"
+        )
+        lines.append("  " + format_budget_line(budget))
+        for warning in report.get("budget_warnings", []):
+            lines.append(f"  warning: {warning}")
+        for fault in report.get("faults", []):
+            lines.append(f"  fault: {fault}")
+    return "\n".join(lines)
 
 
 def main(argv=None):
@@ -271,21 +347,62 @@ def main(argv=None):
     parser.add_argument("paths", nargs="+", type=Path, help="GLB or VRM files")
     parser.add_argument("--output", type=Path, help="new file for --optimize")
     parser.add_argument("--gltfpack-bin", default=os.getenv("GLTFPACK_BIN") or "gltfpack")
+    parser.add_argument("--avatar-tier", choices=tuple(AVATAR_TRIANGLE_BUDGETS),
+                        default=DEFAULT_AVATAR_BUDGET_TIER,
+                        help="avatar triangle-budget tier for --budget-report / --enforce-avatar-budget. "
+                             "Every tier, lod1_mid and lod2_far included, is compared against "
+                             "the inspected file's full triangle count")
+    parser.add_argument("--budget-report", action="store_true",
+                        help="output avatar triangle-budget audit report (JSON or text)")
+    parser.add_argument("--budget-format", choices=("json", "text"),
+                        help="output format, needs --budget-report (default: json)")
+    parser.add_argument("--enforce-avatar-budget", action="store_true",
+                        help="exit 1 if any VRM avatar exceeds its --avatar-tier fail triangle limit. "
+                             "With --optimize only the packed file is judged, before it is written")
     args = parser.parse_args(argv)
     if args.optimize != (args.output is not None) or args.optimize and len(args.paths) != 1:
         parser.error("--optimize takes one file and --output")
+    if args.budget_format and not args.budget_report:
+        parser.error("--budget-format needs --budget-report")
     reports, failed = [], False
     for path in args.paths:
         try:
-            reports.append(inspect(path))
+            reports.append(inspect(
+                path,
+                avatar_tier=args.avatar_tier,
+                enforce_avatar_budget=args.enforce_avatar_budget and not args.optimize,
+            ))
             if args.optimize:
-                reports.append(optimize(path, args.output, args.gltfpack_bin))
+                reports.append(optimize(
+                    path,
+                    args.output,
+                    args.gltfpack_bin,
+                    avatar_tier=args.avatar_tier,
+                    enforce_avatar_budget=args.enforce_avatar_budget,
+                ))
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError,
                 struct.error) as exc:
             print(f"{path}: {exc or type(exc).__name__}", file=sys.stderr)
             failed = True
-    print(json.dumps(reports, indent=2))
-    faults = args.check and any(report["faults"] for report in reports)
+    if args.budget_report:
+        if args.budget_format == "text":
+            text = format_budget_report_text(reports)
+            if text:
+                print(text)
+        else:
+            print(json.dumps({
+                "policy": AVATAR_TRIANGLE_BUDGETS,
+                "tier": args.avatar_tier,
+                "enforced": args.enforce_avatar_budget,
+                "files": reports,
+            }, indent=2))
+    else:
+        print(json.dumps(reports, indent=2))
+    # With --optimize the first report is the source, which the budget does not judge.
+    budget_failed = args.enforce_avatar_budget and any(
+        report["avatar_budget"]["status"] == "fail" for report in reports[args.optimize:]
+    )
+    faults = (args.check and any(report["faults"] for report in reports)) or budget_failed
     return 2 if failed else int(faults)
 
 

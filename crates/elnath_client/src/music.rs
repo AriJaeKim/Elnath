@@ -4,17 +4,11 @@
 //! Strictly presentation-only: deterministic pure state machines using explicit 48 kHz
 //! sample clocks (`u64`), never reading wall-clock time or writing to `Journal`, and
 //! performing zero steady-state heap allocations.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Wave P2-D leaf module; runtime sound.rs wiring lands in follow-up rollup"
-    )
-)]
 
 use crate::music_bus::{
     MAX_STEMS, MUSIC_RATE_HZ, MusicBusControls, MusicBusSource, StemKind, sanitize_gain,
 };
+use bevy::prelude::Resource;
 use elnath_sim::{TimeOfDay, Weather};
 use std::f32::consts::TAU;
 
@@ -30,8 +24,10 @@ pub const TONIC_D_PITCH_CLASS: u8 = 2;
 /// Number of beats in one standard 4/4 musical bar.
 pub const BEATS_PER_BAR: u8 = 4;
 /// Minimum long-horizon *Ma* ambient silence ratio (`30%`).
+#[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
 pub const MA_SILENCE_MIN_RATIO: f32 = 0.30;
 /// Maximum long-horizon *Ma* ambient silence ratio (`60%`).
+#[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
 pub const MA_SILENCE_MAX_RATIO: f32 = 0.60;
 /// Target steady-state *Ma* ambient silence ratio (`45%`).
 pub const MA_SILENCE_TARGET_RATIO: f32 = 0.45;
@@ -90,6 +86,7 @@ const fn build_midi_hz_lut() -> [f32; 128] {
     lut
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
 const fn build_midi_phase_inc_lut() -> [f32; 128] {
     let mut lut = [0.0_f32; 128];
     let rate = MUSIC_RATE_HZ as f64;
@@ -105,6 +102,7 @@ const fn build_midi_phase_inc_lut() -> [f32; 128] {
 pub const MIDI_HZ_LUT: [f32; 128] = build_midi_hz_lut();
 
 /// Compile-time exact MIDI-to-48-kHz normalized phase increment (`cycles / sample`) LUT.
+#[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
 pub const MIDI_PHASE_INC_48KHZ_LUT: [f32; 128] = build_midi_phase_inc_lut();
 
 /// Exact frequency in Hz for any MIDI note (`0..=127`, clamped if above 127).
@@ -120,6 +118,7 @@ pub const fn midi_to_hz(midi: u8) -> f32 {
 
 /// Exact normalized oscillator phase increment (`cycles / sample`) at `48_000 Hz`.
 #[inline]
+#[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
 pub const fn midi_to_phase_inc_48khz(midi: u8) -> f32 {
     let idx = if midi > MIDI_MAX {
         MIDI_MAX as usize
@@ -131,6 +130,7 @@ pub const fn midi_to_phase_inc_48khz(midi: u8) -> f32 {
 
 /// Exact angular frequency (`radians / sample`) at `48_000 Hz`.
 #[inline]
+#[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
 pub fn midi_to_rad_per_sample_48khz(midi: u8) -> f32 {
     TAU * midi_to_phase_inc_48khz(midi)
 }
@@ -155,6 +155,7 @@ const MIXOLYDIAN_INTERVALS: [u8; 7] = [0, 2, 4, 5, 7, 9, 10];
 
 impl ScaleMode {
     /// All four supported modal scales.
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const ALL: [Self; 4] = [
         Self::DDorian,
         Self::YoPentatonic,
@@ -231,6 +232,7 @@ impl ScaleMode {
     /// Compares adjacent permitted scale pitches directly against `fractional_midi`
     /// rather than rounding to semitones first. Equidistant ties resolve downward.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn quantize_midi_f64(self, fractional_midi: f64) -> u8 {
         if !fractional_midi.is_finite() {
             return 62;
@@ -289,6 +291,7 @@ impl ScaleMode {
     /// position rather than rounding to semitones first. Non-finite or non-positive
     /// inputs safely return tonic D4 (`MIDI 62`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn quantize_hz(self, hz: f32) -> f32 {
         if !hz.is_finite() || hz <= 0.0 {
             return midi_to_hz(62);
@@ -318,6 +321,7 @@ impl ScaleMode {
     /// Returns `true` when two notes are both in-scale and free of harsh vertical dissonance
     /// (no minor-second `1`, major-seventh `11`, or tritone `6` interval mod 12).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const fn is_consonant_pair(self, midi_a: u8, midi_b: u8) -> bool {
         if !self.contains_midi(midi_a) || !self.contains_midi(midi_b) {
             return false;
@@ -329,6 +333,7 @@ impl ScaleMode {
     /// Quantize `companion_midi` into `self` while guaranteeing zero vertical dissonance
     /// against `anchor_midi` (avoids minor-2nd, major-7th, and tritone clashes).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const fn harmonize_consonant(self, anchor_midi: u8, companion_midi: u8) -> u8 {
         let anchor = self.quantize_midi(anchor_midi);
         let candidate = self.quantize_midi(companion_midi);
@@ -377,19 +382,24 @@ impl ScaleMode {
 #[repr(u16)]
 pub enum TempoBpm {
     /// 72 BPM (`40_000` samples/beat, `160_000` samples/bar at 48 kHz).
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     Bpm72 = 72,
     /// 80 BPM (`36_000` samples/beat, `144_000` samples/bar at 48 kHz).
     Bpm80 = 80,
     /// 90 BPM (`32_000` samples/beat, `128_000` samples/bar at 48 kHz).
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     Bpm90 = 90,
     /// 96 BPM (`30_000` samples/beat, `120_000` samples/bar at 48 kHz).
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     Bpm96 = 96,
     /// 120 BPM (`24_000` samples/beat, `96_000` samples/bar at 48 kHz).
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     Bpm120 = 120,
 }
 
 impl TempoBpm {
     /// All five exact-48-kHz bar-quantizable tempos.
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const ALL: [Self; 5] = [
         Self::Bpm72,
         Self::Bpm80,
@@ -400,6 +410,7 @@ impl TempoBpm {
 
     /// Tempo in beats per minute.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const fn bpm(self) -> u16 {
         self as u16
     }
@@ -431,6 +442,7 @@ impl TempoBpm {
 
     /// Earliest bar downbeat at or after `current_sample` (saturating at `u64::MAX`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const fn next_bar_boundary(self, current_sample: u64) -> u64 {
         match self.checked_next_bar_boundary(current_sample) {
             Some(boundary) => boundary,
@@ -441,6 +453,7 @@ impl TempoBpm {
     /// Checked strictly future bar downbeat after `current_sample`.
     /// Returns `None` if the following bar boundary would overflow `u64::MAX`.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const fn checked_following_bar_boundary(self, current_sample: u64) -> Option<u64> {
         let bar = self.samples_per_bar();
         let rem = current_sample % bar;
@@ -449,6 +462,7 @@ impl TempoBpm {
 
     /// Strictly future bar downbeat after `current_sample` (saturating at `u64::MAX`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const fn following_bar_boundary(self, current_sample: u64) -> u64 {
         match self.checked_following_bar_boundary(current_sample) {
             Some(boundary) => boundary,
@@ -491,6 +505,7 @@ impl TempoBpm {
     /// Never returns a timestamp earlier than `current_sample`; saturates at `u64::MAX`
     /// when no further bar-aligned pickup fits before clock overflow.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const fn next_pickup_sample(self, current_sample: u64, pickup_beats: u8) -> u64 {
         match self.checked_next_pickup_sample(current_sample, pickup_beats) {
             Some(sample) => sample,
@@ -500,6 +515,7 @@ impl TempoBpm {
 
     /// Recommended tempo for a world context.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn for_context(time: TimeOfDay, weather: Weather, combat_intensity: f32) -> Self {
         let combat = sanitize_gain(combat_intensity);
         if combat >= COMBAT_BREAK_SILENCE_THRESHOLD {
@@ -603,7 +619,7 @@ pub fn stem_targets_for_context(context: MusicContext) -> [f32; MAX_STEMS] {
 }
 
 /// Deterministic *Ma* silence and bar-quantized adaptive music director.
-#[derive(Clone, Debug)]
+#[derive(Resource, Clone, Debug)]
 pub struct MaDirector {
     rng_state: u64,
     tempo: TempoBpm,
@@ -686,6 +702,7 @@ impl MaDirector {
     ///
     /// If called during `MaPhase::MaSilence`, recomputes the scheduled transition from the
     /// already-scheduled bar downbeat so the director never enters `ActivePhrase` early.
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn set_pickup_beats(&mut self, beats: u8) {
         self.pickup_beats = beats.min(BEATS_PER_BAR - 1);
         if self.phase == MaPhase::MaSilence && !self.clock_exhausted {
@@ -694,6 +711,7 @@ impl MaDirector {
     }
 
     /// Request a tempo change that takes effect cleanly on the very next bar boundary.
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn request_tempo(&mut self, tempo: TempoBpm) {
         if self.clock_exhausted || tempo == self.tempo {
             self.pending_tempo = None;
@@ -744,66 +762,77 @@ impl MaDirector {
 
     /// Active tempo.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn tempo(&self) -> TempoBpm {
         self.tempo
     }
 
     /// Sample position where the current tempo's bar grid began.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn bar_origin_sample(&self) -> u64 {
         self.bar_origin_sample
     }
 
     /// Exact 48 kHz sample position of a pending next-bar tempo switch, if any.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn next_tempo_change_sample(&self) -> Option<u64> {
         self.next_tempo_change_sample
     }
 
     /// Active modal scale.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn scale(&self) -> ScaleMode {
         self.scale
     }
 
     /// Current *Ma* phrasing phase.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn phase(&self) -> MaPhase {
         self.phase
     }
 
     /// Elapsed 48 kHz sample clock.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn elapsed_samples(&self) -> u64 {
         self.elapsed_samples
     }
 
     /// Exact 48 kHz sample position of the next scheduled phase transition.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn next_transition_sample(&self) -> u64 {
         self.next_transition_sample
     }
 
     /// Number of completed bar-quantized pickup transitions.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn pickup_count(&self) -> u64 {
         self.pickup_count
     }
 
     /// Ambient-eligible (non-combat) 48 kHz samples elapsed.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn ambient_elapsed_samples(&self) -> u64 {
         self.ambient_elapsed_samples
     }
 
     /// Ambient-eligible (non-combat) 48 kHz samples spent in *Ma* silence.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn ambient_silence_samples(&self) -> u64 {
         self.ambient_silence_samples
     }
 
     /// Cumulative 48 kHz samples spent under high combat.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn combat_samples(&self) -> u64 {
         self.combat_samples
     }
@@ -811,6 +840,7 @@ impl MaDirector {
     /// Returns `true` once the 48 kHz `u64` sample clock has exhausted all representable
     /// bar boundaries near `u64::MAX`.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn is_clock_exhausted(&self) -> bool {
         self.clock_exhausted
     }
@@ -851,6 +881,7 @@ impl MaDirector {
 
     /// Push the director's current stem targets directly into a [`MusicBusSource`].
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn apply_to_bus(&self, bus: &MusicBusSource) {
         bus.set_all_targets(self.current_stem_targets());
     }
@@ -1096,6 +1127,7 @@ impl MaDirector {
 pub enum VoicePriority {
     Foley = 0,
     Ambience = 1,
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     Dialogue = 2,
     Combat = 3,
     Critical = 4,
@@ -1161,18 +1193,21 @@ impl VoiceGovernor {
 
     /// Number of currently active voices (always `<= MAX_ACTIVE_VOICES`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const fn active_count(&self) -> usize {
         self.active_count
     }
 
     /// Inspect slot at `index` (`0..MAX_ACTIVE_VOICES`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn slot(&self, index: usize) -> Option<VoiceSlot> {
         self.slots.get(index).copied().flatten()
     }
 
     /// Look up an active voice by [`VoiceId`].
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn find(&self, id: VoiceId) -> Option<(usize, VoiceSlot)> {
         for (idx, maybe_slot) in self.slots.iter().enumerate() {
             if let Some(slot) = *maybe_slot
@@ -1186,12 +1221,14 @@ impl VoiceGovernor {
 
     /// Iterate over all currently active voices in slot order (zero allocations).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn active_slots(&self) -> impl Iterator<Item = VoiceSlot> + '_ {
         self.slots.iter().filter_map(|slot| *slot)
     }
 
     /// Clear all active voices.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn clear(&mut self) {
         self.slots = [None; MAX_ACTIVE_VOICES];
         self.active_count = 0;
@@ -1200,6 +1237,7 @@ impl VoiceGovernor {
     /// Expire any active finite-duration voice whose end sample is `<= now_sample`.
     /// Returns the number of expired voices.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn expire_finished(&mut self, now_sample: u64) -> usize {
         let mut expired = 0_usize;
         for entry in &mut self.slots {

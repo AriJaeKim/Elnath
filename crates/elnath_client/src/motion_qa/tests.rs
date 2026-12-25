@@ -40,7 +40,7 @@ fn bind_pose(file: &str) -> Vec<Part> {
                 .map(|(((p, n), joints), weights)| {
                     let share = joints.iter().zip(weights);
                     Vertex {
-                        rest_y: p[1],
+                        rest: p.into(),
                         position: p.into(),
                         normal: n.into(),
                         on_head: share
@@ -391,6 +391,186 @@ fn yura_hair_locks_cover_her_scalp_until_they_are_removed() {
 }
 
 #[test]
+fn yura_occiput_skin_is_sampled_and_catches_rear_hair_loss() {
+    let full = bind_pose("yura.vrm");
+    assert!(
+        full.iter()
+            .any(|p| p.role == Role::Skin && p.vertices.iter().any(|v| v.on_head)),
+        "expected Yura's back-of-head body skin to be classified as Role::Skin"
+    );
+
+    let full_scalp = Scalp::new(&full).unwrap();
+    let mut face_only_parts = bind_pose("yura.vrm");
+    face_only_parts.retain(|p| p.role != Role::Skin);
+    let face_only_scalp = Scalp::new(&face_only_parts).unwrap();
+
+    // Clean Yura passes both standard turntable views and direct rear/occiput views,
+    // and sampling Role::Skin adds occiput vertices beyond face-only coverage.
+    for yaw in [-60, -30, 30, 60, -45, 45, -135, 135, 180] {
+        let with_skin = full_scalp.at_yaw(Quat::IDENTITY, yaw).unwrap();
+        let without_skin = face_only_scalp.at_yaw(Quat::IDENTITY, yaw).unwrap();
+        assert!(
+            with_skin.passed && with_skin.exposed_vertices == 0,
+            "clean Yura yaw {yaw}: {with_skin:?}"
+        );
+        assert!(
+            with_skin.visible_vertices > without_skin.visible_vertices,
+            "yaw {yaw}: expected Role::Skin occiput vertices ({} <= {})",
+            with_skin.visible_vertices,
+            without_skin.visible_vertices
+        );
+    }
+
+    // Simulate an occiput bald spot by dropping rear hair triangles (z < -0.02).
+    // Face-only sampling misses the rear exposure; sampling Role::Skin catches it.
+    let mut rear_bald = bind_pose("yura.vrm");
+    for part in rear_bald.iter_mut().filter(|p| p.role == Role::Cover) {
+        let verts = &part.vertices;
+        part.triangles.retain(|tri| {
+            let mean_z = tri
+                .iter()
+                .map(|&i| verts[i as usize].position.z)
+                .sum::<f32>()
+                / 3.;
+            mean_z >= -0.02
+        });
+    }
+    let rear_scalp = Scalp::new(&rear_bald).unwrap();
+    for yaw in [-60, 60, -45, 45, -135, 135, 180] {
+        let cov = rear_scalp.at_yaw(Quat::IDENTITY, yaw).unwrap();
+        assert!(
+            !cov.passed && cov.exposed_vertices > 0,
+            "expected occiput exposure failure at yaw {yaw}: {cov:?}"
+        );
+    }
+    let rear_180 = rear_scalp.at_yaw(Quat::IDENTITY, 180).unwrap();
+    assert!(
+        rear_180.ratio < 0.75,
+        "expected major rear occiput drop at yaw 180: {rear_180:?}"
+    );
+}
+
+/// One triangle of head-weighted body skin.
+fn skin_patch(corners: [Vec3; 3], normal: Vec3) -> Part {
+    let vertices = corners.map(|p| Vertex {
+        rest: p,
+        position: p,
+        normal,
+        on_head: true,
+    });
+    Part {
+        role: Role::Skin,
+        vertices: vertices.into(),
+        triangles: vec![[0, 1, 2]],
+    }
+}
+
+/// Bare pointed ears rooted `root` from the middle, seen from every side.
+fn ears(root: Vec3) -> Vec<Part> {
+    let mut parts = Vec::new();
+    for side in [-1., 1.] {
+        let at = |x, y, z| (root + Vec3::new(x, y, z)) * Vec3::new(side, 1., 1.);
+        // Tall and upright, then long and swept back.
+        for tip in [at(0.02, 0.12, 0.), at(0.09, 0.05, -0.06)] {
+            let corners = [at(0., 0., 0.02), at(0., 0., -0.03), tip];
+            for normal in [Vec3::X * side, Vec3::Y, Vec3::Z, Vec3::NEG_Z] {
+                parts.push(skin_patch(corners, normal));
+            }
+        }
+    }
+    parts
+}
+
+#[test]
+fn uncovered_ears_above_the_cut_are_not_a_bald_scalp() {
+    let measure = |parts: &[Part]| {
+        let scalp = Scalp::new(parts).unwrap();
+        [-60, -30, 30, 60, -45, 45, -135, 135, 180]
+            .map(|yaw| scalp.at_yaw(Quat::IDENTITY, yaw).unwrap())
+    };
+    let yura = || bind_pose("yura.vrm");
+    let cap = || dome(|n| n.y > 0.);
+    // Both roots sit above the cut, at the side of the skull.
+    for (mut parts, root) in [
+        (cap(), Vec3::new(0.08, 0.06, 0.)),
+        (yura(), Vec3::new(0.085, 1.59, -0.01)),
+    ] {
+        let clean = measure(&parts);
+        assert!(clean.iter().all(|c| c.passed), "{clean:?}");
+        parts.extend(ears(root));
+        // Plain skin paint, so only the geometry tells ears from scalp.
+        assert_eq!(measure(&parts), clean);
+    }
+    // The same bare skin poking out of the back of the hair is a bald patch.
+    let mut parts = cap();
+    parts.extend(ears(Vec3::new(0.01, 0.06, -0.12)));
+    let bald = measure(&parts);
+    assert!(bald.iter().all(|c| !c.passed), "{bald:?}");
+}
+
+#[test]
+fn covered_rear_skin_cannot_dilute_a_small_front_exposure() {
+    // The hole faces the +30 camera and spares the rear skin.
+    let hole = Vec3::new(0.35, 0.75, 0.55).normalize();
+    let head = |holed: bool| dome(move |n| n.y > 0. && !(holed && n.dot(hole) > 0.985));
+    let with_skin = |mut parts: Vec<Part>| {
+        for _ in 0..8 {
+            let mut skin = dome(|_| true).swap_remove(0);
+            skin.role = Role::Skin;
+            parts.push(skin);
+        }
+        parts
+    };
+    let at_30 = |parts: &[Part]| {
+        let scalp = Scalp::new(parts).unwrap();
+        scalp.at_yaw(Quat::IDENTITY, 30).unwrap()
+    };
+    let covered = at_30(&with_skin(head(false)));
+    assert!(covered.passed && covered.exposed_vertices == 0);
+
+    let alone = at_30(&head(true));
+    let diluted = at_30(&with_skin(head(true)));
+    println!("alone {alone:?} diluted {diluted:?}");
+    assert!(!alone.passed && alone.exposed_vertices > 0);
+    // Only the front is bare, and pooling both roles would have passed it.
+    assert_eq!(diluted.exposed_vertices, alone.exposed_vertices);
+    let pooled = 1. - diluted.exposed_vertices as f32 / diluted.visible_vertices as f32;
+    assert!(pooled >= super::scalp::MIN_COVERAGE, "{pooled}");
+    assert!(!diluted.passed);
+    assert_eq!(diluted.ratio, alone.ratio);
+}
+
+#[test]
+fn body_skin_without_face_or_below_cranium_does_not_corrupt_scalp() {
+    let role = |name: &str| crate::silk::scalp_role(name, Some(crate::silk::surface(name).0));
+    assert_eq!(role("CS.face"), Role::Head);
+    assert_eq!(role("CS.skin"), Role::Skin);
+    assert_eq!(role("bodyskin"), Role::Skin);
+    // Ears shade as skin but may show.
+    for ear in ["concha", "CS.concha", "Concha.001"] {
+        assert_eq!(role(ear), Role::Other, "{ear}");
+    }
+
+    // Body skin alone (no recognizable Role::Head) stays unmeasured rather than bald.
+    let mut skin_only = dome(|_| true);
+    skin_only[0].role = Role::Skin;
+    assert!(Scalp::new(&skin_only).is_none());
+
+    // Neck/body skin below the face bounds must not lower the cranium cut onto the face.
+    let mut parts = dome(|n| n.y > 0.5);
+    let neck_skin = skin_patch(
+        [
+            Vec3::new(-0.04, -0.30, 0.05),
+            Vec3::new(0.04, -0.30, 0.05),
+            Vec3::new(0.0, -0.20, 0.05),
+        ],
+        Vec3::Z,
+    );
+    parts.push(neck_skin);
+    assert!(ratios(&parts).iter().all(|r| r.1 == 1. && r.2));
+}
+
+#[test]
 fn clothing_near_a_bald_head_does_not_count_as_cover() {
     let role = |name: &str| crate::silk::scalp_role(name, Some(crate::silk::surface(name).0));
     // The same full cap, repainted. Only its material decides the role.
@@ -523,7 +703,7 @@ fn dome(cap: impl Fn(Vec3) -> bool) -> Vec<Part> {
                 let around = std::f32::consts::TAU * s as f32 / SEGMENTS as f32;
                 let normal = Vec3::new(sin * around.sin(), cos, sin * around.cos());
                 vertices.push(Vertex {
-                    rest_y: normal.y * radius,
+                    rest: normal * radius,
                     position: normal * radius,
                     normal,
                     on_head: true,

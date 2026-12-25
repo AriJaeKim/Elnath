@@ -5,16 +5,12 @@
 //! Strictly presentation-only: reads no simulation state or wall clock, never
 //! writes to `Journal`, and performs zero heap allocations during `mix_frame()`
 //! and `Iterator::next()`.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Wave P2-D leaf module; runtime sound.rs wiring lands in follow-up rollup"
-    )
-)]
 
 use crate::mp3::Mp3Clip;
-use bevy::audio::{ChannelCount, SampleRate, Source};
+use bevy::{
+    audio::{ChannelCount, SampleRate, Source},
+    prelude::*,
+};
 use std::{
     f64::consts::{FRAC_PI_2, PI},
     fmt,
@@ -33,6 +29,7 @@ pub const MUSIC_CHANNELS: u16 = 2;
 pub const MAX_STEMS: usize = 4;
 
 /// Headroom ceiling in dBTP (`-1.5 dBTP`).
+#[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
 pub const HEADROOM_DBTP: f32 = -1.5;
 /// Linear amplitude corresponding to `-1.5 dBTP` (`10^(-1.5 / 20)`).
 pub const HEADROOM_LINEAR: f32 = 0.841_395_14;
@@ -117,6 +114,7 @@ const TRUE_PEAK_MIN_GAIN_WINDOW_SAMPLES: usize =
 pub const TRUE_PEAK_LOOKAHEAD_SAMPLES: usize =
     (TRUE_PEAK_TAPS_PER_PHASE - 1) + (TRUE_PEAK_SMOOTH_WINDOW_SAMPLES - 1);
 /// Fixed post-gain lookahead latency in milliseconds (`22 / 48_000 s` ≈ `0.458 ms`).
+#[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
 pub const TRUE_PEAK_LOOKAHEAD_MS: f32 =
     (TRUE_PEAK_LOOKAHEAD_SAMPLES as f32) * 1_000.0 / (MUSIC_RATE_HZ as f32);
 /// Exponential gain-envelope release factor per 48 kHz stereo frame (~42 ms time constant).
@@ -195,8 +193,10 @@ pub enum MusicBusError {
     /// Stem buffer contained a `NaN` or infinite PCM sample.
     NonFiniteSample { index: usize },
     /// Input clip sample rate did not match `48_000 Hz`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     UnsupportedSampleRate { found_hz: u32, expected_hz: u32 },
     /// Input clip channel count was neither mono (`1`) nor stereo (`2`).
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     UnsupportedChannelCount { channels: u16 },
     /// Loaded stems did not share an identical frame count for 0-drift looping.
     FrameCountMismatch {
@@ -278,6 +278,7 @@ impl StemBuffer {
     }
 
     /// Upmix a 48 kHz mono PCM slice into a validated stereo [`StemBuffer`].
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn from_mono(mono: &[f32]) -> Result<Self, MusicBusError> {
         if mono.is_empty() {
             return Err(MusicBusError::EmptyStem);
@@ -297,6 +298,7 @@ impl StemBuffer {
     ///
     /// Stereo clips are preserved channel-for-channel; mono clips are center-upmixed
     /// to dual-mono stereo so every stem on the bus shares stereo framing.
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn from_mp3_clip(clip: &Mp3Clip) -> Result<Self, MusicBusError> {
         let rate_hz = clip.sample_rate_hz();
         if rate_hz != MUSIC_RATE_HZ {
@@ -320,6 +322,7 @@ impl StemBuffer {
 
     /// Interleaved stereo `f32` samples (`[L0, R0, L1, R1, ...]`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn samples(&self) -> &[f32] {
         &self.samples
     }
@@ -432,6 +435,7 @@ impl TruePeakDetector4x {
 
 /// Measure the maximum sample peak and 4x ITU-R BS.1770-4 reconstructed true peak
 /// across a mono PCM slice (including filter tail flush).
+#[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
 pub fn measure_true_peak_4x(samples: &[f32]) -> f32 {
     let mut detector = TruePeakDetector4x::new();
     let mut max_peak = 0.0_f32;
@@ -557,7 +561,7 @@ impl SharedTargets {
 
 /// Wait-free, zero-allocation control handle for adjusting [`MusicBusSource`] stem gains
 /// and ramp parameters from any thread.
-#[derive(Clone, Debug)]
+#[derive(Resource, Clone, Debug)]
 pub struct MusicBusControls {
     shared: Arc<SharedTargets>,
 }
@@ -579,12 +583,14 @@ impl MusicBusControls {
 
     /// Read the currently configured target gain for `stem`.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn stem_target(&self, stem: StemKind) -> f32 {
         f32::from_bits(self.shared.stems[stem.index()].load(Ordering::Relaxed))
     }
 
     /// Read all four configured stem target gains.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn all_targets(&self) -> [f32; MAX_STEMS] {
         [
             self.stem_target(StemKind::Pad),
@@ -596,6 +602,7 @@ impl MusicBusControls {
 
     /// Set the master bus gain target (`[0.0, 1.0]`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn set_master_gain(&self, gain: f32) {
         self.shared
             .master
@@ -604,24 +611,28 @@ impl MusicBusControls {
 
     /// Read the master bus gain target.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn master_gain(&self) -> f32 {
         f32::from_bits(self.shared.master.load(Ordering::Relaxed))
     }
 
     /// Select linear or cosine gain ramping.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn set_ramp_curve(&self, curve: RampCurve) {
         self.shared.ramp_curve.store(curve as u8, Ordering::Relaxed);
     }
 
     /// Read the active gain ramp curve.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn ramp_curve(&self) -> RampCurve {
         RampCurve::from_u8(self.shared.ramp_curve.load(Ordering::Relaxed))
     }
 
     /// Set full-scale ramp duration in milliseconds (clamped to at least [`DEFAULT_RAMP_MS`]).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn set_ramp_duration_ms(&self, duration_ms: u32) {
         let clamped_ms = duration_ms.max(DEFAULT_RAMP_MS);
         let samples = clamped_ms
@@ -632,6 +643,7 @@ impl MusicBusControls {
 
     /// Read full-scale ramp duration in stereo frames.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn ramp_samples(&self) -> u32 {
         self.shared
             .ramp_samples
@@ -764,6 +776,7 @@ impl GainRamper {
     }
 
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     fn current(&self) -> f32 {
         self.current
     }
@@ -775,7 +788,9 @@ impl GainRamper {
 /// Up to [`MAX_STEMS`] (`4`) aligned `Arc<[f32]>` stems are sampled from a single
 /// shared `frame_cursor`, guaranteeing exact `0`-sample inter-stem drift across
 /// arbitrary loop wraps.
-#[derive(Debug)]
+///
+/// A clone keeps its own cursor and shares the control targets.
+#[derive(Asset, TypePath, Clone, Debug)]
 pub struct MusicBusSource {
     stems: [Option<StemBuffer>; MAX_STEMS],
     loop_frames: usize,
@@ -857,6 +872,7 @@ impl MusicBusSource {
     }
 
     /// Enable or disable gapless looping (enabled by default).
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
         if looping && self.frame_cursor >= self.loop_frames {
@@ -867,12 +883,14 @@ impl MusicBusSource {
 
     /// Set a single stem's target gain (`[0.0, 1.0]`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn set_stem_target(&self, stem: StemKind, gain: f32) {
         self.shared.stems[stem.index()].store(sanitize_gain(gain).to_bits(), Ordering::Relaxed);
     }
 
     /// Set all four stems' target gains (`[0.0, 1.0]`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn set_all_targets(&self, gains: [f32; MAX_STEMS]) {
         for stem in StemKind::ALL {
             self.set_stem_target(stem, gains[stem.index()]);
@@ -881,6 +899,7 @@ impl MusicBusSource {
 
     /// Set master output gain (`[0.0, 1.0]`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn set_master_gain(&self, gain: f32) {
         self.shared
             .master
@@ -889,6 +908,7 @@ impl MusicBusSource {
 
     /// Select the gain ramp interpolation curve.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn set_ramp_curve(&self, curve: RampCurve) {
         self.shared.ramp_curve.store(curve as u8, Ordering::Relaxed);
     }
@@ -905,54 +925,63 @@ impl MusicBusSource {
 
     /// Length of one loop cycle in stereo frames.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn loop_frames(&self) -> usize {
         self.loop_frames
     }
 
     /// Duration of one loop cycle at `48_000 Hz`.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn loop_duration(&self) -> Duration {
         Duration::from_secs_f64(self.loop_frames as f64 / f64::from(MUSIC_RATE_HZ))
     }
 
     /// Shared stereo frame cursor in `0..loop_frames` used identically by every stem.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn frame_cursor(&self) -> usize {
         self.frame_cursor
     }
 
     /// Number of completed gapless loop wraps since creation.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn loop_wraps(&self) -> u64 {
         self.loop_wraps
     }
 
     /// Total stereo frames mixed since creation.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn total_frames_rendered(&self) -> u64 {
         self.total_frames_rendered
     }
 
     /// Current smoothed gain for `stem`.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn current_stem_gain(&self, stem: StemKind) -> f32 {
         self.stem_rampers[stem.index()].current()
     }
 
     /// Current smoothed master gain.
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn current_master_gain(&self) -> f32 {
         self.master_ramper.current()
     }
 
     /// Fixed post-gain lookahead latency in stereo frames (`22` frames at `48 kHz`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub const fn lookahead_frames(&self) -> usize {
         TRUE_PEAK_LOOKAHEAD_SAMPLES
     }
 
     /// Fixed post-gain lookahead latency duration (`22 / 48_000 s` ≈ `0.458 ms`).
     #[inline]
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests only"))]
     pub fn lookahead_latency(&self) -> Duration {
         Duration::from_secs_f64(TRUE_PEAK_LOOKAHEAD_SAMPLES as f64 / f64::from(MUSIC_RATE_HZ))
     }
@@ -1044,6 +1073,13 @@ impl MusicBusSource {
         }
 
         Some([out_l, out_r])
+    }
+}
+
+impl Decodable for MusicBusSource {
+    type Decoder = Self;
+    fn decoder(&self) -> Self {
+        self.clone()
     }
 }
 

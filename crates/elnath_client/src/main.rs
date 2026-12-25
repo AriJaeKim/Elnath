@@ -2,6 +2,7 @@
 mod ajian_gestures;
 mod atmosphere;
 mod avatar;
+mod cone;
 mod customizer;
 mod detail;
 mod dialogue;
@@ -47,6 +48,7 @@ mod smoke;
 mod sound;
 mod stamina;
 mod street;
+mod svf_gi;
 mod sway;
 mod tea;
 mod trails;

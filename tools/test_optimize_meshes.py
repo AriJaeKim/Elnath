@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import optimize_meshes as tool
+import validate_props as props
 sys.path.pop(0)
 
 AVATARS = Path(__file__).resolve().parents[1] / "assets/avatars"
@@ -72,15 +73,15 @@ class MeshTool(unittest.TestCase):
         self.reports = json.loads(out.getvalue())
         return code
 
-    def pack(self, **model):
-        """Runs --optimize with a gltfpack that writes `model`."""
+    def pack(self, *args, source=None, **model):
+        """Runs --optimize on `source` with a gltfpack that writes `model`."""
         def fake(command, **_):
             self.command = command
             Path(command[command.index("-o") + 1]).write_bytes(glb(**model))
             return subprocess.CompletedProcess(command, 0, "", "")
         with patch("shutil.which", return_value=str(self.root / "gltfpack")), \
                 patch("subprocess.run", side_effect=fake):
-            return self.run_cli("--optimize", "--output", self.output)
+            return self.run_cli("--optimize", "--output", self.output, *args, **source or {})
 
     def test_reports_the_mesh(self):
         self.assertEqual(self.run_cli(), 0)
@@ -237,6 +238,161 @@ class MeshTool(unittest.TestCase):
         with patch("shutil.which", return_value=str(Path.cwd() / "gltfpack")):
             self.assertIsNone(tool.find_binary("gltfpack"))
             self.assertIsNotNone(tool.find_binary("./gltfpack"))
+
+    def test_avatar_budget_report_and_enforcement(self):
+        # Use lod2_far (warn=16,000, fail=25,000) with fast synthetic VRMs.
+        pass_indices = (0, 1, 2) * 16_000
+        warn_indices = (0, 1, 2) * 20_000
+        fail_indices = (0, 1, 2) * 25_001
+
+        # Backward compatibility: default --check ignores avatar budget unless --enforce-avatar-budget is set.
+        self.assertEqual(self.run_cli("--check", indices=fail_indices), 0)
+        self.assertEqual(self.reports[0]["faults"], [])
+
+        # Pass case under --enforce-avatar-budget and --budget-report (JSON).
+        self.source.write_bytes(glb(indices=pass_indices))
+        out, log = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(log):
+            code = tool.main([
+                "--check", "--budget-report", "--enforce-avatar-budget",
+                "--avatar-tier", "lod2_far", str(self.source),
+            ])
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual((payload["tier"], payload["enforced"]), ("lod2_far", True))
+        self.assertIn("hero_lod0", payload["policy"])
+        self.assertEqual(payload["files"][0]["avatar_budget"]["status"], "pass")
+
+        # Warn case exits 0 and emits budget_warnings in both JSON and text formats.
+        self.source.write_bytes(glb(indices=warn_indices))
+        out, log = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(log):
+            code = tool.main([
+                "--budget-report", "--budget-format", "text",
+                "--enforce-avatar-budget", "--avatar-tier", "lod2_far", str(self.source),
+            ])
+        self.assertEqual(code, 0)
+        self.assertIn("avatar_budget[lod2_far]: WARN 20,000 tris", out.getvalue())
+        self.assertIn("warning: avatar triangle budget (lod2_far)", out.getvalue())
+
+        # Fail case: --budget-report alone exits 0; --enforce-avatar-budget exits 1.
+        self.source.write_bytes(glb(indices=fail_indices))
+        out, log = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(log):
+            code_report = tool.main([
+                "--budget-report", "--budget-format", "text",
+                "--avatar-tier", "lod2_far", str(self.source),
+            ])
+        self.assertEqual(code_report, 0)
+        self.assertIn("avatar_budget[lod2_far]: FAIL 25,001 tris", out.getvalue())
+
+        out, log = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(log):
+            code_fail = tool.main([
+                "--enforce-avatar-budget", "--avatar-tier", "lod2_far", str(self.source),
+            ])
+        self.assertEqual(code_fail, 1)
+        reports = json.loads(out.getvalue())
+        self.assertEqual(reports[0]["avatar_budget"]["status"], "fail")
+        self.assertTrue(any("avatar triangle budget" in f for f in reports[0]["faults"]))
+
+        # Plain non-VRM GLB is not_applicable and passes even above fail limit.
+        prop = self.root / "prop.glb"
+        prop.write_bytes(glb(
+            indices=fail_indices,
+            edit=lambda doc: (doc.pop("extensionsUsed"), doc.pop("extensions")),
+        ))
+        out, log = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(log):
+            code_prop = tool.main([
+                "--enforce-avatar-budget", "--avatar-tier", "lod2_far", str(prop),
+            ])
+        self.assertEqual(code_prop, 0)
+        self.assertEqual(json.loads(out.getvalue())[0]["avatar_budget"]["status"], "not_applicable")
+
+    def test_optimize_enforces_the_budget_on_the_packed_file_only(self):
+        # lod2_far fails above 25,000 triangles.
+        over, under = (0, 1, 2) * 25_001, (0, 1, 2) * 16_000
+        enforce = ("--enforce-avatar-budget", "--avatar-tier", "lod2_far")
+
+        # VRM 0.x is only recognizable by its suffix, which gltfpack never sees.
+        def vrm0(doc):
+            doc["extensionsUsed"] = ["VRM"]
+            doc["extensions"] = dict(VRM={})
+
+        for edit in (None, vrm0):
+            with self.subTest(edit=edit):
+                source = dict(indices=over, edit=edit)
+                self.assertEqual(self.pack(*enforce, source=source, indices=over, edit=edit), 1)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(self.reports[1]["avatar_budget"]["status"], "fail")
+                self.assertIn("Nothing was written.", self.reports[1]["faults"])
+
+                self.assertEqual(self.pack(*enforce, source=source, indices=under, edit=edit), 0)
+                self.assertEqual(self.output.read_bytes(), glb(indices=under, edit=edit))
+                before, after = self.reports
+                self.assertEqual((before["avatar_budget"]["status"], before["faults"]), ("fail", []))
+                self.assertEqual((after["avatar_budget"]["status"], after["faults"]), ("pass", []))
+                self.assertEqual(after["file"], str(self.output))
+                self.output.unlink()
+
+        # Without enforcement the same oversized result is kept.
+        self.assertEqual(self.pack(source=dict(indices=over), indices=over), 0)
+        self.assertTrue(self.output.exists())
+
+    def test_budget_format_needs_a_budget_report(self):
+        self.source.write_bytes(glb())
+        for style in ("json", "text"):
+            log = io.StringIO()
+            with redirect_stderr(log), self.assertRaises(SystemExit) as stop:
+                tool.main(["--budget-format", style, str(self.source)])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("--budget-format needs --budget-report", log.getvalue())
+
+    def test_strips_and_fans_count_like_validate_props(self):
+        quad = (0, 1, 2, 3)
+        for mode, indices, triangles in [
+            (4, quad[:3], 1), (5, quad, 2), (6, quad, 2), (5, quad * 3, 10),
+            (5, quad[:2], 0), (6, quad[:1], 0), (1, quad, 0),
+        ]:
+            with self.subTest(mode=mode, indices=indices):
+                def edit(doc, mode=mode):
+                    doc["meshes"][0]["primitives"][0]["mode"] = mode
+                self.assertEqual(self.run_cli("--check", indices=indices, edit=edit), 0)
+                self.assertEqual(self.reports[0]["triangles"], triangles)
+                self.assertEqual(props.check_file(self.source)["counts"]["triangles"], triangles)
+
+        # Without indices the vertices count.
+        def bare(doc):
+            part = doc["meshes"][0]["primitives"][0]
+            part["mode"] = 5
+            del part["indices"]
+        self.assertEqual(self.run_cli("--check", edit=bare), 0)
+        self.assertEqual(self.reports[0]["triangles"], 2)
+        self.assertEqual(props.check_file(self.source)["counts"]["triangles"], 2)
+
+    def test_bundled_avatars_budget_audit(self):
+        traveler = AVATARS / "traveler-layered.vrm"
+        yura = AVATARS / "yura.vrm"
+        out, log = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(log):
+            code = tool.main([
+                "--check", "--budget-report", "--enforce-avatar-budget",
+                "--avatar-tier", "standard_lod0", str(traveler),
+            ])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())["files"][0]["avatar_budget"]["status"], "pass")
+
+        out, log = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(log):
+            code_yura_default = tool.main(["--check", "--budget-report", str(yura)])
+        self.assertEqual(code_yura_default, 0)
+        self.assertEqual(json.loads(out.getvalue())["files"][0]["avatar_budget"]["status"], "fail")
+
+        out, log = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(log):
+            code_yura_enforced = tool.main(["--enforce-avatar-budget", str(yura)])
+        self.assertEqual(code_yura_enforced, 1)
 
 
 if __name__ == "__main__":
