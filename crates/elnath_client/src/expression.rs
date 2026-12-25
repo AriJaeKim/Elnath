@@ -30,6 +30,64 @@ const GAZE_OUTER_DEG: f32 = 15.;
 const GAZE_DOWN_DEG: f32 = 12.;
 const GAZE_UP_DEG: f32 = 10.;
 
+/// Corrections of the drawing for the side it is seen from, left then right.
+/// The lids are standard VRM expressions. The rest are optional shapes a rig may
+/// author under these names. A rig without a name never gets it.
+const VIEW_NAMES: [&str; 6] = [
+    "blinkLeft",
+    "blinkRight",
+    "viewBrowLeft",
+    "viewBrowRight",
+    "viewCheekLeft",
+    "viewCheekRight",
+];
+/// Most of one lid for a turned head, and for a camera under the chin.
+const VIEW_LID_TURN: f32 = 0.07;
+const VIEW_LID_UNDER: f32 = 0.03;
+const VIEW_BROW: f32 = 0.2;
+const VIEW_CHEEK: f32 = 0.3;
+/// The far side is corrected in full at a three-quarter view and no longer at
+/// a view from behind the ear, where it cannot be seen.
+const VIEW_TURN_DEG: [f32; 2] = [12., 45.];
+const VIEW_LOST_DEG: [f32; 2] = [75., 105.];
+const VIEW_UNDER_DEG: [f32; 2] = [10., 40.];
+/// Time constant that hides a camera cut.
+const VIEW_EASE_S: f32 = 0.1;
+
+/// Smooth 0 to 1 between two angles in degrees.
+fn ramp([from, to]: [f32; 2], angle_deg: f32) -> f32 {
+    let t = ((angle_deg - from) / (to - from)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Weights in VIEW_NAMES order for a camera at `eye` in the frame of the head:
+/// +X is the actor's left, +Z ahead. An unusable direction corrects nothing.
+fn view_correction(eye: Vec3) -> [f32; VIEW_NAMES.len()] {
+    let Some(eye) = eye.try_normalize() else {
+        return default();
+    };
+    let yaw_deg = eye.x.atan2(eye.z).to_degrees();
+    let pitch_deg = eye.y.clamp(-1., 1.).asin().to_degrees();
+    let seen = 1. - ramp(VIEW_LOST_DEG, yaw_deg.abs());
+    let turned = ramp(VIEW_TURN_DEG, yaw_deg.abs()) * seen;
+    // Seen from the actor's left, the right side is the far one.
+    let far = if yaw_deg > 0. {
+        [0., turned]
+    } else {
+        [turned, 0.]
+    };
+    let under = ramp(VIEW_UNDER_DEG, -pitch_deg) * seen * VIEW_LID_UNDER;
+    let [left, right] = far;
+    [
+        left * VIEW_LID_TURN + under,
+        right * VIEW_LID_TURN + under,
+        left * VIEW_BROW,
+        right * VIEW_BROW,
+        left * VIEW_CHEEK,
+        right * VIEW_CHEEK,
+    ]
+}
+
 /// A usable weight. NaN and infinity rest the channel.
 fn unit(weight: f32) -> f32 {
     if weight.is_finite() {
@@ -149,6 +207,9 @@ pub struct Performance {
     previews: [f32; PREVIEWS.len()],
     /// Least weight of "relaxed", already eased. Leaves the F6 choice alone.
     pub(crate) calm: f32,
+    /// The camera from the head, in the frame of the head. None when nobody looks.
+    eye: Option<Vec3>,
+    view: [f32; VIEW_NAMES.len()],
 }
 
 impl Performance {
@@ -165,6 +226,8 @@ impl Performance {
             preview: None,
             previews: default(),
             calm: 0.,
+            eye: None,
+            view: default(),
         };
         face.schedule_blink();
         face
@@ -268,6 +331,35 @@ impl Performance {
         for (i, name) in PREVIEWS.into_iter().enumerate() {
             set(name, asked.emotions[i], face.emotions[i]);
         }
+        self.correct_view(dt_s, &face, weights, settings);
+    }
+
+    /// Lays the view correction under blinks and emotions, which move the same
+    /// lids, brows and cheeks and always win. A name stays in the map once it is
+    /// written, so a moving camera does not allocate.
+    fn correct_view(
+        &mut self,
+        dt_s: f32,
+        face: &Face,
+        weights: &mut ExpressionOverrides,
+        settings: Option<&ExpressionSettings>,
+    ) {
+        let goal = self.eye.map_or(default(), view_correction);
+        let ease = 1. - (-dt_s / VIEW_EASE_S).exp();
+        let calm = 1. - face.emotions.iter().sum::<f32>().min(1.);
+        let Some(settings) = settings else {
+            return;
+        };
+        for (i, name) in VIEW_NAMES.into_iter().enumerate() {
+            self.view[i] += (goal[i] - self.view[i]) * ease;
+            let lid = if i < 2 { 1. - face.blink } else { 1. };
+            let value = unit(self.view[i] * calm * lid);
+            if let Some(slot) = weights.0.get_mut(name) {
+                *slot = value;
+            } else if value > 0.001 && settings.0.contains_key(name) {
+                weights.0.insert(name.to_owned(), value);
+            }
+        }
     }
 }
 
@@ -324,6 +416,7 @@ type FaceRig = (
     &'static mut ExpressionOverrides,
     Option<&'static ExpressionSettings>,
     Has<crate::silk::CustomAvatar>,
+    Option<&'static crate::locomotion::Skeleton>,
     Option<(&'static AudioPlayer<Voice>, &'static AudioSink)>,
 );
 
@@ -333,7 +426,14 @@ fn animate(
     mut cues: MessageReader<Reply>,
     mut roots: Query<FaceRig>,
     voices: Option<Res<Assets<Voice>>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    globals: Query<&GlobalTransform>,
 ) {
+    // Both transforms are from the last frame, which the easing hides.
+    let eye = cameras
+        .iter()
+        .find(|(camera, _)| camera.is_active)
+        .map(|(_, at)| at.translation());
     for cue in cues.read() {
         for (actor, mut face, ..) in &mut roots {
             if residents
@@ -344,7 +444,7 @@ fn animate(
             }
         }
     }
-    for (_, mut face, mut weights, settings, custom, playing) in &mut roots {
+    for (_, mut face, mut weights, settings, custom, skeleton, playing) in &mut roots {
         let audio = playing
             .and_then(|(clip, sink)| Some(voices.as_ref()?.get(&clip.0)?.at(sink.position())));
         if let Some(frame) = audio
@@ -352,6 +452,9 @@ fn animate(
         {
             info_once!("PCM playhead produced active VRM vowel weights");
         }
+        face.eye = eye
+            .zip(skeleton)
+            .and_then(|(eye, rig)| rig.seen_from(eye, |bone| globals.get(bone).ok().copied()));
         face.advance(time.delta_secs(), audio, &mut weights, settings, custom);
     }
 }
@@ -976,6 +1079,181 @@ mod tests {
         face.advance(0., None, &mut weights, None, false);
         assert_eq!(weights.0["relaxed"], 0.);
         assert!(weights.0["angry"] > 0.99);
+    }
+
+    fn seen(yaw_deg: f32, pitch_deg: f32) -> Vec3 {
+        let (yaw, pitch) = (yaw_deg.to_radians(), pitch_deg.to_radians());
+        3. * Vec3::new(
+            yaw.sin() * pitch.cos(),
+            pitch.sin(),
+            yaw.cos() * pitch.cos(),
+        )
+    }
+
+    fn view_settings(names: &[&str]) -> ExpressionSettings {
+        let mut settings = ExpressionSettings::default();
+        for name in names {
+            let none = [ExpressionOverrideType::None; 2];
+            settings
+                .0
+                .insert((*name).into(), setting("Other", false, none));
+        }
+        settings
+    }
+
+    #[test]
+    fn the_view_correction_is_bounded_mirrored_and_continuous() {
+        let limit = [
+            VIEW_LID_TURN + VIEW_LID_UNDER,
+            VIEW_LID_TURN + VIEW_LID_UNDER,
+            VIEW_BROW,
+            VIEW_BROW,
+            VIEW_CHEEK,
+            VIEW_CHEEK,
+        ];
+        assert_eq!(view_correction(seen(0., 0.)), [0.; 6]);
+        for pitch in (-85_i32..=85).step_by(5) {
+            let mut last = view_correction(seen(-180., pitch as f32));
+            for yaw in -180_i32..=180 {
+                let now = view_correction(seen(yaw as f32, pitch as f32));
+                let mirror = view_correction(seen(-yaw as f32, pitch as f32));
+                for i in 0..6 {
+                    assert!((0. ..=limit[i]).contains(&now[i]), "{yaw} {pitch} {now:?}");
+                    assert!((now[i] - mirror[i ^ 1]).abs() < 1e-4, "{yaw} {pitch}");
+                    assert!((now[i] - last[i]).abs() < 0.02, "{yaw} {pitch}");
+                    assert!(yaw.abs() < 105 || now[i] < 1e-4);
+                }
+                last = now;
+            }
+        }
+        // Seen from the actor's left, the right side is the far one.
+        let left = view_correction(seen(45., 0.));
+        assert!(left[1] > 0.06 && left[3] > 0.19 && left[5] > 0.29);
+        assert_eq!([left[0], left[2], left[4]], [0.; 3]);
+        for bad in [
+            Vec3::ZERO,
+            Vec3::NAN,
+            Vec3::INFINITY,
+            Vec3::X * f32::INFINITY,
+        ] {
+            assert_eq!(view_correction(bad), [0.; 6], "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_view_correction_yields_to_blinks_and_emotions() {
+        let settings = view_settings(&VIEW_NAMES);
+        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut weights = ExpressionOverrides::default();
+        let mut step = |face: &mut Performance, blink_s: f32| {
+            face.blink_s = blink_s;
+            face.advance(1. / 60., None, &mut weights, Some(&settings), true);
+            VIEW_NAMES.map(|name| weights.0.get(name).copied().unwrap_or_default())
+        };
+        face.eye = Some(seen(45., 0.));
+        // A camera cut eases in.
+        assert!((0.005..0.02).contains(&step(&mut face, -10.)[1]));
+        for _ in 0..90 {
+            step(&mut face, -10.);
+        }
+        let rest = step(&mut face, -10.);
+        assert!((rest[1] - VIEW_LID_TURN).abs() < 1e-3 && (rest[5] - VIEW_CHEEK).abs() < 1e-3);
+        let shut = step(&mut face, 0.08);
+        assert!(shut[1] < 1e-4);
+        assert!(shut[5] > 0.29);
+        face.cycle();
+        for _ in 0..90 {
+            step(&mut face, -10.);
+        }
+        assert!(step(&mut face, -10.).iter().all(|weight| *weight < 1e-3));
+        face.preview = None;
+        face.eye = None;
+        for _ in 0..90 {
+            step(&mut face, -10.);
+        }
+        assert!(step(&mut face, -10.).iter().all(|weight| *weight < 1e-3));
+    }
+
+    #[test]
+    fn the_active_camera_lowers_the_far_lid_of_a_bound_rig() {
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<Messages<Reply>>();
+        let actor = world.spawn_empty().id();
+        let [rig, ..] = crate::locomotion::test_rig(&mut world, actor);
+        let mut face = Performance::new(rig);
+        face.blink_s = -1e6;
+        world.entity_mut(rig).insert((
+            face,
+            ExpressionOverrides::default(),
+            view_settings(&VIEW_NAMES[..2]),
+        ));
+        let head = world
+            .get::<crate::locomotion::Skeleton>(rig)
+            .unwrap()
+            .head();
+        let head = world.get::<GlobalTransform>(head).unwrap().translation();
+        let mut camera = |at: Vec3, is_active: bool| {
+            world
+                .spawn((
+                    Camera3d::default(),
+                    Camera {
+                        is_active,
+                        ..default()
+                    },
+                    GlobalTransform::from_translation(at),
+                ))
+                .id()
+        };
+        // An inactive camera on the other side does not count.
+        camera(head + seen(-45., 0.), false);
+        let eye = camera(head + seen(45., 0.), true);
+        let lids = |world: &mut World| {
+            for _ in 0..90 {
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_millis(16));
+                world.run_system_once(animate).unwrap();
+            }
+            let weights = &world.get::<ExpressionOverrides>(rig).unwrap().0;
+            ["blinkLeft", "blinkRight"].map(|name| weights.get(name).copied().unwrap_or_default())
+        };
+        let [near, far] = lids(&mut world);
+        assert!(near < 1e-3 && (far - VIEW_LID_TURN).abs() < 1e-3);
+        let front = GlobalTransform::from_translation(head + seen(0., 0.));
+        *world.get_mut::<GlobalTransform>(eye).unwrap() = front;
+        assert!(lids(&mut world).iter().all(|lid| *lid < 1e-3));
+    }
+
+    #[test]
+    fn a_rig_without_the_shapes_gets_none_and_a_moving_camera_allocates_nothing() {
+        let run = |settings: Option<&ExpressionSettings>| {
+            let mut face = Performance::new(Entity::PLACEHOLDER);
+            let mut weights = ExpressionOverrides::default();
+            for _ in 0..30 {
+                face.blink_s = -10.;
+                face.eye = Some(seen(45., -30.));
+                face.advance(1. / 60., None, &mut weights, settings, true);
+            }
+            (face, weights)
+        };
+        let bare = view_settings(&["blink", "happy"]);
+        for settings in [None, Some(&bare)] {
+            assert!(run(settings).1.0.is_empty());
+        }
+        // The default player authors the lids only.
+        let lids = view_settings(&VIEW_NAMES[..2]);
+        let (mut face, mut weights) = run(Some(&lids));
+        assert_eq!(weights.0.len(), 2);
+        let used = crate::heap::allocs(|| {
+            for i in 0..720 {
+                face.blink_s = -10.;
+                face.eye = Some(seen(i as f32, -20.));
+                face.advance(1. / 60., None, &mut weights, Some(&lids), true);
+            }
+        });
+        assert_eq!(used, 0);
+        assert_eq!(weights.0.len(), 2);
     }
 
     #[test]

@@ -5,10 +5,6 @@
 //! Upstream has +X toward the actor's right, the mirror image of VRM 1.0 model
 //! space. Unsided Y and Z rotations change sign here. Sided ones keep theirs,
 //! because the side's own sign flips too. Side 0 is the left, as in `locomotion`.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no caller until locomotion.rs may be edited")
-)]
 
 use bevy::math::{Mat3, Quat, Vec3};
 
@@ -94,6 +90,7 @@ pub(crate) enum GestureKind {
 }
 
 impl GestureKind {
+    #[cfg(test)]
     pub(crate) const ALL: [Self; 4] = [
         Self::TurnWave,
         Self::Bow,
@@ -249,6 +246,9 @@ impl Bone {
 pub(crate) struct GesturePose {
     /// Hips offset from rest in model metres. The soles stay planted.
     pub(crate) root_m: Vec3,
+    /// How far the gesture crouches of its own accord, in model metres. The rest
+    /// of `root_m.y` is what the planted legs need.
+    pub(crate) drop_m: f32,
     turns: [Quat; BONES],
     /// Blend over the sampled clip, 0 at both ends.
     pub(crate) weight: f32,
@@ -576,6 +576,7 @@ fn two_hand_offer(state: &GestureState) -> Body {
 fn solve(body: &Body, legs: &Legs, weight: f32) -> GesturePose {
     let mut pose = GesturePose {
         root_m: body.root_m,
+        drop_m: -body.root_m.y,
         turns: [Quat::IDENTITY; BONES],
         weight,
     };

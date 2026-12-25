@@ -1,12 +1,17 @@
-//! Presentation only. Four original hand presets per side, with timing keyed to
+//! Presentation only. Original hand presets per side, with timing keyed to
 //! Handcraft contact landmarks (see NOTICE). Never receipts, saves or replay.
-use super::{Joint, SOCIAL_S, blend, smooth, turn};
+use super::{Joint, blend, smooth, turn};
 use bevy::prelude::*;
 use bevy_vrm1::prelude::*;
 use elnath_sim::Task;
 
 const DIGITS: usize = 5;
 const THUMB: usize = 4;
+
+/// Where the saucer and the cup sit in the hand: metres along it from the wrist,
+/// then out of the palm.
+pub(crate) const SAUCER_GRIP_M: Vec2 = Vec2::new(0.075, 0.022);
+pub(crate) const CUP_GRIP_M: Vec2 = Vec2::new(0.085, 0.03);
 
 // Degrees from the VRM T-pose, in catalog digit order (index, middle, ring,
 // little, thumb). A finger row is knuckle, middle and tip flexion, then spread
@@ -31,6 +36,32 @@ enum Preset {
     Grip,
     OpenWave,
     Fist,
+    /// Fingers hooked under a load, thumb over its edge.
+    Bundle,
+    /// A full wrap around a handle.
+    Tool,
+    /// Index and thumb pinch the cup. The other fingers curl under it.
+    Cup,
+    /// A nearly flat palm under the saucer, thumb on its rim.
+    Saucer,
+}
+
+/// What stays in the hands after the action that produced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Held {
+    /// Two hands, for gathered material.
+    Bundle,
+    /// The right hand, for a finished piece of work.
+    Tool,
+}
+
+impl Held {
+    fn presets(self) -> [Preset; 2] {
+        match self {
+            Self::Bundle => [Preset::Bundle; 2],
+            Self::Tool => [Preset::Relaxed, Preset::Tool],
+        }
+    }
 }
 
 impl Preset {
@@ -78,13 +109,53 @@ impl Preset {
                     [50., 36., 50., -2.],
                 ],
             ),
+            Self::Bundle => (
+                12.,
+                [
+                    [50., 58., 28., 3.],
+                    [54., 64., 32., 0.],
+                    [58., 66., 34., -2.],
+                    [60., 66., 34., -4.],
+                    [22., 18., 16., 0.],
+                ],
+            ),
+            Self::Tool => (
+                -8.,
+                [
+                    [62., 74., 38., 1.],
+                    [66., 78., 42., 0.],
+                    [70., 80., 44., -1.],
+                    [74., 80., 44., -3.],
+                    [38., 28., 28., 4.],
+                ],
+            ),
+            Self::Cup => (
+                0.,
+                [
+                    [44., 50., 24., 2.],
+                    [52., 60., 32., 0.],
+                    [60., 68., 38., -2.],
+                    [66., 72., 40., -4.],
+                    [26., 20., 16., 4.],
+                ],
+            ),
+            Self::Saucer => (
+                0.,
+                [
+                    [6., 14., 8., 8.],
+                    [8., 16., 10., 1.],
+                    [10., 18., 11., -6.],
+                    [12., 20., 12., -12.],
+                    [6., 8., 6., -10.],
+                ],
+            ),
         };
         Pose { wrist, digits }
     }
 }
 
 // Source frame, wrist flexion in degrees, percent closed from the open preset
-// to `Grip` per digit.
+// to the closed one per digit.
 struct Key(u16, i8, [u8; DIGITS]);
 
 const PICKUP_GRIP: &[Key] = &[
@@ -114,8 +185,8 @@ const GIFT_OFFER: &[Key] = &[
 ];
 
 impl Pose {
-    fn sample(keys: &[Key], phase: f32, open: Preset) -> Self {
-        let (mut pose, closed) = (open.pose(), Preset::Grip.pose());
+    fn sample(keys: &[Key], phase: f32, open: Preset, closed: Preset) -> Self {
+        let (mut pose, closed) = (open.pose(), closed.pose());
         let [_, .., last] = keys else {
             return pose;
         };
@@ -165,6 +236,12 @@ impl Pose {
 }
 
 const CARRY_S: f32 = 1.25;
+/// The load is up and settled here. A walk keeps the take at this point.
+const CARRY_KEPT_S: f32 = CARRY_S * 131. / 263.;
+/// Walk blend that counts as carrying something along.
+const CARRY_WALK: f32 = 0.3;
+/// A long walk still puts the load away after this long.
+const CARRY_LONGEST_S: f32 = 8.;
 // A crossfade covers 95% of the way in 0.15 s at any step length.
 const DECAY_PER_S: f32 = 20.;
 const RELEASED: f32 = 1e-3;
@@ -179,12 +256,28 @@ const AUTHORED_RAD: f32 = 0.15;
 pub(super) struct Action {
     pub(super) work: Option<Task>,
     pub(super) work_s: f32,
-    pub(super) social_s: f32,
-    pub(super) offer: bool,
+    pub(super) social: Option<Social>,
     pub(super) dodging: bool,
     pub(super) striking: bool,
     pub(super) flying: bool,
+    pub(super) walk: f32,
     pub(super) run: f32,
+}
+
+/// A greeting with the right hand or a gift with both, and how far it is, 0 to 1.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Social {
+    pub(super) offer: bool,
+    pub(super) phase: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Carry {
+    held: Held,
+    /// Into `CARRY_HOLD`, in seconds.
+    take_s: f32,
+    /// Since the load was picked up.
+    age_s: f32,
 }
 
 #[derive(Debug)]
@@ -205,34 +298,38 @@ impl Default for Track {
 
 #[derive(Default, Debug)]
 pub(super) struct Layer {
-    carry_s: f32,
+    carry: Option<Carry>,
     sprint: bool,
     // Left, right. Each hand fades on its own.
     tracks: [Track; 2],
 }
 
 impl Layer {
-    pub(super) fn carry(&mut self) {
-        self.carry_s = CARRY_S;
+    pub(super) fn carry(&mut self, held: Held) {
+        self.carry = Some(Carry {
+            held,
+            take_s: 0.,
+            age_s: 0.,
+        });
     }
 
     fn presets(&self, action: &Action) -> [Preset; 2] {
         use Preset::*;
-        let held = if self.carry_s > 0. { Grip } else { Relaxed };
+        let held = self.carry.map_or([Relaxed; 2], |c| c.held.presets());
         if action.dodging {
             [Fist; 2]
         } else if action.striking {
             // Only the right arm strikes.
-            [held, Fist]
-        } else if action.social_s > 0. {
+            [held[0], Fist]
+        } else if let Some(social) = action.social {
             // A gift takes both hands. A greeting leaves the left one busy.
-            [if action.offer { OpenWave } else { held }, OpenWave]
+            [if social.offer { OpenWave } else { held[0] }, OpenWave]
         } else if let Some(task) = action.work {
             // Only the right arm reaches while gathering.
             let left = if task == Task::Gather { Relaxed } else { Grip };
             [left, Grip]
-        } else if self.carry_s > 0. {
-            [Grip; 2]
+        } else if self.carry.is_some() {
+            held
         } else if action.flying || self.sprint {
             [Fist; 2]
         } else {
@@ -242,28 +339,38 @@ impl Layer {
 
     fn target(&self, preset: Preset, action: &Action) -> Pose {
         match preset {
-            Preset::Grip if self.carry_s > 0. => {
-                Pose::sample(CARRY_HOLD, 1. - self.carry_s / CARRY_S, Preset::Relaxed)
+            Preset::Bundle | Preset::Tool => {
+                let phase = self.carry.map_or(1., |c| c.take_s / CARRY_S);
+                Pose::sample(CARRY_HOLD, phase, Preset::Relaxed, preset)
             }
             Preset::Grip => {
                 let gather = action.work == Some(Task::Gather);
                 let phase = (action.work_s * if gather { 1. } else { 2. }).fract();
-                Pose::sample(PICKUP_GRIP, phase, Preset::Relaxed)
+                Pose::sample(PICKUP_GRIP, phase, Preset::Relaxed, preset)
             }
-            Preset::OpenWave if action.offer => {
-                Pose::sample(GIFT_OFFER, 1. - action.social_s / SOCIAL_S, preset)
-            }
+            Preset::OpenWave => match action.social {
+                Some(Social { offer: true, phase }) => {
+                    Pose::sample(GIFT_OFFER, phase, preset, Preset::Grip)
+                }
+                _ => preset.pose(),
+            },
             _ => preset.pose(),
         }
     }
 
     pub(super) fn advance(&mut self, action: &Action, dt: f32) {
-        let gift = action.social_s > 0. && action.offer;
-        self.carry_s = if action.dodging || action.work.is_some() || gift {
-            0.
-        } else {
-            (self.carry_s - dt).max(0.)
-        };
+        let gift = action.social.is_some_and(|s| s.offer);
+        let busy = action.dodging || action.work.is_some() || gift;
+        self.carry = self.carry.filter(|_| !busy).and_then(|mut carry| {
+            carry.age_s += dt;
+            let along = action.walk > CARRY_WALK && carry.age_s < CARRY_LONGEST_S;
+            carry.take_s = if along && carry.take_s <= CARRY_KEPT_S {
+                (carry.take_s + dt).min(CARRY_KEPT_S)
+            } else {
+                carry.take_s + dt
+            };
+            (carry.take_s < CARRY_S).then_some(carry)
+        });
         let threshold = if self.sprint { SPRINT_OFF } else { SPRINT_ON };
         self.sprint = action.run > threshold;
         for (side, preset) in self.presets(action).into_iter().enumerate() {
@@ -355,6 +462,8 @@ impl Hands {
     pub(super) fn blend_hands(
         &self,
         layer: &Layer,
+        // Of an arm that a gesture has taken over.
+        wrists: [Option<(f32, Quat)>; 2],
         tea: Option<(f32, [Quat; 2])>,
         mut apply: impl FnMut(Entity, &dyn Fn(Quat) -> Quat),
     ) {
@@ -367,7 +476,10 @@ impl Hands {
                 } else {
                     digit_weight(track.weight, sampled, joint.rest.rotation)
                 };
-                let posed = blend(sampled, target, weight);
+                let mut posed = blend(sampled, target, weight);
+                if let (0, Some((weight, wrist))) = (slot, wrists[side]) {
+                    posed = blend(posed, joint.rotated(wrist), weight);
+                }
                 let Some((weight, wrists)) = tea else {
                     return posed;
                 };
@@ -375,7 +487,7 @@ impl Hands {
                 let held = if slot == 0 {
                     wrists[side]
                 } else {
-                    [Preset::Relaxed, Preset::Grip][side]
+                    [Preset::Saucer, Preset::Cup][side]
                         .pose()
                         .joint_delta(slot, [1., -1.][side])
                 };
@@ -390,12 +502,20 @@ mod tests {
     use super::super::STEP_S;
     use super::*;
 
-    const PRESETS: [Preset; 4] = [
+    const PRESETS: [Preset; 8] = [
         Preset::Relaxed,
         Preset::Grip,
         Preset::OpenWave,
         Preset::Fist,
+        Preset::Bundle,
+        Preset::Tool,
+        Preset::Cup,
+        Preset::Saucer,
     ];
+    const GREET: Social = Social {
+        offer: false,
+        phase: 0.,
+    };
     const LEFT: usize = 0;
     const RIGHT: usize = 1;
 
@@ -425,13 +545,14 @@ mod tests {
 
         fn takes(steps: usize) -> impl Iterator<Item = Self> {
             [
-                (PICKUP_GRIP, Preset::Relaxed),
-                (CARRY_HOLD, Preset::Relaxed),
-                (GIFT_OFFER, Preset::OpenWave),
+                (PICKUP_GRIP, Preset::Relaxed, Preset::Grip),
+                (CARRY_HOLD, Preset::Relaxed, Preset::Bundle),
+                (CARRY_HOLD, Preset::Relaxed, Preset::Tool),
+                (GIFT_OFFER, Preset::OpenWave, Preset::Grip),
             ]
             .into_iter()
-            .flat_map(move |(keys, open)| {
-                (0..=steps).map(move |i| Self::sample(keys, i as f32 / steps as f32, open))
+            .flat_map(move |(keys, open, closed)| {
+                (0..=steps).map(move |i| Self::sample(keys, i as f32 / steps as f32, open, closed))
             })
         }
     }
@@ -646,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn presets_read_as_four_different_hands() {
+    fn presets_read_as_different_hands() {
         let curl = |p: Preset, d: usize| p.pose().digits[d][..3].iter().sum::<f32>();
         for d in 0..THUMB {
             assert!(curl(Preset::OpenWave, d) < 10.);
@@ -656,10 +777,17 @@ mod tests {
         }
         let fan = |p: Preset| p.pose().digits[0][3] - p.pose().digits[3][3];
         assert!(fan(Preset::OpenWave) > 25. && fan(Preset::Relaxed) < 10.);
-        let check = Pose::sample(CARRY_HOLD, 142. / 263., Preset::Relaxed);
-        assert!(check.digits[THUMB][0] < 25. && check.digits[2][0] > 60.);
+        // A handle is wrapped tighter than a load, and a saucer lies on a palm
+        // that is open but not stretched.
+        for d in 0..THUMB {
+            assert!(curl(Preset::Tool, d) > curl(Preset::Bundle, d) + 20.);
+            assert!((20.0..50.).contains(&curl(Preset::Saucer, d)));
+        }
+        assert!(curl(Preset::Cup, 3) > curl(Preset::Cup, 0) + 40.);
+        let check = Pose::sample(CARRY_HOLD, 142. / 263., Preset::Relaxed, Preset::Bundle);
+        assert!(check.digits[THUMB][0] < 25. && check.digits[2][0] > 50.);
         assert_eq!(
-            Pose::sample(GIFT_OFFER, 1., Preset::OpenWave).digits,
+            Pose::sample(GIFT_OFFER, 1., Preset::OpenWave, Preset::Grip).digits,
             Preset::OpenWave.pose().digits
         );
     }
@@ -674,40 +802,47 @@ mod tests {
             ..idle
         };
         let greet = Action {
-            social_s: SOCIAL_S,
+            social: Some(GREET),
             ..idle
         };
+        let load = Some(Held::Bundle);
+        let tool = Some(Held::Tool);
         let air = Action {
             flying: true,
             ..idle
         };
         let sprint = Action { run: 1., ..idle };
         for (name, action, carry, expected) in [
-            ("idle", idle, false, [Relaxed; 2]),
-            ("walk", Action { run: 0.2, ..idle }, false, [Relaxed; 2]),
-            ("sprint", sprint, false, [Fist; 2]),
-            ("airborne", air, false, [Fist; 2]),
-            ("gather", gather, false, [Relaxed, Grip]),
+            ("idle", idle, None, [Relaxed; 2]),
+            ("walk", Action { run: 0.2, ..idle }, None, [Relaxed; 2]),
+            ("sprint", sprint, None, [Fist; 2]),
+            ("airborne", air, None, [Fist; 2]),
+            ("gather", gather, None, [Relaxed, Grip]),
             (
                 "craft",
                 Action {
                     work: craft,
                     ..idle
                 },
-                false,
+                None,
                 [Grip; 2],
             ),
-            ("carry", idle, true, [Grip; 2]),
-            ("sprinting carry", sprint, true, [Grip; 2]),
-            ("greet", greet, false, [Relaxed, OpenWave]),
-            ("greet while carrying", greet, true, [Grip, OpenWave]),
+            ("carry", idle, load, [Bundle; 2]),
+            ("sprinting carry", sprint, load, [Bundle; 2]),
+            ("carry one piece", idle, tool, [Relaxed, Tool]),
+            ("greet", greet, None, [Relaxed, OpenWave]),
+            ("greet while carrying", greet, load, [Bundle, OpenWave]),
+            ("greet with a piece", greet, tool, [Relaxed, OpenWave]),
             (
                 "gift",
                 Action {
-                    offer: true,
-                    ..greet
+                    social: Some(Social {
+                        offer: true,
+                        ..GREET
+                    }),
+                    ..idle
                 },
-                true,
+                load,
                 [OpenWave; 2],
             ),
             (
@@ -716,13 +851,13 @@ mod tests {
                     dodging: true,
                     ..gather
                 },
-                true,
+                load,
                 [Fist; 2],
             ),
         ] {
             let mut layer = Layer::default();
-            if carry {
-                layer.carry();
+            if let Some(held) = carry {
+                layer.carry(held);
             }
             layer.advance(&action, STEP_S);
             assert_eq!(layer.presets(&action), expected, "{name}");
@@ -790,13 +925,16 @@ mod tests {
         assert!(left.pose.gap(&relaxed) < 1e-3 && left.weight == 0.);
         assert!(right.pose.digits[1][1] > 60. && right.weight > 0.99);
 
-        layer.carry();
+        layer.carry(Held::Bundle);
         for _ in 0..12 {
             layer.advance(&default(), STEP_S);
         }
         for tick in 1..=18 {
             let greet = Action {
-                social_s: SOCIAL_S - tick as f32 * STEP_S,
+                social: Some(Social {
+                    phase: tick as f32 / 40.,
+                    ..GREET
+                }),
                 ..default()
             };
             layer.advance(&greet, STEP_S);
@@ -804,7 +942,117 @@ mod tests {
         let [left, right] = &layer.tracks;
         assert!(left.pose.digits[1][1] > 60., "the carried item stays held");
         assert!(right.pose.gap(&Preset::OpenWave.pose()) < 1.);
-        assert!(layer.carry_s > 0.);
+        assert!(layer.carry.is_some());
+    }
+
+    #[test]
+    fn a_walk_keeps_the_load_and_a_stop_puts_it_down() {
+        let walk = Action {
+            walk: 1.,
+            ..default()
+        };
+        let ticks = |seconds: f32| (seconds / STEP_S) as usize;
+        for held in [Held::Bundle, Held::Tool] {
+            let closed = held.presets()[RIGHT].pose();
+            let mut layer = Layer::default();
+            layer.carry(held);
+            let mut last = layer.tracks[RIGHT].pose;
+            let mut run = |layer: &mut Layer, action: &Action, seconds: f32| {
+                for _ in 0..ticks(seconds) {
+                    layer.advance(action, STEP_S);
+                    let pose = layer.tracks[RIGHT].pose;
+                    assert!(pose.gap(&last) < 25., "no finger snaps");
+                    last = pose;
+                }
+            };
+            // Long past the length of the standing take.
+            run(&mut layer, &walk, CARRY_S * 4.);
+            assert!(layer.carry.is_some());
+            let hand = &layer.tracks[RIGHT];
+            for (now, held) in hand.pose.digits.iter().zip(closed.digits) {
+                assert!(now.iter().zip(held).all(|(a, b)| (a - b).abs() < 1.));
+            }
+            assert!(hand.weight > 0.99);
+            let left = layer.tracks[LEFT].weight;
+            assert_eq!(left > 0.99, held == Held::Bundle, "{held:?} {left}");
+            // Standing still finishes the take and frees both hands.
+            run(&mut layer, &default(), CARRY_S - CARRY_KEPT_S + 0.05);
+            assert!(layer.carry.is_none());
+            run(&mut layer, &default(), 0.5);
+            assert!(layer.tracks.iter().all(|t| t.weight == 0.));
+
+            // Nobody carries it for ever, and a dodge drops it at once.
+            layer.carry(held);
+            run(&mut layer, &walk, CARRY_LONGEST_S + CARRY_S);
+            assert!(layer.carry.is_none());
+            layer.carry(held);
+            let dodge = Action {
+                dodging: true,
+                ..walk
+            };
+            layer.advance(&dodge, STEP_S);
+            assert!(layer.carry.is_none());
+        }
+    }
+
+    #[test]
+    fn hands_never_allocate() {
+        let mut world = World::new();
+        let [wrist, finger] = [(); 2].map(|_| world.spawn_empty().id());
+        let root = world
+            .spawn((
+                RightHandBoneEntity(wrist),
+                RightIndexProximalBoneEntity(finger),
+            ))
+            .id();
+        let hands = Hands::bind(&world.entity(root), joint);
+        let mut layer = Layer::default();
+        let wave = [None, Some((0.5, Quat::from_rotation_y(0.3)))];
+        let count = crate::heap::allocs(|| {
+            for tick in 0..300 {
+                if tick % 100 == 0 {
+                    layer.carry(Held::Bundle);
+                }
+                let action = Action {
+                    walk: f32::from(tick % 100 < 50),
+                    social: (tick % 70 < 20).then_some(GREET),
+                    ..default()
+                };
+                layer.advance(&action, STEP_S);
+                hands.blend_hands(&layer, wave, Some((0.5, [Quat::IDENTITY; 2])), |_, pose| {
+                    std::hint::black_box(pose(Quat::IDENTITY));
+                });
+            }
+        });
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn a_gesture_turns_only_the_wrist_of_its_own_arm() {
+        let mut world = World::new();
+        let [left, right, finger] = [(); 3].map(|_| world.spawn_empty().id());
+        let root = world
+            .spawn((
+                LeftHandBoneEntity(left),
+                RightHandBoneEntity(right),
+                RightIndexProximalBoneEntity(finger),
+            ))
+            .id();
+        let hands = Hands::bind(&world.entity(root), joint);
+        let turn = Quat::from_rotation_y(0.6);
+        let sample = |weight: f32| {
+            let mut out = Vec::new();
+            let wrists = [None, Some((weight, turn))];
+            hands.blend_hands(&Layer::default(), wrists, None, |_, pose| {
+                out.push(pose(Quat::IDENTITY));
+            });
+            out
+        };
+        let (none, half, full) = (sample(0.), sample(0.5), sample(1.));
+        assert_eq!(none[1], Quat::IDENTITY);
+        assert!((half[1].angle_between(Quat::IDENTITY) - 0.3).abs() < 1e-3);
+        assert!(full[1].angle_between(turn) < 1e-3);
+        assert_eq!((none[0], none[2]), (full[0], full[2]));
     }
 
     #[test]
@@ -817,11 +1065,16 @@ mod tests {
         fist.advance(&dodge, 1.);
         let posed = |world: &World, root: Entity| {
             let mut seen = Vec::new();
-            Hands::bind(&world.entity(root), joint).blend_hands(&fist, None, |id, pose| {
-                let bone = pose(Quat::IDENTITY);
-                assert!(bone.is_normalized());
-                seen.push((id, bone));
-            });
+            Hands::bind(&world.entity(root), joint).blend_hands(
+                &fist,
+                [None; 2],
+                None,
+                |id, pose| {
+                    let bone = pose(Quat::IDENTITY);
+                    assert!(bone.is_normalized());
+                    seen.push((id, bone));
+                },
+            );
             seen
         };
         let mut world = World::new();
@@ -907,7 +1160,7 @@ mod tests {
         let authored = Quat::from_rotation_z(-0.4);
         let sample = |layer: &Layer, clip: Quat| {
             let mut out = Vec::new();
-            hands.blend_hands(layer, None, |_, pose| out.push(pose(clip)));
+            hands.blend_hands(layer, [None; 2], None, |_, pose| out.push(pose(clip)));
             out
         };
         let idle = Layer::default();
