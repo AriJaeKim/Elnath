@@ -3,7 +3,7 @@
 - Date: 2026-12-25 JST
 - Tested commit: `d71b7a33d496be284269804d04f58b63086f74c0` (blind-review fix pass over `b2b547b8cf443b4e7f7ee66c4104a0a93765e0e0`)
 - Base: `origin/main` at `94645d3910886a651b5c870d6837d8bcd8920b35`
-- Host: Windows (`DESKTOP-5PR6M9A`), 11th Gen Intel(R) Core(TM) i7-11370H @ 3.30GHz, NVIDIA GeForce RTX 3050 Ti Laptop GPU, unoptimized dev/test build (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_DEV_DEBUG=0`)
+- Host: Windows (`secondary Windows 11 laptop`), 11th Gen Intel(R) Core(TM) i7-11370H @ 3.30GHz, NVIDIA GeForce RTX 3050 Ti Laptop GPU, unoptimized dev/test build (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_DEV_DEBUG=0`)
 
 ## Summary of Changes
 

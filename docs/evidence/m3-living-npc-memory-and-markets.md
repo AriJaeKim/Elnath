@@ -3,7 +3,7 @@
 - Date: 2026-12-25 JST
 - Tested commit: 6e889ca39cb308907caf3e8a7acf5e4ce41e53af
 - Base: main at 94645d3910886a651b5c870d6837d8bcd8920b35
-- Host: DESKTOP-5PR6M9A, Windows 11, CPU only, debug build (`CARGO_BUILD_JOBS=2`)
+- Host: secondary Windows 11 laptop, Windows 11, CPU only, debug build (`CARGO_BUILD_JOBS=2`)
 
 ## Commands
 

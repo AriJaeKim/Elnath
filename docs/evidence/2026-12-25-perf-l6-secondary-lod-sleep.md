@@ -3,7 +3,7 @@
 - Date: 2026-12-25 JST
 - Tested commit: `a79675a6fa6217aea81487f352eef87c66262b2c`
 - Base: `origin/main` at `94645d3910886a651b5c870d6837d8bcd8920b35`
-- Host: Windows 11 (`Ariels-PC`), AMD Ryzen 7 7800X3D, debug build, CPU-only checks (`CARGO_BUILD_JOBS=4`, `--test-threads=4`, `_LINK_=-DEBUG:NONE`, `RUSTC_WRAPPER=""`).
+- Host: Windows 11 (`primary Windows 11 desktop`), AMD Ryzen 7 7800X3D, debug build, CPU-only checks (`CARGO_BUILD_JOBS=4`, `--test-threads=4`, `_LINK_=-DEBUG:NONE`, `RUSTC_WRAPPER=""`).
 
 ## Changes
 

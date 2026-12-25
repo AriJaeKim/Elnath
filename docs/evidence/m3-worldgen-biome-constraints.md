@@ -3,7 +3,7 @@
 - Date: 2026-12-25 JST
 - Tested commit: `d8c7cf4c4982e2081226067cfc4ac4c6ca7e0f3c`
 - Base: `origin/main` at `94645d3910886a651b5c870d6837d8bcd8920b35`
-- Host: `DESKTOP-5PR6M9A`, Windows 11 Home, Intel Core i7-11370H @ 3.30 GHz, 31.8 GB RAM, Rust 1.100.1, CPU only (`CARGO_BUILD_JOBS=2`). Debug build unless `--release` is stated. No GPU run or human playtest.
+- Host: `secondary Windows 11 laptop`, Windows 11 Home, Intel Core i7-11370H @ 3.30 GHz, 31.8 GB RAM, Rust 1.100.1, CPU only (`CARGO_BUILD_JOBS=2`). Debug build unless `--release` is stated. No GPU run or human playtest.
 
 ## Commands
 
@@ -34,7 +34,7 @@ Test breakdown for `cargo test --locked -p elnath_worldgen -- --test-threads=2` 
 
 ## Performance Pass (`docs/TOOL_RULESET.md` §3)
 
-Release build (`--release --locked`), single thread, 101 repeats after 10 warm-ups, pooled across the six pinned profile seeds (`0, 5, 8, 42, 99, 1337`) at region `(0, 0)` on `DESKTOP-5PR6M9A`.
+Release build (`--release --locked`), single thread, 101 repeats after 10 warm-ups, pooled across the six pinned profile seeds (`0, 5, 8, 42, 99, 1337`) at region `(0, 0)` on `secondary Windows 11 laptop`.
 
 | Case | p50 (ms) | p95 (ms) | Reference baseline p50 / p95 (`docs/SYSTEMS.md`) |
 |---|---:|---:|---:|
@@ -72,4 +72,4 @@ Release build (`--release --locked`), single thread, 101 repeats after 10 warm-u
 - `elnath_sim`, `elnath_net`, and `elnath_client` test suites were not rerun because their source files and `elnath_worldgen`'s pinned `generate` / `NavBake` outputs did not change.
 - `BiomeProfile` is not yet wired to alter terrain elevation curves or client visuals (doing so requires a versioned generator bump so existing Atlas saves are not rejected).
 - No GPU capture or human playtest was performed (CPU-only worldgen slice).
-- Single release timing run on `DESKTOP-5PR6M9A`; uncached p95 reflects occasional Windows background scheduling jitter while p50 matches or improves on the recorded baseline.
+- Single release timing run on `secondary Windows 11 laptop`; uncached p95 reflects occasional Windows background scheduling jitter while p50 matches or improves on the recorded baseline.

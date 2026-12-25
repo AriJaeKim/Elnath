@@ -3,7 +3,7 @@
 - Date: 2026-12-24 JST
 - Tested commit: `d0c8066fa89273dc2dcbf4a07ca841208ab04bdd`
 - Base: `origin/main` at `67cbb6353f4ec6413741dab9a5db91e9a59655ee`
-- Host: Windows (`Ariels-PC`), CPU, docs-only (no Rust build)
+- Host: Windows (`primary Windows 11 desktop`), CPU, docs-only (no Rust build)
 
 ## Commands
 

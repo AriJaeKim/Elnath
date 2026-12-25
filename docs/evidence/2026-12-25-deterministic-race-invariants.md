@@ -3,7 +3,7 @@
 - Date: 2026-12-25 JST
 - Tested commit: 90524ba8f8bbbf605f4d6df08df9d6ef3fc5ed6d
 - Base: `origin/main` at 436fc0ecb4ec44ce3a887d5b32eca71f45c82a02
-- Host: `Ariels-PC`, Windows 11, Ryzen 7 7800X3D, 31.1 GB RAM. Debug build unless the command says `--release`. No GPU.
+- Host: `primary Windows 11 desktop`, Windows 11, Ryzen 7 7800X3D, 31.1 GB RAM. Debug build unless the command says `--release`. No GPU.
 
 ## Commands
 
