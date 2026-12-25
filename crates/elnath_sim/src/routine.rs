@@ -30,6 +30,16 @@ const GATHERING_GIFT_TRUST: u32 = 1;
 /// What a shortage adds to gathering and a dusk gathering to the plaza.
 const SHORTAGE_GATHER_SCORE: i32 = 24;
 const GATHERING_SOCIAL_SCORE: i32 = 10;
+/// The most raw supplies a resident stores. Anything more is lost.
+pub const MAX_RESIDENT_SUPPLIES: u16 = 64;
+/// The share of a store that spoils at each midnight, in basis points and
+/// rounded down: one piece in eight.
+pub const DAILY_SPOILAGE_BPS: u32 = 1_250;
+const BPS_SCALE: u32 = 10_000;
+/// Raw material the stall keeps from every sale. Buyers still pay [`BUY_COST`].
+pub const STALL_TAX_RAW: usize = 1;
+/// Raw material a sale adds to the seller's store.
+pub const SELLER_NET_RAW: usize = BUY_COST - STALL_TAX_RAW;
 
 /// What one resident knows of one player, keyed by actor slot.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +285,26 @@ impl Routine {
         }
     }
 
+    /// Put raw supplies away. Whatever does not fit is lost.
+    fn store(&mut self, raw: u16) {
+        self.supplies = self.supplies.saturating_add(raw);
+        self.clamp_supplies();
+    }
+
+    /// Drop supplies above the cap, as a save from before the cap can hold.
+    /// Returns whether there were any.
+    pub(crate) fn clamp_supplies(&mut self) -> bool {
+        let over = self.supplies > MAX_RESIDENT_SUPPLIES;
+        self.supplies = self.supplies.min(MAX_RESIDENT_SUPPLIES);
+        over
+    }
+
+    /// Midnight: [`DAILY_SPOILAGE_BPS`] of the store spoils.
+    pub(crate) fn spoil(&mut self) {
+        let spoiled = u32::from(self.supplies) * DAILY_SPOILAGE_BPS / BPS_SCALE;
+        self.supplies -= spoiled as u16;
+    }
+
     fn acquaint(&mut self, actor: usize, clock: &WorldClock) {
         self.establish_standing(actor);
         if !self.has_met(actor) {
@@ -290,7 +320,7 @@ impl Routine {
             person.favours = person.favours.saturating_add(1);
             person.pestered = 0;
             person.boundaries.space_until = 0;
-            self.supplies = self.supplies.saturating_add(1);
+            self.store(1);
             self.needs[Goal::Gather as usize] = 0;
             self.remember(clock, Event::HelpedByPlayer(actor));
         } else {
@@ -343,12 +373,12 @@ impl Routine {
         self.remember(clock, Event::FilledCommission { from, item });
     }
 
-    /// A sale is neither a gift nor a commission. The whole raw payment
-    /// replenishes the workshop. The seller remembers the buyer and `payment`,
-    /// the material in the first slot offered.
+    /// A sale is neither a gift nor a commission. The raw payment less
+    /// [`STALL_TAX_RAW`] replenishes the workshop. The seller remembers the
+    /// buyer and `payment`, the material in the first slot offered.
     pub(crate) fn sell(&mut self, buyer: usize, item: Item, payment: ItemKind, clock: &WorldClock) {
         self.establish_standing(buyer);
-        self.supplies = self.supplies.saturating_add(BUY_COST as u16);
+        self.store(SELLER_NET_RAW as u16);
         self.remember(
             clock,
             Event::SoldAtMarket {
@@ -378,7 +408,7 @@ impl Routine {
                 earned += SHORTAGE_GIFT_TRUST;
                 if item.provenance.is_none() {
                     // Raw material goes straight into the stores.
-                    self.supplies = self.supplies.saturating_add(1);
+                    self.store(1);
                     self.needs[Goal::Gather as usize] = 0;
                 }
             }
@@ -516,7 +546,7 @@ impl Routine {
                 let i = self.goal as usize;
                 self.completed[i] = self.completed[i].saturating_add(1);
                 match self.goal {
-                    Gather => self.supplies = self.supplies.saturating_add(1),
+                    Gather => self.store(1),
                     Work if self.supplies > 0 && room => {
                         self.supplies -= 1;
                         self.goods_made = self.goods_made.saturating_add(1);
@@ -608,7 +638,7 @@ impl Routine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CraftedProvenance, ItemKind, NpcId, quality};
+    use crate::{CraftedProvenance, ItemKind, Maker, NpcId, quality};
 
     const SECOND: u64 = TICKS_PER_SECOND as u64;
 
@@ -1136,5 +1166,56 @@ mod tests {
         let mut full = routine.clone();
         full.heard = vec![news; crate::MAX_HEARSAY + 1];
         assert!(!full.valid(1, 2, 300, 0));
+    }
+
+    #[test]
+    fn stores_hold_64_lose_an_eighth_a_day_and_sales_pay_one_less() {
+        assert_eq!((BUY_COST, STALL_TAX_RAW, SELLER_NET_RAW), (3, 1, 2));
+        assert_eq!(MAX_RESIDENT_SUPPLIES, 64);
+        let mut store = Routine::default();
+        for supplies in 0..=u16::MAX {
+            store.supplies = supplies;
+            store.spoil();
+            assert_eq!(store.supplies, supplies - (supplies >> 3));
+        }
+        let dawn = clock(TimeOfDay::Dawn, Weather::Clear);
+        let shortage = Some(LocalEvent::SupplyShortage);
+        let pot = Item::crafted(ItemKind::Pot, Maker::Actor(0), 1, 1, 1);
+        let reed = Item::raw(ItemKind::Reed);
+        type Fill<'a> = &'a dyn Fn(&mut Routine);
+        let sites: [(Fill, u16); 3] = [
+            (&|r| r.meet(0, true, 0, &dawn), 1),
+            (&|r| r.sell(0, pot, ItemKind::Reed, &dawn), 2),
+            (&|r| r.receive(0, reed, 0, &dawn, shortage), 1),
+        ];
+        for (fill, added) in sites {
+            for before in [0, 62, 63, 64] {
+                let mut routine = Routine {
+                    supplies: before,
+                    ..Routine::default()
+                };
+                fill(&mut routine);
+                assert_eq!(routine.supplies, (before + added).min(64));
+            }
+        }
+        // A resident's own gathering stops at the cap too.
+        let mut routine = Routine {
+            supplies: MAX_RESIDENT_SUPPLIES,
+            ..Routine::default()
+        };
+        let farmer = npc(Personality::Patient);
+        for second in 1..600 {
+            routine.decide(&farmer, None, &dawn, second * SECOND, true);
+            assert!(routine.supplies <= MAX_RESIDENT_SUPPLIES);
+        }
+        // Saves from before the cap stay valid. Loading cuts them down.
+        let mut old = Routine {
+            supplies: 200,
+            ..Routine::default()
+        };
+        assert!(old.valid(0, 0, 0, 0));
+        assert!(old.clamp_supplies());
+        assert_eq!(old.supplies, MAX_RESIDENT_SUPPLIES);
+        assert!(!old.clamp_supplies());
     }
 }

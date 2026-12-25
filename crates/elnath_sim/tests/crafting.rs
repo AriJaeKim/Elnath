@@ -219,8 +219,8 @@ fn a_selected_piece_keeps_its_maker_through_purchase_replay_and_gifting() {
         assert_eq!(world.inventory(1).unwrap().items(), [Item::raw(Reed); 5]);
         assert!(!world.market().contains(&piece));
         let routine = &world.residents()[seller].routine;
-        // The whole payment lands in the seller's stores.
-        assert_eq!(routine.supplies, supplies + BUY_COST as u16);
+        // The payment less the stall tax lands in the seller's stores.
+        assert_eq!(routine.supplies, supplies + SELLER_NET_RAW as u16);
         assert_eq!(routine.people[&0].reputation, 1);
         assert_eq!(routine.people[&0].last_seen, 0);
         assert!(

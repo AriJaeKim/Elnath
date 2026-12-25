@@ -43,7 +43,7 @@ class CrateRules(unittest.TestCase):
                       "BUY_COST", "DOSE"],
             "market": ["SLOTS_PER_KIND", "SHELF_LIFE_DAYS", "RESERVED_SLOTS"],
             "routine": ["NEED_CAP", "QUALITY_PER_TRUST", "SHORTAGE_GIFT_TRUST", "SHORTAGE_GATHER_SCORE",
-                        "GATHERING_SOCIAL_SCORE"],
+                        "GATHERING_SOCIAL_SCORE", "MAX_RESIDENT_SUPPLIES", "DAILY_SPOILAGE_BPS", "STALL_TAX_RAW"],
             "social": ["MAX_TRUST"],
             "events": ["SHORTAGE_PER_RESIDENT", "SHORTAGE_GIFT_RELIEF", "MAX_SHORTAGE"],
         }
@@ -85,7 +85,8 @@ class CrateRules(unittest.TestCase):
                 "Weather::Storm => scores[Rest as usize] += 12,",
                 "person.trust = (person.trust + 2).min(MAX_TRUST);",
                 "Work if self.supplies > 0 && room => { self.supplies -= 1;",
-                "supplies.saturating_add(BUY_COST as u16)",
+                "self.store(SELLER_NET_RAW as u16);",
+                "SELLER_NET_RAW: usize = BUY_COST - STALL_TAX_RAW;",
             ],
             "market": ["open > behind.take(RESERVED_SLOTS).count()"],
             "content": ["Background::TravellingSmith => (ItemKind::Blade, 1)",
@@ -208,10 +209,33 @@ class Forecast(unittest.TestCase):
         with patch.object(eco.Player, "value", return_value=7), self.assertRaises(eco.LedgerError):
             eco.simulate(eco.Config(days=1))
 
-    def test_village_stores_stay_near_the_rust_year(self):
-        # docs/SYSTEMS.md: 5,600, 21,360 and 12,634 units on three seeds without a customer.
+    def test_spoilage_and_tax_match_the_crate(self):
+        village = eco.Village(3, random.Random(1))
+        flows = Counter()
+        for resident, held in zip(village.residents, (7, 63, 64)):
+            resident.supplies = held
+        village.spoil(flows)
+        self.assertEqual([r.supplies for r in village.residents], [7, 56, 56])
+        self.assertEqual(flows["spoilage_lost"], 15)
+        village.store(village.residents[1], 9, flows)
+        self.assertEqual((village.residents[1].supplies, flows["supply_overflow"]), (64, 1))
+        self.assertEqual(eco.DAILY_SPOILAGE_BPS * 8, 10_000)  # the crate's supplies >> 3
+        for row in self.year["horizons"]:
+            self.assertGreater(row["flows"]["purchases"], 0)
+            self.assertEqual(row["destroyed_raw"]["market_tax"], row["flows"]["purchases"])
+
+    def test_sinks_bound_the_stores(self):
         for seed in (7, 42, 99):
-            row = eco.simulate(eco.Config(players=0, residents=16, seed=seed))["horizons"][-1]
+            for players in (0, 16):
+                row = eco.simulate(eco.Config(players=players, residents=16, seed=seed))["horizons"][-1]
+                self.assertLessEqual(row["largest_store"], eco.MAX_RESIDENT_SUPPLIES)
+                self.assertGreater(row["destroyed_raw"]["store_spoilage"], 0)
+                self.assertNotIn("RUNAWAY_INFLATION:residents", row["flags"])
+
+    def test_village_stores_without_sinks_stay_near_the_old_rust_year(self):
+        # Before the sinks: 5,600, 21,360 and 12,634 units on three seeds without a customer.
+        for seed in (7, 42, 99):
+            row = eco.simulate(eco.Config(players=0, residents=16, seed=seed, sinks=False))["horizons"][-1]
             self.assertTrue(5_600 <= row["economy"]["residents"]["net_raw"] <= 21_360, seed)
             self.assertEqual(row["economy"]["players"]["faucet_raw"], 0)
             self.assertIn("RUNAWAY_INFLATION:residents", row["flags"])
@@ -263,7 +287,7 @@ class Forecast(unittest.TestCase):
     def test_config_is_strict(self):
         for bad in ({"days": 0}, {"days": 1.5}, {"days": True}, {"players": -1}, {"residents": 0},
                     {"residents": 257}, {"seed": -1}, {"seed": 1 << 64}, {"play_seconds": 241},
-                    {"buy_chance": 1.1}, {"buy_chance": float("nan")}, {"buy_chance": "1"}):
+                    {"buy_chance": 1.1}, {"buy_chance": float("nan")}, {"buy_chance": "1"}, {"sinks": 1}):
             with self.subTest(bad), self.assertRaises(ValueError):
                 eco.Config(**bad)
 

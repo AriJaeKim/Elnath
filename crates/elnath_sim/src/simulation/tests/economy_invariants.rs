@@ -1,14 +1,13 @@
 //! Two makers compete for the same daily order. Only idle time is compressed.
 use crate::{
-    Background, Boosts, DAY_SECONDS, Event, INVENTORY_SLOTS, ItemKind,
+    Background, Boosts, DAY_TICKS, Event, INVENTORY_SLOTS, ItemKind,
     ItemKind::{HerbalTonic, Pot, Reed, WayfarerRation},
     MAX_EPISODES, MAX_QUALITY, MAX_SKILL_LEVEL, MAX_STREAK, Maker, PositionMm, QualityTier,
     RegionIntent::{self, Craft, Gather, Gift, Move, UseItem},
-    Simulation, Skill, Skills, TICKS_PER_SECOND, Task, WorldBundle,
+    Simulation, Skill, Skills, Task, WorldBundle,
 };
 use serde::Serialize;
 
-const DAY_TICKS: u64 = DAY_SECONDS * TICKS_PER_SECOND as u64;
 const MAKERS: usize = 2;
 const STOCK: usize = INVENTORY_SLOTS - 2;
 
