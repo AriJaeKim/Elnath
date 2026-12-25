@@ -61,6 +61,8 @@ jobs:
                   client=true; docs=true ;;
                 Cargo.lock|.osv-scanner.toml)
                   rust=true; lockfile=true; docs=true ;;
+                assets/locales/*)
+                  rust=true; assets=true; docs=true ;;
                 assets/*)
                   assets=true; docs=true ;;
                 tools/*)
@@ -131,7 +133,7 @@ jobs:
   rust-fmt-and-provenance:
     name: rustfmt and provenance audit
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.client == 'true' || needs.changes.outputs.assets == 'true' || needs.changes.outputs.lockfile == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.client == 'true' || needs.changes.outputs.assets == 'true' || needs.changes.outputs.lockfile == 'true' || needs.changes.outputs.python == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
