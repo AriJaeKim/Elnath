@@ -2,14 +2,16 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -20,45 +22,74 @@ env:
   HEADLESS_CRATES: -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net
 
 jobs:
-  rust:
-    name: fmt, clippy and tests (headless crates)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
-          rustup default "$RUST_TOOLCHAIN"
-          cargo --version
-      # Metadata includes all targets and the desktop client. No build is needed.
-      - name: Populate the offline Cargo cache
-        run: cargo fetch --locked
-      - name: Audit crate licenses and asset provenance
-        run: python3 -I -B tools/audit_provenance.py
-      - name: cargo fmt
-        run: cargo fmt --all -- --check
-      # Building elnath_client needs GPU, windowing and audio system libraries.
-      - name: cargo clippy
-        run: cargo clippy --locked $HEADLESS_CRATES --all-targets -- -D warnings
-      - name: cargo test
-        run: cargo test --locked $HEADLESS_CRATES
-
-  python:
-    name: provenance audit tests
+  changes:
+    name: Detect changed paths
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      client: ${{ steps.paths.outputs.client }}
+      assets: ${{ steps.paths.outputs.assets }}
+      lockfile: ${{ steps.paths.outputs.lockfile }}
+      python: ${{ steps.paths.outputs.python }}
+      docs: ${{ steps.paths.outputs.docs }}
+      ci: ${{ steps.paths.outputs.ci }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: github.event_name == 'pull_request'
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - name: Test license and asset checks
-        run: python3 -I -B -m unittest discover -s tools -p test_provenance_audit.py
+      - id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          rust=false client=false assets=false lockfile=false python=false docs=false ci=false
+          # Compare the tested merge tree to its first parent. Treat renames as
+          # delete + add, and run everything for non-PR runs, unknown paths or uncertain bases.
+          paths="$RUNNER_TEMP/changed-paths"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request &&
+                -n "$BASE_SHA" && "$(git rev-parse HEAD^1)" == "$BASE_SHA" ]] &&
+             git diff --no-renames --name-only -z "$BASE_SHA" HEAD > "$paths" && [[ -s "$paths" ]]; then
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                crates/elnath_core/*|crates/elnath_sim/*|crates/elnath_worldgen/*|crates/elnath_net/*|Cargo.toml)
+                  rust=true; docs=true ;;
+                crates/elnath_client/*)
+                  client=true; docs=true ;;
+                Cargo.lock|.osv-scanner.toml)
+                  rust=true; lockfile=true; docs=true ;;
+                assets/*)
+                  assets=true; docs=true ;;
+                tools/*)
+                  python=true; docs=true ;;
+                docs/*|README.md|SPEC.md|CORE_LOOP.md|MECHANICS_LOCK.md|OSS_LANDSCAPE.md|AGENTS.md)
+                  docs=true ;;
+                .github/*)
+                  ci=true ;;
+                *)
+                  ci=true ;;
+              esac
+            done < "$paths"
+          else
+            ci=true
+          fi
+          {
+            echo "rust=$rust"
+            echo "client=$client"
+            echo "assets=$assets"
+            echo "lockfile=$lockfile"
+            echo "python=$python"
+            echo "docs=$docs"
+            echo "ci=$ci"
+          } >> "$GITHUB_OUTPUT"
 
-  architecture-map:
-    name: architecture map is current
+  fast-checks:
+    name: architecture map and privacy
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -69,8 +100,21 @@ jobs:
         run: python3 -I -B tools/generate_architecture_map.py --check
       - name: Audit tracked files for leaked personal data
         run: python3 -I -B tools/audit_privacy.py
+
+  python-tools:
+    name: Python tool tests
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.python == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.client == 'true' || needs.changes.outputs.docs == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Standard-library tool tests
+        shell: bash
         run: |
+          set -euo pipefail
           shopt -s nullglob
           ran=0
           for test in tools/test_*.py; do
@@ -84,8 +128,83 @@ jobs:
             exit 1
           fi
 
+  rust-fmt-and-provenance:
+    name: rustfmt and provenance audit
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.client == 'true' || needs.changes.outputs.assets == 'true' || needs.changes.outputs.lockfile == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt
+          rustup default "$RUST_TOOLCHAIN"
+          cargo --version
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          cache-targets: false
+          shared-key: cargo-registry-${{ env.RUST_TOOLCHAIN }}
+      # Metadata includes all targets and the desktop client. No build is needed.
+      - name: Populate the offline Cargo cache
+        run: cargo fetch --locked
+      - name: Audit crate licenses and asset provenance
+        run: python3 -I -B tools/audit_provenance.py
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+
+  rust:
+    name: clippy and tests (headless crates)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.lockfile == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+          cargo --version
+      - name: Install LLVM linker
+        run: sudo apt-get update && sudo apt-get install -y lld
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          shared-key: headless-${{ env.RUST_TOOLCHAIN }}
+      # Building elnath_client needs GPU, windowing and audio system libraries.
+      - name: cargo clippy
+        run: cargo clippy --locked $HEADLESS_CRATES --all-targets -- -D warnings
+      - name: Run headless tests and doctests
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/nextest.tar.gz"
+          release=cargo-nextest-0.9.154
+          url="https://github.com/nextest-rs/nextest/releases/download/$release/$release-x86_64-unknown-linux-gnu.tar.gz"
+          if curl --fail --silent --show-error --location --retry 2 --max-time 45 "$url" -o "$archive"; then
+            echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $archive" | sha256sum --check
+            tar -xzf "$archive" -C "$RUNNER_TEMP" cargo-nextest
+            "$RUNNER_TEMP/cargo-nextest" nextest run --locked $HEADLESS_CRATES --no-fail-fast
+            cargo test --locked $HEADLESS_CRATES --doc
+          else
+            echo "::warning::Nextest download unavailable, running cargo test"
+            cargo test --locked $HEADLESS_CRATES
+          fi
+
   osv:
     name: OSV scan of Cargo.lock
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.lockfile == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

@@ -15,47 +15,131 @@ concurrency:
   group: codeql-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Keep in sync with RUST_TOOLCHAIN in .github/workflows/ci.yml.
+  RUST_TOOLCHAIN: "1.100.1"
+
 jobs:
-  analyze:
-    name: CodeQL (${{ matrix.language }})
+  changes:
+    name: Detect CodeQL targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      python: ${{ steps.paths.outputs.python }}
+      actions: ${{ steps.paths.outputs.actions }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          rust=false python=false actions=false
+          paths="$RUNNER_TEMP/changed-paths"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request &&
+                -n "$BASE_SHA" && "$(git rev-parse HEAD^1)" == "$BASE_SHA" ]] &&
+             git diff --no-renames --name-only -z "$BASE_SHA" HEAD > "$paths" && [[ -s "$paths" ]]; then
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                crates/elnath_core/*|crates/elnath_sim/*|crates/elnath_worldgen/*|crates/elnath_net/*|Cargo.toml|Cargo.lock)
+                  rust=true ;;
+                tools/*)
+                  python=true ;;
+                .github/*)
+                  rust=true; python=true; actions=true ;;
+                docs/*|assets/*|crates/elnath_client/*|README.md|SPEC.md|CORE_LOOP.md|MECHANICS_LOCK.md|OSS_LANDSCAPE.md|AGENTS.md)
+                  ;;
+                *)
+                  rust=true; python=true; actions=true ;;
+              esac
+            done < "$paths"
+          else
+            rust=true; python=true; actions=true
+          fi
+          {
+            echo "rust=$rust"
+            echo "python=$python"
+            echo "actions=$actions"
+          } >> "$GITHUB_OUTPUT"
+
+  analyze-rust:
+    name: CodeQL (rust)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
       actions: read
       security-events: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Rust supports only no-build extraction. Match ci.yml's HEADLESS_CRATES
-          # without linking the desktop client or its GPU and audio libraries.
-          - language: rust
-            config: |
-              paths:
-                - crates/elnath_core
-                - crates/elnath_sim
-                - crates/elnath_worldgen
-                - crates/elnath_net
-          - language: python
-          - language: actions
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Install Rust for rust-analyzer
-        if: matrix.language == 'rust'
-        env:
-          # Keep in sync with RUST_TOOLCHAIN in .github/workflows/ci.yml.
-          RUST_TOOLCHAIN: "1.100.1"
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rust-src
           rustup default "$RUST_TOOLCHAIN"
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          languages: ${{ matrix.language }}
+          languages: rust
           build-mode: none
-          config: ${{ matrix.config }}
+          config: |
+            paths:
+              - crates/elnath_core
+              - crates/elnath_sim
+              - crates/elnath_worldgen
+              - crates/elnath_net
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          category: /language:${{ matrix.language }}
+          category: /language:rust
+
+  analyze-python:
+    name: CodeQL (python)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: python
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:python
+
+  analyze-actions:
+    name: CodeQL (actions)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.actions == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: actions
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:actions
