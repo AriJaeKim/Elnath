@@ -9,9 +9,11 @@ Pure Python standard library only. Compares baseline vs candidate outputs from:
 
 Exit codes:
   0  PASS (no regressions)
-  1  REGRESSION (digest drift, frame-time regression, foot-slide / crossed-layer /
-     scalp-exposure regression, or candidate QA failure)
-  2  ERROR (invalid CLI arguments, missing files, malformed JSON, or schema mismatch)
+  1  REGRESSION (BLAKE3 digest drift, frame-time regression, joint-continuity /
+     crossed-layer / scalp-exposure regression, dropped measurements/verdicts,
+     or candidate QA failure)
+  2  ERROR (invalid CLI arguments, missing files, malformed JSON, schema
+     mismatch, or I/O error)
 """
 
 from __future__ import annotations
@@ -23,14 +25,14 @@ import math
 import os
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, Callable
 
 EXIT_PASS = 0
 EXIT_REGRESSION = 1
 EXIT_ERROR = 2
 
 DEFAULT_MAX_FRAME_REGRESSION_PCT = 10.0
-DEFAULT_MAX_FOOT_SLIDE_REGRESSION_PCT = 0.0
+DEFAULT_MAX_CONTINUITY_REGRESSION_PCT = 0.0
 MAX_SPRING_LENGTH_ERROR_MM = 0.5
 MIN_SHOT_LUMINANCE = 1.0
 MIN_CROWN_PATCH_PX = 12
@@ -45,17 +47,9 @@ KNOWN_REPORT_FILENAMES = (
     "motion_report.json",
 )
 
-FOOT_SLIDE_SCALAR_KEYS = (
-    "foot_slide_mm_per_m",
-    "foot_slide_mm",
-    "max_foot_slide_mm",
-    "mean_foot_slide_mm_per_m",
-    "worst_foot_slide_mm_per_m",
-)
-
-FOOT_SLIDE_CONTAINER_KEYS = ("foot_slide", "locomotion", "gait")
-
 CONTINUITY_CLIPS = ("session", "idle_loop", "walk_loop", "run_loop")
+
+RENDER_METADATA_KEYS = ("optimized", "part", "adapter", "avatar_sha256")
 
 CRITICAL_SCENE_KEYS = (
     "gaze_rigs",
@@ -85,7 +79,7 @@ class ReportError(ValueError):
 @dataclass(frozen=True)
 class Thresholds:
     max_frame_regression_pct: float = DEFAULT_MAX_FRAME_REGRESSION_PCT
-    max_foot_slide_regression_pct: float = DEFAULT_MAX_FOOT_SLIDE_REGRESSION_PCT
+    max_continuity_regression_pct: float = DEFAULT_MAX_CONTINUITY_REGRESSION_PCT
 
 
 @dataclass(frozen=True)
@@ -96,7 +90,7 @@ class MetricDiff:
     baseline: str
     candidate: str
     delta: str
-    status: str  # PASS | IMPROVED | REGRESSION | INFO
+    status: str  # PASS | IMPROVED | REGRESSION | WARN | INFO
     reason: str = ""
 
 
@@ -104,18 +98,16 @@ def _reject_json_constant(token: str) -> Any:
     raise ReportError(f"Non-standard JSON numeric constant {token!r} is not allowed")
 
 
-def _is_number(value: Any) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
-
-
 def _as_number(value: Any, context: str) -> float:
-    if not _is_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ReportError(f"Expected finite number for {context}, got {type(value).__name__}")
-    return float(value)
+    try:
+        num = float(value)
+    except OverflowError as exc:
+        raise ReportError(f"Number overflow for {context}") from exc
+    if not math.isfinite(num):
+        raise ReportError(f"Expected finite number for {context}, got {value!r}")
+    return num
 
 
 def _as_int(value: Any, context: str) -> int:
@@ -155,6 +147,45 @@ def _as_list(value: Any, context: str) -> list[Any]:
     return value
 
 
+def _index_dicts(
+    items: list[Any],
+    context: str,
+    key_fn: Callable[[dict[str, Any], int], Any],
+) -> dict[Any, dict[str, Any]]:
+    """Validate every array element is a dict BEFORE computing its lookup key."""
+    indexed: dict[Any, dict[str, Any]] = {}
+    for idx, raw in enumerate(items):
+        entry = _as_dict(raw, f"{context}[{idx}]")
+        key = key_fn(entry, idx)
+        if key in indexed:
+            raise ReportError(f"Duplicate key {key!r} in {context}")
+        indexed[key] = entry
+    return indexed
+
+
+def _record_missing(
+    diffs: list[MetricDiff],
+    report: str,
+    category: str,
+    metric: str,
+    baseline: str = "present",
+    candidate: str = "missing",
+    reason: str = "",
+) -> None:
+    diffs.append(
+        MetricDiff(
+            report=report,
+            category=category,
+            metric=metric,
+            baseline=baseline,
+            candidate=candidate,
+            delta="MISSING",
+            status="REGRESSION",
+            reason=reason or f"Candidate missing {metric}",
+        )
+    )
+
+
 def load_json_report(path: Path) -> dict[str, Any]:
     """Read and validate a UTF-8 JSON report object from disk."""
     try:
@@ -173,7 +204,9 @@ def load_json_report(path: Path) -> dict[str, Any]:
         raise ReportError(f"Cannot read UTF-8 report {path}: {exc}") from exc
     try:
         data = json.loads(raw, parse_constant=_reject_json_constant)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
+        if isinstance(exc, ReportError):
+            raise
         raise ReportError(f"Malformed JSON in {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ReportError(
@@ -191,9 +224,9 @@ def detect_report_kind(data: dict[str, Any], source: str = "<memory>") -> str:
         raise ReportError(f"Expected string for {source}.mode")
 
     if mode == "render-qa":
-        if "timing" in data:
+        if "timing" in data and data["timing"] is not None:
             _as_list(data["timing"], f"{source}.timing")
-        if "failures" in data:
+        if "failures" in data and data["failures"] is not None:
             _as_list(data["failures"], f"{source}.failures")
         return "render-qa"
 
@@ -263,19 +296,8 @@ def _compare_digest(
     base_val: Any,
     cand_val: Any,
 ) -> None:
-    if base_val is not None:
-        base_str = _as_str(base_val, f"baseline.{metric}")
-        if not base_str:
-            raise ReportError(f"Empty digest in baseline.{metric}")
-    else:
-        base_str = None
-
-    if cand_val is not None:
-        cand_str = _as_str(cand_val, f"candidate.{metric}")
-        if not cand_str:
-            raise ReportError(f"Empty digest in candidate.{metric}")
-    else:
-        cand_str = None
+    base_str = _as_nonempty_str(base_val, f"baseline.{metric}") if base_val is not None else None
+    cand_str = _as_nonempty_str(cand_val, f"candidate.{metric}") if cand_val is not None else None
 
     if base_str is None and cand_str is None:
         return
@@ -304,6 +326,55 @@ def _compare_digest(
                 status="PASS",
             )
         )
+
+
+def _compare_verdict(
+    diffs: list[MetricDiff],
+    report: str,
+    category: str,
+    metric: str,
+    base_val: Any,
+    cand_val: Any,
+) -> None:
+    """Compare an optional boolean verdict; true -> null or any false is a regression."""
+    b_bool = _as_bool(base_val, f"baseline.{metric}") if base_val is not None else None
+    c_bool = _as_bool(cand_val, f"candidate.{metric}") if cand_val is not None else None
+    if b_bool is None and c_bool is None:
+        return
+    if c_bool is None:
+        _record_missing(
+            diffs,
+            report,
+            category,
+            metric,
+            baseline=str(b_bool).lower(),
+            candidate="null",
+            reason=f"{metric} became unmeasured/null in candidate (baseline {str(b_bool).lower()})",
+        )
+        return
+    if c_bool is False:
+        status = "REGRESSION"
+        reason = f"{metric} failed in candidate"
+    elif b_bool is False and c_bool is True:
+        status = "IMPROVED"
+        reason = ""
+    else:
+        status = "PASS"
+        reason = ""
+    b_txt = str(b_bool).lower() if b_bool is not None else "null"
+    c_txt = str(c_bool).lower()
+    diffs.append(
+        MetricDiff(
+            report=report,
+            category=category,
+            metric=metric,
+            baseline=b_txt,
+            candidate=c_txt,
+            delta="MATCH" if b_bool == c_bool else f"{b_txt}->{c_txt}",
+            status=status,
+            reason=reason,
+        )
+    )
 
 
 def _compare_lower_is_better(
@@ -365,155 +436,18 @@ def _compare_int_lower_is_better(
         status = "PASS"
         reason = ""
     sign = "+" if delta > 0 else ""
-    base_txt = f"{base} {unit}".strip()
-    cand_txt = f"{cand} {unit}".strip()
     diffs.append(
         MetricDiff(
             report=report,
             category=category,
             metric=metric,
-            baseline=base_txt,
-            candidate=cand_txt,
+            baseline=f"{base} {unit}".strip(),
+            candidate=f"{cand} {unit}".strip(),
             delta=f"{sign}{delta}",
             status=status,
             reason=reason,
         )
     )
-
-
-def _compare_optional_foot_slide(
-    diffs: list[MetricDiff],
-    report: str,
-    base: dict[str, Any],
-    cand: dict[str, Any],
-    thresholds: Thresholds,
-    prefix: str = "",
-) -> None:
-    """Compare explicit foot-slide metrics when present in baseline and candidate."""
-    for key in FOOT_SLIDE_SCALAR_KEYS:
-        if key in base or key in cand:
-            if key not in base or key not in cand:
-                diffs.append(
-                    MetricDiff(
-                        report=report,
-                        category="foot_slide",
-                        metric=f"{prefix}{key}",
-                        baseline=str(base.get(key, "missing")),
-                        candidate=str(cand.get(key, "missing")),
-                        delta="MISSING",
-                        status="REGRESSION" if key not in cand else "INFO",
-                        reason=f"Candidate missing {prefix}{key}" if key not in cand else "",
-                    )
-                )
-                continue
-            if base[key] is None and cand[key] is None:
-                continue
-            if base[key] is None or cand[key] is None:
-                diffs.append(
-                    MetricDiff(
-                        report=report,
-                        category="foot_slide",
-                        metric=f"{prefix}{key}",
-                        baseline=str(base[key]),
-                        candidate=str(cand[key]),
-                        delta="NULL",
-                        status="REGRESSION" if cand[key] is None else "INFO",
-                        reason=f"Candidate {prefix}{key} became null" if cand[key] is None else "",
-                    )
-                )
-                continue
-            b_val = _as_number(base[key], f"baseline.{prefix}{key}")
-            c_val = _as_number(cand[key], f"candidate.{prefix}{key}")
-            unit = "mm/m" if "per_m" in key else "mm"
-            _compare_lower_is_better(
-                diffs,
-                report,
-                "foot_slide",
-                f"{prefix}{key}",
-                b_val,
-                c_val,
-                thresholds.max_foot_slide_regression_pct,
-                unit=unit,
-            )
-
-    for container in FOOT_SLIDE_CONTAINER_KEYS:
-        b_sub = base.get(container)
-        c_sub = cand.get(container)
-        if b_sub is None and c_sub is None:
-            continue
-        if isinstance(b_sub, dict) and isinstance(c_sub, dict):
-            all_keys = sorted(set(b_sub) | set(c_sub))
-            for sub_key in all_keys:
-                if container != "foot_slide" and "slide" not in sub_key:
-                    continue
-                if sub_key not in b_sub or sub_key not in c_sub:
-                    diffs.append(
-                        MetricDiff(
-                            report=report,
-                            category="foot_slide",
-                            metric=f"{prefix}{container}.{sub_key}",
-                            baseline=str(b_sub.get(sub_key, "missing")),
-                            candidate=str(c_sub.get(sub_key, "missing")),
-                            delta="MISSING",
-                            status="REGRESSION" if sub_key not in c_sub else "INFO",
-                            reason=f"Candidate missing {container}.{sub_key}" if sub_key not in c_sub else "",
-                        )
-                    )
-                    continue
-                if b_sub[sub_key] is None or c_sub[sub_key] is None:
-                    continue
-                if _is_number(b_sub[sub_key]) or _is_number(c_sub[sub_key]):
-                    b_val = _as_number(b_sub[sub_key], f"baseline.{container}.{sub_key}")
-                    c_val = _as_number(c_sub[sub_key], f"candidate.{container}.{sub_key}")
-                    unit = "mm/m" if "per_m" in sub_key else ("mm" if "mm" in sub_key else "")
-                    _compare_lower_is_better(
-                        diffs,
-                        report,
-                        "foot_slide",
-                        f"{prefix}{container}.{sub_key}",
-                        b_val,
-                        c_val,
-                        thresholds.max_foot_slide_regression_pct,
-                        unit=unit,
-                    )
-        elif _is_number(b_sub) and _is_number(c_sub):
-            _compare_lower_is_better(
-                diffs,
-                report,
-                "foot_slide",
-                f"{prefix}{container}",
-                float(b_sub),
-                float(c_sub),
-                thresholds.max_foot_slide_regression_pct,
-            )
-
-
-def _compare_optional_crossed_layers(
-    diffs: list[MetricDiff],
-    report: str,
-    base: dict[str, Any],
-    cand: dict[str, Any],
-) -> None:
-    """Compare explicit top-level `crossed_layers` count if present."""
-    if "crossed_layers" not in base and "crossed_layers" not in cand:
-        return
-    if "crossed_layers" not in base or "crossed_layers" not in cand:
-        diffs.append(
-            MetricDiff(
-                report=report,
-                category="crossed_layer",
-                metric="crossed_layers",
-                baseline=str(base.get("crossed_layers", "missing")),
-                candidate=str(cand.get("crossed_layers", "missing")),
-                delta="MISSING",
-                status="REGRESSION" if "crossed_layers" not in cand else "INFO",
-                reason="Candidate missing crossed_layers" if "crossed_layers" not in cand else "",
-            )
-        )
-        return
-    b_val = _as_int(base["crossed_layers"], "baseline.crossed_layers")
-    c_val = _as_int(cand["crossed_layers"], "candidate.crossed_layers")
-    _compare_int_lower_is_better(diffs, report, "crossed_layer", "crossed_layers", b_val, c_val)
 
 
 def _compare_scalp_entry(
@@ -531,17 +465,30 @@ def _compare_scalp_entry(
     c_exposed_err = "exposed scalp" in c_errors
 
     if b_scalp is not None or c_scalp is not None:
-        if b_scalp is None or c_scalp is None:
+        if c_scalp is None:
+            _record_missing(
+                diffs,
+                report,
+                "scalp_exposure",
+                f"{label} scalp",
+                baseline="present",
+                candidate="null",
+                reason=f"{label} scalp measurement missing in candidate",
+            )
+            return
+        if b_scalp is None:
+            c_dict = _as_dict(c_scalp, f"candidate.{label}.scalp")
+            c_pass = _as_bool(c_dict.get("passed"), f"candidate.{label}.scalp.passed")
             diffs.append(
                 MetricDiff(
                     report=report,
                     category="scalp_exposure",
                     metric=f"{label} scalp",
-                    baseline="present" if b_scalp is not None else "null",
-                    candidate="present" if c_scalp is not None else "null",
-                    delta="CHANGED",
-                    status="REGRESSION" if c_scalp is None else "INFO",
-                    reason=f"{label} scalp measurement missing in candidate" if c_scalp is None else "",
+                    baseline="null",
+                    candidate="pass" if c_pass else "fail",
+                    delta="ADDED",
+                    status="REGRESSION" if not c_pass or c_exposed_err else "INFO",
+                    reason=f"{label}: scalp exposure check failed" if (not c_pass or c_exposed_err) else "",
                 )
             )
             return
@@ -591,6 +538,17 @@ def _compare_scalp_entry(
         return
 
     # Colour-based crown check (e.g. Aster in qa-holdout when posed scalp is null).
+    if b_crown_patch is not None and c_crown_patch is None:
+        _record_missing(
+            diffs,
+            report,
+            "scalp_exposure",
+            f"{label} crown_patch_px",
+            baseline=f"{b_crown_patch} px",
+            candidate="missing",
+            reason=f"{label}: candidate missing crown_patch_px",
+        )
+        return
     if b_crown_patch is not None and c_crown_patch is not None:
         delta = c_crown_patch - b_crown_patch
         if c_exposed_err or (delta > 0 and c_crown_patch >= MIN_CROWN_PATCH_PX):
@@ -650,6 +608,7 @@ def compare_qa_suite(
     thresholds: Thresholds,
 ) -> list[MetricDiff]:
     """Compare `--qa-suite` (`qa_report.json` schema 2) reports."""
+    del thresholds
     report = "qa-suite"
     diffs: list[MetricDiff] = []
 
@@ -657,6 +616,9 @@ def compare_qa_suite(
 
     for key in ("seed", "tick"):
         if key in base or key in cand:
+            if key in base and cand.get(key) is None:
+                _record_missing(diffs, report, "replay_digest", key, baseline=str(base[key]), candidate="null")
+                continue
             b_val = _as_int(base.get(key), f"baseline.{key}")
             c_val = _as_int(cand.get(key), f"candidate.{key}")
             if b_val != c_val:
@@ -679,8 +641,21 @@ def compare_qa_suite(
     for key in ALL_SCENE_NUMERIC_KEYS:
         if key not in b_scene and key not in c_scene:
             continue
-        b_val = _as_int(b_scene.get(key), f"baseline.scene.{key}")
-        c_val = _as_int(c_scene.get(key), f"candidate.scene.{key}")
+        if key in b_scene and c_scene.get(key) is None:
+            scene_changes += 1
+            _record_missing(
+                diffs,
+                report,
+                "scene",
+                f"scene.{key}",
+                baseline=str(b_scene[key]),
+                candidate="missing",
+            )
+            continue
+        if key not in b_scene:
+            continue
+        b_val = _as_int(b_scene[key], f"baseline.scene.{key}")
+        c_val = _as_int(c_scene[key], f"candidate.scene.{key}")
         if b_val != c_val:
             scene_changes += 1
             dropped_to_zero = key in CRITICAL_SCENE_KEYS and b_val > 0 and c_val == 0
@@ -711,8 +686,12 @@ def compare_qa_suite(
 
     b_shots = _as_list(base["shots"], "baseline.shots")
     c_shots = _as_list(cand["shots"], "candidate.shots")
-    b_by_path = {_as_str(_as_dict(s, "baseline.shot").get("path"), "baseline.shot.path"): s for s in b_shots}
-    c_by_path = {_as_str(_as_dict(s, "candidate.shot").get("path"), "candidate.shot.path"): s for s in c_shots}
+    b_by_path = _index_dicts(
+        b_shots, "baseline.shots", lambda s, _: _as_nonempty_str(s.get("path"), "baseline.shots[].path")
+    )
+    c_by_path = _index_dicts(
+        c_shots, "candidate.shots", lambda s, _: _as_nonempty_str(s.get("path"), "candidate.shots[].path")
+    )
 
     missing_shots = sorted(set(b_by_path) - set(c_by_path))
     if missing_shots:
@@ -768,8 +747,6 @@ def compare_qa_suite(
                 )
             )
 
-    _compare_optional_foot_slide(diffs, report, base, cand, thresholds)
-    _compare_optional_crossed_layers(diffs, report, base, cand)
     return diffs
 
 
@@ -779,6 +756,7 @@ def compare_qa_holdout(
     thresholds: Thresholds,
 ) -> list[MetricDiff]:
     """Compare `--qa-holdout` (`qa_report.json` with mode `qa-holdout`) reports."""
+    del thresholds
     report = "qa-holdout"
     diffs: list[MetricDiff] = []
 
@@ -786,6 +764,9 @@ def compare_qa_holdout(
 
     for key in ("seed", "tick"):
         if key in base or key in cand:
+            if key in base and cand.get(key) is None:
+                _record_missing(diffs, report, "replay_digest", key, baseline=str(base[key]), candidate="null")
+                continue
             b_val = _as_int(base.get(key), f"baseline.{key}")
             c_val = _as_int(cand.get(key), f"candidate.{key}")
             if b_val != c_val:
@@ -805,52 +786,25 @@ def compare_qa_holdout(
     for split_name in ("tune", "holdout"):
         b_split = _as_dict(base[split_name], f"baseline.{split_name}")
         c_split = _as_dict(cand[split_name], f"candidate.{split_name}")
-        b_passed = _as_bool(b_split.get("passed"), f"baseline.{split_name}.passed")
-        c_passed = _as_bool(c_split.get("passed"), f"candidate.{split_name}.passed")
-        if not c_passed:
-            status = "REGRESSION"
-            reason = f"{split_name} split failed in candidate"
-        elif not b_passed and c_passed:
-            status = "IMPROVED"
-            reason = ""
-        else:
-            status = "PASS"
-            reason = ""
-        diffs.append(
-            MetricDiff(
-                report=report,
-                category="quality",
-                metric=f"{split_name}.passed",
-                baseline=str(b_passed).lower(),
-                candidate=str(c_passed).lower(),
-                delta="MATCH" if b_passed == c_passed else f"{b_passed}->{c_passed}",
-                status=status,
-                reason=reason,
-            )
+        _compare_verdict(
+            diffs, report, "quality", f"{split_name}.passed", b_split.get("passed"), c_split.get("passed")
         )
 
-        b_shots = {
-            _as_int(_as_dict(s, f"baseline.{split_name}.shot").get("yaw_deg"), "yaw_deg"): s
-            for s in _as_list(b_split.get("shots", []), f"baseline.{split_name}.shots")
-        }
-        c_shots = {
-            _as_int(_as_dict(s, f"candidate.{split_name}.shot").get("yaw_deg"), "yaw_deg"): s
-            for s in _as_list(c_split.get("shots", []), f"candidate.{split_name}.shots")
-        }
+        b_shots = _index_dicts(
+            _as_list(b_split.get("shots", []), f"baseline.{split_name}.shots"),
+            f"baseline.{split_name}.shots",
+            lambda s, _: _as_int(s.get("yaw_deg"), f"baseline.{split_name}.shots[].yaw_deg"),
+        )
+        c_shots = _index_dicts(
+            _as_list(c_split.get("shots", []), f"candidate.{split_name}.shots"),
+            f"candidate.{split_name}.shots",
+            lambda s, _: _as_int(s.get("yaw_deg"), f"candidate.{split_name}.shots[].yaw_deg"),
+        )
         for yaw in sorted(set(b_shots) | set(c_shots)):
             label = f"{split_name} yaw {yaw:+d}"
             if yaw not in c_shots:
-                diffs.append(
-                    MetricDiff(
-                        report=report,
-                        category="scalp_exposure",
-                        metric=label,
-                        baseline="present",
-                        candidate="missing",
-                        delta="MISSING",
-                        status="REGRESSION",
-                        reason=f"Candidate missing shot {label}",
-                    )
+                _record_missing(
+                    diffs, report, "scalp_exposure", label, reason=f"Candidate missing shot {label}"
                 )
                 continue
             if yaw not in b_shots:
@@ -859,8 +813,16 @@ def compare_qa_holdout(
             cs = c_shots[yaw]
             b_errs = [_as_str(e, "error") for e in _as_list(bs.get("errors", []), "baseline.errors")]
             c_errs = [_as_str(e, "error") for e in _as_list(cs.get("errors", []), "candidate.errors")]
-            b_patch = _as_int(bs["crown_patch_px"], "crown_patch_px") if "crown_patch_px" in bs else None
-            c_patch = _as_int(cs["crown_patch_px"], "crown_patch_px") if "crown_patch_px" in cs else None
+            b_patch = (
+                _as_int(bs["crown_patch_px"], f"baseline.{label}.crown_patch_px")
+                if bs.get("crown_patch_px") is not None
+                else None
+            )
+            c_patch = (
+                _as_int(cs["crown_patch_px"], f"candidate.{label}.crown_patch_px")
+                if cs.get("crown_patch_px") is not None
+                else None
+            )
             _compare_scalp_entry(
                 diffs,
                 report,
@@ -887,17 +849,49 @@ def compare_qa_holdout(
                     )
                 )
 
-    _compare_optional_foot_slide(diffs, report, base, cand, thresholds)
-    _compare_optional_crossed_layers(diffs, report, base, cand)
+        b_pairs = _index_dicts(
+            _as_list(b_split.get("pairs", []), f"baseline.{split_name}.pairs"),
+            f"baseline.{split_name}.pairs",
+            lambda p, _: _as_int(p.get("abs_yaw_deg"), f"baseline.{split_name}.pairs[].abs_yaw_deg"),
+        )
+        c_pairs = _index_dicts(
+            _as_list(c_split.get("pairs", []), f"candidate.{split_name}.pairs"),
+            f"candidate.{split_name}.pairs",
+            lambda p, _: _as_int(p.get("abs_yaw_deg"), f"candidate.{split_name}.pairs[].abs_yaw_deg"),
+        )
+        for abs_yaw in sorted(b_pairs):
+            label = f"{split_name} pair +/-{abs_yaw}"
+            if abs_yaw not in c_pairs:
+                _record_missing(
+                    diffs, report, "quality", label, reason=f"Candidate missing symmetry pair {label}"
+                )
+                continue
+            c_pair_pass = _as_bool(c_pairs[abs_yaw].get("passed"), f"candidate.{label}.passed")
+            if not c_pair_pass:
+                b_pair_pass = _as_bool(b_pairs[abs_yaw].get("passed"), f"baseline.{label}.passed")
+                diffs.append(
+                    MetricDiff(
+                        report=report,
+                        category="quality",
+                        metric=label,
+                        baseline=str(b_pair_pass).lower(),
+                        candidate="false",
+                        delta="FAIL",
+                        status="REGRESSION",
+                        reason=f"{label} symmetry check failed in candidate",
+                    )
+                )
+
     return diffs
 
 
 def _timing_key(entry: dict[str, Any], index: int) -> tuple[str, str, str, str]:
-    time_s = str(entry.get("time", f"idx{index}"))
-    weather_s = str(entry.get("weather", ""))
-    case_s = str(entry.get("case", ""))
-    passes_s = str(entry.get("passes", ""))
-    return (time_s, weather_s, case_s, passes_s)
+    return (
+        str(entry.get("time", f"idx{index}")),
+        str(entry.get("weather", "")),
+        str(entry.get("case", "")),
+        str(entry.get("passes", "")),
+    )
 
 
 def _timing_label(key: tuple[str, str, str, str]) -> str:
@@ -920,6 +914,28 @@ def compare_render_qa(
         _compare_digest(
             diffs, report, "replay_digest", base.get("replay_digest"), cand.get("replay_digest")
         )
+
+    # Warn on mismatched render-qa run configuration / hardware / avatar.
+    for meta_key in RENDER_METADATA_KEYS:
+        if meta_key not in base and meta_key not in cand:
+            continue
+        bv = base.get(meta_key)
+        cv = cand.get(meta_key)
+        if bv != cv:
+            b_disp = _short_digest(bv) if meta_key == "avatar_sha256" and isinstance(bv, str) else str(bv)
+            c_disp = _short_digest(cv) if meta_key == "avatar_sha256" and isinstance(cv, str) else str(cv)
+            diffs.append(
+                MetricDiff(
+                    report=report,
+                    category="metadata",
+                    metric=meta_key,
+                    baseline=b_disp,
+                    candidate=c_disp,
+                    delta="MISMATCH",
+                    status="WARN",
+                    reason=f"render-qa {meta_key} mismatch ({b_disp} vs {c_disp})",
+                )
+            )
 
     b_failures = [_as_str(f, "baseline.failure") for f in _as_list(base.get("failures", []), "baseline.failures")]
     c_failures = [_as_str(f, "candidate.failure") for f in _as_list(cand.get("failures", []), "candidate.failures")]
@@ -961,38 +977,50 @@ def compare_render_qa(
             )
         )
 
-    optimized = bool(cand.get("optimized", False))
+    optimized_raw = cand.get("optimized", False)
+    optimized = _as_bool(optimized_raw, "candidate.optimized") if optimized_raw is not None else False
     target_p95_ms = (
         _as_number(cand["target_p95_ms"], "candidate.target_p95_ms")
         if cand.get("target_p95_ms") is not None
         else None
     )
 
-    b_timing_list = _as_list(base.get("timing", []), "baseline.timing")
-    c_timing_list = _as_list(cand.get("timing", []), "candidate.timing")
-    b_timing = {_timing_key(_as_dict(e, "baseline.timing[]"), i): e for i, e in enumerate(b_timing_list)}
-    c_timing = {_timing_key(_as_dict(e, "candidate.timing[]"), i): e for i, e in enumerate(c_timing_list)}
+    b_timing = _index_dicts(_as_list(base.get("timing", []), "baseline.timing"), "baseline.timing", _timing_key)
+    c_timing_raw = cand.get("timing")
+    if b_timing and c_timing_raw is None:
+        _record_missing(
+            diffs, report, "frame_time", "timing", baseline=f"{len(b_timing)} cases", candidate="null"
+        )
+        c_timing: dict[Any, dict[str, Any]] = {}
+    else:
+        c_timing = _index_dicts(_as_list(c_timing_raw or [], "candidate.timing"), "candidate.timing", _timing_key)
 
     for key in sorted(b_timing):
         label = _timing_label(key)
         if key not in c_timing:
-            diffs.append(
-                MetricDiff(
-                    report=report,
-                    category="frame_time",
-                    metric=label,
-                    baseline="present",
-                    candidate="missing",
-                    delta="MISSING",
-                    status="REGRESSION",
-                    reason=f"Candidate missing timing case {label}",
-                )
+            _record_missing(
+                diffs,
+                report,
+                "frame_time",
+                label,
+                reason=f"Candidate missing timing case {label}",
             )
             continue
         be = b_timing[key]
         ce = c_timing[key]
         for field in ("p50_ms", "p95_ms"):
             if field not in be and field not in ce:
+                continue
+            if field in be and ce.get(field) is None:
+                _record_missing(
+                    diffs,
+                    report,
+                    "frame_time",
+                    f"{label} {field}",
+                    baseline=str(be[field]),
+                    candidate="null",
+                    reason=f"Candidate missing {label} {field}",
+                )
                 continue
             b_ms = _as_number(be.get(field), f"baseline.timing[{label}].{field}")
             c_ms = _as_number(ce.get(field), f"candidate.timing[{label}].{field}")
@@ -1037,38 +1065,43 @@ def compare_render_qa(
                 )
             )
 
-    # Prepass holes check.
-    b_holes = {
-        (str(e.get("body")), str(e.get("blink")), str(e.get("view"))): _as_dict(e, "baseline.holes[]")
-        for e in _as_list(base.get("holes", []), "baseline.holes")
-    }
-    c_holes = {
-        (str(e.get("body")), str(e.get("blink")), str(e.get("view"))): _as_dict(e, "candidate.holes[]")
-        for e in _as_list(cand.get("holes", []), "candidate.holes")
-    }
-    matched_holes = sorted(set(b_holes) & set(c_holes))
+    # Prepass holes check (all baseline cases must remain measured in candidate).
+    b_holes = _index_dicts(
+        _as_list(base.get("holes", []), "baseline.holes"),
+        "baseline.holes",
+        lambda e, _: (str(e.get("body")), str(e.get("blink")), str(e.get("view"))),
+    )
+    c_holes_raw = cand.get("holes")
+    if b_holes and c_holes_raw is None:
+        _record_missing(
+            diffs, report, "prepass_holes", "holes", baseline=f"{len(b_holes)} cases", candidate="null"
+        )
+        c_holes: dict[Any, dict[str, Any]] = {}
+    else:
+        c_holes = _index_dicts(
+            _as_list(c_holes_raw or [], "candidate.holes"),
+            "candidate.holes",
+            lambda e, _: (str(e.get("body")), str(e.get("blink")), str(e.get("view"))),
+        )
     hole_changes = 0
-    for key in matched_holes:
-        b_px = _as_int(b_holes[key].get("holes_px", 0), "baseline.holes.holes_px")
-        c_px = _as_int(c_holes[key].get("holes_px", 0), "candidate.holes.holes_px")
+    for key in sorted(b_holes):
+        label = f"holes {'/'.join(key)}"
+        if key not in c_holes:
+            hole_changes += 1
+            _record_missing(diffs, report, "prepass_holes", label, reason=f"Candidate missing {label}")
+            continue
+        b_px = _as_int(b_holes[key].get("holes_px", 0), f"baseline.{label}.holes_px")
+        c_px = _as_int(c_holes[key].get("holes_px", 0), f"candidate.{label}.holes_px")
         if b_px != c_px:
             hole_changes += 1
-            _compare_int_lower_is_better(
-                diffs,
-                report,
-                "prepass_holes",
-                f"holes {'/'.join(key)}",
-                b_px,
-                c_px,
-                unit="px",
-            )
-    if matched_holes and hole_changes == 0:
-        max_px = max(_as_int(c_holes[k].get("holes_px", 0), "holes_px") for k in matched_holes)
+            _compare_int_lower_is_better(diffs, report, "prepass_holes", label, b_px, c_px, unit="px")
+    if b_holes and hole_changes == 0:
+        max_px = max(_as_int(c_holes[k].get("holes_px", 0), "candidate.holes.holes_px") for k in b_holes)
         diffs.append(
             MetricDiff(
                 report=report,
                 category="prepass_holes",
-                metric=f"holes ({len(matched_holes)} cases)",
+                metric=f"holes ({len(b_holes)} cases)",
                 baseline=f"max {max_px} px",
                 candidate=f"max {max_px} px",
                 delta="0",
@@ -1077,52 +1110,75 @@ def compare_render_qa(
         )
 
     # Soft-tissue prepass / GPU-vs-CPU fit check.
-    b_soft = {
-        (str(e.get("view")), str(e.get("against"))): _as_dict(e, "baseline.soft_tissue[]")
-        for e in _as_list(base.get("soft_tissue", []), "baseline.soft_tissue")
-    }
-    c_soft = {
-        (str(e.get("view")), str(e.get("against"))): _as_dict(e, "candidate.soft_tissue[]")
-        for e in _as_list(cand.get("soft_tissue", []), "candidate.soft_tissue")
-    }
-    for key in sorted(set(b_soft) & set(c_soft)):
-        b_px = _as_int(b_soft[key].get("holes_px", 0), "baseline.soft_tissue.holes_px")
-        c_px = _as_int(c_soft[key].get("holes_px", 0), "candidate.soft_tissue.holes_px")
+    b_soft = _index_dicts(
+        _as_list(base.get("soft_tissue", []), "baseline.soft_tissue"),
+        "baseline.soft_tissue",
+        lambda e, _: (str(e.get("view")), str(e.get("against"))),
+    )
+    c_soft_raw = cand.get("soft_tissue")
+    if b_soft and c_soft_raw is None:
+        _record_missing(
+            diffs,
+            report,
+            "prepass_holes",
+            "soft_tissue",
+            baseline=f"{len(b_soft)} cases",
+            candidate="null",
+        )
+        c_soft: dict[Any, dict[str, Any]] = {}
+    else:
+        c_soft = _index_dicts(
+            _as_list(c_soft_raw or [], "candidate.soft_tissue"),
+            "candidate.soft_tissue",
+            lambda e, _: (str(e.get("view")), str(e.get("against"))),
+        )
+    for key in sorted(b_soft):
+        label = f"soft_tissue {'/'.join(key)}"
+        if key not in c_soft:
+            _record_missing(diffs, report, "prepass_holes", label, reason=f"Candidate missing {label}")
+            continue
+        b_px = _as_int(b_soft[key].get("holes_px", 0), f"baseline.{label}.holes_px")
+        c_px = _as_int(c_soft[key].get("holes_px", 0), f"candidate.{label}.holes_px")
         if b_px != c_px:
-            _compare_int_lower_is_better(
-                diffs,
-                report,
-                "prepass_holes",
-                f"soft_tissue {'/'.join(key)}",
-                b_px,
-                c_px,
-                unit="px",
-            )
+            _compare_int_lower_is_better(diffs, report, "prepass_holes", label, b_px, c_px, unit="px")
 
     # Scene prepass visible_px check.
     max_scene_px = _as_int(cand.get("max_scene_px", 20), "candidate.max_scene_px")
-    b_scenes = {
-        (str(e.get("heading")), str(e.get("passes"))): _as_dict(e, "baseline.scenes[]")
-        for e in _as_list(base.get("scenes", []), "baseline.scenes")
-    }
-    c_scenes = {
-        (str(e.get("heading")), str(e.get("passes"))): _as_dict(e, "candidate.scenes[]")
-        for e in _as_list(cand.get("scenes", []), "candidate.scenes")
-    }
-    for key in sorted(set(b_scenes) & set(c_scenes)):
-        b_px = _as_int(b_scenes[key].get("visible_px", 0), "baseline.scenes.visible_px")
-        c_px = _as_int(c_scenes[key].get("visible_px", 0), "candidate.scenes.visible_px")
+    b_scenes = _index_dicts(
+        _as_list(base.get("scenes", []), "baseline.scenes"),
+        "baseline.scenes",
+        lambda e, _: (str(e.get("heading")), str(e.get("passes"))),
+    )
+    c_scenes_raw = cand.get("scenes")
+    if b_scenes and c_scenes_raw is None:
+        _record_missing(
+            diffs, report, "prepass_holes", "scenes", baseline=f"{len(b_scenes)} cases", candidate="null"
+        )
+        c_scenes: dict[Any, dict[str, Any]] = {}
+    else:
+        c_scenes = _index_dicts(
+            _as_list(c_scenes_raw or [], "candidate.scenes"),
+            "candidate.scenes",
+            lambda e, _: (str(e.get("heading")), str(e.get("passes"))),
+        )
+    for key in sorted(b_scenes):
+        label = f"scene {key[0]} {key[1]}"
+        if key not in c_scenes:
+            _record_missing(diffs, report, "prepass_holes", label, reason=f"Candidate missing {label}")
+            continue
+        b_px = _as_int(b_scenes[key].get("visible_px", 0), f"baseline.{label}.visible_px")
+        c_px = _as_int(c_scenes[key].get("visible_px", 0), f"candidate.{label}.visible_px")
         if c_px > max_scene_px and c_px > b_px:
             diffs.append(
                 MetricDiff(
                     report=report,
                     category="prepass_holes",
-                    metric=f"scene {key[0]} {key[1]} visible_px",
+                    metric=f"{label} visible_px",
                     baseline=f"{b_px} px",
                     candidate=f"{c_px} px",
                     delta=f"+{c_px - b_px} px",
                     status="REGRESSION",
-                    reason=f"scene {key[0]} {key[1]} visible_px {c_px} > limit {max_scene_px}",
+                    reason=f"{label} visible_px {c_px} > limit {max_scene_px}",
                 )
             )
         elif c_px < b_px:
@@ -1130,7 +1186,7 @@ def compare_render_qa(
                 MetricDiff(
                     report=report,
                     category="prepass_holes",
-                    metric=f"scene {key[0]} {key[1]} visible_px",
+                    metric=f"{label} visible_px",
                     baseline=f"{b_px} px",
                     candidate=f"{c_px} px",
                     delta=f"{c_px - b_px} px",
@@ -1138,55 +1194,115 @@ def compare_render_qa(
                 )
             )
 
-    # Shading quality checks (body_shade & face_shade).
+    # Shading quality checks (body_shade & face_shade) + look section presence.
     b_body_shade = base.get("body_shade")
     c_body_shade = cand.get("body_shade")
-    if isinstance(b_body_shade, dict) and isinstance(c_body_shade, dict):
-        min_drop = _as_number(cand.get("min_shade_drop_pct", 35.0), "candidate.min_shade_drop_pct")
-        b_drop = _as_number(b_body_shade.get("drop_pct"), "baseline.body_shade.drop_pct")
-        c_drop = _as_number(c_body_shade.get("drop_pct"), "candidate.body_shade.drop_pct")
-        if c_drop < min_drop:
-            diffs.append(
-                MetricDiff(
-                    report=report,
-                    category="shading",
-                    metric="body_shade.drop_pct",
-                    baseline=f"{b_drop:.2f}%",
-                    candidate=f"{c_drop:.2f}%",
-                    delta=f"{c_drop - b_drop:+.2f}pp",
-                    status="REGRESSION",
-                    reason=f"body_shade.drop_pct {c_drop:.2f}% below minimum {min_drop:.2f}%",
-                )
+    if b_body_shade is not None:
+        b_bs = _as_dict(b_body_shade, "baseline.body_shade")
+        if c_body_shade is None:
+            _record_missing(
+                diffs,
+                report,
+                "shading",
+                "body_shade",
+                baseline="present",
+                candidate="null",
+                reason="Candidate missing body_shade measurement",
             )
+        else:
+            c_bs = _as_dict(c_body_shade, "candidate.body_shade")
+            min_drop = _as_number(cand.get("min_shade_drop_pct", 35.0), "candidate.min_shade_drop_pct")
+            b_drop = _as_number(b_bs.get("drop_pct"), "baseline.body_shade.drop_pct")
+            c_drop = _as_number(c_bs.get("drop_pct"), "candidate.body_shade.drop_pct")
+            if c_drop < min_drop:
+                diffs.append(
+                    MetricDiff(
+                        report=report,
+                        category="shading",
+                        metric="body_shade.drop_pct",
+                        baseline=f"{b_drop:.2f}%",
+                        candidate=f"{c_drop:.2f}%",
+                        delta=f"{c_drop - b_drop:+.2f}pp",
+                        status="REGRESSION",
+                        reason=f"body_shade.drop_pct {c_drop:.2f}% below minimum {min_drop:.2f}%",
+                    )
+                )
+    elif c_body_shade is not None:
+        _as_dict(c_body_shade, "candidate.body_shade")
 
     b_face_shade = _as_list(base.get("face_shade", []), "baseline.face_shade")
-    c_face_shade = _as_list(cand.get("face_shade", []), "candidate.face_shade")
-    if b_face_shade and c_face_shade:
-        max_face_step = _as_number(cand.get("max_face_step", 0.5), "candidate.max_face_step")
-        b_step = max(
-            _as_number(_as_dict(s, "baseline.face_shade[]").get("max_step"), "max_step")
-            for s in b_face_shade
-        )
-        c_step = max(
-            _as_number(_as_dict(s, "candidate.face_shade[]").get("max_step"), "max_step")
-            for s in c_face_shade
-        )
-        if c_step > max_face_step:
-            diffs.append(
-                MetricDiff(
-                    report=report,
-                    category="shading",
-                    metric="face_shade.max_step",
-                    baseline=_fmt_float(b_step),
-                    candidate=_fmt_float(c_step),
-                    delta=f"{c_step - b_step:+.3f}",
-                    status="REGRESSION",
-                    reason=f"face_shade max_step {c_step:.3f} exceeds limit {max_face_step:.3f}",
-                )
+    c_face_raw = cand.get("face_shade")
+    if b_face_shade:
+        if c_face_raw is None:
+            _record_missing(
+                diffs,
+                report,
+                "shading",
+                "face_shade",
+                baseline=f"{len(b_face_shade)} stops",
+                candidate="null",
+                reason="Candidate missing face_shade measurements",
             )
+        else:
+            c_face_shade = _as_list(c_face_raw, "candidate.face_shade")
+            if len(c_face_shade) < len(b_face_shade):
+                _record_missing(
+                    diffs,
+                    report,
+                    "shading",
+                    "face_shade",
+                    baseline=f"{len(b_face_shade)} stops",
+                    candidate=f"{len(c_face_shade)} stops",
+                    reason=(
+                        f"Candidate dropped face_shade stops "
+                        f"({len(b_face_shade)} -> {len(c_face_shade)})"
+                    ),
+                )
+            else:
+                max_face_step = _as_number(cand.get("max_face_step", 0.5), "candidate.max_face_step")
+                b_step = max(
+                    _as_number(_as_dict(s, "baseline.face_shade[]").get("max_step"), "baseline.face_shade.max_step")
+                    for s in b_face_shade
+                )
+                c_step = max(
+                    _as_number(_as_dict(s, "candidate.face_shade[]").get("max_step"), "candidate.face_shade.max_step")
+                    for s in c_face_shade
+                )
+                if c_step > max_face_step:
+                    diffs.append(
+                        MetricDiff(
+                            report=report,
+                            category="shading",
+                            metric="face_shade.max_step",
+                            baseline=_fmt_float(b_step),
+                            candidate=_fmt_float(c_step),
+                            delta=f"{c_step - b_step:+.3f}",
+                            status="REGRESSION",
+                            reason=f"face_shade max_step {c_step:.3f} exceeds limit {max_face_step:.3f}",
+                        )
+                    )
+    elif c_face_raw is not None:
+        _as_list(c_face_raw, "candidate.face_shade")
 
-    _compare_optional_foot_slide(diffs, report, base, cand, thresholds)
-    _compare_optional_crossed_layers(diffs, report, base, cand)
+    b_look = base.get("look")
+    c_look = cand.get("look")
+    if b_look is not None:
+        _as_dict(b_look, "baseline.look")
+        if c_look is None:
+            _record_missing(
+                diffs,
+                report,
+                "quality",
+                "look",
+                baseline="present",
+                candidate="null",
+                reason="Candidate missing look measurements",
+            )
+        else:
+            _as_dict(c_look, "candidate.look")
+    elif c_look is not None:
+        _as_dict(c_look, "candidate.look")
+
     return diffs
 
 
@@ -1241,15 +1357,21 @@ def _compare_motion_samples(
             b_sd = _as_dict(b_solver, f"baseline.samples[{idx}].solver")
             if b_sd.get("invalid"):
                 b_invalid += 1
-            if "max_length_error_mm" in b_sd and b_sd["max_length_error_mm"] is not None:
-                val = _as_number(b_sd["max_length_error_mm"], f"baseline.samples[{idx}].solver.max_length_error_mm")
+            if b_sd.get("max_length_error_mm") is not None:
+                val = _as_number(
+                    b_sd["max_length_error_mm"],
+                    f"baseline.samples[{idx}].solver.max_length_error_mm",
+                )
                 b_max_err = val if b_max_err is None else max(b_max_err, val)
         if c_solver is not None:
             c_sd = _as_dict(c_solver, f"candidate.samples[{idx}].solver")
             if c_sd.get("invalid"):
                 c_invalid += 1
-            if "max_length_error_mm" in c_sd and c_sd["max_length_error_mm"] is not None:
-                val = _as_number(c_sd["max_length_error_mm"], f"candidate.samples[{idx}].solver.max_length_error_mm")
+            if c_sd.get("max_length_error_mm") is not None:
+                val = _as_number(
+                    c_sd["max_length_error_mm"],
+                    f"candidate.samples[{idx}].solver.max_length_error_mm",
+                )
                 c_max_err = val if c_max_err is None else max(c_max_err, val)
 
     if drifts > 0:
@@ -1283,7 +1405,17 @@ def _compare_motion_samples(
             diffs, report, "spring_solver", "solver.invalid_samples", b_invalid, c_invalid
         )
 
-    if b_max_err is not None and c_max_err is not None:
+    if b_max_err is not None and c_max_err is None:
+        _record_missing(
+            diffs,
+            report,
+            "spring_solver",
+            "solver.max_length_error_mm",
+            baseline=_fmt_float(b_max_err, "mm"),
+            candidate="null",
+            reason="Candidate missing XPBD solver length-error measurements",
+        )
+    elif b_max_err is not None and c_max_err is not None:
         if c_max_err > MAX_SPRING_LENGTH_ERROR_MM:
             diffs.append(
                 MetricDiff(
@@ -1321,36 +1453,33 @@ def _compare_motion_continuity(
     cand: dict[str, Any],
     thresholds: Thresholds,
 ) -> None:
-    b_pass = base.get("joint_continuity_pass")
-    c_pass = cand.get("joint_continuity_pass")
-    if b_pass is not None or c_pass is not None:
-        if c_pass is False:
-            status = "REGRESSION"
-            reason = "joint_continuity_pass failed in candidate"
-        elif b_pass is False and c_pass is True:
-            status = "IMPROVED"
-            reason = ""
-        else:
-            status = "PASS"
-            reason = ""
-        diffs.append(
-            MetricDiff(
-                report=report,
-                category="foot_slide",
-                metric="joint_continuity_pass",
-                baseline=str(b_pass).lower() if b_pass is not None else "null",
-                candidate=str(c_pass).lower() if c_pass is not None else "null",
-                delta="MATCH" if b_pass == c_pass else f"{b_pass}->{c_pass}",
-                status=status,
-                reason=reason,
-            )
-        )
+    _compare_verdict(
+        diffs,
+        report,
+        "joint_continuity",
+        "joint_continuity_pass",
+        base.get("joint_continuity_pass"),
+        cand.get("joint_continuity_pass"),
+    )
 
     b_jc = base.get("joint_continuity")
     c_jc = cand.get("joint_continuity")
-    if b_jc is None or c_jc is None:
+    if b_jc is None:
+        if c_jc is not None:
+            _as_dict(c_jc, "candidate.joint_continuity")
         return
     b_jc_d = _as_dict(b_jc, "baseline.joint_continuity")
+    if c_jc is None:
+        _record_missing(
+            diffs,
+            report,
+            "joint_continuity",
+            "joint_continuity",
+            baseline="present",
+            candidate="null",
+            reason="Candidate missing joint_continuity measurements",
+        )
+        return
     c_jc_d = _as_dict(c_jc, "candidate.joint_continuity")
 
     for clip in CONTINUITY_CLIPS:
@@ -1359,20 +1488,18 @@ def _compare_motion_continuity(
         if bc is None and cc is None:
             continue
         if bc is not None and cc is None:
-            diffs.append(
-                MetricDiff(
-                    report=report,
-                    category="foot_slide",
-                    metric=f"continuity.{clip}",
-                    baseline="measured",
-                    candidate="null",
-                    delta="MISSING",
-                    status="REGRESSION",
-                    reason=f"continuity.{clip} unmeasured in candidate",
-                )
+            _record_missing(
+                diffs,
+                report,
+                "joint_continuity",
+                f"continuity.{clip}",
+                baseline="measured",
+                candidate="null",
+                reason=f"continuity.{clip} unmeasured in candidate",
             )
             continue
         if bc is None:
+            _as_dict(cc, f"candidate.joint_continuity.{clip}")
             continue
         bc_d = _as_dict(bc, f"baseline.joint_continuity.{clip}")
         cc_d = _as_dict(cc, f"candidate.joint_continuity.{clip}")
@@ -1383,7 +1510,7 @@ def _compare_motion_continuity(
             diffs.append(
                 MetricDiff(
                     report=report,
-                    category="foot_slide",
+                    category="joint_continuity",
                     metric=f"continuity.{clip}.passed",
                     baseline=str(b_clip_pass).lower(),
                     candidate="false",
@@ -1398,32 +1525,56 @@ def _compare_motion_continuity(
         for group in ("legs", "body"):
             bg = b_pj.get(group)
             cg = c_pj.get(group)
-            if bg is None or cg is None:
+            if bg is None and cg is None:
+                continue
+            if bg is not None and cg is None:
+                _record_missing(
+                    diffs,
+                    report,
+                    "joint_continuity",
+                    f"continuity.{clip}.{group}_jump",
+                    baseline="measured",
+                    candidate="null",
+                    reason=f"continuity.{clip}.peak_jump.{group} unmeasured in candidate",
+                )
+                continue
+            if bg is None:
+                _as_dict(cg, f"candidate.{clip}.{group}")
                 continue
             b_radps = _as_number(_as_dict(bg, f"baseline.{clip}.{group}").get("radps"), "radps")
             c_radps = _as_number(_as_dict(cg, f"candidate.{clip}.{group}").get("radps"), "radps")
             _compare_lower_is_better(
                 diffs,
                 report,
-                "foot_slide",
+                "joint_continuity",
                 f"continuity.{clip}.{group}_jump",
                 b_radps,
                 c_radps,
-                thresholds.max_foot_slide_regression_pct,
+                thresholds.max_continuity_regression_pct,
                 unit="rad/s",
             )
 
         b_seam = bc_d.get("seam_step_deg")
         c_seam = cc_d.get("seam_step_deg")
-        if b_seam is not None and c_seam is not None:
+        if b_seam is not None and c_seam is None:
+            _record_missing(
+                diffs,
+                report,
+                "joint_continuity",
+                f"continuity.{clip}.seam_step_deg",
+                baseline=_fmt_float(_as_number(b_seam, "baseline.seam_step_deg"), "deg"),
+                candidate="null",
+                reason=f"continuity.{clip}.seam_step_deg unmeasured in candidate",
+            )
+        elif b_seam is not None and c_seam is not None:
             _compare_lower_is_better(
                 diffs,
                 report,
-                "foot_slide",
+                "joint_continuity",
                 f"continuity.{clip}.seam_step_deg",
                 _as_number(b_seam, "baseline.seam_step_deg"),
                 _as_number(c_seam, "candidate.seam_step_deg"),
-                thresholds.max_foot_slide_regression_pct,
+                thresholds.max_continuity_regression_pct,
                 unit="deg",
             )
 
@@ -1437,96 +1588,194 @@ def _compare_motion_layers(
     # 1. soft_tissue.layers (SoftTissue::report().layers)
     b_st = base.get("soft_tissue")
     c_st = cand.get("soft_tissue")
-    if isinstance(b_st, dict) and isinstance(c_st, dict):
-        b_layers = b_st.get("layers")
-        c_layers = c_st.get("layers")
-        if b_layers is not None and c_layers is not None:
-            bl = _as_dict(b_layers, "baseline.soft_tissue.layers")
-            cl = _as_dict(c_layers, "candidate.soft_tissue.layers")
-            b_crossed = _as_int(bl.get("crossed", 0), "baseline.soft_tissue.layers.crossed")
-            c_crossed = _as_int(cl.get("crossed", 0), "candidate.soft_tissue.layers.crossed")
-            _compare_int_lower_is_better(
+    if b_st is not None:
+        b_st_d = _as_dict(b_st, "baseline.soft_tissue")
+        if c_st is None:
+            _record_missing(
                 diffs,
                 report,
                 "crossed_layer",
-                "soft_tissue.layers.crossed",
-                b_crossed,
-                c_crossed,
+                "soft_tissue",
+                baseline="present",
+                candidate="null",
+                reason="Candidate missing soft_tissue measurements",
             )
-            if "least_open_share" in bl and "least_open_share" in cl:
-                b_open = _as_number(bl["least_open_share"], "baseline.soft_tissue.layers.least_open_share")
-                c_open = _as_number(cl["least_open_share"], "candidate.soft_tissue.layers.least_open_share")
-                delta = c_open - b_open
-                if c_open <= 0.0 < b_open or delta < -MAX_OPEN_SHARE_REGRESSION:
-                    status = "REGRESSION"
-                    reason = f"soft_tissue.layers.least_open_share dropped ({b_open:.4f} -> {c_open:.4f})"
-                elif delta > MAX_OPEN_SHARE_REGRESSION:
-                    status = "IMPROVED"
-                    reason = ""
-                else:
-                    status = "PASS"
-                    reason = ""
-                diffs.append(
-                    MetricDiff(
-                        report=report,
-                        category="crossed_layer",
-                        metric="soft_tissue.layers.least_open_share",
-                        baseline=_fmt_float(b_open),
-                        candidate=_fmt_float(c_open),
-                        delta=f"{delta:+.4f}",
-                        status=status,
-                        reason=reason,
+        else:
+            c_st_d = _as_dict(c_st, "candidate.soft_tissue")
+            b_layers = b_st_d.get("layers")
+            c_layers = c_st_d.get("layers")
+            if b_layers is not None:
+                bl = _as_dict(b_layers, "baseline.soft_tissue.layers")
+                if c_layers is None:
+                    _record_missing(
+                        diffs,
+                        report,
+                        "crossed_layer",
+                        "soft_tissue.layers",
+                        baseline="present",
+                        candidate="null",
+                        reason="Candidate missing soft_tissue.layers measurement",
                     )
-                )
+                else:
+                    cl = _as_dict(c_layers, "candidate.soft_tissue.layers")
+                    b_crossed = _as_int(bl.get("crossed", 0), "baseline.soft_tissue.layers.crossed")
+                    c_crossed = _as_int(cl.get("crossed", 0), "candidate.soft_tissue.layers.crossed")
+                    _compare_int_lower_is_better(
+                        diffs,
+                        report,
+                        "crossed_layer",
+                        "soft_tissue.layers.crossed",
+                        b_crossed,
+                        c_crossed,
+                    )
+                    if "least_open_share" in bl:
+                        if cl.get("least_open_share") is None:
+                            _record_missing(
+                                diffs,
+                                report,
+                                "crossed_layer",
+                                "soft_tissue.layers.least_open_share",
+                                baseline=_fmt_float(
+                                    _as_number(bl["least_open_share"], "baseline.soft_tissue.layers.least_open_share")
+                                ),
+                                candidate="null",
+                            )
+                        else:
+                            b_open = _as_number(
+                                bl["least_open_share"], "baseline.soft_tissue.layers.least_open_share"
+                            )
+                            c_open = _as_number(
+                                cl["least_open_share"], "candidate.soft_tissue.layers.least_open_share"
+                            )
+                            delta = c_open - b_open
+                            if c_open <= 0.0 < b_open or delta < -MAX_OPEN_SHARE_REGRESSION:
+                                status = "REGRESSION"
+                                reason = (
+                                    f"soft_tissue.layers.least_open_share dropped "
+                                    f"({b_open:.4f} -> {c_open:.4f})"
+                                )
+                            elif delta > MAX_OPEN_SHARE_REGRESSION:
+                                status = "IMPROVED"
+                                reason = ""
+                            else:
+                                status = "PASS"
+                                reason = ""
+                            diffs.append(
+                                MetricDiff(
+                                    report=report,
+                                    category="crossed_layer",
+                                    metric="soft_tissue.layers.least_open_share",
+                                    baseline=_fmt_float(b_open),
+                                    candidate=_fmt_float(c_open),
+                                    delta=f"{delta:+.4f}",
+                                    status=status,
+                                    reason=reason,
+                                )
+                            )
+            elif c_layers is not None:
+                _as_dict(c_layers, "candidate.soft_tissue.layers")
+    elif c_st is not None:
+        _as_dict(c_st, "candidate.soft_tissue")
 
-    # 2. regional.cloth (cloth::Stats)
+    # 2. regional & regional.cloth (cloth::Stats)
     b_reg = base.get("regional")
     c_reg = cand.get("regional")
-    if isinstance(b_reg, dict) and isinstance(c_reg, dict):
-        b_cloth = b_reg.get("cloth")
-        c_cloth = c_reg.get("cloth")
-        if isinstance(b_cloth, dict) and isinstance(c_cloth, dict):
-            for gap_key in ("min_layer_gap_mm", "min_cloth_body_gap_mm"):
-                b_gap = b_cloth.get(gap_key)
-                c_gap = c_cloth.get(gap_key)
-                if b_gap is None or c_gap is None:
-                    continue
-                bg = _as_number(b_gap, f"baseline.regional.cloth.{gap_key}")
-                cg = _as_number(c_gap, f"candidate.regional.cloth.{gap_key}")
-                delta = cg - bg
-                if cg < 0.0 or delta < -MAX_CLEARANCE_REGRESSION_MM:
-                    status = "REGRESSION"
-                    reason = (
-                        f"regional.cloth.{gap_key} regressed ({bg:.3f} -> {cg:.3f} mm)"
-                        + (" (crossed/penetrated)" if cg < 0.0 else "")
-                    )
-                elif delta > FLOAT_EPS:
-                    status = "IMPROVED"
-                    reason = ""
-                else:
-                    status = "PASS"
-                    reason = ""
-                diffs.append(
-                    MetricDiff(
-                        report=report,
-                        category="crossed_layer",
-                        metric=f"regional.cloth.{gap_key}",
-                        baseline=_fmt_float(bg, "mm"),
-                        candidate=_fmt_float(cg, "mm"),
-                        delta=f"{delta:+.3f} mm",
-                        status=status,
-                        reason=reason,
-                    )
-                )
-        if b_reg.get("unverified_sweeps") is not None and c_reg.get("unverified_sweeps") is not None:
-            b_unv = _as_int(b_reg["unverified_sweeps"], "baseline.regional.unverified_sweeps")
-            c_unv = _as_int(c_reg["unverified_sweeps"], "candidate.regional.unverified_sweeps")
-            if b_unv != c_unv or c_unv > 0:
-                _compare_int_lower_is_better(
-                    diffs, report, "crossed_layer", "regional.unverified_sweeps", b_unv, c_unv
-                )
+    if b_reg is not None:
+        b_reg_d = _as_dict(b_reg, "baseline.regional")
+        if c_reg is None:
+            _record_missing(
+                diffs,
+                report,
+                "crossed_layer",
+                "regional",
+                baseline="present",
+                candidate="null",
+                reason="Candidate missing regional measurements",
+            )
+            return
+        c_reg_d = _as_dict(c_reg, "candidate.regional")
 
-    _compare_optional_crossed_layers(diffs, report, base, cand)
+        b_cloth = b_reg_d.get("cloth")
+        c_cloth = c_reg_d.get("cloth")
+        if b_cloth is not None:
+            b_cloth_d = _as_dict(b_cloth, "baseline.regional.cloth")
+            if c_cloth is None:
+                _record_missing(
+                    diffs,
+                    report,
+                    "crossed_layer",
+                    "regional.cloth",
+                    baseline="present",
+                    candidate="null",
+                    reason="Candidate missing regional.cloth measurements",
+                )
+            else:
+                c_cloth_d = _as_dict(c_cloth, "candidate.regional.cloth")
+                for gap_key in ("min_layer_gap_mm", "min_cloth_body_gap_mm"):
+                    b_gap = b_cloth_d.get(gap_key)
+                    c_gap = c_cloth_d.get(gap_key)
+                    if b_gap is None:
+                        continue
+                    bg = _as_number(b_gap, f"baseline.regional.cloth.{gap_key}")
+                    if c_gap is None:
+                        _record_missing(
+                            diffs,
+                            report,
+                            "crossed_layer",
+                            f"regional.cloth.{gap_key}",
+                            baseline=_fmt_float(bg, "mm"),
+                            candidate="null",
+                            reason=f"Candidate missing regional.cloth.{gap_key}",
+                        )
+                        continue
+                    cg = _as_number(c_gap, f"candidate.regional.cloth.{gap_key}")
+                    delta = cg - bg
+                    if cg < 0.0 or delta < -MAX_CLEARANCE_REGRESSION_MM:
+                        status = "REGRESSION"
+                        reason = (
+                            f"regional.cloth.{gap_key} regressed ({bg:.3f} -> {cg:.3f} mm)"
+                            + (" (crossed/penetrated)" if cg < 0.0 else "")
+                        )
+                    elif delta > FLOAT_EPS:
+                        status = "IMPROVED"
+                        reason = ""
+                    else:
+                        status = "PASS"
+                        reason = ""
+                    diffs.append(
+                        MetricDiff(
+                            report=report,
+                            category="crossed_layer",
+                            metric=f"regional.cloth.{gap_key}",
+                            baseline=_fmt_float(bg, "mm"),
+                            candidate=_fmt_float(cg, "mm"),
+                            delta=f"{delta:+.3f} mm",
+                            status=status,
+                            reason=reason,
+                        )
+                    )
+        elif c_cloth is not None:
+            _as_dict(c_cloth, "candidate.regional.cloth")
+
+        if b_reg_d.get("unverified_sweeps") is not None:
+            b_unv = _as_int(b_reg_d["unverified_sweeps"], "baseline.regional.unverified_sweeps")
+            if c_reg_d.get("unverified_sweeps") is None:
+                _record_missing(
+                    diffs,
+                    report,
+                    "crossed_layer",
+                    "regional.unverified_sweeps",
+                    baseline=str(b_unv),
+                    candidate="null",
+                )
+            else:
+                c_unv = _as_int(c_reg_d["unverified_sweeps"], "candidate.regional.unverified_sweeps")
+                if b_unv != c_unv or c_unv > 0:
+                    _compare_int_lower_is_better(
+                        diffs, report, "crossed_layer", "regional.unverified_sweeps", b_unv, c_unv
+                    )
+    elif c_reg is not None:
+        _as_dict(c_reg, "candidate.regional")
 
 
 def compare_motion_qa(
@@ -1579,72 +1828,50 @@ def compare_motion_qa(
         _as_list(cand.get("samples", []), "candidate.samples"),
     )
 
-    if base.get("skipped_ticks") is not None and cand.get("skipped_ticks") is not None:
+    if base.get("skipped_ticks") is not None:
         b_skip = _as_int(base["skipped_ticks"], "baseline.skipped_ticks")
-        c_skip = _as_int(cand["skipped_ticks"], "candidate.skipped_ticks")
-        if b_skip != c_skip or c_skip > 0:
-            _compare_int_lower_is_better(diffs, report, "replay_digest", "skipped_ticks", b_skip, c_skip)
+        if cand.get("skipped_ticks") is None:
+            _record_missing(
+                diffs, report, "replay_digest", "skipped_ticks", baseline=str(b_skip), candidate="null"
+            )
+        else:
+            c_skip = _as_int(cand["skipped_ticks"], "candidate.skipped_ticks")
+            if b_skip != c_skip or c_skip > 0:
+                _compare_int_lower_is_better(
+                    diffs, report, "replay_digest", "skipped_ticks", b_skip, c_skip
+                )
 
     _compare_motion_continuity(diffs, report, base, cand, thresholds)
-    _compare_optional_foot_slide(diffs, report, base, cand, thresholds)
     _compare_motion_layers(diffs, report, base, cand)
 
     # Turntable tune/holdout verdicts and scalp exposure per angle.
     for key in ("tune_pass", "holdout_pass"):
-        if key in base or key in cand:
-            bv = base.get(key)
-            cv = cand.get(key)
-            if cv is False:
-                status = "REGRESSION"
-                reason = f"motion-qa {key} failed in candidate"
-            elif bv is False and cv is True:
-                status = "IMPROVED"
-                reason = ""
-            else:
-                status = "PASS"
-                reason = ""
-            diffs.append(
-                MetricDiff(
-                    report=report,
-                    category="scalp_exposure",
-                    metric=key,
-                    baseline=str(bv).lower() if bv is not None else "null",
-                    candidate=str(cv).lower() if cv is not None else "null",
-                    delta="MATCH" if bv == cv else f"{bv}->{cv}",
-                    status=status,
-                    reason=reason,
-                )
-            )
+        _compare_verdict(diffs, report, "scalp_exposure", key, base.get(key), cand.get(key))
 
-    b_angles = {
-        (
-            str(_as_dict(a, "baseline.angles[]").get("split", "")),
-            _as_int(a.get("yaw_deg"), "baseline.angles[].yaw_deg"),
-        ): a
-        for a in _as_list(base.get("angles", []), "baseline.angles")
-    }
-    c_angles = {
-        (
-            str(_as_dict(a, "candidate.angles[]").get("split", "")),
-            _as_int(a.get("yaw_deg"), "candidate.angles[].yaw_deg"),
-        ): a
-        for a in _as_list(cand.get("angles", []), "candidate.angles")
-    }
+    b_angles = _index_dicts(
+        _as_list(base.get("angles", []), "baseline.angles"),
+        "baseline.angles",
+        lambda a, _: (str(a.get("split", "")), _as_int(a.get("yaw_deg"), "baseline.angles[].yaw_deg")),
+    )
+    c_angles_raw = cand.get("angles")
+    if b_angles and c_angles_raw is None:
+        _record_missing(
+            diffs, report, "scalp_exposure", "angles", baseline=f"{len(b_angles)} angles", candidate="null"
+        )
+        c_angles: dict[Any, dict[str, Any]] = {}
+    else:
+        c_angles = _index_dicts(
+            _as_list(c_angles_raw or [], "candidate.angles"),
+            "candidate.angles",
+            lambda a, _: (str(a.get("split", "")), _as_int(a.get("yaw_deg"), "candidate.angles[].yaw_deg")),
+        )
+
     for key in sorted(set(b_angles) | set(c_angles)):
         split, yaw = key
         label = f"{split} yaw {yaw:+d}".strip()
         if key not in c_angles:
-            diffs.append(
-                MetricDiff(
-                    report=report,
-                    category="scalp_exposure",
-                    metric=label,
-                    baseline="present",
-                    candidate="missing",
-                    delta="MISSING",
-                    status="REGRESSION",
-                    reason=f"Candidate missing angle {label}",
-                )
+            _record_missing(
+                diffs, report, "scalp_exposure", label, reason=f"Candidate missing angle {label}"
             )
             continue
         if key not in b_angles:
@@ -1655,20 +1882,40 @@ def compare_motion_qa(
         c_errs = [_as_str(e, "error") for e in _as_list(ca.get("errors", []), "candidate.angles[].errors")]
         _compare_scalp_entry(diffs, report, label, ba.get("scalp"), ca.get("scalp"), b_errs, c_errs)
 
+        b_framing = ba.get("framing")
         c_framing = ca.get("framing")
-        if isinstance(c_framing, dict) and c_framing.get("passed") is False:
-            diffs.append(
-                MetricDiff(
-                    report=report,
-                    category="quality",
-                    metric=f"{label} framing",
-                    baseline=str(ba.get("framing", {}).get("passed", "unknown")).lower(),
-                    candidate="false",
-                    delta="FAIL",
-                    status="REGRESSION",
-                    reason=f"{label} framing check failed in candidate",
-                )
+        b_f_dict = _as_dict(b_framing, f"baseline.{label}.framing") if b_framing is not None else None
+        c_f_dict = _as_dict(c_framing, f"candidate.{label}.framing") if c_framing is not None else None
+        if b_f_dict is not None and c_f_dict is None:
+            _record_missing(
+                diffs,
+                report,
+                "quality",
+                f"{label} framing",
+                baseline=str(b_f_dict.get("passed", "present")).lower(),
+                candidate="null",
+                reason=f"{label} framing measurement missing in candidate",
             )
+        elif c_f_dict is not None:
+            c_f_pass = _as_bool(c_f_dict.get("passed"), f"candidate.{label}.framing.passed")
+            if not c_f_pass:
+                b_f_txt = (
+                    str(_as_bool(b_f_dict.get("passed"), f"baseline.{label}.framing.passed")).lower()
+                    if b_f_dict is not None and b_f_dict.get("passed") is not None
+                    else "null"
+                )
+                diffs.append(
+                    MetricDiff(
+                        report=report,
+                        category="quality",
+                        metric=f"{label} framing",
+                        baseline=b_f_txt,
+                        candidate="false",
+                        delta="FAIL",
+                        status="REGRESSION",
+                        reason=f"{label} framing check failed in candidate",
+                    )
+                )
 
     return diffs
 
@@ -1717,8 +1964,7 @@ def _discover_reports_in_dir(root: Path) -> dict[str, Path]:
                 continue
             for sub in sub_entries:
                 if sub.is_file(follow_symlinks=False) and sub.name in KNOWN_REPORT_FILENAMES:
-                    rel = f"{entry.name}/{sub.name}"
-                    found[rel] = Path(sub.path)
+                    found[f"{entry.name}/{sub.name}"] = Path(sub.path)
     return found
 
 
@@ -1754,17 +2000,12 @@ def compare_paths(
             )
         for rel in sorted(set(b_files) | set(c_files)):
             if rel not in c_files:
-                diffs.append(
-                    MetricDiff(
-                        report=rel,
-                        category="missing_report",
-                        metric=rel,
-                        baseline="present",
-                        candidate="missing",
-                        delta="MISSING",
-                        status="REGRESSION",
-                        reason=f"Candidate directory missing report {rel}",
-                    )
+                _record_missing(
+                    diffs,
+                    rel,
+                    "missing_report",
+                    rel,
+                    reason=f"Candidate directory missing report {rel}",
                 )
                 continue
             if rel not in b_files:
@@ -1789,7 +2030,6 @@ def compare_paths(
                 report_kinds.append(kind)
             diffs.extend(pair_diffs)
     else:
-        # Mixed file vs directory: match by file basename inside the directory.
         if baseline.is_file() and candidate.is_dir():
             cand_file = candidate / baseline.name
             if not cand_file.is_file():
@@ -1816,6 +2056,7 @@ def compare_paths(
         diffs.extend(pair_diffs)
 
     regressions = [d for d in diffs if d.status == "REGRESSION"]
+    warnings = [d for d in diffs if d.status == "WARN"]
     improved = [d for d in diffs if d.status == "IMPROVED"]
     passed = [d for d in diffs if d.status == "PASS"]
     info = [d for d in diffs if d.status == "INFO"]
@@ -1831,7 +2072,7 @@ def compare_paths(
         "candidate": str(candidate),
         "thresholds": {
             "max_frame_regression_pct": thresholds.max_frame_regression_pct,
-            "max_foot_slide_regression_pct": thresholds.max_foot_slide_regression_pct,
+            "max_continuity_regression_pct": thresholds.max_continuity_regression_pct,
         },
         "reports": report_kinds,
         "summary": {
@@ -1839,9 +2080,11 @@ def compare_paths(
             "passed": len(passed),
             "improved": len(improved),
             "regressions": len(regressions),
+            "warnings": len(warnings),
             "info": len(info),
         },
         "regressions": [asdict(d) for d in regressions],
+        "warnings": [asdict(d) for d in warnings],
         "diffs": [asdict(d) for d in diffs],
     }
 
@@ -1864,11 +2107,12 @@ def render_markdown(result: dict[str, Any]) -> str:
         f"- Reports: {reports}",
         (
             f"- Thresholds: frame-time <= +{thresholds['max_frame_regression_pct']:.1f}%, "
-            f"foot-slide <= +{thresholds['max_foot_slide_regression_pct']:.1f}%"
+            f"continuity <= +{thresholds['max_continuity_regression_pct']:.1f}%"
         ),
         (
             f"- Summary: {summary['passed']} passed, {summary['improved']} improved, "
-            f"{summary['regressions']} regressions, {summary['info']} info"
+            f"{summary['regressions']} regressions, {summary['warnings']} warnings, "
+            f"{summary['info']} info"
         ),
         "",
         "| Report | Category | Metric | Baseline | Candidate | Delta | Status |",
@@ -1883,6 +2127,12 @@ def render_markdown(result: dict[str, Any]) -> str:
             )
             + " |"
         )
+
+    if result["warnings"]:
+        lines.extend(["", "## Warnings", ""])
+        for warn in result["warnings"]:
+            detail = warn["reason"] or f"{warn['metric']}: {warn['baseline']} vs {warn['candidate']}"
+            lines.append(f"- **[{warn['report']}] {warn['category']}**: {detail}")
 
     if result["regressions"]:
         lines.extend(["", "## Regressions", ""])
@@ -1901,10 +2151,37 @@ def _write_line(stream: Any, text: str) -> None:
         stream.write("\n")
 
 
+def _write_json_out(path: Path, payload: dict[str, Any]) -> str | None:
+    """Write JSON payload to disk, returning an error message on OSError."""
+    try:
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        return f"Error writing --json-out {path}: {exc}"
+    return None
+
+
 def _validate_pct(value: float, name: str) -> float:
     if not math.isfinite(value) or value < 0.0:
         raise ReportError(f"{name} must be a finite number >= 0, got {value}")
     return value
+
+
+def _emit_error(exc: Exception, json_mode: bool, json_out: Path | None) -> int:
+    err_payload = {
+        "schema_version": 1,
+        "status": "error",
+        "exit_code": EXIT_ERROR,
+        "error": str(exc),
+    }
+    if json_out is not None:
+        write_err = _write_json_out(json_out, err_payload)
+        if write_err is not None:
+            _write_line(sys.stderr, write_err)
+    if json_mode:
+        _write_line(sys.stdout, json.dumps(err_payload, indent=2))
+    else:
+        _write_line(sys.stderr, f"Error: {exc}")
+    return EXIT_ERROR
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1929,15 +2206,18 @@ def main(argv: list[str] | None = None) -> int:
         "--max-frame-regression-pct",
         type=float,
         default=DEFAULT_MAX_FRAME_REGRESSION_PCT,
-        help=f"Maximum allowed p50/p95 frame-time increase in percent (default: {DEFAULT_MAX_FRAME_REGRESSION_PCT})",
+        help=(
+            "Maximum allowed p50/p95 frame-time increase in percent "
+            f"(default: {DEFAULT_MAX_FRAME_REGRESSION_PCT})"
+        ),
     )
     parser.add_argument(
-        "--max-foot-slide-regression-pct",
+        "--max-continuity-regression-pct",
         type=float,
-        default=DEFAULT_MAX_FOOT_SLIDE_REGRESSION_PCT,
+        default=DEFAULT_MAX_CONTINUITY_REGRESSION_PCT,
         help=(
-            "Maximum allowed foot-slide / joint-continuity jump increase in percent "
-            f"(default: {DEFAULT_MAX_FOOT_SLIDE_REGRESSION_PCT})"
+            "Maximum allowed joint-continuity jump / seam increase in percent "
+            f"(default: {DEFAULT_MAX_CONTINUITY_REGRESSION_PCT})"
         ),
     )
     parser.add_argument(
@@ -1957,31 +2237,18 @@ def main(argv: list[str] | None = None) -> int:
             max_frame_regression_pct=_validate_pct(
                 args.max_frame_regression_pct, "--max-frame-regression-pct"
             ),
-            max_foot_slide_regression_pct=_validate_pct(
-                args.max_foot_slide_regression_pct, "--max-foot-slide-regression-pct"
+            max_continuity_regression_pct=_validate_pct(
+                args.max_continuity_regression_pct, "--max-continuity-regression-pct"
             ),
         )
         result = compare_paths(args.baseline, args.candidate, thresholds)
-    except ReportError as exc:
-        err_payload = {
-            "schema_version": 1,
-            "status": "error",
-            "exit_code": EXIT_ERROR,
-            "error": str(exc),
-        }
-        if args.json_out is not None:
-            args.json_out.write_text(json.dumps(err_payload, indent=2) + "\n", encoding="utf-8")
-        if args.json:
-            _write_line(sys.stdout, json.dumps(err_payload, indent=2))
-        else:
-            _write_line(sys.stderr, f"Error: {exc}")
-        return EXIT_ERROR
+    except Exception as exc:
+        return _emit_error(exc, args.json, args.json_out)
 
     if args.json_out is not None:
-        try:
-            args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-        except OSError as exc:
-            _write_line(sys.stderr, f"Error writing --json-out {args.json_out}: {exc}")
+        write_err = _write_json_out(args.json_out, result)
+        if write_err is not None:
+            _write_line(sys.stderr, write_err)
             return EXIT_ERROR
 
     if args.json:
