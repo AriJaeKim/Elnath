@@ -107,11 +107,15 @@ fn intents() -> Vec<RegionIntent> {
         CraftAction {
             recipe: elnath_core::RECIPE_BLADE,
             step: elnath_core::CraftStep::Start,
+            option: elnath_core::craft_session::StepOption::None,
+            catalyst: elnath_core::craft_session::Catalyst::None,
         },
         AdvanceClass {
             class: elnath_core::CLASS_BLADESMITH,
+            confirm: true,
         },
         SetFocus {
+            slot: 0,
             discipline: Some(elnath_core::DISCIPLINE_HAIRSTYLING),
         },
         DuelAccept {
@@ -460,11 +464,13 @@ fn replicated_state_and_saved_files_are_pinned() {
     );
 }
 
-/// Bytes and BLAKE3 of `Submit`, then `ZoneStamp`, `Pose` and `Who`, then `OwnerState` (Protocol 10).
+/// Bytes and BLAKE3 of `Submit`, then `ZoneStamp`, `Pose` and `Who`, then `OwnerState`.
+/// `Submit` reflects S0's +4 B additions to stubbed `CraftAction`/`AdvanceClass`/`SetFocus`
+/// ahead of Wave 1 `N0`'s `PROTOCOL_ID` bump.
 const MESSAGES: [(usize, &str); 3] = [
     (
-        143,
-        "ec33cf79eddfe06a70ad5d3f9ddb26f579516f63f5d6af15b7f589dffb103fd5",
+        147,
+        "3e454e1a4e97998637d10f538b46cba3e745c0a555fc834080a136cf0429e892",
     ),
     (
         120,

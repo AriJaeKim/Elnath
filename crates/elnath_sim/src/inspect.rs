@@ -178,6 +178,13 @@ pub enum Kind {
     SetFocus,
     DuelAccept,
     TogglePvp,
+    DuelOffer,
+    InscribeScroll,
+    UseTechnique,
+    TendPlot,
+    InvestigateClue,
+    ResolveArc,
+    PostNotice,
 }
 
 impl From<RegionIntent> for Kind {
@@ -200,6 +207,13 @@ impl From<RegionIntent> for Kind {
             RegionIntent::SetFocus { .. } => Self::SetFocus,
             RegionIntent::DuelAccept { .. } => Self::DuelAccept,
             RegionIntent::TogglePvp { .. } => Self::TogglePvp,
+            RegionIntent::DuelOffer { .. } => Self::DuelOffer,
+            RegionIntent::InscribeScroll { .. } => Self::InscribeScroll,
+            RegionIntent::UseTechnique { .. } => Self::UseTechnique,
+            RegionIntent::TendPlot { .. } => Self::TendPlot,
+            RegionIntent::InvestigateClue { .. } => Self::InvestigateClue,
+            RegionIntent::ResolveArc { .. } => Self::ResolveArc,
+            RegionIntent::PostNotice { .. } => Self::PostNotice,
         }
     }
 }
