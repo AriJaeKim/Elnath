@@ -45,6 +45,95 @@ INDEXED_ATTRIBUTES = {
 INDEX_COMPONENT_TYPES = (5121, 5123, 5125)
 JOINTS_COMPONENT_TYPES = (5121, 5123)
 UNIT_TOLERANCE = 1e-2
+TRIANGLES_MODE = 4
+TRIANGLE_STRIP_MODE = 5
+TRIANGLE_FAN_MODE = 6
+
+# Explicit per-tier VRM avatar triangle budgets aligned with Elnath's 1080p
+# <= 16.6 ms p95 GPU budget and measured runtime LOD tiers:
+#   traveler-layered.vrm: 74,816 near (LOD0) / 26,435 mid (14-32 m) / 13,188 far (>= 32 m)
+#   yura.vrm (legacy dense export): 867,696 near / 217,560 mid / 72,281 far
+AVATAR_TRIANGLE_BUDGETS = {
+    "hero_lod0": {
+        "warn": 150_000,
+        "fail": 250_000,
+        "description": "Hero / flagship playable VRM avatar at near distance (< 14 m)",
+    },
+    "standard_lod0": {
+        "warn": 80_000,
+        "fail": 120_000,
+        "description": "Standard resident / multiplayer traveler VRM avatar at near distance (< 14 m)",
+    },
+    "lod1_mid": {
+        "warn": 40_000,
+        "fail": 65_000,
+        "description": "Medium-distance avatar LOD tier (14-32 m, ~25% mesh_lod target)",
+    },
+    "lod2_far": {
+        "warn": 16_000,
+        "fail": 25_000,
+        "description": "Far-distance avatar LOD tier (>= 32 m, ~6-18% mesh_lod target)",
+    },
+}
+DEFAULT_AVATAR_BUDGET_TIER = "hero_lod0"
+
+
+def evaluate_avatar_budget(triangles, tier=DEFAULT_AVATAR_BUDGET_TIER, is_avatar=True):
+    """Evaluate a triangle count against the named Elnath avatar budget tier."""
+    if tier not in AVATAR_TRIANGLE_BUDGETS:
+        raise ValueError(f"Unknown avatar budget tier {tier!r}")
+    if not is_count(triangles):
+        raise ValueError(f"Invalid triangle count {triangles!r}")
+    spec = AVATAR_TRIANGLE_BUDGETS[tier]
+    warn_limit = spec["warn"]
+    fail_limit = spec["fail"]
+    if not is_avatar:
+        return {
+            "applicable": False,
+            "tier": tier,
+            "triangles": triangles,
+            "warn_limit": warn_limit,
+            "fail_limit": fail_limit,
+            "status": "not_applicable",
+            "message": "not a VRM avatar",
+        }
+    status = "fail" if triangles > fail_limit else "warn" if triangles > warn_limit else "pass"
+    over_warn = max(0, triangles - warn_limit)
+    over_fail = max(0, triangles - fail_limit)
+    if status == "fail":
+        message = f"{triangles:,} tris exceeds {fail_limit:,} fail limit for {tier} by {over_fail:,}"
+    elif status == "warn":
+        message = (
+            f"{triangles:,} tris exceeds {warn_limit:,} warn limit for {tier} by {over_warn:,} "
+            f"(fail > {fail_limit:,})"
+        )
+    else:
+        message = f"{triangles:,} tris <= {warn_limit:,} warn limit for {tier} (fail > {fail_limit:,})"
+    return {
+        "applicable": True,
+        "tier": tier,
+        "triangles": triangles,
+        "warn_limit": warn_limit,
+        "fail_limit": fail_limit,
+        "utilization_warn_pct": round(triangles * 100.0 / warn_limit, 1),
+        "utilization_fail_pct": round(triangles * 100.0 / fail_limit, 1),
+        "over_warn": over_warn,
+        "over_fail": over_fail,
+        "status": status,
+        "message": message,
+    }
+
+
+def format_budget_line(budget):
+    """Concise single-line text summary of an avatar triangle-budget evaluation."""
+    if not budget.get("applicable"):
+        return f"avatar_budget[{budget['tier']}]: N/A ({budget['message']})"
+    return (
+        f"avatar_budget[{budget['tier']}]: {budget['status'].upper()} "
+        f"{budget['triangles']:,} tris "
+        f"(warn<={budget['warn_limit']:,}, fail<={budget['fail_limit']:,}, "
+        f"{budget['utilization_fail_pct']:.1f}% of fail cap)"
+    )
 
 
 def attribute_types(name):
@@ -170,6 +259,7 @@ class Checker:
         self.embedded = embedded  # GLB and VRM files must carry their own buffer
         self.errors = []
         self.warnings = []
+        self.triangles = 0
 
     def error(self, text):
         self.errors.append(text)
@@ -417,6 +507,21 @@ class Checker:
                     f"{where}.indices has type {idx_row.get('type')!r} and componentType "
                     f"{idx_row.get('componentType')!r}, expected SCALAR with 5121, 5123 or 5125"
                 )
+        mode = primitive.get("mode", TRIANGLES_MODE)
+        elem_count = None
+        if "indices" in primitive:
+            idx_acc = primitive["indices"]
+            if type(idx_acc) is int and 0 <= idx_acc < len(self.accessors):
+                elem_count = self.accessors[idx_acc].get("count")
+        else:
+            pos_acc = attributes.get("POSITION")
+            if type(pos_acc) is int and 0 <= pos_acc < len(self.accessors):
+                elem_count = self.accessors[pos_acc].get("count")
+        if is_count(elem_count):
+            if mode == TRIANGLES_MODE:
+                self.triangles += elem_count // 3
+            elif mode in (TRIANGLE_STRIP_MODE, TRIANGLE_FAN_MODE):
+                self.triangles += max(0, elem_count - 2)
         if "material" in primitive:
             self.index(primitive["material"], self.materials, f"{where}.material")
         if "material" not in primitive:
@@ -560,7 +665,8 @@ class Checker:
         return present
 
 
-def check_file(path, max_bytes=MAX_FILE_BYTES, require_soft_masks=False):
+def check_file(path, max_bytes=MAX_FILE_BYTES, require_soft_masks=False,
+               avatar_tier=DEFAULT_AVATAR_BUDGET_TIER, enforce_avatar_budget=False):
     """Built-in checks for one file. Opens it read-only."""
     report = {"path": str(path), "errors": [], "warnings": [], "counts": {}, "soft_masks": []}
     suffix = path.suffix.lower()
@@ -580,9 +686,19 @@ def check_file(path, max_bytes=MAX_FILE_BYTES, require_soft_masks=False):
         report["soft_masks"] = checker.soft_masks()
         if require_soft_masks and len(report["soft_masks"]) < len(SOFT_MASKS):
             checker.error("The nine soft-tissue masks are required")
+        used = document.get("extensionsUsed")
+        is_avatar = suffix == ".vrm" or (isinstance(used, list) and "VRMC_vrm" in used)
+        budget = evaluate_avatar_budget(checker.triangles, tier=avatar_tier, is_avatar=is_avatar)
+        report["avatar_budget"] = budget
+        if enforce_avatar_budget and budget["applicable"]:
+            if budget["status"] == "fail":
+                checker.error(f"Avatar triangle budget ({avatar_tier}): {budget['message']}")
+            elif budget["status"] == "warn":
+                checker.warnings.append(f"Avatar triangle budget ({avatar_tier}): {budget['message']}")
         report["errors"], report["warnings"] = checker.errors, checker.warnings
         report["counts"] = {key: len(getattr(checker, key)) for key in
                             ("nodes", "meshes", "skins", "materials", "textures", "accessors")}
+        report["counts"]["triangles"] = checker.triangles
     except (OSError, Broken) as error:
         report["errors"].append(str(error))
     return report
@@ -638,6 +754,15 @@ def main(argv=None):
     parser.add_argument("--require-gltf-validator", action="store_true", help="exit 2 if it is not installed")
     parser.add_argument("--max-bytes", type=int, default=MAX_FILE_BYTES)
     parser.add_argument("--require-soft-masks", action="store_true", help="fail without all nine _SOFT_* masks")
+    parser.add_argument("--avatar-tier", choices=tuple(AVATAR_TRIANGLE_BUDGETS),
+                        default=DEFAULT_AVATAR_BUDGET_TIER,
+                        help="avatar triangle-budget tier for --budget-report / --enforce-avatar-budget. "
+                             "lod1_mid and lod2_far compare against the inspected file's full "
+                             "triangle count, because runtime LODs are generated in-engine")
+    parser.add_argument("--budget-report", action="store_true",
+                        help="print per-file avatar triangle-budget summary and include policy in --json-out")
+    parser.add_argument("--enforce-avatar-budget", action="store_true",
+                        help="warn/fail VRM avatars exceeding the selected --avatar-tier triangle budget")
     parser.add_argument("--warnings-as-errors", action="store_true")
     parser.add_argument("--json-out", type=Path, help="new report file, never overwritten")
     args = parser.parse_args(argv)
@@ -652,7 +777,13 @@ def main(argv=None):
     reports = []
     tool_failed = False
     for path in args.paths:
-        report = check_file(path, args.max_bytes, args.require_soft_masks)
+        report = check_file(
+            path,
+            args.max_bytes,
+            args.require_soft_masks,
+            avatar_tier=args.avatar_tier,
+            enforce_avatar_budget=args.enforce_avatar_budget,
+        )
         report["khronos"] = run_validator(binary, path) if binary and "bytes" in report else None
         khronos = report["khronos"] or {}
         tool_failed |= "failure" in khronos
@@ -662,6 +793,8 @@ def main(argv=None):
         reports.append(report)
         counts = " ".join(f"{key}={value}" for key, value in report["counts"].items())
         show(f"{report['status'].upper()} {path} {counts} soft_masks={len(report['soft_masks'])}/{len(SOFT_MASKS)}")
+        if (args.budget_report or args.enforce_avatar_budget) and "avatar_budget" in report:
+            show("  " + format_budget_line(report["avatar_budget"]))
         for name in ("errors", "warnings"):
             for text in report[name]:
                 show(f"  {name[:-1]}: {text}")
@@ -673,9 +806,13 @@ def main(argv=None):
     if not binary:
         show("glTF-Validator: skipped. " + VALIDATOR_HINT)
     if args.json_out:
+        payload = {"khronos_installed": bool(binary), "files": reports}
+        if args.budget_report or args.enforce_avatar_budget:
+            payload["avatar_budget_policy"] = AVATAR_TRIANGLE_BUDGETS
+            payload["avatar_budget_tier"] = args.avatar_tier
         try:
             with args.json_out.open("x", encoding="utf-8", newline="\n") as output:
-                json.dump({"khronos_installed": bool(binary), "files": reports}, output, indent=2)
+                json.dump(payload, output, indent=2)
                 output.write("\n")
         except OSError as error:
             show(str(error), sys.stderr)
