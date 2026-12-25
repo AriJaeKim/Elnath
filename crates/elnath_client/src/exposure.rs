@@ -13,10 +13,10 @@ use elnath_sim::{TimeOfDay, Weather};
 pub(crate) const BASE_EV100: f32 = 9.7;
 /// Hard symmetric clamp radius around [`BASE_EV100`] in photographic stops.
 pub(crate) const MAX_EV_DELTA: f32 = 0.6;
-/// Hard lower EV100 floor (`BASE_EV100 - 0.6`).
-pub(crate) const MIN_EV100: f32 = BASE_EV100 - MAX_EV_DELTA;
-/// Hard upper EV100 ceiling (`BASE_EV100 + 0.6`).
-pub(crate) const MAX_EV100: f32 = BASE_EV100 + MAX_EV_DELTA;
+/// Hard lower EV100 floor. A literal because `9.7_f32 - 0.6_f32` rounds below `9.1_f32`.
+pub(crate) const MIN_EV100: f32 = 9.1;
+/// Hard upper EV100 ceiling.
+pub(crate) const MAX_EV100: f32 = 10.3;
 
 /// Exponential time constant (seconds) when adapting toward a brighter scene.
 pub(crate) const TAU_BRIGHT_S: f32 = 0.45;
@@ -29,9 +29,14 @@ const MAX_EXP_RATIO: f32 = 64.0;
 
 /// Minimum WCAG-style relative luminance contrast ratio preserved on shaded faces.
 pub(crate) const MIN_FACE_CONTRAST: f32 = 1.5;
-/// Nearly iso-luminant cool mesopic tint (Rec.709 luminance ~ 1.000) applied
+/// Nearly iso-luminant cool mesopic tint (Rec.709 luminance ~ 1.002) applied
 /// smoothly in pre-lamplight low-EV or sheltered conditions.
-const PURKINJE_COOL_TINT: Vec3 = Vec3::new(0.92, 1.01, 1.13);
+///
+/// Lit skin is redder than shaded skin, so cutting red costs far more face
+/// contrast than lifting blue. The shift is therefore almost entirely a blue
+/// lift, bounded so the lowest-contrast tested face pair (`1.5012` untinted)
+/// stays above [`MIN_FACE_CONTRAST`] at full weight.
+const PURKINJE_COOL_TINT: Vec3 = Vec3::new(0.998, 1.0, 1.04);
 /// Rec.709 linear RGB luminance weights.
 const REC709_LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
@@ -90,7 +95,7 @@ pub(crate) fn target_ev100(time: TimeOfDay, weather: Weather, shelter_factor: f3
 ///
 /// Remains neutral (`Vec3::ONE`) in bright unsheltered daylight and shifts
 /// gently cool as EV100 drops toward [`MIN_EV100`] or under shelter while
-/// preserving face contrast (`>= MIN_FACE_CONTRAST`).
+/// preserving face contrast (`>= MIN_FACE_CONTRAST`) for the tested skin palettes.
 #[inline]
 pub(crate) fn purkinje_tint(ev100: f32, shelter: f32) -> Vec3 {
     let ev = clamp_ev100(ev100);
@@ -302,6 +307,7 @@ impl ExposureRig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::math::FloatExt;
     use std::hint::black_box;
     use std::mem::size_of;
 
@@ -344,8 +350,32 @@ mod tests {
         assert!((rig.target_ev100() - BASE_EV100).abs() < 1e-6);
         assert_eq!(rig.shelter_factor(), 0.0);
         assert!(!rig.reduce_motion());
-        assert!((MIN_EV100 - 9.1).abs() < 1e-6);
-        assert!((MAX_EV100 - 10.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ev100_rails_hold_exact_documented_literals() {
+        const { assert!(MIN_EV100 >= 9.1_f32) };
+        const { assert!(MAX_EV100 <= 10.3_f32) };
+        assert_eq!(MIN_EV100.to_bits(), 9.1_f32.to_bits());
+        assert_eq!(MAX_EV100.to_bits(), 10.3_f32.to_bits());
+
+        let assert_in_band = |ev: f32| {
+            assert!(ev >= 9.1_f32, "EV {ev:.9} below the 9.1 floor");
+            assert!(ev <= 10.3_f32, "EV {ev:.9} above the 10.3 ceiling");
+        };
+        for time in ALL_TIMES {
+            for weather in ALL_WEATHERS {
+                for shelter in SHELTER_SAMPLES {
+                    assert_in_band(target_ev100(time, weather, shelter));
+                    let mut rig = ExposureRig::new();
+                    assert_in_band(rig.snap(time, weather, shelter));
+                    for dt in [1.0 / 60.0, 0.5, 1e30] {
+                        assert_in_band(rig.advance(TimeOfDay::Night, Weather::Storm, 1.0, dt));
+                        assert_in_band(rig.advance(TimeOfDay::Midday, Weather::Clear, 0.0, dt));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -462,6 +492,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn purkinje_tint_keeps_low_contrast_face_pair_above_floor() {
+        const EV_STEPS: u16 = 120;
+        const SHELTER_STEPS: u16 = 40;
+        let lit = Vec3::new(0.63, 0.32, 0.22);
+        let shadow = Vec3::new(0.30, 0.22, 0.20);
+        assert!(face_contrast_ratio(lit, shadow) >= MIN_FACE_CONTRAST);
+
+        let assert_contrast = |ev: f32, shelter: f32| {
+            let tint = purkinje_tint(ev, shelter);
+            let ratio = face_contrast_ratio(lit * tint, shadow * tint);
+            assert!(
+                ratio >= 1.5_f32,
+                "face contrast {ratio:.6} < 1.5 at ev={ev}, shelter={shelter}"
+            );
+        };
+        for ev_step in 0..=EV_STEPS {
+            let ev = MIN_EV100.lerp(MAX_EV100, f32::from(ev_step) / f32::from(EV_STEPS));
+            for shelter_step in 0..=SHELTER_STEPS {
+                assert_contrast(ev, f32::from(shelter_step) / f32::from(SHELTER_STEPS));
+            }
+            for shelter in SHELTER_SAMPLES {
+                assert_contrast(ev, shelter);
+            }
+        }
+        assert_contrast(MAX_EV100, 1.0);
+
+        // The bounded tint must still be a real cool shift, not a disabled one.
+        let cool = purkinje_tint(MIN_EV100, 1.0);
+        assert!(cool.z / cool.x > 1.04);
     }
 
     #[test]
