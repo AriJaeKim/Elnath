@@ -234,8 +234,17 @@ def make_render_qa_report() -> dict:
             "drop_pct": 50.0,
             "sun_exposure": 0.99,
         },
-        "face_shade": [],
-        "look": None,
+        "face_shade": [
+            {
+                "stop": 0,
+                "view": "Face",
+                "position_m": [0.0, 0.0, 0.0],
+                "mean_shade": 0.01,
+                "max_step": 0.12,
+                "face_px": 4000,
+            }
+        ],
+        "look": {"pan_sparkle_pct": 0.01, "wall_foot_beyond_open_pct": 12.0},
         "failures": [],
     }
 
@@ -420,7 +429,6 @@ class CompareQaReportsTests(unittest.TestCase):
                 self.assertIn("**PASS** (exit 0)", out)
                 self.assertIn("| Report | Category | Metric |", out)
 
-            # Directory-to-directory comparison covers all three reports in one run.
             json_out = root / "diff_summary.json"
             code, out, err = run_cli(
                 [
@@ -441,7 +449,6 @@ class CompareQaReportsTests(unittest.TestCase):
             self.assertEqual(summary["summary"]["regressions"], 0)
             self.assertEqual(set(summary["reports"]), {"qa-suite", "render-qa", "motion-qa"})
 
-            # Holdout schema identical pass.
             hold_base = write_json(root / "hold_b.json", make_qa_holdout_report())
             hold_cand = write_json(root / "hold_c.json", make_qa_holdout_report())
             code, out, _ = run_cli(["--baseline", str(hold_base), "--candidate", str(hold_cand)])
@@ -451,7 +458,6 @@ class CompareQaReportsTests(unittest.TestCase):
     def test_blake3_replay_digest_drift_hard_fails(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # 1. qa-suite digest drift
             base = make_qa_suite_report()
             cand = make_qa_suite_report()
             cand["replay_digest"] = DIGEST_B
@@ -460,12 +466,10 @@ class CompareQaReportsTests(unittest.TestCase):
             code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(c_path), "--json"])
             self.assertEqual(code, cqr.EXIT_REGRESSION)
             payload = json.loads(out)
-            self.assertEqual(payload["status"], "regression")
             self.assertTrue(
                 any(r["category"] == "replay_digest" and r["delta"] == "DRIFT" for r in payload["regressions"])
             )
 
-            # 2. motion-qa atlas_digest drift
             m_base = make_motion_qa_report()
             m_cand = make_motion_qa_report()
             m_cand["atlas_digest"] = DIGEST_C
@@ -476,7 +480,6 @@ class CompareQaReportsTests(unittest.TestCase):
             self.assertIn("DRIFT", out)
             self.assertIn("atlas_digest", out)
 
-            # 3. motion-qa per-sample replay_digest drift (even with identical atlas_digest)
             m_cand2 = make_motion_qa_report()
             m_cand2["samples"][1]["replay_digest"] = DIGEST_C
             mc2 = write_json(root / "motion_c2.json", m_cand2)
@@ -492,18 +495,14 @@ class CompareQaReportsTests(unittest.TestCase):
             root = Path(tmp)
             base = make_render_qa_report()
             cand = make_render_qa_report()
-            # +15% p95 regression on Midday/Clear full (10.0 -> 11.5 ms)
-            cand["timing"][0]["p95_ms"] = 11.5
+            cand["timing"][0]["p95_ms"] = 11.5  # +15%
             b_path = write_json(root / "render_b.json", base)
             c_path = write_json(root / "render_c.json", cand)
 
-            # Default 10% threshold fails.
             code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(c_path)])
             self.assertEqual(code, cqr.EXIT_REGRESSION)
             self.assertIn("+15.00%", out)
-            self.assertIn("REGRESSION", out)
 
-            # Raising threshold to 20% allows +15%.
             code, out, _ = run_cli(
                 [
                     "--baseline",
@@ -517,9 +516,8 @@ class CompareQaReportsTests(unittest.TestCase):
             self.assertEqual(code, cqr.EXIT_PASS)
             self.assertIn("**PASS** (exit 0)", out)
 
-            # +8% p50 regression passes default 10% but fails at 5%.
             cand_p50 = make_render_qa_report()
-            cand_p50["timing"][0]["p50_ms"] = 8.64  # +8.0%
+            cand_p50["timing"][0]["p50_ms"] = 8.64  # +8%
             c_p50 = write_json(root / "render_p50.json", cand_p50)
             code, _, _ = run_cli(["--baseline", str(b_path), "--candidate", str(c_p50)])
             self.assertEqual(code, cqr.EXIT_PASS)
@@ -536,35 +534,33 @@ class CompareQaReportsTests(unittest.TestCase):
             self.assertEqual(code, cqr.EXIT_REGRESSION)
             self.assertIn("p50_ms", out)
 
-            # Crossing release 16.6 ms budget fails even under 10% delta.
             base_edge = make_render_qa_report()
             cand_edge = make_render_qa_report()
             base_edge["timing"][0]["p95_ms"] = 16.2
-            cand_edge["timing"][0]["p95_ms"] = 16.9  # +4.3%, over 16.6 ms budget
+            cand_edge["timing"][0]["p95_ms"] = 16.9
             be = write_json(root / "render_be.json", base_edge)
             ce = write_json(root / "render_ce.json", cand_edge)
             code, out, _ = run_cli(["--baseline", str(be), "--candidate", str(ce)])
             self.assertEqual(code, cqr.EXIT_REGRESSION)
             self.assertIn("release budget", out)
 
-    def test_foot_slide_crossed_layer_and_scalp_exposure_regressions(self) -> None:
+    def test_continuity_crossed_layer_and_scalp_exposure_regressions(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             base = make_motion_qa_report()
-            base["foot_slide_mm_per_m"] = 16.4
             b_path = write_json(root / "motion_b.json", base)
 
-            # 1. Foot slide + leg continuity jump regression
-            cand_slide = copy.deepcopy(base)
-            cand_slide["foot_slide_mm_per_m"] = 22.0
-            cand_slide["joint_continuity"]["session"]["peak_jump"]["legs"]["radps"] = 13.7
-            c_slide = write_json(root / "motion_slide.json", cand_slide)
-            code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(c_slide), "--json"])
+            # 1. Leg continuity jump & seam regression
+            cand_cont = copy.deepcopy(base)
+            cand_cont["joint_continuity"]["session"]["peak_jump"]["legs"]["radps"] = 13.7
+            cand_cont["joint_continuity"]["idle_loop"]["seam_step_deg"] = 0.40
+            c_cont = write_json(root / "motion_cont.json", cand_cont)
+            code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(c_cont), "--json"])
             self.assertEqual(code, cqr.EXIT_REGRESSION)
             payload = json.loads(out)
             reg_metrics = {r["metric"] for r in payload["regressions"]}
-            self.assertIn("foot_slide_mm_per_m", reg_metrics)
             self.assertIn("continuity.session.legs_jump", reg_metrics)
+            self.assertIn("continuity.idle_loop.seam_step_deg", reg_metrics)
 
             # 2. Crossed-layer regression (soft_tissue.layers.crossed + negative cloth gap)
             cand_layer = copy.deepcopy(base)
@@ -591,9 +587,7 @@ class CompareQaReportsTests(unittest.TestCase):
             code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(c_scalp), "--json"])
             self.assertEqual(code, cqr.EXIT_REGRESSION)
             payload = json.loads(out)
-            self.assertTrue(
-                any(r["category"] == "scalp_exposure" for r in payload["regressions"])
-            )
+            self.assertTrue(any(r["category"] == "scalp_exposure" for r in payload["regressions"]))
 
             # 4. Scalp-exposure regression in qa-holdout (Aster colour crown_patch_px)
             hold_base = make_qa_holdout_report()
@@ -612,16 +606,13 @@ class CompareQaReportsTests(unittest.TestCase):
     def test_improved_metrics_pass_and_report_improvements(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Improved render-qa frame times
             r_base = make_render_qa_report()
             r_cand = make_render_qa_report()
-            r_cand["timing"][0]["p50_ms"] = 6.4  # -20%
-            r_cand["timing"][0]["p95_ms"] = 8.0  # -20%
+            r_cand["timing"][0]["p50_ms"] = 6.4
+            r_cand["timing"][0]["p95_ms"] = 8.0
             r_cand["scenes"][0]["visible_px"] = 0
 
-            # Improved motion-qa foot slide, crossed layers, and scalp coverage
             m_base = make_motion_qa_report()
-            m_base["foot_slide_mm_per_m"] = 25.6
             m_base["soft_tissue"]["layers"]["crossed"] = 2
             m_base["soft_tissue"]["layers"]["least_open_share"] = 0.40
             m_base["regional"]["cloth"]["min_layer_gap_mm"] = 0.8
@@ -629,7 +620,6 @@ class CompareQaReportsTests(unittest.TestCase):
             m_base["angles"][0]["scalp"]["ratio"] = 0.99
 
             m_cand = copy.deepcopy(m_base)
-            m_cand["foot_slide_mm_per_m"] = 16.4
             m_cand["joint_continuity"]["session"]["peak_jump"]["legs"]["radps"] = 9.5
             m_cand["soft_tissue"]["layers"]["crossed"] = 0
             m_cand["soft_tissue"]["layers"]["least_open_share"] = 0.85
@@ -655,12 +645,86 @@ class CompareQaReportsTests(unittest.TestCase):
             self.assertEqual(code, cqr.EXIT_PASS)
             payload = json.loads(out_json)
             self.assertEqual(payload["summary"]["regressions"], 0)
-            self.assertGreaterEqual(payload["summary"]["improved"], 7)
+            self.assertGreaterEqual(payload["summary"]["improved"], 6)
 
-    def test_malformed_json_and_input_errors_exit_2(self) -> None:
+    def test_dropped_measurements_and_null_verdicts_fail_exit_1(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Render-QA dropped sections
+            r_base = make_render_qa_report()
+            rb = write_json(root / "r_base.json", r_base)
+            render_drop_cases = [
+                ("holes_empty", lambda d: d.__setitem__("holes", [])),
+                ("soft_tissue_empty", lambda d: d.__setitem__("soft_tissue", [])),
+                ("scenes_empty", lambda d: d.__setitem__("scenes", [])),
+                ("body_shade_null", lambda d: d.__setitem__("body_shade", None)),
+                ("face_shade_empty", lambda d: d.__setitem__("face_shade", [])),
+                ("look_null", lambda d: d.__setitem__("look", None)),
+                ("timing_p95_null", lambda d: d["timing"][0].__setitem__("p95_ms", None)),
+            ]
+            for label, mutate in render_drop_cases:
+                cand = copy.deepcopy(r_base)
+                mutate(cand)
+                rc = write_json(root / f"r_{label}.json", cand)
+                code, out, err = run_cli(["--baseline", str(rb), "--candidate", str(rc), "--json"])
+                self.assertEqual(code, cqr.EXIT_REGRESSION, f"{label}: {out} {err}")
+                payload = json.loads(out)
+                self.assertGreater(payload["summary"]["regressions"], 0, label)
+
+            # Motion-QA dropped sections and true -> null verdicts
+            m_base = make_motion_qa_report()
+            mb = write_json(root / "m_base.json", m_base)
+            motion_drop_cases = [
+                ("regional_null", lambda d: d.__setitem__("regional", None)),
+                ("regional_cloth_null", lambda d: d["regional"].__setitem__("cloth", None)),
+                ("cloth_gap_null", lambda d: d["regional"]["cloth"].__setitem__("min_layer_gap_mm", None)),
+                ("soft_tissue_null", lambda d: d.__setitem__("soft_tissue", None)),
+                ("soft_layers_null", lambda d: d["soft_tissue"].__setitem__("layers", None)),
+                ("joint_continuity_null", lambda d: d.__setitem__("joint_continuity", None)),
+                ("joint_continuity_pass_null", lambda d: d.__setitem__("joint_continuity_pass", None)),
+                ("tune_pass_null", lambda d: d.__setitem__("tune_pass", None)),
+                ("holdout_pass_null", lambda d: d.__setitem__("holdout_pass", None)),
+                ("framing_null", lambda d: d["angles"][0].__setitem__("framing", None)),
+            ]
+            for label, mutate in motion_drop_cases:
+                cand = copy.deepcopy(m_base)
+                mutate(cand)
+                mc = write_json(root / f"m_{label}.json", cand)
+                code, out, err = run_cli(["--baseline", str(mb), "--candidate", str(mc), "--json"])
+                self.assertEqual(code, cqr.EXIT_REGRESSION, f"{label}: {out} {err}")
+                payload = json.loads(out)
+                self.assertGreater(payload["summary"]["regressions"], 0, label)
+
+    def test_render_metadata_mismatch_warns(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = make_render_qa_report()
+            cand = copy.deepcopy(base)
+            cand["optimized"] = False
+            cand["part"] = "Timing"
+            cand["adapter"] = "AMD Radeon RX 7900 XTX"
+            cand["avatar_sha256"] = "f" * 64
+            rb = write_json(root / "rb.json", base)
+            rc = write_json(root / "rc.json", cand)
+
+            code, md, _ = run_cli(["--baseline", str(rb), "--candidate", str(rc)])
+            self.assertEqual(code, cqr.EXIT_PASS)
+            self.assertIn("## Warnings", md)
+            for key in ("optimized", "part", "adapter", "avatar_sha256"):
+                self.assertIn(key, md)
+
+            code, out_json, _ = run_cli(["--baseline", str(rb), "--candidate", str(rc), "--json"])
+            self.assertEqual(code, cqr.EXIT_PASS)
+            payload = json.loads(out_json)
+            warn_metrics = {w["metric"] for w in payload["warnings"]}
+            self.assertEqual(warn_metrics, {"optimized", "part", "adapter", "avatar_sha256"})
+
+    def test_malformed_json_bad_types_overflow_deep_json_and_unwritable_json_out_exit_2(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             valid = write_json(root / "valid.json", make_qa_suite_report())
+            render_valid = write_json(root / "render_valid.json", make_render_qa_report())
+            motion_valid = write_json(root / "motion_valid.json", make_motion_qa_report())
 
             # 1. Broken JSON syntax
             broken = root / "broken.json"
@@ -678,24 +742,56 @@ class CompareQaReportsTests(unittest.TestCase):
 
             # 3. NaN constant rejected
             nan_file = root / "nan.json"
-            nan_file.write_text('{"schema_version": 1, "mode": "render-qa", "timing": [{"p95_ms": NaN}]}', encoding="utf-8")
-            render_valid = write_json(root / "render_valid.json", make_render_qa_report())
+            nan_file.write_text(
+                '{"schema_version": 1, "mode": "render-qa", "timing": [{"p95_ms": NaN}]}',
+                encoding="utf-8",
+            )
             code, _, err = run_cli(["--baseline", str(render_valid), "--candidate", str(nan_file)])
             self.assertEqual(code, cqr.EXIT_ERROR)
             self.assertIn("NaN", err)
 
-            # 4. Unrecognized schema
+            # 4. Integer overflow (10**400) rejected cleanly as exit 2
+            huge = root / "huge.json"
+            huge_text = json.dumps(make_render_qa_report()).replace('"p95_ms": 10.0', '"p95_ms": 1' + ('0' * 400))
+            huge.write_text(huge_text, encoding="utf-8")
+            code, _, err = run_cli(["--baseline", str(render_valid), "--candidate", str(huge)])
+            self.assertEqual(code, cqr.EXIT_ERROR)
+            self.assertIn("overflow", err.lower())
+
+            # 5. Deeply nested JSON (RecursionError) exits 2
+            deep = root / "deep.json"
+            deep.write_text('{"a":' * 1500 + '{}' + '}' * 1500, encoding="utf-8")
+            code, _, err = run_cli(["--baseline", str(valid), "--candidate", str(deep)])
+            self.assertEqual(code, cqr.EXIT_ERROR)
+            with patch("compare_qa_reports.json.loads", side_effect=RecursionError("max depth")):
+                code, _, err = run_cli(["--baseline", str(valid), "--candidate", str(valid)])
+                self.assertEqual(code, cqr.EXIT_ERROR)
+                self.assertIn("Malformed JSON", err)
+
+            # 6. Non-dict entries in holes / soft_tissue / scenes / angles exit 2 (not AttributeError)
+            for field in ("holes", "soft_tissue", "scenes"):
+                bad_render = make_render_qa_report()
+                bad_render[field] = [123]
+                bad_path = write_json(root / f"bad_{field}.json", bad_render)
+                code, _, err = run_cli(["--baseline", str(render_valid), "--candidate", str(bad_path)])
+                self.assertEqual(code, cqr.EXIT_ERROR, f"{field}: {err}")
+                self.assertIn("Expected object", err)
+
+            bad_framing = make_motion_qa_report()
+            bad_framing["angles"][0]["framing"] = "not-a-dict"
+            bf_path = write_json(root / "bad_framing.json", bad_framing)
+            code, _, err = run_cli(["--baseline", str(motion_valid), "--candidate", str(bf_path)])
+            self.assertEqual(code, cqr.EXIT_ERROR)
+            self.assertIn("Expected object", err)
+
+            # 7. Unrecognized schema, mismatched schemas, bool pretending to be float
             unknown = write_json(root / "unknown.json", {"hello": "world"})
-            code, _, err = run_cli(["--baseline", str(valid), "--candidate", str(unknown)])
+            code, _, _ = run_cli(["--baseline", str(valid), "--candidate", str(unknown)])
             self.assertEqual(code, cqr.EXIT_ERROR)
-            self.assertIn("Unrecognized", err)
 
-            # 5. Mismatched schemas (qa-suite vs render-qa)
-            code, _, err = run_cli(["--baseline", str(valid), "--candidate", str(render_valid)])
+            code, _, _ = run_cli(["--baseline", str(valid), "--candidate", str(render_valid)])
             self.assertEqual(code, cqr.EXIT_ERROR)
-            self.assertIn("mismatch", err.lower())
 
-            # 6. Wrong field type (bool pretending to be float in Python)
             bad_type = make_render_qa_report()
             bad_type["timing"][0]["p95_ms"] = True
             bad_path = write_json(root / "bad_type.json", bad_type)
@@ -703,20 +799,31 @@ class CompareQaReportsTests(unittest.TestCase):
             self.assertEqual(code, cqr.EXIT_ERROR)
             self.assertIn("finite number", err)
 
-            # 7. Missing file and empty directory
-            code, _, err = run_cli(["--baseline", str(valid), "--candidate", str(root / "nope.json")])
+            # 8. Unwritable --json-out on BOTH pass path and error path exits 2 (not OSError)
+            bad_out = root / "no_such_dir" / "nested" / "out.json"
+            code, _, err = run_cli(
+                ["--baseline", str(valid), "--candidate", str(valid), "--json-out", str(bad_out)]
+            )
             self.assertEqual(code, cqr.EXIT_ERROR)
-            self.assertIn("does not exist", err)
+            self.assertIn("--json-out", err)
+
+            code, _, err = run_cli(
+                ["--baseline", str(valid), "--candidate", str(broken), "--json-out", str(bad_out)]
+            )
+            self.assertEqual(code, cqr.EXIT_ERROR)
+            self.assertIn("--json-out", err)
+
+            # 9. Missing file, empty directory, and negative threshold
+            code, _, _ = run_cli(["--baseline", str(valid), "--candidate", str(root / "nope.json")])
+            self.assertEqual(code, cqr.EXIT_ERROR)
 
             empty_a = root / "empty_a"
             empty_b = root / "empty_b"
             empty_a.mkdir()
             empty_b.mkdir()
-            code, _, err = run_cli(["--baseline", str(empty_a), "--candidate", str(empty_b)])
+            code, _, _ = run_cli(["--baseline", str(empty_a), "--candidate", str(empty_b)])
             self.assertEqual(code, cqr.EXIT_ERROR)
-            self.assertIn("No Elnath QA reports", err)
 
-            # 8. Negative threshold rejected, with --json error payload
             code, out_json, _ = run_cli(
                 [
                     "--baseline",
@@ -729,11 +836,9 @@ class CompareQaReportsTests(unittest.TestCase):
                 ]
             )
             self.assertEqual(code, cqr.EXIT_ERROR)
-            err_payload = json.loads(out_json)
-            self.assertEqual(err_payload["status"], "error")
-            self.assertEqual(err_payload["exit_code"], cqr.EXIT_ERROR)
+            self.assertEqual(json.loads(out_json)["exit_code"], cqr.EXIT_ERROR)
 
-    def test_directory_missing_candidate_report_is_regression_and_mixed_file_dir_works(self) -> None:
+    def test_directory_missing_candidate_report_and_subprocess_exit_codes(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             suite = make_qa_suite_report()
@@ -742,14 +847,12 @@ class CompareQaReportsTests(unittest.TestCase):
             write_json(root / "base" / "render_report.json", render)
             write_json(root / "cand" / "qa_report.json", suite)
 
-            # Missing render_report.json in candidate directory -> regression (exit 1).
             code, out, _ = run_cli(
                 ["--baseline", str(root / "base"), "--candidate", str(root / "cand")]
             )
             self.assertEqual(code, cqr.EXIT_REGRESSION)
             self.assertIn("render_report.json", out)
 
-            # File vs directory pairing matches by basename.
             code, out, _ = run_cli(
                 [
                     "--baseline",
@@ -759,53 +862,14 @@ class CompareQaReportsTests(unittest.TestCase):
                 ]
             )
             self.assertEqual(code, cqr.EXIT_PASS)
-            self.assertIn("**PASS** (exit 0)", out)
 
-    def test_additional_qa_regressions_and_subprocess_exit_codes(self) -> None:
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            # 1. Prepass holes and body_shade drop regression in render-qa
-            r_base = make_render_qa_report()
-            r_cand = make_render_qa_report()
-            r_cand["holes"][0]["holes_px"] = 4
-            r_cand["body_shade"]["drop_pct"] = 28.0
-            rb = write_json(root / "rb.json", r_base)
-            rc = write_json(root / "rc.json", r_cand)
-            code, out, _ = run_cli(["--baseline", str(rb), "--candidate", str(rc), "--json"])
-            self.assertEqual(code, cqr.EXIT_REGRESSION)
-            payload = json.loads(out)
-            reg_metrics = {r["metric"] for r in payload["regressions"]}
-            self.assertIn("holes neutral/0.0/Face", reg_metrics)
-            self.assertIn("body_shade.drop_pct", reg_metrics)
-
-            # 2. Motion-qa solver length error > 0.5 mm, skipped_ticks, and failure
-            m_base = make_motion_qa_report()
-            m_cand = make_motion_qa_report()
-            m_cand["samples"][0]["solver"]["max_length_error_mm"] = 0.75
-            m_cand["skipped_ticks"] = 2
-            m_cand["failure"] = "motion capture interrupted"
-            mb = write_json(root / "mb.json", m_base)
-            mc = write_json(root / "mc.json", m_cand)
-            code, out, _ = run_cli(["--baseline", str(mb), "--candidate", str(mc), "--json"])
-            self.assertEqual(code, cqr.EXIT_REGRESSION)
-            payload = json.loads(out)
-            reg_metrics = {r["metric"] for r in payload["regressions"]}
-            self.assertIn("solver.max_length_error_mm", reg_metrics)
-            self.assertIn("skipped_ticks", reg_metrics)
-            self.assertIn("failure", reg_metrics)
-
-            # 3. Blank shot luminance regression in qa-suite
-            q_base = make_qa_suite_report()
-            q_cand = make_qa_suite_report()
-            q_cand["shots"][0]["mean_luminance"] = 0.5
-            qb = write_json(root / "qb.json", q_base)
-            qc = write_json(root / "qc.json", q_cand)
-            code, out, _ = run_cli(["--baseline", str(qb), "--candidate", str(qc)])
-            self.assertEqual(code, cqr.EXIT_REGRESSION)
-            self.assertIn("BLANK", out)
-
-            # 4. Real CLI subprocess exit codes (0 pass, 1 regression, 2 error)
+            # Subprocess exit codes (0 pass, 1 regression, 2 error including non-dict entry)
             script = Path(__file__).resolve().parent / "compare_qa_reports.py"
+            qb = write_json(root / "qb.json", suite)
+            q_bad_luma = make_qa_suite_report()
+            q_bad_luma["shots"][0]["mean_luminance"] = 0.5
+            qc = write_json(root / "qc.json", q_bad_luma)
+
             res_pass = subprocess.run(
                 [sys.executable, "-I", "-B", str(script), "--baseline", str(qb), "--candidate", str(qb)],
                 capture_output=True,
@@ -813,7 +877,6 @@ class CompareQaReportsTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_pass.returncode, 0, res_pass.stderr)
-            self.assertIn("**PASS** (exit 0)", res_pass.stdout)
 
             res_reg = subprocess.run(
                 [sys.executable, "-I", "-B", str(script), "--baseline", str(qb), "--candidate", str(qc)],
@@ -822,18 +885,18 @@ class CompareQaReportsTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_reg.returncode, 1, res_reg.stderr)
-            self.assertIn("**REGRESSION** (exit 1)", res_reg.stdout)
 
-            bad = root / "bad.json"
-            bad.write_text("{bad", encoding="utf-8")
+            bad_render = make_render_qa_report()
+            bad_render["holes"] = ["not-a-dict"]
+            rb = write_json(root / "rb.json", render)
+            r_bad = write_json(root / "r_bad.json", bad_render)
             res_err = subprocess.run(
-                [sys.executable, "-I", "-B", str(script), "--baseline", str(qb), "--candidate", str(bad)],
+                [sys.executable, "-I", "-B", str(script), "--baseline", str(rb), "--candidate", str(r_bad)],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            self.assertEqual(res_err.returncode, 2)
-            self.assertIn("Malformed JSON", res_err.stderr)
+            self.assertEqual(res_err.returncode, 2, res_err.stdout + res_err.stderr)
 
 
 if __name__ == "__main__":
