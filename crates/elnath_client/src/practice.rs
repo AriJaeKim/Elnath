@@ -1,20 +1,21 @@
 //! A solo practice dummy. The bout lives in this client only: strikes are not
 //! region intents, so saves, the journal and replay digests never contain them.
+use crate::action_fsm::{
+    ACTIVE_TICKS, ActionEvent, ActionFsm, ActionPhase, ActionState, DODGE_TOTAL_TICKS,
+    STARTUP_TICKS, StrikePhase,
+};
 use crate::facade::{CURTAINS, Finish, Kit, Part, TRIM, WOOD, batch, cuboid, lathe};
 use crate::{
     Player, RegionVisual, Valley, dialogue::Speech, dialogue::tr, hud, live, live::RegionJournal,
-    paint::Paint, sound::Cue,
+    paint::Paint, sound::Cue, tea::TeaBreak,
 };
 use bevy::{input::InputSystems, prelude::*};
 use elnath_sim::{
-    CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM, DUMMY_HEALTH, HitReaction, PositionMm,
-    PracticeDummy, RegionId, Strike, StrikeOutcome, StrikeWeight,
+    CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM, DUMMY_HEALTH, PositionMm, PracticeDummy, RegionId,
+    STRIKE_RECOVERY_TICKS, Strike, StrikeOutcome, StrikeWeight,
 };
 use std::f32::consts::{FRAC_PI_2, PI};
 
-// The MECHANICS_LOCK §4 strike, in ticks. Recovery comes from `HitReaction`.
-const STARTUP_TICKS: u8 = 6;
-const ACTIVE_TICKS: u8 = 3;
 /// A dummy at zero health lies down, then stands up with full health.
 const DOWN_TICKS: u16 = 120;
 const FALL_TICKS: u16 = 18;
@@ -30,6 +31,8 @@ const NEAR_M: f32 = 4.;
 const CONTACT_RAD: f32 = 1.4;
 const FOLLOW_RAD: f32 = 0.85;
 const WIND_UP_TICKS: f32 = 4.;
+/// The traveler walks when the feet cover more ground than this in one tick.
+const WALK_M_PER_TICK: f32 = 0.001;
 
 // The spawn camera looks along -Z from yaw 0.39 and every capture camera at
 // spawn stands within 5 m of the traveler. Stand further behind them all.
@@ -49,21 +52,6 @@ struct Input {
     guard: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum Phase {
-    #[default]
-    Ready,
-    Swing {
-        weight: StrikeWeight,
-        tick: u8,
-    },
-    /// Frozen for the hitstop, then back to rest from the held arm pose.
-    Recover {
-        reaction: HitReaction,
-        from: Blow,
-    },
-}
-
 /// How far a strike owns the right arm, and the arm's lift in radians.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Blow {
@@ -77,6 +65,10 @@ struct Attacker {
     facing: Vec3,
     sight: bool,
     busy: bool,
+    moving: bool,
+    /// Ticks since the region started a dodge, while it lasts.
+    dodge_ticks: Option<u8>,
+    tea: bool,
 }
 
 #[derive(Resource)]
@@ -87,7 +79,14 @@ pub(crate) struct Bout {
     front: Vec3,
     dummy: PracticeDummy,
     guard: bool,
-    phase: Phase,
+    /// What the attacker is doing.
+    action: ActionFsm,
+    /// What the dummy is doing. `dummy` supplies the tick counts.
+    dummy_action: ActionFsm,
+    /// The arm where the last strike left it. It falls over `settle_ticks`,
+    /// even when a dodge has cut the recovery short.
+    arm: Blow,
+    settle_ticks: u8,
     queued: Option<StrikeWeight>,
     last: Option<StrikeOutcome>,
     /// Away from the attacker who last landed a strike.
@@ -119,7 +118,10 @@ impl Bout {
             front,
             dummy: PracticeDummy::new(centre),
             guard: false,
-            phase: Phase::Ready,
+            action: ActionFsm::default(),
+            dummy_action: ActionFsm::default(),
+            arm: Blow::default(),
+            settle_ticks: 0,
             queued: None,
             last: None,
             push: -front,
@@ -131,20 +133,24 @@ impl Bout {
     }
 
     fn set_guard(&mut self, guard: bool) {
-        self.guard = guard;
-        self.dummy
-            .set_guard(guard.then(|| permille(self.front)))
-            .expect("the front is a unit vector");
+        // Refused only without a facing, and `permille` always gives one.
+        let facing = guard.then(|| permille(self.front));
+        if self.dummy.set_guard(facing).is_ok() {
+            self.guard = guard;
+            self.dummy_action.apply(ActionEvent::Guard(guard));
+        }
     }
 
     fn tick(&mut self, input: Input, attacker: &Attacker) -> Option<Cue> {
         self.idle_ticks = self.idle_ticks.saturating_add(1);
         self.dummy.step();
+        self.dummy_action.apply(ActionEvent::Tick);
         if self.dummy.health() == 0 {
             self.down_ticks += 1;
             if self.down_ticks > DOWN_TICKS {
                 self.down_ticks = 0;
                 self.dummy = PracticeDummy::new(self.centre);
+                self.dummy_action = ActionFsm::default();
                 self.set_guard(self.guard);
             }
         }
@@ -156,29 +162,36 @@ impl Bout {
         let away = self.centre.metres();
         let away = Vec3::from_array(away) - Vec3::from_array(attacker.at.metres());
         self.near = away.length() < NEAR_M;
-        match &mut self.phase {
-            Phase::Ready => {}
-            Phase::Swing { tick, .. } => *tick += 1,
-            Phase::Recover { reaction, .. } => {
-                reaction.advance();
-                if *reaction == HitReaction::default() {
-                    self.phase = Phase::Ready;
-                }
-            }
+        if self.action.phase() != ActionPhase::Frozen {
+            self.settle_ticks = self.settle_ticks.saturating_sub(1);
         }
-        if self.phase == Phase::Ready {
-            if let Some(weight) = self.queued.take() {
-                self.phase = Phase::Swing { weight, tick: 0 };
-                self.idle_ticks = 0;
-            }
+        self.action.apply(ActionEvent::Tick);
+        self.action.apply(ActionEvent::Move(attacker.moving));
+        self.action.apply(ActionEvent::Tea(attacker.tea));
+        if let Some(tick) = attacker.dodge_ticks {
+            // Refused until the strike reaches its recovery, then it cancels.
+            self.action.apply(ActionEvent::Dodge {
+                tick,
+                duration: DODGE_TOTAL_TICKS,
+            });
+        }
+        // The next swing waits for the arm, so a dodge cannot speed strikes up.
+        if self.settle_ticks == 0
+            && let Some(weight) = self.queued
+            && self.action.apply(ActionEvent::Strike(weight))
+        {
+            self.queued = None;
+            self.idle_ticks = 0;
             return None;
         }
-        let Phase::Swing { weight, tick } = self.phase else {
+        let ActionState::Strike {
+            kind: weight,
+            phase: StrikePhase::Active,
+            tick,
+        } = self.action.state()
+        else {
             return None;
         };
-        if tick < STARTUP_TICKS {
-            return None;
-        }
         // One contact check on each active tick until one lands.
         let strike = Strike::practice(weight, permille(attacker.facing));
         let outcome = if attacker.sight && self.dummy.health() > 0 {
@@ -197,56 +210,71 @@ impl Bout {
         };
         if cue.is_some() {
             self.push = away.with_y(0.).normalize_or(-self.front);
-            self.flinch_ticks = self.dummy.reaction().motion_ticks();
-        } else if tick + 1 < STARTUP_TICKS + ACTIVE_TICKS {
+            let reaction = self.dummy.reaction();
+            self.flinch_ticks = reaction.motion_ticks();
+            self.dummy_action.apply(ActionEvent::Struck {
+                hitstop_ticks: reaction.hitstop_ticks(),
+                flinch_ticks: reaction.motion_ticks(),
+            });
+        } else if tick + 1 < ACTIVE_TICKS {
             return None;
         }
         self.last = Some(outcome);
         self.idle_ticks = 0;
-        self.phase = Phase::Recover {
-            reaction: HitReaction::recovery(outcome),
-            from: self.blow(),
-        };
+        self.arm = self.blow();
+        self.settle_ticks = STRIKE_RECOVERY_TICKS;
+        if cue.is_some() {
+            // After a miss the machine recovers by itself on the next tick.
+            self.action.apply(ActionEvent::Landed {
+                hitstop_ticks: outcome.hitstop_ticks(),
+            });
+        }
         cue
     }
 
     /// The attacker's arm. Exactly zero outside a strike.
     pub(crate) fn blow(&self) -> Blow {
-        match self.phase {
-            Phase::Ready => Blow::default(),
-            Phase::Swing { weight, tick } => {
-                let raised = match weight {
-                    StrikeWeight::Light => 2.2,
-                    StrikeWeight::Heavy => 2.7,
+        let (weight, tick) = match self.action.state() {
+            ActionState::Strike {
+                kind,
+                phase: StrikePhase::Windup,
+                tick,
+            } => (kind, tick),
+            ActionState::Strike {
+                kind,
+                phase: StrikePhase::Active,
+                tick,
+            } => (kind, STARTUP_TICKS + tick),
+            _ => {
+                let left = f32::from(self.settle_ticks) / f32::from(STRIKE_RECOVERY_TICKS);
+                return Blow {
+                    weight: self.arm.weight * smooth(left),
+                    lift: self.arm.lift * smooth(left),
                 };
-                let (tick, startup) = (f32::from(tick), f32::from(STARTUP_TICKS));
-                let up = smooth(tick / WIND_UP_TICKS);
-                let lift = if tick <= WIND_UP_TICKS {
-                    raised * up
-                } else if tick <= startup {
-                    let down = (tick - WIND_UP_TICKS) / (startup - WIND_UP_TICKS);
-                    raised + (CONTACT_RAD - raised) * down
-                } else {
-                    let through = (tick - startup) / f32::from(ACTIVE_TICKS - 1);
-                    CONTACT_RAD + (FOLLOW_RAD - CONTACT_RAD) * through
-                };
-                Blow { weight: up, lift }
             }
-            Phase::Recover { reaction, from } => {
-                let left = f32::from(reaction.motion_ticks())
-                    / f32::from(elnath_sim::STRIKE_RECOVERY_TICKS);
-                Blow {
-                    weight: from.weight * smooth(left),
-                    lift: from.lift * smooth(left),
-                }
-            }
-        }
+        };
+        let raised = match weight {
+            StrikeWeight::Light => 2.2,
+            StrikeWeight::Heavy => 2.7,
+        };
+        let (tick, startup) = (f32::from(tick), f32::from(STARTUP_TICKS));
+        let up = smooth(tick / WIND_UP_TICKS);
+        let lift = if tick <= WIND_UP_TICKS {
+            raised * up
+        } else if tick <= startup {
+            let down = (tick - WIND_UP_TICKS) / (startup - WIND_UP_TICKS);
+            raised + (CONTACT_RAD - raised) * down
+        } else {
+            let through = (tick - startup) / f32::from(ACTIVE_TICKS - 1);
+            CONTACT_RAD + (FOLLOW_RAD - CONTACT_RAD) * through
+        };
+        Blow { weight: up, lift }
     }
 
     /// Backward lean in radians. It snaps out on contact, holds through the
     /// hitstop and rocks back to rest over the flinch.
     fn lean(&self) -> f32 {
-        let left = f32::from(self.dummy.reaction().motion_ticks());
+        let left = f32::from(self.dummy_action.flinch_ticks());
         let flinch = if left > 0. {
             let total = f32::from(self.flinch_ticks);
             LEAN_RAD_PER_TICK * left * (1.5 * PI * (1. - left / total)).cos()
@@ -390,16 +418,20 @@ fn stage(
     let front = Vec3::new(front.x, 0., front.y);
     let paint = materials.add(Paint::TIMBER);
     let mut piece = |parts: Kit| {
-        let [Part { mesh, .. }] = <[Part; 1]>::try_from(batch(parts.0.iter()))
-            .ok()
-            .expect("the dummy has one finish");
-        (Mesh3d(meshes.add(mesh)), MeshMaterial3d(paint.clone()))
+        // Each piece has one finish. The tests notice a dummy that does not.
+        let [Part { mesh, .. }] = <[Part; 1]>::try_from(batch(parts.0.iter())).ok()?;
+        Some((Mesh3d(meshes.add(mesh)), MeshMaterial3d(paint.clone())))
+    };
+    let (Some(base), Some(body), Some(guard)) = (piece(stand()), piece(figure()), piece(shield()))
+    else {
+        commands.remove_resource::<Bout>();
+        return;
     };
     let facing = Quat::from_rotation_arc(Vec3::Z, front);
     commands.spawn((
         RegionVisual,
         Name::new("Practice dummy base"),
-        piece(stand()),
+        base,
         Transform::from_translation(ground).with_rotation(facing),
     ));
     commands
@@ -407,15 +439,10 @@ fn stage(
             RegionVisual,
             Figure(facing),
             Name::new("Practice dummy"),
-            piece(figure()),
+            body,
             Transform::from_translation(ground + Vec3::Y * HINGE_M).with_rotation(facing),
         ))
-        .with_child((
-            Shield,
-            Name::new("Practice dummy shield"),
-            piece(shield()),
-            LOWERED,
-        ));
+        .with_child((Shield, Name::new("Practice dummy shield"), guard, LOWERED));
     commands.insert_resource(Bout::new(valley.id, ground, front));
 }
 
@@ -423,20 +450,25 @@ fn fight(
     journal: Res<RegionJournal>,
     mut input: ResMut<Input>,
     bout: Option<ResMut<Bout>>,
+    tea: Option<Res<TeaBreak>>,
     player: Single<(&live::Motion, &Transform), With<Player>>,
     mut sounds: MessageWriter<Cue>,
 ) {
     let input = std::mem::take(&mut *input);
     let Some(mut bout) = bout else { return };
     let sim = journal.sim();
-    let at = sim.actor(0).unwrap();
+    let Some(at) = sim.actor(0) else { return };
     let (motion, transform) = *player;
+    let dodge = sim.dodge(0);
     let attacker = Attacker {
         at,
         facing: motion.facing.unwrap_or(transform.rotation) * Vec3::Z,
         sight: sim.has_line_of_sight(at, bout.centre),
         // Work and dodges own the arms.
-        busy: sim.task(0).is_some() || sim.dodge(0).is_some(),
+        busy: sim.task(0).is_some() || dodge.is_some(),
+        moving: (motion.current - motion.previous).xz().length() > WALK_M_PER_TICK,
+        dodge_ticks: dodge.map(|dodge| DODGE_TOTAL_TICKS.saturating_sub(dodge.remaining_ticks())),
+        tea: tea.is_some_and(|tea| *tea != TeaBreak::default()),
     };
     if let Some(cue) = bout.tick(input, &attacker) {
         sounds.write(cue);

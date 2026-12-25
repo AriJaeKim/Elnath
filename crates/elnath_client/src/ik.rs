@@ -1,0 +1,780 @@
+//! Closed-form two-bone IK for a hip, knee and ankle or a shoulder, elbow and
+//! wrist. Presentation only: pure functions that read no clock, journal or
+//! simulation state and never allocate.
+//!
+//! Written from the law of cosines. The features follow the two-bone job of
+//! ozz-animation (MIT), but no code was taken from it.
+//!
+//! Every vector shares one space, best the avatar's model space: `f32` loses
+//! the promised accuracy kilometres from its origin.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no caller until locomotion.rs may be edited")
+)]
+
+use bevy::math::{Mat3, Quat, Vec3};
+use std::f32::consts::{FRAC_PI_2, PI};
+
+/// Shorter bones have no usable direction.
+const MIN_BONE_M: f32 = 1e-3;
+/// The tip never comes closer to the root than this share of the limb.
+const MIN_REACH: f32 = 1e-3;
+/// Sine below which two directions count as parallel.
+const PARALLEL_SIN: f32 = 1e-3;
+
+/// Hinge limits of a knee in radians of flexion: just off straight, then calf
+/// against thigh.
+pub(crate) const KNEE_FLEX_RAD: [f32; 2] = [0.02, 2.6];
+/// Share of the leg's reach at which a planted foot starts to lag its target.
+const FOOT_SOFTEN: f32 = 0.97;
+/// Steeper ground is treated as this steep.
+const MAX_SLOPE_RAD: f32 = 0.87;
+/// Furthest the pelvis sinks for a low foot.
+pub(crate) const MAX_PELVIS_DROP_M: f32 = 0.35;
+/// Largest turn of a hip or knee away from its animated pose. A step up of more
+/// than about a quarter of a metre needs more, and then the ankle falls short.
+pub(crate) const MAX_JOINT_TURN_RAD: f32 = FRAC_PI_2;
+/// How strongly the body's forward steers a knee against its animated bend. A
+/// knee bent further off the leg's axis than this mostly keeps its own plane.
+const KNEE_FORWARD_M: f32 = 0.01;
+
+/// One limb and what it should reach.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TwoBone {
+    pub root: Vec3,
+    pub mid: Vec3,
+    pub tip: Vec3,
+    pub target: Vec3,
+    /// Direction the middle joint points to, any length.
+    pub pole: Vec3,
+    /// Share of the full reach, 0 to 1, that is followed exactly. Beyond it the
+    /// tip falls behind the target, so the hinge never snaps straight. 1 turns
+    /// the damping off.
+    pub soften: f32,
+    /// Hinge limits as flexion: 0 is a straight limb and π folds it shut.
+    pub min_angle_rad: f32,
+    pub max_angle_rad: f32,
+    /// 0 keeps the input pose and 1 is the full solution.
+    pub weight: f32,
+}
+
+/// Turns in the space of the input. The root bone becomes
+/// `root_delta * rotation`, and the middle one `mid_delta * root_delta * rotation`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TwoBonePose {
+    pub root_delta: Quat,
+    pub mid_delta: Quat,
+    /// Where the two turns put the joints.
+    pub mid: Vec3,
+    pub tip: Vec3,
+}
+
+/// Solves one limb. `None` for a non-finite input, a bone without length or
+/// limits that are not `0 <= min <= max <= π`. The caller keeps its pose.
+pub(crate) fn solve_two_bone_ik(limb: &TwoBone) -> Option<TwoBonePose> {
+    let limits = 0. <= limb.min_angle_rad
+        && limb.min_angle_rad <= limb.max_angle_rad
+        && limb.max_angle_rad <= PI;
+    if !(limits && limb.pole.is_finite() && limb.soften.is_finite() && limb.weight.is_finite()) {
+        return None;
+    }
+    let [upper, lower] = [limb.mid - limb.root, limb.tip - limb.mid];
+    let [a, b] = [upper.length(), lower.length()];
+    let to = limb.target - limb.root;
+    let wanted = to.length();
+    // Finite points can still be too far apart to measure. The sum also catches
+    // every NaN.
+    if !(a > MIN_BONE_M && b > MIN_BONE_M && (a + b + wanted).is_finite()) {
+        return None;
+    }
+    let weight = limb.weight.clamp(0., 1.);
+    if weight == 0. {
+        return Some(TwoBonePose {
+            root_delta: Quat::IDENTITY,
+            mid_delta: Quat::IDENTITY,
+            mid: limb.mid,
+            tip: limb.tip,
+        });
+    }
+    let [u, l] = [upper / a, lower / b];
+
+    let far = span(a, b, limb.min_angle_rad).max(MIN_REACH * (a + b));
+    let near = span(a, b, limb.max_angle_rad).clamp(MIN_REACH * (a + b), far);
+    let d = softened(wanted, far, limb.soften.clamp(0., 1.)).max(near);
+
+    // A target on the root has no direction. Keep the limb's own.
+    let aim = to
+        .try_normalize()
+        .or_else(|| (limb.tip - limb.root).try_normalize())
+        .unwrap_or(u);
+    let side = across(limb.pole, aim)
+        .or_else(|| across(upper, aim))
+        .unwrap_or_else(|| aim.any_orthonormal_vector());
+    let normal = aim.cross(side);
+
+    // The middle joint in the plane of `aim` and `side`.
+    let along = ((a * a - b * b + d * d) / (2. * d)).clamp(-a, a);
+    let off = ((a - along) * (a + along)).max(0.).sqrt();
+    let new_upper = aim * along + side * off;
+    let new_u = new_upper.try_normalize()?;
+    let new_l = (aim * d - new_upper).try_normalize()?;
+
+    // Upper bone and hinge axis both land on the new ones, so the thigh turns
+    // with the knee. `side` is off the axis on the outside of the bend, so the
+    // bend turns the other way round: from upper to lower about `-normal`.
+    let hinge = -normal;
+    let bend = u.cross(l);
+    let full_root = if bend.length() > PARALLEL_SIN {
+        let old = bend.normalize();
+        let frame = |x: Vec3, z: Vec3| Mat3::from_cols(x, z.cross(x), z);
+        Quat::from_mat3(&(frame(new_u, hinge) * frame(u, old).transpose())).normalize()
+    } else {
+        // A straight limb has no hinge axis to match.
+        arc(u, new_u, hinge)
+    };
+    let full_mid = arc((full_root * l).normalize(), new_l, hinge);
+
+    let blend = |full: Quat| {
+        if weight < 1. {
+            Quat::IDENTITY.slerp(full, weight)
+        } else {
+            full
+        }
+    };
+    posed(limb, blend(full_root), blend(full_mid))
+}
+
+/// The limb after both turns. `None` if anything overflowed on the way.
+fn posed(limb: &TwoBone, root_delta: Quat, mid_delta: Quat) -> Option<TwoBonePose> {
+    let mid = limb.root + root_delta * (limb.mid - limb.root);
+    let tip = mid + mid_delta * (root_delta * (limb.tip - limb.mid));
+    let finite = root_delta.is_finite() && mid_delta.is_finite() && tip.is_finite();
+    finite.then_some(TwoBonePose {
+        root_delta,
+        mid_delta,
+        mid,
+        tip,
+    })
+}
+
+/// Root to tip for bones `a` and `b` at a flexion.
+fn span(a: f32, b: f32, flex_rad: f32) -> f32 {
+    (a * a + b * b + 2. * a * b * flex_rad.cos()).max(0.).sqrt()
+}
+
+/// Follows `wanted` exactly up to `soften * far`, then approaches `far` without
+/// ever reaching it. The slope is continuous and never negative.
+fn softened(wanted: f32, far: f32, soften: f32) -> f32 {
+    let start = soften * far;
+    let room = far - start;
+    if wanted <= start {
+        wanted
+    } else if room <= f32::EPSILON * far {
+        wanted.min(far)
+    } else {
+        start + room * (1. - (-(wanted - start) / room).exp())
+    }
+}
+
+/// Unit direction of `v` once its part along the unit `axis` is gone. `None`
+/// when nothing reliable is left.
+fn across(v: Vec3, axis: Vec3) -> Option<Vec3> {
+    let v = v.try_normalize()?;
+    let off = v - axis * v.dot(axis);
+    if off.length() < PARALLEL_SIN {
+        return None;
+    }
+    // Once more, or a short remainder keeps some rounding along the axis.
+    let off = off.normalize();
+    (off - axis * off.dot(axis)).try_normalize()
+}
+
+/// Shortest turn between unit vectors. `Quat::from_rotation_arc` treats turns
+/// under 0.7 mrad as none, which is 0.3 mm at an ankle. Opposite vectors turn
+/// about `axis`.
+fn arc(from: Vec3, to: Vec3, axis: Vec3) -> Quat {
+    let cross = from.cross(to);
+    let w = 1. + from.dot(to);
+    if w < PARALLEL_SIN * PARALLEL_SIN {
+        return Quat::from_axis_angle(axis, PI);
+    }
+    Quat::from_xyzw(cross.x, cross.y, cross.z, w).normalize()
+}
+
+/// At most `limit_rad` of the shortest way round.
+fn bounded(turn: Quat, limit_rad: f32) -> Quat {
+    let half = turn.xyz().length().atan2(turn.w.abs());
+    if half * 2. <= limit_rad {
+        turn
+    } else {
+        Quat::IDENTITY.slerp(turn, limit_rad / (half * 2.))
+    }
+}
+
+/// An animated leg over a patch of ground. +Y is up.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FootGround {
+    pub hip: Vec3,
+    pub knee: Vec3,
+    pub ankle: Vec3,
+    /// Ground height straight below the ankle.
+    pub ground_y_m: f32,
+    /// Ground normal there, any length.
+    pub ground_normal: Vec3,
+    /// Ankle to sole, measured along the ground normal.
+    pub ankle_clearance_m: f32,
+    /// Where the body faces. Knees bend this way.
+    pub forward: Vec3,
+    /// Pelvis drop already decided. For two feet, solve both with zero, then
+    /// both again with the larger result.
+    pub pelvis_drop_m: f32,
+    /// 1 for a planted foot, 0 for one in the air.
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FootPose {
+    /// Lower the pelvis, and so the whole leg, by this before the turns.
+    /// Between 0 and [`MAX_PELVIS_DROP_M`].
+    pub pelvis_drop_m: f32,
+    /// Turns of hip and knee, each at most [`MAX_JOINT_TURN_RAD`]. The joint
+    /// positions include the drop.
+    pub leg: TwoBonePose,
+    /// Lays the sole on the slope: the foot becomes `foot_delta * rotation`,
+    /// from its animated rotation and not the leg's.
+    pub foot_delta: Quat,
+}
+
+/// Plants one ankle on sloped ground. `None` for input `solve_two_bone_ik`
+/// would refuse, or a normal that does not point up.
+pub(crate) fn foot_ground_ik(foot: &FootGround) -> Option<FootPose> {
+    let numbers = [
+        foot.ground_y_m,
+        foot.ankle_clearance_m,
+        foot.pelvis_drop_m,
+        foot.weight,
+    ];
+    if !(numbers.iter().all(|n| n.is_finite()) && foot.forward.is_finite()) {
+        return None;
+    }
+    let normal = foot.ground_normal.try_normalize().filter(|n| n.y > 0.)?;
+    let weight = foot.weight.clamp(0., 1.);
+    let slope = bounded(arc(Vec3::Y, normal, Vec3::X), MAX_SLOPE_RAD);
+    let normal = slope * Vec3::Y;
+    // Straight up, the plane through the ankle is further away on a slope.
+    let ankle_y = foot.ground_y_m + foot.ankle_clearance_m.max(0.) / normal.y;
+    let target = foot.ankle.with_y(ankle_y);
+
+    let [a, b] = [
+        (foot.knee - foot.hip).length(),
+        (foot.ankle - foot.knee).length(),
+    ];
+    let leg = foot.ankle - foot.hip;
+    let far = span(a, b, KNEE_FLEX_RAD[0]);
+    // A leg the clip already holds straighter than the damping allows keeps
+    // its length, so level ground changes nothing.
+    let soften = FOOT_SOFTEN.max(leg.length() / far).min(1.);
+    let drop = {
+        let from = foot.hip - target;
+        let sideways_sq = from.x * from.x + from.z * from.z;
+        let reach = soften * far;
+        let height = (reach * reach - sideways_sq).max(0.).sqrt();
+        (weight * (from.y - height))
+            .max(foot.pelvis_drop_m)
+            .clamp(0., MAX_PELVIS_DROP_M)
+    };
+    let down = Vec3::Y * drop;
+
+    let bend = leg.try_normalize().map_or(Vec3::ZERO, |aim| {
+        (foot.knee - foot.hip).reject_from_normalized(aim)
+    });
+    let limb = TwoBone {
+        root: foot.hip - down,
+        mid: foot.knee - down,
+        tip: foot.ankle - down,
+        target,
+        pole: bend + foot.forward.normalize_or_zero() * KNEE_FORWARD_M,
+        soften,
+        min_angle_rad: KNEE_FLEX_RAD[0],
+        max_angle_rad: KNEE_FLEX_RAD[1],
+        weight,
+    };
+    let full = solve_two_bone_ik(&limb)?;
+    let leg = posed(
+        &limb,
+        bounded(full.root_delta, MAX_JOINT_TURN_RAD),
+        bounded(full.mid_delta, MAX_JOINT_TURN_RAD),
+    )?;
+    Some(FootPose {
+        pelvis_drop_m: drop,
+        leg,
+        foot_delta: Quat::IDENTITY.slerp(slope, weight),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::TAU;
+
+    const ACCURACY_M: f32 = 1e-4;
+
+    /// xorshift32 in -1..1.
+    struct Random(u32);
+    impl Random {
+        fn unit(&mut self) -> f32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            (self.0 >> 8) as f32 / (1 << 23) as f32 - 1.
+        }
+        fn within(&mut self, low: f32, high: f32) -> f32 {
+            low + (high - low) * (self.unit() + 1.) / 2.
+        }
+        fn direction(&mut self) -> Vec3 {
+            loop {
+                let v = Vec3::new(self.unit(), self.unit(), self.unit());
+                if (0.1..1.).contains(&v.length()) {
+                    return v.normalize();
+                }
+            }
+        }
+    }
+
+    fn leg() -> TwoBone {
+        TwoBone {
+            root: Vec3::new(0.1, 0.9, 0.),
+            mid: Vec3::new(0.1, 0.49, 0.05),
+            tip: Vec3::new(0.1, 0.09, 0.),
+            target: Vec3::new(0.1, 0.3, 0.2),
+            pole: Vec3::Z,
+            soften: 1.,
+            min_angle_rad: 0.,
+            max_angle_rad: PI,
+            weight: 1.,
+        }
+    }
+
+    fn flex(limb: &TwoBone, pose: &TwoBonePose) -> f32 {
+        (pose.mid - limb.root).angle_between(pose.tip - pose.mid)
+    }
+
+    fn lengths_hold(limb: &TwoBone, pose: &TwoBonePose) {
+        for (new, old) in [
+            (pose.mid - limb.root, limb.mid - limb.root),
+            (pose.tip - pose.mid, limb.tip - limb.mid),
+        ] {
+            assert!((new.length() - old.length()).abs() < 1e-5);
+        }
+        assert!(pose.root_delta.is_normalized() && pose.mid_delta.is_normalized());
+    }
+
+    #[test]
+    fn legs_and_arms_reach_every_target_in_range() {
+        let mut random = Random(9);
+        let mut worst = 0_f32;
+        for _ in 0..50_000 {
+            let [a, b] = [random.within(0.15, 0.55), random.within(0.15, 0.55)];
+            let root = random.direction() * 2.;
+            let mid = root + random.direction() * a;
+            let tip = mid + random.direction() * b;
+            let distance = random.within((a - b).abs() + 0.002, a + b);
+            let limb = TwoBone {
+                root,
+                mid,
+                tip,
+                target: root + random.direction() * distance,
+                pole: random.direction() * 3.,
+                ..leg()
+            };
+            let pose = solve_two_bone_ik(&limb).unwrap();
+            lengths_hold(&limb, &pose);
+            worst = worst.max(pose.tip.distance(limb.target));
+            // The joint is on the pole's side of the line to the target.
+            let aim = (limb.target - root).normalize();
+            let side = (pose.mid - root).reject_from_normalized(aim);
+            let pole = limb.pole.reject_from_normalized(aim);
+            if side.length() > 0.01 && pole.length() > 0.1 {
+                assert!(side.angle_between(pole) < 0.01);
+            }
+        }
+        assert!(worst < ACCURACY_M, "{worst}");
+    }
+
+    #[test]
+    fn the_hinge_axis_turns_with_the_bone() {
+        // Pole behind the bend: the thigh must roll half a turn, not bend back.
+        let limb = TwoBone {
+            pole: Vec3::X,
+            ..leg()
+        };
+        let pose = solve_two_bone_ik(&limb).unwrap();
+        let axis = |root: Vec3, mid: Vec3, tip: Vec3| (mid - root).cross(tip - mid).normalize();
+        let old = axis(limb.root, limb.mid, limb.tip);
+        let new = axis(limb.root, pose.mid, pose.tip);
+        assert!((pose.root_delta * old).distance(new) < 1e-4);
+        // The knee is a hinge: it turns about that axis only.
+        let knee = pose.mid_delta.xyz().normalize();
+        assert!(knee.cross(new).length() < 1e-3);
+    }
+
+    #[test]
+    fn soft_extension_is_monotonic_smooth_and_never_reaches_full_length() {
+        for soften in [0., 0.5, 0.9, 0.97] {
+            let limb = TwoBone { soften, ..leg() };
+            let full = (limb.mid - limb.root).length() + (limb.tip - limb.mid).length();
+            let aim = Vec3::new(0.2, -1., 0.3).normalize();
+            let mut last: Option<(f32, f32, f32)> = None;
+            for step in 100..=1600 {
+                let wanted = full * step as f32 / 1000.;
+                let target = limb.root + aim * wanted;
+                let pose = solve_two_bone_ik(&TwoBone { target, ..limb }).unwrap();
+                let reach = pose.tip.distance(limb.root);
+                let knee = flex(&limb, &pose);
+                assert!(reach < full + 1e-6 && reach <= wanted + 1e-5);
+                if wanted <= soften * full {
+                    assert!(pose.tip.distance(target) < ACCURACY_M);
+                }
+                if let Some((reach_before, knee_before, gain_before)) = last {
+                    let gain = reach - reach_before;
+                    assert!(gain > -2e-6, "{soften} {step}");
+                    // One step is 0.8 mm. The gain never jumps. Below 0.97 the
+                    // room is too short for a finer bound.
+                    assert!((gain - gain_before).abs() < 1e-4, "{soften} {step}");
+                    assert!((knee - knee_before).abs() < 0.05, "{soften} {step}");
+                }
+                // With no exact part the first gain is already below a step.
+                let share = if soften > 0. { 1. } else { (-0.1_f32).exp() };
+                let gain = last.map_or(full / 1000. * share, |last| reach - last.0);
+                last = Some((reach, knee, gain));
+            }
+        }
+        // Undamped, the same millimetre near full reach turns the knee further.
+        let snap = |soften: f32| {
+            let limb = TwoBone { soften, ..leg() };
+            let full = (limb.mid - limb.root).length() + (limb.tip - limb.mid).length();
+            let knee = |share: f32| {
+                let target = limb.root - Vec3::Y * full * share;
+                flex(
+                    &limb,
+                    &solve_two_bone_ik(&TwoBone { target, ..limb }).unwrap(),
+                )
+            };
+            knee(0.999) - knee(1.)
+        };
+        assert!(snap(1.) > 4. * snap(0.97));
+    }
+
+    #[test]
+    fn hinge_limits_hold_for_near_and_far_targets() {
+        for (distance, expected) in [(5., 0.3), (0.01, 2.)] {
+            let limb = TwoBone {
+                target: Vec3::new(0.1, 0.9 - distance, 0.),
+                min_angle_rad: 0.3,
+                max_angle_rad: 2.,
+                ..leg()
+            };
+            let pose = solve_two_bone_ik(&limb).unwrap();
+            assert!((flex(&limb, &pose) - expected).abs() < 1e-3);
+            // It still points at the target.
+            let aim = (pose.tip - limb.root).normalize();
+            assert!(aim.dot(Vec3::NEG_Y) > 0.9999);
+        }
+        // A locked hinge only swings.
+        let limb = TwoBone {
+            min_angle_rad: 1.,
+            max_angle_rad: 1.,
+            ..leg()
+        };
+        let pose = solve_two_bone_ik(&limb).unwrap();
+        assert!((flex(&limb, &pose) - 1.).abs() < 1e-3);
+    }
+
+    #[test]
+    fn collinear_poles_and_straight_or_folded_limbs_stay_finite() {
+        let bases = [
+            leg(),
+            // Straight, folded shut, and with the target on the root.
+            TwoBone {
+                mid: Vec3::new(0.1, 0.5, 0.),
+                tip: Vec3::new(0.1, 0.1, 0.),
+                ..leg()
+            },
+            TwoBone {
+                mid: Vec3::new(0.1, 0.5, 0.),
+                tip: Vec3::new(0.1, 0.9, 0.),
+                ..leg()
+            },
+            TwoBone {
+                target: leg().root,
+                ..leg()
+            },
+        ];
+        for base in bases {
+            let to = base.target - base.root;
+            for pole in [Vec3::ZERO, to, -to, to * 1e-20, to + Vec3::X * 1e-7] {
+                let limb = TwoBone { pole, ..base };
+                let pose = solve_two_bone_ik(&limb).unwrap();
+                lengths_hold(&limb, &pose);
+                if to != Vec3::ZERO {
+                    assert!(pose.tip.distance(limb.target) < ACCURACY_M, "{limb:?}");
+                }
+            }
+        }
+        // Without a usable pole the knee keeps the side it was on.
+        let limb = TwoBone {
+            pole: leg().target - leg().root,
+            ..leg()
+        };
+        let pose = solve_two_bone_ik(&limb).unwrap();
+        let aim = (limb.target - limb.root).normalize();
+        let side = |mid: Vec3| (mid - limb.root).reject_from_normalized(aim);
+        assert!(side(pose.mid).dot(side(limb.mid)) > 0.);
+        // A straight limb asked for its exact opposite.
+        let limb = TwoBone {
+            target: Vec3::new(0.1, 1.7, 0.),
+            ..bases[1]
+        };
+        let pose = solve_two_bone_ik(&limb).unwrap();
+        assert!(pose.tip.distance(limb.target) < ACCURACY_M);
+    }
+
+    #[test]
+    fn unusable_input_is_refused_and_ratios_are_clamped() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30] {
+            for axis in 0..3 {
+                for field in 0..5 {
+                    let mut limb = leg();
+                    let points = [
+                        &mut limb.root,
+                        &mut limb.mid,
+                        &mut limb.tip,
+                        &mut limb.target,
+                        &mut limb.pole,
+                    ];
+                    let Some(point) = points.into_iter().nth(field) else {
+                        unreachable!()
+                    };
+                    point[axis] = bad;
+                    // A huge pole is still a direction.
+                    let usable = field == 4 && bad.is_finite();
+                    assert_eq!(solve_two_bone_ik(&limb).is_some(), usable, "{limb:?}");
+                }
+            }
+        }
+        let refused = |change: fn(&mut TwoBone)| {
+            let mut limb = leg();
+            change(&mut limb);
+            assert_eq!(solve_two_bone_ik(&limb), None, "{limb:?}");
+        };
+        refused(|limb| limb.soften = f32::NAN);
+        refused(|limb| limb.weight = f32::INFINITY);
+        refused(|limb| limb.min_angle_rad = f32::NAN);
+        refused(|limb| limb.max_angle_rad = f32::NAN);
+        refused(|limb| limb.min_angle_rad = -0.1);
+        refused(|limb| limb.max_angle_rad = 3.2);
+        refused(|limb| (limb.min_angle_rad, limb.max_angle_rad) = (2., 1.));
+        refused(|limb| limb.mid = limb.root);
+        refused(|limb| limb.tip = limb.mid);
+        let solve = |soften, weight| {
+            solve_two_bone_ik(&TwoBone {
+                soften,
+                weight,
+                ..leg()
+            })
+        };
+        assert_eq!(solve(7., 9.), solve(1., 1.));
+        assert_eq!(solve(-7., 1.), solve(0., 1.));
+    }
+
+    #[test]
+    fn weight_blends_from_the_exact_input_pose() {
+        let limb = leg();
+        for weight in [0., -3.] {
+            let pose = solve_two_bone_ik(&TwoBone { weight, ..limb }).unwrap();
+            assert_eq!((pose.mid, pose.tip), (limb.mid, limb.tip));
+            assert_eq!([pose.root_delta, pose.mid_delta], [Quat::IDENTITY; 2]);
+        }
+        let mut last = f32::MAX;
+        for step in 0..=100 {
+            let weight = step as f32 / 100.;
+            let pose = solve_two_bone_ik(&TwoBone { weight, ..limb }).unwrap();
+            lengths_hold(&limb, &pose);
+            let left = pose.tip.distance(limb.target);
+            assert!(left < last + 1e-6, "{weight}");
+            last = left;
+        }
+        assert!(last < ACCURACY_M);
+    }
+
+    fn planted() -> FootGround {
+        let limb = leg();
+        FootGround {
+            hip: limb.root,
+            knee: limb.mid,
+            ankle: limb.tip,
+            ground_y_m: 0.,
+            ground_normal: Vec3::Y,
+            ankle_clearance_m: limb.tip.y,
+            forward: Vec3::Z,
+            pelvis_drop_m: 0.,
+            weight: 1.,
+        }
+    }
+
+    #[test]
+    fn level_ground_leaves_a_standing_leg_alone() {
+        // Bent, and as straight as the knee allows.
+        for bend in [0.05, 0.005] {
+            let mut foot = planted();
+            foot.knee.z = bend;
+            let pose = foot_ground_ik(&foot).unwrap();
+            assert!(pose.pelvis_drop_m < 1e-5, "{pose:?}");
+            assert!(pose.leg.tip.distance(foot.ankle) < ACCURACY_M);
+            assert!(pose.leg.mid.distance(foot.knee) < 1e-3, "{pose:?}");
+            assert_eq!(pose.foot_delta, Quat::IDENTITY);
+        }
+    }
+
+    #[test]
+    fn the_sole_meets_uneven_ground_and_the_turns_stay_bounded() {
+        for heading in 0..8 {
+            let turn = Quat::from_rotation_y(heading as f32 * TAU / 8.);
+            for degrees in [0., 10., 25., 40.] {
+                let normal = turn * Quat::from_rotation_x(f32::to_radians(degrees)) * Vec3::Y;
+                for step in -10..=8 {
+                    let foot = FootGround {
+                        ground_y_m: step as f32 * 0.03,
+                        ground_normal: normal * 4.,
+                        ..planted()
+                    };
+                    let pose = foot_ground_ik(&foot).unwrap();
+                    assert!((0. ..=MAX_PELVIS_DROP_M).contains(&pose.pelvis_drop_m));
+                    for turn in [pose.leg.root_delta, pose.leg.mid_delta] {
+                        assert!(turn.angle_between(Quat::IDENTITY) <= MAX_JOINT_TURN_RAD + 1e-3);
+                    }
+                    // Ankle to ground plane, along the normal.
+                    let below = foot.ankle.with_y(foot.ground_y_m);
+                    let height = (pose.leg.tip - below).dot(normal);
+                    let error = (height - foot.ankle_clearance_m).abs();
+                    assert!(error < ACCURACY_M, "{degrees} {step} {error}");
+                    assert!((pose.leg.tip - foot.ankle).with_y(0.).length() < ACCURACY_M);
+                    // The sole lies on the slope and the knee stays in front.
+                    assert!((pose.foot_delta * Vec3::Y).distance(normal) < 1e-3);
+                    assert!(pose.leg.mid.z > pose.leg.tip.z.min(foot.hip.z));
+                    // Only ground out of reach sinks the pelvis.
+                    assert_eq!(pose.pelvis_drop_m > 1e-4, pose.leg.tip.y < 0.09 - 0.001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_pelvis_drop_plants_both_feet() {
+        let step = [0.1, -0.18].map(|ground_y_m| FootGround {
+            ground_y_m,
+            ..planted()
+        });
+        let drop = step
+            .map(|foot| foot_ground_ik(&foot).unwrap().pelvis_drop_m)
+            .into_iter()
+            .fold(0., f32::max);
+        assert!(drop > 0.1);
+        for foot in step {
+            let foot = FootGround {
+                pelvis_drop_m: drop,
+                ..foot
+            };
+            let pose = foot_ground_ik(&foot).unwrap();
+            assert_eq!(pose.pelvis_drop_m, drop);
+            let expected = foot.ground_y_m + foot.ankle_clearance_m;
+            assert!((pose.leg.tip.y - expected).abs() < ACCURACY_M);
+        }
+    }
+
+    #[test]
+    fn feet_in_the_air_cliffs_and_bad_ground_are_safe() {
+        let lifted = FootGround {
+            ground_y_m: -0.2,
+            ground_normal: Vec3::new(0.3, 1., 0.),
+            weight: 0.,
+            ..planted()
+        };
+        let pose = foot_ground_ik(&lifted).unwrap();
+        assert_eq!(pose.pelvis_drop_m, 0.);
+        assert_eq!((pose.leg.mid, pose.leg.tip), (lifted.knee, lifted.ankle));
+        assert_eq!(pose.foot_delta, Quat::IDENTITY);
+
+        // Far too low, far too high, and nearly a wall.
+        for (ground_y_m, ground_normal) in [
+            (-50., Vec3::Y),
+            (50., Vec3::Y),
+            (0., Vec3::new(1., 1e-4, 0.)),
+        ] {
+            let foot = FootGround {
+                ground_y_m,
+                ground_normal,
+                ..planted()
+            };
+            let pose = foot_ground_ik(&foot).unwrap();
+            assert!((0. ..=MAX_PELVIS_DROP_M).contains(&pose.pelvis_drop_m));
+            let tilt = pose.foot_delta.angle_between(Quat::IDENTITY);
+            assert!(tilt <= MAX_SLOPE_RAD + 1e-3);
+            for turn in [pose.leg.root_delta, pose.leg.mid_delta] {
+                assert!(turn.angle_between(Quat::IDENTITY) <= MAX_JOINT_TURN_RAD + 1e-3);
+            }
+        }
+        for change in [
+            |foot: &mut FootGround| foot.ground_normal = Vec3::ZERO,
+            |foot: &mut FootGround| foot.ground_normal = Vec3::NEG_Y,
+            |foot: &mut FootGround| foot.ground_normal.x = f32::NAN,
+            |foot: &mut FootGround| foot.ground_y_m = f32::NAN,
+            |foot: &mut FootGround| foot.ankle_clearance_m = f32::INFINITY,
+            |foot: &mut FootGround| foot.pelvis_drop_m = f32::NAN,
+            |foot: &mut FootGround| foot.forward.y = f32::NAN,
+            |foot: &mut FootGround| foot.weight = f32::NAN,
+            |foot: &mut FootGround| foot.knee.x = f32::NAN,
+            |foot: &mut FootGround| foot.knee = foot.hip,
+        ] {
+            let mut foot = planted();
+            change(&mut foot);
+            assert_eq!(foot_ground_ik(&foot), None, "{foot:?}");
+        }
+    }
+
+    #[test]
+    fn a_hand_reaches_forward_with_its_elbow_down() {
+        // A left arm hanging in an A-pose.
+        let limb = TwoBone {
+            root: Vec3::new(0.16, 1.35, 0.),
+            mid: Vec3::new(0.34, 1.17, 0.),
+            tip: Vec3::new(0.5, 1., 0.),
+            target: Vec3::new(0.1, 1.2, 0.35),
+            pole: Vec3::new(0.4, -1., -0.3),
+            soften: 0.95,
+            min_angle_rad: 0.,
+            max_angle_rad: FRAC_PI_2 * 1.6,
+            weight: 1.,
+        };
+        let pose = solve_two_bone_ik(&limb).unwrap();
+        assert!(pose.tip.distance(limb.target) < ACCURACY_M);
+        assert!(pose.mid.y < limb.root.y.min(limb.target.y));
+    }
+
+    #[test]
+    fn solving_never_allocates() {
+        let mut random = Random(3);
+        let allocs = crate::heap::allocs(|| {
+            for _ in 0..10_000 {
+                let target = leg().root + random.direction();
+                std::hint::black_box(solve_two_bone_ik(&TwoBone { target, ..leg() }));
+                let ground_y_m = random.unit() * 0.3;
+                std::hint::black_box(foot_ground_ik(&FootGround {
+                    ground_y_m,
+                    ..planted()
+                }));
+            }
+        });
+        assert_eq!(allocs, 0);
+    }
+}
