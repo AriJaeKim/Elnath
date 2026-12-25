@@ -3465,6 +3465,7 @@ dependencies = [
  "elnath_core",
  "ghx_proc_gen",
  "noise",
+ "proptest",
  "serde_json",
  "symbios-ground",
  "symbios-shape",
