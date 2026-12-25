@@ -937,45 +937,74 @@ def compare_render_qa(
                 )
             )
 
-    b_failures = [_as_str(f, "baseline.failure") for f in _as_list(base.get("failures", []), "baseline.failures")]
-    c_failures = [_as_str(f, "candidate.failure") for f in _as_list(cand.get("failures", []), "candidate.failures")]
-    if c_failures:
-        diffs.append(
-            MetricDiff(
-                report=report,
-                category="failure",
-                metric="failures",
+    b_failures_raw = base.get("failures")
+    c_failures_raw = cand.get("failures")
+    if "failures" in base:
+        b_failures = [
+            _as_str(f, "baseline.failure") for f in _as_list(b_failures_raw, "baseline.failures")
+        ]
+        if c_failures_raw is None:
+            _record_missing(
+                diffs,
+                report,
+                "failure",
+                "failures",
                 baseline=str(len(b_failures)),
-                candidate=str(len(c_failures)),
-                delta=f"{len(c_failures) - len(b_failures):+d}",
-                status="REGRESSION",
-                reason="Candidate render-qa failures: " + "; ".join(c_failures[:5]),
+                candidate="missing" if "failures" not in cand else "null",
+                reason="Candidate missing render-qa failures list",
             )
-        )
-    elif b_failures:
-        diffs.append(
-            MetricDiff(
-                report=report,
-                category="failure",
-                metric="failures",
-                baseline=str(len(b_failures)),
-                candidate="0",
-                delta=f"{-len(b_failures):+d}",
-                status="IMPROVED",
-            )
-        )
+            c_failures: list[str] | None = None
+        else:
+            c_failures = [
+                _as_str(f, "candidate.failure") for f in _as_list(c_failures_raw, "candidate.failures")
+            ]
     else:
-        diffs.append(
-            MetricDiff(
-                report=report,
-                category="failure",
-                metric="failures",
-                baseline="0",
-                candidate="0",
-                delta="0",
-                status="PASS",
+        b_failures = []
+        if c_failures_raw is None:
+            c_failures = []
+        else:
+            c_failures = [
+                _as_str(f, "candidate.failure") for f in _as_list(c_failures_raw, "candidate.failures")
+            ]
+
+    if c_failures is not None:
+        if c_failures:
+            diffs.append(
+                MetricDiff(
+                    report=report,
+                    category="failure",
+                    metric="failures",
+                    baseline=str(len(b_failures)),
+                    candidate=str(len(c_failures)),
+                    delta=f"{len(c_failures) - len(b_failures):+d}",
+                    status="REGRESSION",
+                    reason="Candidate render-qa failures: " + "; ".join(c_failures[:5]),
+                )
             )
-        )
+        elif b_failures:
+            diffs.append(
+                MetricDiff(
+                    report=report,
+                    category="failure",
+                    metric="failures",
+                    baseline=str(len(b_failures)),
+                    candidate="0",
+                    delta=f"{-len(b_failures):+d}",
+                    status="IMPROVED",
+                )
+            )
+        else:
+            diffs.append(
+                MetricDiff(
+                    report=report,
+                    category="failure",
+                    metric="failures",
+                    baseline="0",
+                    candidate="0",
+                    delta="0",
+                    status="PASS",
+                )
+            )
 
     optimized_raw = cand.get("optimized", False)
     optimized = _as_bool(optimized_raw, "candidate.optimized") if optimized_raw is not None else False
@@ -1084,26 +1113,46 @@ def compare_render_qa(
             lambda e, _: (str(e.get("body")), str(e.get("blink")), str(e.get("view"))),
         )
     hole_changes = 0
+    hole_max_px: int | None = None
     for key in sorted(b_holes):
         label = f"holes {'/'.join(key)}"
         if key not in c_holes:
             hole_changes += 1
             _record_missing(diffs, report, "prepass_holes", label, reason=f"Candidate missing {label}")
             continue
-        b_px = _as_int(b_holes[key].get("holes_px", 0), f"baseline.{label}.holes_px")
-        c_px = _as_int(c_holes[key].get("holes_px", 0), f"candidate.{label}.holes_px")
+        b_px_raw = b_holes[key].get("holes_px")
+        c_px_raw = c_holes[key].get("holes_px")
+        if b_px_raw is None:
+            if c_px_raw is not None:
+                c_px = _as_int(c_px_raw, f"candidate.{label}.holes_px")
+                hole_max_px = c_px if hole_max_px is None else max(hole_max_px, c_px)
+            continue
+        b_px = _as_int(b_px_raw, f"baseline.{label}.holes_px")
+        if c_px_raw is None:
+            hole_changes += 1
+            _record_missing(
+                diffs,
+                report,
+                "prepass_holes",
+                f"{label} holes_px",
+                baseline=f"{b_px} px",
+                candidate="missing" if "holes_px" not in c_holes[key] else "null",
+                reason=f"Candidate missing {label} holes_px",
+            )
+            continue
+        c_px = _as_int(c_px_raw, f"candidate.{label}.holes_px")
+        hole_max_px = c_px if hole_max_px is None else max(hole_max_px, c_px)
         if b_px != c_px:
             hole_changes += 1
             _compare_int_lower_is_better(diffs, report, "prepass_holes", label, b_px, c_px, unit="px")
-    if b_holes and hole_changes == 0:
-        max_px = max(_as_int(c_holes[k].get("holes_px", 0), "candidate.holes.holes_px") for k in b_holes)
+    if b_holes and hole_changes == 0 and hole_max_px is not None:
         diffs.append(
             MetricDiff(
                 report=report,
                 category="prepass_holes",
                 metric=f"holes ({len(b_holes)} cases)",
-                baseline=f"max {max_px} px",
-                candidate=f"max {max_px} px",
+                baseline=f"max {hole_max_px} px",
+                candidate=f"max {hole_max_px} px",
                 delta="0",
                 status="PASS",
             )
@@ -1137,8 +1186,25 @@ def compare_render_qa(
         if key not in c_soft:
             _record_missing(diffs, report, "prepass_holes", label, reason=f"Candidate missing {label}")
             continue
-        b_px = _as_int(b_soft[key].get("holes_px", 0), f"baseline.{label}.holes_px")
-        c_px = _as_int(c_soft[key].get("holes_px", 0), f"candidate.{label}.holes_px")
+        b_px_raw = b_soft[key].get("holes_px")
+        c_px_raw = c_soft[key].get("holes_px")
+        if b_px_raw is None:
+            if c_px_raw is not None:
+                _as_int(c_px_raw, f"candidate.{label}.holes_px")
+            continue
+        b_px = _as_int(b_px_raw, f"baseline.{label}.holes_px")
+        if c_px_raw is None:
+            _record_missing(
+                diffs,
+                report,
+                "prepass_holes",
+                f"{label} holes_px",
+                baseline=f"{b_px} px",
+                candidate="missing" if "holes_px" not in c_soft[key] else "null",
+                reason=f"Candidate missing {label} holes_px",
+            )
+            continue
+        c_px = _as_int(c_px_raw, f"candidate.{label}.holes_px")
         if b_px != c_px:
             _compare_int_lower_is_better(diffs, report, "prepass_holes", label, b_px, c_px, unit="px")
 
@@ -1166,8 +1232,25 @@ def compare_render_qa(
         if key not in c_scenes:
             _record_missing(diffs, report, "prepass_holes", label, reason=f"Candidate missing {label}")
             continue
-        b_px = _as_int(b_scenes[key].get("visible_px", 0), f"baseline.{label}.visible_px")
-        c_px = _as_int(c_scenes[key].get("visible_px", 0), f"candidate.{label}.visible_px")
+        b_px_raw = b_scenes[key].get("visible_px")
+        c_px_raw = c_scenes[key].get("visible_px")
+        if b_px_raw is None:
+            if c_px_raw is not None:
+                _as_int(c_px_raw, f"candidate.{label}.visible_px")
+            continue
+        b_px = _as_int(b_px_raw, f"baseline.{label}.visible_px")
+        if c_px_raw is None:
+            _record_missing(
+                diffs,
+                report,
+                "prepass_holes",
+                f"{label} visible_px",
+                baseline=f"{b_px} px",
+                candidate="missing" if "visible_px" not in c_scenes[key] else "null",
+                reason=f"Candidate missing {label} visible_px",
+            )
+            continue
+        c_px = _as_int(c_px_raw, f"candidate.{label}.visible_px")
         if c_px > max_scene_px and c_px > b_px:
             diffs.append(
                 MetricDiff(
@@ -1331,8 +1414,11 @@ def _compare_motion_samples(
     first_drift_msg = ""
     b_max_err: float | None = None
     c_max_err: float | None = None
+    c_max_err_idx: int | None = None
     b_invalid = 0
     c_invalid = 0
+    missing_solver_err_count = 0
+    missing_solver_inv_count = 0
 
     for idx, (raw_b, raw_c) in enumerate(zip(base_samples, cand_samples)):
         bs = _as_dict(raw_b, f"baseline.samples[{idx}]")
@@ -1355,24 +1441,144 @@ def _compare_motion_samples(
         c_solver = cs.get("solver")
         if b_solver is not None:
             b_sd = _as_dict(b_solver, f"baseline.samples[{idx}].solver")
-            if b_sd.get("invalid"):
+            b_inv_raw = b_sd.get("invalid")
+            b_err_raw = b_sd.get("max_length_error_mm")
+            b_inv = (
+                _as_bool(b_inv_raw, f"baseline.samples[{idx}].solver.invalid")
+                if b_inv_raw is not None
+                else None
+            )
+            b_err = (
+                _as_number(b_err_raw, f"baseline.samples[{idx}].solver.max_length_error_mm")
+                if b_err_raw is not None
+                else None
+            )
+            if b_inv:
                 b_invalid += 1
-            if b_sd.get("max_length_error_mm") is not None:
-                val = _as_number(
-                    b_sd["max_length_error_mm"],
-                    f"baseline.samples[{idx}].solver.max_length_error_mm",
+            if b_err is not None:
+                b_max_err = b_err if b_max_err is None else max(b_max_err, b_err)
+
+            if c_solver is None:
+                if b_inv is not None:
+                    missing_solver_inv_count += 1
+                if b_err is not None:
+                    missing_solver_err_count += 1
+                _record_missing(
+                    diffs,
+                    report,
+                    "spring_solver",
+                    f"samples[{idx}].solver",
+                    baseline="present",
+                    candidate="missing" if "solver" not in cs else "null",
+                    reason=f"Candidate missing samples[{idx}].solver",
                 )
-                b_max_err = val if b_max_err is None else max(b_max_err, val)
-        if c_solver is not None:
+                continue
+
             c_sd = _as_dict(c_solver, f"candidate.samples[{idx}].solver")
-            if c_sd.get("invalid"):
-                c_invalid += 1
-            if c_sd.get("max_length_error_mm") is not None:
-                val = _as_number(
-                    c_sd["max_length_error_mm"],
+            c_inv_raw = c_sd.get("invalid")
+            c_err_raw = c_sd.get("max_length_error_mm")
+
+            if b_inv is not None:
+                if c_inv_raw is None:
+                    missing_solver_inv_count += 1
+                    _record_missing(
+                        diffs,
+                        report,
+                        "spring_solver",
+                        f"samples[{idx}].solver.invalid",
+                        baseline=str(b_inv).lower(),
+                        candidate="missing" if "invalid" not in c_sd else "null",
+                        reason=f"Candidate missing samples[{idx}].solver.invalid",
+                    )
+                else:
+                    c_inv = _as_bool(c_inv_raw, f"candidate.samples[{idx}].solver.invalid")
+                    if c_inv:
+                        c_invalid += 1
+                        diffs.append(
+                            MetricDiff(
+                                report=report,
+                                category="spring_solver",
+                                metric=f"samples[{idx}].solver.invalid",
+                                baseline=str(b_inv).lower(),
+                                candidate="true",
+                                delta="FAIL",
+                                status="REGRESSION",
+                                reason=f"XPBD solver invalid at samples[{idx}]",
+                            )
+                        )
+            elif c_inv_raw is not None:
+                c_inv = _as_bool(c_inv_raw, f"candidate.samples[{idx}].solver.invalid")
+                if c_inv:
+                    c_invalid += 1
+                    diffs.append(
+                        MetricDiff(
+                            report=report,
+                            category="spring_solver",
+                            metric=f"samples[{idx}].solver.invalid",
+                            baseline="null",
+                            candidate="true",
+                            delta="FAIL",
+                            status="REGRESSION",
+                            reason=f"XPBD solver invalid at samples[{idx}]",
+                        )
+                    )
+
+            if b_err is not None:
+                if c_err_raw is None:
+                    missing_solver_err_count += 1
+                    _record_missing(
+                        diffs,
+                        report,
+                        "spring_solver",
+                        f"samples[{idx}].solver.max_length_error_mm",
+                        baseline=_fmt_float(b_err, "mm"),
+                        candidate="missing" if "max_length_error_mm" not in c_sd else "null",
+                        reason=f"Candidate missing samples[{idx}].solver.max_length_error_mm",
+                    )
+                else:
+                    c_err = _as_number(
+                        c_err_raw,
+                        f"candidate.samples[{idx}].solver.max_length_error_mm",
+                    )
+                    if c_max_err is None or c_err > c_max_err:
+                        c_max_err = c_err
+                        c_max_err_idx = idx
+            elif c_err_raw is not None:
+                c_err = _as_number(
+                    c_err_raw,
                     f"candidate.samples[{idx}].solver.max_length_error_mm",
                 )
-                c_max_err = val if c_max_err is None else max(c_max_err, val)
+                if c_max_err is None or c_err > c_max_err:
+                    c_max_err = c_err
+                    c_max_err_idx = idx
+        elif c_solver is not None:
+            c_sd = _as_dict(c_solver, f"candidate.samples[{idx}].solver")
+            c_inv_raw = c_sd.get("invalid")
+            if c_inv_raw is not None:
+                c_inv = _as_bool(c_inv_raw, f"candidate.samples[{idx}].solver.invalid")
+                if c_inv:
+                    c_invalid += 1
+                    diffs.append(
+                        MetricDiff(
+                            report=report,
+                            category="spring_solver",
+                            metric=f"samples[{idx}].solver.invalid",
+                            baseline="null",
+                            candidate="true",
+                            delta="FAIL",
+                            status="REGRESSION",
+                            reason=f"XPBD solver invalid at samples[{idx}]",
+                        )
+                    )
+            c_err_raw = c_sd.get("max_length_error_mm")
+            if c_err_raw is not None:
+                c_err = _as_number(
+                    c_err_raw,
+                    f"candidate.samples[{idx}].solver.max_length_error_mm",
+                )
+                if c_max_err is None or c_err > c_max_err:
+                    c_max_err = c_err
+                    c_max_err_idx = idx
 
     if drifts > 0:
         diffs.append(
@@ -1400,50 +1606,45 @@ def _compare_motion_samples(
             )
         )
 
-    if c_invalid > 0 or b_invalid > 0:
+    if b_invalid > 0 and c_invalid == 0 and missing_solver_inv_count == 0:
         _compare_int_lower_is_better(
             diffs, report, "spring_solver", "solver.invalid_samples", b_invalid, c_invalid
         )
 
-    if b_max_err is not None and c_max_err is None:
-        _record_missing(
-            diffs,
-            report,
-            "spring_solver",
-            "solver.max_length_error_mm",
-            baseline=_fmt_float(b_max_err, "mm"),
-            candidate="null",
-            reason="Candidate missing XPBD solver length-error measurements",
+    if c_max_err is not None and c_max_err > MAX_SPRING_LENGTH_ERROR_MM:
+        idx_note = f" at samples[{c_max_err_idx}]" if c_max_err_idx is not None else ""
+        diffs.append(
+            MetricDiff(
+                report=report,
+                category="spring_solver",
+                metric="solver.max_length_error_mm",
+                baseline=_fmt_float(b_max_err, "mm") if b_max_err is not None else "null",
+                candidate=_fmt_float(c_max_err, "mm"),
+                delta=_fmt_pct(_pct_delta(b_max_err, c_max_err)) if b_max_err is not None else "FAIL",
+                status="REGRESSION",
+                reason=(
+                    f"Spring length error {c_max_err:.4f} mm{idx_note} exceeds "
+                    f"{MAX_SPRING_LENGTH_ERROR_MM} mm limit"
+                ),
+            )
         )
-    elif b_max_err is not None and c_max_err is not None:
-        if c_max_err > MAX_SPRING_LENGTH_ERROR_MM:
-            diffs.append(
-                MetricDiff(
-                    report=report,
-                    category="spring_solver",
-                    metric="solver.max_length_error_mm",
-                    baseline=_fmt_float(b_max_err, "mm"),
-                    candidate=_fmt_float(c_max_err, "mm"),
-                    delta=_fmt_pct(_pct_delta(b_max_err, c_max_err)),
-                    status="REGRESSION",
-                    reason=(
-                        f"Spring length error {c_max_err:.4f} mm exceeds "
-                        f"{MAX_SPRING_LENGTH_ERROR_MM} mm limit"
-                    ),
-                )
+    elif (
+        missing_solver_err_count == 0
+        and b_max_err is not None
+        and c_max_err is not None
+        and c_max_err < b_max_err - FLOAT_EPS
+    ):
+        diffs.append(
+            MetricDiff(
+                report=report,
+                category="spring_solver",
+                metric="solver.max_length_error_mm",
+                baseline=_fmt_float(b_max_err, "mm"),
+                candidate=_fmt_float(c_max_err, "mm"),
+                delta=_fmt_pct(_pct_delta(b_max_err, c_max_err)),
+                status="IMPROVED",
             )
-        elif c_max_err < b_max_err - FLOAT_EPS:
-            diffs.append(
-                MetricDiff(
-                    report=report,
-                    category="spring_solver",
-                    metric="solver.max_length_error_mm",
-                    baseline=_fmt_float(b_max_err, "mm"),
-                    candidate=_fmt_float(c_max_err, "mm"),
-                    delta=_fmt_pct(_pct_delta(b_max_err, c_max_err)),
-                    status="IMPROVED",
-                )
-            )
+        )
 
 
 def _compare_motion_continuity(
@@ -1503,22 +1704,55 @@ def _compare_motion_continuity(
             continue
         bc_d = _as_dict(bc, f"baseline.joint_continuity.{clip}")
         cc_d = _as_dict(cc, f"candidate.joint_continuity.{clip}")
-        c_clip_pass = _as_bool(cc_d.get("passed", True), f"candidate.joint_continuity.{clip}.passed")
-        b_clip_pass = _as_bool(bc_d.get("passed", True), f"baseline.joint_continuity.{clip}.passed")
-        if not c_clip_pass:
-            errs = [_as_str(e, "error") for e in _as_list(cc_d.get("errors", []), "errors")]
-            diffs.append(
-                MetricDiff(
-                    report=report,
-                    category="joint_continuity",
-                    metric=f"continuity.{clip}.passed",
+        b_pass_raw = bc_d.get("passed")
+        c_pass_raw = cc_d.get("passed")
+        if b_pass_raw is not None:
+            b_clip_pass = _as_bool(b_pass_raw, f"baseline.joint_continuity.{clip}.passed")
+            if c_pass_raw is None:
+                _record_missing(
+                    diffs,
+                    report,
+                    "joint_continuity",
+                    f"continuity.{clip}.passed",
                     baseline=str(b_clip_pass).lower(),
-                    candidate="false",
-                    delta="FAIL",
-                    status="REGRESSION",
-                    reason=f"continuity.{clip} failed: {'; '.join(errs) or 'exceeded limit'}",
+                    candidate="missing" if "passed" not in cc_d else "null",
+                    reason=(
+                        f"continuity.{clip}.passed missing/null in candidate "
+                        f"(baseline {str(b_clip_pass).lower()})"
+                    ),
                 )
-            )
+            else:
+                c_clip_pass = _as_bool(c_pass_raw, f"candidate.joint_continuity.{clip}.passed")
+                if not c_clip_pass:
+                    errs = [_as_str(e, "error") for e in _as_list(cc_d.get("errors", []), "errors")]
+                    diffs.append(
+                        MetricDiff(
+                            report=report,
+                            category="joint_continuity",
+                            metric=f"continuity.{clip}.passed",
+                            baseline=str(b_clip_pass).lower(),
+                            candidate="false",
+                            delta="FAIL",
+                            status="REGRESSION",
+                            reason=f"continuity.{clip} failed: {'; '.join(errs) or 'exceeded limit'}",
+                        )
+                    )
+        elif c_pass_raw is not None:
+            c_clip_pass = _as_bool(c_pass_raw, f"candidate.joint_continuity.{clip}.passed")
+            if not c_clip_pass:
+                errs = [_as_str(e, "error") for e in _as_list(cc_d.get("errors", []), "errors")]
+                diffs.append(
+                    MetricDiff(
+                        report=report,
+                        category="joint_continuity",
+                        metric=f"continuity.{clip}.passed",
+                        baseline="null",
+                        candidate="false",
+                        delta="FAIL",
+                        status="REGRESSION",
+                        reason=f"continuity.{clip} failed: {'; '.join(errs) or 'exceeded limit'}",
+                    )
+                )
 
         b_pj = _as_dict(bc_d.get("peak_jump", {}), f"baseline.joint_continuity.{clip}.peak_jump")
         c_pj = _as_dict(cc_d.get("peak_jump", {}), f"candidate.joint_continuity.{clip}.peak_jump")
@@ -1618,16 +1852,41 @@ def _compare_motion_layers(
                     )
                 else:
                     cl = _as_dict(c_layers, "candidate.soft_tissue.layers")
-                    b_crossed = _as_int(bl.get("crossed", 0), "baseline.soft_tissue.layers.crossed")
-                    c_crossed = _as_int(cl.get("crossed", 0), "candidate.soft_tissue.layers.crossed")
-                    _compare_int_lower_is_better(
-                        diffs,
-                        report,
-                        "crossed_layer",
-                        "soft_tissue.layers.crossed",
-                        b_crossed,
-                        c_crossed,
-                    )
+                    b_crossed_raw = bl.get("crossed")
+                    c_crossed_raw = cl.get("crossed")
+                    if b_crossed_raw is not None:
+                        b_crossed = _as_int(b_crossed_raw, "baseline.soft_tissue.layers.crossed")
+                        if c_crossed_raw is None:
+                            _record_missing(
+                                diffs,
+                                report,
+                                "crossed_layer",
+                                "soft_tissue.layers.crossed",
+                                baseline=str(b_crossed),
+                                candidate="missing" if "crossed" not in cl else "null",
+                                reason="Candidate missing soft_tissue.layers.crossed",
+                            )
+                        else:
+                            c_crossed = _as_int(c_crossed_raw, "candidate.soft_tissue.layers.crossed")
+                            _compare_int_lower_is_better(
+                                diffs,
+                                report,
+                                "crossed_layer",
+                                "soft_tissue.layers.crossed",
+                                b_crossed,
+                                c_crossed,
+                            )
+                    elif c_crossed_raw is not None:
+                        c_crossed = _as_int(c_crossed_raw, "candidate.soft_tissue.layers.crossed")
+                        if c_crossed > 0:
+                            _compare_int_lower_is_better(
+                                diffs,
+                                report,
+                                "crossed_layer",
+                                "soft_tissue.layers.crossed",
+                                0,
+                                c_crossed,
+                            )
                     if "least_open_share" in bl:
                         if cl.get("least_open_share") is None:
                             _record_missing(

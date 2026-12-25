@@ -695,6 +695,130 @@ class CompareQaReportsTests(unittest.TestCase):
                 payload = json.loads(out)
                 self.assertGreater(payload["summary"]["regressions"], 0, label)
 
+    def test_removed_candidate_fields_never_default_to_passing_exit_1(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # Render-QA removed-field cases (omitted and null variants):
+            # 1. holes[].holes_px
+            # 2. soft_tissue[].holes_px
+            # 3. scenes[].visible_px
+            # 4. failures key omitted entirely (and null)
+            r_base = make_render_qa_report()
+            rb = write_json(root / "r_base.json", r_base)
+            render_removed_cases = [
+                ("holes_px_omitted", lambda d: d["holes"][0].pop("holes_px"), "holes_px"),
+                ("holes_px_null", lambda d: d["holes"][0].__setitem__("holes_px", None), "holes_px"),
+                ("soft_tissue_holes_px_omitted", lambda d: d["soft_tissue"][0].pop("holes_px"), "holes_px"),
+                ("soft_tissue_holes_px_null", lambda d: d["soft_tissue"][0].__setitem__("holes_px", None), "holes_px"),
+                ("scenes_visible_px_omitted", lambda d: d["scenes"][0].pop("visible_px"), "visible_px"),
+                ("scenes_visible_px_null", lambda d: d["scenes"][0].__setitem__("visible_px", None), "visible_px"),
+                ("failures_key_omitted", lambda d: d.pop("failures"), "failures"),
+                ("failures_key_null", lambda d: d.__setitem__("failures", None), "failures"),
+            ]
+            for label, mutate, expected_metric_substr in render_removed_cases:
+                cand = copy.deepcopy(r_base)
+                mutate(cand)
+                rc = write_json(root / f"r_{label}.json", cand)
+                code, out, err = run_cli(["--baseline", str(rb), "--candidate", str(rc), "--json"])
+                self.assertEqual(code, cqr.EXIT_REGRESSION, f"{label}: {out} {err}")
+                payload = json.loads(out)
+                self.assertTrue(
+                    any(
+                        r["delta"] == "MISSING" and expected_metric_substr in r["metric"]
+                        for r in payload["regressions"]
+                    ),
+                    f"{label}: expected MISSING regression matching {expected_metric_substr!r}, got {payload['regressions']}",
+                )
+
+            # Motion-QA removed-field cases (omitted and null variants):
+            # 5. soft_tissue.layers.crossed
+            # 6. joint_continuity.session.passed
+            # 7. samples[0].solver.max_length_error_mm (while samples[1] still has it)
+            # 8. samples[0].solver.invalid (while samples[1] still has it)
+            m_base = make_motion_qa_report()
+            # Give sample 0 a higher baseline error than sample 1 so dropping sample 0's
+            # max_length_error_mm also verifies it cannot be misreported as an improvement.
+            m_base["samples"][0]["solver"]["max_length_error_mm"] = 0.25
+            mb = write_json(root / "m_base.json", m_base)
+            motion_removed_cases = [
+                (
+                    "soft_tissue_layers_crossed_omitted",
+                    lambda d: d["soft_tissue"]["layers"].pop("crossed"),
+                    "soft_tissue.layers.crossed",
+                ),
+                (
+                    "soft_tissue_layers_crossed_null",
+                    lambda d: d["soft_tissue"]["layers"].__setitem__("crossed", None),
+                    "soft_tissue.layers.crossed",
+                ),
+                (
+                    "joint_continuity_session_passed_omitted",
+                    lambda d: d["joint_continuity"]["session"].pop("passed"),
+                    "continuity.session.passed",
+                ),
+                (
+                    "joint_continuity_session_passed_null",
+                    lambda d: d["joint_continuity"]["session"].__setitem__("passed", None),
+                    "continuity.session.passed",
+                ),
+                (
+                    "sample0_solver_max_length_error_omitted",
+                    lambda d: d["samples"][0]["solver"].pop("max_length_error_mm"),
+                    "samples[0].solver.max_length_error_mm",
+                ),
+                (
+                    "sample0_solver_max_length_error_null",
+                    lambda d: d["samples"][0]["solver"].__setitem__("max_length_error_mm", None),
+                    "samples[0].solver.max_length_error_mm",
+                ),
+                (
+                    "sample0_solver_invalid_omitted",
+                    lambda d: d["samples"][0]["solver"].pop("invalid"),
+                    "samples[0].solver.invalid",
+                ),
+                (
+                    "sample0_solver_invalid_null",
+                    lambda d: d["samples"][0]["solver"].__setitem__("invalid", None),
+                    "samples[0].solver.invalid",
+                ),
+                (
+                    "sample0_solver_obj_omitted",
+                    lambda d: d["samples"][0].pop("solver"),
+                    "samples[0].solver",
+                ),
+            ]
+            for label, mutate, expected_metric in motion_removed_cases:
+                cand = copy.deepcopy(m_base)
+                mutate(cand)
+                mc = write_json(root / f"m_{label}.json", cand)
+                code, out, err = run_cli(["--baseline", str(mb), "--candidate", str(mc), "--json"])
+                self.assertEqual(code, cqr.EXIT_REGRESSION, f"{label}: {out} {err}")
+                payload = json.loads(out)
+                self.assertTrue(
+                    any(
+                        r["delta"] == "MISSING" and r["metric"] == expected_metric
+                        for r in payload["regressions"]
+                    ),
+                    f"{label}: expected MISSING regression for {expected_metric!r}, got {payload['regressions']}",
+                )
+                self.assertEqual(
+                    payload["summary"]["improved"],
+                    0,
+                    f"{label}: dropped field must not produce false IMPROVED rows",
+                )
+
+            # Also verify per-sample solver.invalid=True fails exit 1.
+            cand_inv = copy.deepcopy(m_base)
+            cand_inv["samples"][1]["solver"]["invalid"] = True
+            mc_inv = write_json(root / "m_sample1_invalid.json", cand_inv)
+            code, out, err = run_cli(["--baseline", str(mb), "--candidate", str(mc_inv), "--json"])
+            self.assertEqual(code, cqr.EXIT_REGRESSION, f"sample1_invalid: {out} {err}")
+            payload_inv = json.loads(out)
+            self.assertTrue(
+                any(r["metric"] == "samples[1].solver.invalid" for r in payload_inv["regressions"])
+            )
+
     def test_render_metadata_mismatch_warns(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
