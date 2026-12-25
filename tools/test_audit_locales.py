@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import audit_locales as audit
 
@@ -485,6 +486,24 @@ class SyntheticFixtureTests(unittest.TestCase):
                 report = self.panel_report(panels)
                 self.assertEqual(report["status"], "fail")
                 self.assertEqual(report["errors"], [expected])
+
+    def test_panel_name_with_trailing_newline_is_rejected(self):
+        # Windows cannot create this name, so stand in for the directory entry.
+        entry = mock.Mock(**{"is_symlink.return_value": False, "is_file.return_value": True})
+        entry.name = "duel.en-US.ftl\n"
+        panels_dir = mock.Mock(**{"iterdir.return_value": [entry]})
+        errors: list[str] = []
+        with mock.patch.object(audit, "parse_ftl_file") as parse:
+            reports = audit._audit_panels(panels_dir, {}, "en-US", errors)
+        parse.assert_not_called()
+        self.assertEqual(reports, {})
+        self.assertEqual(
+            errors,
+            [
+                "panels/duel.en-US.ftl\n: "
+                "must be a regular file named <feature>.<locale>.ftl"
+            ],
+        )
 
     def test_catches_keys_repeated_across_base_and_panels(self):
         report = self.panel_report(

@@ -535,14 +535,19 @@ fn wrap_paragraph_jlreq(para: &str, max_cols: usize, out: &mut Vec<String>) {
         // No legal break exists before `end` (e.g. an overlong ASCII word or
         // an unbreakable run of kinsoku characters). Step back to a cut both
         // rules allow, or else guarantee forward progress without splitting
-        // combining marks.
+        // combining marks. Look past whitespace to the characters on either side
+        // of the cut.
         let mut forced_end = (start + 1..=end)
             .rev()
             .find(|&cut| {
-                let next = chars[cut].1;
-                !is_zero_width(next)
-                    && !is_line_start_prohibited(next)
-                    && !prev_base_char(&chars, start, cut).is_some_and(is_line_end_prohibited)
+                let legal_start = chars[cut..]
+                    .iter()
+                    .map(|&(_, ch, _)| ch)
+                    .find(|ch| !ch.is_whitespace())
+                    .is_none_or(|ch| !is_zero_width(ch) && !is_line_start_prohibited(ch));
+                let trim_end = trim_trailing_ws(&chars, start, cut);
+                legal_start
+                    && !prev_base_char(&chars, start, trim_end).is_some_and(is_line_end_prohibited)
             })
             .unwrap_or(end.max(start + 1));
         while forced_end < len && is_zero_width(chars[forced_end].1) {
@@ -1063,6 +1068,12 @@ mod tests {
         // A word cut by force moves the cut off its punctuation.
         assert_eq!(wrap_jlreq("abcdefgh!", 8), vec!["abcdefg", "h!"]);
         assert_eq!(wrap_jlreq("abcdefg(h", 8), vec!["abcdefg", "(h"]);
+        // Whitespace dropped at a forced cut does not hide the mark beside it.
+        assert_eq!(wrap_jlreq("abcd !x", 4), vec!["abc", "d !x"]);
+        assert_eq!(wrap_jlreq("abcd  !x", 5), vec!["abc", "d  !x"]);
+        assert_eq!(wrap_jlreq("abc( x", 5), vec!["abc", "( x"]);
+        // With no legal earlier cut, the limit still applies.
+        assert_eq!(wrap_jlreq("a !x", 1), vec!["a", "!", "x"]);
         // Nothing but closers leaves no legal cut, and still makes progress.
         assert_eq!(wrap_jlreq("！！！", 4), vec!["！！", "！"]);
         // Wide symbols take two columns without becoming kana break points.

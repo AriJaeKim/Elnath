@@ -400,7 +400,7 @@ def _audit_panels(
         for locale, res in base_files.items()
     }
     for path in sorted(panels_dir.iterdir(), key=lambda p: p.name):
-        match = PANEL_FILE_RE.match(path.name)
+        match = PANEL_FILE_RE.fullmatch(path.name)
         if match is None or path.is_symlink() or not path.is_file():
             errors.append(
                 f"{PANELS_DIR_NAME}/{path.name}: "
