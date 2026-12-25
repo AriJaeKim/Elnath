@@ -20,6 +20,7 @@ use std::fmt;
 use std::hash::Hash;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -57,6 +58,8 @@ const IO_LIMIT: Duration = Duration::from_secs(2);
 const MAX_DISCARD_BYTES: usize = 64 * 1024;
 /// Pause after a failed accept, which may repeat at once.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+/// Brief pause between polls when a caller passes a non-blocking listener.
+const ACCEPT_POLL: Duration = Duration::from_millis(10);
 
 /// Proves the caller is the trusted backend. Separate from both token keys.
 pub type CallerKey = [u8; 32];
@@ -376,6 +379,20 @@ struct PendingQueue {
 /// Answer one request per connection across a bounded worker pool until the
 /// process ends. Refuses to start on an address other machines can reach.
 pub fn serve_login(listener: &TcpListener, service: &mut LoginService) -> io::Result<()> {
+    let never = AtomicBool::new(false);
+    serve_login_until(listener, service, &never)
+}
+
+/// Answer one request per connection across a bounded worker pool until
+/// `shutdown` is set. Callers using a blocking `listener` should perform a
+/// wake-up loopback connect after setting `shutdown` so `accept` returns
+/// promptly; all pending sockets are then dropped and every worker thread is
+/// joined before returning `Ok(())`.
+pub(crate) fn serve_login_until(
+    listener: &TcpListener,
+    service: &mut LoginService,
+    shutdown: &AtomicBool,
+) -> io::Result<()> {
     if !listener.local_addr()?.ip().is_loopback() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -387,6 +404,14 @@ pub fn serve_login(listener: &TcpListener, service: &mut LoginService) -> io::Re
         closed: false,
     });
     let wake = Condvar::new();
+    let close_queue = || {
+        {
+            let mut state = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            state.closed = true;
+            state.conns.clear();
+        }
+        wake.notify_all();
+    };
     let service = Mutex::new(service);
     std::thread::scope(|scope| {
         for idx in 0..LOGIN_WORKERS {
@@ -399,7 +424,7 @@ pub fn serve_login(listener: &TcpListener, service: &mut LoginService) -> io::Re
                             while state.conns.is_empty() && !state.closed {
                                 state = wake.wait(state).unwrap_or_else(PoisonError::into_inner);
                             }
-                            if state.conns.is_empty() && state.closed {
+                            if state.closed {
                                 break;
                             }
                             state.conns.pop_front()
@@ -411,15 +436,17 @@ pub fn serve_login(listener: &TcpListener, service: &mut LoginService) -> io::Re
                     }
                 });
             if let Err(error) = spawn {
-                let mut state = queue.lock().unwrap_or_else(PoisonError::into_inner);
-                state.closed = true;
-                wake.notify_all();
+                close_queue();
                 return Err(error);
             }
         }
-        loop {
+        while !shutdown.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((stream, peer)) => {
+                    if shutdown.load(Ordering::Acquire) {
+                        drop(stream);
+                        break;
+                    }
                     let mut state = queue.lock().unwrap_or_else(PoisonError::into_inner);
                     if state.conns.len() < MAX_PENDING_CONNS {
                         state.conns.push_back((stream, peer));
@@ -430,12 +457,23 @@ pub fn serve_login(listener: &TcpListener, service: &mut LoginService) -> io::Re
                         drop(stream);
                     }
                 }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::sleep(ACCEPT_POLL);
+                }
                 Err(error) => {
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
                     eprintln!("Login service could not accept a connection: {error}");
                     std::thread::sleep(ACCEPT_RETRY);
                 }
             }
         }
+        close_queue();
+        Ok(())
     })
 }
 
@@ -619,6 +657,7 @@ fn header<'a>(headers: &[httparse::Header<'a>], name: &str) -> Result<Option<&'a
 mod tests {
     use super::*;
     use crate::decode_connect_token_hex;
+    use std::sync::Arc;
 
     const NETCODE: [u8; 32] = [0x6d; 32];
     const SEAT: [u8; 32] = [0x5c; 32];
@@ -846,7 +885,10 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let mut svc = service();
-        std::thread::spawn(move || drop(serve_login(&listener, &mut svc)));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let server_shutdown = Arc::clone(&shutdown);
+        let server_thread =
+            std::thread::spawn(move || serve_login_until(&listener, &mut svc, &server_shutdown));
 
         // Open multiple stalled TCP peers that never finish sending headers.
         let mut stalled = Vec::new();
@@ -872,15 +914,27 @@ mod tests {
             .unwrap();
         legit.write_all(req.as_bytes()).unwrap();
         let mut reply = String::new();
-        legit.read_to_string(&mut reply).unwrap();
+        let read_result = legit.read_to_string(&mut reply);
         let elapsed = started.elapsed();
 
+        // Shut down cleanly before asserting so no listener, worker thread, or
+        // socket leaks even if an assertion below fails.
+        drop(legit);
+        drop(stalled);
+        shutdown.store(true, Ordering::Release);
+        let wake = TcpStream::connect(addr);
+        let serve_result = server_thread
+            .join()
+            .expect("login listener thread panicked");
+        drop(wake);
+
+        read_result.unwrap();
+        serve_result.unwrap();
         assert!(reply.starts_with("HTTP/1.1 200 OK\r\n"), "{reply}");
         assert!(
             elapsed < IO_LIMIT / 2,
             "stalled peers starved legitimate login: elapsed={elapsed:?}, IO_LIMIT={IO_LIMIT:?}"
         );
-        drop(stalled);
     }
 
     #[test]
