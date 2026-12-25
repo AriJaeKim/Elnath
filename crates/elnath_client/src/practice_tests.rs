@@ -2,8 +2,7 @@ use super::*;
 use crate::live::tests::{assert_replay, client, frame, lines, press, sim};
 use bevy::ecs::message::Messages;
 use elnath_sim::{
-    HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS, LIGHT_FLINCH_TICKS, LIGHT_HITSTOP_TICKS,
-    STRIKE_RECOVERY_TICKS,
+    HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS, HitReaction, LIGHT_FLINCH_TICKS, LIGHT_HITSTOP_TICKS,
 };
 
 const TICK_MS: u64 = 17;
@@ -35,6 +34,9 @@ fn ring(distance_mm: i32) -> (Bout, Attacker) {
         facing: Vec3::NEG_Z,
         sight: true,
         busy: false,
+        moving: false,
+        dodge_ticks: None,
+        tea: false,
     };
     (bout, attacker)
 }
@@ -44,7 +46,7 @@ fn play(bout: &mut Bout, attacker: &Attacker, input: Input) -> Vec<(usize, Cue)>
     let mut cues = vec![];
     cues.extend(bout.tick(input, attacker).map(|cue| (0, cue)));
     for tick in 1.. {
-        if bout.phase == Phase::Ready {
+        if bout.action.phase() == ActionPhase::Neutral {
             break;
         }
         assert!(tick < 100);
@@ -141,7 +143,7 @@ fn hitstop_holds_the_arm_and_the_dummy_before_both_move() {
         }
         assert!(forward < 0.);
         assert_eq!((bout.blow(), bout.lean()), (Blow::default(), 0.));
-        assert_eq!(bout.phase, Phase::Ready);
+        assert_eq!(bout.action.phase(), ActionPhase::Neutral);
     }
 }
 
@@ -398,6 +400,199 @@ fn the_open_customizer_keeps_its_keys() {
         press(&mut app, key);
         frame(&mut app, TICK_MS);
     }
-    assert_eq!(bout(&app).phase, Phase::Ready);
+    assert_eq!(bout(&app).action.phase(), ActionPhase::Neutral);
     assert!(!bout(&app).guard && bout(&app).last.is_none());
+}
+
+/// The attacker's rules as they were before `ActionFsm`: ready, swinging, or
+/// recovering from a held arm.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Before {
+    #[default]
+    Ready,
+    Swing(StrikeWeight, u8),
+    Recover(HitReaction, Blow),
+}
+
+/// Drives both rule sets with the same random input and compares every tick.
+#[test]
+fn the_state_machine_keeps_every_tick_of_the_old_rules() {
+    let (mut landed, mut missed, mut cancelled) = (0, 0, 0);
+    for seed in 1..=24_u32 {
+        let mut random = seed;
+        let mut roll = |sides: u32| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            (random >> 7) % sides
+        };
+        let (mut bout, mut attacker) = ring(1500);
+        let mut before = Before::Ready;
+        let mut queued = None;
+        for _ in 0..5000 {
+            attacker.at.0[2] = if roll(4) == 0 { 9000 } else { 1500 };
+            attacker.moving = roll(2) == 0;
+            attacker.tea = roll(5) == 0;
+            attacker.dodge_ticks = match attacker.dodge_ticks {
+                None if roll(25) == 0 => Some(1),
+                Some(tick) if tick + 1 < DODGE_TOTAL_TICKS => Some(tick + 1),
+                _ => None,
+            };
+            let working = roll(30) == 0;
+            attacker.busy = attacker.dodge_ticks.is_some() || working;
+            let strike = match roll(12) {
+                0 => Some(StrikeWeight::Light),
+                1 => Some(StrikeWeight::Heavy),
+                _ => None,
+            };
+            let guard = roll(60) == 0;
+
+            queued = strike.or(queued).filter(|_| !attacker.busy);
+            match &mut before {
+                Before::Ready => {}
+                Before::Swing(_, tick) => *tick += 1,
+                Before::Recover(reaction, _) => {
+                    reaction.advance();
+                    if *reaction == HitReaction::default() {
+                        before = Before::Ready;
+                    }
+                }
+            }
+            if before == Before::Ready
+                && let Some(weight) = queued.take()
+            {
+                before = Before::Swing(weight, 0);
+            }
+            let cue = bout.tick(Input { strike, guard }, &attacker);
+            // The arm on this tick, before any contact changes the state.
+            if let Before::Swing(weight, tick) = before {
+                let done = cue.is_some() || tick + 1 == STARTUP_TICKS + ACTIVE_TICKS;
+                assert!(cue.is_none() || tick >= STARTUP_TICKS);
+                let arm = bout.blow();
+                let raised = match weight {
+                    StrikeWeight::Light => 2.2,
+                    StrikeWeight::Heavy => 2.7,
+                };
+                match tick {
+                    0 => assert_eq!(arm, Blow::default()),
+                    4 => assert_eq!((arm.weight, arm.lift), (1., raised)),
+                    6 => assert_eq!((arm.weight, arm.lift), (1., CONTACT_RAD)),
+                    8 => assert_eq!((arm.weight, arm.lift), (1., FOLLOW_RAD)),
+                    _ => {}
+                }
+                if done {
+                    let outcome = bout.last.unwrap();
+                    assert_eq!(cue.is_some(), outcome != StrikeOutcome::Missed);
+                    landed += usize::from(cue.is_some());
+                    missed += usize::from(cue.is_none());
+                    before = Before::Recover(HitReaction::recovery(outcome), arm);
+                }
+            } else {
+                assert_eq!(cue, None);
+                let old = match before {
+                    Before::Recover(reaction, from) => {
+                        let left =
+                            f32::from(reaction.motion_ticks()) / f32::from(STRIKE_RECOVERY_TICKS);
+                        Blow {
+                            weight: from.weight * smooth(left),
+                            lift: from.lift * smooth(left),
+                        }
+                    }
+                    _ => Blow::default(),
+                };
+                assert_eq!(bout.blow(), old);
+                cancelled += usize::from(
+                    before != Before::Ready && bout.action.phase() == ActionPhase::Evading,
+                );
+            }
+            // The dummy's machine never drifts from its own counters.
+            let reaction = bout.dummy.reaction();
+            assert_eq!(bout.dummy_action.flinch_ticks(), reaction.motion_ticks());
+            let frozen = bout.dummy_action.phase() == ActionPhase::Frozen;
+            assert_eq!(frozen, reaction.hitstop_ticks() > 0);
+        }
+    }
+    assert!(
+        landed > 500 && missed > 100 && cancelled > 100,
+        "{landed} {missed} {cancelled}"
+    );
+}
+
+#[test]
+fn a_dodge_cancels_only_the_recovery_and_the_arm_still_falls() {
+    let (mut bout, mut attacker) = ring(1500);
+    bout.tick(heavy(), &attacker);
+    let mut heard = 0;
+    let mut last = CONTACT_RAD;
+    for tick in 1..DODGE_TOTAL_TICKS {
+        attacker.dodge_ticks = Some(tick);
+        attacker.busy = true;
+        heard += usize::from(bout.tick(Input::default(), &attacker).is_some());
+        // Contact on tick 6, then six ticks of hitstop.
+        let evading = tick >= STARTUP_TICKS + HEAVY_HITSTOP_TICKS;
+        assert_eq!(
+            bout.action.phase() == ActionPhase::Evading,
+            evading,
+            "{tick}"
+        );
+        if evading {
+            let lift = bout.blow().lift;
+            assert!((0. ..0.2).contains(&(last - lift)), "{tick}: {last} {lift}");
+            last = lift;
+        }
+    }
+    assert_eq!(heard, 1);
+}
+
+#[test]
+fn the_live_machine_follows_the_region_dodge_the_walk_and_the_tea_break() {
+    let mut app = client();
+    frame(&mut app, TICK_MS);
+    let state = |app: &App| bout(app).action.state();
+    press(&mut app, KeyCode::KeyT);
+    frame(&mut app, TICK_MS);
+    frame(&mut app, TICK_MS);
+    assert_eq!(state(&app), ActionState::TeaBreak);
+    release(&mut app, KeyCode::KeyT);
+
+    press(&mut app, KeyCode::ShiftLeft);
+    let mut evaded = 0;
+    for _ in 0..DODGE_TOTAL_TICKS + 4 {
+        frame(&mut app, TICK_MS);
+        let dodge = sim(&app).dodge(0);
+        let ticks = dodge.map(|dodge| DODGE_TOTAL_TICKS - dodge.remaining_ticks());
+        let seen = match state(&app) {
+            ActionState::Dodge { tick, duration } => {
+                assert_eq!(duration, DODGE_TOTAL_TICKS);
+                Some(tick)
+            }
+            _ => None,
+        };
+        assert_eq!(seen, ticks);
+        // Both call the same ticks invulnerable.
+        let mut struck = bout(&app).action;
+        let safe = !struck.apply(ActionEvent::Struck {
+            hitstop_ticks: 1,
+            flinch_ticks: 1,
+        });
+        assert_eq!(
+            safe,
+            dodge.is_some_and(|dodge| dodge.invulnerable_ticks() > 0)
+        );
+        evaded += usize::from(safe);
+    }
+    assert!(evaded > 3);
+    release(&mut app, KeyCode::ShiftLeft);
+
+    press(&mut app, KeyCode::KeyS);
+    for _ in 0..10 {
+        frame(&mut app, TICK_MS);
+    }
+    assert_eq!(state(&app), ActionState::Locomotion);
+    release(&mut app, KeyCode::KeyS);
+    for _ in 0..60 {
+        frame(&mut app, TICK_MS);
+    }
+    assert_eq!(state(&app), ActionState::Idle);
+    assert_replay(&app);
 }

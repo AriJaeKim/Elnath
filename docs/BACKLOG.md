@@ -221,7 +221,12 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Solo practice dummy in the client: J light, N heavy, H dummy guard, 6/3/12 ticks, sight, one hit per activation, hitstop pose, cues and a readout. It is outside the journal and saves.
   - [ ] Playtest the practice dummy: strike timing, hitstop feel, arm pose on custom VRMs, and the three cues. Only stills have been checked.
   - [ ] Wire strikes between region actors and in connected play (M1/M2): an intent, checkpointed health, stamina cost and a `PROTOCOL_ID` bump. Decide whether actor capsules should push each other; today they are query hitboxes only.
-  - Study `ozz-animation` two-bone IK and `statig` vs explicit Rust enums for hierarchical combat/action states.
+  - [x] One explicit enum action state machine (`action_fsm.rs`) runs the solo practice attacker and dummy: strike, dodge, guard, hitstop, flinch and tea break. The strike and arm timing match the old rules on every tested tick. [Evidence](evidence/m1-two-bone-ik-and-action-fsm.md).
+  - [x] CPU-tested two-bone IK for legs and arms, and foot placement on slopes with a pelvis drop (`ik.rs`). **Not wired**: no player can see it.
+  - [ ] Rollup K: call `ik::foot_ground_ik` from `locomotion.rs`. Compare it with the current two-link solver on the `gait_continuity.rs` limits first, keep one solver, and pass the stance weight. Then have a person review the feet on slopes.
+  - [ ] Reach props and the potter's bench with `ik::solve_two_bone_ik` for shoulder, elbow and wrist, and move the tea break arms (`tea::Arm::hold`) onto it.
+  - [ ] Settle the recovery cancel windows (product decision). A dodge cancels all 12 recovery ticks, as it already did. A guard cancels from tick 6, but no key guards the traveler yet.
+  - `statig` was not adopted: the machine is one `Copy` enum with no handler hierarchy to share. No ozz-animation code or binding was added.
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
   - [x] Valley HUD, controls, solo E and G, and connected help and private news use embedded `en-US` and ASCII romaji `ja-JP`. The server selects one reply for the helping player. The HUD and VRM vowels share the localized line. Replay and quest logic consume no localized text.
   - [x] Translate the K customizer and the remaining refusals the desktop controls can reach. Lines missing from `ja-JP` read in English.
