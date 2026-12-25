@@ -10,7 +10,7 @@ use crate::{
 use bevy::{ecs::change_detection::Tick, prelude::*};
 use elnath_core::RegionId;
 use elnath_sim::{
-    ecology::{AbundanceTier, BiomeKind, CAPACITY_BP},
+    ecology::{AbundanceTier, BiomeKind, CAPACITY_BP, RegionEcology},
     pve::{WildSpecies, WildlifeState},
 };
 use std::fmt::Write as _;
@@ -115,6 +115,9 @@ struct RefreshCache {
     count_parts: Option<(String, String, String)>,
     ecology_parts: Option<(String, String, String, String)>,
     last_key: Option<WildsKey>,
+    /// Undisturbed stocks of the last biome shown. They depend on the biome
+    /// alone, so the day they were settled for is irrelevant here.
+    undisturbed: Option<(BiomeKind, RegionEcology)>,
 }
 
 impl RefreshCache {
@@ -148,6 +151,17 @@ impl RefreshCache {
         );
         self.ecology_parts = split3(&eco_tpl, PLACEHOLDER_A, PLACEHOLDER_B, PLACEHOLDER_C);
         self.speech_tick = Some(tick);
+    }
+
+    fn undisturbed(&mut self, biome: BiomeKind) -> RegionEcology {
+        match self.undisturbed {
+            Some((cached, ecology)) if cached == biome => ecology,
+            _ => {
+                let ecology = RegionEcology::at_carrying_capacity(biome, 0);
+                self.undisturbed = Some((biome, ecology));
+                ecology
+            }
+        }
     }
 
     fn biome_label(&self, biome: BiomeKind) -> &str {
@@ -205,10 +219,10 @@ fn refresh(
         return;
     };
     let sim = journal.sim();
-    let Some(ecology) = sim.wilds_effective_ecology() else {
+    if sim.living_rev() == 0 {
         panel.set_if_neq(Visibility::Hidden);
         return;
-    };
+    }
     panel.set_if_neq(if hidden {
         Visibility::Hidden
     } else {
@@ -216,6 +230,9 @@ fn refresh(
     });
 
     let biome = sim.wilds_biome();
+    let ecology = sim
+        .wilds_ecology()
+        .unwrap_or_else(|| cache.undisturbed(biome));
     let pack = sim.wilds_pack();
     let total = pack.len() as u8;
     let mut active = 0u8;
@@ -443,7 +460,8 @@ fn sync_wildlife_meshes(
     let cache = assets.get_or_insert_with(|| WildlifeMeshCache::new(&mut meshes, &mut materials));
     let creatures = sim.wilds_creatures();
 
-    if region_changed {
+    // An in-place reload despawns every `RegionVisual` without changing region.
+    if region_changed || (existing.is_empty() && !creatures.is_empty()) {
         for (entity, ..) in &existing {
             commands.entity(entity).despawn();
         }
@@ -633,6 +651,54 @@ mod tests {
             world.resource::<RegionJournal>().as_ref().digest().unwrap(),
             digest_before
         );
+    }
+
+    #[test]
+    fn placeholders_return_after_an_in_place_reload() {
+        let mut world = World::new();
+        world.insert_resource(RegionJournal::new(living_atlas()));
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        let mut update = Schedule::default();
+        update.add_systems(sync_wildlife_meshes);
+        update.run(&mut world);
+        let mut visuals = world.query_filtered::<Entity, With<RegionVisual>>();
+        let before: Vec<_> = visuals.iter(&world).collect();
+        assert!(!before.is_empty());
+
+        // A reload drops the region's visuals while region, rev and tick stay put.
+        for &entity in &before {
+            world.despawn(entity);
+        }
+        update.run(&mut world);
+        let after: Vec<_> = visuals.iter(&world).collect();
+        assert_eq!(after.len(), before.len());
+
+        // Nothing respawns once they are back.
+        update.run(&mut world);
+        assert_eq!(visuals.iter(&world).collect::<Vec<_>>(), after);
+    }
+
+    #[test]
+    fn cached_undisturbed_ecology_matches_the_simulation() {
+        let atlas = living_atlas();
+        let sim = atlas.region([0, 0]).unwrap();
+        assert_eq!(sim.wilds_ecology(), None);
+        let expected = sim.wilds_effective_ecology().unwrap();
+        let biome = sim.wilds_biome();
+        let mut cache = RefreshCache::default();
+        for _ in 0..2 {
+            let cached = cache.undisturbed(biome);
+            assert_eq!(cached.flora_bp, expected.flora_bp);
+            assert_eq!(cached.bioindicators(biome), expected.bioindicators(biome));
+        }
+        // Another biome replaces the entry instead of reusing it.
+        for other in [BiomeKind::HighlandPine, BiomeKind::CoastalMist] {
+            assert_eq!(
+                cache.undisturbed(other),
+                RegionEcology::at_carrying_capacity(other, 0)
+            );
+        }
     }
 
     #[test]

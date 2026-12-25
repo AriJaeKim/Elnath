@@ -16,7 +16,8 @@ use crate::pve::{
     WildlifeMember, WildlifePack, WildlifeProfile, WildlifeSnapshot, WildlifeState,
 };
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 
 /// Maximum tracked wildlife creatures per region.
 pub const MAX_WILDS_CREATURES: usize = MAX_PACK_SIZE;
@@ -33,6 +34,14 @@ const MIN_SPAWN_SPACING_MM: i64 = 4_000;
 const MIN_REFUGE_DIST_MM: i64 = 3_000;
 /// Maximum horizontal distance from a creature's home to its derived refuge (8.0 m).
 const MAX_REFUGE_DIST_MM: i64 = 8_000;
+/// A step ending this close to its goal lands on it exactly.
+const ARRIVED_MM: i64 = 3;
+/// Spacing of the [`HomePaths`] lattice, its diagonal, and its reach from home in cells (16 m).
+const PATH_CELL_MM: i32 = 500;
+const PATH_DIAGONAL_MM: u32 = 707;
+const PATH_REACH: i32 = 32;
+/// Farthest apart two samples of a straight walk may be.
+const PATH_SAMPLE_MM: i128 = 250;
 /// Maximum valid region horizontal coordinate (matches `terrain::MAX_EXTENT_MM`).
 const MAX_COORD_MM: i32 = 1_000_000;
 /// Number of line-of-travel dry/non-sanctuary samples checked when scoring a refuge.
@@ -315,15 +324,24 @@ fn dist_sq_xz(a: [i32; 2], b: [i32; 2]) -> i128 {
     dx * dx + dz * dz
 }
 
+/// Whether a creature may spawn or shelter at `pt`: standable ground with a
+/// walker's full clearance from walls.
 fn valid_wildlife_spot(
     pt: [i32; 2],
     terrain: &Terrain,
     shore: &Shore,
     sanctuary: &Sanctuary,
 ) -> bool {
+    terrain.obstacles.open(pt, i64::from(CLEARANCE_MM)) && can_stand(pt, terrain, shore, sanctuary)
+}
+
+/// Whether a creature may be at `pt`: dry, outside sanctuary, on valid ground
+/// and not embedded in a wall. Movement and position hydration share this, so
+/// every position a step produces is one the next tick accepts.
+fn can_stand(pt: [i32; 2], terrain: &Terrain, shore: &Shore, sanctuary: &Sanctuary) -> bool {
     !shore.submerged(pt)
         && !sanctuary.contains(pt)
-        && terrain.obstacles.open(pt, i64::from(CLEARANCE_MM))
+        && terrain.obstacles.open(pt, EMBEDDED_MM)
         && terrain
             .spawn(PositionMm([pt[0], 0, pt[1]]))
             .is_ok_and(|body| terrain.valid(body))
@@ -462,9 +480,129 @@ fn current_xz(
     sanctuary: &Sanctuary,
 ) -> [i32; 2] {
     match wilds.moved.get(&home.id).copied() {
-        Some(pos) if valid_wildlife_spot(pos, terrain, shore, sanctuary) => pos,
+        Some(pos) if can_stand(pos, terrain, shore, sanctuary) => pos,
         _ => home.home_xz,
     }
+}
+
+/// Whether the straight walk from `a` to `b` stays dry, outside sanctuary and
+/// clear of walls, sampled every [`PATH_SAMPLE_MM`].
+fn open_walk(
+    a: [i32; 2],
+    b: [i32; 2],
+    terrain: &Terrain,
+    shore: &Shore,
+    sanctuary: &Sanctuary,
+) -> bool {
+    let samples = dist_sq_xz(a, b).isqrt() / PATH_SAMPLE_MM + 1;
+    terrain.obstacles.clear(a, b)
+        && (1..=samples).all(|i| {
+            let at = [0, 1].map(|k| a[k] + (i128::from(b[k] - a[k]) * i / samples) as i32);
+            !shore.submerged(at) && !sanctuary.contains(at)
+        })
+}
+
+/// Walking distance home from every lattice point around one creature's home.
+/// Depends only on the region and the home, so it is never saved, and dropping
+/// it at any tick changes nothing.
+pub(super) struct HomePaths {
+    home: [i32; 2],
+    /// `u32::MAX` where there is no way home inside the lattice.
+    cost_mm: Vec<u32>,
+}
+
+impl HomePaths {
+    fn new(home: [i32; 2], terrain: &Terrain, shore: &Shore, sanctuary: &Sanctuary) -> Self {
+        let side = (2 * PATH_REACH + 1) as usize;
+        let mut paths = Self {
+            home,
+            cost_mm: vec![u32::MAX; side * side],
+        };
+        let mut open = BinaryHeap::from([Reverse((0u32, [0i32; 2]))]);
+        if let Some(start) = paths.slot([0; 2]) {
+            paths.cost_mm[start] = 0;
+        }
+        while let Some(Reverse((cost, node))) = open.pop() {
+            if paths.cost(node).is_none_or(|best| best < cost) {
+                continue;
+            }
+            for dir in REFUGE_DIRS {
+                let next = [0, 1].map(|k| node[k] + dir[k].signum());
+                let Some(slot) = paths.slot(next) else {
+                    continue;
+                };
+                let diagonal = dir[0] != 0 && dir[1] != 0;
+                let next_cost = cost
+                    + if diagonal {
+                        PATH_DIAGONAL_MM
+                    } else {
+                        PATH_CELL_MM as u32
+                    };
+                if next_cost < paths.cost_mm[slot]
+                    && open_walk(paths.at(node), paths.at(next), terrain, shore, sanctuary)
+                {
+                    paths.cost_mm[slot] = next_cost;
+                    open.push(Reverse((next_cost, next)));
+                }
+            }
+        }
+        paths
+    }
+
+    fn slot(&self, node: [i32; 2]) -> Option<usize> {
+        let [x, z] = node.map(|v| v + PATH_REACH);
+        let inside = 0..=2 * PATH_REACH;
+        (inside.contains(&x) && inside.contains(&z))
+            .then_some((z * (2 * PATH_REACH + 1) + x) as usize)
+    }
+
+    fn cost(&self, node: [i32; 2]) -> Option<u32> {
+        Some(self.cost_mm[self.slot(node)?]).filter(|&cost| cost != u32::MAX)
+    }
+
+    fn at(&self, node: [i32; 2]) -> [i32; 2] {
+        [0, 1].map(|k| self.home[k] + node[k] * PATH_CELL_MM)
+    }
+
+    /// The nearby lattice point on the shortest way home from `pos`.
+    fn next(
+        &self,
+        pos: [i32; 2],
+        terrain: &Terrain,
+        shore: &Shore,
+        sanctuary: &Sanctuary,
+    ) -> Option<[i32; 2]> {
+        let centre = [0, 1].map(|k| (pos[k] - self.home[k]).div_euclid(PATH_CELL_MM));
+        let near = (-1..=2).flat_map(|z| (-1..=2).map(move |x| [centre[0] + x, centre[1] + z]));
+        near.filter_map(|node| {
+            let at = self.at(node);
+            let leg = dist_sq_xz(pos, at).isqrt();
+            Some((leg + i128::from(self.cost(node)?), at))
+        })
+        .filter(|&(_, at)| at != pos && open_walk(pos, at, terrain, shore, sanctuary))
+        .min()
+        .map(|(_, at)| at)
+    }
+}
+
+/// Where a creature at `pos_xz` heads next on its way home: straight there when
+/// the way is open, else around whatever water or sanctuary lies between.
+/// `paths` is filled the first time a creature needs a way around.
+fn homeward(
+    pos_xz: [i32; 2],
+    home_xz: [i32; 2],
+    terrain: &Terrain,
+    shore: &Shore,
+    sanctuary: &Sanctuary,
+    paths: &mut Option<HomePaths>,
+) -> [i32; 2] {
+    if pos_xz == home_xz || open_walk(pos_xz, home_xz, terrain, shore, sanctuary) {
+        return home_xz;
+    }
+    paths
+        .get_or_insert_with(|| HomePaths::new(home_xz, terrain, shore, sanctuary))
+        .next(pos_xz, terrain, shore, sanctuary)
+        .unwrap_or(home_xz)
 }
 
 /// Advances one wildlife member strictly through `terrain.walk` at its
@@ -492,6 +630,11 @@ fn step_member(
     let dist = (vx * vx + vz * vz).isqrt();
     if dist == 0 {
         return pos_xz;
+    }
+    // Terrain rounding can cut the last step short and leave a creature hopping
+    // around its goal, so the last few millimetres are taken as arrived.
+    if dist <= ARRIVED_MM && can_stand(wp, terrain, shore, sanctuary) {
+        return wp;
     }
     let max_step = i64::from(speed_mm.clamp(1, MM_PER_TICK as i16));
     let (dx, dz) = if dist <= max_step {
@@ -533,11 +676,7 @@ fn step_member(
         let mut body = base_body;
         terrain.walk(&mut body, [cdx, 0, cdz]);
         let next_xz = [body.position.0[0], body.position.0[2]];
-        if next_xz == pos_xz
-            || !terrain.valid(body)
-            || shore.submerged(next_xz)
-            || sanctuary.contains(next_xz)
-        {
+        if next_xz == pos_xz || !can_stand(next_xz, terrain, shore, sanctuary) {
             continue;
         }
         let next_dist_sq = dist_sq_xz(next_xz, wp);
@@ -579,6 +718,7 @@ pub(super) fn tick(
     terrain: &Terrain,
     shore: &Shore,
     sanctuary: &Sanctuary,
+    paths: &mut [Option<HomePaths>; MAX_WILDS_CREATURES],
     region: RegionId,
     region_hash: &str,
     encoded: &mut Fragment,
@@ -590,17 +730,6 @@ pub(super) fn tick(
     let table = spawn_table(region, region_hash, terrain, shore, sanctuary);
     if table.len == 0 {
         return;
-    }
-
-    let mut perception = PerceptionWindow::new();
-    for (actor_idx, body) in actors.iter().enumerate() {
-        let pos = xz(body.position);
-        perception.push(PerceivedThreat {
-            actor_id: actor_idx as u32,
-            pos_mm: [i64::from(pos[0]), i64::from(pos[1])],
-            threat_level: PLAYER_THREAT_LEVEL,
-            in_sanctuary: sanctuary.contains(pos),
-        });
     }
 
     let mut pack = WildlifePack::new();
@@ -623,8 +752,27 @@ pub(super) fn tick(
         pack.push(member);
     }
 
+    // Each member perceives the actors nearest to it. Actors away in another
+    // region are parked at the spawn, which is always sanctuary ground, so
+    // they never take a slot.
+    let mut perceptions = [PerceptionWindow::new(); MAX_WILDS_CREATURES];
+    for (actor_idx, body) in actors.iter().enumerate() {
+        let pos = xz(body.position);
+        let threat = PerceivedThreat {
+            actor_id: actor_idx as u32,
+            pos_mm: [i64::from(pos[0]), i64::from(pos[1])],
+            threat_level: PLAYER_THREAT_LEVEL,
+            in_sanctuary: sanctuary.contains(pos),
+        };
+        for (slot, window) in perceptions.iter_mut().enumerate() {
+            if let Some(member) = pack.member(slot) {
+                member.perceive(window, threat);
+            }
+        }
+    }
+
     // Two-pass ethological perception & bounded pack alarm propagation (zero heap).
-    pack.step(&perception);
+    pack.step_each(&perceptions);
 
     let mut changed = false;
     for (slot, home) in table.iter().enumerate() {
@@ -632,7 +780,11 @@ pub(super) fn tick(
             continue;
         };
         let pos = positions[slot];
-        let speed = member.profile.speed_mm_per_tick(member.delta.state);
+        let speed = match member.delta.state {
+            // A calm creature away from home walks back at its recovery pace.
+            WildlifeState::Calm => member.profile.recover_speed_mm_per_tick,
+            state => member.profile.speed_mm_per_tick(state),
+        };
         let target = match member.delta.state {
             WildlifeState::Flee => Some(home.refuge_xz),
             // Charge moves toward the committed threat (never into sanctuary)
@@ -642,8 +794,15 @@ pub(super) fn tick(
                 .target_actor
                 .and_then(|id| actors.get(id as usize))
                 .map(|body| xz(body.position)),
-            WildlifeState::Recover => Some(home.home_xz),
-            WildlifeState::Calm | WildlifeState::Alert | WildlifeState::Warning => None,
+            WildlifeState::Recover | WildlifeState::Calm => Some(homeward(
+                pos,
+                home.home_xz,
+                terrain,
+                shore,
+                sanctuary,
+                &mut paths[slot],
+            )),
+            WildlifeState::Alert | WildlifeState::Warning => None,
         };
         let next_xz = match target {
             Some(goal) if speed > 0 => step_member(pos, goal, speed, terrain, shore, sanctuary),
@@ -883,5 +1042,84 @@ impl Simulation {
     /// Advance this region as a dormant region to tick `to` via [`Simulation::fast_forward`].
     pub fn fast_forward_dormant(&mut self, to: u64) {
         self.fast_forward(to);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elnath_worldgen::generate;
+    use std::collections::BTreeSet;
+
+    fn region(seed: u64) -> Simulation {
+        let id = RegionId { seed, x: 0, z: 0 };
+        Simulation::new(&generate(id).unwrap(), 1).unwrap()
+    }
+
+    /// Whether a creature walking from `from` reaches `home`. The next step
+    /// depends only on the position, so a repeated one means it never will.
+    fn gets_home(sim: &Simulation, from: [i32; 2], home: [i32; 2]) -> bool {
+        let (terrain, shore, sanctuary) = (&sim.terrain, &sim.shore, &sim.sanctuary);
+        let mut paths = None;
+        let mut seen = BTreeSet::new();
+        let mut pos = from;
+        while pos != home {
+            if !seen.insert(pos) {
+                return false;
+            }
+            let goal = homeward(pos, home, terrain, shore, sanctuary, &mut paths);
+            pos = step_member(pos, goal, 36, terrain, shore, sanctuary);
+            assert!(can_stand(pos, terrain, shore, sanctuary));
+        }
+        true
+    }
+
+    #[test]
+    fn creatures_get_home_past_ponds_and_terrain_rounding() {
+        for (seed, from, home) in [
+            // Rounding on a slope leaves the last step one millimetre short.
+            (1, [103_500, 107_500], [97_500, 107_500]),
+            (4, [64_000, 24_500], [58_000, 24_500]),
+            // A pond lies across the straight way home.
+            (4, [110_053, 127_646], [110_000, 122_000]),
+            (5, [33_823, 23_911], [30_000, 21_000]),
+            (5, [110_402, 15_575], [114_500, 19_500]),
+        ] {
+            assert!(gets_home(&region(seed), from, home), "{seed}: {from:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "wide sweep over generated regions; run with --release or allow minutes"]
+    fn creatures_get_home_from_wherever_a_disturbance_leaves_them() {
+        let sweep = |seed| {
+            let sim = region(seed);
+            let (terrain, shore, sanctuary) = (&sim.terrain, &sim.shore, &sim.sanctuary);
+            let mut walks = 0;
+            for home in compute_spawn_table(sim.region, terrain, shore, sanctuary).iter() {
+                // Runs to the refuge and in each direction. Each starts at home:
+                // a refuge can lie across water that no walk crosses.
+                let run = |goal| {
+                    (0..90).fold(home.home_xz, |at, _| {
+                        step_member(at, goal, 70, terrain, shore, sanctuary)
+                    })
+                };
+                let runs = REFUGE_DIRS.map(|dir| run([0, 1].map(|k| home.home_xz[k] + dir[k] * 6)));
+                for from in std::iter::once(run(home.refuge_xz)).chain(runs) {
+                    walks += 1;
+                    assert!(
+                        gets_home(&sim, from, home.home_xz),
+                        "seed {seed}: {from:?} to {:?}",
+                        home.home_xz
+                    );
+                }
+            }
+            assert!(walks > 0);
+        };
+        std::thread::scope(|scope| {
+            for first in 0..3 {
+                scope.spawn(move || (first..12).step_by(3).for_each(sweep));
+            }
+        });
     }
 }

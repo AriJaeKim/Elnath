@@ -1,6 +1,5 @@
 # Romaji for the built-in Latin HUD font.
 wilds-panel-title = YASEICHI
-wilds-panel-header = CHIKAKU NO DOUBUTSU
 wilds-count = { $count } YASEI  ({ $active } KATSUDOU)
 wilds-ecology = SHOKUSEI { $flora } / EMONO { $prey } / HOSHOKU { $predator }
 wilds-biome-meadow = SOUGEN

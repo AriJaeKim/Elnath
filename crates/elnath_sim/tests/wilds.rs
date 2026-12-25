@@ -590,3 +590,147 @@ fn spawns_are_identical_after_restore() {
     assert_eq!(sim.wilds_creatures(), restored_disturbed.wilds_creatures());
     assert_eq!(sim.digest().unwrap(), restored_disturbed.digest().unwrap());
 }
+
+fn creature(sim: &Simulation, id: u32) -> elnath_sim::pve::WildlifeInstance {
+    let mut all = sim.wilds_creatures().into_iter();
+    all.find(|c| c.id == id).unwrap()
+}
+
+fn xz(at: PositionMm) -> [i32; 2] {
+    [at.0[0], at.0[2]]
+}
+
+/// One tick in which only `slot` walks toward `goal`; every other actor idles.
+fn step_slot_toward(sim: &mut Simulation, slot: usize, goal: [i32; 2]) {
+    let at = xz(sim.actor(slot).unwrap());
+    let dist = dist_mm_xz(at, goal);
+    let step = (MM_PER_TICK as i64 - 1).min(dist);
+    let [dx, dz] = [0, 1].map(|k| (i64::from(goal[k] - at[k]) * step / dist.max(1)) as i16);
+    let mut intents = vec![RegionIntent::Move([0; 3]); slot];
+    intents.push(RegionIntent::Move([dx, 0, dz]));
+    sim.step(&intents).unwrap();
+}
+
+/// Walks `slot` toward creature `id` until it is in `state`.
+fn provoke(sim: &mut Simulation, slot: usize, id: u32, state: WildlifeState) {
+    for _ in 0..2_400 {
+        let goal = xz(creature(sim, id).position);
+        step_slot_toward(sim, slot, goal);
+        assert_all_wildlife_safe(sim);
+        if creature(sim, id).member.delta.state == state {
+            return;
+        }
+    }
+    panic!(
+        "actor {slot} at {:?} never drove creature {id} to {state:?}: {:?}",
+        sim.actor(slot).unwrap(),
+        creature(sim, id)
+    );
+}
+
+fn first_creature(sim: &Simulation, territorial: bool) -> u32 {
+    sim.wilds_creatures()
+        .iter()
+        .find(|c| {
+            let defends = c.member.resource_value_bp >= c.member.profile.defensive_resource_bp;
+            defends == territorial && dist_mm_xz(c.home_xz, c.refuge_xz) >= 3_000
+        })
+        .expect("arena must spawn both temperaments")
+        .id
+}
+
+#[test]
+fn disturbed_wildlife_walks_home_and_persists_nothing() {
+    for (territorial, state) in [(false, WildlifeState::Flee), (true, WildlifeState::Charge)] {
+        let bundle = wilds_arena(7, true);
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        sim.enable_living();
+        let id = first_creature(&sim, territorial);
+        provoke(&mut sim, 0, id, state);
+        for _ in 0..10 {
+            sim.step(&[]).unwrap();
+        }
+        assert!(!sim.living().wilds.moved.is_empty());
+
+        // The actor retreats to the settlement and the pack settles.
+        let mut calm_away = false;
+        let mut settled = false;
+        for _ in 0..6_000 {
+            step_slot_toward(&mut sim, 0, [8_000, 12_000]);
+            assert_all_wildlife_safe(&sim);
+            let c = creature(&sim, id);
+            calm_away |= c.member.delta.state == WildlifeState::Calm && xz(c.position) != c.home_xz;
+            if sim.living().wilds.is_empty() {
+                settled = true;
+                break;
+            }
+        }
+        // Recovery alone can cover the short way back from a charge.
+        assert!(
+            calm_away || territorial,
+            "the calm walk home must be exercised"
+        );
+        assert!(settled, "{state:?}: {:?}", sim.living().wilds);
+        for c in sim.wilds_creatures() {
+            assert_eq!(xz(c.position), c.home_xz);
+        }
+        assert_eq!(serde_json::to_string(&sim.living().wilds).unwrap(), "{}");
+        let saved = String::from_utf8(sim.save().unwrap()).unwrap();
+        assert!(!saved.contains("\"wilds\""));
+    }
+}
+
+#[test]
+fn wildlife_notices_an_actor_in_a_slot_past_the_window() {
+    let bundle = wilds_arena(7, false);
+    let mut sim = Simulation::new(&bundle, 12).unwrap();
+    sim.enable_living();
+    // Eight lower slots stand outside sanctuary, far from the animal, so only
+    // ranking by distance lets the ninth and later ones be perceived.
+    let id = first_creature(&sim, false);
+    let home = creature(&sim, id).home_xz;
+    let outside = (0..64)
+        .flat_map(|x| (0..64).map(move |z| [x * 1_000, z * 1_000]))
+        .filter(|at| at.iter().all(|v| (2_000..=62_000).contains(v)))
+        .filter(|&at| !sim.in_sanctuary(at) && sim.is_clear_of_walls(at))
+        .max_by_key(|&at| {
+            let all = sim.wilds_creatures();
+            all.iter().map(|c| dist_mm_xz(at, c.home_xz)).min()
+        })
+        .unwrap();
+    for _ in 0..2_400 {
+        let intents: Vec<_> = (0..8)
+            .map(|slot| {
+                let at = xz(sim.actor(slot).unwrap());
+                let dist = dist_mm_xz(at, outside);
+                let step = (MM_PER_TICK as i64 - 1).min(dist);
+                let [dx, dz] =
+                    [0, 1].map(|k| (i64::from(outside[k] - at[k]) * step / dist.max(1)) as i16);
+                RegionIntent::Move([dx, 0, dz])
+            })
+            .collect();
+        sim.step(&intents).unwrap();
+    }
+    for slot in 0..8 {
+        let at = xz(sim.actor(slot).unwrap());
+        assert!(
+            !sim.in_sanctuary(at),
+            "decoy {slot} is still safe at {at:?}"
+        );
+        assert!(dist_mm_xz(at, home) > 2_000);
+    }
+    provoke(&mut sim, 11, id, WildlifeState::Flee);
+    assert_eq!(creature(&sim, id).member.delta.target_actor, Some(11));
+}
+
+#[test]
+fn an_actor_in_sanctuary_never_masks_a_real_threat() {
+    // Actor 0 stays inside sanctuary while actor 1 approaches from outside.
+    let bundle = wilds_arena(11, false);
+    let mut sim = Simulation::new(&bundle, 2).unwrap();
+    sim.enable_living();
+    let id = first_creature(&sim, true);
+    provoke(&mut sim, 1, id, WildlifeState::Charge);
+    assert!(sim.in_sanctuary(xz(sim.actor(0).unwrap())));
+    assert_eq!(creature(&sim, id).member.delta.target_actor, Some(1));
+}

@@ -616,6 +616,7 @@ impl Simulation {
             &self.terrain,
             &self.shore,
             &self.sanctuary,
+            &mut self.wild_paths,
             self.region,
             region_hash,
             &mut self.encoded.living,

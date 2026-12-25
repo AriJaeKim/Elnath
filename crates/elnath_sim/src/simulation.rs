@@ -524,6 +524,8 @@ pub struct Simulation {
     navigator: Navigator,
     /// One per resident, in resident order. Never saved: see [`RouteMemo`].
     routes: Vec<RouteMemo>,
+    /// One per wildlife slot. Never saved: see [`wilds::HomePaths`].
+    wild_paths: [Option<wilds::HomePaths>; wilds::MAX_WILDS_CREATURES],
     materials: Vec<ItemKind>,
     shore: Shore,
     side: i32,
