@@ -14,6 +14,8 @@ use bevy::{
     shader::{ShaderDefVal, ShaderRef},
 };
 
+use elnath_sim::TimeOfDay;
+
 const MASONRY: Handle<Shader> = uuid_handle!("0b0c61d4-6a0c-4b43-9d6c-2f6a4f1f7c31");
 
 pub(crate) type Masonry = ExtendedMaterial<StandardMaterial, Weathered>;
@@ -34,6 +36,19 @@ pub(crate) struct Weathered {
     /// Share of level ground that can hold standing water.
     #[uniform(100)]
     pooling: f32,
+    /// Victorian noir dusk/night shadow-contrast strength, from 0 (day) to 1 (night).
+    /// Kept current by [`soak`].
+    #[uniform(100)]
+    pub(crate) nocturne: f32,
+}
+
+/// How strongly the Victorian noir blue-slate shadow contrast engages for `time`.
+pub(crate) fn nocturne(time: TimeOfDay) -> f32 {
+    match time {
+        TimeOfDay::Dusk => 0.65,
+        TimeOfDay::Night => 1.0,
+        TimeOfDay::Dawn | TimeOfDay::Morning | TimeOfDay::Midday => 0.0,
+    }
 }
 
 impl MaterialExtension for Weathered {
@@ -159,6 +174,7 @@ impl Stuff {
             wet: 0.,
             porosity,
             pooling,
+            nocturne: 0.,
         }
     }
 
@@ -232,10 +248,24 @@ pub fn register(app: &mut App) {
 }
 
 /// Also catches stone streamed in after the weather last changed.
-pub(crate) fn soak(shade: Res<Shade>, materials: Option<ResMut<Assets<Masonry>>>) {
-    if let Some(mut materials) = materials {
-        refresh(&mut materials, |weathered| weathered.wet = shade.wet);
+/// Steady-state frames skip the material scan via change detection.
+pub(crate) fn soak(
+    shade: Res<Shade>,
+    materials: Option<ResMut<Assets<Masonry>>>,
+    mut last: Local<Option<(f32, f32)>>,
+) {
+    let Some(mut materials) = materials else {
+        return;
+    };
+    let state = (shade.wet, nocturne(shade.time));
+    if *last == Some(state) && !materials.is_changed() {
+        return;
     }
+    *last = Some(state);
+    refresh(&mut materials, |weathered| {
+        weathered.wet = state.0;
+        weathered.nocturne = state.1;
+    });
 }
 
 /// Applies `change` to the materials it would alter and no others, so
@@ -486,5 +516,131 @@ pub(crate) mod tests {
             assert!(stuff.weathered().porosity > 0., "{stuff:?}");
         }
         assert_eq!(Stuff::Iron.weathered().porosity, 0.);
+    }
+
+    #[test]
+    fn wet_puddle_ripple_and_noir_contracts_stay_bounded_and_smooth() {
+        const PUDDLE_ROUGHNESS: f32 = 0.055;
+        const RIPPLE_WET_MIN: f32 = 0.25;
+        const RIPPLE_STRENGTH: f32 = 0.24;
+
+        let masonry_shader = include_str!("masonry.wesl");
+        let gleam_shader = include_str!("gleam.wgsl");
+        for snippet in [
+            format!("const PUDDLE_ROUGHNESS = {PUDDLE_ROUGHNESS};"),
+            format!("const RIPPLE_WET_MIN = {RIPPLE_WET_MIN};"),
+            format!("const RIPPLE_STRENGTH = {RIPPLE_STRENGTH};"),
+            "nocturne: f32,".to_owned(),
+            "const NOIR_SKY_FILL".to_owned(),
+            "const NOIR_GROUND_FILL".to_owned(),
+        ] {
+            assert!(masonry_shader.contains(&snippet), "{snippet}");
+        }
+        for snippet in ["const LAMP_CORE_TINT", "const LAMP_RIM_TINT", "envelope"] {
+            assert!(gleam_shader.contains(snippet), "{snippet}");
+        }
+
+        let smoothstep = |lo: f32, hi: f32, x: f32| -> f32 {
+            let t = ((x - lo) / (hi - lo)).clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let eval_puddle = |wet: f32, shelter: f32, low_noise: f32| -> f32 {
+            let low = low_noise + 0.48 * (1. - shelter);
+            let wet_ramp = smoothstep(0., 0.55, wet);
+            let mortar_pool = smoothstep(0.22, 0.58, 1. - shelter) * smoothstep(0.12, 0.65, wet);
+            let basin_pool = smoothstep(0.58, 0.88, low + 0.36 * (wet - 0.65)) * wet_ramp;
+            1. - (1. - basin_pool) * (1. - 0.72 * mortar_pool)
+        };
+        let eval_rough = |base_rough: f32, wet: f32, puddle: f32| -> f32 {
+            let mut r = base_rough.lerp((base_rough * 0.48).max(0.18), wet);
+            r = r.lerp(0.18_f32.lerp(PUDDLE_ROUGHNESS, puddle), puddle);
+            r.max(PUDDLE_ROUGHNESS)
+        };
+        let eval_ripple_weight = |wet: f32, puddle: f32, distance_m: f32| -> f32 {
+            let near = 1. - smoothstep(7., 16., distance_m);
+            RIPPLE_STRENGTH * near * puddle * smoothstep(RIPPLE_WET_MIN, 0.85, wet)
+        };
+
+        // Dry stone has zero puddle and zero ripple perturbation.
+        for shelter in [0.2, 0.5, 0.9] {
+            assert_eq!(eval_puddle(0., shelter, 0.8), 0.);
+            assert_eq!(eval_ripple_weight(0., 1., 2.), 0.);
+        }
+        // Monotonic dry -> rain -> storm transition and mortar-first micro-puddling.
+        let mut prev_puddle = 0_f32;
+        let mut prev_rough = 1_f32;
+        for step in 0..=20 {
+            let wet = step as f32 / 20.;
+            let mortar = eval_puddle(wet, 0.3, 0.5);
+            let crown = eval_puddle(wet, 0.95, 0.5);
+            assert!((0. ..=1.).contains(&mortar) && (0. ..=1.).contains(&crown));
+            assert!(
+                mortar >= crown - 1e-6,
+                "wet={wet} mortar={mortar} crown={crown}"
+            );
+            assert!(mortar >= prev_puddle - 1e-6);
+            let rough = eval_rough(0.85, wet, mortar);
+            assert!((PUDDLE_ROUGHNESS..=1.).contains(&rough));
+            assert!(rough <= prev_rough + 1e-6);
+            prev_puddle = mortar;
+            prev_rough = rough;
+        }
+        // Rain/Storm produce bounded ripples near the camera and zero past fade distance.
+        let rain_ripple = eval_ripple_weight(0.7, 0.9, 4.);
+        let storm_ripple = eval_ripple_weight(1.0, 1.0, 4.);
+        assert!(rain_ripple > 0. && storm_ripple > rain_ripple && storm_ripple <= RIPPLE_STRENGTH);
+        assert_eq!(eval_ripple_weight(1.0, 1.0, 16.), 0.);
+
+        // Noir dusk/night contrast values.
+        assert_eq!(nocturne(TimeOfDay::Midday), 0.);
+        assert!((0.5..1.0).contains(&nocturne(TimeOfDay::Dusk)));
+        assert_eq!(nocturne(TimeOfDay::Night), 1.);
+    }
+
+    #[test]
+    fn soak_skips_steady_state_frames_and_tracks_nocturne() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Masonry>>()
+            .add_systems(Update, soak);
+        let stone = app
+            .world_mut()
+            .resource_mut::<Assets<Masonry>>()
+            .add(Stuff::Cobble.material());
+        let clock = WorldClock {
+            time: TimeOfDay::Night,
+            weather: Weather::Rain,
+            ..WorldClock::at(42, 0)
+        };
+        app.insert_resource(Shade::from(clock));
+        app.update();
+        {
+            let mat = app
+                .world()
+                .resource::<Assets<Masonry>>()
+                .get(&stone)
+                .unwrap();
+            assert_eq!(mat.extension.wet, 0.7);
+            assert_eq!(mat.extension.nocturne, 1.0);
+        }
+        let tick = app.world().resource_ref::<Assets<Masonry>>().last_changed();
+        for _ in 0..4 {
+            app.update();
+            assert_eq!(
+                app.world().resource_ref::<Assets<Masonry>>().last_changed(),
+                tick
+            );
+        }
+        // Newly added stone still gets soaked and nocturne-synced on the next frame.
+        let second = app
+            .world_mut()
+            .resource_mut::<Assets<Masonry>>()
+            .add(Stuff::Stone.material());
+        app.update();
+        let mat = app
+            .world()
+            .resource::<Assets<Masonry>>()
+            .get(&second)
+            .unwrap();
+        assert_eq!((mat.extension.wet, mat.extension.nocturne), (0.7, 1.0));
     }
 }

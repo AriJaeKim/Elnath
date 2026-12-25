@@ -6,6 +6,7 @@ from io import StringIO
 from math import sqrt
 from pathlib import Path
 import struct
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
@@ -240,6 +241,211 @@ class Generator(unittest.TestCase):
         for data in (bytes(skewed), bytes(5000), bytes(range(256)) * 9, b"x"):
             packed = sheets.deflate(data, 1 << 20)
             self.assertEqual(zlib.decompress(packed, -15), data)
+
+    def test_no_pillow_dependency_is_loaded(self):
+        self.assertNotIn("PIL", sys.modules)
+        self.assertNotIn("PIL.Image", sys.modules)
+
+
+def _assert_normals_unit_and_outward(case, pixels):
+    axes = [[(v - 128) / 127 for v in pixels[c::3]] for c in range(3)]
+    lengths = [x * x + y * y + z * z for x, y, z in zip(*axes)]
+    case.assertGreater(min(lengths), 0.98 ** 2)
+    case.assertLess(max(lengths), 1.02 ** 2)
+    case.assertGreater(min(axes[2]), 0.3)
+    for axis in axes[:2]:
+        case.assertGreater(deviation(axis), 0.05)
+        case.assertLess(abs(mean(axis)), 0.05)
+
+
+def _assert_orm_valid_bytes_and_ranges(case, pixels, *, glossy, metallic):
+    case.assertEqual(len(pixels), 3 * N * N)
+    case.assertGreaterEqual(min(pixels), 0)
+    case.assertLessEqual(max(pixels), 255)
+    occlusion, roughness, metal = ([v / 255 for v in pixels[c::3]] for c in range(3))
+    case.assertGreater(min(occlusion), 0.15)
+    case.assertGreater(quantile(occlusion, 0.9), 0.95)
+    case.assertGreater(deviation(occlusion), 0.05)
+    case.assertGreater(min(roughness), MIN_ROUGHNESS)
+    case.assertGreater(deviation(roughness), 0.04)
+    case.assertLess(quantile(roughness, 0.1), glossy)
+    case.assertGreater(quantile(roughness, 0.995), 0.8)
+    case.assertLess(correlation(occlusion, roughness), -0.15)
+    if metallic:
+        case.assertLess(min(metal), 0.35)
+        case.assertGreater(max(metal), 0.85)
+        case.assertGreater(quantile(metal, 0.9), 0.85)
+        case.assertGreater(deviation(metal), 0.10)
+    else:
+        case.assertEqual(max(metal), 0)
+
+
+class WroughtIronBrass(unittest.TestCase):
+    """Checks for the procedural wrought-iron and antique-brass trim PBR sheet."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.files = sheets.build("wrought_iron_brass")
+        cls.maps, cls.chunks = {}, {}
+        for kind in sheets.MAPS:
+            cls.chunks[kind], cls.maps[kind] = decode(cls.files[f"wrought_iron_brass_{kind}.png"])
+
+    def test_only_albedo_is_tagged_srgb(self):
+        for kind, names in self.chunks.items():
+            with self.subTest(map=kind):
+                self.assertEqual("sRGB" in names, kind == "albedo")
+
+    def test_edges_continue_across_top_bottom_and_left_right_wrap(self):
+        for kind, pixels in self.maps.items():
+            with self.subTest(map=kind):
+                vertical, horizontal = seam_ratios(pixels)
+                self.assertLess(vertical, SEAM_RATIO)
+                self.assertLess(horizontal, SEAM_RATIO)
+
+    def test_normals_are_unit_length_and_face_out(self):
+        _assert_normals_unit_and_outward(self, self.maps["normal"])
+
+    def test_orm_channels_are_packed_with_valid_metallic_trim_ranges(self):
+        _assert_orm_valid_bytes_and_ranges(self, self.maps["orm"], glossy=0.35, metallic=True)
+
+    def test_albedo_is_muted_and_unlit(self):
+        red, green, blue = (self.maps["albedo"][c::3] for c in range(3))
+        luma = [0.2126 * r + 0.7152 * g + 0.0722 * b for r, g, b in zip(red, green, blue)]
+        spread = [max(texel) - min(texel) for texel in zip(red, green, blue)]
+        self.assertGreater(mean(luma), 55)
+        self.assertLess(mean(luma), 115)
+        self.assertGreater(deviation(luma), 12)
+        self.assertGreater(min(luma), 15)
+        self.assertLess(max(luma), 190)
+        self.assertLess(mean(spread), 35)
+        self.assertLess(max(spread), 80)
+        for c in range(2):
+            self.assertLess(abs(correlation(luma, self.maps["normal"][c::3])), 0.15)
+
+    def test_byte_for_byte_determinism_and_seed_variation(self):
+        # Default seed reproduces identical PNG bytes without Pillow.
+        repeat = sheets.build("wrought_iron_brass")
+        self.assertEqual(repeat, self.files)
+
+        # Explicit non-zero seed is deterministic and produces a distinct valid sheet.
+        seeded_a = sheets.render("wrought_iron_brass", seed=42)
+        seeded_b = sheets.render("wrought_iron_brass", seed=42)
+        self.assertEqual(seeded_a, seeded_b)
+        self.assertNotEqual(seeded_a["albedo"], self.maps["albedo"])
+        for kind, pixels in seeded_a.items():
+            for ratio in seam_ratios(pixels):
+                self.assertLess(ratio, SEAM_RATIO)
+        _assert_normals_unit_and_outward(self, seeded_a["normal"])
+        _assert_orm_valid_bytes_and_ranges(self, seeded_a["orm"], glossy=0.35, metallic=True)
+
+    def test_cli_write_and_check_round_trip(self):
+        with TemporaryDirectory() as folder:
+            out_dir = Path(folder)
+            out, err = StringIO(), StringIO()
+            argv = ["generate", "wrought_iron_brass", "--out", str(out_dir)]
+            with mock.patch("sys.argv", argv), redirect_stdout(out), redirect_stderr(err):
+                status = sheets.main()
+            self.assertEqual((status, err.getvalue()), (0, ""))
+            for filename, expected in self.files.items():
+                self.assertEqual((out_dir / filename).read_bytes(), expected)
+
+            out_chk, err_chk = StringIO(), StringIO()
+            argv_chk = ["generate", "--check", "wrought_iron_brass", "--out", str(out_dir)]
+            with mock.patch("sys.argv", argv_chk), redirect_stdout(out_chk), redirect_stderr(err_chk):
+                status_chk = sheets.main()
+            self.assertEqual((status_chk, err_chk.getvalue()), (0, ""))
+            self.assertIn("3 sheets checked, 0 problems", out_chk.getvalue())
+
+
+class SilverPalaceDetail(unittest.TestCase):
+    """Checks for --silver-palace-detail mortar micro-puddles and weathered stone normals."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cobble_files = sheets.build("cobble", silver_palace_detail=True)
+        cls.cobble_chunks, cls.cobble_maps = {}, {}
+        for kind in sheets.MAPS:
+            cls.cobble_chunks[kind], cls.cobble_maps[kind] = decode(
+                cls.cobble_files[f"cobble_{kind}.png"])
+        cls.brick_maps = sheets.render("brick", silver_palace_detail=True)
+        cls.plaster_maps = sheets.render("plaster", silver_palace_detail=True)
+
+    def test_detail_sheets_wrap_seamlessly_and_preserve_normal_and_orm_invariants(self):
+        cases = (
+            ("cobble", self.cobble_maps, 0.45),
+            ("brick", self.brick_maps, 0.80),
+            ("plaster", self.plaster_maps, 0.80),
+        )
+        for name, maps, glossy in cases:
+            with self.subTest(material=name):
+                for kind, pixels in maps.items():
+                    vertical, horizontal = seam_ratios(pixels)
+                    self.assertLess(vertical, SEAM_RATIO)
+                    self.assertLess(horizontal, SEAM_RATIO)
+                _assert_normals_unit_and_outward(self, maps["normal"])
+                _assert_orm_valid_bytes_and_ranges(self, maps["orm"], glossy=glossy, metallic=False)
+        for kind, names in self.cobble_chunks.items():
+            self.assertEqual("sRGB" in names, kind == "albedo")
+
+    def test_weathered_stone_detail_adds_toroidal_micro_relief_and_supports_zero_strength(self):
+        flat = [2.0] * (N * N)
+        unchanged, _ = sheets.weathered_stone_detail(flat, seed=0, strength=0.0)
+        self.assertEqual(unchanged, flat)
+
+        weathered, fissures = sheets.weathered_stone_detail(
+            flat, seed=7, strength=1.0, surface_mask=[1.0] * (N * N))
+        self.assertGreater(max(fissures), 0.4)
+        self.assertGreaterEqual(min(fissures), 0.0)
+        self.assertLessEqual(max(fissures), 1.0)
+        rows = [weathered[i:i + N] for i in range(0, N * N, N)]
+        normals = sheets.normal_map(rows)
+        for ratio in seam_ratios(normals):
+            self.assertLess(ratio, SEAM_RATIO)
+        _assert_normals_unit_and_outward(self, normals)
+
+    def test_mortar_micro_puddles_create_wet_pockets_and_higher_crevice_contrast(self):
+        height, color, gloss, direct = sheets.cobble()
+        h_out, c_out, g_out, d_out, puddles = sheets.mortar_micro_puddle_detail(
+            height, color, gloss, seed=0, contrast=1.0, direct=direct)
+        wet_indices = [i for i, p in enumerate(puddles) if p > 0.35]
+        dry_mortar_indices = [i for i, p in enumerate(puddles) if p < 0.05 and gloss[i] > 0.88]
+        self.assertGreater(len(wet_indices), 100)
+        self.assertLess(len(wet_indices), int(0.25 * N * N))
+        self.assertGreater(len(dry_mortar_indices), 1000)
+
+        # Micro-puddle pockets become smoother than dry mortar while staying above Bevy's floor.
+        wet_rough = mean([g_out[i] for i in wet_indices])
+        dry_rough = mean([g_out[i] for i in dry_mortar_indices])
+        self.assertLess(wet_rough, 0.55)
+        self.assertGreater(dry_rough, 0.88)
+        self.assertGreater(min(g_out), MIN_ROUGHNESS)
+        # Dry mortar cavities gain stronger occlusion contrast.
+        self.assertLess(mean([d_out[i] for i in dry_mortar_indices]), 0.92)
+        self.assertNotEqual(h_out, height)
+        self.assertNotEqual(c_out, color)
+
+    def test_silver_palace_detail_is_byte_deterministic_and_cli_round_trips(self):
+        # Detail output differs from default committed cobble sheets.
+        committed_normal = (sheets.OUT / "cobble_normal.png").read_bytes()
+        self.assertNotEqual(self.cobble_files["cobble_normal.png"], committed_normal)
+
+        with TemporaryDirectory() as folder:
+            out_dir = Path(folder)
+            out, err = StringIO(), StringIO()
+            argv = ["generate", "--silver-palace-detail", "cobble", "--out", str(out_dir)]
+            with mock.patch("sys.argv", argv), redirect_stdout(out), redirect_stderr(err):
+                status = sheets.main()
+            self.assertEqual((status, err.getvalue()), (0, ""))
+            for filename, expected in self.cobble_files.items():
+                self.assertEqual((out_dir / filename).read_bytes(), expected)
+
+            out_chk, err_chk = StringIO(), StringIO()
+            argv_chk = ["generate", "--check", "--silver-palace-detail", "cobble",
+                        "--out", str(out_dir)]
+            with mock.patch("sys.argv", argv_chk), redirect_stdout(out_chk), redirect_stderr(err_chk):
+                status_chk = sheets.main()
+            self.assertEqual((status_chk, err_chk.getvalue()), (0, ""))
+            self.assertIn("3 sheets checked, 0 problems", out_chk.getvalue())
 
 
 if __name__ == "__main__":

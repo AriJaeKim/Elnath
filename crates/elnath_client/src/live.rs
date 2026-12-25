@@ -2383,6 +2383,7 @@ pub(crate) mod tests {
         let [rig, _, arm, knee] = crate::locomotion::test_rig(world, player);
         world.entity_mut(rig).insert((
             VrmHandle(default()),
+            crate::silk::Aster,
             Initialized,
             Performance::new(rig),
             ExpressionOverrides::default(),
