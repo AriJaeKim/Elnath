@@ -12,19 +12,25 @@ use std::{
 };
 
 const MAX_CUE_DRIFT: Duration = Duration::from_millis(50);
+const VOICE_SAMPLE_RATE: SampleRate = match SampleRate::new(RATE_HZ as u32) {
+    Some(rate) => rate,
+    None => unreachable!(),
+};
 
 #[derive(Asset, TypePath, Clone)]
 pub struct Voice {
     samples: Arc<[f32]>,
     cues: Option<Arc<CueTrack>>,
+    sample_rate: SampleRate,
     index: usize,
 }
 
 impl Voice {
-    pub(crate) fn pcm(samples: Vec<f32>) -> Self {
+    pub(crate) fn pcm(samples: Vec<f32>, sample_rate_hz: u32) -> Self {
         Self {
             samples: samples.into(),
             cues: None,
+            sample_rate: SampleRate::new(sample_rate_hz).unwrap_or(VOICE_SAMPLE_RATE),
             index: 0,
         }
     }
@@ -48,12 +54,13 @@ impl Voice {
         Ok(Self {
             samples,
             cues: None,
+            sample_rate: VOICE_SAMPLE_RATE,
             index: 0,
         })
     }
 
     fn clip_duration(&self) -> Duration {
-        Duration::from_secs_f64(self.samples.len() as f64 / RATE_HZ as f64)
+        Duration::from_secs_f64(self.samples.len() as f64 / f64::from(self.sample_rate.get()))
     }
 
     pub fn at(&self, position: Duration) -> VoiceFrame {
@@ -98,7 +105,7 @@ impl Source for Voice {
         ChannelCount::MIN
     }
     fn sample_rate(&self) -> SampleRate {
-        SampleRate::new(RATE_HZ as u32).unwrap()
+        self.sample_rate
     }
     fn total_duration(&self) -> Option<Duration> {
         Some(self.clip_duration())
@@ -262,6 +269,7 @@ mod tests {
         let mut bytes = vec![0; 2 * FRAME];
         bytes.extend(vowel_frame());
         let clip = Voice::read(bytes.as_slice()).unwrap();
+        assert_eq!(clip.decoder().sample_rate().get(), RATE_HZ as u32);
         assert!(matches!(clip.at(Duration::ZERO), VoiceFrame::Spectrum(_)));
         assert_eq!(clip.decoder().count(), 2 * FRAME);
         assert_eq!(clip.at(Duration::ZERO).weights(), [0.; 5]);
