@@ -46,6 +46,29 @@ class CommittedMap(unittest.TestCase):
         text = gen.generate(ROOT)
         for crate in ("elnath_core", "elnath_sim", "elnath_worldgen", "elnath_client"):
             self.assertIn(f"| `{crate}` | `crates/{crate}` |", text)
+        # elnath_client is a binary-only crate (no lib target or Library surface).
+        self.assertIn("| `elnath_client` | `crates/elnath_client` | no | bin, build, test |", text)
+        self.assertNotIn("#### `elnath_client`", text)
+        # Build script, example, and macro-expanded Victorian PBR sheets are listed.
+        self.assertIn("| `crates/elnath_client/build.rs` | `elnath_client` | build |", text)
+        self.assertIn("| `crates/elnath_sim/examples/bench_sim.rs` | `elnath_sim` | example |", text)
+        for kind in ("cobble", "brick", "plaster", "slate", "timber"):
+            for channel in ("albedo", "normal", "orm"):
+                self.assertIn(f"`assets/textures/victorian/{kind}_{channel}.png`", text)
+        # Production Bevy systems exclude test-only modules and integration tests.
+        bevy_section = text.split("### Bevy systems")[1].split("### Library surface")[0]
+        for forbidden in ("practice_tests.rs", "gait_continuity.rs", "tests/udp.rs", "tests/convergence.rs"):
+            self.assertNotIn(forbidden, bevy_section)
+        # Live binary-reached entry points are not falsely reported as unreachable.
+        orphan_section = text.split("### Public functions no binary reaches")[1].split("## 4.")[0]
+        for live in (
+            "`elnath_client::",
+            "`elnath_net::enable_saves`",
+            "`elnath_net::client`",
+            "`elnath_net::join_udp`",
+            "`elnath_worldgen::DistantRegionLod::from_bundle`",
+        ):
+            self.assertNotIn(live, orphan_section)
         for heading in ("## 2. Entry points", "## 3. Call paths", "## 4. State ownership", "## 5. Tests"):
             self.assertIn(heading, text)
         self.assertIn("elnath_sim::main  crates/elnath_sim/src/main.rs", text)
@@ -132,6 +155,69 @@ class RustScanning(unittest.TestCase):
         self.assertIn("| `app` | `serde` | `=1.0.0` | off | - |", text)
         self.assertIn("| `bumps` | `crates/app/src/main.rs:22` | - | `tick` |", text)
         self.assertIn("| `base` | `crates/base/src/engine/tests/check.rs` | unit | 1 |", text)
+
+    def test_bin_only_plugins_cfg_test_files_aliases_and_macro_includes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/app", "crates/base"]\n',
+                "crates/base/Cargo.toml": '[package]\nname = "base"\n',
+                "crates/base/src/lib.rs": (
+                    "pub fn generic_helper<T>() {}\n"
+                    "pub fn aliased_call() {}\n"
+                    "pub fn truly_unused() {}\n"
+                ),
+                "crates/app/Cargo.toml": (
+                    '[package]\nname = "app"\n[dependencies]\nbase = { path = "../base" }\n'
+                ),
+                "crates/app/build.rs": "fn main() {}\n",
+                "crates/app/examples/demo.rs": "fn main() {}\n",
+                "crates/app/src/sub.rs": (
+                    "use base::{self as b};\n"
+                    "macro_rules! sheet {\n"
+                    '    ($n:literal) => { include_bytes!(concat!("../../../assets/", $n, "_albedo.png")) };\n'
+                    "}\n"
+                    'static S: &[u8] = sheet!("cobble");\n'
+                    "pub struct MyPlugin;\n"
+                    "impl MyPlugin {\n"
+                    "    fn build(&self, app: &mut App) {\n"
+                    "        app.add_systems(Update, (first_sys, second_sys.after(first_sys)).chain());\n"
+                    "    }\n"
+                    "}\n"
+                    "fn first_sys() { b::aliased_call(); }\n"
+                    "fn second_sys() { base::generic_helper::<u8>(); }\n"
+                    '#[cfg(test)]\n#[path = "sub_tests.rs"]\nmod tests;\n'
+                ),
+                "crates/app/src/sub_tests.rs": (
+                    'const FIXTURE: &str = include_str!("../../assets/test.txt");\n'
+                    "fn test_sys() {}\n"
+                    "#[test]\nfn runs() { app.add_systems(Update, test_sys); }\n"
+                ),
+                "crates/app/src/main.rs": (
+                    "mod sub;\n"
+                    "fn main() { app.add_plugins(sub::MyPlugin); }\n"
+                ),
+            }
+            for rel, body in files.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8")
+            text = gen.generate(root)
+        self.assertIn("| `app` | `crates/app` | yes | bin, build, example |", text)
+        self.assertNotIn("#### `app`", text)
+        self.assertIn("| `crates/app/build.rs` | `app` | build |", text)
+        self.assertIn("| `crates/app/examples/demo.rs` | `app` | example |", text)
+        self.assertIn("`assets/cobble_albedo.png`", text)
+        self.assertNotIn("`assets/test.txt`", text)
+        bevy = text.split("### Bevy systems")[1].split("### Library surface")[0]
+        self.assertIn("`app::first_sys`", bevy)
+        self.assertIn("`app::second_sys`", bevy)
+        self.assertNotIn("`app::test_sys`", bevy)
+        orphans = text.split("### Public functions no binary reaches")[1].split("## 4.")[0]
+        self.assertNotIn("`base::generic_helper`", orphans)
+        self.assertNotIn("`base::aliased_call`", orphans)
+        self.assertIn("`base::truly_unused`", orphans)
+        self.assertIn("| `app` | `crates/app/src/sub_tests.rs` | unit | 1 |", text)
 
 
 if __name__ == "__main__":

@@ -31,11 +31,30 @@ FLOAT = 5126
 COMPONENTS = {5120: ("b", 1), 5121: ("B", 1), 5122: ("h", 2), 5123: ("H", 2), 5125: ("I", 4), FLOAT: ("f", 4)}
 WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
 MATRIX_ROWS = {"MAT2": 2, "MAT3": 3, "MAT4": 4}
-ATTRIBUTE_TYPES = {
-    "POSITION": {"VEC3"}, "NORMAL": {"VEC3"}, "TANGENT": {"VEC4"}, "TEXCOORD": {"VEC2"},
-    "COLOR": {"VEC3", "VEC4"}, "JOINTS": {"VEC4"}, "WEIGHTS": {"VEC4"},
+SINGLETON_ATTRIBUTES = {
+    "POSITION": {"VEC3"},
+    "NORMAL": {"VEC3"},
+    "TANGENT": {"VEC4"},
 }
+INDEXED_ATTRIBUTES = {
+    "TEXCOORD": {"VEC2"},
+    "COLOR": {"VEC3", "VEC4"},
+    "JOINTS": {"VEC4"},
+    "WEIGHTS": {"VEC4"},
+}
+INDEX_COMPONENT_TYPES = (5121, 5123, 5125)
+JOINTS_COMPONENT_TYPES = (5121, 5123)
 UNIT_TOLERANCE = 1e-2
+
+
+def attribute_types(name):
+    """Allowed glTF accessor types and family for a standard attribute name."""
+    if name in SINGLETON_ATTRIBUTES:
+        return SINGLETON_ATTRIBUTES[name], name
+    prefix, sep, suffix = name.partition("_")
+    if sep == "_" and prefix in INDEXED_ATTRIBUTES and suffix.isascii() and suffix.isdigit():
+        return INDEXED_ATTRIBUTES[prefix], prefix
+    return None, None
 
 # VRMC_vrm 1.0. The first three meta fields are the only required ones.
 REQUIRED_META = ("name", "authors", "licenseUrl")
@@ -360,28 +379,46 @@ class Checker:
             self.error(f"{where} has no POSITION")
             return
         counts = set()
+        joints_sets = set()
+        weights_sets = set()
         for name, accessor in attributes.items():
             if not self.index(accessor, self.accessors, f"{where}.{name}"):
                 continue
             row = self.accessors[accessor]
             counts.add(str(row.get("count")))
-            allowed = ATTRIBUTE_TYPES.get(name if name in ATTRIBUTE_TYPES else name.rpartition("_")[0])
             if name.startswith("_"):
                 if name in SOFT_MASKS and (row.get("type"), row.get("componentType")) != ("SCALAR", FLOAT):
                     self.error(f"{where}.{name} is not a float scalar")
-            elif allowed is None:
-                self.error(f"{where}.{name} is not a glTF attribute")
-            elif str(row.get("type")) not in allowed:
-                self.error(f"{where}.{name} has type {row.get('type')!r}")
+            else:
+                allowed, family = attribute_types(name)
+                if allowed is None:
+                    self.error(f"{where}.{name} is not a glTF attribute")
+                elif str(row.get("type")) not in allowed:
+                    self.error(f"{where}.{name} has type {row.get('type')!r}")
+                elif family == "JOINTS" and row.get("componentType") not in JOINTS_COMPONENT_TYPES:
+                    self.error(
+                        f"{where}.{name} has componentType {row.get('componentType')!r}, "
+                        "expected 5121 or 5123"
+                    )
+                if family == "JOINTS":
+                    joints_sets.add(name.partition("_")[2])
+                elif family == "WEIGHTS":
+                    weights_sets.add(name.partition("_")[2])
             if name == "POSITION" and not (row.get("min") and row.get("max")):
                 self.error(f"{where}.POSITION has no finite bounds")
         if len(counts) > 1:
             self.error(f"{where} has attributes of different lengths")
-        if ("JOINTS_0" in attributes) != ("WEIGHTS_0" in attributes):
+        if joints_sets != weights_sets:
             self.error(f"{where} has joints or weights without the other")
-        for key, rows in (("indices", self.accessors), ("material", self.materials)):
-            if key in primitive:
-                self.index(primitive[key], rows, f"{where}.{key}")
+        if "indices" in primitive and self.index(primitive["indices"], self.accessors, f"{where}.indices"):
+            idx_row = self.accessors[primitive["indices"]]
+            if idx_row.get("type") != "SCALAR" or idx_row.get("componentType") not in INDEX_COMPONENT_TYPES:
+                self.error(
+                    f"{where}.indices has type {idx_row.get('type')!r} and componentType "
+                    f"{idx_row.get('componentType')!r}, expected SCALAR with 5121, 5123 or 5125"
+                )
+        if "material" in primitive:
+            self.index(primitive["material"], self.materials, f"{where}.material")
         if "material" not in primitive:
             self.warnings.append(f"{where} has no material")
         targets = primitive.get("targets", [])
