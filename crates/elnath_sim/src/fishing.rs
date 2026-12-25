@@ -64,6 +64,22 @@ pub const MAX_BITE_WAIT_TICKS: u16 = 600;
 /// Target one-handed actions-per-minute parity ceiling (`<= 15 APM`).
 pub const ONE_HANDED_MAX_APM: u16 = 15;
 
+/// Actions in one accessible fishing cycle: the cast press, then one press that
+/// submits `hook_set` and `reel_toggle` together.
+pub const ONE_HANDED_CYCLE_ACTIONS: u32 = 2;
+
+/// Minimum cast-to-landing duration when `one_handed_parity` is active
+/// (`480` ticks == `8 s`), which holds [`ONE_HANDED_CYCLE_ACTIONS`] at or below
+/// [`ONE_HANDED_MAX_APM`].
+pub const ONE_HANDED_MIN_CYCLE_TICKS: u32 =
+    (ONE_HANDED_CYCLE_ACTIONS * 60 * TICKS_PER_SECOND).div_ceil(ONE_HANDED_MAX_APM as u32);
+
+const _: () = assert!(ONE_HANDED_MIN_CYCLE_TICKS == 480);
+const _: () = assert!(one_handed_min_bite_wait_ticks(MIN_CAST_DISTANCE_MM) <= MAX_BITE_WAIT_TICKS);
+
+/// Line tension immediately after setting the hook (`bp`).
+const HOOK_SET_TENSION_BP: u16 = 1_500;
+
 /// Baseline reel retrieval speed in millimetres per 60 Hz tick when the fish is calm.
 const CALM_REEL_MM_PER_TICK: u32 = 34;
 
@@ -94,6 +110,15 @@ const STAMINA_DRAIN_SURGE_REEL_BP: u16 = 28;
 
 /// Fish stamina drain per tick while pulling against the soft-slip drag clutch (`bp/tick`).
 const STAMINA_DRAIN_CLUTCH_SLIP_BP: u16 = 36;
+
+// Checked deserialization uses these as the fastest per-tick drain and retrieval.
+const _: () = assert!(
+    STAMINA_DRAIN_CLUTCH_SLIP_BP >= STAMINA_DRAIN_CALM_REEL_BP
+        && STAMINA_DRAIN_CLUTCH_SLIP_BP >= STAMINA_DRAIN_SURGE_REEL_BP
+        && STAMINA_DRAIN_CLUTCH_SLIP_BP >= STAMINA_DRAIN_ONE_HANDED_BP
+        && STAMINA_DRAIN_CLUTCH_SLIP_BP >= STAMINA_DRAIN_SLACK_SURGE_BP
+        && CALM_REEL_MM_PER_TICK >= SURGE_REEL_MM_PER_TICK
+);
 
 /// Fish stamina drain per tick during one-handed feathered reeling (`bp/tick`).
 const STAMINA_DRAIN_ONE_HANDED_BP: u16 = 32;
@@ -364,6 +389,22 @@ pub const fn deterministic_bite_wait_ticks(seed: u64, cast_index: u32, weather: 
     }
 }
 
+/// Shortest bite wait that keeps a `one_handed_parity` cycle at or above
+/// [`ONE_HANDED_MIN_CYCLE_TICKS`] for a cast of `cast_distance_mm`.
+///
+/// The cast and hook-set presses take one tick each, and no reel tick retrieves
+/// more than `CALM_REEL_MM_PER_TICK`, so the wait covers whatever the fastest
+/// possible reel leaves over. Long casts need no extra wait.
+const fn one_handed_min_bite_wait_ticks(cast_distance_mm: u32) -> u16 {
+    let fastest_reel_ticks = cast_distance_mm
+        .saturating_sub(LANDING_DISTANCE_MM)
+        .div_ceil(CALM_REEL_MM_PER_TICK);
+    // Bounded by `ONE_HANDED_MIN_CYCLE_TICKS`, so the narrowing is lossless.
+    ONE_HANDED_MIN_CYCLE_TICKS
+        .saturating_sub(ONE_HANDED_CYCLE_ACTIONS)
+        .saturating_sub(fastest_reel_ticks) as u16
+}
+
 /// Per-tick semantic input submitted to [`FishingSession::step`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -589,6 +630,13 @@ impl TryFrom<RawFishingSession> for FishingSession {
             });
         }
 
+        if raw.clutch_slip_ticks > raw.reel_ticks {
+            return Err(FishingError::PhaseInvariantViolation {
+                phase: raw.phase,
+                detail: "clutch_slip_ticks cannot exceed reel_ticks",
+            });
+        }
+
         match raw.phase {
             FishingPhase::Idle => {
                 if raw.species.is_some()
@@ -599,10 +647,11 @@ impl TryFrom<RawFishingSession> for FishingSession {
                     || raw.bite_wait_remaining_ticks != 0
                     || raw.bite_window_remaining_ticks != 0
                     || raw.reel_latched
+                    || raw.reel_ticks != 0
                 {
                     return Err(FishingError::PhaseInvariantViolation {
                         phase: FishingPhase::Idle,
-                        detail: "idle session must have zeroed line, species, and timers",
+                        detail: "idle session must have zeroed line, species, timers, and reel counters",
                     });
                 }
             }
@@ -638,6 +687,12 @@ impl TryFrom<RawFishingSession> for FishingSession {
                         detail: "cast phase must have zero tension and fish stamina",
                     });
                 }
+                if raw.reel_ticks != 0 {
+                    return Err(FishingError::PhaseInvariantViolation {
+                        phase: FishingPhase::Cast,
+                        detail: "cast phase must have zero reel counters",
+                    });
+                }
             }
             FishingPhase::BiteWindow => {
                 validate_cast_distance(raw.cast_distance_mm)?;
@@ -647,12 +702,12 @@ impl TryFrom<RawFishingSession> for FishingSession {
                         detail: "bite window distance_mm must equal cast_distance_mm",
                     });
                 }
-                if raw.species.is_none() {
+                let Some(species) = raw.species else {
                     return Err(FishingError::PhaseInvariantViolation {
                         phase: FishingPhase::BiteWindow,
                         detail: "bite window requires a rolled species",
                     });
-                }
+                };
                 if raw.bite_window_remaining_ticks == 0 {
                     return Err(FishingError::PhaseInvariantViolation {
                         phase: FishingPhase::BiteWindow,
@@ -665,15 +720,22 @@ impl TryFrom<RawFishingSession> for FishingSession {
                         detail: "bite window cannot have wait ticks, tension, or reel latch",
                     });
                 }
+                if raw.reel_ticks != 0 {
+                    return Err(FishingError::PhaseInvariantViolation {
+                        phase: FishingPhase::BiteWindow,
+                        detail: "bite window must have zero reel counters",
+                    });
+                }
+                validate_hooked_progress(&raw, species)?;
             }
             FishingPhase::Reeling => {
                 validate_cast_distance(raw.cast_distance_mm)?;
-                if raw.species.is_none() {
+                let Some(species) = raw.species else {
                     return Err(FishingError::PhaseInvariantViolation {
                         phase: FishingPhase::Reeling,
                         detail: "reeling requires a hooked species",
                     });
-                }
+                };
                 if raw.distance_mm <= LANDING_DISTANCE_MM {
                     return Err(FishingError::PhaseInvariantViolation {
                         phase: FishingPhase::Reeling,
@@ -686,15 +748,22 @@ impl TryFrom<RawFishingSession> for FishingSession {
                         detail: "reeling cannot retain bite timers",
                     });
                 }
+                if raw.reel_ticks == 0 && raw.tension_bp != HOOK_SET_TENSION_BP {
+                    return Err(FishingError::PhaseInvariantViolation {
+                        phase: FishingPhase::Reeling,
+                        detail: "reeling must start at the hook-set tension",
+                    });
+                }
+                validate_hooked_progress(&raw, species)?;
             }
             FishingPhase::Landed => {
                 validate_cast_distance(raw.cast_distance_mm)?;
-                if raw.species.is_none() {
+                let Some(species) = raw.species else {
                     return Err(FishingError::PhaseInvariantViolation {
                         phase: FishingPhase::Landed,
                         detail: "landed phase requires a caught species",
                     });
-                }
+                };
                 if raw.distance_mm > LANDING_DISTANCE_MM {
                     return Err(FishingError::PhaseInvariantViolation {
                         phase: FishingPhase::Landed,
@@ -711,18 +780,10 @@ impl TryFrom<RawFishingSession> for FishingSession {
                         detail: "landed phase must have zero tension, timers, and unlatched reel",
                     });
                 }
+                validate_hooked_progress(&raw, species)?;
             }
             FishingPhase::Released => {
-                if raw.cast_distance_mm == 0 {
-                    if raw.species.is_some() || raw.distance_mm != 0 {
-                        return Err(FishingError::PhaseInvariantViolation {
-                            phase: FishingPhase::Released,
-                            detail: "uncast released phase cannot hold species or line distance",
-                        });
-                    }
-                } else {
-                    validate_cast_distance(raw.cast_distance_mm)?;
-                }
+                validate_cast_distance(raw.cast_distance_mm)?;
                 if raw.tension_bp != 0
                     || raw.bite_wait_remaining_ticks != 0
                     || raw.bite_window_remaining_ticks != 0
@@ -731,6 +792,17 @@ impl TryFrom<RawFishingSession> for FishingSession {
                     return Err(FishingError::PhaseInvariantViolation {
                         phase: FishingPhase::Released,
                         detail: "released phase must have zero tension, timers, and reel latch",
+                    });
+                }
+                if let Some(species) = raw.species {
+                    validate_hooked_progress(&raw, species)?;
+                } else if raw.fish_stamina_bp != 0
+                    || raw.reel_ticks != 0
+                    || raw.distance_mm != raw.cast_distance_mm
+                {
+                    return Err(FishingError::PhaseInvariantViolation {
+                        phase: FishingPhase::Released,
+                        detail: "release before a bite must have zero stamina, zero reel counters, and an unreeled line",
                     });
                 }
             }
@@ -765,6 +837,35 @@ const fn validate_cast_distance(value_mm: u32) -> Result<(), FishingError> {
     } else {
         Ok(())
     }
+}
+
+/// Checks that stamina and line distance are reachable for `species` after
+/// `raw.reel_ticks` reeling steps.
+const fn validate_hooked_progress(
+    raw: &RawFishingSession,
+    species: FishSpecies,
+) -> Result<(), FishingError> {
+    let base_stamina_bp = species.profile().base_stamina_bp;
+    let reel_ticks = raw.reel_ticks as u64;
+    let detail = if raw.fish_stamina_bp > base_stamina_bp {
+        "fish stamina exceeds the species base stamina"
+    } else if (base_stamina_bp - raw.fish_stamina_bp) as u64
+        > reel_ticks * STAMINA_DRAIN_CLUTCH_SLIP_BP as u64
+    {
+        "fish stamina drained faster than reel_ticks allows"
+    } else if raw.distance_mm as u64 + reel_ticks * (CALM_REEL_MM_PER_TICK as u64)
+        < raw.cast_distance_mm as u64
+    {
+        "line retrieved faster than reel_ticks allows"
+    } else if raw.reel_ticks == 0 && raw.distance_mm != raw.cast_distance_mm {
+        "line distance must equal cast distance before reeling"
+    } else {
+        return Ok(());
+    };
+    Err(FishingError::PhaseInvariantViolation {
+        phase: raw.phase,
+        detail,
+    })
 }
 
 impl FishingSession {
@@ -844,9 +945,31 @@ impl FishingSession {
         self.clutch_slip_ticks
     }
 
+    /// Seeded bite wait for the current cast, extended for close casts when
+    /// `one_handed_parity` is active so the cycle stays `<= 15 APM`.
+    const fn paced_bite_wait_ticks(&self, weather: Weather) -> u16 {
+        let rolled = deterministic_bite_wait_ticks(self.seed, self.cast_index, weather);
+        if !self.accessibility.one_handed_parity {
+            return rolled;
+        }
+        let floor = one_handed_min_bite_wait_ticks(self.cast_distance_mm);
+        if rolled < floor { floor } else { rolled }
+    }
+
     /// Updates accessibility preferences mid-session without resetting line state.
+    ///
+    /// Enabling `one_handed_parity` during `Cast` extends the remaining wait to
+    /// the parity minimum. A bite or reel already in progress keeps its timing;
+    /// pacing then starts with the next cast.
     pub fn set_accessibility(&mut self, accessibility: AccessibilityMode) {
+        let parity_enabled_now =
+            accessibility.one_handed_parity && !self.accessibility.one_handed_parity;
         self.accessibility = accessibility;
+        if parity_enabled_now && self.phase == FishingPhase::Cast {
+            self.bite_wait_remaining_ticks = self
+                .bite_wait_remaining_ticks
+                .max(one_handed_min_bite_wait_ticks(self.cast_distance_mm));
+        }
         if !accessibility.toggle_hold {
             self.reel_latched = false;
         }
@@ -928,8 +1051,7 @@ impl FishingSession {
                     self.fish_stamina_bp = 0;
                     self.cast_distance_mm = clamped_mm;
                     self.distance_mm = clamped_mm;
-                    self.bite_wait_remaining_ticks =
-                        deterministic_bite_wait_ticks(self.seed, self.cast_index, weather);
+                    self.bite_wait_remaining_ticks = self.paced_bite_wait_ticks(weather);
                     self.bite_window_remaining_ticks = 0;
                     self.reel_latched = false;
                     self.reel_ticks = 0;
@@ -954,7 +1076,7 @@ impl FishingSession {
                 if input.hook_set {
                     self.phase = FishingPhase::Reeling;
                     self.bite_window_remaining_ticks = 0;
-                    self.tension_bp = 1_500;
+                    self.tension_bp = HOOK_SET_TENSION_BP;
                     self.reel_ticks = 0;
                     self.clutch_slip_ticks = 0;
                     if self.accessibility.toggle_hold && input.reel_toggle {
@@ -972,8 +1094,7 @@ impl FishingSession {
                     self.tension_bp = 0;
                     self.fish_stamina_bp = 0;
                     self.bite_window_remaining_ticks = 0;
-                    self.bite_wait_remaining_ticks =
-                        deterministic_bite_wait_ticks(self.seed, self.cast_index, weather);
+                    self.bite_wait_remaining_ticks = self.paced_bite_wait_ticks(weather);
                     self.reel_latched = false;
                 }
             }
@@ -1268,6 +1389,10 @@ mod tests {
                 Weather::Storm,
                 TimeOfDay::Night,
             );
+            assert_eq!(
+                FishingSession::try_from(RawFishingSession::from(session)),
+                Ok(session)
+            );
             assert!(session.phase().is_line_intact());
             assert!(session.tension_bp() <= DRAG_CLUTCH_CEILING_BP);
             assert!(session.tension_bp() < FISHING_BPS_MAX);
@@ -1301,9 +1426,8 @@ mod tests {
             GENEROUS_BITE_WINDOW_TICKS
         );
 
-        // Across all weathers and times, a single-hand ToggleHold player needs
-        // only 3 actions (Cast, HookSet, ReelToggle) to land any fish, well
-        // within <= 15 APM parity.
+        // Across all weathers, a ToggleHold player needs only 2 presses (Cast,
+        // then HookSet + ReelToggle together) to land any fish at <= 15 APM.
         for seed in 0u64..16 {
             for weather in [
                 Weather::Clear,
@@ -1359,6 +1483,137 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Casts, hooks on the first bite tick, and lands with the fewest presses.
+    /// Returns the total ticks from the cast press through landing.
+    fn fastest_two_press_cycle(
+        session: &mut FishingSession,
+        cast_distance_mm: u32,
+        weather: Weather,
+        time_of_day: TimeOfDay,
+    ) -> u32 {
+        session.step(
+            FishingInput {
+                cast_distance_mm: Some(cast_distance_mm),
+                ..FishingInput::default()
+            },
+            weather,
+            time_of_day,
+        );
+        let mut ticks = 1u32;
+        while session.phase() != FishingPhase::Landed {
+            let bite = session.phase() == FishingPhase::BiteWindow;
+            session.step(
+                FishingInput {
+                    hook_set: bite,
+                    reel_toggle: bite,
+                    ..FishingInput::default()
+                },
+                weather,
+                time_of_day,
+            );
+            ticks += 1;
+            assert_eq!(
+                FishingSession::try_from(RawFishingSession::from(*session)),
+                Ok(*session)
+            );
+            assert!(ticks < 6_000, "cycle must land");
+        }
+        ticks
+    }
+
+    fn assert_one_handed_apm(ticks: u32) {
+        assert!(
+            ticks >= ONE_HANDED_MIN_CYCLE_TICKS,
+            "cycle took {ticks} ticks"
+        );
+        assert!(
+            ONE_HANDED_CYCLE_ACTIONS * 60 * TICKS_PER_SECOND
+                <= u32::from(ONE_HANDED_MAX_APM) * ticks
+        );
+    }
+
+    #[test]
+    fn one_handed_cycle_stays_within_15_apm_at_min_default_and_max_cast() {
+        // Blind-review counterexample: Ayu at 3 m previously landed in 204 ticks.
+        const REVIEW_SEED: u64 = 5_000_406_851_475_733_736;
+        let mut standard = FishingSession::new(REVIEW_SEED, AccessibilityMode::STANDARD);
+        standard.step(
+            FishingInput {
+                cast_distance_mm: Some(MIN_CAST_DISTANCE_MM),
+                ..FishingInput::default()
+            },
+            Weather::Clear,
+            TimeOfDay::Dawn,
+        );
+        assert_eq!(
+            standard.bite_wait_remaining_ticks(),
+            deterministic_bite_wait_ticks(REVIEW_SEED, 1, Weather::Clear),
+            "standard mode keeps the seeded wait"
+        );
+        assert!(
+            standard.bite_wait_remaining_ticks()
+                < one_handed_min_bite_wait_ticks(MIN_CAST_DISTANCE_MM)
+        );
+
+        for seed in [REVIEW_SEED, 0, 1, 42, u64::MAX] {
+            for weather in [
+                Weather::Clear,
+                Weather::Breeze,
+                Weather::Rain,
+                Weather::Storm,
+            ] {
+                for cast_mm in [
+                    0, // clamped to the minimum
+                    MIN_CAST_DISTANCE_MM,
+                    DEFAULT_CAST_DISTANCE_MM,
+                    MAX_CAST_DISTANCE_MM,
+                ] {
+                    let mut session = FishingSession::new(seed, AccessibilityMode::TOGGLE_HOLD);
+                    // Back-to-back cycles stay within the ceiling too.
+                    for cycle in 0..3 {
+                        let ticks = fastest_two_press_cycle(
+                            &mut session,
+                            cast_mm,
+                            weather,
+                            TimeOfDay::Dawn,
+                        );
+                        assert_one_handed_apm(ticks);
+                        if seed == REVIEW_SEED
+                            && weather == Weather::Clear
+                            && cast_mm == MIN_CAST_DISTANCE_MM
+                            && cycle == 0
+                        {
+                            assert_eq!(session.species(), Some(FishSpecies::Ayu));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn enabling_parity_during_cast_applies_the_minimum_wait_once() {
+        let mut session =
+            FishingSession::new(5_000_406_851_475_733_736, AccessibilityMode::STANDARD);
+        session.step(
+            FishingInput {
+                cast_distance_mm: Some(MIN_CAST_DISTANCE_MM),
+                ..FishingInput::default()
+            },
+            Weather::Clear,
+            TimeOfDay::Dawn,
+        );
+        let floor = one_handed_min_bite_wait_ticks(MIN_CAST_DISTANCE_MM);
+        assert!(session.bite_wait_remaining_ticks() < floor);
+        session.set_accessibility(AccessibilityMode::TOGGLE_HOLD);
+        assert_eq!(session.bite_wait_remaining_ticks(), floor);
+
+        // Re-applying the same preferences must not restart the wait.
+        session.step(FishingInput::default(), Weather::Clear, TimeOfDay::Dawn);
+        session.set_accessibility(AccessibilityMode::TOGGLE_HOLD);
+        assert_eq!(session.bite_wait_remaining_ticks(), floor - 1);
     }
 
     #[test]
@@ -1464,25 +1719,25 @@ mod tests {
         // distance, and phase-invariant violations all rejected.
         let invalid_payloads = [
             // Tension exceeds clutch ceiling (9_401)
-            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Ayu","tension_bp":9401,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":10,"clutch_slip_ticks":0}"#,
+            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Ayu","tension_bp":9401,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":120,"clutch_slip_ticks":0}"#,
             // Tension exceeds 10_000
-            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Ayu","tension_bp":10001,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":10,"clutch_slip_ticks":0}"#,
+            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Ayu","tension_bp":10001,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":120,"clutch_slip_ticks":0}"#,
             // Stamina > 10_000
-            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Ayu","tension_bp":2000,"fish_stamina_bp":10001,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":10,"clutch_slip_ticks":0}"#,
+            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Ayu","tension_bp":2000,"fish_stamina_bp":10001,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":120,"clutch_slip_ticks":0}"#,
             // Distance > MAX_LINE_LENGTH_MM
-            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Ayu","tension_bp":2000,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":50001,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":10,"clutch_slip_ticks":0}"#,
+            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Ayu","tension_bp":2000,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":50001,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":120,"clutch_slip_ticks":0}"#,
             // Reeling without species
-            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":null,"tension_bp":2000,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":10,"clutch_slip_ticks":0}"#,
+            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":null,"tension_bp":2000,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":120,"clutch_slip_ticks":0}"#,
             // BiteWindow with zero remaining ticks
-            r#"{"seed":1,"cast_index":1,"phase":"BiteWindow","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Koi","tension_bp":0,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":12000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":0,"clutch_slip_ticks":0}"#,
+            r#"{"seed":1,"cast_index":1,"phase":"BiteWindow","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Koi","tension_bp":0,"fish_stamina_bp":7400,"cast_distance_mm":12000,"distance_mm":12000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":0,"clutch_slip_ticks":0}"#,
             // Landed with distance > LANDING_DISTANCE_MM
-            r#"{"seed":1,"cast_index":1,"phase":"Landed","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Koi","tension_bp":0,"fish_stamina_bp":0,"cast_distance_mm":12000,"distance_mm":501,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":50,"clutch_slip_ticks":0}"#,
+            r#"{"seed":1,"cast_index":1,"phase":"Landed","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Koi","tension_bp":0,"fish_stamina_bp":0,"cast_distance_mm":12000,"distance_mm":501,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":400,"clutch_slip_ticks":0}"#,
             // Idle with nonzero tension
             r#"{"seed":1,"cast_index":0,"phase":"Idle","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":null,"tension_bp":1,"fish_stamina_bp":0,"cast_distance_mm":0,"distance_mm":0,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":0,"clutch_slip_ticks":0}"#,
             // BiteWindow remaining exceeds standard accessibility window (180 with generous=false)
-            r#"{"seed":1,"cast_index":1,"phase":"BiteWindow","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Koi","tension_bp":0,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":12000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":180,"reel_latched":false,"reel_ticks":0,"clutch_slip_ticks":0}"#,
+            r#"{"seed":1,"cast_index":1,"phase":"BiteWindow","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Koi","tension_bp":0,"fish_stamina_bp":7400,"cast_distance_mm":12000,"distance_mm":12000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":180,"reel_latched":false,"reel_ticks":0,"clutch_slip_ticks":0}"#,
             // reel_latched=true while toggle_hold=false
-            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Ayu","tension_bp":2000,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":true,"reel_ticks":10,"clutch_slip_ticks":0}"#,
+            r#"{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false},"species":"Ayu","tension_bp":2000,"fish_stamina_bp":4000,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":true,"reel_ticks":120,"clutch_slip_ticks":0}"#,
         ];
         for payload in invalid_payloads {
             assert!(
@@ -1492,7 +1747,175 @@ mod tests {
         }
     }
 
+    #[test]
+    fn checked_serde_rejects_impossible_phase_counters_and_stamina() {
+        type Edit = (&'static str, serde_json::Value);
+
+        /// Requires `session` to roundtrip, then requires each edit set to be
+        /// rejected for the stated reason.
+        fn assert_rejected(session: FishingSession, cases: &[(&[Edit], &str)]) {
+            let valid = serde_json::to_value(session).unwrap();
+            let decoded: FishingSession = serde_json::from_value(valid.clone()).unwrap();
+            assert_eq!(decoded, session);
+            for (edits, reason) in cases {
+                let mut corrupt = valid.clone();
+                for (field, value) in *edits {
+                    assert!(corrupt.get(field).is_some(), "unknown field {field}");
+                    corrupt[*field] = value.clone();
+                }
+                let error = serde_json::from_value::<FishingSession>(corrupt)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains(reason),
+                    "{edits:?}: expected `{reason}`, got `{error}`"
+                );
+            }
+        }
+
+        let (weather, time) = (Weather::Clear, TimeOfDay::Dawn);
+        let release = FishingInput {
+            release: true,
+            ..FishingInput::default()
+        };
+        let slip_exceeds = "clutch_slip_ticks cannot exceed reel_ticks";
+
+        let mut session =
+            FishingSession::new(5_000_406_851_475_733_736, AccessibilityMode::TOGGLE_HOLD);
+        assert_rejected(
+            session,
+            &[
+                (&[("reel_ticks", 1.into())], "reel counters"),
+                (
+                    &[("reel_ticks", 1.into()), ("clutch_slip_ticks", 1.into())],
+                    "reel counters",
+                ),
+                (&[("clutch_slip_ticks", 1.into())], slip_exceeds),
+            ],
+        );
+
+        session.step(
+            FishingInput {
+                cast_distance_mm: Some(DEFAULT_CAST_DISTANCE_MM),
+                ..FishingInput::default()
+            },
+            weather,
+            time,
+        );
+        assert_rejected(
+            session,
+            &[
+                (&[("reel_ticks", 1.into())], "zero reel counters"),
+                (&[("clutch_slip_ticks", 1.into())], slip_exceeds),
+            ],
+        );
+        let mut released = session;
+        released.step(release, weather, time);
+        assert_rejected(
+            released,
+            &[
+                (&[("fish_stamina_bp", 1.into())], "release before a bite"),
+                (&[("reel_ticks", 1.into())], "release before a bite"),
+                (&[("distance_mm", 11_999.into())], "release before a bite"),
+                (
+                    &[("cast_distance_mm", 0.into()), ("distance_mm", 0.into())],
+                    "cast_distance_mm",
+                ),
+            ],
+        );
+
+        while session.phase() == FishingPhase::Cast {
+            session.step(FishingInput::default(), weather, time);
+        }
+        assert_eq!(session.species(), Some(FishSpecies::Ayu));
+        assert_rejected(
+            session,
+            &[
+                (&[("fish_stamina_bp", 0.into())], "drained faster"),
+                (&[("fish_stamina_bp", 4_799.into())], "drained faster"),
+                (&[("fish_stamina_bp", 4_801.into())], "species base stamina"),
+                (&[("reel_ticks", 1.into())], "zero reel counters"),
+                (&[("clutch_slip_ticks", 1.into())], slip_exceeds),
+            ],
+        );
+        let mut released = session;
+        released.step(release, weather, time);
+        assert_rejected(
+            released,
+            &[
+                (&[("fish_stamina_bp", 0.into())], "drained faster"),
+                (&[("distance_mm", 12_001.into())], "before reeling"),
+            ],
+        );
+
+        session.step(
+            FishingInput {
+                hook_set: true,
+                reel_toggle: true,
+                ..FishingInput::default()
+            },
+            weather,
+            time,
+        );
+        assert_eq!(session.phase(), FishingPhase::Reeling);
+        assert_rejected(
+            session,
+            &[
+                (&[("tension_bp", 1_501.into())], "hook-set tension"),
+                (&[("fish_stamina_bp", 4_799.into())], "drained faster"),
+                (&[("distance_mm", 11_999.into())], "retrieved faster"),
+                (&[("distance_mm", 12_001.into())], "before reeling"),
+            ],
+        );
+        for _ in 0..10 {
+            session.step(FishingInput::default(), weather, time);
+        }
+        assert_rejected(
+            session,
+            &[
+                (&[("clutch_slip_ticks", 11.into())], slip_exceeds),
+                (&[("fish_stamina_bp", 4_801.into())], "species base stamina"),
+                (&[("fish_stamina_bp", 0.into())], "drained faster"),
+                (&[("distance_mm", 501.into())], "retrieved faster"),
+            ],
+        );
+
+        while session.phase() == FishingPhase::Reeling {
+            session.step(FishingInput::default(), weather, time);
+        }
+        let landed_cases: &[(&[Edit], &str)] = &[
+            (&[("clutch_slip_ticks", u32::MAX.into())], slip_exceeds),
+            (&[("fish_stamina_bp", 4_801.into())], "species base stamina"),
+            (
+                &[
+                    ("reel_ticks", 0.into()),
+                    ("clutch_slip_ticks", 0.into()),
+                    ("fish_stamina_bp", 4_800.into()),
+                ],
+                "retrieved faster",
+            ),
+        ];
+        assert_eq!(session.phase(), FishingPhase::Landed);
+        assert_rejected(session, landed_cases);
+        session.step(release, weather, time);
+        assert_eq!(session.phase(), FishingPhase::Released);
+        assert_rejected(session, landed_cases);
+    }
+
     proptest! {
+        #[test]
+        fn prop_one_handed_cycle_never_exceeds_15_apm(
+            seed in any::<u64>(),
+            cast_distance_mm in MIN_CAST_DISTANCE_MM..=MAX_CAST_DISTANCE_MM,
+            weather in weather_strategy(),
+            time_of_day in time_strategy(),
+        ) {
+            let mut session = FishingSession::new(seed, AccessibilityMode::TOGGLE_HOLD);
+            let ticks =
+                fastest_two_press_cycle(&mut session, cast_distance_mm, weather, time_of_day);
+            assert_one_handed_apm(ticks);
+        }
+
         #[test]
         fn prop_zero_overflow_zero_snaps_and_serde_roundtrip(
             seed in any::<u64>(),
@@ -1521,9 +1944,12 @@ mod tests {
                 if session.phase() == FishingPhase::BiteWindow {
                     prop_assert!(session.bite_window_remaining_ticks() >= 1);
                 }
+
+                // Every visited state passes the checked serde invariants.
+                let decoded = FishingSession::try_from(RawFishingSession::from(session));
+                prop_assert_eq!(decoded, Ok(session));
             }
 
-            // Every reachable state roundtrips through checked serde cleanly.
             let encoded = serde_json::to_string(&session).unwrap();
             let decoded: FishingSession = serde_json::from_str(&encoded).unwrap();
             prop_assert_eq!(decoded, session);
@@ -1536,17 +1962,17 @@ mod tests {
             distance_mm in (MAX_LINE_LENGTH_MM + 1)..=u32::MAX,
         ) {
             let bad_tension = format!(
-                r#"{{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false}},"species":"Ayu","tension_bp":{tension_bp},"fish_stamina_bp":1000,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":1,"clutch_slip_ticks":0}}"#
+                r#"{{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false}},"species":"Ayu","tension_bp":{tension_bp},"fish_stamina_bp":1000,"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":120,"clutch_slip_ticks":0}}"#
             );
             prop_assert!(serde_json::from_str::<FishingSession>(&bad_tension).is_err());
 
             let bad_stamina = format!(
-                r#"{{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false}},"species":"Ayu","tension_bp":1000,"fish_stamina_bp":{stamina_bp},"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":1,"clutch_slip_ticks":0}}"#
+                r#"{{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false}},"species":"Ayu","tension_bp":1000,"fish_stamina_bp":{stamina_bp},"cast_distance_mm":12000,"distance_mm":8000,"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":120,"clutch_slip_ticks":0}}"#
             );
             prop_assert!(serde_json::from_str::<FishingSession>(&bad_stamina).is_err());
 
             let bad_distance = format!(
-                r#"{{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false}},"species":"Ayu","tension_bp":1000,"fish_stamina_bp":1000,"cast_distance_mm":12000,"distance_mm":{distance_mm},"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":1,"clutch_slip_ticks":0}}"#
+                r#"{{"seed":1,"cast_index":1,"phase":"Reeling","accessibility":{{"toggle_hold":false,"generous_bite_window":false,"one_handed_parity":false}},"species":"Ayu","tension_bp":1000,"fish_stamina_bp":1000,"cast_distance_mm":12000,"distance_mm":{distance_mm},"bite_wait_remaining_ticks":0,"bite_window_remaining_ticks":0,"reel_latched":false,"reel_ticks":120,"clutch_slip_ticks":0}}"#
             );
             prop_assert!(serde_json::from_str::<FishingSession>(&bad_distance).is_err());
         }

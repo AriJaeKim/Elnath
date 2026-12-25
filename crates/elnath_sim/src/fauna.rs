@@ -468,10 +468,18 @@ impl CompanionBond {
         self.reunion_ready != 0
     }
 
-    /// Remaining trust basis points available to earn on `current_day`.
+    /// Remaining daily trust allowance in basis points on `current_day`.
+    ///
+    /// Returns `0` when [`Self::interact`] would grant nothing: `current_day` is
+    /// earlier than the last recorded day, or the day's interactions are used
+    /// up. The lifetime [`MAX_TRUST_BP`] ceiling is not reflected here.
     pub const fn remaining_daily_trust_bp(&self, current_day: u32) -> u16 {
         if current_day > self.last_interaction_day {
             DAILY_TRUST_CAP_BP
+        } else if current_day < self.last_interaction_day
+            || self.daily_interactions >= MAX_DAILY_INTERACTIONS
+        {
+            0
         } else {
             DAILY_TRUST_CAP_BP.saturating_sub(self.daily_trust_gained_bp)
         }
@@ -485,11 +493,14 @@ impl CompanionBond {
     ///   `fast_forward(a); fast_forward(b) == fast_forward(a.saturating_add(b))`.
     /// - Resets the daily interaction allowance for the new day and queues a
     ///   warm reunion greeting instead of any penalty.
+    /// - Does nothing unless the stored day advances, so calls saturated at
+    ///   `u32::MAX` cannot refill the daily allowance.
     pub fn fast_forward(&mut self, elapsed_days: u32) {
-        if elapsed_days == 0 {
+        let new_day = self.last_interaction_day.saturating_add(elapsed_days);
+        if new_day <= self.last_interaction_day {
             return;
         }
-        self.last_interaction_day = self.last_interaction_day.saturating_add(elapsed_days);
+        self.last_interaction_day = new_day;
         self.daily_interactions = 0;
         self.daily_trust_gained_bp = 0;
         self.reunion_ready = 1;
@@ -768,6 +779,60 @@ mod tests {
             bond.favorite_flags() & CompanionInteraction::QuietPresence.bit(),
             CompanionInteraction::QuietPresence.bit()
         );
+    }
+
+    #[test]
+    fn saturated_fast_forward_at_u32_max_cannot_bypass_the_daily_cap() {
+        let mut bond = CompanionBond::new(7, CompanionSpecies::TownCat, u32::MAX - 1);
+        bond.interact(CompanionInteraction::ShareTreat, u32::MAX - 1);
+        let trust_before = bond.trust_bp();
+
+        // The last real advance still resets the allowance.
+        bond.fast_forward(1);
+        assert_eq!(bond.last_interaction_day(), u32::MAX);
+        assert_eq!(bond.daily_interactions(), 0);
+        assert_eq!(bond.remaining_daily_trust_bp(u32::MAX), DAILY_TRUST_CAP_BP);
+
+        for elapsed_days in [1, 1, 2, u32::MAX, 0, 1] {
+            for _ in 0..MAX_DAILY_INTERACTIONS {
+                bond.interact(CompanionInteraction::ShareTreat, u32::MAX);
+            }
+            let capped = bond;
+            bond.fast_forward(elapsed_days);
+            assert_eq!(bond, capped);
+        }
+        assert_eq!(bond.trust_bp(), trust_before + DAILY_TRUST_CAP_BP);
+        assert_eq!(bond.remaining_daily_trust_bp(u32::MAX), 0);
+    }
+
+    #[test]
+    fn remaining_daily_trust_is_zero_whenever_interact_would_grant_nothing() {
+        // Rolled-back day: interact rejects it, so nothing is available.
+        let mut bond = CompanionBond::new(7, CompanionSpecies::Shiba, 10);
+        assert_eq!(bond.remaining_daily_trust_bp(10), DAILY_TRUST_CAP_BP);
+        for day in [0, 9] {
+            assert_eq!(bond.remaining_daily_trust_bp(day), 0);
+            let before = bond;
+            let out = bond.interact(CompanionInteraction::QuietPresence, day);
+            assert_eq!(out.trust_gained_bp, 0);
+            assert_eq!(bond, before);
+        }
+
+        // Four 140 bp interactions use up the count while 40 bp of cap is unspent.
+        for used in 1..=MAX_DAILY_INTERACTIONS {
+            bond.interact(CompanionInteraction::QuietPresence, 10);
+            let expected = if used < MAX_DAILY_INTERACTIONS {
+                DAILY_TRUST_CAP_BP - 140 * u16::from(used)
+            } else {
+                0
+            };
+            assert_eq!(bond.remaining_daily_trust_bp(10), expected);
+        }
+        assert_eq!(bond.daily_trust_gained_bp(), 560);
+        let out = bond.interact(CompanionInteraction::QuietPresence, 10);
+        assert_eq!(out.trust_gained_bp, 0);
+        assert_eq!(bond.remaining_daily_trust_bp(9), 0);
+        assert_eq!(bond.remaining_daily_trust_bp(11), DAILY_TRUST_CAP_BP);
     }
 
     #[test]
