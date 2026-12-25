@@ -125,55 +125,48 @@ impl Simulation {
             }
             Dodge(_) if !actor.grounded() => return Err("Dodge needs footing"),
             Dodge(direction) => crafter.check_dodge(direction)?,
-            UseSkill { skill, target, aim } => {
-                if RulesRegistry::builtin().primitive(skill).is_none() {
-                    return Err("Unknown skill primitive");
-                }
-                if target.is_none() && aim == [0; 2] {
-                    return Err("Skill aim needs a direction");
-                }
-                if let Some(target) = target {
-                    let valid_target = match target {
-                        Target::Actor(other) => other < self.state.actors.len(),
-                        Target::Resident(res) => res < self.state.residents.len(),
-                    };
-                    if !valid_target {
-                        return Err("Unknown target");
-                    }
-                }
-                return Err(NOT_YET_IMPLEMENTED);
+            UseSkill { skill, target, aim } => melee::check(self, slot, skill, target, aim)?,
+            CraftAction {
+                recipe,
+                step,
+                option,
+                catalyst,
+            } => mastery::check(self, slot, recipe, step, option, catalyst)?,
+            AdvanceClass { class, confirm } => {
+                progression::check_advance_class(self, slot, class, confirm)?
             }
-            CraftAction { recipe, step: _ } => {
-                if RulesRegistry::builtin().recipe(recipe).is_none() {
-                    return Err("Unknown recipe");
-                }
-                return Err(NOT_YET_IMPLEMENTED);
-            }
-            AdvanceClass { class } => {
-                if RulesRegistry::builtin().class(class).is_none() {
-                    return Err("Unknown class");
-                }
-                return Err(NOT_YET_IMPLEMENTED);
-            }
-            SetFocus { discipline } => {
-                if discipline.is_some_and(|id| RulesRegistry::builtin().discipline(id).is_none()) {
-                    return Err("Unknown discipline");
-                }
-                return Err(NOT_YET_IMPLEMENTED);
-            }
+            SetFocus {
+                slot: focus_slot,
+                discipline,
+            } => progression::check_set_focus(self, slot, focus_slot, discipline)?,
+            DuelOffer { opponent } => duels::check_offer(self, slot, opponent)?,
             DuelAccept {
                 challenger,
                 duel_id,
-            } => {
-                if challenger >= self.state.actors.len() || challenger == slot {
-                    return Err("Invalid duel challenger");
-                }
-                if duel_id == 0 {
-                    return Err("Invalid duel id");
-                }
-                return Err(NOT_YET_IMPLEMENTED);
+            } => duels::check_accept(self, slot, challenger, duel_id)?,
+            TogglePvp { enabled } => duels::check_toggle_pvp(self, slot, enabled)?,
+            InscribeScroll {
+                belt,
+                delivery,
+                footwork,
+                trigger,
+                catalyst,
+                follow_up,
+            } => techniques::check_inscribe(
+                self, slot, belt, delivery, footwork, trigger, catalyst, follow_up,
+            )?,
+            UseTechnique { belt, target, aim } => {
+                techniques::check_use(self, slot, belt, target, aim)?
             }
-            TogglePvp { .. } => return Err(NOT_YET_IMPLEMENTED),
+            TendPlot { plot, action } => plots::check(self, slot, plot, action)?,
+            InvestigateClue { clue } => civics::check_investigate_clue(self, slot, clue)?,
+            ResolveArc { path } => civics::check_resolve_arc(self, slot, path)?,
+            PostNotice {
+                kind,
+                wanted,
+                quantity,
+                min_quality,
+            } => civics::check_post_notice(self, slot, kind, wanted, quantity, min_quality)?,
         }
         Ok(())
     }

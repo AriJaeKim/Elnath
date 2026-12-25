@@ -2006,11 +2006,15 @@ mod tests {
             RegionIntent::CraftAction {
                 recipe: elnath_core::RECIPE_BLADE,
                 step: elnath_core::CraftStep::Start,
+                option: elnath_core::craft_session::StepOption::None,
+                catalyst: elnath_core::craft_session::Catalyst::None,
             },
             RegionIntent::AdvanceClass {
                 class: elnath_core::CLASS_VANGUARD,
+                confirm: false,
             },
             RegionIntent::SetFocus {
+                slot: 0,
                 discipline: Some(elnath_core::DISCIPLINE_HAIRSTYLING),
             },
             RegionIntent::DuelAccept {

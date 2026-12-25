@@ -29,14 +29,36 @@ use serde_json::value::{RawValue, to_raw_value};
 use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
 
 mod check;
+mod civics;
+mod duels;
 mod economy;
+mod living;
+mod mastery;
+mod melee;
 mod persist;
+mod plots;
+mod progression;
+mod sanctuary;
 mod state;
 mod step;
+mod techniques;
+mod views;
+mod wilds;
 
+pub use civics::{Civics, CivicsView};
+pub use duels::{ActiveDuel, DuelOfferRecord, Duels, DuelsView, MAX_ACTIVE_DUELS, MAX_DUEL_OFFERS};
+pub use living::{LIVING_REV, LivingRegion};
+pub use mastery::MasteryView;
+pub use melee::FighterView;
 #[cfg(test)]
 pub(crate) use persist::RefOrBox;
 pub(crate) use persist::{EncodedDelta, RegionDelta};
+pub use plots::{MAX_REGION_PLOTS, PlotAction, Plots, PlotsView};
+pub use progression::ProgressionView;
+pub use sanctuary::{SANCTUARY_MARGIN_MM, SanctuaryRect};
+pub use techniques::{TechniqueBeltView, TechniqueSlotSummary};
+pub use views::{OwnerMastery, RegionBoard};
+pub use wilds::{MAX_WILDS_CREATURES, WildlifeView, Wilds, WildsView};
 
 /// Schema 5 adds directed trust, reputation and boundaries, hearsay and the
 /// settlement's event state. Schema 4 added each actor's inventory, skills and
@@ -131,13 +153,17 @@ pub enum RegionIntent {
     CraftAction {
         recipe: RecipeId,
         step: CraftStep,
+        option: crate::craft_session::StepOption,
+        catalyst: crate::craft_session::Catalyst,
     },
     /// Advance to a validated class definition (stubbed until P1-C integration).
     AdvanceClass {
         class: ClassId,
+        confirm: bool,
     },
-    /// Set or clear active discipline training focus (stubbed until P1-C integration).
+    /// Set or clear one active discipline training focus slot (stubbed until P1-C integration).
     SetFocus {
+        slot: u8,
         discipline: Option<DisciplineId>,
     },
     /// Accept a consensual duel invitation by challenger slot and duel ID (stubbed until P1-D).
@@ -148,6 +174,45 @@ pub enum RegionIntent {
     /// Toggle opt-in frontier PvP consent (stubbed until P1-D integration).
     TogglePvp {
         enabled: bool,
+    },
+    /// Offer a consensual 1v1 duel to another actor in this region.
+    DuelOffer {
+        opponent: usize,
+    },
+    /// Inscribe a composable Skill Forge technique scroll into one belt slot.
+    InscribeScroll {
+        belt: u8,
+        delivery: crate::skill_forge::Delivery,
+        footwork: crate::skill_forge::Footwork,
+        trigger: crate::skill_forge::Trigger,
+        catalyst: crate::skill_forge::Catalyst,
+        follow_up: crate::skill_forge::FollowUp,
+    },
+    /// Execute the technique scroll equipped in `belt`.
+    UseTechnique {
+        belt: u8,
+        target: Option<Target>,
+        aim: [i16; 2],
+    },
+    /// Tend a regional Satoyama tea garden plot.
+    TendPlot {
+        plot: u8,
+        action: PlotAction,
+    },
+    /// Investigate a story-arc clue in this region.
+    InvestigateClue {
+        clue: crate::arc::ClueId,
+    },
+    /// Resolve the active Kishōtenketsu story arc along a peaceful path.
+    ResolveArc {
+        path: crate::arc::ResolutionPath,
+    },
+    /// Post a zero-free-text card to the regional noticeboard.
+    PostNotice {
+        kind: crate::notice::NoticeKind,
+        wanted: ItemKind,
+        quantity: u8,
+        min_quality: u8,
     },
 }
 
@@ -171,7 +236,14 @@ impl RegionIntent {
             | Self::AdvanceClass { .. }
             | Self::SetFocus { .. }
             | Self::DuelAccept { .. }
-            | Self::TogglePvp { .. } => IntentCadence::OneShot,
+            | Self::TogglePvp { .. }
+            | Self::DuelOffer { .. }
+            | Self::InscribeScroll { .. }
+            | Self::UseTechnique { .. }
+            | Self::TendPlot { .. }
+            | Self::InvestigateClue { .. }
+            | Self::ResolveArc { .. }
+            | Self::PostNotice { .. } => IntentCadence::OneShot,
         }
     }
 
@@ -422,6 +494,8 @@ struct State {
     npc_memories: ResidentMemoryBank,
     #[serde(default, skip_serializing_if = "OrderBook::is_empty")]
     order_book: OrderBook,
+    #[serde(default, skip_serializing_if = "LivingRegion::is_empty")]
+    living: LivingRegion,
     #[serde(
         default = "elnath_core::builtin_rules_digest",
         skip_serializing_if = "elnath_core::is_builtin_rules_digest",
@@ -442,6 +516,8 @@ pub struct Simulation {
     terrain: Terrain,
     region: crate::RegionId,
     plaza: PositionMm,
+    /// Derived non-combat sanctuary footprints. Never saved.
+    sanctuary: sanctuary::Sanctuary,
     /// One per resident, in resident order.
     places: Vec<Places>,
     /// Baked from the bundle and never saved.
@@ -498,6 +574,7 @@ struct Fragments {
     market: Fragment,
     npc_memories: Fragment,
     order_book: Fragment,
+    living: Fragment,
 }
 
 impl Fragments {
