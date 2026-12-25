@@ -76,9 +76,19 @@ def extract_placeholders(value: str) -> tuple[frozenset[str], list[str]]:
     placeholders: set[str] = set()
     errors: list[str] = []
     stack: list[str] = ["pattern"]
+    select_defaults: list[int] = []
     at_line_start = False
     i = 0
     n = len(value)
+
+    def close_select() -> None:
+        defaults = select_defaults.pop()
+        if defaults == 0:
+            errors.append("select expression missing required default variant '*[...]'")
+        elif defaults > 1:
+            errors.append(
+                f"select expression has {defaults} default variants (expected exactly 1)"
+            )
 
     while i < n:
         state = stack[-1]
@@ -91,9 +101,12 @@ def extract_placeholders(value: str) -> tuple[frozenset[str], list[str]]:
                 and at_line_start
                 and (ch == "[" or (ch == "*" and i + 1 < n and value[i + 1] == "["))
             ):
+                is_default = ch == "*"
                 i, err = _skip_variant_key(value, i)
                 if err:
                     errors.append(err)
+                elif is_default:
+                    select_defaults[-1] += 1
                 at_line_start = False
                 continue
 
@@ -105,6 +118,7 @@ def extract_placeholders(value: str) -> tuple[frozenset[str], list[str]]:
                 if len(stack) >= 2 and stack[-2] == "select":
                     stack.pop()
                     stack.pop()
+                    close_select()
                 else:
                     errors.append("unmatched '}'")
                 at_line_start = False
@@ -136,6 +150,7 @@ def extract_placeholders(value: str) -> tuple[frozenset[str], list[str]]:
                     errors.append("unterminated string literal in placeable")
             elif value.startswith("->", i):
                 stack[-1] = "select"
+                select_defaults.append(0)
                 i += 2
             elif ch == "}":
                 stack.pop()
@@ -159,11 +174,15 @@ def extract_placeholders(value: str) -> tuple[frozenset[str], list[str]]:
                 i += 1
             elif ch == "}":
                 stack.pop()
+                close_select()
                 i += 1
             elif ch == "[" or (ch == "*" and i + 1 < n and value[i + 1] == "["):
+                is_default = ch == "*"
                 i, err = _skip_variant_key(value, i)
                 if err:
                     errors.append(err)
+                elif is_default:
+                    select_defaults[-1] += 1
                 stack.append("pattern")
                 at_line_start = False
             else:

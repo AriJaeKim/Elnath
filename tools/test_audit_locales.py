@@ -313,6 +313,88 @@ class SyntheticFixtureTests(unittest.TestCase):
         self.assertEqual(report["total_keys"], 1)
         self.assertEqual(report["help_key_count"], 0)
 
+    def test_catches_select_missing_default_variant(self):
+        self.write_ftl(
+            "en-US.ftl",
+            (
+                "help = { $count ->\n"
+                "    [0] Good to see you.\n"
+                "    [other] { $count } favours.\n"
+                "    }\n"
+            ),
+        )
+        self.write_ftl(
+            "ja-JP.ftl",
+            (
+                "help = { $count ->\n"
+                "    [0] Aete yokatta.\n"
+                "   *[other] { $count } kai.\n"
+                "    }\n"
+            ),
+        )
+
+        report = audit.audit_locales(self.dir)
+        self.assertEqual(report["status"], "fail")
+        self.assertTrue(
+            any("missing required default variant" in err for err in report["errors"]),
+            report["errors"],
+        )
+
+    def test_catches_select_duplicate_default_variant(self):
+        self.write_ftl(
+            "en-US.ftl",
+            (
+                "help = { $count ->\n"
+                "   *[0] Good to see you.\n"
+                "   *[other] { $count } favours.\n"
+                "    }\n"
+            ),
+        )
+        self.write_ftl(
+            "ja-JP.ftl",
+            (
+                "help = { $count ->\n"
+                "   *[other] { $count } kai.\n"
+                "    }\n"
+            ),
+        )
+
+        report = audit.audit_locales(self.dir)
+        self.assertEqual(report["status"], "fail")
+        self.assertTrue(
+            any("2 default variants (expected exactly 1)" in err for err in report["errors"]),
+            report["errors"],
+        )
+
+    def test_catches_nested_select_missing_default_variant(self):
+        self.write_ftl(
+            "en-US.ftl",
+            (
+                "nested = { $gender ->\n"
+                "    [female] { $count ->\n"
+                "        [one] She has one { $item }\n"
+                "        [other] She has { $count } { $item }\n"
+                "    }\n"
+                "   *[other] They have { $count } { $item }\n"
+                "}\n"
+            ),
+        )
+        self.write_ftl(
+            "ja-JP.ftl",
+            (
+                "nested = { $gender ->\n"
+                "   *[other] { $item } ga { $count } ko\n"
+                "}\n"
+            ),
+        )
+
+        report = audit.audit_locales(self.dir)
+        self.assertEqual(report["status"], "fail")
+        self.assertTrue(
+            any("missing required default variant" in err for err in report["errors"]),
+            report["errors"],
+        )
+
     def test_cli_returns_nonzero_on_failure(self):
         self.write_ftl("en-US.ftl", "greet = Hello { $who }\n")
         self.write_ftl("ja-JP.ftl", "greet = Konnichiwa\n")
