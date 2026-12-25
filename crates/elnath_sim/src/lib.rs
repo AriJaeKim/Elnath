@@ -1,7 +1,11 @@
 //! The flooded road, one command per turn on its recorded 30 Hz tick, and
 //! the continuous region simulation on the authoritative 60 Hz tick.
+pub mod action_fsm;
 mod atlas;
 mod expedition;
+#[cfg(test)]
+#[path = "../tests/support/heap.rs"]
+mod heap;
 pub use expedition::{BridgeState, ExpeditionPack};
 mod clock;
 mod content_ir;

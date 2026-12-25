@@ -74,6 +74,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 ## Planning Gate (M0 → M3)
 
+- [x] Gate 0A split region internals under `crates/elnath_sim/src/simulation/` and moved practice transitions to `elnath_sim::action_fsm`. MECHANICS_LOCK section 4 protects settlements, workshops, stalls and bridge repair. Frontier PvE and consensual PvP with impact checks remain design only.
+
 Each area requires a supported path or bounded experiment with pass/fail evidence and an explicit fallback:
 
 | Area | Gate Requirement |
@@ -227,7 +229,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Solo practice dummy in the client: J light, N heavy, H dummy guard, 6/3/12 ticks, sight, one hit per activation, hitstop pose, cues and a readout. It is outside the journal and saves.
   - [ ] Playtest the practice dummy: strike timing, hitstop feel, arm pose on custom VRMs, and the three cues. Only stills have been checked.
   - [ ] Wire strikes between region actors and in connected play (M1/M2): an intent, checkpointed health, stamina cost and a `PROTOCOL_ID` bump. Decide whether actor capsules should push each other; today they are query hitboxes only.
-  - [x] One explicit enum action state machine (`action_fsm.rs`) runs the solo practice attacker and dummy: strike, dodge, guard, hitstop, flinch and tea break. The strike and arm timing match the old rules on every tested tick. [Evidence](evidence/m1-two-bone-ik-and-action-fsm.md).
+  - [x] One explicit enum action state machine (`elnath_sim::action_fsm`) runs the solo practice attacker and dummy: strike, dodge, guard, hitstop, flinch and tea break. The strike and arm timing match the old rules on every tested tick. [Evidence](evidence/m1-two-bone-ik-and-action-fsm.md).
   - [x] CPU-tested two-bone IK for legs and arms, and foot placement on slopes with a pelvis drop (`ik.rs`). **Not wired**: no player can see it.
   - [ ] Rollup K: call `ik::foot_ground_ik` from `locomotion.rs`. Compare it with the current two-link solver on the `gait_continuity.rs` limits first, keep one solver, and pass the stance weight. Then have a person review the feet on slopes.
   - [ ] Reach props and the potter's bench with `ik::solve_two_bone_ik` for shoulder, elbow and wrist, and move the tea break arms (`tea::Arm::hold`) onto it.
