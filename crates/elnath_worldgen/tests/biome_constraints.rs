@@ -2,10 +2,10 @@
 //! recovery and nav-mesh connectivity invariant checks.
 use elnath_core::{PositionMm, RegionId, VerifiedBundle, WorldBundle};
 use elnath_worldgen::{
-    BiomeKind, BiomeProfile, ConstraintViolation, LandmarkConstraints, NavBake, NavCell,
-    PERMILLE_SCALE, RegionGenerator, biome_profile, classify_biome, generate, generate_constrained,
-    measure_region_biome, solve_dry_spawn, solve_landmark_constraints, solve_road_approaches,
-    validate_landmarks, validate_landmarks_verified,
+    BiomeKind, BiomeProfile, ConstraintViolation, LandmarkConstraints, MAX_CLEARANCE_MM, NavBake,
+    NavCell, PERMILLE_SCALE, RegionGenerator, biome_profile, classify_biome, generate,
+    generate_constrained, measure_region_biome, solve_dry_spawn, solve_landmark_constraints,
+    solve_road_approaches, validate_landmarks, validate_landmarks_verified,
 };
 use std::{hint::black_box, thread, time::Instant};
 
@@ -337,6 +337,248 @@ fn validator_catches_road_scatter_clearance_and_tampered_inputs() {
             .iter()
             .any(|v| matches!(v, ConstraintViolation::BuildingClearanceViolation { .. }))
     );
+}
+
+#[test]
+fn flat_road_with_steep_adjacent_approach_is_rejected_and_repaired() {
+    let bundle = generate(home(42)).unwrap();
+    let nav = NavBake::bake(&bundle).unwrap();
+    let approaches = solve_road_approaches(&bundle.region, &nav);
+    let road0 = approaches[0];
+    let mut region = bundle.region.clone();
+    let side = usize::from(region.side);
+
+    // Pick a cell immediately outside the road's start endpoint (not on the road strip itself).
+    let [ex, ez] = road0.start_cell;
+    let [ox, oz] = if road0.start_cell[0] == road0.end_cell[0] {
+        // N-S road: step one cell further north of start_cell.
+        [ex, ez.saturating_sub(1)]
+    } else {
+        // E-W road: step one cell further west of start_cell.
+        [ex.saturating_sub(1), ez]
+    };
+    assert_ne!([ox, oz], [ex, ez]);
+    region.heights_mm[oz * side + ox] += 1_600;
+    let broken = WorldBundle::new(region.clone()).unwrap();
+    let broken_nav = NavBake::bake(&broken).unwrap();
+
+    let constraints = LandmarkConstraints::default();
+    let report = validate_landmarks(&broken, &broken_nav, &constraints);
+    assert!(!report.is_valid());
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| matches!(v, ConstraintViolation::RoadApproachSlopeExceeded { .. })),
+        "expected RoadApproachSlopeExceeded, got {:?}",
+        report.violations
+    );
+
+    let repaired = solve_landmark_constraints(&mut region, &constraints).unwrap();
+    assert!(repaired.cells_graded > 0);
+    assert!(
+        repaired.report.is_valid(),
+        "repaired region still had violations: {:?}",
+        repaired.report.violations
+    );
+}
+
+#[test]
+fn apron_relaxation_does_not_alter_unrelated_distant_terrain() {
+    let mut region = generate(home(42)).unwrap().region;
+    let side = usize::from(region.side);
+    let spacing = region.spacing_mm as usize;
+
+    // Pick an interior corner far from the settlement and inject an unrelated steep cliff there.
+    let distant_cell = [2usize, 2usize];
+    let distant_idx = distant_cell[1] * side + distant_cell[0];
+    let plaza_centre = region.settlement.plaza.as_ref().unwrap().centre;
+    let px = plaza_centre.0[0] as usize / spacing;
+    let pz = plaza_centre.0[2] as usize / spacing;
+    assert!(
+        px.abs_diff(distant_cell[0])
+            .max(pz.abs_diff(distant_cell[1]))
+            > 16,
+        "fixture requires distant cliff far from plaza"
+    );
+
+    let cliff_height = region.heights_mm[distant_idx] + 4_500;
+    region.heights_mm[distant_idx] = cliff_height;
+    let neighbor_before = [
+        region.heights_mm[distant_idx - 1],
+        region.heights_mm[distant_idx + 1],
+        region.heights_mm[distant_idx - side],
+        region.heights_mm[distant_idx + side],
+    ];
+
+    // Trigger landmark grading by flooding the plaza centre.
+    region.heights_mm[pz * side + px] = 5_500;
+    region.water_mm[pz * side + px] = Some(7_000);
+
+    let summary = solve_landmark_constraints(&mut region, &LandmarkConstraints::default()).unwrap();
+    assert!(summary.cells_graded > 0);
+    assert!(summary.report.is_valid(), "{:?}", summary.report.violations);
+
+    // Unrelated distant terrain must remain bit-for-bit untouched.
+    assert_eq!(region.heights_mm[distant_idx], cliff_height);
+    assert_eq!(
+        [
+            region.heights_mm[distant_idx - 1],
+            region.heights_mm[distant_idx + 1],
+            region.heights_mm[distant_idx - side],
+            region.heights_mm[distant_idx + side],
+        ],
+        neighbor_before
+    );
+}
+
+#[test]
+fn validators_reject_modified_nav_cells_and_clearance_mismatches() {
+    let raw = generate(home(42)).unwrap();
+    let verified = VerifiedBundle::new(raw.clone()).unwrap();
+    let nav_450 = NavBake::bake_verified(&verified).unwrap();
+    let constraints = LandmarkConstraints::default();
+    assert!(validate_landmarks_verified(&verified, &nav_450, &constraints).is_valid());
+
+    // Tamper with a nav cell in memory while keeping region_digest and dimensions intact.
+    let mut forged = nav_450.clone();
+    let walkable_idx = forged
+        .cells
+        .iter()
+        .position(|&c| c == NavCell::Walkable)
+        .unwrap();
+    forged.cells[walkable_idx] = NavCell::Slope;
+    assert_eq!(
+        validate_landmarks_verified(&verified, &forged, &constraints).violations,
+        vec![ConstraintViolation::InvalidNavBake]
+    );
+
+    // Valid NavBake baked at 1 mm clearance must be rejected when 450 mm clearance is requested.
+    let nav_1 = NavBake::bake_with_clearance(&raw, 1).unwrap();
+    assert_eq!(
+        validate_landmarks(&raw, &nav_1, &constraints).violations,
+        vec![ConstraintViolation::InvalidNavBake]
+    );
+    assert_eq!(
+        validate_landmarks_verified(&verified, &nav_1, &constraints).violations,
+        vec![ConstraintViolation::InvalidNavBake]
+    );
+}
+
+#[test]
+fn large_unsigned_min_building_clearance_does_not_wrap_negative() {
+    let bundle = generate(home(42)).unwrap();
+    let nav = NavBake::bake(&bundle).unwrap();
+    let constraints = LandmarkConstraints {
+        min_building_clearance_mm: u32::MAX,
+        ..LandmarkConstraints::default()
+    };
+    let report = validate_landmarks(&bundle, &nav, &constraints);
+    assert!(!report.is_valid());
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| matches!(v, ConstraintViolation::BuildingClearanceViolation { .. })),
+        "expected BuildingClearanceViolation for u32::MAX clearance, got {:?}",
+        report.violations
+    );
+}
+
+#[test]
+fn extreme_clearance_and_height_values_do_not_overflow_or_panic() {
+    let bundle = generate(home(42)).unwrap();
+    let nav = NavBake::bake(&bundle).unwrap();
+
+    // Extreme min_dry_clearance_mm must never panic or wrap in validation.
+    let high_dry = LandmarkConstraints {
+        min_dry_clearance_mm: i32::MAX,
+        ..LandmarkConstraints::default()
+    };
+    let report = validate_landmarks(&bundle, &nav, &high_dry);
+    assert!(!report.is_valid());
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| matches!(v, ConstraintViolation::BuildingDryClearanceShort { .. }))
+    );
+
+    let low_dry = LandmarkConstraints {
+        min_dry_clearance_mm: i32::MIN,
+        ..LandmarkConstraints::default()
+    };
+    assert!(validate_landmarks(&bundle, &nav, &low_dry).is_valid());
+
+    // Extreme heights adjacent to a graded landmark must relax without signed overflow.
+    let mut extreme = bundle.region.clone();
+    let side = usize::from(extreme.side);
+    let spacing = extreme.spacing_mm as usize;
+    let plaza_centre = extreme.settlement.plaza.as_ref().unwrap().centre;
+    let px = plaza_centre.0[0] as usize / spacing;
+    let pz = plaza_centre.0[2] as usize / spacing;
+    extreme.heights_mm[pz * side + px] = 5_000;
+    extreme.water_mm[pz * side + px] = Some(7_000);
+    // Put extreme i32::MAX/MIN values both near the border and immediately adjacent to road
+    // endpoints so apron relaxation directly exercises i64 arithmetic without overflow.
+    let road0 = solve_road_approaches(&bundle.region, &nav)[0];
+    let [sx, sz] = road0.start_cell;
+    let [ex, ez] = road0.end_cell;
+    let ([ox0, oz0], [ox1, oz1]) = if sx == ex {
+        ([sx, sz.saturating_sub(1)], [ex, (ez + 1).min(side - 2)])
+    } else {
+        ([sx.saturating_sub(1), sz], [(ex + 1).min(side - 2), ez])
+    };
+    extreme.heights_mm[oz0 * side + ox0] = i32::MAX;
+    extreme.heights_mm[oz1 * side + ox1] = i32::MIN;
+    extreme.heights_mm[side + 1] = i32::MAX;
+    extreme.heights_mm[side + 2] = i32::MIN;
+    let repaired =
+        solve_landmark_constraints(&mut extreme, &LandmarkConstraints::default()).unwrap();
+    assert!(repaired.cells_graded > 0);
+    assert!(
+        repaired.report.is_valid(),
+        "{:?}",
+        repaired.report.violations
+    );
+}
+
+#[test]
+fn solver_leaves_region_unmodified_when_preconditions_fail() {
+    let mut region = generate(home(42)).unwrap().region;
+    let side = usize::from(region.side);
+    let spacing = region.spacing_mm as usize;
+    let plaza_centre = region.settlement.plaza.as_ref().unwrap().centre;
+    let px = plaza_centre.0[0] as usize / spacing;
+    let pz = plaza_centre.0[2] as usize / spacing;
+    // Inject a violation so the solver would normally grade & mutate the region.
+    region.heights_mm[pz * side + px] = 5_000;
+    region.water_mm[pz * side + px] = Some(7_000);
+    let snapshot = region.clone();
+
+    for bad_constraints in [
+        LandmarkConstraints {
+            agent_clearance_mm: 0,
+            ..LandmarkConstraints::default()
+        },
+        LandmarkConstraints {
+            agent_clearance_mm: MAX_CLEARANCE_MM + 1,
+            ..LandmarkConstraints::default()
+        },
+        LandmarkConstraints {
+            min_dry_clearance_mm: i32::MAX,
+            ..LandmarkConstraints::default()
+        },
+    ] {
+        assert!(
+            solve_landmark_constraints(&mut region, &bad_constraints).is_err(),
+            "expected Err for {bad_constraints:?}"
+        );
+        assert_eq!(
+            region, snapshot,
+            "region was mutated despite Err for {bad_constraints:?}"
+        );
+    }
 }
 
 /// Opt-in release timing benchmark for biome classification, landmark

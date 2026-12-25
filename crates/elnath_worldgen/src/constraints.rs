@@ -9,11 +9,11 @@
 use super::{
     WATER_MM,
     biome::{BiomeKind, BiomeProfile, LANDMARK_AGENT_CLEARANCE_MM, WALKABLE_SLOPE_MM_PER_STEP},
-    nav::{NavBake, NavCell},
+    nav::{MAX_CLEARANCE_MM, NavBake, NavCell},
 };
 use elnath_core::{
-    Building, BuildingKind, LotId, Paving, PositionMm, Region, RegionId, VerifiedBundle,
-    WorldBundle,
+    Building, BuildingKind, LotId, Paving, PositionMm, REGION_GENERATOR, REGION_SCHEMA, Region,
+    RegionId, VerifiedBundle, WorldBundle,
     serde::{Deserialize, Serialize},
 };
 
@@ -71,7 +71,10 @@ impl LandmarkConstraints {
     /// Derives authored constraints from a deterministic [`BiomeProfile`].
     pub fn for_biome(profile: &BiomeProfile) -> Self {
         Self {
-            min_dry_clearance_mm: (profile.elevation.min_dry_mm - profile.elevation.water_level_mm)
+            min_dry_clearance_mm: profile
+                .elevation
+                .min_dry_mm
+                .saturating_sub(profile.elevation.water_level_mm)
                 .max(0),
             max_landmark_slope_mm_per_step: profile.slope.max_landmark_slope_mm_per_step,
             max_approach_slope_mm_per_step: profile.slope.max_approach_slope_mm_per_step,
@@ -201,6 +204,13 @@ pub enum ConstraintViolation {
         road_index: usize,
         endpoint: [usize; 2],
     },
+    RoadApproachSlopeExceeded {
+        road_index: usize,
+        from: [usize; 2],
+        to: [usize; 2],
+        rise_mm: u32,
+        limit_mm: u32,
+    },
     BorderDisconnected {
         origin: [usize; 2],
     },
@@ -303,7 +313,13 @@ impl BorderComponents {
 
 fn grid_matches(region: &Region, nav: &NavBake) -> bool {
     let side = usize::from(region.side);
+    let span_ok = u32::try_from(side.saturating_sub(1))
+        .ok()
+        .and_then(|steps| steps.checked_mul(region.spacing_mm))
+        .and_then(|width| i32::try_from(width).ok())
+        .is_some();
     side >= 3
+        && span_ok
         && nav.side == side
         && region.spacing_mm > 0
         && nav.spacing_mm == region.spacing_mm
@@ -313,21 +329,20 @@ fn grid_matches(region: &Region, nav: &NavBake) -> bool {
         && nav.components.len() == side * side
 }
 
-fn nearest_sample(mm: i32, side: usize, spacing_mm: u32) -> Option<usize> {
+fn nearest_sample(mm: i64, side: usize, spacing_mm: u32) -> Option<usize> {
     let spacing = i64::from(spacing_mm);
     let max_mm = (side as i64 - 1) * spacing;
-    let v = i64::from(mm);
-    if !(0..=max_mm).contains(&v) {
+    if !(0..=max_mm).contains(&mm) {
         return None;
     }
-    Some(((v + spacing / 2) / spacing) as usize)
+    Some(((mm + spacing / 2) / spacing) as usize)
 }
 
-fn isqrt_u64(n: u64) -> u64 {
+fn isqrt_u128(n: u128) -> u128 {
     if n < 2 {
         return n;
     }
-    let mut x = 1u64 << (u64::BITS - n.leading_zeros()).div_ceil(2);
+    let mut x = 1u128 << (u128::BITS - n.leading_zeros()).div_ceil(2);
     loop {
         let next = (x + n / x) / 2;
         if next >= x {
@@ -358,8 +373,8 @@ pub fn solve_dry_spawn(region: &Region, nav: &NavBake) -> Option<SpawnResolution
         .map_or(region.settlement.centre, |p| p.centre);
 
     if let (Some(cx), Some(cz)) = (
-        nearest_sample(anchor.0[0], side, spacing),
-        nearest_sample(anchor.0[2], side, spacing),
+        nearest_sample(i64::from(anchor.0[0]), side, spacing),
+        nearest_sample(i64::from(anchor.0[2]), side, spacing),
     ) {
         let idx = cz * side + cx;
         if region.water_mm[idx].is_none() && nav.cells[idx] == NavCell::Walkable {
@@ -380,16 +395,16 @@ pub fn solve_dry_spawn(region: &Region, nav: &NavBake) -> Option<SpawnResolution
 
     let target_x = i64::from(anchor.0[0]);
     let target_z = i64::from(anchor.0[2]);
-    let mut best_border: Option<(u64, usize, usize)> = None;
-    let mut best_any: Option<(u64, usize, usize)> = None;
+    let mut best_border: Option<(u128, usize, usize)> = None;
+    let mut best_any: Option<(u128, usize, usize)> = None;
 
     let search = |x_range: std::ops::Range<usize>,
                   z_range: std::ops::Range<usize>,
-                  best_border: &mut Option<(u64, usize, usize)>,
-                  best_any: &mut Option<(u64, usize, usize)>| {
+                  best_border: &mut Option<(u128, usize, usize)>,
+                  best_any: &mut Option<(u128, usize, usize)>| {
         for z in z_range {
             let pz = i64::from((z as u32 * spacing) as i32);
-            let dz = pz - target_z;
+            let dz = u128::from(pz.abs_diff(target_z));
             let row = z * side;
             for x in x_range.clone() {
                 let idx = row + x;
@@ -397,8 +412,8 @@ pub fn solve_dry_spawn(region: &Region, nav: &NavBake) -> Option<SpawnResolution
                     continue;
                 }
                 let px = i64::from((x as u32 * spacing) as i32);
-                let dx = px - target_x;
-                let dist_sq = (dx * dx + dz * dz) as u64;
+                let dx = u128::from(px.abs_diff(target_x));
+                let dist_sq = dx * dx + dz * dz;
                 let key = (dist_sq, x, z);
                 if border_comps.contains(nav.components[idx]) {
                     if best_border.is_none_or(|cur| key < cur) {
@@ -419,7 +434,7 @@ pub fn solve_dry_spawn(region: &Region, nav: &NavBake) -> Option<SpawnResolution
 
     let (dist_sq, x, z) = best_border.or(best_any)?;
     let idx = z * side + x;
-    let displacement_mm = isqrt_u64(dist_sq).min(u64::from(u32::MAX)) as u32;
+    let displacement_mm = isqrt_u128(dist_sq).min(u128::from(u32::MAX)) as u32;
     Some(SpawnResolution {
         position: PositionMm([
             (x as u32 * spacing) as i32,
@@ -491,8 +506,8 @@ pub fn solve_road_approaches(region: &Region, nav: &NavBake) -> Vec<RoadApproach
                 }
             }
         }
-        let cx = nearest_sample(road.centre.0[0], side, spacing).unwrap_or(x0);
-        let cz = nearest_sample(road.centre.0[2], side, spacing).unwrap_or(z0);
+        let cx = nearest_sample(i64::from(road.centre.0[0]), side, spacing).unwrap_or(x0);
+        let cz = nearest_sample(i64::from(road.centre.0[2]), side, spacing).unwrap_or(z0);
         let (start_cell, end_cell) = if road.size_xz_mm[1] >= road.size_xz_mm[0] {
             ([cx, z0], [cx, z1])
         } else {
@@ -539,20 +554,29 @@ pub fn validate_landmarks(
     if !bundle.verify() {
         return invalid_report(bundle.region.id, biome, ConstraintViolation::InvalidBundle);
     }
-    if nav.verify().is_err() || nav.region_digest != bundle.blake3 {
+    if nav.verify().is_err()
+        || nav.region_digest != bundle.blake3
+        || !nav.matches_region(&bundle.region, constraints.agent_clearance_mm)
+    {
         return invalid_report(bundle.region.id, biome, ConstraintViolation::InvalidNavBake);
     }
     validate_landmarks_unchecked(&bundle.region, nav, biome, constraints)
 }
 
 /// [`validate_landmarks`] for a [`VerifiedBundle`] whose digest was already checked.
+///
+/// Still verifies that `nav` matches `bundle.region` at
+/// `constraints.agent_clearance_mm` (cells, counts, components and clearance)
+/// so modified or clearance-mismatched bakes are rejected fail-closed.
 pub fn validate_landmarks_verified(
     bundle: &VerifiedBundle,
     nav: &NavBake,
     constraints: &LandmarkConstraints,
 ) -> LandmarkReport {
     let biome = BiomeProfile::for_region(bundle.region.id).kind;
-    if nav.region_digest != bundle.blake3 || !grid_matches(&bundle.region, nav) {
+    if nav.region_digest != bundle.blake3
+        || !nav.matches_region(&bundle.region, constraints.agent_clearance_mm)
+    {
         return invalid_report(bundle.region.id, biome, ConstraintViolation::InvalidNavBake);
     }
     validate_landmarks_unchecked(&bundle.region, nav, biome, constraints)
@@ -594,7 +618,7 @@ fn validate_landmarks_unchecked(
     let spacing = region.spacing_mm;
     let town = &region.settlement;
     let settled = town.plaza.is_some() || !town.buildings.is_empty();
-    let min_dry_mm = WATER_MM + constraints.min_dry_clearance_mm;
+    let min_dry_mm = i64::from(WATER_MM) + i64::from(constraints.min_dry_clearance_mm);
 
     let mut violations = Vec::new();
     let spawn = solve_dry_spawn(region, nav);
@@ -606,8 +630,8 @@ fn validate_landmarks_unchecked(
             if resolved.relocated && (settled || constraints.require_raw_centre_dry) {
                 let anchor = town.plaza.as_ref().map_or(town.centre, |p| p.centre);
                 if let (Some(cx), Some(cz)) = (
-                    nearest_sample(anchor.0[0], side, spacing),
-                    nearest_sample(anchor.0[2], side, spacing),
+                    nearest_sample(i64::from(anchor.0[0]), side, spacing),
+                    nearest_sample(i64::from(anchor.0[2]), side, spacing),
                 ) {
                     let idx = cz * side + cx;
                     if let Some(water_mm) = region.water_mm[idx] {
@@ -671,12 +695,13 @@ fn validate_landmarks_unchecked(
     for i in 0..town.buildings.len() {
         for j in (i + 1)..town.buildings.len() {
             let gap = building_wall_gap_mm(&town.buildings[i], &town.buildings[j]);
-            min_building_gap_mm = Some(min_building_gap_mm.map_or(gap, |cur| cur.min(gap)));
-            if gap < constraints.min_building_clearance_mm as i32 {
+            let gap_i32 = gap.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            min_building_gap_mm = Some(min_building_gap_mm.map_or(gap_i32, |cur| cur.min(gap_i32)));
+            if gap < i64::from(constraints.min_building_clearance_mm) {
                 violations.push(ConstraintViolation::BuildingClearanceViolation {
                     first: town.buildings[i].id,
                     second: town.buildings[j].id,
-                    gap_mm: gap,
+                    gap_mm: gap_i32,
                     min_gap_mm: constraints.min_building_clearance_mm,
                 });
             }
@@ -692,13 +717,17 @@ fn validate_landmarks_unchecked(
         for lot in &town.buildings {
             let [bx, _, bz] = lot.base.0;
             let [w, _, d] = lot.size_mm;
-            let door = nearest_sample(bx, side, spacing).zip(nearest_sample(
-                bz + (d / 2 + constraints.agent_clearance_mm) as i32,
+            let door = nearest_sample(i64::from(bx), side, spacing).zip(nearest_sample(
+                i64::from(bz) + i64::from(d / 2) + i64::from(constraints.agent_clearance_mm),
                 side,
                 spacing,
             ));
-            let bench = nearest_sample(bx + (w / 2 + BENCH_GAP_MM) as i32, side, spacing)
-                .zip(nearest_sample(bz, side, spacing));
+            let bench = nearest_sample(
+                i64::from(bx) + i64::from(w / 2) + i64::from(BENCH_GAP_MM),
+                side,
+                spacing,
+            )
+            .zip(nearest_sample(i64::from(bz), side, spacing));
             let door_ok = door.is_some_and(|(x, z)| {
                 origin_comp != 0
                     && nav.cells[z * side + x] == NavCell::Walkable
@@ -738,6 +767,29 @@ fn validate_landmarks_unchecked(
     let mut all_road_approaches_connected = true;
     for approach in &approaches {
         max_approach_slope_mm = max_approach_slope_mm.max(approach.max_slope_mm_per_step);
+        for &[ex, ez] in &[approach.start_cell, approach.end_cell] {
+            let h = region.heights_mm[ez * side + ex];
+            for (nx, nz) in [
+                (ex.saturating_sub(1), ez),
+                ((ex + 1).min(side - 1), ez),
+                (ex, ez.saturating_sub(1)),
+                (ex, (ez + 1).min(side - 1)),
+            ] {
+                if (nx, nz) == (ex, ez) {
+                    continue;
+                }
+                let rise = h.abs_diff(region.heights_mm[nz * side + nx]);
+                if rise > constraints.max_approach_slope_mm_per_step {
+                    violations.push(ConstraintViolation::RoadApproachSlopeExceeded {
+                        road_index: approach.road_index,
+                        from: [ex, ez],
+                        to: [nx, nz],
+                        rise_mm: rise,
+                        limit_mm: constraints.max_approach_slope_mm_per_step,
+                    });
+                }
+            }
+        }
         if !approach.start_connected {
             all_road_approaches_connected = false;
             violations.push(ConstraintViolation::RoadApproachDisconnected {
@@ -757,11 +809,11 @@ fn validate_landmarks_unchecked(
     // 4. Scatter clearance: no foliage/prop anchor underwater or inside a building footprint.
     for zone in &region.scatter {
         for &PositionMm([sx, _, sz]) in zone.foliage_sites.iter().chain(&zone.prop_sites) {
-            let Some(cx) = nearest_sample(sx, side, spacing) else {
+            let Some(cx) = nearest_sample(i64::from(sx), side, spacing) else {
                 violations.push(ConstraintViolation::ScatterClearanceViolation { cell: [0, 0] });
                 continue;
             };
-            let Some(cz) = nearest_sample(sz, side, spacing) else {
+            let Some(cz) = nearest_sample(i64::from(sz), side, spacing) else {
                 violations.push(ConstraintViolation::ScatterClearanceViolation { cell: [cx, 0] });
                 continue;
             };
@@ -892,7 +944,7 @@ fn check_paving_footprint(
 fn check_building_footprint(
     region: &Region,
     building: &Building,
-    min_dry_mm: i32,
+    min_dry_mm: i64,
     max_slope_mm: u32,
     observed_max: &mut u32,
     violations: &mut Vec<ConstraintViolation>,
@@ -916,6 +968,7 @@ fn check_building_footprint(
         return;
     };
 
+    let min_dry_clamped = min_dry_mm.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     for z in z0..=z1 {
         for x in x0..=x1 {
             let idx = z * side + x;
@@ -928,13 +981,13 @@ fn check_building_footprint(
                     height_mm: h,
                     water_mm,
                 });
-            } else if h < min_dry_mm {
+            } else if i64::from(h) < min_dry_mm {
                 violations.push(ConstraintViolation::BuildingDryClearanceShort {
                     lot: building.id,
                     kind: building.kind,
                     cell: [x, z],
                     height_mm: h,
-                    min_dry_mm,
+                    min_dry_mm: min_dry_clamped,
                 });
             }
             if x < x1 {
@@ -971,14 +1024,14 @@ fn check_building_footprint(
 
 /// Chebyshev horizontal gap between two axis-aligned building footprints in mm.
 /// Negative values indicate overlap.
-fn building_wall_gap_mm(a: &Building, b: &Building) -> i32 {
+fn building_wall_gap_mm(a: &Building, b: &Building) -> i64 {
     let dx = a.base.0[0].abs_diff(b.base.0[0]) as i64
         - i64::from(a.size_mm[0] / 2)
         - i64::from(b.size_mm[0] / 2);
     let dz = a.base.0[2].abs_diff(b.base.0[2]) as i64
         - i64::from(a.size_mm[2] / 2)
         - i64::from(b.size_mm[2] / 2);
-    dx.max(dz).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    dx.max(dz)
 }
 
 fn inside_any_building(x_mm: i32, z_mm: i32, buildings: &[Building]) -> bool {
@@ -991,40 +1044,55 @@ fn inside_any_building(x_mm: i32, z_mm: i32, buildings: &[Building]) -> bool {
 /// Solves and repairs landmark slope, dry-clearance, scatter-clearance and
 /// dry-spawn constraints in place on `region`.
 ///
-/// On a standard settled region produced by [`super::generate`], every landmark
-/// already satisfies default constraints so this performs zero height edits. On
-/// flooded wilderness regions or rough synthetic regions, it grades bounded
-/// dry pads and smooth aprons, prunes invalidated scatter and relocates flooded
-/// wilderness spawns to guaranteed dry walkable ground.
+/// Validates all preconditions before mutating `region` (a failing call leaves
+/// `region` completely untouched). Apron slope relaxation propagates strictly
+/// within a bounded neighborhood around affected landmark/approach cells and
+/// never alters unrelated interior terrain.
 pub fn solve_landmark_constraints(
     region: &mut Region,
     constraints: &LandmarkConstraints,
 ) -> Result<ConstraintRepairSummary, &'static str> {
     let side = usize::from(region.side);
     let spacing = region.spacing_mm;
-    if side < 3
+    let span_ok = u32::try_from(side.saturating_sub(1))
+        .ok()
+        .and_then(|steps| steps.checked_mul(spacing))
+        .and_then(|width| i32::try_from(width).ok())
+        .is_some();
+    if region.schema != REGION_SCHEMA
+        || region.generator != REGION_GENERATOR
+        || side < 3
         || spacing == 0
+        || !span_ok
         || region.heights_mm.len() != side * side
         || region.water_mm.len() != side * side
+        || region.biome_weights.len() != side * side
     {
         return Err("Invalid region dimensions for constraint solver");
     }
+    if !(1..=MAX_CLEARANCE_MM).contains(&constraints.agent_clearance_mm) {
+        return Err("Unsupported actor clearance");
+    }
+    let Some(min_dry_mm) = WATER_MM.checked_add(constraints.min_dry_clearance_mm) else {
+        return Err("Dry clearance overflows elevation range");
+    };
 
-    let min_dry_mm = WATER_MM + constraints.min_dry_clearance_mm;
+    // Work on a clone so any error leaves the caller's region completely untouched.
+    let mut working = region.clone();
     let mut cells_graded = 0usize;
     let mut water_updated = 0usize;
     let mut scatter_pruned = 0usize;
     let mut spawn_relocated = false;
 
     let has_landmarks =
-        region.settlement.plaza.is_some() || !region.settlement.buildings.is_empty();
+        working.settlement.plaza.is_some() || !working.settlement.buildings.is_empty();
     if has_landmarks {
         let mut locked = vec![false; side * side];
-        let reference_y = region
+        let reference_y = working
             .settlement
             .plaza
             .as_ref()
-            .map_or(region.settlement.centre.0[1], |p| p.centre.0[1]);
+            .map_or(working.settlement.centre.0[1], |p| p.centre.0[1]);
         let target_y = reference_y.max(min_dry_mm);
 
         let mut mark_pad = |cx: i32, cz: i32, sx: u32, sz: u32, extra: usize| {
@@ -1045,7 +1113,7 @@ pub fn solve_landmark_constraints(
             }
         };
 
-        if let Some(plaza) = &region.settlement.plaza {
+        if let Some(plaza) = &working.settlement.plaza {
             mark_pad(
                 plaza.centre.0[0],
                 plaza.centre.0[2],
@@ -1054,7 +1122,7 @@ pub fn solve_landmark_constraints(
                 0,
             );
         }
-        for road in &region.settlement.roads {
+        for road in &working.settlement.roads {
             mark_pad(
                 road.centre.0[0],
                 road.centre.0[2],
@@ -1063,92 +1131,158 @@ pub fn solve_landmark_constraints(
                 0,
             );
         }
-        for b in &region.settlement.buildings {
+        for b in &working.settlement.buildings {
             // Include the door (+Z) and bench (+X) standing apron around every lot.
             mark_pad(b.base.0[0], b.base.0[2], b.size_mm[0], b.size_mm[2], 1);
         }
 
-        // Only grade locked cells when a violation exists (keeps clean regions bit-identical).
+        let max_step_u32 = constraints.max_approach_slope_mm_per_step.min(spacing / 2);
+        let max_step_i64 = i64::from(max_step_u32);
+
+        // Only grade locked cells when a landmark violation exists (keeps clean regions bit-identical).
         let needs_pad_grading = locked.iter().enumerate().any(|(idx, &is_locked)| {
             if !is_locked {
                 return false;
             }
-            let h = region.heights_mm[idx];
-            if region.water_mm[idx].is_some() || h < min_dry_mm {
+            let h = working.heights_mm[idx];
+            if working.water_mm[idx].is_some() || h < min_dry_mm {
                 return true;
             }
             let x = idx % side;
             let z = idx / side;
             let right_bad = x + 1 < side
                 && locked[idx + 1]
-                && h.abs_diff(region.heights_mm[idx + 1])
+                && h.abs_diff(working.heights_mm[idx + 1])
                     > constraints.max_landmark_slope_mm_per_step;
             let down_bad = z + 1 < side
                 && locked[idx + side]
-                && h.abs_diff(region.heights_mm[idx + side])
+                && h.abs_diff(working.heights_mm[idx + side])
                     > constraints.max_landmark_slope_mm_per_step;
             right_bad || down_bad
         });
 
+        let mut active = vec![false; side * side];
         if needs_pad_grading {
             for (idx, &is_locked) in locked.iter().enumerate() {
-                if is_locked && region.heights_mm[idx] != target_y {
-                    region.heights_mm[idx] = target_y;
-                    cells_graded += 1;
-                }
-            }
-            if let Some(plaza) = &mut region.settlement.plaza {
-                plaza.centre.0[1] = target_y;
-            }
-            region.settlement.centre.0[1] = target_y;
-            for road in &mut region.settlement.roads {
-                road.centre.0[1] = target_y;
-            }
-            for b in &mut region.settlement.buildings {
-                b.base.0[1] = target_y;
-            }
-
-            // Smooth apron relaxation so road approaches stay within `max_approach_slope_mm_per_step`
-            // without touching the region's shared seam samples.
-            let max_step = constraints.max_approach_slope_mm_per_step.min(spacing / 2) as i32;
-            for _ in 0..DEFAULT_APRON_RELAX_PASSES {
-                let mut changed = false;
-                for z in 1..side - 1 {
-                    for x in 1..side - 1 {
-                        let idx = z * side + x;
-                        if locked[idx] {
-                            continue;
-                        }
-                        let mut h = region.heights_mm[idx];
-                        let mut low = i32::MIN;
-                        let mut high = i32::MAX;
-                        for n in [idx - 1, idx + 1, idx - side, idx + side] {
-                            let nh = region.heights_mm[n];
-                            if locked[n] || nh.abs_diff(h) > max_step as u32 {
-                                low = low.max(nh - max_step);
-                                high = high.min(nh + max_step);
-                            }
-                        }
-                        if low <= high {
-                            let clamped = h.clamp(low, high);
-                            if clamped != h {
-                                h = clamped;
-                                region.heights_mm[idx] = h;
-                                cells_graded += 1;
-                                changed = true;
-                            }
+                if is_locked {
+                    if working.heights_mm[idx] != target_y {
+                        working.heights_mm[idx] = target_y;
+                        cells_graded += 1;
+                        active[idx] = true;
+                    } else {
+                        // Also seed locked boundary cells whose existing edge to an exterior neighbour is steep.
+                        let x = idx % side;
+                        let z = idx / side;
+                        let h = working.heights_mm[idx];
+                        let steep_outer = [
+                            (x > 0).then(|| idx - 1),
+                            (x + 1 < side).then_some(idx + 1),
+                            (z > 0).then(|| idx - side),
+                            (z + 1 < side).then_some(idx + side),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|n| !locked[n] && h.abs_diff(working.heights_mm[n]) > max_step_u32);
+                        if steep_outer {
+                            active[idx] = true;
                         }
                     }
                 }
-                if !changed {
-                    break;
+            }
+            if let Some(plaza) = &mut working.settlement.plaza {
+                plaza.centre.0[1] = target_y;
+            }
+            working.settlement.centre.0[1] = target_y;
+            for road in &mut working.settlement.roads {
+                road.centre.0[1] = target_y;
+            }
+            for b in &mut working.settlement.buildings {
+                b.base.0[1] = target_y;
+            }
+        } else {
+            // Even when pads are already clean, seed road endpoints that have a steep approach transition.
+            for road in &working.settlement.roads {
+                let Some((x0, x1)) =
+                    footprint_samples(road.centre.0[0], road.size_xz_mm[0], side, spacing)
+                else {
+                    continue;
+                };
+                let Some((z0, z1)) =
+                    footprint_samples(road.centre.0[2], road.size_xz_mm[1], side, spacing)
+                else {
+                    continue;
+                };
+                let cx = nearest_sample(i64::from(road.centre.0[0]), side, spacing).unwrap_or(x0);
+                let cz = nearest_sample(i64::from(road.centre.0[2]), side, spacing).unwrap_or(z0);
+                let endpoints = if road.size_xz_mm[1] >= road.size_xz_mm[0] {
+                    [[cx, z0], [cx, z1]]
+                } else {
+                    [[x0, cz], [x1, cz]]
+                };
+                for [ex, ez] in endpoints {
+                    let idx = ez * side + ex;
+                    let h = working.heights_mm[idx];
+                    let steep = [
+                        (ex > 0).then(|| idx - 1),
+                        (ex + 1 < side).then_some(idx + 1),
+                        (ez > 0).then(|| idx - side),
+                        (ez + 1 < side).then_some(idx + side),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|n| !locked[n] && h.abs_diff(working.heights_mm[n]) > max_step_u32);
+                    if steep {
+                        active[idx] = true;
+                    }
                 }
             }
+        }
+
+        // Propagate apron slope relaxation strictly outward from `active` landmark/approach cells,
+        // bounded to `DEFAULT_APRON_RELAX_PASSES` hops and never touching unrelated interior terrain
+        // or the region's shared border seam samples.
+        for _ in 0..DEFAULT_APRON_RELAX_PASSES {
+            if !active.iter().any(|&a| a) {
+                break;
+            }
+            let mut next_active = vec![false; side * side];
+            for z in 1..side - 1 {
+                for x in 1..side - 1 {
+                    let idx = z * side + x;
+                    if locked[idx] {
+                        continue;
+                    }
+                    let h = i64::from(working.heights_mm[idx]);
+                    let mut low = i64::MIN;
+                    let mut high = i64::MAX;
+                    let mut has_active_neighbor = false;
+                    for n in [idx - 1, idx + 1, idx - side, idx + side] {
+                        if active[n] {
+                            has_active_neighbor = true;
+                            let nh = i64::from(working.heights_mm[n]);
+                            low = low.max(nh - max_step_i64);
+                            high = high.min(nh + max_step_i64);
+                        }
+                    }
+                    if has_active_neighbor && low <= high {
+                        let clamped = h
+                            .clamp(low, high)
+                            .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                            as i32;
+                        if clamped != working.heights_mm[idx] {
+                            working.heights_mm[idx] = clamped;
+                            cells_graded += 1;
+                            next_active[idx] = true;
+                        }
+                    }
+                }
+            }
+            active = next_active;
         }
     }
 
     // Re-sync water surface with terrain heights when needed.
-    for (water, &height) in region.water_mm.iter_mut().zip(&region.heights_mm) {
+    for (water, &height) in working.water_mm.iter_mut().zip(&working.heights_mm) {
         let expected = (height < WATER_MM).then_some(WATER_MM);
         if *water != expected {
             *water = expected;
@@ -1157,24 +1291,24 @@ pub fn solve_landmark_constraints(
     }
 
     // Prune invalid scatter sites and keep heights synced to ground.
-    let buildings = &region.settlement.buildings;
-    for zone in &mut region.scatter {
+    let buildings = &working.settlement.buildings;
+    for zone in &mut working.scatter {
         for list in [&mut zone.foliage_sites, &mut zone.prop_sites] {
             let before = list.len();
             list.retain_mut(|pos| {
-                let Some(cx) = nearest_sample(pos.0[0], side, spacing) else {
+                let Some(cx) = nearest_sample(i64::from(pos.0[0]), side, spacing) else {
                     return false;
                 };
-                let Some(cz) = nearest_sample(pos.0[2], side, spacing) else {
+                let Some(cz) = nearest_sample(i64::from(pos.0[2]), side, spacing) else {
                     return false;
                 };
                 let idx = cz * side + cx;
-                if region.water_mm[idx].is_some()
+                if working.water_mm[idx].is_some()
                     || inside_any_building(pos.0[0], pos.0[2], buildings)
                 {
                     return false;
                 }
-                pos.0[1] = region.heights_mm[idx];
+                pos.0[1] = working.heights_mm[idx];
                 true
             });
             scatter_pruned += before - list.len();
@@ -1182,22 +1316,24 @@ pub fn solve_landmark_constraints(
     }
 
     let bundle =
-        WorldBundle::new(region.clone()).map_err(|_| "Cannot serialize repaired region")?;
+        WorldBundle::new(working.clone()).map_err(|_| "Cannot serialize repaired region")?;
     let nav = NavBake::bake_with_clearance(&bundle, constraints.agent_clearance_mm)?;
 
     // Ensure wilderness spawn centre is never submerged or unwalkable.
-    if region.settlement.plaza.is_none()
-        && let Some(resolved) = solve_dry_spawn(region, &nav)
+    if working.settlement.plaza.is_none()
+        && let Some(resolved) = solve_dry_spawn(&working, &nav)
         && resolved.relocated
     {
-        region.settlement.centre = resolved.position;
+        working.settlement.centre = resolved.position;
         spawn_relocated = true;
     }
 
     let final_bundle =
-        WorldBundle::new(region.clone()).map_err(|_| "Cannot serialize final repaired region")?;
+        WorldBundle::new(working.clone()).map_err(|_| "Cannot serialize final repaired region")?;
     let final_nav = NavBake::bake_with_clearance(&final_bundle, constraints.agent_clearance_mm)?;
     let report = validate_landmarks(&final_bundle, &final_nav, &constraints.strict());
+
+    *region = working;
 
     Ok(ConstraintRepairSummary {
         cells_graded,
