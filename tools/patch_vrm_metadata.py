@@ -236,8 +236,9 @@ def validate_vrm_metadata(document: dict, require_mit: bool = False) -> list[str
             errors.append(f"meta.thumbnailImage must be a non-negative integer, got {thumb!r}")
         else:
             images = document.get("images")
-            if isinstance(images, list) and thumb >= len(images):
-                errors.append(f"meta.thumbnailImage index {thumb} is out of range (images={len(images)})")
+            if not isinstance(images, list) or thumb >= len(images):
+                count = len(images) if isinstance(images, list) else 0
+                errors.append(f"meta.thumbnailImage index {thumb} is out of range (images={count})")
 
     if "extensions" in meta and not isinstance(meta["extensions"], dict):
         errors.append("meta.extensions must be an object")
