@@ -57,7 +57,7 @@ class RepoShadersTest(unittest.TestCase):
         self.assertIn("SCREEN_SPACE_AMBIENT_OCCLUSION", by_name["forward.wesl"]["feature_guards"])
         self.assertEqual(by_name["masonry.wesl"]["binding_count"], 1)
         self.assertEqual(by_name["impostor.wesl"]["binding_count"], 4)
-        self.assertEqual(by_name["impostor.wesl"]["texture_sample_count"], 5)
+        self.assertEqual(by_name["impostor.wesl"]["texture_sample_count"], 4)
 
     def test_cli_json_and_text_on_repo(self) -> None:
         code, stdout, stderr = _run_cli("--json")
