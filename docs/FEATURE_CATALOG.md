@@ -655,7 +655,7 @@ Run `elnath_server` and `elnath_client --connect 127.0.0.1:5000` for one local L
 
 [Reproducible playtest release packager](evidence/2026-12-25-tools-playtest-release-packager.md) (`tools/package_playtest.py`) stages deterministic `elnath-<tag>-windows-x86_64/` folders and zips with sorted LF `SHA256SUMS.txt` (inner and outer), `release_manifest.json`, provenance verification and forbidden/private filename rejection (`*.ajian`, `Start.html`, `*.pdb`, `*.save`, `*.seats`). `tools/test_package_playtest.py` verifies bit-for-bit reproducibility across perturbed mtimes and tamper detection. No runtime caller.
 
-[Economy Option B active daily sink tuning](evidence/2026-12-25-economy-option-b-spec.md) (`tools/economy_option_b.py`) sweeps 365- and 1,000-day active daily sink policies and documents the candidate Rust fixed-point spec pending Ariel's selection. `tools/test_economy_option_b.py` verifies conservation, determinism and summary thresholds. No runtime caller.
+[Economy Option B active daily sink tuning](evidence/2026-12-25-economy-option-b-spec.md) (`tools/economy_option_b.py`) sweeps 365- and 1,000-day active daily sink policies and documents the candidate Rust fixed-point spec pending project-owner selection. `tools/test_economy_option_b.py` verifies conservation, determinism and summary thresholds. No runtime caller.
 
 [Fluent locale parity auditor](evidence/2026-12-25-tools-fluent-locale-auditor.md) (`tools/audit_locales.py`) checks `assets/locales/en-US.ftl` and `ja-JP.ftl` for key parity, duplicate keys, placeholder parity, select-expression default-variant cardinality, UTF-8 and LF hygiene. `tools/test_audit_locales.py` covers unit and CLI checks. No runtime caller.
 

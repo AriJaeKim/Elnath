@@ -284,7 +284,7 @@ On seed 42 every scenario raises `TIER_INFLATION:resident` after a year, because
 
 `--html` needs `plotly` and writes one self-contained page. `--marimo` needs `marimo` and writes a notebook, which needs `plotly` to draw its charts. Neither library is a project dependency, and CI installs neither.
 
-`tools/economy_report.py` extends `tools/economy_sim.py` (standard library only, exact baseline parity and strict per-side ledger conservation) to compare the baseline against five concrete resident-store cap, gather-stop, daily workshop upkeep, surplus spoilage, practice material sink and 1-raw stall tax policies over 365 days across scenarios and seeds. See [`docs/evidence/m3-economy-cap-study.md`](evidence/m3-economy-cap-study.md) for the decision matrix and JSON summary. Ariel chose a different policy, `cap_64_spoilage_1250bps_tax_1`: a 64-unit cap, 12.5% daily spoilage and a 1-raw stall tax. The study passes `sinks=False`, so its baseline is still the game before that choice.
+`tools/economy_report.py` extends `tools/economy_sim.py` (standard library only, exact baseline parity and strict per-side ledger conservation) to compare the baseline against five concrete resident-store cap, gather-stop, daily workshop upkeep, surplus spoilage, practice material sink and 1-raw stall tax policies over 365 days across scenarios and seeds. See [`docs/evidence/m3-economy-cap-study.md`](evidence/m3-economy-cap-study.md) for the decision matrix and JSON summary. The selected policy is `cap_64_spoilage_1250bps_tax_1`: a 64-unit cap, 12.5% daily spoilage and a 1-raw stall tax. The study passes `sinks=False`, so its baseline is still the game before that choice.
 
 ## Prop and avatar validation
 
