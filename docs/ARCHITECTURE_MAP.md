@@ -262,7 +262,9 @@ graph TD
 | `crates/elnath_sim/tests/worldgen_invariants.rs` | elnath_sim | test | 417 | 11 | 3 |
 | `crates/elnath_sim/tests/worldgen_sim.rs` | elnath_sim | test | 203 | 1 | 1 |
 | `crates/elnath_sim/tests/xr_bridge.rs` | elnath_sim | test | 285 | 5 | 5 |
-| `crates/elnath_worldgen/src/lib.rs` | elnath_worldgen | lib | 177 | 7 | 0 |
+| `crates/elnath_worldgen/src/biome.rs` | elnath_worldgen | lib | 451 | 10 | 2 |
+| `crates/elnath_worldgen/src/constraints.rs` | elnath_worldgen | lib | 1378 | 22 | 4 |
+| `crates/elnath_worldgen/src/lib.rs` | elnath_worldgen | lib | 230 | 10 | 0 |
 | `crates/elnath_worldgen/src/lod.rs` | elnath_worldgen | lib | 105 | 3 | 0 |
 | `crates/elnath_worldgen/src/main.rs` | elnath_worldgen | bin | 93 | 2 | 2 |
 | `crates/elnath_worldgen/src/nav.rs` | elnath_worldgen | lib | 447 | 16 | 0 |
@@ -270,6 +272,7 @@ graph TD
 | `crates/elnath_worldgen/src/residents.rs` | elnath_worldgen | lib | 125 | 1 | 0 |
 | `crates/elnath_worldgen/src/settlement.rs` | elnath_worldgen | lib | 331 | 8 | 2 |
 | `crates/elnath_worldgen/src/terrain.rs` | elnath_worldgen | lib | 243 | 11 | 3 |
+| `crates/elnath_worldgen/tests/biome_constraints.rs` | elnath_worldgen | test | 402 | 4 | 6 |
 | `crates/elnath_worldgen/tests/lod.rs` | elnath_worldgen | test | 143 | 2 | 5 |
 | `crates/elnath_worldgen/tests/nav.rs` | elnath_worldgen | test | 324 | 9 | 8 |
 | `crates/elnath_worldgen/tests/nav_bake.rs` | elnath_worldgen | test | 306 | 4 | 7 |
@@ -539,11 +542,13 @@ graph TD
 
 #### `elnath_worldgen`
 
+- Re-export in `crates/elnath_worldgen/src/lib.rs`: `pub use biome::{ BiomeKind, BiomeProfile, ElevationProfile, LANDMARK_AGENT_CLEARANCE_MM, MoistureProfile, PERMILLE_SCALE, RegionBiomeMetrics, ScatterBudget, SlopeProfile, WALKABLE_SLOPE_MM_PER_STEP, biome_profile, classify_biome, measure_region_biome, };`
+- Re-export in `crates/elnath_worldgen/src/lib.rs`: `pub use constraints::{ ConstrainedRegion, ConstraintRepairSummary, ConstraintViolation, DEFAULT_APRON_RELAX_PASSES, DEFAULT_MAX_APPROACH_SLOPE_MM, DEFAULT_MAX_LANDMARK_SLOPE_MM, DEFAULT_MIN_BUILDING_CLEARANCE_MM, DEFAULT_MIN_DRY_CLEARANCE_MM, LandmarkConstraints, LandmarkReport, RoadApproach, SpawnResolution, solve_dry_spawn, solve_landmark_constraints, solve_road_approaches, validate_landmarks, validate_landmarks_verified, };`
 - Re-export in `crates/elnath_worldgen/src/lib.rs`: `pub use lod::{ DistantRegionLod, LOD_CELLS, LOD_SIDE, LOD_SPACING_MM, LOD_STRIDE, generate_distant_lod, };`
 - Re-export in `crates/elnath_worldgen/src/lib.rs`: `pub use nav::{ LotReachability, MAX_CLEARANCE_MM, NAV_SCHEMA, NavBake, NavCell, ReachabilityReport, };`
 - Re-export in `crates/elnath_worldgen/src/lib.rs`: `pub use prefetch::{CLIENT_PREFETCH_WORKERS, Prefetcher, SERVER_PREFETCH_WORKERS};`
-- Public items: `const CLIENT_PREFETCH_WORKERS` (`crates/elnath_worldgen/src/prefetch.rs:17`), `const CORNER_CACHE_MAX` (`crates/elnath_worldgen/src/lib.rs:26`), `struct CornerCache` (`crates/elnath_worldgen/src/terrain.rs:79`), `struct DistantRegionLod` (`crates/elnath_worldgen/src/lod.rs:25`), `const HALO` (`crates/elnath_worldgen/src/terrain.rs:13`), `const HEIGHT_RANGE_MM` (`crates/elnath_worldgen/src/terrain.rs:10`), `const LOD_CELLS` (`crates/elnath_worldgen/src/lod.rs:11`), `const LOD_SIDE` (`crates/elnath_worldgen/src/lod.rs:13`), `const LOD_SPACING_MM` (`crates/elnath_worldgen/src/lod.rs:15`), `const LOD_STRIDE` (`crates/elnath_worldgen/src/lod.rs:9`), `struct LotReachability` (`crates/elnath_worldgen/src/nav.rs:58`), `const MAX_CLEARANCE_MM` (`crates/elnath_worldgen/src/nav.rs:15`), `const NAV_SCHEMA` (`crates/elnath_worldgen/src/nav.rs:8`), `struct NavBake` (`crates/elnath_worldgen/src/nav.rs:36`), `enum NavCell` (`crates/elnath_worldgen/src/nav.rs:23`), `struct Prefetcher` (`crates/elnath_worldgen/src/prefetch.rs:32`), `struct ReachabilityReport` (`crates/elnath_worldgen/src/nav.rs:67`), `struct RegionGenerator` (`crates/elnath_worldgen/src/lib.rs:84`), `const SERVER_PREFETCH_WORKERS` (`crates/elnath_worldgen/src/prefetch.rs:16`), `struct Site` (`crates/elnath_worldgen/src/settlement.rs:25`)
-- Public functions: `CornerCache::new` (`crates/elnath_worldgen/src/terrain.rs:87`), `DistantRegionLod::from_bundle` (`crates/elnath_worldgen/src/lod.rs:41`), `NavBake::bake` (`crates/elnath_worldgen/src/nav.rs:202`), `NavBake::bake_verified` (`crates/elnath_worldgen/src/nav.rs:207`), `NavBake::bake_with_clearance` (`crates/elnath_worldgen/src/nav.rs:213`), `NavBake::find_path` (`crates/elnath_worldgen/src/nav.rs:299`), `NavBake::find_path_mm` (`crates/elnath_worldgen/src/nav.rs:310`), `NavBake::reachability_report` (`crates/elnath_worldgen/src/nav.rs:389`), `NavBake::verify` (`crates/elnath_worldgen/src/nav.rs:262`), `Prefetcher::drain` (`crates/elnath_worldgen/src/prefetch.rs:110`), `Prefetcher::in_flight` (`crates/elnath_worldgen/src/prefetch.rs:133`), `Prefetcher::new` (`crates/elnath_worldgen/src/prefetch.rs:48`), `Prefetcher::request` (`crates/elnath_worldgen/src/prefetch.rs:81`), `RegionGenerator::generate` (`crates/elnath_worldgen/src/lib.rs:96`), `RegionGenerator::new` (`crates/elnath_worldgen/src/lib.rs:90`), `Site::contains` (`crates/elnath_worldgen/src/settlement.rs:38`), `elevation` (`crates/elnath_worldgen/src/terrain.rs:143`), `generate` (`crates/elnath_worldgen/src/lib.rs:78`), `generate_distant_lod` (`crates/elnath_worldgen/src/lod.rs:94`), `grade` (`crates/elnath_worldgen/src/settlement.rs:101`), `height_mm` (`crates/elnath_worldgen/src/terrain.rs:21`), `heights_mm` (`crates/elnath_worldgen/src/terrain.rs:30`), `place` (`crates/elnath_worldgen/src/settlement.rs:171`), `seed_resident` (`crates/elnath_worldgen/src/residents.rs:20`), `with_normal_border` (`crates/elnath_worldgen/src/terrain.rs:47`)
+- Public items: `enum BiomeKind` (`crates/elnath_worldgen/src/biome.rs:32`), `struct BiomeProfile` (`crates/elnath_worldgen/src/biome.rs:124`), `const CLIENT_PREFETCH_WORKERS` (`crates/elnath_worldgen/src/prefetch.rs:17`), `const CORNER_CACHE_MAX` (`crates/elnath_worldgen/src/lib.rs:41`), `struct ConstrainedRegion` (`crates/elnath_worldgen/src/constraints.rs:256`), `struct ConstraintRepairSummary` (`crates/elnath_worldgen/src/constraints.rs:245`), `enum ConstraintViolation` (`crates/elnath_worldgen/src/constraints.rs:119`), `struct CornerCache` (`crates/elnath_worldgen/src/terrain.rs:79`), `const DEFAULT_APRON_RELAX_PASSES` (`crates/elnath_worldgen/src/constraints.rs:29`), `const DEFAULT_MAX_APPROACH_SLOPE_MM` (`crates/elnath_worldgen/src/constraints.rs:25`), `const DEFAULT_MAX_LANDMARK_SLOPE_MM` (`crates/elnath_worldgen/src/constraints.rs:23`), `const DEFAULT_MIN_BUILDING_CLEARANCE_MM` (`crates/elnath_worldgen/src/constraints.rs:27`), `const DEFAULT_MIN_DRY_CLEARANCE_MM` (`crates/elnath_worldgen/src/constraints.rs:21`), `struct DistantRegionLod` (`crates/elnath_worldgen/src/lod.rs:25`), `struct ElevationProfile` (`crates/elnath_worldgen/src/biome.rs:68`), `const HALO` (`crates/elnath_worldgen/src/terrain.rs:13`), `const HEIGHT_RANGE_MM` (`crates/elnath_worldgen/src/terrain.rs:10`), `const LANDMARK_AGENT_CLEARANCE_MM` (`crates/elnath_worldgen/src/biome.rs:25`), `const LOD_CELLS` (`crates/elnath_worldgen/src/lod.rs:11`), `const LOD_SIDE` (`crates/elnath_worldgen/src/lod.rs:13`), `const LOD_SPACING_MM` (`crates/elnath_worldgen/src/lod.rs:15`), `const LOD_STRIDE` (`crates/elnath_worldgen/src/lod.rs:9`), `struct LandmarkConstraints` (`crates/elnath_worldgen/src/constraints.rs:37`), `struct LandmarkReport` (`crates/elnath_worldgen/src/constraints.rs:215`), `struct LotReachability` (`crates/elnath_worldgen/src/nav.rs:58`), `const MAX_CLEARANCE_MM` (`crates/elnath_worldgen/src/nav.rs:15`), `struct MoistureProfile` (`crates/elnath_worldgen/src/biome.rs:82`), `const NAV_SCHEMA` (`crates/elnath_worldgen/src/nav.rs:8`), `struct NavBake` (`crates/elnath_worldgen/src/nav.rs:36`), `enum NavCell` (`crates/elnath_worldgen/src/nav.rs:23`), `const PERMILLE_SCALE` (`crates/elnath_worldgen/src/biome.rs:19`), `struct Prefetcher` (`crates/elnath_worldgen/src/prefetch.rs:32`), `struct ReachabilityReport` (`crates/elnath_worldgen/src/nav.rs:67`), `struct RegionBiomeMetrics` (`crates/elnath_worldgen/src/biome.rs:136`), `struct RegionGenerator` (`crates/elnath_worldgen/src/lib.rs:107`), `struct RoadApproach` (`crates/elnath_worldgen/src/constraints.rs:106`), `const SERVER_PREFETCH_WORKERS` (`crates/elnath_worldgen/src/prefetch.rs:16`), `struct ScatterBudget` (`crates/elnath_worldgen/src/biome.rs:108`), `struct Site` (`crates/elnath_worldgen/src/settlement.rs:25`), `struct SlopeProfile` (`crates/elnath_worldgen/src/biome.rs:94`), `struct SpawnResolution` (`crates/elnath_worldgen/src/constraints.rs:95`), `const WALKABLE_SLOPE_MM_PER_STEP` (`crates/elnath_worldgen/src/biome.rs:23`)
+- Public functions: `BiomeKind::as_str` (`crates/elnath_worldgen/src/biome.rs:49`), `BiomeProfile::for_region` (`crates/elnath_worldgen/src/biome.rs:330`), `CornerCache::new` (`crates/elnath_worldgen/src/terrain.rs:87`), `DistantRegionLod::from_bundle` (`crates/elnath_worldgen/src/lod.rs:41`), `LandmarkConstraints::for_biome` (`crates/elnath_worldgen/src/constraints.rs:72`), `LandmarkConstraints::strict` (`crates/elnath_worldgen/src/constraints.rs:86`), `LandmarkReport::is_valid` (`crates/elnath_worldgen/src/constraints.rs:238`), `NavBake::bake` (`crates/elnath_worldgen/src/nav.rs:202`), `NavBake::bake_verified` (`crates/elnath_worldgen/src/nav.rs:207`), `NavBake::bake_with_clearance` (`crates/elnath_worldgen/src/nav.rs:213`), `NavBake::find_path` (`crates/elnath_worldgen/src/nav.rs:299`), `NavBake::find_path_mm` (`crates/elnath_worldgen/src/nav.rs:310`), `NavBake::reachability_report` (`crates/elnath_worldgen/src/nav.rs:389`), `NavBake::verify` (`crates/elnath_worldgen/src/nav.rs:262`), `Prefetcher::drain` (`crates/elnath_worldgen/src/prefetch.rs:110`), `Prefetcher::in_flight` (`crates/elnath_worldgen/src/prefetch.rs:133`), `Prefetcher::new` (`crates/elnath_worldgen/src/prefetch.rs:48`), `Prefetcher::request` (`crates/elnath_worldgen/src/prefetch.rs:81`), `RegionGenerator::generate` (`crates/elnath_worldgen/src/lib.rs:119`), `RegionGenerator::generate_constrained` (`crates/elnath_worldgen/src/lib.rs:124`), `RegionGenerator::new` (`crates/elnath_worldgen/src/lib.rs:113`), `Site::contains` (`crates/elnath_worldgen/src/settlement.rs:38`), `biome_profile` (`crates/elnath_worldgen/src/biome.rs:195`), `classify_biome` (`crates/elnath_worldgen/src/biome.rs:179`), `elevation` (`crates/elnath_worldgen/src/terrain.rs:143`), `generate` (`crates/elnath_worldgen/src/lib.rs:93`), `generate_constrained` (`crates/elnath_worldgen/src/lib.rs:101`), `generate_distant_lod` (`crates/elnath_worldgen/src/lod.rs:94`), `grade` (`crates/elnath_worldgen/src/settlement.rs:101`), `height_mm` (`crates/elnath_worldgen/src/terrain.rs:21`), `heights_mm` (`crates/elnath_worldgen/src/terrain.rs:30`), `measure_region_biome` (`crates/elnath_worldgen/src/biome.rs:337`), `place` (`crates/elnath_worldgen/src/settlement.rs:171`), `seed_resident` (`crates/elnath_worldgen/src/residents.rs:20`), `solve_dry_spawn` (`crates/elnath_worldgen/src/constraints.rs:347`), `solve_landmark_constraints` (`crates/elnath_worldgen/src/constraints.rs:999`), `solve_road_approaches` (`crates/elnath_worldgen/src/constraints.rs:457`), `validate_landmarks` (`crates/elnath_worldgen/src/constraints.rs:533`), `validate_landmarks_verified` (`crates/elnath_worldgen/src/constraints.rs:549`), `with_normal_border` (`crates/elnath_worldgen/src/terrain.rs:47`)
 
 ## 3. Call paths
 
@@ -911,11 +916,9 @@ elnath_client::main  crates/elnath_client/src/main.rs:209
         elnath_client::scene  crates/elnath_client/src/introspect.rs:557
           elnath_client::describe  crates/elnath_client/src/introspect.rs:533
             elnath_client::redact  crates/elnath_client/src/introspect.rs:326
-              elnath_net::SchemaName::as_str  crates/elnath_net/src/persistence/migrate.rs:51
               elnath_worldgen::Site::find  crates/elnath_worldgen/src/settlement.rs:43  (expanded above)
               elnath_client::is_marker  crates/elnath_client/src/introspect.rs:423
               elnath_client::is_path  crates/elnath_client/src/introspect.rs:399
-                elnath_net::SchemaName::as_str  crates/elnath_net/src/persistence/migrate.rs:51
               elnath_client::is_secret  crates/elnath_client/src/introspect.rs:439
                 elnath_client::is_marker  crates/elnath_client/src/introspect.rs:423
             elnath_client::components  crates/elnath_client/src/introspect.rs:503
@@ -991,12 +994,10 @@ elnath_client::main  crates/elnath_client/src/main.rs:209
     elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
     [schedule PostUpdate] elnath_client::dress  crates/elnath_client/src/silk.rs:503
       elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:88
-      elnath_net::SchemaName::as_str  crates/elnath_net/src/persistence/migrate.rs:51
       elnath_client::custom_surface  crates/elnath_client/src/silk.rs:436
         elnath_client::hosiery  crates/elnath_client/src/silk.rs:399
         elnath_client::paint_name  crates/elnath_client/src/silk.rs:430
           elnath_worldgen::Site::find  crates/elnath_worldgen/src/settlement.rs:43  (expanded above)
-        elnath_net::SchemaName::as_str  crates/elnath_net/src/persistence/migrate.rs:51
         elnath_client::surface  crates/elnath_client/src/silk.rs:404
           elnath_client::hosiery  crates/elnath_client/src/silk.rs:399
       elnath_client::surface  crates/elnath_client/src/silk.rs:404  (expanded above)
@@ -1025,7 +1026,6 @@ elnath_client::main  crates/elnath_client/src/main.rs:209
         elnath_core::CharacterProfile::from_seed  crates/elnath_core/src/character.rs:185
       elnath_core::CharacterProfile::default  crates/elnath_core/src/character.rs:155
       elnath_client::skin_tint  crates/elnath_client/src/silk.rs:480  (expanded above)
-      elnath_net::SchemaName::as_str  crates/elnath_net/src/persistence/migrate.rs:51
       elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:88
       elnath_client::fit_spring  crates/elnath_client/src/fitting.rs:26
       elnath_client::morph  crates/elnath_client/src/fitting.rs:78
@@ -1237,7 +1237,6 @@ elnath_client::main  crates/elnath_client/src/main.rs:209
               elnath_client::smoothstep  crates/elnath_client/src/secondary/soft_tissue.rs:356
             elnath_client::Vertex::share  crates/elnath_client/src/secondary/soft_tissue.rs:538
           elnath_client::Vertex::share  crates/elnath_client/src/secondary/soft_tissue.rs:538
-          elnath_net::SchemaName::as_str  crates/elnath_net/src/persistence/migrate.rs:51
           elnath_client::peaks  crates/elnath_client/src/secondary/soft_tissue.rs:900
           elnath_client::Layers::new  crates/elnath_client/src/secondary/soft_tissue.rs:933
             elnath_sim::Simulation::entry  crates/elnath_sim/src/simulation.rs:1038  (expanded above)
@@ -1283,9 +1282,9 @@ elnath_client::main  crates/elnath_client/src/main.rs:209
     elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:80
     elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:88
     elnath_client::Horizon::tile  crates/elnath_client/src/horizon.rs:87
-    elnath_worldgen::generate  crates/elnath_worldgen/src/lib.rs:78
-      elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:107
-        elnath_worldgen::Ground::new  crates/elnath_worldgen/src/lib.rs:47
+    elnath_worldgen::generate  crates/elnath_worldgen/src/lib.rs:93
+      elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:160
+        elnath_worldgen::Ground::new  crates/elnath_worldgen/src/lib.rs:62
           elnath_worldgen::elevation  crates/elnath_worldgen/src/terrain.rs:143
             elnath_worldgen::CornerCache::cell  crates/elnath_worldgen/src/terrain.rs:96
             elnath_worldgen::corner_window  crates/elnath_worldgen/src/terrain.rs:115
@@ -1294,20 +1293,18 @@ elnath_client::main  crates/elnath_client/src/main.rs:209
             elnath_worldgen::heights_mm  crates/elnath_worldgen/src/terrain.rs:30
             elnath_worldgen::Site::find  crates/elnath_worldgen/src/settlement.rs:43  (expanded above)
             elnath_worldgen::Site::distance  crates/elnath_worldgen/src/settlement.rs:34
-          elnath_worldgen::RegionGenerator::generate  crates/elnath_worldgen/src/lib.rs:96
-            elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:107  (expanded above)
+          elnath_worldgen::RegionGenerator::generate  crates/elnath_worldgen/src/lib.rs:119
+            elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:160  (expanded above)
           elnath_worldgen::with_normal_border  crates/elnath_worldgen/src/terrain.rs:47
           elnath_worldgen::heights_mm  crates/elnath_worldgen/src/terrain.rs:30
         elnath_worldgen::place  crates/elnath_worldgen/src/settlement.rs:171
-          elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:28
+          elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:43
           elnath_worldgen::height_mm  crates/elnath_worldgen/src/terrain.rs:21
             elnath_worldgen::to_mm  crates/elnath_worldgen/src/terrain.rs:25
           elnath_worldgen::layout  crates/elnath_worldgen/src/settlement.rs:125
           elnath_worldgen::grammar  crates/elnath_worldgen/src/settlement.rs:156
           elnath_worldgen::seed_resident  crates/elnath_worldgen/src/residents.rs:20
-        elnath_worldgen::Site::contains  crates/elnath_worldgen/src/settlement.rs:38
-          elnath_worldgen::Site::distance  crates/elnath_worldgen/src/settlement.rs:34
-        elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:28
+        elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:43
         elnath_core::WorldBundle::new  crates/elnath_core/src/region.rs:190
           elnath_core::digest  crates/elnath_core/src/lib.rs:31
       elnath_worldgen::CornerCache::new  crates/elnath_worldgen/src/terrain.rs:87
@@ -1605,8 +1602,6 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_cli.rs:40
           elnath_sim::Shore::new  crates/elnath_sim/src/shore.rs:18
         elnath_worldgen::NavBake::bake  crates/elnath_worldgen/src/nav.rs:202
           elnath_worldgen::NavBake::bake_with_clearance  crates/elnath_worldgen/src/nav.rs:213
-            elnath_worldgen::Site::contains  crates/elnath_worldgen/src/settlement.rs:38
-              elnath_worldgen::Site::distance  crates/elnath_worldgen/src/settlement.rs:34
             elnath_core::WorldBundle::verify  crates/elnath_core/src/region.rs:199
               elnath_core::digest  crates/elnath_core/src/lib.rs:31
             elnath_worldgen::NavBake::bake_checked  crates/elnath_worldgen/src/nav.rs:226
@@ -1873,7 +1868,6 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_cli.rs:40
 ```text
 elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:448
   elnath_net::parse  crates/elnath_net/src/bin/elnath_server.rs:110
-    elnath_net::SchemaName::as_str  crates/elnath_net/src/persistence/migrate.rs:51
     elnath_net::path  crates/elnath_net/src/bin/elnath_server.rs:105
     elnath_net::SeatToken::from_hex  crates/elnath_net/src/token.rs:220
       elnath_net::unhex_into  crates/elnath_net/src/token.rs:603
@@ -2173,8 +2167,6 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:448
             elnath_sim::Atlas::is_staged  crates/elnath_sim/src/atlas.rs:459  (expanded above)
             elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:451
           elnath_worldgen::Prefetcher::request  crates/elnath_worldgen/src/prefetch.rs:81
-            elnath_worldgen::Site::contains  crates/elnath_worldgen/src/settlement.rs:38
-              elnath_worldgen::Site::distance  crates/elnath_worldgen/src/settlement.rs:34
             elnath_worldgen::Prefetcher::stop  crates/elnath_worldgen/src/prefetch.rs:146
         elnath_sim::Atlas::expedition_revision  crates/elnath_sim/src/atlas.rs:245
           elnath_sim::Expedition::revision  crates/elnath_sim/src/expedition.rs:119
@@ -2194,16 +2186,16 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:448
         elnath_sim::Market::count  crates/elnath_sim/src/market.rs:88
     elnath_net::enable_revocation_reload  crates/elnath_net/src/revocations.rs:91
       [schedule Update] elnath_net::reload_revocations  crates/elnath_net/src/revocations.rs:102
-    elnath_worldgen::RegionGenerator::default  crates/elnath_worldgen/src/lib.rs:102
-      elnath_worldgen::RegionGenerator::new  crates/elnath_worldgen/src/lib.rs:90
+    elnath_worldgen::RegionGenerator::default  crates/elnath_worldgen/src/lib.rs:155
+      elnath_worldgen::RegionGenerator::new  crates/elnath_worldgen/src/lib.rs:113
         elnath_worldgen::CornerCache::new  crates/elnath_worldgen/src/terrain.rs:87
     elnath_net::prefetch_regions  crates/elnath_net/src/server.rs:858
       elnath_worldgen::Prefetcher::new  crates/elnath_worldgen/src/prefetch.rs:48
         elnath_worldgen::work  crates/elnath_worldgen/src/prefetch.rs:156
           elnath_worldgen::make  crates/elnath_worldgen/src/prefetch.rs:177
-            elnath_worldgen::generate  crates/elnath_worldgen/src/lib.rs:78
-              elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:107
-                elnath_worldgen::Ground::new  crates/elnath_worldgen/src/lib.rs:47
+            elnath_worldgen::generate  crates/elnath_worldgen/src/lib.rs:93
+              elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:160
+                elnath_worldgen::Ground::new  crates/elnath_worldgen/src/lib.rs:62
                   elnath_worldgen::elevation  crates/elnath_worldgen/src/terrain.rs:143
                     elnath_worldgen::CornerCache::cell  crates/elnath_worldgen/src/terrain.rs:96
                     elnath_worldgen::corner_window  crates/elnath_worldgen/src/terrain.rs:115
@@ -2212,19 +2204,18 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:448
                     elnath_worldgen::heights_mm  crates/elnath_worldgen/src/terrain.rs:30
                     elnath_worldgen::Site::find  crates/elnath_worldgen/src/settlement.rs:43  (expanded above)
                     elnath_worldgen::Site::distance  crates/elnath_worldgen/src/settlement.rs:34
-                  elnath_worldgen::RegionGenerator::generate  crates/elnath_worldgen/src/lib.rs:96
-                    elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:107  (expanded above)
+                  elnath_worldgen::RegionGenerator::generate  crates/elnath_worldgen/src/lib.rs:119
+                    elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:160  (expanded above)
                   elnath_worldgen::with_normal_border  crates/elnath_worldgen/src/terrain.rs:47
                   elnath_worldgen::heights_mm  crates/elnath_worldgen/src/terrain.rs:30
                 elnath_worldgen::place  crates/elnath_worldgen/src/settlement.rs:171
-                  elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:28
+                  elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:43
                   elnath_worldgen::height_mm  crates/elnath_worldgen/src/terrain.rs:21
                     elnath_worldgen::to_mm  crates/elnath_worldgen/src/terrain.rs:25
                   elnath_worldgen::layout  crates/elnath_worldgen/src/settlement.rs:125
                   elnath_worldgen::grammar  crates/elnath_worldgen/src/settlement.rs:156
                   elnath_worldgen::seed_resident  crates/elnath_worldgen/src/residents.rs:20
-                elnath_worldgen::Site::contains  crates/elnath_worldgen/src/settlement.rs:38  (expanded above)
-                elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:28
+                elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:43
                 elnath_core::WorldBundle::new  crates/elnath_core/src/region.rs:190
                   elnath_core::digest  crates/elnath_core/src/lib.rs:31
               elnath_worldgen::CornerCache::new  crates/elnath_worldgen/src/terrain.rs:87
@@ -2249,6 +2240,7 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:448
     [schedule Last] elnath_net::report_commits  crates/elnath_net/src/server.rs:867
       elnath_net::RepairCommits::stats  crates/elnath_net/src/persistence/repair_commits.rs:88
   elnath_net::PgStore::run  crates/elnath_net/src/persistence/pg_store.rs:306
+    elnath_worldgen::LandmarkReport::is_valid  crates/elnath_worldgen/src/constraints.rs:238
     elnath_net::Failure::from  crates/elnath_net/src/persistence/pg_store.rs:176
     elnath_net::Failure::from  crates/elnath_net/src/persistence/pg_store.rs:185
       elnath_net::classify  crates/elnath_net/src/persistence/pg_store.rs:192
@@ -2258,7 +2250,6 @@ elnath_net::main  crates/elnath_net/src/bin/elnath_server.rs:448
         elnath_sim::Simulation::build  crates/elnath_sim/src/simulation.rs:533  (expanded above)
         elnath_worldgen::NavBake::bake  crates/elnath_worldgen/src/nav.rs:202
           elnath_worldgen::NavBake::bake_with_clearance  crates/elnath_worldgen/src/nav.rs:213
-            elnath_worldgen::Site::contains  crates/elnath_worldgen/src/settlement.rs:38  (expanded above)
             elnath_core::WorldBundle::verify  crates/elnath_core/src/region.rs:199  (expanded above)
             elnath_worldgen::NavBake::bake_checked  crates/elnath_worldgen/src/nav.rs:226  (expanded above)
       elnath_sim::Simulation::step  crates/elnath_sim/src/simulation.rs:1225
@@ -2485,6 +2476,7 @@ elnath_sim::main  crates/elnath_sim/src/main.rs:150
     elnath_sim::Game::new  crates/elnath_sim/src/lib.rs:238
       elnath_core::ValleyMap::parse  crates/elnath_core/src/lib.rs:126
     elnath_core::digest  crates/elnath_core/src/lib.rs:31
+    elnath_worldgen::BiomeKind::as_str  crates/elnath_worldgen/src/biome.rs:49
     elnath_sim::Journal::evaluate  crates/elnath_sim/src/journal.rs:91
       elnath_sim::Game::turn_digest  crates/elnath_sim/src/journal.rs:34
         elnath_core::digest  crates/elnath_core/src/lib.rs:31
@@ -2640,8 +2632,6 @@ elnath_sim::main  crates/elnath_sim/src/bin/elnath_journal.rs:31
           elnath_sim::Simulation::build  crates/elnath_sim/src/simulation.rs:533  (expanded above)
           elnath_worldgen::NavBake::bake  crates/elnath_worldgen/src/nav.rs:202
             elnath_worldgen::NavBake::bake_with_clearance  crates/elnath_worldgen/src/nav.rs:213
-              elnath_worldgen::Site::contains  crates/elnath_worldgen/src/settlement.rs:38
-                elnath_worldgen::Site::distance  crates/elnath_worldgen/src/settlement.rs:34
               elnath_core::WorldBundle::verify  crates/elnath_core/src/region.rs:199  (expanded above)
               elnath_worldgen::NavBake::bake_checked  crates/elnath_worldgen/src/nav.rs:226  (expanded above)
         elnath_sim::SessionJournal::start  crates/elnath_sim/src/session.rs:177
@@ -2654,9 +2644,9 @@ elnath_sim::main  crates/elnath_sim/src/bin/elnath_journal.rs:31
 ```text
 elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
   elnath_worldgen::parse_args  crates/elnath_worldgen/src/main.rs:5
-  elnath_worldgen::generate  crates/elnath_worldgen/src/lib.rs:78
-    elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:107
-      elnath_worldgen::Ground::new  crates/elnath_worldgen/src/lib.rs:47
+  elnath_worldgen::generate  crates/elnath_worldgen/src/lib.rs:93
+    elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:160
+      elnath_worldgen::Ground::new  crates/elnath_worldgen/src/lib.rs:62
         elnath_worldgen::elevation  crates/elnath_worldgen/src/terrain.rs:143
           elnath_worldgen::CornerCache::cell  crates/elnath_worldgen/src/terrain.rs:96
           elnath_worldgen::corner_window  crates/elnath_worldgen/src/terrain.rs:115
@@ -2666,26 +2656,23 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
           elnath_worldgen::Site::find  crates/elnath_worldgen/src/settlement.rs:43
             elnath_worldgen::widen  crates/elnath_worldgen/src/settlement.rs:92
           elnath_worldgen::Site::distance  crates/elnath_worldgen/src/settlement.rs:34
-        elnath_worldgen::RegionGenerator::generate  crates/elnath_worldgen/src/lib.rs:96
-          elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:107  (expanded above)
+        elnath_worldgen::RegionGenerator::generate  crates/elnath_worldgen/src/lib.rs:119
+          elnath_worldgen::generate_with  crates/elnath_worldgen/src/lib.rs:160  (expanded above)
         elnath_worldgen::with_normal_border  crates/elnath_worldgen/src/terrain.rs:47
         elnath_worldgen::heights_mm  crates/elnath_worldgen/src/terrain.rs:30
       elnath_worldgen::place  crates/elnath_worldgen/src/settlement.rs:171
-        elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:28
+        elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:43
         elnath_worldgen::height_mm  crates/elnath_worldgen/src/terrain.rs:21
           elnath_worldgen::to_mm  crates/elnath_worldgen/src/terrain.rs:25
         elnath_worldgen::layout  crates/elnath_worldgen/src/settlement.rs:125
         elnath_worldgen::grammar  crates/elnath_worldgen/src/settlement.rs:156
         elnath_worldgen::seed_resident  crates/elnath_worldgen/src/residents.rs:20
-      elnath_worldgen::Site::contains  crates/elnath_worldgen/src/settlement.rs:38
-        elnath_worldgen::Site::distance  crates/elnath_worldgen/src/settlement.rs:34
-      elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:28
+      elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:43
       elnath_core::WorldBundle::new  crates/elnath_core/src/region.rs:190
         elnath_core::digest  crates/elnath_core/src/lib.rs:31
     elnath_worldgen::CornerCache::new  crates/elnath_worldgen/src/terrain.rs:87
   elnath_worldgen::NavBake::bake  crates/elnath_worldgen/src/nav.rs:202
     elnath_worldgen::NavBake::bake_with_clearance  crates/elnath_worldgen/src/nav.rs:213
-      elnath_worldgen::Site::contains  crates/elnath_worldgen/src/settlement.rs:38  (expanded above)
       elnath_core::WorldBundle::verify  crates/elnath_core/src/region.rs:199
         elnath_core::digest  crates/elnath_core/src/lib.rs:31
       elnath_worldgen::NavBake::bake_checked  crates/elnath_worldgen/src/nav.rs:226
@@ -2700,7 +2687,6 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
         elnath_core::digest  crates/elnath_core/src/lib.rs:31
   elnath_worldgen::NavBake::verify  crates/elnath_worldgen/src/nav.rs:262
     elnath_worldgen::valid_grid  crates/elnath_worldgen/src/nav.rs:442
-    elnath_worldgen::Site::contains  crates/elnath_worldgen/src/settlement.rs:38  (expanded above)
     elnath_worldgen::cell_counts  crates/elnath_worldgen/src/nav.rs:89
     elnath_worldgen::components  crates/elnath_worldgen/src/nav.rs:103  (expanded above)
     elnath_core::digest  crates/elnath_core/src/lib.rs:31
@@ -3942,7 +3928,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::Inventory::valid` | pub | `crates/elnath_core/src/craft.rs:436` | `elnath_client::Inventory::validate` | - |
 | `elnath_core::digest` | pub | `crates/elnath_core/src/lib.rs:31` | `elnath_client::Report::read`, `elnath_core::WorldBundle::new`, `elnath_core::WorldBundle::verify`, `elnath_net::ZoneView::digest`, `elnath_sim::Atlas::digest_uncached`, `elnath_sim::Atlas::digest_with_stats`, `elnath_sim::Atlas::restore`, `elnath_sim::Expedition::new`, `elnath_sim::Game::turn_digest`, `elnath_sim::Journal::open`, `elnath_sim::PracticeDummy::digest`, `elnath_sim::SessionJournal::digest`, `elnath_sim::Simulation::digest`, `elnath_sim::Simulation::restore`, `elnath_worldgen::NavBake::bake_checked`, `elnath_worldgen::NavBake::reachability_report`, `elnath_worldgen::NavBake::verify` | `crates/elnath_client/src/introspect.rs` (1), `crates/elnath_core/src/content.rs` (1), `crates/elnath_core/src/lib.rs` (3), `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs` (1), `crates/elnath_net/tests/race_model_check.rs` (1), `crates/elnath_sim/src/atlas.rs` (2), `crates/elnath_sim/src/content_ir.rs` (1), `crates/elnath_sim/src/simulation.rs` (2), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/atlas_codec.rs` (2), `crates/elnath_sim/tests/economy_stress.rs` (2), `crates/elnath_sim/tests/race.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (3), `crates/elnath_worldgen/tests/nav_bake.rs` (2), `crates/elnath_worldgen/tests/regions.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (4) |
 | `elnath_core::seal` | pub | `crates/elnath_core/src/lib.rs:43` | `elnath_sim::Atlas::save`, `elnath_sim::Simulation::save` | `crates/elnath_core/src/lib.rs` (2) |
-| `elnath_core::HashSink::fill` | private | `crates/elnath_core/src/lib.rs:74` | `elnath_core::HashSink::write_all`, `elnath_worldgen::classify` | `crates/elnath_worldgen/tests/lod.rs` (1), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1) |
+| `elnath_core::HashSink::fill` | private | `crates/elnath_core/src/lib.rs:74` | `elnath_core::HashSink::write_all`, `elnath_worldgen::classify` | `crates/elnath_worldgen/src/constraints.rs` (1), `crates/elnath_worldgen/tests/lod.rs` (1), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1) |
 | `elnath_core::HashSink::write` | private | `crates/elnath_core/src/lib.rs:86` | `elnath_sim::Journal::open` | - |
 | `elnath_core::HashSink::write_all` | private | `crates/elnath_core/src/lib.rs:94` | `elnath_client::Report::write`, `elnath_client::write_report`, `elnath_core::HashSink::write`, `elnath_net::History::write_postings`, `elnath_net::Saves::write`, `elnath_net::SeatFile::commit`, `elnath_net::main`, `elnath_net::seal`, `elnath_net::stage`, `elnath_net::update_revocations`, `elnath_sim::Journal::play`, `elnath_sim::SessionJournal::save` | `crates/elnath_net/src/persistence.rs` (2), `crates/elnath_net/src/persistence/migrate.rs` (1), `crates/elnath_net/src/persistence/seat_numbers.rs` (1), `crates/elnath_net/tests/common/fake_pg.rs` (3) |
 | `elnath_core::HashSink::flush` | private | `crates/elnath_core/src/lib.rs:103` | `elnath_sim::main`, `elnath_worldgen::main` | - |
@@ -3953,9 +3939,9 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::PositionMm::metres` | pub | `crates/elnath_core/src/region.rs:10` | `elnath_client::Bout::tick`, `elnath_client::Controls::intent`, `elnath_client::Motion::feet`, `elnath_client::Valley::clear`, `elnath_client::advance`, `elnath_client::approach`, `elnath_client::density`, `elnath_client::facade_subject`, `elnath_client::lamp_sites`, `elnath_client::lamps`, `elnath_client::lay`, `elnath_client::paved`, `elnath_client::plant`, `elnath_client::refresh`, `elnath_client::spawn`, `elnath_client::stage`, `elnath_client::stream`, `elnath_client::terrain_mesh`, `elnath_client::the_dummy_stands_clear_and_behind_every_capture_camera`, `elnath_client::tree_sites`, `elnath_client::verge`, `elnath_client::walk`, `elnath_sim::Game::apply`, `elnath_sim::Terrain::new`, `elnath_sim::Terrain::sight_line_clear`, `elnath_sim::Terrain::spawn`, `elnath_sim::Terrain::surface_mm`, `elnath_sim::Terrain::walk` | `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/garden.rs` (1), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/render_qa.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_sim/src/terrain.rs` (2) |
 | `elnath_core::PositionMm::is_origin` | pub | `crates/elnath_core/src/region.rs:13` | serde attribute at `crates/elnath_sim/src/lib.rs:84` | - |
 | `elnath_core::Resident::deref` | private | `crates/elnath_core/src/region.rs:99` | - | - |
-| `elnath_core::WorldBundle::new` | pub | `crates/elnath_core/src/region.rs:190` | `elnath_worldgen::generate_with` | `crates/elnath_net/tests/common/mod.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_sim/src/simulation.rs` (6), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/tests/atlas.rs` (6), `crates/elnath_sim/tests/atlas_profile.rs` (1), `crates/elnath_sim/tests/crafting.rs` (1), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/flooded_border.rs` (2), `crates/elnath_sim/tests/hitbox.rs` (1), `crates/elnath_sim/tests/inspection.rs` (2), `crates/elnath_sim/tests/living.rs` (1), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (5), `crates/elnath_sim/tests/sim_perf.rs` (2), `crates/elnath_sim/tests/support/village.rs` (1), `crates/elnath_sim/tests/xr_bridge.rs` (1), `crates/elnath_worldgen/tests/lod.rs` (1), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/nav_bake.rs` (2), `crates/elnath_worldgen/tests/profile.rs` (1), `crates/elnath_worldgen/tests/regions.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (1) |
+| `elnath_core::WorldBundle::new` | pub | `crates/elnath_core/src/region.rs:190` | `elnath_worldgen::generate_with`, `elnath_worldgen::solve_landmark_constraints` | `crates/elnath_net/tests/common/mod.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_sim/src/simulation.rs` (6), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/tests/atlas.rs` (6), `crates/elnath_sim/tests/atlas_profile.rs` (1), `crates/elnath_sim/tests/crafting.rs` (1), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/flooded_border.rs` (2), `crates/elnath_sim/tests/hitbox.rs` (1), `crates/elnath_sim/tests/inspection.rs` (2), `crates/elnath_sim/tests/living.rs` (1), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (5), `crates/elnath_sim/tests/sim_perf.rs` (2), `crates/elnath_sim/tests/support/village.rs` (1), `crates/elnath_sim/tests/xr_bridge.rs` (1), `crates/elnath_worldgen/src/constraints.rs` (3), `crates/elnath_worldgen/tests/biome_constraints.rs` (1), `crates/elnath_worldgen/tests/lod.rs` (1), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/nav_bake.rs` (2), `crates/elnath_worldgen/tests/profile.rs` (1), `crates/elnath_worldgen/tests/regions.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (1) |
 | `elnath_core::WorldBundle::verify` | pub | `crates/elnath_core/src/region.rs:199` | `elnath_core::VerifiedBundle::new`, `elnath_worldgen::NavBake::bake_with_clearance` | - |
-| `elnath_core::VerifiedBundle::new` | pub | `crates/elnath_core/src/region.rs:224` | `elnath_sim::Atlas::generate`, `elnath_sim::Atlas::stage_prefetched`, `elnath_worldgen::make` | `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1) |
+| `elnath_core::VerifiedBundle::new` | pub | `crates/elnath_core/src/region.rs:224` | `elnath_sim::Atlas::generate`, `elnath_sim::Atlas::stage_prefetched`, `elnath_worldgen::generate_constrained_with`, `elnath_worldgen::make` | `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_worldgen/tests/biome_constraints.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1) |
 | `elnath_core::VerifiedBundle::deref` | private | `crates/elnath_core/src/region.rs:232` | - | - |
 | `elnath_core::Stamina::default` | private | `crates/elnath_core/src/stamina.rs:22` | `elnath_core::Stamina::is_idle` | `crates/elnath_core/src/stamina.rs` (2) |
 | `elnath_core::Stamina::current` | pub | `crates/elnath_core/src/stamina.rs:31` | `elnath_client::current`, `elnath_client::refresh`, `elnath_client::tone`, `elnath_sim::Dodge::valid` | `crates/elnath_core/src/stamina.rs` (2), `crates/elnath_sim/src/simulation.rs` (1), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (1), `crates/elnath_sim/tests/session.rs` (1) |
@@ -4071,7 +4057,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net::settles` | private | `crates/elnath_net/src/persistence/commit_worker.rs:363` | `elnath_net::commit` | - |
 | `elnath_net::checksum` | private | `crates/elnath_net/src/persistence/migrate.rs:22` | `elnath_net::migrate`, `elnath_net::pending` | `crates/elnath_net/src/persistence/migrate.rs` (2) |
 | `elnath_net::SchemaName::parse` | pub(super) | `crates/elnath_net/src/persistence/migrate.rs:38` | `elnath_net::PgStore::open_url` | `crates/elnath_net/src/persistence/migrate.rs` (1), `crates/elnath_net/src/persistence/pg_store.rs` (3) |
-| `elnath_net::SchemaName::as_str` | pub(super) | `crates/elnath_net/src/persistence/migrate.rs:51` | `elnath_client::CueTrack::read`, `elnath_client::Meshes::pose`, `elnath_client::Run::time`, `elnath_client::advance`, `elnath_client::bind`, `elnath_client::custom_surface`, `elnath_client::dress`, `elnath_client::fit`, `elnath_client::help_dialogue`, `elnath_client::is_path`, `elnath_client::redact`, `elnath_client::refresh`, `elnath_client::resident_name`, `elnath_client::scalp_role`, `elnath_client::tune_and_withheld_angles_frame_the_traveler_and_serialize`, `elnath_net::PgStore::fmt`, `elnath_net::configure`, `elnath_net::migrate`, `elnath_net::parse` | `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/introspect.rs` (1), `crates/elnath_client/src/live.rs` (5), `crates/elnath_client/src/mesh_lod.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs` (1), `crates/elnath_net/tests/cli_help.rs` (4), `crates/elnath_net/tests/transactional_persistence.rs` (1) |
+| `elnath_net::SchemaName::as_str` | pub(super) | `crates/elnath_net/src/persistence/migrate.rs:51` | - | - |
 | `elnath_net::SchemaName::quoted` | private | `crates/elnath_net/src/persistence/migrate.rs:55` | `elnath_net::SchemaName::qualify`, `elnath_net::migrate` | - |
 | `elnath_net::SchemaName::qualify` | private | `crates/elnath_net/src/persistence/migrate.rs:59` | `elnath_net::migrate` | `crates/elnath_net/src/persistence/migrate.rs` (1) |
 | `elnath_net::SchemaName::lock_key` | pub(super) | `crates/elnath_net/src/persistence/migrate.rs:64` | `elnath_net::PgStore::run`, `elnath_net::migrate` | `crates/elnath_net/src/persistence/migrate.rs` (1) |
@@ -4683,13 +4669,47 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::XrIntentBridge::latest_pose` | pub | `crates/elnath_sim/src/xr_bridge.rs:29` | - | `crates/elnath_sim/tests/xr_bridge.rs` (4) |
 | `elnath_sim::XrIntentBridge::take_turn` | pub | `crates/elnath_sim/src/xr_bridge.rs:35` | - | `crates/elnath_sim/tests/xr_bridge.rs` (2) |
 | `elnath_sim::XrIntentBridge::accept` | pub | `crates/elnath_sim/src/xr_bridge.rs:45` | - | `crates/elnath_net/src/persistence/migrate.rs` (1), `crates/elnath_sim/tests/xr_bridge.rs` (5) |
-| `elnath_worldgen::position` | private | `crates/elnath_worldgen/src/lib.rs:28` | `elnath_client::Skeleton::sole_positions`, `elnath_worldgen::generate_with`, `elnath_worldgen::place` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_worldgen::Ground::new` | private | `crates/elnath_worldgen/src/lib.rs:47` | `elnath_worldgen::generate_distant_lod`, `elnath_worldgen::generate_with` | - |
-| `elnath_worldgen::generate` | pub | `crates/elnath_worldgen/src/lib.rs:78` | `elnath_client::advance`, `elnath_client::qa_checks_leave_replay_and_the_existing_suites_alone`, `elnath_client::stream`, `elnath_worldgen::main`, `elnath_worldgen::make` | `crates/elnath_client/src/ajian_gestures.rs` (1), `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/garden.rs` (2), `crates/elnath_client/src/holdout.rs` (1), `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/qa.rs` (1), `crates/elnath_client/src/render_qa.rs` (1), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/src/movement.rs` (1), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_sim/src/glide.rs` (1), `crates/elnath_sim/src/route.rs` (1), `crates/elnath_sim/src/simulation.rs` (1), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (1), `crates/elnath_sim/src/terrain.rs` (1), `crates/elnath_sim/tests/atlas.rs` (14), `crates/elnath_sim/tests/atlas_codec.rs` (1), `crates/elnath_sim/tests/flooded_border.rs` (2), `crates/elnath_sim/tests/inspection.rs` (2), `crates/elnath_sim/tests/market.rs` (2), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (2), `crates/elnath_sim/tests/seed_sweep.rs` (2), `crates/elnath_sim/tests/session.rs` (3), `crates/elnath_sim/tests/sim_perf.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (1), `crates/elnath_sim/tests/worldgen_sim.rs` (1), `crates/elnath_sim/tests/xr_bridge.rs` (1), `crates/elnath_worldgen/tests/lod.rs` (3), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/nav_bake.rs` (4), `crates/elnath_worldgen/tests/prefetch.rs` (4), `crates/elnath_worldgen/tests/profile.rs` (2), `crates/elnath_worldgen/tests/regions.rs` (6), `crates/elnath_worldgen/tests/zero_drift.rs` (2) |
-| `elnath_worldgen::RegionGenerator::new` | pub | `crates/elnath_worldgen/src/lib.rs:90` | `elnath_worldgen::RegionGenerator::default` | `crates/elnath_worldgen/tests/prefetch.rs` (1) |
-| `elnath_worldgen::RegionGenerator::generate` | pub | `crates/elnath_worldgen/src/lib.rs:96` | `elnath_worldgen::Ground::new` | `crates/elnath_worldgen/tests/prefetch.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (1) |
-| `elnath_worldgen::RegionGenerator::default` | private | `crates/elnath_worldgen/src/lib.rs:102` | `elnath_client::Horizon::with_workers`, `elnath_net::serving_app` | `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_worldgen/tests/prefetch.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (1) |
-| `elnath_worldgen::generate_with` | private | `crates/elnath_worldgen/src/lib.rs:107` | `elnath_worldgen::RegionGenerator::generate`, `elnath_worldgen::generate` | - |
+| `elnath_worldgen::BiomeKind::as_str` | pub | `crates/elnath_worldgen/src/biome.rs:49` | `elnath_sim::Journal::open`, `elnath_sim::Simulation::reply`, `elnath_worldgen::BiomeKind::fmt` | `crates/elnath_sim/tests/atlas_codec.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (1), `crates/elnath_sim/tests/session.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (1), `crates/elnath_worldgen/src/biome.rs` (1), `crates/elnath_worldgen/tests/regions.rs` (1) |
+| `elnath_worldgen::BiomeKind::fmt` | private | `crates/elnath_worldgen/src/biome.rs:60` | - | - |
+| `elnath_worldgen::mix64` | private | `crates/elnath_worldgen/src/biome.rs:150` | `elnath_worldgen::biome_hashes` | - |
+| `elnath_worldgen::lerp_u16` | private | `crates/elnath_worldgen/src/biome.rs:157` | `elnath_worldgen::biome_profile`, `elnath_worldgen::classify_biome` | - |
+| `elnath_worldgen::lerp_i32` | private | `crates/elnath_worldgen/src/biome.rs:164` | `elnath_worldgen::biome_profile` | - |
+| `elnath_worldgen::biome_hashes` | private | `crates/elnath_worldgen/src/biome.rs:170` | `elnath_worldgen::biome_profile`, `elnath_worldgen::classify_biome` | - |
+| `elnath_worldgen::classify_biome` | pub | `crates/elnath_worldgen/src/biome.rs:179` | `elnath_worldgen::biome_profile` | `crates/elnath_worldgen/src/biome.rs` (1), `crates/elnath_worldgen/tests/biome_constraints.rs` (1) |
+| `elnath_worldgen::biome_profile` | pub | `crates/elnath_worldgen/src/biome.rs:195` | `elnath_worldgen::BiomeProfile::for_region` | `crates/elnath_worldgen/src/biome.rs` (2), `crates/elnath_worldgen/tests/biome_constraints.rs` (2) |
+| `elnath_worldgen::BiomeProfile::for_region` | pub | `crates/elnath_worldgen/src/biome.rs:330` | `elnath_worldgen::generate_constrained_with`, `elnath_worldgen::measure_region_biome`, `elnath_worldgen::validate_landmarks_verified`, `elnath_worldgen::validate_landmarks` | `crates/elnath_worldgen/src/biome.rs` (1), `crates/elnath_worldgen/src/constraints.rs` (1), `crates/elnath_worldgen/tests/biome_constraints.rs` (3) |
+| `elnath_worldgen::measure_region_biome` | pub | `crates/elnath_worldgen/src/biome.rs:337` | - | `crates/elnath_worldgen/tests/biome_constraints.rs` (1) |
+| `elnath_worldgen::LandmarkConstraints::default` | private | `crates/elnath_worldgen/src/constraints.rs:57` | - | `crates/elnath_worldgen/src/constraints.rs` (3), `crates/elnath_worldgen/tests/biome_constraints.rs` (1) |
+| `elnath_worldgen::LandmarkConstraints::for_biome` | pub | `crates/elnath_worldgen/src/constraints.rs:72` | `elnath_worldgen::generate_constrained_with` | `crates/elnath_worldgen/src/constraints.rs` (1), `crates/elnath_worldgen/tests/biome_constraints.rs` (2) |
+| `elnath_worldgen::LandmarkConstraints::strict` | pub | `crates/elnath_worldgen/src/constraints.rs:86` | `elnath_worldgen::solve_landmark_constraints` | `crates/elnath_worldgen/src/constraints.rs` (1), `crates/elnath_worldgen/tests/biome_constraints.rs` (1) |
+| `elnath_worldgen::LandmarkReport::is_valid` | pub | `crates/elnath_worldgen/src/constraints.rs:238` | `elnath_net::PgStore::run` | `crates/elnath_worldgen/src/constraints.rs` (4), `crates/elnath_worldgen/tests/biome_constraints.rs` (4) |
+| `elnath_worldgen::BorderComponents::from_nav` | private | `crates/elnath_worldgen/src/constraints.rs:271` | `elnath_worldgen::solve_dry_spawn` | - |
+| `elnath_worldgen::BorderComponents::contains` | private | `crates/elnath_worldgen/src/constraints.rs:299` | - | - |
+| `elnath_worldgen::grid_matches` | private | `crates/elnath_worldgen/src/constraints.rs:304` | `elnath_worldgen::solve_dry_spawn`, `elnath_worldgen::solve_road_approaches`, `elnath_worldgen::validate_landmarks_verified` | - |
+| `elnath_worldgen::nearest_sample` | private | `crates/elnath_worldgen/src/constraints.rs:316` | `elnath_worldgen::solve_dry_spawn`, `elnath_worldgen::solve_landmark_constraints`, `elnath_worldgen::solve_road_approaches`, `elnath_worldgen::validate_landmarks_unchecked` | - |
+| `elnath_worldgen::isqrt_u64` | private | `crates/elnath_worldgen/src/constraints.rs:326` | `elnath_worldgen::solve_dry_spawn` | - |
+| `elnath_worldgen::solve_dry_spawn` | pub | `crates/elnath_worldgen/src/constraints.rs:347` | `elnath_worldgen::solve_landmark_constraints`, `elnath_worldgen::solve_road_approaches`, `elnath_worldgen::validate_landmarks_unchecked` | `crates/elnath_worldgen/src/constraints.rs` (2), `crates/elnath_worldgen/tests/biome_constraints.rs` (2) |
+| `elnath_worldgen::footprint_samples` | private | `crates/elnath_worldgen/src/constraints.rs:437` | `elnath_worldgen::check_building_footprint`, `elnath_worldgen::check_paving_footprint`, `elnath_worldgen::solve_landmark_constraints`, `elnath_worldgen::solve_road_approaches` | - |
+| `elnath_worldgen::solve_road_approaches` | pub | `crates/elnath_worldgen/src/constraints.rs:457` | `elnath_worldgen::validate_landmarks_unchecked` | `crates/elnath_worldgen/tests/biome_constraints.rs` (1) |
+| `elnath_worldgen::validate_landmarks` | pub | `crates/elnath_worldgen/src/constraints.rs:533` | `elnath_worldgen::solve_landmark_constraints` | `crates/elnath_worldgen/src/constraints.rs` (4), `crates/elnath_worldgen/tests/biome_constraints.rs` (2) |
+| `elnath_worldgen::validate_landmarks_verified` | pub | `crates/elnath_worldgen/src/constraints.rs:549` | `elnath_worldgen::generate_constrained_with` | `crates/elnath_worldgen/tests/biome_constraints.rs` (1) |
+| `elnath_worldgen::invalid_report` | private | `crates/elnath_worldgen/src/constraints.rs:561` | `elnath_worldgen::validate_landmarks_verified`, `elnath_worldgen::validate_landmarks` | - |
+| `elnath_worldgen::validate_landmarks_unchecked` | private | `crates/elnath_worldgen/src/constraints.rs:587` | `elnath_worldgen::validate_landmarks_verified`, `elnath_worldgen::validate_landmarks` | - |
+| `elnath_worldgen::check_paving_footprint` | private | `crates/elnath_worldgen/src/constraints.rs:796` | `elnath_worldgen::validate_landmarks_unchecked` | - |
+| `elnath_worldgen::check_building_footprint` | private | `crates/elnath_worldgen/src/constraints.rs:892` | `elnath_worldgen::validate_landmarks_unchecked` | - |
+| `elnath_worldgen::building_wall_gap_mm` | private | `crates/elnath_worldgen/src/constraints.rs:974` | `elnath_worldgen::validate_landmarks_unchecked` | - |
+| `elnath_worldgen::inside_any_building` | private | `crates/elnath_worldgen/src/constraints.rs:984` | `elnath_worldgen::solve_landmark_constraints`, `elnath_worldgen::validate_landmarks_unchecked` | - |
+| `elnath_worldgen::solve_landmark_constraints` | pub | `crates/elnath_worldgen/src/constraints.rs:999` | - | `crates/elnath_worldgen/src/constraints.rs` (3), `crates/elnath_worldgen/tests/biome_constraints.rs` (2) |
+| `elnath_worldgen::position` | private | `crates/elnath_worldgen/src/lib.rs:43` | `elnath_client::Skeleton::sole_positions`, `elnath_worldgen::generate_with`, `elnath_worldgen::place` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_worldgen::Ground::new` | private | `crates/elnath_worldgen/src/lib.rs:62` | `elnath_worldgen::generate_distant_lod`, `elnath_worldgen::generate_with` | - |
+| `elnath_worldgen::generate` | pub | `crates/elnath_worldgen/src/lib.rs:93` | `elnath_client::advance`, `elnath_client::qa_checks_leave_replay_and_the_existing_suites_alone`, `elnath_client::stream`, `elnath_worldgen::main`, `elnath_worldgen::make` | `crates/elnath_client/src/ajian_gestures.rs` (1), `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/garden.rs` (2), `crates/elnath_client/src/holdout.rs` (1), `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/qa.rs` (1), `crates/elnath_client/src/render_qa.rs` (1), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/src/movement.rs` (1), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_sim/src/glide.rs` (1), `crates/elnath_sim/src/route.rs` (1), `crates/elnath_sim/src/simulation.rs` (1), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (1), `crates/elnath_sim/src/terrain.rs` (1), `crates/elnath_sim/tests/atlas.rs` (14), `crates/elnath_sim/tests/atlas_codec.rs` (1), `crates/elnath_sim/tests/flooded_border.rs` (2), `crates/elnath_sim/tests/inspection.rs` (2), `crates/elnath_sim/tests/market.rs` (2), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (2), `crates/elnath_sim/tests/seed_sweep.rs` (2), `crates/elnath_sim/tests/session.rs` (3), `crates/elnath_sim/tests/sim_perf.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (1), `crates/elnath_sim/tests/worldgen_sim.rs` (1), `crates/elnath_sim/tests/xr_bridge.rs` (1), `crates/elnath_worldgen/src/constraints.rs` (2), `crates/elnath_worldgen/tests/biome_constraints.rs` (4), `crates/elnath_worldgen/tests/lod.rs` (3), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/nav_bake.rs` (4), `crates/elnath_worldgen/tests/prefetch.rs` (4), `crates/elnath_worldgen/tests/profile.rs` (2), `crates/elnath_worldgen/tests/regions.rs` (6), `crates/elnath_worldgen/tests/zero_drift.rs` (2) |
+| `elnath_worldgen::generate_constrained` | pub | `crates/elnath_worldgen/src/lib.rs:101` | - | `crates/elnath_worldgen/tests/biome_constraints.rs` (2) |
+| `elnath_worldgen::RegionGenerator::new` | pub | `crates/elnath_worldgen/src/lib.rs:113` | `elnath_worldgen::RegionGenerator::default` | `crates/elnath_worldgen/tests/prefetch.rs` (1) |
+| `elnath_worldgen::RegionGenerator::generate` | pub | `crates/elnath_worldgen/src/lib.rs:119` | `elnath_worldgen::Ground::new` | `crates/elnath_worldgen/tests/biome_constraints.rs` (1), `crates/elnath_worldgen/tests/prefetch.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (1) |
+| `elnath_worldgen::RegionGenerator::generate_constrained` | pub | `crates/elnath_worldgen/src/lib.rs:124` | - | `crates/elnath_worldgen/tests/biome_constraints.rs` (2) |
+| `elnath_worldgen::generate_constrained_with` | private | `crates/elnath_worldgen/src/lib.rs:132` | `elnath_worldgen::RegionGenerator::generate_constrained`, `elnath_worldgen::generate_constrained` | - |
+| `elnath_worldgen::RegionGenerator::default` | private | `crates/elnath_worldgen/src/lib.rs:155` | `elnath_client::Horizon::with_workers`, `elnath_net::serving_app` | `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_worldgen/tests/biome_constraints.rs` (2), `crates/elnath_worldgen/tests/prefetch.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (1) |
+| `elnath_worldgen::generate_with` | private | `crates/elnath_worldgen/src/lib.rs:160` | `elnath_worldgen::RegionGenerator::generate`, `elnath_worldgen::generate_constrained_with`, `elnath_worldgen::generate` | - |
 | `elnath_worldgen::DistantRegionLod::from_bundle` | pub | `crates/elnath_worldgen/src/lod.rs:41` | `elnath_client::draw` | `crates/elnath_client/src/horizon.rs` (2), `crates/elnath_worldgen/tests/lod.rs` (3) |
 | `elnath_worldgen::DistantRegionLod::sample` | private | `crates/elnath_worldgen/src/lod.rs:56` | `elnath_worldgen::DistantRegionLod::from_bundle`, `elnath_worldgen::generate_distant_lod` | - |
 | `elnath_worldgen::generate_distant_lod` | pub | `crates/elnath_worldgen/src/lod.rs:94` | - | `crates/elnath_worldgen/tests/lod.rs` (2) |
@@ -4701,9 +4721,9 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen::classify` | private | `crates/elnath_worldgen/src/nav.rs:127` | `elnath_worldgen::NavBake::bake_checked` | - |
 | `elnath_worldgen::mark_slopes` | private | `crates/elnath_worldgen/src/nav.rs:150` | `elnath_worldgen::classify` | - |
 | `elnath_worldgen::covered` | private | `crates/elnath_worldgen/src/nav.rs:183` | `elnath_sim::stride_mm`, `elnath_worldgen::classify` | - |
-| `elnath_worldgen::NavBake::bake` | pub | `crates/elnath_worldgen/src/nav.rs:202` | `elnath_sim::Simulation::new`, `elnath_worldgen::main` | `crates/elnath_sim/src/route.rs` (4), `crates/elnath_sim/tests/seed_sweep.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (1), `crates/elnath_worldgen/tests/nav.rs` (6), `crates/elnath_worldgen/tests/nav_bake.rs` (4), `crates/elnath_worldgen/tests/profile.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (1) |
-| `elnath_worldgen::NavBake::bake_verified` | pub | `crates/elnath_worldgen/src/nav.rs:207` | `elnath_sim::Simulation::from_verified` | `crates/elnath_worldgen/tests/profile.rs` (1) |
-| `elnath_worldgen::NavBake::bake_with_clearance` | pub | `crates/elnath_worldgen/src/nav.rs:213` | `elnath_worldgen::NavBake::bake` | `crates/elnath_worldgen/tests/nav.rs` (3), `crates/elnath_worldgen/tests/zero_drift.rs` (2) |
+| `elnath_worldgen::NavBake::bake` | pub | `crates/elnath_worldgen/src/nav.rs:202` | `elnath_sim::Simulation::new`, `elnath_worldgen::main` | `crates/elnath_sim/src/route.rs` (4), `crates/elnath_sim/tests/seed_sweep.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (1), `crates/elnath_worldgen/src/constraints.rs` (4), `crates/elnath_worldgen/tests/biome_constraints.rs` (2), `crates/elnath_worldgen/tests/nav.rs` (6), `crates/elnath_worldgen/tests/nav_bake.rs` (4), `crates/elnath_worldgen/tests/profile.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (1) |
+| `elnath_worldgen::NavBake::bake_verified` | pub | `crates/elnath_worldgen/src/nav.rs:207` | `elnath_sim::Simulation::from_verified`, `elnath_worldgen::generate_constrained_with` | `crates/elnath_worldgen/tests/biome_constraints.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1) |
+| `elnath_worldgen::NavBake::bake_with_clearance` | pub | `crates/elnath_worldgen/src/nav.rs:213` | `elnath_worldgen::NavBake::bake`, `elnath_worldgen::solve_landmark_constraints` | `crates/elnath_worldgen/tests/nav.rs` (3), `crates/elnath_worldgen/tests/zero_drift.rs` (2) |
 | `elnath_worldgen::NavBake::bake_checked` | private | `crates/elnath_worldgen/src/nav.rs:226` | `elnath_worldgen::NavBake::bake_verified`, `elnath_worldgen::NavBake::bake_with_clearance` | - |
 | `elnath_worldgen::NavBake::verify` | pub | `crates/elnath_worldgen/src/nav.rs:262` | `elnath_worldgen::NavBake::reachability_report`, `elnath_worldgen::main` | - |
 | `elnath_worldgen::NavBake::find_path` | pub | `crates/elnath_worldgen/src/nav.rs:299` | - | `crates/elnath_sim/src/route.rs` (1), `crates/elnath_worldgen/tests/nav.rs` (2), `crates/elnath_worldgen/tests/nav_bake.rs` (5), `crates/elnath_worldgen/tests/profile.rs` (1) |
@@ -4721,7 +4741,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen::make` | private | `crates/elnath_worldgen/src/prefetch.rs:177` | `elnath_worldgen::work` | `crates/elnath_sim/src/craft.rs` (1), `crates/elnath_sim/tests/crafting.rs` (1) |
 | `elnath_worldgen::seed_resident` | pub | `crates/elnath_worldgen/src/residents.rs:20` | `elnath_worldgen::place` | - |
 | `elnath_worldgen::Site::distance` | private | `crates/elnath_worldgen/src/settlement.rs:34` | `elnath_worldgen::Site::contains`, `elnath_worldgen::grade` | - |
-| `elnath_worldgen::Site::contains` | pub | `crates/elnath_worldgen/src/settlement.rs:38` | `elnath_worldgen::NavBake::bake_with_clearance`, `elnath_worldgen::NavBake::reachability_report`, `elnath_worldgen::NavBake::verify`, `elnath_worldgen::Prefetcher::request`, `elnath_worldgen::generate_with` | `crates/elnath_worldgen/src/settlement.rs` (1), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/regions.rs` (3) |
+| `elnath_worldgen::Site::contains` | pub | `crates/elnath_worldgen/src/settlement.rs:38` | - | - |
 | `elnath_worldgen::Site::find` | private | `crates/elnath_worldgen/src/settlement.rs:43` | `elnath_client::Footwear::sole`, `elnath_client::Run::time`, `elnath_client::Shape::fits`, `elnath_client::Shape::ring`, `elnath_client::Shape::slide`, `elnath_client::Speech::new`, `elnath_client::Surface::step`, `elnath_client::Sweep::verdict`, `elnath_client::adopt_late`, `elnath_client::advance`, `elnath_client::bind`, `elnath_client::boom`, `elnath_client::carriers`, `elnath_client::check`, `elnath_client::choose`, `elnath_client::crown`, `elnath_client::dress`, `elnath_client::fit_hems`, `elnath_client::grain`, `elnath_client::judge`, `elnath_client::load`, `elnath_client::movement`, `elnath_client::paint_name`, `elnath_client::play`, `elnath_client::redact`, `elnath_client::refresh`, `elnath_client::rendered`, `elnath_client::sample`, `elnath_client::save`, `elnath_client::site`, `elnath_net::select`, `elnath_sim::Navigator::next`, `elnath_worldgen::grade` | `crates/elnath_client/src/atmosphere.rs` (2), `crates/elnath_client/src/dialogue.rs` (1), `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/hand_pose.rs` (1), `crates/elnath_client/src/hud.rs` (3), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/mesh_lod.rs` (2), `crates/elnath_client/src/secondary/spring.rs` (2), `crates/elnath_client/src/silk.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/tests/common/fake_pg.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (1), `crates/elnath_sim/src/simulation.rs` (1), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (1), `crates/elnath_sim/tests/atlas_codec.rs` (1), `crates/elnath_sim/tests/crafting.rs` (2), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (3), `crates/elnath_sim/tests/economy_stress.rs` (4), `crates/elnath_sim/tests/living.rs` (2), `crates/elnath_sim/tests/market.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (3), `crates/elnath_sim/tests/race.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (1), `crates/elnath_worldgen/src/settlement.rs` (1), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/nav_bake.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (1) |
 | `elnath_worldgen::widen` | private | `crates/elnath_worldgen/src/settlement.rs:92` | `elnath_worldgen::Site::find` | - |
 | `elnath_worldgen::grade` | pub | `crates/elnath_worldgen/src/settlement.rs:101` | `elnath_worldgen::Ground::new` | `crates/elnath_worldgen/src/settlement.rs` (1) |
@@ -4733,7 +4753,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen::heights_mm` | pub | `crates/elnath_worldgen/src/terrain.rs:30` | `elnath_worldgen::Ground::new`, `elnath_worldgen::grade` | - |
 | `elnath_worldgen::with_normal_border` | pub | `crates/elnath_worldgen/src/terrain.rs:47` | `elnath_worldgen::Ground::new` | - |
 | `elnath_worldgen::influence` | private | `crates/elnath_worldgen/src/terrain.rs:66` | `elnath_worldgen::elevation` | - |
-| `elnath_worldgen::CornerCache::new` | pub | `crates/elnath_worldgen/src/terrain.rs:87` | `elnath_worldgen::RegionGenerator::new`, `elnath_worldgen::generate_distant_lod`, `elnath_worldgen::generate` | `crates/elnath_worldgen/src/terrain.rs` (3) |
+| `elnath_worldgen::CornerCache::new` | pub | `crates/elnath_worldgen/src/terrain.rs:87` | `elnath_worldgen::RegionGenerator::new`, `elnath_worldgen::generate_constrained`, `elnath_worldgen::generate_distant_lod`, `elnath_worldgen::generate` | `crates/elnath_worldgen/src/terrain.rs` (3) |
 | `elnath_worldgen::CornerCache::cell` | private | `crates/elnath_worldgen/src/terrain.rs:96` | `elnath_worldgen::elevation` | `crates/elnath_worldgen/src/terrain.rs` (3) |
 | `elnath_worldgen::corner_window` | private | `crates/elnath_worldgen/src/terrain.rs:115` | `elnath_worldgen::elevation` | `crates/elnath_worldgen/src/terrain.rs` (1) |
 | `elnath_worldgen::elevation` | pub | `crates/elnath_worldgen/src/terrain.rs:143` | `elnath_worldgen::Ground::new` | `crates/elnath_worldgen/src/terrain.rs` (1) |
@@ -5045,12 +5065,26 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 - `elnath_sim::XrIntentBridge::latest_pose` `crates/elnath_sim/src/xr_bridge.rs:29` (tests only: `crates/elnath_sim/tests/xr_bridge.rs`)
 - `elnath_sim::XrIntentBridge::new` `crates/elnath_sim/src/xr_bridge.rs:17` (tests only: `crates/elnath_sim/src/xr_bridge.rs`, `crates/elnath_sim/tests/xr_bridge.rs`)
 - `elnath_sim::XrIntentBridge::take_turn` `crates/elnath_sim/src/xr_bridge.rs:35` (tests only: `crates/elnath_sim/tests/xr_bridge.rs`)
+- `elnath_worldgen::BiomeProfile::for_region` `crates/elnath_worldgen/src/biome.rs:330` (tests only: `crates/elnath_worldgen/src/biome.rs`, `crates/elnath_worldgen/src/constraints.rs`, `crates/elnath_worldgen/tests/biome_constraints.rs`)
 - `elnath_worldgen::DistantRegionLod::from_bundle` `crates/elnath_worldgen/src/lod.rs:41` (tests only: `crates/elnath_client/src/horizon.rs`, `crates/elnath_worldgen/tests/lod.rs`)
+- `elnath_worldgen::LandmarkConstraints::for_biome` `crates/elnath_worldgen/src/constraints.rs:72` (tests only: `crates/elnath_worldgen/src/constraints.rs`, `crates/elnath_worldgen/tests/biome_constraints.rs`)
+- `elnath_worldgen::LandmarkConstraints::strict` `crates/elnath_worldgen/src/constraints.rs:86` (tests only: `crates/elnath_worldgen/src/constraints.rs`, `crates/elnath_worldgen/tests/biome_constraints.rs`)
 - `elnath_worldgen::NavBake::find_path` `crates/elnath_worldgen/src/nav.rs:299` (tests only: `crates/elnath_sim/src/route.rs`, `crates/elnath_worldgen/tests/nav.rs`, `crates/elnath_worldgen/tests/nav_bake.rs`, `crates/elnath_worldgen/tests/profile.rs`)
 - `elnath_worldgen::NavBake::find_path_mm` `crates/elnath_worldgen/src/nav.rs:310` (tests only: `crates/elnath_sim/src/route.rs`, `crates/elnath_sim/tests/sim_perf.rs`, `crates/elnath_worldgen/tests/nav.rs`, `crates/elnath_worldgen/tests/profile.rs`, `crates/elnath_worldgen/tests/zero_drift.rs`)
 - `elnath_worldgen::NavBake::reachability_report` `crates/elnath_worldgen/src/nav.rs:389` (tests only: `crates/elnath_sim/tests/seed_sweep.rs`, `crates/elnath_worldgen/tests/nav.rs`, `crates/elnath_worldgen/tests/nav_bake.rs`, `crates/elnath_worldgen/tests/profile.rs`)
 - `elnath_worldgen::Prefetcher::in_flight` `crates/elnath_worldgen/src/prefetch.rs:133` (tests only: `crates/elnath_sim/tests/atlas.rs`, `crates/elnath_worldgen/src/prefetch.rs`, `crates/elnath_worldgen/tests/prefetch.rs`)
+- `elnath_worldgen::RegionGenerator::generate_constrained` `crates/elnath_worldgen/src/lib.rs:124` (tests only: `crates/elnath_worldgen/tests/biome_constraints.rs`)
+- `elnath_worldgen::Site::contains` `crates/elnath_worldgen/src/settlement.rs:38` (no resolved caller)
+- `elnath_worldgen::biome_profile` `crates/elnath_worldgen/src/biome.rs:195` (tests only: `crates/elnath_worldgen/src/biome.rs`, `crates/elnath_worldgen/tests/biome_constraints.rs`)
+- `elnath_worldgen::classify_biome` `crates/elnath_worldgen/src/biome.rs:179` (tests only: `crates/elnath_worldgen/src/biome.rs`, `crates/elnath_worldgen/tests/biome_constraints.rs`)
+- `elnath_worldgen::generate_constrained` `crates/elnath_worldgen/src/lib.rs:101` (tests only: `crates/elnath_worldgen/tests/biome_constraints.rs`)
 - `elnath_worldgen::generate_distant_lod` `crates/elnath_worldgen/src/lod.rs:94` (tests only: `crates/elnath_worldgen/tests/lod.rs`)
+- `elnath_worldgen::measure_region_biome` `crates/elnath_worldgen/src/biome.rs:337` (tests only: `crates/elnath_worldgen/tests/biome_constraints.rs`)
+- `elnath_worldgen::solve_dry_spawn` `crates/elnath_worldgen/src/constraints.rs:347` (tests only: `crates/elnath_worldgen/src/constraints.rs`, `crates/elnath_worldgen/tests/biome_constraints.rs`)
+- `elnath_worldgen::solve_landmark_constraints` `crates/elnath_worldgen/src/constraints.rs:999` (tests only: `crates/elnath_worldgen/src/constraints.rs`, `crates/elnath_worldgen/tests/biome_constraints.rs`)
+- `elnath_worldgen::solve_road_approaches` `crates/elnath_worldgen/src/constraints.rs:457` (tests only: `crates/elnath_worldgen/tests/biome_constraints.rs`)
+- `elnath_worldgen::validate_landmarks` `crates/elnath_worldgen/src/constraints.rs:533` (tests only: `crates/elnath_worldgen/src/constraints.rs`, `crates/elnath_worldgen/tests/biome_constraints.rs`)
+- `elnath_worldgen::validate_landmarks_verified` `crates/elnath_worldgen/src/constraints.rs:549` (tests only: `crates/elnath_worldgen/tests/biome_constraints.rs`)
 
 ## 4. State ownership
 
@@ -5541,10 +5575,13 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim` | `crates/elnath_sim/tests/worldgen_invariants.rs` | integration | 3 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/tests/worldgen_sim.rs` | integration | 1 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/tests/xr_bridge.rs` | integration | 5 | `cargo test --locked -p elnath_sim` |
+| `elnath_worldgen` | `crates/elnath_worldgen/src/biome.rs` | unit | 2 | `cargo test --locked -p elnath_worldgen` |
+| `elnath_worldgen` | `crates/elnath_worldgen/src/constraints.rs` | unit | 4 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/src/main.rs` | unit | 2 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/src/prefetch.rs` | unit | 1 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/src/settlement.rs` | unit | 2 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/src/terrain.rs` | unit | 3 | `cargo test --locked -p elnath_worldgen` |
+| `elnath_worldgen` | `crates/elnath_worldgen/tests/biome_constraints.rs` | integration | 6 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/lod.rs` | integration | 5 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/nav.rs` | integration | 8 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/nav_bake.rs` | integration | 7 | `cargo test --locked -p elnath_worldgen` |
@@ -5553,7 +5590,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 6 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/zero_drift.rs` | integration | 4 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 1091.
+Total test functions: 1103.
 
 Crates with no test functions: none.
 
@@ -5727,7 +5764,7 @@ Crates with no test functions: none.
 | `longest_labels_stay_clear_of_their_neighbours` | `crates/elnath_client/src/hud.rs:1505` | - | `Paving::height`, `Speech::new` |
 | `a_real_pointer_clicks_every_view_button_in_the_customizer` | `crates/elnath_client/src/hud.rs:1533` | - | `Shape::world`, `Site::find`, `Skin::update`, `Speech::new`, `click` |
 | `rows_shrink_by_character_and_keep_a_floor` | `crates/elnath_client/src/hud.rs:1615` | - | `Fit::font_size` |
-| `multibyte_and_unbroken_toasts_wrap_inside_the_badge` | `crates/elnath_client/src/hud.rs:1630` | - | `Feedback::show`, `SchemaName::as_str`, `Site::find`, `Skin::update`, `Speech::new` |
+| `multibyte_and_unbroken_toasts_wrap_inside_the_badge` | `crates/elnath_client/src/hud.rs:1630` | - | `Feedback::show`, `Site::find`, `Skin::update`, `Speech::new` |
 | `hemi_octahedral_frames_round_trip` | `crates/elnath_client/src/impostor.rs:439` | - | `Atlas::cross`, `axes`, `direction` |
 | `impostor_atlas_is_deterministic_and_nonempty` | `crates/elnath_client/src/impostor.rs:463` | - | `RegionJournal::as_ref`, `bake` |
 | `cards_carry_each_tree_once` | `crates/elnath_client/src/impostor.rs:509` | - | `cards` |
@@ -5737,7 +5774,7 @@ Crates with no test functions: none.
 | `event_ring_evicts_the_oldest_and_filters_before_paging` | `crates/elnath_client/src/introspect.rs:971` | - | `EventLog::new`, `Filter::default`, `Filter::parse` |
 | `redaction_hides_paths_and_credentials_but_keeps_measurements` | `crates/elnath_client/src/introspect.rs:1014` | - | `redact` |
 | `the_tracing_layer_records_redacted_events` | `crates/elnath_client/src/introspect.rs:1058` | - | `EventLog::default`, `Filter::default`, `recorder` |
-| `identical_runs_share_hashes_and_inspection_leaves_replay_unchanged` | `crates/elnath_client/src/introspect.rs:1102` | - | `Query::default`, `Query::new`, `RegionJournal::as_ref`, `SchemaName::as_str`, `Shape::world`, `digest`, `hold` |
+| `identical_runs_share_hashes_and_inspection_leaves_replay_unchanged` | `crates/elnath_client/src/introspect.rs:1102` | - | `Query::default`, `Query::new`, `RegionJournal::as_ref`, `Shape::world`, `digest`, `hold` |
 | `exit_writes_one_bounded_report_and_a_collision_fails_the_run` | `crates/elnath_client/src/introspect.rs:1134` | - | `Filter::default`, `Query::default`, `Shape::world`, `check_output`, `client`, `register` |
 | `cue_envelopes_meet_and_seek_without_history` | `crates/elnath_client/src/lipsync_cues.rs:142` | - | `pose` |
 | `each_rhubarb_shape_has_one_vrm_pose` | `crates/elnath_client/src/lipsync_cues.rs:169` | - | - |
@@ -5749,8 +5786,8 @@ Crates with no test functions: none.
 | `connected_gift_keeps_its_thanks_and_first_greeting_precedes_help` | `crates/elnath_client/src/live.rs:780` | - | `FileTransactionalStore::last`, `Shape::world`, `Simulation::reply`, `Simulation::residents`, `Skin::update`, `newest_craft` |
 | `receipts_follow_new_work_through_coalesced_updates` | `crates/elnath_client/src/live.rs:850` | - | `FileTransactionalStore::last`, `Inventory::craft`, `Item::raw`, `Skills::practise`, `finished` |
 | `connected_input_moves_the_avatar_before_the_server_steps` | `crates/elnath_client/src/live.rs:898` | - | `Atlas::new`, `Motion::feet`, `Shape::world`, `Simulation::actor` |
-| `connected_help_and_news_share_the_hud_and_addressed_face_once` | `crates/elnath_client/src/live.rs:968` | - | `SchemaName::as_str`, `Shape::world`, `Speech::new`, `present_help`, `register` |
-| `network_scene_tracks_the_assigned_slot_and_removes_departed_peers` | `crates/elnath_client/src/live.rs:1081` | - | `Atlas::id`, `Motion::feet`, `Response::wind`, `SchemaName::as_str`, `Shape::world`, `position`, `register` |
+| `connected_help_and_news_share_the_hud_and_addressed_face_once` | `crates/elnath_client/src/live.rs:968` | - | `Shape::world`, `Speech::new`, `present_help`, `register` |
+| `network_scene_tracks_the_assigned_slot_and_removes_departed_peers` | `crates/elnath_client/src/live.rs:1081` | - | `Atlas::id`, `Motion::feet`, `Response::wind`, `Shape::world`, `position`, `register` |
 | `solo_border_replaces_the_scene_snaps_motion_and_replays` | `crates/elnath_client/src/live.rs:1191` | - | `Atlas::new`, `Inventory::release`, `RegionJournal::new`, `Shape::world`, `Simulation::actor`, `Simulation::residents` |
 | `meadow_and_hdr_follow_the_playable_scene` | `crates/elnath_client/src/live.rs:1285` | - | - |
 | `hand_presets_restore_the_clip_and_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:1333` | - | `Atlas::id`, `Inventory::release`, `Shape::world`, `register` |
@@ -5782,7 +5819,7 @@ Crates with no test functions: none.
 | `village_keys_gather_craft_gift_newest_and_replay` | `crates/elnath_client/src/live.rs:2812` | - | `Shape::world`, `Simulation::actor`, `Simulation::residents`, `load_atlas`, `register`, `test_rig` |
 | `a_warm_horizon_spares_crossings_every_generation_and_changes_no_byte` | `crates/elnath_client/src/live.rs:2992` | - | `Atlas::load`, `Atlas::new`, `Atlas::unload_dormant`, `Horizon::with_workers`, `Inventory::release`, `RegionJournal::new`, `Shape::world`, `Simulation::actor`, `generate`, `install`, `settle`, `walk` |
 | `same_walk_at_60_and_144_frames_per_second` | `crates/elnath_client/src/live.rs:3098` | - | `Shape::world`, `Skin::update`, `at`, `walk` |
-| `stream_furnishes_the_streets_within_the_entity_budget` | `crates/elnath_client/src/live.rs:3115` | - | `Atlas::id`, `PositionMm::metres`, `SchemaName::as_str`, `dress`, `generate`, `lamp_sites`, `lights` |
+| `stream_furnishes_the_streets_within_the_entity_budget` | `crates/elnath_client/src/live.rs:3115` | - | `Atlas::id`, `PositionMm::metres`, `dress`, `generate`, `lamp_sites`, `lights` |
 | `storm_clearing_shows_the_live_shortage` | `crates/elnath_client/src/live.rs:3175` | - | `Atlas::new`, `RegionJournal::new`, `Simulation::local_event` |
 | `space_request_is_visible_until_help_is_accepted` | `crates/elnath_client/src/live.rs:3195` | - | - |
 | `localized_speech_changes_hud_and_visemes_but_not_replay` | `crates/elnath_client/src/live.rs:3223` | - | `Inventory::release`, `Shape::world`, `Simulation::reply` |
@@ -5827,7 +5864,7 @@ Crates with no test functions: none.
 | `yura_survives_the_round_trip` | `crates/elnath_client/src/mesh_lod.rs:1883` | - | - |
 | `hidden_aster_crowd_keeps_its_look_with_fewer_triangles` | `crates/elnath_client/src/mesh_lod.rs:2130` | - | - |
 | `hidden_yura_crowd_keeps_its_look_with_fewer_triangles` | `crates/elnath_client/src/mesh_lod.rs:2136` | - | - |
-| `tune_and_withheld_angles_frame_the_traveler_and_serialize` | `crates/elnath_client/src/motion_qa/tests.rs:109` | - | `SchemaName::as_str`, `sweep`, `traveler` |
+| `tune_and_withheld_angles_frame_the_traveler_and_serialize` | `crates/elnath_client/src/motion_qa/tests.rs:109` | - | `sweep`, `traveler` |
 | `framing_rejects_clipping_wrong_yaw_and_nonfinite_points` | `crates/elnath_client/src/motion_qa/tests.rs:149` | - | `View::new`, `camera`, `lens`, `subject` |
 | `a_holdout_only_regression_leaves_the_tune_verdict_alone` | `crates/elnath_client/src/motion_qa/tests.rs:172` | - | `Sweep::attach`, `sweep`, `traveler` |
 | `unfinished_angles_are_unknown_rather_than_passed` | `crates/elnath_client/src/motion_qa/tests.rs:184` | - | `sweep`, `traveler` |
@@ -6113,7 +6150,7 @@ Crates with no test functions: none.
 | `capsule_moves_the_presented_ribbon_without_changing_replay` | `crates/elnath_client/tests/motion_qa.rs:335` | `elnath_client` | `Atlas::status`, `Clock::display`, `capture` |
 | `hidden_holdout_matches_solo_replay` | `crates/elnath_client/tests/qa_suite.rs:73` | `elnath_client` | - |
 | `hidden_holdout_keeps_the_aster_colour_check` | `crates/elnath_client/tests/qa_suite.rs:79` | `elnath_client` | - |
-| `hidden_suite_matches_solo_replay` | `crates/elnath_client/tests/qa_suite.rs:110` | `elnath_client` | `SchemaName::as_str`, `Site::find` |
+| `hidden_suite_matches_solo_replay` | `crates/elnath_client/tests/qa_suite.rs:110` | `elnath_client` | `Site::find` |
 | `hidden_prepass_leaves_no_holes` | `crates/elnath_client/tests/render_qa.rs:34` | `elnath_client` | - |
 | `hidden_walk_into_shade_dims_the_body_without_a_line_on_the_face` | `crates/elnath_client/tests/render_qa.rs:54` | `elnath_client` | - |
 | `hidden_timing_reads_the_gpu_clock` | `crates/elnath_client/tests/render_qa.rs:72` | `elnath_client` | - |
@@ -6211,7 +6248,7 @@ Crates with no test functions: none.
 | `resealed_unbalanced_or_duplicate_history_is_invalid` | `crates/elnath_net/src/persistence/tx_store.rs:683` | - | `History::decode` |
 | `a_spliced_image_is_what_encoding_or_decoding_again_would_give` | `crates/elnath_net/src/persistence/tx_store.rs:725` | - | `Image::decode`, `Image::empty`, `same` |
 | `a_kept_image_never_hides_a_refusal_damage_or_another_writer` | `crates/elnath_net/src/persistence/tx_store.rs:747` | - | `FileTransactionalStore::open` |
-| `encoded_bytes_match_the_original_format` | `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs:151` | - | `History::decode`, `SchemaName::as_str`, `SeatToken::to_hex` |
+| `encoded_bytes_match_the_original_format` | `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs:151` | - | `History::decode`, `SeatToken::to_hex` |
 | `any_change_to_the_stored_bytes_is_rejected` | `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs:171` | - | `History::decode` |
 | `encoding_fills_one_buffer_once` | `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs:207` | - | - |
 | `profile_history` | `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs:247` | - | `History::decode` |
@@ -6237,11 +6274,11 @@ Crates with no test functions: none.
 | `hex_and_decimals_accept_only_what_they_did` | `crates/elnath_net/src/token.rs:961` | - | `revocation`, `unhex` |
 | `one_crate_two_credits_survive_lost_reply_late_join_and_restart` | `crates/elnath_net/tests/bridge_state.rs:25` | - | `Atlas::bridge`, `Atlas::expedition_revision`, `BridgeState::distinct_maker`, `BridgeState::fittings`, `BridgeState::inspection_available`, `Expedition::pack`, `ExpeditionPack::next_id`, `Journal::play`, `SeatToken::issue`, `SeatToken::user_data`, `ZoneServer::connected`, `ZoneServer::pause`, `ZoneServer::refused`, `ZoneView::read`, `client`, `join_udp`, `leave`, `load_atlas`, `submit`, `unix_now` |
 | `failed_turn_checkpoint_faults_the_zone_and_keeps_the_last_durable_save` | `crates/elnath_net/tests/checkpoint_failure.rs:48` | - | `Atlas::expedition_revision`, `ZoneServer::fault`, `load_atlas`, `unix_now` |
-| `server_help_lists_every_option_and_exits_zero` | `crates/elnath_net/tests/cli_help.rs:32` | - | `SchemaName::as_str` |
-| `server_version_names_the_package_and_protocol_and_exits_zero` | `crates/elnath_net/tests/cli_help.rs:76` | - | `SchemaName::as_str` |
-| `server_argument_errors_exit_nonzero_with_usage_and_no_values` | `crates/elnath_net/tests/cli_help.rs:89` | - | `SchemaName::as_str` |
+| `server_help_lists_every_option_and_exits_zero` | `crates/elnath_net/tests/cli_help.rs:32` | - | - |
+| `server_version_names_the_package_and_protocol_and_exits_zero` | `crates/elnath_net/tests/cli_help.rs:76` | - | - |
+| `server_argument_errors_exit_nonzero_with_usage_and_no_values` | `crates/elnath_net/tests/cli_help.rs:89` | - | - |
 | `server_refuses_a_non_unicode_argument_without_printing_it` | `crates/elnath_net/tests/cli_help.rs:109` | - | - |
-| `cli_help_and_version_exit_zero_and_unknown_flags_do_not` | `crates/elnath_net/tests/cli_help.rs:131` | - | `SchemaName::as_str` |
+| `cli_help_and_version_exit_zero_and_unknown_flags_do_not` | `crates/elnath_net/tests/cli_help.rs:131` | - | - |
 | `two_clients_converge_on_the_authoritative_zone_through_a_reconnect` | `crates/elnath_net/tests/convergence.rs:264` | - | `Atlas::bridge`, `Atlas::restore`, `Atlas::status`, `Simulation::actor`, `Simulation::residents`, `ZoneServer::connected`, `ZoneServer::fault`, `ZoneServer::frames`, `ZoneServer::pause`, `ZoneServer::refusals`, `ZoneServer::refused`, `ZoneServer::sim`, `ZoneServer::visible_to`, `ZoneView::read`, `cell`, `client`, `join_local`, `leave`, `replay`, `server`, `submit` |
 | `builtin_replays_the_two_gather_fixture_on_stdout` | `crates/elnath_net/tests/inspect_cli.rs:20` | `elnath_cli` | - |
 | `custom_plan_matches_direct_steps_and_preserves_existing_output` | `crates/elnath_net/tests/inspect_cli.rs:46` | `elnath_cli` | `Simulation::actor`, `Simulation::new`, `generate`, `run` |
@@ -6306,7 +6343,7 @@ Crates with no test functions: none.
 | `commit_worker_round_trips_a_file_store_and_reports_refusals` | `crates/elnath_net/tests/transactional_persistence.rs:1117` | - | - |
 | `commit_worker_shutdown_flushes_pending_commits_before_reopen` | `crates/elnath_net/tests/transactional_persistence.rs:1159` | - | `Market::count` |
 | `commit_worker_retries_pg_store_disconnects_into_exactly_one_commit` | `crates/elnath_net/tests/transactional_persistence.rs:1189` | - | `PgStore::open` |
-| `server_rejects_a_bad_pg_schema_or_database_url_without_leaking_it` | `crates/elnath_net/tests/transactional_persistence.rs:1277` | `elnath_server` | `SchemaName::as_str` |
+| `server_rejects_a_bad_pg_schema_or_database_url_without_leaking_it` | `crates/elnath_net/tests/transactional_persistence.rs:1277` | `elnath_server` | - |
 | `server_migrates_an_opted_in_pg_world_once_and_then_serves` | `crates/elnath_net/tests/transactional_persistence.rs:1323` | `elnath_server` | `Prefetcher::stop` |
 | `two_clients_keep_one_recorded_repair_when_their_zone_stops_at_any_point` | `crates/elnath_net/tests/transactional_persistence.rs:1545` | - | - |
 | `a_killed_server_binary_restores_two_clients_and_their_one_recorded_repair` | `crates/elnath_net/tests/transactional_persistence.rs:1659` | `elnath_server` | `Atlas::expedition_revision`, `FileTransactionalStore::last`, `Prefetcher::stop`, `load_atlas` |
@@ -6564,7 +6601,7 @@ Crates with no test functions: none.
 | `autonomous_resident_moves_and_completes_a_variety_of_goals` | `crates/elnath_sim/tests/region_sim.rs:156` | - | `Simulation::new`, `Simulation::residents` |
 | `expedition_replays_potter_favours_once_per_delivery` | `crates/elnath_sim/tests/region_sim.rs:174` | - | `Game::valley`, `Journal::game`, `Journal::open`, `Journal::play` |
 | `clock_advances_with_ticks_and_matches_the_pure_function` | `crates/elnath_sim/tests/region_sim.rs:297` | - | `Simulation::new`, `WorldClock::at` |
-| `residents_carry_their_profile_and_commute_between_home_work_and_plaza` | `crates/elnath_sim/tests/region_sim.rs:317` | - | `Resident::home`, `Resident::workplace`, `Simulation::new`, `Simulation::plaza`, `Simulation::residents` |
+| `residents_carry_their_profile_and_commute_between_home_work_and_plaza` | `crates/elnath_sim/tests/region_sim.rs:317` | - | `BiomeKind::as_str`, `Resident::home`, `Resident::workplace`, `Simulation::new`, `Simulation::plaza`, `Simulation::residents` |
 | `storms_send_every_resident_indoors` | `crates/elnath_sim/tests/region_sim.rs:365` | - | `Goal::outdoors`, `Simulation::new`, `Simulation::residents`, `Whereabouts::indoors` |
 | `neighbour_bonds_and_memories_survive_a_checkpoint` | `crates/elnath_sim/tests/region_sim.rs:398` | - | `Routine::friends`, `Simulation::new`, `Simulation::residents`, `Simulation::restore` |
 | `the_flooded_road_shares_the_world_clock` | `crates/elnath_sim/tests/region_sim.rs:458` | - | `Game::new`, `Game::valley`, `WorldClock::at` |
@@ -6588,7 +6625,7 @@ Crates with no test functions: none.
 | `malformed_or_excessive_journals_fail_before_generation` | `crates/elnath_sim/tests/session.rs:221` | - | `SessionJournal::load_verified` |
 | `every_held_tick_must_pass_the_authority` | `crates/elnath_sim/tests/session.rs:279` | - | `SessionJournal::load_verified` |
 | `failed_replacement_preserves_previous_recording_and_foreign_temp` | `crates/elnath_sim/tests/session.rs:312` | - | `Market::is_empty`, `SessionJournal::new_atlas` |
-| `cli_records_verifies_and_reports_tampering` | `crates/elnath_sim/tests/session.rs:329` | `elnath_journal` | `Atlas::trim`, `Market::is_empty` |
+| `cli_records_verifies_and_reports_tampering` | `crates/elnath_sim/tests/session.rs:329` | `elnath_journal` | `Atlas::trim`, `BiomeKind::as_str`, `Market::is_empty` |
 | `positional_arrays_cannot_stand_in_for_schema_objects` | `crates/elnath_sim/tests/session.rs:367` | - | `SessionJournal::load_verified`, `SessionJournal::new_atlas` |
 | `half_a_minute_keeps_its_digests` | `crates/elnath_sim/tests/sim_perf.rs:225` | - | - |
 | `a_day_keeps_its_digests` | `crates/elnath_sim/tests/sim_perf.rs:231` | - | - |
@@ -6606,14 +6643,26 @@ Crates with no test functions: none.
 | `invalid_pose_with_valid_json_intent_allows_same_sequence_retry` | `crates/elnath_sim/tests/xr_bridge.rs:139` | - | `XrIntentBridge::accept`, `XrIntentBridge::latest_pose`, `XrIntentBridge::new`, `XrPacket::from_json`, `XrPacket::to_json` |
 | `pose_streams_cannot_change_replay_or_save_bytes` | `crates/elnath_sim/tests/xr_bridge.rs:163` | - | `Atlas::new`, `Atlas::restore`, `XrIntentBridge::accept`, `XrIntentBridge::latest_pose`, `XrIntentBridge::new`, `XrPacket::from_json`, `XrPacket::to_json` |
 | `xr_matches_direct_greeting_gathering_crafting_use_and_jump` | `crates/elnath_sim/tests/xr_bridge.rs:235` | - | `Atlas::new`, `Atlas::world_position`, `Simulation::residents`, `XrIntentBridge::accept`, `XrIntentBridge::new`, `XrPacket::from_json`, `XrPacket::to_json` |
+| `biome_classification_is_deterministic_and_covers_all_four_kinds` | `crates/elnath_worldgen/src/biome.rs:405` | - | `BiomeProfile::for_region`, `biome_profile`, `classify_biome` |
+| `extreme_coordinates_and_seeds_never_overflow` | `crates/elnath_worldgen/src/biome.rs:438` | - | `BiomeKind::as_str`, `biome_profile` |
+| `settled_default_region_passes_all_authored_constraints_without_edits` | `crates/elnath_worldgen/src/constraints.rs:1222` | - | `BiomeProfile::for_region`, `LandmarkConstraints::for_biome`, `LandmarkReport::is_valid`, `NavBake::bake`, `generate`, `solve_landmark_constraints`, `validate_landmarks` |
+| `solver_repairs_flooded_and_steep_landmarks_and_restores_connectivity` | `crates/elnath_worldgen/src/constraints.rs:1248` | - | `LandmarkConstraints::default`, `LandmarkReport::is_valid`, `NavBake::bake`, `WorldBundle::new`, `generate`, `solve_landmark_constraints`, `validate_landmarks` |
+| `solver_relocates_flooded_wilderness_spawn_deterministically` | `crates/elnath_worldgen/src/constraints.rs:1294` | - | `HashSink::fill`, `LandmarkConstraints::default`, `LandmarkConstraints::strict`, `LandmarkReport::is_valid`, `NavBake::bake`, `WorldBundle::new`, `solve_dry_spawn`, `solve_landmark_constraints`, `validate_landmarks` |
+| `fully_submerged_region_reports_no_dry_spawn` | `crates/elnath_worldgen/src/constraints.rs:1349` | - | `LandmarkConstraints::default`, `LandmarkReport::is_valid`, `NavBake::bake`, `WorldBundle::new`, `solve_dry_spawn`, `validate_landmarks` |
 | `nav_and_legacy_coordinates` | `crates/elnath_worldgen/src/main.rs:56` | - | `parse_args` |
 | `rejects_invalid_arguments` | `crates/elnath_worldgen/src/main.rs:72` | - | `parse_args` |
 | `failed_regions_are_bounded_and_the_oldest_is_forgotten_first` | `crates/elnath_worldgen/src/prefetch.rs:213` | - | `Maker::eq`, `Prefetcher::new` |
 | `rejects_flooded_and_steep_sites_before_grading` | `crates/elnath_worldgen/src/settlement.rs:278` | - | `grade` |
-| `the_chosen_site_is_the_first_with_the_least_relief` | `crates/elnath_worldgen/src/settlement.rs:291` | - | `Site::contains`, `Site::find` |
+| `the_chosen_site_is_the_first_with_the_least_relief` | `crates/elnath_worldgen/src/settlement.rs:291` | - | `Site::find` |
 | `neighbours_reuse_two_corners_and_every_sample_keeps_its_bits` | `crates/elnath_worldgen/src/terrain.rs:201` | - | `CornerCache::cell`, `CornerCache::new`, `elevation` |
 | `a_full_cache_drops_the_corner_used_longest_ago` | `crates/elnath_worldgen/src/terrain.rs:219` | - | `CornerCache::cell`, `CornerCache::new` |
 | `a_corner_that_panicked_is_eroded_again` | `crates/elnath_worldgen/src/terrain.rs:232` | - | `CornerCache::cell`, `CornerCache::new`, `corner_window` |
+| `sixty_four_seed_biome_distribution_is_deterministic_and_balanced` | `crates/elnath_worldgen/tests/biome_constraints.rs:33` | - | `BiomeProfile::for_region`, `biome_profile`, `classify_biome` |
+| `sixty_four_seeds_pass_landmark_slope_clearance_and_dry_spawn_invariants` | `crates/elnath_worldgen/tests/biome_constraints.rs:89` | - | `LandmarkReport::is_valid`, `generate_constrained`, `measure_region_biome` |
+| `flooded_wilderness_seeds_relocate_and_repair_to_strict_dry_spawn` | `crates/elnath_worldgen/tests/biome_constraints.rs:188` | - | `BiomeProfile::for_region`, `LandmarkConstraints::for_biome`, `LandmarkConstraints::strict`, `LandmarkReport::is_valid`, `NavBake::bake`, `generate`, `solve_dry_spawn`, `solve_landmark_constraints`, `validate_landmarks` |
+| `multi_region_grids_and_cached_generator_preserve_digests_and_constraints` | `crates/elnath_worldgen/tests/biome_constraints.rs:231` | - | `LandmarkReport::is_valid`, `RegionGenerator::default`, `RegionGenerator::generate_constrained`, `generate`, `solve_road_approaches` |
+| `validator_catches_road_scatter_clearance_and_tampered_inputs` | `crates/elnath_worldgen/tests/biome_constraints.rs:268` | - | `LandmarkConstraints::default`, `LandmarkReport::is_valid`, `NavBake::bake`, `WorldBundle::new`, `generate`, `solve_landmark_constraints`, `validate_landmarks` |
+| `profile_biome_and_constraints` | `crates/elnath_worldgen/tests/biome_constraints.rs:346` | - | `BiomeProfile::for_region`, `LandmarkConstraints::for_biome`, `NavBake::bake_verified`, `RegionGenerator::default`, `RegionGenerator::generate`, `RegionGenerator::generate_constrained`, `VerifiedBundle::new`, `biome_profile`, `generate`, `generate_constrained`, `solve_dry_spawn`, `validate_landmarks_verified` |
 | `neighbouring_summaries_share_their_border_vertices` | `crates/elnath_worldgen/tests/lod.rs:29` | - | - |
 | `summaries_at_extreme_coordinates_share_their_border_vertices` | `crates/elnath_worldgen/tests/lod.rs:34` | - | - |
 | `a_summary_matches_its_region_and_is_under_a_tenth_of_its_size` | `crates/elnath_worldgen/tests/lod.rs:43` | - | `DistantRegionLod::from_bundle`, `generate`, `generate_distant_lod` |
@@ -6623,7 +6672,7 @@ Crates with no test functions: none.
 | `the_standing_bake_keeps_its_published_digest` | `crates/elnath_worldgen/tests/nav.rs:107` | - | `NavBake::bake` |
 | `routes_keep_clear_of_walls_water_and_cliffs` | `crates/elnath_worldgen/tests/nav.rs:147` | - | - |
 | `blocked_and_disconnected_endpoints_fail_at_any_budget` | `crates/elnath_worldgen/tests/nav.rs:159` | - | `NavBake::bake`, `NavBake::find_path_mm` |
-| `the_expansion_budget_is_exact_and_never_changes_a_route` | `crates/elnath_worldgen/tests/nav.rs:204` | - | `NavBake::bake`, `NavBake::find_path`, `NavBake::find_path_mm`, `NavBake::reachability_report`, `Site::contains`, `Site::find` |
+| `the_expansion_budget_is_exact_and_never_changes_a_route` | `crates/elnath_worldgen/tests/nav.rs:204` | - | `NavBake::bake`, `NavBake::find_path`, `NavBake::find_path_mm`, `NavBake::reachability_report`, `Site::find` |
 | `a_route_to_the_same_sample_is_one_waypoint_without_any_budget` | `crates/elnath_worldgen/tests/nav.rs:241` | - | `NavBake::bake`, `NavBake::find_path_mm` |
 | `clearance_is_bounded_and_only_removes_ground` | `crates/elnath_worldgen/tests/nav.rs:252` | - | `NavBake::bake_with_clearance` |
 | `profile_bake_and_routes` | `crates/elnath_worldgen/tests/nav.rs:296` | - | `NavBake::bake`, `NavBake::find_path`, `NavBake::find_path_mm` |
@@ -6640,11 +6689,11 @@ Crates with no test functions: none.
 | `without_workers_nothing_is_ever_in_flight` | `crates/elnath_worldgen/tests/prefetch.rs:145` | - | `Prefetcher::drain`, `Prefetcher::in_flight`, `Prefetcher::new`, `Prefetcher::request` |
 | `cached_erosion_gives_the_same_bundles_in_any_order_and_across_threads` | `crates/elnath_worldgen/tests/prefetch.rs:153` | - | `Maker::eq`, `Prefetcher::new`, `Prefetcher::request`, `RegionGenerator::default`, `RegionGenerator::generate`, `RegionGenerator::new`, `generate` |
 | `profile_generation_bake_and_routes` | `crates/elnath_worldgen/tests/profile.rs:61` | - | `NavBake::bake`, `NavBake::bake_verified`, `NavBake::find_path`, `NavBake::find_path_mm`, `NavBake::reachability_report`, `RegionGenerator::default`, `RegionGenerator::generate`, `VerifiedBundle::new`, `generate` |
-| `replay_after_neighbour_generation_keeps_the_same_digest` | `crates/elnath_worldgen/tests/regions.rs:13` | - | `Site::contains`, `generate` |
-| `water_and_scatter_follow_the_final_terrain` | `crates/elnath_worldgen/tests/regions.rs:39` | - | `Site::contains`, `WorldBundle::new`, `generate` |
+| `replay_after_neighbour_generation_keeps_the_same_digest` | `crates/elnath_worldgen/tests/regions.rs:13` | - | `generate` |
+| `water_and_scatter_follow_the_final_terrain` | `crates/elnath_worldgen/tests/regions.rs:39` | - | `WorldBundle::new`, `generate` |
 | `cli_matches_library_and_tampering_changes_digest` | `crates/elnath_worldgen/tests/regions.rs:76` | `elnath_worldgen` | `digest`, `generate` |
 | `independent_regions_share_heights_and_biomes_on_both_axes` | `crates/elnath_worldgen/tests/regions.rs:101` | - | `generate` |
-| `lots_are_grounded_populated_and_forbidden_neighbours_are_absent` | `crates/elnath_worldgen/tests/regions.rs:141` | - | `Site::contains`, `generate` |
+| `lots_are_grounded_populated_and_forbidden_neighbours_are_absent` | `crates/elnath_worldgen/tests/regions.rs:141` | - | `BiomeKind::as_str`, `generate` |
 | `extreme_region_coordinates_repeat_and_share_their_seam` | `crates/elnath_worldgen/tests/regions.rs:209` | - | `generate` |
 | `six_seeds_keep_their_region_navigation_and_route_hashes` | `crates/elnath_worldgen/tests/zero_drift.rs:114` | - | `RegionGenerator::default`, `RegionGenerator::generate` |
 | `the_sixty_four_seed_sweep_keeps_its_hash` | `crates/elnath_worldgen/tests/zero_drift.rs:125` | - | `digest` |
