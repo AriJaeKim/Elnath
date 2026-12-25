@@ -522,6 +522,307 @@ pub fn f(v: Option<u32>) {
         )
         self.assertIsNone(report["findings"][0]["crate"])
 
+    def test_cfg_test_angle_operators_do_not_hide_following_runtime_code(self) -> None:
+        cases = [
+            (
+                "const_shift.rs",
+                """
+#[cfg(test)]
+const M: u32 = 1 << 4;
+
+pub fn runtime(v: Option<u32>) -> u32 {
+    v.unwrap()
+}
+""",
+                6,
+            ),
+            (
+                "static_lt.rs",
+                """
+#[cfg(test)]
+static B: bool = 1 < 2;
+
+pub fn runtime(v: Option<u32>) -> u32 {
+    v.unwrap()
+}
+""",
+                6,
+            ),
+            (
+                "let_lt.rs",
+                """
+pub fn runtime(v: Option<u32>) -> u32 {
+    #[cfg(test)]
+    let x = 1 < 2;
+    v.unwrap()
+}
+""",
+                5,
+            ),
+            (
+                "if_lt.rs",
+                """
+pub fn runtime(n: u32, v: Option<u32>) -> u32 {
+    #[cfg(test)]
+    if n < 2 {}
+    v.unwrap()
+}
+""",
+                5,
+            ),
+            (
+                "while_match_for_lt.rs",
+                """
+pub fn runtime(mut n: u32, v: Option<u32>) -> u32 {
+    #[cfg(test)]
+    while n < 2 {
+        n += 1;
+    }
+    #[cfg(test)]
+    match n < 2 {
+        true => {}
+        false => {}
+    }
+    #[cfg(test)]
+    for _ in 0..n {}
+    #[cfg(test)]
+    const MASK: Option<u32> = if 1 < 2 { Some(1 << 3) } else { None };
+    v.unwrap()
+}
+""",
+                16,
+            ),
+        ]
+        for filename, source, expected_line in cases:
+            with self.subTest(filename=filename):
+                path = self.write_crate_file("elnath_sim", filename, source)
+                code, out, err = self.run_cli("--json", str(path))
+                self.assertEqual(code, 0, msg=out + err)
+                report = json.loads(out)
+                self.assertEqual(report["summary"]["total"], 1, msg=out)
+                finding = report["findings"][0]
+                self.assertEqual(finding["rule"], "hotpath.unwrap")
+                self.assertEqual(finding["line"], expected_line)
+
+    def test_inner_cfg_test_in_inline_module_skips_only_that_module(self) -> None:
+        self.write_crate_file(
+            "elnath_client",
+            "feature.rs",
+            """
+mod t {
+    #![cfg(test)]
+    mod sub_helper;
+    fn helper(v: Option<u32>) -> u32 {
+        v.unwrap()
+    }
+}
+
+pub fn runtime(v: Option<u32>) -> u32 {
+    v.unwrap()
+}
+""",
+        )
+        self.write_crate_file(
+            "elnath_client",
+            "feature/t/sub_helper.rs",
+            "pub fn helper() { Some(1).unwrap(); }\n",
+        )
+        code, out, err = self.run_cli("--json")
+        self.assertEqual(code, 0, msg=out + err)
+        report = json.loads(out)
+        self.assertEqual(report["files_scanned"], 1)
+        self.assertEqual(report["files_skipped_test"], 1)
+        self.assertEqual(report["summary"]["total"], 1)
+        finding = report["findings"][0]
+        self.assertEqual(finding["file"], "crates/elnath_client/src/feature.rs")
+        self.assertEqual(finding["rule"], "hotpath.unwrap")
+        self.assertEqual(finding["line"], 11)
+
+    def test_outline_cfg_test_mod_in_non_root_file_does_not_skip_sibling(self) -> None:
+        self.write_crate_file(
+            "elnath_net",
+            "feature.rs",
+            """
+#[cfg(test)]
+mod helpers;
+
+pub fn safe() -> u32 { 1 }
+""",
+        )
+        self.write_crate_file(
+            "elnath_net",
+            "feature/helpers.rs",
+            "pub fn test_only() { Some(1).unwrap(); }\n",
+        )
+        # Sibling src/helpers.rs is a runtime module, NOT feature::helpers!
+        self.write_crate_file(
+            "elnath_net",
+            "helpers.rs",
+            "pub fn runtime_sibling(v: Option<u32>) -> u32 { v.unwrap() }\n",
+        )
+        # Root files (lib.rs / main.rs / mod.rs) DO resolve sibling modules.
+        self.write_crate_file(
+            "elnath_net",
+            "lib.rs",
+            """
+#[cfg(test)]
+mod root_tests;
+pub mod feature;
+pub mod helpers;
+pub mod sub;
+""",
+        )
+        self.write_crate_file(
+            "elnath_net",
+            "root_tests.rs",
+            "pub fn t() { Some(1).unwrap(); }\n",
+        )
+        self.write_crate_file(
+            "elnath_net",
+            "sub/mod.rs",
+            "#[cfg(test)]\nmod sub_tests;\npub fn ok() -> u32 { 2 }\n",
+        )
+        self.write_crate_file(
+            "elnath_net",
+            "sub/sub_tests.rs",
+            "pub fn t() { Some(1).unwrap(); }\n",
+        )
+
+        code, out, err = self.run_cli("--json")
+        self.assertEqual(code, 0, msg=out + err)
+        report = json.loads(out)
+        self.assertEqual(report["files_scanned"], 4)
+        self.assertEqual(report["files_skipped_test"], 3)
+        self.assertEqual(report["summary"]["total"], 1)
+        finding = report["findings"][0]
+        self.assertEqual(finding["file"], "crates/elnath_net/src/helpers.rs")
+        self.assertEqual(finding["rule"], "hotpath.unwrap")
+
+    def test_bounded_read_tracking_is_block_scoped_and_ignores_option_take(self) -> None:
+        self.write_crate_file(
+            "elnath_net",
+            "scoped_io.rs",
+            """
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+
+const MAX_BYTES: u64 = 4096;
+
+pub fn safe_fn(p: &Path, cond: bool) -> io::Result<String> {
+    let mut s = String::new();
+    let mut reader = File::open(p)?.take(MAX_BYTES + 1);
+    if cond {
+        reader.read_to_string(&mut s)?;
+    }
+    Ok(s)
+}
+
+pub fn unsafe_other_fn_redecl(p: &Path) -> io::Result<String> {
+    let mut s = String::new();
+    let mut reader = File::open(p)?;
+    reader.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+pub fn unsafe_other_fn_param(reader: &mut File) -> io::Result<String> {
+    let mut s = String::new();
+    reader.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+pub fn unsafe_after_inner_block(p: &Path) -> io::Result<String> {
+    {
+        let mut inner = File::open(p)?.take(MAX_BYTES + 1);
+        let mut tmp = String::new();
+        inner.read_to_string(&mut tmp)?;
+    }
+    let mut s = String::new();
+    let mut inner = File::open(p)?;
+    inner.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+pub fn unsafe_shadowed_in_same_block(p: &Path) -> io::Result<String> {
+    let mut s = String::new();
+    let mut f = File::open(p)?.take(MAX_BYTES + 1);
+    f.read_to_string(&mut s)?;
+    let mut f = File::open(p)?;
+    f.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+pub fn unsafe_option_take_bound(opt: &mut Option<File>) -> io::Result<String> {
+    let mut s = String::new();
+    if let Some(mut f) = opt.take() {
+        f.read_to_string(&mut s)?;
+    }
+    let mut f2 = opt.take().ok_or_else(|| io::Error::other("missing"))?;
+    f2.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+pub fn unsafe_option_take_chained(opt: &mut Option<File>) -> io::Result<String> {
+    let mut s = String::new();
+    opt.take().ok_or_else(|| io::Error::other("missing"))?.read_to_string(&mut s)?;
+    Ok(s)
+}
+""",
+        )
+        code, out, err = self.run_cli("--json")
+        self.assertEqual(code, 0, msg=out + err)
+        report = json.loads(out)
+        io_lines = [
+            f["line"]
+            for f in report["findings"]
+            if f["rule"] == "io.unbounded_fs_read"
+        ]
+        self.assertEqual(io_lines, [20, 26, 38, 47, 54, 57, 63])
+
+    def test_baseline_and_write_baseline_same_path_rejected_without_overwrite(self) -> None:
+        target = self.write_crate_file(
+            "elnath_sim",
+            "reg.rs",
+            "pub fn a(v: Option<u32>) -> u32 { v.unwrap() }\n",
+        )
+        baseline_path = self.root / "baseline.json"
+        code, _, err = self.run_cli("--write-baseline", str(baseline_path))
+        self.assertEqual(code, 0, msg=err)
+        original_baseline = baseline_path.read_text(encoding="utf-8")
+
+        # Introduce a regression and pass the same file to both flags.
+        target.write_text(
+            "pub fn a(v: Option<u32>) -> u32 { v.unwrap() }\n"
+            "pub fn b(v: Option<u32>) -> u32 { v.unwrap() }\n",
+            encoding="utf-8",
+        )
+        code_same, _, err_same = self.run_cli(
+            "--baseline", str(baseline_path), "--write-baseline", str(baseline_path)
+        )
+        self.assertEqual(code_same, 2)
+        self.assertIn("same file", err_same)
+        self.assertEqual(baseline_path.read_text(encoding="utf-8"), original_baseline)
+
+        # Confirm the preserved baseline still catches the regression.
+        code_check, out_check, _ = self.run_cli(
+            "--baseline", str(baseline_path), "--json"
+        )
+        self.assertEqual(code_check, 1)
+        self.assertEqual(json.loads(out_check)["baseline"]["regression_count"], 1)
+
+        # Distinct paths read --baseline first, report regression (exit 1), and write the new file.
+        new_baseline = self.root / "next_baseline.json"
+        code_diff, out_diff, _ = self.run_cli(
+            "--baseline",
+            str(baseline_path),
+            "--write-baseline",
+            str(new_baseline),
+            "--json",
+        )
+        self.assertEqual(code_diff, 1)
+        self.assertEqual(json.loads(out_diff)["baseline"]["regression_count"], 1)
+        self.assertTrue(new_baseline.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ import argparse
 import bisect
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
@@ -68,7 +69,9 @@ ITEM_KEYWORDS = frozenset({
     "const", "static", "use", "extern", "let", "if", "match", "for",
     "while", "loop", "macro_rules",
 })
+NO_ANGLE_KEYWORDS = frozenset({"if", "while", "match", "for"})
 MODIFIER_KEYWORDS = frozenset({"default", "unsafe", "async", "const", "extern"})
+DELIM_RE = re.compile(r"[{}()\[\]]")
 
 # Rule regexes (run over sanitized, test-stripped code).
 UNWRAP_RE = re.compile(r"\.\s*unwrap\s*\(\s*\)")
@@ -82,9 +85,7 @@ FS_USE_IMPORT_RE = re.compile(
 )
 METHOD_READ_ALL_RE = re.compile(r"\.\s*(read_to_string|read_to_end)\s*\(")
 TAKE_CALL_RE = re.compile(r"\.\s*take\s*\(")
-TAKE_BINDING_RE = re.compile(
-    r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\b[^;]*=\s*[^;]*\.\s*take\s*\("
-)
+LET_BINDING_START_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\b")
 FLOAT_TYPE_RE = re.compile(r"\bf(?:32|64)\b")
 STATE_TYPE_DECL_RE = re.compile(
     r"\b(?:pub(?:\s*\([^)]*\))?\s+)?(struct|enum)\s+([A-Za-z_]\w*)\b"
@@ -340,6 +341,15 @@ def _item_head_keyword(src: str, pos: int) -> str | None:
     return word
 
 
+def _is_standalone_eq(src: str, pos: int) -> bool:
+    """Return True if `src[pos]` is an assignment `=` (not `==`, `!=`, `<=`, `>=`, `=>`)."""
+    if src[pos] != "=":
+        return False
+    prev_ch = src[pos - 1] if pos > 0 else ""
+    next_ch = src[pos + 1] if pos + 1 < len(src) else ""
+    return prev_ch not in ("=", "!", "<", ">") and next_ch not in ("=", ">")
+
+
 def _scan_attributed_item_end(src: str, start: int) -> int:
     """Given sanitized source at the start of an item after `#[cfg(test)]`, find its end."""
     n = len(src)
@@ -351,6 +361,8 @@ def _scan_attributed_item_end(src: str, start: int) -> int:
 
     keyword = _item_head_keyword(src, pos)
     is_item_or_stmt = keyword in ITEM_KEYWORDS
+    count_angles = is_item_or_stmt and keyword not in NO_ANGLE_KEYWORDS
+    seen_top_level_eq = False
 
     paren = 0
     bracket = 0
@@ -372,23 +384,29 @@ def _scan_attributed_item_end(src: str, start: int) -> int:
                 return i
             if bracket > 0:
                 bracket -= 1
-        elif ch == "<" and paren == 0 and bracket == 0 and is_item_or_stmt:
+        elif ch == "<" and paren == 0 and bracket == 0 and count_angles:
             angle += 1
         elif ch == ">" and angle > 0 and paren == 0 and bracket == 0:
             # Skip `->` and `=>` arrows
             if i == 0 or src[i - 1] not in ("-", "="):
                 angle -= 1
         elif paren == 0 and bracket == 0 and angle == 0:
-            if ch == ";":
+            if _is_standalone_eq(src, i):
+                seen_top_level_eq = True
+                count_angles = False
+            elif ch == ";":
                 return i + 1
-            if ch == "," and not is_item_or_stmt:
+            elif ch == "," and not is_item_or_stmt:
                 return i + 1
-            if ch == "}" and not is_item_or_stmt:
+            elif ch == "}" and not is_item_or_stmt:
                 return i
-            if ch == "{":
+            elif ch == "{":
                 end = _find_matching(src, i, "{", "}")
-                if keyword == "let":
-                    # `let x = if ... { ... } else { ... };` continues until `;`
+                if keyword == "let" or (
+                    seen_top_level_eq and keyword in ("const", "static", "type")
+                ):
+                    # `let x = if ... { ... } else { ... };` or `const X: S = S { ... };`
+                    # continues until the terminating `;`.
                     i = end
                     continue
                 if keyword == "if":
@@ -412,21 +430,20 @@ def _resolve_mod_files(
     """Resolve candidate .rs files for an out-of-line `mod <name>;` declaration."""
     parent = decl_file.parent
     stem = decl_file.stem
+    base_dir = parent if stem in ("lib", "main", "mod") else parent / stem
     if path_attr is not None:
-        base = parent if not mod_stack else parent / Path(*mod_stack)
-        candidates = [parent / path_attr, base / path_attr]
+        nested_base = base_dir / Path(*mod_stack) if mod_stack else base_dir
+        candidates = [parent / path_attr]
+        if nested_base != parent:
+            candidates.append(nested_base / path_attr)
+        if mod_stack and base_dir != parent:
+            candidates.append(parent / Path(*mod_stack) / path_attr)
     else:
-        if stem in ("lib", "main", "mod") and not mod_stack:
-            search_dirs = [parent]
-        else:
-            nested = parent / stem / Path(*mod_stack) if mod_stack else parent / stem
-            search_dirs = [nested]
-            if not mod_stack:
-                search_dirs.append(parent)
-        candidates = []
-        for directory in search_dirs:
-            candidates.append(directory / f"{mod_name}.rs")
-            candidates.append(directory / mod_name / "mod.rs")
+        search_dir = base_dir / Path(*mod_stack) if mod_stack else base_dir
+        candidates = [
+            search_dir / f"{mod_name}.rs",
+            search_dir / mod_name / "mod.rs",
+        ]
 
     resolved: list[Path] = []
     seen: set[Path] = set()
@@ -512,6 +529,12 @@ def _extract_test_mod_files(
     return found
 
 
+def _blank_span(buf: list[str], start: int, end: int) -> None:
+    for k in range(start, min(end, len(buf))):
+        if buf[k] != "\n":
+            buf[k] = " "
+
+
 def strip_cfg_test(
     raw_src: str,
     sanitized_src: str,
@@ -521,28 +544,90 @@ def strip_cfg_test(
 
     Returns `(stripped_source, whole_file_is_test, discovered_outline_test_files)`.
     """
-    if INNER_CFG_TEST_RE.search(sanitized_src):
-        blanked = "".join("\n" if c == "\n" else " " for c in sanitized_src)
-        return blanked, True, set()
-
     out = list(sanitized_src)
     discovered_files: set[Path] = set()
     n = len(sanitized_src)
+
+    inner_matches = list(INNER_CFG_TEST_RE.finditer(sanitized_src))
+    if inner_matches:
+        inline_mod_braces = {
+            m.end() - 1: m.group(1)
+            for m in INLINE_MOD_HEADER_RE.finditer(sanitized_src)
+        }
+        brace_stack: list[tuple[int, str | None]] = []
+        paren_depth = 0
+        bracket_depth = 0
+        delim_iter = DELIM_RE.finditer(sanitized_src)
+        next_delim = next(delim_iter, None)
+
+        for m in inner_matches:
+            target = m.start()
+            while next_delim is not None and next_delim.start() < target:
+                ch = next_delim.group(0)
+                pos_d = next_delim.start()
+                if ch == "{":
+                    brace_stack.append((pos_d, inline_mod_braces.get(pos_d)))
+                elif ch == "}":
+                    if brace_stack:
+                        brace_stack.pop()
+                elif ch == "(":
+                    paren_depth += 1
+                elif ch == ")":
+                    if paren_depth > 0:
+                        paren_depth -= 1
+                elif ch == "[":
+                    bracket_depth += 1
+                elif ch == "]":
+                    if bracket_depth > 0:
+                        bracket_depth -= 1
+                next_delim = next(delim_iter, None)
+
+            if not brace_stack and paren_depth == 0 and bracket_depth == 0:
+                blanked = "".join("\n" if c == "\n" else " " for c in sanitized_src)
+                if file_path is not None:
+                    discovered_files.update(
+                        _extract_test_mod_files(
+                            raw_src, sanitized_src, 0, n, file_path, []
+                        )
+                    )
+                return blanked, True, discovered_files
+
+            if brace_stack and paren_depth == 0 and bracket_depth == 0:
+                open_pos, _ = brace_stack[-1]
+                close_end = _find_matching(sanitized_src, open_pos, "{", "}")
+                inner_end = (
+                    close_end - 1
+                    if close_end > open_pos + 1 and sanitized_src[close_end - 1] == "}"
+                    else close_end
+                )
+                if file_path is not None:
+                    mod_stack = [name for _, name in brace_stack if name is not None]
+                    discovered_files.update(
+                        _extract_test_mod_files(
+                            raw_src,
+                            sanitized_src,
+                            open_pos + 1,
+                            inner_end,
+                            file_path,
+                            mod_stack,
+                        )
+                    )
+                _blank_span(out, open_pos + 1, inner_end)
+
+    work_src = "".join(out)
     pos = 0
     while pos < n:
-        m = OUTER_TEST_ATTR_RE.search(sanitized_src, pos)
+        m = OUTER_TEST_ATTR_RE.search(work_src, pos)
         if not m:
             break
-        item_end = _scan_attributed_item_end(sanitized_src, m.end())
+        item_end = _scan_attributed_item_end(work_src, m.end())
         if file_path is not None:
             discovered_files.update(
                 _extract_test_mod_files(
-                    raw_src, sanitized_src, m.end(), item_end, file_path, []
+                    raw_src, work_src, m.end(), item_end, file_path, []
                 )
             )
-        for k in range(m.start(), min(item_end, n)):
-            if out[k] != "\n":
-                out[k] = " "
+        _blank_span(out, m.start(), item_end)
         pos = item_end
     return "".join(out), False, discovered_files
 
@@ -734,6 +819,74 @@ def _check_hashset_iteration(
     return findings
 
 
+def _has_bounded_take_call(src: str, start: int = 0, end: int | None = None) -> bool:
+    """Return True if `src[start:end]` contains a `.take(<non-empty arg>)` call."""
+    limit = len(src) if end is None else end
+    for m in TAKE_CALL_RE.finditer(src, start, limit):
+        open_paren = m.end() - 1
+        close_end = _find_matching(src, open_paren, "(", ")")
+        if close_end > limit or close_end <= open_paren + 1:
+            continue
+        arg_text = src[open_paren + 1 : close_end - 1].strip()
+        if arg_text:
+            return True
+    return False
+
+
+def _scan_let_binding(
+    code: str, let_match: re.Match[str]
+) -> tuple[int, str, bool] | None:
+    """For a simple `let [mut] ident [: Type] = expr;`, return `(semi_pos, ident, is_bounded)`."""
+    before = code[: let_match.start()].rstrip()
+    if re.search(r"(?:\b(?:if|while)|&&)\s*$", before):
+        return None
+    n = len(code)
+    var_name = let_match.group(1)
+    i = _skip_ws(code, let_match.end())
+    if i >= n:
+        return None
+    if code[i] not in (":", "=", ";") or code[i : i + 2] == "::":
+        return None
+
+    paren = 0
+    bracket = 0
+    brace = 0
+    eq_pos: int | None = None
+    j = i
+    while j < n:
+        ch = code[j]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            if paren == 0:
+                return None
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            if bracket == 0:
+                return None
+            bracket -= 1
+        elif ch == "{":
+            if eq_pos is None and paren == 0 and bracket == 0 and brace == 0:
+                return None
+            brace += 1
+        elif ch == "}":
+            if brace == 0:
+                return None
+            brace -= 1
+        elif paren == 0 and bracket == 0 and brace == 0:
+            if eq_pos is None and _is_standalone_eq(code, j):
+                eq_pos = j
+            elif ch == ";":
+                is_bounded = eq_pos is not None and _has_bounded_take_call(
+                    code, eq_pos + 1, j
+                )
+                return j, var_name, is_bounded
+        j += 1
+    return None
+
+
 def _check_unbounded_reads(
     code: str,
     raw_lines: list[str],
@@ -791,16 +944,46 @@ def _check_unbounded_reads(
                 continue
             record(m.start(), f"fs::{fn_name}")
 
-    # 3. Unbounded `.read_to_string(...)` / `.read_to_end(...)` without `.take(...)`
-    bounded_vars = {m.group(1) for m in TAKE_BINDING_RE.finditer(code)}
-    for m in METHOD_READ_ALL_RE.finditer(code):
-        prefix = _statement_prefix(code, m.start())
-        if TAKE_CALL_RE.search(prefix):
-            continue
-        recv_match = re.search(r"([A-Za-z_]\w*)\s*$", prefix)
-        if recv_match and recv_match.group(1) in bounded_vars:
-            continue
-        record(m.start(), f".{m.group(1)}")
+    # 3. Unbounded `.read_to_string(...)` / `.read_to_end(...)` without `.take(<limit>)`,
+    #    with bounded-reader bindings scoped to their enclosing lexical block.
+    events: list[tuple[int, int, str, object]] = []
+    for m in PAIR_REGEXES[("{", "}")].finditer(code):
+        events.append((m.start(), 0, m.group(0), None))
+    for lm in LET_BINDING_START_RE.finditer(code):
+        parsed = _scan_let_binding(code, lm)
+        if parsed is not None:
+            semi_pos, var_name, is_bounded = parsed
+            events.append((semi_pos, 1, "let", (var_name, is_bounded)))
+    for rm in METHOD_READ_ALL_RE.finditer(code):
+        events.append((rm.start(), 2, "read", rm))
+    events.sort(key=lambda item: (item[0], item[1]))
+
+    scope_stack: list[dict[str, bool]] = [{}]
+    for _, _, kind, payload in events:
+        if kind == "{":
+            scope_stack.append({})
+        elif kind == "}":
+            if len(scope_stack) > 1:
+                scope_stack.pop()
+        elif kind == "let":
+            var_name, is_bounded = payload  # type: ignore[misc]
+            scope_stack[-1][var_name] = is_bounded
+        elif kind == "read":
+            rm = payload  # type: ignore[assignment]
+            prefix = _statement_prefix(code, rm.start())
+            if _has_bounded_take_call(prefix):
+                continue
+            recv_match = re.search(r"(?<![.\w])(?<!::)([A-Za-z_]\w*)\s*$", prefix)
+            if recv_match:
+                recv_name = recv_match.group(1)
+                is_bounded = False
+                for frame in reversed(scope_stack):
+                    if recv_name in frame:
+                        is_bounded = frame[recv_name]
+                        break
+                if is_bounded:
+                    continue
+            record(rm.start(), f".{rm.group(1)}")
 
     return findings
 
@@ -1237,16 +1420,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        report = lint_files(args.paths, args.root)
-        if args.write_baseline is not None:
-            payload = build_baseline_payload(report)
-            args.write_baseline.write_text(
-                json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+        if (
+            args.baseline is not None
+            and args.write_baseline is not None
+            and os.path.normcase(str(args.baseline.resolve()))
+            == os.path.normcase(str(args.write_baseline.resolve()))
+        ):
+            raise ValueError(
+                "--baseline and --write-baseline must not refer to the same file"
             )
+        report = lint_files(args.paths, args.root)
         if args.baseline is not None:
             baseline_counts = load_baseline(args.baseline)
             report["baseline"] = compare_baseline(
                 report, baseline_counts, args.baseline
+            )
+        if args.write_baseline is not None:
+            payload = build_baseline_payload(report)
+            args.write_baseline.write_text(
+                json.dumps(payload, indent=2) + "\n", encoding="utf-8"
             )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         _write_line(sys.stderr, f"lint_hotpaths error: {exc}")
