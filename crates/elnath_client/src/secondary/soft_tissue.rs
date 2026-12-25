@@ -71,6 +71,32 @@ const FOREIGN: (f32, f32) = (0.25, 0.75);
 const HEAD_SHARE: f32 = 0.5;
 /// Less travel than this is not worth a copy of a mesh.
 const FOLLOW_MM: f32 = 0.25;
+/// Camera distance where CPU-path soft tissue enters and leaves the far/medium
+/// LOD hold, matching `mesh_lod`'s medium tier start (14 m) and 2 m hysteresis.
+const LOD_FAR_M: f32 = 16.;
+const LOD_NEAR_M: f32 = 14.;
+
+fn far_tier(was_far: bool, distance_m: Option<f32>) -> bool {
+    distance_m.is_some_and(|d| d >= if was_far { LOD_NEAR_M } else { LOD_FAR_M })
+}
+
+fn part_swapped_away(part: &Part, drawn: &Query<&Mesh3d>) -> bool {
+    !part.entities.is_empty()
+        && part
+            .entities
+            .iter()
+            .all(|&e| drawn.get(e).is_ok_and(|m| m.0 != part.posed))
+}
+
+fn poses_still(from: &[Transform; FRAMES], to: &[Transform; FRAMES]) -> bool {
+    let shift = super::cloth::STILL_SHIFT_M * to[PELVIS].scale.y.abs().max(0.01);
+    let turn = super::cloth::STILL_TURN_RAD * super::cloth::STILL_TURN_RAD / 8.;
+    from.iter().zip(to).all(|(a, b)| {
+        a.translation.distance_squared(b.translation) <= shift * shift
+            && 1. - a.rotation.dot(b.rotation).abs() <= turn
+            && (a.scale - b.scale).abs().max_element() <= 1e-4
+    })
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Bone {
@@ -474,8 +500,30 @@ struct Solver {
 }
 
 impl Solver {
+    fn settled(&self) -> bool {
+        self.quiet == 0
+            && !self.odd
+            && self.between.is_none()
+            && self
+                .nodes
+                .iter()
+                .all(|n| n.rate == Vec3::ZERO && n.offset == n.previous)
+    }
+
     /// Offsets to draw at `now`, in bind-space metres.
+    #[cfg(test)]
     fn advance(&mut self, now: f64, poses: Vec<Transform>) -> [Vec3; REGIONS] {
+        let mut scratch = Vec::new();
+        self.advance_slice(now, &poses, &mut scratch)
+    }
+
+    /// Zero-allocation step reusing `scratch` and `self.clock`'s buffers.
+    fn advance_slice(
+        &mut self,
+        now: f64,
+        poses: &[Transform],
+        scratch: &mut Vec<f32>,
+    ) -> [Vec3; REGIONS] {
         let Self {
             clock,
             nodes,
@@ -484,7 +532,7 @@ impl Solver {
             quiet,
             rejected,
         } = self;
-        let batch = clock.advance_with(now, None, poses, |anchors| {
+        let batch = clock.advance_into(now, None, poses, scratch, |anchors| {
             *odd = !*odd;
             if *odd {
                 *between = drive(anchors);
@@ -1008,6 +1056,22 @@ impl Layers {
 #[derive(Clone, Copy)]
 struct Frame(Entity, Mat4, Vec3);
 
+#[derive(Default)]
+struct Sleep {
+    poses: [Transform; FRAMES],
+    open: bool,
+    quiet_s: f32,
+    asleep: bool,
+}
+
+impl Sleep {
+    fn wake(&mut self) {
+        self.open = false;
+        self.quiet_s = 0.;
+        self.asleep = false;
+    }
+}
+
 #[derive(Component)]
 pub(crate) struct SoftTissue {
     solver: Solver,
@@ -1029,6 +1093,10 @@ pub(crate) struct SoftTissue {
     layers: Option<Layers>,
     /// One entry per frame. Only the QA modes keep them.
     costs: Option<Vec<Cost>>,
+    sleep: Sleep,
+    far: bool,
+    sleeping_far: bool,
+    scratch_fractions: Vec<f32>,
 }
 
 /// What one frame of soft tissue cost the CPU and the bus.
@@ -1178,18 +1246,17 @@ impl SoftTissue {
         }
     }
 
-    fn poses(&self, globals: &Query<&GlobalTransform>) -> Option<Vec<Transform>> {
-        self.frames
-            .iter()
-            .map(|&Frame(joint, bind, point)| {
-                let skin = GlobalTransform::from(
-                    globals.get(joint).ok()?.affine() * bevy::math::Affine3A::from_mat4(bind),
-                );
-                let mut pose = basis(skin)?;
-                pose.translation = skin.transform_point(point);
-                Some(pose)
-            })
-            .collect()
+    fn poses(&self, globals: &Query<&GlobalTransform>) -> Option<[Transform; FRAMES]> {
+        let mut out = [Transform::IDENTITY; FRAMES];
+        for (slot, &Frame(joint, bind, point)) in out.iter_mut().zip(&self.frames) {
+            let skin = GlobalTransform::from(
+                globals.get(joint).ok()?.affine() * bevy::math::Affine3A::from_mat4(bind),
+            );
+            let mut pose = basis(skin)?;
+            pose.translation = skin.transform_point(point);
+            *slot = pose;
+        }
+        Some(out)
     }
 }
 
@@ -1479,6 +1546,10 @@ fn bind(world: &mut World, owner: Entity) -> Option<SoftTissue> {
         held: None,
         layers,
         costs: measured.then(Vec::new),
+        sleep: default(),
+        far: false,
+        sleeping_far: false,
+        scratch_fractions: Vec::with_capacity(4),
     })
 }
 
@@ -1506,25 +1577,118 @@ fn same_space(
     common > 0
 }
 
+#[expect(clippy::too_many_arguments, reason = "one system, disjoint queries")]
 fn animate(
     time: Res<Time>,
+    captures: super::Captures,
+    eyes: super::Eyes,
     globals: Query<&GlobalTransform>,
-    mut avatars: Query<&mut SoftTissue>,
+    drawn_meshes: Query<&Mesh3d>,
+    mut avatars: Query<(Entity, &mut SoftTissue)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
 ) {
-    for mut soft in &mut avatars {
+    let capturing = captures.running();
+    let dt_s = time.delta_secs();
+    let now = time.elapsed_secs_f64();
+    for (owner, mut soft) in &mut avatars {
         let soft = &mut *soft;
         let began = Instant::now();
         let mut bytes = 0;
-        let travel = match soft.poses(&globals) {
-            Some(poses) => soft.solver.advance(time.elapsed_secs_f64(), poses),
+
+        let gate_lod = !capturing && soft.held.is_none();
+        let distance_m = gate_lod
+            .then(|| {
+                let at = globals
+                    .get(owner)
+                    .or_else(|_| globals.get(soft.frames[PELVIS].0))
+                    .ok()?;
+                eyes.iter()
+                    .filter(|(camera, _)| camera.is_active)
+                    .map(|(_, eye)| eye.translation().distance(at.translation()))
+                    .min_by(f32::total_cmp)
+            })
+            .flatten();
+        soft.far = far_tier(soft.far, distance_m);
+
+        let all_cpu_far = gate_lod
+            && soft.gpu.is_none()
+            && !soft.parts.is_empty()
+            && soft
+                .parts
+                .iter()
+                .all(|part| !part.gpu && (soft.far || part_swapped_away(part, &drawn_meshes)));
+        if all_cpu_far {
+            soft.sleeping_far = true;
+            soft.sleep.wake();
+            let neutral: Offsets = default();
+            for part in &mut soft.parts {
+                if !stale(&neutral, &part.shown, &part.weight) {
+                    continue;
+                }
+                if let Some(mut mesh) = meshes.get_mut(&part.posed) {
+                    write(&mut mesh, &part.vertices, &neutral);
+                    part.shown = neutral;
+                    soft.uploads += 1;
+                    if soft.costs.is_some() {
+                        bytes += upload_bytes(&mesh);
+                    }
+                }
+            }
+            soft.shown = neutral;
+            if let Some(costs) = &mut soft.costs {
+                let us = began.elapsed().as_secs_f64() * 1e6;
+                costs.push(Cost { us, bytes });
+            }
+            continue;
+        }
+        if soft.sleeping_far {
+            soft.sleeping_far = false;
+            soft.solver = Solver {
+                rejected: soft.solver.rejected,
+                ..default()
+            };
+            soft.sleep.wake();
+        }
+
+        let poses = soft.poses(&globals);
+        let any_cpu_needs_far_restore = gate_lod
+            && soft.parts.iter().any(|part| {
+                !part.gpu
+                    && (soft.far || part_swapped_away(part, &drawn_meshes))
+                    && stale(&default(), &part.shown, &part.weight)
+            });
+        if gate_lod
+            && soft.sleep.asleep
+            && !any_cpu_needs_far_restore
+            && !soft.solver.clock.would_discontinue(now, None)
+            && let Some(poses) = poses
+            && poses_still(&soft.sleep.poses, &poses)
+        {
+            if dt_s > 0. {
+                soft.solver.clock.hold_at(now, None);
+            }
+            if let Some(costs) = &mut soft.costs {
+                let us = began.elapsed().as_secs_f64() * 1e6;
+                costs.push(Cost { us, bytes: 0 });
+            }
+            continue;
+        }
+        if !gate_lod || soft.solver.clock.would_discontinue(now, None) {
+            soft.sleep.wake();
+        }
+
+        let travel = match poses {
+            Some(poses) => soft
+                .solver
+                .advance_slice(now, &poses, &mut soft.scratch_fractions),
             None => {
                 // A collapsed or missing joint has no usable motion. Start over.
                 soft.solver = Solver {
                     rejected: soft.solver.rejected + 1,
                     ..default()
                 };
+                soft.sleep.wake();
                 default()
             }
         };
@@ -1557,7 +1721,9 @@ fn animate(
             }
         }
         for part in &mut soft.parts {
-            let target = if part.gpu && shader {
+            let part_far =
+                gate_lod && !part.gpu && (soft.far || part_swapped_away(part, &drawn_meshes));
+            let target = if (part.gpu && shader) || part_far {
                 default()
             } else {
                 offsets
@@ -1578,6 +1744,27 @@ fn animate(
         if let Some(costs) = &mut soft.costs {
             let us = began.elapsed().as_secs_f64() * 1e6;
             costs.push(Cost { us, bytes });
+        }
+        if gate_lod && dt_s > 0. {
+            if let Some(poses) = poses {
+                if !drawn && soft.solver.settled() {
+                    if soft.sleep.open && poses_still(&soft.sleep.poses, &poses) {
+                        soft.sleep.quiet_s += dt_s;
+                        if soft.sleep.quiet_s >= super::SETTLE_S {
+                            soft.sleep.asleep = true;
+                        }
+                    } else {
+                        soft.sleep.poses = poses;
+                        soft.sleep.open = true;
+                        soft.sleep.quiet_s = 0.;
+                        soft.sleep.asleep = false;
+                    }
+                } else {
+                    soft.sleep.wake();
+                }
+            } else {
+                soft.sleep.wake();
+            }
         }
         if !drawn {
             continue;
@@ -2660,5 +2847,134 @@ mod tests {
         let mut ids = MASKS.map(|m| m.id).to_vec();
         ids.dedup();
         assert_eq!(ids.len(), REGIONS);
+    }
+
+    #[test]
+    fn cpu_soft_tissue_restores_neutral_once_on_far_lod_and_resumes_on_near() {
+        let mut app = app();
+        let source = app.world_mut().resource_mut::<Assets<Mesh>>().add(masked());
+        let (owner, joints, drawn) = avatar(app.world_mut(), source);
+        let eye = app
+            .world_mut()
+            .spawn((Camera3d::default(), GlobalTransform::from_xyz(0., 1., 3.)))
+            .id();
+        tick(&mut app, joints, Vec3::ZERO);
+        let posed = app.world().get::<Mesh3d>(drawn[0]).unwrap().0.clone();
+        let read = |app: &App| {
+            let meshes = app.world().resource::<Assets<Mesh>>();
+            positions(meshes.get(&posed).unwrap()).to_vec()
+        };
+
+        // Drive motion at near distance so CPU soft tissue deforms the mesh.
+        for _ in 0..6 {
+            tick(&mut app, joints, Vec3::Z * 0.08);
+        }
+        assert_ne!(read(&app), REST);
+        let uploads_near = app.world().get::<SoftTissue>(owner).unwrap().uploads;
+        assert!(uploads_near > 3);
+
+        // Move camera past LOD_FAR_M (16 m): restores neutral once, then skips every write.
+        *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() =
+            GlobalTransform::from_xyz(0., 1., LOD_FAR_M + 5.);
+        tick(&mut app, joints, Vec3::Z * 0.08);
+        assert_eq!(read(&app), REST, "entering far tier must restore neutral");
+        let uploads_after_restore = app.world().get::<SoftTissue>(owner).unwrap().uploads;
+        assert_eq!(uploads_after_restore, uploads_near + 1);
+        for _ in 0..30 {
+            tick(&mut app, joints, Vec3::Z * 0.08);
+        }
+        assert_eq!(
+            app.world().get::<SoftTissue>(owner).unwrap().uploads,
+            uploads_after_restore,
+            "far-tier CPU soft tissue must skip mesh rewrites"
+        );
+
+        // Return to near distance (< LOD_NEAR_M): resumes cleanly on motion.
+        *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() =
+            GlobalTransform::from_xyz(0., 1., LOD_NEAR_M - 5.);
+        for _ in 0..6 {
+            tick(&mut app, joints, Vec3::Z * 0.08);
+        }
+        assert_ne!(
+            read(&app),
+            REST,
+            "returning to near tier must resume motion"
+        );
+        assert!(app.world().get::<SoftTissue>(owner).unwrap().uploads > uploads_after_restore);
+
+        // Swapping Mesh3d to a medium/far LOD mesh handle also gates CPU writes even at near distance.
+        let lod_handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(masked());
+        for e in drawn {
+            app.world_mut().get_mut::<Mesh3d>(e).unwrap().0 = lod_handle.clone();
+        }
+        tick(&mut app, joints, Vec3::Z * 0.08);
+        assert_eq!(read(&app), REST);
+        let uploads_after_swap = app.world().get::<SoftTissue>(owner).unwrap().uploads;
+        for _ in 0..20 {
+            tick(&mut app, joints, Vec3::Z * 0.08);
+        }
+        assert_eq!(
+            app.world().get::<SoftTissue>(owner).unwrap().uploads,
+            uploads_after_swap,
+            "swapped LOD handle must skip CPU mesh rewrites"
+        );
+    }
+
+    #[test]
+    fn gpu_soft_tissue_sleeps_without_buffer_uploads_and_wakes_on_motion() {
+        #[derive(Resource, Default)]
+        struct BufferWrites(usize);
+
+        let mut app = app();
+        app.init_resource::<Assets<Silk>>()
+            .init_resource::<Assets<ShaderBuffer>>()
+            .init_resource::<BufferWrites>();
+        app.add_systems(
+            Last,
+            |buffers: Res<Assets<ShaderBuffer>>, mut writes: ResMut<BufferWrites>| {
+                writes.0 += usize::from(buffers.is_changed());
+            },
+        );
+        let source = app.world_mut().resource_mut::<Assets<Mesh>>().add(masked());
+        let (owner, joints, drawn) = avatar(app.world_mut(), source);
+        for e in drawn {
+            let silk = app
+                .world_mut()
+                .resource_mut::<Assets<Silk>>()
+                .add(Silk::default());
+            app.world_mut().entity_mut(e).insert(MeshMaterial3d(silk));
+        }
+
+        // Excite, then rest until settled and asleep.
+        tick(&mut app, joints, Vec3::ZERO);
+        for _ in 0..6 {
+            tick(&mut app, joints, Vec3::Z * 0.08);
+        }
+        for _ in 0..240 {
+            tick(&mut app, joints, Vec3::ZERO);
+        }
+        let soft = app.world().get::<SoftTissue>(owner).unwrap();
+        assert!(soft.sleep.asleep, "resting GPU soft tissue should sleep");
+        let uploads_before = soft.offset_uploads;
+        let writes_before = app.world().resource::<BufferWrites>().0;
+
+        // Sub-threshold idle jitter stays asleep with 0 ShaderBuffer uploads.
+        for i in 0..60 {
+            let dir = if i % 2 == 0 { 1. } else { -1. };
+            tick(&mut app, joints, Vec3::X * dir * 1e-4);
+        }
+        let soft = app.world().get::<SoftTissue>(owner).unwrap();
+        assert!(soft.sleep.asleep);
+        assert_eq!(soft.offset_uploads, uploads_before);
+        assert_eq!(app.world().resource::<BufferWrites>().0, writes_before);
+
+        // Motion wakes GPU soft tissue immediately and resumes buffer uploads.
+        for _ in 0..4 {
+            tick(&mut app, joints, Vec3::Z * 0.08);
+        }
+        let soft = app.world().get::<SoftTissue>(owner).unwrap();
+        assert!(!soft.sleep.asleep);
+        assert!(soft.offset_uploads > uploads_before);
+        assert!(app.world().resource::<BufferWrites>().0 > writes_before);
     }
 }

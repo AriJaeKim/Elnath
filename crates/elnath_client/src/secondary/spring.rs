@@ -2,8 +2,9 @@
 use super::{
     bind::Inventory,
     clock::{self, Clock},
+    cloth,
     contact::{self, Shape},
-    kawaii::Limits,
+    kawaii::{self, Limits},
     threadfit,
 };
 use crate::{atmosphere::EnvironmentWind, avatar::PlayerRig, online::Snapshot};
@@ -21,6 +22,10 @@ const PASSES: usize = 4;
 const HEM_RANK_GAP_M: f32 = 0.008;
 const HEM_LAYER_M: f32 = 0.004;
 const HEM_MAX_LAYER: u8 = 2;
+/// Joint rotation drift over [`super::SETTLE_S`] small enough for an XPBD chain to sleep.
+const XPBD_STILL_TURN_RAD: f32 = 0.0002;
+/// Per-step tail travel small enough for an XPBD chain to sleep, in metres.
+const XPBD_STILL_STEP_M: f32 = 5e-5;
 
 #[derive(Component)]
 pub(crate) struct Managed;
@@ -49,6 +54,39 @@ pub(crate) struct Stats {
     pub invalid: bool,
 }
 
+#[derive(Default)]
+struct Scratch {
+    anchors: Vec<Transform>,
+    source: Vec<Transform>,
+    inputs: Vec<Transform>,
+    globals: Vec<GlobalTransform>,
+    output: Vec<Transform>,
+    fractions: Vec<f32>,
+}
+
+#[derive(Default)]
+struct Sleep {
+    source: Vec<Transform>,
+    anchors: Vec<Transform>,
+    rotations: Vec<Quat>,
+    wind: Option<Vec3>,
+    open: bool,
+    quiet_s: f32,
+    asleep: bool,
+    far: bool,
+    held: bool,
+    settled_output: Vec<Transform>,
+}
+
+impl Sleep {
+    fn wake(&mut self) {
+        self.open = false;
+        self.quiet_s = 0.;
+        self.asleep = false;
+        self.held = false;
+    }
+}
+
 #[derive(Component, Default)]
 #[component(on_remove = give_back)]
 pub(crate) struct Owned {
@@ -63,6 +101,8 @@ pub(crate) struct Owned {
     previous: Vec<Transform>,
     // World acceleration for the stylized limits. None keeps their default.
     wind: Option<Vec3>,
+    scratch: Scratch,
+    sleep: Sleep,
     pub stats: Stats,
 }
 
@@ -393,6 +433,9 @@ fn prepare(world: &World, owner: Entity) -> Option<Owned> {
     }
     let mut order: Vec<_> = (0..rank.len()).collect();
     order.sort_by_key(|&i| rank[i]);
+    let node_count = layout.nodes.len();
+    let anchor_count = anchors.len();
+    let pair_count = layout.nodes.iter().filter(|n| n.pair.is_some()).count();
     Some(Owned {
         order,
         nodes: layout.nodes,
@@ -400,6 +443,22 @@ fn prepare(world: &World, owner: Entity) -> Option<Owned> {
         legs,
         chains,
         anchors,
+        previous: Vec::with_capacity(node_count),
+        scratch: Scratch {
+            anchors: Vec::with_capacity(anchor_count),
+            source: Vec::with_capacity(node_count),
+            inputs: Vec::with_capacity(node_count),
+            globals: Vec::with_capacity(node_count),
+            output: Vec::with_capacity(node_count),
+            fractions: Vec::with_capacity(4),
+        },
+        sleep: Sleep {
+            source: Vec::with_capacity(node_count),
+            anchors: Vec::with_capacity(anchor_count),
+            rotations: Vec::with_capacity(pair_count),
+            settled_output: Vec::with_capacity(node_count),
+            ..default()
+        },
         ..default()
     })
 }
@@ -937,35 +996,86 @@ type Bones<'w, 's> = Query<
     (
         &'static mut Transform,
         &'static GlobalTransform,
-        Option<&'static SpringJointProps>,
+        Option<Ref<'static, SpringJointProps>>,
     ),
 >;
+
+fn transforms_still(from: &[Transform], to: &[Transform]) -> bool {
+    if from.len() != to.len() {
+        return false;
+    }
+    let turn = cloth::STILL_TURN_RAD * cloth::STILL_TURN_RAD / 8.;
+    from.iter().zip(to).all(|(a, b)| {
+        let shift = cloth::STILL_SHIFT_M * b.scale.y.abs().max(0.01);
+        a.translation.distance_squared(b.translation) <= shift * shift
+            && 1. - a.rotation.dot(b.rotation).abs() <= turn
+            && (a.scale - b.scale).abs().max_element() <= 1e-4
+    })
+}
+
+fn wind_still(from: Option<Vec3>, to: Option<Vec3>) -> bool {
+    match (from, to) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.distance_squared(b) <= cloth::STILL_WIND_MPS2 * cloth::STILL_WIND_MPS2
+        }
+        _ => false,
+    }
+}
 
 fn solve(
     time: Res<Time>,
     snapshot: Option<Res<Snapshot>>,
     wind: Option<Res<EnvironmentWind>>,
-    mut rigs: Query<&mut Owned, With<Initialized>>,
+    captures: super::Captures,
+    eyes: super::Eyes,
+    mut rigs: Query<(Entity, &mut Owned), With<Initialized>>,
     mut bones: Bones,
 ) {
-    for mut rig in &mut rigs {
+    let capturing = captures.running();
+    let dt_s = time.delta_secs();
+    let now = time.elapsed_secs_f64();
+    let packet = snapshot.as_ref().map(|s| s.tick);
+    for (owner, mut rig) in &mut rigs {
         rig.stats = default();
         rig.wind = wind.as_ref().map(|w| w.acceleration);
+        let distance_m = (!capturing)
+            .then(|| {
+                let at = bones.get(owner).ok()?.1;
+                eyes.iter()
+                    .filter(|(camera, _)| camera.is_active)
+                    .map(|(_, eye)| eye.translation().distance(at.translation()))
+                    .min_by(f32::total_cmp)
+            })
+            .flatten();
         if rig
-            .frame(
-                time.elapsed_secs_f64(),
-                snapshot.as_ref().map(|s| s.tick),
-                &mut bones,
-            )
+            .frame(now, dt_s, packet, distance_m, &mut bones)
             .is_none()
         {
             rig.stats.invalid = true;
             rig.clock = default();
+            rig.sleep.wake();
+            rig.sleep.far = false;
         }
     }
 }
 
 impl Owned {
+    #[cfg(test)]
+    pub(super) fn is_asleep(&self) -> bool {
+        self.sleep.asleep
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_far(&self) -> bool {
+        self.sleep.far
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_held(&self) -> bool {
+        self.sleep.held
+    }
+
     pub fn matches(&self, inventory: &Inventory) -> bool {
         self.chains.len() == inventory.chains
             && self
@@ -975,13 +1085,137 @@ impl Owned {
                 .all(|(chain, joints)| chain.root.joints.0 == *joints)
     }
 
-    fn frame(&mut self, now: f64, packet: Option<u64>, bones: &mut Bones) -> Option<()> {
-        let anchors = self
-            .anchors
-            .iter()
-            .map(|&e| clock::basis(*bones.get(e).ok()?.1))
-            .collect::<Option<Vec<_>>>()?;
-        let batch = self.clock.advance(now, packet, anchors)?;
+    fn frame(
+        &mut self,
+        now: f64,
+        dt_s: f32,
+        packet: Option<u64>,
+        distance_m: Option<f32>,
+        bones: &mut Bones,
+    ) -> Option<()> {
+        let far = cloth::holds(self.sleep.far, distance_m);
+        if far != self.sleep.far {
+            self.sleep.far = far;
+            self.sleep.wake();
+            if !far {
+                self.clock = default();
+                for node in &mut self.nodes {
+                    if let Some(pair) = &mut node.pair {
+                        pair.reset();
+                    }
+                }
+                for chain in &mut self.chains {
+                    chain.shapes.clear();
+                }
+            }
+        }
+        if far {
+            self.stats.anchors = self.clock.anchors.len();
+            if !self.sleep.held {
+                self.sleep.held = true;
+                let ease = if dt_s > 0. {
+                    1. - (-dt_s / super::HOLD_EASE_S).exp()
+                } else {
+                    0.
+                };
+                for node in &mut self.nodes {
+                    let Some(pair) = &mut node.pair else {
+                        continue;
+                    };
+                    if kawaii::turned(pair.current, Quat::IDENTITY) > super::HELD_RAD {
+                        pair.current = pair.current.slerp(Quat::IDENTITY, ease).normalize();
+                        self.sleep.held = false;
+                    } else {
+                        pair.current = Quat::IDENTITY;
+                    }
+                    pair.previous = pair.current;
+                    let mut bone = bones.get_mut(node.entity).ok()?.0;
+                    let target = (pair.current * pair.bind).normalize();
+                    if bone.rotation != target {
+                        pair.saved = Some(bone.rotation);
+                        bone.rotation = target;
+                    }
+                }
+            } else {
+                for node in &mut self.nodes {
+                    let Some(pair) = &mut node.pair else {
+                        continue;
+                    };
+                    let needs_bind = bones.get(node.entity).ok()?.0.rotation != pair.bind;
+                    if needs_bind {
+                        let mut bone = bones.get_mut(node.entity).ok()?.0;
+                        pair.saved = Some(bone.rotation);
+                        bone.rotation = pair.bind;
+                    }
+                }
+            }
+            return Some(());
+        }
+
+        self.scratch.anchors.clear();
+        for &e in &self.anchors {
+            let (_, global, _) = bones.get(e).ok()?;
+            self.scratch.anchors.push(clock::basis(*global)?);
+        }
+        let mut edited = false;
+        self.scratch.source.clear();
+        for node in &self.nodes {
+            let (local, global, props) = bones.get(node.entity).ok()?;
+            if !clock::valid(local) {
+                return None;
+            }
+            if node.pair.is_some() && props.as_ref().is_some_and(|p| p.is_changed()) {
+                edited = true;
+            }
+            let mut pose = if node.parent.is_none() {
+                clock::basis(*global)?
+            } else {
+                *local
+            };
+            if let Some(pair) = &node.pair {
+                pose.rotation = pair.bind;
+            }
+            self.scratch.source.push(pose);
+        }
+
+        let discontinue = self.clock.would_discontinue(now, packet);
+        if self.sleep.asleep
+            && !edited
+            && !discontinue
+            && transforms_still(&self.sleep.anchors, &self.scratch.anchors)
+            && transforms_still(&self.sleep.source, &self.scratch.source)
+            && wind_still(self.sleep.wind, self.wind)
+            && self.sleep.settled_output.len() == self.nodes.len()
+        {
+            self.clock.hold_at(now, packet);
+            self.stats.anchors = self.clock.anchors.len();
+            for ((node, local), input) in self
+                .nodes
+                .iter_mut()
+                .zip(&self.sleep.settled_output)
+                .zip(&self.scratch.source)
+            {
+                if local.translation != input.translation {
+                    let mut bone = bones.get_mut(node.entity).ok()?.0;
+                    node.saved_translation = Some(bone.translation);
+                    bone.translation = local.translation;
+                }
+                if let Some(pair) = &mut node.pair {
+                    let mut bone = bones.get_mut(node.entity).ok()?.0;
+                    pair.saved = Some(bone.rotation);
+                    bone.rotation = local.rotation;
+                }
+            }
+            return Some(());
+        }
+
+        let batch = self.clock.advance_into(
+            now,
+            packet,
+            &self.scratch.anchors,
+            &mut self.scratch.fractions,
+            |_| {},
+        )?;
         self.stats.anchors = self.clock.anchors.len();
         for a in &self.clock.anchors {
             if !a.acceleration.is_finite() || !a.angular_acceleration.is_finite() {
@@ -997,24 +1231,8 @@ impl Owned {
                 .max(a.angular_acceleration.length());
         }
         self.stats.substeps = batch.steps;
-        self.stats.spring_steps = batch.spring_fractions.len();
+        self.stats.spring_steps = self.scratch.fractions.len();
         self.stats.reset = batch.reset;
-        let mut source = Vec::with_capacity(self.nodes.len());
-        for node in &self.nodes {
-            let (local, global, _) = bones.get(node.entity).ok()?;
-            if !clock::valid(local) {
-                return None;
-            }
-            let mut pose = if node.parent.is_none() {
-                clock::basis(*global)?
-            } else {
-                *local
-            };
-            if let Some(pair) = &node.pair {
-                pose.rotation = pair.bind;
-            }
-            source.push(pose);
-        }
         if batch.reset.is_some() {
             for node in &mut self.nodes {
                 if let Some(pair) = &mut node.pair {
@@ -1024,21 +1242,29 @@ impl Owned {
             for chain in &mut self.chains {
                 chain.shapes.clear();
             }
-            self.evaluate(&source, bones, None, true)?;
+            self.evaluate_source(bones, None, true)?;
         } else {
-            for t in batch.spring_fractions {
-                let inputs: Vec<_> = self
-                    .previous
-                    .iter()
-                    .zip(&source)
-                    .map(|(&a, &b)| clock::interpolate(a, b, t))
-                    .collect();
-                self.evaluate(&inputs, bones, None, false)?;
+            let count = self.scratch.fractions.len();
+            for idx in 0..count {
+                let t = self.scratch.fractions[idx];
+                self.scratch.inputs.clear();
+                self.scratch.inputs.extend(
+                    self.previous
+                        .iter()
+                        .zip(&self.scratch.source)
+                        .map(|(&a, &b)| clock::interpolate(a, b, t)),
+                );
+                self.evaluate_inputs(bones)?;
             }
         }
-        let output = self.evaluate(&source, bones, Some(batch.display), false)?;
+        self.evaluate_source(bones, Some(batch.display), false)?;
         // Commit only after every pair has a finite result.
-        for ((node, local), input) in self.nodes.iter_mut().zip(output).zip(&source) {
+        for ((node, local), input) in self
+            .nodes
+            .iter_mut()
+            .zip(&self.scratch.output)
+            .zip(&self.scratch.source)
+        {
             if local.translation != input.translation {
                 let mut bone = bones.get_mut(node.entity).ok()?.0;
                 node.saved_translation = Some(bone.translation);
@@ -1050,148 +1276,122 @@ impl Owned {
                 bone.rotation = local.rotation;
             }
         }
-        self.previous = source;
-        Some(())
-    }
+        self.previous.clear();
+        self.previous.extend_from_slice(&self.scratch.source);
 
-    fn evaluate(
-        &mut self,
-        source: &[Transform],
-        bones: &Bones,
-        display: Option<f32>,
-        seed: bool,
-    ) -> Option<Vec<Transform>> {
-        let mut globals = Vec::<GlobalTransform>::with_capacity(source.len());
-        for (node, &local) in self.nodes.iter().zip(source) {
-            let parent = node.parent.map(|p| globals[p]).unwrap_or_default();
-            globals.push(parent.mul_transform(local));
-        }
-        let limits = match self.body {
-            Some(ids) => {
-                let mut limits = Limits::sample(ids.map(|i| globals[i]))?;
-                limits.wind = self.wind.unwrap_or(limits.wind);
-                Some(limits)
-            }
-            None => None,
-        };
-        let garment = match (self.body, &self.legs) {
-            (Some(body), Some(legs)) => Some(legs.garment(body, |i| globals.get(i).copied())?),
-            _ => None,
-        };
-        for chain in &mut self.chains {
-            chain.limits = limits;
-            if let (Some(hem), Some((shapes, hips))) = (&mut chain.hem, garment) {
-                hem.pose(shapes, hips);
-            }
-            chain.sample(&globals, &mut self.stats, display.is_some());
-        }
-        // Measure the fitted spans before rotating any ancestor. Under
-        // nonuniform scale a solved parent can stretch the next rest vector.
-        for (i, node) in self.nodes.iter_mut().enumerate() {
-            if let Some(pair) = &mut node.pair {
-                let end = globals[*pair.path.last()?].translation();
-                pair.length_m = end.distance(globals[i].translation());
-                if !pair.length_m.is_finite() || pair.length_m < 1e-7 {
-                    return None;
-                }
-            }
-        }
-        let mut output = source.to_vec();
-        for &i in &self.order {
-            let node = &mut self.nodes[i];
-            let parent = node.parent.map(|p| globals[p]).unwrap_or_default();
-            let base = parent.mul_transform(output[i]);
-            if let Some(pair) = &mut node.pair {
-                let end = pair
-                    .path
+        if batch.reset.is_some() || edited || dt_s <= 0. {
+            self.sleep.wake();
+        } else {
+            let pairs_calm = self.nodes.iter().filter_map(|n| n.pair.as_ref()).all(|p| {
+                p.history
+                    .is_some_and(|h| h.tail.distance(h.prev) < XPBD_STILL_STEP_M)
+                    && kawaii::turned(p.previous, p.current) <= XPBD_STILL_TURN_RAD
+            });
+            let still = self.sleep.open
+                && pairs_calm
+                && transforms_still(&self.sleep.anchors, &self.scratch.anchors)
+                && transforms_still(&self.sleep.source, &self.scratch.source)
+                && wind_still(self.sleep.wind, self.wind)
+                && self
+                    .sleep
+                    .rotations
                     .iter()
-                    .fold(base, |t, &j| t.mul_transform(source[j]));
-                let head = base.translation();
-                let rest = (end.translation() - head).try_normalize()? * pair.length_m;
-                let chain = &mut self.chains[pair.chain];
-                if let Some(hem) = &mut chain.hem {
-                    hem.under.clear();
-                    let at = |i: usize| globals[i].translation();
-                    hem.under.extend(hem.covers.iter().map(|s| s.map(at)));
-                }
-                let chain = &*chain;
-                let props = bones.get(node.entity).ok()?.2?;
-                let (scale, approx) = contact::scale(base);
-                self.stats.nonuniform_scale |= approx;
-                let hit = props.hit_radius * scale;
-                let inverse = parent.affine().inverse();
-                let aim = |target: Vec3| -> Option<Quat> {
-                    let from = inverse.transform_vector3(rest).try_normalize()?;
-                    let to = inverse.transform_vector3(target).try_normalize()?;
-                    Some(Quat::from_rotation_arc(from, to).normalize())
-                };
-                if display.is_none()
-                    && chain.torso_contact
-                    && let Some(limits) = chain.limits
-                {
-                    pair.chest_side = Some(limits.chest_side(head, pair.chest_side));
-                }
-                let delta = if let Some(t) = display {
-                    // Reproject interpolated poses without modifying fixed-step history.
-                    let rotation = pair.previous.slerp(pair.current, t);
-                    let aimed = parent
-                        .affine()
-                        .transform_vector3(rotation * inverse.transform_vector3(rest));
-                    let mut point = head + aimed.try_normalize()? * pair.length_m;
-                    if pair.project_display(chain, head, rest, hit, &mut point) {
-                        aim(point - head)?
-                    } else {
-                        rotation
-                    }
-                } else if seed {
-                    let tail = chain
-                        .space
-                        .affine()
-                        .inverse()
-                        .transform_point3(end.translation());
-                    if !tail.is_finite() {
-                        return None;
-                    }
-                    pair.history = Some(History {
-                        prev: tail,
-                        tail,
-                        world: end.translation(),
-                    });
-                    Quat::IDENTITY
-                } else {
-                    let next = pair.integrate(chain, head, rest, props, hit, &mut self.stats)?;
-                    pair.previous = pair.current;
-                    pair.current = aim(next)?;
-                    pair.current
-                };
-                output[i].rotation = (delta * source[i].rotation).normalize();
-                if !clock::valid(&output[i]) {
-                    return None;
-                }
-                // A local rotation under a nonuniform parent sweeps an ellipsoid.
-                // Keep the solved direction and move only the endpoint back onto
-                // the fitted world sphere, before evaluating any downstream pair.
-                if contact::scale(parent).1 {
-                    let (&tail, skipped) = pair.path.split_last()?;
-                    let tail_parent = skipped
-                        .iter()
-                        .fold(parent.mul_transform(output[i]), |t, &j| {
-                            t.mul_transform(output[j])
-                        });
-                    let span = tail_parent.transform_point(output[tail].translation) - head;
-                    let correction = span.try_normalize()? * pair.length_m - span;
-                    if correction.length_squared() > 1e-12 {
-                        output[tail].translation +=
-                            tail_parent.affine().inverse().transform_vector3(correction);
-                        if !clock::valid(&output[tail]) {
-                            return None;
+                    .zip(self.nodes.iter().filter_map(|n| n.pair.as_ref()))
+                    .all(|(&from, p)| kawaii::turned(from, p.current) <= XPBD_STILL_TURN_RAD);
+            if still {
+                self.sleep.quiet_s += dt_s;
+                if self.sleep.quiet_s >= super::SETTLE_S {
+                    self.sleep.asleep = true;
+                    self.sleep.settled_output.clear();
+                    self.sleep
+                        .settled_output
+                        .extend_from_slice(&self.scratch.output);
+                    for node in &mut self.nodes {
+                        if let Some(pair) = &mut node.pair {
+                            pair.previous = pair.current;
+                            if let Some(h) = &mut pair.history {
+                                h.prev = h.tail;
+                            }
                         }
                     }
                 }
+            } else {
+                self.sleep.wake();
+                if pairs_calm {
+                    self.sleep.anchors.clear();
+                    self.sleep.anchors.extend_from_slice(&self.scratch.anchors);
+                    self.sleep.source.clear();
+                    self.sleep.source.extend_from_slice(&self.scratch.source);
+                    self.sleep.rotations.clear();
+                    self.sleep.rotations.extend(
+                        self.nodes
+                            .iter()
+                            .filter_map(|n| n.pair.as_ref().map(|p| p.current)),
+                    );
+                    self.sleep.wind = self.wind;
+                    self.sleep.open = true;
+                }
             }
-            globals[i] = parent.mul_transform(output[i]);
         }
-        Some(output)
+        Some(())
+    }
+
+    fn evaluate_source(&mut self, bones: &Bones, display: Option<f32>, seed: bool) -> Option<()> {
+        let Self {
+            nodes,
+            chains,
+            order,
+            body,
+            legs,
+            wind,
+            stats,
+            scratch,
+            ..
+        } = self;
+        evaluate_into(
+            nodes,
+            chains,
+            order,
+            *body,
+            legs.as_ref(),
+            *wind,
+            stats,
+            bones,
+            &scratch.source,
+            &mut scratch.globals,
+            &mut scratch.output,
+            display,
+            seed,
+        )
+    }
+
+    fn evaluate_inputs(&mut self, bones: &Bones) -> Option<()> {
+        let Self {
+            nodes,
+            chains,
+            order,
+            body,
+            legs,
+            wind,
+            stats,
+            scratch,
+            ..
+        } = self;
+        evaluate_into(
+            nodes,
+            chains,
+            order,
+            *body,
+            legs.as_ref(),
+            *wind,
+            stats,
+            bones,
+            &scratch.inputs,
+            &mut scratch.globals,
+            &mut scratch.output,
+            None,
+            false,
+        )
     }
 
     // Independent measurement from the plugin's final propagation, not the
@@ -1243,6 +1443,159 @@ impl Owned {
         }
         Some(stats)
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows disjoint Owned fields to reuse scratch buffers with zero allocations"
+)]
+fn evaluate_into(
+    nodes: &mut [Node],
+    chains: &mut [Chain],
+    order: &[usize],
+    body: Option<[usize; 3]>,
+    legs: Option<&Legs>,
+    wind: Option<Vec3>,
+    stats: &mut Stats,
+    bones: &Bones,
+    source: &[Transform],
+    globals: &mut Vec<GlobalTransform>,
+    output: &mut Vec<Transform>,
+    display: Option<f32>,
+    seed: bool,
+) -> Option<()> {
+    globals.clear();
+    for (node, &local) in nodes.iter().zip(source) {
+        let parent = node.parent.map(|p| globals[p]).unwrap_or_default();
+        globals.push(parent.mul_transform(local));
+    }
+    let limits = match body {
+        Some(ids) => {
+            let mut limits = Limits::sample(ids.map(|i| globals[i]))?;
+            limits.wind = wind.unwrap_or(limits.wind);
+            Some(limits)
+        }
+        None => None,
+    };
+    let garment = match (body, legs) {
+        (Some(body), Some(legs)) => Some(legs.garment(body, |i| globals.get(i).copied())?),
+        _ => None,
+    };
+    for chain in chains.iter_mut() {
+        chain.limits = limits;
+        if let (Some(hem), Some((shapes, hips))) = (&mut chain.hem, garment) {
+            hem.pose(shapes, hips);
+        }
+        chain.sample(globals, stats, display.is_some());
+    }
+    // Measure the fitted spans before rotating any ancestor. Under
+    // nonuniform scale a solved parent can stretch the next rest vector.
+    for (i, node) in nodes.iter_mut().enumerate() {
+        if let Some(pair) = &mut node.pair {
+            let end = globals[*pair.path.last()?].translation();
+            pair.length_m = end.distance(globals[i].translation());
+            if !pair.length_m.is_finite() || pair.length_m < 1e-7 {
+                return None;
+            }
+        }
+    }
+    output.clear();
+    output.extend_from_slice(source);
+    for &i in order {
+        let node = &mut nodes[i];
+        let parent = node.parent.map(|p| globals[p]).unwrap_or_default();
+        let base = parent.mul_transform(output[i]);
+        if let Some(pair) = &mut node.pair {
+            let end = pair
+                .path
+                .iter()
+                .fold(base, |t, &j| t.mul_transform(source[j]));
+            let head = base.translation();
+            let rest = (end.translation() - head).try_normalize()? * pair.length_m;
+            let chain = &mut chains[pair.chain];
+            if let Some(hem) = &mut chain.hem {
+                hem.under.clear();
+                let at = |i: usize| globals[i].translation();
+                hem.under.extend(hem.covers.iter().map(|s| s.map(at)));
+            }
+            let chain = &*chain;
+            let props = bones.get(node.entity).ok()?.2?;
+            let (scale, approx) = contact::scale(base);
+            stats.nonuniform_scale |= approx;
+            let hit = props.hit_radius * scale;
+            let inverse = parent.affine().inverse();
+            let aim = |target: Vec3| -> Option<Quat> {
+                let from = inverse.transform_vector3(rest).try_normalize()?;
+                let to = inverse.transform_vector3(target).try_normalize()?;
+                Some(Quat::from_rotation_arc(from, to).normalize())
+            };
+            if display.is_none()
+                && chain.torso_contact
+                && let Some(limits) = chain.limits
+            {
+                pair.chest_side = Some(limits.chest_side(head, pair.chest_side));
+            }
+            let delta = if let Some(t) = display {
+                // Reproject interpolated poses without modifying fixed-step history.
+                let rotation = pair.previous.slerp(pair.current, t);
+                let aimed = parent
+                    .affine()
+                    .transform_vector3(rotation * inverse.transform_vector3(rest));
+                let mut point = head + aimed.try_normalize()? * pair.length_m;
+                if pair.project_display(chain, head, rest, hit, &mut point) {
+                    aim(point - head)?
+                } else {
+                    rotation
+                }
+            } else if seed {
+                let tail = chain
+                    .space
+                    .affine()
+                    .inverse()
+                    .transform_point3(end.translation());
+                if !tail.is_finite() {
+                    return None;
+                }
+                pair.history = Some(History {
+                    prev: tail,
+                    tail,
+                    world: end.translation(),
+                });
+                Quat::IDENTITY
+            } else {
+                let next = pair.integrate(chain, head, rest, &props, hit, stats)?;
+                pair.previous = pair.current;
+                pair.current = aim(next)?;
+                pair.current
+            };
+            output[i].rotation = (delta * source[i].rotation).normalize();
+            if !clock::valid(&output[i]) {
+                return None;
+            }
+            // A local rotation under a nonuniform parent sweeps an ellipsoid.
+            // Keep the solved direction and move only the endpoint back onto
+            // the fitted world sphere, before evaluating any downstream pair.
+            if contact::scale(parent).1 {
+                let (&tail, skipped) = pair.path.split_last()?;
+                let tail_parent = skipped
+                    .iter()
+                    .fold(parent.mul_transform(output[i]), |t, &j| {
+                        t.mul_transform(output[j])
+                    });
+                let span = tail_parent.transform_point(output[tail].translation) - head;
+                let correction = span.try_normalize()? * pair.length_m - span;
+                if correction.length_squared() > 1e-12 {
+                    output[tail].translation +=
+                        tail_parent.affine().inverse().transform_vector3(correction);
+                    if !clock::valid(&output[tail]) {
+                        return None;
+                    }
+                }
+            }
+        }
+        globals[i] = parent.mul_transform(output[i]);
+    }
+    Some(())
 }
 
 // Hips, chest, thigh and shin joints, then the front apron, front coat and
