@@ -57,7 +57,10 @@ SHORTAGE_GATHER_SCORE = 24
 GATHERING_SOCIAL_SCORE = 10
 COMMISSION_TRUST = 2
 MAX_TRUST = 100
-MAX_SUPPLIES = 65_535  # u16
+MAX_RESIDENT_SUPPLIES = 64
+DAILY_SPOILAGE_BPS = 1_250
+STALL_TAX_RAW = 1  # the buyer still pays BUY_COST
+MAX_SUPPLIES = 65_535  # u16, the only limit under the rules before the sinks (sinks=False)
 # crates/elnath_sim/src/events.rs
 SHORTAGE_PER_RESIDENT = 2
 SHORTAGE_GIFT_RELIEF = 2
@@ -115,6 +118,7 @@ class Config:
     seed: int = 42
     play_seconds: int = DEFAULT_PLAY_SECONDS
     buy_chance: float = DEFAULT_BUY_CHANCE
+    sinks: bool = True  # False forecasts the rules before the store cap, spoilage and tax
 
     def __post_init__(self):
         for name, low, high in (("days", 1, MAX_DAYS), ("players", 0, MAX_PLAYERS),
@@ -125,6 +129,8 @@ class Config:
                 raise ValueError(f"{name} must be a whole number from {low} to {high}")
         if type(self.buy_chance) not in (int, float) or not 0 <= self.buy_chance <= 1:
             raise ValueError("buy_chance must be from 0 to 1")
+        if type(self.sinks) is not bool:
+            raise ValueError("sinks must be true or false")
 
 
 def weather_roll(seed, day, period):
@@ -284,7 +290,8 @@ class Resident:
 
 
 class Village:
-    def __init__(self, count, rng):
+    def __init__(self, count, rng, sinks=True):
+        self.sinks = sinks
         roles = ["smith" if i == 0 or rng.random() < FORGE_SHARE else rng.choice(("potter", "farmer"))
                  for i in range(count)]
         self.residents = [Resident(role, rng) for role in roles]
@@ -352,11 +359,19 @@ class Village:
                     flows["resident_practice"] += 1
                 resident.xp += 1
 
-    @staticmethod
-    def store(resident, amount, flows):
-        kept = min(amount, MAX_SUPPLIES - resident.supplies)
+    def store(self, resident, amount, flows):
+        cap = MAX_RESIDENT_SUPPLIES if self.sinks else MAX_SUPPLIES
+        kept = min(amount, cap - resident.supplies)
         resident.supplies += kept
         flows["supply_overflow"] += amount - kept
+
+    def spoil(self, flows):
+        """Midnight: each store loses 12.5%, rounded down, so under 8 raw loses nothing."""
+        if self.sinks:
+            for resident in self.residents:
+                lost = resident.supplies * DAILY_SPOILAGE_BPS // 10_000
+                resident.supplies -= lost
+                flows["spoilage_lost"] += lost
 
     def stock(self, resident, now, flows):
         resident.supplies -= 1
@@ -477,7 +492,7 @@ class Player:
         self.village.shortage = max(0, self.village.shortage - SHORTAGE_GIFT_RELIEF)
 
     def buy(self, flows):
-        """Pay three raw for the newest piece. The seller stores all three."""
+        """Pay three raw for the newest piece. The seller stores what the stall tax leaves."""
         shelf = max(self.village.stall.values(), key=lambda s: s[-1][0] if s else -1)
         if not shelf or self.carried() + BUY_COST > INVENTORY_SLOTS:
             return
@@ -487,7 +502,9 @@ class Player:
         _, seller, piece_quality = shelf.pop()
         for _ in range(BUY_COST):
             self.raw[max(sorted(self.raw), key=self.raw.__getitem__)] -= 1
-        self.village.store(seller, BUY_COST, flows)
+        tax = STALL_TAX_RAW if self.village.sinks else 0
+        self.village.store(seller, BUY_COST - tax, flows)
+        flows["market_tax_burned"] += tax
         self.pieces.append((seller.ware, piece_quality, False))
         flows["purchases"] += 1
 
@@ -536,7 +553,8 @@ class Player:
 def ledger(flows):
     """Value created and destroyed in raw units, per side of the stall counter."""
     f = flows
-    sale = f["purchases"] * BUY_COST
+    tax = f["market_tax_burned"] * RAW_VALUE
+    sale = f["purchases"] * BUY_COST - tax  # what reaches the seller
     piece = f["purchases"] * CRAFTED_VALUE
     destroyed = {
         "barter_fee": f["barters"] * (BARTER_COST - 1) * RAW_VALUE,
@@ -545,6 +563,8 @@ def ledger(flows):
         "crafted_gifts": f["crafted_gifts"] * CRAFTED_VALUE,
         "stall_discards": f["stall_discarded"] * CRAFTED_VALUE,
         "store_overflow": f["supply_overflow"] * RAW_VALUE,
+        "store_spoilage": f["spoilage_lost"] * RAW_VALUE,
+        "market_tax": tax,
     }
     created = {
         "player_gathering": f["player_gathered"] * RAW_VALUE,
@@ -552,7 +572,7 @@ def ledger(flows):
         "resident_labour": f["resident_made"] * (CRAFTED_VALUE - RAW_VALUE),
         "player_help": f["help"] * RAW_VALUE,
     }
-    residents_out = destroyed["stall_discards"] + destroyed["store_overflow"]
+    residents_out = destroyed["stall_discards"] + destroyed["store_overflow"] + destroyed["store_spoilage"]
     relief = f["relief_gifts"] * RAW_VALUE
     sides = {
         "players": (created["player_gathering"] + piece,
@@ -664,13 +684,14 @@ def simulate(config):
     rng = random.Random(config.seed)
     sizes = [min(VILLAGE_RESIDENTS, config.residents - at)
              for at in range(0, config.residents, VILLAGE_RESIDENTS)]
-    villages = [Village(size, random.Random(rng.getrandbits(64))) for size in sizes]
+    villages = [Village(size, random.Random(rng.getrandbits(64)), config.sinks) for size in sizes]
     players = [Player(i, villages[i % len(villages)], random.Random(rng.getrandbits(64)))
                for i in range(config.players)]
     flows = Counter()
     for key in ("player_gathered", "player_made", "barters", "doses", "commissions", "crafted_gifts",
                 "relief_gifts", "help", "purchases", "trust_earned", "trust_wasted", "resident_gathered",
                 "resident_made", "resident_practice", "stall_discarded", "supply_overflow",
+                "spoilage_lost", "market_tax_burned",
                 *(f"{maker}_tier{grade}" for maker in ("player", "resident") for grade in range(3))):
         flows[key] = 0
     wanted = report_days(config.days)
@@ -687,6 +708,8 @@ def simulate(config):
                 village.period(period, weather, day * PERIODS + period, friends, flows)
         for offset in range(len(players)):  # rotate who reaches the stall and orders first
             players[(day + offset) % len(players)].visit(day, config.play_seconds, config.buy_chance, flows)
+        for village in villages:
+            village.spoil(flows)
         fills.append(sum(len(shelf) for v in villages for shelf in v.stall.values()) / len(villages))
         if day + 1 in wanted:
             rows.append(snapshot(day + 1, config, flows, earlier[max(0, day + 1 - WINDOW_DAYS)],

@@ -29,7 +29,10 @@ pub use persistence::{
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, resend, submit};
 pub use revocations::{enable_revocation_reload, load_revocations, update_revocations};
-pub use server::{Closure, Frames, ZoneServer, commit_repairs, prefetch_regions, replay, server};
+pub use server::{
+    Closure, Frames, MAX_RECORDED_FRAMES, OPEN_SEAT_HOLD_TICKS, ZoneServer, commit_repairs,
+    prefetch_regions, replay, server,
+};
 pub use token::{
     DEFAULT_TOKEN_TTL_SECS, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY, MAX_ACCEPTED_SEAT_KEYS,
     MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, Refusal, RevocationList, SEAT_TOKEN_BYTES,

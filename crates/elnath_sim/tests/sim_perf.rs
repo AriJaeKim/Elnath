@@ -192,21 +192,21 @@ const DAY_PINS: [(&str, &str); 6] = [
     ),
     (
         "crowd",
-        "57123c9913916c124bc209e91cc8105753d37987534a2e35e6e09a90fde809ca",
+        "eaf937e18b9fd5b2d390a82923e998845521f703e3289bda9d88186cae6a4150",
     ),
 ];
-const SWEEP_PIN: &str = "59f8bee080e82caf6a97764967fc3ca28e76196627e532ea1605b67fefca26ff";
+const SWEEP_PIN: &str = "8c7cce29c1e6a3072775845dd5668618079d638385fb5ba65ef7167c9bb86e6f";
 const MONTH_PINS: [(&str, &str); 2] = [
     (
         "8",
-        "a11b20402ed73d1c28cad9a45fee096d728dbebacfd49f88b9791612f1b8d1f3",
+        "5a5e8c4084af47a1adbda7a2587d4dce33c5bc7bfad0b89141d96b7ec9155bce",
     ),
     (
         "crowd",
-        "763e750287514fbfac8b22dc58111b3283b6a8381a43b76d773cfdeb144ec7f7",
+        "e9d52edd081e136d76f8159bb2b656d18ac25c875747f3eace1e2b87ee3b9171",
     ),
 ];
-const ATLAS_PIN: &str = "3baa9761871f4e3bc9384484ce31360f2d2ac441251dd18de0cb08856216277c";
+const ATLAS_PIN: &str = "881a77fe71fc754438e4a121e85fd10580f74f4122bd7f45d668bfa7904958c2";
 
 fn fixtures() -> Vec<(String, WorldBundle)> {
     let seeds = [0, 8, 42, 99, 1337].map(|seed| (seed.to_string(), home(seed)));
@@ -441,4 +441,32 @@ fn profile_atlas_crossings_and_saves() {
         meter.report(name);
     }
     assert_eq!(digest(&seen).unwrap(), ATLAS_PIN);
+}
+
+/// Two actors walk among 64 residents who have a day of history. The full
+/// digest encodes the same occupied region without the cache.
+#[test]
+#[ignore = "opt-in wall-clock profile, use --release --nocapture"]
+fn profile_occupied_digest() {
+    const TICKS: u64 = 40 * SECOND;
+    let mut atlas = Atlas::new(42, 2, frontier(&crowd())).unwrap();
+    for _ in 0..DAY {
+        atlas.step(&[]).unwrap();
+    }
+    let [mut step, mut second, mut cached, mut full] = [(); 4].map(|()| Meter::default());
+    for _ in 0..TICKS {
+        let sim = atlas.region([0; 2]).unwrap();
+        let inputs = [wander(sim, 0), wander(sim, 1)];
+        step.measure(|| atlas.step(&inputs).unwrap());
+        // Residents decide on these ticks, so every routine is encoded again.
+        let deciding = atlas.tick().is_multiple_of(SECOND);
+        let meter = if deciding { &mut second } else { &mut cached };
+        let found = meter.measure(|| atlas.digest().unwrap());
+        assert_eq!(found, full.measure(|| atlas.digest_uncached().unwrap()));
+    }
+    step.report("step");
+    cached.report("digest");
+    second.report("digest, deciding tick");
+    full.report("full digest");
+    println!("{} save bytes", atlas.save().unwrap().len());
 }
