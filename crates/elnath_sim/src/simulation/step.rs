@@ -393,6 +393,16 @@ impl Simulation {
                 resident.body = body;
             }
         }
+        let elapsed_days = (to / DAY_TICKS).saturating_sub(*tick / DAY_TICKS);
+        if elapsed_days > 0 {
+            wilds::midnight_days(
+                living,
+                self.region,
+                to / DAY_TICKS,
+                elapsed_days,
+                &mut self.encoded.living,
+            );
+        }
         *tick = to;
     }
 
@@ -421,6 +431,7 @@ impl Simulation {
             self.check(slot, *input)?;
         }
         let State {
+            region_hash,
             tick,
             clock,
             actors,
@@ -434,7 +445,7 @@ impl Simulation {
         } = &mut self.state;
         for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
             let input = inputs.get(i).copied();
-            let _completed = match input {
+            let completed = match input {
                 Some(Gather) => {
                     // Raw materials come from the ground the actor stood on before this tick.
                     let ground =
@@ -450,6 +461,9 @@ impl Simulation {
                     None
                 }
             };
+            if matches!(completed, Some(crate::Completed::Gathered(_))) {
+                wilds::record_gather(living, &mut self.encoded.living);
+            }
             let start = match input {
                 Some(Dodge(direction)) => Some(direction),
                 _ => None,
@@ -596,7 +610,17 @@ impl Simulation {
         }
         mastery::tick(crafters);
         melee::resolve(actors, crafters, &self.sanctuary, &mut living.duels, next);
-        wilds::tick(&mut living.wilds, actors, &self.sanctuary, next);
+        wilds::tick(
+            living,
+            actors,
+            &self.terrain,
+            &self.shore,
+            &self.sanctuary,
+            self.region,
+            region_hash,
+            &mut self.encoded.living,
+            next,
+        );
         let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));
         let scene = Scene {
             actors,
@@ -672,6 +696,7 @@ impl Simulation {
         spoil_at_midnight(residents, next);
         if next.is_multiple_of(DAY_TICKS) {
             living::midnight(living, &mut self.encoded.living, clock.day);
+            wilds::midnight_days(living, self.region, clock.day, 1, &mut self.encoded.living);
         }
         step_npc_gossip(
             npc_memories,

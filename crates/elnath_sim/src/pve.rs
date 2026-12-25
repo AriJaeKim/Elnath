@@ -9,7 +9,7 @@
 //! `0 B` persistent delta when omitted via `skip_serializing_if = "WildlifeStateDelta::is_default"`
 //! or pruned by [`WildlifePack::to_snapshot`].
 
-use crate::TICKS_PER_SECOND;
+use crate::{PositionMm, TICKS_PER_SECOND};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -65,6 +65,47 @@ pub const FLEE_COOLDOWN_TICKS: u16 = ((TICKS_PER_SECOND * 3) / 2) as u16;
 /// Undisturbed ticks in `Alert` before returning to `Calm` (2.0 s).
 pub const CALM_DECAY_TICKS: u16 = (TICKS_PER_SECOND * 2) as u16;
 
+/// Default horizontal speed during `Flee` in millimetres per 60 Hz tick (3.6 m/s).
+pub const DEFAULT_FLEE_SPEED_MM_PER_TICK: i16 = 60;
+/// Default horizontal speed during `Charge` in millimetres per 60 Hz tick (4.2 m/s).
+pub const DEFAULT_CHARGE_SPEED_MM_PER_TICK: i16 = 70;
+/// Default horizontal speed during `Recover` in millimetres per 60 Hz tick (2.1 m/s).
+pub const DEFAULT_RECOVER_SPEED_MM_PER_TICK: i16 = 35;
+
+const fn default_flee_speed_mm_per_tick() -> i16 {
+    DEFAULT_FLEE_SPEED_MM_PER_TICK
+}
+
+const fn default_charge_speed_mm_per_tick() -> i16 {
+    DEFAULT_CHARGE_SPEED_MM_PER_TICK
+}
+
+const fn default_recover_speed_mm_per_tick() -> i16 {
+    DEFAULT_RECOVER_SPEED_MM_PER_TICK
+}
+
+/// Deterministic wildlife species archetype derived from biome and slot index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum WildSpecies {
+    Deer,
+    Hare,
+    Heron,
+    Boar,
+    Stag,
+    Wolf,
+}
+
+/// Read-only hydrated snapshot of one spawned wildlife creature in a region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WildlifeInstance {
+    pub id: u32,
+    pub species: WildSpecies,
+    pub position: PositionMm,
+    pub home_xz: [i32; 2],
+    pub refuge_xz: [i32; 2],
+    pub member: WildlifeMember,
+}
+
 /// Two-phase intention-movement wildlife state machine.
 ///
 /// Every offensive [`WildlifeState::Charge`] is strictly preceded by
@@ -113,6 +154,24 @@ pub struct WildlifeProfile {
     pub recover_duration_ticks: u16,
     pub flee_cooldown_ticks: u16,
     pub calm_decay_ticks: u16,
+    #[serde(default = "default_flee_speed_mm_per_tick")]
+    pub flee_speed_mm_per_tick: i16,
+    #[serde(default = "default_charge_speed_mm_per_tick")]
+    pub charge_speed_mm_per_tick: i16,
+    #[serde(default = "default_recover_speed_mm_per_tick")]
+    pub recover_speed_mm_per_tick: i16,
+}
+
+impl WildlifeProfile {
+    /// Per-profile integer horizontal movement speed (mm/tick) for `state`.
+    pub const fn speed_mm_per_tick(&self, state: WildlifeState) -> i16 {
+        match state {
+            WildlifeState::Flee => self.flee_speed_mm_per_tick,
+            WildlifeState::Charge => self.charge_speed_mm_per_tick,
+            WildlifeState::Recover => self.recover_speed_mm_per_tick,
+            WildlifeState::Calm | WildlifeState::Alert | WildlifeState::Warning => 0,
+        }
+    }
 }
 
 impl Default for WildlifeProfile {
@@ -129,6 +188,9 @@ impl Default for WildlifeProfile {
             recover_duration_ticks: RECOVER_DURATION_TICKS,
             flee_cooldown_ticks: FLEE_COOLDOWN_TICKS,
             calm_decay_ticks: CALM_DECAY_TICKS,
+            flee_speed_mm_per_tick: DEFAULT_FLEE_SPEED_MM_PER_TICK,
+            charge_speed_mm_per_tick: DEFAULT_CHARGE_SPEED_MM_PER_TICK,
+            recover_speed_mm_per_tick: DEFAULT_RECOVER_SPEED_MM_PER_TICK,
         }
     }
 }
