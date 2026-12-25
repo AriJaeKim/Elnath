@@ -1,5 +1,10 @@
-//! Camera views for the open customizer. Presentation only: nothing here
-//! reaches `Chase`, the controls or the journal, and a capture turns it off.
+//! Camera views for the open customizer, and photo mode. Presentation only:
+//! nothing here reaches `Chase`, the controls or the journal, and a capture
+//! turns it off.
+//!
+//! F10 enters and leaves photo mode. Its other keys are ones the game does not
+//! read: `,` `.` orbit, Page Up and Down tilt, Home and End move in and out,
+//! `-` `=` change the lens, `[` `]` roll, Backspace starts over.
 use crate::customizer::Studio;
 use crate::dialogue::Speech;
 use crate::hud::{INK, LIME, row};
@@ -432,6 +437,9 @@ pub(crate) struct Director<'w, 's> {
     rigs: Query<'w, 's, RigParts, (With<PlayerRig>, Without<Chase>)>,
     bones: Query<'w, 's, &'static RestGlobalTransform>,
     lens: Query<'w, 's, &'static mut Projection, With<Chase>>,
+    photo: Option<ResMut<'w, PhotoCameraRig>>,
+    /// Photo mode set the lens last, so leaving it must put the lens back.
+    photographing: Local<'s, bool>,
 }
 
 impl Director<'_, '_> {
@@ -453,15 +461,40 @@ impl Director<'_, '_> {
         }
     }
 
-    /// The customizer's camera, or `None` to keep the gameplay one.
+    /// The photo camera, or `None` while photo mode is off.
+    fn photograph(&mut self, player: &Transform, valley: &Valley) -> Option<Transform> {
+        let active = self.photo.as_ref().is_some_and(|rig| rig.active);
+        if std::mem::replace(&mut *self.photographing, active) && !active {
+            self.set_fov(CHASE_FOV_DEG.to_radians());
+        }
+        if !active {
+            return None;
+        }
+        let head = player.translation + Vec3::Y * HEAD_M * self.scale();
+        let facing = player.rotation * Vec3::Z;
+        let dt = self.time.delta_secs();
+        let pose = self
+            .photo
+            .as_mut()?
+            .place(player.translation, head, facing, valley, dt);
+        self.set_fov(pose.vfov_rad);
+        Some(pose.transform)
+    }
+
+    /// The photo or customizer camera, or `None` to keep the gameplay one.
     pub(crate) fn frame(
         &mut self,
         player: &Transform,
         game: Shot,
         valley: &Valley,
     ) -> Option<Transform> {
-        let idle = !self.studio.open && !self.framing.open && self.framing.shown.is_none();
-        if idle || self.capture.is_some() {
+        if self.capture.is_some() {
+            return None;
+        }
+        if let Some(photo) = self.photograph(player, valley) {
+            return Some(photo);
+        }
+        if !self.studio.open && !self.framing.open && self.framing.shown.is_none() {
             return None;
         }
         let facing = player.rotation * Vec3::Z;
@@ -495,106 +528,29 @@ impl Director<'_, '_> {
 }
 
 /// 35 mm full-frame sensor height in millimetres (`36 mm x 24 mm`).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub const PHOTO_SENSOR_HEIGHT_MM: f32 = 24.0;
 /// Widest thin-lens photo mode focal length in millimetres.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub const PHOTO_MIN_FOCAL_MM: f32 = 24.0;
 /// Longest thin-lens photo mode focal length in millimetres.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub const PHOTO_MAX_FOCAL_MM: f32 = 135.0;
 /// Default standard portrait focal length in millimetres.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub const PHOTO_DEFAULT_FOCAL_MM: f32 = 50.0;
 /// Maximum Dutch-angle roll magnitude in degrees (`±45 deg`).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub const PHOTO_MAX_ROLL_DEG: f32 = 45.0;
 /// Maximum 3D wall-safe collision tether distance from subject in metres.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub const PHOTO_MAX_TETHER_M: f32 = 6.0;
 /// Closest allowed photo camera reach in metres.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub const PHOTO_MIN_REACH_M: f32 = NEAREST_M;
 /// Default photo camera reach in metres.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub const PHOTO_DEFAULT_REACH_M: f32 = 2.6;
 /// Maximum vertical elevation pitch angle in radians (`~54 deg`) to prevent gimbal flip.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub const PHOTO_MAX_PITCH_RAD: f32 = 0.95;
 /// Minimum virtual gaze distance in metres ("Look at Lens" without cross-eye).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub const GAZE_ANCHOR_MIN_DISTANCE_M: f32 = 1.8;
 
 /// Exact thin-lens vertical FOV in radians for a 35 mm full-frame `24 mm`
 /// sensor height: `2 * atan(sensor_height / (2 * focal_mm))`, clamped to
 /// `24.0..=135.0 mm`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 pub fn thin_lens_vfov_rad(focal_mm: f32) -> f32 {
     let f = if focal_mm.is_finite() {
         focal_mm.clamp(PHOTO_MIN_FOCAL_MM, PHOTO_MAX_FOCAL_MM)
@@ -607,10 +563,7 @@ pub fn thin_lens_vfov_rad(focal_mm: f32) -> f32 {
 /// Photo mode framing overlay guide (presentation only).
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
+    expect(dead_code, reason = "photo mode does not draw guides yet")
 )]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CompositionGuide {
@@ -622,10 +575,7 @@ pub enum CompositionGuide {
 
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
+    expect(dead_code, reason = "photo mode does not draw guides yet")
 )]
 impl CompositionGuide {
     /// Normalized `[0, 1]` horizontal/vertical guide positions.
@@ -648,13 +598,6 @@ impl CompositionGuide {
 
 /// Virtual look-at target enforcing `>= 1.8 m` lens distance so close-up
 /// portraits look straight into the camera without cross-eye vergence.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GazeAnchor {
     pub target: Vec3,
@@ -662,13 +605,6 @@ pub struct GazeAnchor {
     pub effective_distance_m: f32,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 impl GazeAnchor {
     pub fn resolve(head_world: Vec3, camera_eye: Vec3, fallback_forward: Vec3) -> Self {
         let head = if head_world.is_finite() {
@@ -702,13 +638,6 @@ impl GazeAnchor {
 }
 
 /// Resolved presentation-only camera pose produced by [`PhotoCameraRig::place`].
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhotoPose {
     pub transform: Transform,
@@ -722,13 +651,6 @@ pub struct PhotoPose {
 /// bounded `±45°` roll, composition guides, `<= 6.0 m` wall-safe 3D collision
 /// tether reusing [`boom`], `>= 1.8 m` [`GazeAnchor`], and `reduce_motion`-safe
 /// clamping. Never mutates `Chase`, controls, or the authoritative journal.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct PhotoCameraRig {
     pub active: bool,
@@ -764,13 +686,6 @@ impl Default for PhotoCameraRig {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P3-A thin-lens photo mode"
-    )
-)]
 impl PhotoCameraRig {
     pub fn clamp(&mut self) {
         self.focal_mm = if self.focal_mm.is_finite() {
@@ -822,6 +737,10 @@ impl PhotoCameraRig {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "photo mode does not draw guides yet")
+    )]
     pub fn cycle_guide(&mut self) {
         self.guide = self.guide.next();
     }
@@ -972,6 +891,94 @@ impl PhotoCameraRig {
     }
 }
 
+const PHOTO_TURN_RAD_PER_S: f32 = 1.4;
+const PHOTO_REACH_MPS: f32 = 2.;
+const PHOTO_FOCAL_MM_PER_S: f32 = 40.;
+const PHOTO_ROLL_DEG_PER_S: f32 = 30.;
+/// Where photo mode opens, to one side of the traveler's face.
+const PHOTO_ENTRY_YAW_RAD: f32 = 0.35;
+
+/// F10 photo mode. Nothing registered here writes the controls or the journal.
+pub(crate) fn register(app: &mut App) {
+    app.init_resource::<PhotoCameraRig>().add_systems(
+        Update,
+        (pose, clear_view)
+            .chain()
+            .after(crate::customizer::edit)
+            .before(crate::follow),
+    );
+}
+
+fn pose(
+    (keys, time, studio): (Res<ButtonInput<KeyCode>>, Res<Time>, Res<Studio>),
+    capture: Option<Res<Capture>>,
+    player: Single<&Transform, With<crate::Player>>,
+    mut rig: ResMut<PhotoCameraRig>,
+) {
+    // The editor has its own camera, so opening it leaves photo mode.
+    if studio.open || capture.is_some() {
+        if rig.active {
+            rig.active = false;
+        }
+        return;
+    }
+    let facing = player.rotation * Vec3::Z;
+    let entry_yaw = wrap(facing.x.atan2(facing.z) + PHOTO_ENTRY_YAW_RAD);
+    if keys.just_pressed(KeyCode::F10) {
+        rig.active = !rig.active;
+        if rig.active {
+            rig.yaw = entry_yaw;
+            rig.boom_spring.reset();
+        }
+        return;
+    }
+    if !rig.active {
+        return;
+    }
+    if keys.just_pressed(KeyCode::Backspace) {
+        rig.reset();
+        rig.yaw = entry_yaw;
+    }
+    let dt = time.delta_secs().clamp(0., LONGEST_STEP_S);
+    let held = |less, more| (f32::from(keys.pressed(more)) - f32::from(keys.pressed(less))) * dt;
+    let turn = held(KeyCode::Comma, KeyCode::Period) * PHOTO_TURN_RAD_PER_S;
+    let tilt = held(KeyCode::PageDown, KeyCode::PageUp) * PHOTO_TURN_RAD_PER_S;
+    let reach = held(KeyCode::Home, KeyCode::End) * PHOTO_REACH_MPS;
+    rig.nudge(turn, tilt, reach);
+    let focal = rig.focal_mm + held(KeyCode::Minus, KeyCode::Equal) * PHOTO_FOCAL_MM_PER_S;
+    rig.set_focal_mm(focal);
+    let roll =
+        rig.roll_deg + held(KeyCode::BracketLeft, KeyCode::BracketRight) * PHOTO_ROLL_DEG_PER_S;
+    rig.set_roll_deg(roll);
+}
+
+/// A root UI node that photo mode took off the screen.
+#[derive(Component)]
+struct Unseen;
+
+type ShownRoot = (With<Node>, Without<ChildOf>, Without<Unseen>);
+
+/// Points every UI root at no camera while photo mode is on. The panels keep
+/// their own `Visibility`, so each comes back as its owner left it.
+fn clear_view(
+    mut commands: Commands,
+    rig: Res<PhotoCameraRig>,
+    shown: Query<Entity, ShownRoot>,
+    unseen: Query<Entity, With<Unseen>>,
+) {
+    if rig.active {
+        for root in &shown {
+            commands
+                .entity(root)
+                .insert((Unseen, UiTargetCamera(Entity::PLACEHOLDER)));
+        }
+    } else {
+        for root in &unseen {
+            commands.entity(root).remove::<(Unseen, UiTargetCamera)>();
+        }
+    }
+}
+
 #[derive(Component)]
 pub(crate) struct ViewButton(pub View);
 
@@ -1097,6 +1104,133 @@ mod tests {
             .query_filtered::<&Transform, With<Player>>()
             .single(world)
             .unwrap()
+    }
+
+    fn photo_client() -> App {
+        let mut app = client();
+        register(&mut app);
+        frame(&mut app, FRAME_MS);
+        app
+    }
+
+    fn photo(app: &App) -> PhotoCameraRig {
+        *app.world().resource()
+    }
+
+    fn unseen(app: &mut App) -> [usize; 2] {
+        let world = app.world_mut();
+        let roots = world
+            .query_filtered::<Entity, (With<Node>, Without<ChildOf>)>()
+            .iter(world)
+            .count();
+        let unseen = world
+            .query::<(&Unseen, &UiTargetCamera)>()
+            .iter(world)
+            .count();
+        [roots, unseen]
+    }
+
+    #[test]
+    fn photo_mode_leaves_replay_unchanged() {
+        let run = |photo: bool| {
+            let mut app = photo_client();
+            let mut digests = vec![];
+            for i in 0..90 {
+                match i {
+                    5 => press(&mut app, KeyW),
+                    55 => app
+                        .world_mut()
+                        .resource_mut::<ButtonInput<KeyCode>>()
+                        .release(KeyW),
+                    _ => {}
+                }
+                // On, adjusted while walking, off, on again.
+                if photo && matches!(i, 10 | 60 | 70) {
+                    press(&mut app, F10);
+                    frame(&mut app, FRAME_MS);
+                    app.world_mut()
+                        .resource_mut::<ButtonInput<KeyCode>>()
+                        .release(F10);
+                } else if photo && (20..50).contains(&i) {
+                    let keys = [
+                        Comma,
+                        Period,
+                        PageUp,
+                        PageDown,
+                        Home,
+                        End,
+                        Minus,
+                        Equal,
+                        BracketLeft,
+                        BracketRight,
+                        Backspace,
+                    ];
+                    let key = keys[i % keys.len()];
+                    press(&mut app, key);
+                    frame(&mut app, FRAME_MS);
+                    app.world_mut()
+                        .resource_mut::<ButtonInput<KeyCode>>()
+                        .release(key);
+                } else {
+                    frame(&mut app, FRAME_MS);
+                }
+                digests.push((sim(&app).tick(), sim(&app).digest().unwrap()));
+            }
+            assert_eq!(photo_active(&app), photo);
+            let chase = chase(&mut app);
+            crate::live::tests::assert_replay(&app);
+            (digests, chase, player(&mut app))
+        };
+        let (plain, posed) = (run(false), run(true));
+        assert_ne!(plain.0[0], plain.0[89], "the walk must reach the journal");
+        assert_eq!(plain, posed);
+    }
+
+    fn photo_active(app: &App) -> bool {
+        photo(app).active
+    }
+
+    #[test]
+    fn photo_mode_owns_the_lens_and_clears_the_hud_until_it_is_left() {
+        let mut app = photo_client();
+        let before = (camera(&mut app), camera_fov_deg(&mut app));
+        let [roots, hidden] = unseen(&mut app);
+        assert!(roots > 0 && hidden == 0);
+
+        tap(&mut app, F10);
+        assert_eq!(unseen(&mut app), [roots, roots]);
+        assert_ne!(camera(&mut app), before.0);
+        let fov = thin_lens_vfov_rad(PHOTO_DEFAULT_FOCAL_MM).to_degrees();
+        assert!((camera_fov_deg(&mut app) - fov).abs() < 1e-3);
+        // It opens on the face, not on the back the gameplay camera shows.
+        assert!(seen(&mut app).z > 0.);
+
+        press(&mut app, Equal);
+        frame(&mut app, FRAME_MS);
+        assert!(photo(&app).focal_mm > PHOTO_DEFAULT_FOCAL_MM);
+        assert!(camera_fov_deg(&mut app) < fov);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(Equal);
+
+        tap(&mut app, F10);
+        assert_eq!(unseen(&mut app), [roots, 0]);
+        assert_eq!((camera(&mut app), camera_fov_deg(&mut app)), before);
+    }
+
+    #[test]
+    fn the_editor_takes_the_camera_from_photo_mode() {
+        let mut app = photo_client();
+        tap(&mut app, F10);
+        assert!(photo_active(&app));
+        tap(&mut app, KeyK);
+        assert!(!photo_active(&app));
+        assert_eq!(unseen(&mut app)[1], 0);
+        // The editor is open, so F10 must not take the camera back.
+        tap(&mut app, F10);
+        assert!(!photo_active(&app));
+        settle(&mut app);
+        assert!((camera_fov_deg(&mut app) - FULL_FOV_DEG).abs() < 1e-3);
     }
 
     /// The eye as the traveler sees it: right, up and forward of the feet.
