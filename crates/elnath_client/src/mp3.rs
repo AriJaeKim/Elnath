@@ -77,6 +77,10 @@ pub enum Mp3Error {
     /// Sample rate, layer, or channel count changed mid-stream or trailed off
     /// into a corrupt/truncated frame.
     FormatChanged,
+    /// Actual decoded MPEG audio frame count did not match the Xing/Info header.
+    FrameCountMismatch { decoded: u64, declared: u32 },
+    /// Final trimmed interleaved PCM sample count did not match the Xing/Info/LAME header.
+    SampleCountMismatch { decoded: usize, expected: usize },
     /// Decoded PCM sample count exceeded the configured ceiling (OOM guard).
     DecodedTooLarge { samples: usize, max_samples: usize },
     /// Decoder emitted a non-finite (`NaN` / `Inf`) sample.
@@ -107,6 +111,14 @@ impl fmt::Display for Mp3Error {
             Self::FormatChanged => {
                 f.write_str("MP3 stream changed format mid-stream or ended with a corrupt frame")
             }
+            Self::FrameCountMismatch { decoded, declared } => write!(
+                f,
+                "decoded MP3 frame count {decoded} does not match Xing/Info header count {declared}"
+            ),
+            Self::SampleCountMismatch { decoded, expected } => write!(
+                f,
+                "trimmed MP3 sample count {decoded} does not match expected {expected} from Xing/Info/LAME header"
+            ),
             Self::DecodedTooLarge {
                 samples,
                 max_samples,
@@ -187,6 +199,7 @@ impl Mp3Clip {
             });
         }
         let channels = map_channels(first.channels);
+        let channel_count_usize = usize::from(channels.get());
         let channel_count = u64::from(channels.get());
 
         let vbr_tag = nanomp3::VbrTag::parse(first.data);
@@ -199,22 +212,33 @@ impl Mp3Clip {
                 })
         });
 
+        let mut declared_frames = None;
         let mut expected_interleaved = None;
+        let mut start_skip_interleaved = 0_u64;
+        let mut trim_end_interleaved = None;
         if let Some(tag) = vbr_tag
             && let Some(frame_count) = tag.frames
         {
+            declared_frames = Some(frame_count);
             let total_per_channel = u64::from(frame_count).saturating_mul(first.samples as u64);
-            let trimmed_per_channel = match tag.encoder_delay_padding {
-                Some((delay, padding)) => {
-                    let start_skip = u64::from(delay) + u64::from(MP3_DECODER_DELAY_SAMPLES);
-                    let end_trim =
-                        u64::from(padding).saturating_sub(u64::from(MP3_DECODER_DELAY_SAMPLES));
-                    total_per_channel.saturating_sub(start_skip.saturating_add(end_trim))
-                }
-                None => total_per_channel,
+            let total_interleaved = total_per_channel.saturating_mul(channel_count);
+            let (start_skip_per_ch, end_trim_per_ch) = match tag.encoder_delay_padding {
+                Some((delay, padding)) => (
+                    u64::from(delay) + u64::from(MP3_DECODER_DELAY_SAMPLES),
+                    u64::from(padding).saturating_sub(u64::from(MP3_DECODER_DELAY_SAMPLES)),
+                ),
+                None => (0, 0),
             };
+            let trimmed_per_channel =
+                total_per_channel.saturating_sub(start_skip_per_ch.saturating_add(end_trim_per_ch));
             if trimmed_per_channel == 0 {
                 return Err(Mp3Error::EmptyAudio);
+            }
+            if total_interleaved > max_decoded_samples as u64 {
+                return Err(Mp3Error::DecodedTooLarge {
+                    samples: usize::try_from(total_interleaved).unwrap_or(usize::MAX),
+                    max_samples: max_decoded_samples,
+                });
             }
             let interleaved = trimmed_per_channel.saturating_mul(channel_count);
             if interleaved > max_decoded_samples as u64 {
@@ -223,55 +247,138 @@ impl Mp3Clip {
                     max_samples: max_decoded_samples,
                 });
             }
-            expected_interleaved = usize::try_from(interleaved).ok();
+            start_skip_interleaved = start_skip_per_ch.saturating_mul(channel_count);
+            trim_end_interleaved = Some(start_skip_interleaved.saturating_add(interleaved));
+            expected_interleaved =
+                Some(
+                    usize::try_from(interleaved).map_err(|_| Mp3Error::DecodedTooLarge {
+                        samples: usize::MAX,
+                        max_samples: max_decoded_samples,
+                    })?,
+                );
         }
 
-        let mut reader = nanomp3::SliceReader::<f32>::with_options(
-            bytes,
-            nanomp3::Options::default().skip_scan(true),
-        );
-        if reader.sample_rate() != REQUIRED_SAMPLE_RATE_HZ {
-            return Err(Mp3Error::UnsupportedSampleRate {
-                found_hz: reader.sample_rate(),
-                expected_hz: REQUIRED_SAMPLE_RATE_HZ,
-            });
-        }
-        let reader_channels = reader.channels().ok_or(Mp3Error::NoValidFrames)?;
-        if map_channels(reader_channels) != channels {
-            return Err(Mp3Error::FormatChanged);
-        }
+        let id3v2_end = nanomp3::id3v2_len(bytes).min(bytes.len());
+        let stripped_end = id3v2_end
+            .saturating_add(nanomp3::strip_tags(bytes).len())
+            .min(bytes.len());
+        let audio_start = if vbr_tag.is_some() {
+            first.offset.saturating_add(first.data.len())
+        } else {
+            first.offset
+        };
+        let mut remaining = bytes.get(audio_start..stripped_end).unwrap_or(&[]);
 
         let initial_cap = expected_interleaved
-            .unwrap_or(first.samples.saturating_mul(usize::from(channels.get())))
+            .unwrap_or(first.samples.saturating_mul(channel_count_usize))
             .min(max_decoded_samples)
             .min(MAX_INITIAL_CAPACITY_SAMPLES);
         let mut samples = Vec::with_capacity(initial_cap);
 
-        while let Some(frame_pcm) = reader.read_frame().map_err(|_| Mp3Error::FormatChanged)? {
-            let next_len =
-                samples
-                    .len()
-                    .checked_add(frame_pcm.len())
-                    .ok_or(Mp3Error::DecodedTooLarge {
-                        samples: usize::MAX,
-                        max_samples: max_decoded_samples,
-                    })?;
-            if next_len > max_decoded_samples {
+        let mut decoder = nanomp3::Decoder::new();
+        let mut frame_pcm = [0.0_f32; nanomp3::MAX_SAMPLES_PER_FRAME];
+        let mut decoded_audio_frames = 0_u64;
+        let mut total_decoded_samples = 0_u64;
+
+        while !remaining.is_empty() {
+            let (consumed, result) = decoder.decode(remaining, &mut frame_pcm);
+            if consumed == 0 || consumed > remaining.len() {
+                return Err(Mp3Error::FormatChanged);
+            }
+            remaining = &remaining[consumed..];
+
+            let info = match result {
+                Ok(info) => info,
+                Err(nanomp3::DecodeError::ReservoirUnavailable(info)) => {
+                    if info.layer != 3
+                        || info.sample_rate != REQUIRED_SAMPLE_RATE_HZ
+                        || map_channels(info.channels) != channels
+                    {
+                        return Err(Mp3Error::FormatChanged);
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    return Err(Mp3Error::FormatChanged);
+                }
+            };
+
+            if info.layer != 3
+                || info.sample_rate != REQUIRED_SAMPLE_RATE_HZ
+                || map_channels(info.channels) != channels
+            {
+                return Err(Mp3Error::FormatChanged);
+            }
+
+            let frame_interleaved = info
+                .samples_produced
+                .checked_mul(channel_count_usize)
+                .ok_or(Mp3Error::DecodedTooLarge {
+                    samples: usize::MAX,
+                    max_samples: max_decoded_samples,
+                })?;
+            if frame_interleaved > frame_pcm.len() {
+                return Err(Mp3Error::FormatChanged);
+            }
+
+            let frame_start_sample = total_decoded_samples;
+            let frame_end_sample = total_decoded_samples
+                .checked_add(frame_interleaved as u64)
+                .ok_or(Mp3Error::DecodedTooLarge {
+                    samples: usize::MAX,
+                    max_samples: max_decoded_samples,
+                })?;
+            if frame_end_sample > max_decoded_samples as u64 {
                 return Err(Mp3Error::DecodedTooLarge {
-                    samples: next_len,
+                    samples: usize::try_from(frame_end_sample).unwrap_or(usize::MAX),
                     max_samples: max_decoded_samples,
                 });
             }
-            if !frame_pcm.iter().all(|s| s.is_finite()) {
+
+            let decoded_slice = &frame_pcm[..frame_interleaved];
+            if !decoded_slice.iter().all(|s| s.is_finite()) {
                 return Err(Mp3Error::NonFiniteSample);
             }
-            samples.extend_from_slice(frame_pcm);
+
+            // Emit only the gapless-trimmed PCM window while still decoding and
+            // validating every physical audio frame through end-of-stream.
+            let emit_start_global = frame_start_sample.max(start_skip_interleaved);
+            let emit_end_global = match trim_end_interleaved {
+                Some(trim_end) => frame_end_sample.min(trim_end),
+                None => frame_end_sample,
+            };
+            if emit_start_global < emit_end_global {
+                let local_start = (emit_start_global - frame_start_sample) as usize;
+                let local_end = (emit_end_global - frame_start_sample) as usize;
+                samples.extend_from_slice(&decoded_slice[local_start..local_end]);
+            }
+
+            total_decoded_samples = frame_end_sample;
+            decoded_audio_frames = decoded_audio_frames.saturating_add(1);
+        }
+
+        if let Some(declared) = declared_frames
+            && decoded_audio_frames != u64::from(declared)
+        {
+            return Err(Mp3Error::FrameCountMismatch {
+                decoded: decoded_audio_frames,
+                declared,
+            });
+        }
+
+        if let Some(expected) = expected_interleaved
+            && samples.len() != expected
+        {
+            return Err(Mp3Error::SampleCountMismatch {
+                decoded: samples.len(),
+                expected,
+            });
         }
 
         if samples.is_empty() {
             return Err(Mp3Error::EmptyAudio);
         }
-        let aligned_len = samples.len() - (samples.len() % usize::from(channels.get()));
+        let aligned_len = samples.len() - (samples.len() % channel_count_usize);
         samples.truncate(aligned_len);
         if samples.is_empty() {
             return Err(Mp3Error::EmptyAudio);
@@ -710,6 +817,138 @@ mod tests {
             Mp3Clip::decode(&tag_only),
             Err(Mp3Error::EmptyAudio | Mp3Error::NoValidFrames)
         ));
+    }
+
+    #[test]
+    fn rejects_xing_declared_frame_count_truncation_and_overrun_for_mono_and_stereo() {
+        for stereo in [false, true] {
+            let audio = mpeg1_l3_frame(48_000, stereo);
+
+            // Xing declares 5 audio frames, but only 3 complete frames follow.
+            let mut truncated = xing_lame_frame(b"Xing", stereo, 5, 576, 1200);
+            for _ in 0..3 {
+                truncated.extend_from_slice(&audio);
+            }
+            assert!(
+                matches!(
+                    Mp3Clip::decode(&truncated),
+                    Err(Mp3Error::FrameCountMismatch {
+                        decoded: 3,
+                        declared: 5,
+                    })
+                ),
+                "truncated Xing stream must fail for stereo={stereo}"
+            );
+
+            // Info declares 5 audio frames, but 6 frames follow.
+            let mut extra = xing_lame_frame(b"Info", stereo, 5, 576, 1200);
+            for _ in 0..6 {
+                extra.extend_from_slice(&audio);
+            }
+            assert!(
+                matches!(
+                    Mp3Clip::decode(&extra),
+                    Err(Mp3Error::FrameCountMismatch {
+                        decoded: 6,
+                        declared: 5,
+                    })
+                ),
+                "overrun Info stream must fail for stereo={stereo}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_trailing_frames_beyond_large_gapless_padding() {
+        // 5-frame tag with padding = 1728 (end_trim = 1728 - 529 = 1199 > 1152),
+        // so the entire 5th physical frame lies outside the emitted trimmed PCM range.
+        for stereo in [false, true] {
+            let good_frame = mpeg1_l3_frame(48_000, stereo);
+            let flipped_channel_frame = mpeg1_l3_frame(48_000, !stereo);
+            let wrong_rate_frame = mpeg1_l3_frame(44_100, stereo);
+
+            // Missing 5th physical frame (4 frames present) must be rejected even though
+            // all trimmed output samples are already satisfied by frames 1..=4.
+            let mut missing_fifth = xing_lame_frame(b"Xing", stereo, 5, 576, 1728);
+            for _ in 0..4 {
+                missing_fifth.extend_from_slice(&good_frame);
+            }
+            assert!(
+                matches!(
+                    Mp3Clip::decode(&missing_fifth),
+                    Err(Mp3Error::FrameCountMismatch {
+                        decoded: 4,
+                        declared: 5,
+                    })
+                ),
+                "missing trimmed 5th frame must fail for stereo={stereo}"
+            );
+
+            // Channel count change in the trimmed 5th physical frame must be rejected.
+            let mut channel_change_fifth = xing_lame_frame(b"Xing", stereo, 5, 576, 1728);
+            for _ in 0..4 {
+                channel_change_fifth.extend_from_slice(&good_frame);
+            }
+            channel_change_fifth.extend_from_slice(&flipped_channel_frame);
+            assert!(
+                matches!(
+                    Mp3Clip::decode(&channel_change_fifth),
+                    Err(Mp3Error::FormatChanged)
+                ),
+                "channel switch in trimmed 5th frame must fail for stereo={stereo}"
+            );
+
+            // Sample rate mismatch in the trimmed 5th physical frame is rejected
+            // during initial frame-sync verification (stream shorter than
+            // MAX_FRAME_SYNC_MATCHES = 10).
+            let mut rate_change_fifth = xing_lame_frame(b"Xing", stereo, 5, 576, 1728);
+            for _ in 0..4 {
+                rate_change_fifth.extend_from_slice(&good_frame);
+            }
+            rate_change_fifth.extend_from_slice(&wrong_rate_frame);
+            assert!(
+                matches!(
+                    Mp3Clip::decode(&rate_change_fifth),
+                    Err(Mp3Error::NoValidFrames | Mp3Error::FormatChanged)
+                ),
+                "sample-rate switch in trimmed 5th frame must fail for stereo={stereo}"
+            );
+
+            // Sample rate mismatch in a trimmed trailing frame AFTER sync lock
+            // (> MAX_FRAME_SYNC_MATCHES = 10 frames) must also be caught as FormatChanged
+            // even though padding = 1728 trims the entire 12th frame out of emitted PCM.
+            let mut rate_change_twelfth = xing_lame_frame(b"Xing", stereo, 12, 576, 1728);
+            for _ in 0..11 {
+                rate_change_twelfth.extend_from_slice(&good_frame);
+            }
+            rate_change_twelfth.extend_from_slice(&wrong_rate_frame);
+            assert!(
+                matches!(
+                    Mp3Clip::decode(&rate_change_twelfth),
+                    Err(Mp3Error::FormatChanged)
+                ),
+                "post-sync-lock sample-rate switch in trimmed 12th frame must fail for stereo={stereo}"
+            );
+
+            // Total decoded samples bound still applies across all 5 physical frames
+            // even when gapless trimming shrinks the emitted buffer below the ceiling.
+            let mut valid_five = xing_lame_frame(b"Xing", stereo, 5, 576, 1728);
+            for _ in 0..5 {
+                valid_five.extend_from_slice(&good_frame);
+            }
+            let ch = if stereo { 2_usize } else { 1_usize };
+            let trimmed_samples = (5 * 1152 - (576 + 529) - (1728 - 529)) * ch;
+            let total_samples = 5 * 1152 * ch;
+            let tight_limit = trimmed_samples + 100;
+            assert!(tight_limit < total_samples);
+            assert!(
+                matches!(
+                    Mp3Clip::decode_with_limits(&valid_five, MAX_MP3_INPUT_BYTES, tight_limit),
+                    Err(Mp3Error::DecodedTooLarge { .. })
+                ),
+                "total decoded sample ceiling must enforce physical frame total for stereo={stereo}"
+            );
+        }
     }
 
     #[test]
