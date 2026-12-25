@@ -67,6 +67,8 @@ jobs:
           persist-credentials: false
       - name: Check docs/ARCHITECTURE_MAP.md
         run: python3 -I -B tools/generate_architecture_map.py --check
+      - name: Audit tracked files for leaked personal data
+        run: python3 -I -B tools/audit_privacy.py
       - name: Standard-library tool tests
         run: |
           shopt -s nullglob

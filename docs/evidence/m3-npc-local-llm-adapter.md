@@ -3,7 +3,7 @@
 - Date: 2026-12-25 JST
 - Tested commit: `a510b1dec746e199c3ae7bb47c21d2d3f9238924` (Rust targets unchanged since `de9f6331bf279aea200cccd978c633e45d001e01`)
 - Base: `origin/main` at `94645d3910886a651b5c870d6837d8bcd8920b35`
-- Host: Windows 11 Pro (`ARIELS-PC`), AMD Ryzen 7 7800X3D, 31.1 GB RAM, `rustc 1.100.1`, Python 3.14.7. Debug build, CPU only (no GPU run).
+- Host: Windows 11 Pro (`primary Windows 11 desktop`), AMD Ryzen 7 7800X3D, 31.1 GB RAM, `rustc 1.100.1`, Python 3.14.7. Debug build, CPU only (no GPU run).
 
 ## Commands
 

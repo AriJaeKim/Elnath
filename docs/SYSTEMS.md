@@ -623,7 +623,7 @@ Default tests in `atlas_codec` pin the save length, world digest, save hash, nex
 
 `cargo test --release --locked -p elnath_worldgen --test profile -- --ignored --nocapture` times generation, baking and routing for seeds 0, 5, 8, 42, 99 and 1337 at region (0, 0), plus a synthetic 65 × 65 maze. Each row takes 101 repeats after 10 warm-ups on one thread. A route sample averages 16 calls. The longest route is the longest shortest route from the plaza.
 
-Host `DESKTOP-5PR6M9A`, Windows 11, Rust 1.100.1, 2026-12-24 JST. Before is the generator at `5a26208`, after is this change. The two release binaries ran five times each in alternating order, and each figure is the median of the five runs, pooled over the six seeds. Other work held the host at about 85% CPU, so compare the columns with each other and not with other tables.
+Host `secondary Windows 11 laptop`, Windows 11, Rust 1.100.1, 2026-12-24 JST. Before is the generator at `5a26208`, after is this change. The two release binaries ran five times each in alternating order, and each figure is the median of the five runs, pooled over the six seeds. Other work held the host at about 85% CPU, so compare the columns with each other and not with other tables.
 
 | Case | Before p50 / p95 (ms) | After p50 / p95 (ms) | p50 change |
 |---|---:|---:|---:|

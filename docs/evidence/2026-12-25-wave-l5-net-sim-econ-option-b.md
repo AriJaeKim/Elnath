@@ -3,7 +3,7 @@
 - Date: 2026-12-25 JST
 - Tested commit: `c3cd4e25c271c06dd4716d67c88ff5a53c1bfa5c` for the rows under [Review fixes](#review-fixes). Every other result, timing and count is from `3d37138ce89e5ca35dfebf722ef2d869e584c7f1` and was not repeated.
 - Base: `origin/main` at `06280c2db6e7c9b10ecb3b2c1f0d0b3d45bb31b9`
-- Host: `Ariels-PC`, Windows 11 Pro 10.0.26300, Ryzen 7 7800X3D, CPU only, Rust 1.100.1. Debug build for the test suites, release build for timings and long tests. `CARGO_BUILD_JOBS=2`, and `CARGO_PROFILE_DEV_DEBUG=0` for debug builds.
+- Host: `primary Windows 11 desktop`, Windows 11 Pro 10.0.26300, Ryzen 7 7800X3D, CPU only, Rust 1.100.1. Debug build for the test suites, release build for timings and long tests. `CARGO_BUILD_JOBS=2`, and `CARGO_PROFILE_DEV_DEBUG=0` for debug builds.
 
 ## Result
 

@@ -3,7 +3,7 @@
 - Date: 2026-12-25 JST
 - Tested commit: `e0882ac28c615a5e29bc918bded98e31894571a0`
 - Base: `origin/main` at `94645d3910886a651b5c870d6837d8bcd8920b35`
-- Host: Windows (`DESKTOP-5PR6M9A`), CPU-only unoptimized test profile (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_DEV_DEBUG=0`)
+- Host: Windows (`secondary Windows 11 laptop`), CPU-only unoptimized test profile (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_DEV_DEBUG=0`)
 
 ## Summary of Changes
 

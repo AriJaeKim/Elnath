@@ -3,7 +3,7 @@
 - **Tested commit (full workspace + Vulkan GPU):** `7426c40ece3f9d0c8cf431071b51ffda7c011aa4`
 - **Tested commit (blind-review P2 fixes — `elnath_net` + docs):** `ee54aaf6d743d583dbac579af38a6aa0c9ee38f4`
 - **Base:** `origin/main` at `b53e743cafc46fecb1443abd50b15363a229f0c5` (PR `#122` Rollup L)
-- **Host:** `Ariels-PC` (Windows 11 Pro, AMD Ryzen 7 7800X3D, 31.1 GiB RAM, NVIDIA GeForce RTX 2080 Ti, Vulkan driver 621.40)
+- **Host:** `primary Windows 11 desktop` (Windows 11 Pro, AMD Ryzen 7 7800X3D, 31.1 GiB RAM, NVIDIA GeForce RTX 2080 Ti, Vulkan driver 621.40)
 - **Date:** 2026-12-25 JST
 - **Constituent blind-accepted slices:**
   1. `origin/feat/sp-l4-victorian-architectural-depth` (`9f932d035c438d8b2cc5d431f49377f61779a6f0`) — Silver Palace L4 Victorian architectural depth (see [slice evidence](2026-12-25-sp-l4-victorian-architectural-depth.md)).

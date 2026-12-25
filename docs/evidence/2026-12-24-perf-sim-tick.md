@@ -4,7 +4,7 @@
 - Tested commit: `493654aaeedfb5e3d6beff35f3b8372b69939e56`, which fixes the review findings. Its runs are under [Review fixes](#review-fixes).
 - First tested commit: `4361c45b0d42dcb234ba6980d55a497254708b71`, for the commands, digests and timings below. The timings ran on `48ce8692bceccea96336de93e52fdb6b071324f3`, whose code is the same. Only the project indexes changed after it.
 - Base: `origin/main` at `982e3945f0bd10f9d04d447f1665fd37cdfb0853`
-- Host: `DESKTOP-5PR6M9A`, Windows 11, CPU only, Rust 1.100.1. Debug build for the test suites, release build for profiles and sweeps.
+- Host: `secondary Windows 11 laptop`, Windows 11, CPU only, Rust 1.100.1. Debug build for the test suites, release build for profiles and sweeps.
 
 ## Result
 
