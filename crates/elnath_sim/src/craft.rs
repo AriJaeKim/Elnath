@@ -1,10 +1,74 @@
 //! What one actor carries, has practised and is in the middle of doing.
 use crate::dodge::MAX_DELAY_AFTER_DODGE;
+use crate::fighter::Fighter;
 use crate::{
-    CRAFT_TICKS, DODGE_COST, Disciplines, Dodge, Inventory, Item, ItemKind, MAX_STREAK, PositionMm,
-    RulesRegistry, Skill, Skills, Stamina, TICKS_PER_SECOND,
+    CRAFT_TICKS, DODGE_COST, Disciplines, Dodge, Inventory, Item, ItemKind, MAX_STREAK, Maker,
+    PositionMm, RulesRegistry, Skill, Skills, Stamina, TICKS_PER_SECOND,
+    craft_session::CraftSession, skill_forge::TechniqueScroll,
+    specialization::CharacterSpecialization,
 };
 use serde::{Deserialize, Serialize};
+
+/// Maximum inscribed technique scrolls carried on an actor's belt.
+pub const MAX_TECHNIQUE_BELT_SLOTS: usize = 4;
+
+/// Bounded 4-slot belt of validated [`TechniqueScroll`]s carried by a [`Crafter`].
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TechniqueBelt {
+    #[serde(default)]
+    slots: [Option<Box<TechniqueScroll>>; MAX_TECHNIQUE_BELT_SLOTS],
+}
+
+impl TechniqueBelt {
+    pub fn is_empty(&self) -> bool {
+        self.slots.iter().all(Option::is_none)
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.is_some()).count()
+    }
+
+    pub fn get(&self, slot: usize) -> Option<&TechniqueScroll> {
+        self.slots.get(slot)?.as_deref()
+    }
+
+    pub fn slots(&self) -> &[Option<Box<TechniqueScroll>>; MAX_TECHNIQUE_BELT_SLOTS] {
+        &self.slots
+    }
+
+    pub fn set(
+        &mut self,
+        slot: usize,
+        scroll: Option<TechniqueScroll>,
+    ) -> Result<(), &'static str> {
+        let entry = self
+            .slots
+            .get_mut(slot)
+            .ok_or("Technique belt slot out of range")?;
+        *entry = scroll.map(Box::new);
+        Ok(())
+    }
+
+    pub fn valid_with_rules(&self, actors: usize, tick: u64, registry: &RulesRegistry) -> bool {
+        self.slots.iter().flatten().all(|scroll| {
+            scroll.validate(registry).is_ok()
+                && scroll.tick_inscribed <= tick
+                && match scroll.maker_id {
+                    Maker::Actor(slot) => slot < actors,
+                    Maker::Resident(_) => true,
+                }
+        })
+    }
+}
+
+/// Outcome reported on the tick a held [`Task`] completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Completed {
+    Gathered(ItemKind),
+    Crafted(Item),
+    Bartered(ItemKind),
+}
 
 /// Uninterrupted ticks to gather one raw material: one second.
 const GATHER_TICKS: u16 = TICKS_PER_SECOND as u16;
@@ -75,6 +139,14 @@ pub struct Crafter {
     // human-readable JSON, never omitted in positional binary messages.
     #[serde(default)]
     disciplines: Disciplines,
+    #[serde(default)]
+    specialization: CharacterSpecialization,
+    #[serde(default)]
+    session: Option<Box<CraftSession>>,
+    #[serde(default)]
+    fighter: Fighter,
+    #[serde(default)]
+    belt: TechniqueBelt,
 }
 
 // Omit optional/default fields ONLY in human-readable JSON so legacy saves and
@@ -89,12 +161,20 @@ impl Serialize for Crafter {
         let include_stamina = !hr || !self.stamina.is_idle();
         let include_dodge = !hr || self.dodge.is_some();
         let include_disciplines = !hr || !self.disciplines.is_empty();
+        let include_specialization = !hr || !self.specialization.is_default();
+        let include_session = !hr || self.session.is_some();
+        let include_fighter = !hr || !self.fighter.is_idle();
+        let include_belt = !hr || !self.belt.is_empty();
         let fields = 4
             + usize::from(include_streak)
             + usize::from(include_boosts)
             + usize::from(include_stamina)
             + usize::from(include_dodge)
-            + usize::from(include_disciplines);
+            + usize::from(include_disciplines)
+            + usize::from(include_specialization)
+            + usize::from(include_session)
+            + usize::from(include_fighter)
+            + usize::from(include_belt);
         let mut out = s.serialize_struct("Crafter", fields)?;
         out.serialize_field("inventory", &self.inventory)?;
         out.serialize_field("skills", &self.skills)?;
@@ -115,6 +195,18 @@ impl Serialize for Crafter {
         if include_disciplines {
             out.serialize_field("disciplines", &self.disciplines)?;
         }
+        if include_specialization {
+            out.serialize_field("specialization", &self.specialization)?;
+        }
+        if include_session {
+            out.serialize_field("session", &self.session)?;
+        }
+        if include_fighter {
+            out.serialize_field("fighter", &self.fighter)?;
+        }
+        if include_belt {
+            out.serialize_field("belt", &self.belt)?;
+        }
         out.end()
     }
 }
@@ -128,6 +220,18 @@ impl Crafter {
     }
     pub fn disciplines(&self) -> &Disciplines {
         &self.disciplines
+    }
+    pub fn specialization(&self) -> &CharacterSpecialization {
+        &self.specialization
+    }
+    pub fn craft_session(&self) -> Option<&CraftSession> {
+        self.session.as_deref()
+    }
+    pub fn fighter(&self) -> &Fighter {
+        &self.fighter
+    }
+    pub fn belt(&self) -> &TechniqueBelt {
+        &self.belt
     }
     /// The task under way and the ticks already spent on it.
     pub fn task(&self) -> Option<(Task, u16)> {
@@ -150,7 +254,7 @@ impl Crafter {
         }
     }
     /// Atomically charge `cost` stamina if affordable, changing nothing on refusal.
-    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn try_spend_stamina(&mut self, cost: u16) -> Result<(), &'static str> {
         self.stamina.spend(cost)
     }
@@ -239,16 +343,22 @@ impl Crafter {
     }
 
     /// One tick of `task`. The caller has checked room and materials. On the
-    /// last tick the product joins the inventory and its skill gains practice.
-    /// `ground` is the raw material underfoot.
-    pub(crate) fn work(&mut self, task: Task, maker_id: usize, tick: u64, ground: ItemKind) {
+    /// last tick the product joins the inventory, its skill gains practice, and
+    /// [`Some(Completed)`] is returned. `ground` is the raw material underfoot.
+    pub(crate) fn work(
+        &mut self,
+        task: Task,
+        maker_id: usize,
+        tick: u64,
+        ground: ItemKind,
+    ) -> Option<Completed> {
         if self.task != Some(task) {
             self.task = Some(task);
             self.progress = 0;
         }
         self.progress += 1;
         if self.progress < self.duration(task) {
-            return;
+            return None;
         }
         self.rest();
         match task {
@@ -256,10 +366,13 @@ impl Crafter {
                 if self.inventory.add(Item::raw(ground)).is_ok() {
                     self.boosts.gathers = self.boosts.gathers.saturating_sub(1);
                     self.skills.practise(Skill::Foraging);
+                    Some(Completed::Gathered(ground))
+                } else {
+                    None
                 }
             }
             Task::Craft(kind) => {
-                let Some(recipe) = kind.recipe() else { return };
+                let recipe = kind.recipe()?;
                 // The item is stamped with the level it was made at.
                 let level = self.skills.level(recipe.skill);
                 // The crafter belongs to one actor even across atlas crossings.
@@ -275,6 +388,13 @@ impl Crafter {
                     self.streak = Some((kind, streak));
                     self.boosts.crafts = self.boosts.crafts.saturating_sub(1);
                     self.skills.practise(recipe.skill);
+                    self.inventory
+                        .items()
+                        .last()
+                        .copied()
+                        .map(Completed::Crafted)
+                } else {
+                    None
                 }
             }
             Task::Barter { payment, wanted } => {
@@ -282,6 +402,7 @@ impl Crafter {
                 self.inventory
                     .add(Item::raw(wanted))
                     .expect("payment freed two slots");
+                Some(Completed::Bartered(wanted))
             }
         }
     }
@@ -360,6 +481,20 @@ impl Crafter {
         self.inventory.valid_with_rules(actors, tick, registry)
             && self.skills.valid()
             && self.disciplines.valid_for(registry)
+            && self
+                .specialization
+                .valid_with_rules(&self.disciplines, registry)
+            && self.session.as_deref().is_none_or(|session| {
+                session.valid(registry)
+                    && session.started_tick <= tick
+                    && session
+                        .started_tick
+                        .checked_add(u64::from(session.elapsed_ticks))
+                        .is_some_and(|end| end <= tick)
+                    && matches!(session.maker_id, Maker::Actor(id) if id < actors)
+            })
+            && self.fighter.valid()
+            && self.belt.valid_with_rules(actors, tick, registry)
             && self.boosts.gathers <= DOSE
             && self.boosts.crafts <= DOSE
             && self.stamina.valid()

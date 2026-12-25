@@ -139,6 +139,10 @@ impl ActorSave<Crafter> {
     }
 }
 
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+
 /// The whole world as deltas. Regions are in coordinate order. A region that
 /// was never simulated is left out, since the seed alone rebuilds it.
 #[derive(Serialize, Deserialize)]
@@ -159,6 +163,9 @@ struct Save<'a, D = RegionDelta<'static>, C = Crafter> {
         with = "elnath_core::rules_digest_serde"
     )]
     rules_digest: RulesDigest,
+    // Omit untouched living-world revision so legacy saves stay byte-identical.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    living_rev: u8,
 }
 
 /// What a caller should generate next, from [`Atlas::prefetch_plan`].
@@ -177,6 +184,7 @@ pub struct Atlas {
     seed: u64,
     tick: u64,
     rules_digest: RulesDigest,
+    living_rev: u8,
     source: Source,
     expedition: Expedition,
     regions: BTreeMap<RegionCoord, RegionEntry>,
@@ -226,6 +234,7 @@ impl Atlas {
             seed,
             tick,
             rules_digest: elnath_core::builtin_rules_digest(),
+            living_rev: 0,
             source: Box::new(move |id| source(id).ok()),
             regions: BTreeMap::new(),
             hash: OnceLock::new(),
@@ -281,6 +290,18 @@ impl Atlas {
     /// Canonical BLAKE3 digest of the built-in rules registry pinned to this atlas.
     pub fn rules_digest(&self) -> RulesDigest {
         self.rules_digest
+    }
+    /// Opt-in living-world revision (`0` = legacy/untouched).
+    pub fn living_rev(&self) -> u8 {
+        self.living_rev
+    }
+    /// Opt this atlas into the living-world simulation revision ([`crate::LIVING_REV`]).
+    /// Not called by [`Atlas::new`]; untouched worlds stay at `living_rev = 0`.
+    pub fn enable_living(&mut self) {
+        if self.living_rev != crate::LIVING_REV {
+            self.living_rev = crate::LIVING_REV;
+            self.hash.take();
+        }
     }
     /// The world tick. Every active region is at this tick.
     pub fn tick(&self) -> u64 {
@@ -836,6 +857,7 @@ impl Atlas {
             expedition: self.expedition.snapshot().map(Cow::Borrowed),
             regions,
             rules_digest: self.rules_digest,
+            living_rev: self.living_rev,
         }
     }
 
@@ -942,12 +964,16 @@ impl Atlas {
             regions: encoded,
             expedition: save.expedition.as_deref().map(Cow::Borrowed),
             rules_digest: save.rules_digest,
+            living_rev: save.living_rev,
         };
         if digest(&canonical).as_ref().ok() != Some(&hash) {
             return Err("Atlas digest mismatch");
         }
         if save.rules_digest != elnath_core::builtin_rules_digest() {
             return Err("Rules digest mismatch");
+        }
+        if save.living_rev > crate::LIVING_REV {
+            return Err("Unsupported living revision");
         }
         let encoded = canonical.regions;
         let ordered = save.regions.windows(2).all(|pair| pair[0].0 < pair[1].0);
@@ -969,6 +995,7 @@ impl Atlas {
         }
         let mut atlas = Self::empty(save.seed, save.tick, source)?;
         atlas.rules_digest = save.rules_digest;
+        atlas.living_rev = save.living_rev;
         if let Some(log) = save.expedition {
             atlas
                 .expedition

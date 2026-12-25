@@ -1,0 +1,61 @@
+//! Composed owner-scoped and region-scoped read views for Wave 1 `N0` netcode wiring.
+//!
+//! Every view type here serializes all fields unconditionally so positional
+//! binary codecs (`postcard`) and JSON round-trip cleanly.
+use super::{
+    civics::{self, CivicsView},
+    duels::{self, DuelsView},
+    mastery::{self, MasteryView},
+    melee::{self, FighterView},
+    plots::{self, PlotsView},
+    progression::{self, ProgressionView},
+    techniques::{self, TechniqueBeltView},
+    wilds::{self, WildsView},
+    *,
+};
+
+/// Owning actor's mastery, progression, fighter, and technique-belt view.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerMastery {
+    pub progression: ProgressionView,
+    pub mastery: MasteryView,
+    pub fighter: FighterView,
+    pub belt: TechniqueBeltView,
+}
+
+/// Public living-region board composed from per-feature `view()` functions.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegionBoard {
+    pub living_rev: u8,
+    pub wilds: WildsView,
+    pub plots: PlotsView,
+    pub civics: CivicsView,
+    pub duels: DuelsView,
+}
+
+impl Simulation {
+    /// Compose the owning actor's [`OwnerMastery`] snapshot from per-feature views.
+    pub fn owner_mastery(&self, slot: usize) -> Option<OwnerMastery> {
+        let actor = self.state.actors.get(slot)?;
+        let crafter = self.state.crafters.get(slot)?;
+        let in_sanctuary = self.in_sanctuary(xz(actor.position));
+        Some(OwnerMastery {
+            progression: progression::view(crafter),
+            mastery: mastery::view(crafter),
+            fighter: melee::view(crafter, in_sanctuary),
+            belt: techniques::view(crafter),
+        })
+    }
+
+    /// Compose the public [`RegionBoard`] snapshot from per-feature views.
+    pub fn region_board(&self) -> RegionBoard {
+        let living = &self.state.living;
+        RegionBoard {
+            living_rev: living.rev,
+            wilds: wilds::view(&living.wilds),
+            plots: plots::view(&living.plots),
+            civics: civics::view(&living.civics),
+            duels: duels::view(&living.duels),
+        }
+    }
+}

@@ -110,6 +110,7 @@ impl Simulation {
             routes: residents.iter().map(|_| RouteMemo::default()).collect(),
             region: bundle.region.id,
             plaza,
+            sanctuary: sanctuary::Sanctuary::from_region(&bundle.region, spawn.position),
             places,
             materials: materials(&bundle.region),
             shore: Shore::new(&bundle.region),
@@ -132,6 +133,7 @@ impl Simulation {
                 market: Market::default(),
                 npc_memories: ResidentMemoryBank::default(),
                 order_book: OrderBook::default(),
+                living: LivingRegion::default(),
                 rules_digest: elnath_core::builtin_rules_digest(),
             },
         })
@@ -228,6 +230,24 @@ impl Simulation {
     /// Authoritative fixed-tick limit-order market board for this region.
     pub fn order_book(&self) -> &OrderBook {
         &self.state.order_book
+    }
+
+    /// Optional living-world subsystem state for this region.
+    pub fn living(&self) -> &LivingRegion {
+        &self.state.living
+    }
+
+    /// Opt-in living-world revision pinned to this region (`0` = untouched legacy).
+    pub fn living_rev(&self) -> u8 {
+        self.state.living.rev
+    }
+
+    /// Opt this region into the living-world simulation revision ([`LIVING_REV`]).
+    pub fn enable_living(&mut self) {
+        if self.state.living.rev != LIVING_REV {
+            self.state.living.rev = LIVING_REV;
+            self.encoded.living.clear();
+        }
     }
 
     pub fn inventory(&self, slot: usize) -> Option<&Inventory> {

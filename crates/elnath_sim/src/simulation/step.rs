@@ -264,6 +264,7 @@ impl Simulation {
             events,
             market,
             npc_memories,
+            living,
             ..
         } = &mut self.state;
         let elapsed = to.saturating_sub(*tick);
@@ -342,6 +343,9 @@ impl Simulation {
             }
             converse(residents, gathered, told, next, clock);
             spoil_at_midnight(residents, next);
+            if next.is_multiple_of(DAY_TICKS) {
+                living::midnight(living, &mut self.encoded.living, clock.day);
+            }
             if track_gossip {
                 let step_from = (next - 1).max(prev_tick);
                 let budget = walk_budget_mm(step_from, next);
@@ -425,23 +429,27 @@ impl Simulation {
             events,
             market,
             npc_memories,
+            living,
             ..
         } = &mut self.state;
         for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
             let input = inputs.get(i).copied();
-            match input {
+            let _completed = match input {
                 Some(Gather) => {
                     // Raw materials come from the ground the actor stood on before this tick.
                     let ground =
                         material_at(&self.materials, self.side, self.spacing_mm, actor.position);
-                    crafter.work(Task::Gather, i, *tick, ground);
+                    crafter.work(Task::Gather, i, *tick, ground)
                 }
                 Some(Craft(kind)) => crafter.work(Task::Craft(kind), i, *tick, kind),
                 Some(Barter { payment, wanted }) => {
                     crafter.work(Task::Barter { payment, wanted }, i, *tick, wanted)
                 }
-                _ => crafter.rest(),
-            }
+                _ => {
+                    crafter.rest();
+                    None
+                }
+            };
             let start = match input {
                 Some(Dodge(direction)) => Some(direction),
                 _ => None,
@@ -497,18 +505,88 @@ impl Simulation {
                     }
                     [0; 3]
                 }
-                Some(
-                    Gather
-                    | Craft(_)
-                    | Barter { .. }
-                    | Expedition { .. }
-                    | UseSkill { .. }
-                    | CraftAction { .. }
-                    | AdvanceClass { .. }
-                    | SetFocus { .. }
-                    | DuelAccept { .. }
-                    | TogglePvp { .. },
-                ) => [0; 3],
+                Some(UseSkill { skill, target, aim }) => {
+                    melee::apply(i, crafter, skill, target, aim);
+                    [0; 3]
+                }
+                Some(CraftAction {
+                    recipe,
+                    step,
+                    option,
+                    catalyst,
+                }) => {
+                    mastery::apply(i, crafter, recipe, step, option, catalyst);
+                    [0; 3]
+                }
+                Some(AdvanceClass { class, confirm }) => {
+                    progression::apply_advance_class(i, crafter, class, confirm);
+                    [0; 3]
+                }
+                Some(SetFocus { slot, discipline }) => {
+                    progression::apply_set_focus(i, crafter, slot, discipline);
+                    [0; 3]
+                }
+                Some(DuelOffer { opponent }) => {
+                    duels::apply_offer(&mut living.duels, i, opponent);
+                    [0; 3]
+                }
+                Some(DuelAccept {
+                    challenger,
+                    duel_id,
+                }) => {
+                    duels::apply_accept(&mut living.duels, i, challenger, duel_id);
+                    [0; 3]
+                }
+                Some(TogglePvp { enabled }) => {
+                    duels::apply_toggle_pvp(crafter, enabled);
+                    [0; 3]
+                }
+                Some(InscribeScroll {
+                    belt,
+                    delivery,
+                    footwork,
+                    trigger,
+                    catalyst,
+                    follow_up,
+                }) => {
+                    techniques::apply_inscribe(
+                        i, crafter, belt, delivery, footwork, trigger, catalyst, follow_up,
+                    );
+                    [0; 3]
+                }
+                Some(UseTechnique { belt, target, aim }) => {
+                    techniques::apply_use(i, crafter, belt, target, aim);
+                    [0; 3]
+                }
+                Some(TendPlot { plot, action }) => {
+                    plots::apply(&mut living.plots, i, plot, action);
+                    [0; 3]
+                }
+                Some(InvestigateClue { clue }) => {
+                    civics::apply_investigate_clue(&mut living.civics, i, clue);
+                    [0; 3]
+                }
+                Some(ResolveArc { path }) => {
+                    civics::apply_resolve_arc(&mut living.civics, i, path);
+                    [0; 3]
+                }
+                Some(PostNotice {
+                    kind,
+                    wanted,
+                    quantity,
+                    min_quality,
+                }) => {
+                    civics::apply_post_notice(
+                        &mut living.civics,
+                        i,
+                        kind,
+                        wanted,
+                        quantity,
+                        min_quality,
+                    );
+                    [0; 3]
+                }
+                Some(Gather | Craft(_) | Barter { .. } | Expedition { .. }) => [0; 3],
             };
             let from = actor.position;
             self.terrain.walk(actor, delta);
@@ -516,6 +594,9 @@ impl Simulation {
                 crafter.travel(from, actor.position);
             }
         }
+        mastery::tick(crafters);
+        melee::resolve(actors, crafters, &self.sanctuary, &mut living.duels, next);
+        wilds::tick(&mut living.wilds, actors, &self.sanctuary, next);
         let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));
         let scene = Scene {
             actors,
@@ -589,6 +670,9 @@ impl Simulation {
         }
         converse(residents, gathered, told, next, clock);
         spoil_at_midnight(residents, next);
+        if next.is_multiple_of(DAY_TICKS) {
+            living::midnight(living, &mut self.encoded.living, clock.day);
+        }
         step_npc_gossip(
             npc_memories,
             &mut self.encoded.npc_memories,
