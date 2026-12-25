@@ -169,7 +169,7 @@ fn only_verified_tokens_take_their_named_seats_and_refusals_change_nothing() {
     assert_eq!(zone.zone().slot(PeerId::Netcode(20)), Some(1));
     assert!(zone.zone().connected(1));
 
-    // An open token takes the first seat no peer has held, then the zone is full.
+    // An open token takes the first seat no peer holds, then the zone is full.
     let open = issue(&SEATS, None, 31, now);
     let mio = zone.join(signed(&open));
     zone.until("open seat", |zone| zone.seated(mio) == Some(0));

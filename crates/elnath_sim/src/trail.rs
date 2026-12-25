@@ -2,9 +2,25 @@
 //! every day, so the way soon repeats to the millimetre.
 use crate::PositionMm;
 
-/// Steps remembered at once, a power of two. They take 3.5 MiB, and only once
+/// Steps remembered at once, a power of two. They take 512 KiB, and only once
 /// a resident of the region has walked.
-const STEPS: usize = 1 << 17;
+const STEPS: usize = 1 << 15;
+/// Bits per packed field. Regions are at most 128 m wide and 66 m high.
+const PLAN_BITS: u32 = 19;
+const HEIGHT_BITS: u32 = 18;
+const STRIDE_BITS: u32 = 8;
+const STEP_SHIFT: u32 = 2 * PLAN_BITS;
+const OCCUPIED: u64 = 1 << 62;
+const _: () = assert!(2 * PLAN_BITS + HEIGHT_BITS + STRIDE_BITS == u64::BITS);
+const _: () = assert!(OCCUPIED.trailing_zeros() == STEP_SHIFT + 3 * u8::BITS);
+
+/// `value` as an offset binary field, or `None` when it does not fit.
+fn pack(value: i32, bits: u32) -> Option<u64> {
+    let bias = 1 << (bits - 1);
+    (-bias..bias)
+        .contains(&value)
+        .then(|| (value + bias) as u64)
+}
 
 /// Everything a resident's step on firm ground depends on besides the region,
 /// which never changes.
@@ -31,9 +47,41 @@ impl Setting {
     }
 }
 
-/// A setting's words, then the step on each axis in a byte. Nobody walks at
-/// the region's very corner, so all zeros is an empty slot.
-type Entry = [i32; 7];
+/// A setting and the step it led to on each axis, in 16 bytes. The packing
+/// loses nothing, so two settings never share an entry. The first word holds
+/// `x`, `y`, `z` and the stride, the second the goal, the step and
+/// [`OCCUPIED`], which tells the all-zero empty slot from every real one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Entry([u64; 2]);
+
+impl Entry {
+    /// `None` for a setting outside the packed ranges.
+    fn new(setting: &Setting, step: [u8; 3]) -> Option<Self> {
+        let ([x, y, z], [gx, gz]) = (setting.from.0, setting.goal);
+        let stride = u8::try_from(setting.stride_mm).ok()?;
+        let place = pack(x, PLAN_BITS)?
+            | pack(y, HEIGHT_BITS)? << PLAN_BITS
+            | pack(z, PLAN_BITS)? << (PLAN_BITS + HEIGHT_BITS)
+            | u64::from(stride) << (u64::BITS - STRIDE_BITS);
+        let [dx, dy, dz] = step;
+        let way = pack(gx, PLAN_BITS)?
+            | pack(gz, PLAN_BITS)? << PLAN_BITS
+            | u64::from(u32::from_le_bytes([dx, dy, dz, 0])) << STEP_SHIFT
+            | OCCUPIED;
+        Some(Self([place, way]))
+    }
+
+    fn step(self) -> [i32; 3] {
+        let [dx, dy, dz, _] = ((self.0[1] >> STEP_SHIFT) as u32).to_le_bytes();
+        [dx, dy, dz].map(|byte| i32::from(byte as i8))
+    }
+
+    /// This entry with a step of zero, which identifies its setting.
+    fn still(self) -> Self {
+        let steps = (OCCUPIED - 1) & !((1 << STEP_SHIFT) - 1);
+        Self([self.0[0], self.0[1] & !steps])
+    }
+}
 
 /// Settings and where they led. A new step replaces whatever shares its slot.
 /// Never saved: the answer is the one the walk itself gives, so dropping any
@@ -43,13 +91,16 @@ pub(crate) struct Trail(Vec<Entry>);
 
 impl Trail {
     pub fn get(&self, setting: &Setting) -> Option<PositionMm> {
-        let [known @ .., step] = self.0.get(setting.slot())?;
-        let [dx, dy, dz, _] = step.to_le_bytes().map(|byte| i32::from(byte as i8));
-        let [x, y, z] = setting.from.0;
-        (*known == setting.words()).then_some(PositionMm([x + dx, y + dy, z + dz]))
+        let entry = *self.0.get(setting.slot())?;
+        if entry.still() != Entry::new(setting, [0; 3])? {
+            return None;
+        }
+        let ([x, y, z], [dx, dy, dz]) = (setting.from.0, entry.step());
+        Some(PositionMm([x + dx, y + dy, z + dz]))
     }
 
     /// Remembers a step of less than 128 mm on every axis, and no other.
+    /// A setting outside the packed ranges is walked again each time.
     pub fn learn(&mut self, setting: Setting, to: PositionMm) {
         let step = |axis: usize| {
             let step = i64::from(to.0[axis]) - i64::from(setting.from.0[axis]);
@@ -58,19 +109,20 @@ impl Trail {
         let (Some(dx), Some(dy), Some(dz)) = (step(0), step(1), step(2)) else {
             return;
         };
+        let Some(entry) = Entry::new(&setting, [dx, dy, dz]) else {
+            return;
+        };
         if self.0.is_empty() {
-            self.0 = vec![[0; 7]; STEPS];
+            self.0 = vec![Entry::default(); STEPS];
         }
-        let [x, y, z, gx, gz, stride] = setting.words();
-        let step = i32::from_le_bytes([dx, dy, dz, 0]);
-        self.0[setting.slot()] = [x, y, z, gx, gz, stride, step];
+        self.0[setting.slot()] = entry;
     }
 
     /// Makes every remembered step stand still.
     #[cfg(test)]
     pub fn mislead(&mut self) {
         for entry in &mut self.0 {
-            entry[6] = 0;
+            *entry = entry.still();
         }
     }
 }
@@ -124,5 +176,62 @@ mod tests {
                 assert_eq!(trail.get(&setting), kept.then_some(to));
             }
         }
+    }
+
+    #[test]
+    fn packed_entries_take_512_kib_and_skip_what_does_not_fit() {
+        assert_eq!(std::mem::size_of::<Entry>(), 16);
+        let setting = |[x, y, z]: [i32; 3], goal, stride_mm| Setting {
+            from: PositionMm([x, y, z]),
+            goal,
+            stride_mm,
+        };
+        let (plan, height) = (1 << (PLAN_BITS - 1), 1 << (HEIGHT_BITS - 1));
+        let mut trail = Trail::default();
+        for inside in [
+            setting([0; 3], [0; 2], 0),
+            setting([-1, -1, -1], [-1, -1], 1),
+            setting([-plan, -height, -plan], [-plan, -plan], 0),
+            setting([plan - 1, height - 1, plan - 1], [plan - 1, plan - 1], 255),
+            setting([128_000, 66_000, 128_000], [128_000, 0], 38),
+        ] {
+            assert_eq!(trail.get(&inside), None);
+            for step in [[-128, 127, -1], [127, -128, 1], [0; 3]] {
+                let [x, y, z] = inside.from.0;
+                let to = PositionMm([x + step[0], y + step[1], z + step[2]]);
+                trail.learn(inside, to);
+                assert_eq!(trail.get(&inside), Some(to));
+            }
+        }
+        assert_eq!(
+            trail.0.capacity() * std::mem::size_of::<Entry>(),
+            512 * 1024
+        );
+
+        let known = setting([1, 2, 3], [4, 5], 37);
+        let entry = Entry::new(&known, [1, 2, 3]).unwrap();
+        for outside in [
+            setting([plan, 2, 3], [4, 5], 37),
+            setting([1 - 2 * plan, 2, 3], [4, 5], 37),
+            setting([1, height, 3], [4, 5], 37),
+            setting([1, 2 - 2 * height, 3], [4, 5], 37),
+            setting([1, 2, 3 + 2 * plan], [4, 5], 37),
+            setting([1, 2, 3], [4 + 2 * plan, 5], 37),
+            setting([1, 2, 3], [4, -plan - 1], 37),
+            setting([1, 2, 3], [4, 5], 37 + 256),
+            setting([1, 2, 3], [4, 5], -1),
+            setting([i32::MIN; 3], [i32::MAX; 2], i32::MIN),
+            setting([i32::MAX; 3], [i32::MIN; 2], i32::MAX),
+        ] {
+            trail.0.fill(Entry::default());
+            trail.learn(outside, outside.from);
+            assert!(trail.0.iter().all(|slot| *slot == Entry::default()));
+            // A wrapped field must not match a setting that is inside.
+            trail.0.fill(entry);
+            assert_eq!(trail.get(&outside), None);
+        }
+        assert_eq!(trail.get(&known), Some(PositionMm([2, 4, 6])));
+        trail.mislead();
+        assert_eq!(trail.get(&known), Some(known.from));
     }
 }

@@ -214,10 +214,10 @@ fn seed_0_keeps_its_recorded_bytes_within_bounded_work() {
         (
             40128,
             [
-                "9c288aff5ed10eaeca116fe0d95d0fbeb2111d7d6bb92e653b94b79e2f0ac3ad",
-                "4f4a08446bc7e4e045f1a0b1c03da6bd4b4ca23f0bd18629b3a9301ae55ce247",
-                "b2e20e70d22a0575afc2c4a88351d915e8c0e5a80ed34cf8806dbfbe3da7aef4",
-                "eb4e94e92ade9b9ecffe379440c6203557b9a0a0c9b519367b53509d52d8e2cb",
+                "0147cf74a710eee35c92c1c77e3fca70f74e74994014374bdc63657725665a30",
+                "423f614b7d5a332c550d8b3758fa645b4dfd2cabb60b644fd05ddb82ca35457c",
+                "fde71cb382862b150acce8fe81ac38075b7de916f727bd4033563cb1d2b53e75",
+                "beb443c1ea00b7894d4066c7787a64cc94b40da8ab6c914a5ce18107f6360b5f",
             ],
         ),
     );
@@ -230,10 +230,10 @@ fn seed_8_keeps_its_recorded_bytes_within_bounded_work() {
         (
             34819,
             [
-                "82f19efc6cde1c965a95620d0ee0683169e710b65e242856d5e9126d70a808a1",
-                "ff6d15fde4d2cb3b01bebda443e7908a4c1dc98048f4bf5644be82de3b987d15",
-                "deb88163b51d23a9f88a0cf226c294427ecf3f79316ae65e79a44d1c85c96737",
-                "f72125746cdc2352221045f52603fece3a6f645e1d6ec2a48b85bc5d79436064",
+                "a46e73fbbc6ae503491615795582fb930a3b9ae68af1445b3b204f848b18f4bd",
+                "59aba85ca5ed6cf7aa7af8b09b80f498e3c690d51a5fe1dce81595470c02d532",
+                "720c4ee8c595f2470bb679632a2ca167472fbbde00cfca0196c36ed386035919",
+                "79b63345199a96cbaa20f4439e373a7448cbb01ec386cc11c509cf614826a36c",
             ],
         ),
     );
@@ -246,10 +246,10 @@ fn seed_42_keeps_its_recorded_bytes_within_bounded_work() {
         (
             35340,
             [
-                "b3d3a18f177301ffe366e5a4615f15b8e506d806ab46ef01bade43659c924925",
-                "36bd3e894a829565a93fe0f88750862b4502bcd566a83fadbf156e187499c3ce",
-                "d13b0e7898a9fab08439da40c9c32a8c12032b491938998f04aa3ab23e4781fb",
-                "958b3bbd583abd96012ad44dd573201d01a14cfa434dc37501f91048636e3654",
+                "d989655f0361c3583bfe4e81774de9a0c2c76977bce5cca1251da284bcd7c2aa",
+                "1e8f41fbe85a702b96edcc8bfc6491abbb27504df351f1a9272bde79fbcc228f",
+                "048acdaa8d99b86ee4501dca9d09f88a4d4ab964a74bdedd16227ef373e6aee8",
+                "08b321387c45de57b24897f6e08696935340ef0864d35c93be050441769916fd",
             ],
         ),
     );
@@ -262,10 +262,10 @@ fn seed_99_keeps_its_recorded_bytes_within_bounded_work() {
         (
             23610,
             [
-                "9ab5e57fe9f5ebdd48022f82dfdff0a3b812d2cc505088b2152d95c2723efdba",
-                "c33df25f97a3835e57ecea3cc9771f40afa88d1ba41fa4b9fe0cd90a0ea10a3c",
-                "c653aa36b3328e36ee97c1619a7bea23440f4e2dae11b91ac8a81e9c60c7c55e",
-                "d67da282354356339c2d26bd536efdd381aff55494fc7410c5b710df8447b7c0",
+                "0d935917de77359e3b897cbe7446745e1b60c4280cdb07e7b3d5a71581b63be5",
+                "43c240d94eac00e8c18b9e3081d372eac119925c4da856223f667ccb0273421c",
+                "76df26e0f87c3c9b199dfeec2f54d9875279d4e7d07191882dc49a97facfe199",
+                "fb84756bda6769d2d5b9e8ee274d9acb2f689142cc4641853f4383daa7d430d8",
             ],
         ),
     );
