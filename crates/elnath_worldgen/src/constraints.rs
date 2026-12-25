@@ -1088,6 +1088,7 @@ pub fn solve_landmark_constraints(
         working.settlement.plaza.is_some() || !working.settlement.buildings.is_empty();
     if has_landmarks {
         let mut locked = vec![false; side * side];
+        let mut road_locked = vec![false; side * side];
         let reference_y = working
             .settlement
             .plaza
@@ -1095,7 +1096,7 @@ pub fn solve_landmark_constraints(
             .map_or(working.settlement.centre.0[1], |p| p.centre.0[1]);
         let target_y = reference_y.max(min_dry_mm);
 
-        let mut mark_pad = |cx: i32, cz: i32, sx: u32, sz: u32, extra: usize| {
+        let mark_pad = |mask: &mut [bool], cx: i32, cz: i32, sx: u32, sz: u32, extra: usize| {
             let Some((x0, x1)) = footprint_samples(cx, sx, side, spacing) else {
                 return;
             };
@@ -1108,13 +1109,14 @@ pub fn solve_landmark_constraints(
             let hi_z = (z1 + extra).min(side - 2);
             for z in lo_z..=hi_z {
                 for x in lo_x..=hi_x {
-                    locked[z * side + x] = true;
+                    mask[z * side + x] = true;
                 }
             }
         };
 
         if let Some(plaza) = &working.settlement.plaza {
             mark_pad(
+                &mut locked,
                 plaza.centre.0[0],
                 plaza.centre.0[2],
                 plaza.size_xz_mm[0],
@@ -1124,6 +1126,15 @@ pub fn solve_landmark_constraints(
         }
         for road in &working.settlement.roads {
             mark_pad(
+                &mut locked,
+                road.centre.0[0],
+                road.centre.0[2],
+                road.size_xz_mm[0],
+                road.size_xz_mm[1],
+                0,
+            );
+            mark_pad(
+                &mut road_locked,
                 road.centre.0[0],
                 road.centre.0[2],
                 road.size_xz_mm[0],
@@ -1133,13 +1144,26 @@ pub fn solve_landmark_constraints(
         }
         for b in &working.settlement.buildings {
             // Include the door (+Z) and bench (+X) standing apron around every lot.
-            mark_pad(b.base.0[0], b.base.0[2], b.size_mm[0], b.size_mm[2], 1);
+            mark_pad(
+                &mut locked,
+                b.base.0[0],
+                b.base.0[2],
+                b.size_mm[0],
+                b.size_mm[2],
+                1,
+            );
         }
 
         let max_step_u32 = constraints.max_approach_slope_mm_per_step.min(spacing / 2);
         let max_step_i64 = i64::from(max_step_u32);
+        let max_road_locked_slope_u32 = constraints
+            .max_landmark_slope_mm_per_step
+            .min(constraints.max_approach_slope_mm_per_step);
 
-        // Only grade locked cells when a landmark violation exists (keeps clean regions bit-identical).
+        // Only grade locked cells when a landmark or road-slope violation exists
+        // (keeps clean regions bit-identical). Road cells and edges touching a road
+        // cell enforce the stricter of landmark and approach slope limits so an
+        // interior road step between the two thresholds never escapes grading.
         let needs_pad_grading = locked.iter().enumerate().any(|(idx, &is_locked)| {
             if !is_locked {
                 return false;
@@ -1150,14 +1174,19 @@ pub fn solve_landmark_constraints(
             }
             let x = idx % side;
             let z = idx / side;
+            let edge_limit = |neighbor: usize| {
+                if road_locked[idx] || road_locked[neighbor] {
+                    max_road_locked_slope_u32
+                } else {
+                    constraints.max_landmark_slope_mm_per_step
+                }
+            };
             let right_bad = x + 1 < side
                 && locked[idx + 1]
-                && h.abs_diff(working.heights_mm[idx + 1])
-                    > constraints.max_landmark_slope_mm_per_step;
+                && h.abs_diff(working.heights_mm[idx + 1]) > edge_limit(idx + 1);
             let down_bad = z + 1 < side
                 && locked[idx + side]
-                && h.abs_diff(working.heights_mm[idx + side])
-                    > constraints.max_landmark_slope_mm_per_step;
+                && h.abs_diff(working.heights_mm[idx + side]) > edge_limit(idx + side);
             right_bad || down_bad
         });
 
