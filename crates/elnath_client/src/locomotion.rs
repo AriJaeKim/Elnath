@@ -183,7 +183,8 @@ impl QuinticBlend {
     }
 
     /// Bollo (GDC 2018) zero-overshoot quintic: clamps duration when velocity
-    /// already approaches zero (`t1 <= -5 x0 / v0`) and clamps initial
+    /// already approaches zero (`t1 <= -5 x0 / v0`), bounds incoming velocity
+    /// relative to `|x0|` under minimum-duration saturation, and clamps initial
     /// acceleration `a0` so the quadratic factor never crosses zero on `[0, T]`.
     pub(crate) fn clamped(x0: f32, v0: f32, a0: f32, duration_s: f32) -> Self {
         if !(x0.is_finite() && v0.is_finite() && a0.is_finite() && duration_s.is_finite())
@@ -194,22 +195,54 @@ impl QuinticBlend {
         if x0.abs() < 1e-7 && v0.abs() < 1e-7 && a0.abs() < 1e-7 {
             return Self::default();
         }
-        let sign = if x0 >= 0. { 1. } else { -1. };
+        let sign = if x0 > 0. {
+            1.
+        } else if x0 < 0. {
+            -1.
+        } else if v0 > 0. {
+            1.
+        } else if v0 < 0. {
+            -1.
+        } else if a0 >= 0. {
+            1.
+        } else {
+            -1.
+        };
         let sx0 = x0 * sign;
-        let sv0 = v0 * sign;
+        let mut sv0 = v0 * sign;
         let sa0 = a0 * sign;
         let mut t1 = duration_s.clamp(MIN_INERTIAL_DURATION_S, MAX_INERTIAL_DURATION_S);
-        if sx0 > 1e-6 && sv0 < -1e-6 {
-            let max_t = (-5. * sx0 / sv0).clamp(MIN_INERTIAL_DURATION_S, MAX_INERTIAL_DURATION_S);
+        // Leave a small margin below 5.0 so f32 rounding in Q(u) near u = 1
+        // cannot dip across zero.
+        const MAX_APPROACH_FACTOR: f32 = 4.999;
+        if sv0 < 0. {
+            let max_t = if sx0 > 0. {
+                (-MAX_APPROACH_FACTOR * sx0 / sv0)
+                    .clamp(MIN_INERTIAL_DURATION_S, MAX_INERTIAL_DURATION_S)
+            } else {
+                MIN_INERTIAL_DURATION_S
+            };
             t1 = t1.min(max_t);
+            let min_sv0 = -MAX_APPROACH_FACTOR * sx0 / t1;
+            sv0 = sv0.max(min_sv0);
         }
         let sa0_min = (-20. * sx0 - 8. * sv0 * t1) / (t1 * t1);
+        if !sa0_min.is_finite() {
+            return Self::default();
+        }
         let clamped_sa0 = if sv0 <= 0. {
             sa0.clamp(sa0_min, sa0_min.max(0.))
         } else {
             sa0.max(sa0_min)
         };
-        Self::new(x0, v0, clamped_sa0 * sign, t1)
+        let mut blend = Self::new(x0, sv0 * sign, clamped_sa0 * sign, t1);
+        if blend.is_active() {
+            let q1 = (blend.c0 + blend.c1 + blend.c2) * sign;
+            if q1 < 0. {
+                blend.c2 -= q1 * sign;
+            }
+        }
+        blend
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -493,15 +526,23 @@ impl QuatInertializer {
     }
 }
 
+const PIVOT_HISTORY_CAP: usize = 32;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PivotSample {
+    yaw_rad: f32,
+    age_s: f32,
+}
+
 /// Presentation-only 180-degree pivot plant-and-turn state. Detects rapid
-/// heading reversals (`>= 135 deg`) while moving and decays the visual yaw
-/// offset over `<= 120 ms` using Bollo quintic inertialization (`0`-tick
-/// simulation delay).
+/// heading reversals (`>= 135 deg`) while moving within a bounded,
+/// non-refreshing `100 ms` window and decays the visual yaw offset over
+/// `<= 120 ms` using Bollo quintic inertialization (`0`-tick simulation delay).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PivotTurn {
     yaw_blend: QuinticBlend,
-    accum_yaw_rad: f32,
-    window_s: f32,
+    samples: [PivotSample; PIVOT_HISTORY_CAP],
+    head: usize,
     turn_sign: f32,
 }
 
@@ -529,23 +570,30 @@ impl PivotTurn {
             return;
         }
         self.yaw_blend.advance(dt);
-        let dy = wrap_pi(yaw_delta_rad);
-        if dy.abs() > 0.05 {
-            if self.window_s <= 0. || (self.accum_yaw_rad * dy < 0. && dy.abs() < PIVOT_TRIGGER_RAD)
-            {
-                self.accum_yaw_rad = dy;
-            } else {
-                self.accum_yaw_rad += dy;
-            }
-            self.window_s = PIVOT_WINDOW_S;
-        } else {
-            self.window_s = (self.window_s - dt).max(0.);
-            if self.window_s == 0. {
-                self.accum_yaw_rad = 0.;
+        for sample in &mut self.samples {
+            if sample.yaw_rad != 0. {
+                sample.age_s += dt;
+                if !sample.age_s.is_finite() || sample.age_s > PIVOT_WINDOW_S {
+                    *sample = PivotSample::default();
+                }
             }
         }
-        if speed_mps >= PIVOT_MIN_SPEED_MPS && self.accum_yaw_rad.abs() >= PIVOT_TRIGGER_RAD {
-            let reversal = self.accum_yaw_rad.clamp(-PI, PI);
+        let dy = wrap_pi(yaw_delta_rad);
+        if dy.abs() > 0.05 {
+            for sample in &mut self.samples {
+                if sample.yaw_rad * dy < 0. {
+                    *sample = PivotSample::default();
+                }
+            }
+            self.samples[self.head] = PivotSample {
+                yaw_rad: dy,
+                age_s: 0.,
+            };
+            self.head = (self.head + 1) % PIVOT_HISTORY_CAP;
+        }
+        let accum_yaw: f32 = self.samples.iter().map(|s| s.yaw_rad).sum();
+        if speed_mps >= PIVOT_MIN_SPEED_MPS && accum_yaw.abs() >= PIVOT_TRIGGER_RAD {
+            let reversal = accum_yaw.clamp(-PI, PI);
             let combined = wrap_pi(self.yaw_blend.value() - reversal);
             self.yaw_blend = QuinticBlend::clamped(
                 combined,
@@ -554,8 +602,8 @@ impl PivotTurn {
                 PIVOT_DURATION_S,
             );
             self.turn_sign = if reversal >= 0. { 1. } else { -1. };
-            self.accum_yaw_rad = 0.;
-            self.window_s = 0.;
+            self.samples = [PivotSample::default(); PIVOT_HISTORY_CAP];
+            self.head = 0;
         }
     }
 
@@ -594,6 +642,7 @@ struct FootPin {
     world_pos: Vec3,
     last_offset_xz: Vec2,
     release: [QuinticBlend; 2],
+    release_weight: QuinticBlend,
 }
 
 /// World-space stance-foot pinning state per skeleton. Locks each foot's world
@@ -604,12 +653,21 @@ struct FootPin {
 pub(crate) struct FootPinState {
     feet: [FootPin; 2],
     last_actor_pos: Vec3,
+    last_phase: f32,
+    last_speed: f32,
+    last_dash: f32,
     initialized: bool,
+    has_gait_sample: bool,
+    actor_moved: bool,
+    stationary_gait_steps: u8,
 }
 
 impl FootPinState {
     pub(crate) fn reset(&mut self) {
         self.feet = [FootPin::default(); 2];
+        self.has_gait_sample = false;
+        self.actor_moved = false;
+        self.stationary_gait_steps = 0;
     }
 
     /// Updates tracked actor translation and detects teleports (`> 1.0 m` in a
@@ -635,15 +693,63 @@ impl FootPinState {
         (false, delta)
     }
 
+    /// Detects a stationary treadmill (gait state advancing while actor
+    /// translation stays fixed) without clearing pins across duplicate
+    /// presentation frames (e.g. 120/144 Hz rendering against 60 Hz sim).
+    pub(crate) fn detect_treadmill(
+        &mut self,
+        moving: bool,
+        phase: f32,
+        speed: f32,
+        dash: f32,
+        actor_step: Vec3,
+    ) -> bool {
+        let finite = phase.is_finite() && speed.is_finite() && dash.is_finite();
+        let moved_xz = actor_step.xz().length_squared() >= 1e-10;
+        if moved_xz {
+            self.actor_moved = true;
+            self.stationary_gait_steps = 0;
+            if finite {
+                self.last_phase = phase;
+                self.last_speed = speed;
+                self.last_dash = dash;
+                self.has_gait_sample = true;
+            }
+            return false;
+        }
+        if !finite {
+            return false;
+        }
+        let gait_changed = self.has_gait_sample
+            && ((phase - self.last_phase).abs() > 1e-6
+                || (speed - self.last_speed).abs() > 1e-6
+                || (dash - self.last_dash).abs() > 1e-6);
+        self.last_phase = phase;
+        self.last_speed = speed;
+        self.last_dash = dash;
+        self.has_gait_sample = true;
+        if !moving {
+            self.stationary_gait_steps = 0;
+            return false;
+        }
+        if !gait_changed {
+            // Duplicate presentation frame at the same simulation tick: preserve pins.
+            return false;
+        }
+        self.stationary_gait_steps = self.stationary_gait_steps.saturating_add(1);
+        let threshold = if self.actor_moved { 3 } else { 1 };
+        self.stationary_gait_steps >= threshold
+    }
+
     #[cfg(test)]
     pub(crate) fn is_locked(&self, side: usize) -> bool {
         self.feet.get(side).is_some_and(|p| p.locked)
     }
 
     pub(crate) fn is_releasing(&self, side: usize) -> bool {
-        self.feet
-            .get(side)
-            .is_some_and(|p| p.release[0].is_active() || p.release[1].is_active())
+        self.feet.get(side).is_some_and(|p| {
+            p.release[0].is_active() || p.release[1].is_active() || p.release_weight.is_active()
+        })
     }
 
     /// Resolves the model-space XZ target for foot `side`.
@@ -681,6 +787,11 @@ impl FootPinState {
             *pin = FootPin::default();
             return nominal_xz;
         }
+        let dt = if dt_s.is_finite() && dt_s > 0. {
+            dt_s
+        } else {
+            0.
+        };
         let reach = max_horiz_reach_m.max(0.05);
         if planted {
             if !pin.locked {
@@ -688,6 +799,7 @@ impl FootPinState {
                 pin.locked = true;
                 pin.last_offset_xz = Vec2::ZERO;
                 pin.release = [QuinticBlend::default(); 2];
+                pin.release_weight = QuinticBlend::default();
                 return nominal_xz;
             }
             let pinned_local = actor_rot.inverse() * (pin.world_pos - actor_pos) / scale;
@@ -702,9 +814,11 @@ impl FootPinState {
                     QuinticBlend::clamped(from.x, 0., 0., PIN_UNPIN_S),
                     QuinticBlend::clamped(from.y, 0., 0., PIN_UNPIN_S),
                 ];
+                pin.release_weight = QuinticBlend::new(1., 0., 0., PIN_UNPIN_S);
                 pin.last_offset_xz = Vec2::ZERO;
-                pin.release[0].advance(dt_s);
-                pin.release[1].advance(dt_s);
+                pin.release[0].advance(dt);
+                pin.release[1].advance(dt);
+                pin.release_weight.advance(dt);
                 return nominal_xz + Vec2::new(pin.release[0].value(), pin.release[1].value());
             }
             let clamped_offset = raw_offset.clamp_length_max(PIN_MAX_OFFSET_M);
@@ -720,10 +834,12 @@ impl FootPinState {
                     QuinticBlend::clamped(from.x, 0., 0., PIN_UNPIN_S),
                     QuinticBlend::clamped(from.y, 0., 0., PIN_UNPIN_S),
                 ];
+                pin.release_weight = QuinticBlend::new(1., 0., 0., PIN_UNPIN_S);
                 pin.last_offset_xz = Vec2::ZERO;
             }
-            pin.release[0].advance(dt_s);
-            pin.release[1].advance(dt_s);
+            pin.release[0].advance(dt);
+            pin.release[1].advance(dt);
+            pin.release_weight.advance(dt);
             nominal_xz + Vec2::new(pin.release[0].value(), pin.release[1].value())
         }
     }
@@ -1800,11 +1916,11 @@ fn pose(
         Option<Res<crate::secondary::render::Metrics>>,
         Option<Res<crate::tea::TeaBreak>>,
     ),
-    journal: Option<Res<crate::RegionJournal>>,
+    (journal, time): (Option<Res<crate::RegionJournal>>, Option<Res<Time>>),
     mut rigs: Query<(
         Entity,
         &ChildOf,
-        &Response,
+        &mut Response,
         &mut Skeleton,
         Has<crate::avatar::PlayerRig>,
     )>,
@@ -1812,7 +1928,11 @@ fn pose(
     mut saved: ResMut<ClipPose>,
 ) {
     let Some(valley) = valley else { return };
-    for (entity, parent, response, mut rig, player) in &mut rigs {
+    let pin_dt = time.as_deref().map_or(STEP_S, |t| {
+        let dt = t.delta_secs();
+        if dt.is_finite() && dt >= 0. { dt } else { 0. }
+    });
+    for (entity, parent, mut response, mut rig, player) in &mut rigs {
         let clip = if player && qa.is_some() {
             journal.as_ref().map_or(0, |j| j.sim().tick())
         } else {
@@ -1827,6 +1947,10 @@ fn pose(
         let Ok(root) = bones.get(entity) else {
             continue;
         };
+        let (teleported, actor_step) = rig.pins.step_actor(actor.translation, actor.rotation);
+        if teleported {
+            response.gait.pivot.reset();
+        }
         let scale = root.scale.y.max(0.01);
         let height = |local: Vec3| {
             let at = actor.translation + actor.rotation * (local * scale);
@@ -1881,23 +2005,10 @@ fn pose(
             + GESTURE_HANDOVER_M * gesture.map_or(0., |g| g.weight);
         let bob = |phase: f32| walking * phase.sin().powi(2) * 0.025;
         let dash = gait.dash;
-        let (teleported, actor_step) = rig.pins.step_actor(actor.translation, actor.rotation);
-        let pivot_yaw = if teleported {
-            0.
-        } else {
-            gait.pivot.yaw_offset_rad()
-        };
+        let pivot_yaw = gait.pivot.yaw_offset_rad();
         let pivot_quat = Quat::from_axis_angle(Vec3::Y, pivot_yaw.clamp(-PI, PI));
-        let pivot_crouch = if teleported {
-            0.
-        } else {
-            gait.pivot.crouch_drop_m()
-        };
-        let pivot_bank = if teleported {
-            0.
-        } else {
-            gait.pivot.bank_rad()
-        };
+        let pivot_crouch = gait.pivot.crouch_drop_m();
+        let pivot_bank = gait.pivot.bank_rad();
         let crouch = 0.003
             + 0.135 * gait.crouch
             + DASH_DROP_M * dash
@@ -2110,7 +2221,13 @@ fn pose(
         }; 2];
         let mut target_xzs = [Vec2::ZERO; 2];
         let pivot_pos = hips + hips_shift + Vec3::Y * pelvis;
-        let treadmill = gait.speed > STANDING_MPS && actor_step.xz().length_squared() < 1e-10;
+        let treadmill = rig.pins.detect_treadmill(
+            walking >= REST_WEIGHT || dash > 1e-4,
+            phase,
+            gait.speed,
+            dash,
+            actor_step,
+        );
         let fwd_foot = pivot_quat * Vec3::Z;
         let right_foot = pivot_quat * Vec3::X;
         let pin_disabled = teleported || gait.flying || air > 0.25 || gait.dashing || gait.dodging;
@@ -2172,16 +2289,6 @@ fn pose(
             rocker_pitches[i] = roll_off;
             let rocker_xz = (pivot_quat * Vec3::new(0., 0., ankle_rocker.z)).xz();
             let planted = swings[i] <= PIN_SWING_EPS && !pin_disabled && bend < 0.01;
-            let pin_releasing = rig.pins.is_releasing(i);
-            let swing_fade = if planted {
-                1.
-            } else if pin_releasing {
-                (1. - swings[i] / PIN_SWING_RELEASE).clamp(0., 1.)
-            } else {
-                0.
-            };
-            let ik_w = swing_fade * (1. - air) * (1. - bend).clamp(0., 1.);
-            ik_weights[i] = ik_w;
 
             let (proc_ground_y, _proc_slope, _proc_roll, proc_normal) =
                 ground_patch(Vec2::new(ankle_m.x, ankle_m.z));
@@ -2202,10 +2309,21 @@ fn pose(
                 actor.translation,
                 actor.rotation,
                 scale,
-                STEP_S,
+                pin_dt,
             );
             let target_xz = pinned_xz + rocker_xz;
             target_xzs[i] = target_xz;
+
+            let pin_releasing = rig.pins.is_releasing(i);
+            let swing_fade = if planted {
+                1.
+            } else if pin_releasing {
+                (1. - swings[i] / PIN_SWING_RELEASE).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let ik_w = swing_fade * (1. - air) * (1. - bend).clamp(0., 1.);
+            ik_weights[i] = ik_w;
 
             let (ground_y_m, slope_ik, roll_ik, ground_normal) = ground_patch(target_xz);
             let base_clearance = (legs[i].lever + ankle_rocker.y).max(0.);
@@ -3190,5 +3308,198 @@ mod tests {
             }
         });
         assert_eq!(allocs, 0);
+    }
+
+    #[test]
+    fn bollo_quintic_clamped_handles_tiny_offset_and_min_duration_saturation() {
+        // Exact finding regression: tiny offset x0 = 1e-7 with large incoming
+        // velocity v0 = -1.0 must never overshoot zero (previously dipped to -0.003125).
+        let tiny = QuinticBlend::clamped(1e-7, -1.0, 0.0, 0.1);
+        assert!(tiny.is_active());
+        let t1 = tiny.duration_s();
+        assert!(
+            (MIN_INERTIAL_DURATION_S..=0.1).contains(&t1),
+            "unexpected duration {t1}"
+        );
+        let mut mid = tiny;
+        mid.advance(t1 * 0.5);
+        assert!(
+            mid.value() >= 0.0,
+            "tiny-offset midpoint overshot zero: {}",
+            mid.value()
+        );
+        for i in 0..=200 {
+            let mut b = tiny;
+            b.advance(t1 * i as f32 / 200.);
+            let x = b.value();
+            assert!(
+                x.is_finite() && x >= 0.0,
+                "tiny-offset overshoot at {i}: {x}"
+            );
+        }
+        let mut end = tiny;
+        end.advance(t1);
+        assert_eq!(end.value(), 0.0);
+
+        // Symmetric negative tiny offset + minimum-duration saturation cases.
+        for (x0, v0, a0, duration, sign) in [
+            (-1e-7_f32, 1.0_f32, 0.0_f32, 0.1_f32, -1.0_f32),
+            (1e-9, -1.0, 0.0, 0.1, 1.0),
+            (1e-4, -100.0, 0.0, 0.1, 1.0),
+            (1e-4, -100.0, -500.0, 0.25, 1.0),
+            (-1e-4, 100.0, 500.0, 0.25, -1.0),
+            (0.0, -1.0, 0.0, 0.1, -1.0),
+            (0.0, 1.0, -100.0, 0.1, 1.0),
+        ] {
+            let b0 = QuinticBlend::clamped(x0, v0, a0, duration);
+            assert!(b0.is_active());
+            let d = b0.duration_s();
+            assert!((MIN_INERTIAL_DURATION_S..=duration).contains(&d));
+            if x0.abs() > 0.
+                && v0 * sign < 0.
+                && (-4.999 * x0.abs() / (v0 * sign)) < MIN_INERTIAL_DURATION_S
+            {
+                assert!(
+                    (d - MIN_INERTIAL_DURATION_S).abs() < 1e-7,
+                    "expected min-duration saturation for ({x0}, {v0}), got {d}"
+                );
+            }
+            for i in 0..=200 {
+                let mut b = b0;
+                b.advance(d * i as f32 / 200.);
+                let x = b.value();
+                assert!(
+                    x.is_finite() && x * sign >= 0.0,
+                    "overshoot for ({x0}, {v0}, {a0}, {duration}) at {i}: x={x}"
+                );
+            }
+            let mut done = b0;
+            done.advance(d);
+            assert_eq!(done.value(), 0.0);
+        }
+    }
+
+    #[test]
+    fn pivot_180_does_not_false_trigger_on_gradual_turns() {
+        for (speed, dy) in [(WALK_MPS, 0.06_f32), (RUN_MPS, 0.06), (RUN_MPS, -0.06)] {
+            let mut pivot = PivotTurn::default();
+            for tick in 0..60 {
+                pivot.update(speed, dy, STEP_S, false);
+                assert!(
+                    !pivot.is_active() && pivot.yaw_offset_rad() == 0.,
+                    "false pivot on gradual turn speed={speed} dy={dy} at tick {tick}: yaw={}",
+                    pivot.yaw_offset_rad()
+                );
+            }
+        }
+
+        // Two 1.25 rad turns spaced beyond the 100 ms window must NOT combine.
+        let mut pivot = PivotTurn::default();
+        pivot.update(RUN_MPS, 1.25, STEP_S, false);
+        assert!(!pivot.is_active());
+        for _ in 0..7 {
+            pivot.update(RUN_MPS, 0., STEP_S, false);
+        }
+        pivot.update(RUN_MPS, 1.25, STEP_S, false);
+        assert!(
+            !pivot.is_active(),
+            "expired yaw sample leaked across 100 ms window"
+        );
+    }
+
+    #[test]
+    fn teleport_resets_pivot_turn_and_yaw_window_permanently() {
+        let mut app = App::new();
+        app.insert_resource(Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(16, 16, 1.),
+            houses: vec![],
+        })
+        .init_resource::<ClipPose>()
+        .add_systems(Update, (restore_clip, pose).chain());
+        let world = app.world_mut();
+        let actor = world.spawn(Transform::from_xyz(2., 0., 2.)).id();
+        let [root, ..] = test_rig(world, actor);
+
+        // Warm up steady running and trigger an active 180-deg pivot.
+        let fwd = Vec3::Z * RUN_MPS;
+        {
+            let mut resp = app.world_mut().get_mut::<Response>(root).unwrap();
+            for _ in 0..10 {
+                resp.gait.advance(fwd, Vec3::ZERO, 0., 0., None);
+            }
+            resp.gait.advance(-fwd, -2. * fwd, PI, 0., None);
+            assert!(resp.gait.pivot().is_active());
+        }
+        app.update();
+        assert!(
+            app.world()
+                .get::<Response>(root)
+                .unwrap()
+                .gait
+                .pivot()
+                .is_active(),
+            "pivot should remain active before teleport"
+        );
+
+        // Teleport > PIN_TELEPORT_M: must permanently clear PivotTurn, not just suppress 1 frame.
+        app.world_mut()
+            .get_mut::<Transform>(actor)
+            .unwrap()
+            .translation
+            .z += 5.0;
+        app.update();
+        {
+            let p = app.world().get::<Response>(root).unwrap().gait.pivot();
+            assert!(!p.is_active() && p.yaw_offset_rad() == 0.);
+        }
+
+        // Next non-teleport frame must NOT resume the cancelled pivot.
+        app.world_mut()
+            .get_mut::<Transform>(actor)
+            .unwrap()
+            .translation
+            .z += RUN_MPS * STEP_S;
+        app.world_mut()
+            .get_mut::<Response>(root)
+            .unwrap()
+            .gait
+            .advance(-fwd, Vec3::ZERO, 0., 0., None);
+        app.update();
+        {
+            let p = app.world().get::<Response>(root).unwrap().gait.pivot();
+            assert!(
+                !p.is_active() && p.yaw_offset_rad() == 0.,
+                "pivot resumed after teleport: yaw={}",
+                p.yaw_offset_rad()
+            );
+        }
+
+        // Teleport must also clear accumulated sub-threshold yaw history.
+        app.world_mut()
+            .get_mut::<Response>(root)
+            .unwrap()
+            .gait
+            .advance(-fwd, Vec3::ZERO, 1.25, 0., None);
+        app.world_mut()
+            .get_mut::<Transform>(actor)
+            .unwrap()
+            .translation
+            .z += 5.0;
+        app.update();
+        app.world_mut()
+            .get_mut::<Response>(root)
+            .unwrap()
+            .gait
+            .advance(-fwd, Vec3::ZERO, 1.25, 0., None);
+        assert!(
+            !app.world()
+                .get::<Response>(root)
+                .unwrap()
+                .gait
+                .pivot()
+                .is_active(),
+            "pre-teleport accumulated yaw leaked across teleport"
+        );
     }
 }
