@@ -30,7 +30,7 @@ MAX_DIFF_LINES = 60
 # method, because the same name is a common standard-library method.
 AMBIGUOUS_METHODS = frozenset(
     "apply as_str clear clone contains finish first get insert is_empty is_none "
-    "is_some iter len map max min new next open parse push remove state step "
+    "is_some iter last len map max min new next open parse push remove state step "
     "take".split()
 )
 
