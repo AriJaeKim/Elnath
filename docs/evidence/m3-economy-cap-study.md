@@ -7,9 +7,9 @@ Every run enforces strict per-side raw conservation (`faucet - sink == held`; an
 ## Decision Summary
 
 - **Primary matrix:** `crowd64` (`16` players, `64` residents, `365` days, seed `42`).
-- **Baseline problem:** Day `365` residents hold `65,711` raw (peak single store `1,615` raw), 30-day faucet/sink `6.8635`, raising `RUNAWAY_INFLATION:residents, TIER_INFLATION:resident`.
+- **Baseline status:** Day `365` residents hold `65,711` raw (peak single store `1,615` raw), 30-day faucet/sink `6.8635`, flags `RUNAWAY_INFLATION:residents, TIER_INFLATION:resident`.
 - **Top recommendation:** **`cap_48_stop_gather`** - C2: Smart cap 48 raw + stop gathering at cap.
-- **Why:** cap_48_stop_gather eliminates RUNAWAY_INFLATION:residents (30d faucet/sink 1.0034 vs baseline), caps resident stockpile at 48 raw (mean 47.88), keeps resident Gini at 0.0186, holds store overflow to 13796 raw over 365 days, and preserves 100.0% player crafting/buying affordability with a balanced stall (14.03/16 slots).
+- **Why:** cap_48_stop_gather passes all gates over 365 days: eliminates RUNAWAY_INFLATION:residents (30d faucet/sink 1.0034 vs baseline 6.8635), caps resident stockpile at 48 raw (mean 47.88), keeps resident Gini at 0.0186, holds store overflow to 13796 raw over 365 days, and preserves 100.0% player crafting/buying affordability with a balanced stall (14.03/16 slots).
 
 ## Candidate Policy Matrix (Day 365)
 
@@ -51,7 +51,7 @@ Every run enforces strict per-side raw conservation (`faucet - sink == held`; an
 
 ## Implementation Notes & Open Product Decisions
 
-- **Inflation resolved, tier inflation separate:** Every capped/sunk candidate clears `RUNAWAY_INFLATION:residents` without hurting player crafting or stall buying (`100.0%` affordability). `TIER_INFLATION:resident` remains because resident craft XP still rises from practice and stall work; addressing upper-tier saturation is a separate XP-curve or tier-cap decision.
+- **Gate outcomes (365 days):** 5/5 candidate policies cleared `RUNAWAY_INFLATION:residents` and 4/5 passed all gates over 365 days. `TIER_INFLATION:resident` remains on 5/5 candidates because resident craft XP still rises from practice and stall work; addressing upper-tier saturation is a separate XP-curve or tier-cap decision.
 - **Rust changes needed once Ariel selects a row:** No Rust files were edited in this study. Implementing the chosen policy touches `crates/elnath_sim/src/routine.rs` (`store_cap`, gather-stop / daily upkeep) and optionally `crates/elnath_sim/src/simulation.rs` (1-raw market fee on `Buy`, keeping `BUY_COST = 3`), plus updating `economy_stress.rs` and `tools/economy_sim.py`.
 - **Limitations:** Forecast model with assumed player habits (`play_seconds=120`, `buy_chance=0.5`); no player-to-player currency market or price discovery yet.
 
@@ -72,7 +72,7 @@ Every run enforces strict per-side raw conservation (`faucet - sink == held`; an
     "recommended_policy_id": "cap_48_stop_gather",
     "recommended_label": "C2: Smart cap 48 raw + stop gathering at cap",
     "passes_all_gates": true,
-    "rationale": "cap_48_stop_gather eliminates RUNAWAY_INFLATION:residents (30d faucet/sink 1.0034 vs baseline), caps resident stockpile at 48 raw (mean 47.88), keeps resident Gini at 0.0186, holds store overflow to 13796 raw over 365 days, and preserves 100.0% player crafting/buying affordability with a balanced stall (14.03/16 slots)."
+    "rationale": "cap_48_stop_gather passes all gates over 365 days: eliminates RUNAWAY_INFLATION:residents (30d faucet/sink 1.0034 vs baseline 6.8635), caps resident stockpile at 48 raw (mean 47.88), keeps resident Gini at 0.0186, holds store overflow to 13796 raw over 365 days, and preserves 100.0% player crafting/buying affordability with a balanced stall (14.03/16 slots)."
   },
   "matrix": [
     {

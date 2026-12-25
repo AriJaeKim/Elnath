@@ -6,11 +6,13 @@ import copy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import patch_vrm_metadata as pvm
@@ -338,6 +340,89 @@ class PatchVrmMetadataTests(unittest.TestCase):
                     self.run_cli("--apply-mit", str(bad_path), "--out", str(self.root / f"out_{label}.vrm"))[0],
                     2,
                 )
+
+    def test_atomic_overwrite_preserves_hard_linked_source_and_cleans_up_on_error(self):
+        """--overwrite writes atomically via temp file + os.replace without corrupting hard-linked input."""
+        _, _, orig_glb = make_synthetic_vrm()
+        src = self.root / "source.vrm"
+        dst = self.root / "hardlinked_dest.vrm"
+        src.write_bytes(orig_glb)
+        orig_sha = hashlib.sha256(orig_glb).hexdigest()
+
+        os.link(src, dst)
+        self.assertTrue(os.path.samefile(src, dst))
+
+        code, _, stderr = self.run_cli("--apply-mit", str(src), "--out", str(dst), "--overwrite")
+        self.assertEqual(code, 0, stderr)
+        # Source must stay byte-for-byte untouched (not truncated via the hard link).
+        self.assertEqual(hashlib.sha256(src.read_bytes()).hexdigest(), orig_sha)
+        self.assertFalse(os.path.samefile(src, dst))
+        self.assertTrue(pvm.check_vrm_file(dst, require_mit=True)["valid"])
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
+
+        # Simulated failure during os.replace leaves existing dst intact and removes temp file.
+        dst_before = dst.read_bytes()
+        with patch("os.replace", side_effect=OSError("simulated replace failure")):
+            fail_code, _, fail_err = self.run_cli(
+                "--apply-mit", str(src), "--out", str(dst), "--name", "Other Name", "--overwrite"
+            )
+        self.assertEqual(fail_code, 2)
+        self.assertIn("simulated replace failure", fail_err)
+        self.assertEqual(dst.read_bytes(), dst_before)
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
+
+    def test_invalid_optional_meta_fields_rejected_by_check_and_apply_mit(self):
+        """Invalid optional VRM 1.0 meta field types (e.g. numeric version) fail both --check and --apply-mit."""
+        base_meta = {"name": "Typed", "authors": ["Elnath"], **pvm.MIT_SFW_META}
+        invalid_optional_cases = [
+            ("version", 1.5),
+            ("version", 2),
+            ("copyrightInformation", 123),
+            ("contactInformation", ["not-a-string"]),
+            ("thirdPartyLicenses", True),
+            ("otherLicenseUrl", 99),
+            ("references", "https://example.invalid"),
+            ("references", ["https://ok.invalid", 42]),
+            ("thumbnailImage", True),
+            ("thumbnailImage", -1),
+            ("thumbnailImage", 5),  # fixture has only 1 image (index 0)
+            ("extensions", ["not-an-object"]),
+        ]
+        for key, bad_val in invalid_optional_cases:
+            mutated = dict(base_meta)
+            mutated[key] = bad_val
+            _, _, data = make_synthetic_vrm(mutated)
+            src = self.root / f"opt_bad_{key}_{type(bad_val).__name__}_{abs(hash(str(bad_val))) % 1000}.vrm"
+            out = self.root / f"opt_out_{src.name}"
+            src.write_bytes(data)
+            with self.subTest(key=key, bad_val=bad_val):
+                rep = pvm.check_vrm_file(src, require_mit=True)
+                self.assertFalse(rep["valid"])
+                self.assertTrue(any(key in err for err in rep["errors"]), rep["errors"])
+                # --apply-mit must also reject invalid preserved optional fields (except otherLicenseUrl,
+                # which --apply-mit explicitly replaces with the canonical MIT SPDX URL).
+                if key != "otherLicenseUrl":
+                    code, _, stderr = self.run_cli("--apply-mit", str(src), "--out", str(out))
+                    self.assertEqual(code, 2, (key, bad_val, stderr))
+                    self.assertFalse(out.exists())
+
+        # Valid optional fields pass both --check --require-mit and --apply-mit.
+        valid_opt = {
+            **base_meta,
+            "version": "1.2",
+            "copyrightInformation": "(c) Elnath contributors",
+            "contactInformation": "https://example.invalid/contact",
+            "thirdPartyLicenses": "None",
+            "references": ["https://example.invalid/ref"],
+            "thumbnailImage": 0,
+        }
+        _, _, valid_data = make_synthetic_vrm(valid_opt)
+        ok_src = self.root / "opt_valid.vrm"
+        ok_out = self.root / "opt_valid_out.vrm"
+        ok_src.write_bytes(valid_data)
+        self.assertTrue(pvm.check_vrm_file(ok_src, require_mit=True)["valid"])
+        self.assertEqual(self.run_cli("--apply-mit", str(ok_src), "--out", str(ok_out))[0], 0)
+        self.assertTrue(pvm.check_vrm_file(ok_out, require_mit=True)["valid"])
 
 
 if __name__ == "__main__":
