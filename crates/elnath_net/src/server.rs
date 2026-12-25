@@ -120,6 +120,8 @@ struct Seat {
     open_claim: bool,
     /// Zone tick at which the owner's link ended.
     disconnected_at: Option<u64>,
+    /// Monotonic disconnect order to break same-tick ties while paused.
+    disconnected_seq: u64,
     link: Option<Entity>,
     /// The token that seated `link`, checked again when a revocation is added.
     token: Option<SeatToken>,
@@ -287,22 +289,28 @@ impl Seat {
     }
 
     /// Take the body out of the world and forget the link.
-    fn vacate(&mut self, world: &mut World, tick: u64) {
+    fn vacate(&mut self, world: &mut World, tick: u64, seq: u64) {
         if let Some(body) = self.body.take() {
             world.despawn(body.entity);
         }
-        self.disconnect(tick);
+        self.disconnect(tick, seq);
     }
 
     /// Give up the reservation. The numbers stay, so a submission to an earlier
     /// occupant remains a duplicate.
     fn release(&mut self) {
-        (self.owner, self.open_claim, self.disconnected_at) = (None, false, None);
+        (
+            self.owner,
+            self.open_claim,
+            self.disconnected_at,
+            self.disconnected_seq,
+        ) = (None, false, None, 0);
     }
 
     /// Forget a dead link, its hold and its replies.
-    fn disconnect(&mut self, tick: u64) {
+    fn disconnect(&mut self, tick: u64, seq: u64) {
         self.disconnected_at = self.owner.map(|_| tick);
+        self.disconnected_seq = if self.owner.is_some() { seq } else { 0 };
         (self.rejected, self.help) = (None, None);
         self.seq = self.numbers().seq;
         self.hold = None;
@@ -443,6 +451,7 @@ pub struct ZoneServer {
     refused: u64,
     closures: VecDeque<Closure>,
     closed: u64,
+    disconnect_seq: u64,
     /// None unless `commit_repairs` was called.
     commits: Option<RepairCommits>,
     /// None unless `prefetch_regions` was called. The lock only makes the
@@ -490,7 +499,13 @@ impl ZoneServer {
         let seats = self.seats.iter().enumerate();
         seats
             .filter(|(_, seat)| seat.owner == Some(peer))
-            .max_by_key(|(_, seat)| (seat.link.is_some(), seat.disconnected_at))
+            .max_by_key(|(_, seat)| {
+                (
+                    seat.link.is_some(),
+                    seat.disconnected_at,
+                    seat.disconnected_seq,
+                )
+            })
             .map(|(slot, _)| slot)
     }
     pub fn connected(&self, slot: usize) -> bool {
@@ -595,7 +610,9 @@ impl ZoneServer {
                 });
                 link.despawn();
             }
-            seat.vacate(world, tick);
+            self.disconnect_seq = self.disconnect_seq.wrapping_add(1);
+            let seq = self.disconnect_seq;
+            seat.vacate(world, tick, seq);
             if let Some(peer) = seat.owner {
                 let slot = slot as u16;
                 log_recent(&mut self.closures, Closure { slot, peer, tick });
@@ -950,12 +967,18 @@ type Unseen = (With<ClientOf>, With<Connected>, Without<Seated>);
 pub(crate) fn links(world: &mut World, joining: &mut QueryState<Joining, Unseen>) {
     world.resource_scope(|world, mut zone: Mut<ZoneServer>| {
         let tick = zone.atlas.tick();
-        for seat in &mut zone.seats {
+        let ZoneServer {
+            seats,
+            disconnect_seq,
+            ..
+        } = &mut *zone;
+        for seat in seats {
             if seat
                 .link
                 .is_some_and(|link| world.get::<Connected>(link).is_none())
             {
-                seat.vacate(world, tick);
+                *disconnect_seq = disconnect_seq.wrapping_add(1);
+                seat.vacate(world, tick, *disconnect_seq);
             }
         }
         zone.close_revoked(world);
@@ -1114,6 +1137,7 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         refused: 0,
         closures: VecDeque::new(),
         closed: 0,
+        disconnect_seq: 0,
         commits: None,
         prefetch: None,
     };
@@ -1164,30 +1188,30 @@ mod tests {
         // Started, with ticks left to run.
         seat.accept_submission(input(1, 9));
         seat.started = 1;
-        seat.disconnect(0);
+        seat.disconnect(0, 1);
         assert_eq!((seat.seq, seat.hold), (1, None));
         // Accepted, but the link died before a tick.
         seat.accept_submission(input(2, 9));
-        seat.disconnect(0);
+        seat.disconnect(0, 2);
         assert_eq!((seat.seq, seat.hold), (1, None));
         seat.accept_submission(input(2, 9));
         assert_eq!(seat.hold, Some(input(2, 9)));
         // A release has nothing left to start.
         seat.accept_submission(input(3, 0));
-        seat.disconnect(0);
+        seat.disconnect(0, 3);
         assert_eq!((seat.seq, seat.hold), (3, None));
         // Giving back a later hold does not give back what a release canceled.
         seat.accept_submission(input(4, 9));
         seat.accept_submission(input(5, 0));
         seat.accept_submission(input(6, 9));
-        seat.disconnect(0);
+        seat.disconnect(0, 4);
         assert_eq!((seat.seq, seat.hold), (5, None));
         seat.accept_submission(input(4, 9));
         assert_eq!((seat.seq, seat.hold), (5, None));
         // Nor what the hold itself replaced before a tick.
         seat.accept_submission(input(6, 9));
         seat.accept_submission(input(7, 9));
-        seat.disconnect(0);
+        seat.disconnect(0, 5);
         assert_eq!((seat.seq, seat.hold), (6, None));
         seat.accept_submission(input(6, 9));
         assert_eq!((seat.seq, seat.hold), (6, None));
@@ -1196,7 +1220,7 @@ mod tests {
         // The number before zero is the largest one.
         (seat.seq, seat.started, seat.hold) = (u32::MAX, u32::MAX - 1, None);
         seat.accept_submission(input(0, 9));
-        seat.disconnect(0);
+        seat.disconnect(0, 6);
         assert_eq!((seat.seq, seat.hold), (u32::MAX, None));
     }
 
@@ -1289,7 +1313,7 @@ mod tests {
         assert_eq!(zone.seats[0].link, Some(link));
         assert_eq!(zone.seats[1].owner, None);
         // Once that link is gone, the named seat replaces the open claim.
-        zone.seats[0].vacate(world, 0);
+        zone.seats[0].vacate(world, 0, 1);
         assert_eq!(zone.seat(world, rival, peer, Some(&token)), Ok(1));
         assert_eq!(
             (zone.seats[0].owner, zone.seats[0].open_claim),
@@ -1313,7 +1337,7 @@ mod tests {
         };
         let mover = PeerId::Netcode(5);
         assert_eq!(join(&mut zone, Some(0), 5), Ok(0));
-        zone.seats[0].disconnect(1);
+        zone.seats[0].disconnect(1, 1);
         assert_eq!(join(&mut zone, Some(1), 5), Ok(1));
         assert_eq!(
             (zone.seats[0].owner, zone.seats[0].open_claim),
@@ -1329,13 +1353,18 @@ mod tests {
 
         // An open token returns the peer to the seat it left last, and seat 0
         // still answers to its name.
-        zone.seats[1].disconnect(2);
+        zone.seats[1].disconnect(2, 2);
         assert_eq!(join(&mut zone, None, 5), Ok(1));
         assert!(!zone.seats[1].open_claim);
-        zone.seats[1].disconnect(3);
+        zone.seats[1].disconnect(3, 3);
         assert_eq!(join(&mut zone, Some(0), 5), Ok(0));
         assert_eq!(zone.seats[1].owner, Some(mover));
         assert_eq!(join(&mut zone, None, 7), Err(Refusal::ZoneFull));
+        // Same-tick disconnects while paused still return the seat left last,
+        // even when its slot index is lower.
+        zone.seats[0].disconnect(3, 4);
+        assert_eq!(zone.slot(mover), Some(0));
+        assert_eq!(join(&mut zone, None, 5), Ok(0));
     }
 
     /// The state as it was built from nothing before `refresh` existed.
