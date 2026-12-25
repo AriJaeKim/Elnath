@@ -1326,7 +1326,9 @@ mod tests {
         assert_eq!(value("DETAIL"), DETAIL);
         // Both lookups land in one value, and only then does the floor apply.
         let (lookup, rest) = rest.split_once("if head && silk.kind != HAIR {").unwrap();
-        assert!(lookup.contains("sunlight = head_sunlight(in.point, sun, in.clip.xy);"));
+        assert!(
+            lookup.contains("sunlight = head_sunlight(in.point, sun, in.clip.xy, distance_m);")
+        );
         assert!(lookup.contains("sunlight = fetch_directional_shadow(0u, caster, n, view_z"));
         assert!(rest.contains("sunlight = mix(FACE_SHADE_FLOOR, 1.0, sunlight);"));
         assert!(shader.contains("const FACE_SHADE_FLOOR: f32 = 0.35;"));
@@ -1946,6 +1948,203 @@ mod tests {
         for channel in 0..2 {
             assert!(map[(256, 302)][channel] > 188); // 0.5 in linear light
             assert!(map[(256, 367)][channel] < 188);
+        }
+    }
+
+    /// Rows of `occlusion_response`: surface names, then `(ssao, contact)`.
+    fn occlusion_rows() -> Vec<(Vec<&'static str>, [f32; 2])> {
+        let shader = include_str!("silk.wesl");
+        let (_, rest) = shader.split_once("fn occlusion_response(").unwrap();
+        rest.lines()
+            .take_while(|line| *line != "}")
+            .filter_map(|line| line.trim().split_once(": { return vec2<f32>("))
+            .map(|(names, row)| {
+                let names = names.trim_start_matches("case ").split(", ").collect();
+                let row = numbers(row.split_once(')').unwrap().0);
+                (names, row.try_into().unwrap())
+            })
+            .collect()
+    }
+
+    fn occlusion_row(kind: &str) -> [f32; 2] {
+        let rows = occlusion_rows();
+        let row = rows.iter().find(|(names, _)| names.contains(&kind));
+        row.expect(kind).1
+    }
+
+    #[test]
+    fn ssao_and_contact_shadow_bindings_are_guarded_and_fall_back_to_one() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        // Imports must exclude the prepass pipeline and match Bevy 0.20.1 flags.
+        for import in [
+            "@if(!PREPASS_PIPELINE && SCREEN_SPACE_AMBIENT_OCCLUSION)\nimport bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;",
+            "@if(!PREPASS_PIPELINE && CONTACT_SHADOWS && DEPTH_PREPASS)\nimport bevy_pbr::{ssr::raymarch, render::mesh_view_bindings::{contact_shadows_settings, depth_prepass_texture}, render::view_transformations::position_world_to_ndc};",
+        ] {
+            assert_eq!(shader.matches(import).count(), 1, "{import}");
+        }
+        let body = |name: &str| {
+            let (_, rest) = shader.split_once(name).unwrap();
+            rest.split_once("\n}\n").unwrap().0
+        };
+        let ao_fn = body("@if(!PREPASS_PIPELINE)\nfn ambient_occlusion(");
+        assert!(ao_fn.contains("var open = 1.0;"));
+        assert!(ao_fn.contains("@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {"));
+        assert!(ao_fn.contains("textureLoad(screen_space_ambient_occlusion_texture, cell, 0i).r"));
+        assert!(ao_fn.contains("return open;"));
+
+        let contact_fn = body("@if(!PREPASS_PIPELINE)\nfn touching(");
+        assert!(contact_fn.contains("@if(CONTACT_SHADOWS && DEPTH_PREPASS) {"));
+        assert!(contact_fn.contains("raymarch::depth_ray_march_march(&march)"));
+        assert!(contact_fn.ends_with("return 1.0;"));
+
+        // Fragment gates both queries so skipped surfaces pay zero lookups.
+        assert!(shader.contains("if contact_weight > 0.0 && sunlight > 0.0 && dot(n, sun) > 0.0"));
+        assert!(shader.contains("&& distance_m < CONTACT_SHADOW_FAR_M"));
+        assert!(shader.contains("if ao_weight > 0.0 {"));
+        assert!(shader.contains("let open = ambient_occlusion(in.clip.xy);"));
+    }
+
+    #[test]
+    fn character_occlusion_protects_faces_and_grounds_creases_across_styles() {
+        let shader = include_str!("silk.wesl");
+        let rows = occlusion_rows();
+        assert_eq!(rows.len(), 11);
+        for (names, [ao, contact]) in &rows {
+            for name in names.iter().filter(|name| **name != "default") {
+                assert!(shader.contains(&format!("const {name}: u32 = ")), "{name}");
+            }
+            assert!((0.0..=1.0).contains(ao), "{names:?} {ao}");
+            assert!((0.0..=1.0).contains(contact), "{names:?} {contact}");
+        }
+
+        // Per-style gains: Endfield richest, Hybrid balanced, ZZZ cleanest.
+        for name in ["AO_GAIN", "CONTACT_GAIN"] {
+            let v = shader_vec3(name);
+            assert!(v.is_finite() && v.min_element() >= 0.3 && v.max_element() <= 1.0);
+            assert!(v.y > v.x && v.x > v.z, "{name} {v}");
+            for (a, b) in [(v.x, v.y), (v.y, v.z), (v.x, v.z)] {
+                assert!((a - b).abs() / a.max(b) >= 0.09, "{name} {v}");
+            }
+        }
+
+        // Painted eyes, lashes and details remain untouched.
+        for painted in ["IRIS", "SCLERA", "LASH", "DETAIL"] {
+            assert_eq!(occlusion_row(painted), [0.0, 0.0], "{painted}");
+        }
+
+        // Anime face protection: no contact-shadow nose/chin artifacts, warm peach
+        // bias near unit luminance, and >= 80% minimum channel brightness even at full AO.
+        let [face_ao, face_contact] = occlusion_row("FACE");
+        assert_eq!(face_contact, 0.0);
+        assert!(face_ao > 0.0 && face_ao <= 0.16, "{face_ao}");
+        let bias = shader_vec3("SKIN_AO_BIAS");
+        assert!(bias.x < bias.y && bias.y < bias.z, "{bias}");
+        let luma = shader_vec3("LUMA");
+        assert!((bias.dot(luma) - 1.0).abs() < 0.03, "{bias}");
+        for gain in shader_vec3("AO_GAIN").to_array() {
+            let tint = (Vec3::ONE - face_ao * gain * bias).clamp(Vec3::ZERO, Vec3::ONE);
+            assert!(tint.min_element() >= 0.80, "{gain} {tint}");
+            assert!(tint.x > tint.y && tint.y > tint.z, "{gain} {tint}");
+        }
+
+        // Body skin stays lighter than cloth, leather, hair and metal crevices.
+        let [skin_ao, skin_contact] = occlusion_row("SKIN");
+        assert!(skin_ao > face_ao && skin_ao <= 0.35);
+        assert!(skin_contact > 0.0 && skin_contact <= 0.40);
+        for crease in ["CLOTH", "LACE", "LEATHER", "HAIR", "METAL", "JEWEL"] {
+            let [ao, contact] = occlusion_row(crease);
+            assert!(ao >= 0.50 && ao > skin_ao, "{crease} {ao}");
+            assert!(
+                contact >= 0.55 && contact > skin_contact,
+                "{crease} {contact}"
+            );
+        }
+    }
+
+    #[test]
+    fn sweep_and_portrait_samples_skip_when_unused() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        let body = |name: &str| {
+            let (_, rest) = shader.split_once(name).unwrap();
+            rest.split_once("\n}\n").unwrap().0
+        };
+
+        // `hair_ring` and `strand_specular` must guard their `sweep` reads with `has_sweep`.
+        for func in ["fn hair_ring(", "fn strand_specular("] {
+            let code = body(func);
+            let (before, after) = code.split_once("if silk.has_sweep != 0u {").expect(func);
+            assert!(
+                !before.contains("textureSample(sweep,"),
+                "{func} samples sweep before checking has_sweep"
+            );
+            assert_eq!(after.matches("textureSample(sweep,").count(), 1, "{func}");
+        }
+
+        // Every sweep texture read across the shader stays inside a `has_sweep != 0u` path.
+        // (`face_light` and `recessed_uv` are only invoked inside `has_sweep != 0u` branches.)
+        assert_eq!(shader.matches("textureSample(sweep,").count(), 7);
+        assert_eq!(shader.matches(" face_light(").count(), 2); // def + gated call
+        assert_eq!(shader.matches(" recessed_uv(").count(), 2); // def + gated call
+        assert!(shader.contains(
+            "if silk.kind == FACE && silk.has_sweep != 0u {\n        let face = face_light("
+        ));
+        assert!(shader.contains("else if silk.kind == IRIS && silk.has_sweep != 0u {"));
+
+        // `portrait` must exit early when neutral/idle and skip texture read outside the mouth box.
+        let portrait = body("fn portrait(");
+        let (before_blend, after_blend) = portrait
+            .split_once("if stroke_blend <= 0.0 {\n        return base;\n    }")
+            .unwrap();
+        assert!(!before_blend.contains("fwidth("));
+        assert!(!before_blend.contains("textureSample"));
+        let (before_region, after_region) = after_blend
+            .split_once("if region <= 0.0 {\n        return base;\n    }")
+            .unwrap();
+        assert!(before_region.contains("fwidth(radius)"));
+        assert!(!before_region.contains("textureSample"));
+        assert!(after_region.contains("textureSampleGrad(paint, brush,"));
+    }
+
+    #[test]
+    fn head_sunlight_gates_multi_tap_pcf_by_distance_past_near_cascade() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        let near = shader_f32("HEAD_PCF_NEAR_M");
+        let far = shader_f32("HEAD_PCF_FAR_M");
+        assert!(
+            near > crate::scenery::NEAR_SHADOW_M && far > near,
+            "{near} {far}"
+        );
+        let contact_near = shader_f32("CONTACT_SHADOW_NEAR_M");
+        let contact_far = shader_f32("CONTACT_SHADOW_FAR_M");
+        assert!(contact_near >= far && contact_far > contact_near);
+
+        let (_, rest) = shader.split_once("fn head_sunlight(").unwrap();
+        let body = rest.split_once("\n}\n").unwrap().0;
+        let (fast, slow) = body
+            .split_once("if distance_m >= HEAD_PCF_FAR_M {\n        return center;\n    }")
+            .unwrap();
+        assert_eq!(fast.matches("fetch_directional_shadow(").count(), 1);
+        assert!(slow.contains("for (var i = 0u; i < 6u; i++)"));
+        assert_eq!(slow.matches("fetch_directional_shadow(").count(), 1);
+        assert!(slow.contains("smoothstep(HEAD_PCF_NEAR_M, HEAD_PCF_FAR_M, distance_m)"));
+
+        // Blend curve keeps full 7-tap PCF through portraits and the 7 m cascade seam,
+        // and fades monotonically to 0 at HEAD_PCF_FAR_M.
+        let blend = |d: f32| {
+            let t = ((d - near) / (far - near)).clamp(0.0, 1.0);
+            1.0 - t * t * (3.0 - 2.0 * t)
+        };
+        assert_eq!(blend(0.68), 1.0);
+        assert_eq!(blend(crate::scenery::NEAR_SHADOW_M), 1.0);
+        assert_eq!(blend(near), 1.0);
+        assert_eq!(blend(far), 0.0);
+        assert_eq!(blend(far + 20.0), 0.0);
+        let mut prev = 1.0;
+        for step in 0..=20 {
+            let d = near + (far - near) * (step as f32 / 20.0);
+            let b = blend(d);
+            assert!(b <= prev && (0.0..=1.0).contains(&b));
+            prev = b;
         }
     }
 }
