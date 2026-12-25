@@ -365,7 +365,7 @@ pub(crate) struct Particle {
 pub(crate) struct Lantern(f32);
 
 /// Victorian amber gaslamp tint, reach and extra nocturnal punch at night.
-const GASLAMP_COLOR: Color = Color::srgb(1.0, 0.66, 0.30);
+pub(crate) const GASLAMP_COLOR: Color = Color::srgb(1.0, 0.66, 0.30);
 const GASLAMP_RANGE_M: f32 = 9.5;
 const GASLAMP_RADIUS_M: f32 = 0.24;
 const NIGHT_LAMP_GAIN: f32 = 1.25;
@@ -373,23 +373,23 @@ const NIGHT_LAMP_GAIN: f32 = 1.25;
 /// Half-length clearance (m) so rain streaks do not poke through roof undersides.
 const RAIN_OCCLUDE_MARGIN_M: f32 = 0.25;
 /// Front porch hood overhang past the doorway wall (m), matching `facade::door`.
-const PORCH_HOOD_HALF_W_M: f32 = 0.9;
-const PORCH_HOOD_DEPTH_M: f32 = 0.755;
+pub(crate) const PORCH_HOOD_HALF_W_M: f32 = 0.9;
+pub(crate) const PORCH_HOOD_DEPTH_M: f32 = 0.755;
 const PORCH_HOOD_TOP_M: f32 = 2.46;
 
 /// Precomputed axis-aligned roof and porch shelter volume for one building.
 #[derive(Clone, Copy, Debug)]
-struct RoofFootprint {
-    center_xz: Vec2,
-    half_xz: Vec2,
-    base_y: f32,
-    eave_y: f32,
-    peak_y: f32,
-    front_wall_z: f32,
+pub(crate) struct RoofFootprint {
+    pub(crate) center_xz: Vec2,
+    pub(crate) half_xz: Vec2,
+    pub(crate) base_y: f32,
+    pub(crate) eave_y: f32,
+    pub(crate) peak_y: f32,
+    pub(crate) front_wall_z: f32,
 }
 
 impl RoofFootprint {
-    fn from_building(building: &Building) -> Self {
+    pub(crate) fn from_building(building: &Building) -> Self {
         let [w, peak, d] = building.size_mm.map(|mm| mm as f32 / 1000.);
         let base = Vec3::from_array(building.base.metres());
         let wall_h: f32 = building
@@ -411,7 +411,7 @@ impl RoofFootprint {
 
     /// True when `point` lies beneath this building's pitched roof, eaves or
     /// front porch hood and should not receive falling rain particles.
-    fn occludes(&self, point: Vec3) -> bool {
+    pub(crate) fn occludes(&self, point: Vec3) -> bool {
         if point.y > self.peak_y + RAIN_OCCLUDE_MARGIN_M {
             return false;
         }
