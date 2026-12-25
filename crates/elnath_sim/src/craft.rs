@@ -224,6 +224,9 @@ impl Crafter {
     pub fn specialization(&self) -> &CharacterSpecialization {
         &self.specialization
     }
+    pub(crate) fn progression_mut(&mut self) -> (&mut CharacterSpecialization, &mut Disciplines) {
+        (&mut self.specialization, &mut self.disciplines)
+    }
     pub fn craft_session(&self) -> Option<&CraftSession> {
         self.session.as_deref()
     }

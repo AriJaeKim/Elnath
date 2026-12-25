@@ -301,6 +301,12 @@ impl Atlas {
         if self.living_rev != crate::LIVING_REV {
             self.living_rev = crate::LIVING_REV;
             self.hash.take();
+            for entry in self.regions.values_mut() {
+                if let Slot::Loaded { sim, .. } = &mut entry.slot {
+                    sim.enable_living();
+                    entry.json.take();
+                }
+            }
         }
     }
     /// The world tick. Every active region is at this tick.
@@ -627,7 +633,10 @@ impl Atlas {
             }
         });
         match built {
-            Ok(sim) => {
+            Ok(mut sim) => {
+                if self.living_rev != 0 {
+                    sim.enable_living();
+                }
                 self.mismatched.remove(&at);
                 let (sim, occupants) = (Box::new(sim), 0);
                 let slot = Slot::Loaded { sim, occupants };
@@ -785,6 +794,7 @@ impl Atlas {
     ) -> Result<(), &'static str> {
         self.load(to)?;
         let tick = self.tick;
+        let living_rev = self.living_rev;
         let crafter = self
             .region(from)
             .ok_or("Actor outside the world")?
@@ -798,6 +808,9 @@ impl Atlas {
         let body = arrival.arrival(entry, BORDER_REACH_MM)?;
         // A dormant region catches up only when somebody actually arrives.
         let arrival = self.sim_mut(to).ok_or("Region not loaded")?;
+        if living_rev != 0 {
+            arrival.enable_living();
+        }
         arrival.fast_forward(tick);
         arrival.admit(actor, body, crafter)?;
         if let Some(left) = self.sim_mut(from) {
