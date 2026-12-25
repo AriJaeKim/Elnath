@@ -395,6 +395,14 @@ impl CrossHotbarLite {
         }
     }
 
+    /// Lets go of both triggers. Another controller has to pull its own past
+    /// the press threshold.
+    pub const fn reset_triggers(&mut self) {
+        self.lt = TriggerLatch { held: false };
+        self.rt = TriggerLatch { held: false };
+        self.active_bank = None;
+    }
+
     /// Updates analog `LT` and `RT` trigger values (`0.0..=1.0`) with
     /// press/release hysteresis and returns the currently active bank.
     ///
@@ -500,12 +508,20 @@ const PAD_BUTTONS: [PadButton; 10] = {
     ]
 };
 
+/// A key held down by a controller button.
+#[derive(Clone, Copy)]
+struct Hold {
+    key: KeyCode,
+    /// A finger holds the same key on the keyboard.
+    typed: bool,
+}
+
 /// The controller in use and the keys its buttons hold down.
 #[derive(Resource, Default)]
 pub(crate) struct PadState {
     active: Option<Entity>,
     stick: Vec2,
-    held: [Option<KeyCode>; PAD_BUTTONS.len()],
+    held: [Option<Hold>; PAD_BUTTONS.len()],
 }
 
 impl PadState {
@@ -514,12 +530,49 @@ impl PadState {
         self.stick
     }
 
-    fn release(&mut self, button: usize, keys: &mut ButtonInput<KeyCode>) {
-        if let Some(key) = self.held[button].take()
-            && !self.held.contains(&Some(key))
-        {
-            keys.release(key);
+    fn hold_on(&self, key: KeyCode) -> Option<Hold> {
+        self.held.into_iter().flatten().find(|hold| hold.key == key)
+    }
+
+    /// `keys` holds the keyboard alone. Notes which held keys are typed too,
+    /// then adds the controller's. A key either device held through the frame
+    /// shows no edge.
+    fn overlay(&mut self, keys: &mut ButtonInput<KeyCode>) {
+        for hold in self.held.iter_mut().flatten() {
+            hold.typed = keys.pressed(hold.key);
         }
+        for hold in self.held.into_iter().flatten() {
+            keys.press(hold.key);
+            keys.clear_just_pressed(hold.key);
+            keys.clear_just_released(hold.key);
+        }
+    }
+
+    fn press(&mut self, button: usize, key: KeyCode, keys: &mut ButtonInput<KeyCode>) {
+        // Without a hold on it, a pressed key can only be typed.
+        let typed = self
+            .hold_on(key)
+            .map_or_else(|| keys.pressed(key), |hold| hold.typed);
+        keys.press(key);
+        self.held[button] = Some(Hold { key, typed });
+    }
+
+    /// The key goes up once no finger and no other button holds it.
+    fn release(&mut self, button: usize, keys: &mut ButtonInput<KeyCode>) {
+        if let Some(hold) = self.held[button].take()
+            && !hold.typed
+            && self.hold_on(hold.key).is_none()
+        {
+            keys.release(hold.key);
+        }
+    }
+}
+
+/// Takes the controller's keys back out before the keyboard is read, so Bevy
+/// tracks what the fingers hold as if no controller were there.
+fn lift_pad(state: Res<PadState>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    for hold in state.held.into_iter().flatten().filter(|hold| !hold.typed) {
+        keys.reset(hold.key);
     }
 }
 
@@ -529,6 +582,14 @@ pub(crate) fn register(app: &mut App) {
     app.init_resource::<HotbarResource>()
         .init_resource::<ActiveGlyphFamily>()
         .init_resource::<PadState>()
+        .add_systems(
+            PreUpdate,
+            lift_pad
+                .in_set(InputSystems)
+                .before(keyboard_input_system)
+                .before(read_pad)
+                .run_if(not(resource_exists::<crate::smoke::Capture>)),
+        )
         .add_systems(
             PreUpdate,
             read_pad
@@ -576,20 +637,23 @@ pub(crate) fn read_pad(
         .or(current)
         .or_else(|| pads.iter().next());
     let id = pad.map(|(id, ..)| id);
+    // Before the controller's keys go back in, so it cannot pass for a
+    // keyboard.
+    let typed = keys.get_just_pressed().next().is_some();
+    state.overlay(&mut keys);
     if id != state.active {
+        hotbar.0.reset_triggers();
         for button in 0..PAD_BUTTONS.len() {
             state.release(button, &mut keys);
         }
         state.active = id;
     }
 
-    // Before any key is pressed below, so the controller cannot pass for a
-    // keyboard.
     let clicked = mouse
         .buttons
         .is_some_and(|buttons| buttons.get_just_pressed().next().is_some());
     let mut activity = InputActivity {
-        keyboard_or_mouse_button: clicked || keys.get_just_pressed().next().is_some(),
+        keyboard_or_mouse_button: clicked || typed,
         mouse_delta_px: mouse.motion.map_or((0., 0.), |motion| motion.delta.into()),
         ..default()
     };
@@ -632,11 +696,7 @@ pub(crate) fn read_pad(
         if studio.open && matches!(key, KeyCode::KeyU | KeyCode::KeyJ) {
             continue;
         }
-        // Never take over a key a finger already holds.
-        if !keys.pressed(key) || state.held.contains(&Some(key)) {
-            keys.press(key);
-            state.held[i] = Some(key);
-        }
+        state.press(i, key, &mut keys);
     }
 }
 
@@ -690,6 +750,166 @@ mod tests {
         assert_eq!(step(South, 1.), (idle, edge, PlayStation));
         assert_eq!(step(LeftTrigger2, 0.), (idle, held, PlayStation));
         assert_eq!(step(South, 0.), (idle, idle, PlayStation));
+    }
+
+    use bevy::input::{
+        ButtonState, InputPlugin,
+        gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent},
+        keyboard::{Key, KeyboardFocusLost, KeyboardInput},
+    };
+
+    /// Both devices through Bevy's own input systems.
+    fn desk() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins(InputPlugin)
+            .init_resource::<crate::customizer::Studio>();
+        register(&mut app);
+        let id = app.world_mut().spawn(Gamepad::default()).id();
+        app.update();
+        (app, id)
+    }
+
+    fn turn(app: &mut App, pad: Entity, button: GamepadButton, value: f32) {
+        app.world_mut()
+            .write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
+                pad, button, value,
+            )));
+    }
+
+    fn finger(app: &mut App, state: ButtonState) {
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::KeyF,
+            logical_key: Key::Character("f".into()),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    /// F after one frame: pressed, just pressed, just released.
+    fn gather_key(app: &mut App) -> [bool; 3] {
+        app.update();
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        let key = KeyCode::KeyF;
+        [
+            keys.pressed(key),
+            keys.just_pressed(key),
+            keys.just_released(key),
+        ]
+    }
+
+    const IDLE: [bool; 3] = [false; 3];
+    const DOWN: [bool; 3] = [true, true, false];
+    const HELD: [bool; 3] = [true, false, false];
+    const UP: [bool; 3] = [false, false, true];
+
+    #[test]
+    fn a_key_stays_down_until_both_devices_let_go() {
+        use GamepadButton::{LeftTrigger2, North};
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Device {
+            Keyboard,
+            Pad,
+        }
+        use Device::*;
+        let set = |app: &mut App, pad, device, down: bool| match (device, down) {
+            (Pad, _) => turn(app, pad, North, f32::from(down)),
+            (Keyboard, true) => finger(app, ButtonState::Pressed),
+            (Keyboard, false) => finger(app, ButtonState::Released),
+        };
+        for pressed in [[Keyboard, Pad], [Pad, Keyboard]] {
+            for released in [[Keyboard, Pad], [Pad, Keyboard]] {
+                let case = format!("{pressed:?} then {released:?}");
+                let (mut app, pad) = desk();
+                turn(&mut app, pad, LeftTrigger2, 1.);
+                assert_eq!(gather_key(&mut app), IDLE, "{case}");
+                // Twice: nothing is left over from the first round.
+                for _ in 0..2 {
+                    set(&mut app, pad, pressed[0], true);
+                    assert_eq!(gather_key(&mut app), DOWN, "{case}");
+                    assert_eq!(gather_key(&mut app), HELD, "{case}");
+                    set(&mut app, pad, pressed[1], true);
+                    assert_eq!(gather_key(&mut app), HELD, "{case}");
+                    assert_eq!(gather_key(&mut app), HELD, "{case}");
+                    set(&mut app, pad, released[0], false);
+                    assert_eq!(gather_key(&mut app), HELD, "{case}");
+                    assert_eq!(gather_key(&mut app), HELD, "{case}");
+                    set(&mut app, pad, released[1], false);
+                    assert_eq!(gather_key(&mut app), UP, "{case}");
+                    assert_eq!(gather_key(&mut app), IDLE, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unplugging_or_losing_focus_drops_only_that_devices_hold() {
+        use GamepadButton::{DPadUp, LeftTrigger2, North};
+        for keyboard_first in [true, false] {
+            let (mut app, pad) = desk();
+            turn(&mut app, pad, LeftTrigger2, 1.);
+            app.update();
+            for keyboard in [keyboard_first, !keyboard_first] {
+                if keyboard {
+                    finger(&mut app, ButtonState::Pressed);
+                } else {
+                    turn(&mut app, pad, North, 1.);
+                }
+                app.update();
+            }
+            app.world_mut().entity_mut(pad).remove::<Gamepad>();
+            assert_eq!(gather_key(&mut app), HELD);
+            assert_eq!(gather_key(&mut app), HELD);
+            finger(&mut app, ButtonState::Released);
+            assert_eq!(gather_key(&mut app), UP);
+        }
+
+        // The window forgets the finger. The controller still holds on.
+        let (mut app, pad) = desk();
+        turn(&mut app, pad, LeftTrigger2, 1.);
+        turn(&mut app, pad, North, 1.);
+        finger(&mut app, ButtonState::Pressed);
+        assert_eq!(gather_key(&mut app), DOWN);
+        app.world_mut().write_message(KeyboardFocusLost);
+        assert_eq!(gather_key(&mut app), HELD);
+        // Two buttons on one key: the last one up releases it.
+        turn(&mut app, pad, DPadUp, 1.);
+        assert_eq!(gather_key(&mut app), HELD);
+        turn(&mut app, pad, North, 0.);
+        assert_eq!(gather_key(&mut app), HELD);
+        turn(&mut app, pad, DPadUp, 0.);
+        assert_eq!(gather_key(&mut app), UP);
+    }
+
+    #[test]
+    fn a_replacement_controller_starts_with_its_own_triggers() {
+        use GamepadButton::{LeftTrigger2, North, RightTrigger2};
+        for trigger in [LeftTrigger2, RightTrigger2] {
+            let (mut app, first) = desk();
+            let second = app.world_mut().spawn(Gamepad::default()).id();
+            let bank = |app: &App| app.world().resource::<HotbarResource>().0.active_bank();
+            turn(&mut app, first, North, 1.);
+            turn(&mut app, first, trigger, 1.);
+            app.update();
+            assert_eq!(app.world().resource::<PadState>().active, Some(first));
+            assert!(bank(&app).is_some());
+            // 0.4 keeps a held trigger held, but never pulls one.
+            turn(&mut app, first, trigger, 0.4);
+            app.update();
+            assert!(bank(&app).is_some());
+            turn(&mut app, second, trigger, 0.4);
+            turn(&mut app, second, North, 1.);
+            app.update();
+            assert_eq!(app.world().resource::<PadState>().active, Some(second));
+            assert_eq!(bank(&app), None);
+            let keys = app.world().resource::<ButtonInput<KeyCode>>();
+            assert_eq!(keys.get_pressed().next(), None);
+            // Its own pull past the threshold still works.
+            turn(&mut app, second, trigger, 0.6);
+            app.update();
+            assert!(bank(&app).is_some());
+        }
     }
 
     #[test]

@@ -5,7 +5,8 @@ use crate::{
     avatar::DressingRoom,
     dialogue::Conversation,
     fallback::Avatars,
-    live::{Controls, InputState, Motion, REACH_SQ_MM, sample},
+    live::{Controls, InputState, Motion, PendingGift, REACH_SQ_MM, sample},
+    scaffold::{OnboardingScaffold, PlayerAction},
 };
 use bevy::prelude::*;
 use elnath_core::{Item, PositionMm, RegionId, Skill, TICKS_PER_SECOND};
@@ -76,6 +77,8 @@ struct Connection {
     sent: RegionIntent,
     sent_tick: u64,
     seq: u32,
+    /// The last gift sent, until the server's answer to it is known.
+    gift: Option<PendingGift>,
 }
 
 impl Drop for Connection {
@@ -160,6 +163,7 @@ pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
         sent: IDLE,
         sent_tick: 0,
         seq: 0,
+        gift: None,
     });
 }
 
@@ -260,6 +264,7 @@ fn receive(
     mut conversation: Conversation,
     mut exit: MessageWriter<AppExit>,
     mut sounds: MessageWriter<crate::sound::Cue>,
+    mut scaffold: ResMut<OnboardingScaffold>,
 ) {
     link.client.update();
     if let Some(next) = Snapshot::read(&mut link.client)
@@ -278,6 +283,14 @@ fn receive(
             && Some(rejected) != snapshot.owner.rejected.as_ref()
         {
             conversation.rejection(next.tick, &rejected.reason);
+        }
+        // Before `send` can put another submission in flight.
+        if let Some(accepted) = link.gift.and_then(|gift| gift.accepted(&next.owner)) {
+            link.gift = None;
+            if accepted {
+                scaffold.record_action(PlayerAction::Interacted);
+                scaffold.record_action(PlayerAction::Socialized);
+            }
         }
         if let RegionIntent::Gift(id, _) = link.sent
             && next.owner.seq == link.seq
@@ -382,6 +395,9 @@ fn send(
         link.sent = intent;
         link.sent_tick = snapshot.tick;
         link.seq = seq;
+        if let RegionIntent::Gift(_, slot) = intent {
+            link.gift = PendingGift::new(seq, slot, &snapshot.owner.inventory);
+        }
     }
 }
 

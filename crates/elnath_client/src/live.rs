@@ -5,7 +5,7 @@ use crate::{Chase, Resident, Valley, follow, hud, paint, scenery};
 use bevy::{
     ecs::system::SystemParam, input::InputSystems, light::SimulationLightSystems, prelude::*,
 };
-use elnath_core::{Inventory, ItemKind, RegionId, VerifiedBundle};
+use elnath_core::{Inventory, Item, ItemKind, RegionId, Skill, VerifiedBundle};
 use elnath_sim::{Atlas, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND};
 
 mod panels;
@@ -210,8 +210,6 @@ pub(crate) struct Controls {
     queued: Option<RegionIntent>,
     /// What `intent` returned last.
     last: Option<RegionIntent>,
-    /// A gift went out and connected play has not seen its result.
-    gifting: bool,
     direction: Vec2,
     jump: bool,
     interact: bool,
@@ -315,11 +313,6 @@ impl Controls {
     ) -> Result<RegionIntent, &'static str> {
         let chosen = self.choose(state, valley);
         self.last = chosen.ok();
-        match chosen {
-            Ok(RegionIntent::Gift(..)) => self.gifting = true,
-            Ok(RegionIntent::UseItem(_)) => self.gifting = false,
-            _ => {}
-        }
         chosen
     }
 
@@ -408,7 +401,7 @@ fn travelled(old: (RegionId, PositionMm), new: (RegionId, PositionMm)) -> bool {
     old.0 != new.0 || ground(old.1) != ground(new.1)
 }
 
-fn produced(item: &elnath_core::Item) -> PlayerAction {
+fn produced(item: &Item) -> PlayerAction {
     if item.provenance.is_some() {
         PlayerAction::Crafted
     } else {
@@ -416,42 +409,111 @@ fn produced(item: &elnath_core::Item) -> PlayerAction {
     }
 }
 
+fn copies(pack: &Inventory, item: &Item) -> usize {
+    pack.items().iter().filter(|held| *held == item).count()
+}
+
+/// A gift sent to the server under its own submission number.
+#[derive(Clone, Copy)]
+pub(crate) struct PendingGift {
+    seq: u32,
+    item: Item,
+    /// How many equal items the pack held when it was sent.
+    copies: usize,
+}
+
+impl PendingGift {
+    pub fn new(seq: u32, slot: usize, pack: &Inventory) -> Option<Self> {
+        let item = *pack.items().get(slot)?;
+        let copies = copies(pack, &item);
+        Some(Self { seq, item, copies })
+    }
+
+    /// The server's answer to this submission, or `None` until it is known.
+    /// Acknowledgements can overtake the refusal or the new pack, so the
+    /// number alone proves nothing: the item itself has to be gone.
+    pub fn accepted(&self, owner: &elnath_net::OwnerState) -> Option<bool> {
+        // Numbers wrap, as they do on the server.
+        let reached = |seq: u32| seq.wrapping_sub(self.seq) <= u32::MAX / 2;
+        // A later refusal may have replaced this one's. Do not guess.
+        if owner.rejected.as_ref().is_some_and(|r| reached(r.seq)) {
+            return Some(false);
+        }
+        let running = owner.seq == self.seq && owner.remaining != 0;
+        (reached(owner.seq) && !running && copies(&owner.inventory, &self.item) < self.copies)
+            .then_some(true)
+    }
+}
+
+/// What `observe` compares between two snapshots. Fixed size, so keeping it
+/// copies no list.
+#[derive(Clone, Copy)]
+struct Seen {
+    at: (RegionId, PositionMm),
+    seq: u32,
+    helped: bool,
+    met: usize,
+    foraging_xp: u32,
+    /// When the newest craft seen was made. Giving it away does not lower it.
+    crafted_tick: Option<u64>,
+}
+
+impl Seen {
+    fn new(snapshot: &crate::online::Snapshot) -> Self {
+        let owner = &snapshot.owner;
+        let stamps = owner.inventory.items().iter().map(crafted_tick);
+        Self {
+            at: (snapshot.region, snapshot.me),
+            seq: owner.seq,
+            helped: owner.help.is_some(),
+            met: owner.met.len(),
+            foraging_xp: owner.skills.xp(Skill::Foraging),
+            crafted_tick: stamps.max().flatten(),
+        }
+    }
+}
+
+fn crafted_tick(item: &Item) -> Option<u64> {
+    item.provenance.map(|stamp| stamp.tick_crafted)
+}
+
 /// Connected play advances the prompts from the server's snapshots, so an
-/// unconfirmed or refused action never counts.
+/// unconfirmed or refused action never counts. Gifts are settled in
+/// `online::receive`, against their own submission.
 fn observe(
     snapshot: Res<crate::online::Snapshot>,
     mut scaffold: ResMut<OnboardingScaffold>,
-    mut controls: ResMut<Controls>,
-    mut seen: Local<Option<(RegionId, PositionMm, elnath_net::OwnerState)>>,
+    mut seen: Local<Option<Seen>>,
 ) {
     if scaffold.is_complete() || !snapshot.is_changed() {
         return;
     }
-    let new = &snapshot.owner;
-    let next = (snapshot.region, snapshot.me, new.clone());
-    let Some((region, me, old)) = seen.replace(next) else {
+    let mut new = Seen::new(&snapshot);
+    let Some(old) = *seen else {
+        *seen = Some(new);
         return;
     };
-    if travelled((region, me), (snapshot.region, snapshot.me)) {
+    new.crafted_tick = new.crafted_tick.max(old.crafted_tick);
+    *seen = Some(new);
+    if travelled(old.at, new.at) {
         scaffold.record_action(PlayerAction::Moved);
     }
     // The reply comes with the acknowledgement of its own Help.
-    let helped = new.help.is_some() && (new.seq != old.seq || old.help.is_none());
-    if helped || (region == snapshot.region && new.met.len() > old.met.len()) {
+    let helped = new.helped && (new.seq != old.seq || !old.helped);
+    if helped || (old.at.0 == new.at.0 && new.met > old.met) {
         scaffold.record_action(PlayerAction::Interacted);
     }
     if helped {
         scaffold.record_action(PlayerAction::Socialized);
     }
-    let refused = new.rejected.is_some() && new.rejected != old.rejected;
-    if let Some(item) = crate::online::finished(&old, new) {
+    // The same rule as `online::finished`. A new product is always last.
+    if let Some(item) = snapshot.owner.inventory.items().last()
+        && match crafted_tick(item) {
+            Some(tick) => Some(tick) > old.crafted_tick,
+            None => new.foraging_xp > old.foraging_xp,
+        }
+    {
         scaffold.record_action(produced(item));
-    } else if controls.gifting && new.inventory.items().len() < old.inventory.items().len() {
-        controls.gifting = false;
-        scaffold.record_action(PlayerAction::Interacted);
-        scaffold.record_action(PlayerAction::Socialized);
-    } else if refused {
-        controls.gifting = false;
     }
 }
 
@@ -3887,7 +3949,6 @@ pub(crate) mod tests {
         let owner = &app.world().resource::<Snapshot>().owner;
         assert!(owner.rejected.is_some());
         assert_eq!(scaffold(&app), fresh);
-        assert!(!app.world().resource::<Controls>().gifting);
         play(&mut app, KeyF, 80);
         assert_ne!(scaffold(&app), fresh);
         assert_eq!(scaffold(&app).tier(), Move);
@@ -3908,6 +3969,130 @@ pub(crate) mod tests {
         assert_eq!(scaffold(&app).tier(), Socialize);
         play(&mut app, KeyE, 12);
         assert_eq!(scaffold(&app).tier(), Complete);
+    }
+
+    #[test]
+    fn connected_gift_credit_follows_its_own_submission() {
+        use crate::online::Snapshot;
+        use KeyCode::*;
+        // One tonic, carried to a visitor on the plaza.
+        let mut solo = client();
+        look_north(&mut solo);
+        for (key, quarters) in [
+            (KeyF, 5),
+            (KeyA, 14),
+            (KeyS, 11),
+            (KeyF, 5),
+            (KeyW, 11),
+            (KeyD, 9),
+            (KeyW, 2),
+            (KeyR, 1),
+            (KeyC, 8),
+            (KeyS, 2),
+            (KeyD, 5),
+        ] {
+            hold(&mut solo, key, quarters);
+        }
+        assert_eq!(newest_dose(sim(&solo).inventory(0).unwrap()), Some(0));
+        wait_for_visitor(&mut solo);
+        let (visitor, _) = solo.world().resource::<RegionJournal>().nearest().unwrap();
+        let id = visitor.profile.id;
+        let gift = |slot| RegionIntent::Gift(id, slot);
+        let dose = RegionIntent::UseItem(0);
+        // Slot 9 is empty, and so is slot 0 once the tonic is gone.
+        for (name, actions, credited, refused) in [
+            ("use, refused gift", [dose, gift(9)], false, true),
+            (
+                "use, refused gift of the same slot",
+                [dose, gift(0)],
+                false,
+                true,
+            ),
+            ("refused gift, use", [gift(9), dose], false, true),
+            ("gift, refused use", [gift(0), dose], true, true),
+            (
+                "gift, idle",
+                [gift(0), RegionIntent::Move([0; 3])],
+                true,
+                false,
+            ),
+        ] {
+            let (mut app, mut server) = connect(handover(&solo), "en-US");
+            for _ in 0..20 {
+                frame(&mut app, 17);
+                server.update();
+            }
+            let before = scaffold(&app);
+            // The second waits in `Controls`, so it goes out in the very frame
+            // that brings the answer to the first.
+            for action in actions {
+                let mut queued = app.world_mut().resource_mut::<QueuedIntent>();
+                assert_eq!(queued.0.replace(action), None, "{name}");
+                frame(&mut app, 17);
+            }
+            assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+            assert!(app.world().resource::<Controls>().queued.is_some());
+            for _ in 0..20 {
+                server.update();
+                frame(&mut app, 17);
+            }
+            let owner = &app.world().resource::<Snapshot>().owner;
+            assert!(owner.inventory.items().is_empty(), "{name}");
+            assert_eq!(owner.rejected.is_some(), refused, "{name}");
+            let mut wanted = before;
+            if credited {
+                wanted.record_action(PlayerAction::Interacted);
+                wanted.record_action(PlayerAction::Socialized);
+                assert_ne!(wanted, before);
+            }
+            assert_eq!(scaffold(&app), wanted, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_pending_gift_waits_for_its_answer() {
+        use elnath_net::Rejection;
+        let mut sent = network_snapshot().owner;
+        for kind in [ItemKind::Clay, ItemKind::Reed, ItemKind::Clay] {
+            sent.inventory.add(Item::raw(kind)).unwrap();
+        }
+        // Submission numbers wrap.
+        let seq = u32::MAX;
+        sent.seq = seq - 1;
+        assert!(PendingGift::new(seq, 3, &sent.inventory).is_none());
+        let gift = PendingGift::new(seq, 0, &sent.inventory).unwrap();
+        let refusal = |seq| {
+            Some(Rejection {
+                seq,
+                tick: 0,
+                reason: "no".into(),
+            })
+        };
+        // An older refusal and an unrelated loss say nothing about it.
+        sent.rejected = refusal(seq - 1);
+        let mut other = sent.clone();
+        other.inventory.take(1).unwrap();
+        assert_eq!(gift.accepted(&other), None);
+        // Acknowledged ahead of the refusal or the new pack.
+        other.seq = seq;
+        assert_eq!(gift.accepted(&other), None);
+        let mut refused = other.clone();
+        refused.rejected = refusal(seq);
+        assert_eq!(gift.accepted(&refused), Some(false));
+        // Gone, but not acknowledged or still running.
+        let mut gone = sent.clone();
+        gone.inventory.take(0).unwrap();
+        assert_eq!(gift.accepted(&gone), None);
+        (gone.seq, gone.remaining) = (seq, 1);
+        assert_eq!(gift.accepted(&gone), None);
+        gone.remaining = 0;
+        assert_eq!(gift.accepted(&gone), Some(true));
+        // The pack may arrive after the next submission's acknowledgement.
+        gone.seq = seq.wrapping_add(1);
+        assert_eq!(gift.accepted(&gone), Some(true));
+        // A later refusal may hide this one's.
+        gone.rejected = refusal(seq.wrapping_add(1));
+        assert_eq!(gift.accepted(&gone), Some(false));
     }
 
     #[test]
