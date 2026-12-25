@@ -103,16 +103,22 @@ fn fragment(in: Card) -> @location(0) vec4<f32> {
     let paint = a * weights.x + b * weights.y + c * weights.z;
 
     var uv = uv0;
+    var cover = a.a;
     if weights.y > max(weights.x, weights.z) {
         uv = uv1;
+        cover = b.a;
     } else if weights.z > weights.x {
         uv = uv2;
+        cover = c.a;
     }
-    let nearest = textureSample(normals, brush, uv);
-    let cover = textureSample(sheet, brush, uv).a;
+    // Capture screen-space derivatives in uniform control flow so the normal
+    // fetch can run only on surviving fragments after the alpha discard.
+    let uv_dx = dpdx(uv);
+    let uv_dy = dpdy(uv);
     if paint.a < LEAF_CUT {
         discard;
     }
+    let nearest = textureSampleGrad(normals, brush, uv, uv_dx, uv_dy);
 
     let eye = view.world_position - in.point;
     let v = normalize(eye);

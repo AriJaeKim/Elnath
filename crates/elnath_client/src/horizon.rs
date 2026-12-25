@@ -13,7 +13,7 @@ use crate::{
     silk::RenderStyleMode,
 };
 use bevy::{
-    camera::visibility::{NoFrustumCulling, VisibilityRange},
+    camera::visibility::VisibilityRange,
     light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
@@ -57,6 +57,7 @@ pub(crate) struct Horizon {
     prefetch: Mutex<Prefetcher>,
     tiles: BTreeMap<RegionId, VerifiedBundle>,
     settled: bool,
+    last_centre: Option<RegionId>,
     /// Calls of [`Horizon::tile`] that found nothing.
     #[cfg(test)]
     pub(crate) misses: std::sync::atomic::AtomicUsize,
@@ -77,6 +78,7 @@ impl Horizon {
             prefetch: Mutex::new(Prefetcher::new(workers, MAX_IN_FLIGHT, generate)),
             tiles: BTreeMap::new(),
             settled: false,
+            last_centre: None,
             #[cfg(test)]
             misses: default(),
         }
@@ -184,10 +186,14 @@ fn refresh(
     let Some(centre) = valley.map(|valley| valley.id) else {
         return;
     };
+    if horizon.settled && horizon.last_centre == Some(centre) {
+        return;
+    }
     let Horizon {
         prefetch,
         tiles,
         settled,
+        last_centre,
         ..
     } = &mut *horizon;
     let prefetch = prefetch.get_mut().unwrap_or_else(PoisonError::into_inner);
@@ -214,6 +220,7 @@ fn refresh(
         }
     }
     *settled = prefetch.in_flight() == 0;
+    *last_centre = Some(centre);
 }
 
 /// Hands finished neighbours to the solo world before the player reaches a
@@ -223,6 +230,9 @@ fn stage_neighbours(horizon: Res<Horizon>, journal: Option<ResMut<RegionJournal>
     let Some(mut journal) = journal else {
         return;
     };
+    if !horizon.is_changed() && !journal.is_changed() {
+        return;
+    }
     let ready: Vec<_> = journal
         .missing_neighbours()
         .iter()
@@ -243,22 +253,45 @@ pub(crate) fn match_sky(
     mut paints: ResMut<Assets<Paint>>,
     mut impostors: ResMut<Assets<Impostor>>,
     masonry: Option<ResMut<Assets<Masonry>>>,
+    mut last_air: Local<Option<Air>>,
 ) {
     let Some(shade) = shade else { return };
-    let air = Air::at(*shade, style.map(|style| *style).unwrap_or_default());
-    let stale = paints.iter().filter(|(_, paint)| paint.air != air);
-    for id in stale.map(|(id, _)| id).collect::<Vec<_>>() {
-        if let Some(mut paint) = paints.get_mut(id) {
-            paint.air = air;
+    let air = Air::at(*shade, style.as_deref().copied().unwrap_or_default());
+    let air_changed = *last_air != Some(air);
+    let paints_changed = paints.is_changed();
+    let impostors_changed = impostors.is_changed();
+    let masonry_changed = masonry.as_ref().is_some_and(|m| m.is_changed());
+    if !air_changed && !paints_changed && !impostors_changed && !masonry_changed {
+        return;
+    }
+    *last_air = Some(air);
+    if air_changed || paints_changed {
+        let stale: Vec<_> = paints
+            .iter()
+            .filter(|(_, paint)| paint.air != air)
+            .map(|(id, _)| id)
+            .collect();
+        for id in stale {
+            if let Some(mut paint) = paints.get_mut(id) {
+                paint.air = air;
+            }
         }
     }
-    let stale = impostors.iter().filter(|(_, cards)| cards.air != air);
-    for id in stale.map(|(id, _)| id).collect::<Vec<_>>() {
-        if let Some(mut cards) = impostors.get_mut(id) {
-            cards.air = air;
+    if air_changed || impostors_changed {
+        let stale: Vec<_> = impostors
+            .iter()
+            .filter(|(_, cards)| cards.air != air)
+            .map(|(id, _)| id)
+            .collect();
+        for id in stale {
+            if let Some(mut cards) = impostors.get_mut(id) {
+                cards.air = air;
+            }
         }
     }
-    if let Some(mut masonry) = masonry {
+    if let Some(mut masonry) = masonry
+        && (air_changed || masonry_changed)
+    {
         crate::masonry::refresh(&mut masonry, |weathered| weathered.air = air);
     }
 }
@@ -327,12 +360,11 @@ fn draw(
             ));
         }
     }
-    if let Some(cards) = impostor::cards(&trees) {
+    if let Some((cards, bounds)) = impostor::cards(&trees) {
         commands.spawn((
             mark(),
             NotShadowCaster,
-            // The shader spreads cards beyond the mesh's bounds.
-            NoFrustumCulling,
+            bounds,
             Mesh3d(meshes.add(cards)),
             MeshMaterial3d(palette.cards.clone()),
             place,
@@ -901,5 +933,134 @@ mod tests {
         }));
         settle(&mut app);
         audit(&mut app);
+    }
+
+    #[test]
+    fn refresh_returns_early_when_settled_and_re_runs_on_crossing() {
+        let mut app = app(42);
+        settle(&mut app);
+        let centre = app.world().resource::<Valley>().id;
+        assert_eq!(app.world().resource::<Horizon>().last_centre, Some(centre));
+
+        // Steady-state frames return early before touching Horizon mutably.
+        let tick = app
+            .world()
+            .get_resource_ref::<Horizon>()
+            .unwrap()
+            .last_changed();
+        for _ in 0..5 {
+            app.update();
+            assert_eq!(
+                app.world()
+                    .get_resource_ref::<Horizon>()
+                    .unwrap()
+                    .last_changed(),
+                tick
+            );
+        }
+
+        // Crossing into a neighbour invalidates `last_centre` and refreshes.
+        let next_bundle = bundle(42, IVec2::X);
+        let next_id = next_bundle.region.id;
+        let world = app.world_mut();
+        let old: Vec<_> = world
+            .query_filtered::<Entity, With<RegionVisual>>()
+            .iter(world)
+            .collect();
+        for entity in old {
+            world.despawn(entity);
+        }
+        world.insert_resource(Valley::new(&next_bundle.region));
+        app.update();
+        assert_ne!(
+            app.world()
+                .get_resource_ref::<Horizon>()
+                .unwrap()
+                .last_changed(),
+            tick
+        );
+        assert_eq!(app.world().resource::<Horizon>().last_centre, Some(next_id));
+    }
+
+    #[test]
+    fn neighbour_impostor_cards_use_explicit_aabb_for_frustum_culling() {
+        use bevy::camera::{primitives::Aabb, visibility::NoFrustumCulling};
+
+        let mut app = app(42);
+        settle(&mut app);
+        let world = app.world_mut();
+        let mut cards = world.query_filtered::<(
+            Option<&Aabb>,
+            Has<NoFrustumCulling>,
+            &Mesh3d,
+        ), With<MeshMaterial3d<Impostor>>>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let mut count = 0;
+        for (aabb, no_cull, mesh_handle) in cards.iter(world) {
+            count += 1;
+            assert!(!no_cull, "impostor tile must be frustum-culled");
+            let aabb = aabb.expect("impostor tile must carry an explicit Aabb");
+            assert!(aabb.half_extents.min_element() > 0.);
+            let mesh = meshes.get(&mesh_handle.0).unwrap();
+            for &point in positions(mesh) {
+                let p = Vec3::from(point);
+                let lo = Vec3::from(aabb.min());
+                let hi = Vec3::from(aabb.max());
+                assert!(
+                    p.x >= lo.x && p.x <= hi.x && p.z >= lo.z && p.z <= hi.z,
+                    "tree foot {p} escaped card Aabb [{lo}..{hi}]"
+                );
+            }
+        }
+        assert_eq!(count, MAX_TILES - 1);
+    }
+
+    #[test]
+    fn match_sky_skips_steady_state_frames_and_catches_new_materials() {
+        use crate::masonry::Stuff;
+        use elnath_sim::{TimeOfDay, Weather, WorldClock};
+
+        let mut app = app(42);
+        app.init_resource::<Assets<Masonry>>();
+        let clock = WorldClock {
+            time: TimeOfDay::Dusk,
+            weather: Weather::Rain,
+            ..WorldClock::at(42, 0)
+        };
+        app.insert_resource(Shade::from(clock))
+            .insert_resource(RenderStyleMode::Hybrid);
+        app.update();
+        let expected = Air::at(clock, RenderStyleMode::Hybrid);
+
+        // Steady frames do not mutate any material asset table.
+        let ticks = |app: &App| {
+            let world = app.world();
+            (
+                world.resource_ref::<Assets<Paint>>().last_changed(),
+                world.resource_ref::<Assets<Impostor>>().last_changed(),
+                world.resource_ref::<Assets<Masonry>>().last_changed(),
+            )
+        };
+        let steady = ticks(&app);
+        for _ in 0..4 {
+            app.update();
+            assert_eq!(ticks(&app), steady);
+        }
+
+        // Newly added masonry catches up on the next frame even under a steady sky.
+        let stone = app
+            .world_mut()
+            .resource_mut::<Assets<Masonry>>()
+            .add(Stuff::Cobble.material());
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<Assets<Masonry>>()
+                .get(&stone)
+                .unwrap()
+                .extension
+                .air,
+            expected
+        );
     }
 }

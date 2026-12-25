@@ -6,6 +6,7 @@ use crate::{
 };
 use bevy::{
     asset::{RenderAssetUsages, uuid_handle},
+    camera::primitives::Aabb,
     image::ImageSampler,
     mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues},
     pbr::{MaterialPipeline, MaterialPipelineKey},
@@ -16,6 +17,7 @@ use bevy::{
     },
     shader::ShaderRef,
 };
+use std::sync::OnceLock;
 
 const SHADER: Handle<Shader> = uuid_handle!("9a51d1b0-3f0e-4c58-9d0b-6a0c5be0d6f4");
 
@@ -395,12 +397,51 @@ pub(crate) fn register(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Impostor>::default());
 }
 
-/// Every tree of a tile in one mesh. Each tree comes with the camera distance,
-/// in metres, under which a real one replaces its card. Zero keeps the card.
-pub(crate) fn cards(trees: &[(TreeSite, f32)]) -> Option<Mesh> {
+/// Bounding spheres of the deciduous and evergreen tree templates at scale 1.
+fn species_volumes() -> [Volume; SPECIES] {
+    static VOLUMES: OnceLock<[Volume; SPECIES]> = OnceLock::new();
+    *VOLUMES.get_or_init(|| {
+        [false, true].map(|evergreen| {
+            let (trunk, crown) = garden::tree(evergreen).still();
+            let (trunk, crown) = (corners(&trunk), corners(&crown));
+            Volume::around(trunk.iter().chain(&crown).map(|corner| corner.at))
+        })
+    })
+}
+
+/// Local-space bounding box enclosing every billboard corner of `trees` from
+/// any viewing direction, matching the quad expansion in `impostor.wesl`.
+pub(crate) fn cards_aabb(trees: &[(TreeSite, f32)]) -> Option<Aabb> {
     if trees.is_empty() {
         return None;
     }
+    let volumes = species_volumes();
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for (site, _) in trees {
+        let volume = volumes[usize::from(site.evergreen)];
+        let scale = site.scale.abs();
+        let radius = volume.radius_m * scale;
+        let centre = site.at + Vec3::Y * (volume.centre_m * scale);
+        // `right_of(d)` is horizontal and `up` is unit-length, so quad corners
+        // `±right ± up` reach `sqrt(2) * radius` in XZ and `radius` in Y.
+        let reach = Vec3::new(
+            std::f32::consts::SQRT_2 * radius,
+            radius,
+            std::f32::consts::SQRT_2 * radius,
+        );
+        min = min.min(centre - reach);
+        max = max.max(centre + reach);
+    }
+    Some(Aabb::from_min_max(min, max))
+}
+
+/// Every tree of a tile in one mesh, paired with an explicit local-space [`Aabb`]
+/// wide enough for the vertex-shader billboard expansion so off-screen tiles
+/// can be frustum-culled. Each tree comes with the camera distance, in metres,
+/// under which a real one replaces its card. Zero keeps the card.
+pub(crate) fn cards(trees: &[(TreeSite, f32)]) -> Option<(Mesh, Aabb)> {
+    let bounds = cards_aabb(trees)?;
     let corners = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]];
     let (mut feet, mut poses, mut kinds) = (vec![], vec![], vec![]);
     for (site, near_m) in trees {
@@ -412,17 +453,16 @@ pub(crate) fn cards(trees: &[(TreeSite, f32)]) -> Option<Mesh> {
     let indices = (0..trees.len() as u32)
         .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i * 4 + k))
         .collect();
-    Some(
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, feet)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, corners.repeat(trees.len()))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, poses)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, kinds)
-        .with_inserted_indices(Indices::U32(indices)),
+    let mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
     )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, feet)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, corners.repeat(trees.len()))
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, poses)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, kinds)
+    .with_inserted_indices(Indices::U32(indices));
+    Some((mesh, bounds))
 }
 
 #[cfg(test)]
@@ -514,9 +554,91 @@ mod tests {
             yaw: 2.,
             evergreen: true,
         };
-        let mesh = cards(&[(site, 0.), (site, 40.)]).unwrap();
+        let (mesh, bounds) = cards(&[(site, 0.), (site, 40.)]).unwrap();
         assert_eq!(mesh.count_vertices(), 8);
         assert_eq!(mesh.indices().unwrap().len(), 12);
         assert!(mesh.indices().unwrap().iter().all(|i| i < 8));
+        assert!(bounds.half_extents.min_element() > 0.);
+    }
+
+    #[test]
+    fn cards_aabb_encloses_billboard_corners_from_every_view_direction() {
+        assert!(cards_aabb(&[]).is_none());
+        let trees = [
+            (
+                TreeSite {
+                    at: Vec3::new(12., 4., 18.),
+                    scale: 0.85,
+                    yaw: 0.7,
+                    evergreen: false,
+                },
+                0.,
+            ),
+            (
+                TreeSite {
+                    at: Vec3::new(96., 11., 104.),
+                    scale: 1.35,
+                    yaw: 2.4,
+                    evergreen: true,
+                },
+                40.,
+            ),
+        ];
+        let aabb = cards_aabb(&trees).unwrap();
+        let lo = Vec3::from(aabb.min()) - Vec3::splat(1e-4);
+        let hi = Vec3::from(aabb.max()) + Vec3::splat(1e-4);
+        let volumes = species_volumes();
+        let corners = [
+            Vec2::new(-1., -1.),
+            Vec2::new(1., -1.),
+            Vec2::new(1., 1.),
+            Vec2::new(-1., 1.),
+        ];
+        for (site, _) in &trees {
+            let volume = volumes[usize::from(site.evergreen)];
+            let centre = site.at + Vec3::Y * (volume.centre_m * site.scale);
+            let radius = volume.radius_m * site.scale;
+            for row in 0..GRID {
+                for column in 0..GRID {
+                    let d = direction(column, row);
+                    let [right, up] = axes(d);
+                    for uv in corners {
+                        let local = right * uv.x + up * uv.y;
+                        let point = centre + Quat::from_rotation_y(site.yaw) * local * radius;
+                        assert!(
+                            point.cmpge(lo).all() && point.cmple(hi).all(),
+                            "corner {point} outside Aabb [{lo}..{hi}]"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn impostor_shader_discards_before_normal_lookup_without_redundant_fifth_fetch() {
+        let shader = include_str!("impostor.wesl");
+        let frag = shader
+            .split("@fragment")
+            .nth(1)
+            .expect("impostor shader defines a fragment entry point");
+        let dpdx_pos = frag.find("dpdx(uv)").expect("captures uv x-derivative");
+        let dpdy_pos = frag.find("dpdy(uv)").expect("captures uv y-derivative");
+        let discard_pos = frag.find("discard;").expect("alpha-tests and discards");
+        let normals_pos = frag
+            .find("textureSampleGrad(normals,")
+            .expect("samples normals with explicit gradients");
+
+        assert!(
+            dpdx_pos < discard_pos && dpdy_pos < discard_pos,
+            "derivatives must be computed in uniform control flow before discard"
+        );
+        assert!(
+            discard_pos < normals_pos,
+            "alpha discard must run before the normal texture fetch"
+        );
+        // Only the 3 blended pigment fetches remain; the redundant 5th sheet fetch is gone.
+        assert_eq!(frag.matches("textureSample(").count(), 3);
+        assert_eq!(frag.matches("textureSampleGrad(").count(), 1);
     }
 }
