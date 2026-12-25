@@ -29,8 +29,9 @@ MAX_DIFF_LINES = 60
 # Receiver calls (`x.name(`) with these names are never resolved to a workspace
 # method, because the same name is a common standard-library method.
 AMBIGUOUS_METHODS = frozenset(
-    "apply clone first get insert iter len map max min new next open parse push "
-    "remove state step take".split()
+    "apply as_str clear clone contains finish first get insert is_empty is_none "
+    "is_some iter len map max min new next open parse push remove state step "
+    "take".split()
 )
 
 FN_RE = re.compile(
