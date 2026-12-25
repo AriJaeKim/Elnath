@@ -11,7 +11,7 @@ How to read it:
 
 - Sources are scanned with regular expressions, not compiled. Calls are resolved by name.
 - `Type::f(`, `self.f(`, `module::f(`, `alias::f(`, turbofish calls `f::<T>(`, bare `f(`, `add_plugins(Plugin)` → `Plugin::build`, and single-literal `include_bytes!(concat!(...))` macros resolve to workspace items visible through the crate dependency graph.
-- `x.f(` on any other receiver resolves only when exactly one visible workspace method is named `f` and `f` is not one of: `apply`, `as_str`, `clear`, `clone`, `contains`, `finish`, `first`, `get`, `insert`, `is_empty`, `is_none`, `is_some`, `iter`, `last`, `len`, `map`, `max`, `min`, `new`, `next`, `open`, `parse`, `push`, `remove`, `state`, `step`, `take`.
+- `x.f(` on any other receiver resolves only when exactly one visible workspace method is named `f` and `f` is not one of: `apply`, `as_str`, `capacity`, `clear`, `clone`, `contains`, `finish`, `first`, `get`, `insert`, `is_empty`, `is_none`, `is_some`, `iter`, `last`, `len`, `map`, `max`, `min`, `new`, `next`, `open`, `parse`, `push`, `remove`, `state`, `step`, `take`.
 - Trait dispatch, dynamic closures and arbitrary macros are not followed. A missing edge is not proof that a call does not exist.
 
 ## 1. Workspace
@@ -2096,10 +2096,8 @@ elnath_client::main  crates/elnath_client/src/main.rs:242
           elnath_client::split  crates/elnath_client/src/holdout.rs:29
         elnath_client::ReadoutCache::row_capacity  crates/elnath_client/src/practice.rs:620
           elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:80
-        elnath_client::SakugaPool::capacity  crates/elnath_client/src/vfx.rs:338
         elnath_client::ReadoutCache::write_row  crates/elnath_client/src/practice.rs:646
           elnath_client::ReadoutCache::row_capacity  crates/elnath_client/src/practice.rs:620  (expanded above)
-          elnath_client::SakugaPool::capacity  crates/elnath_client/src/vfx.rs:338
     elnath_client::register  crates/elnath_client/src/stamina.rs:26
       elnath_client::staged  crates/elnath_client/src/qa.rs:85
       elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
@@ -2109,7 +2107,6 @@ elnath_client::main  crates/elnath_client/src/main.rs:242
       [schedule Update] elnath_client::refresh  crates/elnath_client/src/stamina.rs:92
         elnath_client::tone  crates/elnath_client/src/stamina.rs:64  (expanded above)
         elnath_client::reserve_at_least  crates/elnath_client/src/stamina.rs:86
-          elnath_client::SakugaPool::capacity  crates/elnath_client/src/vfx.rs:338
     elnath_client::register  crates/elnath_client/src/tea.rs:198
       elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
       elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
@@ -4987,7 +4984,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::SakugaSlot::default` | private | `crates/elnath_client/src/vfx.rs:271` | - | - |
 | `elnath_client::SakugaSlot::to_quad` | private | `crates/elnath_client/src/vfx.rs:292` | `elnath_client::SakugaPool::build_draw_batches` | - |
 | `elnath_client::SakugaPool::new` | pub | `crates/elnath_client/src/vfx.rs:324` | - | `crates/elnath_client/src/vfx.rs` (6) |
-| `elnath_client::SakugaPool::capacity` | pub | `crates/elnath_client/src/vfx.rs:338` | `elnath_client::ReadoutCache::write_row`, `elnath_client::refresh`, `elnath_client::reserve_at_least` | `crates/elnath_client/src/vfx.rs` (1) |
+| `elnath_client::SakugaPool::capacity` | pub | `crates/elnath_client/src/vfx.rs:338` | - | - |
 | `elnath_client::SakugaPool::active_count` | pub | `crates/elnath_client/src/vfx.rs:343` | - | - |
 | `elnath_client::SakugaPool::freeze_ticks` | pub | `crates/elnath_client/src/vfx.rs:348` | - | `crates/elnath_client/src/vfx.rs` (2) |
 | `elnath_client::SakugaPool::trigger_hit_stop` | pub | `crates/elnath_client/src/vfx.rs:353` | - | `crates/elnath_client/src/vfx.rs` (3) |
@@ -9087,7 +9084,7 @@ Crates with no test functions: none.
 | `vfx_rng_range_f32_handles_extreme_finite_bounds_without_overflow` | `crates/elnath_client/src/vfx.rs:628` | - | `VfxRng::new`, `VfxRng::range_f32` |
 | `stepped_frame_t_quantizes_12_and_24_fps_hold_frames` | `crates/elnath_client/src/vfx.rs:651` | - | `stepped_frame_t` |
 | `stretch_along_velocity_aligns_and_handles_zero_and_nan` | `crates/elnath_client/src/vfx.rs:682` | - | `stretch_along_velocity` |
-| `pool_enforces_512_hard_cap_and_deterministic_priority_oldest_recycling` | `crates/elnath_client/src/vfx.rs:698` | - | `SakugaPool::bucket_counts`, `SakugaPool::build_draw_batches`, `SakugaPool::capacity`, `SakugaPool::new` |
+| `pool_enforces_512_hard_cap_and_deterministic_priority_oldest_recycling` | `crates/elnath_client/src/vfx.rs:698` | - | `SakugaPool::bucket_counts`, `SakugaPool::build_draw_batches`, `SakugaPool::new` |
 | `hit_stop_freezes_particle_motion_and_age_for_exact_freeze_ticks` | `crates/elnath_client/src/vfx.rs:757` | - | `SakugaPool::build_draw_batches`, `SakugaPool::freeze_ticks`, `SakugaPool::new`, `SakugaPool::trigger_hit_stop` |
 | `spawn_rejects_non_finite_and_invalid_inputs_without_corrupting_pool` | `crates/elnath_client/src/vfx.rs:789` | - | `SakugaPool::new`, `SakugaPool::spawn_burst` |
 | `zero_heap_allocations_during_spawn_step_and_batch_packing` | `crates/elnath_client/src/vfx.rs:856` | - | `SakugaPool::build_draw_batches`, `SakugaPool::new`, `SakugaPool::spawn_burst`, `SakugaPool::trigger_hit_stop` |
