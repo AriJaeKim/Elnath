@@ -170,6 +170,10 @@ impl Simulation {
     pub fn residents(&self) -> &[Resident] {
         &self.state.residents
     }
+    #[cfg(test)]
+    pub(crate) fn residents_mut(&mut self) -> &mut [Resident] {
+        &mut self.state.residents
+    }
     /// The settlement event in force. It arises from the weather and the
     /// residents' own state.
     pub fn local_event(&self) -> Option<LocalEvent> {

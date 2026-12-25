@@ -975,15 +975,19 @@ impl Atlas {
                 .restore(log.into_owned(), save.actors.len())?;
         }
         atlas.actors = save.actors.iter().map(|actor| actor.region).collect();
-        // A save from before the supply cap loads with its stores cut down to
-        // it. The JSON and hash made from the file no longer describe those.
+        // A save from before the supply or known-player caps loads with stores
+        // clamped and excess relationships deterministically trimmed. The JSON
+        // and hash made from the file no longer describe migrated regions.
         let mut clamped = false;
+        let actors = save.actors.len();
         atlas.regions = save
             .regions
             .into_iter()
             .zip(encoded)
             .map(|((at, mut delta), (_, json))| {
-                let over = delta.clamp_supplies();
+                let day = WorldClock::at(save.seed, delta.tick).day;
+                let over_people = delta.trim_known_players(actors, day)?;
+                let over = delta.clamp_supplies() | over_people;
                 clamped |= over;
                 let json = if over {
                     OnceLock::new()
@@ -991,9 +995,9 @@ impl Atlas {
                     OnceLock::from(json)
                 };
                 let slot = Slot::Stored(delta);
-                (at, RegionEntry { slot, json })
+                Ok((at, RegionEntry { slot, json }))
             })
-            .collect();
+            .collect::<Result<_, &'static str>>()?;
         for (actor, saved) in save.actors.into_iter().enumerate() {
             let at = saved.region;
             atlas.load(at)?;

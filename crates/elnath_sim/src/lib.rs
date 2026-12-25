@@ -3,10 +3,12 @@
 pub mod action_fsm;
 mod atlas;
 pub mod combat;
+pub mod ecology;
 mod expedition;
 #[cfg(test)]
 #[path = "../tests/support/heap.rs"]
 mod heap;
+pub mod inhabitation;
 pub use expedition::{BridgeState, ExpeditionPack};
 mod clock;
 mod content_ir;
@@ -24,6 +26,7 @@ mod journal;
 mod market;
 mod npc_memory;
 mod obstacle;
+pub mod pve;
 mod route;
 mod routine;
 mod session;

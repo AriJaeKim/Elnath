@@ -8,6 +8,37 @@ pub const MAX_TRUST: u32 = 100;
 pub const MAX_REPUTATION: i32 = 20;
 /// A resident tells what they know to anyone they trust this much.
 pub const CONFIDE_TRUST: u32 = 2;
+/// Passive trust decays by this many points per elapsed in-game day (`MECHANICS_LOCK.md` #8).
+pub const TRUST_DECAY_PER_DAY: u32 = 1;
+/// Passive trust decay never drops an established bond below this floor (`MECHANICS_LOCK.md` #8).
+pub const TRUST_DECAY_FLOOR: u32 = 2;
+
+/// Lazy O(1) integer trust decay (`MECHANICS_LOCK.md` #8): `-1` per elapsed
+/// in-game day down to [`TRUST_DECAY_FLOOR`] (`2`).
+///
+/// Bonds with `stored_trust <= TRUST_DECAY_FLOOR` (including `0` or `1`) are
+/// returned unchanged so passive decay never raises low trust upward.
+pub const fn decayed_trust(stored_trust: u32, last_seen_day: u64, current_day: u64) -> u32 {
+    if stored_trust <= TRUST_DECAY_FLOOR {
+        return stored_trust;
+    }
+    let elapsed_days = current_day.saturating_sub(last_seen_day);
+    if elapsed_days == 0 {
+        return stored_trust;
+    }
+    let decay_u64 = elapsed_days.saturating_mul(TRUST_DECAY_PER_DAY as u64);
+    let decay = if decay_u64 > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        decay_u64 as u32
+    };
+    let reduced = stored_trust.saturating_sub(decay);
+    if reduced < TRUST_DECAY_FLOOR {
+        TRUST_DECAY_FLOOR
+    } else {
+        reduced
+    }
+}
 /// Each resident keeps this many pieces of hearsay. The oldest is forgotten first.
 pub const MAX_HEARSAY: usize = 16;
 /// News is retold this many times at most, counting the witness's own telling.
@@ -129,6 +160,27 @@ impl Routine {
         neighbours.chain(people).sum()
     }
 
+    /// Firsthand trust in neighbours and players at `current_day`, applying O(1)
+    /// lazy trust decay (`MECHANICS_LOCK.md` #8) without mutating stored state.
+    pub fn goodwill_at(&self, current_day: u64) -> u64 {
+        let neighbours = self
+            .neighbours
+            .values()
+            .map(|bond| u64::from(bond.effective_trust(current_day)));
+        let people = self
+            .people
+            .values()
+            .map(|person| u64::from(person.effective_trust(current_day)));
+        neighbours.chain(people).sum()
+    }
+
+    /// Effective trust toward `actor` at `current_day` with O(1) lazy decay (`MECHANICS_LOCK.md` #8).
+    pub fn effective_trust(&self, actor: usize, current_day: u64) -> u32 {
+        self.people
+            .get(&actor)
+            .map_or(0, |person| person.effective_trust(current_day))
+    }
+
     /// One recent piece of news for a plaza partner this resident confides in.
     /// The choice rotates each second and never depends on what the listener knows.
     pub(crate) fn tell(
@@ -189,6 +241,7 @@ impl Routine {
         // Being confided in earns the teller trust. Pitching in earns the
         // witness a name with those who know them.
         if let Some(bond) = self.neighbours.get_mut(&news.teller) {
+            bond.apply_trust_decay(news.heard / crate::DAY_TICKS);
             bond.trust = (bond.trust + 1).min(MAX_TRUST);
             bond.boundaries.confides |= bond.trust >= CONFIDE_TRUST;
         }
@@ -426,5 +479,81 @@ mod tests {
         own.witness = 0;
         routine.hear(0, own);
         assert!(!routine.heard.contains(&own));
+    }
+
+    #[test]
+    fn lazy_trust_decay_floors_at_two_and_never_raises_low_trust() {
+        assert_eq!(TRUST_DECAY_PER_DAY, 1);
+        assert_eq!(TRUST_DECAY_FLOOR, 2);
+
+        // Pure O(1) decay math across short, long, and extreme intervals.
+        assert_eq!(decayed_trust(10, 0, 0), 10);
+        assert_eq!(decayed_trust(10, 0, 1), 9);
+        assert_eq!(decayed_trust(10, 0, 7), 3);
+        assert_eq!(decayed_trust(10, 0, 8), 2);
+        assert_eq!(decayed_trust(10, 0, 500), 2);
+        assert_eq!(decayed_trust(MAX_TRUST, 0, u64::MAX), 2);
+        // Backwards clock never increases trust.
+        assert_eq!(decayed_trust(10, 5, 2), 10);
+        // Players below the floor are never mutated upward.
+        for low in [0, 1] {
+            for elapsed in [0, 1, 10, 10_000, u64::MAX] {
+                assert_eq!(decayed_trust(low, 0, elapsed), low);
+            }
+        }
+        assert_eq!(decayed_trust(2, 0, 10_000), 2);
+
+        // Routine-level lazy read and on-interaction materialization.
+        let mut routine = Routine::default();
+        // Actor 0 earns trust 1 (raw reed): stays 1 across 50 days, never raised to 2.
+        routine.receive(0, Item::raw(ItemKind::Reed), SECOND, &on(0), None);
+        assert_eq!(routine.effective_trust(0, 0), 1);
+        assert_eq!(routine.effective_trust(0, 50), 1);
+        // Actor 1 earns trust 6 (three fine pots, quality 44 -> +2 trust each):
+        // decays -1/day down to floor 2.
+        for step in 1..=3_u64 {
+            routine.receive(1, pot(1, NOTEWORTHY_QUALITY), step * SECOND, &on(0), None);
+        }
+        assert_eq!(routine.effective_trust(1, 0), 6);
+        assert_eq!(routine.effective_trust(1, 2), 4);
+        assert_eq!(routine.effective_trust(1, 4), 2);
+        assert_eq!(routine.effective_trust(1, 100), 2);
+        // Goodwill reflects lazy decay without mutating stored entries.
+        assert_eq!(routine.goodwill_at(0), 7);
+        assert_eq!(routine.goodwill_at(2), 5);
+        assert_eq!(routine.goodwill_at(100), 3);
+
+        // Greeting actor 1 on day 100 materializes decay to floor 2 rather than
+        // snapping back up to 6 when last_seen advances.
+        let day100 = 100 * crate::DAY_TICKS + SECOND;
+        routine.meet(1, false, day100, &on(100));
+        assert_eq!(routine.effective_trust(1, 100), 2);
+        assert!(routine.people[&1].boundaries.confides);
+        // A raw gift on day 100 builds from the decayed floor (2 + 1 = 3).
+        routine.receive(
+            1,
+            Item::raw(ItemKind::Reed),
+            day100 + SECOND,
+            &on(100),
+            None,
+        );
+        assert_eq!(routine.effective_trust(1, 100), 3);
+        assert_eq!(routine.effective_trust(1, 101), 2);
+        assert!(routine.valid(2, 1, day100 + SECOND, 100));
+
+        // Greeting actor 0 on day 100 never raises trust 1 upward.
+        routine.meet(0, false, day100 + 2 * SECOND, &on(100));
+        assert_eq!(routine.effective_trust(0, 100), 1);
+
+        // Neighbour bonds also decay lazily down to floor 2 on read and on chat.
+        for s in 1..=20 {
+            routine.chat(2, s * SECOND, &on(0));
+        }
+        assert_eq!(routine.neighbours[&2].effective_trust(0), 4);
+        assert_eq!(routine.neighbours[&2].effective_trust(1), 3);
+        assert_eq!(routine.neighbours[&2].effective_trust(50), 2);
+        routine.chat(2, day100, &on(100));
+        assert_eq!(routine.neighbours[&2].trust, 2);
+        assert_eq!(routine.neighbours[&2].effective_trust(100), 2);
     }
 }

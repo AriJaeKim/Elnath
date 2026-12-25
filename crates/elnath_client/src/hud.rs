@@ -486,10 +486,19 @@ fn standing(s: &Speech, routine: &Routine, day: u64) -> String {
     tr!(
         s,
         "standing",
-        trust = person.trust,
+        trust = person.effective_trust(day),
         rep = format!("{:+}", person.reputation),
         status = s.label(status)
     )
+}
+
+fn bond_key(routine: &Routine, day: u64) -> Option<BondKey> {
+    routine.people.get(&0).map(|person| BondKey {
+        met: person.met(),
+        trust: person.effective_trust(day),
+        reputation: person.reputation,
+        space: day < person.boundaries.space_until,
+    })
 }
 
 fn resident_name(residents: &[elnath_sim::Resident], slot: usize) -> &str {
@@ -940,14 +949,7 @@ pub fn refresh(
             }
             _ => None,
         },
-        bond: local.map(|(r, _)| {
-            r.routine.people.get(&0).map(|person| BondKey {
-                met: person.met(),
-                trust: person.trust,
-                reputation: person.reputation,
-                space: clock.day < person.boundaries.space_until,
-            })
-        }),
+        bond: local.map(|(r, _)| bond_key(&r.routine, clock.day)),
         memories: local.map(|(r, _)| MemoriesKey {
             region: valley.id,
             history: r
@@ -1420,6 +1422,38 @@ pub(crate) mod tests {
         person.boundaries.space_until = 4;
         assert!(standing(&Speech::default(), &routine, 3).contains("Needs space"));
         assert!(standing(&Speech::default(), &routine, 4).contains("Open to talk"));
+    }
+
+    #[test]
+    fn standing_and_bond_key_reflect_lazy_trust_decay() {
+        let mut routine = Routine::default();
+        let person = routine.people.entry(0).or_default();
+        person.greetings = 1;
+        person.trust = 6;
+        person.last_seen = 0;
+
+        let s = Speech::default();
+        assert_eq!(
+            standing(&s, &routine, 0),
+            "Trust 6 / Reputation +0 / Open to talk"
+        );
+        assert_eq!(
+            standing(&s, &routine, 2),
+            "Trust 4 / Reputation +0 / Open to talk"
+        );
+        assert_eq!(
+            standing(&s, &routine, 10),
+            "Trust 2 / Reputation +0 / Open to talk"
+        );
+
+        let day0 = bond_key(&routine, 0).unwrap();
+        let day2 = bond_key(&routine, 2).unwrap();
+        let day10 = bond_key(&routine, 10).unwrap();
+        assert_eq!(day0.trust, 6);
+        assert_eq!(day2.trust, 4);
+        assert_eq!(day10.trust, 2);
+        assert!(day0 != day2);
+        assert!(day2 != day10);
     }
 
     #[test]

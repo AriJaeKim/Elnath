@@ -1,10 +1,11 @@
 use crate::social::{
     Boundaries, CONFIDE_TRUST, HeardFrom, MAX_REPUTATION, MAX_TRUST, PATIENCE_GREETINGS,
-    REPUTATION_PER_FAVOUR, TRUST_SECONDS,
+    REPUTATION_PER_FAVOUR, TRUST_SECONDS, decayed_trust,
 };
 use crate::{
-    ACTIVITY_SECONDS, BUY_COST, Background, Commission, GOALS, Goal, Item, ItemKind, LocalEvent,
-    Memory, Motivation, Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather, WorldClock,
+    ACTIVITY_SECONDS, BUY_COST, Background, Commission, DAY_TICKS, GOALS, Goal, Item, ItemKind,
+    LocalEvent, Memory, Motivation, Npc, Personality, TICKS_PER_SECOND, TimeOfDay, Weather,
+    WorldClock,
 };
 use crate::{NpcDecisionRecord, NpcDecisionSource};
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,10 @@ const RESPONSE_TICKS: u64 = RESPONSE_SECONDS * TICKS_PER_SECOND as u64;
 const NEED_CAP: u16 = 12;
 /// Each resident keeps this many neighbour bonds. The weakest gives way to a newcomer.
 pub const MAX_BONDS: usize = 16;
+/// Each resident remembers at most this many players. The least recently seen
+/// entry is evicted deterministically (canonical actor-slot tie-break), never
+/// evicting the currently attended player when avoidable.
+pub const MAX_KNOWN_PLAYERS: usize = 64;
 /// Each resident keeps this many episodes. The oldest is forgotten first.
 pub const MAX_EPISODES: usize = 32;
 /// Seconds shared at the plaza before two residents count as friends.
@@ -41,6 +46,10 @@ pub const STALL_TAX_RAW: usize = 1;
 /// Raw material a sale adds to the seller's store.
 pub const SELLER_NET_RAW: usize = BUY_COST - STALL_TAX_RAW;
 
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 /// What one resident knows of one player, keyed by actor slot.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relationship {
@@ -55,12 +64,68 @@ pub struct Relationship {
     pub boundaries: Boundaries,
     /// Greetings pressed on a resident already attending, since the last favour or gift.
     pub pestered: u32,
+    /// Materialized passive trust decay subtracted from `trust` by
+    /// [`Self::effective_trust`], omitted when zero for legacy save parity.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    trust_decay: u32,
+    /// `(news_heard_tick, repeated)` for the newest gossip shared on a `Help`
+    /// interaction, independent of `favours` so saturation at `u32::MAX` never
+    /// causes gossip to repeat. `repeated == false` while being delivered on the
+    /// first `Help`; a subsequent `Help` flips it to `true` so daily offers surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_shared_news: Option<(u64, bool)>,
 }
 
 impl Relationship {
     /// A stall purchase can establish reputation before any direct contact.
     pub fn met(&self) -> bool {
         self.greetings > 0 || self.favours > 0 || self.gifts > 0
+    }
+
+    /// Effective trust at `current_day` with O(1) lazy decay (`MECHANICS_LOCK.md` #8).
+    pub const fn effective_trust(&self, current_day: u64) -> u32 {
+        decayed_trust(
+            self.trust.saturating_sub(self.trust_decay),
+            self.last_seen / DAY_TICKS,
+            current_day,
+        )
+    }
+
+    /// Materialize lazy trust decay up to `current_day` and apply `delta` earned trust.
+    pub(crate) fn add_trust(&mut self, delta: u32, current_day: u64) {
+        let current = self.effective_trust(current_day);
+        let target = current.saturating_add(delta).min(MAX_TRUST);
+        self.trust = self.trust.max(target);
+        self.trust_decay = self.trust.saturating_sub(target);
+    }
+
+    /// Materialize lazy trust decay up to `current_day` before advancing `last_seen`.
+    pub(crate) fn apply_trust_decay(&mut self, current_day: u64) {
+        self.add_trust(0, current_day);
+    }
+
+    /// Whether gossip heard at `heard` was already shared on an earlier `Help`.
+    pub(crate) fn news_already_shared(&self, heard: u64) -> bool {
+        matches!(
+            self.last_shared_news,
+            Some((shared_heard, true)) if heard <= shared_heard
+        )
+    }
+
+    /// Record fresh gossip delivery on a `Help` interaction. The first `Help`
+    /// for a given `heard` tick marks it as currently being delivered (`false`)
+    /// so immediate `reply`/`shared_news` reads surface it; any subsequent
+    /// `Help` marks it as already delivered (`true`) even if `favours` is
+    /// saturated at `u32::MAX`.
+    pub(crate) fn mark_news_shared(&mut self, heard: u64) {
+        match self.last_shared_news {
+            Some((shared_heard, _)) if heard <= shared_heard => {
+                self.last_shared_news = Some((shared_heard, true));
+            }
+            _ => {
+                self.last_shared_news = Some((heard, false));
+            }
+        }
     }
 }
 
@@ -75,6 +140,18 @@ pub struct Bond {
     /// What this resident has heard of the neighbour from others.
     pub reputation: i32,
     pub boundaries: Boundaries,
+}
+
+impl Bond {
+    /// Effective trust at `current_day` with O(1) lazy decay (`MECHANICS_LOCK.md` #8).
+    pub const fn effective_trust(&self, current_day: u64) -> u32 {
+        decayed_trust(self.trust, self.last_seen / DAY_TICKS, current_day)
+    }
+
+    /// Materialize lazy passive trust decay up to `current_day`.
+    pub(crate) fn apply_trust_decay(&mut self, current_day: u64) {
+        self.trust = self.effective_trust(current_day);
+    }
 }
 
 /// Players are actor slots and neighbours are resident slots.
@@ -196,18 +273,30 @@ impl Routine {
         self.people.get(&actor).is_some_and(Relationship::met)
     }
 
+    /// Validate every `people` entry's per-relationship invariants regardless
+    /// of map length, used both by [`Self::valid`] and before legacy trimming
+    /// of pre-cap saves with `> MAX_KNOWN_PLAYERS` entries.
+    pub(crate) fn people_entries_valid(&self, actors: usize, tick: u64, day: u64) -> bool {
+        self.people.iter().all(|(&i, p)| {
+            i < actors
+                && p.last_seen <= tick
+                && p.trust <= MAX_TRUST
+                && p.trust_decay <= p.trust
+                && (-MAX_REPUTATION..=MAX_REPUTATION).contains(&p.reputation)
+                && p.boundaries
+                    .valid(p.trust.saturating_sub(p.trust_decay), day)
+                && p.last_shared_news
+                    .is_none_or(|(heard, _)| heard <= tick && p.favours > 0)
+        })
+    }
+
     pub(crate) fn valid(&self, actors: usize, residents: usize, tick: u64, day: u64) -> bool {
         self.filled_day.is_none_or(|filled| filled <= day)
             && self.valid_receipts()
             && self.active_seconds < ACTIVITY_SECONDS
             && self.needs.iter().all(|&need| need <= NEED_CAP)
-            && self.people.iter().all(|(&i, p)| {
-                i < actors
-                    && p.last_seen <= tick
-                    && p.trust <= MAX_TRUST
-                    && (-MAX_REPUTATION..=MAX_REPUTATION).contains(&p.reputation)
-                    && p.boundaries.valid(p.trust, day)
-            })
+            && self.people.len() <= MAX_KNOWN_PLAYERS
+            && self.people_entries_valid(actors, tick, day)
             && self.responding_to.is_none_or(|i| self.has_met(i))
             && self.neighbours.len() <= MAX_BONDS
             && self.neighbours.iter().all(|(&i, b)| {
@@ -271,9 +360,30 @@ impl Routine {
         });
     }
 
+    /// Evict the oldest-seen known player with canonical actor-slot tie-break,
+    /// keeping the currently attended player when avoidable.
+    fn evict_known_player(&mut self) {
+        let victim = self
+            .people
+            .iter()
+            .min_by_key(|(slot, person)| {
+                (self.responding_to == Some(**slot), person.last_seen, **slot)
+            })
+            .map(|(&slot, _)| slot);
+        if let Some(slot) = victim {
+            self.people.remove(&slot);
+            if self.responding_to == Some(slot) {
+                self.responding_to = None;
+            }
+        }
+    }
+
     /// Trade can establish standing before the first in-person meeting.
     fn establish_standing(&mut self, actor: usize) {
         if !self.people.contains_key(&actor) {
+            while self.people.len() >= MAX_KNOWN_PLAYERS {
+                self.evict_known_player();
+            }
             let reputation = self.preceded(actor);
             self.people.insert(
                 actor,
@@ -283,6 +393,18 @@ impl Routine {
                 },
             );
         }
+    }
+
+    /// Deterministically trim legacy saves containing more than
+    /// [`MAX_KNOWN_PLAYERS`] entries using the same eviction order as live
+    /// inserts, preserving `responding_to` when avoidable. Returns whether any
+    /// entry was evicted.
+    pub(crate) fn trim_known_players(&mut self) -> bool {
+        let over = self.people.len() > MAX_KNOWN_PLAYERS;
+        while self.people.len() > MAX_KNOWN_PLAYERS {
+            self.evict_known_player();
+        }
+        over
     }
 
     /// Put raw supplies away. Whatever does not fit is lost.
@@ -315,11 +437,29 @@ impl Routine {
     pub(crate) fn meet(&mut self, actor: usize, helped: bool, tick: u64, clock: &WorldClock) {
         self.acquaint(actor, clock);
         let attending = self.responding_to == Some(actor);
-        let person = self.people.get_mut(&actor).unwrap();
+        let latest_news_heard = if helped {
+            self.heard
+                .iter()
+                .rev()
+                .find(|news| crate::dialogue::is_fresh_wordable_news(news, clock.day))
+                .map(|news| news.heard)
+        } else {
+            None
+        };
+        let Some(person) = self.people.get_mut(&actor) else {
+            return;
+        };
         if helped {
+            person.apply_trust_decay(clock.day);
             person.favours = person.favours.saturating_add(1);
             person.pestered = 0;
             person.boundaries.space_until = 0;
+            if person.boundaries.confides
+                && let Some(heard) = latest_news_heard
+            {
+                person.mark_news_shared(heard);
+            }
+            person.last_seen = tick;
             self.store(1);
             self.needs[Goal::Gather as usize] = 0;
             self.remember(clock, Event::HelpedByPlayer(actor));
@@ -342,8 +482,9 @@ impl Routine {
                 self.remember(clock, Event::AskedForSpace(actor));
                 return;
             }
+            person.apply_trust_decay(clock.day);
+            person.last_seen = tick;
         }
-        self.people.get_mut(&actor).unwrap().last_seen = tick;
         self.responding_to = Some(actor);
         self.select(Goal::Socialize);
     }
@@ -367,9 +508,11 @@ impl Routine {
     /// Called after receive so the giver is known and ordinary gift credit is preserved.
     pub(crate) fn fill(&mut self, from: usize, item: Item, clock: &WorldClock) {
         self.filled_day = Some(clock.day);
-        let person = self.people.get_mut(&from).expect("gift received");
-        person.trust = (person.trust + 2).min(MAX_TRUST);
-        person.boundaries.confides = person.trust >= CONFIDE_TRUST;
+        if let Some(person) = self.people.get_mut(&from) {
+            person.add_trust(2, clock.day);
+            person.boundaries.confides = person.effective_trust(clock.day) >= CONFIDE_TRUST
+                && person.boundaries.space_until <= clock.day;
+        }
         self.remember(clock, Event::FilledCommission { from, item });
     }
 
@@ -417,14 +560,27 @@ impl Routine {
             }
             _ => {}
         }
-        let person = self.people.get_mut(&actor).unwrap();
+        let Some(person) = self.people.get_mut(&actor) else {
+            return;
+        };
+        let needs_space = person.boundaries.space_until > clock.day;
+        person.apply_trust_decay(clock.day);
         person.last_seen = tick;
         person.gifts = person.gifts.saturating_add(1);
-        person.trust = person.trust.saturating_add(earned).min(MAX_TRUST);
+        if needs_space {
+            // An active personal-space boundary cannot be shortened or cleared
+            // by raw-reed or repeat gifting.
+            person.boundaries.confides = false;
+            self.remember(clock, Event::ReceivedGift { from: actor, item });
+            if local == Some(LocalEvent::SupplyShortage) {
+                self.remember(clock, Event::RelievedByPlayer(actor));
+            }
+            return;
+        }
+        person.add_trust(earned, clock.day);
         person.pestered = 0;
-        // A gift mends a strained welcome and, with enough trust, opens confidences.
         person.boundaries = Boundaries {
-            confides: person.trust >= CONFIDE_TRUST,
+            confides: person.effective_trust(clock.day) >= CONFIDE_TRUST,
             space_until: 0,
         };
         self.remember(clock, Event::ReceivedGift { from: actor, item });
@@ -448,6 +604,7 @@ impl Routine {
             }
         }
         let bond = self.neighbours.entry(neighbour).or_default();
+        bond.apply_trust_decay(clock.day);
         bond.seconds = bond.seconds.saturating_add(1);
         bond.last_seen = tick;
         if bond.seconds.is_multiple_of(TRUST_SECONDS) {
@@ -525,7 +682,7 @@ impl Routine {
             let repute = (person.reputation.max(0) / REPUTATION_PER_FAVOUR) as u32;
             let familiarity = person
                 .favours
-                .saturating_add(person.trust)
+                .saturating_add(person.effective_trust(clock.day))
                 .saturating_add(repute)
                 .min(2);
             if tick.saturating_sub(person.last_seen)
@@ -1223,5 +1380,116 @@ mod tests {
         assert!(old.clamp_supplies());
         assert_eq!(old.supplies, MAX_RESIDENT_SUPPLIES);
         assert!(!old.clamp_supplies());
+    }
+
+    #[test]
+    fn raw_reed_gift_cannot_clear_or_shorten_active_space_until() {
+        let day3 = WorldClock {
+            day: 3,
+            second_of_day: 0,
+            time: TimeOfDay::Dusk,
+            weather: Weather::Clear,
+        };
+        let mut routine = Routine::default();
+        // Pester the resident until they ask for a day of space (space_until = 4).
+        routine.meet(0, false, SECOND, &day3);
+        for _ in 0..PATIENCE_GREETINGS {
+            routine.meet(0, false, SECOND, &day3);
+        }
+        assert_eq!(routine.people[&0].boundaries.space_until, 4);
+        assert!(!routine.people[&0].boundaries.confides);
+        assert_eq!(routine.responding_to, None);
+
+        // Spamming a raw reed while space_until is active must not shorten or clear it.
+        let trust_before = routine.effective_trust(0, 3);
+        routine.receive(0, Item::raw(ItemKind::Reed), 2 * SECOND, &day3, None);
+        assert_eq!(routine.people[&0].boundaries.space_until, 4);
+        assert!(!routine.people[&0].boundaries.confides);
+        assert_eq!(routine.responding_to, None);
+        assert_eq!(routine.effective_trust(0, 3), trust_before);
+        assert!(routine.valid(1, 1, 2 * SECOND, 3));
+
+        // Even a crafted gift cannot bypass the active cooldown on the same day.
+        let pot = Item::crafted(ItemKind::Pot, Maker::Actor(0), SECOND, 2, 1);
+        routine.receive(0, pot, 3 * SECOND, &day3, None);
+        assert_eq!(routine.people[&0].boundaries.space_until, 4);
+        assert!(!routine.people[&0].boundaries.confides);
+        assert_eq!(routine.responding_to, None);
+        assert!(routine.valid(1, 1, 3 * SECOND, 3));
+
+        // Once day 4 arrives, the cooldown has elapsed and gifts work normally again.
+        let day4 = WorldClock { day: 4, ..day3 };
+        let tick4 = 4 * DAY_TICKS + SECOND;
+        routine.receive(0, pot, tick4, &day4, None);
+        assert_eq!(routine.people[&0].boundaries.space_until, 0);
+        assert!(routine.people[&0].boundaries.confides);
+        assert_eq!(routine.responding_to, Some(0));
+        assert!(routine.valid(1, 1, tick4, 4));
+    }
+
+    #[test]
+    fn known_players_are_bounded_with_deterministic_eviction_and_round_trip() {
+        assert_eq!(MAX_KNOWN_PLAYERS, 64);
+        let dusk = clock(TimeOfDay::Dusk, Weather::Clear);
+        let mut a = Routine::default();
+        let mut b = Routine::default();
+
+        // Actor 0 is actively being attended (responding_to = Some(0)) with the
+        // oldest last_seen; actors 1..=80 arrive later via sales/meetings.
+        for routine in [&mut a, &mut b] {
+            routine.meet(0, false, 10, &dusk);
+            assert_eq!(routine.responding_to, Some(0));
+            let maker = Maker::Resident(crate::LotId {
+                region: crate::RegionId {
+                    seed: 1,
+                    x: 0,
+                    z: 0,
+                },
+                slot: 0,
+            });
+            let pot = Item::crafted(ItemKind::Pot, maker, SECOND, 1, 1);
+            // Insert 80 additional distinct players while actor 0 stays actively attended.
+            for actor in 1..=80 {
+                // Sales do not hijack responding_to, exercising active-player protection
+                // and canonical ActorId tie-breaking (all share last_seen == 0).
+                routine.sell(actor, pot, ItemKind::Reed, &dusk);
+                assert!(routine.people.len() <= MAX_KNOWN_PLAYERS);
+            }
+        }
+
+        assert_eq!(a.people.len(), MAX_KNOWN_PLAYERS);
+        // Deterministic state across independent runs.
+        assert_eq!(a, b);
+        // Actively interacting player 0 was protected from eviction.
+        assert!(a.people.contains_key(&0));
+        assert_eq!(a.responding_to, Some(0));
+        // Lowest ActorIds among the tied oldest-seen sales (1..=17) were evicted first,
+        // retaining 0 plus the 63 newest players (18..=80).
+        for evicted in 1..=17 {
+            assert!(
+                !a.people.contains_key(&evicted),
+                "expected {evicted} evicted"
+            );
+        }
+        for retained in 18..=80 {
+            assert!(
+                a.people.contains_key(&retained),
+                "expected {retained} retained"
+            );
+        }
+        assert!(a.valid(81, 1, 100, 0));
+
+        // Round-trip serialization preserves exact deterministic state.
+        let json = serde_json::to_vec(&a).unwrap();
+        let restored: Routine = serde_json::from_slice(&json).unwrap();
+        assert_eq!(restored, a);
+        assert_eq!(serde_json::to_vec(&restored).unwrap(), json);
+        assert!(restored.valid(81, 1, 100, 0));
+
+        // A forged save with > MAX_KNOWN_PLAYERS fails Routine::valid.
+        let mut forged = a.clone();
+        forged.people.insert(99, Relationship::default());
+        assert_eq!(forged.people.len(), MAX_KNOWN_PLAYERS + 1);
+        assert!(!forged.valid(100, 1, 100, 0));
     }
 }

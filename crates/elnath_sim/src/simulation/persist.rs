@@ -107,6 +107,28 @@ impl RegionDelta<'_> {
         })
     }
 
+    /// Deterministically trim legacy pre-cap `people` maps above
+    /// [`crate::routine::MAX_KNOWN_PLAYERS`], validating all entries first so malformed
+    /// excess entries are rejected instead of silently evicted.
+    pub fn trim_known_players(&mut self, actors: usize, day: u64) -> Result<bool, &'static str> {
+        let mut trimmed = false;
+        let tick = self.tick;
+        for resident in &mut self.residents {
+            if resident.routine.people.len() > crate::routine::MAX_KNOWN_PLAYERS {
+                if !resident.routine.people_entries_valid(actors, tick, day)
+                    || !resident
+                        .routine
+                        .responding_to
+                        .is_none_or(|i| resident.routine.has_met(i))
+                {
+                    return Err("Invalid checkpoint population");
+                }
+                trimmed |= resident.routine.to_mut().trim_known_players();
+            }
+        }
+        Ok(trimmed)
+    }
+
     #[cfg(test)]
     pub fn supplies_mut(&mut self) -> impl Iterator<Item = &mut u16> {
         let residents = self.residents.iter_mut();
@@ -214,13 +236,32 @@ impl Simulation {
     }
 
     /// Replace a fresh simulation's state with a saved one that fits it. Stores
-    /// saved before [`MAX_RESIDENT_SUPPLIES`] existed are cut down to it.
+    /// saved before [`MAX_RESIDENT_SUPPLIES`] existed are cut down to it, and
+    /// legacy saves with more than [`crate::routine::MAX_KNOWN_PLAYERS`] relationships
+    /// are deterministically trimmed after validating every entry.
     fn adopt(mut self, mut state: State) -> Result<Self, &'static str> {
         let sim = &mut self;
         let (actors, population) = (state.actors.len(), state.residents.len());
         let second = state.tick / u64::from(TICKS_PER_SECOND);
-        if state.clock != WorldClock::at(sim.region.seed, state.tick)
-            || !state.events.valid(&state.clock, second)
+        if state.clock != WorldClock::at(sim.region.seed, state.tick) {
+            return Err("Invalid checkpoint population");
+        }
+        for resident in &mut state.residents {
+            if resident.routine.people.len() > crate::routine::MAX_KNOWN_PLAYERS {
+                if !resident
+                    .routine
+                    .people_entries_valid(actors, state.tick, state.clock.day)
+                    || !resident
+                        .routine
+                        .responding_to
+                        .is_none_or(|i| resident.routine.has_met(i))
+                {
+                    return Err("Invalid checkpoint population");
+                }
+                resident.routine.trim_known_players();
+            }
+        }
+        if !state.events.valid(&state.clock, second)
             || population != sim.slots.len()
             || !state.market.valid(state.tick, |item| {
                 ListingId::of(item).is_some_and(|id| id.maker.region == sim.region)

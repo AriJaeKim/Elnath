@@ -24,28 +24,51 @@ impl Shore {
         }
     }
 
+    /// Water depth in positive integer millimetres at `[x, z]`, or `0` on dry
+    /// ground and right on the waterline.
+    ///
+    /// Guarantees 100% parity with [`Shore::submerged`]:
+    /// `self.water_depth_mm(at) > 0` if and only if `self.submerged(at)`.
+    /// Uses widened integer arithmetic (`i64`/`i128`) so extreme coordinates,
+    /// elevations, and water levels never overflow.
+    pub fn water_depth_mm(&self, at: [i32; 2]) -> i64 {
+        if self.side < 2 || self.spacing_mm <= 0 {
+            return 0;
+        }
+        let s = i64::from(self.spacing_mm);
+        let max_cell = (self.side - 2) as i64;
+        let cell = at.map(|v| (i64::from(v) / s).clamp(0, max_cell));
+        let [fx, fz] = [0, 1].map(|k| i128::from((i64::from(at[k]) - cell[k] * s).clamp(0, s)));
+        let near = cell[1] as usize * self.side + cell[0] as usize;
+        let corners = [near, near + 1, near + self.side, near + self.side + 1];
+        let Some(level) = corners.iter().filter_map(|&k| self.water_mm[k]).max() else {
+            return 0;
+        };
+        // The physics heightfield splits each cell between its +X and +Z
+        // corners. Scaled by the spacing in i128, the height on it stays exact
+        // and overflow-free across the entire i32 range.
+        let [h00, h10, h01, h11] = corners.map(|k| i128::from(self.heights_mm[k]));
+        let s128 = i128::from(s);
+        let ground = if fx + fz <= s128 {
+            h00 * s128 + (h10 - h00) * fx + (h01 - h00) * fz
+        } else {
+            h11 * s128 + (h01 - h11) * (s128 - fx) + (h10 - h11) * (s128 - fz)
+        };
+        let diff_scaled = i128::from(level) * s128 - ground;
+        if diff_scaled <= 0 {
+            0
+        } else {
+            // Ceiling division preserves strict `> 0` parity even for
+            // sub-millimetre depths along shallow shorelines.
+            ((diff_scaled + s128 - 1) / s128).min(i64::MAX as i128) as i64
+        }
+    }
+
     /// Whether the ground at `[x, z]` is below the water drawn over its cell.
     /// A cell holds water when any corner does, up to where the bank rises
     /// through the surface.
     pub fn submerged(&self, at: [i32; 2]) -> bool {
-        let spacing = self.spacing_mm;
-        let cell = at.map(|v| (v / spacing).clamp(0, self.side as i32 - 2));
-        let [fx, fz] = [0, 1].map(|k| i64::from((at[k] - cell[k] * spacing).clamp(0, spacing)));
-        let near = cell[1] as usize * self.side + cell[0] as usize;
-        let corners = [near, near + 1, near + self.side, near + self.side + 1];
-        let Some(level) = corners.iter().filter_map(|&k| self.water_mm[k]).max() else {
-            return false;
-        };
-        // The physics heightfield splits each cell between its +X and +Z
-        // corners. Scaled by the spacing, the height on it stays exact.
-        let [h00, h10, h01, h11] = corners.map(|k| i64::from(self.heights_mm[k]));
-        let s = i64::from(spacing);
-        let ground = if fx + fz <= s {
-            h00 * s + (h10 - h00) * fx + (h01 - h00) * fz
-        } else {
-            h11 * s + (h01 - h11) * (s - fx) + (h10 - h11) * (s - fz)
-        };
-        ground < i64::from(level) * s
+        self.water_depth_mm(at) > 0
     }
 
     /// Dry points at least `margin_mm` from every edge, nearest to `from`
@@ -77,6 +100,7 @@ impl Shore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     /// Two by two cells of one metre. The middle sample is a flooded pit.
     fn pit() -> Shore {
@@ -91,21 +115,108 @@ mod tests {
         shore
     }
 
+    /// Reference implementation of the original `Shore::submerged` inequality
+    /// using `i128` so tests cross-check `water_depth_mm` independently.
+    fn reference_submerged(shore: &Shore, at: [i32; 2]) -> bool {
+        let s = i64::from(shore.spacing_mm);
+        let cell = at.map(|v| (i64::from(v) / s).clamp(0, (shore.side - 2) as i64));
+        let [fx, fz] = [0, 1].map(|k| i128::from((i64::from(at[k]) - cell[k] * s).clamp(0, s)));
+        let near = cell[1] as usize * shore.side + cell[0] as usize;
+        let corners = [near, near + 1, near + shore.side, near + shore.side + 1];
+        let Some(level) = corners.iter().filter_map(|&k| shore.water_mm[k]).max() else {
+            return false;
+        };
+        let [h00, h10, h01, h11] = corners.map(|k| i128::from(shore.heights_mm[k]));
+        let s128 = i128::from(s);
+        let ground = if fx + fz <= s128 {
+            h00 * s128 + (h10 - h00) * fx + (h01 - h00) * fz
+        } else {
+            h11 * s128 + (h01 - h11) * (s128 - fx) + (h10 - h11) * (s128 - fz)
+        };
+        ground < i128::from(level) * s128
+    }
+
     #[test]
     fn the_waterline_follows_the_physics_triangles() {
         let shore = pit();
         assert!(shore.submerged([1_000, 1_000]));
+        assert_eq!(shore.water_depth_mm([1_000, 1_000]), 500);
         // Halfway up the bank the ground meets the surface and counts as dry.
         assert!(shore.submerged([1_000, 501]));
+        assert_eq!(shore.water_depth_mm([1_000, 501]), 1);
         assert!(!shore.submerged([1_000, 500]));
+        assert_eq!(shore.water_depth_mm([1_000, 500]), 0);
         // The pit is the far corner of the first cell, whose near triangle is
         // flat, and the near corner of the last.
         assert!(!shore.submerged([500, 500]));
+        assert_eq!(shore.water_depth_mm([500, 500]), 0);
         assert!(shore.submerged([751, 751]) && !shore.submerged([750, 750]));
         assert!(shore.submerged([1_249, 1_249]) && !shore.submerged([1_250, 1_250]));
         // In the other two cells the diagonal runs through the pit.
         assert!(shore.submerged([501, 1_000]) && !shore.submerged([500, 1_499]));
         assert!([0, 2_000].iter().all(|&v| !shore.submerged([v, v])));
+    }
+
+    #[test]
+    fn water_depth_matches_submerged_across_dense_10k_grid_and_shallow_slope() {
+        let shore = pit();
+        // 101 x 101 = 10,201 grid samples spanning dry land, shoreline, and pit.
+        let mut checked = 0usize;
+        for iz in 0..=100 {
+            for ix in 0..=100 {
+                let at = [ix * 20, iz * 20];
+                let depth = shore.water_depth_mm(at);
+                let sub = shore.submerged(at);
+                let ref_sub = reference_submerged(&shore, at);
+                assert_eq!(sub, ref_sub, "at {at:?}");
+                assert_eq!(depth > 0, sub, "parity mismatch at {at:?}: depth={depth}");
+                assert!(depth >= 0);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 10_201);
+
+        // Shallow sub-millimetre submerged cell: 1 mm rise over 2,000 mm spacing.
+        let shallow = Shore {
+            side: 2,
+            spacing_mm: 2_000,
+            heights_mm: vec![99, 100, 100, 100],
+            water_mm: vec![Some(100), None, None, None],
+        };
+        // At [1_999, 0], ground is 99 + 1999/2000 < 100, so sub-mm submerged => depth must be 1 > 0.
+        assert!(shallow.submerged([1_999, 0]));
+        assert_eq!(shallow.water_depth_mm([1_999, 0]), 1);
+        assert!(!shallow.submerged([2_000, 0]));
+        assert_eq!(shallow.water_depth_mm([2_000, 0]), 0);
+    }
+
+    #[test]
+    fn extreme_coordinates_and_elevations_never_overflow() {
+        let extreme = Shore {
+            side: 2,
+            spacing_mm: i32::MAX,
+            heights_mm: vec![i32::MIN, i32::MAX, i32::MAX, i32::MIN],
+            water_mm: vec![Some(i32::MAX), Some(i32::MIN), None, Some(0)],
+        };
+        for at in [
+            [i32::MIN, i32::MIN],
+            [i32::MAX, i32::MAX],
+            [i32::MIN, i32::MAX],
+            [i32::MAX, i32::MIN],
+            [0, 0],
+            [1, 1],
+        ] {
+            let depth = extreme.water_depth_mm(at);
+            let sub = extreme.submerged(at);
+            assert_eq!(depth > 0, sub);
+            assert_eq!(sub, reference_submerged(&extreme, at));
+            assert!(depth >= 0);
+        }
+        // At [0, 0], ground = i32::MIN, water = i32::MAX => depth = 2^32 - 1.
+        assert_eq!(
+            extreme.water_depth_mm([0, 0]),
+            i64::from(i32::MAX) - i64::from(i32::MIN)
+        );
     }
 
     #[test]
@@ -127,5 +238,38 @@ mod tests {
         let mut shore = pit();
         shore.water_mm.fill(Some(1_001));
         assert_eq!(shore.dry_near([400, 400], 100).next(), None);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn water_depth_parity_on_random_cells_and_extreme_coords(
+            spacing_mm in 1i32..=10_000,
+            h00 in -50_000i32..=50_000,
+            h10 in -50_000i32..=50_000,
+            h01 in -50_000i32..=50_000,
+            h11 in -50_000i32..=50_000,
+            w00 in prop::option::of(-50_000i32..=50_000),
+            w10 in prop::option::of(-50_000i32..=50_000),
+            w01 in prop::option::of(-50_000i32..=50_000),
+            w11 in prop::option::of(-50_000i32..=50_000),
+            x in prop_oneof![-1_000i32..=11_000, Just(i32::MIN), Just(i32::MAX)],
+            z in prop_oneof![-1_000i32..=11_000, Just(i32::MIN), Just(i32::MAX)],
+        ) {
+            let shore = Shore {
+                side: 2,
+                spacing_mm,
+                heights_mm: vec![h00, h10, h01, h11],
+                water_mm: vec![w00, w10, w01, w11],
+            };
+            let at = [x, z];
+            let depth = shore.water_depth_mm(at);
+            let sub = shore.submerged(at);
+            let ref_sub = reference_submerged(&shore, at);
+            prop_assert!(depth >= 0);
+            prop_assert_eq!(sub, ref_sub);
+            prop_assert_eq!(depth > 0, sub);
+        }
     }
 }
