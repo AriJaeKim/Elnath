@@ -13,7 +13,7 @@ use crate::{
     silk::RenderStyleMode,
 };
 use bevy::{
-    camera::visibility::VisibilityRange,
+    camera::visibility::{NoAutoAabb, VisibilityRange},
     light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
@@ -183,10 +183,16 @@ fn refresh(
     valley: Option<Res<Valley>>,
     visuals: Query<&HorizonVisual>,
 ) {
-    let Some(centre) = valley.map(|valley| valley.id) else {
+    let Some(valley) = valley else {
         return;
     };
-    if horizon.settled && horizon.last_centre == Some(centre) {
+    let centre = valley.id;
+    let missing_drawn = visuals.is_empty() && horizon.tiles.keys().any(|id| *id != centre);
+    if horizon.settled
+        && horizon.last_centre == Some(centre)
+        && !valley.is_changed()
+        && !missing_drawn
+    {
         return;
     }
     let Horizon {
@@ -365,6 +371,7 @@ fn draw(
             mark(),
             NotShadowCaster,
             bounds,
+            NoAutoAabb,
             Mesh3d(meshes.add(cards)),
             MeshMaterial3d(palette.cards.clone()),
             place,
@@ -984,24 +991,45 @@ mod tests {
 
     #[test]
     fn neighbour_impostor_cards_use_explicit_aabb_for_frustum_culling() {
-        use bevy::camera::{primitives::Aabb, visibility::NoFrustumCulling};
+        use bevy::camera::{
+            primitives::Aabb,
+            visibility::{NoFrustumCulling, calculate_bounds},
+        };
 
         let mut app = app(42);
+        app.add_systems(PostUpdate, calculate_bounds);
         settle(&mut app);
         let world = app.world_mut();
         let mut cards = world.query_filtered::<(
             Option<&Aabb>,
+            Has<NoAutoAabb>,
             Has<NoFrustumCulling>,
             &Mesh3d,
         ), With<MeshMaterial3d<Impostor>>>();
         let meshes = world.resource::<Assets<Mesh>>();
         let mut count = 0;
-        for (aabb, no_cull, mesh_handle) in cards.iter(world) {
+        for (aabb, no_auto_aabb, no_cull, mesh_handle) in cards.iter(world) {
             count += 1;
+            assert!(
+                no_auto_aabb,
+                "impostor tile must carry NoAutoAabb so calculate_bounds keeps crown bounds"
+            );
             assert!(!no_cull, "impostor tile must be frustum-culled");
             let aabb = aabb.expect("impostor tile must carry an explicit Aabb");
             assert!(aabb.half_extents.min_element() > 0.);
             let mesh = meshes.get(&mesh_handle.0).unwrap();
+            let feet_max_y = positions(mesh)
+                .iter()
+                .map(|p| p[1])
+                .fold(f32::NEG_INFINITY, f32::max);
+            // Crown expansion extends well above the flat feet-only mesh vertices;
+            // calculate_bounds would have collapsed max.y down to feet_max_y.
+            assert!(
+                aabb.max().y > feet_max_y + 1.0,
+                "card Aabb max.y {} was overwritten toward feet-only {}",
+                aabb.max().y,
+                feet_max_y
+            );
             for &point in positions(mesh) {
                 let p = Vec3::from(point);
                 let lo = Vec3::from(aabb.min());
@@ -1013,6 +1041,30 @@ mod tests {
             }
         }
         assert_eq!(count, MAX_TILES - 1);
+    }
+
+    #[test]
+    fn refresh_redraws_after_same_frame_double_crossing_back_to_same_region() {
+        let mut app = app(42);
+        settle(&mut app);
+        let original_total = audit(&mut app);
+        let same_bundle = bundle(42, IVec2::ZERO);
+
+        // Simulate A -> B -> A across two fixed ticks in one render frame:
+        // all RegionVisual entities were despawned and Valley was re-inserted
+        // with the same RegionId before Update runs `refresh`.
+        let world = app.world_mut();
+        let old: Vec<_> = world
+            .query_filtered::<Entity, With<RegionVisual>>()
+            .iter(world)
+            .collect();
+        for entity in old {
+            world.despawn(entity);
+        }
+        world.insert_resource(Valley::new(&same_bundle.region));
+        app.update();
+
+        assert_eq!(audit(&mut app), original_total);
     }
 
     #[test]

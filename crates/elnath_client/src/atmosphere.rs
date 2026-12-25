@@ -611,6 +611,18 @@ fn fade(time: TimeOfDay, previous: Option<f32>, dt: f32) -> f32 {
     previous.map_or(target, |old| old + (target - old).clamp(-dt / 2., dt / 2.))
 }
 
+/// Smoothly eases the extra nocturnal lamp gain (`1.0` -> `NIGHT_LAMP_GAIN`)
+/// across the Dusk -> Night boundary over the same 2 s cadence as [`fade`].
+fn night_warmth(time: TimeOfDay, previous: Option<f32>, dt: f32) -> f32 {
+    let target = if time == TimeOfDay::Night {
+        NIGHT_LAMP_GAIN
+    } else {
+        1.0
+    };
+    let step = (NIGHT_LAMP_GAIN - 1.0) * dt / 2.;
+    previous.map_or(target, |old| old + (target - old).clamp(-step, step))
+}
+
 fn illuminate(
     sky: Res<Sky>,
     time: Res<Time>,
@@ -620,17 +632,25 @@ fn illuminate(
     palette: Res<Palette>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let previous = state.map(|(level, _)| level);
+    let snap = suite.is_some();
     let level = fade(
         sky.0.time,
-        if suite.is_some() { None } else { previous },
+        if snap {
+            None
+        } else {
+            state.map(|(level, _)| level)
+        },
         time.delta_secs(),
     );
-    let warmth = if sky.0.time == TimeOfDay::Night {
-        NIGHT_LAMP_GAIN
-    } else {
-        1.0
-    };
+    let warmth = night_warmth(
+        sky.0.time,
+        if snap {
+            None
+        } else {
+            state.map(|(_, warmth)| warmth)
+        },
+        time.delta_secs(),
+    );
     let next = (level, warmth);
     if *state == Some(next) && !palette.is_changed() {
         return;
@@ -1729,5 +1749,31 @@ mod tests {
         assert!(range >= GASLAMP_RANGE_M);
         let amber = dusk_color.to_srgba();
         assert!(amber.red > amber.green && amber.green > amber.blue);
+
+        // Live Dusk -> Night transition eases warmth smoothly rather than stepping instantaneously.
+        let mut live_app = pool_app();
+        live_app.add_systems(Update, illuminate);
+        let step_live = |app: &mut App, time_of_day: TimeOfDay, dt_s: f32| -> f32 {
+            let mut time = Time::<()>::default();
+            time.advance_by(Duration::from_secs_f32(dt_s));
+            app.insert_resource(time)
+                .insert_resource(Sky(phase(time_of_day, Weather::Rain)));
+            app.update();
+            let world = app.world_mut();
+            world
+                .query::<&PointLight>()
+                .iter(world)
+                .next()
+                .unwrap()
+                .intensity
+        };
+        let at_dusk = step_live(&mut live_app, TimeOfDay::Dusk, 0.);
+        let mid_night = step_live(&mut live_app, TimeOfDay::Night, 0.5);
+        let full_night = step_live(&mut live_app, TimeOfDay::Night, 2.0);
+        assert!(
+            mid_night > at_dusk && mid_night < full_night,
+            "dusk={at_dusk} mid={mid_night} full={full_night}"
+        );
+        assert!((full_night - at_dusk * NIGHT_LAMP_GAIN).abs() < 1e-2);
     }
 }
