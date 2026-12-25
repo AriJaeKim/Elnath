@@ -1,2 +1,62 @@
 civics-panel-title = TOWN NOTICEBOARD
 civics-panel-header = POSTED NOTICES
+civics-panel-keys = B CLOSE   V CLUE   O RESOLVE   P POST   TAB CYCLE
+civics-section-broadsheet = KAWARABAN BROADSHEET
+civics-broadsheet-issue = { $edition } #{ $issue }  /  Day { $day }
+civics-broadsheet-empty = No broadsheet published yet
+civics-notice-line = #{ $id } { $kind }  /  { $item } x{ $qty } Q{ $quality }+  /  { $coins }c
+civics-notice-civic-line = #{ $id } { $kind }  /  Until Day { $expiry }
+civics-notices-empty = No notices posted
+civics-section-arc = TOWN STORY ARC
+civics-arc-status = { $phase }  /  Clues { $clues }
+civics-arc-resolved = { $phase }  /  { $outcome }
+civics-arc-gentle = Gently concluded
+civics-arc-idle = Idle  /  Press V near plaza to investigate
+civics-action-investigate = [V] Investigate clue #{ $clue }
+civics-action-resolve = [O] Resolve arc ({ $path })
+civics-action-post = [P] Post { $kind } ({ $item })
+
+# Kawaraban broadsheet edition badges
+kawaraban-edition-daily = DAILY GAZETTE
+kawaraban-edition-gogai = GOGAI EXTRA
+
+# Kawaraban broadsheet headline templates
+kawaraban-craft-masterwork = Artisan #{ $subject } forged quality { $value } masterwork
+kawaraban-shortage-started = Storm shortage declared ({ $value } supplies needed)
+kawaraban-shortage-cleared = Helper #{ $subject } relieved the town shortage
+kawaraban-dusk-gathering = Residents ({ $secondary }) gathered at the plaza at dusk
+kawaraban-bridge-repaired = Carrier #{ $subject } reopened the valley crossing
+kawaraban-market-record = Market set a new record of { $value } coins
+kawaraban-meibutsu-arrived = Distant omiyage arrived for resident #{ $subject } (+{ $value } bp)
+kawaraban-arc-resolved = Story arc #{ $subject } concluded peacefully ({ $value } clues)
+kawaraban-storm-shelter = Town ({ $secondary }) sheltered from the passing storm
+kawaraban-commission-done = Artisan #{ $subject } completed commission (value { $value })
+kawaraban-festival-eve = Lanterns lit for festival eve ({ $value })
+kawaraban-gogai-bulletin = Urgent bulletin #{ $subject } (index { $value })
+
+# Meibutsu regional origin biomes
+meibutsu-biome-meadow-valley = Meadow Valley
+meibutsu-biome-highland-pine = Highland Pine
+meibutsu-biome-riverside-stone = Riverside Stone
+meibutsu-biome-coastal-mist = Coastal Mist
+
+# Noticeboard card kinds
+notice-kind-commission = Commission
+notice-kind-offering = Offering
+notice-kind-shortage-help = Shortage Help
+notice-kind-tea-gathering = Tea Gathering
+notice-kind-meibutsu-wanted = Meibutsu Wanted
+notice-kind-arc-clue-lead = Clue Lead
+
+# Kishotenketsu story arc phases
+arc-phase-ki = Ki (Introduction)
+arc-phase-sho = Sho (Development)
+arc-phase-ten = Ten (Twist)
+arc-phase-ketsu = Ketsu (Resolution)
+
+# Peaceful non-combat story arc resolution paths
+arc-resolve-craft = Craft
+arc-resolve-dialogue = Dialogue
+arc-resolve-observation = Observation
+arc-resolve-shared-tea = Shared Tea
+arc-resolve-civic-aid = Civic Aid

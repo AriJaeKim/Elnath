@@ -1,3 +1,679 @@
-use bevy::prelude::App;
+//! Civics HUD panel: Kawaraban broadsheet headlines, regional noticeboard cards,
+//! and Kishōtenketsu story arc clues/resolution.
+//!
+//! Strictly read-only against simulation state; every player action submits
+//! through [`QueuedIntent`] with zero client-side simulation mutation.
+use crate::{
+    customizer::Studio,
+    dialogue::{Speech, tr},
+    hud,
+    live::{QueuedIntent, RegionJournal},
+    smoke::Capture,
+};
+use bevy::{ecs::change_detection::Tick, prelude::*};
+use elnath_core::{
+    ItemKind,
+    chronicle::{HeadlineEntry, MAX_HEADLINES_PER_ISSUE},
+    notice::{NoticeCard, NoticeKind},
+};
+use elnath_sim::{
+    CivicsView, RegionIntent,
+    arc::{ArcOutcome, ClueId, ResolutionPath},
+};
+use fluent_bundle::FluentArgs;
 
-pub(super) fn register(_: &mut App) {}
+/// Visible noticeboard card slots rendered inside the Civics overlay panel.
+const MAX_VISIBLE_NOTICES: usize = 4;
+
+const PANEL_WIDTH_PX: i32 = 436;
+const PANEL_HEIGHT_PX: i32 = 428;
+const PANEL_ROW_WIDTH_PX: i32 = 408;
+
+/// Peaceful non-combat story arc resolution paths cycled with `Tab`.
+const PEACEFUL_PATHS: [ResolutionPath; 5] = [
+    ResolutionPath::SharedTea,
+    ResolutionPath::Dialogue,
+    ResolutionPath::Craft,
+    ResolutionPath::Observation,
+    ResolutionPath::CivicAid,
+];
+
+/// Structured noticeboard card templates cycled with `Tab`.
+const NOTICE_PRESETS: [(NoticeKind, ItemKind, u8, u8); 3] = [
+    (NoticeKind::TeaGathering, ItemKind::WayfarerRation, 0, 0),
+    (NoticeKind::Commission, ItemKind::Pot, 1, 30),
+    (NoticeKind::ArcClueLead, ItemKind::Reed, 0, 0),
+];
+
+/// Presentation-only toggle and cursor state for the Civics panel.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CivicsPanel {
+    pub open: bool,
+    pub path_index: usize,
+    pub notice_index: usize,
+}
+
+impl CivicsPanel {
+    pub(crate) fn selected_path(&self) -> ResolutionPath {
+        PEACEFUL_PATHS[self.path_index % PEACEFUL_PATHS.len()]
+    }
+
+    pub(crate) fn selected_notice(&self) -> (NoticeKind, ItemKind, u8, u8) {
+        NOTICE_PRESETS[self.notice_index % NOTICE_PRESETS.len()]
+    }
+
+    pub(crate) fn cycle_selection(&mut self) {
+        self.path_index = (self.path_index + 1) % PEACEFUL_PATHS.len();
+        self.notice_index = (self.notice_index + 1) % NOTICE_PRESETS.len();
+    }
+}
+
+#[derive(Component)]
+struct CivicsPanelRoot;
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum CivicsLine {
+    Title,
+    Keys,
+    BroadsheetHeader,
+    BroadsheetIssue,
+    Headline(usize),
+    NoticeHeader,
+    Notice(usize),
+    ArcHeader,
+    ArcStatus,
+    ActionInvestigate,
+    ActionResolve,
+    ActionPost,
+}
+
+#[derive(Default)]
+struct RenderCache {
+    speech_tick: Option<Tick>,
+    last_view: Option<CivicsView>,
+    last_clue: Option<ClueId>,
+    last_path: Option<ResolutionPath>,
+    last_notice: Option<(NoticeKind, ItemKind, u8, u8)>,
+}
+
+pub(super) fn register(app: &mut App) {
+    if crate::qa::staged(app.world()) || app.world().contains_resource::<Capture>() {
+        return;
+    }
+    app.init_resource::<CivicsPanel>().add_systems(
+        Update,
+        (handle_input, sync_panel)
+            .chain()
+            .after(crate::customizer::edit)
+            .before(hud::fit),
+    );
+}
+
+/// Choose the next undiscovered clue for the region's active arc, or `ClueId(1)`
+/// when the region arc has not yet materialized.
+pub(crate) fn next_clue_id(journal: Option<&RegionJournal>) -> ClueId {
+    if let Some(arc) = journal.and_then(|j| j.sim().living().civics.arc.active()) {
+        for (idx, clue) in arc.clues.iter().enumerate() {
+            if (arc.discovered_mask & (1u16 << idx)) == 0 {
+                let prereq_met = clue.prerequisite.is_none_or(|pid| {
+                    arc.clues
+                        .iter()
+                        .position(|c| c.id == pid)
+                        .is_some_and(|p_idx| (arc.discovered_mask & (1u16 << p_idx)) != 0)
+                });
+                if prereq_met {
+                    return clue.id;
+                }
+            }
+        }
+        if let Some(first) = arc.clues.first() {
+            return first.id;
+        }
+    }
+    ClueId(1)
+}
+
+/// Format a zero-free-text Kawaraban headline entry through Fluent localization.
+pub(crate) fn format_headline(speech: &Speech, entry: &HeadlineEntry) -> String {
+    let mut args = FluentArgs::new();
+    args.set("subject", entry.subject);
+    args.set("secondary", entry.secondary);
+    args.set("value", entry.value);
+    args.set("salience", entry.salience);
+    speech.format(entry.fluent_key(), &args)
+}
+
+/// Format a zero-free-text noticeboard card through Fluent localization.
+pub(crate) fn format_notice_card(speech: &Speech, card: &NoticeCard) -> String {
+    let kind = speech.label(card.fluent_key());
+    if card.kind.uses_quantity() {
+        tr!(
+            speech,
+            "civics-notice-line",
+            id = card.id.to_string(),
+            kind = kind,
+            item = speech.item(card.item),
+            qty = u32::from(card.quantity),
+            quality = u32::from(card.min_quality),
+            coins = card.price_coins.to_string()
+        )
+    } else {
+        tr!(
+            speech,
+            "civics-notice-civic-line",
+            id = card.id.to_string(),
+            kind = kind,
+            expiry = card.expiry_day.to_string()
+        )
+    }
+}
+
+fn handle_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    studio: Res<Studio>,
+    journal: Option<Res<RegionJournal>>,
+    mut panel: ResMut<CivicsPanel>,
+    mut queued: ResMut<QueuedIntent>,
+) {
+    if studio.open {
+        if panel.open {
+            panel.open = false;
+        }
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyB) {
+        panel.open = !panel.open;
+        return;
+    }
+    if !panel.open {
+        return;
+    }
+    if keys.just_pressed(KeyCode::Tab) {
+        panel.cycle_selection();
+    }
+    if queued.0.is_some() {
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyV) {
+        let clue = next_clue_id(journal.as_deref());
+        queued.0 = Some(RegionIntent::InvestigateClue { clue });
+    } else if keys.just_pressed(KeyCode::KeyO) {
+        let path = panel.selected_path();
+        queued.0 = Some(RegionIntent::ResolveArc { path });
+    } else if keys.just_pressed(KeyCode::KeyP) {
+        let (kind, wanted, quantity, min_quality) = panel.selected_notice();
+        queued.0 = Some(RegionIntent::PostNotice {
+            kind,
+            wanted,
+            quantity,
+            min_quality,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_panel(
+    panel: Res<CivicsPanel>,
+    speech: Res<Speech>,
+    journal: Option<Res<RegionJournal>>,
+    root: Option<Single<Entity, With<CivicsPanelRoot>>>,
+    mut lines: Query<(&CivicsLine, &mut Text)>,
+    mut cache: Local<RenderCache>,
+    mut commands: Commands,
+) {
+    if !panel.open {
+        if let Some(entity) = root {
+            commands.entity(*entity).despawn();
+            *cache = RenderCache::default();
+        }
+        return;
+    }
+
+    let view = journal
+        .as_deref()
+        .map(|j| j.sim().region_board().civics)
+        .unwrap_or_default();
+    let next_clue = next_clue_id(journal.as_deref());
+    let path = panel.selected_path();
+    let notice = panel.selected_notice();
+
+    if root.is_none() {
+        spawn_panel(&mut commands, &speech, &view, next_clue, path, notice);
+        cache.speech_tick = Some(speech.last_changed());
+        cache.last_view = Some(view);
+        cache.last_clue = Some(next_clue);
+        cache.last_path = Some(path);
+        cache.last_notice = Some(notice);
+        return;
+    }
+
+    let speech_tick = Some(speech.last_changed());
+    let dirty = cache.speech_tick != speech_tick
+        || cache.last_view.as_ref() != Some(&view)
+        || cache.last_clue != Some(next_clue)
+        || cache.last_path != Some(path)
+        || cache.last_notice != Some(notice);
+    if !dirty {
+        return;
+    }
+
+    for (line, mut text) in &mut lines {
+        let updated = render_line(*line, &speech, &view, next_clue, path, notice);
+        if text.0 != updated {
+            text.0 = updated;
+        }
+    }
+    cache.speech_tick = speech_tick;
+    cache.last_view = Some(view);
+    cache.last_clue = Some(next_clue);
+    cache.last_path = Some(path);
+    cache.last_notice = Some(notice);
+}
+
+fn render_line(
+    line: CivicsLine,
+    speech: &Speech,
+    view: &CivicsView,
+    next_clue: ClueId,
+    path: ResolutionPath,
+    notice: (NoticeKind, ItemKind, u8, u8),
+) -> String {
+    match line {
+        CivicsLine::Title => speech.label("civics-panel-title"),
+        CivicsLine::Keys => speech.label("civics-panel-keys"),
+        CivicsLine::BroadsheetHeader => speech.label("civics-section-broadsheet"),
+        CivicsLine::BroadsheetIssue => match view.latest_broadsheet {
+            Some(issue) => tr!(
+                speech,
+                "civics-broadsheet-issue",
+                edition = speech.label(issue.edition.fluent_key()),
+                issue = issue.issue,
+                day = issue.day.to_string()
+            ),
+            None => speech.label("civics-broadsheet-empty"),
+        },
+        CivicsLine::Headline(idx) => view
+            .latest_broadsheet
+            .and_then(|issue| issue.headlines.as_slice().get(idx).copied())
+            .map(|entry| format_headline(speech, &entry))
+            .unwrap_or_default(),
+        CivicsLine::NoticeHeader => speech.label("civics-panel-header"),
+        CivicsLine::Notice(idx) => {
+            if let Some(card) = view.notices.get(idx) {
+                format_notice_card(speech, card)
+            } else if idx == 0 && view.notices.is_empty() {
+                speech.label("civics-notices-empty")
+            } else {
+                String::new()
+            }
+        }
+        CivicsLine::ArcHeader => speech.label("civics-section-arc"),
+        CivicsLine::ArcStatus => match (view.arc_phase, view.arc_outcome) {
+            (Some(phase), Some(ArcOutcome::Resolved(resolved_path))) => tr!(
+                speech,
+                "civics-arc-resolved",
+                phase = speech.label(phase.fluent_key()),
+                outcome = speech.label(resolved_path.fluent_key())
+            ),
+            (Some(phase), Some(ArcOutcome::GentlyConcluded)) => tr!(
+                speech,
+                "civics-arc-resolved",
+                phase = speech.label(phase.fluent_key()),
+                outcome = speech.label("civics-arc-gentle")
+            ),
+            (Some(phase), _) => tr!(
+                speech,
+                "civics-arc-status",
+                phase = speech.label(phase.fluent_key()),
+                clues = view.arc_discovered_clues.count_ones()
+            ),
+            (None, _) => speech.label("civics-arc-idle"),
+        },
+        CivicsLine::ActionInvestigate => {
+            tr!(
+                speech,
+                "civics-action-investigate",
+                clue = u32::from(next_clue.0)
+            )
+        }
+        CivicsLine::ActionResolve => tr!(
+            speech,
+            "civics-action-resolve",
+            path = speech.label(path.fluent_key())
+        ),
+        CivicsLine::ActionPost => tr!(
+            speech,
+            "civics-action-post",
+            kind = speech.label(notice.0.fluent_key()),
+            item = speech.item(notice.1)
+        ),
+    }
+}
+
+fn spawn_panel(
+    commands: &mut Commands,
+    speech: &Speech,
+    view: &CivicsView,
+    next_clue: ClueId,
+    path: ResolutionPath,
+    notice: (NoticeKind, ItemKind, u8, u8),
+) {
+    let rows: &[(CivicsLine, f32, Color, i32)] = &[
+        (CivicsLine::Title, 16., hud::LIME, 10),
+        (CivicsLine::Keys, 13., hud::AQUA, 32),
+        (CivicsLine::BroadsheetHeader, 14., hud::LIME, 58),
+        (CivicsLine::BroadsheetIssue, 13., Color::WHITE, 78),
+        (CivicsLine::Headline(0), 13., Color::WHITE, 98),
+        (CivicsLine::Headline(1), 13., Color::WHITE, 118),
+        (CivicsLine::Headline(2), 13., Color::WHITE, 138),
+        (CivicsLine::NoticeHeader, 14., hud::LIME, 166),
+        (CivicsLine::Notice(0), 13., Color::WHITE, 186),
+        (CivicsLine::Notice(1), 13., Color::WHITE, 206),
+        (CivicsLine::Notice(2), 13., Color::WHITE, 226),
+        (CivicsLine::Notice(3), 13., Color::WHITE, 246),
+        (CivicsLine::ArcHeader, 14., hud::LIME, 274),
+        (CivicsLine::ArcStatus, 13., Color::WHITE, 294),
+        (CivicsLine::ActionInvestigate, 13., hud::AQUA, 328),
+        (CivicsLine::ActionResolve, 13., hud::AQUA, 352),
+        (CivicsLine::ActionPost, 13., hud::AQUA, 376),
+    ];
+    let _ = (MAX_HEADLINES_PER_ISSUE, MAX_VISIBLE_NOTICES);
+
+    commands
+        .spawn((
+            CivicsPanelRoot,
+            hud::panel(
+                PANEL_WIDTH_PX,
+                PANEL_HEIGHT_PX,
+                110,
+                Val::Auto,
+                px(412),
+                hud::AQUA,
+            ),
+        ))
+        .with_children(|parent| {
+            for &(line, size, color, y) in rows {
+                let text = render_line(line, speech, view, next_clue, path, notice);
+                parent.spawn((
+                    hud::row(text, size, color, [14, y], PANEL_ROW_WIDTH_PX),
+                    line,
+                ));
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elnath_core::RegionId;
+    use elnath_core::chronicle::{BroadsheetTemplate, EditionKind, OriginBiome};
+    use elnath_sim::arc::ArcPhase;
+
+    fn test_app() -> App {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Studio>()
+            .init_resource::<Speech>()
+            .init_resource::<QueuedIntent>();
+        register(&mut app);
+        app
+    }
+
+    fn tap(app: &mut App, key: KeyCode) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    #[test]
+    fn civics_panel_submits_intents_only_through_queued_intent_when_open() {
+        let mut app = test_app();
+
+        // While closed, V/O/P do not queue anything.
+        tap(&mut app, KeyCode::KeyV);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        assert!(
+            app.world_mut()
+                .query_filtered::<Entity, With<CivicsPanelRoot>>()
+                .iter(app.world())
+                .next()
+                .is_none()
+        );
+
+        // Open with B -> spawns panel root.
+        tap(&mut app, KeyCode::KeyB);
+        assert!(app.world().resource::<CivicsPanel>().open);
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<CivicsPanelRoot>>()
+                .iter(app.world())
+                .count(),
+            1
+        );
+
+        // Press V -> queues InvestigateClue.
+        tap(&mut app, KeyCode::KeyV);
+        assert_eq!(
+            app.world().resource::<QueuedIntent>().0,
+            Some(RegionIntent::InvestigateClue { clue: ClueId(1) })
+        );
+        app.world_mut().resource_mut::<QueuedIntent>().0 = None;
+
+        // Press O -> queues ResolveArc with peaceful SharedTea path.
+        tap(&mut app, KeyCode::KeyO);
+        assert_eq!(
+            app.world().resource::<QueuedIntent>().0,
+            Some(RegionIntent::ResolveArc {
+                path: ResolutionPath::SharedTea,
+            })
+        );
+        app.world_mut().resource_mut::<QueuedIntent>().0 = None;
+
+        // Press Tab -> cycles selection, then P queues PostNotice.
+        tap(&mut app, KeyCode::Tab);
+        tap(&mut app, KeyCode::KeyP);
+        assert_eq!(
+            app.world().resource::<QueuedIntent>().0,
+            Some(RegionIntent::PostNotice {
+                kind: NoticeKind::Commission,
+                wanted: ItemKind::Pot,
+                quantity: 1,
+                min_quality: 30,
+            })
+        );
+        app.world_mut().resource_mut::<QueuedIntent>().0 = None;
+
+        // Press B -> closes and despawns the panel root.
+        tap(&mut app, KeyCode::KeyB);
+        assert!(!app.world().resource::<CivicsPanel>().open);
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<CivicsPanelRoot>>()
+                .iter(app.world())
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn civics_panel_renders_every_kawaraban_template_and_civics_key_in_both_locales() {
+        for tag in ["en-US", "ja-JP"] {
+            let speech = Speech::new(tag);
+
+            for edition in [EditionKind::Daily, EditionKind::Gogai] {
+                let text = speech.label(edition.fluent_key());
+                assert!(
+                    !text.contains('{') && !text.contains('}'),
+                    "{tag} missing/broken edition key {}: {text}",
+                    edition.fluent_key()
+                );
+            }
+
+            for template in BroadsheetTemplate::ALL {
+                let entry = HeadlineEntry {
+                    template,
+                    subject: 3,
+                    secondary: 2,
+                    value: 90,
+                    salience: 750,
+                };
+                let line = format_headline(&speech, &entry);
+                assert!(
+                    !line.is_empty() && !line.contains('{') && !line.contains('}'),
+                    "{tag} missing/broken headline key {}: {line}",
+                    template.fluent_key()
+                );
+            }
+
+            for biome in OriginBiome::ALL {
+                let text = speech.label(biome.fluent_key());
+                assert!(
+                    !text.contains('{') && !text.contains('}'),
+                    "{tag} missing/broken biome key {}: {text}",
+                    biome.fluent_key()
+                );
+            }
+
+            for kind in NoticeKind::ALL {
+                let card = NoticeCard {
+                    id: 7,
+                    kind,
+                    author: elnath_core::notice::NoticeAuthor::Player(0),
+                    item: ItemKind::Pot,
+                    quantity: if kind.uses_quantity() { 2 } else { 0 },
+                    min_quality: 40,
+                    price_coins: if kind.forbids_price() { 0 } else { 180 },
+                    region_id: RegionId {
+                        seed: 3,
+                        x: 0,
+                        z: 0,
+                    },
+                    origin_biome: matches!(kind, NoticeKind::MeibutsuWanted)
+                        .then_some(OriginBiome::RiversideStone),
+                    posted_day: 1,
+                    expiry_day: 4,
+                };
+                let text = format_notice_card(&speech, &card);
+                assert!(
+                    !text.is_empty() && !text.contains('{') && !text.contains('}'),
+                    "{tag} missing/broken notice key {}: {text}",
+                    kind.fluent_key()
+                );
+            }
+
+            for phase in [ArcPhase::Ki, ArcPhase::Sho, ArcPhase::Ten, ArcPhase::Ketsu] {
+                let text = speech.label(phase.fluent_key());
+                assert!(
+                    !text.contains('{') && !text.contains('}'),
+                    "{tag} missing/broken phase key {}: {text}",
+                    phase.fluent_key()
+                );
+            }
+
+            for path in PEACEFUL_PATHS {
+                let text = speech.label(path.fluent_key());
+                assert!(
+                    !text.contains('{') && !text.contains('}'),
+                    "{tag} missing/broken resolution key {}: {text}",
+                    path.fluent_key()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn civics_panel_renders_populated_view_and_closes_when_studio_opens() {
+        use elnath_core::chronicle::{BroadsheetIssue, HeadlineList};
+        use elnath_core::notice::NoticeAuthor;
+
+        let speech = Speech::new("en-US");
+        let issue = BroadsheetIssue {
+            issue: 2,
+            day: 3,
+            region: [0, 0],
+            edition: EditionKind::Daily,
+            headlines: HeadlineList::from_slice(&[HeadlineEntry {
+                template: BroadsheetTemplate::ArcResolved,
+                subject: 1,
+                secondary: 8,
+                value: 3,
+                salience: 850,
+            }])
+            .unwrap(),
+        };
+        let card = NoticeCard {
+            id: 4,
+            kind: NoticeKind::Commission,
+            author: NoticeAuthor::Player(0),
+            item: ItemKind::Pot,
+            quantity: 1,
+            min_quality: 40,
+            price_coins: 90,
+            region_id: RegionId {
+                seed: 3,
+                x: 0,
+                z: 0,
+            },
+            origin_biome: None,
+            posted_day: 2,
+            expiry_day: 5,
+        };
+        let view = CivicsView {
+            notices: vec![card],
+            latest_broadsheet: Some(issue),
+            arc_phase: Some(ArcPhase::Ten),
+            arc_outcome: Some(ArcOutcome::InProgress),
+            arc_discovered_clues: 0b0111,
+        };
+
+        let issue_line = render_line(
+            CivicsLine::BroadsheetIssue,
+            &speech,
+            &view,
+            ClueId(4),
+            ResolutionPath::SharedTea,
+            NOTICE_PRESETS[0],
+        );
+        assert!(issue_line.contains("#2") && issue_line.contains("Day 3"));
+        let headline_line = render_line(
+            CivicsLine::Headline(0),
+            &speech,
+            &view,
+            ClueId(4),
+            ResolutionPath::SharedTea,
+            NOTICE_PRESETS[0],
+        );
+        assert!(headline_line.contains("Story arc #1") && headline_line.contains("3 clues"));
+        let notice_line = render_line(
+            CivicsLine::Notice(0),
+            &speech,
+            &view,
+            ClueId(4),
+            ResolutionPath::SharedTea,
+            NOTICE_PRESETS[0],
+        );
+        assert!(notice_line.contains("#4") && notice_line.contains("90c"));
+        let arc_line = render_line(
+            CivicsLine::ArcStatus,
+            &speech,
+            &view,
+            ClueId(4),
+            ResolutionPath::SharedTea,
+            NOTICE_PRESETS[0],
+        );
+        assert!(arc_line.contains("Ten") && arc_line.contains("Clues 3"));
+
+        // Opening Studio closes the Civics panel and suppresses V/O/P.
+        let mut app = test_app();
+        tap(&mut app, KeyCode::KeyB);
+        assert!(app.world().resource::<CivicsPanel>().open);
+        app.world_mut().resource_mut::<Studio>().open = true;
+        tap(&mut app, KeyCode::KeyV);
+        assert!(!app.world().resource::<CivicsPanel>().open);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+    }
+}

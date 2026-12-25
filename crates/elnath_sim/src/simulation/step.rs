@@ -264,6 +264,7 @@ impl Simulation {
             events,
             market,
             npc_memories,
+            order_book,
             living,
             ..
         } = &mut self.state;
@@ -314,12 +315,23 @@ impl Simulation {
                     }
                 }
             }
+            let prev_weather = clock.weather;
             *clock = WorldClock::at(self.region.seed, next);
             let goodwill = residents
                 .iter()
                 .map(|r| r.routine.goodwill_at(clock.day))
                 .sum();
             events.advance(clock, second, goodwill, residents.len());
+            if civics::record_second_events(
+                &mut living.civics,
+                living.rev,
+                clock,
+                next,
+                prev_weather,
+                residents.len(),
+            ) {
+                self.encoded.living.clear();
+            }
             let local = events.active();
             gathered.clear();
             for slot in 0..residents.len() {
@@ -345,6 +357,14 @@ impl Simulation {
             spoil_at_midnight(residents, next);
             if next.is_multiple_of(DAY_TICKS) {
                 living::midnight(living, &mut self.encoded.living, clock.day);
+                let (civics_changed, book_changed) =
+                    civics::midnight_region(living, order_book, self.region, clock.day);
+                if civics_changed {
+                    self.encoded.living.clear();
+                }
+                if book_changed {
+                    self.encoded.order_book.clear();
+                }
             }
             if track_gossip {
                 let step_from = (next - 1).max(prev_tick);
@@ -429,6 +449,7 @@ impl Simulation {
             events,
             market,
             npc_memories,
+            order_book,
             living,
             ..
         } = &mut self.state;
@@ -494,13 +515,38 @@ impl Simulation {
                         let order =
                             routine.commission(resident.profile.background, clock.day, local);
                         routine.receive(i, item, *tick, clock, local);
-                        if order.is_some_and(|request| request.accepts(item)) {
+                        let filled_commission = order.is_some_and(|request| request.accepts(item));
+                        if filled_commission {
                             routine.fill(i, item, clock);
                             crafter.commission_xp(item.kind);
                         }
+                        let mut cleared_shortage = false;
                         if local == Some(LocalEvent::SupplyShortage) {
                             self.encoded.events.clear();
                             events.relieve(SHORTAGE_GIFT_RELIEF);
+                            cleared_shortage = events.shortage() == 0;
+                        }
+                        if living.rev >= 1 {
+                            let (civics_changed, book_changed) = civics::on_gift_delivered(
+                                &mut living.civics,
+                                living.rev,
+                                order_book,
+                                resident,
+                                slot,
+                                i,
+                                item,
+                                self.region,
+                                clock.day,
+                                *tick,
+                                filled_commission,
+                                cleared_shortage,
+                            );
+                            if civics_changed {
+                                self.encoded.living.clear();
+                            }
+                            if book_changed {
+                                self.encoded.order_book.clear();
+                            }
                         }
                     }
                     [0; 3]
@@ -563,11 +609,28 @@ impl Simulation {
                     [0; 3]
                 }
                 Some(InvestigateClue { clue }) => {
-                    civics::apply_investigate_clue(&mut living.civics, i, clue);
+                    if civics::apply_investigate_clue(
+                        &mut living.civics,
+                        self.region,
+                        clock.day,
+                        i,
+                        clue,
+                    ) {
+                        self.encoded.living.clear();
+                    }
                     [0; 3]
                 }
                 Some(ResolveArc { path }) => {
-                    civics::apply_resolve_arc(&mut living.civics, i, path);
+                    if civics::apply_resolve_arc(
+                        &mut living.civics,
+                        living.rev,
+                        clock.day,
+                        *tick,
+                        i,
+                        path,
+                    ) {
+                        self.encoded.living.clear();
+                    }
                     [0; 3]
                 }
                 Some(PostNotice {
@@ -576,14 +639,24 @@ impl Simulation {
                     quantity,
                     min_quality,
                 }) => {
-                    civics::apply_post_notice(
+                    let (civics_changed, book_changed) = civics::apply_post_notice(
                         &mut living.civics,
+                        crafter,
+                        order_book,
+                        self.region,
+                        clock.day,
                         i,
                         kind,
                         wanted,
                         quantity,
                         min_quality,
                     );
+                    if civics_changed {
+                        self.encoded.living.clear();
+                    }
+                    if book_changed {
+                        self.encoded.order_book.clear();
+                    }
                     [0; 3]
                 }
                 Some(Gather | Craft(_) | Barter { .. } | Expedition { .. }) => [0; 3],
@@ -607,6 +680,7 @@ impl Simulation {
         };
         if deciding {
             self.encoded.clear_second();
+            let prev_weather = clock.weather;
             *clock = WorldClock::at(self.region.seed, next);
             let goodwill = residents
                 .iter()
@@ -614,6 +688,16 @@ impl Simulation {
                 .sum();
             let second = next / u64::from(TICKS_PER_SECOND);
             events.advance(clock, second, goodwill, residents.len());
+            if civics::record_second_events(
+                &mut living.civics,
+                living.rev,
+                clock,
+                next,
+                prev_weather,
+                residents.len(),
+            ) {
+                self.encoded.living.clear();
+            }
         }
         // Every resident decides this second under the same event.
         let local = events.active();
@@ -672,6 +756,14 @@ impl Simulation {
         spoil_at_midnight(residents, next);
         if next.is_multiple_of(DAY_TICKS) {
             living::midnight(living, &mut self.encoded.living, clock.day);
+            let (civics_changed, book_changed) =
+                civics::midnight_region(living, order_book, self.region, clock.day);
+            if civics_changed {
+                self.encoded.living.clear();
+            }
+            if book_changed {
+                self.encoded.order_book.clear();
+            }
         }
         step_npc_gossip(
             npc_memories,
