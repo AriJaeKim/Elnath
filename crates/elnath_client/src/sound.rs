@@ -1,14 +1,21 @@
-//! Original 48 kHz mono PCM SFX, synthesized once at startup, plus 48 kHz MP3 asset wiring.
+//! Original 48 kHz mono PCM SFX and a stereo adaptive score, synthesized once at
+//! startup, plus 48 kHz MP3 asset wiring.
 use crate::{
     Player, RegionJournal, Valley,
     atmosphere::Sky,
     facade::EAVE_M,
+    music::{
+        MAX_ACTIVE_VOICES, MaDirector, MusicContext, ScaleMode, TempoBpm, VoiceGovernor, VoiceId,
+        VoiceOutcome, VoicePriority, midi_to_hz,
+    },
+    music_bus::{MAX_STEMS, MusicBusControls, MusicBusError, MusicBusSource, StemBuffer},
     scenery::{Paving, Shade},
     secondary::Response,
     voice::Voice,
 };
 use bevy::{
     audio::{AddAudioSource, Volume},
+    ecs::component::Mutable,
     prelude::*,
 };
 use elnath_core::{Building, ItemKind, Skill};
@@ -461,6 +468,203 @@ fn synth(cue: Cue) -> Vec<f32> {
     pcm
 }
 
+/// The director stays at this tempo, because the stems are rendered at it.
+const MUSIC_TEMPO: TempoBpm = TempoBpm::Bpm80;
+const MUSIC_BARS: usize = 4;
+/// 12 s at 80 BPM, about 18 MB for four stereo stems.
+const MUSIC_LOOP_FRAMES: usize = MUSIC_TEMPO.samples_per_bar() as usize * MUSIC_BARS;
+/// Fixed, so every session opens with the same phrase lengths.
+const MUSIC_SEED: u64 = 42;
+/// Keeps the score under footsteps and strikes.
+const MUSIC_MASTER_GAIN: f32 = 0.5;
+/// Stems swell in and out over this long when the hour, weather or phrase turns.
+const MUSIC_RAMP_MS: u32 = 1500;
+
+struct Timbre {
+    /// Ratio to the note's pitch, gain, and decay per second.
+    partials: &'static [(f64, f64, f64)],
+    attack_s: f64,
+    release_s: f64,
+    /// Loudest sample of the finished stem.
+    peak: f32,
+}
+
+struct Note {
+    beat: f64,
+    beats: f64,
+    midi: u8,
+    gain: f64,
+    /// `-1` is left and `1` is right.
+    pan: f64,
+}
+
+// Close pairs of partials beat slowly against each other, so held notes move.
+const PAD: Timbre = Timbre {
+    partials: &[
+        (1., 1., 0.),
+        (1.0015, 0.7, 0.),
+        (2., 0.22, 0.),
+        (3., 0.07, 0.),
+    ],
+    attack_s: 1.8,
+    release_s: 2.,
+    peak: 0.2,
+};
+/// A silk-string pluck in the manner of a koto.
+const PLUCK: Timbre = Timbre {
+    partials: &[
+        (1., 1., 1.7),
+        (2., 0.45, 2.9),
+        (3., 0.24, 4.3),
+        (4.01, 0.12, 6.5),
+        (6.02, 0.05, 11.),
+    ],
+    attack_s: 0.004,
+    release_s: 0.6,
+    peak: 0.24,
+};
+/// A breathy end-blown flute.
+const FLUTE: Timbre = Timbre {
+    partials: &[
+        (1., 1., 0.),
+        (1.008, 0.12, 0.),
+        (2., 0.16, 0.),
+        (3., 0.06, 0.),
+    ],
+    attack_s: 0.16,
+    release_s: 0.4,
+    peak: 0.18,
+};
+/// Round drum with the first modes of a circular skin.
+const DRUM: Timbre = Timbre {
+    partials: &[(1., 1., 6.), (1.59, 0.4, 9.), (2.14, 0.2, 13.)],
+    attack_s: 0.004,
+    release_s: 0.2,
+    peak: 0.28,
+};
+
+/// A note of the D *Yo* scale (D E G A B). Those notes also belong to D Dorian
+/// and D Mixolydian, so one score fits most of the director's scales.
+const fn yo(octave: i8, degree: i16) -> u8 {
+    ScaleMode::YoPentatonic.degree_midi(octave, degree)
+}
+
+const fn note(beat: f64, beats: f64, midi: u8, gain: f64, pan: f64) -> Note {
+    Note {
+        beat,
+        beats,
+        midi,
+        gain,
+        pan,
+    }
+}
+
+// Two chords of two bars. Each swells while the other dies away.
+const PAD_NOTES: [Note; 8] = [
+    note(0., 10.5, yo(3, 0), 1., -0.2),
+    note(0., 10.5, yo(3, 3), 0.7, 0.3),
+    note(0., 10.5, yo(4, 0), 0.5, -0.5),
+    note(0., 10.5, yo(4, 1), 0.4, 0.6),
+    note(8., 10.5, yo(3, 2), 1., 0.2),
+    note(8., 10.5, yo(3, 4), 0.6, -0.3),
+    note(8., 10.5, yo(4, 0), 0.6, 0.5),
+    note(8., 10.5, yo(4, 3), 0.35, -0.6),
+];
+const PLUCK_NOTES: [Note; 14] = [
+    note(0., 5., yo(4, 0), 1., -0.3),
+    note(0.5, 5., yo(4, 3), 0.7, 0.1),
+    note(1.5, 5., yo(5, 0), 0.8, 0.3),
+    note(3., 5., yo(5, 1), 0.6, 0.4),
+    note(4., 5., yo(4, 3), 0.8, 0.),
+    note(5.5, 5., yo(4, 4), 0.6, 0.2),
+    note(6.5, 5., yo(4, 1), 0.7, -0.2),
+    note(8., 5., yo(4, 2), 1., -0.3),
+    note(8.5, 5., yo(4, 4), 0.7, 0.1),
+    note(9.5, 5., yo(5, 0), 0.8, 0.3),
+    note(11., 5., yo(4, 3), 0.6, 0.),
+    note(12., 5., yo(4, 2), 0.8, -0.2),
+    note(13.5, 5., yo(5, 1), 0.6, 0.4),
+    note(14.5, 5., yo(5, 0), 0.7, 0.3),
+];
+const MELODY_NOTES: [Note; 6] = [
+    note(1., 2.75, yo(4, 3), 0.8, 0.1),
+    note(3.5, 1.75, yo(4, 4), 0.7, 0.1),
+    note(5., 3., yo(5, 0), 1., 0.1),
+    note(9., 1.75, yo(4, 4), 0.8, 0.1),
+    note(10.5, 1.75, yo(4, 3), 0.7, 0.1),
+    note(12., 3., yo(4, 2), 0.8, 0.1),
+];
+// A low beat on each downbeat, a lighter one answering it on the third.
+const DRUM_NOTES: [Note; 8] = [
+    note(0., 2., yo(2, 0), 1., 0.),
+    note(2., 1., yo(3, 0), 0.35, 0.2),
+    note(4., 2., yo(2, 0), 0.7, 0.),
+    note(6., 1., yo(3, 0), 0.35, -0.2),
+    note(8., 2., yo(2, 0), 0.9, 0.),
+    note(10., 1., yo(3, 0), 0.35, 0.2),
+    note(12., 2., yo(2, 0), 0.7, 0.),
+    note(14., 1., yo(3, 0), 0.4, -0.2),
+];
+
+/// Interleaved stereo. A note that rings past the end carries on at the start,
+/// so the loop has no seam to hide.
+fn synth_stem(timbre: &Timbre, notes: &[Note]) -> Vec<f32> {
+    const RATE: f64 = SFX_RATE_HZ as f64;
+    let beat_frames = MUSIC_TEMPO.samples_per_beat() as f64;
+    let ease = |x: f64| {
+        let x = x.min(1.);
+        x * x * (3. - 2. * x)
+    };
+    let mut pcm = vec![0_f32; MUSIC_LOOP_FRAMES * 2];
+    for note in notes {
+        let start = (note.beat * beat_frames) as usize;
+        let len = (note.beats * beat_frames) as usize;
+        let hz = f64::from(midi_to_hz(note.midi));
+        let (right, left) = ((note.pan + 1.) * std::f64::consts::FRAC_PI_4).sin_cos();
+        for &(ratio, gain, decay) in timbre.partials {
+            // One complex turn per frame replaces a sine and an exponential.
+            let (im, re) = (std::f64::consts::TAU * hz * ratio / RATE).sin_cos();
+            let damp = (-decay / RATE).exp();
+            let turn = (re * damp, im * damp);
+            let mut tone = (gain * note.gain, 0.);
+            for frame in 0..len {
+                let rise = ease(frame as f64 / (RATE * timbre.attack_s));
+                let fall = ease((len - frame) as f64 / (RATE * timbre.release_s));
+                let sample = tone.1 * rise * fall;
+                tone = (
+                    tone.0 * turn.0 - tone.1 * turn.1,
+                    tone.0 * turn.1 + tone.1 * turn.0,
+                );
+                let at = (start + frame) % MUSIC_LOOP_FRAMES * 2;
+                pcm[at] += (sample * left) as f32;
+                pcm[at + 1] += (sample * right) as f32;
+            }
+        }
+    }
+    let loudest = pcm.iter().fold(0_f32, |peak, x| peak.max(x.abs()));
+    let scale = timbre.peak / loudest.max(f32::MIN_POSITIVE);
+    pcm.iter_mut().for_each(|x| *x *= scale);
+    pcm
+}
+
+/// Every stem starts silent. The director raises them.
+fn compose() -> Result<MusicBusSource, MusicBusError> {
+    let stem =
+        |timbre, notes| StemBuffer::from_stereo_interleaved(synth_stem(timbre, notes).into());
+    let bus = MusicBusSource::new(
+        [
+            Some(stem(&PAD, &PAD_NOTES)?),
+            Some(stem(&PLUCK, &PLUCK_NOTES)?),
+            Some(stem(&FLUTE, &MELODY_NOTES)?),
+            Some(stem(&DRUM, &DRUM_NOTES)?),
+        ],
+        [0.; MAX_STEMS],
+        MUSIC_MASTER_GAIN,
+    )?;
+    bus.set_ramp_duration_ms(MUSIC_RAMP_MS);
+    Ok(bus)
+}
+
 /// Deterministic per-step `(speed, gain)` micro-variation so consecutive
 /// footsteps never sound robotic while staying repeatable and bounded.
 fn step_variation(step_index: u32) -> (f32, f32) {
@@ -659,6 +863,72 @@ struct Bank {
 #[derive(Component)]
 struct Bed(BedKind);
 
+/// The one player of the adaptive score.
+#[derive(Component)]
+struct Music;
+
+#[derive(Resource)]
+struct Score(Handle<MusicBusSource>);
+
+/// Every player this module starts, never more than `MAX_ACTIVE_VOICES`.
+/// Spoken dialogue in voice.rs plays outside it.
+#[derive(Resource, Default)]
+struct Voices {
+    governor: VoiceGovernor,
+    players: [Option<(VoiceId, Entity)>; MAX_ACTIVE_VOICES],
+}
+
+impl Voices {
+    /// Frees the slots of players that finished and despawned.
+    fn reap(&mut self, playing: impl Fn(Entity) -> bool) {
+        for player in &mut self.players {
+            if let Some((id, entity)) = *player
+                && !playing(entity)
+            {
+                self.governor.release(id);
+                *player = None;
+            }
+        }
+    }
+
+    /// Spawns the player if it gets a slot, and stops the voice it replaces.
+    fn play(
+        &mut self,
+        commands: &mut Commands,
+        priority: VoicePriority,
+        now_sample: u64,
+        tag: u32,
+        player: impl Bundle,
+    ) {
+        // Speed varies, so a slot is held until its player is gone and not for
+        // the length of its clip.
+        let (id, slot) = match self.governor.request(priority, now_sample, None, tag) {
+            VoiceOutcome::Allocated { id, slot_index } => (id, slot_index),
+            VoiceOutcome::Stolen { id, slot_index, .. } => {
+                if let Some((_, evicted)) = self.players[slot_index] {
+                    commands.entity(evicted).try_despawn();
+                }
+                (id, slot_index)
+            }
+            VoiceOutcome::Rejected => return,
+        };
+        self.players[slot] = Some((id, commands.spawn(player).id()));
+    }
+}
+
+/// Governor tags of the players that are not cues. A cue uses its discriminant.
+const MUSIC_TAG: u32 = u32::MAX;
+const BED_TAG: u32 = u32::MAX - 1;
+
+/// Under a flood of sounds footsteps go first and combat goes last.
+fn priority(cue: Cue) -> VoicePriority {
+    match cue {
+        Step | Jump | Land => VoicePriority::Foley,
+        Gather | Forge | Order | Wind | Rain | TeaSip => VoicePriority::Ambience,
+        Dodge | LightStrike | HeavyStrike | Guard => VoicePriority::Combat,
+    }
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct Mix {
     pub muted: bool,
@@ -683,17 +953,91 @@ pub fn register(app: &mut App, capture: bool) {
     });
     crate::mp3::register(app);
     if !capture {
-        app.add_systems(Startup, prepare).add_systems(
-            PostUpdate,
-            (blend, playback)
-                .chain()
-                .after(movement)
-                .before(TransformSystems::Propagate),
-        );
+        app.add_audio_source::<MusicBusSource>();
+        score(app);
+        mixer::<AudioSink>(app);
     }
 }
 
-fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>) {
+/// Composes the score and hands its stems to the director.
+fn score(app: &mut App) {
+    let bus = match compose() {
+        Ok(bus) => bus,
+        Err(error) => {
+            error!("Cannot compose the score ({error}). Playing without music.");
+            return;
+        }
+    };
+    app.insert_resource(bus.controls())
+        .insert_resource(MaDirector::new(
+            MUSIC_SEED,
+            MUSIC_TEMPO,
+            MusicContext::default(),
+        ));
+    let clip = app
+        .world_mut()
+        .resource_mut::<Assets<MusicBusSource>>()
+        .add(bus);
+    app.insert_resource(Score(clip))
+        .add_systems(Update, conduct.after(crate::atmosphere::read_sky));
+}
+
+/// `S` is Bevy's `AudioSink`. Tests stand in a sink that needs no output device.
+fn mixer<S: AudioSinkPlayback + Component<Mutability = Mutable>>(app: &mut App) {
+    app.add_systems(Startup, prepare).add_systems(
+        PostUpdate,
+        (blend::<S>, playback::<S>)
+            .chain()
+            .after(movement)
+            .before(TransformSystems::Propagate),
+    );
+}
+
+/// Follows the clock and weather that the sky shows, in solo and online play.
+/// Reads the world and never writes to it.
+fn conduct(
+    sky: Res<Sky>,
+    time: Res<Time<Real>>,
+    controls: Res<MusicBusControls>,
+    mut director: ResMut<MaDirector>,
+    mut carry: Local<u128>,
+) {
+    director.set_context(MusicContext {
+        time: sky.0.time,
+        weather: sky.0.weather,
+        // No fight reaches the score yet.
+        combat_intensity: 0.,
+    });
+    director.advance(whole_samples(time.delta(), &mut carry));
+    director.apply_to_controls(&controls);
+}
+
+/// Whole samples in `elapsed`. The rest stays in `carry`, so frames of any
+/// length add up exactly.
+fn whole_samples(elapsed: Duration, carry: &mut u128) -> u64 {
+    const NANOS_PER_S: u128 = 1_000_000_000;
+    let scaled = elapsed.as_nanos() * u128::from(SFX_RATE_HZ) + *carry;
+    *carry = scaled % NANOS_PER_S;
+    u64::try_from(scaled / NANOS_PER_S).unwrap_or(u64::MAX)
+}
+
+fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>, score: Option<Res<Score>>) {
+    // Nothing else asks for `Critical`, so the beds and the score keep their slots.
+    let mut voices = Voices::default();
+    if let Some(score) = score {
+        voices.play(
+            &mut commands,
+            VoicePriority::Critical,
+            0,
+            MUSIC_TAG,
+            (
+                Music,
+                AudioPlayer(score.0.clone()),
+                // The source loops itself without a gap.
+                PlaybackSettings::ONCE.with_volume(Volume::Linear(0.)),
+            ),
+        );
+    }
     let steps =
         Surface::ALL.map(|surface| assets.add(Voice::pcm(synth_step(surface), SFX_RATE_HZ)));
     let cues = ALL.map(|cue| {
@@ -718,13 +1062,20 @@ fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>) {
             BedKind::RainMuffled => bank.rain_muffled.clone(),
             BedKind::Nocturne => bank.nocturne.clone(),
         };
-        commands.spawn((
-            Bed(kind),
-            AudioPlayer(clip),
-            PlaybackSettings::LOOP.with_volume(Volume::Linear(0.)),
-        ));
+        voices.play(
+            &mut commands,
+            VoicePriority::Critical,
+            0,
+            BED_TAG,
+            (
+                Bed(kind),
+                AudioPlayer(clip),
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(0.)),
+            ),
+        );
     }
     commands.insert_resource(bank);
+    commands.insert_resource(voices);
 }
 
 fn toggle(
@@ -798,24 +1149,24 @@ pub fn confirmed_work(old: &OwnerState, new: &OwnerState, cues: &mut MessageWrit
     }
 }
 
-fn blend(
+fn blend<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     mix: Res<Mix>,
     sky: Res<Sky>,
     time: Res<Time>,
     player: Query<&Transform, With<Player>>,
     valley: Option<Res<Valley>>,
     mut fade: Local<Fade>,
-    mut sinks: Query<(&mut AudioSink, Option<&Bed>)>,
+    mut sinks: Query<(&mut S, Option<&Bed>, Has<Music>)>,
 ) {
     let shelter = match (player.single().ok(), valley.as_deref()) {
         (Some(pose), Some(valley)) => shelter_factor(pose.translation, &valley.houses),
         _ => 0.,
     };
-    if sinks.iter().any(|(_, bed)| bed.is_some()) {
+    if sinks.iter().any(|(_, bed, music)| music || bed.is_some()) {
         fade.advance(sky.0.weather, sky.0.time, shelter, mix.muted, time.delta());
     }
     let gains = fade.gains();
-    for (mut sink, bed) in &mut sinks {
+    for (mut sink, bed, music) in &mut sinks {
         let silent = if let Some(bed) = bed {
             let gain = match bed.0 {
                 BedKind::Wind => gains.x,
@@ -824,6 +1175,9 @@ fn blend(
                 BedKind::Nocturne => gains.w,
             };
             sink.set_volume(Volume::Linear(gain));
+            fade.silent(mix.muted)
+        } else if music {
+            sink.set_volume(Volume::Linear(fade.level));
             fade.silent(mix.muted)
         } else {
             mix.muted
@@ -837,7 +1191,7 @@ fn blend(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn playback(
+fn playback<S: Component>(
     mut commands: Commands,
     mut cues: MessageReader<Cue>,
     bank: Res<Bank>,
@@ -847,9 +1201,14 @@ fn playback(
     valley: Option<Res<Valley>>,
     paving: Option<Res<Paving>>,
     player: Query<&Transform, With<Player>>,
-    beds: Query<(), (With<Bed>, With<AudioSink>)>,
+    beds: Query<(), (With<Bed>, With<S>)>,
+    playing: Query<(), With<PlaybackSettings>>,
+    time: Res<Time>,
+    mut voices: ResMut<Voices>,
     mut step_count: Local<u32>,
 ) {
+    voices.reap(|entity| playing.contains(entity));
+    let now = (time.elapsed_secs_f64() * f64::from(SFX_RATE_HZ)) as u64;
     let wet = shade.as_deref().map_or_else(
         || matches!(sky.0.weather, Weather::Rain | Weather::Storm),
         |s| s.wet >= WET_COBBLE_THRESHOLD,
@@ -871,21 +1230,25 @@ fn playback(
     // never accumulate unplayable one-shots or replay them after unmuting.
     for cue in cues.read() {
         if !beds.is_empty() && !mix.muted {
-            if *cue == Step {
+            let (clip, settings) = if *cue == Step {
                 let (speed, gain) = step_variation(*step_count);
                 *step_count = step_count.wrapping_add(1);
-                commands.spawn((
-                    AudioPlayer(bank.steps[surface as usize].clone()),
+                (
+                    &bank.steps[surface as usize],
                     PlaybackSettings::DESPAWN
                         .with_speed(speed)
                         .with_volume(Volume::Linear(gain)),
-                ));
+                )
             } else {
-                commands.spawn((
-                    AudioPlayer(bank.cues[*cue as usize].clone()),
-                    PlaybackSettings::DESPAWN,
-                ));
-            }
+                (&bank.cues[*cue as usize], PlaybackSettings::DESPAWN)
+            };
+            voices.play(
+                &mut commands,
+                priority(*cue),
+                now,
+                *cue as u32,
+                (AudioPlayer(clip.clone()), settings),
+            );
         }
     }
 }
@@ -893,6 +1256,8 @@ fn playback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::tests as live;
+    use bevy::ecs::system::RunSystemOnce;
 
     fn rms(samples: &[f32]) -> f32 {
         let energy: f32 = samples.iter().map(|&x| x * x).sum();
@@ -1378,7 +1743,8 @@ mod tests {
         let world = app.world_mut();
         assert_eq!(
             world.query::<&AudioSink>().iter(world).count(),
-            BedKind::ALL.len() + 6
+            // The beds, the score and six cues.
+            BedKind::ALL.len() + 1 + 6
         );
         world
             .resource_mut::<ButtonInput<KeyCode>>()
@@ -1388,7 +1754,8 @@ mod tests {
         let world = app.world_mut();
         let mut sinks = world.query::<&AudioSink>();
         // Forge was dropped. Short cues may already have finished.
-        assert!((BedKind::ALL.len()..=BedKind::ALL.len() + 6).contains(&sinks.iter(world).count()));
+        let held = BedKind::ALL.len() + 1;
+        assert!((held..=held + 6).contains(&sinks.iter(world).count()));
         assert!(sinks.iter(world).all(|sink| sink.is_muted()));
     }
 
@@ -1401,7 +1768,10 @@ mod tests {
             .insert_resource(Sky(elnath_sim::WorldClock::at(42, 0)))
             .add_message::<Cue>()
             .add_systems(Startup, prepare)
-            .add_systems(PostUpdate, (blend, playback).chain());
+            .add_systems(
+                PostUpdate,
+                (blend::<AudioSink>, playback::<AudioSink>).chain(),
+            );
         for cue in ALL {
             app.world_mut().write_message(cue);
             app.update();
@@ -1415,5 +1785,418 @@ mod tests {
             world.query::<&Bed>().iter(world).count(),
             BedKind::ALL.len()
         );
+    }
+
+    /// Stands in for Bevy's sink where there is no output device. Like that
+    /// sink, it remembers its volume while muted.
+    #[derive(Component)]
+    struct FakeSink {
+        volume: Volume,
+        muted: bool,
+    }
+
+    impl FakeSink {
+        fn heard(&self) -> f32 {
+            if self.muted {
+                0.
+            } else {
+                self.volume.to_linear()
+            }
+        }
+    }
+
+    impl AudioSinkPlayback for FakeSink {
+        fn volume(&self) -> Volume {
+            self.volume
+        }
+        fn set_volume(&mut self, volume: Volume) {
+            self.volume = volume;
+        }
+        fn speed(&self) -> f32 {
+            1.
+        }
+        fn set_speed(&self, _: f32) {}
+        fn play(&self) {}
+        fn position(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn try_seek(&self, _: Duration) -> Result<(), bevy::audio::SeekError> {
+            Ok(())
+        }
+        fn pause(&self) {}
+        fn is_paused(&self) -> bool {
+            false
+        }
+        fn stop(&self) {}
+        fn empty(&self) -> bool {
+            false
+        }
+        fn is_muted(&self) -> bool {
+            self.muted
+        }
+        fn mute(&mut self) {
+            self.muted = true;
+        }
+        fn unmute(&mut self) {
+            self.muted = false;
+        }
+    }
+
+    /// The live score and mixer on fake sinks, which every player gets a frame
+    /// after it spawns.
+    fn install_fake_mixer(app: &mut App) {
+        app.init_resource::<Assets<Voice>>()
+            .init_resource::<Assets<MusicBusSource>>();
+        score(app);
+        mixer::<FakeSink>(app);
+        app.add_systems(
+            First,
+            |mut commands: Commands,
+             queued: Query<(Entity, &PlaybackSettings), Without<FakeSink>>| {
+                for (entity, settings) in &queued {
+                    commands.entity(entity).insert(FakeSink {
+                        volume: settings.volume,
+                        muted: false,
+                    });
+                }
+            },
+        );
+    }
+
+    fn fake_mixer() -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(Sky(elnath_sim::WorldClock::at(42, 0)));
+        controls(&mut app);
+        install_fake_mixer(&mut app);
+        live::frame(&mut app, 0);
+        app
+    }
+
+    fn heard<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> Vec<f32> {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&FakeSink, F>()
+            .iter(world)
+            .map(FakeSink::heard)
+            .collect()
+    }
+
+    fn tap_mute(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        live::press(app, KeyCode::KeyM);
+    }
+
+    type Effect = (Without<Music>, Without<Bed>);
+
+    #[test]
+    fn mute_silences_music_and_effects() {
+        let mut app = fake_mixer();
+        for _ in 0..40 {
+            live::frame(&mut app, 16);
+        }
+        assert_eq!(heard::<With<Music>>(&mut app), [1.]);
+        assert!(heard::<With<Bed>>(&mut app).iter().any(|gain| *gain > 0.));
+        for cue in [Guard, Step, Order] {
+            app.world_mut().write_message(cue);
+        }
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        let effects = heard::<Effect>(&mut app);
+        assert!(effects.len() == 3 && effects.iter().all(|gain| *gain > 0.));
+
+        // Effects stop on the frame of the key. The score fades without a jump.
+        tap_mute(&mut app);
+        app.world_mut().write_message(Forge);
+        live::frame(&mut app, 16);
+        assert!(app.world().resource::<Mix>().muted);
+        assert_eq!(heard::<Effect>(&mut app), [0.; 3]);
+        let mut last = heard::<With<Music>>(&mut app)[0];
+        assert!((0.9..1.).contains(&last));
+        for _ in 0..20 {
+            live::frame(&mut app, 16);
+            let now = heard::<With<Music>>(&mut app)[0];
+            assert!(now <= last && last - now < 0.081);
+            last = now;
+        }
+        assert_eq!(heard::<()>(&mut app), [0.; 1 + 4 + 3]);
+        let world = app.world_mut();
+        assert!(
+            world
+                .query::<&FakeSink>()
+                .iter(world)
+                .all(|sink| sink.muted)
+        );
+
+        // The director keeps time while muted, so the score resumes in place.
+        let before = app.world().resource::<MaDirector>().elapsed_samples();
+        live::frame(&mut app, 1000);
+        let after = app.world().resource::<MaDirector>().elapsed_samples();
+        assert_eq!(after - before, u64::from(SFX_RATE_HZ));
+
+        tap_mute(&mut app);
+        for _ in 0..20 {
+            live::frame(&mut app, 16);
+        }
+        assert!(!app.world().resource::<Mix>().muted);
+        assert_eq!(heard::<With<Music>>(&mut app), [1.]);
+        // Forge was dropped while muted and does not play late.
+        let effects = heard::<Effect>(&mut app);
+        assert!(effects.len() == 3 && effects.iter().all(|gain| *gain > 0.));
+    }
+
+    #[test]
+    fn capture_mode_opens_no_music_sink() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::audio::AudioPlugin::default(),
+        ))
+        .init_resource::<ButtonInput<KeyCode>>()
+        .insert_resource(Sky(elnath_sim::WorldClock::at(42, 0)));
+        controls(&mut app);
+        register(&mut app, true);
+        app.finish();
+        app.cleanup();
+        for cue in ALL {
+            app.world_mut().write_message(cue);
+            tap_mute(&mut app);
+            app.update();
+        }
+        let world = app.world_mut();
+        assert!(!world.contains_resource::<Assets<MusicBusSource>>());
+        assert!(!world.contains_resource::<Score>());
+        assert!(!world.contains_resource::<MusicBusControls>());
+        assert!(!world.contains_resource::<MaDirector>());
+        assert!(!world.contains_resource::<Voices>());
+        assert_eq!(world.query::<&Music>().iter(world).count(), 0);
+        assert_eq!(world.query::<&PlaybackSettings>().iter(world).count(), 0);
+        assert_eq!(world.query::<&AudioSink>().iter(world).count(), 0);
+    }
+
+    /// Checks the score against `clock`, which comes from the HUD's source.
+    /// Returns the hour and weather if the phrase is sounding.
+    fn follows(app: &App, clock: elnath_sim::WorldClock) -> Option<(TimeOfDay, Weather)> {
+        use crate::music::{MaPhase, stem_targets_for_context};
+        let director = app.world().resource::<MaDirector>();
+        let targets = app.world().resource::<MusicBusControls>().all_targets();
+        let (time, weather) = (clock.time, clock.weather);
+        assert_eq!(director.scale(), ScaleMode::for_context(time, weather, 0.));
+        assert_eq!(targets, director.current_stem_targets());
+        if director.phase() == MaPhase::MaSilence {
+            assert_eq!(targets, [0.; MAX_STEMS]);
+        }
+        (director.phase() == MaPhase::ActivePhrase).then(|| {
+            let context = MusicContext {
+                time,
+                weather,
+                combat_intensity: 0.,
+            };
+            assert_eq!(targets, stem_targets_for_context(context));
+            (time, weather)
+        })
+    }
+
+    #[test]
+    fn music_context_follows_world_clock_and_weather() {
+        use crate::{REGION, online::Snapshot};
+        use elnath_sim::{Atlas, RegionIntent, TICKS_PER_SECOND};
+        const OPENING: (TimeOfDay, Weather) = (TimeOfDay::Dawn, Weather::Breeze);
+        const CLEARED: (TimeOfDay, Weather) = (TimeOfDay::Dawn, Weather::Clear);
+        const MORNING: (TimeOfDay, Weather) = (TimeOfDay::Morning, Weather::Clear);
+
+        // Solo: seed 42 clears after 30 s and reaches morning after 60 s.
+        let mut solo = live::client();
+        solo.init_resource::<Assets<MusicBusSource>>();
+        score(&mut solo);
+        let mut heard = Vec::new();
+        for _ in 0..480 {
+            live::frame(&mut solo, 250);
+            let clock = live::sim(&solo).clock();
+            if let Some(sky) = follows(&solo, clock)
+                && heard.last() != Some(&sky)
+            {
+                heard.push(sky);
+            }
+            if heard.last() == Some(&MORNING) {
+                break;
+            }
+        }
+        assert_eq!(heard, [OPENING, CLEARED, MORNING]);
+
+        // Online: join a zone shortly before each of those two changes.
+        for (second, before, after) in [(30, OPENING, CLEARED), (60, CLEARED, MORNING)] {
+            let mut atlas = Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap();
+            for _ in 0..(second - 3) * TICKS_PER_SECOND {
+                atlas.step(&[RegionIntent::Move([0; 3])]).unwrap();
+            }
+            let (mut app, mut server) = live::connect(atlas, "en-US");
+            app.init_resource::<Assets<MusicBusSource>>();
+            score(&mut app);
+            assert!(!app.world().contains_resource::<crate::RegionJournal>());
+            let mut heard = Vec::new();
+            for _ in 0..600 {
+                live::frame(&mut app, 17);
+                server.update();
+                let clock = app.world().resource::<Snapshot>().clock();
+                let sky = follows(&app, clock).expect("the first phrase outlasts this test");
+                if heard.last() != Some(&sky) {
+                    heard.push(sky);
+                }
+                if heard.last() == Some(&after) {
+                    break;
+                }
+            }
+            assert_eq!(heard, [before, after]);
+        }
+    }
+
+    #[test]
+    fn music_leaves_replay_unchanged() {
+        let mut app = live::client();
+        let mut plain = live::client();
+        let start = live::sim(&app).actor(0);
+        install_fake_mixer(&mut app);
+        // The client has already run its startup systems.
+        app.world_mut().run_system_once(prepare).unwrap();
+        let keys = [KeyCode::KeyW, KeyCode::Space, KeyCode::KeyF, KeyCode::KeyD];
+        let mut targets = Vec::new();
+        // 35 s crosses a weather change and the end of the first phrase.
+        for step in 0..140 {
+            let key = keys[step / 5 % 4];
+            for session in [&mut app, &mut plain] {
+                live::press(session, key);
+            }
+            if step % 20 == 0 {
+                live::press(&mut app, KeyCode::KeyM);
+            }
+            for cue in ALL {
+                app.world_mut().write_message(cue);
+            }
+            live::frame(&mut app, 250);
+            live::frame(&mut plain, 250);
+            // Lift only these keys, so one pressed by the score would show.
+            for session in [&mut app, &mut plain] {
+                let mut input = session.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                input.release(key);
+                input.release(KeyCode::KeyM);
+                assert_eq!(input.get_pressed().count(), 0);
+            }
+            let now = app.world().resource::<MusicBusControls>().all_targets();
+            if targets.last() != Some(&now) {
+                targets.push(now);
+            }
+        }
+        // The phrase sounded, then rested.
+        assert_eq!(targets.len(), 2, "{targets:?}");
+        assert!(targets[0][0] > 0. && targets[1] == [0.; MAX_STEMS]);
+        assert!(!plain.world().contains_resource::<MaDirector>());
+        assert_ne!(live::sim(&app).actor(0), start);
+        assert_eq!(
+            live::sim(&app).digest().unwrap(),
+            live::sim(&plain).digest().unwrap()
+        );
+        live::assert_replay(&app);
+    }
+
+    #[test]
+    fn a_flood_of_cues_keeps_music_beds_and_combat_within_the_voice_cap() {
+        let mut app = fake_mixer();
+        let held = BedKind::ALL.len() + 1;
+        let playing = |app: &mut App| {
+            let world = app.world_mut();
+            let players = world.query::<&PlaybackSettings>().iter(world).count();
+            let voices = world.resource::<Voices>();
+            assert_eq!(voices.governor.active_count(), players);
+            assert_eq!(voices.players.iter().flatten().count(), players);
+            assert_eq!(world.query::<&Bed>().iter(world).count(), 4);
+            assert_eq!(world.query::<&Music>().iter(world).count(), 1);
+            players
+        };
+        live::frame(&mut app, 16);
+        assert_eq!(playing(&mut app), held);
+        // More than the cap in one frame, then in frames of their own.
+        for _ in 0..40 {
+            app.world_mut().write_message(Step);
+        }
+        live::frame(&mut app, 16);
+        assert_eq!(playing(&mut app), MAX_ACTIVE_VOICES);
+        for _ in 0..40 {
+            app.world_mut().write_message(Guard);
+            live::frame(&mut app, 16);
+            assert_eq!(playing(&mut app), MAX_ACTIVE_VOICES);
+        }
+        // Guards took every free slot, so a footstep is refused.
+        let guard = app.world().resource::<Bank>().cues[Guard as usize].clone();
+        app.world_mut().write_message(Step);
+        live::frame(&mut app, 16);
+        let world = app.world_mut();
+        let guards: Vec<Entity> = world
+            .query::<(Entity, &AudioPlayer<Voice>)>()
+            .iter(world)
+            .filter(|(_, player)| player.0 == guard)
+            .map(|(entity, _)| entity)
+            .collect();
+        assert_eq!(guards.len(), MAX_ACTIVE_VOICES - held);
+        // Bevy despawns finished players, and their slots come back.
+        for entity in guards {
+            world.despawn(entity);
+        }
+        live::frame(&mut app, 16);
+        assert_eq!(playing(&mut app), held);
+        app.world_mut().write_message(Step);
+        live::frame(&mut app, 16);
+        assert_eq!(playing(&mut app), held + 1);
+    }
+
+    #[test]
+    fn stems_are_repeatable_seamless_and_leave_headroom() {
+        let stems = [
+            ("pad", &PAD, &PAD_NOTES[..]),
+            ("pluck", &PLUCK, &PLUCK_NOTES[..]),
+            ("melody", &FLUTE, &MELODY_NOTES[..]),
+            ("percussion", &DRUM, &DRUM_NOTES[..]),
+        ];
+        for (name, timbre, notes) in stems {
+            let pcm = synth_stem(timbre, notes);
+            assert_eq!(pcm, synth_stem(timbre, notes));
+            assert_eq!(pcm.len(), MUSIC_LOOP_FRAMES * 2);
+            assert!(pcm.iter().all(|x| x.is_finite()));
+            let peak = pcm.iter().fold(0_f32, |peak, x| peak.max(x.abs()));
+            assert!((peak - timbre.peak).abs() < 1e-6, "{name} peak {peak}");
+            let mean = pcm.iter().sum::<f32>() / pcm.len() as f32;
+            assert!(mean.abs() < 1e-3, "{name} offset {mean}");
+            // The wrap is no rougher than the roughest step inside the loop.
+            let step = |a: usize, b: usize| (pcm[a] - pcm[b]).abs();
+            let inside = (2..pcm.len()).map(|i| step(i, i - 2)).fold(0., f32::max);
+            let seam = step(0, pcm.len() - 2).max(step(1, pcm.len() - 1));
+            assert!(seam <= inside, "{name} seam {seam} inside {inside}");
+            println!(
+                "stem {name}: rms={:.4} peak={peak:.3} seam={seam:.5} roughest={inside:.5}",
+                rms(&pcm)
+            );
+        }
+        // Every stem at full gain stays under the bus limiter's knee.
+        let mut bus = compose().unwrap();
+        bus.controls().set_all_targets([1.; MAX_STEMS]);
+        let mixed: Vec<f32> = bus.by_ref().take(MUSIC_LOOP_FRAMES * 4).collect();
+        let peak = mixed.iter().fold(0_f32, |peak, x| peak.max(x.abs()));
+        println!("mix: rms={:.4} peak={peak:.3}", rms(&mixed));
+        assert!(peak > 0.1 && peak < crate::music_bus::HEADROOM_LINEAR);
+    }
+
+    #[test]
+    fn frame_times_add_up_to_exact_samples() {
+        let (mut carry, mut samples) = (0, 0);
+        for _ in 0..60_000 {
+            samples += whole_samples(Duration::from_nanos(16_666_667), &mut carry);
+        }
+        // 1000.00002 s at 48 kHz.
+        assert_eq!(samples, 48_000_000);
+        assert_eq!(whole_samples(Duration::ZERO, &mut carry), 0);
     }
 }
