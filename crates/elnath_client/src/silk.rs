@@ -1028,7 +1028,7 @@ pub(crate) fn dress(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EyeSide {
     Left,
     Right,
@@ -1036,16 +1036,17 @@ enum EyeSide {
 
 impl EyeSide {
     // Both Yura irises use CS.iris. The mesh carries the side, e.g. CS_Iris_L.CS.iris.
+    // A name with both sides, e.g. Eyes_L_R, covers both eyes and follows their average.
     fn from_name(name: &str) -> Option<Self> {
-        name.split(['_', '.', '-', ' ', '/']).find_map(|token| {
-            if token.eq_ignore_ascii_case("L") || token.eq_ignore_ascii_case("Left") {
-                Some(Self::Left)
-            } else if token.eq_ignore_ascii_case("R") || token.eq_ignore_ascii_case("Right") {
-                Some(Self::Right)
-            } else {
-                None
-            }
-        })
+        let has = |short: &str, long: &str| {
+            name.split(['_', '.', '-', ' ', '/'])
+                .any(|token| token.eq_ignore_ascii_case(short) || token.eq_ignore_ascii_case(long))
+        };
+        match (has("L", "Left"), has("R", "Right")) {
+            (true, false) => Some(Self::Left),
+            (false, true) => Some(Self::Right),
+            _ => None,
+        }
     }
 }
 
@@ -1684,6 +1685,21 @@ mod tests {
             app.world().get::<Portrait>(later_iris).unwrap().side,
             Some(EyeSide::Left)
         ));
+    }
+
+    #[test]
+    fn a_name_with_both_sides_keeps_the_average_of_both_eyes() {
+        for (name, side) in [
+            ("CS_Iris_L.CS.iris", Some(EyeSide::Left)),
+            ("CS_Iris_R.CS.iris", Some(EyeSide::Right)),
+            ("eye left", Some(EyeSide::Left)),
+            ("Eyes_L_R", None),
+            ("Eyes_R_L", None),
+            ("Right-Left/iris", None),
+            ("Lash_Rim", None),
+        ] {
+            assert_eq!(EyeSide::from_name(name), side, "{name}");
+        }
     }
 
     #[test]
@@ -2334,7 +2350,7 @@ mod tests {
         assert!(shader.contains("1.0 - pow(max(1.0 - a, 0.0), 1.0 / max(dot(n, eye), 0.2))"));
         for denier in [0., 10., 30., 80., 400.] {
             let mut last = 0.;
-            // NÂ·V falls from facing to back-facing.
+            // N·V falls from facing to back-facing.
             for step in (-20..=100).rev() {
                 let opacity = tights_opacity(denier, step as f32 / 100.);
                 assert!((0.0..=1.0).contains(&opacity));
@@ -2659,6 +2675,17 @@ mod tests {
         assert!(shader.contains("if silk.has_sweep != 0u {\n            hair_sweep = textureSample(sweep, field_sampler, uv).r;"));
         assert!(shader.contains("root_distance_m(in.point, uv), hair_sweep)"));
         assert_eq!(shader.matches("textureSample(sweep,").count(), 6);
+        // The iris reads depth at the surface, two steps along the protected ray, then the lobe.
+        for sample in [
+            "let hdmf = textureSample(sweep, field_sampler, in.uv);",
+            "let mid = saturate(uv + 0.5 * protected_ray);",
+            "let middle = 0.5 - textureSample(sweep, field_sampler, mid).g;",
+            "let end_uv = saturate(uv + protected_ray);",
+            "let last = -textureSample(sweep, field_sampler, end_uv).g;",
+            "let lobe = textureSample(sweep, field_sampler, uv).r;",
+        ] {
+            assert_eq!(shader.matches(sample).count(), 1, "{sample}");
+        }
         assert_eq!(shader.matches(" face_light(").count(), 2); // def + gated call
         assert_eq!(shader.matches(" recessed_uv(").count(), 2); // def + gated call
         assert!(shader.contains(

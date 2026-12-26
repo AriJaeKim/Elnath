@@ -5,14 +5,17 @@
 //! Inscribing and using a technique submit only through [`QueuedIntent`].
 use crate::{
     Player,
-    customizer::Studio,
     dialogue::{Speech, tr},
     hud,
-    live::{Motion, QueuedIntent, RegionJournal, sample},
+    live::{
+        Motion, QueuedIntent, RegionJournal,
+        input_owner::{InputOwner, PanelId, resolve},
+        sample,
+    },
     online::Snapshot,
     practice::permille,
 };
-use bevy::{ecs::change_detection::Tick, input::InputSystems, prelude::*};
+use bevy::{ecs::change_detection::Tick, prelude::*};
 use elnath_core::{
     DISCIPLINE_ALCHEMY, DISCIPLINE_COMBAT, DISCIPLINE_FORAGING, DISCIPLINE_HAIRSTYLING,
     DISCIPLINE_SMITHING, DisciplineId, RulesRegistry,
@@ -116,7 +119,7 @@ pub(super) fn register(app: &mut App) {
     }
     app.init_resource::<ForgePanel>()
         .add_systems(Startup, spawn)
-        .add_systems(PreUpdate, input.after(InputSystems).before(sample))
+        .add_systems(PreUpdate, input.after(resolve).before(sample))
         .add_systems(Update, refresh.before(hud::fit));
 }
 
@@ -160,19 +163,17 @@ fn spawn(mut commands: Commands) {
 
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
-    studio: Res<Studio>,
+    owner: Res<InputOwner>,
     player: Query<(&Motion, &Transform), With<Player>>,
     mut panel: ResMut<ForgePanel>,
     mut queued: ResMut<QueuedIntent>,
 ) {
-    if studio.open || keys.just_pressed(KeyCode::KeyK) {
-        if panel.open {
-            panel.open = false;
-        }
+    let open = owner.owns(PanelId::Forge);
+    if panel.open != open {
+        panel.open = open;
         return;
     }
-    if keys.just_pressed(KeyCode::KeyX) {
-        panel.open = !panel.open;
+    if !open && !owner.gameplay() {
         return;
     }
     // A fight needs the technique without the panel in the way.
@@ -189,12 +190,10 @@ fn input(
         }
         return;
     }
-    if !panel.open {
+    if !open {
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) {
-        panel.open = false;
-    } else if keys.just_pressed(KeyCode::KeyZ) {
+    if keys.just_pressed(KeyCode::KeyZ) {
         panel.row = (panel.row + 1) % ROWS;
     } else if keys.just_pressed(KeyCode::Semicolon) || keys.just_pressed(KeyCode::Quote) {
         let row = panel.row;
@@ -761,6 +760,47 @@ mod tests {
                 &preview(slots([0; BELT_ROW])).unwrap()
             ))
         );
+    }
+
+    #[test]
+    fn a_thrown_technique_moves_the_players_arm() {
+        let mut atlas = forge_atlas();
+        atlas.step(&[inscribe(0, slots([0; BELT_ROW]))]).unwrap();
+        let mut app = client_with("en-US", leave_sanctuary(atlas));
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let [rig, ..] = crate::locomotion::test_rig(world, player);
+        app.add_systems(
+            FixedUpdate,
+            crate::secondary::solo.after(crate::live::advance),
+        );
+        let weight = |app: &App| {
+            (app.world().get::<crate::secondary::Response>(rig).unwrap())
+                .gait
+                .combat_weight()
+        };
+        tap(&mut app, KeyCode::KeyX);
+        assert_eq!(weight(&app), 0.);
+        // The panel can stay up, and the throw still reaches the body.
+        tap(&mut app, KeyCode::Backslash);
+        assert_eq!(
+            sim(&app).fighter(0).unwrap().action,
+            CombatActionState::Startup
+        );
+        let mut peak = weight(&app);
+        for _ in 0..12 {
+            frame(&mut app, TICK_MS);
+            peak = peak.max(weight(&app));
+        }
+        assert!(peak > 0.9, "{peak}");
+        for _ in 0..120 {
+            frame(&mut app, TICK_MS);
+        }
+        assert!(sim(&app).fighter(0).unwrap().technique.is_none());
+        assert!(weight(&app) < 0.01);
     }
 
     #[test]

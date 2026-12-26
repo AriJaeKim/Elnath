@@ -675,8 +675,9 @@ fn pulse(frame: u64) -> f32 {
 }
 
 // Morph motion is independent of the cage solver. Calibration pulses never
-// reach cloth. The chest envelope reserves a fixed allowance for breathing
-// so an idle cycle cannot keep waking the weave or invalidating a far fit.
+// reach cloth. Shifts inside the breathing allowance stay out of the envelope
+// at every site, so an idle cycle cannot keep waking the weave or invalidating
+// a far fit.
 pub(super) fn garment_shifts(
     mut shifts: [Vec3; 9],
     sites: &[contact::Site],
@@ -686,14 +687,26 @@ pub(super) fn garment_shifts(
     controlled: bool,
 ) -> [Vec3; 9] {
     if !controlled {
-        for (i, (shift, site)) in shifts.iter_mut().zip(sites).enumerate() {
-            let delta = site.delta(cages, surface);
-            if i >= 2 || delta.length() > super::threadfit::BREATH_MARGIN_M * scale {
-                *shift += delta;
-            }
+        for (shift, site) in shifts.iter_mut().zip(sites) {
+            let margin = super::threadfit::BREATH_MARGIN_M * scale;
+            *shift += past_breath(site.delta(cages, surface), margin);
         }
     }
     shifts
+}
+
+/// Nothing inside `margin`, all of `delta` past twice that, and a straight ramp
+/// between, so a shift that grows past the allowance never jumps. The result
+/// falls short of `delta` by at most `margin`.
+fn past_breath(delta: Vec3, margin: f32) -> Vec3 {
+    let length = delta.length();
+    if length <= margin {
+        Vec3::ZERO
+    } else if length >= 2. * margin {
+        delta
+    } else {
+        delta * (2. * (length - margin) / length)
+    }
 }
 
 impl Skin {
@@ -1152,6 +1165,43 @@ mod tests {
     use crate::customizer::Studio;
     use bevy::{gltf::GltfMaterialName, mesh::skinning::SkinnedMesh};
     use bevy_vrm1::prelude::{MToonMaterial, OutlineWidthMode, VrmHandle};
+
+    #[test]
+    fn breathing_deadband_is_continuous_and_covers_every_site() {
+        const MARGIN_M: f32 = super::super::threadfit::BREATH_MARGIN_M;
+        let axis = Vec3::new(1., -2., 2.) / 3.;
+        let mut last = Vec3::ZERO;
+        for i in 0..=600 {
+            let delta = axis * (i as f32 * 1e-5);
+            let shift = past_breath(delta, MARGIN_M);
+            // Twice the input rate at most, and never short by over the margin.
+            assert!(shift.distance(last) < 2.1e-5, "{i}: {last} -> {shift}");
+            assert!(shift.distance(delta) <= MARGIN_M + 1e-7);
+            last = shift;
+        }
+        assert_eq!(last, axis * (600. * 1e-5));
+
+        let mut sites: [contact::Site; 9] = std::array::from_fn(|_| default());
+        for site in &mut sites {
+            site.weights.push((Vec4::Y, 1.));
+        }
+        let cages = [Cage::new(
+            super::super::region::tests::sample(),
+            Entity::PLACEHOLDER,
+        )];
+        let mut surface = contact::Surface::default();
+        surface.active[0] = true;
+        for (offset, expected) in [(0.0019, 0.), (0.003, 0.002), (0.005, 0.005)] {
+            surface.offsets[0] = Vec3::Z * offset;
+            let shifts = garment_shifts(default(), &sites, &cages, &surface, 1., false);
+            for shift in shifts {
+                assert!(
+                    shift.abs_diff_eq(Vec3::Z * expected, 1e-6),
+                    "{offset}: {shift}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn garment_clearance_includes_morph_and_solved_chest_pressure() {

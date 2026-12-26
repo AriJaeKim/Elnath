@@ -1006,7 +1006,18 @@ pub(crate) mod tests {
             .0;
         assert!(!geometry.contains("diffuse_occlusion"));
         assert!(geometry.contains("surface.material.uv_transform * vec3<f32>(aligned.uv, 1.0)"));
-        assert!(geometry.contains("mortar = 1.0 - textureSampleBias(occlusion_texture, occlusion_sampler, orm_uv, view.mip_bias).r"));
+        assert!(geometry.contains("orm_occlusion = textureSampleBias(occlusion_texture, occlusion_sampler, orm_uv, view.mip_bias).r"));
+        assert!(geometry.contains("mortar = 1.0 - orm_occlusion;"));
+        // Mirrored sky and lamp gleam ignore SSAO. Diffuse light keeps it.
+        for term in [
+            "(open * mix(orm_occlusion, 1.0, 0.75 * puddle))",
+            "lamps.gleam * lamp_gain * mix(orm_occlusion, 2.2, wet_sheen)",
+            "let shelter = saturate(surface.diffuse_occlusion.r);",
+            "lit += body * fill * sky_light * surface.diffuse_occlusion * shadow_depth;",
+            "lamp_gain * mix(1.0, shelter, 0.55)",
+        ] {
+            assert_eq!(masonry_shader.matches(term).count(), 1, "{term}");
+        }
         assert!(geometry.contains("0.48 * mortar"));
         assert!(geometry.contains("smoothstep(0.22, 0.58, mortar)"));
         let eval_puddle = |wet: f32, orm_red: f32, low_noise: f32| -> f32 {

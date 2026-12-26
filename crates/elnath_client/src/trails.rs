@@ -382,10 +382,11 @@ fn record(
     for cue in cues.read() {
         let (kind, offset) = match cue {
             Cue::Step => {
+                // The traveler faces local +Z, so local +X is the left side.
                 let step = if *right {
-                    (TrailKind::FootprintRight, FOOT_OFFSET_M)
+                    (TrailKind::FootprintRight, -FOOT_OFFSET_M)
                 } else {
-                    (TrailKind::FootprintLeft, -FOOT_OFFSET_M)
+                    (TrailKind::FootprintLeft, FOOT_OFFSET_M)
                 };
                 *right = !*right;
                 step
@@ -498,10 +499,38 @@ fn prepare(
     commands.insert_resource(inks);
 }
 
+/// Half the span of the paving slope sample, about half a footprint width.
+const SLOPE_SPAN_M: f32 = 0.04;
+/// A street crown stays far below this grade. A curb or slab end is a step.
+const STEEPEST_PAVING_GRADE: f32 = 0.2;
+
+/// The way up from a mark: the terrain normal, or the crown of the paving.
+fn surface_normal(valley: &Valley, paving: &Paving, at: Vec3) -> Vec3 {
+    if at.y <= valley.ground.get_height_at(at.x, at.z) + GROUND_LIFT_M {
+        return Vec3::from_array(valley.ground.get_normal_at(at.x, at.z));
+    }
+    let grade = |axis: Vec2| {
+        let top = |offset: Vec2| paving.height(at.xz() + offset, f32::NEG_INFINITY);
+        let grade = (top(axis) - top(-axis)) / (2.0 * SLOPE_SPAN_M);
+        // Off the slab the height is infinite, and the mark stays level.
+        if grade.abs() <= STEEPEST_PAVING_GRADE {
+            grade
+        } else {
+            0.0
+        }
+    };
+    Vec3::new(
+        -grade(Vec2::X * SLOPE_SPAN_M),
+        1.0,
+        -grade(Vec2::Y * SLOPE_SPAN_M),
+    )
+    .normalize()
+}
+
 fn draw(
     pool: Res<TrailPool>,
     inks: Res<Inks>,
-    valley: Res<Valley>,
+    (valley, paving): (Res<Valley>, Res<Paving>),
     mut quads: Query<(
         &mut Slot,
         &mut Transform,
@@ -522,13 +551,8 @@ fn draw(
             slot.shown = Some(mark.sequence);
             *visibility = Visibility::Visible;
             pose.translation = mark.position;
-            // Sample slope only when a slot is written. Raised paving is flat.
-            let at = mark.position;
-            let normal = if at.y > valley.ground.get_height_at(at.x, at.z) + GROUND_LIFT_M {
-                Vec3::Y
-            } else {
-                Vec3::from_array(valley.ground.get_normal_at(at.x, at.z))
-            };
+            // Sample slope only when a slot is written.
+            let normal = surface_normal(&valley, &paving, mark.position);
             pose.rotation =
                 Quat::from_rotation_arc(Vec3::Y, normal) * Quat::from_rotation_y(mark.heading_rad);
             pose.scale = if skid {
@@ -563,7 +587,8 @@ mod tests {
         let [left, right, skid] = [0, 1, 2].map(|i| pool.slots()[i].unwrap());
         assert_eq!(left.kind, TrailKind::FootprintLeft);
         assert_eq!(right.kind, TrailKind::FootprintRight);
-        assert!(left.position.x < right.position.x);
+        // Facing +Z, the left foot is on +X.
+        assert!(left.position.x > right.position.x);
         assert_eq!(skid.kind, TrailKind::DodgeSkid);
         assert_eq!(skid.surface, TrailSurface::WetCobble);
         assert_eq!(skid.position.y, 0.1 + GROUND_LIFT_M);
@@ -627,6 +652,46 @@ mod tests {
         let pool = world.resource::<TrailPool>();
         assert_eq!(pool.slots()[0].unwrap().kind, TrailKind::DodgeSkid);
         assert!(pool.slots()[1].unwrap().age_s > 0.0);
+    }
+
+    #[test]
+    fn marks_tilt_with_a_crowned_street_and_stay_level_on_flat_slabs_and_edges() {
+        let (mut app, _, _) = scene();
+        let size = Vec2::new(4.0, 20.0);
+        let mut paving = Paving::default();
+        paving.crowned_slab(Vec3::new(8.0, 0.1, 8.0), size, vec![]);
+        paving.slab(Vec3::new(20.0, 0.1, 8.0), Vec2::splat(4.0));
+        let world = app.world_mut();
+        let valley = world.resource::<Valley>();
+        let normal = |x: f32| {
+            let top = paving.height(Vec2::new(x, 8.0), f32::NEG_INFINITY);
+            surface_normal(valley, &paving, Vec3::new(x, top + GROUND_LIFT_M, 8.0))
+        };
+        assert!(normal(8.0).distance(Vec3::Y) < 1e-4);
+        for side in [-1.0, 1.0] {
+            // y = camber * (1 - (x / half)^2) falls away from the centreline.
+            let slope = 2.0 * crate::street::CROWN_CAMBER_M * 1.0 / (2.0 * 2.0);
+            let up = normal(8.0 + side);
+            assert!((up.x / up.y - side * slope).abs() < 1e-3, "{side} {up}");
+            assert!(up.z.abs() < 1e-3);
+            // A slab end is a drop, not a slope.
+            assert_eq!(normal(20.0 + side * 1.99), Vec3::Y);
+        }
+        assert_eq!(normal(20.0), Vec3::Y);
+
+        // The written quad lies on the camber.
+        let expected = normal(8.0 + FOOT_OFFSET_M);
+        world.insert_resource(paving);
+        world.write_message(Cue::Step);
+        app.update();
+        let world = app.world_mut();
+        let (_, pose) = world
+            .query::<(&Slot, &Transform)>()
+            .iter(world)
+            .find(|(slot, _)| slot.shown.is_some())
+            .unwrap();
+        assert!((pose.rotation * Vec3::Y).distance(expected) < 1e-5);
+        assert!(expected.x > 0.0);
     }
 
     fn scene() -> (App, Entity, Entity) {

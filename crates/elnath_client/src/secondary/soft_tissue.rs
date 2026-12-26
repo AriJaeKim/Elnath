@@ -1408,7 +1408,7 @@ fn bind(world: &mut World, owner: Entity) -> Option<SoftTissue> {
         .filter(|p| p.binds.contains_key(&hips))
         .map(|seed| {
             let mut shared = seed.binds.clone();
-            let accepted: Vec<_> = palettes.iter().map(|p| p.join(&mut shared)).collect();
+            let accepted = join_all(&palettes, &mut shared);
             let coverage = found
                 .iter()
                 .zip(&masks)
@@ -1657,6 +1657,24 @@ impl<'a> Palette<'a> {
             }
         }
         overlaps
+    }
+}
+
+/// Join every palette that agrees with the shared bind space. One palette can
+/// be the only link to another listed before it, so repeat until none joins.
+fn join_all(palettes: &[Palette], shared: &mut HashMap<Entity, Mat4>) -> Vec<bool> {
+    let mut accepted = vec![false; palettes.len()];
+    loop {
+        let mut grew = false;
+        for (palette, accepted) in palettes.iter().zip(&mut accepted) {
+            if !*accepted && palette.join(shared) {
+                *accepted = true;
+                grew = true;
+            }
+        }
+        if !grew {
+            return accepted;
+        }
     }
 }
 
@@ -2496,6 +2514,40 @@ mod tests {
                 positions(meshes.get(posed).unwrap())[centre],
                 positions(meshes.get(&source).unwrap())[centre]
             );
+        }
+    }
+
+    #[test]
+    fn palettes_join_through_a_chain_in_any_order() {
+        let mut world = World::new();
+        let [hips, spine, chest, head, loose] = [(); 5].map(|_| world.spawn_empty().id());
+        let skins = [(); 5].map(|_| SkinnedMesh::default());
+        let bind = |e: Entity| (e, Mat4::from_translation(Vec3::X * e.index_u32() as f32));
+        let links = [
+            vec![bind(hips)],
+            vec![bind(hips), bind(spine)],
+            vec![bind(spine), bind(chest)],
+            vec![bind(chest), bind(head)],
+            // Shares no joint with the chain, or disagrees about one.
+            vec![bind(loose)],
+        ];
+        let conflict = [bind(head), (hips, Mat4::IDENTITY.mul_scalar(2.))];
+        for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [3, 0, 4, 2, 1]] {
+            let palettes: Vec<_> = (order.iter().zip(&skins))
+                .map(|(&i, skin)| Palette {
+                    skin,
+                    binds: links[i].iter().copied().collect(),
+                })
+                .collect();
+            let mut shared = links[0].iter().copied().collect();
+            let accepted = join_all(&palettes, &mut shared);
+            assert_eq!(accepted, order.map(|i| i != 4), "{order:?}");
+            assert_eq!(shared.len(), 4);
+            let odd = Palette {
+                skin: &skins[0],
+                binds: conflict.iter().copied().collect(),
+            };
+            assert_eq!(join_all(&[odd], &mut shared), [false]);
         }
     }
 

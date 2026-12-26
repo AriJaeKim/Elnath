@@ -105,13 +105,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/forge.en-US.ftl": {
-    "sha256": "0563017d57e84ce280bd4bdbcc6155c3acf3803a1f190fb5557e17a77d0ff1d8",
+    "sha256": "8b09c5c06266e951de54ca0adc52f88510f367622853f0ff2945a6979efad081",
     "license": "MIT",
     "origin": "Original Elnath en-US forge panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/forge.ja-JP.ftl": {
-    "sha256": "ed03724268e7067faf8c5de49cb375eaa64212976d3b2fe7067dc310566a2502",
+    "sha256": "e56e35c0360167f8cb82cc81e76c9fd1f548bda821dff51623120e8a45427745",
     "license": "MIT",
     "origin": "Original Elnath ja-JP forge panel strings",
     "author": "Ariel"

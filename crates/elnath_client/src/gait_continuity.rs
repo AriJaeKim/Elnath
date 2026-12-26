@@ -1846,6 +1846,52 @@ fn walking_backward_keeps_the_guard_facing_forward_in_world_space() {
 }
 
 #[test]
+fn a_partly_raised_guard_keeps_its_way_round_as_the_actor_turns_behind_it() {
+    let guard = CombatActionState::Guard {
+        facing: [0, 1000],
+        guard_ticks: 1,
+    };
+    for (raised, sign) in [(true, 1.), (true, -1.), (false, 1.), (false, -1.)] {
+        let mut rig = Rig::built(0., &YURA);
+        rig.hang_arms();
+        if !raised {
+            for _ in 0..30 {
+                rig.gait().combat_tick(guard);
+            }
+        }
+        // The heading passes the point opposite the guard on the third frame.
+        let mut last = None::<Quat>;
+        let mut partial = 0;
+        for tick in 0..6 {
+            let yaw = PI + sign * 0.05 * (tick as f32 - 2.5);
+            let actor = Quat::from_rotation_y(yaw);
+            rig.app
+                .world_mut()
+                .get_mut::<Transform>(rig.actor)
+                .unwrap()
+                .rotation = actor;
+            let action = if raised {
+                guard
+            } else {
+                CombatActionState::Neutral
+            };
+            // Two frames a tick, so the weight alone moves the body little.
+            if tick % 2 == 0 {
+                rig.gait().combat_tick(action);
+            }
+            let weight = rig.gait().combat.weights[2];
+            partial += usize::from((0.1..0.9).contains(&weight));
+            let facing = actor * rig.frame(0.).joints[0].1;
+            if let Some(last) = last.replace(facing) {
+                let turned = last.angle_between(facing);
+                assert!(turned < 1.2, "{raised} {sign} tick {tick}: {turned} rad");
+            }
+        }
+        assert!(partial >= 3, "{partial}");
+    }
+}
+
+#[test]
 fn fighter_phases_blend_over_stride_and_recover_to_the_original_pose() {
     use CombatActionState::*;
     let mut rig = Rig::built(0., &ASTER);
@@ -2018,6 +2064,67 @@ fn walking_over_a_160mm_riser_lifts_each_ankle_continuously() {
         }
         assert_eq!(planted_above, [true; 2]);
         assert!(max_step < 0.09, "{name} ankle step {max_step}");
+    }
+}
+
+#[test]
+fn a_planted_foot_stays_down_before_a_160mm_riser_while_the_swinging_foot_rises() {
+    const RISER_M: f32 = 0.160;
+    let ground = |start: f32| move |p: Vec3| if p.z >= start { RISER_M } else { 0. };
+    for (name, body) in BODIES {
+        let ankle = Vec3::Z * body.foot[2];
+        for gap in [0.02, 0.10, 0.20] {
+            let height = ground(ankle.z + body.ends[1] + gap);
+            let floor = |swing| sole_patch(ankle, Quat::IDENTITY, body.ends, height, swing).0;
+            assert_eq!(floor(0.), 0., "{name} at {gap}");
+            let mut last = 0.;
+            for i in 0..=100 {
+                let rise = floor(i as f32 / 100.);
+                assert!(
+                    rise >= last && rise - last < 0.012,
+                    "{name} at {gap}: {rise}"
+                );
+                last = rise;
+            }
+            assert!(
+                last > (RISER_M - gap - 0.01).max(-1.),
+                "{name} at {gap}: {last}"
+            );
+        }
+    }
+
+    // On a walk up to the riser, every planted sole before it is on the road.
+    for (name, body) in BODIES {
+        let mut rig = Rig::built(0., body);
+        let mut paving = crate::scenery::Paving::default();
+        paving.slab(Vec3::new(AT.x, RISER_M, AT.z + 1.5), Vec2::new(2., 3.));
+        rig.app.insert_resource(paving);
+        rig.gait().set_speed(WALK_MPS);
+        let mut near = 0;
+        for tick in -50..0 {
+            let pos = AT.with_y(0.) + Vec3::Z * (tick as f32 * WALK_MPS * STEP_S);
+            rig.gait()
+                .advance(Vec3::Z * WALK_MPS, Vec3::ZERO, 0., 0., None);
+            rig.app
+                .world_mut()
+                .get_mut::<Transform>(rig.actor)
+                .unwrap()
+                .translation = pos;
+            rig.app.update();
+            let phase = rig.gait().phase;
+            let swings = [0, 1].map(|i| rig.gait().foot_path(i, phase, 1.).1);
+            for (ankle, swing) in rig.ankles(pos).into_iter().zip(swings) {
+                let toe = ankle.z + body.ends[1];
+                // The lookahead reaches 240 mm past the toe.
+                if swing == 0. && toe < AT.z && toe > AT.z - 0.24 {
+                    near += 1;
+                    let lift = ankle.y - body.foot[1];
+                    // Heel-off raises the ankle by the roll of the foot alone.
+                    assert!(lift < 0.09, "{name} tick {tick}: {lift}");
+                }
+            }
+        }
+        assert!(near > 0, "{name}");
     }
 }
 

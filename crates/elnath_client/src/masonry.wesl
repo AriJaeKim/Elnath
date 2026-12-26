@@ -237,10 +237,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     // All mapped finishes use UV0 and the same ORM for both Bevy slots.
     // A moving SSAO silhouette must never change the shape of a puddle.
     var mortar = 0.0;
+    var orm_occlusion = 1.0;
     @if(VERTEX_UVS_A) {
+        let orm_uv = (surface.material.uv_transform * vec3<f32>(aligned.uv, 1.0)).xy;
+        orm_occlusion = textureSampleBias(occlusion_texture, occlusion_sampler, orm_uv, view.mip_bias).r;
         if masonry.pooling > 0.0 {
-            let orm_uv = (surface.material.uv_transform * vec3<f32>(aligned.uv, 1.0)).xy;
-            mortar = 1.0 - textureSampleBias(occlusion_texture, occlusion_sampler, orm_uv, view.mip_bias).r;
+            mortar = 1.0 - orm_occlusion;
         }
     }
 
@@ -348,6 +350,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     lamps.gleam = clamp_gleam(lamps.gleam);
     lit = max(lit - view.exposure * occluded_pbr, vec3<f32>(0.0)) * EXPOSURE_MATCH;
 
+    // Diffuse light takes the sheet and SSAO. Reflections take the sheet alone,
+    // so a moving silhouette never dims a wet highlight or the mirrored sky.
     let shelter = saturate(surface.diffuse_occlusion.r);
     let sky_light = hour();
     let sky_fill = mix(SKY_FILL, NOIR_SKY_FILL, masonry.nocturne);
@@ -365,13 +369,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     );
     let reflect_tint = mix(vec3<f32>(1.0), NOIR_REFLECT_TINT, masonry.nocturne * puddle);
     lit += mirror * sky_light * reflect_tint * EnvBRDFApprox(f0, F_AB(rough, facing))
-         * (open * mix(shelter, 1.0, 0.75 * puddle));
+         * (open * mix(orm_occlusion, 1.0, 0.75 * puddle));
 
     // Lamps glow whatever the sun does, so they come after the grade.
     lit = graded(lit, distance_m, masonry.air);
     let lamp_gain = mix(1.0, 1.18, masonry.nocturne);
     let wet_sheen = max(puddle, 0.70 * film * level * masonry.pooling);
     lit += lamps.pool * (body * 0.95 + 0.010) * lamp_gain * mix(1.0, shelter, 0.55)
-         + lamps.gleam * lamp_gain * mix(shelter, 2.2, wet_sheen);
+         + lamps.gleam * lamp_gain * mix(orm_occlusion, 2.2, wet_sheen);
     return vec4<f32>(haze(lit, distance_m, masonry.air), 1.0);
 }

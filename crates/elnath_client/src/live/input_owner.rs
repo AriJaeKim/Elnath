@@ -10,6 +10,7 @@ pub(super) enum PanelId {
     Focus,
     Plots,
     Civics,
+    Forge,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,6 +64,7 @@ impl InputOwner {
             (KeyB, PanelId::Civics),
             (KeyY, PanelId::Plots),
             (KeyP, PanelId::Focus),
+            (KeyX, PanelId::Forge),
         ] {
             if keys.just_pressed(key) {
                 return if self.owns(panel) {
@@ -72,12 +74,14 @@ impl InputOwner {
                 };
             }
         }
-        if matches!(self.current, Owner::InteractivePanel(_))
-            && !(self.owns(PanelId::Focus) && keys.just_pressed(Escape))
-        {
-            self.current
-        } else {
-            Owner::Gameplay
+        match self.current {
+            Owner::InteractivePanel(PanelId::Focus | PanelId::Forge)
+                if keys.just_pressed(Escape) =>
+            {
+                Owner::Gameplay
+            }
+            Owner::InteractivePanel(_) => self.current,
+            _ => Owner::Gameplay,
         }
     }
 }
@@ -123,6 +127,7 @@ mod tests {
             civics::CivicsPanel,
             craft::tests::forge_journal,
             focus::{FocusPanel, tests::seeded_bladesmith_atlas},
+            forge::ForgePanel,
             plots::PlotsPanelState,
         },
         tests::{client, frame, press, sim},
@@ -310,6 +315,61 @@ mod tests {
         assert_eq!(focus.class_cursor, 0);
         assert_eq!(app.world().resource::<InputOwner>().generation, 2);
         assert_empty(&app);
+    }
+
+    #[test]
+    fn forge_opens_alone_and_keeps_its_keys_out_of_studio_and_photo() {
+        let mut app = photo_client();
+        let open = |app: &App| app.world().resource::<ForgePanel>().open;
+        // Each panel key hands the screen over in both directions.
+        for (key, panel) in [
+            (KeyP, PanelId::Focus),
+            (KeyY, PanelId::Plots),
+            (KeyB, PanelId::Civics),
+        ] {
+            chord(&mut app, &[KeyX]);
+            assert!(open(&app) && !app.world().resource::<InputOwner>().gameplay());
+            chord(&mut app, &[key]);
+            assert!(!open(&app) && app.world().resource::<InputOwner>().owns(panel));
+            // The forge keys belong to nobody while another panel is up.
+            for forge_key in [Backslash, Slash] {
+                chord(&mut app, &[forge_key]);
+                assert_empty(&app);
+            }
+            chord(&mut app, &[KeyX]);
+            assert!(open(&app));
+            assert!(!app.world().resource::<FocusPanel>().open);
+            assert!(!app.world().resource::<PlotsPanelState>().open);
+            assert!(!app.world().resource::<CivicsPanel>().open);
+            chord(&mut app, &[Escape]);
+            assert!(!open(&app) && app.world().resource::<InputOwner>().gameplay());
+        }
+        for mode in [KeyK, F10] {
+            chord(&mut app, &[KeyX]);
+            chord(&mut app, &[Slash]);
+            assert!(app.world().resource::<Controls>().queued.is_some());
+            // Entering drops the buffered recipe and closes the panel.
+            chord(&mut app, &[mode, Slash]);
+            assert!(!open(&app));
+            assert_empty(&app);
+            for key in [KeyX, Backslash, Slash] {
+                chord(&mut app, &[key]);
+                assert!(!open(&app));
+                assert_empty(&app);
+            }
+            // The leaving edge is still reserved.
+            chord(&mut app, &[mode, KeyX, Backslash]);
+            assert!(!open(&app));
+            assert_empty(&app);
+            chord(&mut app, &[]);
+            assert!(app.world().resource::<InputOwner>().gameplay());
+            chord(&mut app, &[Backslash]);
+            assert!(matches!(
+                app.world().resource::<Controls>().queued,
+                Some(RegionIntent::UseTechnique { .. })
+            ));
+            frame(&mut app, 17);
+        }
     }
 
     #[test]

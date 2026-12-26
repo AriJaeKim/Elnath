@@ -829,8 +829,10 @@ fn a_locked_technique_tracks_its_target_and_steady_ticks_do_not_allocate() {
     let facing = sim.fighter(0).unwrap().active_strike.unwrap().facing;
     assert!(facing[1] > 950 && facing[0].abs() < 200, "{facing:?}");
 
-    // The same swing on ground without residents, whose routing would allocate.
-    let mut flat = forge_bundle(18).region;
+    // The same swing on ground without residents, whose routing would allocate,
+    // and away from wildlife. A debug build checks the footing of every walking
+    // body a second time, and that check allocates.
+    let mut flat = forge_bundle(20).region;
     flat.settlement.buildings.clear();
     let flat = WorldBundle::new(flat).unwrap();
     let scroll =
@@ -851,10 +853,13 @@ fn a_locked_technique_tracks_its_target_and_steady_ticks_do_not_allocate() {
         sim.step(&[IDLE]).unwrap();
     }
     assert!(sim.fighter(0).unwrap().technique.is_some());
+    let roaming = sim.living().wilds.moved.clone();
     let (_, used) = heap::allocated(|| {
         for _ in 0..10 {
             sim.step(&[IDLE]).unwrap();
         }
     });
+    assert_eq!(sim.living().wilds.moved, roaming, "a creature walked");
+    assert!(sim.fighter(0).unwrap().technique.is_some());
     assert_eq!(used.calls, 0, "{used:?}");
 }

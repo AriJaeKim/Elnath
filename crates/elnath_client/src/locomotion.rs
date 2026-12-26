@@ -927,6 +927,9 @@ pub(crate) fn react(
     }
 }
 
+/// Guard weights at which the two ways round to a heading look different.
+const GUARD_SEAM_WEIGHTS: std::ops::Range<f32> = 0.001..0.999;
+
 /// Owner-only upper body layer. Skills and techniques share fighter phases.
 /// Keep the practice dummy's separate hitstop clock untouched.
 #[derive(Default, Debug)]
@@ -935,6 +938,8 @@ struct CombatPose {
     rates: [f32; 4],
     recovery_ticks: u8,
     guard_yaw: Option<f32>,
+    // The turn towards `guard_yaw` last drawn, before its weight.
+    guard_error: Option<f32>,
 }
 
 impl CombatPose {
@@ -944,6 +949,10 @@ impl CombatPose {
         // travel. Keep its direction through the guard's fade-out.
         if let Guard { facing: [x, z], .. } = action {
             self.guard_yaw = (x != 0 || z != 0).then(|| f32::from(x).atan2(f32::from(z)));
+            // A guard raised from rest takes the short way round.
+            if self.weights[2] < GUARD_SEAM_WEIGHTS.start {
+                self.guard_error = None;
+            }
         }
         let recovery = matches!(action, Recovery { punishable: true });
         self.recovery_ticks = if recovery {
@@ -967,6 +976,23 @@ impl CombatPose {
 
     fn weight(&self) -> f32 {
         self.weights.iter().sum::<f32>().clamp(0., 1.)
+    }
+
+    /// The share of the turn from `visible` to the guarded heading.
+    fn guard_turn(&mut self, visible: f32) -> f32 {
+        let Some(guard_yaw) = self.guard_yaw else {
+            return 0.;
+        };
+        let weight = self.weights[2];
+        let error = wrap_pi(guard_yaw - visible);
+        // A partly raised guard keeps turning the way it started when the actor
+        // passes behind it. The other way round is a jump of up to a full turn.
+        let error = match self.guard_error {
+            Some(last) if GUARD_SEAM_WEIGHTS.contains(&weight) => last + wrap_pi(error - last),
+            _ => error,
+        };
+        self.guard_error = Some(error);
+        error * weight
     }
 
     fn apply(&self, rig: &Skeleton, mut apply: impl FnMut(Joint, Quat, f32)) {
@@ -1107,6 +1133,12 @@ fn contact_at(run: f32) -> f32 {
 }
 
 impl Gait {
+    /// How far a fighter pose covers the stride, from 0 to 1.
+    #[cfg(test)]
+    pub(crate) fn combat_weight(&self) -> f32 {
+        self.combat.weight()
+    }
+
     pub(crate) fn combat_tick(&mut self, action: CombatActionState) {
         self.combat.advance(action);
     }
@@ -2026,13 +2058,14 @@ impl Reach {
 
 /// Both procedural steps and pinned IK need the fitted footprint. A riser
 /// splits it across two treads. Rest on the upper one instead of fitting a
-/// ramp through the step, which would bury the ball or toe.
+/// ramp through the step, which would bury the ball or toe. `swing` is how far
+/// the foot is off the ground. Only a swinging foot rises for a riser ahead.
 fn sole_patch(
     ankle: Vec3,
     facing: Quat,
     [heel, toe]: [f32; 2],
     height: impl Fn(Vec3) -> f32,
-    anticipate_step: bool,
+    swing: f32,
 ) -> (f32, f32, f32) {
     const MAX_RELIEF_M: f32 = 0.22;
     const MAX_GRADE: f32 = 0.55;
@@ -2082,10 +2115,14 @@ fn sole_patch(
         .max(plane)
         .max(ball - grade * ball_z)
         .max(0.5 * (left + right));
-    if anticipate_step {
+    if swing > 0. {
         // Start lifting before a moving toe crosses a riser. Locate the lip
         // only when the rise ahead exceeds what a continuous hill can do.
         const LOOKAHEAD_M: f32 = 0.24;
+        // The swing height at which the foot has risen for the whole step. A
+        // toe planted 75 mm short of the riser reaches it in five ticks. Lower
+        // values lift it too fast, and higher ones leave a jump at the lip.
+        const FULL_LIFT_SWING: f32 = 0.19;
         let ahead = |d| height(ankle + forward * (toe + d));
         let top = ahead(LOOKAHEAD_M);
         if edge((top - tip).max(0.), LOOKAHEAD_M) {
@@ -2098,7 +2135,7 @@ fn sole_patch(
                     low = mid;
                 }
             }
-            floor = floor.max(top - high);
+            floor += (top - high - floor).max(0.) * smooth(swing / FULL_LIFT_SWING);
         }
     }
     let slope = (-grade).atan().clamp(-0.5, 0.5);
@@ -2163,8 +2200,17 @@ fn pose(
         let origin = height(Vec3::ZERO);
         let base = ((origin - actor.translation.y) / scale).clamp(-0.22, 0.22);
         let relief = |local: Vec3| (height(local) - origin) / scale;
+        let mut pivot_yaw = response.gait.pivot.yaw_offset_rad();
+        let forward = actor.rotation * Vec3::Z;
+        let visible = forward.x.atan2(forward.z) + pivot_yaw;
+        pivot_yaw += response.gait.combat.guard_turn(visible);
         let gait = &response.gait;
-        let anticipate_step = paving.is_some() && gait.speed > PIVOT_STOP_MPS;
+        // Only paving has risers, and only a stride meets one.
+        let step_ahead = if paving.is_some() && gait.speed > PIVOT_STOP_MPS {
+            1.
+        } else {
+            0.
+        };
         let (walking, run) = gait.weights();
         let (air, plant) = (gait.air, gait.plant);
         // Lets go of the ground as fast as the actor leaves it.
@@ -2186,10 +2232,10 @@ fn pose(
         // shifts over them.
         let ankle_at = |leg: &Leg, advance: f32| leg.foot + Vec3::Z * advance;
         // Ankle rise, pitch and roll that rest the sole on the relief.
-        let footing = |leg: &Leg, advance: f32| {
+        let footing = |leg: &Leg, advance: f32, swing: f32| {
             let ankle = ankle_at(leg, advance);
-            let (floor, slope, roll) =
-                sole_patch(ankle, Quat::IDENTITY, leg.ends, relief, anticipate_step);
+            let lift = swing * step_ahead;
+            let (floor, slope, roll) = sole_patch(ankle, Quat::IDENTITY, leg.ends, relief, lift);
             // A tilted foot holds its ankle higher over the same ground.
             let tilt = Vec3::new(slope.tan(), 1., roll.tan()).length() - 1.;
             let floor = floor + leg.lever * tilt;
@@ -2200,12 +2246,6 @@ fn pose(
             + GESTURE_HANDOVER_M * gesture.map_or(0., |g| g.weight);
         let bob = |phase: f32| walking * phase.sin().powi(2) * 0.025;
         let dash = gait.dash;
-        let mut pivot_yaw = gait.pivot.yaw_offset_rad();
-        if let Some(guard_yaw) = gait.combat.guard_yaw {
-            let forward = actor.rotation * Vec3::Z;
-            let visible = forward.x.atan2(forward.z) + pivot_yaw;
-            pivot_yaw += wrap_pi(guard_yaw - visible) * gait.combat.weights[2];
-        }
         let pivot_quat = Quat::from_rotation_y(pivot_yaw);
         let pivot_crouch = gait.pivot.crouch_drop_m();
         let pivot_bank = gait.pivot.bank_rad();
@@ -2218,7 +2258,7 @@ fn pose(
         let rolls = [0, 1].map(|i| {
             let (travel, swing) = gait.foot_path(i, phase, 1. - air);
             let advance = legs[i].advance(travel / scale);
-            let (_, slope, roll) = footing(&legs[i], advance);
+            let (_, slope, roll) = footing(&legs[i], advance, swing);
             if let Some(mut shadow) = rig.sides[i].shadow.and_then(|id| bones.get_mut(id).ok()) {
                 let centre = ankle_at(&legs[i], advance) + Vec3::Z * 0.04;
                 let ground = (base + relief(centre)).clamp(-0.22, 0.22);
@@ -2265,7 +2305,7 @@ fn pose(
                 let (floor, slope) = if level {
                     (0., 0.)
                 } else {
-                    let (floor, slope, _) = footing(leg, advance);
+                    let (floor, slope, _) = footing(leg, advance, swing);
                     (floor + base * hold, slope)
                 };
                 let (roll_off, ankle) = rolled(leg, i, phase, 1.);
@@ -2339,7 +2379,7 @@ fn pose(
                 let (travel, swing) = gait.foot_path(i, phase, 1. - air);
                 let (forward, bent, foot) = legs[i].aloft();
                 let advance = lerp(legs[i].advance(travel / scale), forward, air);
-                let (floor, slope, _) = footing(&legs[i], advance);
+                let (floor, slope, _) = footing(&legs[i], advance, swing);
                 let lift = swing * clear / slope.cos();
                 let (roll_off, ankle) = rolled(&legs[i], i, phase, 1. - air);
                 let ankle = pitch(slope) * ankle;
@@ -2473,8 +2513,9 @@ fn pose(
             let sample_ground = |local: Vec3| (height(local) - actor.translation.y) / scale;
             let ground_patch = |xz: Vec2| {
                 let p = Vec3::new(xz.x, 0., xz.y);
+                let lift = swings[i] * step_ahead;
                 let (floor_y, slope_rad, roll_rad) =
-                    sole_patch(p, pivot_quat, side.ends, sample_ground, anticipate_step);
+                    sole_patch(p, pivot_quat, side.ends, sample_ground, lift);
                 let normal = pivot_quat
                     * Vec3::new(-roll_rad.tan(), 1., slope_rad.tan())
                         .try_normalize()

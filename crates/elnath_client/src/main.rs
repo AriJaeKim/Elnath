@@ -774,7 +774,7 @@ fn stream(
         }
     }
     if let (Some(mut horizon), Some(generated)) = (horizon, generated) {
-        horizon.remember(generated);
+        horizon::Horizon::remember(&mut horizon, generated);
     }
     commands.insert_resource(valley);
 }

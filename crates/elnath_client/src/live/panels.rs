@@ -7,7 +7,7 @@ mod combat;
 pub(super) mod craft;
 mod duel;
 pub(super) mod focus;
-mod forge;
+pub(crate) mod forge;
 pub(super) mod plots;
 mod wilds;
 

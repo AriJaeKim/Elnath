@@ -471,7 +471,9 @@ mod tests {
             0
         );
         app.insert_resource(crate::smoke::Capture::marker());
-        app.world_mut().resource_mut::<Sky>().0.time = TimeOfDay::Midday;
+        let mut sky = app.world_mut().resource_mut::<Sky>();
+        sky.0.time = TimeOfDay::Midday;
+        sky.0.weather = Weather::Clear;
         app.world_mut().get_mut::<Exposure>(camera).unwrap().ev100 = BASE_EV100;
         app.update();
         assert_eq!(ev(&app), BASE_EV100);

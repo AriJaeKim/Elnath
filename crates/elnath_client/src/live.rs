@@ -1684,8 +1684,8 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(sim(&posed).inventory(0).unwrap().items().len(), 1);
-        // The carry then takes both hands.
-        assert!(angle(&posed, middle) > 0.8 && bone(&posed, left).z < -0.05);
+        // The carry then takes both hands, with the wrists extended.
+        assert!(angle(&posed, middle) > 0.8 && bone(&posed, left).z > 0.05);
         for app in [&mut plain, &mut posed] {
             for _ in 0..5 {
                 frame(app, 250);
