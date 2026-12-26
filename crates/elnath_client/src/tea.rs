@@ -8,6 +8,7 @@ use crate::{
     expression::Performance,
     facade::{Finish, IRON, Kit, Part, TRIM, batch, cuboid, lathe, turned},
     garden::Brush,
+    ik::{TwoBone, solve_two_bone_ik},
     live::RegionJournal,
     locomotion::{CUP_GRIP_M, SAUCER_GRIP_M, Skeleton, smooth},
     paint::Paint,
@@ -152,7 +153,6 @@ impl Arm {
         if !(u > 0.01 && l > 0.01 && reach.is_finite() && self.head.is_finite()) {
             return None;
         }
-        let [upper, lower] = [upper / u, lower / l];
         let out = if right { -1. } else { 1. };
         // Wrist targets in arm lengths, so any avatar's hands meet its mouth.
         let from = |y: f32, at: [f32; 3]| {
@@ -164,25 +164,32 @@ impl Arm {
         } else {
             from(self.shoulder.y, [0.18, -0.365, 0.487])
         };
+        // Keep the tea pose clear of a fully folded or locked elbow. Extreme
+        // segment ratios can leave no usable range, so keep the clip instead.
+        let near = (u - l).abs() + 0.01 * reach;
+        let far = 0.98 * reach;
+        if near > far {
+            return None;
+        }
         let to = target - self.shoulder;
-        let aim = to.try_normalize()?;
-        let d = to
-            .length()
-            .clamp((u - l).abs() + 0.01 * reach, 0.98 * reach);
-        // The elbow hangs down and away from the ribs.
-        let pole = Vec3::new(out, -1.1, -0.45);
-        let side = (pole - aim * pole.dot(aim)).try_normalize()?;
-        let cos = ((u * u + d * d - l * l) / (2. * u * d)).clamp(-1., 1.);
-        let elbow = aim * (u * cos) + side * (u * (1. - cos * cos).sqrt());
-        let shoulder = Quat::from_rotation_arc(upper, elbow / u);
-        let fore = shoulder.inverse() * (aim * d - elbow).try_normalize()?;
+        let pose = solve_two_bone_ik(&TwoBone {
+            root: self.shoulder,
+            mid: self.elbow,
+            tip: self.wrist,
+            target: self.shoulder + to.try_normalize()? * to.length().clamp(near, far),
+            pole: Vec3::new(out, -1.1, -0.45), // Down and away from the ribs.
+            soften: 1.,
+            min_angle_rad: 0.,
+            max_angle_rad: PI,
+            weight: 1.,
+        })?;
+        // The solver turns the forearm after the shoulder in model space.
+        // The rig composes shoulder * elbow, so undo that change of frame.
+        let shoulder = pose.root_delta;
+        let elbow = shoulder.inverse() * pose.mid_delta * shoulder;
         // Half in the forearm and half in the wrist turns the left palm up.
-        let twist = Quat::from_axis_angle(lower, if right { 0. } else { -0.65 });
-        let turns = [
-            shoulder,
-            Quat::from_rotation_arc(lower, fore) * twist,
-            twist,
-        ];
+        let twist = Quat::from_axis_angle(lower / l, if right { 0. } else { -0.65 });
+        let turns = [shoulder, elbow * twist, twist];
         turns.iter().all(|q| q.is_normalized()).then_some(turns)
     }
 }
@@ -661,31 +668,106 @@ mod tests {
     }
 
     #[test]
-    fn arms_without_a_usable_length_keep_the_clip() {
-        let good = arm(true, 1.);
-        for bad in [
-            Arm {
-                elbow: good.shoulder,
-                ..good
-            },
-            Arm {
-                wrist: good.elbow,
-                ..good
-            },
-            Arm {
-                wrist: Vec3::NAN,
-                ..good
-            },
-            Arm {
-                head: Vec3::INFINITY,
-                ..good
-            },
-        ] {
-            assert!(bad.hold(true, 1.).is_none(), "{bad:?}");
+    fn tea_wrists_track_the_original_targets_with_elbows_on_the_pole_side() {
+        // Model-space metres for the unscaled traveler, before grip offsets.
+        let cup = Vec3::new(-0.070006, 1.099775, 0.219878);
+        let sip = Vec3::new(-0.06902, 1.3607, 0.170085);
+        let saucer = Vec3::new(0.08874, 1.080055, 0.240091);
+        for size in [0.6, 1., 1.4] {
+            for right in [false, true] {
+                let arm = arm(right, size);
+                let pole = Vec3::new(if right { -1. } else { 1. }, -1.1, -0.45);
+                for step in 0..=50 {
+                    let lift = step as f32 / 50.;
+                    let target = if right { cup.lerp(sip, lift) } else { saucer } * size;
+                    let turns = arm.hold(right, lift).unwrap();
+                    let [elbow, wrist] = posed(&arm, turns);
+                    assert!(wrist.distance(target) < 1e-6, "{wrist} vs {target}");
+                    let aim = (target - arm.shoulder).normalize();
+                    let side = (elbow - arm.shoulder).reject_from_normalized(aim);
+                    let expected = pole.reject_from_normalized(aim);
+                    assert!(side.normalize().dot(expected.normalize()) > 0.99999);
+                    let twist = Quat::from_rotation_x(if right { 0. } else { -0.65 });
+                    assert!(turns[2].abs_diff_eq(twist, 1e-6));
+                }
+            }
         }
-        for lift in [-9., 0., 0.5, 1., 9.] {
-            for q in good.hold(true, lift).unwrap() {
-                assert!(q.is_finite() && q.is_normalized());
+    }
+
+    #[test]
+    fn unreachable_and_pole_aligned_tea_targets_keep_a_finite_bend() {
+        for size in [0.6, 1., 1.4] {
+            for right in [false, true] {
+                let mut arm = arm(right, size);
+                let reach = arm.shoulder.distance(arm.wrist);
+                arm.head.z = 4. * size;
+                let turns = arm.hold(right, 0.).unwrap();
+                let [_, wrist] = posed(&arm, turns);
+                assert!((wrist.distance(arm.shoulder) - 0.98 * reach).abs() < 1e-6);
+
+                // Shift the head so the resting wrist lies on the elbow pole.
+                let (out, drop, forward, lateral) = if right {
+                    (-1., 0.325, 0.446, 0.142)
+                } else {
+                    (1., 0.365, 0.487, 0.18)
+                };
+                let target = arm.shoulder + Vec3::new(out, -1.1, -0.45) * (drop * reach / 1.1);
+                arm.head.x = target.x - out * lateral * reach;
+                arm.head.z = target.z - forward * reach;
+                let turns = arm.hold(right, 0.).unwrap();
+                assert!(turns.iter().all(|q| q.is_finite() && q.is_normalized()));
+                let [elbow, wrist] = posed(&arm, turns);
+                assert!(elbow.is_finite() && wrist.distance(target) < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn holding_tea_never_allocates() {
+        let allocs = crate::heap::allocs(|| {
+            for step in 0..=100 {
+                for right in [false, true] {
+                    std::hint::black_box(arm(right, 1.).hold(right, step as f32 / 100.).unwrap());
+                }
+            }
+        });
+        assert_eq!(allocs, 0);
+    }
+
+    #[test]
+    fn arms_without_a_usable_length_keep_the_clip() {
+        for size in [0.6, 1., 1.4] {
+            for right in [false, true] {
+                let good = arm(right, size);
+                for bad in [
+                    Arm {
+                        elbow: good.shoulder,
+                        ..good
+                    },
+                    Arm {
+                        wrist: good.elbow,
+                        ..good
+                    },
+                    Arm {
+                        wrist: good.elbow + 30. * Vec3::X,
+                        ..good
+                    },
+                    Arm {
+                        wrist: Vec3::NAN,
+                        ..good
+                    },
+                    Arm {
+                        head: Vec3::INFINITY,
+                        ..good
+                    },
+                ] {
+                    assert!(bad.hold(right, 1.).is_none(), "{bad:?}");
+                }
+                for lift in [-9., 0., 0.5, 1., 9.] {
+                    for q in good.hold(right, lift).unwrap() {
+                        assert!(q.is_finite() && q.is_normalized());
+                    }
+                }
             }
         }
     }
