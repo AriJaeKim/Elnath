@@ -541,11 +541,23 @@ impl Valley {
         Vec3::new(xz.x, self.ground.get_height_at(xz.x, xz.y), xz.y)
     }
 
-    fn clear(&self, xz: Vec2) -> bool {
-        self.houses.iter().all(|house| {
-            let offset = xz - Vec3::from_array(house.base.metres()).xz();
+    const HOUSE_CLEARANCE_M: f32 = 0.45;
+
+    /// Physical footprints. Callers add their own clearance.
+    fn house_bounds(&self) -> impl Iterator<Item = (Vec2, Vec2)> {
+        self.houses.iter().map(|house| {
+            let center = Vec3::from_array(house.base.metres()).xz();
             let half = Vec3::from_array(house.size_mm.map(|mm| mm as f32 / 2000.)).xz();
-            offset.abs().cmpgt(half + Vec2::splat(0.45)).any()
+            (center, half)
+        })
+    }
+
+    fn clear(&self, xz: Vec2) -> bool {
+        self.house_bounds().all(|(center, half)| {
+            (xz - center)
+                .abs()
+                .cmpgt(half + Self::HOUSE_CLEARANCE_M)
+                .any()
         })
     }
 }
@@ -741,7 +753,7 @@ fn follow(
     let rotation = Quat::from_rotation_y(chase.yaw);
     let mut focus = player.translation + Vec3::Y * 1.95;
     let back = rotation * Vec3::Z;
-    let distance = framing::boom(&valley, focus, back, chase.distance, 0.6);
+    let distance = director.gameplay_reach(&valley, focus, back, chase.distance);
     focus.y -= (7.2 - distance).clamp(0., 4.2) * 0.22;
     let rise = 0.113 * distance + (distance - 7.).max(0.) * 0.37;
     let eye = focus + back * distance + Vec3::Y * rise;
@@ -753,9 +765,15 @@ fn follow(
         look: focus.y - player.translation.y,
         side: distance.min(7.2) * 0.21,
     };
-    *camera = director
-        .frame(&player, game, &valley)
-        .unwrap_or_else(|| Transform::from_translation(eye).looking_at(focus + shoulder, Vec3::Y));
+    *camera = director.frame(&player, game, &valley).unwrap_or_else(|| {
+        let target = focus + shoulder;
+        let pose = Transform::from_translation(eye);
+        if eye == target {
+            pose.with_rotation(rotation)
+        } else {
+            pose.looking_at(target, Vec3::Y)
+        }
+    });
 }
 
 #[cfg(test)]

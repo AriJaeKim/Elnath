@@ -226,6 +226,7 @@ pub(crate) struct Controls {
 #[derive(SystemParam)]
 pub(crate) struct Desk<'w> {
     capture: Option<Res<'w, crate::smoke::Capture>>,
+    photo: Option<Res<'w, crate::framing::PhotoCameraRig>>,
     pad: Res<'w, crate::input::PadState>,
     glyphs: Res<'w, crate::glyphs::ActiveGlyphFamily>,
     queued: ResMut<'w, QueuedIntent>,
@@ -254,7 +255,11 @@ pub(crate) fn sample(
     let captured = desk.capture.is_some();
     if studio.open && !captured {
         framing.nudge(orbit, zoom);
-    } else {
+    } else if !desk
+        .photo
+        .as_ref()
+        .is_some_and(|rig| rig.active || keys.just_pressed(F10))
+    {
         camera.yaw += orbit;
         camera.distance = (camera.distance + zoom * 6.).clamp(3., 13.);
     }
