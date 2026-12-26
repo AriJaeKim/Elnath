@@ -39,3 +39,21 @@ The `elnath_sim` tests started on the commit before a final amendment. That amen
 - **Binary layout:** the new `Fighter` field changes the binary (postcard) layout of a saved fighter. JSON saves without a technique in flight are unchanged.
 - **Not run:** the full workspace test suite, `sim_perf`, `atlas`, any GPU view and any human playtest.
 - **Indexes:** `docs/FEATURE_CATALOG.md`, `docs/ARCHITECTURE_MAP.md`, `docs/SYSTEMS.md` and `docs/BACKLOG.md` are outside this slice's file scope and are left for the rollup.
+
+## Review Fix Verification
+
+Tested commit `8c9419692283e5b41ffec8a414554cbfcb08973c` on Windows x86_64, headless, with two Cargo jobs and debug info disabled in the dev and test profiles.
+
+| Command | Passed | Failed | Skipped |
+|---|---|---|---|
+| `cargo test -j 2 -p elnath_sim --test techniques --test melee --test living_seam` | 42 (17 techniques, 20 melee, 5 living_seam) | 0 | 0 |
+| `cargo test -j 2 -p elnath_client --bin elnath_client panels::forge` | 7 | 0 | 0 ignored, 880 filtered out |
+| `cargo fmt --all -- --check` | pass (exit 0) | 0 | 0 |
+| `cargo clippy -j 2 -p elnath_sim -p elnath_client --bins --tests -- -D warnings` | pass (exit 0, 0 warnings) | 0 | 0 |
+| `python -I -B tools/audit_privacy.py` | pass (exit 0, 0 findings) | 0 | 0 |
+| `git diff --check` | pass (exit 0) | 0 | 0 |
+
+- **P1** — `online_forge_shows_owner_belt_and_discipline_changes` renders an online owner snapshot without a solo journal. Slot 1 stays empty, slot 2 displays the inscribed thrust, and the Heavy Edge warning clears at Smithing level 2. The solo panel and zero-allocation refresh checks also passed.
+- **P2** — Activation and restore use the same strike builder. `forged_ordinary_strikes_are_rejected_on_restore` round-trips both ordinary weights and rejects edits to damage, poise, hitstun, hitstop and whiff recovery. `tampered_swing_is_rejected_on_restore` also rejects a stripped technique with one active tick left.
+- **Additional checks for rollup** — `python -I -B tools/generate_architecture_map.py --check` failed (exit 1, stale map). `python -I -B tools/audit_provenance.py` failed (exit 1, two mismatched Forge locale hashes across 58 assets and 898 crates). The supplied branch already had both discrepancies. Index and manifest updates remain outside these two review commits.
+- **Limits** — Headless tests used a populated snapshot. No live server, GPU run or human playtest. Host CPU briefly exceeded 90% during concurrent workloads. The build was throttled and the gates ran sequentially.
