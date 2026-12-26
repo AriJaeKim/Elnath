@@ -33,6 +33,9 @@ const GAZE_UP_DEG: f32 = 10.;
 const GAZE_LID_FOLLOW_RATIO: f32 = 0.24;
 /// Oculomotor upper-eyelid tracking time constant, in seconds.
 const GAZE_LID_EASE_S: f32 = 0.06;
+const BLINK_DURATION_S: f64 = 0.232;
+// Bound the number of random intervals consumed after a suspended frame.
+const MAX_BLINK_CATCH_UP_S: f32 = 60.;
 /// Minimum single-step gaze shift that can trigger a saccadic blink, in degrees.
 const SACCADE_BLINK_THRESHOLD_DEG: f32 = 22.;
 /// Refractory cooldown after a saccadic blink so rapid gaze jumps never strobe.
@@ -277,7 +280,9 @@ pub struct Performance {
     blink_key: String,
     vowel_keys: [String; viseme::NAMES.len()],
     preview_keys: [String; PREVIEWS.len()],
-    blink_s: f32,
+    // Signed phase, negative while waiting. Accumulate in f64 so small frame
+    // steps do not lose precision against the multi-second wait.
+    blink_s: f64,
     speech_s: f32,
     duration_s: f32,
     line: String,
@@ -304,12 +309,6 @@ pub struct Performance {
 }
 
 impl Performance {
-    // Headless fixtures construct a preview face without dressing an actor.
-    #[cfg(test)]
-    pub fn new(_root: Entity) -> Self {
-        Self::seeded(0)
-    }
-
     pub(crate) fn seeded(seed: u32) -> Self {
         let mut face = Self {
             seed,
@@ -333,7 +332,7 @@ impl Performance {
             gaze_lid: 0.,
             view: default(),
         };
-        face.schedule_blink();
+        face.blink_s = -face.next_blink_delay_s();
         face
     }
 
@@ -356,9 +355,8 @@ impl Performance {
         self.preview.map_or("neutral", |i| PREVIEWS[i])
     }
 
-    fn schedule_blink(&mut self) {
-        let u = self.next_unit();
-        self.blink_s = -2.1 - 3.7 * u;
+    fn next_blink_delay_s(&mut self) -> f64 {
+        f64::from(2.1 + 3.7 * self.next_unit())
     }
 
     /// Triggers a deterministic LCG saccadic blink on rapid `> 22°` gaze jumps,
@@ -385,16 +383,18 @@ impl Performance {
     }
 
     fn blink(&mut self, dt_s: f32) -> f32 {
-        self.blink_s += dt_s;
+        if dt_s.is_finite() {
+            self.blink_s += f64::from(dt_s.clamp(0., MAX_BLINK_CATCH_UP_S));
+        }
+        while self.blink_s >= BLINK_DURATION_S {
+            self.blink_s -= BLINK_DURATION_S + self.next_blink_delay_s();
+        }
+        let phase_s = self.blink_s as f32;
         let ease = |t: f32| {
             let t = t.clamp(0., 1.);
             t * t * (3. - 2. * t)
         };
-        let closed = ease(self.blink_s / 0.074) * (1. - ease((self.blink_s - 0.096) / 0.136));
-        if self.blink_s >= 0.232 {
-            self.schedule_blink();
-        }
-        closed
+        ease(phase_s / 0.074) * (1. - ease((phase_s - 0.096) / 0.136))
     }
 
     pub(crate) fn advance(
@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn cued_vowels_ignore_frame_history_and_release() {
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
         let pose = [0.5, 0., 0.475, 0., 0.];
         for dt in [0.001, 0.25, 0.] {
@@ -698,7 +698,7 @@ mod tests {
 
     #[test]
     fn a_long_reply_keeps_its_final_vowel_and_then_releases() {
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
         let line = "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         face.say(line, false);
@@ -715,7 +715,7 @@ mod tests {
 
     #[test]
     fn custom_blink_and_voice_release_authored_tracks() {
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
         weights.0.insert("custom".into(), 0.);
         face.blink_s = 0.;
@@ -738,7 +738,7 @@ mod tests {
 
     #[test]
     fn preview_cycles_one_expression_at_a_time_and_releases_a_custom_rig() {
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
         weights.0.insert("custom".into(), 0.);
         for (i, name) in PREVIEWS.into_iter().enumerate() {
@@ -830,7 +830,7 @@ mod tests {
         let root = world
             .spawn((
                 crate::avatar::PlayerRig,
-                Performance::new(Entity::PLACEHOLDER),
+                Performance::seeded(0),
                 ExpressionOverrides::default(),
                 VrmExpressionWeights::default(),
                 ExpressionMorphBinds::default(),
@@ -1134,7 +1134,7 @@ mod tests {
     fn an_invalid_voice_frame_closes_the_mouth_without_sticking() {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for frame in [viseme::VoiceFrame::Cued, viseme::VoiceFrame::Spectrum] {
-                let mut face = Performance::new(Entity::PLACEHOLDER);
+                let mut face = Performance::seeded(0);
                 let mut weights = ExpressionOverrides::default();
                 face.advance(0.02, Some(frame([bad; 5])), &mut weights, None, true);
                 assert_eq!(viseme::NAMES.map(|name| weights.0[name]), [0.; 5]);
@@ -1147,7 +1147,7 @@ mod tests {
 
     #[test]
     fn held_open_eyes_keep_the_arbitrated_smile_and_speech() {
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
         face.cycle();
         for _ in 0..90 {
@@ -1242,7 +1242,7 @@ mod tests {
 
     #[test]
     fn a_reply_does_not_weaken_a_preview_and_bundled_rigs_drop_unused_channels() {
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
         face.cycle();
         for _ in 0..90 {
@@ -1260,7 +1260,7 @@ mod tests {
 
     #[test]
     fn a_tea_break_shares_the_face_with_an_opposed_preview() {
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
         face.calm = 0.6;
         face.advance(0., None, &mut weights, None, false);
@@ -1343,9 +1343,9 @@ mod tests {
     #[test]
     fn the_view_correction_yields_to_blinks_and_emotions() {
         let settings = view_settings(&VIEW_NAMES);
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
-        let mut step = |face: &mut Performance, blink_s: f32| {
+        let mut step = |face: &mut Performance, blink_s: f64| {
             face.blink_s = blink_s;
             face.advance(1. / 60., None, &mut weights, Some(&settings), true);
             VIEW_NAMES.map(|name| weights.0.get(name).copied().unwrap_or_default())
@@ -1393,7 +1393,7 @@ mod tests {
         world.init_resource::<Messages<Reply>>();
         let actor = world.spawn_empty().id();
         let [rig, ..] = crate::locomotion::test_rig(&mut world, actor);
-        let mut face = Performance::new(rig);
+        let mut face = Performance::seeded(0);
         face.blink_s = -1e6;
         world.entity_mut(rig).insert((
             face,
@@ -1440,7 +1440,7 @@ mod tests {
     #[test]
     fn a_rig_without_the_shapes_gets_none_and_a_moving_camera_allocates_nothing() {
         let run = |settings: Option<&ExpressionSettings>| {
-            let mut face = Performance::new(Entity::PLACEHOLDER);
+            let mut face = Performance::seeded(0);
             let mut weights = ExpressionOverrides::default();
             for _ in 0..30 {
                 face.blink_s = -10.;
@@ -1500,8 +1500,55 @@ mod tests {
     }
 
     #[test]
+    fn blink_carries_the_remainder_past_reopening() {
+        let mut whole = Performance::seeded(7);
+        let mut split = Performance::seeded(7);
+        whole.blink_s = 0.220;
+        split.blink_s = 0.220;
+        whole.blink(0.040);
+        split.blink(0.020);
+        split.blink(0.020);
+        assert!((whole.blink_s - split.blink_s).abs() < 1e-6);
+        assert_eq!(whole.seed, split.seed);
+    }
+
+    #[test]
+    fn scheduled_blinks_keep_phase_across_frame_rates_and_spikes() {
+        let trace = |hz: u32, spike: bool| {
+            let mut face = Performance::seeded(7);
+            face.blink_s = 0.220;
+            let dt_s = 1. / hz as f32;
+            // Cross multiple cycles, then sample the next ten seconds at 30 Hz.
+            if spike {
+                face.blink(10.);
+            } else {
+                for _ in 0..10 * hz {
+                    face.blink(dt_s);
+                }
+            }
+            let mut samples = [0.; 300];
+            for sample in &mut samples {
+                for _ in 0..hz / 30 {
+                    *sample = face.blink(dt_s);
+                }
+            }
+            samples
+        };
+        let baseline = trace(30, false);
+        assert!(baseline.iter().any(|&weight| weight > 0.9));
+        for (hz, spike) in [(60, false), (120, false), (60, true)] {
+            for (i, (a, b)) in baseline.iter().zip(trace(hz, spike)).enumerate() {
+                assert!(
+                    (a - b).abs() < 0.0001,
+                    "{hz} Hz, spike={spike}, sample {i}: {a} vs {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn staggered_blinks_close_hold_and_reopen() {
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let first = face.blink_s;
         face.blink_s = 0.;
         assert_eq!(face.blink(0.), 0.);
@@ -1526,7 +1573,7 @@ mod tests {
         }
 
         let settings = view_settings(&VIEW_NAMES[..2]);
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
         face.eye = Some(seen(0., 0.));
         face.gaze = Some(work_down_gaze());
@@ -1554,7 +1601,7 @@ mod tests {
         assert!(saccade_blink_probability(80.) <= SACCADE_BLINK_MAX_PROB);
 
         // Sub-threshold gaze jumps (<= 22 deg) never trigger saccadic blinks.
-        let mut calm = Performance::new(Entity::PLACEHOLDER);
+        let mut calm = Performance::seeded(0);
         calm.blink_s = -10.;
         calm.gaze = Some(seen(0., 0.));
         let mut weights = ExpressionOverrides::default();
@@ -1566,7 +1613,7 @@ mod tests {
         // Large (> 22 deg) saccade triggers deterministically from the LCG seed,
         // and the refractory cooldown prevents strobing on rapid follow-up jumps.
         let run_trace = |seed: u32| {
-            let mut face = Performance::new(Entity::PLACEHOLDER);
+            let mut face = Performance::seeded(0);
             face.seed = seed;
             face.blink_s = -10.;
             let mut out = Vec::new();
@@ -1599,7 +1646,7 @@ mod tests {
         );
 
         // Once the cooldown expires, a fresh >22 deg jump can trigger again.
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         face.seed = seed;
         face.blink_s = -10.;
         assert!(!face.check_saccade_blink(Some(seen(-35., 0.).normalize()), 1. / 60.));
@@ -1641,7 +1688,7 @@ mod tests {
         }
 
         // Combined downward gaze follow + view turn + happy AU6 stays under MAX_PASSIVE_LID.
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
         face.eye = Some(seen(45., -30.));
         face.gaze = Some(work_down_gaze());
@@ -1670,7 +1717,7 @@ mod tests {
             "surprised".into(),
             setting("Other", false, [ExpressionOverrideType::None; 2]),
         );
-        let mut face = Performance::new(Entity::PLACEHOLDER);
+        let mut face = Performance::seeded(0);
         let mut weights = ExpressionOverrides::default();
         face.eye = Some(seen(0., 0.));
         face.gaze = Some(work_down_gaze());

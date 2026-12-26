@@ -510,10 +510,20 @@ mod skin_tests {
 }
 
 #[cfg(test)]
+const SHIPPED: &str = "../../assets/avatars";
+
+#[cfg(test)]
+pub(crate) fn register_test_aster(app: &mut App) {
+    let public = Path::new(SHIPPED);
+    register_from(app, public, Some(&public.join(ASTER)), None);
+    app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_asset::<Gltf>()
+        .init_asset::<VrmaAsset>();
+}
+
+#[cfg(test)]
 mod selection_tests {
     use super::*;
-
-    const SHIPPED: &str = "../../assets/avatars";
 
     #[test]
     fn local_and_replicated_slots_agree_and_previews_have_a_fixed_fallback() {

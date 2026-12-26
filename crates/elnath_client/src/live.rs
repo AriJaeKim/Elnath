@@ -795,7 +795,10 @@ pub(crate) mod tests {
     }
 
     fn client_of(seed: u64, locale: &str) -> App {
-        let mut app = scene();
+        start_client(scene(), seed, locale)
+    }
+
+    fn start_client(mut app: App, seed: u64, locale: &str) -> App {
         app.insert_resource(RegionJournal::new(
             Atlas::new(seed, 1, elnath_worldgen::generate).unwrap(),
         ))
@@ -861,7 +864,7 @@ pub(crate) mod tests {
         let mut root = world.spawn(ChildOf(actor));
         let id = root.id();
         root.insert((
-            crate::expression::Performance::new(id),
+            crate::expression::Performance::seeded(0),
             bevy_vrm1::prelude::ExpressionOverrides::default(),
         ));
         id
@@ -2004,6 +2007,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn dressed_aster_keeps_the_same_journal_across_presentation_clocks() {
+        use bevy_vrm1::prelude::{ChestBoneEntity, RestTransform};
+
+        let walk = |hz: u32| {
+            let mut app = scene();
+            // Startup runs setup -> DressingRoom::dress on the solo player.
+            // Only the imported chest binding is supplied by the fixture.
+            avatar::register_test_aster(&mut app);
+            app.add_systems(PostUpdate, crate::secondary::breathe);
+            let mut app = start_client(app, REGION.seed, "en-US");
+            let world = app.world_mut();
+            let rig = world
+                .query_filtered::<Entity, (With<avatar::PlayerRig>, With<crate::silk::Aster>)>()
+                .single(world)
+                .unwrap();
+            assert!(world.get::<avatar::Timing>(rig).unwrap().phase_rad() > 0.);
+            let chest = world
+                .spawn((RestTransform(Transform::IDENTITY), Transform::IDENTITY))
+                .id();
+            world.entity_mut(rig).insert(ChestBoneEntity(chest));
+
+            let second = world.resource::<Time<Fixed>>().timestep() * TICKS_PER_SECOND;
+            let at = |i: u32| second * i / hz;
+            press(&mut app, KeyCode::KeyW);
+            let mut blinked = false;
+            let mut breathed = false;
+            for i in 1..=4 * hz {
+                if i == hz + 1 {
+                    app.world_mut()
+                        .resource_mut::<ButtonInput<KeyCode>>()
+                        .release(KeyCode::KeyW);
+                }
+                app.insert_resource(TimeUpdateStrategy::ManualDuration(at(i) - at(i - 1)));
+                app.update();
+                blinked |= weights(&app, rig).0.get("blink").is_some_and(|w| *w > 0.9);
+                breathed |= app.world().get::<Transform>(chest).unwrap().scale != Vec3::ONE;
+            }
+            assert!(
+                blinked && breathed,
+                "{hz} Hz: blink={blinked}, breath={breathed}"
+            );
+            assert_eq!(sim(&app).tick(), 240);
+            assert_replay(&app);
+            let journal = app.world().resource::<RegionJournal>();
+            assert!(journal.changes.len() > 1);
+            (
+                journal.changes.clone(),
+                journal.atlas.digest().unwrap(),
+                sim(&app).digest().unwrap(),
+            )
+        };
+        let baseline = walk(60);
+        assert_eq!(walk(30), baseline);
+        assert_eq!(walk(120), baseline);
+    }
+
+    #[test]
     fn wind_and_expression_previews_leave_replay_unchanged() {
         use crate::atmosphere::{EnvironmentWind, WindPreset};
         let mut app = client();
@@ -2017,7 +2077,7 @@ pub(crate) mod tests {
             .spawn((ChildOf(player), crate::avatar::PlayerRig))
             .id();
         world.entity_mut(rig).insert((
-            crate::expression::Performance::new(rig),
+            crate::expression::Performance::seeded(0),
             bevy_vrm1::prelude::ExpressionOverrides::default(),
         ));
         let resident = observe_face(&mut app, 0);
@@ -2117,7 +2177,7 @@ pub(crate) mod tests {
             ))
             .id();
         world.entity_mut(rig).insert((
-            crate::expression::Performance::new(rig),
+            crate::expression::Performance::seeded(0),
             ExpressionOverrides::default(),
         ));
         (rig, arms)
@@ -2523,9 +2583,7 @@ pub(crate) mod tests {
             output_scale: 80.,
         };
         world.entity_mut(rig).insert((
-            // Blinks are timed from this ID. The rig's own ID moves with every new
-            // resource, and some IDs never blink during the surprised preview.
-            crate::expression::Performance::new(Entity::PLACEHOLDER),
+            crate::expression::Performance::seeded(0),
             bevy_vrm1::prelude::ExpressionOverrides::default(),
             LookAtProperties {
                 range_map_vertical_up: wide,
@@ -2660,7 +2718,7 @@ pub(crate) mod tests {
             VrmHandle(default()),
             crate::silk::Aster,
             Initialized,
-            Performance::new(rig),
+            Performance::seeded(0),
             ExpressionOverrides::default(),
         ));
         let spring = world
