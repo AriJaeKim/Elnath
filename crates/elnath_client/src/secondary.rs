@@ -77,7 +77,7 @@ pub fn register(app: &mut App) {
 #[derive(Component, Default)]
 pub(crate) struct Response {
     pub(crate) gait: crate::locomotion::Gait,
-    last_packet: Option<(u64, Vec3)>,
+    last_packet: Option<(u64, Vec3, elnath_sim::combat::CombatActionState)>,
     forward: Option<Vec3>,
     velocity: Vec3,
     offset: Vec3,
@@ -210,17 +210,28 @@ pub(crate) fn replicated(
             .copied()
             .unwrap_or(snapshot.me);
         let position = live::Motion::feet(at);
-        let Some((tick, old)) = response.last_packet.replace((snapshot.tick, position)) else {
+        let action = if who.is_none() {
+            snapshot.owner.mastery.fighter.action
+        } else {
+            default()
+        };
+        let packet = (snapshot.tick, position, action);
+        let Some((tick, old, previous_action)) = response.last_packet else {
+            response.last_packet = Some(packet);
             continue;
         };
+        if snapshot.tick == tick {
+            continue;
+        }
+        response.last_packet = Some(packet);
+        // A seek or long gap starts a fresh history.
         let ticks = snapshot.tick.saturating_sub(tick);
-        // Reset on a long network gap. A duplicate packet has no new velocity.
-        if ticks > clock::MAX_PACKET_GAP_TICKS {
+        if snapshot.tick < tick || ticks > clock::MAX_PACKET_GAP_TICKS {
             *response = Response {
                 last_packet: response.last_packet,
                 ..default()
             };
-        } else if ticks > 0 {
+        } else {
             let velocity = (position - old) / (ticks as f32 * STEP_S);
             let work = snapshot
                 .owner
@@ -228,12 +239,12 @@ pub(crate) fn replicated(
                 .filter(|_| who.is_none())
                 .map(|(task, _)| task);
             for i in 1..=ticks {
-                // Only the owner has a FighterView. Advance once per pose tick,
-                // never once per rendering of a duplicate packet.
+                // Hold the last known phase through missing ticks. The new
+                // fighter view only describes the owner on the arrival tick.
                 if who.is_none() {
                     response
                         .gait
-                        .combat_tick(snapshot.owner.mastery.fighter.action);
+                        .combat_tick(if i == ticks { action } else { previous_action });
                 }
                 let at = old.lerp(position, i as f32 / ticks as f32);
                 let ground_y = ground_height(&valley, paving.as_deref(), at.xz());

@@ -1696,8 +1696,7 @@ fn a_live_use_skill_drives_the_player_arm_through_solo_sampling() {
     );
 }
 
-#[test]
-fn replicated_guard_only_advances_on_new_owner_ticks() {
+fn guarding_snapshot() -> crate::online::Snapshot {
     use crate::online::Snapshot;
     use elnath_net::{OwnerState, Who};
     let mut atlas =
@@ -1732,14 +1731,21 @@ fn replicated_guard_only_advances_on_new_owner_ticks() {
         guard_ticks: 3,
     };
     let remote = Who::Actor(1);
-    let snapshot = Snapshot {
+    Snapshot {
         region: crate::REGION,
         tick: atlas.tick(),
         bridge: atlas.bridge(),
         me: body.position,
         owner,
         poses: [(remote, body.position)].into(),
-    };
+    }
+}
+
+#[test]
+fn replicated_guard_only_advances_on_new_owner_ticks() {
+    use crate::online::Snapshot;
+    let snapshot = guarding_snapshot();
+    let remote = elnath_net::Who::Actor(1);
     let mut rig = Rig::built(0., &YURA);
     rig.hang_arms();
     let world = rig.app.world_mut();
@@ -1764,6 +1770,79 @@ fn replicated_guard_only_advances_on_new_owner_ticks() {
             .weight(),
         0.
     );
+}
+
+#[test]
+fn replicated_guard_changes_phase_only_on_arrival_after_six_or_twelve_ticks() {
+    use crate::online::Snapshot;
+    let mut snapshot = guarding_snapshot();
+    let guard = snapshot.owner.mastery.fighter.action;
+    snapshot.owner.mastery.fighter.action = CombatActionState::Neutral;
+    for gap in [6, 12] {
+        let mut rig = Rig::built(0., &YURA);
+        rig.hang_arms();
+        rig.app
+            .insert_resource(snapshot.clone())
+            .add_systems(Update, crate::secondary::replicated.before(pose));
+        let rest = rig.frame(0.);
+        let mut expected = CombatPose::default();
+        for (old, new) in [
+            (CombatActionState::Neutral, guard),
+            (guard, CombatActionState::Neutral),
+        ] {
+            {
+                let mut packet = rig.app.world_mut().resource_mut::<Snapshot>();
+                packet.tick += gap;
+                packet.owner.mastery.fighter.action = new;
+            }
+            for _ in 1..gap {
+                expected.advance(old);
+            }
+            expected.advance(new);
+            let arrival = rig.frame(0.);
+            let weight = rig.gait().combat.weights[2];
+            assert_eq!(weight, expected.weights[2]);
+            if new == guard {
+                assert!((0.1..0.2).contains(&weight), "gap {gap}: {weight}");
+                assert_ne!(arrival.hands, rest.hands);
+            }
+            assert_eq!(arrival.hands, rig.frame(0.).hands);
+        }
+    }
+}
+
+#[test]
+fn walking_backward_keeps_the_guard_facing_forward_in_world_space() {
+    let mut rig = Rig::built(0., &YURA);
+    rig.hang_arms();
+    let backward = Quat::from_rotation_y(PI);
+    rig.app
+        .world_mut()
+        .get_mut::<Transform>(rig.actor)
+        .unwrap()
+        .rotation = backward;
+    let guard = CombatActionState::Guard {
+        facing: [0, 1000],
+        guard_ticks: 1,
+    };
+    let mut visible = Vec3::NEG_Z;
+    for tick in 0..24 {
+        rig.gait()
+            .advance(Vec3::NEG_Z * WALK_MPS, Vec3::ZERO, 0., 0., None);
+        rig.gait().combat_tick(guard);
+        let frame = rig.frame(0.);
+        let next = backward * frame.joints[0].1 * Vec3::Z;
+        assert!(next.angle_between(visible) < 0.9);
+        visible = next;
+        if tick >= 12 {
+            assert!(visible.z > 0.95);
+            assert!(frame.hands.iter().all(|hand| (backward * *hand).z > 0.2));
+        }
+    }
+    for _ in 0..20 {
+        rig.gait().combat_tick(CombatActionState::Neutral);
+    }
+    assert!((backward * rig.frame(0.).joints[0].1 * Vec3::Z).z < -0.95);
 }
 
 #[test]
@@ -1816,6 +1895,129 @@ fn fighter_phases_blend_over_stride_and_recover_to_the_original_pose() {
     assert_eq!(rest.hands, recovered.hands);
     for (before, after) in rest.feet.into_iter().zip(hit.feet) {
         assert!(before.distance(after) < 1e-6);
+    }
+}
+
+#[test]
+fn steep_grades_and_a_crease_keep_the_walk_and_run_on_the_fitted_slope() {
+    for (name, body) in BODIES {
+        for speed in [WALK_MPS, RUN_MPS] {
+            for grade in [-0.50_f32, -0.45, 0.45, 0.50, 0.30] {
+                let crease = grade == 0.30;
+                let height = |z: f32| grade * if crease { (z - 8.).max(0.) } else { z };
+                let mut rig = Rig::built(0., body);
+                let mut ground = crate::HeightMap::new(16, 16, 1.);
+                for (i, h) in ground.data_mut().iter_mut().enumerate() {
+                    *h = height((i / 16) as f32);
+                }
+                rig.app.world_mut().resource_mut::<Valley>().ground = ground;
+                rig.gait().set_speed(speed);
+                let mut previous = None::<[Vec3; 2]>;
+                let mut max_step = 0_f32;
+                let mut max_pitch_error = 0_f32;
+                let mut min_clearance = f32::INFINITY;
+                let mut contacts = [0; 2];
+                for tick in -60..=60 {
+                    let z = 8. + tick as f32 * speed * STEP_S;
+                    let pos = Vec3::new(4., height(z), z);
+                    rig.gait()
+                        .advance(Vec3::Z * speed, Vec3::ZERO, 0., 0., None);
+                    rig.app
+                        .world_mut()
+                        .get_mut::<Transform>(rig.actor)
+                        .unwrap()
+                        .translation = pos;
+                    rig.app.update();
+                    let ankles = rig.ankles(pos);
+                    let world = rig.app.world();
+                    let skel = world.get::<Skeleton>(rig.root).unwrap();
+                    let gait = &world.get::<Response>(rig.root).unwrap().gait;
+                    let rotation =
+                        |joint: Joint| world.get::<Transform>(joint.entity).unwrap().rotation;
+                    for (i, side) in skel.sides.iter().enumerate() {
+                        let ankle = ankles[i];
+                        let turn = rotation(skel.hips)
+                            * rotation(side.thigh)
+                            * rotation(side.shin)
+                            * rotation(side.foot);
+                        let forward = turn * Vec3::Z;
+                        let sole = ankle - turn * Vec3::Y * body.foot[1];
+                        let [heel, toe] = body.ends;
+                        let clear = [heel, 0., toe * 0.7, toe]
+                            .map(|d| {
+                                let p = sole + forward * d;
+                                p.y - height(p.z)
+                            })
+                            .into_iter()
+                            .fold(f32::INFINITY, f32::min);
+                        min_clearance = min_clearance.min(clear);
+                        if skel.pins.is_locked(i) && clear.abs() < 0.005 {
+                            contacts[i] += 1;
+                        }
+                        let pitch =
+                            (-forward.y).atan2(forward.z) - gait.roll_off(i, gait.phase, 1.).0;
+                        let fitted =
+                            (height(ankle.z + toe) - height(ankle.z + heel)) / (toe - heel);
+                        max_pitch_error = max_pitch_error.max((pitch + fitted.atan()).abs());
+                        if let Some(prev) = previous {
+                            let rise = |p: Vec3| p.y - height(p.z);
+                            max_step = max_step.max((rise(ankle) - rise(prev[i])).abs());
+                        }
+                    }
+                    previous = Some(ankles);
+                }
+                let case = format!(
+                    "{name} {speed} m/s grade {grade}: pitch error {max_pitch_error}, clearance {min_clearance}, ankle rise {max_step}, contacts {contacts:?}"
+                );
+                println!("{case}");
+                assert!(max_pitch_error < 3_f32.to_radians(), "{case}");
+                assert!(
+                    min_clearance > -0.005 && contacts.iter().all(|n| *n > 5),
+                    "{case}"
+                );
+                assert!(max_step < 0.05, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn walking_over_a_160mm_riser_lifts_each_ankle_continuously() {
+    const RISER_M: f32 = 0.160;
+    for (name, body) in BODIES {
+        let mut rig = Rig::built(0., body);
+        let mut paving = crate::scenery::Paving::default();
+        paving.slab(Vec3::new(AT.x, RISER_M, AT.z + 1.5), Vec2::new(2., 3.));
+        rig.app.insert_resource(paving);
+        rig.gait().set_speed(WALK_MPS);
+        let mut previous = None::<[Vec3; 2]>;
+        let mut max_step = 0_f32;
+        let mut planted_above = [false; 2];
+        for tick in -50..=50 {
+            let z = AT.z + tick as f32 * WALK_MPS * STEP_S;
+            let pos = Vec3::new(AT.x, if z >= AT.z { RISER_M } else { 0. }, z);
+            rig.gait()
+                .advance(Vec3::Z * WALK_MPS, Vec3::ZERO, 0., 0., None);
+            rig.app
+                .world_mut()
+                .get_mut::<Transform>(rig.actor)
+                .unwrap()
+                .translation = pos;
+            rig.app.update();
+            let ankles = rig.ankles(pos);
+            for (i, ankle) in ankles.iter().enumerate() {
+                if let Some(prev) = previous {
+                    max_step = max_step.max((ankle.y - prev[i].y).abs());
+                }
+                if ankle.z + body.ends[0] > AT.z && (ankle.y - body.foot[1] - RISER_M).abs() < 0.003
+                {
+                    planted_above[i] = true;
+                }
+            }
+            previous = Some(ankles);
+        }
+        assert_eq!(planted_above, [true; 2]);
+        assert!(max_step < 0.09, "{name} ankle step {max_step}");
     }
 }
 

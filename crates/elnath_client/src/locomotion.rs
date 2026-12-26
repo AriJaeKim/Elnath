@@ -548,6 +548,7 @@ struct PivotSample {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PivotTurn {
     yaw_blend: QuinticBlend,
+    steering_offset: f32,
     samples: [PivotSample; PIVOT_HISTORY_CAP],
     head: usize,
     turn_sign: f32,
@@ -576,13 +577,17 @@ impl PivotTurn {
             self.reset();
             return;
         }
+        let before = self.yaw_offset_rad();
+        let blending = self.yaw_blend.is_active() || self.steering_offset != 0.;
+        self.steering_offset = 0.;
+        let dy = wrap_pi(yaw_delta_rad);
         self.yaw_blend.advance(dt);
-        if speed_mps < PIVOT_STOP_MPS {
+        let stopped = speed_mps < PIVOT_STOP_MPS;
+        if stopped {
             // Stop planting immediately, but let the visible heading finish.
             self.samples = [PivotSample::default(); PIVOT_HISTORY_CAP];
             self.head = 0;
             self.turn_sign = 0.;
-            return;
         }
         if !self.yaw_blend.is_active() {
             self.turn_sign = 0.;
@@ -595,8 +600,7 @@ impl PivotTurn {
                 }
             }
         }
-        let dy = wrap_pi(yaw_delta_rad);
-        if dy.abs() > 0.05 {
+        if !stopped && dy.abs() > 0.05 {
             for sample in &mut self.samples {
                 if sample.yaw_rad * dy < 0. {
                     *sample = PivotSample::default();
@@ -613,9 +617,16 @@ impl PivotTurn {
         // History detects a plant. Only this tick's actor turn needs cancelling:
         // subtracting earlier deltas again rewinds a two-tick turn by 90 degrees.
         // Ease sharp turns even before they qualify for a full plant.
-        if reversal || dy.abs() >= PI / 4. {
+        if reversal || (!stopped && dy.abs() >= PI / 6.) {
             let remaining = wrap_pi(self.yaw_blend.value() - dy);
             self.yaw_blend = QuinticBlend::clamped(remaining, 0., 0., PIVOT_DURATION_S);
+        }
+        if blending {
+            // Carry excess travel into the next tick without restarting
+            // the crouch, bank or quintic clock for small steering changes.
+            let step = wrap_pi(dy + self.yaw_blend.value() - before);
+            let limit = 1.875 * PI / PIVOT_DURATION_S * dt;
+            self.steering_offset = step.clamp(-limit, limit) - step;
         }
         if reversal {
             self.turn_sign = accum_yaw.signum();
@@ -629,7 +640,7 @@ impl PivotTurn {
     }
 
     pub(crate) fn yaw_offset_rad(&self) -> f32 {
-        self.yaw_blend.value().clamp(-PI, PI)
+        wrap_pi(self.yaw_blend.value() + self.steering_offset)
     }
 
     pub(crate) fn crouch_drop_m(&self) -> f32 {
@@ -923,11 +934,17 @@ struct CombatPose {
     weights: [f32; 4],
     rates: [f32; 4],
     recovery_ticks: u8,
+    guard_yaw: Option<f32>,
 }
 
 impl CombatPose {
     fn advance(&mut self, action: CombatActionState) {
         use CombatActionState::*;
+        // The defended half-circle is fixed in world space, independent of
+        // travel. Keep its direction through the guard's fade-out.
+        if let Guard { facing: [x, z], .. } = action {
+            self.guard_yaw = (x != 0 || z != 0).then(|| f32::from(x).atan2(f32::from(z)));
+        }
         let recovery = matches!(action, Recovery { punishable: true });
         self.recovery_ticks = if recovery {
             self.recovery_ticks.saturating_add(1)
@@ -2015,8 +2032,10 @@ fn sole_patch(
     facing: Quat,
     [heel, toe]: [f32; 2],
     height: impl Fn(Vec3) -> f32,
+    anticipate_step: bool,
 ) -> (f32, f32, f32) {
-    const EDGE_TOLERANCE_M: f32 = 0.012;
+    const MAX_RELIEF_M: f32 = 0.22;
+    const MAX_GRADE: f32 = 0.55;
     const HALF_WIDTH_M: f32 = 0.065;
     let forward = facing * Vec3::Z;
     let cross = facing * Vec3::X * HALF_WIDTH_M;
@@ -2027,23 +2046,66 @@ fn sole_patch(
     let ball = height(ankle + forward * ball_z);
     let left = height(ankle + cross);
     let right = height(ankle - cross);
+    // Compare adjacent *unclipped* samples. A crease can depart from the
+    // heel-to-toe plane without exceeding a walkable grade on either side.
+    let edge = |rise: f32, span: f32| rise.abs() > MAX_GRADE * span + 0.001;
+    // A trailing ankle can be more than 440 mm from the actor in a run.
+    // Keep the curb limit while allowing the rise of a full stride on a hill.
+    let reach = MAX_RELIEF_M.max(MAX_GRADE * ankle.xz().length());
+    let bounded = |floor: f32| floor.clamp(-reach, reach);
     let grade = (tip - rear) / (toe - heel);
     let plane = rear - grade * heel;
-    if (centre - plane).abs() > EDGE_TOLERANCE_M
+    const EDGE_TOLERANCE_M: f32 = 0.012;
+    let uneven = (centre - plane).abs() > EDGE_TOLERANCE_M
         || (ball - (plane + grade * ball_z)).abs() > EDGE_TOLERANCE_M
-        || (centre - 0.5 * (left + right)).abs() > EDGE_TOLERANCE_M
+        || (centre - 0.5 * (left + right)).abs() > EDGE_TOLERANCE_M;
+    if uneven
+        && (edge(centre - rear, -heel)
+            || edge(tip - ball, toe - ball_z)
+            || edge(left - centre, HALF_WIDTH_M)
+            || edge(right - centre, HALF_WIDTH_M)
+            || {
+                // The longest gap can hide a 45 mm curb. Split it only on
+                // uneven ground, keeping the common planar path at six probes.
+                let mid = height(ankle + forward * (0.5 * ball_z));
+                edge(mid - centre, 0.5 * ball_z) || edge(ball - mid, 0.5 * ball_z)
+            })
     {
         return (
-            centre.max(rear).max(tip).max(ball).max(left).max(right),
+            bounded(centre.max(rear).max(tip).max(ball).max(left).max(right)),
             0.,
             0.,
         );
+    }
+    // Raise the fitted plane just enough to clear every sampled point.
+    let mut floor = centre
+        .max(plane)
+        .max(ball - grade * ball_z)
+        .max(0.5 * (left + right));
+    if anticipate_step {
+        // Start lifting before a moving toe crosses a riser. Locate the lip
+        // only when the rise ahead exceeds what a continuous hill can do.
+        const LOOKAHEAD_M: f32 = 0.24;
+        let ahead = |d| height(ankle + forward * (toe + d));
+        let top = ahead(LOOKAHEAD_M);
+        if edge((top - tip).max(0.), LOOKAHEAD_M) {
+            let (mut low, mut high) = (0., LOOKAHEAD_M);
+            for _ in 0..6 {
+                let mid = (low + high) * 0.5;
+                if ahead(mid) > (tip + top) * 0.5 {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            floor = floor.max(top - high);
+        }
     }
     let slope = (-grade).atan().clamp(-0.5, 0.5);
     let roll = ((left - right) / (2. * HALF_WIDTH_M))
         .atan()
         .clamp(-0.45, 0.45);
-    (centre.max(plane), slope, roll)
+    (bounded(floor), slope, roll)
 }
 
 fn pose(
@@ -2100,8 +2162,9 @@ fn pose(
         // it. A landing must follow the relief before the actor is down.
         let origin = height(Vec3::ZERO);
         let base = ((origin - actor.translation.y) / scale).clamp(-0.22, 0.22);
-        let relief = |local: Vec3| ((height(local) - origin) / scale).clamp(-0.22, 0.22);
+        let relief = |local: Vec3| (height(local) - origin) / scale;
         let gait = &response.gait;
+        let anticipate_step = paving.is_some() && gait.speed > PIVOT_STOP_MPS;
         let (walking, run) = gait.weights();
         let (air, plant) = (gait.air, gait.plant);
         // Lets go of the ground as fast as the actor leaves it.
@@ -2125,7 +2188,8 @@ fn pose(
         // Ankle rise, pitch and roll that rest the sole on the relief.
         let footing = |leg: &Leg, advance: f32| {
             let ankle = ankle_at(leg, advance);
-            let (floor, slope, roll) = sole_patch(ankle, Quat::IDENTITY, leg.ends, relief);
+            let (floor, slope, roll) =
+                sole_patch(ankle, Quat::IDENTITY, leg.ends, relief, anticipate_step);
             // A tilted foot holds its ankle higher over the same ground.
             let tilt = Vec3::new(slope.tan(), 1., roll.tan()).length() - 1.;
             let floor = floor + leg.lever * tilt;
@@ -2136,8 +2200,13 @@ fn pose(
             + GESTURE_HANDOVER_M * gesture.map_or(0., |g| g.weight);
         let bob = |phase: f32| walking * phase.sin().powi(2) * 0.025;
         let dash = gait.dash;
-        let pivot_yaw = gait.pivot.yaw_offset_rad();
-        let pivot_quat = Quat::from_axis_angle(Vec3::Y, pivot_yaw.clamp(-PI, PI));
+        let mut pivot_yaw = gait.pivot.yaw_offset_rad();
+        if let Some(guard_yaw) = gait.combat.guard_yaw {
+            let forward = actor.rotation * Vec3::Z;
+            let visible = forward.x.atan2(forward.z) + pivot_yaw;
+            pivot_yaw += wrap_pi(guard_yaw - visible) * gait.combat.weights[2];
+        }
+        let pivot_quat = Quat::from_rotation_y(pivot_yaw);
         let pivot_crouch = gait.pivot.crouch_drop_m();
         let pivot_bank = gait.pivot.bank_rad();
         let crouch = 0.003
@@ -2201,7 +2270,9 @@ fn pose(
                 };
                 let (roll_off, ankle) = rolled(leg, i, phase, 1.);
                 let ankle = pitch(slope) * ankle;
-                let rise = floor + swing * clear + ankle.y;
+                // The rocker consumes clearance normal to the slope. Its
+                // vertical equivalent grows with the grade.
+                let rise = floor + swing * clear / slope.cos() + ankle.y;
                 let step = leg.step(advance + ankle.z, rise, slope, roll_off);
                 Reach::new(leg, step, hips, facing, sway)
             });
@@ -2269,7 +2340,7 @@ fn pose(
                 let (forward, bent, foot) = legs[i].aloft();
                 let advance = lerp(legs[i].advance(travel / scale), forward, air);
                 let (floor, slope, _) = footing(&legs[i], advance);
-                let lift = swing * clear;
+                let lift = swing * clear / slope.cos();
                 let (roll_off, ankle) = rolled(&legs[i], i, phase, 1. - air);
                 let ankle = pitch(slope) * ankle;
                 let rise = floor * weight + under + lift + ankle.y;
@@ -2399,12 +2470,11 @@ fn pose(
             let ankle_m =
                 knee_m + m_shins[i] * (side.foot.model.translation - side.shin.model.translation);
 
-            let sample_ground =
-                |local: Vec3| ((height(local) - actor.translation.y) / scale).clamp(-0.22, 0.22);
+            let sample_ground = |local: Vec3| (height(local) - actor.translation.y) / scale;
             let ground_patch = |xz: Vec2| {
                 let p = Vec3::new(xz.x, 0., xz.y);
                 let (floor_y, slope_rad, roll_rad) =
-                    sole_patch(p, pivot_quat, side.ends, sample_ground);
+                    sole_patch(p, pivot_quat, side.ends, sample_ground, anticipate_step);
                 let normal = pivot_quat
                     * Vec3::new(-roll_rad.tan(), 1., slope_rad.tan())
                         .try_normalize()
@@ -2475,7 +2545,7 @@ fn pose(
             {
                 let ankle_pos = Vec3::new(target_xz.x, 0., target_xz.y);
                 let centre = ankle_pos + fwd_foot * 0.04;
-                let shadow_y = sample_ground(centre);
+                let shadow_y = sample_ground(centre).clamp(-0.22, 0.22);
                 let strength = lerp(hold, 1. - air, plant) * (1. - swings[i]);
                 shadow.translation = Vec3::new(centre.x, shadow_y + 0.0006 / scale, centre.z);
                 shadow.rotation = pivot_quat * pitch(slope_ik) * turn(Vec3::Z, roll_ik);
@@ -2490,17 +2560,40 @@ fn pose(
             .fold(0_f32, f32::max);
         pelvis -= ik_pelvis_drop;
         for i in 0..2 {
-            if let Some(ik_pose) = ik_poses[i]
-                && ik_weights[i] > 1e-4
-            {
-                let m_thigh_new = (ik_pose.leg.root_delta * m_thighs[i]).normalize();
-                let m_shin_new =
+            if let Some(ik_pose) = ik_poses[i] {
+                // A pinned downhill leg can lower both hips. The unpinned
+                // share of the other leg must keep its procedural clearance.
+                let lift = ik_pelvis_drop * (1. - ik_weights[i]);
+                if ik_weights[i] <= 1e-4 && lift <= 1e-4 {
+                    continue;
+                }
+                let mut m_thigh_new = (ik_pose.leg.root_delta * m_thighs[i]).normalize();
+                let mut m_shin_new =
                     (ik_pose.leg.mid_delta * ik_pose.leg.root_delta * m_shins[i]).normalize();
+                let root = foot_grounds[i].hip - Vec3::Y * ik_pelvis_drop;
+                if lift > 1e-4
+                    && let Some(adjust) = crate::ik::solve_two_bone_ik(&crate::ik::TwoBone {
+                        root,
+                        mid: ik_pose.leg.mid,
+                        tip: ik_pose.leg.tip,
+                        target: ik_pose.leg.tip + Vec3::Y * lift,
+                        pole: ik_pose.leg.mid - root,
+                        soften: 1.,
+                        min_angle_rad: crate::ik::KNEE_FLEX_RAD[0],
+                        max_angle_rad: crate::ik::KNEE_FLEX_RAD[1],
+                        weight: 1.,
+                    })
+                {
+                    m_thigh_new = (adjust.root_delta * m_thigh_new).normalize();
+                    m_shin_new = (adjust.mid_delta * adjust.root_delta * m_shin_new).normalize();
+                }
                 thigh_deltas[i] = (hips_turn.inverse() * m_thigh_new).normalize();
                 shin_deltas[i] = (m_thigh_new.inverse() * m_shin_new).normalize();
-                let m_foot_ik =
-                    (ik_pose.foot_delta * pivot_quat * pitch(rocker_pitches[i])).normalize();
-                let m_foot_new = m_foots[i].slerp(m_foot_ik, ik_weights[i]).normalize();
+                // The solver already weighted the target slope. Fade out
+                // the procedural slope before applying that delta once.
+                let rocker = pivot_quat * pitch(rocker_pitches[i]);
+                let m_foot_new =
+                    (ik_pose.foot_delta * m_foots[i].slerp(rocker, ik_weights[i])).normalize();
                 foot_deltas[i] = (m_shin_new.inverse() * m_foot_new).normalize();
             }
         }
@@ -3284,6 +3377,44 @@ mod tests {
                 }
                 assert!(wrap_pi(visible - actor).abs() < 1e-5);
             }
+        }
+    }
+
+    #[test]
+    fn steering_during_a_pivot_respects_the_world_yaw_speed_limit() {
+        for sign in [-1., 1.] {
+            let mut pivot = PivotTurn::default();
+            let mut actor = 0.;
+            let mut visible = 0.;
+            for degrees in [180_f32, 0., 0., 0., 10.].into_iter().chain([0.; 8]) {
+                let dy = sign * degrees.to_radians();
+                actor += dy;
+                pivot.update(RUN_MPS, dy, STEP_S, false);
+                let next = actor + pivot.yaw_offset_rad();
+                let step = wrap_pi(next - visible).abs();
+                assert!(
+                    step <= 1.875 * PI * STEP_S / PIVOT_DURATION_S + 1e-5,
+                    "{step}"
+                );
+                visible = next;
+            }
+            assert_eq!(pivot.yaw_offset_rad(), 0.);
+        }
+    }
+
+    #[test]
+    fn diagonal_keyboard_turns_ease_on_both_sides_of_45_degrees() {
+        for degrees in [-46_f32, -45., -44., 44., 45., 46.] {
+            let dy = degrees.to_radians();
+            let mut pivot = PivotTurn::default();
+            pivot.update(WALK_MPS, dy, STEP_S, false);
+            assert!((dy + pivot.yaw_offset_rad()).abs() < 1e-5);
+            for _ in 0..7 {
+                let before = pivot.yaw_offset_rad().abs();
+                pivot.update(WALK_MPS, 0., STEP_S, false);
+                assert!(pivot.yaw_offset_rad().abs() < before);
+            }
+            assert_eq!(pivot.yaw_offset_rad(), 0.);
         }
     }
 
