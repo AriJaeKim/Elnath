@@ -12,7 +12,9 @@ and every `_SOFT_*` mask came through. Standard library only.
 
 import argparse
 from array import array
+import base64
 from collections import Counter
+import hashlib
 import json
 import math
 import os
@@ -22,6 +24,7 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote_to_bytes
 
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -29,6 +32,7 @@ if _TOOLS_DIR not in sys.path:
     try:
         from validate_props import (
             AVATAR_TRIANGLE_BUDGETS,
+            COMPONENTS,
             DEFAULT_AVATAR_BUDGET_TIER,
             evaluate_avatar_budget,
             format_budget_line,
@@ -38,6 +42,7 @@ if _TOOLS_DIR not in sys.path:
 else:
     from validate_props import (
         AVATAR_TRIANGLE_BUDGETS,
+        COMPONENTS,
         DEFAULT_AVATAR_BUDGET_TIER,
         evaluate_avatar_budget,
         format_budget_line,
@@ -49,9 +54,13 @@ TIMEOUT_SECONDS = 600
 TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN = 4, 5, 6
 GLB_JSON, GLB_BIN = 0x4E4F534A, 0x004E4942
 INDEX_CODES = {5121: "B", 5123: "H", 5125: "I"}
-SIZES = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}
+ATTRIBUTE_CODES = {key: info[0] for key, info in COMPONENTS.items()}
 WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
 FLOAT = 5126
+NODE_DEFAULTS = {
+    "translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1],
+    "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [],
+}
 # The masks that crates/elnath_client/src/secondary/soft_tissue.rs loads.
 SOFT_MASKS = frozenset(
     ["_SOFT_BELLY"]
@@ -107,7 +116,7 @@ def values(doc, blob, index, codes, width):
     view = views[bv_index]
     require(type(view.get("buffer")) is int and view.get("buffer") == 0 and "uri" not in doc["buffers"][0],
             f"accessor {index} is outside the file")
-    size = SIZES[accessor["componentType"]] * width
+    size = COMPONENTS[accessor["componentType"]][1] * width
     stride = view.get("byteStride", size)
     view_offset = view.get("byteOffset", 0)
     acc_offset = accessor.get("byteOffset", 0)
@@ -254,22 +263,141 @@ def find_binary(spec):
     return found
 
 
+def oriented_triangles(vertices, mode):
+    """Cyclic rotations preserve winding. Reversal and duplicate faces matter."""
+    if mode == TRIANGLES:
+        require(len(vertices) % 3 == 0, "broken triangle list")
+        yield from zip(*[iter(vertices)] * 3)
+    else:
+        for i in range(2, len(vertices)):
+            a = vertices[0 if mode == TRIANGLE_FAN else i - 2]
+            b, c = vertices[i - 1], vertices[i]
+            yield (b, a, c) if mode == TRIANGLE_STRIP and i % 2 else (a, b, c)
+
+
+def geometry(doc, blob, part):
+    """Compare whole vertices, including unused ones, independent of storage order.
+
+    The schema fixes the byte boundaries and meaning of each column. Each
+    triangle then names three complete records instead of local vertex IDs.
+    """
+    attributes = part["attributes"]
+    count = accessor_at(doc, attributes["POSITION"])["count"]
+    schema, columns = [], []
+    for slot, group in enumerate([attributes, *part.get("targets", [])]):
+        for name, index in sorted(group.items()):
+            row = accessor_at(doc, index)
+            kind = row["type"]
+            require(kind in ("SCALAR", "VEC2", "VEC3", "VEC4") and row["count"] == count,
+                    f"broken vertex column {name}")
+            width = WIDTHS[kind]
+            data = values(doc, blob, index, ATTRIBUTE_CODES, width)
+            schema.append((slot, name, kind, row["componentType"], row.get("normalized", False)))
+            columns.append(struct.iter_unpack(f"{width * data.itemsize}s", data))
+    records = [b"".join(chunk for chunk, in row) for row in zip(*columns, strict=True)]
+    if "indices" in part:
+        index = part["indices"]
+        require(not accessor_at(doc, index).get("normalized", False), "broken normalized indices")
+        indices = values(doc, blob, index, INDEX_CODES, 1)
+    else:
+        indices = range(count)
+    require(not indices or max(indices) < count, "broken vertex index")
+    ordered = [records[i] for i in indices]
+    mode = part.get("mode", TRIANGLES)
+    if mode in (TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN):
+        triangles = (min((a, b, c), (b, c, a), (c, a, b))
+                     for a, b, c in oriented_triangles(ordered, mode))
+        material = part.get("material")
+        blended = False
+        if material is not None:
+            require(is_count(material) and material < len(doc["materials"]), "invalid material")
+            blended = doc["materials"][material].get("alphaMode") == "BLEND"
+        # Source-over blending depends on the draw order of overlapping faces.
+        topology = tuple(triangles) if blended else Counter(triangles)
+    else:
+        topology = (mode, ordered)
+    return part.get("material"), schema, Counter(records), topology
+
+
+def image_contract(doc, blob, image):
+    """Compare embedded image content independently of buffer packing."""
+    metadata = dict(image)
+    if "uri" in metadata:
+        header, sep, payload = metadata.pop("uri").partition(",")
+        require(header.startswith("data:") and sep and "bufferView" not in metadata,
+                "expected an embedded image")
+        data = unquote_to_bytes(payload)
+        if header.endswith(";base64"):
+            data = base64.b64decode(data, validate=True)
+        metadata.setdefault("mimeType", header[5:].split(";")[0])
+    else:
+        index = metadata.pop("bufferView")
+        require(is_count(index) and index < len(doc["bufferViews"]), "invalid image bufferView")
+        view = doc["bufferViews"][index]
+        start, length = view.get("byteOffset", 0), view["byteLength"]
+        require(view["buffer"] == 0 and "uri" not in doc["buffers"][0]
+                and is_count(start) and is_count(length) and length
+                and start + length <= min(len(blob), doc["buffers"][0]["byteLength"]),
+                "image is out of bounds")
+        data = blob[start:start + length]
+    return metadata, hashlib.sha256(data).digest()
+
+
+def animation_contract(doc, blob, animation, accessor_digests):
+    """Resolve sampler IDs to typed digests shared across this document's animations."""
+    samplers = []
+    for source in animation["samplers"]:
+        sampler = dict(source)
+        sampler.setdefault("interpolation", "LINEAR")
+        for field in ("input", "output"):
+            index = source[field]
+            row = accessor_at(doc, index)
+            if index not in accessor_digests:
+                data = values(doc, blob, index, ATTRIBUTE_CODES, WIDTHS[row["type"]])
+                accessor_digests[index] = (row["type"], row["componentType"],
+                                           row.get("normalized", False), hashlib.sha256(data).digest())
+            sampler[field] = accessor_digests[index]
+        samplers.append(sampler)
+    return dict(animation, samplers=samplers)
+
+
 def contract(path):
     """What an optimized file must still say. VRM data names nodes by number."""
-    doc, _ = load(path)
+    doc, blob = load(path)
     names = [node.get("name") for node in doc.get("nodes", [])]
     parts = [part for mesh in doc.get("meshes", []) for part in mesh["primitives"]]
+    accessor_digests = {}
     skins = []
     for skin in doc.get("skins", []):
         joints = []
         for joint in skin["joints"]:
             require(is_count(joint) and joint < len(names), f"skin joint {joint} is out of bounds")
             joints.append((joint, names[joint]))
-        skins.append((skin.get("skeleton"), joints))
+        binds = None
+        if "inverseBindMatrices" in skin:
+            binds = values(doc, blob, skin["inverseBindMatrices"], {FLOAT: "f"}, 16).tobytes()
+        skins.append((skin.get("skeleton"), joints, binds))
     return {
         "extensions": (sorted(doc.get("extensionsUsed", [])), sorted(doc.get("extensionsRequired", []))),
         "VRM data": doc.get("extensions", {}),
         "node names": names,
+        "node metadata": [(node.get("extensions"), node.get("extras"), node.get("camera"))
+                          for node in doc.get("nodes", [])],
+        "node transforms and hierarchy": [
+            {key: node.get(key, default) for key, default in NODE_DEFAULTS.items()}
+            for node in doc.get("nodes", [])],
+        "scenes": (doc.get("scene"), doc.get("scenes", [])),
+        "textures": doc.get("textures", []),
+        "samplers": doc.get("samplers", []),
+        "images": [image_contract(doc, blob, image) for image in doc.get("images", [])],
+        "animations": [animation_contract(doc, blob, anim, accessor_digests)
+                       for anim in doc.get("animations", [])],
+        "mesh extras": [mesh.get("extras") for mesh in doc.get("meshes", [])],
+        "primitive metadata": [(part.get("extensions"), part.get("extras")) for part in parts],
+        "mesh bindings": [(node.get("mesh"), node.get("skin"), node.get("weights"))
+                          for node in doc.get("nodes", [])],
+        "mesh geometry": [(mesh.get("weights"), [geometry(doc, blob, part) for part in mesh["primitives"]])
+                          for mesh in doc.get("meshes", [])],
         "skins": skins,
         "materials": [json.dumps(m, sort_keys=True) for m in doc.get("materials", [])],
         "morph targets": Counter((part.get("material", -1), len(part.get("targets", [])))
