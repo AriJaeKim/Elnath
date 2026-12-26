@@ -1,6 +1,7 @@
 """Offline mesh tool tests. gltfpack is replaced, never run."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -187,6 +188,38 @@ class MeshTool(unittest.TestCase):
         self.assertEqual(self.pack(edit=lambda d: d["nodes"][0].update(
             translation=[0, 0, 0], rotation=[0, 0, 0, 1], scale=[1, 1, 1])), 0)
 
+    def test_node_constraint_extras_and_camera_survive_packing(self):
+        def rig(doc):
+            doc["extensionsUsed"].append("VRMC_node_constraint")
+            rotation = dict(source=1, weight=1)
+            constraint = dict(specVersion="1.0", constraint=dict(rotation=rotation))
+            doc["nodes"][0].update(extensions=dict(VRMC_node_constraint=constraint),
+                                   extras=dict(role="root"), camera=0)
+            doc["cameras"] = [dict(type="perspective", perspective=dict(yfov=1, znear=0.1))]
+
+        def change_weight(node):
+            node["extensions"]["VRMC_node_constraint"]["constraint"]["rotation"]["weight"] = 0.5
+
+        for change in (change_weight, lambda n: n.pop("extras"), lambda n: n.pop("camera")):
+            with self.subTest(change=change):
+                def packed(doc):
+                    rig(doc)
+                    change(doc["nodes"][0])
+                self.assertEqual(self.pack(source=dict(edit=rig), edit=packed), 2)
+                self.assertFalse(self.output.exists())
+
+    def test_primitive_extensions_and_target_names_survive_packing(self):
+        def metadata(doc):
+            part = doc["meshes"][0]["primitives"][0]
+            part.update(extensions=dict(EXT_example=dict(slot=1)), extras=dict(targetNames=["blink"]))
+            return part
+
+        for key in ("extensions", "extras"):
+            with self.subTest(key=key):
+                self.assertEqual(self.pack(source=dict(edit=metadata),
+                                           edit=lambda d: metadata(d).pop(key)), 2)
+                self.assertFalse(self.output.exists())
+
     def test_image_bytes_textures_and_samplers(self):
         images = (b"red!", b"blue")
         for packed in (dict(images=images[::-1]),
@@ -217,6 +250,22 @@ class MeshTool(unittest.TestCase):
             doc["accessors"].append(doc["accessors"][sampler["output"]])
             sampler.update(output=len(doc["accessors"]) - 1, interpolation="LINEAR")
         self.assertEqual(self.pack(source=dict(motion=1), motion=1, edit=renumber), 0)
+
+    def test_shared_animation_accessors_are_digested_once_per_document(self):
+        def share(doc):
+            animation = doc["animations"][0]
+            animation["samplers"] *= 128
+            doc["animations"].append(animation)
+
+        self.source.write_bytes(glb(motion=1, edit=share))
+        doc, _ = tool.load(self.source)
+        shared = doc["animations"][0]["samplers"][0]
+        with patch.object(tool, "values", wraps=tool.values) as decode:
+            animations = tool.contract(self.source)["animations"]
+        for index in (shared["input"], shared["output"]):
+            self.assertEqual(sum(call.args[2] == index for call in decode.call_args_list), 1)
+        expected = hashlib.sha256(struct.pack("=6f", 0, 0, 0, 1, 0, 0)).digest()
+        self.assertEqual(animations[1]["samplers"][-1]["output"][-1], expected)
 
     def test_data_uri_compares_decoded_image_content(self):
         def inline(doc):

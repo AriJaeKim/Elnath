@@ -343,8 +343,8 @@ def image_contract(doc, blob, image):
     return metadata, hashlib.sha256(data).digest()
 
 
-def animation_contract(doc, blob, animation):
-    """Keep channels and sampler metadata, resolving accessor IDs to key data."""
+def animation_contract(doc, blob, animation, accessor_digests):
+    """Resolve sampler IDs to typed digests shared across this document's animations."""
     samplers = []
     for source in animation["samplers"]:
         sampler = dict(source)
@@ -352,9 +352,11 @@ def animation_contract(doc, blob, animation):
         for field in ("input", "output"):
             index = source[field]
             row = accessor_at(doc, index)
-            data = values(doc, blob, index, ATTRIBUTE_CODES, WIDTHS[row["type"]])
-            sampler[field] = (row["type"], row["componentType"], row.get("normalized", False),
-                              data.tobytes())
+            if index not in accessor_digests:
+                data = values(doc, blob, index, ATTRIBUTE_CODES, WIDTHS[row["type"]])
+                accessor_digests[index] = (row["type"], row["componentType"],
+                                           row.get("normalized", False), hashlib.sha256(data).digest())
+            sampler[field] = accessor_digests[index]
         samplers.append(sampler)
     return dict(animation, samplers=samplers)
 
@@ -364,6 +366,7 @@ def contract(path):
     doc, blob = load(path)
     names = [node.get("name") for node in doc.get("nodes", [])]
     parts = [part for mesh in doc.get("meshes", []) for part in mesh["primitives"]]
+    accessor_digests = {}
     skins = []
     for skin in doc.get("skins", []):
         joints = []
@@ -378,6 +381,8 @@ def contract(path):
         "extensions": (sorted(doc.get("extensionsUsed", [])), sorted(doc.get("extensionsRequired", []))),
         "VRM data": doc.get("extensions", {}),
         "node names": names,
+        "node metadata": [(node.get("extensions"), node.get("extras"), node.get("camera"))
+                          for node in doc.get("nodes", [])],
         "node transforms and hierarchy": [
             {key: node.get(key, default) for key, default in NODE_DEFAULTS.items()}
             for node in doc.get("nodes", [])],
@@ -385,8 +390,10 @@ def contract(path):
         "textures": doc.get("textures", []),
         "samplers": doc.get("samplers", []),
         "images": [image_contract(doc, blob, image) for image in doc.get("images", [])],
-        "animations": [animation_contract(doc, blob, anim) for anim in doc.get("animations", [])],
+        "animations": [animation_contract(doc, blob, anim, accessor_digests)
+                       for anim in doc.get("animations", [])],
         "mesh extras": [mesh.get("extras") for mesh in doc.get("meshes", [])],
+        "primitive metadata": [(part.get("extensions"), part.get("extras")) for part in parts],
         "mesh bindings": [(node.get("mesh"), node.get("skin"), node.get("weights"))
                           for node in doc.get("nodes", [])],
         "mesh geometry": [(mesh.get("weights"), [geometry(doc, blob, part) for part in mesh["primitives"]])
