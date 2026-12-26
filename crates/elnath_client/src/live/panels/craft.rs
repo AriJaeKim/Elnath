@@ -6,7 +6,7 @@ use crate::{
     Valley,
     dialogue::{Speech, tr},
     hud,
-    live::{Controls, QueuedIntent, RegionJournal, workshop},
+    live::{Controls, QueuedIntent, RegionJournal, input_owner::InputOwner, workshop},
 };
 use bevy::{
     ecs::change_detection::Tick,
@@ -286,13 +286,14 @@ fn queue_step(
 
 fn on_step_click(
     click: On<PointerClick>,
+    owner: Res<InputOwner>,
     buttons: Query<&StepButton>,
     journal: Option<Res<RegionJournal>>,
     valley: Option<Res<Valley>>,
     controls: Option<Res<Controls>>,
     mut queued: Option<ResMut<QueuedIntent>>,
 ) {
-    if click.button != PointerButton::Primary {
+    if !owner.gameplay() || click.button != PointerButton::Primary {
         return;
     }
     let (Ok(button), Some(journal), Some(queued)) =
@@ -603,7 +604,7 @@ fn refresh(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::live) mod tests {
     use super::*;
     use crate::hud::tests::{
         wcag_composite_linear, wcag_composite_srgb, wcag_contrast_ratio, wcag_contrast_rgb,
@@ -641,7 +642,7 @@ mod tests {
 
     /// Build a solo `Atlas` with `living_rev = 1`, ore + reed in pack, and actor 0
     /// standing within reach of a Forge (using the deterministic village test region).
-    fn forge_journal(active: bool) -> (RegionJournal, Valley) {
+    pub(in crate::live) fn forge_journal(active: bool) -> (RegionJournal, Valley) {
         let seed = crate::REGION.seed;
         let bundle = elnath_worldgen::generate(RegionId { seed, x: 0, z: 0 }).unwrap();
         let valley = Valley::new(&bundle.region);
@@ -743,6 +744,7 @@ mod tests {
             let mut app = App::new();
             let (journal, valley) = forge_journal(true);
             app.add_plugins(ButtonPlugin)
+                .init_resource::<InputOwner>()
                 .insert_resource(journal)
                 .insert_resource(valley)
                 .insert_resource(Controls::default())
@@ -916,6 +918,7 @@ mod tests {
         let (idle_journal, _) = forge_journal(false);
         let mut app = App::new();
         app.add_plugins(ButtonPlugin)
+            .init_resource::<InputOwner>()
             .insert_resource(idle_journal)
             .insert_resource(valley)
             .insert_resource(Controls::default())

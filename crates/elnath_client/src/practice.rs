@@ -5,7 +5,7 @@ use crate::{
     Player, RegionVisual, Valley, dialogue::Speech, dialogue::tr, hud, live, live::RegionJournal,
     paint::Paint, sound::Cue, tea::TeaBreak,
 };
-use bevy::{ecs::change_detection::Tick, input::InputSystems, prelude::*};
+use bevy::{ecs::change_detection::Tick, prelude::*};
 use elnath_sim::action_fsm::{
     ACTIVE_TICKS, ActionEvent, ActionFsm, ActionPhase, ActionState, DODGE_TOTAL_TICKS,
     STARTUP_TICKS, StrikePhase,
@@ -357,7 +357,7 @@ pub(crate) fn register(app: &mut App) {
         return;
     }
     app.init_resource::<Input>()
-        .add_systems(PreUpdate, sample.after(InputSystems))
+        .add_systems(PreUpdate, sample.after(live::input_owner::resolve))
         .add_systems(Startup, (stage.after(crate::stream), board))
         .add_systems(
             FixedUpdate,
@@ -371,12 +371,12 @@ pub(crate) fn register(app: &mut App) {
 
 fn sample(
     keys: Res<ButtonInput<KeyCode>>,
-    studio: Res<crate::customizer::Studio>,
+    owner: Res<live::input_owner::InputOwner>,
     mut input: ResMut<Input>,
 ) {
     use KeyCode::*;
-    // J edits a row while the customizer is open. K toggles it later in Update.
-    if studio.open || keys.just_pressed(KeyK) {
+    if !owner.gameplay() {
+        *input = Input::default();
         return;
     }
     if keys.just_pressed(KeyJ) {
@@ -994,6 +994,35 @@ mod wave_q1b_tests {
             .readout(world.resource::<Speech>())
             .unwrap();
         assert_eq!(read_rows(&mut world), expected_ja);
+    }
+
+    #[test]
+    fn input_owner_clears_unticked_strikes_and_blocks_guard_and_strike_edges() {
+        use crate::live::tests::{client, frame, press};
+        use KeyCode::*;
+        for toggle in [KeyK, F10] {
+            let mut app = client();
+            crate::framing::register(&mut app);
+            press(&mut app, KeyJ);
+            press(&mut app, KeyH);
+            frame(&mut app, 0);
+            let input = app.world().resource::<Input>();
+            assert!(input.guard && input.strike.is_some());
+            for edge in [true, false, true] {
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .reset_all();
+                if edge {
+                    press(&mut app, toggle);
+                }
+                for key in [KeyJ, KeyN, KeyH] {
+                    press(&mut app, key);
+                }
+                frame(&mut app, 0);
+                let input = app.world().resource::<Input>();
+                assert!(!input.guard && input.strike.is_none());
+            }
+        }
     }
 
     #[test]

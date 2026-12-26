@@ -8,10 +8,14 @@ use crate::{
     customizer::{self, Studio},
     dialogue::{Speech, tr},
     hud::{self, AQUA, DIM_SELECT_BG, DIM_SELECT_FG, LIME, MUTED},
-    live::{QueuedIntent, RegionJournal, sample},
+    live::{
+        QueuedIntent, RegionJournal,
+        input_owner::{InputOwner, PanelId, resolve},
+        sample,
+    },
     smoke::Capture,
 };
-use bevy::{input::InputSystems, prelude::*};
+use bevy::prelude::*;
 use elnath_core::{
     PositionMm,
     agronomy::{Cultivar, GrowthStage, KABUSE_SHADE_MIN_BP, TeaPlot},
@@ -64,8 +68,9 @@ struct PlotsPanelRoot {
 
 pub(super) fn register(app: &mut App) {
     app.init_resource::<PlotsPanelState>()
-        .add_systems(PreUpdate, handle_input.after(InputSystems).before(sample))
-        .add_systems(Update, sync_panel.after(customizer::edit).before(hud::fit));
+        .add_systems(PreUpdate, handle_input.after(resolve).before(sample))
+        // Flush root removal before Photo enumerates the HUD after edit.
+        .add_systems(Update, sync_panel.before(customizer::edit).before(hud::fit));
 }
 
 fn cultivar_key(cultivar: Cultivar) -> &'static str {
@@ -96,28 +101,19 @@ fn xz_distance_mm(a: PositionMm, b: PositionMm) -> i64 {
 
 fn handle_input(
     keys: Res<ButtonInput<KeyCode>>,
-    studio: Res<Studio>,
-    capture: Option<Res<Capture>>,
+    owner: Res<InputOwner>,
     journal: Option<Res<RegionJournal>>,
     mut state: ResMut<PlotsPanelState>,
     mut queued: ResMut<QueuedIntent>,
 ) {
-    if studio.open || capture.is_some() {
-        if state.open {
-            state.open = false;
-        }
+    let open = owner.owns(PanelId::Plots);
+    if state.open != open {
+        state.open = open;
         return;
     }
-
-    if keys.just_pressed(KeyCode::KeyY) {
-        state.open = !state.open;
+    if !open {
         return;
     }
-
-    if !state.open {
-        return;
-    }
-
     for (key, slot) in [
         (KeyCode::Digit1, 0u8),
         (KeyCode::Digit2, 1u8),
@@ -550,13 +546,16 @@ mod tests {
             let mut mini = App::new();
             mini.init_resource::<ButtonInput<KeyCode>>()
                 .init_resource::<Studio>()
+                .init_resource::<crate::live::Controls>()
                 .insert_resource(PlotsPanelState {
-                    open: true,
+                    open: false,
                     selected_slot: 2,
                     selected_cultivar: 0,
                 })
                 .init_resource::<QueuedIntent>()
                 .add_systems(Update, handle_input);
+            crate::live::input_owner::register(&mut mini);
+            tap(&mut mini, KeyCode::KeyY);
             mini.world_mut()
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .press(key);

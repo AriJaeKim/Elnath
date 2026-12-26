@@ -4,11 +4,13 @@
 use crate::{
     Chase, RegionVisual, Valley,
     avatar::PlayerRig,
-    customizer::Studio,
     expression::Performance,
     facade::{Finish, IRON, Kit, Part, TRIM, batch, cuboid, lathe, turned},
     garden::Brush,
-    live::RegionJournal,
+    live::{
+        RegionJournal,
+        input_owner::{InputOwner, resolve},
+    },
     locomotion::{CUP_GRIP_M, SAUCER_GRIP_M, Skeleton, smooth},
     paint::Paint,
     practice::Bout,
@@ -18,7 +20,6 @@ use crate::{
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::VisibilitySystems,
-    input::InputSystems,
     light::{NotShadowCaster, NotShadowReceiver},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -204,7 +205,7 @@ pub(crate) fn register(app: &mut App) {
     }
     app.init_resource::<TeaBreak>()
         .add_systems(Startup, unpack)
-        .add_systems(PreUpdate, drink.after(InputSystems))
+        .add_systems(PreUpdate, drink.after(resolve))
         .add_systems(Update, lay)
         .add_systems(
             PostUpdate,
@@ -217,15 +218,13 @@ pub(crate) fn register(app: &mut App) {
 fn drink(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
-    studio: Res<Studio>,
+    owner: Res<InputOwner>,
     mut tea: ResMut<TeaBreak>,
     mut cues: MessageWriter<Cue>,
     mut faces: Query<&mut Performance, With<PlayerRig>>,
     mut bodies: Query<&mut Response, With<PlayerRig>>,
 ) {
-    // K opens the editor later in this frame.
-    let busy =
-        studio.open || keys.just_pressed(KeyCode::KeyK) || keys.any_pressed(CANCEL.iter().copied());
+    let busy = !owner.gameplay() || keys.any_pressed(CANCEL.iter().copied());
     if busy || (keys.just_pressed(KEY) && tea.clock.is_some()) {
         tea.set_if_neq(TeaBreak::default());
     } else if keys.just_pressed(KEY) {

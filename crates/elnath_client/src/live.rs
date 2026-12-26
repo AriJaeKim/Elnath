@@ -2,13 +2,12 @@
 use crate::dialogue::{Conversation, Speech, tr};
 use crate::scaffold::{OnboardingScaffold, PlayerAction};
 use crate::{Chase, Resident, Valley, follow, hud, paint, scenery};
-use bevy::{
-    ecs::system::SystemParam, input::InputSystems, light::SimulationLightSystems, prelude::*,
-};
+use bevy::{ecs::system::SystemParam, light::SimulationLightSystems, prelude::*};
 use elnath_core::{Inventory, Item, ItemKind, Maker, RegionId, Skill, VerifiedBundle};
 use elnath_net::OwnerState;
 use elnath_sim::{Atlas, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND};
 
+pub(crate) mod input_owner;
 mod panels;
 
 pub struct RegionPlugin;
@@ -21,6 +20,7 @@ impl Plugin for RegionPlugin {
         crate::silk::controls(app);
         crate::detail::controls(app);
         crate::input::register(app);
+        input_owner::register(app);
         panels::register(app);
         app.insert_resource(Time::<Fixed>::from_hz(f64::from(TICKS_PER_SECOND)))
             .init_resource::<crate::customizer::Studio>()
@@ -39,7 +39,7 @@ impl Plugin for RegionPlugin {
             .init_resource::<OnboardingScaffold>()
             .init_resource::<hud::Feedback>()
             .init_resource::<Speech>()
-            .add_systems(PreUpdate, sample.after(InputSystems))
+            .add_systems(PreUpdate, sample.after(input_owner::resolve))
             .add_systems(Update, follow)
             .add_systems(
                 PostUpdate,
@@ -226,6 +226,7 @@ pub(crate) struct Controls {
 #[derive(SystemParam)]
 pub(crate) struct Desk<'w> {
     capture: Option<Res<'w, crate::smoke::Capture>>,
+    owner: Res<'w, input_owner::InputOwner>,
     pad: Res<'w, crate::input::PadState>,
     glyphs: Res<'w, crate::glyphs::ActiveGlyphFamily>,
     queued: ResMut<'w, QueuedIntent>,
@@ -268,14 +269,28 @@ pub(crate) fn sample(
         }
     }
     controls.direction = Vec2::from_angle(-camera.yaw).rotate(movement);
+    desk.scaffold.set_glyph_family(desk.glyphs.active());
+    desk.scaffold.set_suppressed(studio.open || captured);
+    if controls.queued.is_none() && desk.queued.0.is_some() {
+        controls.queued = desk.queued.0.take();
+    }
+    // Keep walking and the active panel's submission, but drop any gameplay
+    // edges or held work left over from a frame without a fixed tick.
+    if !desk.owner.gameplay() {
+        controls.jump = false;
+        controls.interact = false;
+        controls.gift = false;
+        controls.use_item = false;
+        controls.dodge = false;
+        controls.work = None;
+        return;
+    }
     // Preserve rising edges across frames shorter than a tick.
     controls.jump |= keys.just_pressed(Space);
     controls.interact |= keys.just_pressed(KeyE);
     controls.gift |= keys.just_pressed(KeyG);
-    // U navigates the editor while open. K toggles it later in Update.
-    let editing = studio.open || keys.just_pressed(KeyK);
-    controls.use_item |= !editing && keys.just_pressed(KeyU);
-    controls.dodge |= !editing && keys.any_just_pressed([ShiftLeft, ShiftRight]);
+    controls.use_item |= keys.just_pressed(KeyU);
+    controls.dodge |= keys.any_just_pressed([ShiftLeft, ShiftRight]);
     if keys.just_pressed(KeyR) {
         controls.selection = controls.selection.wrapping_add(1);
     }
@@ -285,11 +300,6 @@ pub(crate) fn sample(
         .find(|&key| keys.just_pressed(key))
         .or(controls.work)
         .filter(|key| keys.pressed(*key));
-    if controls.queued.is_none() && desk.queued.0.is_some() {
-        controls.queued = desk.queued.0.take();
-    }
-    desk.scaffold.set_glyph_family(desk.glyphs.active());
-    desk.scaffold.set_suppressed(studio.open || captured);
 }
 
 pub(crate) struct InputState<'a> {
@@ -2686,7 +2696,8 @@ pub(crate) mod tests {
             }
             keys.press(if i % 3 == 0 { KeyJ } else { KeyL });
             keys.press(if i % 20 < 10 { KeyA } else { KeyD });
-            if i % 60 == 0 {
+            // Jump between edits. Studio consumes Space on the K edge.
+            if i % 60 == 28 {
                 keys.press(Space);
             }
             frame(&mut app, [7, 17, 9, 34][i % 4]);
@@ -3742,7 +3753,7 @@ pub(crate) mod tests {
                             .filter(|key| !matches!(key, KeyW | KeyA | KeyS | KeyD)),
                     );
                 })
-                .after(InputSystems),
+                .after(bevy::input::InputSystems),
             );
         }
         let id = plug(&mut gamepad, "Xbox Wireless Controller");

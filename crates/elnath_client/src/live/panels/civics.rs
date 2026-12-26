@@ -4,10 +4,13 @@
 //! Strictly read-only against simulation state; every player action submits
 //! through [`QueuedIntent`] with zero client-side simulation mutation.
 use crate::{
-    customizer::Studio,
     dialogue::{Speech, tr},
     hud,
-    live::{QueuedIntent, RegionJournal},
+    live::{
+        QueuedIntent, RegionJournal,
+        input_owner::{InputOwner, PanelId, resolve},
+        sample,
+    },
     smoke::Capture,
 };
 use bevy::{ecs::change_detection::Tick, prelude::*};
@@ -100,13 +103,13 @@ pub(super) fn register(app: &mut App) {
     if crate::qa::staged(app.world()) || app.world().contains_resource::<Capture>() {
         return;
     }
-    app.init_resource::<CivicsPanel>().add_systems(
-        Update,
-        (handle_input, sync_panel)
-            .chain()
-            .after(crate::customizer::edit)
-            .before(hud::fit),
-    );
+    app.init_resource::<CivicsPanel>()
+        .add_systems(PreUpdate, handle_input.after(resolve).before(sample))
+        .add_systems(
+            Update,
+            // Flush root removal before Photo enumerates the HUD after edit.
+            sync_panel.before(crate::customizer::edit).before(hud::fit),
+        );
 }
 
 /// Choose the next undiscovered clue for the region's active arc, or `ClueId(1)`
@@ -170,22 +173,17 @@ pub(crate) fn format_notice_card(speech: &Speech, card: &NoticeCard) -> String {
 
 fn handle_input(
     keys: Res<ButtonInput<KeyCode>>,
-    studio: Res<Studio>,
+    owner: Res<InputOwner>,
     journal: Option<Res<RegionJournal>>,
     mut panel: ResMut<CivicsPanel>,
     mut queued: ResMut<QueuedIntent>,
 ) {
-    if studio.open {
-        if panel.open {
-            panel.open = false;
-        }
+    let open = owner.owns(PanelId::Civics);
+    if panel.open != open {
+        panel.open = open;
         return;
     }
-    if keys.just_pressed(KeyCode::KeyB) {
-        panel.open = !panel.open;
-        return;
-    }
-    if !panel.open {
+    if !open {
         return;
     }
     if keys.just_pressed(KeyCode::Tab) {
@@ -405,6 +403,7 @@ fn spawn_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::customizer::Studio;
     use elnath_core::RegionId;
     use elnath_core::chronicle::{BroadsheetTemplate, EditionKind, OriginBiome};
     use elnath_sim::arc::ArcPhase;
@@ -412,9 +411,11 @@ mod tests {
     fn test_app() -> App {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<crate::live::Controls>()
             .init_resource::<Studio>()
             .init_resource::<Speech>()
             .init_resource::<QueuedIntent>();
+        crate::live::input_owner::register(&mut app);
         register(&mut app);
         app
     }
@@ -491,7 +492,10 @@ mod tests {
         tap(&mut app, KeyCode::KeyP);
         assert_eq!(app.world().resource::<QueuedIntent>().0, None);
 
-        // Press B -> closes and despawns the panel root.
+        assert!(!app.world().resource::<CivicsPanel>().open);
+        // Switch back to Civics, then B closes and despawns the panel root.
+        tap(&mut app, KeyCode::KeyB);
+        assert!(app.world().resource::<CivicsPanel>().open);
         tap(&mut app, KeyCode::KeyB);
         assert!(!app.world().resource::<CivicsPanel>().open);
         assert_eq!(
