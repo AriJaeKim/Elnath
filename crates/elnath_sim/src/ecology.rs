@@ -129,6 +129,25 @@ pub struct HarvestPressure {
     pub predator_bp: u16,
 }
 
+impl HarvestPressure {
+    /// Returns `true` when all daily harvest extraction rates are zero.
+    pub const fn is_zero(&self) -> bool {
+        self.flora_bp == 0 && self.prey_bp == 0 && self.predator_bp == 0
+    }
+
+    /// Returns `true` when every pressure field lies within `0..=CAPACITY_BP`.
+    pub const fn within_bounds(&self) -> bool {
+        self.flora_bp <= CAPACITY_BP
+            && self.prey_bp <= CAPACITY_BP
+            && self.predator_bp <= CAPACITY_BP
+    }
+
+    /// Accumulates flora extraction pressure in basis points, clamped to [`CAPACITY_BP`].
+    pub fn add_flora_bp(&mut self, delta_bp: u16) {
+        self.flora_bp = self.flora_bp.saturating_add(delta_bp).min(CAPACITY_BP);
+    }
+}
+
 /// Zero-UI diegetic bioindicator tier derived from normalized trophic stocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AbundanceTier {

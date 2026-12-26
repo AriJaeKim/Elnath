@@ -19,8 +19,8 @@ use elnath_core::specialization::{ActivityLock, CharacterSpecialization};
 use elnath_sim::arc::{
     ActiveArc, ClueChannel, ClueId, ClueSpec, FactId, RegionArcSlot, ResolutionPath,
 };
-use elnath_sim::ecology::RegionEcology;
-use elnath_sim::pve::{WildlifeState, WildlifeStateDelta};
+use elnath_sim::ecology::{HarvestPressure, RegionEcology};
+use elnath_sim::pve::{WildlifeSnapshot, WildlifeState, WildlifeStateDelta};
 use elnath_sim::*;
 use elnath_worldgen::generate;
 use std::collections::BTreeMap;
@@ -160,7 +160,11 @@ fn sample_living_region(region_id: RegionId, tick: u64, day: u64) -> LivingRegio
         rev: LIVING_REV,
         wilds: Wilds {
             ecology: Some(ecology),
-            wildlife,
+            pressure_today: HarvestPressure::default(),
+            moved: BTreeMap::new(),
+            states: WildlifeSnapshot {
+                active_deltas: wildlife,
+            },
         },
         plots: Plots {
             plots: plots_map,

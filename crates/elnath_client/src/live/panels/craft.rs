@@ -603,7 +603,7 @@ fn refresh(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::hud::tests::{
         wcag_composite_linear, wcag_composite_srgb, wcag_contrast_ratio, wcag_contrast_rgb,
@@ -1061,23 +1061,27 @@ mod tests {
         }
     }
 
+    pub(in crate::live::panels) fn spawn_at_forge(world: &mut World) -> Entity {
+        let (journal, valley) = forge_journal(true);
+        world.insert_resource(journal);
+        world.insert_resource(valley);
+        world.insert_resource(Controls::default());
+        world.run_system_once(spawn).unwrap();
+        world.run_system_once(refresh).unwrap();
+        world
+            .query_filtered::<Entity, With<CraftPanel>>()
+            .single(world)
+            .unwrap()
+    }
+
     #[test]
     fn craft_panel_stays_clear_of_existing_hud_plates() {
         use bevy::ui::UiGlobalTransform;
         for tag in ["en-US", "ja-JP"] {
             let mut app = crate::hud::tests::layout(Speech::new(tag));
-            let (journal, valley) = forge_journal(true);
-            app.insert_resource(journal);
-            app.insert_resource(valley);
-            app.insert_resource(Controls::default());
-            app.world_mut().run_system_once(spawn).unwrap();
-            app.world_mut().run_system_once(refresh).unwrap();
+            let plate = spawn_at_forge(app.world_mut());
             let texts = crate::hud::tests::placed(&mut app);
             let world = app.world_mut();
-            let plate = world
-                .query_filtered::<Entity, With<CraftPanel>>()
-                .single(world)
-                .unwrap();
 
             let own: Vec<_> = texts.iter().filter(|text| text.0 == plate).collect();
             assert_eq!(own.len(), 4, "{tag}");

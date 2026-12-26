@@ -1940,7 +1940,7 @@ pub(crate) mod tests {
     }
 
     /// Fill every HUD field with its longest text.
-    fn crowd(app: &mut App) {
+    pub(crate) fn crowd(app: &mut App) {
         let audio = {
             let s = app.world().resource::<Speech>();
             [s.label("audio-on"), s.label("audio-off")]

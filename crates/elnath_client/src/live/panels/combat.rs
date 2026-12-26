@@ -54,11 +54,11 @@ pub(super) fn register(app: &mut App) {
 }
 
 fn spawn(mut commands: Commands) {
-    // Directly above the stamina bar, matching its width and alignment.
+    // Above the pack, to the right of the help card at 1280 px.
     commands
         .spawn((
             Panel,
-            hud::panel(368, 84, 271, Val::Auto, px(76), hud::AQUA),
+            hud::panel(368, 84, 231, px(8), Val::Auto, hud::AQUA),
             Visibility::Hidden,
         ))
         .with_children(|p| {
@@ -400,7 +400,7 @@ fn refresh(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use elnath_sim::{Atlas, MM_PER_TICK, PRIMITIVE_LIGHT_STRIKE, RegionIntent};
 
@@ -435,6 +435,20 @@ mod tests {
                 .unwrap();
         }
         panic!("did not reach clearing");
+    }
+
+    pub(in crate::live::panels) fn spawn_at_clearing(world: &mut World) -> Entity {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut atlas = living_atlas();
+        walk_to_clearing(&mut atlas);
+        world.insert_resource(RegionJournal::new(atlas));
+        world.run_system_once(spawn).unwrap();
+        world.run_system_once(refresh).unwrap();
+        world
+            .query_filtered::<Entity, With<Panel>>()
+            .single(world)
+            .unwrap()
     }
 
     #[test]

@@ -427,6 +427,16 @@ impl Simulation {
                 resident.body = body;
             }
         }
+        let elapsed_days = (to / DAY_TICKS).saturating_sub(*tick / DAY_TICKS);
+        if elapsed_days > 0 {
+            wilds::midnight_days(
+                living,
+                self.region,
+                to / DAY_TICKS,
+                elapsed_days,
+                &mut self.encoded.living,
+            );
+        }
         *tick = to;
     }
 
@@ -455,6 +465,7 @@ impl Simulation {
             self.check(slot, *input)?;
         }
         let State {
+            region_hash,
             tick,
             clock,
             actors,
@@ -494,6 +505,9 @@ impl Simulation {
                 }
             };
             progression::award_completed(living.rev, crafter, completed);
+            if matches!(completed, Some(crate::Completed::Gathered(_))) {
+                wilds::record_gather(living, &mut self.encoded.living);
+            }
             let start = match input {
                 Some(Dodge(direction)) => Some(direction),
                 _ => None,
@@ -711,7 +725,18 @@ impl Simulation {
             &mut living.duels,
             next,
         );
-        wilds::tick(&mut living.wilds, actors, &self.sanctuary, next);
+        wilds::tick(
+            living,
+            actors,
+            &self.terrain,
+            &self.shore,
+            &self.sanctuary,
+            &mut self.wild_paths,
+            self.region,
+            region_hash,
+            &mut self.encoded.living,
+            next,
+        );
         let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));
         let scene = Scene {
             actors,
@@ -820,6 +845,7 @@ impl Simulation {
                     spacing_mm: self.spacing_mm,
                 },
             );
+            wilds::midnight_days(living, self.region, clock.day, 1, &mut self.encoded.living);
         }
         step_npc_gossip(
             npc_memories,

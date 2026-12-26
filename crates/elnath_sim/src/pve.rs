@@ -9,7 +9,7 @@
 //! `0 B` persistent delta when omitted via `skip_serializing_if = "WildlifeStateDelta::is_default"`
 //! or pruned by [`WildlifePack::to_snapshot`].
 
-use crate::TICKS_PER_SECOND;
+use crate::{PositionMm, TICKS_PER_SECOND};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -65,6 +65,47 @@ pub const FLEE_COOLDOWN_TICKS: u16 = ((TICKS_PER_SECOND * 3) / 2) as u16;
 /// Undisturbed ticks in `Alert` before returning to `Calm` (2.0 s).
 pub const CALM_DECAY_TICKS: u16 = (TICKS_PER_SECOND * 2) as u16;
 
+/// Default horizontal speed during `Flee` in millimetres per 60 Hz tick (3.6 m/s).
+pub const DEFAULT_FLEE_SPEED_MM_PER_TICK: i16 = 60;
+/// Default horizontal speed during `Charge` in millimetres per 60 Hz tick (4.2 m/s).
+pub const DEFAULT_CHARGE_SPEED_MM_PER_TICK: i16 = 70;
+/// Default horizontal speed during `Recover` in millimetres per 60 Hz tick (2.1 m/s).
+pub const DEFAULT_RECOVER_SPEED_MM_PER_TICK: i16 = 35;
+
+const fn default_flee_speed_mm_per_tick() -> i16 {
+    DEFAULT_FLEE_SPEED_MM_PER_TICK
+}
+
+const fn default_charge_speed_mm_per_tick() -> i16 {
+    DEFAULT_CHARGE_SPEED_MM_PER_TICK
+}
+
+const fn default_recover_speed_mm_per_tick() -> i16 {
+    DEFAULT_RECOVER_SPEED_MM_PER_TICK
+}
+
+/// Deterministic wildlife species archetype derived from biome and slot index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum WildSpecies {
+    Deer,
+    Hare,
+    Heron,
+    Boar,
+    Stag,
+    Wolf,
+}
+
+/// Read-only hydrated snapshot of one spawned wildlife creature in a region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WildlifeInstance {
+    pub id: u32,
+    pub species: WildSpecies,
+    pub position: PositionMm,
+    pub home_xz: [i32; 2],
+    pub refuge_xz: [i32; 2],
+    pub member: WildlifeMember,
+}
+
 /// Two-phase intention-movement wildlife state machine.
 ///
 /// Every offensive [`WildlifeState::Charge`] is strictly preceded by
@@ -113,6 +154,24 @@ pub struct WildlifeProfile {
     pub recover_duration_ticks: u16,
     pub flee_cooldown_ticks: u16,
     pub calm_decay_ticks: u16,
+    #[serde(default = "default_flee_speed_mm_per_tick")]
+    pub flee_speed_mm_per_tick: i16,
+    #[serde(default = "default_charge_speed_mm_per_tick")]
+    pub charge_speed_mm_per_tick: i16,
+    #[serde(default = "default_recover_speed_mm_per_tick")]
+    pub recover_speed_mm_per_tick: i16,
+}
+
+impl WildlifeProfile {
+    /// Per-profile integer horizontal movement speed (mm/tick) for `state`.
+    pub const fn speed_mm_per_tick(&self, state: WildlifeState) -> i16 {
+        match state {
+            WildlifeState::Flee => self.flee_speed_mm_per_tick,
+            WildlifeState::Charge => self.charge_speed_mm_per_tick,
+            WildlifeState::Recover => self.recover_speed_mm_per_tick,
+            WildlifeState::Calm | WildlifeState::Alert | WildlifeState::Warning => 0,
+        }
+    }
 }
 
 impl Default for WildlifeProfile {
@@ -129,6 +188,9 @@ impl Default for WildlifeProfile {
             recover_duration_ticks: RECOVER_DURATION_TICKS,
             flee_cooldown_ticks: FLEE_COOLDOWN_TICKS,
             calm_decay_ticks: CALM_DECAY_TICKS,
+            flee_speed_mm_per_tick: DEFAULT_FLEE_SPEED_MM_PER_TICK,
+            charge_speed_mm_per_tick: DEFAULT_CHARGE_SPEED_MM_PER_TICK,
+            recover_speed_mm_per_tick: DEFAULT_RECOVER_SPEED_MM_PER_TICK,
         }
     }
 }
@@ -595,6 +657,30 @@ impl PerceptionWindow {
             self.entries[worst_idx] = threat;
         }
     }
+
+    /// Inserts `threat` ranked by distance to `origin`. If full, the farthest
+    /// entry (ties: highest `actor_id`) gives way. The `committed` actor is
+    /// never displaced, whatever its distance.
+    fn push_nearest(&mut self, origin: [i64; 2], committed: Option<u32>, threat: PerceivedThreat) {
+        let rank = |t: &PerceivedThreat| {
+            (
+                Some(t.actor_id) != committed,
+                distance_mm(origin, t.pos_mm),
+                t.actor_id,
+            )
+        };
+        let count = self.len as usize;
+        if count < MAX_PERCEIVED_ACTORS {
+            self.entries[count] = threat;
+            self.len += 1;
+            return;
+        }
+        if let Some(farthest) = self.entries.iter_mut().max_by_key(|t| rank(t))
+            && rank(&threat) < rank(farthest)
+        {
+            *farthest = threat;
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -667,6 +753,20 @@ impl WildlifeMember {
     /// Distance from this creature's current position to its refuge, in mm.
     pub fn refuge_dist_mm(&self) -> i64 {
         distance_mm(self.pos_mm, self.refuge_mm)
+    }
+
+    /// Offers one actor to this member's own `window`, which keeps the nearest
+    /// actors outside sanctuary. An actor inside sanctuary is no threat and is
+    /// left out, unless this member is charging it: the charge has to see its
+    /// target reach safety to abort. Never allocates.
+    pub fn perceive(&self, window: &mut PerceptionWindow, threat: PerceivedThreat) {
+        let committed = match self.delta.state {
+            WildlifeState::Charge => self.delta.target_actor,
+            _ => None,
+        };
+        if !threat.in_sanctuary || committed == Some(threat.actor_id) {
+            window.push_nearest(self.pos_mm, committed, threat);
+        }
     }
 
     /// Advances one wildlife member by a single fixed tick against `perception`.
@@ -859,8 +959,8 @@ impl WildlifeMember {
         }
     }
 
-    /// Selects the single most urgent perceived threat deterministically:
-    /// smallest `(dist_mm - fid_mm)` margin first, breaking ties by highest
+    /// Selects the single most urgent perceived threat outside sanctuary
+    /// deterministically: smallest `(dist_mm - fid_mm)` margin first, breaking ties by highest
     /// `threat_level`, then lowest `actor_id`.
     fn select_primary_threat(
         &self,
@@ -868,7 +968,7 @@ impl WildlifeMember {
     ) -> Option<(PerceivedThreat, i64, i64)> {
         let refuge_dist = self.refuge_dist_mm();
         let mut best: Option<(PerceivedThreat, i64, i64, i128)> = None;
-        for &threat in perception.as_slice() {
+        for &threat in perception.as_slice().iter().filter(|t| !t.in_sanctuary) {
             let dist = distance_mm(self.pos_mm, threat.pos_mm);
             let fid = fid_mm(threat.threat_level, refuge_dist, self.resource_value_bp);
             let margin = i128::from(dist) - i128::from(fid);
@@ -970,9 +1070,20 @@ impl WildlifePack {
         }
     }
 
+    /// Steps every pack member against one shared `perception`.
+    pub fn step(&mut self, perception: &PerceptionWindow) {
+        self.step_with(|_| perception);
+    }
+
+    /// Steps the member at each index against the window at the same index,
+    /// as filled by [`WildlifeMember::perceive`].
+    pub fn step_each(&mut self, perceptions: &[PerceptionWindow; MAX_PACK_SIZE]) {
+        self.step_with(|i| &perceptions[i]);
+    }
+
     /// Steps every pack member and propagates bounded group alarms in two
     /// deterministic, allocation-free passes.
-    pub fn step(&mut self, perception: &PerceptionWindow) {
+    fn step_with<'a>(&mut self, perception: impl Fn(usize) -> &'a PerceptionWindow) {
         let count = self.len as usize;
         let mut broadcasts: [Option<AlarmBroadcast>; MAX_PACK_SIZE] = [None; MAX_PACK_SIZE];
         let mut broadcast_len = 0usize;
@@ -981,7 +1092,7 @@ impl WildlifePack {
         let mut i = 0;
         while i < count {
             if let Some(member) = self.members[i].as_mut() {
-                member.step(perception);
+                member.step(perception(i));
                 if member.delta.alarm_active {
                     let inherited_threat = ((u32::from(member.delta.threat_level)
                         * u32::from(ALARM_THREAT_ATTENUATION_BP))
