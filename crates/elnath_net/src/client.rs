@@ -15,6 +15,22 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 
+#[derive(PartialEq, Eq)]
+enum Server {
+    Udp(SocketAddr),
+    Saved(std::path::PathBuf),
+    Local(bevy_ecs::world::WorldId),
+}
+
+/// Stable across region crossings and token renewal. The peer is the ID
+/// negotiated by netcode, never the link entity or a token nonce.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RetryTarget {
+    seed: Option<u64>,
+    actor: PeerId,
+    slot: u16,
+}
+
 /// This client's connection and the latest owner-only state from the server.
 #[derive(Resource, Default)]
 pub struct Owner {
@@ -24,11 +40,12 @@ pub struct Owner {
     link: Option<Entity>,
     /// `leave` was called on `link`. What still arrives on it is ignored.
     left: bool,
-    /// This link's slot and newest submission number. The server's first
+    server: Option<Server>,
+    /// This link's target and newest submission number. The server's first
     /// message sets both.
-    seat: Option<(u16, u32)>,
-    /// The latest submission and the slot it was for. Outlives its link.
-    last: Option<(u16, Submit)>,
+    seat: Option<(RetryTarget, u32)>,
+    /// The latest submission outlives its link only on the same server.
+    last: Option<(RetryTarget, Submit)>,
     /// Wrapping low-16-bit tick of the latest applied `OwnerTickAck` / `OwnerLedgerDelta`.
     /// The server's reliable `OWNER_KEEPALIVE_TICKS` ack keeps it within the
     /// `newer_tick` half-range however long the owner stays idle.
@@ -56,25 +73,21 @@ impl Owner {
         };
         let region_changed = (delta.dirty & crate::ledger_dirty::REGION) != 0;
         let skills_changed = (delta.dirty & crate::ledger_dirty::SKILLS) != 0;
-        let tick = delta.ack.tick();
         delta.apply_ledger(state);
-        self.region_epoch = delta.ack.region_epoch();
-        if region_changed
-            || self
-                .last_tick
-                .is_none_or(|prev| prev == tick || newer_tick(tick, prev))
-        {
-            if region_changed || skills_changed {
-                delta.ack.apply_without_stride(state);
-            } else {
-                delta.ack.apply(state);
-            }
-            self.last_tick = Some(tick);
-            self.last_ack = Some(delta.ack);
+        if region_changed {
+            // The ordered crossing establishes a new coordinate frame. Even
+            // an equal tick needs its new body, without travel between regions.
+            self.region_epoch = delta.ack.region_epoch();
+            self.last_tick = None;
         }
+        self.apply_ack(delta.ack, region_changed || skills_changed);
     }
 
     pub(crate) fn apply_tick_ack(&mut self, ack: OwnerTickAck) {
+        self.apply_ack(ack, false);
+    }
+
+    fn apply_ack(&mut self, ack: OwnerTickAck, authoritative_stride: bool) {
         let Some(state) = self.state.as_mut() else {
             return;
         };
@@ -94,13 +107,18 @@ impl Owner {
                 return;
             }
         }
-        ack.apply(state);
+        if authoritative_stride {
+            ack.apply_without_stride(state);
+        } else {
+            ack.apply(state);
+        }
         self.last_tick = Some(tick);
         self.last_ack = Some(ack);
     }
 }
 
 type OwnerInboxes<'w> = (
+    &'w NetcodeClient,
     Option<&'w mut MessageReceiver<OwnerState>>,
     Option<&'w mut MessageReceiver<OwnerLedgerDelta>>,
     Option<&'w mut MessageReceiver<OwnerTickAck>>,
@@ -120,13 +138,20 @@ fn receive(
         }
         return;
     }
-    let Ok((full_inbox, delta_inbox, ack_inbox)) = inboxes.get_mut(link) else {
+    let Ok((netcode, full_inbox, delta_inbox, ack_inbox)) = inboxes.get_mut(link) else {
         return;
     };
     if let Some(mut full_inbox) = full_inbox
         && let Some(state) = full_inbox.receive().last()
     {
-        owner.seat.get_or_insert((state.slot, state.seq));
+        let target = RetryTarget {
+            seed: state.region.map(|id| id.seed),
+            actor: netcode.id(),
+            slot: state.slot,
+        };
+        if owner.seat.is_none_or(|(previous, _)| previous != target) {
+            owner.seat = Some((target, state.seq));
+        }
         owner.state = Some(state);
         owner.last_ack = None;
         owner.last_tick = None;
@@ -157,9 +182,15 @@ pub fn client() -> App {
     app
 }
 
-fn connect(client: &mut App, auth: Authentication, io: impl Bundle) -> Result<(), String> {
+fn connect(
+    client: &mut App,
+    auth: Authentication,
+    io: impl Bundle,
+    local: Option<Server>,
+) -> Result<(), String> {
     let netcode = NetcodeClient::new(auth, NetcodeConfig::default())
         .map_err(|error| format!("Connect token refused: {error}"))?;
+    let server = local.unwrap_or_else(|| Server::Udp(netcode.inner.server_addr()));
     let world = client.world_mut();
     if let Some(old) = world.resource_mut::<Owner>().link.take() {
         world.despawn(old);
@@ -169,7 +200,10 @@ fn connect(client: &mut App, auth: Authentication, io: impl Bundle) -> Result<()
     let mut owner = world.resource_mut::<Owner>();
     *owner = Owner {
         link: Some(link),
-        last: owner.last,
+        last: owner
+            .last
+            .filter(|_| owner.server.as_ref() == Some(&server)),
+        server: Some(server),
         ..Default::default()
     };
     Ok(())
@@ -185,13 +219,15 @@ pub fn join_local(client: &mut App, server: &mut App, auth: Authentication) -> R
         .spawn((LinkOf { endpoint }, Link::default(), theirs))
         .id();
     world.trigger(LinkStart { entity: mirror });
-    connect(client, auth, ours)
+    let local = crate::persistence::seat_numbers::local_zone_path(world)
+        .map_or_else(|| Server::Local(world.id()), Server::Saved);
+    connect(client, auth, ours, Some(local))
 }
 
 /// Connect over UDP to the server address inside the token.
 pub fn join_udp(client: &mut App, auth: Authentication) -> Result<(), String> {
     let any = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0);
-    connect(client, auth, (UdpIo::default(), LocalAddr(any)))
+    connect(client, auth, (UdpIo::default(), LocalAddr(any)), None)
 }
 
 /// Tell the server this client is going. A named seat stays reserved for its id,
@@ -220,15 +256,17 @@ pub fn submit(client: &mut App, intent: RegionIntent, ticks: u16) -> Option<u32>
 
 /// Repeat the latest submission under its old number after a reconnect whose
 /// reply was lost. The server ignores it if it already ran. Returns `None`
-/// before the server's first message, without a submission, or on another slot.
+/// before the server's first message, without a submission, or if the server,
+/// world seed, authenticated actor or seat differs. UDP has no persistent
+/// world ID beyond endpoint and seed. Use a fresh client if reusing both.
 ///
 /// This holds across a restart of a server that saves its zone. One that
 /// crashed goes back to its last checkpoint, and runs the submission again only
 /// if that checkpoint does not contain it.
 pub fn resend(client: &mut App) -> Option<u32> {
     let owner = client.world().resource::<Owner>();
-    let ((slot, _), (sent_to, submit)) = (owner.seat?, owner.last?);
-    if slot != sent_to {
+    let ((target, _), (sent_to, submit)) = (owner.seat?, owner.last?);
+    if target.seed.is_none() || target != sent_to {
         return None;
     }
     send(client, submit)
@@ -237,7 +275,7 @@ pub fn resend(client: &mut App) -> Option<u32> {
 fn send(client: &mut App, submit: Submit) -> Option<u32> {
     let world = client.world_mut();
     let owner = world.resource::<Owner>();
-    let (link, (slot, newest)) = (owner.link?, owner.seat?);
+    let (link, (target, newest)) = (owner.link?, owner.seat?);
     // The link can end before `receive` has seen it.
     if world.get::<Disconnected>(link).is_some() {
         return None;
@@ -247,9 +285,9 @@ fn send(client: &mut App, submit: Submit) -> Option<u32> {
         .send::<Ordered>(submit);
     let mut owner = world.resource_mut::<Owner>();
     if newer(submit.seq, newest) {
-        owner.seat = Some((slot, submit.seq));
+        owner.seat = Some((target, submit.seq));
     }
-    owner.last = Some((slot, submit));
+    owner.last = Some((target, submit));
     Some(submit.seq)
 }
 
@@ -304,6 +342,14 @@ impl ZoneView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ledger_dirty;
+    use elnath_core::{ItemKind, RegionId};
+
+    const TARGET: RetryTarget = RetryTarget {
+        seed: Some(8),
+        actor: PeerId::Netcode(1),
+        slot: 0,
+    };
 
     #[test]
     fn submission_sequence_wraps_on_the_same_link() {
@@ -314,7 +360,7 @@ mod tests {
             .id();
         app.insert_resource(Owner {
             link: Some(link),
-            seat: Some((0, u32::MAX - 1)),
+            seat: Some((TARGET, u32::MAX - 1)),
             ..Default::default()
         });
         for seq in [u32::MAX, 0, 1] {
@@ -323,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_link_waits_for_its_seat_and_resends_only_to_the_same_slot() {
+    fn a_new_link_waits_for_its_seat_and_resends_only_to_the_same_target() {
         let mut app = App::new();
         let link = app
             .world_mut()
@@ -332,7 +378,7 @@ mod tests {
         let intent = RegionIntent::Gather;
         let ticks = 1;
         let last = Some((
-            0,
+            TARGET,
             Submit {
                 seq: 5,
                 intent,
@@ -350,8 +396,137 @@ mod tests {
         };
         assert_eq!(rejoin(None), [None, None]);
         // The server had started it, or never saw it. Either way six is next.
-        assert_eq!(rejoin(Some((0, 5))), [Some(5), Some(6)]);
-        assert_eq!(rejoin(Some((0, 4))), [Some(5), Some(6)]);
-        assert_eq!(rejoin(Some((1, 2))), [None, Some(3)]);
+        assert_eq!(rejoin(Some((TARGET, 5))), [Some(5), Some(6)]);
+        assert_eq!(rejoin(Some((TARGET, 4))), [Some(5), Some(6)]);
+        for other in [
+            RetryTarget { slot: 1, ..TARGET },
+            RetryTarget {
+                actor: PeerId::Netcode(2),
+                ..TARGET
+            },
+            RetryTarget {
+                seed: Some(9),
+                ..TARGET
+            },
+            RetryTarget {
+                seed: None,
+                ..TARGET
+            },
+        ] {
+            assert_eq!(rejoin(Some((other, 2))), [None, Some(3)]);
+        }
+    }
+
+    fn paused_owner() -> Owner {
+        let atlas = elnath_sim::Atlas::new(8, 1, elnath_worldgen::generate).unwrap();
+        let state = OwnerState {
+            slot: 0,
+            body: atlas.region([0, 0]).unwrap().actor_body(0).unwrap(),
+            seq: 0,
+            remaining: 0,
+            region: Some(RegionId {
+                seed: 8,
+                x: 0,
+                z: 0,
+            }),
+            inventory: Default::default(),
+            expedition: None,
+            skills: Default::default(),
+            disciplines: Default::default(),
+            boosts: Default::default(),
+            commissions: vec![],
+            material: ItemKind::Clay,
+            work_ticks: [60, 120],
+            met: vec![],
+            task: None,
+            rejected: None,
+            mastery: Default::default(),
+            board: Default::default(),
+            help: None,
+        };
+        Owner {
+            state: Some(state),
+            ..Default::default()
+        }
+    }
+
+    fn ledger(ack: OwnerTickAck) -> OwnerLedgerDelta {
+        OwnerLedgerDelta {
+            dirty: ledger_dirty::MET,
+            ack,
+            met: Some(vec![3]),
+            region: None,
+            inventory: None,
+            expedition: None,
+            skills: None,
+            disciplines: None,
+            boosts: None,
+            commissions: None,
+            material: None,
+            work_ticks: None,
+            task: None,
+            rejected: None,
+            mastery: None,
+            board: None,
+            help: None,
+        }
+    }
+
+    #[test]
+    fn same_tick_ledger_and_movement_converge_in_either_order() {
+        for (before, after) in [((3, 0), (4, 9)), ((u32::MAX, 0), (0, 9)), ((4, 9), (4, 8))] {
+            for ledger_first in [false, true] {
+                let mut owner = paused_owner();
+                let mut body = owner.state.as_ref().unwrap().body;
+                let old = OwnerTickAck::new(12, before.0, before.1, body, None, None, 0);
+                body.position.0[0] += 10;
+                let new = OwnerTickAck::new(12, after.0, after.1, body, None, None, 0);
+                if ledger_first {
+                    owner.apply_ledger_delta(ledger(old));
+                    owner.apply_tick_ack(new);
+                } else {
+                    owner.apply_tick_ack(new);
+                    owner.apply_ledger_delta(ledger(old));
+                }
+                let state = owner.state.unwrap();
+                assert_eq!(state.met, [3]);
+                assert_eq!((state.seq, state.remaining), after);
+                assert_eq!(state.body, body);
+                assert_eq!(owner.last_ack, Some(new));
+            }
+        }
+    }
+
+    #[test]
+    fn same_tick_ledger_can_advance_a_hold_and_establish_a_new_region() {
+        let mut owner = paused_owner();
+        let mut body = owner.state.as_ref().unwrap().body;
+        let old = OwnerTickAck::new(12, 4, 9, body, None, None, 0);
+        owner.apply_tick_ack(old);
+        let progress = OwnerTickAck::new(12, 4, 8, body, None, None, 0);
+        owner.apply_ledger_delta(ledger(progress));
+        assert_eq!(owner.last_ack, Some(progress));
+        let skills = owner.state.as_ref().unwrap().skills;
+        body.position.0[0] += 100;
+        let crossed = OwnerTickAck::new(12, 4, 8, body, None, None, 1);
+        let mut delta = ledger(crossed);
+        delta.dirty |= ledger_dirty::REGION;
+        let region = Some(RegionId {
+            seed: 8,
+            x: 1,
+            z: 0,
+        });
+        delta.region = Some(region);
+        owner.apply_ledger_delta(delta);
+        owner.apply_tick_ack(OwnerTickAck::new(12, 5, 0, old.body, None, None, 0));
+        let state = owner.state.as_ref().unwrap();
+        assert_eq!(
+            (state.region, state.body, state.skills),
+            (region, body, skills)
+        );
+        assert_eq!(owner.last_ack, Some(crossed));
+        let next = OwnerTickAck::new(12, 5, 0, body, None, None, 1);
+        owner.apply_tick_ack(next);
+        assert_eq!(owner.last_ack, Some(next));
     }
 }

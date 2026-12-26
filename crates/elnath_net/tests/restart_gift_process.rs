@@ -115,8 +115,9 @@ fn a_gift_resent_to_a_killed_and_restarted_server_binary_gives_one_item() {
     fs::write(&save, atlas.save().unwrap()).unwrap();
     let port = free_port();
 
-    // The save has no seat numbers yet, and still serves.
+    // Explicitly migrate the solo save before starting the server.
     assert!(!seats.exists());
+    ZoneSave::import_solo(&save).unwrap();
     let mut server = serve(port, &save);
     let mut client = client();
     client.finish();
@@ -165,7 +166,9 @@ fn a_gift_resent_to_a_killed_and_restarted_server_binary_gives_one_item() {
     let text = String::from_utf8(good.clone()).unwrap();
     let lower = text.replace(&format!("\"seq\":{second}"), "\"seq\":0");
     assert_ne!(lower, text);
-    let seed = foreign_seats(port, &dir.join("seed.save"), SEED + 1, 1);
+    let other = dir.join("seed.save");
+    let seed = foreign_seats(port, &other, SEED + 1, 1);
+    let same_seed = foreign_seats(port, &dir.join("same.save"), SEED, 1);
     let players = foreign_seats(port, &dir.join("players.save"), SEED, 2);
     for (bad, reason) in [
         (lower.as_bytes(), "is damaged"),
@@ -173,6 +176,10 @@ fn a_gift_resent_to_a_killed_and_restarted_server_binary_gives_one_item() {
         (b"", "is damaged"),
         (&seed, "belongs to another world"),
         (&players, "belongs to another world"),
+        (
+            &same_seed,
+            "has no checkpoint matching this atlas generation",
+        ),
     ] {
         fs::write(&seats, bad).unwrap();
         let (status, output, error) = output_within(&mut command(port, &save), LIMIT);
@@ -191,5 +198,18 @@ fn a_gift_resent_to_a_killed_and_restarted_server_binary_gives_one_item() {
     // The untouched files still serve.
     fs::write(&seats, good).unwrap();
     serve(port, &save).stop();
+
+    // Same UDP endpoint, authenticated peer and slot, but another world.
+    leave(&mut client);
+    for _ in 0..12 {
+        client.update();
+    }
+    let mut server = serve_with(&mut command_for(port, &other, SEED + 1, 1));
+    assert_eq!(join(&mut client, port), 0);
+    assert_eq!(resend(&mut client), None);
+    let now = tick(&until(&mut client, "a stamp", |_, _| true));
+    let seen = until(&mut client, "the new world", |_, s| s.tick > now + 30);
+    assert_eq!(seen.owner.unwrap().seq, 0);
+    server.stop();
     fs::remove_dir_all(dir).unwrap();
 }
