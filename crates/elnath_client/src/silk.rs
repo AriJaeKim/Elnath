@@ -2240,6 +2240,174 @@ mod tests {
         assert!(peak(0.75 * dry[0]) > peak(dry[0]));
     }
 
+    /// CPU mirror of the signed box integral in `ring_coverage`.
+    fn ring_coverage(a: f32, b: f32, offset: f32, footprint: f32) -> f32 {
+        fn integral(t: f32) -> f32 {
+            let u = t.clamp(0., 1.);
+            u * u * u * (1. - 0.5 * u) + (t - 1.).max(0.)
+        }
+        if ![a, b, offset, footprint].into_iter().all(f32::is_finite) {
+            return 0.;
+        }
+        let x = offset.abs();
+        let span = b - a;
+        let radius = 0.5 * footprint;
+        if span <= 0. {
+            if radius <= 0. {
+                return f32::from(x < a);
+            }
+            return ((2. * a).min((a - x) + radius) / footprint).clamp(0., 1.);
+        }
+        if footprint <= 0.005 * span {
+            let t = ((x - a) / span).clamp(0., 1.);
+            return 1. - t * t * (3. - 2. * t);
+        }
+        if x + radius <= a {
+            return 1.;
+        }
+        if radius >= x + b {
+            return ((a + b) / footprint).clamp(0., 1.);
+        }
+        let d = b - x;
+        let area = integral((d + radius) / span)
+            - integral((d - radius) / span)
+            - integral((radius - x - a) / span);
+        (area * (span / footprint)).clamp(0., 1.)
+    }
+
+    fn ring_edges() -> impl Iterator<Item = (f32, f32)> {
+        let widths = shader_vec3("RING_WIDTH");
+        let blurs = shader_vec3("RING_BLUR");
+        (0..3).flat_map(move |style| {
+            [0., 1.].map(move |wet| {
+                let blur = blurs[style] * (1. - 0.3 * wet);
+                (widths[style] - blur, widths[style] + blur)
+            })
+        })
+    }
+
+    #[test]
+    fn angel_ring_matches_512_midpoint_samples() {
+        fn numerical(a: f64, b: f64, x: f64, width: f64) -> f64 {
+            let point = |s: f64| {
+                let t = ((s.abs() - a) / (b - a)).clamp(0., 1.);
+                1. - t * t * (3. - 2. * t)
+            };
+            if width == 0. {
+                return point(x);
+            }
+            // Skip known zero tails so even a huge pixel resolves the band.
+            // Normalize by the full pixel, including both empty tails.
+            let lo = (x - width / 2.).max(-b);
+            let hi = (x + width / 2.).min(b);
+            if hi <= lo {
+                return 0.;
+            }
+            let step = (hi - lo) / 512.;
+            (0..512)
+                .map(|i| point(lo + (i as f64 + 0.5) * step))
+                .sum::<f64>()
+                * step
+                / width
+        }
+
+        let mut cases = 0;
+        let mut max_error = 0_f64;
+        for (a, b) in ring_edges() {
+            let span = b - a;
+            for width in [
+                0.,
+                1e-8,
+                0.005 * span,
+                0.006 * span,
+                0.1 * span,
+                span,
+                b,
+                2. * b,
+                4. * b,
+                1.,
+                1e6,
+            ] {
+                for i in -64..=64 {
+                    let x = b * i as f32 / 32.;
+                    let actual = ring_coverage(a, b, x, width);
+                    let expected = numerical(a.into(), b.into(), x.into(), width.into());
+                    let error = (actual as f64 - expected).abs();
+                    assert!(error <= 1e-4, "{a} {b} {x} {width}: {actual} vs {expected}");
+                    max_error = max_error.max(error);
+                    cases += 1;
+                }
+            }
+        }
+        assert!(cases >= 2_000);
+        println!("{cases} ring boxes, max absolute error {max_error:.9}");
+    }
+
+    #[test]
+    fn angel_ring_preserves_energy_and_converges_to_the_authored_crest() {
+        for (a, b) in ring_edges() {
+            let mut peak = 1.;
+            for width in [0., 1e-8, b - a, b, 2. * b, 4. * b, 1.] {
+                let at = |x| ring_coverage(a, b, x, width);
+                assert!(at(0.) <= peak);
+                peak = at(0.);
+                let step = (b + 0.5 * width) / 1024.;
+                let mut previous = peak;
+                let mut energy = 0.;
+                for i in 0..1024 {
+                    let x = (i as f32 + 0.5) * step;
+                    let value = at(x);
+                    assert!((0. ..=1.).contains(&value) && value <= previous + 1e-6);
+                    assert_eq!(value, at(-x));
+                    previous = value;
+                    energy += 2. * step * value;
+                }
+                assert!((energy - (a + b)).abs() < 1e-5, "{a} {b} {width} {energy}");
+            }
+            for i in 0..=128 {
+                let x = a + (b - a) * i as f32 / 128.;
+                let t = ((x - a) / (b - a)).clamp(0., 1.);
+                let point = 1. - t * t * (3. - 2. * t);
+                for width in [0., f32::MIN_POSITIVE, 1e-10, 1e-7] {
+                    assert_eq!(ring_coverage(a, b, x, width), point);
+                }
+            }
+            assert_eq!(ring_coverage(a, b, 0., f32::MAX), (a + b) / f32::MAX);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(ring_coverage(a, b, 0., bad), 0.);
+                assert_eq!(ring_coverage(a, b, bad, b), 0.);
+            }
+        }
+        assert_eq!(ring_coverage(0.1, 0.1, 0., 0.), 1.);
+        assert_eq!(ring_coverage(0.1, 0.1, 0.1, 0.), 0.);
+        assert_eq!(ring_coverage(0.1, 0.1, 0.1, 0.1), 0.5);
+        assert_eq!(ring_coverage(0.1, 0.1, 0.1, 1e-10), 0.5);
+        assert_eq!(ring_coverage(0.1, 0.1, 0., 0.4), 0.5);
+    }
+
+    #[test]
+    fn angel_ring_reduces_variance_during_subpixel_motion() {
+        for (a, b) in ring_edges() {
+            let pixel = 3. * b;
+            let variance = |width| {
+                // Move the crest across one distant pixel in 256 equal steps.
+                let samples = std::array::from_fn::<_, 256, _>(|i| {
+                    let x = ((i as f32 + 0.5) / 256. - 0.5) * pixel;
+                    ring_coverage(a, b, x, width)
+                });
+                let mean = samples.iter().sum::<f32>() / 256.;
+                samples.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / 256.
+            };
+            let point = variance(0.);
+            let filtered = variance(pixel);
+            assert!(point > 0. && filtered <= 0.7 * point, "{point} {filtered}");
+            println!(
+                "ring {a}..{b}: variance reduction {:.3}%",
+                100. * (1. - filtered / point)
+            );
+        }
+    }
+
     #[test]
     fn specular_widening_is_finite_and_only_softens() {
         let shader = include_str!("silk.wesl");
@@ -2247,7 +2415,12 @@ mod tests {
         assert!(shader.contains("return sqrt(saturate(alpha * alpha + spread));"));
         assert!(shader.contains("let widen = 1.0 / max(1.0 + safe_exp * max(spread, 0.0), 1e-5);"));
         assert!(shader.contains("return vec2<f32>(safe_exp * widen, sqrt(max(widen, 0.0)));"));
-        assert!(shader.contains("clamp(0.55 * fwidth(t), 0.004, 0.16)"));
+        assert!(shader.contains("let blur = RING_BLUR[style] * (1.0 - 0.3 * silk.wet);"));
+        assert!(
+            shader.contains("let core = ring_coverage(width - blur, width + blur, t, fwidth(t));")
+        );
+        assert!(shader.contains("u * u * u * (1.0 - 0.5 * u) + max(t - 1.0, 0.0)"));
+        assert!(shader.contains("- ring_integral((radius - x - edge0) / span);"));
         // Hair, leather, metal and lace all take it.
         for user in [
             "strand_specular(n, in.up, halfway, uv, base, spread, hair_sweep)",

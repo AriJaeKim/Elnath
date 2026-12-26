@@ -597,6 +597,48 @@ fn root_distance_m(point: vec3<f32>, uv: vec2<f32>) -> f32 {
     return uv.y * length(dpdy(point) * a.x - dpdx(point) * b.x) / area;
 }
 
+// Integral of smoothstep(0, 1, t). Beyond the ramp the slope stays one.
+fn ring_integral(t: f32) -> f32 {
+    let u = saturate(t);
+    return u * u * u * (1.0 - 0.5 * u) + max(t - 1.0, 0.0);
+}
+
+// Box average of 1 - smoothstep(edge0, edge1, abs(offset)). Integrate the
+// signed interval so a pixel spanning the crest can leave by the other edge.
+fn ring_coverage(edge0: f32, edge1: f32, offset: f32, footprint: f32) -> f32 {
+    let inputs = abs(vec4<f32>(edge0, edge1, offset, footprint));
+    if any(bitcast<vec4<u32>>(inputs) >= vec4<u32>(0x7f800000u)) {
+        return 0.0;
+    }
+    let x = abs(offset);
+    let span = edge1 - edge0;
+    let radius = 0.5 * footprint;
+    if span <= 0.0 {
+        if radius <= 0.0 {
+            return select(0.0, 1.0, x < edge0);
+        }
+        // Hard band. Subtract first so a tiny pixel on the edge stays half lit.
+        return saturate(min(2.0 * edge0, (edge0 - x) + radius) / footprint);
+    }
+    // Avoid subtracting nearly equal primitives. The point limit differs by
+    // at most (footprint / span)^2 / 4 since the cubic's curvature is <= 6.
+    if footprint <= 0.005 * span {
+        return 1.0 - smoothstep(edge0, edge1, x);
+    }
+    if x + radius <= edge0 {
+        return 1.0;
+    }
+    if radius >= x + edge1 {
+        return saturate((edge0 + edge1) / footprint);
+    }
+    let d = edge1 - x;
+    // The falling ramp alone would count everything to its left as lit.
+    // The opposite ramp contributes only at the lower endpoint.
+    let area = ring_integral((d + radius) / span) - ring_integral((d - radius) / span)
+        - ring_integral((radius - x - edge0) / span);
+    return saturate(area * (span / footprint));
+}
+
 // Two hair lobes after Marschner. A crisp white-gold ring slides with the camera
 // and, less, with the sun. A wider one below it takes the hair's own color from
 // passing through the strands. Its locks shift separately from the ring's.
@@ -606,11 +648,10 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: ve
     let follow = RING_FOLLOW[style] * saturate(0.5 + 0.5 * dot(eye, sun));
     let h = safe_normalize(eye + follow * sun, eye);
     let t = ring_offset(n, up, h, uv, RING_TILT);
-    // Water smooths the cuticle. Past the ring's own width the blur dims it, so
-    // hair a few pixels wide fades instead of sparkling.
-    let blur = RING_BLUR[style] * (1.0 - 0.3 * silk.wet) + clamp(0.55 * fwidth(t), 0.004, 0.16);
+    // Water sharpens the authored edge. Pixel coverage is independent of it.
+    let blur = RING_BLUR[style] * (1.0 - 0.3 * silk.wet);
     let width = RING_WIDTH[style];
-    let core = 1.0 - smoothstep(width - blur, width + blur, abs(t));
+    let core = ring_coverage(width - blur, width + blur, t, fwidth(t));
     let halo = 1.0 - smoothstep(width, 0.20 + width, abs(t));
     let through = ring_offset(n, up, h, uv + vec2<f32>(0.037, 0.0), SHEEN_TILT);
     let inner = 1.0 - smoothstep(0.0, 0.36, abs(through));
