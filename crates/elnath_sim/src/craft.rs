@@ -339,6 +339,9 @@ impl Crafter {
     pub fn belt(&self) -> &TechniqueBelt {
         &self.belt
     }
+    pub(crate) fn belt_mut(&mut self) -> &mut TechniqueBelt {
+        &mut self.belt
+    }
     /// The task under way and the ticks already spent on it.
     pub fn task(&self) -> Option<(Task, u16)> {
         self.task.map(|task| (task, self.progress))

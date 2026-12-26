@@ -1,7 +1,12 @@
 //! Skill Forge technique belt seam (`InscribeScroll` and `UseTechnique`).
 use super::*;
 use crate::craft::MAX_TECHNIQUE_BELT_SLOTS;
-use elnath_core::skill_forge::{Catalyst, Delivery, FollowUp, Footwork, Trigger};
+use elnath_core::Maker;
+use elnath_core::skill_forge::{
+    Catalyst, CompiledSkill, Delivery, FollowUp, Footwork, SkillRecipe, TechniqueScroll, Trigger,
+    compile_skill,
+};
+use elnath_core::specialization::discipline_dedication_level;
 
 /// Compact postcard-safe summary of one equipped technique scroll slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,24 +27,47 @@ pub struct TechniqueBeltView {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn check_inscribe(
-    _sim: &Simulation,
-    _actor: usize,
+    sim: &Simulation,
+    actor: usize,
     belt: u8,
-    _delivery: Delivery,
-    _footwork: Footwork,
-    _trigger: Trigger,
-    _catalyst: Catalyst,
-    _follow_up: FollowUp,
+    delivery: Delivery,
+    footwork: Footwork,
+    trigger: Trigger,
+    catalyst: Catalyst,
+    follow_up: FollowUp,
 ) -> Result<(), &'static str> {
     if usize::from(belt) >= MAX_TECHNIQUE_BELT_SLOTS {
         return Err("Technique belt slot out of range");
     }
-    Err(NOT_YET_IMPLEMENTED)
+    // Option A rev-0 gate: legacy simulations keep refusing the intent.
+    if sim.living_rev() == 0 {
+        return Err(NOT_YET_IMPLEMENTED);
+    }
+    let registry = RulesRegistry::builtin();
+    let recipe = SkillRecipe::from_slots(delivery, footwork, trigger, catalyst, follow_up);
+    let skill =
+        compile_skill(&recipe, registry).map_err(|_| "Those technique parts cannot be combined")?;
+    let crafter = &sim.state.crafters[actor];
+    crafter.fighter().check_control()?;
+    if !sim.terrain.obstacles.near(
+        BuildingKind::Forge,
+        sim.state.actors[actor].position,
+        STATION_REACH_MM,
+    ) {
+        return Err("No workshop for that within reach");
+    }
+    if let Some(need) = skill.required_discipline
+        && discipline_dedication_level(crafter.disciplines(), need.discipline, registry)
+            < need.min_level
+    {
+        return Err("Discipline level too low for that catalyst");
+    }
+    Ok(())
 }
 
 pub(super) fn check_use(
     sim: &Simulation,
-    _actor: usize,
+    actor: usize,
     belt: u8,
     target: Option<Target>,
     aim: [i16; 2],
@@ -59,29 +87,59 @@ pub(super) fn check_use(
             return Err("Unknown target");
         }
     }
-    Err(NOT_YET_IMPLEMENTED)
+    // Option A rev-0 gate: legacy simulations keep refusing the intent.
+    if sim.living_rev() == 0 {
+        return Err(NOT_YET_IMPLEMENTED);
+    }
+    let skill = equipped(&sim.state.crafters[actor], belt)?;
+    melee::check_technique(sim, actor, &skill, target, aim)
 }
 
+/// Compile the scroll in slot `belt`.
+fn equipped(crafter: &Crafter, belt: u8) -> Result<CompiledSkill, &'static str> {
+    crafter
+        .belt()
+        .get(usize::from(belt))
+        .ok_or("Technique belt slot is empty")?
+        .validate(RulesRegistry::builtin())
+        .map_err(|_| "Technique scroll is not valid")
+}
+
+/// Write a checked scroll onto the belt, over whatever the slot held.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_inscribe(
-    _actor: usize,
-    _crafter: &mut Crafter,
-    _belt: u8,
-    _delivery: Delivery,
-    _footwork: Footwork,
-    _trigger: Trigger,
-    _catalyst: Catalyst,
-    _follow_up: FollowUp,
+    actor: usize,
+    crafter: &mut Crafter,
+    tick: u64,
+    belt: u8,
+    delivery: Delivery,
+    footwork: Footwork,
+    trigger: Trigger,
+    catalyst: Catalyst,
+    follow_up: FollowUp,
 ) {
+    let recipe = SkillRecipe::from_slots(delivery, footwork, trigger, catalyst, follow_up);
+    let scroll =
+        TechniqueScroll::inscribe(recipe, Maker::Actor(actor), tick, RulesRegistry::builtin())
+            .expect("check_inscribe compiled this recipe");
+    crafter
+        .belt_mut()
+        .set(usize::from(belt), Some(scroll))
+        .expect("check_inscribe bounded this slot");
 }
 
+/// Throw the checked technique in slot `belt`.
 pub(super) fn apply_use(
-    _actor: usize,
-    _crafter: &mut Crafter,
-    _belt: u8,
-    _target: Option<Target>,
-    _aim: [i16; 2],
+    crafter: &mut Crafter,
+    actor_pos: PositionMm,
+    residents: &[Resident],
+    belt: u8,
+    target: Option<Target>,
+    aim: [i16; 2],
 ) {
+    if let Ok(skill) = equipped(crafter, belt) {
+        melee::apply_technique(crafter, actor_pos, residents, &skill, target, aim);
+    }
 }
 
 pub fn view(crafter: &Crafter) -> TechniqueBeltView {
