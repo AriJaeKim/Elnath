@@ -183,10 +183,12 @@ impl Arm {
             max_angle_rad: PI,
             weight: 1.,
         })?;
-        // The solver turns the forearm after the shoulder in model space.
-        // The rig composes shoulder * elbow, so undo that change of frame.
-        let shoulder = pose.root_delta;
-        let elbow = shoulder.inverse() * pose.mid_delta * shoulder;
+        // A tiny bend in a T-pose can give the solver an arbitrary hinge axis.
+        // Follow the solved bones by shortest arcs, with the elbow in shoulder space.
+        let shoulder =
+            Quat::from_rotation_arc(upper / u, (pose.mid - self.shoulder).try_normalize()?);
+        let fore = shoulder.inverse() * (pose.tip - pose.mid).try_normalize()?;
+        let elbow = Quat::from_rotation_arc(lower / l, fore);
         // Half in the forearm and half in the wrist turns the left palm up.
         let twist = Quat::from_axis_angle(lower / l, if right { 0. } else { -0.65 });
         let turns = [shoulder, elbow * twist, twist];
@@ -584,6 +586,17 @@ mod tests {
         }
     }
 
+    // Yura's wrist is 1 mm above the elbow in the unscaled bind pose.
+    fn yura(right: bool, size: f32) -> Arm {
+        let out = if right { -1. } else { 1. };
+        Arm {
+            shoulder: Vec3::new(0.1154 * out, 1.3009, -0.0292) * size,
+            elbow: Vec3::new(0.3353 * out, 1.3009, -0.0292) * size,
+            wrist: Vec3::new(0.5542 * out, 1.3019, -0.0293) * size,
+            head: Vec3::new(0., 1.4184, -0.0059) * size,
+        }
+    }
+
     fn posed(arm: &Arm, [shoulder, elbow, _]: [Quat; 3]) -> [Vec3; 2] {
         let bend = arm.shoulder + shoulder * (arm.elbow - arm.shoulder);
         [bend, bend + shoulder * elbow * (arm.wrist - arm.elbow)]
@@ -689,6 +702,56 @@ mod tests {
                     assert!(side.normalize().dot(expected.normalize()) > 0.99999);
                     let twist = Quat::from_rotation_x(if right { 0. } else { -0.65 });
                     assert!(turns[2].abs_diff_eq(twist, 1e-6));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn yura_keeps_the_saucer_palm_up_and_both_grips_steady() {
+        // Wrist targets in model metres at 1x, before the hand offsets.
+        let saucer = Vec3::new(0.0789844, 1.1407372, 0.2077967);
+        let cup = Vec3::new(-0.0623099, 1.1582893, 0.1898058);
+        let sip = Vec3::new(-0.0614323, 1.3745198, 0.1454868);
+        for size in [1., 0.6, 1.4] {
+            for right in [false, true] {
+                let arm = yura(right, size);
+                let mut straight = arm;
+                straight.wrist.y = arm.elbow.y;
+                straight.wrist.z = arm.elbow.z;
+                let offset = if right { CUP_GRIP_M } else { SAUCER_GRIP_M };
+                let grip = |a: &Arm, wrist: Vec3, hand: Quat| {
+                    let along = (a.wrist - a.elbow).normalize();
+                    wrist + hand * (along * offset.x - Vec3::Y * offset.y)
+                };
+                for step in 0..=50 {
+                    let lift = step as f32 / 50.;
+                    let turns = arm.hold(right, lift).unwrap();
+                    let reference = straight.hold(right, lift).unwrap();
+                    let [s, e, w] = turns;
+                    let [s0, e0, w0] = reference;
+                    let hand = s * e * w;
+                    let hand0 = s0 * e0 * w0;
+                    if !right {
+                        let palm_y = (hand * -Vec3::Y).y;
+                        if step == 0 {
+                            println!("Yura {size}x left palm Y = {palm_y}");
+                        }
+                        assert!(palm_y > 0.8, "{size}x palm Y = {palm_y}");
+                    }
+                    for (a, b) in [(s, s0), (s * e, s0 * e0), (hand, hand0)] {
+                        let degrees = a.angle_between(b).to_degrees();
+                        assert!(
+                            degrees < 2.,
+                            "{size}x right={right} lift={lift}: {degrees}°"
+                        );
+                    }
+                    let wrist = posed(&arm, turns)[1];
+                    let target = if right { cup.lerp(sip, lift) } else { saucer } * size;
+                    assert!(wrist.distance(target) < 1e-6, "{wrist} vs {target}");
+                    let baseline = grip(&straight, posed(&straight, reference)[1], hand0);
+                    let held = grip(&arm, wrist, hand);
+                    assert!(held.distance(baseline) < 0.001, "{held} vs {baseline}");
                 }
             }
         }
