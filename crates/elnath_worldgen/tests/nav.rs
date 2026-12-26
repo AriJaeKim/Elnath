@@ -111,6 +111,43 @@ fn the_standing_bake_keeps_its_published_digest() {
     );
 }
 
+#[test]
+fn wide_bakes_match_direct_neighbourhood_checks_across_generated_terrain() {
+    for seed in SEEDS {
+        let bundle = world(seed);
+        let mut ground = bundle.region.clone();
+        ground.settlement.buildings.clear();
+        let terrain = NavBake::bake(&WorldBundle::new(ground).unwrap()).unwrap();
+        for mm in [650, 900, MAX_CLEARANCE_MM] {
+            let nav = NavBake::bake_with_terrain_clearance(&bundle, mm).unwrap();
+            assert_eq!(nav.schema, NavBake::TERRAIN_CLEARANCE_SCHEMA);
+            nav.verify().unwrap();
+            let last = nav.side - 1;
+            for [x, z] in samples(&nav) {
+                // One ring at the generator's 2 m spacing. Check the raw
+                // terrain and wall distances independently of the two sweeps.
+                let nearby = |kind| {
+                    (z.saturating_sub(1)..=(z + 1).min(last)).any(|row| {
+                        (x.saturating_sub(1)..=(x + 1).min(last))
+                            .any(|col| cell(&terrain, [col, row]) == kind)
+                    })
+                };
+                let at = [x, z].map(|v| (v as u32 * nav.spacing_mm) as i32);
+                let expected = if nearby(NavCell::Water) {
+                    NavCell::Water
+                } else if !clears_buildings(&bundle.region, at, at, mm) {
+                    NavCell::Building
+                } else if nearby(NavCell::Slope) {
+                    NavCell::Slope
+                } else {
+                    NavCell::Walkable
+                };
+                assert_eq!(cell(&nav, [x, z]), expected, "{seed} {mm} {at:?}");
+            }
+        }
+    }
+}
+
 /// Check every sample as a destination. Returns blocked building, water and
 /// slope counts so the caller can prove the fixtures contain all three.
 fn check_every_destination(seed: u64) -> [usize; 3] {
@@ -252,6 +289,10 @@ fn a_route_to_the_same_sample_is_one_waypoint_without_any_budget() {
 fn clearance_is_bounded_and_only_removes_ground() {
     let bundle = world(42);
     for clearance in [0, MAX_CLEARANCE_MM + 1, u32::MAX] {
+        assert_eq!(
+            NavBake::bake_with_terrain_clearance(&bundle, clearance),
+            Err("Unsupported actor clearance")
+        );
         assert_eq!(
             NavBake::bake_with_clearance(&bundle, clearance),
             Err("Unsupported actor clearance")
