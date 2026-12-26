@@ -1,6 +1,6 @@
 //! Headless checks against real generated bundles and the public Atlas save path.
 use elnath_sim::{RegionIntent::*, *};
-use elnath_worldgen::generate;
+use elnath_worldgen::{NavBake, generate, generate_reachable};
 use serde_json::Value;
 use std::time::Instant;
 
@@ -147,6 +147,147 @@ fn generated_grid_repeats_and_has_open_stations_and_materials() {
                 let sim = Simulation::new(&bundle, 1).unwrap();
                 check_region(&bundle.region, &sim);
             }
+        }
+    }
+}
+
+// All missing-ore cases from the 64-seed, nine-region sweep.
+const RESOURCE_CASES: [(u64, i32, i32); 13] = [
+    (242678309088164554, 1, 1),
+    (1663341875487337577, 0, -1),
+    (4354685564936845354, 1, -1),
+    (4990025626462012731, 0, 1),
+    (5625365687987180108, 0, 0),
+    (5625365687987180108, 1, 0),
+    (6896045811037514862, 1, -1),
+    (8316709377436687885, -1, -1),
+    (10615391314449192839, -1, 1),
+    (12036054880848365862, 1, 0),
+    (12671394942373533239, 1, 1),
+    (13942075065423867993, 1, 1),
+    (14334736817860870816, 1, 1),
+];
+
+#[test]
+#[ignore = "compare legacy and opt-in bundles over 64 nine-region neighbourhoods"]
+fn reachable_generation_changes_only_the_thirteen_missing_ore_regions() {
+    let edges = [
+        0,
+        1,
+        7,
+        8,
+        42,
+        99,
+        u64::from(u32::MAX),
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    let spread = (1..).map(|i: u64| i.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let generator = elnath_worldgen::RegionGenerator::default();
+    let mut changed = Vec::new();
+    for seed in edges.into_iter().chain(spread).take(64) {
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let id = RegionId { seed, x, z };
+                if generator.generate(id).unwrap() != generator.generate_reachable(id).unwrap() {
+                    changed.push((seed, x, z));
+                }
+            }
+        }
+    }
+    changed.sort_unstable();
+    assert_eq!(changed, RESOURCE_CASES);
+}
+
+// Walk the baked path using real movement intents. Correct for slope drift
+// each tick and require each waypoint within 40 mm before turning.
+fn follow_path(sim: &mut Simulation, path: &[[i32; 2]], id: RegionId) {
+    for &[x, z] in path {
+        for tick in 0.. {
+            let [px, pz] = xz(sim.actor(0).unwrap());
+            let [dx, dz] = [x - px, z - pz].map(i64::from);
+            let distance = (dx * dx + dz * dz).isqrt() + 1;
+            if distance <= 40 {
+                break;
+            }
+            assert!(
+                tick < 2 * TICKS_PER_SECOND,
+                "{id:?} stuck at {px},{pz} going to {x},{z}"
+            );
+            let stride = distance.min(i64::from(STEP));
+            sim.step(&[Move([
+                (dx * stride / distance) as i16,
+                0,
+                (dz * stride / distance) as i16,
+            ])])
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn actor_walks_to_and_gathers_all_three_materials_in_every_repaired_region() {
+    for (seed, x, z) in RESOURCE_CASES {
+        let id = RegionId { seed, x, z };
+        let bundle = generate_reachable(id).unwrap();
+        assert!(bundle == generate_reachable(id).unwrap(), "{id:?} repeat");
+        let nav = NavBake::bake(&bundle).unwrap();
+        let original = generate(id).unwrap();
+        let old_nav = NavBake::bake(&original).unwrap();
+        assert_eq!(nav.cells, old_nav.cells);
+        assert_eq!(nav.components, old_nav.components);
+        // Exactly one interior splat changes. Comparing the entire region
+        // after undoing it also covers all four seams, scatter and heights.
+        let mut restored = bundle.region.clone();
+        let edits: Vec<_> = restored
+            .biome_weights
+            .iter()
+            .zip(&original.region.biome_weights)
+            .enumerate()
+            .filter_map(|(i, (a, b))| (a != b).then_some(i))
+            .collect();
+        let &[edit] = edits.as_slice() else {
+            panic!("{id:?} edits {edits:?}")
+        };
+        assert!(
+            [edit % nav.side, edit / nav.side]
+                .iter()
+                .all(|v| (1..nav.side - 1).contains(v))
+        );
+        restored.biome_weights[edit] = original.region.biome_weights[edit];
+        assert!(restored == original.region, "{id:?} unrelated change");
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        let spacing = nav.spacing_mm as i32;
+        let sample = |sim: &Simulation| {
+            xz(sim.actor(0).unwrap()).map(|v| ((v + spacing / 2) / spacing) as usize)
+        };
+        let [sx, sz] = sample(&sim);
+        let component = nav.components[sz * nav.side + sx];
+        assert_ne!(component, 0, "{id:?}");
+        assert_eq!(nav.components[edit], component, "{id:?}");
+        for kind in [ItemKind::Reed, ItemKind::Clay, ItemKind::Ore] {
+            let from = sample(&sim);
+            let goal = (0..nav.cells.len())
+                .filter(|&i| nav.components[i] == component)
+                .map(|i| [i % nav.side, i / nav.side])
+                .filter(|&[x, z]| {
+                    [x, z].iter().all(|v| (1..nav.side - 1).contains(v))
+                        && sim.material(PositionMm([x as i32 * spacing, 0, z as i32 * spacing]))
+                            == kind
+                })
+                .min_by_key(|&[x, z]| x.abs_diff(from[0]) + z.abs_diff(from[1]))
+                .unwrap_or_else(|| panic!("{id:?} missing {kind:?}"));
+            let path = nav.find_path_mm(from, goal, nav.cells.len()).unwrap();
+            follow_path(&mut sim, &path, id);
+            assert_eq!(sample(&sim), goal, "{id:?}");
+            assert_eq!(sim.material(sim.actor(0).unwrap()), kind);
+            let before = sim.inventory(0).unwrap().items().len();
+            for _ in 0..sim.task_ticks(0, Task::Gather).unwrap() {
+                sim.step(&[Gather]).unwrap();
+            }
+            let items = sim.inventory(0).unwrap().items();
+            assert_eq!(items.len(), before + 1, "{id:?}");
+            assert_eq!(items[before].kind, kind, "{id:?}");
         }
     }
 }

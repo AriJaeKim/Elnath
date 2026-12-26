@@ -448,6 +448,145 @@ pub fn solve_dry_spawn(region: &Region, nav: &NavBake) -> Option<SpawnResolution
     })
 }
 
+// Generated centres are sample-aligned and clear of buildings. Only wilderness
+// can have a flooded centre. Match simulation::spawn_place in that case:
+// nearest gentle interior point, row-major ties, no border preference. The
+// landmark solver uses a different tie break and may select another island.
+fn actor_component(region: &Region, nav: &NavBake) -> Option<u32> {
+    let [x, _, z] = region.settlement.centre.0;
+    let sample = |mm| nearest_sample(i64::from(mm), nav.side, nav.spacing_mm);
+    let [cx, cz] = [sample(x)?, sample(z)?];
+    let centre = cz * nav.side + cx;
+    if region.water_mm[centre].is_none() {
+        return Some(nav.components[centre]).filter(|&id| id != 0);
+    }
+    (0..nav.cells.len())
+        .filter(|&i| interior(i, nav.side) && nav.components[i] != 0)
+        .min_by_key(|&i| {
+            let dx = (i % nav.side).abs_diff(cx) as u64;
+            let dz = (i / nav.side).abs_diff(cz) as u64;
+            dx * dx + dz * dz
+        })
+        .map(|i| nav.components[i])
+}
+
+fn interior(i: usize, side: usize) -> bool {
+    (1..side - 1).contains(&(i % side)) && (1..side - 1).contains(&(i / side))
+}
+
+// Match simulation::materials and ItemKind::gathered. The first channel wins
+// ties. Grass yields reed, dirt clay, and both rock and snow yield ore.
+fn dominant(weights: [u8; 4]) -> usize {
+    (1..4).fold(
+        0,
+        |best, i| if weights[i] > weights[best] { i } else { best },
+    )
+}
+
+const ORE: usize = 2;
+const ALL_RESOURCES: usize = 0b111;
+
+// Transfer one unit from the current winner until the target wins. Each
+// transfer raises the target and lowers its strongest competitor, preserving
+// the rounded splat sum. For ore, start with the stronger of rock and snow.
+fn promote(mut weights: [u8; 4], resource: usize) -> Option<([u8; 4], u16)> {
+    let target = if resource == ORE && weights[3] > weights[2] {
+        3
+    } else {
+        resource
+    };
+    let original = weights[target];
+    loop {
+        let donor = dominant(weights);
+        if donor == target {
+            return Some((weights, u16::from(weights[target] - original)));
+        }
+        weights[donor] = weights[donor].checked_sub(1)?;
+        weights[target] = weights[target].checked_add(1)?;
+    }
+}
+
+// Field order is the optimization order. Only edits contribute to the
+// score. Unchanged witnesses must not push an edit to a later row.
+#[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
+struct ResourcePlan {
+    changes: usize,
+    transferred: u16,
+    elevation_mm: u64,
+    indices: [usize; 3],
+    weights: [[u8; 4]; 3],
+}
+
+pub(super) fn repair_resources(
+    mut bundle: WorldBundle,
+) -> Result<WorldBundle, Box<dyn std::error::Error>> {
+    let nav = NavBake::bake(&bundle)?;
+    let region = &bundle.region;
+    let component = actor_component(region, &nav).ok_or("No walkable actor spawn")?;
+    let sites =
+        (0..nav.cells.len()).filter(|&i| interior(i, nav.side) && nav.components[i] == component);
+    let mut present = 0;
+    let mut count = 0;
+    let (mut low, mut high) = (i32::MAX, i32::MIN);
+    for i in sites.clone() {
+        count += 1;
+        present |= 1 << dominant(region.biome_weights[i]).min(ORE);
+        if present == ALL_RESOURCES {
+            return Ok(bundle);
+        }
+        low = low.min(region.heights_mm[i]);
+        high = high.max(region.heights_mm[i]);
+    }
+
+    if count < 3 {
+        return Err("Fewer than three reachable interior samples".into());
+    }
+
+    // Prefer low ground for reeds, middle ground for clay and high ground
+    // for ore after minimizing changed samples and transferred biome weight.
+    let levels = [low, low.midpoint(high), high];
+    let mut best = [None; 8];
+    best[0] = Some(ResourcePlan::default());
+    for i in sites {
+        let weights = region.biome_weights[i];
+        let current = dominant(weights).min(ORE);
+        // Read the previous row only, so one site can witness at most one bit.
+        let previous = best;
+        for (resource, level) in levels.into_iter().enumerate() {
+            let bit = 1 << resource;
+            // Each missing resource requires one edit. With >=3 sites we
+            // can retain one witness of each present kind and meet that bound.
+            if resource != current && present & bit != 0 {
+                continue;
+            }
+            let (replacement, transferred) =
+                promote(weights, resource).ok_or("Invalid biome weights")?;
+            for (mask, plan) in previous.iter().enumerate() {
+                let Some(mut next) = *plan else { continue };
+                if mask & bit != 0 {
+                    continue;
+                }
+                if transferred != 0 {
+                    next.indices[next.changes] = i;
+                    next.weights[next.changes] = replacement;
+                    next.changes += 1;
+                    next.transferred += transferred;
+                    next.elevation_mm += u64::from(region.heights_mm[i].abs_diff(level));
+                }
+                let slot = &mut best[mask | bit];
+                if slot.is_none_or(|old| next < old) {
+                    *slot = Some(next);
+                }
+            }
+        }
+    }
+    let plan = best[ALL_RESOURCES].ok_or("No feasible resource assignment")?;
+    for edit in 0..plan.changes {
+        bundle.region.biome_weights[plan.indices[edit]] = plan.weights[edit];
+    }
+    Ok(WorldBundle::new(bundle.region)?)
+}
+
 /// Covered inclusive sample range `[low, high]` along one axis for a footprint.
 fn footprint_samples(
     centre_mm: i32,
@@ -1381,6 +1520,98 @@ mod tests {
 
     fn home(seed: u64) -> RegionId {
         RegionId { seed, x: 0, z: 0 }
+    }
+
+    // Flood the centre and split the interior into two islands. The actor
+    // chooses the north island on the distance tie. Only it needs repair.
+    fn islands() -> Region {
+        let mut region = Region {
+            schema: REGION_SCHEMA,
+            generator: REGION_GENERATOR,
+            id: home(7),
+            side: 5,
+            spacing_mm: 2_000,
+            heights_mm: vec![WATER_MM; 25],
+            water_mm: vec![Some(WATER_MM + 1); 25],
+            biome_weights: vec![[255, 0, 0, 0]; 25],
+            scatter: vec![],
+            settlement: Settlement {
+                centre: PositionMm([4_000, WATER_MM, 4_000]),
+                roads: vec![],
+                plaza: None,
+                buildings: vec![],
+            },
+        };
+        for i in [5, 6, 7, 8, 9, 16, 17, 18] {
+            region.water_mm[i] = None;
+        }
+        region.biome_weights[5] = [0, 255, 0, 0];
+        region.biome_weights[9] = [0, 0, 255, 0];
+        region.biome_weights[16] = [0, 255, 0, 0];
+        region.biome_weights[18] = [0, 0, 0, 255];
+        region
+    }
+
+    #[test]
+    fn resource_assignment_reserves_distinct_sites_and_minimizes_total_transfer() {
+        let mut region = islands();
+        // Sample 6 is cheapest for either missing kind, but spending it on
+        // clay would leave a much more expensive ore conversion.
+        region.biome_weights[6] = [87, 86, 82, 0];
+        region.biome_weights[7] = [130, 125, 0, 0];
+        let fixed = repair_resources(WorldBundle::new(region.clone()).unwrap()).unwrap();
+        region.biome_weights[6] = [84, 85, 86, 0];
+        region.biome_weights[7] = [127, 128, 0, 0];
+        assert_eq!(fixed.region, region);
+        assert_eq!(repair_resources(fixed.clone()).unwrap(), fixed);
+    }
+
+    #[test]
+    fn only_clay_is_preserved_and_ore_ties_use_height_then_row_major() {
+        let mut region = islands();
+        region.biome_weights[7] = [0, 128, 127, 0];
+        for (rise, expected) in [(0, 6), (1, 8)] {
+            region.heights_mm[8] = WATER_MM + rise;
+            let fixed = repair_resources(WorldBundle::new(region.clone()).unwrap()).unwrap();
+            let mut wanted = region.clone();
+            wanted.biome_weights[expected] = [127, 0, 128, 0];
+            assert_eq!(fixed.region, wanted);
+        }
+        region.biome_weights[6] = [127, 0, 0, 128];
+        let complete = WorldBundle::new(region).unwrap();
+        assert_eq!(repair_resources(complete.clone()).unwrap(), complete);
+    }
+
+    #[test]
+    fn resource_assignment_reports_insufficient_walkable_interior() {
+        let mut region = islands();
+        for i in [8, 6] {
+            region.water_mm[i] = Some(WATER_MM + 1);
+            let result = repair_resources(WorldBundle::new(region.clone()).unwrap());
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "Fewer than three reachable interior samples"
+            );
+        }
+        region.water_mm.fill(Some(WATER_MM + 1));
+        let result = repair_resources(WorldBundle::new(region).unwrap());
+        assert_eq!(result.unwrap_err().to_string(), "No walkable actor spawn");
+    }
+
+    #[test]
+    fn reachable_generation_preserves_complete_regions_and_matches_cached_output() {
+        let cached = crate::RegionGenerator::default();
+        for seed in [0, 5, 8, 42, 99, 1337] {
+            let id = home(seed);
+            let original = generate(id).unwrap();
+            assert_eq!(crate::generate_reachable(id).unwrap(), original);
+            assert_eq!(cached.generate_reachable(id).unwrap(), original);
+        }
+        let id = home(5625365687987180108);
+        let fixed = crate::generate_reachable(id).unwrap();
+        assert_ne!(fixed.blake3, generate(id).unwrap().blake3);
+        assert_eq!(cached.generate_reachable(id).unwrap(), fixed);
+        assert_eq!(cached.generate_reachable(id).unwrap(), fixed);
     }
 
     #[test]

@@ -95,6 +95,14 @@ pub fn generate(id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>>
     generate_with(id, &CornerCache::new(0))
 }
 
+/// Opt in to reachable reed, clay and ore on distinct interior samples.
+/// Returns the original bundle when complete, or an error if the actor's
+/// walkable component is too small. Repaired bundles have a new digest.
+/// Keep using [`generate`] to replay worlds created with the original generator.
+pub fn generate_reachable(id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>> {
+    constraints::repair_resources(generate(id)?)
+}
+
 /// Generates a verified region paired with its navigation bake, deterministic
 /// [`BiomeProfile`], dry [`SpawnResolution`] and [`LandmarkReport`].
 ///
@@ -119,6 +127,14 @@ impl RegionGenerator {
 
     pub fn generate(&self, id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>> {
         generate_with(id, &self.corners)
+    }
+
+    /// [`generate_reachable`] reusing this generator's eroded corner cache.
+    pub fn generate_reachable(
+        &self,
+        id: RegionId,
+    ) -> Result<WorldBundle, Box<dyn std::error::Error>> {
+        constraints::repair_resources(self.generate(id)?)
     }
 
     /// [`generate_constrained`] reusing this generator's eroded corner cache.
