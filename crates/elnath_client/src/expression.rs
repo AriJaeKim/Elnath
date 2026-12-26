@@ -273,6 +273,10 @@ impl Passes {
 #[derive(Component)]
 pub struct Performance {
     seed: u32,
+    // Reuse released override names without masking authored idle tracks.
+    blink_key: String,
+    vowel_keys: [String; viseme::NAMES.len()],
+    preview_keys: [String; PREVIEWS.len()],
     blink_s: f32,
     speech_s: f32,
     duration_s: f32,
@@ -300,9 +304,18 @@ pub struct Performance {
 }
 
 impl Performance {
-    pub fn new(root: Entity) -> Self {
+    // Headless fixtures construct a preview face without dressing an actor.
+    #[cfg(test)]
+    pub fn new(_root: Entity) -> Self {
+        Self::seeded(0)
+    }
+
+    pub(crate) fn seeded(seed: u32) -> Self {
         let mut face = Self {
-            seed: (root.to_bits() as u32).wrapping_mul(0x9e3779b9),
+            seed,
+            blink_key: "blink".to_owned(),
+            vowel_keys: default(),
+            preview_keys: default(),
             blink_s: 0.,
             speech_s: 0.,
             duration_s: 0.,
@@ -438,26 +451,41 @@ impl Performance {
         };
         let arbitrated = asked.arbitrate_with_au6(settings);
         let face = arbitrated.face;
-        let mut set = |name: &str, asked: f32, value: f32| {
+        let mut set = |key: &mut String, name: &str, asked: f32, value: f32| {
             // A zero override masks a VRMA track. Release idle channels after
             // a blink or voice clip without touching unrelated expressions.
             // A channel that only yields to another one stays overridden.
             // Only a preview writes the last three, so every rig drops them.
             let release = custom || PREVIEWS[2..].contains(&name);
             if release && asked < 0.001 && !(audio.is_some() && viseme::NAMES.contains(&name)) {
-                weights.0.remove(name);
+                if let Some((released, _)) = weights.0.remove_entry(name) {
+                    *key = released;
+                }
             } else if let Some(slot) = weights.0.get_mut(name) {
                 *slot = value;
             } else {
-                weights.0.insert(name.to_owned(), value);
+                if key.is_empty() {
+                    key.push_str(name);
+                }
+                weights.0.insert(std::mem::take(key), value);
             }
         };
         for (i, name) in viseme::NAMES.into_iter().enumerate() {
-            set(name, asked.vowels[i], face.vowels[i]);
+            set(
+                &mut self.vowel_keys[i],
+                name,
+                asked.vowels[i],
+                face.vowels[i],
+            );
         }
-        set("blink", asked.blink, face.blink);
+        set(&mut self.blink_key, "blink", asked.blink, face.blink);
         for (i, name) in PREVIEWS.into_iter().enumerate() {
-            set(name, asked.emotions[i], face.emotions[i]);
+            set(
+                &mut self.preview_keys[i],
+                name,
+                asked.emotions[i],
+                face.emotions[i],
+            );
         }
         self.correct_view(dt_s, &arbitrated, weights, settings);
     }
@@ -1438,6 +1466,37 @@ mod tests {
         });
         assert_eq!(used, 0);
         assert_eq!(weights.0.len(), 2);
+    }
+
+    #[test]
+    fn repeated_saccades_blinks_and_vowels_reuse_override_keys() {
+        let settings = view_settings(&VIEW_NAMES);
+        let trace = |custom| {
+            let mut face = Performance::seeded(37);
+            let mut weights = ExpressionOverrides::default();
+            let mut frames = [[0; 4]; 720];
+            let mut step = |i: usize| {
+                face.gaze = Some(seen(if i % 80 < 40 { -35. } else { 35. }, -20.));
+                let audio = (i % 60 < 15).then_some(viseme::VoiceFrame::Cued([0.15; 5]));
+                face.advance(1. / 60., audio, &mut weights, Some(&settings), custom);
+                ["blink", "aa", VIEW_NAMES[0], VIEW_NAMES[1]]
+                    .map(|name| weights.0.get(name).copied().unwrap_or_default().to_bits())
+            };
+            for i in 0..720 {
+                step(i);
+            }
+            let used = crate::heap::allocs(|| {
+                for (i, frame) in frames.iter_mut().enumerate() {
+                    *frame = step(i);
+                }
+            });
+            assert_eq!(used, 0);
+            assert!(frames.iter().any(|frame| frame[0] != 0));
+            frames
+        };
+        for custom in [false, true] {
+            assert_eq!(trace(custom), trace(custom));
+        }
     }
 
     #[test]

@@ -260,25 +260,26 @@ type AnimatedChest<'w, 's> = Query<
     (
         &'static Response,
         &'static ChestBoneEntity,
-        Entity,
+        Option<&'static crate::avatar::Timing>,
         Option<&'static render::Skin>,
     ),
     With<Aster>,
 >;
 
 // Only Aster guarantees the chest axes and a rotation-only clip.
-fn breathe(
+pub(super) fn breathe(
     time: Res<Time>,
     rigs: AnimatedChest,
     mut bones: Query<(&RestTransform, &mut Transform)>,
 ) {
-    for (response, chest, entity, skin) in &rigs {
+    for (response, chest, timing, skin) in &rigs {
         if let Ok((rest, mut bone)) = bones.get_mut(chest.0) {
             if skin.is_some_and(|s| s.healthy) {
                 bone.scale = rest.0.scale;
                 continue;
             }
-            let phase = time.elapsed_secs_wrapped() * 1.65 + (entity.index().index() % 17) as f32;
+            let phase = time.elapsed_secs_wrapped() * 1.65
+                + timing.copied().unwrap_or_default().phase_rad();
             bone.scale = rest.0.scale * response.chest_scale(phase);
         }
     }

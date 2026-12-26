@@ -6,6 +6,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_vrm1::prelude::*;
+use elnath_net::Who;
 use std::path::{Path, PathBuf};
 
 const PUBLIC_DIR: &str = "assets/avatars";
@@ -141,6 +142,34 @@ pub struct Waiting;
 #[derive(Component)]
 pub(crate) struct Shipped;
 
+/// Immutable presentation seed shared by the chest and the face's initial RNG.
+/// Zero is reserved for preview rigs without an actor.
+#[derive(Component, Clone, Copy, Default)]
+pub(crate) struct Timing(u32);
+
+impl Timing {
+    fn for_actor(actor: EntityRef, owner: Option<u16>) -> Self {
+        // Player slots are the simulation's ActorId. Resident slots are a
+        // separate namespace, unrelated to the home/style passed to dress.
+        let player = |slot: u16| 2 * u32::from(slot) + 1;
+        let resident = |slot: u32| 2 * slot + 2;
+        let key = match actor.get::<Who>() {
+            Some(Who::Actor(slot)) => player(*slot),
+            Some(Who::Resident(slot)) => resident(u32::from(*slot)),
+            _ if actor.contains::<crate::Player>() => player(owner.unwrap_or(0)),
+            _ => match actor.get::<crate::Resident>() {
+                Some(r) => resident(r.slot as u32),
+                None => return Self::default(),
+            },
+        };
+        Self(key.wrapping_mul(0x9e37_79b9))
+    }
+
+    pub(crate) fn phase_rad(self) -> f32 {
+        self.0 as f32 * (std::f32::consts::TAU / (u32::MAX as f32))
+    }
+}
+
 impl Wardrobe {
     /// Only Aster has the close-up portrait check in the smoke run.
     pub fn player_is_aster(&self) -> bool {
@@ -177,6 +206,19 @@ impl DressingRoom<'_> {
             return;
         };
         let root = model.spawn(commands, actor, target, assets);
+        // The actor itself may still be queued by setup or sync_avatars.
+        commands.entity(root).queue(move |mut rig: EntityWorldMut| {
+            let world = rig.world();
+            let owner = world
+                .get_resource::<crate::online::Snapshot>()
+                .map(|s| s.owner.slot);
+            let timing = Timing::for_actor(world.entity(actor), owner);
+            rig.insert((
+                timing,
+                crate::expression::Performance::seeded(timing.0),
+                ExpressionOverrides::default(),
+            ));
+        });
         if slot.is_none() {
             commands.entity(root).insert(PlayerRig);
         }
@@ -185,11 +227,7 @@ impl DressingRoom<'_> {
         }
         if model.kind != Kind::Aster {
             // The importer supplies this rig's expression settings and morph binds.
-            commands.entity(root).insert((
-                crate::silk::CustomAvatar,
-                crate::expression::Performance::new(root),
-                ExpressionOverrides::default(),
-            ));
+            commands.entity(root).insert(crate::silk::CustomAvatar);
         }
         if slot.is_none()
             && let Some(layer) = &self.wardrobe.overlay
@@ -221,11 +259,8 @@ impl Model {
         if self.kind == Kind::Aster {
             // The painted fixture has no glTF morphs. Supply the empty bind
             // table so VRM resolves its weights for the Silk shader.
-            let performance = crate::expression::Performance::new(root.id());
             root.insert((
                 crate::silk::Aster,
-                performance,
-                ExpressionOverrides::default(),
                 VrmExpressionWeights::default(),
                 EffectiveExpressionWeights::default(),
                 ExpressionMorphBinds::default(),
@@ -479,6 +514,121 @@ mod selection_tests {
     use super::*;
 
     const SHIPPED: &str = "../../assets/avatars";
+
+    #[test]
+    fn local_and_replicated_slots_agree_and_previews_have_a_fixed_fallback() {
+        let mut world = World::new();
+        let actor = world.spawn_empty().id();
+        let seed = |world: &World| Timing::for_actor(world.entity(actor), None).0;
+        assert_eq!(seed(&world), 0);
+        world.entity_mut(actor).insert(crate::Player);
+        let solo = seed(&world);
+        assert_ne!(solo, 0);
+        let owner = 7;
+        let online = Timing::for_actor(world.entity(actor), Some(owner)).0;
+        assert_ne!(online, solo);
+        world
+            .entity_mut(actor)
+            .remove::<crate::Player>()
+            .insert(Who::Actor(owner));
+        assert_eq!(seed(&world), online);
+        world.entity_mut(actor).insert(Who::Actor(0));
+        assert_eq!(seed(&world), solo);
+        world.entity_mut(actor).insert(Who::Resident(owner));
+        let resident = seed(&world);
+        assert_ne!(resident, online);
+        world
+            .entity_mut(actor)
+            .remove::<Who>()
+            .insert(crate::Resident { slot: owner.into() });
+        assert_eq!(seed(&world), resident);
+    }
+
+    #[test]
+    fn breathing_and_blinks_survive_entity_shifts_rig_reload_and_reconnect() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        register_from(&mut app, Path::new(SHIPPED), None, None);
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Gltf>()
+            .init_asset::<VrmaAsset>()
+            .add_systems(Update, crate::secondary::breathe);
+        crate::expression::register(&mut app);
+        let world = app.world_mut();
+        let chest = world
+            .spawn((RestTransform(Transform::IDENTITY), Transform::IDENTITY))
+            .id();
+        let mut trace =
+            |existing: Option<Entity>, who: Who, style: Option<usize>, padding: usize| {
+                let primitives =
+                    crate::fallback::Avatars::new(&mut Assets::default(), &mut Assets::default());
+                let actor = world
+                    .run_system_once(move |mut commands: Commands, room: DressingRoom| {
+                        for _ in 0..padding {
+                            commands.spawn_empty();
+                        }
+                        let actor = existing.unwrap_or_else(|| commands.spawn(who).id());
+                        room.dress(&mut commands, actor, actor, style, &primitives);
+                        actor
+                    })
+                    .unwrap();
+                let rig = world
+                    .query_filtered::<Entity, With<VrmHandle>>()
+                    .single(world)
+                    .unwrap();
+                world.entity_mut(rig).insert(ChestBoneEntity(chest));
+                world.insert_resource(Time::<()>::default());
+                let mut scales = Vec::new();
+                let mut blinks = Vec::new();
+                for _ in 0..720 {
+                    world
+                        .resource_mut::<Time>()
+                        .advance_by(std::time::Duration::from_secs_f64(1. / 60.));
+                    world.run_schedule(Update);
+                    scales.push(
+                        world
+                            .get::<Transform>(chest)
+                            .unwrap()
+                            .scale
+                            .to_array()
+                            .map(f32::to_bits),
+                    );
+                    let weights = &world.get::<ExpressionOverrides>(rig).unwrap().0;
+                    blinks.push(weights.get("blink").copied().unwrap_or_default().to_bits());
+                }
+                world.despawn(rig);
+                if existing.is_some() {
+                    world.despawn(actor);
+                }
+                (actor, rig.index(), scales, blinks)
+            };
+        let who = Who::Actor(7);
+        let (actor, first, scales, blinks) = trace(None, who, Some(0), 0);
+        assert!(scales.windows(2).any(|w| w[0] != w[1]));
+        assert!(blinks.contains(&1_f32.to_bits()));
+        for (existing, padding) in [(Some(actor), 3), (None, 9)] {
+            let (_, next, reloaded, replayed) = trace(existing, who, Some(2), padding);
+            assert_ne!(first, next);
+            assert_eq!(scales, reloaded);
+            assert_eq!(blinks, replayed);
+        }
+        let (_, _, other_scales, other_blinks) = trace(None, Who::Actor(8), Some(0), 0);
+        assert_ne!(scales, other_scales);
+        assert_ne!(blinks, other_blinks);
+        // Custom rigs release idle overrides to let authored tracks play.
+        let custom = trace(None, who, None, 1).3;
+        assert_eq!(custom, trace(None, who, None, 4).3);
+        for (aster, custom) in blinks.into_iter().zip(custom) {
+            assert_eq!(
+                custom,
+                if f32::from_bits(aster) < 0.001 {
+                    0
+                } else {
+                    aster
+                }
+            );
+        }
+    }
 
     fn wardrobe(public: &Path, custom: Option<&Path>) -> Wardrobe {
         let mut app = App::new();
