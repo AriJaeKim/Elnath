@@ -88,6 +88,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Rollup 146, living-world look and hardening: `H1`, net recovery (`N1`+`N2`), the Skill Forge (`3A`), live exposure and trails (`P3-E`), Yura's face and iris maps (`L1`), wet streets, lamps and water (`L2`), camera and Photo isolation, combat poses over the stride (Locomotion B), multi-skin soft tissue, horizon crossings (Perf A) and the input owner (UI A). 7 HUD panels are live and 1 stub remains (`duel`). CPU-only; GPU captures, frame times and a human playtest remain open. See the [rollup evidence](evidence/2026-12-26-rollup-146-living-world-lookdev-hardening.md).
   - [ ] Apply the compiled parts of a technique that do nothing yet: trigger bonuses, footwork, catalyst effects, combo and guard cancels, post-stagger immunity.
   - [ ] Look at Rollup 146 on a GPU: exposure at night, footprints, wet streets, Yura's eyes and face, guard and technique poses, and the camera beside walls.
+- [x] Rollup 147, online panels, audio, hands and VRM checks: five panels read replicated state in connected play (`147-A`), long pauses keep the link and refused links close (`147-B`), fingers follow the palm across 24 gaits (`147-C`, tests only), combat music and ten feedback clips with a shared effects budget (Audio `A1`), and lossless mesh comparison with skin and VRM reference checks (tools). CPU-only. See the [rollup evidence](evidence/2026-12-26-rollup-147-online-panels-audio-hands-vrm-qa.md).
+  - [ ] Audio `A2`: write `EncounterAudio` and the crafting, encounter and wildlife `Feedback` cues from the desktop, in solo and connected play.
+  - [ ] Send what the online panels still lack: plot sites and reach, training-spirit HP and phase, clue IDs and prerequisites. This needs a protocol change.
+  - [ ] Release a refused or revoked UDP client id at once. Netcode reserves it until the token timeout (3 s), so a quicker retry with the same id is ignored. This needs a targeted disconnect in Lightyear.
+  - [ ] Measure the final device mix of score, ambience, effects and dialogue, and hold a listening test.
+  - [ ] Run `--optimize` with a real `gltfpack`, and glTF-Validator and Sculta on the shipped avatars.
 
 Each area requires a supported path or bounded experiment with pass/fail evidence and an explicit fallback:
 

@@ -319,6 +319,20 @@ def geometry(doc, blob, part):
     return part.get("material"), schema, Counter(records), topology
 
 
+def exact(value):
+    """JSON text that keeps types apart, because Python calls `True` and `1` equal.
+
+    1.0 and 1 are the same JSON number, and a packer may write either.
+    """
+    def plain(item):
+        if isinstance(item, dict):
+            return {key: plain(child) for key, child in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [plain(child) for child in item]
+        return int(item) if isinstance(item, float) and item.is_integer() else item
+    return json.dumps(plain(value), sort_keys=True, default=bytes.hex)
+
+
 def image_contract(doc, blob, image):
     """Compare embedded image content independently of buffer packing."""
     metadata = dict(image)
@@ -340,7 +354,7 @@ def image_contract(doc, blob, image):
                 and start + length <= min(len(blob), doc["buffers"][0]["byteLength"]),
                 "image is out of bounds")
         data = blob[start:start + length]
-    return metadata, hashlib.sha256(data).digest()
+    return exact(metadata), hashlib.sha256(data).digest()
 
 
 def animation_contract(doc, blob, animation, accessor_digests):
@@ -379,27 +393,28 @@ def contract(path):
         skins.append((skin.get("skeleton"), joints, binds))
     return {
         "extensions": (sorted(doc.get("extensionsUsed", [])), sorted(doc.get("extensionsRequired", []))),
-        "VRM data": doc.get("extensions", {}),
+        "VRM data": exact(doc.get("extensions", {})),
         "node names": names,
-        "node metadata": [(node.get("extensions"), node.get("extras"), node.get("camera"))
-                          for node in doc.get("nodes", [])],
-        "node transforms and hierarchy": [
+        "node metadata": exact([(node.get("extensions"), node.get("extras"), node.get("camera"))
+                                for node in doc.get("nodes", [])]),
+        "node transforms and hierarchy": exact([
             {key: node.get(key, default) for key, default in NODE_DEFAULTS.items()}
-            for node in doc.get("nodes", [])],
-        "scenes": (doc.get("scene"), doc.get("scenes", [])),
-        "textures": doc.get("textures", []),
-        "samplers": doc.get("samplers", []),
+            for node in doc.get("nodes", [])]),
+        "cameras": exact(doc.get("cameras", [])),
+        "scenes": exact((doc.get("scene"), doc.get("scenes", []))),
+        "textures": exact(doc.get("textures", [])),
+        "samplers": exact(doc.get("samplers", [])),
         "images": [image_contract(doc, blob, image) for image in doc.get("images", [])],
-        "animations": [animation_contract(doc, blob, anim, accessor_digests)
+        "animations": [exact(animation_contract(doc, blob, anim, accessor_digests))
                        for anim in doc.get("animations", [])],
-        "mesh extras": [mesh.get("extras") for mesh in doc.get("meshes", [])],
-        "primitive metadata": [(part.get("extensions"), part.get("extras")) for part in parts],
-        "mesh bindings": [(node.get("mesh"), node.get("skin"), node.get("weights"))
-                          for node in doc.get("nodes", [])],
-        "mesh geometry": [(mesh.get("weights"), [geometry(doc, blob, part) for part in mesh["primitives"]])
+        "mesh extras": exact([mesh.get("extras") for mesh in doc.get("meshes", [])]),
+        "primitive metadata": exact([(part.get("extensions"), part.get("extras")) for part in parts]),
+        "mesh bindings": exact([(node.get("mesh"), node.get("skin"), node.get("weights"))
+                                for node in doc.get("nodes", [])]),
+        "mesh geometry": [(exact(mesh.get("weights")), [geometry(doc, blob, part) for part in mesh["primitives"]])
                           for mesh in doc.get("meshes", [])],
         "skins": skins,
-        "materials": [json.dumps(m, sort_keys=True) for m in doc.get("materials", [])],
+        "materials": [exact(m) for m in doc.get("materials", [])],
         "morph targets": Counter((part.get("material", -1), len(part.get("targets", [])))
                                  for part in parts),
         "attributes": Counter((part.get("material", -1), name)

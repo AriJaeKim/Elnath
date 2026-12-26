@@ -264,8 +264,36 @@ class MeshTool(unittest.TestCase):
             animations = tool.contract(self.source)["animations"]
         for index in (shared["input"], shared["output"]):
             self.assertEqual(sum(call.args[2] == index for call in decode.call_args_list), 1)
-        expected = hashlib.sha256(struct.pack("=6f", 0, 0, 0, 1, 0, 0)).digest()
-        self.assertEqual(animations[1]["samplers"][-1]["output"][-1], expected)
+        expected = hashlib.sha256(struct.pack("=6f", 0, 0, 0, 1, 0, 0)).hexdigest()
+        self.assertEqual(json.loads(animations[1])["samplers"][-1]["output"][-1], expected)
+
+    def test_metadata_types_and_cameras_are_preserved(self):
+        """Python says True == 1, so a plain comparison would miss each of these."""
+        def author(value, scale=1):
+            def edit(doc):
+                part = doc["meshes"][0]["primitives"][0]
+                doc["extensions"]["VRMC_vrm"]["flag"] = value
+                doc["materials"][0]["extras"] = dict(flag=value)
+                part["extras"] = doc["meshes"][0]["extras"] = dict(flag=value)
+                doc["nodes"][0].update(extras=dict(deep=[dict(flag=value)]), scale=[scale] * 3)
+                doc["cameras"] = [dict(type="perspective", extras=dict(flag=value),
+                                       perspective=dict(yfov=1, znear=.1))]
+            return edit
+
+        source = dict(edit=author(True))
+        self.assertEqual(self.pack(source=source, edit=author(1)), 2)
+        for words in ("VRM data", "materials", "mesh extras", "primitive metadata",
+                      "node metadata", "cameras"):
+            self.assertIn(words, self.log.getvalue())
+        self.assertFalse(self.output.exists())
+
+        def refocus(doc):
+            author(True)(doc)
+            doc["cameras"][0]["perspective"]["yfov"] = 2
+        self.assertEqual(self.pack(source=source, edit=refocus), 2)
+        self.assertIn("gltfpack changed cameras.", self.log.getvalue())
+        # 1 and 1.0 are the same JSON number.
+        self.assertEqual(self.pack(source=source, edit=author(True, scale=1.0)), 0)
 
     def test_data_uri_compares_decoded_image_content(self):
         def inline(doc):

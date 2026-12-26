@@ -989,11 +989,28 @@ impl Fade {
     }
 }
 
+/// A one-shot clip and its largest absolute sample.
+#[derive(Clone)]
+struct Clip {
+    voice: Handle<Voice>,
+    peak: f32,
+}
+
+impl Clip {
+    fn add(assets: &mut Assets<Voice>, pcm: Vec<f32>) -> Self {
+        let peak = pcm.iter().fold(0_f32, |peak, x| peak.max(x.abs()));
+        Self {
+            voice: assets.add(Voice::pcm(pcm, SFX_RATE_HZ)),
+            peak,
+        }
+    }
+}
+
 #[derive(Resource)]
 struct Bank {
-    cues: [Handle<Voice>; ALL.len()],
-    feedback: [Handle<Voice>; FEEDBACK.len()],
-    steps: [Handle<Voice>; Surface::ALL.len()],
+    cues: [Clip; ALL.len()],
+    feedback: [Clip; FEEDBACK.len()],
+    steps: [Clip; Surface::ALL.len()],
     rain_muffled: Handle<Voice>,
     nocturne: Handle<Voice>,
 }
@@ -1008,28 +1025,51 @@ struct Music;
 #[derive(Resource)]
 struct Score(Handle<MusicBusSource>);
 
+/// Ceiling for the summed peaks of all one-shots, just below full scale.
+/// The score, the ambience beds and dialogue are mixed outside it.
+const EFFECTS_BUDGET: f32 = 0.98;
+
+struct Effect {
+    peak: f32,
+    settings: PlaybackSettings,
+}
+
+impl Effect {
+    fn loudest(&self) -> f32 {
+        self.peak * self.settings.volume.to_linear()
+    }
+}
+
+struct Playing {
+    id: VoiceId,
+    entity: Entity,
+    /// Absent for the score and the ambience beds.
+    effect: Option<Effect>,
+}
+
 /// Every player this module starts, never more than `MAX_ACTIVE_VOICES`.
 /// Spoken dialogue in voice.rs plays outside it.
 #[derive(Resource, Default)]
 struct Voices {
     governor: VoiceGovernor,
-    players: [Option<(VoiceId, Entity)>; MAX_ACTIVE_VOICES],
+    players: [Option<Playing>; MAX_ACTIVE_VOICES],
 }
 
 impl Voices {
     /// Free finished or discarded slots before admitting this frame's cues.
     fn reap(&mut self, mut playing: impl FnMut(Entity) -> bool) {
         for player in &mut self.players {
-            if let Some((id, entity)) = *player
-                && !playing(entity)
+            if let Some(voice) = player
+                && !playing(voice.entity)
             {
-                self.governor.release(id);
+                self.governor.release(voice.id);
                 *player = None;
             }
         }
     }
 
     /// Spawns the player if it gets a slot, and stops the voice it replaces.
+    /// Returns its slot.
     fn play(
         &mut self,
         commands: &mut Commands,
@@ -1037,20 +1077,68 @@ impl Voices {
         now_sample: u64,
         tag: u32,
         player: impl Bundle,
-    ) {
+    ) -> Option<usize> {
         // Speed varies, so a slot is held until its player is gone and not for
         // the length of its clip.
         let (id, slot) = match self.governor.request(priority, now_sample, None, tag) {
             VoiceOutcome::Allocated { id, slot_index } => (id, slot_index),
             VoiceOutcome::Stolen { id, slot_index, .. } => {
-                if let Some((_, evicted)) = self.players[slot_index] {
-                    commands.entity(evicted).try_despawn();
+                if let Some(evicted) = &self.players[slot_index] {
+                    commands.entity(evicted.entity).try_despawn();
                 }
                 (id, slot_index)
             }
-            VoiceOutcome::Rejected => return,
+            VoiceOutcome::Rejected => return None,
         };
-        self.players[slot] = Some((id, commands.spawn(player).id()));
+        self.players[slot] = Some(Playing {
+            id,
+            entity: commands.spawn(player).id(),
+            effect: None,
+        });
+        Some(slot)
+    }
+
+    /// Plays a one-shot. Call `limit` once all of this frame's are admitted.
+    fn play_effect(
+        &mut self,
+        commands: &mut Commands,
+        priority: VoicePriority,
+        now_sample: u64,
+        tag: u32,
+        clip: &Clip,
+        settings: PlaybackSettings,
+    ) {
+        let player = (AudioPlayer(clip.voice.clone()), settings);
+        if let Some(slot) = self.play(commands, priority, now_sample, tag, player)
+            && let Some(playing) = &mut self.players[slot]
+        {
+            playing.effect = Some(Effect {
+                peak: clip.peak,
+                settings,
+            });
+        }
+    }
+
+    /// Scales all one-shots down together when their peaks could add up past
+    /// `EFFECTS_BUDGET`, and reports each new setting. A lowered voice keeps
+    /// its gain to the end, so nothing swells when another voice finishes.
+    fn limit(&mut self, mut apply: impl FnMut(Entity, PlaybackSettings)) {
+        let effects = self.players.iter().flatten();
+        let sum: f32 = effects
+            .filter_map(|p| p.effect.as_ref())
+            .map(Effect::loudest)
+            .sum();
+        if sum <= EFFECTS_BUDGET {
+            return;
+        }
+        let scale = EFFECTS_BUDGET / sum;
+        for playing in self.players.iter_mut().flatten() {
+            if let Some(effect) = &mut playing.effect {
+                let settings = &mut effect.settings;
+                settings.volume = Volume::Linear(settings.volume.to_linear() * scale);
+                apply(playing.entity, *settings);
+            }
+        }
     }
 }
 
@@ -1178,28 +1266,27 @@ fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>, score: Opt
             ),
         );
     }
-    let steps =
-        Surface::ALL.map(|surface| assets.add(Voice::pcm(synth_step(surface), SFX_RATE_HZ)));
+    let steps = Surface::ALL.map(|surface| Clip::add(&mut assets, synth_step(surface)));
     let cues = ALL.map(|cue| {
         if cue == Step {
             steps[Surface::DryCobble as usize].clone()
         } else {
-            assets.add(Voice::pcm(synth(cue), SFX_RATE_HZ))
+            Clip::add(&mut assets, synth(cue))
         }
     });
     let rain_muffled = assets.add(Voice::pcm(synth_rain_muffled(), SFX_RATE_HZ));
     let nocturne = assets.add(Voice::pcm(synth_nocturne(), SFX_RATE_HZ));
     let bank = Bank {
         cues,
-        feedback: FEEDBACK.map(|cue| assets.add(Voice::pcm(synth_feedback(cue), SFX_RATE_HZ))),
+        feedback: FEEDBACK.map(|cue| Clip::add(&mut assets, synth_feedback(cue))),
         steps,
         rain_muffled,
         nocturne,
     };
     for kind in BedKind::ALL {
         let clip = match kind {
-            BedKind::Wind => bank.cues[Wind as usize].clone(),
-            BedKind::Rain => bank.cues[Rain as usize].clone(),
+            BedKind::Wind => bank.cues[Wind as usize].voice.clone(),
+            BedKind::Rain => bank.cues[Rain as usize].voice.clone(),
             BedKind::RainMuffled => bank.rain_muffled.clone(),
             BedKind::Nocturne => bank.nocturne.clone(),
         };
@@ -1346,10 +1433,10 @@ fn blend<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     }
 }
 
-type TrackedVoice<'a, S> = (Option<&'a S>, Has<Bed>, Has<Music>);
+type TrackedVoice<'a, S> = (Option<&'a mut S>, Has<Bed>, Has<Music>);
 
 #[allow(clippy::too_many_arguments)]
-fn playback<S: Component + AudioSinkPlayback>(
+fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     mut commands: Commands,
     mut cues: MessageReader<Cue>,
     mut feedback: MessageReader<Feedback>,
@@ -1361,7 +1448,7 @@ fn playback<S: Component + AudioSinkPlayback>(
     paving: Option<Res<Paving>>,
     player: Query<&Transform, With<Player>>,
     beds: Query<(), (With<Bed>, With<S>)>,
-    playing: Query<TrackedVoice<S>, With<PlaybackSettings>>,
+    mut playing: Query<TrackedVoice<S>, With<PlaybackSettings>>,
     time: Res<Time>,
     mut voices: ResMut<Voices>,
     mut step_count: Local<u32>,
@@ -1395,15 +1482,13 @@ fn playback<S: Component + AudioSinkPlayback>(
                 VoicePriority::Ambience
             }
         };
-        voices.play(
+        voices.play_effect(
             &mut commands,
             priority,
             now,
             ALL.len() as u32 + cue as u32,
-            (
-                AudioPlayer(bank.feedback[cue as usize].clone()),
-                PlaybackSettings::DESPAWN,
-            ),
+            &bank.feedback[cue as usize],
+            PlaybackSettings::DESPAWN,
         );
     }
     let wet = shade.as_deref().map_or_else(
@@ -1436,14 +1521,22 @@ fn playback<S: Component + AudioSinkPlayback>(
         } else {
             (&bank.cues[*cue as usize], PlaybackSettings::DESPAWN)
         };
-        voices.play(
+        voices.play_effect(
             &mut commands,
             priority(*cue),
             now,
             *cue as u32,
-            (AudioPlayer(clip.clone()), settings),
+            clip,
+            settings,
         );
     }
+    voices.limit(|entity, settings| match playing.get_mut(entity) {
+        Ok((Some(mut sink), ..)) => sink.set_volume(settings.volume),
+        // Admitted this frame. Bevy opens its sink from these settings.
+        _ => {
+            commands.entity(entity).try_insert(settings);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -2086,7 +2179,7 @@ mod tests {
         live::press(app, KeyCode::KeyM);
     }
 
-    type Effect = (Without<Music>, Without<Bed>);
+    type OneShot = (Without<Music>, Without<Bed>);
 
     #[test]
     fn craft_and_wildlife_cues_follow_resolved_steps_and_individual_edges() {
@@ -2172,7 +2265,7 @@ mod tests {
         assert!(controls.all_targets()[3] > storm[3]);
         assert!(render(&mut bus, 12000)[3] > 0.);
         live::frame(&mut app, 16);
-        assert_eq!(heard::<Effect>(&mut app).len(), 1);
+        assert_eq!(heard::<OneShot>(&mut app).len(), 1);
         app.world_mut()
             .resource_mut::<EncounterAudio>()
             .in_sanctuary = true;
@@ -2182,7 +2275,7 @@ mod tests {
         live::frame(&mut app, 16);
         assert_eq!(controls.all_targets(), dusk);
         assert_eq!(render(&mut bus, 2 * controls.ramp_samples()), dusk);
-        assert_eq!(heard::<Effect>(&mut app).len(), 2);
+        assert_eq!(heard::<OneShot>(&mut app).len(), 2);
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.] {
             app.insert_resource(EncounterAudio {
                 combat_intensity: invalid,
@@ -2193,7 +2286,7 @@ mod tests {
         }
         app.world_mut().remove_resource::<EncounterAudio>();
         live::frame(&mut app, 16);
-        assert_eq!(heard::<Effect>(&mut app).len(), 2);
+        assert_eq!(heard::<OneShot>(&mut app).len(), 2);
     }
 
     #[test]
@@ -2225,7 +2318,9 @@ mod tests {
             assert!(world.get_entity(*entity).is_err());
         }
         for cue in [CraftStart, CraftWork] {
-            let clip = world.resource::<Bank>().feedback[cue as usize].clone();
+            let clip = world.resource::<Bank>().feedback[cue as usize]
+                .voice
+                .clone();
             assert_eq!(
                 world
                     .query::<&AudioPlayer<Voice>>()
@@ -2250,11 +2345,95 @@ mod tests {
         tap_mute(&mut app);
         live::frame(&mut app, 16);
         live::frame(&mut app, 16);
-        assert!(heard::<Effect>(&mut app).is_empty());
+        assert!(heard::<OneShot>(&mut app).is_empty());
         assert_eq!(
             app.world().resource::<Voices>().governor.active_count(),
             held
         );
+    }
+
+    /// The effects sounding now, as the gain and PCM of each.
+    fn effects(app: &mut App) -> Vec<(f32, Vec<f32>)> {
+        let world = app.world_mut();
+        let clips: Vec<_> = world
+            .query_filtered::<(&FakeSink, &AudioPlayer<Voice>), OneShot>()
+            .iter(world)
+            .map(|(sink, player)| (sink.heard(), player.0.clone()))
+            .collect();
+        let voices = world.resource::<Assets<Voice>>();
+        clips
+            .into_iter()
+            .map(|(gain, clip)| (gain, voices.get(&clip).unwrap().clone().collect()))
+            .collect()
+    }
+
+    /// Peak of the summed PCM when every clip starts on the same sample.
+    fn mixed_peak(effects: &[(f32, Vec<f32>)]) -> f32 {
+        let longest = effects.iter().map(|(_, pcm)| pcm.len()).max().unwrap_or(0);
+        (0..longest)
+            .map(|i| {
+                let at = |(gain, pcm): &(f32, Vec<f32>)| gain * pcm.get(i).copied().unwrap_or(0.);
+                effects.iter().map(at).sum::<f32>().abs()
+            })
+            .fold(0., f32::max)
+    }
+
+    #[test]
+    fn concurrent_effects_never_sum_past_full_scale() {
+        let slots = MAX_ACTIVE_VOICES - BedKind::ALL.len() - 1;
+        let mut app = fake_mixer();
+        live::frame(&mut app, 16);
+        // One effect alone keeps its authored level.
+        app.world_mut().write_message(CombatEnter);
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        assert_eq!(heard::<OneShot>(&mut app), [1.]);
+
+        // Identical clips add up in phase, the loudest mix they can make.
+        for _ in 1..slots {
+            app.world_mut().write_message(CombatEnter);
+        }
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        let first = effects(&mut app);
+        assert_eq!(first.len(), slots);
+        let raw: Vec<_> = first.iter().map(|(_, pcm)| (1., pcm.clone())).collect();
+        assert!(mixed_peak(&raw) > 1.5, "raw {}", mixed_peak(&raw));
+        let peak = mixed_peak(&first);
+        assert!((0.9..=1.).contains(&peak), "limited {peak}");
+
+        // Later strikes, steps and cues take slots and share the same budget.
+        for _ in 0..4 {
+            app.world_mut().write_message(HeavyStrike);
+            app.world_mut().write_message(Guard);
+            app.world_mut().write_message(Step);
+            app.world_mut().write_message(ChargeSnap);
+            live::frame(&mut app, 16);
+            let now = effects(&mut app);
+            assert!(now.iter().all(|(gain, _)| *gain > 0.));
+            live::frame(&mut app, 16);
+            let now = effects(&mut app);
+            assert_eq!(now.len(), slots);
+            assert!(mixed_peak(&now) <= 1., "limited {}", mixed_peak(&now));
+            // The bound also holds for clips that peak on different samples.
+            let sum: f32 = now
+                .iter()
+                .map(|(gain, pcm)| gain * mixed_peak(&[(1., pcm.clone())]))
+                .sum();
+            assert!(sum <= 1., "summed peaks {sum}");
+        }
+
+        // A finished voice never lets the others swell.
+        let before = heard::<OneShot>(&mut app);
+        let world = app.world_mut();
+        let ended = world
+            .query_filtered::<Entity, (With<FakeSink>, OneShot)>()
+            .iter(world)
+            .last()
+            .unwrap();
+        world.get_mut::<FakeSink>(ended).unwrap().finished = true;
+        live::frame(&mut app, 16);
+        assert_eq!(heard::<OneShot>(&mut app), before[..slots - 1]);
     }
 
     #[test]
@@ -2270,7 +2449,7 @@ mod tests {
         }
         live::frame(&mut app, 16);
         live::frame(&mut app, 16);
-        let effects = heard::<Effect>(&mut app);
+        let effects = heard::<OneShot>(&mut app);
         assert!(effects.len() == 3 && effects.iter().all(|gain| *gain > 0.));
 
         // Effects stop on the frame of the key. The score fades without a jump.
@@ -2278,7 +2457,7 @@ mod tests {
         app.world_mut().write_message(Forge);
         live::frame(&mut app, 16);
         assert!(app.world().resource::<Mix>().muted);
-        assert!(heard::<Effect>(&mut app).is_empty());
+        assert!(heard::<OneShot>(&mut app).is_empty());
         let mut last = heard::<With<Music>>(&mut app)[0];
         assert!((0.9..1.).contains(&last));
         for _ in 0..20 {
@@ -2309,7 +2488,7 @@ mod tests {
         assert!(!app.world().resource::<Mix>().muted);
         assert_eq!(heard::<With<Music>>(&mut app), [1.]);
         // Neither the interrupted effects nor the muted Forge can play late.
-        assert!(heard::<Effect>(&mut app).is_empty());
+        assert!(heard::<OneShot>(&mut app).is_empty());
     }
 
     #[test]
@@ -2495,7 +2674,9 @@ mod tests {
             assert_eq!(playing(&mut app), MAX_ACTIVE_VOICES);
         }
         // Guards took every free slot, so a footstep is refused.
-        let guard = app.world().resource::<Bank>().cues[Guard as usize].clone();
+        let guard = app.world().resource::<Bank>().cues[Guard as usize]
+            .voice
+            .clone();
         app.world_mut().write_message(Step);
         live::frame(&mut app, 16);
         let world = app.world_mut();

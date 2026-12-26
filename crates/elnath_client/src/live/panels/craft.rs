@@ -116,7 +116,7 @@ pub(super) fn register(app: &mut App) {
         .add_observer(on_step_release)
         .add_observer(on_step_cancel)
         .add_systems(Startup, spawn)
-        .add_systems(Update, (handle_buttons, refresh).chain());
+        .add_systems(Update, (track_presses, handle_buttons, refresh).chain());
 }
 
 fn spawn(mut commands: Commands) {
@@ -326,6 +326,24 @@ fn on_step_press(
         held.0 = owner
             .gameplay_generation()
             .map(|generation| (press.pointer.id, generation, data.session()));
+    }
+}
+
+/// Follow the session on every frame a button is held. A tick that rewinds and
+/// catches up before the click would otherwise look continuous.
+fn track_presses(data: PanelData, mut presses: Query<&mut StepPress>) {
+    let now = data.session();
+    for mut press in &mut presses {
+        let Some((.., session)) = &press.0 else {
+            continue;
+        };
+        if now.continues(*session) {
+            if let Some((.., session)) = &mut press.0 {
+                *session = now;
+            }
+        } else {
+            press.0 = None;
+        }
     }
 }
 
@@ -795,7 +813,10 @@ pub(in crate::live) mod tests {
     #[test]
     fn online_craft_uses_replicated_previews_station_and_single_gameplay_clicks() {
         use super::super::tests::{chord, panel_app};
-        use crate::live::tests::{lines, network_snapshot};
+        use crate::{
+            live::tests::{lines, network_snapshot},
+            online::Snapshot,
+        };
 
         let (journal, valley) = forge_journal(true);
         let mut snapshot = network_snapshot();
@@ -882,6 +903,26 @@ pub(in crate::live) mod tests {
         app.insert_resource(snapshot.clone());
         click(&mut app, work);
         assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+
+        // A held press follows the clock. It survives steady ticks, but not a
+        // rewind that catches up before the click, even to above its own tick.
+        for (ticks, submits) in [
+            (&[50, 100, 101][..], true),
+            (&[50, 1, 51], false),
+            (&[50, 100, 60, 101], false),
+        ] {
+            for (index, &tick) in ticks.iter().enumerate() {
+                snapshot.tick = tick;
+                *app.world_mut().resource_mut::<Snapshot>() = snapshot.clone();
+                app.update();
+                if index == 0 {
+                    press(&mut app, work);
+                }
+            }
+            click(&mut app, work);
+            let queued = app.world_mut().resource_mut::<QueuedIntent>().0.take();
+            assert_eq!(queued.is_some(), submits, "{ticks:?}");
+        }
 
         snapshot.owner.mastery.mastery = default();
         app.insert_resource(snapshot.clone());
