@@ -674,30 +674,26 @@ fn pulse(frame: u64) -> f32 {
     }
 }
 
-// ThreadFit uses a single front chest capsule, a pelvis and two thighs.
-// Keep the skeleton and the contact solver's inputs untouched. Where two
-// patches share a capsule, follow their midpoint, with enough forward
-// clearance for the more prominent side of the chest.
-fn garment_pose(
-    mut pose: [clock::Anchor; 21],
+// Morph motion is independent of the cage solver. Calibration pulses never
+// reach cloth. The chest envelope reserves a fixed allowance for breathing
+// so an idle cycle cannot keep waking the weave or invalidating a far fit.
+pub(super) fn garment_shifts(
     mut shifts: [Vec3; 9],
     sites: &[contact::Site],
     cages: &[Cage],
     surface: &contact::Surface,
-) -> [clock::Anchor; 21] {
-    for (shift, site) in shifts.iter_mut().zip(sites) {
-        *shift += site.delta(cages, surface);
+    scale: f32,
+    controlled: bool,
+) -> [Vec3; 9] {
+    if !controlled {
+        for (i, (shift, site)) in shifts.iter_mut().zip(sites).enumerate() {
+            let delta = site.delta(cages, surface);
+            if i >= 2 || delta.length() > super::threadfit::BREATH_MARGIN_M * scale {
+                *shift += delta;
+            }
+        }
     }
-    let forward = pose[0].pose.rotation * Vec3::Z;
-    let extra = (shifts[0] - shifts[1]).dot(forward).abs() * 0.5;
-    pose[0].pose.translation += (shifts[0] + shifts[1]) * 0.5 + forward * extra;
-    pose[2].pose.translation += (shifts[2] + shifts[3]) * 0.5;
-    pose[8].pose.translation += shifts[8];
-    for side in 0..2 {
-        let thigh = 9 + side * corrective::SIDE + corrective::THIGH;
-        pose[thigh].pose.translation += (shifts[4 + side] + shifts[6 + side]) * 0.5;
-    }
-    pose
+    shifts
 }
 
 impl Skin {
@@ -825,13 +821,20 @@ impl Skin {
             if let Some(c) = &mut self.garment {
                 // The QA impulse moves cage anchors only. Keep the garment
                 // pinned to the actual pose throughout the calibration clips.
-                let real =
+                let real: [_; 21] =
                     std::array::from_fn(|i| anchors[if controlled && i < 9 { 39 + i } else { i }]);
                 let morph = std::array::from_fn(|i| {
                     real[2].pose.rotation * anchors[30 + i].pose.translation
                 });
-                let pose = garment_pose(real, morph, &self.sites, &self.cages, &self.surface);
-                valid &= c.step(&pose);
+                c.shifts = garment_shifts(
+                    morph,
+                    &self.sites,
+                    &self.cages,
+                    &self.surface,
+                    real[2].pose.scale.y,
+                    controlled,
+                );
+                valid &= c.step(&real);
             }
         })?;
         if !valid {
@@ -857,11 +860,18 @@ impl Skin {
             }
         }
         if let (Some(c), Some(a)) = (&mut self.garment, real_pose) {
-            let pose = garment_pose(a, shifts, &self.sites, &self.cages, &self.surface);
+            c.shifts = garment_shifts(
+                shifts,
+                &self.sites,
+                &self.cages,
+                &self.surface,
+                a[2].pose.scale.y,
+                controlled,
+            );
             if batch.reset.is_some() {
-                c.reseed(&pose);
+                c.reseed(&a);
             }
-            c.prepare_display(&pose, metrics.is_some());
+            c.prepare_display(&a, metrics.is_some());
         }
         if let Some(m) = metrics {
             if (121..=1320).contains(&frame) && !m.traces.contains_key(&frame) {
@@ -1157,9 +1167,10 @@ mod tests {
             Entity::PLACEHOLDER,
         )];
         let rest = [clock::Anchor::default(); 21];
-        let posed = garment_pose(rest, shifts, &sites, &cages, &surface);
-        let chest = |a: &[clock::Anchor]| super::super::threadfit::envelope(a).shapes[9].b;
-        assert!((chest(&posed) - chest(&rest)).abs_diff_eq(Vec3::Z * 0.015, 1e-6));
+        let solved = |controlled| garment_shifts(shifts, &sites, &cages, &surface, 1., controlled);
+        let posed = super::super::threadfit::envelope(&rest, &solved(false));
+        assert!((posed.shapes[10].b - posed.shapes[9].b).abs_diff_eq(Vec3::Z * 0.015, 1e-6));
+        assert_eq!(solved(true), shifts);
     }
 
     fn tool_readback(tool: contact::Shape, point: Vec3) -> (f32, f32) {

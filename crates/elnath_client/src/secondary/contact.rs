@@ -1122,9 +1122,10 @@ impl Site {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Body {
+pub(super) struct Body<const N: usize = 10> {
     pub hips: Transform,
-    pub shapes: [Shape; 10],
+    pub shapes: [Shape; N],
+    pub active: usize,
 }
 
 impl Shape {
@@ -1177,6 +1178,7 @@ impl Body {
         shapes[9] = Shape::segment(a[8].pose.translation, a[0].pose.translation, 0.105 * s);
         Self {
             shapes,
+            active: shapes.len(),
             hips: a[2].pose,
         }
     }
@@ -1205,8 +1207,10 @@ impl Body {
         }
         gap
     }
+}
 
-    pub fn transport(&mut self, to: Transform) -> impl Fn(Vec3) -> Vec3 + use<> {
+impl<const N: usize> Body<N> {
+    pub fn transport(&mut self, to: Transform) -> impl Fn(Vec3) -> Vec3 + use<N> {
         let rotation = to.rotation * self.hips.rotation.inverse();
         let origin = self.hips.translation;
         let map = move |v| to.translation + rotation * (v - origin);
@@ -1480,6 +1484,7 @@ mod surface_tests {
         let mut body = Body {
             hips: default(),
             shapes: [Shape::segment(far, far, 0.01); 10],
+            active: 10,
         };
         let mut surface = Surface::default();
         for scale in [0.8, 1.2] {
@@ -1528,6 +1533,7 @@ mod surface_tests {
         let mut body = Body {
             hips: default(),
             shapes: [Shape::segment(far, far, 0.01); 10],
+            active: 10,
         };
         for (id, site, d, radius) in [(2, 8, 0.081, 0.065), (3, 6, 0.095, 0.048)] {
             let p = points[site] + Vec3::Z * d;
