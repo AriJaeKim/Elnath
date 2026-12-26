@@ -587,6 +587,14 @@ fn tampered_swing_is_rejected_on_restore() {
     let mut stronger = strike;
     stronger.base_damage += 1;
     assert!(forged(&bundle, &sim, &live(&strike), &live(&stronger)).is_err());
+
+    // Strip the technique on the last active tick, when the phase counter
+    // alone is also legal for an ordinary strike.
+    for _ in 1..skill.active_ticks {
+        sim.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(sim.fighter(0).unwrap().phase_ticks, 1);
+    assert!(forged(&bundle, &sim, &format!(",{plain}"), "").is_err());
 }
 
 #[test]
@@ -690,6 +698,39 @@ fn an_ordinary_strike_saves_without_a_technique() {
     let saved = sim.save().unwrap();
     assert!(payload(&saved).contains("\"fighter\""));
     assert!(!payload(&saved).contains("\"technique\""));
+}
+
+#[test]
+fn forged_ordinary_strikes_are_rejected_on_restore() {
+    let bundle = forge_bundle(13);
+    for skill in [PRIMITIVE_LIGHT_STRIKE, PRIMITIVE_HEAVY_STRIKE] {
+        let mut sim = armed(&bundle, THRUST);
+        sim.step(&[RegionIntent::UseSkill {
+            skill,
+            target: None,
+            aim: [1_000, 0],
+        }])
+        .unwrap();
+        for _ in 0..action_fsm::STARTUP_TICKS {
+            sim.step(&[IDLE]).unwrap();
+        }
+        let strike = sim.fighter(0).unwrap().active_strike.unwrap();
+        round_trip(&bundle, &sim);
+        let plain = serde_json::to_string(&strike).unwrap();
+        let edits: [fn(&mut StrikeSpec); 5] = [
+            |s| s.base_damage += 1,
+            |s| s.poise_damage += 1,
+            |s| s.hitstun_ticks += 1,
+            |s| s.hitstop_ticks += 1,
+            |s| s.whiff_extra_recovery_ticks += 1,
+        ];
+        for change in edits {
+            let mut altered = strike;
+            change(&mut altered);
+            let json = serde_json::to_string(&altered).unwrap();
+            assert!(forged(&bundle, &sim, &plain, &json).is_err(), "{json}");
+        }
+    }
 }
 
 #[test]

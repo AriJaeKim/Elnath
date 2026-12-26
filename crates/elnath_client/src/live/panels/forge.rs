@@ -9,6 +9,7 @@ use crate::{
     dialogue::{Speech, tr},
     hud,
     live::{Motion, QueuedIntent, RegionJournal, sample},
+    online::Snapshot,
     practice::permille,
 };
 use bevy::{ecs::change_detection::Tick, input::InputSystems, prelude::*};
@@ -295,18 +296,32 @@ struct PanelSnapshot {
     qualified: bool,
 }
 
-fn read_snapshot(panel: &ForgePanel, journal: Option<&RegionJournal>) -> PanelSnapshot {
-    let sim = journal.map(|journal| journal.sim());
+fn read_snapshot(
+    panel: &ForgePanel,
+    journal: Option<&RegionJournal>,
+    online: Option<&Snapshot>,
+) -> PanelSnapshot {
+    let (equipped, disciplines) = if let Some(snapshot) = online {
+        (
+            snapshot.owner.mastery.belt,
+            Some(&snapshot.owner.disciplines),
+        )
+    } else {
+        let sim = journal.map(|journal| journal.sim());
+        (
+            sim.and_then(|sim| sim.owner_mastery(0))
+                .map_or_else(TechniqueBeltView::default, |mastery| mastery.belt),
+            sim.and_then(|sim| sim.disciplines(0)),
+        )
+    };
     let need = slots(panel.picks).3.discipline_requirement();
     PanelSnapshot {
         row: panel.row,
         picks: panel.picks,
         belt: panel.belt,
-        equipped: sim
-            .and_then(|sim| sim.owner_mastery(0))
-            .map_or_else(TechniqueBeltView::default, |mastery| mastery.belt),
+        equipped,
         qualified: need.is_none_or(|need| {
-            sim.and_then(|sim| sim.disciplines(0)).is_some_and(|held| {
+            disciplines.is_some_and(|held| {
                 discipline_dedication_level(held, need.discipline, RulesRegistry::builtin())
                     >= need.min_level
             })
@@ -362,7 +377,7 @@ fn belt_text(speech: &Speech, belt: &TechniqueBeltView, slot: usize) -> String {
 
 fn refresh(
     panel: Res<ForgePanel>,
-    journal: Option<Res<RegionJournal>>,
+    (journal, online): (Option<Res<RegionJournal>>, Option<Res<Snapshot>>),
     speech: Res<Speech>,
     mut cache: Local<RefreshCache>,
     mut plate: Single<&mut Visibility, With<Plate>>,
@@ -380,7 +395,7 @@ fn refresh(
     }
 
     let speech_tick = Some(speech.last_changed());
-    let snapshot = read_snapshot(&panel, journal.as_deref());
+    let snapshot = read_snapshot(&panel, journal.as_deref(), online.as_deref());
     if cache.last_open
         && cache.speech_tick == speech_tick
         && cache.last_state == Some(snapshot)
@@ -459,7 +474,7 @@ fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::tests::{client_in, frame, lines, press, sim};
+    use crate::live::tests::{client_in, frame, lines, network_snapshot, press, sim};
     use elnath_core::{BuildingKind, MAX_STAMINA, RegionId};
     use elnath_sim::{Atlas, MM_PER_TICK, combat::CombatActionState, fighter::TechniqueSwing};
 
@@ -687,6 +702,50 @@ mod tests {
         tap(&mut app, KeyCode::KeyX);
         tap(&mut app, KeyCode::KeyK);
         assert!(!panel_visible(&mut app));
+    }
+
+    #[test]
+    fn online_forge_shows_owner_belt_and_discipline_changes() {
+        let mut atlas = forge_atlas();
+        atlas.step(&[inscribe(1, slots([0; BELT_ROW]))]).unwrap();
+        let mut snapshot = network_snapshot();
+        snapshot.owner.mastery = atlas.region([0, 0]).unwrap().owner_mastery(0).unwrap();
+        let mut app = App::new();
+        app.insert_resource(snapshot)
+            .insert_resource(Speech::new("en-US"))
+            .insert_resource(ForgePanel {
+                open: true,
+                picks: [0, 0, 0, 2, 0], // Heavy Edge
+                ..default()
+            })
+            .add_systems(Startup, spawn)
+            .add_systems(Update, refresh);
+        let requirement_color = |app: &mut App| {
+            let world = app.world_mut();
+            world
+                .query::<(&Line, &TextColor)>()
+                .iter(world)
+                .find_map(|(line, color)| matches!(line, Line::Needs).then_some(color.0))
+                .unwrap()
+        };
+        app.update();
+        let text = lines(&mut app);
+        assert!(text.contains("[1] ---"), "{text}");
+        assert!(
+            text.contains("[2] Thrust / Planted / Instant / None / None"),
+            "{text}"
+        );
+        assert!(text.contains("Needs Smithing Lv 2"), "{text}");
+        assert_eq!(requirement_color(&mut app), WARN);
+
+        app.world_mut()
+            .resource_mut::<Snapshot>()
+            .owner
+            .disciplines
+            .practise(DISCIPLINE_SMITHING, 5, RulesRegistry::builtin())
+            .unwrap();
+        app.update();
+        assert_eq!(requirement_color(&mut app), Color::WHITE);
     }
 
     #[test]

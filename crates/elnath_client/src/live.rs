@@ -1180,7 +1180,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn network_snapshot() -> crate::online::Snapshot {
+    pub(super) fn network_snapshot() -> crate::online::Snapshot {
         use elnath_net::{OwnerState, Who};
         let region = elnath_core::RegionId { seed: 8, ..REGION };
         let bundle = elnath_worldgen::generate(region).unwrap();

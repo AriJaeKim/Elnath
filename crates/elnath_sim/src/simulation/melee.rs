@@ -24,9 +24,6 @@ use elnath_core::{
 };
 use std::cell::RefCell;
 
-/// Light and heavy base damage matching `MECHANICS_LOCK.md` §4 and `hitbox.rs`.
-const LIGHT_STRIKE_DAMAGE: u32 = 10;
-const HEAVY_STRIKE_DAMAGE: u32 = 15;
 /// Training Spirit strike pushback in millimetres (small enough that an idle
 /// actor reaches 0 HP inside the 6 m leash while exercising `terrain.walk`).
 const SPIRIT_PUSHBACK_MM: u32 = 80;
@@ -129,18 +126,6 @@ fn horizontal_dist_mm(a: PositionMm, b: PositionMm) -> i64 {
     let dx = i128::from(b.0[0]) - i128::from(a.0[0]);
     let dz = i128::from(b.0[2]) - i128::from(a.0[2]);
     (dx * dx + dz * dz).unsigned_abs().isqrt() as i64
-}
-
-fn strike_spec_for(weight: StrikeWeight, attack_id: u32, facing: [i16; 2]) -> StrikeSpec {
-    let mut spec = match weight {
-        StrikeWeight::Light => StrikeSpec::light(attack_id, facing),
-        StrikeWeight::Heavy => StrikeSpec::heavy(attack_id, facing),
-    };
-    spec.base_damage = match weight {
-        StrikeWeight::Light => LIGHT_STRIKE_DAMAGE,
-        StrikeWeight::Heavy => HEAVY_STRIKE_DAMAGE,
-    };
-    spec
 }
 
 fn spirit_strike_spec(attack_id: u32, facing: [i16; 2]) -> StrikeSpec {
@@ -529,10 +514,7 @@ pub(super) fn resolve(
                         fighter.phase_ticks -= 1;
                     } else if let Some(ps) = fighter.pending_strike.take() {
                         let facing = if ps.aim != [0, 0] { ps.aim } else { [1_000, 0] };
-                        let spec = match fighter.technique {
-                            Some(technique) => technique.spec(ps.attack_id, facing),
-                            None => strike_spec_for(ps.weight, ps.attack_id, facing),
-                        };
+                        let spec = fighter.strike_spec(ps.weight, ps.attack_id, facing);
                         fighter.action = CombatActionState::Active;
                         fighter.phase_ticks = fighter.active_ticks();
                         fighter.active_strike = Some(spec);

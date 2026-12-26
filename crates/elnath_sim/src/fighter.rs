@@ -26,6 +26,9 @@ pub const BASE_POISE_THRESHOLD: u32 = 100;
 pub const GUARD_STANCE_DURATION_TICKS: u8 = 22;
 /// Longest legal post-strike recovery including heavy whiff penalty.
 pub const MAX_RECOVERY_PHASE_TICKS: u8 = STRIKE_RECOVERY_TICKS + 12;
+/// Ordinary strike damage matching `MECHANICS_LOCK.md` §4 and `hitbox.rs`.
+const LIGHT_STRIKE_DAMAGE: u32 = 10;
+const HEAVY_STRIKE_DAMAGE: u32 = 15;
 
 /// Final recovery ticks from which a dodge may start (`MECHANICS_LOCK.md` §4).
 pub const DODGE_CANCEL_RECOVERY_TICKS: u8 = 6;
@@ -342,6 +345,28 @@ impl Default for Fighter {
 }
 
 impl Fighter {
+    /// Resolve the same strike on activation and when validating a saved swing.
+    pub(crate) fn strike_spec(
+        &self,
+        weight: StrikeWeight,
+        attack_id: u32,
+        facing: [i16; 2],
+    ) -> StrikeSpec {
+        if let Some(technique) = self.technique {
+            return technique.spec(attack_id, facing);
+        }
+        match weight {
+            StrikeWeight::Light => StrikeSpec {
+                base_damage: LIGHT_STRIKE_DAMAGE,
+                ..StrikeSpec::light(attack_id, facing)
+            },
+            StrikeWeight::Heavy => StrikeSpec {
+                base_damage: HEAVY_STRIKE_DAMAGE,
+                ..StrikeSpec::heavy(attack_id, facing)
+            },
+        }
+    }
+
     pub(crate) fn startup_ticks(&self) -> u8 {
         self.technique.map_or(STARTUP_TICKS, |t| t.startup_ticks)
     }
@@ -433,10 +458,7 @@ impl Fighter {
                 CombatActionState::Startup => self
                     .pending_strike
                     .is_some_and(|strike| strike.weight == technique.strike.weight),
-                CombatActionState::Active => self.active_strike.is_some_and(|strike| {
-                    strike == technique.spec(strike.attack_id, strike.facing)
-                }),
-                CombatActionState::Recovery { .. } => true,
+                CombatActionState::Active | CombatActionState::Recovery { .. } => true,
                 _ => false,
             };
             if !striking || !technique.valid() {
@@ -472,6 +494,7 @@ impl Fighter {
                     && self.pending_strike.is_none()
                     && self.active_strike.is_some_and(|spec| {
                         spec.is_valid()
+                            && spec == self.strike_spec(spec.weight, spec.attack_id, spec.facing)
                             && self.active_contacts.attack_id == Some(spec.attack_id)
                             && valid_contacts(&self.active_contacts)
                     })
