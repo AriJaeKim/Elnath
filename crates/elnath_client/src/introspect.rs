@@ -24,9 +24,11 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::File,
-    io::{self, Write},
+    io::{self, Read, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 const SCHEMA_VERSION: u32 = 1;
@@ -183,6 +185,7 @@ struct Event {
     message: String,
 }
 
+#[derive(Clone)]
 struct Ring {
     rows: VecDeque<Event>,
     capacity: usize,
@@ -245,15 +248,16 @@ impl EventLog {
         ring.next += 1;
         ring.rows.push_back(event);
     }
+}
 
+impl Ring {
     fn read(&self, filter: Filter, limit: usize) -> EventPage {
-        let ring = self.ring();
-        let rows = ring.rows.iter().rev().filter(|e| filter.accepts(e));
+        let rows = self.rows.iter().rev().filter(|e| filter.accepts(e));
         let (total, next_cursor, items) = page(rows, filter.cursor, limit);
         EventPage {
             filter,
-            capacity: ring.capacity,
-            dropped: ring.next - ring.rows.len() as u64,
+            capacity: self.capacity,
+            dropped: self.next - self.rows.len() as u64,
             total,
             next_cursor,
             items: items.into_iter().cloned().collect(),
@@ -438,6 +442,7 @@ fn is_marker(word: &str) -> bool {
 
 fn is_secret(word: &str) -> bool {
     word.contains('@')
+        || has_hostname(word)
         || word
             .split_once(['=', ':'])
             .is_some_and(|(name, value)| is_marker(name) && !value.is_empty())
@@ -445,6 +450,25 @@ fn is_secret(word: &str) -> bool {
         || word.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| {
             (run.len() >= 16 && run.bytes().all(|b| b.is_ascii_hexdigit()))
                 || (run.len() >= 24 && run.contains(|c: char| c.is_ascii_digit()))
+        })
+}
+
+// Cover generated Windows names, personal PC names and local DNS labels,
+// including values inside fields such as "host=...:port".
+fn has_hostname(word: &str) -> bool {
+    if !word.contains(['-', '.']) {
+        return false;
+    }
+    word.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '.')
+        .any(|token| {
+            let token = token.trim_end_matches('.').to_ascii_lowercase();
+            let host = token.split('.').next().unwrap_or_default();
+            host.ends_with("-pc")
+                || ["desktop-", "laptop-", "win-"]
+                    .iter()
+                    .any(|prefix| host.starts_with(prefix))
+                || token.ends_with(".local")
+                || token.ends_with(".lan")
         })
 }
 
@@ -830,7 +854,7 @@ pub(crate) fn cloth_block(world: &World) -> Result<serde_json::Value, Error> {
 #[derive(Serialize)]
 struct Report {
     schema_version: u32,
-    /// The exit status requested by the capture: `success` or `error`.
+    /// Capture exit status (`success` or `error`), or `live` while playing.
     outcome: &'static str,
     /// BLAKE3 of `simulation`. Equal inputs give an equal hash on every run.
     state_hash: String,
@@ -843,7 +867,15 @@ struct Report {
     events: EventPage,
 }
 
-impl Report {
+/// Only the two windows in `report` advance. Neither the ECS nor the tracing
+/// ring is consulted again, even when the simulation advances between reads.
+struct Snapshot {
+    report: Report,
+    nodes: Vec<SceneNode>,
+    events: Ring,
+}
+
+impl Snapshot {
     fn read(
         world: &World,
         query: Query,
@@ -857,7 +889,8 @@ impl Report {
         for name in nodes.iter().flat_map(|n| &n.components) {
             *component_totals.entry(*name).or_default() += 1;
         }
-        Ok(Self {
+        let events = world.resource::<EventLog>().ring().clone();
+        let report = Report {
             schema_version: SCHEMA_VERSION,
             outcome,
             state_hash: elnath_core::digest(&simulation)?,
@@ -866,10 +899,39 @@ impl Report {
             presentation,
             component_totals,
             nodes: NodePage::read(&nodes, query),
-            events: world.resource::<EventLog>().read(filter, query.page_size),
+            events: events.read(filter, query.page_size),
+        };
+        Ok(Self {
+            report,
+            nodes,
+            events,
         })
     }
 
+    fn has_more(&self) -> bool {
+        self.report.nodes.next_cursor.is_some() || self.report.events.next_cursor.is_some()
+    }
+
+    fn advance(&mut self) {
+        let Report { nodes, events, .. } = &mut self.report;
+        if let Some(cursor) = nodes.next_cursor {
+            nodes.query.cursor = cursor;
+            *nodes = NodePage::read(&self.nodes, nodes.query);
+        } else {
+            nodes.query.cursor = nodes.total;
+            nodes.items.clear();
+        }
+        if let Some(cursor) = events.next_cursor {
+            events.filter.cursor = cursor;
+            *events = self.events.read(events.filter, nodes.query.page_size);
+        } else {
+            events.filter.cursor = events.total;
+            events.items.clear();
+        }
+    }
+}
+
+impl Report {
     fn write(&self, path: &Path) -> Result<(), Error> {
         let json = serde_json::to_vec_pretty(self)?;
         if json.len() > MAX_REPORT_BYTES {
@@ -929,6 +991,159 @@ fn stamp(
     }
 }
 
+#[derive(Resource)]
+struct Live {
+    listener: TcpListener,
+    query: Query,
+    filter: Filter,
+}
+
+/// Only a port is configurable. Dropping the app closes the listener and any
+/// in-flight connection. File capture and live inspection share one log.
+pub(crate) fn register_live(
+    app: &mut App,
+    port: Option<u16>,
+    query: Query,
+    filter: Filter,
+) -> io::Result<()> {
+    let Some(port) = port else { return Ok(()) };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    listener.set_nonblocking(true)?;
+    println!("Live Argus listening on {}", listener.local_addr()?);
+    if !app.world().contains_resource::<EventLog>() {
+        app.init_resource::<EventLog>().add_systems(First, stamp);
+    }
+    app.insert_resource(Live {
+        listener,
+        query,
+        filter,
+    })
+    .add_systems(Last, serve_live);
+    Ok(())
+}
+
+const NEXT: &[u8; 5] = b"NEXT\n";
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Serialize)]
+struct LivePage<'a> {
+    snapshot_id: u64,
+    page_index: usize,
+    next_page: Option<usize>,
+    #[serde(flatten)]
+    report: &'a Report,
+}
+
+impl LivePage<'_> {
+    fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut line = serde_json::to_vec(self)?;
+        line.push(b'\n');
+        if line.len() > MAX_REPORT_BYTES {
+            return Err("Inspection exceeds its size limit".into());
+        }
+        Ok(line)
+    }
+}
+
+/// One reader, one frozen snapshot and at most one pending response. Never
+/// wait for socket I/O on the game thread. A slow reader expires on inactivity.
+struct Reader {
+    stream: TcpStream,
+    last_progress: Instant,
+    received: usize,
+    snapshot: Option<Snapshot>,
+    page_index: usize,
+    response: Vec<u8>,
+    sent: usize,
+}
+
+impl Reader {
+    fn accept(listener: &TcpListener) -> io::Result<Self> {
+        let (stream, _) = listener.accept()?;
+        stream.set_nonblocking(true)?;
+        Ok(Self {
+            stream,
+            last_progress: Instant::now(),
+            received: 0,
+            snapshot: None,
+            page_index: 0,
+            response: Vec::new(),
+            sent: 0,
+        })
+    }
+
+    fn poll(&mut self, world: &World, live: &Live, id: u64) -> Result<bool, Error> {
+        if self.last_progress.elapsed() >= IDLE_TIMEOUT {
+            return Ok(false);
+        }
+        if self.response.is_empty() {
+            let mut buf = [0; NEXT.len()];
+            let expected = &NEXT[self.received..];
+            let count = match self.stream.read(&mut buf[..expected.len()]) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+                result => result?,
+            };
+            if count == 0 || buf[..count] != expected[..count] {
+                return Ok(false);
+            }
+            self.last_progress = Instant::now();
+            self.received += count;
+            if self.received < NEXT.len() {
+                return Ok(true);
+            }
+            self.received = 0;
+            let snapshot = match &mut self.snapshot {
+                Some(snapshot) => {
+                    snapshot.advance();
+                    snapshot
+                }
+                None => {
+                    self.snapshot
+                        .insert(Snapshot::read(world, live.query, live.filter, "live")?)
+                }
+            };
+            self.response = LivePage {
+                snapshot_id: id,
+                page_index: self.page_index,
+                next_page: snapshot.has_more().then_some(self.page_index + 1),
+                report: &snapshot.report,
+            }
+            .encode()?;
+            self.sent = 0;
+        }
+        match self.stream.write(&self.response[self.sent..]) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+            Ok(0) => return Ok(false),
+            result => self.sent += result?,
+        }
+        self.last_progress = Instant::now();
+        if self.sent < self.response.len() {
+            return Ok(true);
+        }
+        self.response.clear();
+        self.page_index += 1;
+        Ok(self.snapshot.as_ref().is_some_and(Snapshot::has_more))
+    }
+}
+
+fn serve_live(world: &World, mut reader: Local<Option<Reader>>, mut id: Local<u64>) {
+    let live = world.resource::<Live>();
+    if reader.is_none() {
+        let Ok(new) = Reader::accept(&live.listener) else {
+            return;
+        };
+        *reader = Some(new);
+        *id += 1;
+    }
+    // Malformed requests, unavailable state and encoding failures close this
+    // connection without echoing input, sending partial JSON or exiting play.
+    if let Some(active) = reader.as_mut()
+        && !active.poll(world, live, *id).unwrap_or(false)
+    {
+        *reader = None;
+    }
+}
+
 // Every capture mode ends by requesting an exit, including on failure. Waiting
 // for that request keeps this out of the capture systems and their reports.
 fn export(world: &mut World) {
@@ -948,8 +1163,8 @@ fn export(world: &mut World) {
     let Some(request) = world.remove_resource::<Request>() else {
         return;
     };
-    match Report::read(world, request.query, request.filter, outcome)
-        .and_then(|report| report.write(&request.path))
+    match Snapshot::read(world, request.query, request.filter, outcome)
+        .and_then(|snapshot| snapshot.report.write(&request.path))
     {
         Ok(()) => println!("Inspected {}", request.path.display()),
         Err(err) => {
@@ -1068,18 +1283,18 @@ mod tests {
             log.push(severity, target, target);
         }
         let seqs = |page: &EventPage| page.items.iter().map(|e| e.seq).collect::<Vec<_>>();
-        let all = log.read(Filter::default(), MAX_PAGE_LIMIT);
+        let all = log.ring().read(Filter::default(), MAX_PAGE_LIMIT);
         assert_eq!((all.capacity, all.dropped, all.total), (4, 2, 4));
         assert_eq!(seqs(&all), [5, 4, 3, 2]);
         let filter = |text| Filter::parse(text).unwrap();
-        let render = log.read(filter("render:debug:0"), 2);
+        let render = log.ring().read(filter("render:debug:0"), 2);
         assert_eq!((render.total, render.next_cursor), (3, Some(2)));
         assert_eq!(seqs(&render), [5, 3]);
-        let rest = log.read(filter("render:debug:2"), 2);
+        let rest = log.ring().read(filter("render:debug:2"), 2);
         assert_eq!((seqs(&rest), rest.next_cursor), (vec![2], None));
-        assert_eq!(seqs(&log.read(filter("render:warn:0"), 9)), [5, 2]);
-        assert_eq!(seqs(&log.read(filter("all:error:0"), 9)), [5, 4]);
-        assert_eq!(log.read(filter("audio:debug:0"), 9).total, 0);
+        assert_eq!(seqs(&log.ring().read(filter("render:warn:0"), 9)), [5, 2]);
+        assert_eq!(seqs(&log.ring().read(filter("all:error:0"), 9)), [5, 4]);
+        assert_eq!(log.ring().read(filter("audio:debug:0"), 9).total, 0);
         for bad in [
             "render",
             "all:loud:0",
@@ -1094,7 +1309,7 @@ mod tests {
             full.push(Severity::Info, "app", "x");
         }
         assert_eq!(full.ring().rows.len(), EVENT_CAPACITY);
-        assert_eq!(full.read(Filter::default(), 1).dropped, 10);
+        assert_eq!(full.ring().read(Filter::default(), 1).dropped, 10);
     }
 
     #[test]
@@ -1235,7 +1450,7 @@ mod tests {
             info!("Style {:?}", silk::RenderStyleMode::Zzz);
             tracing::trace!("dropped");
         });
-        let page = log.read(Filter::default(), MAX_PAGE_LIMIT);
+        let page = log.ring().read(Filter::default(), MAX_PAGE_LIMIT);
         let [style, missing] = &page.items[..] else {
             panic!("{page:?}")
         };
@@ -1249,7 +1464,9 @@ mod tests {
     }
 
     fn report(app: &App, query: Query) -> Report {
-        Report::read(app.world(), query, Filter::default(), "success").unwrap()
+        Snapshot::read(app.world(), query, Filter::default(), "success")
+            .unwrap()
+            .report
     }
 
     fn played(inspected: bool) -> App {
@@ -1295,6 +1512,236 @@ mod tests {
         let moved = report(&moved, Query::default());
         assert_ne!(full.state_hash, moved.state_hash);
         assert_ne!(full.scene_hash, moved.scene_hash);
+    }
+
+    #[test]
+    fn live_is_opt_in_and_only_a_port_can_be_configured() {
+        let parse =
+            |args: &[&str]| crate::Options::parse(args.iter().map(std::ffi::OsString::from));
+        let mut app = App::new();
+        let off = parse(&[]).unwrap();
+        assert!(off.inspect_live.is_none());
+        register_live(
+            &mut app,
+            off.inspect_live,
+            Query::default(),
+            Filter::default(),
+        )
+        .unwrap();
+        assert!(!app.world().contains_resource::<Live>());
+        assert!(recorder(&mut app).is_none());
+        for invalid in [
+            "--inspect-live",
+            "--inspect-live 65536",
+            "--inspect-live 192.0.2.1:1234",
+            "--inspect-live 1 --inspect-live 2",
+        ] {
+            assert!(parse(&invalid.split_whitespace().collect::<Vec<_>>()).is_none());
+        }
+        let on = parse(&[
+            "--inspect-live",
+            "0",
+            "--inspect-page",
+            "4:7:0",
+            "--inspect-events",
+            "render:warn:0",
+        ])
+        .unwrap();
+        register_live(
+            &mut app,
+            on.inspect_live,
+            on.inspect_page.unwrap(),
+            on.inspect_events.unwrap(),
+        )
+        .unwrap();
+        let live = app.world().resource::<Live>();
+        let addr = live.listener.local_addr().unwrap();
+        assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
+        assert_ne!(addr.port(), 0);
+        assert_eq!(live.query, Query::new(4, 7, 0));
+        assert_eq!(live.filter, Filter::parse("render:warn:0").unwrap());
+        assert!(recorder(&mut app).is_some());
+    }
+
+    // Drive Last on this thread, including partial reads/writes, without a
+    // renderer, sleeps or assumptions about TCP packet boundaries.
+    fn next_page(app: &mut App, stream: &mut TcpStream) -> serde_json::Value {
+        stream.write_all(NEXT).unwrap();
+        read_page(app, stream)
+    }
+
+    fn read_page(app: &mut App, stream: &mut TcpStream) -> serde_json::Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut line = Vec::new();
+        let mut buf = [0; 4096];
+        while !line.ends_with(b"\n") {
+            assert!(Instant::now() < deadline, "no complete response");
+            frame(app, 0);
+            match stream.read(&mut buf) {
+                Ok(0) => panic!("unexpected EOF"),
+                Ok(n) => line.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => panic!("{e}"),
+            }
+            assert!(line.len() <= MAX_REPORT_BYTES);
+        }
+        serde_json::from_slice(&line).unwrap()
+    }
+
+    #[test]
+    fn loopback_pages_freeze_nodes_logs_and_replay_until_reconnect() {
+        let mut app = client();
+        register_live(&mut app, Some(0), Query::new(32, 10, 0), Filter::default()).unwrap();
+        let addr = app
+            .world()
+            .resource::<Live>()
+            .listener
+            .local_addr()
+            .unwrap();
+        let connect = || {
+            let stream = TcpStream::connect(addr).unwrap();
+            stream.set_nonblocking(true).unwrap();
+            stream
+        };
+        let host = ["DESKTOP", "ABC1234"].join("-");
+        let log = app.world().resource::<EventLog>().clone();
+        for i in 0..23 {
+            app.world_mut()
+                .spawn((Transform::default(), Name::new(format!("{host} {i}"))));
+            log.push(Severity::Warn, &host, "asset /private/some file.vrm");
+        }
+        let digest = |app: &App| {
+            app.world()
+                .resource::<RegionJournal>()
+                .sim()
+                .digest()
+                .unwrap()
+        };
+        let before = digest(&app);
+        let mut stream = connect();
+        // A fragmented request cannot take a snapshot before the full command.
+        stream.write_all(b"NE").unwrap();
+        frame(&mut app, 0);
+        log.push(Severity::Info, "qa.local", "last before read");
+        stream.write_all(b"XT\n").unwrap();
+        let mut ids = Vec::new();
+        let mut seqs = Vec::new();
+        let baseline = read_page(&mut app, &mut stream);
+        assert_eq!(baseline["simulation"]["replay_digest"], before);
+        assert_eq!(digest(&app), before);
+        assert_eq!(
+            baseline["events"]["items"][0]["message"],
+            "last before read"
+        );
+        assert_eq!(baseline["events"]["items"][1]["message"], "asset <path>");
+        assert_eq!(baseline["events"]["items"][1]["source"], SECRET);
+        hold(&mut app, KeyCode::KeyW, 1);
+        app.world_mut()
+            .spawn((Transform::default(), Name::new("late node")));
+        for _ in 0..EVENT_CAPACITY {
+            log.push(Severity::Error, "app", "late event");
+        }
+        assert_ne!(digest(&app), before);
+        let mut index = 0;
+        let mut page = baseline.clone();
+        loop {
+            let text = page.to_string();
+            for private in [&host[..], "/private/", "file.vrm", "qa.local", "late event"] {
+                assert!(!text.contains(private), "{private}");
+            }
+            assert_eq!(page["page_index"], index);
+            for field in [
+                "snapshot_id",
+                "state_hash",
+                "scene_hash",
+                "simulation",
+                "presentation",
+                "component_totals",
+            ] {
+                assert_eq!(page[field], baseline[field]);
+            }
+            for node in page["nodes"]["items"].as_array().unwrap() {
+                assert_ne!(node["name"], "late node");
+                ids.push(node["id"].as_u64().unwrap());
+            }
+            for event in page["events"]["items"].as_array().unwrap() {
+                seqs.push(event["seq"].as_u64().unwrap());
+            }
+            index += 1;
+            if page["next_page"].is_null() {
+                assert!(page["nodes"]["next_cursor"].is_null());
+                assert!(page["events"]["next_cursor"].is_null());
+                break;
+            }
+            assert_eq!(page["next_page"], index);
+            page = next_page(&mut app, &mut stream);
+        }
+        assert!(index >= 3);
+        assert_eq!(
+            ids,
+            (0..baseline["nodes"]["total"].as_u64().unwrap()).collect::<Vec<_>>()
+        );
+        assert_eq!(seqs, (0u64..24).rev().collect::<Vec<_>>());
+        let refreshed = next_page(&mut app, &mut connect());
+        assert_ne!(refreshed["snapshot_id"], baseline["snapshot_id"]);
+        assert_ne!(refreshed["scene_hash"], baseline["scene_hash"]);
+        assert_eq!(refreshed["simulation"]["replay_digest"], digest(&app));
+        assert_eq!(refreshed["events"]["items"][0]["message"], "late event");
+        assert_replay(&app);
+    }
+
+    #[test]
+    fn live_rejects_other_commands_and_pages_filtered_events_past_the_scene() {
+        let mut app = client();
+        let filter = Filter::parse("render:warn:1").unwrap();
+        register_live(&mut app, Some(0), Query::new(0, 2, usize::MAX), filter).unwrap();
+        let live = app.world().resource::<Live>();
+        let addr = live.listener.local_addr().unwrap();
+        let log = app.world().resource::<EventLog>();
+        for _ in 0..5 {
+            log.push(Severity::Warn, "bevy_render", "visible");
+            log.push(Severity::Info, "bevy_render", "below threshold");
+            log.push(Severity::Error, "app", "other category");
+        }
+        let mut bad = TcpStream::connect(addr).unwrap();
+        bad.write_all(b"STEP\n").unwrap();
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        // Matching sequence numbers are 12, 9, 6, 3, 0. Cursor 1 skips 12.
+        for expected in [[9, 6], [3, 0]] {
+            let page = next_page(&mut app, &mut stream);
+            assert!(page["nodes"]["items"].as_array().unwrap().is_empty());
+            assert_eq!(page["events"]["total"], 5);
+            assert_eq!(page["events"]["items"][0]["seq"], expected[0]);
+            assert_eq!(page["events"]["items"][1]["seq"], expected[1]);
+            assert_eq!(page["next_page"].is_null(), expected[1] == 0);
+        }
+        bad.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        match bad.read(&mut [0]) {
+            Ok(0) => {}
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            result => panic!("unexpected response to STEP: {result:?}"),
+        }
+        assert_replay(&app);
+    }
+
+    #[test]
+    fn live_cap_includes_metadata_and_line_terminator() {
+        let mut report = report(&played(false), Query::default());
+        let encode = |report: &Report| {
+            LivePage {
+                snapshot_id: 1,
+                page_index: 0,
+                next_page: None,
+                report,
+            }
+            .encode()
+        };
+        let spare = MAX_REPORT_BYTES - encode(&report).unwrap().len();
+        report.scene_hash.push_str(&"a".repeat(spare));
+        assert_eq!(encode(&report).unwrap().len(), 256 * 1024);
+        report.scene_hash.push('a');
+        assert!(encode(&report).is_err());
     }
 
     #[test]
