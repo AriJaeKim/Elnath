@@ -667,7 +667,7 @@ fn illuminate(
     time: Res<Time>,
     suite: Option<Res<crate::qa::Suite>>,
     mut state: Local<Option<(f32, f32)>>,
-    mut lights: Query<(&Lantern, &mut PointLight)>,
+    mut lights: Query<(Ref<Lantern>, &mut PointLight)>,
     palette: Res<Palette>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -691,15 +691,15 @@ fn illuminate(
         time.delta_secs(),
     );
     let next = (level, warmth);
-    if *state == Some(next) && !palette.is_changed() {
-        return;
-    }
+    let refresh = *state != Some(next) || palette.is_changed();
     *state = Some(next);
     let gain = level * warmth;
     for (lamp, mut light) in &mut lights {
-        light.intensity = lamp.0 * gain;
+        if refresh || lamp.is_added() {
+            light.intensity = lamp.0 * gain;
+        }
     }
-    if let Some(mut paper) = materials.get_mut(&palette.paper) {
+    if refresh && let Some(mut paper) = materials.get_mut(&palette.paper) {
         paper.emissive = LinearRgba::rgb(4.6 * gain, 1.55 * gain, 0.22 * gain);
     }
 }
@@ -755,6 +755,11 @@ fn attach_missing_cones(
     }
 }
 
+// Each frame the first cone in a group owns the upload. Keep the scratch
+// capacity across frames and release handles when their lanterns disappear.
+#[derive(Default)]
+struct ConeGroups(Vec<(GaslampConeUniform, Handle<GaslampConeUniform>)>);
+
 /// Updates analytic Pegoraro–Parker gaslamp cones from live lamp `PointLight.intensity`,
 /// weather rain scatter density, and rest-position [`PlazaSvfGi`] shelter gain.
 /// Zero heap allocations and zero re-uploads when swaying lamps settle.
@@ -763,14 +768,15 @@ fn glow(
     lamps: Query<&PointLight, With<Lantern>>,
     mut cones: Query<(
         &GaslampCone,
-        &MeshMaterial3d<GaslampConeUniform>,
+        &mut MeshMaterial3d<GaslampConeUniform>,
         &mut Visibility,
     )>,
     mut cone_materials: ResMut<Assets<GaslampConeUniform>>,
+    mut groups: Local<ConeGroups>,
 ) {
     let enabled = cone::cones_enabled(*effects);
-    let rain = shade.rain;
-    for (cone, material, mut visible) in &mut cones {
+    groups.0.clear();
+    for (cone, mut material, mut visible) in &mut cones {
         let Ok(light) = lamps.get(cone.lamp) else {
             visible.set_if_neq(Visibility::Hidden);
             continue;
@@ -781,19 +787,31 @@ fn glow(
         } else {
             0.0
         };
-        let next = GaslampConeUniform::instanced(intensity, rain);
-        if cone_materials
-            .get(&material.0)
-            .is_some_and(|cur| *cur != next)
-            && let Some(mut mat) = cone_materials.get_mut(&material.0)
-        {
-            *mat = next;
-        }
+        // Hidden cones park at zero once. Read current rain on reactivation.
+        let next = GaslampConeUniform::instanced(intensity, if active { shade.rain } else { 0. });
         visible.set_if_neq(if active {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
+        if let Some((_, shared)) = groups.0.iter().find(|(uniform, _)| *uniform == next) {
+            if material.0 != *shared {
+                material.0 = shared.clone();
+            }
+            continue;
+        }
+        // Previously identical cones can diverge (e.g. dusk after all were
+        // hidden). Never overwrite a handle already used by another group.
+        if groups.0.iter().any(|(_, used)| *used == material.0) {
+            material.0 = cone_materials.add(next);
+        } else if cone_materials.get(&material.0) != Some(&next) {
+            if let Some(mut mat) = cone_materials.get_mut(&material.0) {
+                *mat = next;
+            } else {
+                material.0 = cone_materials.add(next);
+            }
+        }
+        groups.0.push((next, material.0.clone()));
     }
 }
 
@@ -1897,6 +1915,84 @@ mod tests {
             "dusk={at_dusk} mid={mid_night} full={full_night}"
         );
         assert!((full_night - at_dusk * NIGHT_LAMP_GAIN).abs() < 1e-2);
+    }
+
+    #[test]
+    fn settled_hours_light_late_street_lanterns_and_park_hidden_cones() {
+        for (hour, lumens) in [(TimeOfDay::Dusk, 4300.), (TimeOfDay::Night, 5375.)] {
+            let mut app = pool_app();
+            let clock = phase(hour, Weather::Clear);
+            app.insert_resource(Sky(clock))
+                .insert_resource(Shade::from(clock))
+                .insert_resource(Effects::FULL)
+                .add_systems(Update, (attach_missing_cones, illuminate, glow).chain());
+            app.update();
+            app.update();
+            let paper_tick = app
+                .world()
+                .resource_ref::<Assets<StandardMaterial>>()
+                .last_changed();
+            let late = app.world_mut().spawn(lantern(STREET_LUMENS)).id();
+            let twin = app.world_mut().spawn(lantern(STREET_LUMENS)).id();
+            let forge = app.world_mut().spawn(lantern(FORGE_LUMENS)).id();
+            app.update();
+            assert_eq!(
+                app.world().get::<PointLight>(late).unwrap().intensity,
+                lumens
+            );
+            assert_eq!(
+                app.world()
+                    .resource_ref::<Assets<StandardMaterial>>()
+                    .last_changed(),
+                paper_tick
+            );
+            let cone = |app: &mut App, lamp| {
+                let world = app.world_mut();
+                let (_, material, visibility) = world
+                    .query::<(
+                        &GaslampCone,
+                        &MeshMaterial3d<GaslampConeUniform>,
+                        &Visibility,
+                    )>()
+                    .iter(world)
+                    .find(|(cone, _, _)| cone.lamp == lamp)
+                    .unwrap();
+                (material.0.id(), *visibility)
+            };
+            assert_eq!(cone(&mut app, late), cone(&mut app, twin));
+            assert_eq!(cone(&mut app, late).1, Visibility::Inherited);
+            assert_ne!(cone(&mut app, late).0, cone(&mut app, forge).0);
+            app.insert_resource(Effects::NONE);
+            app.update();
+            let tick = |app: &App| {
+                app.world()
+                    .resource_ref::<Assets<GaslampConeUniform>>()
+                    .last_changed()
+            };
+            let hidden_tick = tick(&app);
+            for rain in [0.25, 0.75, 1.] {
+                app.world_mut().resource_mut::<Shade>().rain = rain;
+                app.update();
+                assert_eq!(tick(&app), hidden_tick);
+                assert_eq!(cone(&mut app, late).1, Visibility::Hidden);
+            }
+            app.insert_resource(Effects::FULL);
+            app.update();
+            let (handle, visibility) = cone(&mut app, late);
+            assert_eq!(visibility, Visibility::Inherited);
+            assert_eq!(handle, cone(&mut app, twin).0);
+            assert_ne!(handle, cone(&mut app, forge).0);
+            let material = app
+                .world()
+                .resource::<Assets<GaslampConeUniform>>()
+                .get(handle)
+                .unwrap();
+            assert_eq!(material.scatter_params.z, 1.);
+            assert_eq!(
+                material.color_intensity.w,
+                cone::cone_intensity_from_lumens(lumens)
+            );
+        }
     }
 
     #[test]

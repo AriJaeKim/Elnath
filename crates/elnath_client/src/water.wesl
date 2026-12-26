@@ -30,6 +30,13 @@ struct WaterOptics {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> water: WaterOptics;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var floor_albedo: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var floor_sampler: sampler;
+
+const SLATE_TILE_M = 2.4;
+const SLATE_MEAN = vec3<f32>(0.067, 0.077, 0.095);
+const MAX_FLOOR_SHIFT_M = 0.06;
+const AIR_TO_WATER = 0.75;
 
 const MIN_DENOM: f32 = 1e-5;
 const TAU: f32 = 6.28318530718;
@@ -255,6 +262,17 @@ fn snow_sss_tint(
     return tint * scatter_weight * clamp(coverage, 0.0, 1.0);
 }
 
+// Subtract the flat-interface ray so still water stays registered with
+// the floor. Limit travel to half the optical depth (which vanishes at
+// the rim), and to 6 cm even for a nearly horizontal ray.
+fn floor_shift_m(n: vec3<f32>, v: vec3<f32>, depth_m: f32) -> vec2<f32> {
+    let bent = refract(-v, n, AIR_TO_WATER);
+    let flat = refract(-v, vec3<f32>(0.0, 1.0, 0.0), AIR_TO_WATER);
+    let shift = depth_m * (bent.xz / max(-bent.y, 0.1) - flat.xz / max(-flat.y, 0.1));
+    let cap_m = min(MAX_FLOOR_SHIFT_M, 0.5 * depth_m);
+    return shift * min(1.0, cap_m / max(length(shift), MIN_DENOM));
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let world_pos = in.world_position.xyz;
@@ -296,7 +314,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let shallow_rgb = clamp(water.shallow_tint_and_f0.xyz, vec3<f32>(0.0), vec3<f32>(MAX_TINT_CHANNEL));
     let deep_rgb = clamp(water.deep_tint_and_caustics.xyz, vec3<f32>(0.0), vec3<f32>(MAX_TINT_CHANNEL));
-    let body = mix(deep_rgb, shallow_rgb, transmittance);
+    var floor_gain = vec3<f32>(1.0);
+    @if(VERTEX_UVS_A) {
+        let floor_uv = (in.uv + floor_shift_m(ripple_n, view_dir, depth_m)) / SLATE_TILE_M;
+        let texel = textureSampleBias(floor_albedo, floor_sampler, floor_uv, view.mip_bias).rgb;
+        // Only the transmitted light carries slate detail. Fade it out under
+        // shore foam, leaving the brass and the fixed shoreline undistorted.
+        let reveal = smoothstep(0.08, 0.16, depth_m);
+        floor_gain = mix(floor_gain, clamp(texel / SLATE_MEAN, vec3<f32>(0.25), vec3<f32>(2.0)), 0.55 * reveal);
+    }
+    let body = mix(deep_rgb, shallow_rgb * floor_gain, transmittance);
     let lit_body = body + shallow_rgb * caustic;
     let refl_dir = reflect(-view_dir, ripple_n);
     let sky_t = clamp(refl_dir.y, 0.0, 1.0);
