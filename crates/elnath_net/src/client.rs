@@ -46,12 +46,20 @@ pub struct Owner {
     seat: Option<(RetryTarget, u32)>,
     /// The latest submission outlives its link only on the same server.
     last: Option<(RetryTarget, Submit)>,
-    /// Wrapping low-16-bit tick of the latest applied `OwnerTickAck` / `OwnerLedgerDelta`.
-    /// The server's reliable `OWNER_KEEPALIVE_TICKS` ack keeps it within the
-    /// `newer_tick` half-range however long the owner stays idle.
-    last_tick: Option<u16>,
+    /// Movement can beat the ordered crossing. Never apply its coordinates
+    /// until the ledger establishes the next region's frame.
+    pending_ack: Option<OwnerTickAck>,
     /// 3-bit region crossing epoch matching the server's `Seat::region_epoch`.
     region_epoch: u8,
+}
+
+/// Reliable keepalives keep the wrapping tick within half-range. While
+/// paused, a submission or its hold countdown can advance on the same tick.
+fn advances(ack: &OwnerTickAck, previous: &OwnerTickAck) -> bool {
+    newer_tick(ack.tick(), previous.tick())
+        || (ack.tick() == previous.tick()
+            && (newer(ack.seq(), previous.seq())
+                || (ack.seq() == previous.seq() && ack.remaining() < previous.remaining())))
 }
 
 impl Owner {
@@ -62,7 +70,7 @@ impl Owner {
             self.state,
             self.seat,
             self.last_ack,
-            self.last_tick,
+            self.pending_ack,
             self.region_epoch,
         ) = (None, None, None, None, 0);
     }
@@ -78,12 +86,26 @@ impl Owner {
             // The ordered crossing establishes a new coordinate frame. Even
             // an equal tick needs its new body, without travel between regions.
             self.region_epoch = delta.ack.region_epoch();
-            self.last_tick = None;
+            self.last_ack = None;
         }
         self.apply_ack(delta.ack, region_changed || skills_changed);
+        if region_changed && let Some(ack) = self.pending_ack.take() {
+            self.apply_ack(ack, false);
+        }
     }
 
     pub(crate) fn apply_tick_ack(&mut self, ack: OwnerTickAck) {
+        if ack.region_epoch() == ((self.region_epoch + 1) & 0x07) {
+            if self.state.is_some()
+                && self
+                    .pending_ack
+                    .as_ref()
+                    .is_none_or(|old| advances(&ack, old))
+            {
+                self.pending_ack = Some(ack);
+            }
+            return;
+        }
         self.apply_ack(ack, false);
     }
 
@@ -94,25 +116,16 @@ impl Owner {
         if ack.region_epoch() != self.region_epoch {
             return;
         }
-        let tick = ack.tick();
-        if let Some(prev) = self.last_tick
-            && !newer_tick(tick, prev)
+        if let Some(old) = &self.last_ack
+            && !advances(&ack, old)
         {
-            // While the server is paused, `ack.tick() == prev` may still carry a
-            // newer submission sequence or hold countdown.
-            let same_tick_progress = tick == prev
-                && (newer(ack.seq(), state.seq)
-                    || (ack.seq() == state.seq && ack.remaining() < state.remaining));
-            if !same_tick_progress {
-                return;
-            }
+            return;
         }
         if authoritative_stride {
             ack.apply_without_stride(state);
         } else {
             ack.apply(state);
         }
-        self.last_tick = Some(tick);
         self.last_ack = Some(ack);
     }
 }
@@ -154,7 +167,7 @@ fn receive(
         }
         owner.state = Some(state);
         owner.last_ack = None;
-        owner.last_tick = None;
+        owner.pending_ack = None;
         owner.region_epoch = 0;
     }
     if let Some(mut delta_inbox) = delta_inbox {
@@ -495,6 +508,68 @@ mod tests {
                 assert_eq!(owner.last_ack, Some(new));
             }
         }
+    }
+
+    #[test]
+    fn movement_and_crossing_converge_in_either_order() {
+        for crossing_first in [false, true] {
+            let mut owner = paused_owner();
+            owner.region_epoch = 7;
+            let original = owner.state.as_ref().unwrap().body;
+            let mut body = original;
+            body.position.0[0] = 50;
+            let crossing = OwnerTickAck::new(65535, u32::MAX, 0, body, None, None, 0);
+            let mut delta = ledger(crossing);
+            delta.dirty |= ledger_dirty::REGION;
+            let region = Some(RegionId {
+                seed: 8,
+                x: 1,
+                z: 0,
+            });
+            delta.region = Some(region);
+            body.position.0[0] += 75;
+            let newest = OwnerTickAck::new(0, 0, 7, body, None, None, 0);
+            let movements = [
+                OwnerTickAck::new(65535, 0, 9, crossing.body, None, None, 0),
+                newest,
+                OwnerTickAck::new(0, 0, 8, crossing.body, None, None, 0),
+                crossing,
+                OwnerTickAck::new(1, 1, 0, original, None, None, 7),
+            ];
+            if crossing_first {
+                owner.apply_ledger_delta(delta.clone());
+            }
+            for ack in movements {
+                owner.apply_tick_ack(ack);
+            }
+            if !crossing_first {
+                assert_eq!(owner.state.as_ref().unwrap().body, original);
+                owner.apply_ledger_delta(delta);
+            }
+            let state = owner.state.unwrap();
+            assert_eq!(state.region, region);
+            assert_eq!(state.met, [3]);
+            assert_eq!((state.seq, state.remaining, state.body), (0, 7, body));
+            let mut skills = elnath_core::Skills::default();
+            skills.travel(75);
+            assert_eq!(state.skills, skills);
+            assert_eq!(owner.last_ack, Some(newest));
+            assert_eq!(owner.pending_ack, None);
+        }
+    }
+
+    #[test]
+    fn pending_movement_is_scoped_to_the_next_epoch_and_link() {
+        let mut owner = paused_owner();
+        let body = owner.state.as_ref().unwrap().body;
+        let ack = |epoch| OwnerTickAck::new(12, 5, 0, body, None, None, epoch);
+        owner.apply_tick_ack(ack(2));
+        owner.apply_tick_ack(ack(7));
+        assert_eq!(owner.pending_ack, None);
+        owner.apply_tick_ack(ack(1));
+        assert_eq!(owner.pending_ack, Some(ack(1)));
+        owner.unseat();
+        assert_eq!(owner.pending_ack, None);
     }
 
     #[test]

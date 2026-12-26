@@ -10,7 +10,7 @@ use bevy_app::App;
 use child::{Running, drain, lines_within, output_within};
 use common::{addr, seat_file, udp::free_port};
 use elnath_net::*;
-use elnath_sim::RegionIntent::Gift;
+use elnath_sim::RegionIntent::{Gift, Move};
 use gift::{SEED, beside_a_resident, gifts, items};
 use std::{
     fs,
@@ -41,6 +41,31 @@ fn command_for(port: u16, save: &Path, seed: u64, players: usize) -> process::Co
 
 fn serve(port: u16, save: &Path) -> Running {
     serve_with(&mut command(port, save))
+}
+
+/// A normal start must refuse without writing. Only the offline command
+/// printed by the server can prepare this solo atlas for the next start.
+fn refuse_then_import(port: u16, save: &Path, reason: &str) {
+    let atlas = fs::read(save).unwrap();
+    let seats = seat_file(save);
+    let before = fs::read(&seats).ok();
+    let (status, output, error) = output_within(&mut command(port, save), LIMIT);
+    assert_eq!(status.and_then(|s| s.code()), Some(1), "{error}");
+    assert_eq!(output, "");
+    assert!(error.contains(reason), "{error}");
+    assert!(
+        error.contains("elnath_server --import-solo --save <path>"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&seats).ok(), before);
+    assert_eq!(fs::read(save).unwrap(), atlas);
+
+    let mut import = process::Command::new(env!("CARGO_BIN_EXE_elnath_server"));
+    import.args(["--import-solo", "--save"]).arg(save);
+    let (status, output, error) = output_within(&mut import, LIMIT);
+    assert_eq!(status.and_then(|s| s.code()), Some(0), "{error}");
+    assert_eq!(output, "");
+    assert_eq!(fs::read(save).unwrap(), atlas);
 }
 
 fn serve_with(command: &mut process::Command) -> Running {
@@ -117,13 +142,17 @@ fn a_gift_resent_to_a_killed_and_restarted_server_binary_gives_one_item() {
 
     // Explicitly migrate the solo save before starting the server.
     assert!(!seats.exists());
-    ZoneSave::import_solo(&save).unwrap();
+    refuse_then_import(port, &save, "is missing");
     let mut server = serve(port, &save);
     let mut client = client();
     client.finish();
     client.cleanup();
     assert_eq!(join(&mut client, port), 0);
+    for seq in 1..5 {
+        assert_eq!(submit(&mut client, Move([0; 3]), 1), Some(seq));
+    }
     let first = submit(&mut client, Gift(npc, 0), 1).unwrap();
+    assert_eq!(first, 5);
     let ran = until(&mut client, "the gift", |o, _| {
         (o.seq, o.remaining) == (first, 0)
     });
@@ -131,10 +160,18 @@ fn a_gift_resent_to_a_killed_and_restarted_server_binary_gives_one_item() {
     let saved = tick(&ran) + PAST_A_CHECKPOINT;
     until(&mut client, "a checkpoint", |_, s| s.tick >= saved);
     server.stop();
-    let atlas = load_atlas(Some(&save), SEED, 1).unwrap();
+    let mut atlas = load_atlas(Some(&save), SEED, 1).unwrap();
     assert_eq!((items(&atlas).len(), gifts(&atlas)), (4, 1));
 
-    // The client cannot know that, and repeats the gift to a new process.
+    // Solo play changes the atlas without touching the server's seat file.
+    // The retry of gift #5 must still be a duplicate after re-import.
+    atlas.step(&[Move([0; 3])]).unwrap();
+    fs::write(&save, atlas.save().unwrap()).unwrap();
+    refuse_then_import(
+        port,
+        &save,
+        "has no checkpoint matching this atlas generation",
+    );
     let mut server = serve(port, &save);
     leave(&mut client);
     for _ in 0..12 {
@@ -144,7 +181,8 @@ fn a_gift_resent_to_a_killed_and_restarted_server_binary_gives_one_item() {
     assert_eq!(resend(&mut client), Some(first));
     // The channel is ordered, so the new gift arrives after the repeated one.
     let now = tick(&until(&mut client, "a stamp", |_, _| true));
-    until(&mut client, "the repeat", |_, s| s.tick > now + 30);
+    let repeated = until(&mut client, "the repeat", |_, s| s.tick > now + 30);
+    assert_eq!(repeated.owner.unwrap().inventory.items().len(), 4);
     let second = submit(&mut client, Gift(npc, 0), 1).unwrap();
     assert_eq!(second, first + 1);
     let ran = until(&mut client, "the new gift", |o, _| {
