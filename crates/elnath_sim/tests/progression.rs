@@ -558,7 +558,6 @@ fn class_and_focus_survive_save_and_border_crossing() {
             discipline: Some(DISCIPLINE_ALCHEMY),
         }])
         .unwrap();
-    gather_once(&mut atlas);
 
     // Atlas save omits `"living"` in region delta while keeping `"living_rev":1` at Atlas level.
     let saved = atlas.save().unwrap();
@@ -568,6 +567,17 @@ fn class_and_focus_survive_save_and_border_crossing() {
         !saved_str.contains("\"living\":"),
         "rev-only region delta must add 0 bytes: {saved_str}"
     );
+
+    // Gathering adds the day's flora pressure and no other living state.
+    gather_once(&mut atlas);
+    let saved = atlas.save().unwrap();
+    let saved_str = std::str::from_utf8(&saved).unwrap();
+    let pressure = concat!(
+        r#""living":{"rev":1,"wilds":{"pressure_today":"#,
+        r#"{"flora_bp":250,"prey_bp":0,"predator_bp":0}}}"#
+    );
+    assert!(saved_str.contains(pressure), "{saved_str}");
+    assert_eq!(saved_str.matches("\"living\":").count(), 1);
     assert_eq!(atlas.digest().unwrap(), atlas.digest_uncached().unwrap());
 
     // Restore Atlas and confirm living_rev + progression state survived identically.
@@ -628,12 +638,19 @@ fn class_and_focus_survive_save_and_border_crossing() {
     gather_once(&mut restored);
     check_state(&restored, CLASS_VANGUARD, 2);
 
-    // Evict dormant [0, 0] to Slot::Stored, verify 0-byte `"living"` overhead, save/restore,
+    // Evict dormant [0, 0] to Slot::Stored, verify only wilds state is kept, save/restore,
     // then cross back west into [0, 0] and confirm rebuilt [0, 0] also inherits living_rev == 1.
     restored.unload_dormant();
     let after_cross = restored.save().unwrap();
     let after_str = std::str::from_utf8(&after_cross).unwrap();
-    assert!(!after_str.contains("\"living\":"));
+    // Each region was gathered in once. Walking past wildlife may add its alert state too,
+    // but no other living system may appear.
+    let gathered = pressure.strip_suffix("}}").unwrap();
+    assert_eq!(after_str.matches(gathered).count(), 2, "{after_str}");
+    assert_eq!(after_str.matches("\"living\":").count(), 2);
+    for other in ["plots", "civics", "duels"] {
+        assert!(!after_str.contains(&format!("\"{other}\":")), "{other}");
+    }
     assert_eq!(
         restored.digest().unwrap(),
         restored.digest_uncached().unwrap()
