@@ -1,7 +1,7 @@
 # Rollup PR #146: Living-World and Lookdev Hardening
 
 - Date: 2026-12-26 JST
-- Tested commit: `ad2774c48e3820db0327dd6bdb908c90fa8532d9` (the next commit adds only this file)
+- Tested commits: `8f81471258a773cbdef43370f64035f81acff089` (Commit 1, the review fixes) and `ad2774c48e3820db0327dd6bdb908c90fa8532d9` (the rollup before them). Each count below names its commit. Commit 2, which follows Commit 1, changes only this file.
 - Base: `origin/main` at `8a398853f44309799afb9c59da61819e1006fef1`
 - Host: Windows x86_64, CPU-only debug/test profile (`-j 2`, headless, no GPU). Cargo commands ran one at a time with `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`. The client suite used `RUST_TEST_THREADS=6`.
 
@@ -25,7 +25,7 @@ Each branch was merged `--no-ff` in this order.
 
 ## Integration changes
 
-All of these are in the tested commit, after the slice reviews. They have not been reviewed independently.
+All of these are in `ad2774c48e3820db0327dd6bdb908c90fa8532d9`, after the slice reviews. A blind review of the rollup then reported the four findings under [Review fixes](#review-fixes).
 
 1. **Trails (`trails.rs`):** left and right prints had swapped signs (+X is left). A print now tilts with the crown of a paved road.
 2. **Exposure (`exposure.rs`):** the capture guard test sets midday and clear weather, so it no longer depends on the default weather.
@@ -41,7 +41,35 @@ All of these are in the tested commit, after the slice reviews. They have not be
 12. **Technique swing check (`tests/techniques.rs`):** Skill Forge was written before wildlife reached `main`. In the merged tree a wild creature walked beside the measured swing. Debug builds check the footing of a walking body a second time (`glide.rs`), and that check allocates, so the zero-allocation assertion failed. The test now uses ground where no creature walks and asserts that. The limit is still zero.
 13. **Indexes:** refreshed the architecture map, feature catalog, systems list, backlog, tool ruleset, two hashes in `assets/PROVENANCE.json` and the counts in `tools/test_audit_locales.py` (209 panel keys, 57 for the forge).
 
+## Review fixes
+
+The first three are in Commit 1, `8f81471258a773cbdef43370f64035f81acff089`. They have not been reviewed again.
+
+1. **Camera corners (`framing.rs`):** a whisker takes hold over 0.12 m of sideways overlap with the padded wall. Before this, 2 mm of movement at a free corner cut the reach from 3.2 m to 0.85 m. The clamp of the center ray at the physical wall is unchanged.
+2. **Technique test (`live/panels/forge.rs`):** the test runs the full pose pipeline and compares the arm's rotation with an idle copy of the same body, during the throw and after recovery.
+3. **Eye sides (`silk.rs`):** a mesh name with both side tokens, such as `Eyes_L_R`, now resolves to both eyes and no longer takes one side from its primitive's name.
+4. **This file:** corrected the note on the binary save layout and tied each count to its commit.
+
 ## Commands
+
+### Commit 1, `8f81471258a773cbdef43370f64035f81acff089`
+
+These ran on the working tree that became Commit 1, with no edits in between.
+
+| Command | Passed | Failed | Skipped |
+|---|---|---|---|
+| `cargo test --locked -j 2 -p elnath_client --bin elnath_client -- framing:: panels::forge silk::` | 84 | 0 | 0 |
+| every test of the same `elnath_client` test binary, run directly in four parts | 949 | 0 | 6 `#[ignore]` |
+| `cargo clippy --locked -j 2 -p elnath_client --bins --tests -- -D warnings` | pass (exit 0) | 0 | 0 |
+| `cargo fmt --all -- --check` | pass (exit 0) | 0 | 0 |
+| `python -I -B tools/generate_architecture_map.py --check` | pass (exit 0) | 0 | 0 |
+| `python -I -B tools/audit_provenance.py` | pass (exit 0; 60 assets, 898 crates) | 0 | 0 |
+| `python -I -B tools/audit_privacy.py` | pass (exit 0; 0 findings) | 0 | 0 |
+| `git diff --check` | pass (exit 0) | 0 | 0 |
+
+The 949 include the 84. Four temporary mutations each made the matching new test fail: no `gait.combat.apply` (arm turn 0 rad), no overlap easing (3.2 m to 0.85 m in 1 mm), no easing of the slanted whisker segment (1.05 m to 4 m in 1 mm), and no `EyeSide::Both`. The other crates, the client's integration tests and the Python tests were not run again, because Commit 1 changes only three client source files and three documents.
+
+### Before the review fixes, `ad2774c48e3820db0327dd6bdb908c90fa8532d9`
 
 | Command | Passed | Failed | Skipped |
 |---|---|---|---|
@@ -64,15 +92,16 @@ All of these are in the tested commit, after the slice reviews. They have not be
 
 The core, worldgen, sim and net tests were built once with `--no-run`. Their 76 test programs then ran three at a time with `RUST_TEST_THREADS=2`, and the four timing-sensitive ones (`sim_perf`, `net_perf`, `wan_load_stress`, `atlas_profile`) ran alone afterwards. `cargo test --doc` for the same crates passed and found no doc tests.
 
-The client suite, `test_textures.py` and the 23 Python test files other than `test_architecture_map.py` ran on the previous form of this commit. It differs only in `crates/elnath_sim/tests/techniques.rs` and `docs/ARCHITECTURE_MAP.md`, which the client does not compile. Everything else, including `test_architecture_map.py`, ran on the tested commit.
+The client suite, `test_textures.py` and the 23 Python test files other than `test_architecture_map.py` ran on the previous form of this commit. It differs only in `crates/elnath_sim/tests/techniques.rs` and `docs/ARCHITECTURE_MAP.md`, which the client does not compile. Everything else in this table, including `test_architecture_map.py`, ran on `ad2774c48e3820db0327dd6bdb908c90fa8532d9`.
 
 `tools/test_textures.py` needs Pillow, which `python -I` hides on this host, so it ran by itself without `-I`. CI skips that file.
 
 ## Callers checked
 
-- `Backslash` → `panels::forge::input` → `QueuedIntent` → `live::sample` → `RegionIntent::UseTechnique` → `Fighter` startup → `secondary::solo` → `Gait::combat_tick` → `CombatPose`: `a_thrown_technique_moves_the_players_arm` presses the key and checks that the pose rises above 0.9 and returns to 0.
+- `Backslash` → `panels::forge::input` → `QueuedIntent` → `live::sample` → `RegionIntent::UseTechnique` → `Fighter` startup → `secondary::solo` → `Gait::combat_tick` → `CombatPose`: `a_thrown_technique_moves_the_players_arm` presses the key and checks that the pose rises above 0.9, turns the arm more than 0.5 rad from an idle body and returns to it.
 - `InputOwner::next` → `panels::{focus, plots, civics, forge}`, Studio and photo mode: `forge_opens_alone_and_keeps_its_keys_out_of_studio_and_photo`.
-- `framing::boom` → `Director::gameplay_reach` and `main::follow`: `stepping_away_from_a_wall_never_jumps_the_boom` checks seven headings in 1 mm steps.
+- `framing::boom` → `Director::gameplay_reach` and `main::follow`: `stepping_away_from_a_wall_never_jumps_the_boom` checks seven headings in 1 mm steps, and `boom_three_ray_whiskers_detect_lateral_wall_corners` slides past free corners in 1 mm steps, straight on and at 25 degrees.
+- `EyeSide::from_name` → `dress` → `Portrait` → `paint_expression`: `a_combined_mesh_name_outranks_a_one_sided_primitive_name`.
 - `sole_patch` → `locomotion::pose` (procedural stride and pinned IK): `a_planted_foot_stays_down_before_a_160mm_riser_while_the_swinging_foot_rises`, `walking_over_a_160mm_riser_lifts_each_ankle_continuously`.
 - `CombatPose::guard_turn` → `locomotion::pose`: `a_partly_raised_guard_keeps_its_way_round_as_the_actor_turns_behind_it`.
 - `soft_tissue::join_all`, `render::past_breath`: `palettes_join_through_a_chain_in_any_order`, `breathing_deadband_is_continuous_and_covers_every_site`.
@@ -87,8 +116,8 @@ The client suite, `test_textures.py` and the 23 Python test files other than `te
 
 - CPU-only headless tests. No GPU run, hidden or visible, and nobody has played it. Shader changes have static checks only, so compilation on a GPU, wet-street appearance, face shading, garment clearance and camera comfort are unverified.
 - A garment can fall up to 2 mm short of breathing skin at sites other than the chest, because only the chest capsule reserves that margin.
-- Past the free end of a wall the boom limit can still change at once. The outward spring smooths the release, and the inward clamp is immediate by design.
+- At a slant past a free corner the boom limit can still change at once in a few positions, by up to about 1.8 m in a numeric model of the chase view. It also changes at once when the center ray meets the physical wall. The outward spring smooths the release, and the inward clamp is immediate by design.
 - Skill Forge does not yet apply trigger bonuses, footwork displacement, catalyst effects, combo and guard cancels, or post-stagger immunity.
-- A technique in flight changes the binary (postcard) layout of a saved fighter. JSON saves without one are unchanged.
+- The new technique field changes the binary (postcard) layout of every fighter. JSON saves without a technique in flight are unchanged.
 - A dedicated server refuses a solo save until an operator imports it with `elnath_server --import-solo --save <path>`.
 - The live PostgreSQL tests need `ELNATH_DATABASE_URL` and did not run.
