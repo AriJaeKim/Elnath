@@ -72,3 +72,28 @@ The four crate suites and the Python tool tests ran as separate concurrent proce
 - Six living-world panels are live; `forge` and `duel` remain stubs.
 - `a_store_that_never_answers_or_panics_leaves_the_repair_waiting` can time out on an overloaded machine, on `main` as well.
 - The `shore.rs` change was made while integrating, after the slice's reviews, and has not been reviewed independently.
+
+## Review & CodeQL Fix Verification
+
+Tested code commit `4355aa92766c7cd9e4a37f90fbb409d37700e81a`. All checks below ran locally on CPU. The follow-up commit changes only this evidence file.
+
+- At 1280 × 720, Wildlife sits at left 32 px, bottom 452 px, size 368 × 58 px. Craft ends at 449 px. Combat sits above the pack at right 8 px, bottom 231 px, size 368 × 84 px.
+- `wildlife_craft_and_combat_fit_together_on_a_crowded_hud` uses the clearing and active forge fixtures in one Bevy layout. It checks visibility, nonempty bounds and separation of the three panels, the surrounding HUD plates, the clock event and resident memories in `en-US` and `ja-JP`.
+- Replacing only `SALT_` with `MIX_` and `salt` with `domain_mix` in the previous head's simulation file reproduced the new file byte for byte. SplitMix64 constants and arithmetic are unchanged. The CodeQL result requires CI.
+- `Shore::water_depth_mm` runs through `Shore::submerged`; no gameplay reads the depth value itself yet. The rollup reviews covered the earlier `Shore::dry_near` fix.
+
+| Check | Result |
+|---|---|
+| `cargo test -j 2 -p elnath_sim --lib wilds` | 1 passed, 1 ignored by default |
+| Simulation unit binary with `--ignored --exact simulation::wilds::tests::creatures_get_home_from_wherever_a_disturbance_leaves_them` | 1 passed |
+| `cargo test -j 2 -p elnath_sim --test wilds` | 10 passed |
+| Simulation unit binary with `pve::tests:: ecology::tests:: shore::tests:: --test-threads=1` | 27 passed |
+| `cargo test -j 2 -p elnath_client --bin elnath_client -- panels::wilds panels::craft panels::combat` | 13 passed (7 Wildlife, 5 Craft, 1 Combat) |
+| `cargo fmt --all -- --check` | exit 0 |
+| `cargo clippy -j 2 -p elnath_sim -p elnath_client --bins --tests -- -D warnings` | exit 0 |
+| `python -I -B tools/generate_architecture_map.py` and `python -I -B tools/generate_architecture_map.py --check` | both exited 0 |
+| `python -I -B tools/audit_provenance.py` | 58 assets and 898 crates, 0 errors |
+| `python -I -B tools/audit_privacy.py` | 0 findings |
+| `git diff --check` | exit 0 |
+
+52 distinct tests passed, 0 failed. Cargo requires the three client filters after `--`. The initial invocation without the separator stopped before running tests. CPU guard interruptions during compilation were retried. No GPU run, playtest or full workspace rerun for this follow-up.
