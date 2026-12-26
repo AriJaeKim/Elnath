@@ -34,3 +34,23 @@ The same CPU test swept 64 directions 64 times from spawn at 4 m. The original s
 ## Limitations
 
 No hidden GPU capture or human playtest ran. GPU frame time, visible camera comfort and the 1,200 captured motion samples remain unverified. The slice file boundary excludes the shared indexes. Refresh the architecture map, feature catalog, systems list and backlog at rollup. Independent review is pending.
+
+## Review Fix Verification
+
+Tested commit `6c57f1f2e8e283882a2babfaba1b15e5d2038cfe` on 2026-12-26 JST. The client has only a binary target for unit tests. Cargo used two build jobs, an empty Rust compiler wrapper and no dev or test debug symbols. Host load guards interrupted earlier builds. The completed runs peaked at 69% sampled RAM.
+
+| Check | Result |
+|---|---|
+| `cargo test --locked -j 2 -p elnath_client --bin elnath_client -- framing:: panels::focus` | 31 passed, 0 failed, 0 ignored, 856 filtered out |
+| `cargo test --locked -j 2 -p elnath_client --test motion_qa` | 3 passed, 0 failed, 8 ignored, 0 filtered out |
+| `cargo clippy --locked -j 2 -p elnath_client --bin elnath_client --tests -- -D warnings` | Exit 0, 0 warnings |
+| `cargo fmt --all -- --check` | Exit 0, 0 formatting differences |
+| `python -I -B tools/audit_privacy.py` | Exit 0, 0 findings |
+| `git diff --check` | Exit 0, 0 whitespace errors |
+
+- **Wall collision and yaw.** The 15 cases cover 0.31, 0.38, 0.45, 0.46 and 0.60 m gaps with the boom pointing away, along and toward the wall. Away retained 4 m, along retained at least 0.60 m, and toward stopped 0.10 m before the physical face. All preserved the shoulder aim. A separate coincident-eye test preserved the requested yaw. The earlier 0.30 m result for a padded face at 0.50 m is now 0.60 m.
+- **Customizer exit.** A clear orbit restored the exact gameplay pose. An obstructed orbit recovered continuously through the 320 ms handoff and reached 4 m without overshoot.
+- **Photo Mode.** Holding orbit and zoom arrows while walking preserved chase yaw and distance on entry, during use and on exit. The replay matched the control.
+- **Zoom.** Reducing requested reach from 8 m to 4 m at a 2 m wall limit kept 2 m of effective reach even with zero elapsed time.
+
+The eight ignored tests require Vulkan and a desktop session. No GPU capture or human playtest ran. The architecture map check still reports a stale shared index, deferred to rollup.
