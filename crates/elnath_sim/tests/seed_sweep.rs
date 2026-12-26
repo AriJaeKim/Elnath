@@ -1,11 +1,12 @@
-//! Invariants of generated home regions over 64 world seeds: terrain, spawn,
-//! navigation grid, a short simulation and its checkpoint.
+//! World generation, spawn and navigation across 64 seeds and their neighbours.
+//! Home regions also run a short simulation and check its checkpoint.
 use elnath_sim::*;
 use elnath_worldgen::{NavBake, NavCell, generate};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
+    time::Instant,
 };
 
 /// Zero, small seeds, fixtures used by other tests and the ends of both the
@@ -38,28 +39,60 @@ const EDGE_MM: i32 = 300;
 
 fn seeds() -> Vec<u64> {
     let spread = (1..).map(|i: u64| i.wrapping_mul(SPREAD));
-    EDGE_SEEDS.into_iter().chain(spread).take(SWEEP).collect()
+    let seeds: Vec<_> = EDGE_SEEDS.into_iter().chain(spread).take(SWEEP).collect();
+    let mut distinct = seeds.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), SWEEP);
+    assert!(FLOODED.iter().all(|seed| seeds.contains(seed)));
+    seeds
 }
 
-/// Runs `check` for every seed on a few threads and names each seed that failed.
-fn sweep(seeds: &[u64], check: impl Fn(u64) + Sync) {
+/// Keep checking after a failure, including the other regions of that seed.
+fn sweep(seeds: &[u64], radius: i32, check: impl Fn(RegionId) + Sync) -> usize {
+    let start = Instant::now();
+    let mut regions = Vec::new();
+    for &seed in seeds {
+        for x in -radius..=radius {
+            for z in -radius..=radius {
+                regions.push(RegionId { seed, x, z });
+            }
+        }
+    }
     let next = AtomicUsize::new(0);
     let worker = || {
         let mut failed = Vec::new();
-        while let Some(&seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed)) {
-            if catch_unwind(AssertUnwindSafe(|| check(seed))).is_err() {
-                failed.push(seed);
+        while let Some(&id) = regions.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if let Err(error) = catch_unwind(AssertUnwindSafe(|| check(id))) {
+                let reason = error
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| error.downcast_ref::<&str>().copied())
+                    .unwrap_or("non-string panic");
+                failed.push((id, reason.to_owned()));
             }
         }
         failed
     };
     let workers = thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let failed: Vec<u64> = thread::scope(|scope| {
+    let mut failed: Vec<_> = thread::scope(|scope| {
         let running: Vec<_> = (0..workers).map(|_| scope.spawn(worker)).collect();
         let done = running.into_iter().map(|handle| handle.join().unwrap());
         done.flatten().collect()
     });
-    assert!(failed.is_empty(), "failed seeds: {failed:?}");
+    eprintln!(
+        "{} regions: {} passed, {} counterexamples in {:.3?}",
+        regions.len(),
+        regions.len() - failed.len(),
+        failed.len(),
+        start.elapsed()
+    );
+    failed.sort_unstable();
+    for (RegionId { seed, x, z }, reason) in &failed {
+        eprintln!("({seed}, {x}, {z}): {reason}");
+    }
+    assert!(failed.is_empty(), "{} region(s) failed", failed.len());
+    regions.len()
 }
 
 /// Row-major index of the height sample nearest to `at`.
@@ -126,19 +159,26 @@ fn check_bodies(region: &Region, sim: &Simulation) {
 fn check_spawn(region: &Region, nav: &NavBake, sim: &Simulation) {
     let seed = region.id.seed;
     let spawn = sim.actor(0).unwrap();
-    assert_eq!(spawn, sim.stall(), "seed {seed}");
+    assert_eq!(spawn, sim.stall(), "seed {seed}: spawn differs from stall");
     check_body(region, spawn, "spawn");
     let at = sample(region, spawn);
     assert_eq!(region.water_mm[at], None, "seed {seed}: underwater spawn");
     assert_eq!(nav.cells[at], NavCell::Walkable, "seed {seed}: {spawn:?}");
+    if let Some(plaza) = &region.settlement.plaza {
+        assert_eq!(
+            nav.components[at],
+            nav.components[sample(region, plaza.centre)],
+            "seed {seed}: spawn disconnected from plaza"
+        );
+    }
 }
 
 /// Every door and workbench of a settlement can be walked to from its plaza.
 fn check_navigation(region: &Region, nav: &NavBake) {
     let seed = region.id.seed;
-    nav.verify().unwrap();
     assert!(nav.walkable_count > 0, "seed {seed}: nowhere to walk");
-    let report = nav.reachability_report(region).unwrap();
+    // The report also verifies the bake and matches it to this region.
+    let report = nav.reachability_report(region).expect("navigation report");
     for lot in &report.buildings {
         assert!(
             lot.door_reachable && lot.bench_reachable,
@@ -191,31 +231,65 @@ fn check_simulation(bundle: &WorldBundle, mut sim: Simulation, ticks: u64, every
     assert!(sim.tick() == ticks && copy.is_some(), "seed {seed}");
 }
 
-fn check_seed(seed: u64, ticks: u64, every: u64) {
-    let id = RegionId { seed, x: 0, z: 0 };
-    let bundle = generate(id).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
-    assert!(bundle.verify(), "seed {seed}");
-    assert_eq!(bundle.region.id, id);
+fn checked_region(id: RegionId) -> (WorldBundle, NavBake, Simulation) {
+    let bundle = generate(id).expect("region generation");
+    assert!(bundle.verify(), "invalid bundle digest");
+    assert_eq!(bundle.region.id, id, "wrong region");
     check_terrain(&bundle.region);
-    let nav = NavBake::bake(&bundle).unwrap();
+    let nav = NavBake::bake(&bundle).expect("navigation bake");
     check_navigation(&bundle.region, &nav);
-    let sim = Simulation::new(&bundle, 1).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+    let sim = Simulation::new(&bundle, 1).expect("simulation construction");
     check_spawn(&bundle.region, &nav, &sim);
-    check_simulation(&bundle, sim, ticks, every);
+    (bundle, nav, sim)
+}
+
+fn check_neighbour(id: RegionId) {
+    let (bundle, nav, sim) = checked_region(id);
+    assert!(
+        bundle == generate(id).expect("repeat generation"),
+        "bundle or digest changed on repeat generation"
+    );
+
+    // A flooded wilderness centre can differ from the actor's actual spawn.
+    // Only count interior gathering sites in its four-way walkable component.
+    let region = &bundle.region;
+    let spawn = sample(region, sim.actor(0).unwrap());
+    let component = nav.components[spawn];
+    let spacing = region.spacing_mm as i32;
+    let mut missing = vec![ItemKind::Reed, ItemKind::Clay, ItemKind::Ore];
+    for z in 1..nav.side - 1 {
+        for x in 1..nav.side - 1 {
+            if nav.components[z * nav.side + x] == component {
+                let site = PositionMm([x as i32 * spacing, 0, z as i32 * spacing]);
+                let material = sim.material(site);
+                missing.retain(|&kind| kind != material);
+                if missing.is_empty() {
+                    return;
+                }
+            }
+        }
+    }
+    panic!("no reachable interior sample from spawn for {missing:?}");
+}
+
+#[test]
+fn flooded_home_and_eight_neighbours_have_reachable_materials() {
+    assert_eq!(sweep(&[FLOODED[0]], 1, check_neighbour), 9);
+}
+
+#[test]
+#[ignore = "generate 576 regions twice and check spawn, navigation and materials; use --release"]
+fn sixty_four_seeds_cover_nine_regions_each() {
+    assert_eq!(sweep(&seeds(), 1, check_neighbour), 576);
 }
 
 #[test]
 fn sixty_four_seeds_generate_navigate_simulate_and_restore() {
-    let seeds = seeds();
-    let mut distinct = seeds.clone();
-    distinct.sort_unstable();
-    distinct.dedup();
-    assert_eq!(distinct.len(), SWEEP);
-    assert!(FLOODED.iter().all(|seed| seeds.contains(seed)));
-    sweep(&seeds, |seed| {
-        let edge = EDGE_SEEDS.contains(&seed);
+    sweep(&seeds(), 0, |id| {
+        let (bundle, _, sim) = checked_region(id);
+        let edge = EDGE_SEEDS.contains(&id.seed);
         let [ticks, every] = if edge { EDGE_RUN } else { SPREAD_RUN };
-        check_seed(seed, ticks, every);
+        check_simulation(&bundle, sim, ticks, every);
     });
 }
 
@@ -238,7 +312,8 @@ fn flooded_homes_start_an_atlas_on_dry_ground() {
 #[test]
 #[ignore = "two simulated days on each of 64 seeds; use --release"]
 fn sixty_four_seeds_survive_two_days() {
-    sweep(&seeds(), |seed| {
-        check_seed(seed, SOAK_TICKS, SOAK_CHECKPOINT)
+    sweep(&seeds(), 0, |id| {
+        let (bundle, _, sim) = checked_region(id);
+        check_simulation(&bundle, sim, SOAK_TICKS, SOAK_CHECKPOINT)
     });
 }
