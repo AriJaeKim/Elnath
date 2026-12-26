@@ -3,12 +3,60 @@
 //!
 //! Strictly presentation-only: reads `(TimeOfDay, Weather, shelter_factor)` and
 //! never mutates simulation state, journals, saves, or replay digests.
-//! Foundation module (tests only); runtime camera/lantern wiring is deferred
-//! to a follow-up wiring slice.
-#![cfg_attr(not(test), allow(dead_code))]
 
-use bevy::prelude::{LinearRgba, Resource, Vec3};
+use crate::{Chase, Player, Valley, atmosphere::Sky, framing::PhotoCameraRig, svf_gi::PlazaSvfGi};
+use bevy::{camera::Exposure, prelude::*};
 use elnath_sim::{TimeOfDay, Weather};
+
+pub(crate) fn register(app: &mut App) {
+    app.init_resource::<ExposureRig>()
+        .register_required_components::<Chase, Exposure>()
+        .add_systems(
+            Update,
+            adapt
+                .after(crate::follow)
+                .after(crate::atmosphere::read_sky)
+                .after(crate::scenery::lighting)
+                // All hidden suites install Capture before startup.
+                .run_if(not(resource_exists::<crate::smoke::Capture>)),
+        );
+}
+
+fn adapt(
+    (time, sky): (Res<Time>, Res<Sky>),
+    (valley, gi): (Res<Valley>, Res<PlazaSvfGi>),
+    player: Single<&Transform, With<Player>>,
+    camera: Single<(&mut Exposure, &DistanceFog), With<Chase>>,
+    photo: Res<PhotoCameraRig>,
+    mut rig: ResMut<ExposureRig>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+) {
+    const EYE_HEIGHT_M: f32 = 1.5;
+    let eye = player.translation + EYE_HEIGHT_M * Vec3::Y;
+    let ground = valley.point(eye.xz()).y;
+    let shelter = gi
+        .sample_world_xyz(eye, ground, gi.eave_height_m())
+        .eave_shelter;
+    let (mut exposure, fog) = camera.into_inner();
+    rig.set_reduce_motion(photo.reduce_motion);
+    let ev = if valley.is_changed() {
+        rig.snap(sky.0.time, sky.0.weather, shelter)
+    } else {
+        rig.advance(sky.0.time, sky.0.weather, shelter, time.delta_secs())
+    };
+    if exposure.ev100 != ev {
+        exposure.ev100 = ev;
+    }
+
+    // Lighting seeds ambient from the untinted haze. Always start there so the
+    // shift never compounds, and leave warm local lights and emissives alone.
+    let haze = fog.color.to_linear();
+    let tint = rig.purkinje_tint_now();
+    let color = Color::linear_rgb(haze.red * tint.x, haze.green * tint.y, haze.blue * tint.z);
+    if ambient.color != color {
+        ambient.color = color;
+    }
+}
 
 /// Baseline camera EV100 matching Bevy's default `Exposure::BLENDER`.
 pub(crate) const BASE_EV100: f32 = 9.7;
@@ -29,6 +77,7 @@ const EV_SETTLE_EPS: f32 = 1e-5;
 const MAX_EXP_RATIO: f32 = 64.0;
 
 /// Minimum WCAG-style relative luminance contrast ratio preserved on shaded faces.
+#[cfg(test)]
 pub(crate) const MIN_FACE_CONTRAST: f32 = 1.5;
 /// Nearly iso-luminant cool mesopic tint (Rec.709 luminance ~ 1.002) applied
 /// smoothly in pre-lamplight low-EV or sheltered conditions.
@@ -39,6 +88,7 @@ pub(crate) const MIN_FACE_CONTRAST: f32 = 1.5;
 /// stays above [`MIN_FACE_CONTRAST`] at full weight.
 const PURKINJE_COOL_TINT: Vec3 = Vec3::new(0.998, 1.0, 1.04);
 /// Rec.709 linear RGB luminance weights.
+#[cfg(test)]
 const REC709_LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
 /// Linear emissive shoulder start for lantern paper before soft compression.
@@ -107,6 +157,7 @@ pub(crate) fn purkinje_tint(ev100: f32, shelter: f32) -> Vec3 {
 }
 
 /// Rec.709 relative luminance for a linear RGB color (clamped non-negative).
+#[cfg(test)]
 #[inline]
 pub(crate) fn linear_luminance(rgb: Vec3) -> f32 {
     if !rgb.is_finite() {
@@ -116,6 +167,7 @@ pub(crate) fn linear_luminance(rgb: Vec3) -> f32 {
 }
 
 /// Contrast ratio `(L_max + 0.05) / (L_min + 0.05)` between lit and shadowed face tones.
+#[cfg(test)]
 #[inline]
 pub(crate) fn face_contrast_ratio(lit_linear: Vec3, shadow_linear: Vec3) -> f32 {
     let a = linear_luminance(lit_linear);
@@ -205,6 +257,7 @@ impl ExposureRig {
     }
 
     /// Builder toggle for accessibility reduced-motion instant 1-tick snapping.
+    #[cfg(test)]
     #[inline]
     pub(crate) const fn with_reduce_motion(mut self, enabled: bool) -> Self {
         self.reduce_motion = enabled;
@@ -217,21 +270,25 @@ impl ExposureRig {
         self.reduce_motion = enabled;
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) const fn current_ev100(&self) -> f32 {
         self.current_ev100
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) const fn target_ev100(&self) -> f32 {
         self.target_ev100
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) const fn shelter_factor(&self) -> f32 {
         self.shelter_factor
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) const fn reduce_motion(&self) -> bool {
         self.reduce_motion
@@ -306,11 +363,120 @@ impl ExposureRig {
 }
 
 #[cfg(test)]
+pub(super) fn test_scene() -> (App, Entity, Entity) {
+    use crate::svf_gi::BuildingBox;
+    let mut app = App::new();
+    register(&mut app);
+    app.init_resource::<Time>()
+        .init_resource::<PhotoCameraRig>()
+        .init_resource::<GlobalAmbientLight>()
+        .insert_resource(Sky(elnath_sim::WorldClock {
+            time: TimeOfDay::Midday,
+            weather: Weather::Clear,
+            ..elnath_sim::WorldClock::at(42, 0)
+        }))
+        .insert_resource(Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(32, 32, 1.0),
+            houses: vec![],
+        })
+        .insert_resource(PlazaSvfGi::bake(&[BuildingBox::new(
+            Vec2::splat(14.0),
+            Vec2::splat(18.0),
+            3.0,
+            1.0,
+        )]));
+    let player = app
+        .world_mut()
+        .spawn((Player, Transform::from_xyz(8.0, 0.0, 8.0)))
+        .id();
+    let camera = app
+        .world_mut()
+        .spawn((
+            Camera3d::default(),
+            Chase {
+                yaw: 0.0,
+                distance: 4.0,
+            },
+            DistanceFog {
+                color: Color::linear_rgb(0.5, 0.5, 0.5),
+                ..default()
+            },
+        ))
+        .id();
+    (app, player, camera)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use bevy::math::FloatExt;
     use std::hint::black_box;
     use std::mem::size_of;
+
+    #[test]
+    fn exposure_system_updates_camera_ev100_within_bounds_and_leaves_replay_unchanged() {
+        let (mut app, player, camera) = test_scene();
+        let atlas = elnath_sim::Atlas::new(42, 1, elnath_worldgen::generate).unwrap();
+        app.insert_resource(crate::RegionJournal::new(atlas));
+        let digest = crate::live::tests::sim(&app).digest().unwrap();
+        let other = app
+            .world_mut()
+            .spawn((Camera3d::default(), Exposure::INDOOR))
+            .id();
+        let ev = |app: &App| app.world().get::<Exposure>(camera).unwrap().ev100;
+        app.update();
+        assert_eq!(ev(&app), MAX_EV100);
+        app.world_mut()
+            .get_mut::<Transform>(player)
+            .unwrap()
+            .translation = Vec3::new(16., 0., 16.);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(50));
+        app.update();
+        let rig = app.world().resource::<ExposureRig>();
+        assert_eq!(rig.shelter_factor(), 1.0);
+        assert!(ev(&app) < MAX_EV100 && ev(&app) > rig.target_ev100());
+        assert_eq!(ev(&app), rig.current_ev100());
+
+        app.world_mut()
+            .resource_mut::<PhotoCameraRig>()
+            .reduce_motion = true;
+        for time in ALL_TIMES {
+            for weather in ALL_WEATHERS {
+                let mut sky = app.world_mut().resource_mut::<Sky>();
+                sky.0.time = time;
+                sky.0.weather = weather;
+                app.update();
+                assert!((9.1..=10.3).contains(&ev(&app)));
+                assert_eq!(ev(&app), target_ev100(time, weather, 1.0));
+            }
+        }
+        assert_eq!(ev(&app), MIN_EV100);
+        let ambient = app.world().resource::<GlobalAmbientLight>().color;
+        assert!(ambient.to_linear().blue > 0.5);
+        app.update();
+        assert_eq!(app.world().resource::<GlobalAmbientLight>().color, ambient);
+        assert_eq!(
+            app.world().get::<Exposure>(other).unwrap().ev100,
+            Exposure::INDOOR.ev100
+        );
+
+        let mut system = IntoSystem::into_system(adapt);
+        system.initialize(app.world_mut());
+        system.run((), app.world_mut()).unwrap();
+        assert_eq!(
+            crate::heap::allocs(|| system.run((), app.world_mut()).unwrap()),
+            0
+        );
+        app.insert_resource(crate::smoke::Capture::marker());
+        app.world_mut().resource_mut::<Sky>().0.time = TimeOfDay::Midday;
+        app.world_mut().get_mut::<Exposure>(camera).unwrap().ev100 = BASE_EV100;
+        app.update();
+        assert_eq!(ev(&app), BASE_EV100);
+        assert_eq!(crate::live::tests::sim(&app).digest().unwrap(), digest);
+    }
 
     const ALL_TIMES: [TimeOfDay; 5] = [
         TimeOfDay::Dawn,

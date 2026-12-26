@@ -700,7 +700,11 @@ fn illuminate(
         light.intensity = lamp.0 * gain;
     }
     if let Some(mut paper) = materials.get_mut(&palette.paper) {
-        paper.emissive = LinearRgba::rgb(4.6 * gain, 1.55 * gain, 0.22 * gain);
+        paper.emissive = crate::exposure::paper_emissive_rgba(LinearRgba::rgb(
+            4.6 * gain,
+            1.55 * gain,
+            0.22 * gain,
+        ));
     }
 }
 
@@ -1866,6 +1870,16 @@ mod tests {
         let (day_lux, _, _) = run(&mut app, TimeOfDay::Midday);
         let (dusk_lux, dusk_color, range) = run(&mut app, TimeOfDay::Dusk);
         let (night_lux, _, _) = run(&mut app, TimeOfDay::Night);
+        let paper = &app.world().resource::<Palette>().paper;
+        let emission = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(paper)
+            .unwrap()
+            .emissive;
+        assert!(emission.red > crate::exposure::PAPER_EMISSIVE_KNEE);
+        assert!(emission.red <= crate::exposure::PAPER_EMISSIVE_CAP);
+        assert!((emission.green / emission.red - 1.55 / 4.6).abs() < 1e-5);
         assert_eq!(day_lux, 0.);
         assert!(dusk_lux > 0. && night_lux > dusk_lux);
         assert!(range >= GASLAMP_RANGE_M);

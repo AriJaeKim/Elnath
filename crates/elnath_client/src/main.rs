@@ -504,6 +504,8 @@ fn main() -> AppExit {
     detail::register(&mut app);
     cone::register(&mut app);
     svf_gi::register(&mut app);
+    exposure::register(&mut app);
+    trails::register(&mut app);
     silk::register(&mut app);
     fitting::register(&mut app);
     secondary::register(&mut app);
