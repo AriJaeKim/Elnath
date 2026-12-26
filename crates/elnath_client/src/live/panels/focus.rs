@@ -7,6 +7,7 @@
 use crate::{
     customizer::Studio,
     dialogue::{Speech, tr},
+    framing::PhotoCameraRig,
     hud,
     live::{QueuedIntent, RegionJournal, sample},
 };
@@ -148,6 +149,7 @@ fn current_focus_slots(journal: Option<&RegionJournal>) -> [Option<DisciplineId>
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
     studio: Res<Studio>,
+    photo: Option<Res<PhotoCameraRig>>,
     journal: Option<Res<RegionJournal>>,
     mut panel: ResMut<FocusPanel>,
     mut queued: ResMut<QueuedIntent>,
@@ -157,6 +159,11 @@ fn input(
             panel.open = false;
             panel.pending_confirm = None;
         }
+        return;
+    }
+    // Photo mode toggles in Update, after this PreUpdate input pass. Reserve
+    // the transition frame too, and leave the loadout open for the return.
+    if photo.is_some_and(|rig| rig.active || keys.just_pressed(KeyCode::F10)) {
         return;
     }
     if keys.just_pressed(KeyCode::KeyP) {
@@ -506,6 +513,44 @@ mod tests {
             .single(world)
             .unwrap()
             != Visibility::Hidden
+    }
+
+    #[test]
+    fn photo_reset_never_records_a_focus_change_even_on_the_toggle_frame() {
+        use KeyCode::*;
+        let equipped = || {
+            let mut app = living_client("en-US");
+            crate::framing::register(&mut app);
+            tap(&mut app, KeyP);
+            tap(&mut app, Digit1);
+            app
+        };
+        let mut control = equipped();
+        let mut app = equipped();
+        let slots = |app: &App| current_focus_slots(Some(app.world().resource::<RegionJournal>()));
+        assert_eq!(slots(&app)[0], Some(DISCIPLINE_FORAGING));
+        for (toggle, active) in [(true, true), (false, true), (true, false)] {
+            if toggle {
+                press(&mut app, F10);
+            } else {
+                app.world_mut().resource_mut::<PhotoCameraRig>().focal_mm = 90.;
+            }
+            tap(&mut app, Backspace);
+            release(&mut app, F10);
+            frame(&mut control, TICK_MS);
+            let rig = app.world().resource::<PhotoCameraRig>();
+            assert_eq!(rig.active, active);
+            assert_eq!(rig.focal_mm, crate::framing::PHOTO_DEFAULT_FOCAL_MM);
+            assert_eq!(slots(&app), slots(&control));
+            assert_eq!(sim(&app).tick(), sim(&control).tick());
+            assert_eq!(sim(&app).digest().unwrap(), sim(&control).digest().unwrap());
+            assert_eq!(
+                app.world().resource::<RegionJournal>().changes,
+                control.world().resource::<RegionJournal>().changes
+            );
+        }
+        tap(&mut app, Backspace);
+        assert_eq!(slots(&app)[0], None);
     }
 
     #[test]

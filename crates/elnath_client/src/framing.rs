@@ -2,13 +2,14 @@
 //! nothing here reaches `Chase`, the controls or the journal, and a capture
 //! turns it off.
 //!
-//! F10 enters and leaves photo mode. Its other keys are ones the game does not
-//! read: `,` `.` orbit, Page Up and Down tilt, Home and End move in and out,
+//! F10 enters and leaves photo mode. While active, the Focus panel yields its
+//! keys. `,` `.` orbit, Page Up and Down tilt, Home and End move in and out,
 //! `-` `=` change the lens, `[` `]` roll, Backspace starts over.
 use crate::customizer::Studio;
 use crate::dialogue::Speech;
 use crate::hud::{INK, LIME, row};
 use crate::{Chase, Valley, avatar::PlayerRig, smoke::Capture};
+use bevy::shape::{Aabb2d, RayCast2d};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_vrm1::prelude::{HeadBoneEntity, RestGlobalTransform, RestWorldTransform};
 use std::f32::consts::{PI, TAU};
@@ -28,6 +29,7 @@ const FACING_RAD_PER_S: f32 = 0.01;
 const CLOSEST_ZOOM: f32 = 0.7;
 const WIDEST_ZOOM: f32 = 1.4;
 const NEAREST_M: f32 = 0.35;
+const CHASE_NEAREST_M: f32 = 0.6;
 const GROUND_CLEARANCE_M: f32 = 0.25;
 /// Default gameplay chase vertical FOV in degrees (matches `main::setup`).
 const CHASE_FOV_DEG: f32 = 55.;
@@ -179,13 +181,7 @@ impl Shot {
     ) -> (Transform, f32) {
         let back = Quat::from_rotation_y(self.yaw) * Vec3::Z;
         let raw_reach = boom(valley, feet, back, self.reach, NEAREST_M);
-        let raw_ratio = if self.reach > 1e-4 {
-            (raw_reach / self.reach).clamp(0., 1.)
-        } else {
-            1.
-        };
-        let smoothed_ratio = spring.step(raw_ratio, dt_s).min(raw_ratio);
-        let reach = (self.reach * smoothed_ratio).clamp(NEAREST_M.min(raw_reach), raw_reach);
+        let reach = spring.reach(self.reach, raw_reach, dt_s);
         let eff_fov = tight_wall_fov_rad(wanted_fov_rad, self.reach, reach);
         (self.place_at_reach(feet, valley, reach), eff_fov)
     }
@@ -202,6 +198,15 @@ pub(crate) struct BoomSpring {
 }
 
 impl BoomSpring {
+    /// Dampen wall compression only, leaving player-controlled zoom immediate.
+    fn reach(&mut self, wanted: f32, limit: f32, dt_s: f32) -> f32 {
+        if !wanted.is_finite() || wanted <= 0. {
+            return limit;
+        }
+        let ratio = self.step((limit / wanted).min(1.), dt_s);
+        (wanted * ratio).min(limit)
+    }
+
     pub(crate) fn step(&mut self, target: f32, dt_s: f32) -> f32 {
         if !target.is_finite() {
             return self.current.unwrap_or(1.);
@@ -248,22 +253,45 @@ impl BoomSpring {
 /// feelers) passes through a wall.
 pub(crate) fn boom(valley: &Valley, from: Vec3, back: Vec3, wanted: f32, nearest: f32) -> f32 {
     let nearest = nearest.max(0.);
-    if !wanted.is_finite() || wanted <= nearest {
+    if !wanted.is_finite() {
         return nearest;
     }
+    let wanted = wanted.max(nearest);
     let origin = from.xz();
-    let Some(dir) = back.xz().try_normalize() else {
+    let Ok(dir) = Dir2::new(back.xz()) else {
         return wanted;
     };
     let right = Vec2::new(-dir.y, dir.x);
-    let ramp_m = nearest.max(0.25);
+    // Each side ray fans out over the nominal minimum, then runs parallel
+    // to the center. Cast both segments so even a grazing hit at full zoom
+    // cannot fall between samples.
+    let ramp_m = nearest.max(0.25).min(wanted);
+    let center = RayCast2d::new(origin, dir, wanted);
+    let sides = [-BOOM_WHISKER_OFFSET_M, BOOM_WHISKER_OFFSET_M].map(|offset| {
+        let segment = dir * ramp_m + right * offset;
+        let (out, length) = Dir2::new_and_length(segment).expect("nonzero whisker offset");
+        (
+            RayCast2d::new(origin, out, length),
+            RayCast2d::new(origin + segment, dir, wanted - ramp_m),
+        )
+    });
     let mut limit = wanted;
-    for lateral in [0., -BOOM_WHISKER_OFFSET_M, BOOM_WHISKER_OFFSET_M] {
-        if let Some(hit_d) = (1..=32).map(|i| wanted * i as f32 / 32.).find(|&d| {
-            let spread = lateral * (d / ramp_m).clamp(0., 1.);
-            !valley.clear(origin + dir * d + right * spread)
-        }) {
-            limit = limit.min((hit_d - BOOM_WALL_MARGIN_M).max(nearest));
+    for (base, half) in valley.house_bounds() {
+        let wall = Aabb2d::new(base, half);
+        let mut shorten = |hit_m: f32| {
+            // Inside the nominal minimum, retain half the remaining gap
+            // when a full margin would collapse the eye onto its target.
+            limit = limit.min(hit_m - BOOM_WALL_MARGIN_M.min(hit_m * 0.5));
+        };
+        if let Some(hit) = center.aabb_intersection_at(&wall) {
+            shorten(hit);
+        }
+        for (fan, parallel) in &sides {
+            if let Some(hit) = fan.aabb_intersection_at(&wall) {
+                shorten(hit * ramp_m / fan.max);
+            } else if let Some(hit) = parallel.aabb_intersection_at(&wall) {
+                shorten(ramp_m + hit);
+            }
         }
     }
     limit
@@ -440,9 +468,22 @@ pub(crate) struct Director<'w, 's> {
     photo: Option<ResMut<'w, PhotoCameraRig>>,
     /// Photo mode set the lens last, so leaving it must put the lens back.
     photographing: Local<'s, bool>,
+    chase_spring: Local<'s, BoomSpring>,
 }
 
 impl Director<'_, '_> {
+    pub(crate) fn gameplay_reach(
+        &mut self,
+        valley: &Valley,
+        focus: Vec3,
+        back: Vec3,
+        wanted: f32,
+    ) -> f32 {
+        let limit = boom(valley, focus, back, wanted, CHASE_NEAREST_M);
+        let dt = self.time.delta_secs().min(LONGEST_STEP_S);
+        self.chase_spring.reach(wanted, limit, dt)
+    }
+
     /// Height against the rig the views are written for. The rest pose keeps
     /// breathing and head turns out of the camera.
     fn scale(&self) -> f32 {
@@ -825,18 +866,12 @@ impl PhotoCameraRig {
             self.boom_spring.reset();
             raw_horiz
         } else {
-            let raw_ratio = if wanted_horiz > 1e-4 {
-                (raw_horiz / wanted_horiz).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
             let dt = if dt_s.is_finite() {
                 dt_s.clamp(0.0, LONGEST_STEP_S)
             } else {
                 0.0
             };
-            let smoothed = self.boom_spring.step(raw_ratio, dt).min(raw_ratio);
-            (wanted_horiz * smoothed).clamp(PHOTO_MIN_REACH_M.min(raw_horiz), raw_horiz)
+            self.boom_spring.reach(wanted_horiz, raw_horiz, dt)
         };
         let vertical_span = self.reach_m * self.pitch.sin() + self.vertical_offset_m;
         let mut eye = tether_origin + back_xz * safe_horiz + Vec3::Y * vertical_span;
@@ -1674,6 +1709,109 @@ mod tests {
         // Default chase camera remains 55 deg untouched when K is closed.
         let mut app = client();
         assert!((camera_fov_deg(&mut app) - CHASE_FOV_DEG).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gameplay_follow_clamps_on_entry_and_glides_after_dodge_and_photo_return() {
+        use std::time::Duration;
+        let mut wall = elnath_worldgen::generate(crate::REGION)
+            .unwrap()
+            .region
+            .settlement
+            .buildings
+            .remove(0);
+        // Padded bounds begin at z = 0.50 m and end laterally at x = 1.45 m.
+        wall.base = elnath_sim::PositionMm([0, 0, 1_450]);
+        wall.size_mm = [2_000, 3_000, 1_000];
+        for hz in [30, 60, 144] {
+            let dt = Duration::from_secs_f64(1. / f64::from(hz));
+            let hitch = Duration::from_millis(250);
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<Studio>()
+                .init_resource::<Framing>()
+                .insert_resource(Valley {
+                    id: crate::REGION,
+                    ground: crate::HeightMap::new(3, 3, 1.),
+                    houses: vec![wall.clone()],
+                })
+                .add_systems(Update, crate::follow);
+            register(&mut app);
+            let traveler = app.world_mut().spawn((Player, Transform::default())).id();
+            app.world_mut().spawn((
+                Chase {
+                    yaw: 0.,
+                    distance: 4.,
+                },
+                Transform::default(),
+                Projection::default(),
+            ));
+            let mut step = |x, z, elapsed, toggle| {
+                let feet = Vec3::new(x, 0., z);
+                app.world_mut()
+                    .get_mut::<Transform>(traveler)
+                    .unwrap()
+                    .translation = feet;
+                app.world_mut().resource_mut::<Time>().advance_by(elapsed);
+                if toggle {
+                    press(&mut app, F10);
+                }
+                app.update();
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .reset_all();
+                let eye = camera(&mut app);
+                assert!(eye.is_finite(), "{hz} Hz");
+                assert!(app.world().resource::<Valley>().clear(eye.translation.xz()));
+                (eye.translation.xz().distance(feet.xz()), photo_active(&app))
+            };
+            assert_eq!(step(2., 0., dt, false), (4., false));
+            let blocked = step(0., 0., hitch, false).0;
+            assert!((blocked - 0.3).abs() < 1e-5);
+            // Dodge sideways past the center ray, but still within a whisker.
+            assert!(step(1.6, 0., dt, false).0 <= blocked + 1e-5);
+            let leaving = step(2., 0., dt, false).0;
+            assert!(leaving > blocked && leaving < 4.);
+            assert!(step(2., 0., dt, true).1);
+            let (returned, active) = step(0., 0., hitch, true);
+            assert!(!active && returned <= blocked + 1e-5);
+            let mut previous = returned;
+            for frame in 0..5 * hz {
+                let elapsed = if frame == 3 { hitch } else { dt };
+                let reach = step(2., 0., elapsed, false).0;
+                assert!(
+                    (previous..=4.).contains(&reach),
+                    "{hz} Hz: {previous} -> {reach}"
+                );
+                if frame <= 3 {
+                    assert!(reach > previous && reach < 4.);
+                }
+                previous = reach;
+            }
+            assert_eq!(previous, 4.);
+            // The physical face is only 0.50 m away here.
+            assert!(step(0., 0.45, dt, false).0 < 0.05);
+        }
+    }
+
+    #[test]
+    fn gameplay_boom_sweep_allocates_nothing() {
+        let mut app = client();
+        let feet = player(&mut app).translation;
+        let valley = app.world().resource::<Valley>();
+        let directions: [_; 64] =
+            std::array::from_fn(|i| Quat::from_rotation_y(i as f32 * TAU / 64.) * Vec3::Z);
+        let start = std::time::Instant::now();
+        let allocations = crate::heap::allocs(|| {
+            for _ in 0..64 {
+                for back in directions {
+                    std::hint::black_box(boom(valley, feet, back, 4., CHASE_NEAREST_M));
+                }
+            }
+        });
+        println!("4096 boom queries: {:?}", start.elapsed());
+        assert_eq!(allocations, 0);
     }
 
     #[test]
