@@ -463,11 +463,11 @@ impl SvfGiMap {
 
 /// Live `64 KiB` (`65_536 B`) plaza/valley Sky View Factor, bent-normal, and eave-shelter map.
 ///
-/// Baked once per region stream from the spawned building footprints ([`BuildingBox`]es) and
+/// Baked on a region cache miss from the building footprints ([`BuildingBox`]es) and
 /// sampled read-only by presentation systems. Never touches simulation or replay state.
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub(crate) struct PlazaSvfGi {
-    map: SvfGiMap,
+    map: std::sync::Arc<SvfGiMap>,
     eave_height_m: f32,
     building_count: usize,
 }
@@ -479,6 +479,11 @@ impl Default for PlazaSvfGi {
 }
 
 impl PlazaSvfGi {
+    #[cfg(test)]
+    pub(crate) fn shares_map(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.map, &other.map)
+    }
+
     /// Bakes a deterministic `65_536 B` plaza GI resource from axis-aligned [`BuildingBox`]es.
     pub(crate) fn bake(buildings: &[BuildingBox]) -> Self {
         let mut height_sum = 0.0_f32;
@@ -495,7 +500,7 @@ impl PlazaSvfGi {
             DEFAULT_EAVE_HEIGHT_M
         };
         Self {
-            map: SvfGiMap::bake(buildings),
+            map: std::sync::Arc::new(SvfGiMap::bake(buildings)),
             eave_height_m,
             building_count: buildings.len(),
         }

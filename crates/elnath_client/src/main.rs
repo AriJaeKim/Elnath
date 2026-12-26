@@ -645,6 +645,25 @@ fn setup(
     commands.insert_resource(online::Cast::new(gaze, avatars));
 }
 
+/// Keep one return trip warm. Only the deterministic field handles and
+/// lighting bake survive, never the grass entity or the previous lamps.
+#[derive(Resource)]
+struct PreviousRegion {
+    id: RegionId,
+    field: bevy_grass::GrassField,
+    svf: svf_gi::PlazaSvfGi,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct Crossing<'w, 's> {
+    current: Option<Res<'w, Valley>>,
+    palette: Option<Res<'w, atmosphere::Palette>>,
+    field: Query<'w, 's, &'static bevy_grass::GrassField, With<RegionVisual>>,
+    svf: Option<Res<'w, svf_gi::PlazaSvfGi>>,
+    previous: Option<Res<'w, PreviousRegion>>,
+    old: Query<'w, 's, Entity, With<RegionVisual>>,
+}
+
 type RegionAssets<'w> = (
     ResMut<'w, Assets<Mesh>>,
     ResMut<'w, Assets<paint::Paint>>,
@@ -661,28 +680,36 @@ fn stream(
     (mut meshes, mut materials, mut masonry, grass, mut standard, mut cones): RegionAssets,
     dressing: online::Dressing,
     snapshot: Option<Res<online::Snapshot>>,
-    (journal, horizon): (Option<Res<RegionJournal>>, Option<Res<horizon::Horizon>>),
-    current: Option<Res<Valley>>,
-    old: Query<Entity, With<RegionVisual>>,
+    (journal, horizon): (Option<Res<RegionJournal>>, Option<ResMut<horizon::Horizon>>),
+    crossing: Crossing,
 ) {
     let id = snapshot
         .as_ref()
         .map_or_else(|| journal.as_ref().unwrap().region(), |s| s.region);
-    if current.is_some_and(|v| v.id == id) {
+    if crossing.current.as_ref().is_some_and(|v| v.id == id) {
         return;
     }
-    for entity in &old {
+    let cached = crossing.previous.as_deref().filter(|prev| prev.id == id);
+    if let (Some(current), Ok(field), Some(svf)) = (
+        crossing.current.as_deref(),
+        crossing.field.single(),
+        crossing.svf.as_deref(),
+    ) {
+        commands.insert_resource(PreviousRegion {
+            id: current.id,
+            field: field.clone(),
+            svf: svf.clone(),
+        });
+    }
+    for entity in &crossing.old {
         commands.entity(entity).despawn();
     }
     // The horizon usually holds the region already. Either way it is the same.
-    let ready = horizon.and_then(|horizon| horizon.tile(id));
-    let generated;
-    let region = if let Some(bundle) = &ready {
-        &bundle.region
-    } else {
-        generated = elnath_worldgen::generate(id).expect("valid zone region");
-        &generated.region
-    };
+    let ready = horizon.as_ref().and_then(|horizon| horizon.tile(id));
+    let generated = ready
+        .is_none()
+        .then(|| elnath_worldgen::generate(id).expect("valid zone region"));
+    let region = &ready.as_deref().or(generated.as_ref()).unwrap().region;
     if let Some(snapshot) = snapshot.as_ref() {
         // Rebuild collision data and discard pose history across world seams.
         let prediction = elnath_net::Prediction::new(region, &snapshot.owner)
@@ -698,8 +725,14 @@ fn stream(
         cones.as_deref_mut(),
         &valley,
         centre,
+        (crossing.palette.as_deref(), cached.map(|prev| &prev.svf)),
     );
-    grass.plant(&mut commands, &valley, region);
+    grass.plant(
+        &mut commands,
+        &valley,
+        region,
+        cached.map(|prev| &prev.field),
+    );
     scenery::spawn(
         &mut commands,
         &mut meshes,
@@ -725,6 +758,9 @@ fn stream(
                 .id();
             dressing.dress(&mut commands, id, usize::from(resident.profile.home.slot));
         }
+    }
+    if let (Some(mut horizon), Some(generated)) = (horizon, generated) {
+        horizon.remember(generated);
     }
     commands.insert_resource(valley);
 }

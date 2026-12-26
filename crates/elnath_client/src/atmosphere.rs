@@ -23,6 +23,7 @@ pub(crate) struct Sky(pub WorldClock);
 
 pub fn register(app: &mut App) {
     app.init_resource::<Assets<GaslampConeUniform>>()
+        .add_systems(Last, clear_pool.run_if(resource_removed::<Valley>))
         .add_systems(
             Update,
             (attach_missing_cones, illuminate, glow)
@@ -526,25 +527,36 @@ fn lamp_parts() -> [LampPart; 7] {
     ]
 }
 
-#[derive(Resource)]
-struct Palette {
+#[derive(Resource, Clone)]
+pub(crate) struct Palette {
     rain: Handle<StandardMaterial>,
     gold: Handle<StandardMaterial>,
     rose: Handle<StandardMaterial>,
     paper: Handle<StandardMaterial>,
     cone_mesh: Handle<Mesh>,
+    cube: Handle<Mesh>,
+    frame: Handle<StandardMaterial>,
     roofs: Vec<RoofFootprint>,
 }
 
-/// Returns the lamp paper. Anything else wearing it glows with the lanterns.
-pub fn spawn(
+/// Replacing Valley during a crossing keeps the pool. Removing it ends
+/// the scene and releases the session handles and the return-trip cache.
+fn clear_pool(mut commands: Commands, particles: Query<Entity, With<Particle>>) {
+    for entity in &particles {
+        commands.entity(entity).despawn();
+    }
+    commands.remove_resource::<Palette>();
+    commands.remove_resource::<crate::PreviousRegion>();
+    commands.remove_resource::<PlazaSvfGi>();
+}
+
+/// Flecks are positioned from the player and clock each frame. Their seeds,
+/// meshes and pigments belong to the session, independent of any one valley.
+fn spawn_pool(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
-    mut cones: Option<&mut Assets<GaslampConeUniform>>,
-    valley: &Valley,
-    centre: Vec3,
-) -> Handle<StandardMaterial> {
+) -> Palette {
     let mut pigment = |color: LinearRgba| {
         materials.add(StandardMaterial {
             base_color: color.into(),
@@ -554,12 +566,6 @@ pub fn spawn(
         })
     };
     let cone_mesh = meshes.add(cone::cone_volume_mesh(cone::CONE_RADIUS_M));
-    let roofs: Vec<RoofFootprint> = valley
-        .houses
-        .iter()
-        .map(RoofFootprint::from_building)
-        .collect();
-    let plaza_svf_gi = PlazaSvfGi::from_roofs(&roofs);
     let palette = Palette {
         rain: pigment(RAIN),
         gold: pigment(GOLD),
@@ -568,8 +574,10 @@ pub fn spawn(
             base_color: Color::srgb(0.95, 0.56, 0.21),
             ..default()
         }),
-        cone_mesh: cone_mesh.clone(),
-        roofs,
+        cone_mesh,
+        cube: meshes.add(Cuboid::default()),
+        frame: materials.add(Color::srgb(0.23, 0.12, 0.15)),
+        roofs: Vec::new(),
     };
     // A fixed pool. Weather changes reuse the same meshes, materials and entities.
     let fleck = meshes.add(Sphere::new(0.5).mesh().ico(0).unwrap());
@@ -580,7 +588,6 @@ pub fn spawn(
     };
     for index in 0..DROPS {
         commands.spawn((
-            RegionVisual,
             NotShadowCaster,
             Particle {
                 index,
@@ -592,8 +599,30 @@ pub fn spawn(
         ));
     }
 
-    let cube = meshes.add(Cuboid::default());
-    let frame = materials.add(Color::srgb(0.23, 0.12, 0.15));
+    palette
+}
+
+/// Returns the lamp paper. Anything else wearing it glows with the lanterns.
+pub fn spawn(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    mut cones: Option<&mut Assets<GaslampConeUniform>>,
+    valley: &Valley,
+    centre: Vec3,
+    (pool, cached_svf): (Option<&Palette>, Option<&PlazaSvfGi>),
+) -> Handle<StandardMaterial> {
+    let mut palette = pool
+        .cloned()
+        .unwrap_or_else(|| spawn_pool(commands, meshes, materials));
+    palette.roofs = valley
+        .houses
+        .iter()
+        .map(RoofFootprint::from_building)
+        .collect();
+    let plaza_svf_gi = cached_svf
+        .cloned()
+        .unwrap_or_else(|| PlazaSvfGi::from_roofs(&palette.roofs));
     for (foot, lumens) in lamp_sites(valley, centre) {
         let hook = foot.transform_point(HOOK_M);
         let hung = |rest| Sway {
@@ -618,7 +647,7 @@ pub fn spawn(
                     shelter_gain,
                 },
                 NotShadowCaster,
-                Mesh3d(cone_mesh.clone()),
+                Mesh3d(palette.cone_mesh.clone()),
                 MeshMaterial3d(material),
                 Transform::IDENTITY,
                 Visibility::Hidden,
@@ -626,11 +655,15 @@ pub fn spawn(
         }
         for LampPart { pose, paper, hangs } in lamp_parts() {
             let pose = foot * pose;
-            let material = if paper { &palette.paper } else { &frame };
+            let material = if paper {
+                &palette.paper
+            } else {
+                &palette.frame
+            };
             let mut entity = commands.spawn((
                 RegionVisual,
                 NotShadowCaster,
-                Mesh3d(cube.clone()),
+                Mesh3d(palette.cube.clone()),
                 MeshMaterial3d(material.clone()),
                 pose,
             ));
@@ -815,8 +848,7 @@ fn swap(rain: f32) -> (f32, f32) {
     ((1. - 2. * rain).max(0.), (2. * rain - 1.).max(0.))
 }
 
-/// Fades the shared fleck materials with the weather, including new ones after
-/// a border crossing. Settled weather writes nothing.
+/// Fades the shared fleck materials with the weather. Settled weather writes nothing.
 fn fade_flecks(
     shade: Res<Shade>,
     palette: Res<Palette>,
@@ -1479,6 +1511,7 @@ mod tests {
                         Some(&mut cones),
                         &valley,
                         at,
+                        (None, None),
                     );
                     commands.spawn((Player, Transform::from_translation(at)));
                     commands.spawn((
@@ -1718,6 +1751,79 @@ mod tests {
     }
 
     #[test]
+    fn crossing_reuses_flecks_and_restores_only_the_matching_grass_and_svf() {
+        use crate::{RegionJournal, horizon::Horizon};
+        use bevy_grass::GrassField;
+        use elnath_sim::Atlas;
+
+        let mut app = crate::live::tests::client();
+        let world = app.world_mut();
+        let home = world.resource::<Valley>().id;
+        let field = world.query::<&GrassField>().single(world).unwrap().clone();
+        let svf = world.resource::<PlazaSvfGi>().clone();
+        let mut pool = world.query::<(Entity, &Particle, &Mesh3d)>();
+        let particles: Vec<_> = pool
+            .iter(world)
+            .map(|(e, p, mesh)| (e, p.seed, mesh.id()))
+            .collect();
+        assert_eq!(particles.len(), DROPS);
+        let palette = world.resource::<Palette>().clone();
+        world.insert_resource(Horizon::default());
+        // Same coordinates with different seeds catch cache keys missing the seed.
+        let away = home.seed + 1;
+        let mut first_away = None;
+        for seed in [away, home.seed, away, home.seed] {
+            let old: Vec<_> = world
+                .query_filtered::<Entity, With<RegionVisual>>()
+                .iter(world)
+                .collect();
+            world.insert_resource(RegionJournal::new(
+                Atlas::new(seed, 1, elnath_worldgen::generate).unwrap(),
+            ));
+            world.run_system_once(crate::stream).unwrap();
+            assert!(old.iter().all(|&e| world.get_entity(e).is_err()));
+            assert_eq!(pool.iter(world).count(), DROPS);
+            for &(e, seed, mesh) in &particles {
+                assert_eq!(world.get::<Particle>(e).unwrap().seed, seed);
+                assert_eq!(world.get::<Mesh3d>(e).unwrap().id(), mesh);
+            }
+            let grass = world.query::<&GrassField>().single(world).unwrap();
+            let current = world.resource::<Valley>();
+            assert_eq!(current.id.seed, seed);
+            assert!(world.resource::<Horizon>().tile(current.id).is_some());
+            let lighting = world.resource::<PlazaSvfGi>();
+            let pool = world.resource::<Palette>();
+            assert_eq!(pool.rain, palette.rain);
+            assert_eq!(pool.rose, palette.rose);
+            assert_eq!(pool.gold, palette.gold);
+            assert_eq!(pool.roofs.len(), current.houses.len());
+            for (roof, house) in pool.roofs.iter().zip(&current.houses) {
+                assert_eq!(
+                    roof.center_xz,
+                    RoofFootprint::from_building(house).center_xz
+                );
+            }
+            if seed == home.seed {
+                assert_eq!(grass, &field);
+                assert!(svf.shares_map(lighting));
+            } else {
+                assert_ne!(grass, &field);
+                assert!(!svf.shares_map(lighting));
+                let (away_field, away_svf) =
+                    first_away.get_or_insert_with(|| (grass.clone(), lighting.clone()));
+                assert_eq!(grass, away_field);
+                assert!(away_svf.shares_map(lighting));
+            }
+        }
+        world.remove_resource::<Valley>();
+        world.run_schedule(Last);
+        assert_eq!(pool.iter(world).count(), 0);
+        assert!(!world.contains_resource::<Palette>());
+        assert!(!world.contains_resource::<crate::PreviousRegion>());
+        assert!(!world.contains_resource::<PlazaSvfGi>());
+    }
+
+    #[test]
     fn weather_reuses_pool_and_fades_lights() {
         let mut app = pool_app();
         app.update();
@@ -1814,6 +1920,7 @@ mod tests {
                 Some(&mut cones),
                 &valley,
                 anchor,
+                (None, None),
             );
             world
                 .commands()
@@ -1933,6 +2040,7 @@ mod tests {
                 Some(&mut cones),
                 &valley,
                 centre,
+                (None, None),
             );
             world.insert_resource(meshes);
             world.insert_resource(materials);
@@ -2190,6 +2298,7 @@ mod tests {
                 Some(&mut cones),
                 &valley,
                 centre,
+                (None, None),
             );
             world.insert_resource(meshes);
             world.insert_resource(materials);
