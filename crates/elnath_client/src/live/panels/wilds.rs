@@ -58,6 +58,9 @@ fn spawn(mut commands: Commands) {
     commands
         .spawn((
             Panel,
+            // Another unnamed panel has the same shape, and `introspect` would order
+            // the two by spawn order, which varies between runs.
+            Name::new("Wilds panel"),
             hud::panel(368, 58, 317, Val::Auto, px(32), hud::AQUA),
             Visibility::Hidden,
         ))
