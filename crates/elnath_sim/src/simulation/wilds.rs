@@ -49,10 +49,10 @@ const REFUGE_PATH_SAMPLES: i32 = 6;
 /// Fixed thread-local memoization slots for pure region spawn tables.
 const SPAWN_CACHE_SLOTS: usize = 4;
 
-const SALT_HOME_X: u64 = 0x9E37_79B9_7F4A_7C15;
-const SALT_HOME_Z: u64 = 0xBF58_476D_1CE4_E5B9;
-const SALT_REFUGE_DIR: u64 = 0x94D0_49BB_1331_11EB;
-const SALT_REFUGE_DIST: u64 = 0xD1B5_4A32_D192_ED03;
+const MIX_HOME_X: u64 = 0x9E37_79B9_7F4A_7C15;
+const MIX_HOME_Z: u64 = 0xBF58_476D_1CE4_E5B9;
+const MIX_REFUGE_DIR: u64 = 0x94D0_49BB_1331_11EB;
+const MIX_REFUGE_DIST: u64 = 0xD1B5_4A32_D192_ED03;
 
 /// Persistent wilds state for one region (omitted when empty).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,13 +194,13 @@ thread_local! {
     static SPAWN_CACHE: RefCell<SpawnCache> = const { RefCell::new(SpawnCache::new()) };
 }
 
-/// SplitMix64 hash over `(region.seed, region.x, region.z, index, salt)`.
-const fn hash_slot(region: RegionId, index: u32, salt: u64) -> u64 {
+/// SplitMix64 hash over `(region.seed, region.x, region.z, index, domain_mix)`.
+const fn hash_slot(region: RegionId, index: u32, domain_mix: u64) -> u64 {
     let mut z = region.seed
         ^ (region.x as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (region.z as u32 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
         ^ (index as u64 + 1).wrapping_mul(0x94D0_49BB_1331_11EB)
-        ^ salt;
+        ^ domain_mix;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
@@ -400,8 +400,8 @@ fn compute_spawn_table(
     let mut table = SpawnTable::empty();
     for index in 0..MAX_WILDS_CREATURES {
         let idx = index as u32;
-        let cand_x = margin + (hash_slot(region, idx, SALT_HOME_X) % span) as i32;
-        let cand_z = margin + (hash_slot(region, idx, SALT_HOME_Z) % span) as i32;
+        let cand_x = margin + (hash_slot(region, idx, MIX_HOME_X) % span) as i32;
+        let cand_z = margin + (hash_slot(region, idx, MIX_HOME_Z) % span) as i32;
 
         let Some(home_xz) = shore.dry_near([cand_x, cand_z], margin).find(|&pt| {
             valid_wildlife_spot(pt, terrain, shore, sanctuary)
@@ -413,10 +413,10 @@ fn compute_spawn_table(
         };
 
         let dir =
-            REFUGE_DIRS[(hash_slot(region, idx, SALT_REFUGE_DIR) as usize) % REFUGE_DIRS.len()];
+            REFUGE_DIRS[(hash_slot(region, idx, MIX_REFUGE_DIR) as usize) % REFUGE_DIRS.len()];
         let dist_span = (MAX_REFUGE_DIST_MM - MIN_REFUGE_DIST_MM + 1) as u64;
         let dist_mm =
-            MIN_REFUGE_DIST_MM + (hash_slot(region, idx, SALT_REFUGE_DIST) % dist_span) as i64;
+            MIN_REFUGE_DIST_MM + (hash_slot(region, idx, MIX_REFUGE_DIST) % dist_span) as i64;
         let target_x = (i64::from(home_xz[0]) + (i64::from(dir[0]) * dist_mm) / 1_000)
             .clamp(i64::from(margin), i64::from(width - margin)) as i32;
         let target_z = (i64::from(home_xz[1]) + (i64::from(dir[1]) * dist_mm) / 1_000)

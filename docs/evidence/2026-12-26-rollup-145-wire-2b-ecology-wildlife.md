@@ -66,7 +66,7 @@ The four crate suites and the Python tool tests ran as separate concurrent proce
 - CPU-only headless tests. No GPU run, hidden or visible, and nobody has played it.
 - Wildlife `Charge` deals 0 combat damage.
 - The server spawns no `Who::Wildlife`. The placeholder animals appear in solo play only.
-- `Shore::water_depth_mm` has no runtime caller.
+- `Shore::water_depth_mm` runs through `Shore::submerged`; no gameplay reads the depth value itself yet.
 - Creatures away from home do not walk while their region is dormant.
 - Region saves that hold wildlife or gather-pressure state use new fields. Builds from before this change reject unknown fields, so they cannot open those saves (read from the code, not run).
 - Six living-world panels are live; `forge` and `duel` remain stubs.

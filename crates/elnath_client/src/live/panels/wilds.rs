@@ -54,14 +54,14 @@ pub(crate) fn register(app: &mut App) {
 }
 
 fn spawn(mut commands: Commands) {
-    // Directly above the stamina panel on the left column, hidden at living_rev == 0.
+    // Between the clock event badge and Craft at 720 px, hidden at living_rev == 0.
     commands
         .spawn((
             Panel,
             // Another unnamed panel has the same shape, and `introspect` would order
             // the two by spawn order, which varies between runs.
             Name::new("Wilds panel"),
-            hud::panel(368, 58, 317, Val::Auto, px(32), hud::AQUA),
+            hud::panel(368, 58, 452, Val::Auto, px(32), hud::AQUA),
             Visibility::Hidden,
         ))
         .with_children(|p| {
@@ -547,6 +547,59 @@ mod tests {
         }
         atlas.enable_living();
         atlas
+    }
+
+    #[test]
+    fn wildlife_craft_and_combat_fit_together_on_a_crowded_hud() {
+        use super::super::{combat, craft};
+        use bevy::{ecs::system::RunSystemOnce, ui::UiGlobalTransform};
+
+        for tag in ["en-US", "ja-JP"] {
+            let mut app = hud::tests::layout(Speech::new(tag));
+            hud::tests::crowd(&mut app);
+            let world = app.world_mut();
+            // Keep the clearing readout visible while rendering an active forge.
+            // Refresh each once so sanctuary rules cannot hide a layout collision.
+            let combat = combat::tests::spawn_at_clearing(world);
+            let craft = craft::tests::spawn_at_forge(world);
+            world.run_system_once(spawn).unwrap();
+            world.run_system_once(refresh).unwrap();
+            let wilds = world
+                .query_filtered::<Entity, With<Panel>>()
+                .single(world)
+                .unwrap();
+            hud::tests::placed(&mut app);
+
+            let world = app.world_mut();
+            let mut boxes = world.query::<(
+                Entity,
+                &ComputedNode,
+                &UiGlobalTransform,
+                &InheritedVisibility,
+                Option<&ChildOf>,
+                Option<&hud::Field>,
+            )>();
+            for panel in [wilds, craft, combat] {
+                let (_, node, at, shown, ..) = boxes.get(world, panel).unwrap();
+                let area = Rect::from_center_size(at.translation, node.size);
+                assert!(shown.get() && !area.is_empty(), "{tag} {panel} {area:?}");
+                for (other, node, at, visible, parent, field) in boxes.iter(world) {
+                    // The clock event and resident memories extend past their parents.
+                    if other == panel
+                        || !visible.get()
+                        || (parent.is_some()
+                            && !matches!(field, Some(hud::Field::Event | hud::Field::Memories)))
+                    {
+                        continue;
+                    }
+                    let rect = Rect::from_center_size(at.translation, node.size);
+                    assert!(
+                        area.intersect(rect).is_empty(),
+                        "{tag} {area:?} overlaps {rect:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
