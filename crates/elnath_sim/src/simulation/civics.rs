@@ -85,7 +85,7 @@ impl Civics {
             && self.next_notice_id == 0
     }
 
-    pub fn valid(&self, day: u64) -> bool {
+    pub fn valid(&self, actors: usize, day: u64) -> bool {
         if self.notices.validate().is_err()
             || self
                 .notices
@@ -134,14 +134,24 @@ impl Civics {
         {
             return false;
         }
-        if self.notice_escrows.len() > MAX_NOTICES_PER_REGION {
+        // A player's card carries the bounty its posting reserved. Every funded
+        // card holds exactly one escrow, and the loop below ties every escrow to
+        // a card by its author.
+        if self.notices.cards().iter().any(|card| {
+            matches!(card.author, NoticeAuthor::Player(id)
+                if id as usize >= actors || card.price_coins != posted_bounty(card))
+                || card.price_coins > 0 && !self.notice_escrows.contains_key(&card.id)
+        }) {
             return false;
         }
         for (&notice_id, escrow) in &self.notice_escrows {
             let Some(card) = self.notices.cards().iter().find(|c| c.id == notice_id) else {
                 return false;
             };
-            if escrow.poster >= MAX_ACTORS {
+            if escrow.poster >= actors
+                || card.author != NoticeAuthor::Player(escrow.poster as u32)
+                || card.price_coins == 0
+            {
                 return false;
             }
             if card.kind.uses_quantity() {
@@ -202,6 +212,13 @@ pub const fn notice_bounty_coins(
     } else {
         total
     }
+}
+
+/// The bounty [`notice_bounty_coins`] set when a player posted `card`.
+fn posted_bounty(card: &NoticeCard) -> u64 {
+    // Posting takes a `u8`, and no valid card asks for more.
+    let quantity = u8::try_from(card.quantity).unwrap_or(u8::MAX);
+    notice_bounty_coins(card.kind, card.item, quantity, card.min_quality)
 }
 
 /// Coins still owed on a `quantity`-unit bounty after `delivered` units.

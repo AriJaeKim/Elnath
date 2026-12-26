@@ -84,6 +84,14 @@ fn prepare_blade_at_forge(sim: &mut Simulation) {
     walk(sim, &[ORE_SEAM]);
 }
 
+/// From the forge, inputs for another blade and back.
+fn prepare_second_blade(sim: &mut Simulation) {
+    walk(sim, &[[ORE_SEAM[0], 16_000]]);
+    gather(sim, REED_BED);
+    gather(sim, [ORE_SEAM[0], 16_000]);
+    walk(sim, &[ORE_SEAM]);
+}
+
 /// Execute a clean smithing sequence (heat into austenite, forge, refine,
 /// oil-quench to martensite, temper in purple band) without finishing yet.
 fn smith_blade_to_temper(sim: &mut Simulation, catalyst: Catalyst) {
@@ -707,4 +715,274 @@ fn legacy_craft_output_is_unchanged() {
         Err(NOT_YET_IMPLEMENTED)
     );
     assert_eq!(rev0.digest().unwrap(), rev0_before);
+}
+
+/// Two actors, the first of them part-way through a blade at the forge.
+fn two_with_a_blade_begun(bundle: &WorldBundle) -> Simulation {
+    let mut sim = Simulation::new(bundle, 2).unwrap();
+    sim.enable_living();
+    prepare_blade_at_forge(&mut sim);
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert!(sim.owner_mastery(0).unwrap().mastery.is_active());
+    sim
+}
+
+#[test]
+fn restore_rejects_a_craft_session_its_owner_could_not_have_started() {
+    let bundle = hamlet();
+    let sim = two_with_a_blade_begun(&bundle);
+    let saved = sim.save().unwrap();
+    assert!(Simulation::restore(&bundle, &saved).is_ok());
+    // `["<64 hex digits>",<payload>]`
+    let payload = std::str::from_utf8(&saved[68..saved.len() - 1]).unwrap();
+    let restore = |own: &str, forged: &str| {
+        assert_eq!(payload.matches(own).count(), 1, "{own}");
+        let forged = payload.replacen(own, forged, 1);
+        let raw = serde_json::value::RawValue::from_string(forged).unwrap();
+        Simulation::restore(&bundle, &seal(&raw, 0).unwrap().1).map(|_| ())
+    };
+    let purities = r#""input_purities":[0,0]"#;
+    assert_eq!(restore(purities, purities), Ok(()), "the unforged state");
+
+    let reed = r#"{"kind":"Reed","provenance":null}"#;
+    let ore = r#"{"kind":"Ore","provenance":null}"#;
+    let catalyst = format!(r#"{purities},"catalyst":"FluxSalt""#);
+    for (label, own, forged) in [
+        ("another maker", r#""maker_id":0"#, r#""maker_id":1"#),
+        ("no such maker", r#""maker_id":0"#, r#""maker_id":2"#),
+        ("a free catalyst", purities, &catalyst),
+        ("better inputs", purities, r#""input_purities":[100,100]"#),
+        ("inputs already gone", &format!("{reed},{ore}"), reed),
+    ] {
+        assert_eq!(
+            restore(own, forged),
+            Err("Invalid checkpoint population"),
+            "{label}"
+        );
+    }
+}
+
+/// `sim` with each `(own, forged)` text replaced once, sealed and restored.
+fn restore_forged(
+    bundle: &WorldBundle,
+    sim: &Simulation,
+    edits: &[(&str, &str)],
+) -> Result<(), &'static str> {
+    let saved = sim.save().unwrap();
+    // `["<64 hex digits>",<payload>]`
+    let mut payload = String::from_utf8(saved[68..saved.len() - 1].to_vec()).unwrap();
+    for (own, forged) in edits {
+        assert_eq!(payload.matches(own).count(), 1, "{own}");
+        payload = payload.replacen(own, forged, 1);
+    }
+    let raw = serde_json::value::RawValue::from_string(payload).unwrap();
+    Simulation::restore(bundle, &seal(&raw, 0).unwrap().1).map(|_| ())
+}
+
+const FORGED: Result<(), &str> = Err("Invalid checkpoint population");
+
+#[test]
+fn restore_rejects_a_forged_dedication_level() {
+    let bundle = hamlet();
+    let sim = two_with_a_blade_begun(&bundle);
+    let own = r#""dedication_level":0"#;
+    let level = |n: u8| format!(r#""dedication_level":{n}"#);
+    // Foraging alone was practised, on the way to the forge.
+    let known = r#""disciplines":{"1":2}"#;
+    let smith = r#""disciplines":{"1":2,"2":5}"#;
+    for (label, edits, expected) in [
+        ("unforged", vec![(own, own)], Ok(())),
+        ("one level", vec![(own, &*level(1))], FORGED),
+        ("the highest level", vec![(own, &*level(5))], FORGED),
+        (
+            "a level earned",
+            vec![(own, &*level(2)), (known, smith)],
+            Ok(()),
+        ),
+        (
+            "a level too few",
+            vec![(own, &*level(1)), (known, smith)],
+            FORGED,
+        ),
+        (
+            "a level too many",
+            vec![(own, &*level(3)), (known, smith)],
+            FORGED,
+        ),
+    ] {
+        assert_eq!(restore_forged(&bundle, &sim, &edits), expected, "{label}");
+    }
+}
+
+#[test]
+fn restore_rejects_a_forged_streak() {
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 2).unwrap();
+    sim.enable_living();
+    // One plain blade starts a streak of blades.
+    prepare_blade_at_forge(&mut sim);
+    hold(
+        &mut sim,
+        Craft(ItemKind::Blade),
+        Task::Craft(ItemKind::Blade),
+    );
+    prepare_second_blade(&mut sim);
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert_eq!(
+        sim.owner_mastery(0).unwrap().mastery.status,
+        Some(SessionStatus::Active)
+    );
+
+    let own = r#""input_purities":[0,0],"streak":1"#;
+    let last = r#""streak":["Blade",1]"#;
+    for (label, edits, expected) in [
+        ("unforged", vec![(own, own)], Ok(())),
+        (
+            "longer",
+            vec![(own, r#""input_purities":[0,0],"streak":2"#)],
+            FORGED,
+        ),
+        (
+            "the longest",
+            vec![(own, r#""input_purities":[0,0],"streak":5"#)],
+            FORGED,
+        ),
+        ("dropped", vec![(own, r#""input_purities":[0,0]"#)], FORGED),
+        ("never earned", vec![(&*format!("{last},"), "")], FORGED),
+    ] {
+        assert_eq!(restore_forged(&bundle, &sim, &edits), expected, "{label}");
+    }
+}
+
+#[test]
+fn restore_rejects_a_craft_session_at_living_revision_zero() {
+    let bundle = hamlet();
+    let sim = two_with_a_blade_begun(&bundle);
+    let mut idle = Simulation::new(&bundle, 2).unwrap();
+    prepare_blade_at_forge(&mut idle);
+    assert_eq!(idle.living_rev(), 0);
+    idle.step(&[Move([0; 3])]).unwrap();
+
+    // The session of a living world, put in the same pack at revision 0.
+    let living = sim.save().unwrap();
+    let living = std::str::from_utf8(&living).unwrap();
+    let from = living.find(r#","session":"#).unwrap() + 1;
+    let mut depth = 0;
+    let len = living[from..]
+        .find(|c| {
+            depth += i32::from(c == '{') - i32::from(c == '}');
+            c == '}' && depth == 0
+        })
+        .unwrap();
+    let session = &living[from..=from + len];
+    let own = r#""task":null,"progress":0}"#;
+    let saved = idle.save().unwrap();
+    let saved = std::str::from_utf8(&saved).unwrap();
+    // The first actor of the save is the one at the forge.
+    let at = saved.find(own).unwrap();
+    let head = saved[..at].rfind(r#"{"inventory""#).unwrap();
+    let crafter = &saved[head..at + own.len()];
+    let busy = format!("{},{session}}}", crafter.strip_suffix('}').unwrap());
+    assert_eq!(
+        restore_forged(&bundle, &idle, &[(crafter, crafter)]),
+        Ok(())
+    );
+    assert_eq!(restore_forged(&bundle, &idle, &[(crafter, &busy)]), FORGED);
+    // The same save is fine once living rules are on.
+    idle.enable_living();
+    assert_eq!(restore_forged(&bundle, &idle, &[(crafter, &busy)]), Ok(()));
+}
+
+/// The compatibility boundary in `session.rs`: a recording that forages during
+/// a craft session, which was legal before H1, is refused at that tick.
+#[test]
+fn a_recording_that_forages_during_a_craft_session_is_refused_at_its_tick() {
+    let file = std::env::temp_dir().join(format!("elnath-forage-{}.json", std::process::id()));
+    let mut session = SessionJournal::new_region(&hamlet(), 1).unwrap();
+    session.enable_living();
+    let walk = |session: &mut SessionJournal, point| {
+        while let Some(step) = toward(session.region([0, 0]).unwrap(), point) {
+            session.step(&[step]).unwrap();
+        }
+    };
+    let gather = |session: &mut SessionJournal| {
+        let ticks = session.region([0, 0]).unwrap().task_ticks(0, Task::Gather);
+        for _ in 0..ticks.unwrap() {
+            session.step(&[Gather]).unwrap();
+        }
+    };
+    walk(&mut session, [14_950, 15_450]);
+    walk(&mut session, REED_BED);
+    gather(&mut session);
+    walk(&mut session, [ORE_SEAM[0], 16_000]);
+    gather(&mut session);
+    walk(&mut session, ORE_SEAM);
+    let start = craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    );
+    session.step(&[start]).unwrap();
+    let tick = session.tick();
+    session.step(&[Move([0; 3])]).unwrap();
+    session.save(&file).unwrap();
+    let source = village;
+    assert!(SessionJournal::load_verified(&file, source).is_ok());
+
+    let forage = UseSkill {
+        skill: PRIMITIVE_FORAGE_HARVEST,
+        target: None,
+        aim: [1_000, 0],
+    };
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let last = doc["session"]["entries"].as_array_mut().unwrap().last_mut();
+    let last = last.unwrap();
+    assert_eq!(last["tick"], tick);
+    last["inputs"] = serde_json::to_value([forage]).unwrap();
+    std::fs::write(&file, doc.to_string()).unwrap();
+    let error = SessionJournal::load_verified(&file, source).err().unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(
+        error.to_string(),
+        format!("Tick {tick}: Finish or cancel your craft first")
+    );
+}
+
+#[test]
+fn foraging_waits_for_an_active_craft_session() {
+    let bundle = hamlet();
+    let mut sim = two_with_a_blade_begun(&bundle);
+    let forage = UseSkill {
+        skill: PRIMITIVE_FORAGE_HARVEST,
+        target: None,
+        aim: [1_000, 0],
+    };
+    let before = sim.digest().unwrap();
+    let refused = Err("Finish or cancel your craft first");
+    assert_eq!(sim.check(0, forage), refused);
+    assert_eq!(sim.step(&[forage]), refused);
+    assert_eq!(sim.digest().unwrap(), before);
+    assert_eq!(sim.check(1, forage), Ok(()));
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Cancel,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert_eq!(sim.check(0, forage), Ok(()));
 }

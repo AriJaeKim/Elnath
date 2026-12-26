@@ -99,7 +99,7 @@ impl MasteryView {
 
 /// Find distinct oldest-first inventory slot indices matching every required input.
 /// Zero heap allocations.
-fn find_input_slots(
+pub(crate) fn find_input_slots(
     inventory: &Inventory,
     inputs: &[ItemKind],
 ) -> Option<([usize; MAX_RECIPE_INPUTS], usize)> {
@@ -118,7 +118,7 @@ fn find_input_slots(
     Some((slots, count))
 }
 
-fn input_purities_for_slots(inventory: &Inventory, slots: &[usize]) -> InputPurities {
+pub(crate) fn input_purities_for_slots(inventory: &Inventory, slots: &[usize]) -> InputPurities {
     let items = inventory.items();
     let mut raw = [0u8; MAX_RECIPE_INPUTS];
     let count = slots.len().min(MAX_RECIPE_INPUTS);

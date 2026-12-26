@@ -634,6 +634,7 @@ impl Atlas {
         });
         match built {
             Ok(mut sim) => {
+                let upgraded = self.living_rev != sim.living_rev();
                 if self.living_rev != 0 {
                     sim.enable_living();
                 }
@@ -641,9 +642,14 @@ impl Atlas {
                 let (sim, occupants) = (Box::new(sim), 0);
                 let slot = Slot::Loaded { sim, occupants };
                 // Loading alone does not change a delta. Even a refused
-                // crossing can load a region before entry is checked.
+                // crossing can load a region before entry is checked. Only a
+                // new living revision makes the cached JSON and hash suspect.
                 if let Some(entry) = self.regions.get_mut(&at) {
                     entry.slot = slot;
+                    if upgraded {
+                        entry.json.take();
+                        self.hash.take();
+                    }
                 } else {
                     self.regions.insert(at, RegionEntry::new(slot));
                 }
@@ -664,6 +670,22 @@ impl Atlas {
             Slot::Loaded { sim, .. } => Some(sim),
             Slot::Stored(_) => None,
         }
+    }
+
+    /// End the Training Spirit encounter of `slot`, as a player's disconnect
+    /// does. Returns whether there was one. A craft session keeps running.
+    pub fn end_encounter(&mut self, slot: usize) -> bool {
+        let Some(&at) = self.actors.get(slot) else {
+            return false;
+        };
+        let fighter = self.region(at).and_then(|sim| sim.fighter(slot));
+        if !fighter.is_some_and(crate::Fighter::has_training_spirit) {
+            return false;
+        }
+        if let Some(sim) = self.sim_mut(at) {
+            sim.end_encounter(slot);
+        }
+        true
     }
 
     fn occupy(&mut self, at: RegionCoord, arrivals: usize) {
@@ -996,6 +1018,10 @@ impl Atlas {
             |(_, delta): &(RegionCoord, RegionDelta)| delta.tick > 0 && delta.tick <= save.tick;
         if save.actors.len() > MAX_ACTORS || !ordered || !save.regions.iter().all(simulated) {
             return Err("Invalid atlas regions");
+        }
+        let living = |(_, delta): &(_, RegionDelta)| delta.living_matches(save.living_rev);
+        if !save.regions.iter().all(living) {
+            return Err("Mismatched living revision");
         }
         // Check across region boundaries before dormant deltas are parked
         // and the active actors are admitted to their individual regions.

@@ -222,6 +222,11 @@ impl Default for Fighter {
 }
 
 impl Fighter {
+    /// Whether a Training Spirit encounter is under way.
+    pub fn has_training_spirit(&self) -> bool {
+        self.training_spirit.is_some()
+    }
+
     /// Why this fighter has no control of their body, if they have none.
     pub(crate) fn check_control(&self) -> Result<(), &'static str> {
         match self.action {

@@ -99,6 +99,12 @@ fn crafter_with(
     val["specialization"] = serde_json::to_value(specialization).unwrap();
     if let Some(session) = session {
         val["session"] = serde_json::to_value(session).unwrap();
+        // The inputs of a running session stay in the pack.
+        let mut pack = Inventory::default();
+        for kind in [ItemKind::Ore, ItemKind::Reed] {
+            pack.add(Item::raw_with_purity(kind, 50)).unwrap();
+        }
+        val["inventory"] = serde_json::to_value(pack).unwrap();
     }
     val["fighter"] = serde_json::to_value(fighter).unwrap();
     serde_json::from_value(val).unwrap()
@@ -495,7 +501,7 @@ fn rejected_class_change_mutates_nothing() {
             recipe_id: RECIPE_BLADE,
             maker_id: Maker::Actor(0),
             started_tick: 0,
-            dedication_level: 1,
+            dedication_level: 0,
             input_purities: InputPurities::new(&[50, 50]).unwrap(),
             streak: 0,
             catalyst: CraftCatalyst::None,

@@ -36,18 +36,24 @@ pub struct LivingRegion {
 
 impl LivingRegion {
     pub fn is_empty(&self) -> bool {
-        self.rev == 0
-            && self.wilds.is_empty()
-            && self.plots.is_empty()
-            && self.civics.is_empty()
-            && self.duels.is_empty()
+        self.rev == 0 && !self.is_populated()
     }
 
+    /// Whether any subsystem holds state, whatever the revision.
+    pub(crate) fn is_populated(&self) -> bool {
+        !self.wilds.is_empty()
+            || !self.plots.is_empty()
+            || !self.civics.is_empty()
+            || !self.duels.is_empty()
+    }
+
+    /// Nothing populates a subsystem at revision 0, so such state is forged.
     pub fn valid(&self, actors: usize, tick: u64, day: u64) -> bool {
         self.rev <= LIVING_REV
+            && (self.rev != 0 || !self.is_populated())
             && self.wilds.valid(actors, day)
             && self.plots.valid(actors, day)
-            && self.civics.valid(day)
+            && self.civics.valid(actors, day)
             && self.duels.valid(actors, tick)
     }
 }
