@@ -46,6 +46,8 @@ INDEX_COMPONENT_TYPES = (5121, 5123, 5125)
 JOINTS_COMPONENT_TYPES = (5121, 5123)
 UNIT_TOLERANCE = 1e-2
 WEIGHT_SUM_TOLERANCE = 1e-4
+# Relative to the larger of 1 and the value.
+BOUND_TOLERANCE = 1e-4
 TRIANGLES_MODE = 4
 TRIANGLE_STRIP_MODE = 5
 TRIANGLE_FAN_MODE = 6
@@ -391,7 +393,7 @@ class Checker:
             base = self.read_view(accessor, count, element, size, where)
             if "sparse" not in accessor:
                 return base
-        elif accessor.get("byteOffset", 0) != 0:
+        elif accessor.get("byteOffset", 0) != 0 or type(accessor.get("byteOffset", 0)) is not int:
             self.error(f"{where} has an offset without a buffer view")
             return
         updates = None
@@ -479,7 +481,7 @@ class Checker:
         for key, bound, pick in (("min", low, min), ("max", high, max)):
             if bound:
                 actual = [pick(values[axis::width]) for axis in range(width)]
-                if any(abs(a - b) > 1e-4 * max(1, abs(a)) for a, b in zip(actual, bound)):
+                if any(abs(a - b) > BOUND_TOLERANCE * max(1, abs(a)) for a, b in zip(actual, bound)):
                     self.error(f"{where}.{key} does not match its data")
 
     def check_nodes(self):
@@ -559,15 +561,21 @@ class Checker:
         return (unpack.unpack_from(span, offset) for offset in range(0, len(span), stride))
 
     def check_weights(self, streams, where):
-        # glTF normalizes across all WEIGHTS_n sets of the same vertex.
+        # glTF normalizes across all WEIGHTS_n sets of the same vertex. Stored
+        # integers must add up exactly. One byte step is 257 short steps.
+        exact = all(scale > 1 for _, scale in streams)
         for vertex, rows in enumerate(zip(*(stream for stream, _ in streams))):
-            total = 0.0
+            total = 0
             for row, (_, scale) in zip(rows, streams):
                 if not all(math.isfinite(x) and x >= 0 for x in row):
                     self.error(f"{where} vertex {vertex} has negative or non-finite skin weights")
                     return
-                total += sum(row) / scale
-            if abs(total - 1) > WEIGHT_SUM_TOLERANCE:
+                total += sum(row) * (65535 // scale) if exact else sum(row) / scale
+            if exact:
+                wrong, total = total != 65535, total / 65535
+            else:
+                wrong = abs(total - 1) > WEIGHT_SUM_TOLERANCE
+            if wrong:
                 self.error(f"{where} vertex {vertex} skin weights sum to {total}, expected 1")
                 return
 

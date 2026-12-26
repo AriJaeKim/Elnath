@@ -2,6 +2,7 @@
 civics-panel-title = MACHI NO KEIJIBAN
 civics-panel-header = KEIJI ICHIRAN
 civics-panel-keys = B TOJIRU   V TEGAKARI   O KAIKETSU   L TOUKOU   TAB KIRIKAE
+civics-panel-keys-online = B TOJIRU   O KAIKETSU   L TOUKOU   TAB KIRIKAE
 civics-section-broadsheet = KAWARABAN
 civics-broadsheet-issue = { $edition } #{ $issue }  /  { $day } Nichime
 civics-broadsheet-empty = Mada hakkou sarete imasen
@@ -13,7 +14,9 @@ civics-arc-status = { $phase }  /  Tegakari { $clues }
 civics-arc-resolved = { $phase }  /  { $outcome }
 civics-arc-gentle = Odayaka ni shuryou
 civics-arc-idle = Taiki chuu  /  Hiroba de V o oshite chousa
+civics-arc-idle-online = Taiki chuu
 civics-action-investigate = [V] Tegakari #{ $clue } o shiraberu
+civics-action-investigate-online = Onrain de wa tegakari o shirabemasen
 civics-action-resolve = [O] Monogatari o kaiketsu ({ $path })
 civics-action-post = [L] { $kind } o toukou ({ $item })
 

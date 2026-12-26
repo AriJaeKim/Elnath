@@ -1763,4 +1763,32 @@ mod tests {
         assert!(max_sample_peak <= HEADROOM_LINEAR);
         assert!(max_tp_l <= HEADROOM_LINEAR && max_tp_r <= HEADROOM_LINEAR);
     }
+
+    /// See `live::profile` for the command.
+    #[test]
+    #[ignore = "release timing profile"]
+    fn profile_mix() {
+        use crate::live::profile::{FRAMES, Samples};
+        let stems = std::array::from_fn(|_| Some(stereo_dc_stem(48_000, 0.4, -0.4)));
+        let mut bus = MusicBusSource::new(stems, [0.5; MAX_STEMS], 1.).unwrap();
+        let controls = bus.controls();
+        for moving in [false, true] {
+            let mut samples = Samples::new();
+            for n in 0..FRAMES {
+                if moving {
+                    controls.set_master_gain(if n % 2 == 0 { 0.5 } else { 1. });
+                }
+                samples.take(|| {
+                    for _ in 0..480 {
+                        std::hint::black_box(bus.mix_frame());
+                    }
+                });
+            }
+            samples.print(if moving {
+                "music: mix 10 ms, gain moving"
+            } else {
+                "music: mix 10 ms, steady"
+            });
+        }
+    }
 }

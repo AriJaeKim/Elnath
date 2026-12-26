@@ -2744,4 +2744,36 @@ mod tests {
         assert_eq!(samples, 48_000_000);
         assert_eq!(whole_samples(Duration::ZERO, &mut carry), 0);
     }
+
+    /// See `live::profile` for the command.
+    #[test]
+    #[ignore = "release timing profile"]
+    fn profile_mixer() {
+        use crate::live::profile::{FRAMES, Samples, single_threaded};
+        let mut startup = Samples::new();
+        for _ in 0..8 {
+            startup.take(|| drop(fake_mixer()));
+        }
+        startup.print("sound: synthesize all clips at startup");
+        for busy in [false, true] {
+            let mut app = fake_mixer();
+            single_threaded(&mut app);
+            let mut samples = Samples::new();
+            for n in 0..FRAMES + 60 {
+                if busy && n % 8 == 0 {
+                    app.world_mut().write_message(Dodge);
+                }
+                if n < 60 {
+                    live::frame(&mut app, 16);
+                } else {
+                    samples.take(|| live::frame(&mut app, 16));
+                }
+            }
+            samples.print(if busy {
+                "sound: mixer frame, all voices busy"
+            } else {
+                "sound: mixer frame, idle"
+            });
+        }
+    }
 }

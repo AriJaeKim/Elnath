@@ -175,6 +175,18 @@ class ValidateProps(unittest.TestCase):
             else:
                 self.assertEqual(report["errors"], [])
 
+    def test_offset_without_a_view_must_be_the_number_zero(self):
+        for offset, valid in [(0, True), (False, False), (None, False), (0.5, False), (4, False)]:
+            with self.subTest(offset=offset):
+                doc, binary = attribute(avatar(), "_SOFT_BELLY", props.FLOAT, (.5,))
+                doc["accessors"][3].pop("bufferView")
+                doc["accessors"][3]["byteOffset"] = offset
+                report = self.check((doc, binary))
+                if valid:
+                    self.assertEqual(report["errors"], [])
+                else:
+                    self.assert_error(report, "offset without a buffer view")
+
     def test_sparse_masks_validate_replacements_and_indices(self):
         for indices, values, error in [
             ([1], [.5], None), ([1], [1.1], "_SOFT_BELLY"), ([3], [.1], "sparse"),
@@ -333,7 +345,21 @@ class ValidateProps(unittest.TestCase):
                 self.assertEqual(self.check(data)["errors"], [])
                 data[0]["accessors"][-1]["normalized"] = False
                 self.assert_error(self.check(data), "normalized unsigned")
-                data = attribute(data, "WEIGHTS_1", component, (32, 0, 0, 0), True)
+                # One storage step is far inside the tolerance for floats.
+                for step in (63, 65):
+                    data = attribute(data, "WEIGHTS_1", component, (step, 0, 0, 0), True)
+                    self.assert_error(self.check(data), "sum")
+        # A byte set and a short set share one exact total. A float set brings rounding.
+        for component, value, normalized, bad in [
+            (5123, 64 * 257, True, 64 * 257 - 1), (props.FLOAT, 64 / 255 + 1e-6, False, .25),
+        ]:
+            with self.subTest(component=component):
+                data = attribute(avatar(), "JOINTS_0", 5121, (0, 1, 2, 3))
+                data = attribute(data, "JOINTS_1", 5121, (4, 5, 6, 7))
+                data = attribute(data, "WEIGHTS_0", 5121, (255 - 64, 0, 0, 0), True)
+                data = attribute(data, "WEIGHTS_1", component, (value, 0, 0, 0), normalized)
+                self.assertEqual(self.check(data)["errors"], [])
+                data = attribute(data, "WEIGHTS_1", component, (bad, 0, 0, 0), normalized)
                 self.assert_error(self.check(data), "sum")
 
     def test_vrm_declarations_checked_regardless_of_filename(self):

@@ -32,20 +32,26 @@ if _TOOLS_DIR not in sys.path:
     try:
         from validate_props import (
             AVATAR_TRIANGLE_BUDGETS,
+            BOUND_TOLERANCE,
             COMPONENTS,
             DEFAULT_AVATAR_BUDGET_TIER,
             evaluate_avatar_budget,
             format_budget_line,
+            is_count,
+            is_number,
         )
     finally:
         sys.path.remove(_TOOLS_DIR)
 else:
     from validate_props import (
         AVATAR_TRIANGLE_BUDGETS,
+        BOUND_TOLERANCE,
         COMPONENTS,
         DEFAULT_AVATAR_BUDGET_TIER,
         evaluate_avatar_budget,
         format_budget_line,
+        is_count,
+        is_number,
     )
 
 # Matches the cache behind the ratios that crates/elnath_client/src/mesh_lod.rs prints.
@@ -93,10 +99,6 @@ def load(path):
     return doc, memoryview(data)[rest + 8:rest + 8 + length]
 
 
-def is_count(value):
-    return type(value) is int and value >= 0
-
-
 def accessor_at(doc, index):
     accessors = doc["accessors"]
     require(is_count(index) and index < len(accessors), f"accessor {index} is out of bounds")
@@ -140,6 +142,25 @@ def values(doc, blob, index, codes, width):
     return out
 
 
+def bounds_fault(doc, blob, index):
+    """What is wrong with the bounds that glTF requires on positions and key times."""
+    row = accessor_at(doc, index)
+    width = WIDTHS.get(row.get("type"))
+    bounds = row.get("min"), row.get("max")
+    if not all(isinstance(bound, list) and len(bound) == width and all(map(is_number, bound))
+               for bound in bounds):
+        return "has no valid min and max"
+    if "sparse" in row or "bufferView" not in row:
+        return None  # tools/validate_props.py expands these
+    data = values(doc, blob, index, ATTRIBUTE_CODES, width)
+    for bound, pick in zip(bounds, (min, max)):
+        for axis in range(width if data else 0):
+            actual = pick(data[axis::width])
+            if not abs(actual - bound[axis]) <= BOUND_TOLERANCE * max(1, abs(actual)):
+                return "has min and max that do not match its data"
+    return None
+
+
 def misses(indices, size=CACHE_VERTICES):
     """Vertices shaded with a first-in-first-out cache."""
     stamp = {}
@@ -171,6 +192,10 @@ def primitive(doc, blob, part, faults):
     for i, target in enumerate(targets):
         if any(accessor_at(doc, index)["count"] != count for index in target.values()):
             faults.append(f"morph target {i} does not match {count} vertices")
+    for label, group in [("", attributes), *((f"morph target {i} ", t) for i, t in enumerate(targets))]:
+        fault = bounds_fault(doc, blob, group["POSITION"]) if "POSITION" in group else None
+        if fault:
+            faults.append(f"{label}POSITION {fault}")
     if joints_sets != weights_sets:
         faults.append("joints and weights are not paired")
     masks = {name for name in attributes if name.startswith("_SOFT_")}
@@ -225,6 +250,11 @@ def inspect(path, avatar_tier=DEFAULT_AVATAR_BUDGET_TIER, enforce_avatar_budget=
             found = []
             rows.append(primitive(doc, blob, part, found))
             faults += [f"mesh {m} primitive {p}: {fault}" for fault in found]
+    for a, animation in enumerate(doc.get("animations", [])):
+        for s, sampler in enumerate(animation["samplers"]):
+            fault = bounds_fault(doc, blob, sampler["input"])
+            if fault:
+                faults.append(f"animation {a} sampler {s}: input {fault}")
     total = {key: sum(row[key] for row in rows)
              for key in ("vertices", "triangles", "shaded", "used")}
     extensions = sorted(doc.get("extensionsUsed", []))
@@ -275,6 +305,13 @@ def oriented_triangles(vertices, mode):
             yield (b, a, c) if mode == TRIANGLE_STRIP and i % 2 else (a, b, c)
 
 
+def normalized_flag(row, name):
+    """The accessor flag, or an error for `0` and `1`, which Python calls booleans."""
+    flag = row.get("normalized", False)
+    require(type(flag) is bool, f"{name} has a normalized flag that is not a boolean")
+    return flag
+
+
 def geometry(doc, blob, part):
     """Compare whole vertices, including unused ones, independent of storage order.
 
@@ -292,12 +329,12 @@ def geometry(doc, blob, part):
                     f"broken vertex column {name}")
             width = WIDTHS[kind]
             data = values(doc, blob, index, ATTRIBUTE_CODES, width)
-            schema.append((slot, name, kind, row["componentType"], row.get("normalized", False)))
+            schema.append((slot, name, kind, row["componentType"], normalized_flag(row, name)))
             columns.append(struct.iter_unpack(f"{width * data.itemsize}s", data))
     records = [b"".join(chunk for chunk, in row) for row in zip(*columns, strict=True)]
     if "indices" in part:
         index = part["indices"]
-        require(not accessor_at(doc, index).get("normalized", False), "broken normalized indices")
+        require(not normalized_flag(accessor_at(doc, index), "indices"), "broken normalized indices")
         indices = values(doc, blob, index, INDEX_CODES, 1)
     else:
         indices = range(count)
@@ -315,8 +352,8 @@ def geometry(doc, blob, part):
         # Source-over blending depends on the draw order of overlapping faces.
         topology = tuple(triangles) if blended else Counter(triangles)
     else:
-        topology = (mode, ordered)
-    return part.get("material"), schema, Counter(records), topology
+        topology = (exact(mode), ordered)
+    return exact((part.get("material"), schema)), Counter(records), topology
 
 
 def exact(value):
@@ -349,7 +386,7 @@ def image_contract(doc, blob, image):
         require(is_count(index) and index < len(doc["bufferViews"]), "invalid image bufferView")
         view = doc["bufferViews"][index]
         start, length = view.get("byteOffset", 0), view["byteLength"]
-        require(view["buffer"] == 0 and "uri" not in doc["buffers"][0]
+        require(is_count(view["buffer"]) and view["buffer"] == 0 and "uri" not in doc["buffers"][0]
                 and is_count(start) and is_count(length) and length
                 and start + length <= min(len(blob), doc["buffers"][0]["byteLength"]),
                 "image is out of bounds")
@@ -369,7 +406,7 @@ def animation_contract(doc, blob, animation, accessor_digests):
             if index not in accessor_digests:
                 data = values(doc, blob, index, ATTRIBUTE_CODES, WIDTHS[row["type"]])
                 accessor_digests[index] = (row["type"], row["componentType"],
-                                           row.get("normalized", False), hashlib.sha256(data).digest())
+                                           normalized_flag(row, field), hashlib.sha256(data).digest())
             sampler[field] = accessor_digests[index]
         samplers.append(sampler)
     return dict(animation, samplers=samplers)
@@ -389,12 +426,18 @@ def contract(path):
             joints.append((joint, names[joint]))
         binds = None
         if "inverseBindMatrices" in skin:
-            binds = values(doc, blob, skin["inverseBindMatrices"], {FLOAT: "f"}, 16).tobytes()
-        skins.append((skin.get("skeleton"), joints, binds))
+            index = skin["inverseBindMatrices"]
+            binds = (values(doc, blob, index, {FLOAT: "f"}, 16).tobytes(),
+                     normalized_flag(accessor_at(doc, index), "inverseBindMatrices"))
+        root = skin.get("skeleton")
+        require("skeleton" not in skin or is_count(root) and root < len(names),
+                f"skin skeleton {root} is out of bounds")
+        skins.append(exact((root, joints, binds, skin.get("extensions"), skin.get("extras"))))
     return {
-        "extensions": (sorted(doc.get("extensionsUsed", [])), sorted(doc.get("extensionsRequired", []))),
+        "extensions": exact((sorted(doc.get("extensionsUsed", [])),
+                             sorted(doc.get("extensionsRequired", [])))),
         "VRM data": exact(doc.get("extensions", {})),
-        "node names": names,
+        "node names": exact(names),
         "node metadata": exact([(node.get("extensions"), node.get("extras"), node.get("camera"))
                                 for node in doc.get("nodes", [])]),
         "node transforms and hierarchy": exact([
@@ -407,7 +450,9 @@ def contract(path):
         "images": [image_contract(doc, blob, image) for image in doc.get("images", [])],
         "animations": [exact(animation_contract(doc, blob, anim, accessor_digests))
                        for anim in doc.get("animations", [])],
-        "mesh extras": exact([mesh.get("extras") for mesh in doc.get("meshes", [])]),
+        # The client tells the left eye from the right by mesh name.
+        "mesh metadata": exact([(mesh.get("name"), mesh.get("extensions"), mesh.get("extras"))
+                                for mesh in doc.get("meshes", [])]),
         "primitive metadata": exact([(part.get("extensions"), part.get("extras")) for part in parts]),
         "mesh bindings": exact([(node.get("mesh"), node.get("skin"), node.get("weights"))
                                 for node in doc.get("nodes", [])]),
@@ -419,7 +464,10 @@ def contract(path):
                                  for part in parts),
         "attributes": Counter((part.get("material", -1), name)
                               for part in parts for name in part["attributes"]),
-        "asset licence": doc.get("asset", {}).get("copyright"),
+        "asset licence": exact(doc.get("asset", {}).get("copyright")),
+        # A packer may name itself as the generator, so that field is left out.
+        "asset metadata": exact([doc.get("asset", {}).get(key) for key in ("extensions", "extras")]),
+        "root extras": exact(doc.get("extras")),
     }
 
 

@@ -31,11 +31,12 @@ def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5
         accessors=[], bufferViews=[])
     blob = bytearray()
 
-    def add(data, count, component, kind):
+    def add(data, count, component, kind, **bounds):
         doc["bufferViews"].append(dict(buffer=0, byteOffset=len(blob), byteLength=len(data)))
         blob.extend(data + bytes(-len(data) % 4))
         doc["accessors"].append(dict(
-            bufferView=len(doc["bufferViews"]) - 1, count=count, componentType=component, type=kind))
+            bufferView=len(doc["bufferViews"]) - 1, count=count, componentType=component, type=kind,
+            **bounds))
         return len(doc["accessors"]) - 1
 
     def column(name, make_row, component=tool.FLOAT):
@@ -45,7 +46,9 @@ def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5
         width = len(rows[0])
         fmt = f"<{width}" + ("H" if component == 5123 else "f")
         data = b"".join(struct.pack(fmt, *rows[i]) for i in (order or range(vertices)))
-        return add(data, vertices, component, "SCALAR" if width == 1 else f"VEC{width}")
+        bounds = (dict(min=list(map(min, zip(*rows))), max=list(map(max, zip(*rows))))
+                  if name in ("POSITION", "delta") else {})
+        return add(data, vertices, component, "SCALAR" if width == 1 else f"VEC{width}", **bounds)
 
     attributes = dict(POSITION=column("POSITION", lambda i: (i % 2, i // 2, 0)),
                       NORMAL=column("NORMAL", lambda i: (0, 0, 1)),
@@ -58,7 +61,7 @@ def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5
                 indices=add(struct.pack(f"<{len(indices)}H", *indices), len(indices), 5123, "SCALAR"))
     doc["meshes"] = [dict(primitives=[part])]
     if motion is not None:
-        times = add(struct.pack("<2f", 0, 1), 2, tool.FLOAT, "SCALAR")
+        times = add(struct.pack("<2f", 0, 1), 2, tool.FLOAT, "SCALAR", min=[0], max=[1])
         offsets = add(struct.pack("<6f", 0, 0, 0, motion, 0, 0), 2, tool.FLOAT, "VEC3")
         doc["animations"] = [dict(samplers=[dict(input=times, output=offsets)],
                                   channels=[dict(sampler=0, target=dict(node=0, path="translation"))])]
@@ -282,7 +285,7 @@ class MeshTool(unittest.TestCase):
 
         source = dict(edit=author(True))
         self.assertEqual(self.pack(source=source, edit=author(1)), 2)
-        for words in ("VRM data", "materials", "mesh extras", "primitive metadata",
+        for words in ("VRM data", "materials", "mesh metadata", "primitive metadata",
                       "node metadata", "cameras"):
             self.assertIn(words, self.log.getvalue())
         self.assertFalse(self.output.exists())
@@ -294,6 +297,131 @@ class MeshTool(unittest.TestCase):
         self.assertIn("gltfpack changed cameras.", self.log.getvalue())
         # 1 and 1.0 are the same JSON number.
         self.assertEqual(self.pack(source=source, edit=author(True, scale=1.0)), 0)
+
+    def refuses(self, words, edit, source=None, **model):
+        """The packed file is not kept, and the log says why."""
+        self.assertEqual(self.pack(source=dict(edit=source, **model), edit=edit, **model), 2)
+        self.assertIn(words, self.log.getvalue())
+        self.assertFalse(self.output.exists())
+
+    def test_mesh_names_and_extensions_survive_packing(self):
+        """The client finds each eye by mesh name, so a renamed one stops winking."""
+        def eyes(*names, extension=1):
+            def edit(doc):
+                mesh = doc["meshes"][0]
+                doc["meshes"] = [dict(mesh, name=name, extensions=dict(EXT_note=extension))
+                                 for name in names]
+                doc["nodes"].append(dict(name="other", mesh=1, skin=0))
+            return edit
+        source = eyes("Eye_L", "Eye_R")
+        for changed in (eyes("Eye_R", "Eye_L"), eyes("mesh0", "mesh1"), eyes("Eye_L", None),
+                        eyes("Eye_L", "Eye_R", extension=2), eyes("Eye_L", "Eye_R", extension=True)):
+            self.refuses("gltfpack changed mesh metadata.", changed, source)
+        self.assertEqual(self.pack(source=dict(edit=source), edit=source), 0)
+
+    def test_vertex_schema_and_skins_keep_json_types(self):
+        def column(value):
+            def edit(doc):
+                part = doc["meshes"][0]["primitives"][0]
+                doc["accessors"][part["attributes"]["JOINTS_0"]]["normalized"] = value
+            return edit
+
+        def skin(**fields):
+            return lambda doc: doc["skins"][0].update(fields)
+
+        for source, changed, words in [
+            (column(True), column(1), "normalized flag"),
+            (column(False), column(0), "normalized flag"),
+            (column(True), column(False), "mesh geometry"),
+            (skin(skeleton=1), skin(skeleton=True), "skeleton True"),
+            (skin(skeleton=0), skin(skeleton=False), "skeleton False"),
+            (skin(skeleton=1), skin(skeleton=2), "skeleton 2"),
+            (skin(skeleton=1), skin(skeleton=None), "skeleton None"),
+            (skin(skeleton=1), skin(skeleton=0), "changed skins"),
+            (skin(skeleton=1), skin(), "changed skins"),
+            (skin(extras=dict(a=True)), skin(extras=dict(a=1)), "changed skins"),
+        ]:
+            with self.subTest(words=words):
+                self.refuses(words, changed, source)
+
+        def buffer(doc):
+            doc["bufferViews"][-1]["buffer"] = False
+        self.refuses("image is out of bounds", buffer, images=(b"red!",))
+
+    def test_skin_mesh_asset_and_root_metadata_survive_packing(self):
+        for words, find, keys in [
+            ("skins", lambda doc: doc["skins"][0], ("extensions", "extras")),
+            ("mesh metadata", lambda doc: doc["meshes"][0], ("extensions", "extras")),
+            ("asset metadata", lambda doc: doc["asset"], ("extensions", "extras")),
+            ("root extras", lambda doc: doc, ("extras",)),
+        ]:
+            for key in keys:
+                def write(value, find=find, key=key):
+                    return lambda doc: find(doc).update({key: dict(EXT_note=dict(flag=value))})
+
+                def drop(doc):
+                    """Loses the field, as a packer that does not know it would."""
+                for value, changed in [(True, drop), (False, drop), (True, write(1)),
+                                       (False, write(0)), (0, write(False)), (True, write(False))]:
+                    with self.subTest(words=words, key=key, value=value):
+                        self.refuses(f"gltfpack changed {words}.", changed, write(value))
+                self.assertEqual(self.pack(source=dict(edit=write(True)), edit=write(True)), 0)
+                self.output.unlink()
+
+    def test_every_accessor_normalized_flag_is_a_boolean(self):
+        def bind(doc):
+            """Any 16 floats will do, so reuse the vertex data."""
+            view = doc["accessors"][0]["bufferView"]
+            doc["accessors"].append(dict(bufferView=view, count=1, componentType=tool.FLOAT,
+                                         type="MAT4"))
+            doc["bufferViews"][view]["byteLength"] = 64
+            doc["skins"][0]["inverseBindMatrices"] = len(doc["accessors"]) - 1
+
+        for name, find in [
+            ("indices", lambda doc: doc["meshes"][0]["primitives"][0]["indices"]),
+            ("input", lambda doc: doc["animations"][0]["samplers"][0]["input"]),
+            ("output", lambda doc: doc["animations"][0]["samplers"][0]["output"]),
+            ("inverseBindMatrices", lambda doc: doc["skins"][0]["inverseBindMatrices"]),
+        ]:
+            def flag(value, find=find):
+                def edit(doc):
+                    bind(doc)
+                    doc["accessors"][find(doc)]["normalized"] = value
+                return edit
+            for value in (0, 1, None):
+                with self.subTest(name=name, value=value):
+                    self.refuses(f"{name} has a normalized flag that is not a boolean",
+                                 flag(value), flag(False), motion=1)
+            self.assertEqual(self.pack(source=dict(edit=bind, motion=1), edit=flag(False), motion=1), 0)
+            self.output.unlink()
+
+    def test_required_bounds_survive_packing(self):
+        """The bytes stay the same, so only the bounds can tell these files apart."""
+        def bound(find, **fields):
+            def edit(doc):
+                row = doc["accessors"][find(doc)]
+                for key, value in fields.items():
+                    row.pop(key) if value is None else row.update({key: value})
+            return edit
+
+        def part(doc):
+            return doc["meshes"][0]["primitives"][0]
+        for name, find, wrong in [
+            ("POSITION", lambda doc: part(doc)["attributes"]["POSITION"], [0, 0, 1]),
+            ("morph target 0 POSITION", lambda doc: part(doc)["targets"][0]["POSITION"], [0, 0, 1]),
+            ("input", lambda doc: doc["animations"][0]["samplers"][0]["input"], [.5]),
+        ]:
+            for fields, words in [
+                (dict(min=None), "has no valid min and max"),
+                (dict(max=None), "has no valid min and max"),
+                (dict(max=[True] * len(wrong)), "has no valid min and max"),
+                (dict(min=wrong[1:]), "has no valid min and max"),
+                (dict(min=wrong), "do not match its data"),
+                (dict(max=wrong), "do not match its data"),
+            ]:
+                with self.subTest(name=name, fields=fields):
+                    self.refuses(f"{name} has ", bound(find, **fields), motion=1)
+                    self.assertIn(words, self.log.getvalue())
 
     def test_data_uri_compares_decoded_image_content(self):
         def inline(doc):

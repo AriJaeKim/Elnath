@@ -92,6 +92,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
   - [ ] Audio `A2`: write `EncounterAudio` and the crafting, encounter and wildlife `Feedback` cues from the desktop, in solo and connected play.
   - [ ] Send what the online panels still lack: plot sites and reach, training-spirit HP and phase, clue IDs and prerequisites. This needs a protocol change.
   - [ ] Release a refused or revoked UDP client id at once. Netcode reserves it until the token timeout (3 s), so a quicker retry with the same id is ignored. This needs a targeted disconnect in Lightyear.
+  - [ ] Measure Rollup 147 on a GPU: p50 and p95 frame time at 1080p with the panels open, solo and connected. Only CPU time has been compared.
   - [ ] Measure the final device mix of score, ambience, effects and dialogue, and hold a listening test.
   - [ ] Run `--optimize` with a real `gltfpack`, and glTF-Validator and Sculta on the shipped avatars.
 

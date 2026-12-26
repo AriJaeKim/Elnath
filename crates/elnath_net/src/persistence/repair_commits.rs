@@ -379,7 +379,17 @@ mod tests {
         let (mut commits, _called, reply) = scripted();
         commits.queue_once(Some(delivery(1)));
         drop(reply);
-        poll_until(&mut commits, |stats| stats.end.is_some());
+        // Only a new submission notices the dead thread, and that waits out the
+        // retry pause. Polling through the pause without sleeping keeps a busy
+        // machine from using up the limit.
+        let deadline = Instant::now() + LIMIT;
+        while commits.stats().end.is_none() {
+            assert!(Instant::now() < deadline, "{:?}", commits.stats());
+            for _ in 0..RETRY_TICKS {
+                commits.poll();
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
         for _ in 0..2 {
             let stats = commits.stats();
             assert_eq!((stats.recorded, stats.waiting), (0, 1));

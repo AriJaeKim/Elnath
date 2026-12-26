@@ -9,7 +9,7 @@ use crate::{
     RevocationList, SeatKey, SeatKeyRing, SeatToken, Submit, TICK, UnreliableTick, Who, ZoneStamp,
     cell, in_interest, ledger_dirty, protocol,
 };
-use bevy_app::{App, AppExit, FixedUpdate, Last, Update};
+use bevy_app::{App, AppExit, FixedUpdate, Last, PostUpdate, Update};
 use bevy_ecs::prelude::*;
 use elnath_core::{Disciplines, Inventory, ItemKind, PositionMm, RegionId, Skills, WorldBundle};
 use elnath_sim::{
@@ -1649,20 +1649,15 @@ type Joining = (Entity, &'static RemoteId, Option<&'static TokenUserData>);
 type Unseen = (With<ClientOf>, With<Connected>, Without<Seated>);
 type UnclaimedUdp = (With<UdpLinkOfIO>, Without<Connecting>, Without<ClientOf>);
 
-/// Late traffic after a close can make the UDP endpoint spawn a fresh link.
-/// Netcode ignores non-request packets on unknown links. Only discard those
-/// still unclaimed after processing the whole batch, never a new handshake.
-fn discard_late_udp(
-    mut errors: MessageReader<NetcodeServerError>,
-    unclaimed: Query<(), UnclaimedUdp>,
-    mut commands: Commands,
-) {
-    for error in errors.read() {
-        if matches!(error.error, lightyear::netcode::Error::Ignored(_))
-            && unclaimed.contains(error.client_entity)
-        {
-            commands.entity(error.client_entity).try_despawn();
-        }
+/// The UDP endpoint opens a link for any datagram from a new address, and nothing
+/// else closes one that never starts a handshake: late traffic after a close, a
+/// retry while netcode still holds the client id, or a malformed request. Netcode
+/// reads new links in the same frame, so after the frame's packets are sent (a
+/// denial among them) every link left unclaimed is finished. A client that still
+/// wants in resends its request.
+fn discard_unclaimed_udp(unclaimed: Query<Entity, UnclaimedUdp>, mut commands: Commands) {
+    for link in &unclaimed {
+        commands.entity(link).try_despawn();
     }
 }
 
@@ -1864,7 +1859,8 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
     zone.publish(world);
     crate::metrics::register(&mut app);
     app.insert_resource(zone)
-        .add_systems(Update, (links, discard_late_udp))
+        .add_systems(Update, links)
+        .add_systems(PostUpdate, discard_unclaimed_udp.after(LinkSystems::Send))
         .add_systems(FixedUpdate, tick);
     app
 }

@@ -281,12 +281,7 @@ fn render_line(
 ) -> String {
     match line {
         CivicsLine::Title => speech.label("civics-panel-title"),
-        CivicsLine::Keys if next_clue.is_none() => if speech.is_japanese() {
-            "B TOJIRU   O KAIKETSU   L TOUKOU   TAB KIRIKAE"
-        } else {
-            "B CLOSE   O RESOLVE   L POST   TAB CYCLE"
-        }
-        .into(),
+        CivicsLine::Keys if next_clue.is_none() => speech.label("civics-panel-keys-online"),
         CivicsLine::Keys => speech.label("civics-panel-keys"),
         CivicsLine::BroadsheetHeader => speech.label("civics-section-broadsheet"),
         CivicsLine::BroadsheetIssue => match view.latest_broadsheet {
@@ -334,12 +329,7 @@ fn render_line(
                 phase = speech.label(phase.fluent_key()),
                 clues = view.arc_discovered_clues.count_ones()
             ),
-            (None, _) if next_clue.is_none() => if speech.is_japanese() {
-                "Taiki chuu"
-            } else {
-                "Idle"
-            }
-            .into(),
+            (None, _) if next_clue.is_none() => speech.label("civics-arc-idle-online"),
             (None, _) => speech.label("civics-arc-idle"),
         },
         CivicsLine::ActionInvestigate => match next_clue {
@@ -348,12 +338,7 @@ fn render_line(
                 "civics-action-investigate",
                 clue = u32::from(clue.0)
             ),
-            None => if speech.is_japanese() {
-                "Tegakari: -- (online)"
-            } else {
-                "Next clue unavailable online"
-            }
-            .into(),
+            None => speech.label("civics-action-investigate-online"),
         },
         CivicsLine::ActionResolve => tr!(
             speech,
@@ -726,6 +711,24 @@ mod tests {
         tap(&mut app, KeyV);
         assert_eq!(app.world().resource::<QueuedIntent>().0, None);
         assert!(!lines(&mut app).contains("Press V"));
+
+        let speech = Speech::new("ja-JP");
+        let line = |line| {
+            let view = CivicsView::default();
+            let path = ResolutionPath::SharedTea;
+            render_line(line, &speech, &view, None, path, NOTICE_PRESETS[0])
+        };
+        for (row, key) in [
+            (CivicsLine::Keys, "civics-panel-keys-online"),
+            (CivicsLine::ArcStatus, "civics-arc-idle-online"),
+            (
+                CivicsLine::ActionInvestigate,
+                "civics-action-investigate-online",
+            ),
+        ] {
+            assert_eq!(line(row), speech.label(key));
+            assert_ne!(line(row), Speech::new("en-US").label(key));
+        }
     }
 
     #[test]

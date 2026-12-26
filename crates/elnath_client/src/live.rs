@@ -9,6 +9,8 @@ use elnath_sim::{Atlas, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS
 
 pub(crate) mod input_owner;
 mod panels;
+#[cfg(test)]
+pub(crate) mod profile;
 
 pub struct RegionPlugin;
 
@@ -794,14 +796,27 @@ pub(crate) mod tests {
         client_of(REGION.seed, locale)
     }
 
+    /// Starts on one thread, so two of these apps give the player the same entity.
+    pub(crate) fn repeatable_client() -> App {
+        let mut app = unstarted(REGION.seed, "en-US");
+        profile::single_threaded(&mut app);
+        frame(&mut app, 0);
+        app
+    }
+
     fn client_of(seed: u64, locale: &str) -> App {
+        let mut app = unstarted(seed, locale);
+        frame(&mut app, 0);
+        app
+    }
+
+    fn unstarted(seed: u64, locale: &str) -> App {
         let mut app = scene();
         app.insert_resource(RegionJournal::new(
             Atlas::new(seed, 1, elnath_worldgen::generate).unwrap(),
         ))
         .insert_resource(Speech::new(locale))
         .add_plugins(RegionPlugin);
-        frame(&mut app, 0);
         app
     }
 

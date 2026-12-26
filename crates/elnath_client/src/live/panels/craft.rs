@@ -92,15 +92,20 @@ enum Line {
 #[require(StepPress)]
 struct StepButton(CraftStep);
 
-/// A click belongs to the button, pointer and gameplay session that began it.
+/// A click belongs to the button, pointer, gameplay session and recipe that began it.
 #[derive(Component, Default)]
-struct StepPress(Option<(PointerId, u64, PanelSession)>);
+struct StepPress(Option<Press>);
+
+struct Press {
+    pointer: PointerId,
+    generation: u64,
+    session: PanelSession,
+    recipe: RecipeId,
+}
 
 impl StepPress {
-    fn take(&mut self, pointer: PointerId) -> Option<(u64, PanelSession)> {
-        self.0
-            .take_if(|(id, ..)| *id == pointer)
-            .map(|(_, generation, session)| (generation, session))
+    fn take(&mut self, pointer: PointerId) -> Option<Press> {
+        self.0.take_if(|press| press.pointer == pointer)
     }
 }
 
@@ -276,41 +281,23 @@ fn tone(view: MasteryView) -> Color {
     }
 }
 
-fn queue_step(
+/// The recipe and catalyst `step` would act on now, or `None` if it does not apply.
+fn step_target(
     step: CraftStep,
     data: &PanelData,
     valley: Option<&Valley>,
     controls: Option<&Controls>,
-    queued: &mut QueuedIntent,
-) {
-    if queued.0.is_some() {
-        return;
-    }
+) -> Option<(RecipeId, Catalyst)> {
     let view = data
         .mastery()
         .map(|owner| owner.mastery)
         .unwrap_or_default();
-    let intent = match step {
-        CraftStep::Start if !view.is_active() => {
-            nearby_recipe(data, valley, controls).map(|recipe| RegionIntent::CraftAction {
-                recipe,
-                step: CraftStep::Start,
-                option: StepOption::None,
-                catalyst: Catalyst::None,
-            })
+    match (step, view.is_active()) {
+        (CraftStep::Start, false) => {
+            nearby_recipe(data, valley, controls).map(|recipe| (recipe, Catalyst::None))
         }
-        step if step != CraftStep::Start && view.is_active() => {
-            view.active_recipe.map(|recipe| RegionIntent::CraftAction {
-                recipe,
-                step,
-                option: StepOption::None,
-                catalyst: view.catalyst,
-            })
-        }
-        _ => None,
-    };
-    if let Some(intent) = intent {
-        queued.0 = Some(intent);
+        (CraftStep::Start, true) | (_, false) => None,
+        (_, true) => view.active_recipe.map(|recipe| (recipe, view.catalyst)),
     }
 }
 
@@ -318,31 +305,48 @@ fn on_step_press(
     press: On<PointerPress>,
     data: PanelData,
     owner: Res<InputOwner>,
-    mut presses: Query<&mut StepPress>,
+    valley: Option<Res<Valley>>,
+    controls: Option<Res<Controls>>,
+    mut buttons: Query<(&StepButton, &mut StepPress)>,
 ) {
     if press.button == PointerButton::Primary
-        && let Ok(mut held) = presses.get_mut(press.entity)
+        && let Ok((button, mut held)) = buttons.get_mut(press.entity)
     {
+        let target = step_target(button.0, &data, valley.as_deref(), controls.as_deref());
         held.0 = owner
             .gameplay_generation()
-            .map(|generation| (press.pointer.id, generation, data.session()));
+            .zip(target)
+            .map(|(generation, (recipe, _))| Press {
+                pointer: press.pointer.id,
+                generation,
+                session: data.session(),
+                recipe,
+            });
     }
 }
 
-/// Follow the session on every frame a button is held. A tick that rewinds and
-/// catches up before the click would otherwise look continuous.
-fn track_presses(data: PanelData, mut presses: Query<&mut StepPress>) {
+/// Follow the session and the recipe on every frame a button is held. A tick that
+/// rewinds and catches up before the click would otherwise look continuous, and so
+/// would a recipe cycled away and back.
+fn track_presses(
+    data: PanelData,
+    valley: Option<Res<Valley>>,
+    controls: Option<Res<Controls>>,
+    mut buttons: Query<(&StepButton, &mut StepPress)>,
+) {
     let now = data.session();
-    for mut press in &mut presses {
-        let Some((.., session)) = &press.0 else {
+    for (button, mut held) in &mut buttons {
+        // Reading through `Mut` alone does not mark the button as changed.
+        let Some(press) = &held.0 else {
             continue;
         };
-        if now.continues(*session) {
-            if let Some((.., session)) = &mut press.0 {
-                *session = now;
-            }
-        } else {
-            press.0 = None;
+        let keeps = now.continues(press.session)
+            && step_target(button.0, &data, valley.as_deref(), controls.as_deref())
+                .is_some_and(|(recipe, _)| recipe == press.recipe);
+        if !keeps {
+            held.0 = None;
+        } else if let Some(press) = &mut held.0 {
+            press.session = now;
         }
     }
 }
@@ -379,19 +383,26 @@ fn on_step_click(
         return;
     };
     // Bevy sends Click before Release. Consume the matching press only once.
-    let Some((generation, session)) = held.take(click.pointer.id) else {
+    let Some(press) = held.take(click.pointer.id) else {
         return;
     };
-    if owner.gameplay_generation() != Some(generation) || !data.session().continues(session) {
+    if queued.0.is_some()
+        || owner.gameplay_generation() != Some(press.generation)
+        || !data.session().continues(press.session)
+    {
         return;
     }
-    queue_step(
-        button.0,
-        &data,
-        valley.as_deref(),
-        controls.as_deref(),
-        queued,
-    );
+    if let Some((recipe, catalyst)) =
+        step_target(button.0, &data, valley.as_deref(), controls.as_deref())
+            .filter(|(recipe, _)| *recipe == press.recipe)
+    {
+        queued.0 = Some(RegionIntent::CraftAction {
+            recipe,
+            step: button.0,
+            option: StepOption::None,
+            catalyst,
+        });
+    }
 }
 
 #[allow(clippy::type_complexity)]
@@ -957,6 +968,75 @@ pub(in crate::live) mod tests {
         press(&mut app, start);
         click(&mut app, start);
         assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+    }
+
+    /// Cottages offer several recipes, so R can change the one a held press began with.
+    #[test]
+    fn a_held_start_press_submits_only_the_recipe_it_began_with() {
+        use super::super::tests::panel_app;
+        use crate::live::tests::network_snapshot;
+        use elnath_core::{RECIPE_HERBAL_TONIC, RECIPE_POT};
+
+        let (_, valley) = forge_journal(false);
+        let mut snapshot = network_snapshot();
+        snapshot.region = valley.id;
+        snapshot.owner.region = Some(valley.id);
+        snapshot.owner.board.living_rev = 1;
+        snapshot.me = valley
+            .houses
+            .iter()
+            .find(|house| house.kind == BuildingKind::Cottage)
+            .expect("seed region has a cottage")
+            .base;
+        let mut app = panel_app();
+        app.add_plugins(ButtonPlugin)
+            .insert_resource(valley)
+            .insert_resource(snapshot);
+        register(&mut app);
+        app.update();
+        let world = app.world_mut();
+        let start = world
+            .query::<(Entity, &StepButton)>()
+            .iter(world)
+            .find(|(_, button)| button.0 == CraftStep::Start)
+            .unwrap()
+            .0;
+        for (held, submits) in [
+            (&[0][..], Some(RECIPE_POT)),
+            (&[1], Some(RECIPE_HERBAL_TONIC)),
+            (&[0, 1], None),
+            (&[0, 1, 0], None),
+        ] {
+            for (frame, &selection) in held.iter().enumerate() {
+                app.world_mut().resource_mut::<Controls>().selection = selection;
+                app.update();
+                if frame == 0 {
+                    app.world_mut().trigger(PointerPress {
+                        entity: start,
+                        pointer: pointer(),
+                        button: PointerButton::Primary,
+                        hit: hit(),
+                        count: 1,
+                    });
+                }
+            }
+            app.world_mut().trigger(PointerClick {
+                entity: start,
+                pointer: pointer(),
+                button: PointerButton::Primary,
+                hit: hit(),
+                duration: Duration::from_millis(50),
+                count: 1,
+            });
+            let queued = app.world_mut().resource_mut::<QueuedIntent>().0.take();
+            let expected = submits.map(|recipe| RegionIntent::CraftAction {
+                recipe,
+                step: CraftStep::Start,
+                option: StepOption::None,
+                catalyst: Catalyst::None,
+            });
+            assert_eq!(queued, expected, "selections {held:?}");
+        }
     }
 
     #[test]
