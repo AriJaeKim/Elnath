@@ -1,9 +1,24 @@
-//! Solo combat HUD panel mirroring `stamina.rs`: HP bar, HP, poise, skill
+//! Combat HUD panel mirroring `stamina.rs`: HP bar, HP, poise, skill
 //! cooldown, and Training Spirit clearing readout with zero steady-state
 //! heap allocations.
-use crate::{dialogue::Speech, dialogue::tr, hud, live::RegionJournal};
+use super::PanelData;
+use crate::{
+    Player,
+    dialogue::{Speech, tr},
+    hud,
+    live::{
+        Motion, QueuedIntent,
+        input_owner::{InputOwner, resolve},
+        sample,
+    },
+    online::Snapshot,
+    practice::permille,
+};
 use bevy::{ecs::change_detection::Tick, prelude::*};
-use elnath_sim::fighter::SpiritPhase;
+use elnath_sim::{
+    PRIMITIVE_GUARD_STANCE, PRIMITIVE_HEAVY_STRIKE, PRIMITIVE_LIGHT_STRIKE, RegionIntent,
+    fighter::SpiritPhase,
+};
 use std::fmt::Write as _;
 
 const TRACK_PX: i32 = 341;
@@ -30,6 +45,7 @@ enum Line {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SpiritReadout {
+    Unavailable,
     Idle,
     Active { hp: u32, max_hp: u32 },
     Telegraph { hp: u32, max_hp: u32 },
@@ -50,7 +66,51 @@ pub(super) fn register(app: &mut App) {
     if crate::qa::staged(app.world()) {
         return;
     }
-    app.add_systems(Startup, spawn).add_systems(Update, refresh);
+    app.add_systems(Startup, spawn)
+        .add_systems(
+            PreUpdate,
+            online_input
+                .run_if(resource_exists::<Snapshot>)
+                .after(resolve)
+                .after(crate::stream)
+                .before(sample),
+        )
+        .add_systems(Update, refresh);
+}
+
+// Solo practice handles these edges only in a journal-backed session.
+fn online_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    owner: Res<InputOwner>,
+    snapshot: Res<Snapshot>,
+    player: Query<(&Motion, &Transform), With<Player>>,
+    mut queued: ResMut<QueuedIntent>,
+) {
+    if !owner.gameplay()
+        || queued.0.is_some()
+        || snapshot.owner.mastery.fighter.in_sanctuary
+        || keys.just_pressed(KeyCode::Backslash)
+    {
+        return;
+    }
+    let skill = if keys.just_pressed(KeyCode::KeyN) {
+        PRIMITIVE_HEAVY_STRIKE
+    } else if keys.just_pressed(KeyCode::KeyJ) {
+        PRIMITIVE_LIGHT_STRIKE
+    } else if keys.just_pressed(KeyCode::KeyH) {
+        PRIMITIVE_GUARD_STANCE
+    } else {
+        return;
+    };
+    let Ok((motion, transform)) = player.single() else {
+        return;
+    };
+    let facing = motion.facing.unwrap_or(transform.rotation) * Vec3::Z;
+    queued.0 = Some(RegionIntent::UseSkill {
+        skill,
+        target: None,
+        aim: permille(facing),
+    });
 }
 
 fn spawn(mut commands: Commands) {
@@ -197,8 +257,8 @@ fn reserve_at_least(buf: &mut String, min_cap: usize) {
 fn write_pair(
     out: &mut String,
     template: &PairTemplate,
-    current: u32,
-    max: u32,
+    current: impl std::fmt::Display,
+    max: impl std::fmt::Display,
     fallback: impl FnOnce() -> String,
 ) {
     if let Some((a, b, c)) = template {
@@ -213,31 +273,34 @@ fn write_pair(
     }
 }
 
-fn read_key(journal: &RegionJournal) -> Option<CombatKey> {
-    let sim = journal.sim();
-    let fighter = sim.owner_mastery(0)?.fighter;
-    let spirit = match sim.training_spirit(0) {
-        None => SpiritReadout::Idle,
-        Some(s) => match s.phase {
-            SpiritPhase::Telegraph { .. } => SpiritReadout::Telegraph {
-                hp: s.hp,
-                max_hp: s.max_hp,
+fn read_key(data: &PanelData) -> Option<CombatKey> {
+    let fighter = data.mastery()?.fighter;
+    let spirit = if data.online.is_some() {
+        SpiritReadout::Unavailable
+    } else {
+        match data.journal.as_ref()?.sim().training_spirit(0) {
+            None => SpiritReadout::Idle,
+            Some(s) => match s.phase {
+                SpiritPhase::Telegraph { .. } => SpiritReadout::Telegraph {
+                    hp: s.hp,
+                    max_hp: s.max_hp,
+                },
+                SpiritPhase::Recovery { .. } => SpiritReadout::Recover {
+                    hp: s.hp,
+                    max_hp: s.max_hp,
+                },
+                SpiritPhase::Approach | SpiritPhase::Active { .. } => SpiritReadout::Active {
+                    hp: s.hp,
+                    max_hp: s.max_hp,
+                },
             },
-            SpiritPhase::Recovery { .. } => SpiritReadout::Recover {
-                hp: s.hp,
-                max_hp: s.max_hp,
-            },
-            SpiritPhase::Approach | SpiritPhase::Active { .. } => SpiritReadout::Active {
-                hp: s.hp,
-                max_hp: s.max_hp,
-            },
-        },
+        }
     };
     let idle_in_sanctuary = fighter.in_sanctuary
         && fighter.hp == fighter.max_hp
         && fighter.poise_damage == 0
         && fighter.cooldown_ticks == 0
-        && spirit == SpiritReadout::Idle;
+        && matches!(spirit, SpiritReadout::Idle | SpiritReadout::Unavailable);
     if idle_in_sanctuary {
         return None;
     }
@@ -252,7 +315,7 @@ fn read_key(journal: &RegionJournal) -> Option<CombatKey> {
 }
 
 fn refresh(
-    journal: Option<Res<RegionJournal>>,
+    data: PanelData,
     speech: Res<Speech>,
     mut cache: Local<RefreshCache>,
     mut panel: Single<&mut Visibility, With<Panel>>,
@@ -260,7 +323,7 @@ fn refresh(
     added: Query<(), Added<Line>>,
     mut lines: Query<(&Line, &mut Text)>,
 ) {
-    let key = journal.as_deref().and_then(read_key);
+    let key = read_key(&data);
     panel.set_if_neq(if key.is_some() {
         Visibility::Inherited
     } else {
@@ -361,6 +424,11 @@ fn refresh(
             {
                 reserve_at_least(&mut text.0, cache.spirit_max_cap());
                 match cur.spirit {
+                    SpiritReadout::Unavailable => {
+                        write_pair(&mut text.0, &cache.spirit_hp_parts, "--", "--", || {
+                            tr!(speech, "combat-spirit-hp", current = "--", max = "--")
+                        });
+                    }
                     SpiritReadout::Idle => {
                         text.0.clear();
                         text.0.push_str(&cache.spirit_idle);
@@ -402,7 +470,8 @@ fn refresh(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use elnath_sim::{Atlas, MM_PER_TICK, PRIMITIVE_LIGHT_STRIKE, RegionIntent};
+    use crate::live::RegionJournal;
+    use elnath_sim::{Atlas, MM_PER_TICK};
 
     fn living_atlas() -> Atlas {
         let mut atlas = Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
@@ -449,6 +518,80 @@ pub(super) mod tests {
             .query_filtered::<Entity, With<Panel>>()
             .single(world)
             .unwrap()
+    }
+
+    #[test]
+    fn online_combat_tracks_fighter_without_inventing_a_spirit_and_gates_skills() {
+        use super::super::tests::{chord, panel_app};
+        use crate::live::tests::{lines, network_snapshot};
+        use KeyCode::*;
+
+        let mut app = panel_app();
+        let mut snapshot = network_snapshot();
+        let fighter = &mut snapshot.owner.mastery.fighter;
+        fighter.hp = 36;
+        fighter.max_hp = 90;
+        fighter.poise_damage = 9;
+        fighter.poise_threshold = 20;
+        fighter.cooldown_ticks = 7;
+        app.world_mut()
+            .spawn((Player, Motion::new(snapshot.me), Transform::IDENTITY));
+        app.insert_resource(snapshot.clone());
+        register(&mut app);
+        app.update();
+        let text = lines(&mut app);
+        for row in ["HP 36/90", "POISE 9/20", "CD 7t", "SPIRIT --/--"] {
+            assert!(text.contains(row), "{text}");
+        }
+        super::super::tests::assert_steady(&mut app, refresh);
+        assert!(!text.contains("CLEARING READY"));
+        let world = app.world_mut();
+        let bar = world
+            .query_filtered::<&Node, With<HpFill>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(bar.width, percent(40.));
+
+        snapshot.owner.mastery.fighter.cooldown_ticks = 0;
+        app.insert_resource(snapshot.clone());
+        chord(&mut app, &[KeyP, KeyJ]);
+        chord(&mut app, &[KeyN, KeyH]);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        assert!(lines(&mut app).contains("READY"));
+        chord(&mut app, &[KeyP]);
+        for (keys, skill) in [
+            (&[KeyJ][..], PRIMITIVE_LIGHT_STRIKE),
+            (&[KeyJ, KeyN, KeyH][..], PRIMITIVE_HEAVY_STRIKE),
+            (&[KeyH][..], PRIMITIVE_GUARD_STANCE),
+        ] {
+            chord(&mut app, keys);
+            chord(&mut app, &[KeyJ]);
+            assert_eq!(
+                app.world_mut().resource_mut::<QueuedIntent>().0.take(),
+                Some(RegionIntent::UseSkill {
+                    skill,
+                    target: None,
+                    aim: [0, 1000]
+                })
+            );
+            app.update();
+            assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        }
+
+        snapshot.owner.mastery.fighter = default();
+        snapshot.owner.mastery.fighter.in_sanctuary = true;
+        app.insert_resource(snapshot);
+        chord(&mut app, &[KeyJ]);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        assert!(lines(&mut app).trim().is_empty());
+        let world = app.world_mut();
+        assert_eq!(
+            *world
+                .query_filtered::<&Visibility, With<Panel>>()
+                .single(world)
+                .unwrap(),
+            Visibility::Hidden
+        );
     }
 
     #[test]
