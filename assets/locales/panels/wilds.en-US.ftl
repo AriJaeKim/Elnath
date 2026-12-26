@@ -1,4 +1,5 @@
 wilds-panel-title = WILDS
+wilds-panel-header = WILDLIFE NEARBY
 wilds-count = { $count } WILD  ({ $active } ACTIVE)
 wilds-ecology = FLORA { $flora } / PREY { $prey } / PRED { $predator }
 wilds-biome-meadow = MEADOW

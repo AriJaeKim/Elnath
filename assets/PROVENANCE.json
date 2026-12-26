@@ -129,13 +129,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/wilds.en-US.ftl": {
-    "sha256": "ed7606cf43f24ad68a3693aaa0256513e9661a837e3253bd20c0c8368a1ceb8d",
+    "sha256": "dce7784c4cb6fc74d3d1e1ab2619dcec885e44f56ef29b5f061d527dd3fdf4e9",
     "license": "MIT",
     "origin": "Original Elnath en-US wilds panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/wilds.ja-JP.ftl": {
-    "sha256": "86eadbc8f69d1f3c0d3326192459a9ea7bbc94baadda013d4904c0a3d0bb97ba",
+    "sha256": "cddba378cf27f969f10e3a2c2f29d1dea1ce318a2e2ca03db06ad6ced0fcfb7e",
     "license": "MIT",
     "origin": "Original Elnath ja-JP wilds panel strings",
     "author": "Ariel"

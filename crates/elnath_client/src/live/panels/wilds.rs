@@ -534,7 +534,7 @@ mod tests {
     use crate::hud::tests::{
         wcag_composite_linear, wcag_composite_srgb, wcag_contrast_ratio, wcag_contrast_rgb,
     };
-    use elnath_sim::{Atlas, RegionIntent, TICKS_PER_SECOND, seal};
+    use elnath_sim::{Atlas, RegionIntent, TICKS_PER_SECOND};
 
     /// Build a solo `Atlas` whose `[0, 0]` region has `living_rev = 1`.
     fn living_atlas() -> Atlas {
@@ -543,18 +543,7 @@ mod tests {
             atlas.step(&[RegionIntent::Move([0; 3])]).unwrap();
         }
         atlas.enable_living();
-        let saved = atlas.save().unwrap();
-        let raw = std::str::from_utf8(&saved).unwrap();
-        let payload = &raw[68..raw.len() - 1];
-        let marker = "}]],\"living_rev\":1}";
-        assert!(payload.ends_with(marker));
-        let patched = format!(
-            "{},\"living\":{{\"rev\":1}}}}]],\"living_rev\":1}}",
-            payload.strip_suffix(marker).unwrap()
-        );
-        let raw_val = serde_json::value::RawValue::from_string(patched).unwrap();
-        let (_, resealed) = seal(&raw_val, 0).unwrap();
-        Atlas::restore(elnath_worldgen::generate, &resealed).unwrap()
+        atlas
     }
 
     #[test]
