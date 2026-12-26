@@ -4,6 +4,13 @@ mod atmosphere;
 mod avatar;
 mod cone;
 mod customizer;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "detail::mist legacy FogVolume helper replaced by analytic cone pass; kept for cone parity test until detail.rs cleanup"
+    )
+)]
 mod detail;
 mod dialogue;
 mod exposure;
@@ -495,6 +502,8 @@ fn main() -> AppExit {
     }
     masonry::register(&mut app);
     detail::register(&mut app);
+    cone::register(&mut app);
+    svf_gi::register(&mut app);
     silk::register(&mut app);
     fitting::register(&mut app);
     secondary::register(&mut app);
@@ -642,13 +651,14 @@ type RegionAssets<'w> = (
     ResMut<'w, Assets<masonry::Masonry>>,
     garden::GrassAssets<'w>,
     ResMut<'w, Assets<StandardMaterial>>,
+    Option<ResMut<'w, Assets<cone::GaslampConeUniform>>>,
 );
 
 // Runs before the next input tick, including when multiple ticks share a frame.
 // The camera, traveler, gaze target and HUD persist across region changes.
 fn stream(
     mut commands: Commands,
-    (mut meshes, mut materials, mut masonry, grass, mut standard): RegionAssets,
+    (mut meshes, mut materials, mut masonry, grass, mut standard, mut cones): RegionAssets,
     dressing: online::Dressing,
     snapshot: Option<Res<online::Snapshot>>,
     (journal, horizon): (Option<Res<RegionJournal>>, Option<Res<horizon::Horizon>>),
@@ -681,7 +691,14 @@ fn stream(
     }
     let centre = Vec3::from_array(region.settlement.centre.metres());
     let valley = Valley::new(region);
-    let paper = atmosphere::spawn(&mut commands, &mut meshes, &mut standard, &valley, centre);
+    let paper = atmosphere::spawn(
+        &mut commands,
+        &mut meshes,
+        &mut standard,
+        cones.as_deref_mut(),
+        &valley,
+        centre,
+    );
     grass.plant(&mut commands, &valley, region);
     scenery::spawn(
         &mut commands,

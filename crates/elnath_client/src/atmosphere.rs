@@ -1,18 +1,16 @@
 //! Local effects follow the same presentation clock as the sun, including frozen QA shots.
 use crate::{
     Chase, Player, RegionVisual, Valley,
-    detail::{self, Effects},
+    cone::{self, GaslampCone, GaslampConeUniform},
+    detail::Effects,
     facade::EAVE_M,
     scenery::{self, Shade},
     silk::RenderStyleMode,
     sound::MAX_FADE_STEP,
+    svf_gi::{self, PlazaSvfGi},
     sway::{Hold, Sway},
 };
-use bevy::{
-    light::{FogVolume, NotShadowCaster, VolumetricLight},
-    prelude::*,
-    render::render_resource::ShaderType,
-};
+use bevy::{light::NotShadowCaster, prelude::*, render::render_resource::ShaderType};
 use elnath_core::{Building, BuildingKind};
 use elnath_sim::{TimeOfDay, Weather, WorldClock};
 use std::{
@@ -24,30 +22,34 @@ use std::{
 pub(crate) struct Sky(pub WorldClock);
 
 pub fn register(app: &mut App) {
-    app.add_systems(
-        Update,
-        (illuminate, glow).chain().after(read_sky).after(ease),
-    )
-    .add_systems(Update, (read_sky, ease).chain().before(scenery::lighting))
-    .add_systems(
-        Update,
-        (fade_flecks, animate)
-            .after(ease)
-            .after(crate::follow)
-            .after(crate::qa::stage_shot),
-    )
-    .init_resource::<WindPreset>()
-    .add_systems(PreUpdate, cycle_wind.after(bevy::input::InputSystems))
-    .add_systems(
-        Update,
-        (blow, crate::sway::swing)
-            .chain()
-            .after(read_sky)
-            .after(crate::qa::stage_shot)
-            // Motion QA compares runs, so it keeps the fixed bias that
-            // every reader falls back to without the resource.
-            .run_if(not(resource_exists::<crate::motion_qa::Run>)),
-    );
+    app.init_resource::<Assets<GaslampConeUniform>>()
+        .add_systems(
+            Update,
+            (attach_missing_cones, illuminate, glow)
+                .chain()
+                .after(read_sky)
+                .after(ease),
+        )
+        .add_systems(Update, (read_sky, ease).chain().before(scenery::lighting))
+        .add_systems(
+            Update,
+            (fade_flecks, animate)
+                .after(ease)
+                .after(crate::follow)
+                .after(crate::qa::stage_shot),
+        )
+        .init_resource::<WindPreset>()
+        .add_systems(PreUpdate, cycle_wind.after(bevy::input::InputSystems))
+        .add_systems(
+            Update,
+            (blow, crate::sway::swing)
+                .chain()
+                .after(read_sky)
+                .after(crate::qa::stage_shot)
+                // Motion QA compares runs, so it keeps the fixed bias that
+                // every reader falls back to without the resource.
+                .run_if(not(resource_exists::<crate::motion_qa::Run>)),
+        );
 }
 
 /// How the hour, the weather and the F8 style reach ground, water and trees
@@ -364,6 +366,16 @@ pub(crate) struct Particle {
 #[derive(Component)]
 pub(crate) struct Lantern(f32);
 
+/// Marks a [`Lantern`] entity that already owns a child [`GaslampCone`] mesh.
+#[derive(Component)]
+struct ConeAttached;
+
+fn shelter_gain_at(plaza_svf: &PlazaSvfGi, valley: Option<&Valley>, pos: Vec3) -> f32 {
+    let ground_y = valley.map_or(0.0, |v| v.ground.get_height_at(pos.x, pos.z));
+    let sample = plaza_svf.sample_world_xyz(pos, ground_y, plaza_svf.eave_height_m());
+    svf_gi::lantern_shelter_gain(sample)
+}
+
 /// Victorian amber gaslamp tint, reach and extra nocturnal punch at night.
 pub(crate) const GASLAMP_COLOR: Color = Color::srgb(1.0, 0.66, 0.30);
 const GASLAMP_RANGE_M: f32 = 9.5;
@@ -449,7 +461,6 @@ pub(crate) fn lantern(lumens: f32) -> impl Bundle {
             radius: GASLAMP_RADIUS_M,
             ..default()
         },
-        children![detail::mist()],
     )
 }
 
@@ -521,6 +532,7 @@ struct Palette {
     gold: Handle<StandardMaterial>,
     rose: Handle<StandardMaterial>,
     paper: Handle<StandardMaterial>,
+    cone_mesh: Handle<Mesh>,
     roofs: Vec<RoofFootprint>,
 }
 
@@ -529,6 +541,7 @@ pub fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    mut cones: Option<&mut Assets<GaslampConeUniform>>,
     valley: &Valley,
     centre: Vec3,
 ) -> Handle<StandardMaterial> {
@@ -540,6 +553,13 @@ pub fn spawn(
             ..default()
         })
     };
+    let cone_mesh = meshes.add(cone::cone_volume_mesh(cone::CONE_RADIUS_M));
+    let roofs: Vec<RoofFootprint> = valley
+        .houses
+        .iter()
+        .map(RoofFootprint::from_building)
+        .collect();
+    let plaza_svf_gi = PlazaSvfGi::from_roofs(&roofs);
     let palette = Palette {
         rain: pigment(RAIN),
         gold: pigment(GOLD),
@@ -548,11 +568,8 @@ pub fn spawn(
             base_color: Color::srgb(0.95, 0.56, 0.21),
             ..default()
         }),
-        roofs: valley
-            .houses
-            .iter()
-            .map(RoofFootprint::from_building)
-            .collect(),
+        cone_mesh: cone_mesh.clone(),
+        roofs,
     };
     // A fixed pool. Weather changes reuse the same meshes, materials and entities.
     let fleck = meshes.add(Sphere::new(0.5).mesh().ico(0).unwrap());
@@ -585,7 +602,28 @@ pub fn spawn(
             pivot: hook,
         };
         let light = foot * Transform::from_translation(PAPER_M);
-        commands.spawn((RegionVisual, lantern(lumens), light, hung(light)));
+        let mut lamp_entity = commands.spawn((RegionVisual, lantern(lumens), light, hung(light)));
+        let lamp_id = lamp_entity.id();
+        if let Some(cones) = cones.as_deref_mut() {
+            lamp_entity.insert(ConeAttached);
+            let shelter_gain = shelter_gain_at(&plaza_svf_gi, Some(valley), light.translation);
+            let material = cones.add(GaslampConeUniform::instanced(
+                cone::cone_intensity_from_lumens(lumens),
+                0.0,
+            ));
+            commands.spawn((
+                ChildOf(lamp_id),
+                GaslampCone {
+                    lamp: lamp_id,
+                    shelter_gain,
+                },
+                NotShadowCaster,
+                Mesh3d(cone_mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+            ));
+        }
         for LampPart { pose, paper, hangs } in lamp_parts() {
             let pose = foot * pose;
             let material = if paper { &palette.paper } else { &frame };
@@ -602,6 +640,7 @@ pub fn spawn(
         }
     }
     let paper = palette.paper.clone();
+    commands.insert_resource(plaza_svf_gi);
     commands.insert_resource(palette);
     paper
 }
@@ -665,28 +704,96 @@ fn illuminate(
     }
 }
 
-/// Lit lamps light the air around them, more so in rain. Bevy skips the whole
-/// pass while no lamp asks for it.
-fn glow(
+type NewLanterns<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Lantern,
+        Option<&'static Sway>,
+        Option<&'static Transform>,
+    ),
+    (Added<Lantern>, Without<ConeAttached>),
+>;
+
+/// Attaches analytic [`GaslampCone`] meshes to newly spawned lanterns that did not
+/// originate in [`spawn`] (e.g. street prop lanterns from `scenery::spawn`).
+fn attach_missing_cones(
     mut commands: Commands,
-    effects: Res<Effects>,
-    shade: Res<Shade>,
-    lamps: Query<(Entity, &PointLight, Has<VolumetricLight>), With<Lantern>>,
-    mut mists: Query<&mut FogVolume>,
+    palette: Option<Res<Palette>>,
+    cones: Option<ResMut<Assets<GaslampConeUniform>>>,
+    (plaza_svf, valley): (Option<Res<PlazaSvfGi>>, Option<Res<Valley>>),
+    lamps: NewLanterns,
 ) {
-    for (lamp, light, glowing) in &lamps {
-        let lit = effects.glow && light.intensity > 0.;
-        if lit && !glowing {
-            commands.entity(lamp).insert(VolumetricLight);
-        } else if glowing && !lit {
-            commands.entity(lamp).remove::<VolumetricLight>();
-        }
+    let (Some(palette), Some(mut cones)) = (palette, cones) else {
+        return;
+    };
+    let svf = plaza_svf.as_deref();
+    let ground = valley.as_deref();
+    for (lamp, lantern, sway, transform) in &lamps {
+        let rest_pos = sway
+            .map(|s| s.rest.translation)
+            .or_else(|| transform.map(|t| t.translation));
+        let shelter_gain = match (svf, rest_pos) {
+            (Some(gi), Some(pos)) => shelter_gain_at(gi, ground, pos),
+            _ => 1.0,
+        };
+        let material = cones.add(GaslampConeUniform::instanced(
+            cone::cone_intensity_from_lumens(lantern.0),
+            0.0,
+        ));
+        commands.entity(lamp).insert(ConeAttached);
+        commands.spawn((
+            ChildOf(lamp),
+            GaslampCone { lamp, shelter_gain },
+            NotShadowCaster,
+            Mesh3d(palette.cone_mesh.clone()),
+            MeshMaterial3d(material),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+        ));
     }
-    let density = detail::MIST_CLEAR.lerp(detail::MIST_RAIN, shade.rain);
-    for mut mist in &mut mists {
-        if mist.density_factor != density {
-            mist.density_factor = density;
+}
+
+/// Updates analytic Pegoraro–Parker gaslamp cones from live lamp `PointLight.intensity`,
+/// weather rain scatter density, and rest-position [`PlazaSvfGi`] shelter gain.
+/// Zero heap allocations and zero re-uploads when swaying lamps settle.
+fn glow(
+    (effects, shade): (Res<Effects>, Res<Shade>),
+    lamps: Query<&PointLight, With<Lantern>>,
+    mut cones: Query<(
+        &GaslampCone,
+        &MeshMaterial3d<GaslampConeUniform>,
+        &mut Visibility,
+    )>,
+    mut cone_materials: ResMut<Assets<GaslampConeUniform>>,
+) {
+    let enabled = cone::cones_enabled(*effects);
+    let rain = shade.rain;
+    for (cone, material, mut visible) in &mut cones {
+        let Ok(light) = lamps.get(cone.lamp) else {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let active = enabled && light.intensity > 0.0;
+        let intensity = if active {
+            cone::cone_intensity_from_lumens(light.intensity) * cone.shelter_gain
+        } else {
+            0.0
+        };
+        let next = GaslampConeUniform::instanced(intensity, rain);
+        if cone_materials
+            .get(&material.0)
+            .is_some_and(|cur| *cur != next)
+            && let Some(mut mat) = cone_materials.get_mut(&material.0)
+        {
+            *mat = next;
         }
+        visible.set_if_neq(if active {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
 
@@ -1351,19 +1458,28 @@ mod tests {
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<GaslampConeUniform>>()
             .init_resource::<Assets<Masonry>>()
             .add_systems(
                 Startup,
                 |mut commands: Commands,
                  mut meshes: ResMut<Assets<Mesh>>,
-                 mut materials: ResMut<Assets<StandardMaterial>>| {
+                 mut materials: ResMut<Assets<StandardMaterial>>,
+                 mut cones: ResMut<Assets<GaslampConeUniform>>| {
                     let valley = Valley {
                         id: crate::REGION,
                         ground: bevy_symbios_ground::HeightMap::new(20, 20, 1.),
                         houses: vec![],
                     };
                     let at = Vec3::splat(8.);
-                    spawn(&mut commands, &mut meshes, &mut materials, &valley, at);
+                    spawn(
+                        &mut commands,
+                        &mut meshes,
+                        &mut materials,
+                        Some(&mut cones),
+                        &valley,
+                        at,
+                    );
                     commands.spawn((Player, Transform::from_translation(at)));
                     commands.spawn((
                         Chase {
@@ -1682,15 +1798,20 @@ mod tests {
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<GaslampConeUniform>>()
             .add_systems(Update, animate);
         {
             let world = app.world_mut();
             let mut meshes = world.remove_resource::<Assets<Mesh>>().unwrap();
             let mut materials = world.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let mut cones = world
+                .remove_resource::<Assets<GaslampConeUniform>>()
+                .unwrap();
             spawn(
                 &mut world.commands(),
                 &mut meshes,
                 &mut materials,
+                Some(&mut cones),
                 &valley,
                 anchor,
             );
@@ -1706,6 +1827,7 @@ mod tests {
             ));
             world.insert_resource(meshes);
             world.insert_resource(materials);
+            world.insert_resource(cones);
             world.flush();
         }
         let mut time = Time::<()>::default();
@@ -1775,5 +1897,392 @@ mod tests {
             "dusk={at_dusk} mid={mid_night} full={full_night}"
         );
         assert!((full_night - at_dusk * NIGHT_LAMP_GAIN).abs() < 1e-2);
+    }
+
+    #[test]
+    fn gaslamps_spawn_analytic_cones_and_scale_with_lamp_intensity_and_rain() {
+        use crate::detail::{MIST_CLEAR, MIST_RAIN};
+        use bevy::light::{FogVolume, VolumetricLight};
+
+        let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
+        let centre = Vec3::from_array(bundle.region.settlement.centre.metres());
+        let valley = Valley::new(&bundle.region);
+        let expected_sites = lamp_sites(&valley, centre);
+        assert!(expected_sites.len() >= 3);
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<GaslampConeUniform>>()
+            .insert_resource(Effects::FULL)
+            .insert_resource(crate::qa::Suite::new("unused.vrm".into()))
+            .add_systems(Update, (attach_missing_cones, illuminate, glow).chain());
+
+        {
+            let world = app.world_mut();
+            let mut meshes = world.remove_resource::<Assets<Mesh>>().unwrap();
+            let mut materials = world.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let mut cones = world
+                .remove_resource::<Assets<GaslampConeUniform>>()
+                .unwrap();
+            spawn(
+                &mut world.commands(),
+                &mut meshes,
+                &mut materials,
+                Some(&mut cones),
+                &valley,
+                centre,
+            );
+            world.insert_resource(meshes);
+            world.insert_resource(materials);
+            world.insert_resource(cones);
+            world.insert_resource(valley);
+            world.flush();
+        }
+
+        // Verify analytic cones spawned at every lamp site and zero FogVolume/VolumetricLight exist.
+        {
+            let world = app.world_mut();
+            assert_eq!(
+                world.query::<&FogVolume>().iter(world).count(),
+                0,
+                "gaslamps must not spawn legacy FogVolume raymarching entities"
+            );
+            assert_eq!(
+                world.query::<&VolumetricLight>().iter(world).count(),
+                0,
+                "gaslamps must not carry legacy VolumetricLight components"
+            );
+            let cone_handles: Vec<_> = world
+                .query::<(&GaslampCone, &MeshMaterial3d<GaslampConeUniform>)>()
+                .iter(world)
+                .map(|(c, m)| (c.lamp, m.0.clone()))
+                .collect();
+            assert_eq!(cone_handles.len(), expected_sites.len());
+
+            let cone_assets = world.resource::<Assets<GaslampConeUniform>>();
+            for (lamp_entity, handle) in &cone_handles {
+                let lamp = world.get::<Lantern>(*lamp_entity).unwrap();
+                let u = cone_assets.get(handle).unwrap();
+                assert_eq!(u.center_radius_m.w, cone::CONE_RADIUS_M);
+                assert_eq!(u.center_radius_m.truncate(), Vec3::ZERO);
+                assert!(
+                    u.color_intensity.x > u.color_intensity.y
+                        && u.color_intensity.y > u.color_intensity.z
+                        && u.color_intensity.z > 0.0,
+                    "cone color must be warm Victorian amber, got {:?}",
+                    u.color_intensity
+                );
+                assert!(
+                    (u.color_intensity.w - cone::cone_intensity_from_lumens(lamp.0)).abs() < 1e-3,
+                    "initial cone intensity must match cone_intensity_from_lumens({})",
+                    lamp.0
+                );
+            }
+        }
+
+        let sample_cones = |app: &mut App, time_of_day: TimeOfDay, weather: Weather| {
+            let clock = phase(time_of_day, weather);
+            app.insert_resource(Sky(clock))
+                .insert_resource(Shade::from(clock));
+            app.update();
+            let world = app.world_mut();
+            let rows: Vec<_> = world
+                .query::<(
+                    &GaslampCone,
+                    &MeshMaterial3d<GaslampConeUniform>,
+                    &Visibility,
+                )>()
+                .iter(world)
+                .map(|(c, m, v)| (c.lamp, m.0.clone(), *v))
+                .collect();
+            let assets = world.resource::<Assets<GaslampConeUniform>>();
+            let mut out = Vec::with_capacity(rows.len());
+            for (lamp, handle, vis) in rows {
+                let lumens = world.get::<Lantern>(lamp).unwrap().0;
+                let light = world.get::<PointLight>(lamp).unwrap().intensity;
+                let u = *assets.get(&handle).unwrap();
+                out.push((lumens, light, u, vis));
+            }
+            out
+        };
+
+        // Spawn a standalone street-prop lantern without ConeAttached to verify
+        // attach_missing_cones attaches a child GaslampCone on the next Update tick.
+        let prop_lamp = app
+            .world_mut()
+            .spawn((
+                RegionVisual,
+                lantern(3600.0),
+                Transform::from_translation(centre + Vec3::Y * 3.0),
+            ))
+            .id();
+
+        // Daytime: lamps are off, cones are hidden and zeroed.
+        let midday = sample_cones(&mut app, TimeOfDay::Midday, Weather::Clear);
+        assert_eq!(
+            midday.len(),
+            expected_sites.len() + 1,
+            "attach_missing_cones must attach a GaslampCone to standalone lanterns"
+        );
+        {
+            let world = app.world_mut();
+            assert!(
+                world.get::<ConeAttached>(prop_lamp).is_some(),
+                "attach_missing_cones must mark standalone lantern with ConeAttached"
+            );
+            let prop_cones: Vec<(Entity, Option<&ChildOf>, Option<&RegionVisual>)> = world
+                .query::<(
+                    Entity,
+                    &GaslampCone,
+                    Option<&ChildOf>,
+                    Option<&RegionVisual>,
+                )>()
+                .iter(world)
+                .filter(|(_, cone, _, _)| cone.lamp == prop_lamp)
+                .map(|(entity, _, parent, region_visual)| (entity, parent, region_visual))
+                .collect();
+            assert_eq!(prop_cones.len(), 1);
+            assert_eq!(prop_cones[0].1.map(ChildOf::parent), Some(prop_lamp));
+            assert!(
+                prop_cones[0].2.is_none(),
+                "child GaslampCone must not carry RegionVisual"
+            );
+        }
+        assert!(midday.iter().all(|(_, light, u, vis)| {
+            *light == 0.0 && u.color_intensity.w == 0.0 && *vis == Visibility::Hidden
+        }));
+
+        // Dusk clear: cones active, warm intensity matches lumens * shelter_gain, sigma_s == MIST_CLEAR.
+        let dusk_clear = sample_cones(&mut app, TimeOfDay::Dusk, Weather::Clear);
+        assert!(dusk_clear.iter().all(|(lumens, light, u, vis)| {
+            *vis == Visibility::Inherited
+                && (*light - *lumens).abs() < 1e-2
+                && u.color_intensity.w >= cone::cone_intensity_from_lumens(*light) - 1e-3
+                && (u.scatter_params.x - MIST_CLEAR).abs() < 1e-5
+        }));
+
+        // Dusk rain: scattering density rises to MIST_RAIN while keeping lamps lit.
+        let dusk_rain = sample_cones(&mut app, TimeOfDay::Dusk, Weather::Rain);
+        assert!(dusk_rain.iter().all(|(_, _, u, vis)| {
+            *vis == Visibility::Inherited
+                && (u.scatter_params.x - MIST_RAIN).abs() < 1e-5
+                && u.scatter_params.x > MIST_CLEAR
+        }));
+
+        // Night storm: cone intensity increases with NIGHT_LAMP_GAIN over Dusk.
+        let night_storm = sample_cones(&mut app, TimeOfDay::Night, Weather::Storm);
+        for (dusk, night) in dusk_rain.iter().zip(&night_storm) {
+            assert_eq!(night.3, Visibility::Inherited);
+            assert!(
+                night.2.color_intensity.w > dusk.2.color_intensity.w,
+                "night cone intensity ({}) must exceed dusk ({})",
+                night.2.color_intensity.w,
+                dusk.2.color_intensity.w
+            );
+            assert!((night.2.scatter_params.x - MIST_RAIN).abs() < 1e-5);
+        }
+
+        // Steady-state glow update performs zero heap allocations and zero redundant uploads,
+        // even when swaying lanterns move every frame.
+        let tick_before = app
+            .world()
+            .resource_ref::<Assets<GaslampConeUniform>>()
+            .last_changed();
+        {
+            let world = app.world_mut();
+            for mut pose in world
+                .query_filtered::<&mut Transform, With<Lantern>>()
+                .iter_mut(world)
+            {
+                pose.translation += Vec3::new(0.12, -0.02, 0.08);
+            }
+            let mut glow_sys = IntoSystem::into_system(glow);
+            glow_sys.initialize(world);
+            glow_sys.run((), world).unwrap();
+            let allocs = crate::heap::allocs(|| {
+                glow_sys.run((), world).unwrap();
+            });
+            assert_eq!(
+                allocs, 0,
+                "steady-state cone update must perform 0 heap allocations"
+            );
+        }
+        let tick_after = app
+            .world()
+            .resource_ref::<Assets<GaslampConeUniform>>()
+            .last_changed();
+        assert_eq!(
+            tick_before, tick_after,
+            "swaying lamps must not trigger per-frame uniform re-uploads"
+        );
+
+        // Effects::NONE disables cones even at Night/Storm.
+        app.insert_resource(Effects::NONE);
+        let disabled = sample_cones(&mut app, TimeOfDay::Night, Weather::Storm);
+        assert!(
+            disabled
+                .iter()
+                .all(|(_, _, u, vis)| { u.color_intensity.w == 0.0 && *vis == Visibility::Hidden })
+        );
+
+        // Despawning all RegionVisual entities (region transition) must cleanly
+        // despawn both lanterns and their child GaslampCone entities with zero errors.
+        {
+            let world = app.world_mut();
+            let visuals: Vec<Entity> = world
+                .query_filtered::<Entity, With<RegionVisual>>()
+                .iter(world)
+                .collect();
+            assert!(!visuals.is_empty());
+            for entity in visuals {
+                assert!(
+                    world.despawn(entity),
+                    "RegionVisual entity {entity:?} was already despawned (double-despawn)"
+                );
+            }
+            assert_eq!(
+                world.query::<&Lantern>().iter(world).count(),
+                0,
+                "all lanterns must be despawned on region transition"
+            );
+            assert_eq!(
+                world.query::<&GaslampCone>().iter(world).count(),
+                0,
+                "all child GaslampCone entities must be recursively despawned with their parent"
+            );
+        }
+    }
+
+    #[test]
+    fn plaza_svf_gi_resource_bakes_64kib_and_modulates_eave_shelter() {
+        let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
+        let centre = Vec3::from_array(bundle.region.settlement.centre.metres());
+        let valley = Valley::new(&bundle.region);
+        assert!(!valley.houses.is_empty());
+
+        let house = &valley.houses[0];
+        let house_base = Vec3::from_array(house.base.metres());
+        let [w, _, _] = house.size_mm.map(|mm| mm as f32 / 1000.0);
+        let under_eave_pos = house_base + Vec3::new(w * 0.5 + EAVE_M * 0.45, 1.5, 0.0);
+        let open_plaza_pos = centre + Vec3::Y * 1.5;
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<GaslampConeUniform>>()
+            .insert_resource(Effects::FULL)
+            .add_systems(Update, attach_missing_cones);
+
+        {
+            let world = app.world_mut();
+            let mut meshes = world.remove_resource::<Assets<Mesh>>().unwrap();
+            let mut materials = world.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let mut cones = world
+                .remove_resource::<Assets<GaslampConeUniform>>()
+                .unwrap();
+            spawn(
+                &mut world.commands(),
+                &mut meshes,
+                &mut materials,
+                Some(&mut cones),
+                &valley,
+                centre,
+            );
+            world.insert_resource(meshes);
+            world.insert_resource(materials);
+            world.insert_resource(cones);
+            world.insert_resource(valley);
+            world.flush();
+        }
+
+        // Verify PlazaSvfGi baked exact 65,536 B from the plaza buildings.
+        {
+            let gi = app.world().resource::<PlazaSvfGi>();
+            assert_eq!(gi.byte_len(), svf_gi::SVF_MAP_BYTES);
+            assert_eq!(gi.byte_len(), 65_536);
+            assert_eq!(
+                gi.building_count(),
+                bundle.region.settlement.buildings.len()
+            );
+
+            let valley = app.world().resource::<Valley>();
+            let eave_h = gi.eave_height_m();
+            let plaza_ground = valley
+                .ground
+                .get_height_at(open_plaza_pos.x, open_plaza_pos.z);
+            let eave_ground = valley
+                .ground
+                .get_height_at(under_eave_pos.x, under_eave_pos.z);
+
+            let open_sample = gi.sample_world_xyz(open_plaza_pos, plaza_ground, eave_h);
+            let eave_sample = gi.sample_world_xyz(under_eave_pos, eave_ground, eave_h);
+            let above_roof = gi.sample_world_xyz(
+                under_eave_pos.with_y(eave_ground + eave_h + 2.0),
+                eave_ground,
+                eave_h,
+            );
+
+            assert!(
+                eave_sample.eave_shelter > open_sample.eave_shelter + 0.5,
+                "under-eave shelter ({}) must exceed open plaza ({})",
+                eave_sample.eave_shelter,
+                open_sample.eave_shelter
+            );
+            assert!(
+                open_sample.svf > eave_sample.svf,
+                "open plaza SVF ({}) must exceed under-eave SVF ({})",
+                open_sample.svf,
+                eave_sample.svf
+            );
+            assert!(
+                above_roof.eave_shelter < 1e-4 && (above_roof.svf - 1.0).abs() < 1e-4,
+                "sample above eave height must fade to open sky, got {above_roof:?}"
+            );
+        }
+
+        // Verify attach_missing_cones caches rest-position shelter_gain from PlazaSvfGi:
+        // a lamp hung under an eave gets a higher cached shelter_gain than one in the open plaza.
+        let open_lamp = app
+            .world_mut()
+            .spawn((
+                RegionVisual,
+                lantern(STREET_LUMENS),
+                Transform::from_translation(open_plaza_pos),
+            ))
+            .id();
+        let eave_lamp = app
+            .world_mut()
+            .spawn((
+                RegionVisual,
+                lantern(STREET_LUMENS),
+                Transform::from_translation(open_plaza_pos),
+                Sway {
+                    hold: Hold::Lantern,
+                    rest: Transform::from_translation(under_eave_pos),
+                    pivot: under_eave_pos + Vec3::Y * 0.5,
+                },
+            ))
+            .id();
+        app.update();
+
+        let mut open_gain = None;
+        let mut eave_gain = None;
+        let world = app.world_mut();
+        for cone in world.query::<&GaslampCone>().iter(world) {
+            if cone.lamp == open_lamp {
+                open_gain = Some(cone.shelter_gain);
+            } else if cone.lamp == eave_lamp {
+                eave_gain = Some(cone.shelter_gain);
+            }
+        }
+        let open_gain = open_gain.expect("open plaza lantern should get a GaslampCone");
+        let eave_gain = eave_gain.expect("eave lantern should get a GaslampCone");
+        assert!(
+            eave_gain > open_gain + 0.08,
+            "eave lamp cached shelter_gain ({eave_gain}) must exceed open plaza ({open_gain})"
+        );
     }
 }

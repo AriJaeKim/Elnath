@@ -14,6 +14,8 @@ pub(crate) struct EncodedDelta<'a> {
     npc_memories: Option<&'a RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     order_book: Option<&'a RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    living: Option<&'a RawValue>,
 }
 
 #[derive(Serialize)]
@@ -78,6 +80,17 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for RefOrBox<'_, T> {
     }
 }
 
+fn has_living_subsystems(living: &LivingRegion) -> bool {
+    !living.wilds.is_empty()
+        || !living.plots.is_empty()
+        || !living.civics.is_empty()
+        || !living.duels.is_empty()
+}
+
+fn living_empty(living: &Option<RefOrBox<'_, LivingRegion>>) -> bool {
+    living.as_deref().is_none_or(|l| !has_living_subsystems(l))
+}
+
 /// Everything one region holds that its seed does not: its last simulated
 /// tick, each resident's routine, skills and body, and the settlement's
 /// events. No terrain, profile or lot is in here, only the digest of the
@@ -96,6 +109,8 @@ pub(crate) struct RegionDelta<'a> {
     pub(crate) npc_memories: Option<RefOrBox<'a, ResidentMemoryBank>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) order_book: Option<RefOrBox<'a, OrderBook>>,
+    #[serde(default, skip_serializing_if = "living_empty")]
+    pub(crate) living: Option<RefOrBox<'a, LivingRegion>>,
 }
 
 impl RegionDelta<'_> {
@@ -149,6 +164,7 @@ impl RegionDelta<'_> {
             market: Cow::Owned(self.market.into_owned()),
             npc_memories: self.npc_memories.map(RefOrBox::into_static),
             order_book: self.order_book.map(RefOrBox::into_static),
+            living: self.living.map(RefOrBox::into_static),
         }
     }
 }
@@ -233,6 +249,11 @@ impl Simulation {
                 .items()
                 .iter()
                 .all(|&item| self.off_market(item, state))
+            && crafter.fighter().training_spirit.is_none_or(|spirit| {
+                [spirit.marker, spirit.entrance, spirit.body]
+                    .into_iter()
+                    .all(|body| self.terrain.valid(body))
+            })
     }
 
     /// Replace a fresh simulation's state with a saved one that fits it. Stores
@@ -279,6 +300,7 @@ impl Simulation {
             || !state
                 .order_book
                 .valid_for_world(actors, population, state.tick)
+            || !state.living.valid(actors, state.tick, state.clock.day)
             || state
                 .order_book
                 .all_items()
@@ -339,6 +361,8 @@ impl Simulation {
                 .then_some(RefOrBox::Borrowed(&self.state.npc_memories)),
             order_book: (!self.state.order_book.is_empty())
                 .then_some(RefOrBox::Borrowed(&self.state.order_book)),
+            living: has_living_subsystems(&self.state.living)
+                .then_some(RefOrBox::Borrowed(&self.state.living)),
         }
     }
 
@@ -366,6 +390,9 @@ impl Simulation {
                 .transpose()?,
             order_book: (!state.order_book.is_empty())
                 .then(|| encoded.order_book.get(&state.order_book))
+                .transpose()?,
+            living: has_living_subsystems(&state.living)
+                .then(|| encoded.living.get(&state.living))
                 .transpose()?,
         })
     }
@@ -412,6 +439,7 @@ impl Simulation {
                 .order_book
                 .map(RefOrBox::into_owned)
                 .unwrap_or_default(),
+            living: delta.living.map(RefOrBox::into_owned).unwrap_or_default(),
             rules_digest: elnath_core::builtin_rules_digest(),
         };
         sim.adopt(state)

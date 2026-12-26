@@ -43,11 +43,21 @@ class RealRepositoryLocalesTests(unittest.TestCase):
             sorted(report["panels"]),
             ["civics", "combat", "craft", "duel", "focus", "forge", "plots", "wilds"],
         )
-        self.assertEqual(report["panel_key_count"], 16)
+        self.assertEqual(report["panel_key_count"], 144)
+        expected_counts = {
+            "civics": 50,
+            "combat": 10,
+            "craft": 29,
+            "duel": 2,
+            "focus": 25,
+            "forge": 2,
+            "plots": 24,
+            "wilds": 2,
+        }
         for feature, files in report["panels"].items():
             self.assertEqual(sorted(files), ["en-US", "ja-JP"], feature)
             for info in files.values():
-                self.assertEqual(info["total_keys"], 2, info["file"])
+                self.assertEqual(info["total_keys"], expected_counts[feature], info["file"])
 
     def test_cli_human_and_json_output_on_repo(self):
         human = subprocess.run(
@@ -59,7 +69,7 @@ class RealRepositoryLocalesTests(unittest.TestCase):
         self.assertEqual(human.stderr, "")
         self.assertIn("Fluent locale parity audit: PASS", human.stdout)
         self.assertIn("248 keys, 28 help-* card keys", human.stdout)
-        self.assertIn("Panels checked: 8 (16 keys per locale)", human.stdout)
+        self.assertIn("Panels checked: 8 (144 keys per locale)", human.stdout)
         self.assertIn("Errors: 0", human.stdout)
 
         as_json = subprocess.run(

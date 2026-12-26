@@ -547,6 +547,7 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         let truth = match *who {
             Who::Actor(slot) => zone.sim(0).unwrap().actor(slot as usize).unwrap(),
             Who::Resident(slot) => zone.sim(0).unwrap().residents()[slot as usize].position(),
+            Who::Wildlife(_) => panic!("no wildlife was spawned"),
         };
         assert_eq!(*at, truth, "{who:?}");
     }

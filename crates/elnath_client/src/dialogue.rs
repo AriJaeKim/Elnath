@@ -655,7 +655,7 @@ mod tests {
         // Supply the English variables, including those in referenced patterns.
         for tail in LOCALES[0].1.iter().flat_map(|s| s.split('$').skip(1)) {
             let name = tail
-                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
                 .next()
                 .unwrap();
             args.set(name, 2);

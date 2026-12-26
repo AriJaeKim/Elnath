@@ -16,13 +16,6 @@
 //!   base height differences between buildings are ignored.
 //! - Walls block the sky up to the eave. The gable and ridge above it do not, so
 //!   SVF beside a steep roof is slightly too bright.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no runtime caller yet; Wave P2-C presentation-only SVF/bent-normal GI map"
-    )
-)]
 
 use crate::{
     atmosphere::{PORCH_HOOD_DEPTH_M, PORCH_HOOD_HALF_W_M, RoofFootprint},
@@ -49,6 +42,8 @@ pub(crate) const SVF_REGION_EXTENT_M: f32 = 128.0;
 pub(crate) const SVF_AZIMUTH_RAYS: usize = 16;
 /// Maximum horizontal distance (m) at which a building wall contributes horizon occlusion.
 pub(crate) const SVF_MAX_RAY_M: f32 = 32.0;
+/// Fallback representative eave height above street ground (m) when no buildings are present.
+pub(crate) const DEFAULT_EAVE_HEIGHT_M: f32 = 4.5;
 
 /// Fraction of sky-view luminance attenuated directly under an overhanging eave or porch roof.
 const SVF_EAVE_OVERHEAD_DAMP: f32 = 0.35;
@@ -142,6 +137,10 @@ impl BuildingBox {
     }
 
     /// Derives a [`BuildingBox`] from a region [`Building`] via [`RoofFootprint::from_building`].
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "convenience builder exercised in unit tests")
+    )]
     pub(crate) fn from_building(building: &Building) -> Self {
         let roof = RoofFootprint::from_building(building);
         Self::from_roof_footprint(&roof)
@@ -323,18 +322,30 @@ impl SvfGiMap {
     }
 
     /// Convenience wrapper baking directly from a region's [`Building`] slice.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "convenience builder exercised in unit tests")
+    )]
     pub(crate) fn bake_from_buildings(buildings: &[Building]) -> Self {
         let boxes: Vec<BuildingBox> = buildings.iter().map(BuildingBox::from_building).collect();
         Self::bake(&boxes)
     }
 
     /// Convenience wrapper baking directly from [`RoofFootprint`] slices.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "convenience builder exercised in unit tests")
+    )]
     pub(crate) fn bake_from_roofs(roofs: &[RoofFootprint]) -> Self {
         let boxes: Vec<BuildingBox> = roofs.iter().map(BuildingBox::from_roof_footprint).collect();
         Self::bake(&boxes)
     }
 
     /// Exact `65_536`-byte RGBA8 backing buffer.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "buffer accessor exercised in unit tests")
+    )]
     #[inline]
     pub(crate) fn as_bytes(&self) -> &[u8; SVF_MAP_BYTES] {
         &self.texels
@@ -356,6 +367,10 @@ impl SvfGiMap {
 
     /// Converts the baked lookup table into a GPU-ready `128 x 128` `Rgba8Unorm` Bevy [`Image`]
     /// with linear clamp-to-edge filtering.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "GPU texture upload helper verified in unit tests")
+    )]
     pub(crate) fn to_image(&self) -> Image {
         let mut image = Image::new(
             Extent3d {
@@ -444,6 +459,107 @@ impl SvfGiMap {
             street.eave_shelter * (1.0 - open),
         )
     }
+}
+
+/// Live `64 KiB` (`65_536 B`) plaza/valley Sky View Factor, bent-normal, and eave-shelter map.
+///
+/// Baked once per region stream from the spawned building footprints ([`BuildingBox`]es) and
+/// sampled read-only by presentation systems. Never touches simulation or replay state.
+#[derive(Resource, Clone, Debug, PartialEq)]
+pub(crate) struct PlazaSvfGi {
+    map: SvfGiMap,
+    eave_height_m: f32,
+    building_count: usize,
+}
+
+impl Default for PlazaSvfGi {
+    fn default() -> Self {
+        Self::bake(&[])
+    }
+}
+
+impl PlazaSvfGi {
+    /// Bakes a deterministic `65_536 B` plaza GI resource from axis-aligned [`BuildingBox`]es.
+    pub(crate) fn bake(buildings: &[BuildingBox]) -> Self {
+        let mut height_sum = 0.0_f32;
+        let mut height_count = 0_usize;
+        for b in buildings {
+            if b.wall_height_m.is_finite() && b.wall_height_m > 0.0 {
+                height_sum += b.wall_height_m;
+                height_count += 1;
+            }
+        }
+        let eave_height_m = if height_count > 0 {
+            height_sum / height_count as f32
+        } else {
+            DEFAULT_EAVE_HEIGHT_M
+        };
+        Self {
+            map: SvfGiMap::bake(buildings),
+            eave_height_m,
+            building_count: buildings.len(),
+        }
+    }
+
+    /// Bakes a [`PlazaSvfGi`] resource directly from spawned [`RoofFootprint`]s.
+    pub(crate) fn from_roofs(roofs: &[RoofFootprint]) -> Self {
+        let boxes: Vec<BuildingBox> = roofs.iter().map(BuildingBox::from_roof_footprint).collect();
+        Self::bake(&boxes)
+    }
+
+    /// Exact byte footprint of the baked RGBA8 map (`65_536 B`).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "inspected by unit tests and diagnostics")
+    )]
+    #[inline]
+    pub(crate) fn byte_len(&self) -> usize {
+        self.map.as_bytes().len()
+    }
+
+    /// Representative building eave height above local street ground in metres.
+    #[inline]
+    pub(crate) fn eave_height_m(&self) -> f32 {
+        self.eave_height_m
+    }
+
+    /// Number of building footprints baked into this resource.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "inspected by unit tests and diagnostics")
+    )]
+    #[inline]
+    pub(crate) fn building_count(&self) -> usize {
+        self.building_count
+    }
+
+    /// Zero-allocation 3D world-space SVF, bent-normal, and eave-shelter sample.
+    #[inline]
+    pub(crate) fn sample_world_xyz(
+        &self,
+        world_m: Vec3,
+        ground_y_m: f32,
+        eave_height_m: f32,
+    ) -> SvfGiSample {
+        self.map
+            .sample_world_xyz(world_m, ground_y_m, eave_height_m)
+    }
+}
+
+/// Initializes the default [`PlazaSvfGi`] resource before the first region streams.
+pub(crate) fn register(app: &mut App) {
+    app.init_resource::<PlazaSvfGi>();
+}
+
+/// Warm lantern air-glow and fill contrast multiplier from local SVF and eave shelter.
+///
+/// Returns `1.0` in open sky (`svf == 1.0, eave_shelter == 0.0`) and rises smoothly up to
+/// `1.30` under overhanging eaves or inside narrow alleys. Zero heap allocations.
+#[inline]
+pub(crate) fn lantern_shelter_gain(sample: SvfGiSample) -> f32 {
+    let occlusion = (1.0 - sanitize_unit(sample.svf)).clamp(0.0, 1.0);
+    let shelter = sanitize_unit(sample.eave_shelter);
+    1.0 + 0.18 * shelter + 0.12 * occlusion
 }
 
 /// SVF and horizontal bent normal at a street-level point outside every wall.
@@ -535,6 +651,10 @@ fn nearest_open_air(open_air: &[Option<(f32, Vec2)>], index: usize) -> Option<(f
 ///
 /// Restores chromatic interreflection in occluded corners so red brick and warm
 /// plaster do not collapse to muddy gray. Strictly finite and bounded in `[0, 1]`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU GI helper verified in svf_gi unit tests")
+)]
 #[inline]
 pub(crate) fn gtao_multi_bounce(ao: f32, albedo: Vec3) -> Vec3 {
     let ao_safe = if ao.is_finite() {
@@ -559,6 +679,10 @@ pub(crate) fn gtao_multi_bounce(ao: f32, albedo: Vec3) -> Vec3 {
 /// Attenuates grazing sky/environment specular reflections inside occluded alleys
 /// and overhangs while converging smoothly to diffuse `ao` on rough surfaces.
 /// Strictly finite and bounded in `[0, 1]`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU GI helper verified in svf_gi unit tests")
+)]
 #[inline]
 pub(crate) fn specular_occlusion(n_dot_v: f32, ao: f32, roughness: f32) -> f32 {
     let ndv = sanitize_unit(n_dot_v);

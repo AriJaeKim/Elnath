@@ -209,8 +209,8 @@ class SaveCompatAuditorTests(unittest.TestCase):
         self.assertEqual(report["status"], "pass")
         self.assertEqual(report["errors"], [])
         repo = report["repo"]
-        self.assertEqual(repo["protocol_id_hex"], "0x454C4E415448000B")
-        self.assertEqual(repo["protocol_version"], 11)
+        self.assertEqual(repo["protocol_id_hex"], "0x454C4E415448000C")
+        self.assertEqual(repo["protocol_version"], 12)
         self.assertEqual(repo["schemas"]["atlas_schema"], 1)
         self.assertEqual(repo["schemas"]["checkpoint_schema"], 5)
         self.assertEqual(repo["schemas"]["session_schema"], 1)
@@ -228,8 +228,8 @@ class SaveCompatAuditorTests(unittest.TestCase):
             readme = fake_root / "README.md"
             readme.write_text(
                 readme.read_text(encoding="utf-8").replace(
+                    "Use matching protocol 12 client and server builds",
                     "Use matching protocol 11 client and server builds",
-                    "Use matching protocol 10 client and server builds",
                 ),
                 encoding="utf-8",
             )
@@ -245,8 +245,8 @@ class SaveCompatAuditorTests(unittest.TestCase):
             systems = fake_root / "docs" / "SYSTEMS.md"
             text = systems.read_text(encoding="utf-8")
             text = text.replace(
+                "Use matching protocol 12 client and server builds.",
                 "Use matching protocol 11 client and server builds.",
-                "Use matching protocol 10 client and server builds.",
             )
             text = text.replace(
                 "| Checkpoint schema | 5 | `CHECKPOINT_SCHEMA` |",

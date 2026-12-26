@@ -1823,6 +1823,19 @@ impl CraftSession {
         }
     }
 
+    /// Preview deterministic output `(quality, purity)` if finished right now,
+    /// validating the replay log once instead of twice.
+    pub fn previews(&self, registry: &RulesRegistry) -> Option<(u8, u8)> {
+        if !self.valid(registry) {
+            return None;
+        }
+        let recipe = registry.recipe(self.recipe_id)?;
+        let exec = self.execution_score_bp();
+        let purity = self.compute_purity(recipe, registry, exec);
+        let quality = self.compute_quality(recipe, registry, exec, purity);
+        Some((quality, purity))
+    }
+
     /// Preview deterministic output purity (`0..=100`) if finished right now.
     pub fn purity_preview(&self, registry: &RulesRegistry) -> Option<u8> {
         if !self.valid(registry) {
@@ -1835,13 +1848,7 @@ impl CraftSession {
 
     /// Preview deterministic output quality (`30..=100`) if finished right now.
     pub fn quality_preview(&self, registry: &RulesRegistry) -> Option<u8> {
-        if !self.valid(registry) {
-            return None;
-        }
-        let recipe = registry.recipe(self.recipe_id)?;
-        let exec = self.execution_score_bp();
-        let purity = self.compute_purity(recipe, registry, exec);
-        Some(self.compute_quality(recipe, registry, exec, purity))
+        self.previews(registry).map(|(quality, _)| quality)
     }
 
     fn apply_start_option(&mut self, option: StepOption) {

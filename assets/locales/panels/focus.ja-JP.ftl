@@ -1,3 +1,26 @@
 # Romaji for the built-in Latin HUD font.
 focus-panel-title = SHUUCHUU WAKU
 focus-panel-header = YUUKOU NA GINOU
+focus-panel-close = P Tojiru
+focus-class-current = Kurasu: { $class }
+focus-class-none = Nashi
+focus-class-tier = { $name } (T{ $tier })
+focus-class-target = Tsugi: { $class }
+focus-class-target-permanent = Tsugi: { $class } [Kotei]
+focus-keys-hint = TAB Kurasu   ENTER Kettei   1-3 Waku   BS Kaijo
+focus-confirm-warning = KOTEI: T1 henkou fuka. Mou ichido ENTER.
+focus-slot-empty = [{ $slot }] ---
+focus-slot-filled = [{ $slot }] { $name }   Lv { $level }   { $xp }
+focus-xp-header = TANREN KEIKENCHI
+focus-xp-next = Tsugi Lv { $level } made { $xp } XP
+focus-xp-short = +{ $xp } XP
+focus-xp-max = SAIDAI
+focus-discipline-row = { $name } Lv { $level } ({ $xp })
+focus-class-vanguard = Zenei
+focus-class-artisan = Shokunin
+focus-class-bladesmith = Toukou
+focus-discipline-foraging = Saishuu
+focus-discipline-smithing = Tanren
+focus-discipline-alchemy = Renkin
+focus-discipline-combat = Sentou
+focus-discipline-hairstyling = Riyou

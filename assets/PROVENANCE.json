@@ -45,37 +45,37 @@
     "author": "Ariel"
   },
   "assets/locales/panels/civics.en-US.ftl": {
-    "sha256": "b3f3b1cb20ba991d37c1f25c140df6d62100d9853fde05d20c85f17d9b63bc10",
+    "sha256": "194b44054c683c7dc63ffe06ec2df07adae7d22129f9a2e1318877c8e9a8d777",
     "license": "MIT",
     "origin": "Original Elnath en-US civics panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/civics.ja-JP.ftl": {
-    "sha256": "9596305d88d1b28d00d70b3d5fab5926b07bcd890e55e41bf5f2bb961727682a",
+    "sha256": "1026a77c761b945580aa466d7c4e5ee5b1635e1ea6fe768e5b88a5dd50586b46",
     "license": "MIT",
     "origin": "Original Elnath ja-JP civics panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/combat.en-US.ftl": {
-    "sha256": "e8d67c4b94fc14da85d9c9811b40502e0a8c98090af1b19049ff1f271d744f5c",
+    "sha256": "0b2d4e6279a618018c637879a1e100bd386cc1740ab07f9b08a03263f8721a9b",
     "license": "MIT",
     "origin": "Original Elnath en-US combat panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/combat.ja-JP.ftl": {
-    "sha256": "430f87f314d5ce46bfbd35f895da2144567ee7b6315dd3be6ccac05985c7bec0",
+    "sha256": "a005b05724f5f07945a4a90214db5bc7784a18fece53ea0d5c663b716e44bb2e",
     "license": "MIT",
     "origin": "Original Elnath ja-JP combat panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/craft.en-US.ftl": {
-    "sha256": "95ce1e03245a34b95736400581cb06f8725b06983112d37b4dbfb2863f26fcf5",
+    "sha256": "c01d2b03160f8125c46211dab8a763e4bc680e35b70c939010c60f5fb5fc023e",
     "license": "MIT",
     "origin": "Original Elnath en-US craft panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/craft.ja-JP.ftl": {
-    "sha256": "fc74a4145a8eb2249c2c8f022637295c1444fbdd9774bf3c64d86ad712c24105",
+    "sha256": "b15f4933fbada04ec691b618c01222642dc423925679f7f12e7b6976f8a792b7",
     "license": "MIT",
     "origin": "Original Elnath ja-JP craft panel strings",
     "author": "Ariel"
@@ -93,13 +93,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/focus.en-US.ftl": {
-    "sha256": "6fdd8ff793ae7419b7151f46fed58db3700c3d630128ac6d9847996842a87c8e",
+    "sha256": "b58dc54c5389c284bb47d6ef2e5fe72211cdd2993f76fba60721c3ef102fa93c",
     "license": "MIT",
     "origin": "Original Elnath en-US focus panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/focus.ja-JP.ftl": {
-    "sha256": "eec8fff2aec5ee3f0cf14373656cfad2c819650990a327e236ae0de717dc55f6",
+    "sha256": "6327e3f7161b40343ab6076a7d4411c9222170057c094ca65c9d931f2f8adea9",
     "license": "MIT",
     "origin": "Original Elnath ja-JP focus panel strings",
     "author": "Ariel"
@@ -117,13 +117,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/plots.en-US.ftl": {
-    "sha256": "5bfa10bbe942ab07308756f5880ea8583a2b2ba7372f9f0bb3a16c0d0c6f9f7e",
+    "sha256": "1534295486cfa338622a335cd8f2ddb1aa6712a2e303040727a265f3c0b64abe",
     "license": "MIT",
     "origin": "Original Elnath en-US plots panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/plots.ja-JP.ftl": {
-    "sha256": "d4054389ff1647d71a28e31cfd70a50cd76544d1b336bc9ba33f3a0d3d340a8b",
+    "sha256": "a482842c08cdcb2f6b7145be1a6b9dff4e789c8dc9e515fce90ab44dae2c10c1",
     "license": "MIT",
     "origin": "Original Elnath ja-JP plots panel strings",
     "author": "Ariel"

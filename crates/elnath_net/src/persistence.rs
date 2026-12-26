@@ -42,15 +42,20 @@ fn read_save(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// Open a save or start a new world, with the living world on. Every loader
+/// comes through here, so a save from before the living world gains
+/// `living_rev` when it is next written, and one that has it does not change.
 fn open_atlas(
     bytes: Option<&[u8]>,
     seed: u64,
     actors: usize,
 ) -> Result<Atlas, Box<dyn std::error::Error>> {
-    Ok(match bytes {
+    let mut atlas = match bytes {
         Some(bytes) => Atlas::restore(generate, bytes)?,
         None => Atlas::new(seed, actors, generate)?,
-    })
+    };
+    atlas.enable_living();
+    Ok(atlas)
 }
 
 /// A server's save path and the seat numbers that belong to the atlas there.

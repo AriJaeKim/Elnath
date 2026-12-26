@@ -225,12 +225,71 @@ impl EditorialDesk {
         }
     }
 
+    /// Construct a fresh editorial desk resuming monotonic issue numbering and
+    /// daily/gogai rate-limit guards from an existing [`BroadsheetArchive`]
+    /// (zero heap allocations).
+    pub fn for_archive(archive: &BroadsheetArchive) -> Self {
+        let next_issue = archive
+            .latest()
+            .map_or(1, |last| last.issue.saturating_add(1));
+        let last_daily_day = archive
+            .issues()
+            .iter()
+            .rev()
+            .find(|issue| issue.edition == EditionKind::Daily)
+            .map(|issue| issue.day);
+        let last_gogai_day = archive
+            .issues()
+            .iter()
+            .rev()
+            .find(|issue| issue.edition == EditionKind::Gogai)
+            .map(|issue| issue.day);
+        Self {
+            candidates: [None; MAX_EDITORIAL_CANDIDATES],
+            candidate_count: 0,
+            next_issue,
+            last_daily_day,
+            last_gogai_day,
+        }
+    }
+
     pub const fn candidate_count(&self) -> usize {
         self.candidate_count
     }
 
     pub const fn next_issue_number(&self) -> u32 {
         self.next_issue
+    }
+
+    /// Insert `event` into a persisted candidate buffer bounded to
+    /// [`MAX_EDITORIAL_CANDIDATES`], deduplicating by `event_id` and applying
+    /// the exact same insertion-order-independent eviction order as
+    /// [`Self::record_event`].
+    pub(crate) fn record_bounded(events: &mut Vec<EditorialEvent>, event: EditorialEvent) -> bool {
+        if events
+            .iter()
+            .any(|existing| existing.event_id == event.event_id)
+        {
+            return false;
+        }
+        if events.len() < MAX_EDITORIAL_CANDIDATES {
+            events.push(event);
+            return true;
+        }
+        let mut worst_idx = 0usize;
+        let mut worst_event = events[0];
+        for (idx, &cand) in events.iter().enumerate().skip(1) {
+            if compare_eviction(&cand, &worst_event) == Ordering::Greater {
+                worst_idx = idx;
+                worst_event = cand;
+            }
+        }
+        if compare_eviction(&event, &worst_event) == Ordering::Less {
+            events[worst_idx] = event;
+            true
+        } else {
+            false
+        }
     }
 
     /// Record a candidate event with zero heap allocations.

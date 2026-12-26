@@ -1,2 +1,10 @@
 combat-panel-title = COMBAT
 combat-panel-header = CURRENT TARGET
+combat-hp = HP { $current }/{ $max }
+combat-poise = POISE { $current }/{ $max }
+combat-cooldown-ready = READY
+combat-cooldown-ticks = CD { $ticks }t
+combat-spirit-idle = CLEARING READY (J/N/H)
+combat-spirit-hp = SPIRIT { $current }/{ $max }
+combat-spirit-telegraph = SPIRIT { $current }/{ $max } WARN
+combat-spirit-recover = SPIRIT { $current }/{ $max } OPEN

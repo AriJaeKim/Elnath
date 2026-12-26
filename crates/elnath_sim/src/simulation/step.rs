@@ -264,6 +264,8 @@ impl Simulation {
             events,
             market,
             npc_memories,
+            order_book,
+            living,
             ..
         } = &mut self.state;
         let elapsed = to.saturating_sub(*tick);
@@ -313,12 +315,34 @@ impl Simulation {
                     }
                 }
             }
+            let prev_weather = clock.weather;
             *clock = WorldClock::at(self.region.seed, next);
             let goodwill = residents
                 .iter()
                 .map(|r| r.routine.goodwill_at(clock.day))
                 .sum();
             events.advance(clock, second, goodwill, residents.len());
+            // Yesterday's issue goes out before today's first event is recorded.
+            if next.is_multiple_of(DAY_TICKS) {
+                let (civics_changed, book_changed) =
+                    civics::midnight_region(living, order_book, self.region, clock.day);
+                if civics_changed {
+                    self.encoded.living.clear();
+                }
+                if book_changed {
+                    self.encoded.order_book.clear();
+                }
+            }
+            if civics::record_second_events(
+                &mut living.civics,
+                living.rev,
+                clock,
+                next,
+                prev_weather,
+                residents.len(),
+            ) {
+                self.encoded.living.clear();
+            }
             let local = events.active();
             gathered.clear();
             for slot in 0..residents.len() {
@@ -342,6 +366,20 @@ impl Simulation {
             }
             converse(residents, gathered, told, next, clock);
             spoil_at_midnight(residents, next);
+            if next.is_multiple_of(DAY_TICKS) {
+                living::midnight(
+                    living,
+                    &mut self.encoded.living,
+                    clock,
+                    plots::MidnightHydrology {
+                        surface: &self.materials,
+                        shore: &self.shore,
+                        obstacles: &self.terrain.obstacles,
+                        side: self.side,
+                        spacing_mm: self.spacing_mm,
+                    },
+                );
+            }
             if track_gossip {
                 let step_from = (next - 1).max(prev_tick);
                 let budget = walk_budget_mm(step_from, next);
@@ -425,23 +463,37 @@ impl Simulation {
             events,
             market,
             npc_memories,
+            order_book,
+            living,
             ..
         } = &mut self.state;
-        for (i, (actor, crafter)) in actors.iter_mut().zip(crafters.iter_mut()).enumerate() {
+        for (i, crafter) in crafters.iter_mut().enumerate() {
             let input = inputs.get(i).copied();
-            match input {
+            let locked = match input {
+                Some(UseSkill {
+                    target: Some(Target::Actor(other)),
+                    ..
+                }) => actors.get(other).map(|body| body.position),
+                _ => None,
+            };
+            let actor = &mut actors[i];
+            let completed = match input {
                 Some(Gather) => {
                     // Raw materials come from the ground the actor stood on before this tick.
                     let ground =
                         material_at(&self.materials, self.side, self.spacing_mm, actor.position);
-                    crafter.work(Task::Gather, i, *tick, ground);
+                    crafter.work(Task::Gather, i, *tick, ground)
                 }
                 Some(Craft(kind)) => crafter.work(Task::Craft(kind), i, *tick, kind),
                 Some(Barter { payment, wanted }) => {
                     crafter.work(Task::Barter { payment, wanted }, i, *tick, wanted)
                 }
-                _ => crafter.rest(),
-            }
+                _ => {
+                    crafter.rest();
+                    None
+                }
+            };
+            progression::award_completed(living.rev, crafter, completed);
             let start = match input {
                 Some(Dodge(direction)) => Some(direction),
                 _ => None,
@@ -486,29 +538,163 @@ impl Simulation {
                         let order =
                             routine.commission(resident.profile.background, clock.day, local);
                         routine.receive(i, item, *tick, clock, local);
-                        if order.is_some_and(|request| request.accepts(item)) {
+                        let filled_commission = order.is_some_and(|request| request.accepts(item));
+                        if filled_commission {
                             routine.fill(i, item, clock);
                             crafter.commission_xp(item.kind);
                         }
+                        let mut cleared_shortage = false;
                         if local == Some(LocalEvent::SupplyShortage) {
                             self.encoded.events.clear();
                             events.relieve(SHORTAGE_GIFT_RELIEF);
+                            cleared_shortage = events.shortage() == 0;
+                        }
+                        if living.rev >= 1 {
+                            let (civics_changed, book_changed) = civics::on_gift_delivered(
+                                &mut living.civics,
+                                living.rev,
+                                order_book,
+                                resident,
+                                slot,
+                                i,
+                                item,
+                                self.region,
+                                clock.day,
+                                *tick,
+                                filled_commission,
+                                cleared_shortage,
+                            );
+                            if civics_changed {
+                                self.encoded.living.clear();
+                            }
+                            if book_changed {
+                                self.encoded.order_book.clear();
+                            }
                         }
                     }
                     [0; 3]
                 }
-                Some(
-                    Gather
-                    | Craft(_)
-                    | Barter { .. }
-                    | Expedition { .. }
-                    | UseSkill { .. }
-                    | CraftAction { .. }
-                    | AdvanceClass { .. }
-                    | SetFocus { .. }
-                    | DuelAccept { .. }
-                    | TogglePvp { .. },
-                ) => [0; 3],
+                Some(UseSkill { skill, target, aim }) => {
+                    let ground =
+                        material_at(&self.materials, self.side, self.spacing_mm, actor.position);
+                    melee::apply(
+                        crafter,
+                        actor.position,
+                        locked,
+                        ground,
+                        residents,
+                        skill,
+                        target,
+                        aim,
+                    );
+                    [0; 3]
+                }
+                Some(CraftAction {
+                    recipe,
+                    step,
+                    option,
+                    catalyst,
+                }) => {
+                    mastery::apply(i, crafter, *tick, recipe, step, option, catalyst);
+                    [0; 3]
+                }
+                Some(AdvanceClass { class, confirm }) => {
+                    progression::apply_advance_class(i, crafter, class, confirm);
+                    [0; 3]
+                }
+                Some(SetFocus { slot, discipline }) => {
+                    progression::apply_set_focus(i, crafter, slot, discipline);
+                    [0; 3]
+                }
+                Some(DuelOffer { opponent }) => {
+                    duels::apply_offer(&mut living.duels, i, opponent);
+                    [0; 3]
+                }
+                Some(DuelAccept {
+                    challenger,
+                    duel_id,
+                }) => {
+                    duels::apply_accept(&mut living.duels, i, challenger, duel_id);
+                    [0; 3]
+                }
+                Some(TogglePvp { enabled }) => {
+                    duels::apply_toggle_pvp(crafter, enabled);
+                    [0; 3]
+                }
+                Some(InscribeScroll {
+                    belt,
+                    delivery,
+                    footwork,
+                    trigger,
+                    catalyst,
+                    follow_up,
+                }) => {
+                    techniques::apply_inscribe(
+                        i, crafter, belt, delivery, footwork, trigger, catalyst, follow_up,
+                    );
+                    [0; 3]
+                }
+                Some(UseTechnique { belt, target, aim }) => {
+                    techniques::apply_use(i, crafter, belt, target, aim);
+                    [0; 3]
+                }
+                Some(TendPlot { plot, action }) => {
+                    if plots::apply(&mut living.plots, i, plot, action, clock.day) {
+                        self.encoded.living.clear();
+                    }
+                    [0; 3]
+                }
+                Some(InvestigateClue { clue }) => {
+                    if civics::apply_investigate_clue(
+                        &mut living.civics,
+                        self.region,
+                        clock.day,
+                        i,
+                        clue,
+                    ) {
+                        self.encoded.living.clear();
+                    }
+                    [0; 3]
+                }
+                Some(ResolveArc { path }) => {
+                    if civics::apply_resolve_arc(
+                        &mut living.civics,
+                        living.rev,
+                        clock.day,
+                        *tick,
+                        i,
+                        path,
+                    ) {
+                        self.encoded.living.clear();
+                    }
+                    [0; 3]
+                }
+                Some(PostNotice {
+                    kind,
+                    wanted,
+                    quantity,
+                    min_quality,
+                }) => {
+                    let (civics_changed, book_changed) = civics::apply_post_notice(
+                        &mut living.civics,
+                        order_book,
+                        self.region,
+                        clock.day,
+                        i,
+                        kind,
+                        wanted,
+                        quantity,
+                        min_quality,
+                    );
+                    if civics_changed {
+                        self.encoded.living.clear();
+                    }
+                    if book_changed {
+                        self.encoded.order_book.clear();
+                    }
+                    [0; 3]
+                }
+                Some(Gather | Craft(_) | Barter { .. } | Expedition { .. }) => [0; 3],
             };
             let from = actor.position;
             self.terrain.walk(actor, delta);
@@ -516,6 +702,16 @@ impl Simulation {
                 crafter.travel(from, actor.position);
             }
         }
+        mastery::tick(actors, crafters, &self.terrain.obstacles);
+        melee::resolve(
+            actors,
+            crafters,
+            &self.terrain,
+            &self.sanctuary,
+            &mut living.duels,
+            next,
+        );
+        wilds::tick(&mut living.wilds, actors, &self.sanctuary, next);
         let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));
         let scene = Scene {
             actors,
@@ -526,6 +722,7 @@ impl Simulation {
         };
         if deciding {
             self.encoded.clear_second();
+            let prev_weather = clock.weather;
             *clock = WorldClock::at(self.region.seed, next);
             let goodwill = residents
                 .iter()
@@ -533,6 +730,27 @@ impl Simulation {
                 .sum();
             let second = next / u64::from(TICKS_PER_SECOND);
             events.advance(clock, second, goodwill, residents.len());
+            // Yesterday's issue goes out before today's first event is recorded.
+            if next.is_multiple_of(DAY_TICKS) {
+                let (civics_changed, book_changed) =
+                    civics::midnight_region(living, order_book, self.region, clock.day);
+                if civics_changed {
+                    self.encoded.living.clear();
+                }
+                if book_changed {
+                    self.encoded.order_book.clear();
+                }
+            }
+            if civics::record_second_events(
+                &mut living.civics,
+                living.rev,
+                clock,
+                next,
+                prev_weather,
+                residents.len(),
+            ) {
+                self.encoded.living.clear();
+            }
         }
         // Every resident decides this second under the same event.
         let local = events.active();
@@ -589,6 +807,20 @@ impl Simulation {
         }
         converse(residents, gathered, told, next, clock);
         spoil_at_midnight(residents, next);
+        if next.is_multiple_of(DAY_TICKS) {
+            living::midnight(
+                living,
+                &mut self.encoded.living,
+                clock,
+                plots::MidnightHydrology {
+                    surface: &self.materials,
+                    shore: &self.shore,
+                    obstacles: &self.terrain.obstacles,
+                    side: self.side,
+                    spacing_mm: self.spacing_mm,
+                },
+            );
+        }
         step_npc_gossip(
             npc_memories,
             &mut self.encoded.npc_memories,

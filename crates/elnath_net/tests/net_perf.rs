@@ -107,11 +107,15 @@ fn intents() -> Vec<RegionIntent> {
         CraftAction {
             recipe: elnath_core::RECIPE_BLADE,
             step: elnath_core::CraftStep::Start,
+            option: elnath_core::craft_session::StepOption::None,
+            catalyst: elnath_core::craft_session::Catalyst::None,
         },
         AdvanceClass {
             class: elnath_core::CLASS_BLADESMITH,
+            confirm: true,
         },
         SetFocus {
+            slot: 0,
             discipline: Some(elnath_core::DISCIPLINE_HAIRSTYLING),
         },
         DuelAccept {
@@ -152,6 +156,8 @@ fn owner_state() -> OwnerState {
             tick: 1 << 33,
             reason: "Inventory full".into(),
         }),
+        mastery: sim.owner_mastery(0).unwrap(),
+        board: sim.region_board(),
         help: None,
     };
     assert!(!state.inventory.items().is_empty());
@@ -230,7 +236,7 @@ impl Drop for Dir {
 
 #[test]
 fn message_bytes_are_pinned() {
-    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000B);
+    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000C);
     let mut submits = Vec::new();
     for (i, intent) in intents().into_iter().enumerate() {
         let submit = Submit {
@@ -410,11 +416,9 @@ fn replicated_state_and_saved_files_are_pinned() {
                 // without a save.
                 hamlet(PLAYERS)
             }
-            _ => {
-                let (atlas, saved) = load_zone(&save, 8, PLAYERS).unwrap();
-                drop(saved);
-                atlas
-            }
+            // As `load_zone` would create it, but without the living world that
+            // it turns on, so the saved files stay those of `living_rev` 0.
+            _ => Atlas::new(8, PLAYERS, elnath_worldgen::generate).unwrap(),
         };
         let mut net = Net::new(atlas, PLAYERS);
         if name == "generated" {
@@ -460,30 +464,34 @@ fn replicated_state_and_saved_files_are_pinned() {
     );
 }
 
-/// Bytes and BLAKE3 of `Submit`, then `ZoneStamp`, `Pose` and `Who`, then `OwnerState` (Protocol 10).
+/// Bytes and BLAKE3 of `Submit`, then `ZoneStamp`, `Pose` and `Who`, then `OwnerState`.
+/// `Submit` reflects S0's +4 B additions to stubbed `CraftAction`/`AdvanceClass`/`SetFocus`
+/// ahead of `N0`'s `PROTOCOL_ID` bump. Protocol 12 added `mastery` (with 1B preview/progress/window
+/// fields) and `board` (with 2C `PlotsView::owners`) to `OwnerState` only, so the first two pins
+/// are unchanged from Protocol 11.
 const MESSAGES: [(usize, &str); 3] = [
     (
-        143,
-        "ec33cf79eddfe06a70ad5d3f9ddb26f579516f63f5d6af15b7f589dffb103fd5",
+        147,
+        "3e454e1a4e97998637d10f538b46cba3e745c0a555fc834080a136cf0429e892",
     ),
     (
         120,
         "a0305a7abd44e6da022eb8313e6159bdfbcaf32d31cd9f102617dde989ff1c87",
     ),
     (
-        1040,
-        "9d8fd7b6241785ab39c10248e85df47cd7855fe89d34a8b813925646e910625b",
+        1384,
+        "38ff4a28f60ad06836ae414a5ccaefc2d513fc91e5dbd034735f869207c86066",
     ),
 ];
-/// Token user data with fingerprints, then a revocation file (Protocol 11).
+/// Token user data with fingerprints, then a revocation file (Protocol 12).
 const TOKENS: [(usize, &str); 2] = [
     (
         18432,
-        "d0ec4ac7b7fbd110094cbcb4eef9612c14c5b9283f0b65c37b6d5cf7275f0e3c",
+        "825e65b3c9b101dd88e12118b082222b06ba267b071f5e997fff7a3b03ab5696",
     ),
     (
         27374,
-        "1d372cf1990431ac76a071b1b829639e63db8237bbee246e34e639510db236c2",
+        "b1a94b16c66f107fd46a818234d61116174e230919676db777da89026443f663",
     ),
 ];
 /// Final file length, and the BLAKE3 of every revision in order.
@@ -492,15 +500,16 @@ const STORE: (usize, &str) = (
     "2116ec2135a395af9697ef2b1aa97a2eddef1793b826d9b1291ebe0f205ef112",
 );
 /// Owner states received and everything the clients saw, for each zone. Then the
-/// atlas and seat number files of the generated one (Protocol 10).
+/// atlas and seat number files of the generated one. Protocol 12 changed the first
+/// two, which hash the owner state. The files are unchanged since Protocol 10.
 const ZONES: [(usize, &str); 4] = [
     (
         969,
-        "77157746986a1217bf42058eed4a42747d0eb35ffafdaa7069a495e3a5c9143f",
+        "4c8eecd93581548d0fe5d86cd0b572e2a8735b573ae9da27962a3a7189e37a37",
     ),
     (
         559,
-        "a5fc9e2d57dea52e90864ef638b9096d25d95b0346b3b1f78a7ab7fe406446e7",
+        "49d730491ff492bbdc8186a3aa36197fa8157818d4127e9539d7af2dcdd95c01",
     ),
     (
         3980,

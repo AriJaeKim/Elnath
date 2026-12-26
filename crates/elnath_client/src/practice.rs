@@ -476,23 +476,48 @@ fn stage(
     commands.insert_resource(Bout::new(valley.id, ground, front));
 }
 
+fn outside_sanctuary_skill(input: &Input) -> Option<elnath_sim::SkillPrimitiveId> {
+    match input.strike {
+        Some(StrikeWeight::Light) => Some(elnath_sim::PRIMITIVE_LIGHT_STRIKE),
+        Some(StrikeWeight::Heavy) => Some(elnath_sim::PRIMITIVE_HEAVY_STRIKE),
+        None if input.guard => Some(elnath_sim::PRIMITIVE_GUARD_STANCE),
+        None => None,
+    }
+}
+
 fn fight(
     journal: Res<RegionJournal>,
     mut input: ResMut<Input>,
+    mut queued: ResMut<live::QueuedIntent>,
     bout: Option<ResMut<Bout>>,
     tea: Option<Res<TeaBreak>>,
     player: Single<(&live::Motion, &Transform), With<Player>>,
     mut sounds: MessageWriter<Cue>,
 ) {
     let input = std::mem::take(&mut *input);
-    let Some(mut bout) = bout else { return };
     let sim = journal.sim();
     let Some(at) = sim.actor(0) else { return };
     let (motion, transform) = *player;
+    let facing = motion.facing.unwrap_or(transform.rotation) * Vec3::Z;
+    let bout_input = if sim.in_sanctuary([at.0[0], at.0[2]]) {
+        input
+    } else {
+        if queued.0.is_none()
+            && let Some(skill) = outside_sanctuary_skill(&input)
+        {
+            queued.0 = Some(elnath_sim::RegionIntent::UseSkill {
+                skill,
+                target: None,
+                aim: permille(facing),
+            });
+        }
+        Input::default()
+    };
+    let Some(mut bout) = bout else { return };
     let dodge = sim.dodge(0);
     let attacker = Attacker {
         at,
-        facing: motion.facing.unwrap_or(transform.rotation) * Vec3::Z,
+        facing,
         sight: sim.has_line_of_sight(at, bout.centre),
         // Work and dodges own the arms.
         busy: sim.task(0).is_some() || dodge.is_some(),
@@ -500,7 +525,7 @@ fn fight(
         dodge_ticks: dodge.map(|dodge| DODGE_TOTAL_TICKS.saturating_sub(dodge.remaining_ticks())),
         tea: tea.is_some_and(|tea| *tea != TeaBreak::default()),
     };
-    if let Some(cue) = bout.tick(input, &attacker) {
+    if let Some(cue) = bout.tick(bout_input, &attacker) {
         sounds.write(cue);
     }
 }
@@ -969,5 +994,114 @@ mod wave_q1b_tests {
             .readout(world.resource::<Speech>())
             .unwrap();
         assert_eq!(read_rows(&mut world), expected_ja);
+    }
+
+    #[test]
+    fn outside_sanctuary_keys_queue_use_skill_while_sanctuary_keeps_dummy() {
+        let mut atlas =
+            elnath_sim::Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        let clearing = atlas
+            .region([0, 0])
+            .unwrap()
+            .training_clearing()
+            .expect("clearing outside sanctuary");
+
+        // Move the player out of sanctuary into the clearing.
+        for _ in 0..2_000 {
+            let at = atlas.region([0, 0]).unwrap().actor(0).unwrap();
+            let dx = i64::from(clearing.0[0] - at.0[0]);
+            let dz = i64::from(clearing.0[2] - at.0[2]);
+            let dist = (dx * dx + dz * dz).isqrt() + 1;
+            if dist <= 100 {
+                break;
+            }
+            let step = dist.min(i64::from(elnath_sim::MM_PER_TICK));
+            atlas
+                .step(&[elnath_sim::RegionIntent::Move([
+                    (dx * step / dist) as i16,
+                    0,
+                    (dz * step / dist) as i16,
+                ])])
+                .unwrap();
+        }
+        let at = atlas.region([0, 0]).unwrap().actor(0).unwrap();
+        assert!(
+            !atlas
+                .region([0, 0])
+                .unwrap()
+                .in_sanctuary([at.0[0], at.0[2]])
+        );
+
+        let mut world = World::new();
+        world.insert_resource(RegionJournal::new(atlas));
+        world.insert_resource(Input::default());
+        world.insert_resource(live::QueuedIntent::default());
+        world.insert_resource(Bout::new(crate::REGION, Vec3::ZERO, Vec3::Z));
+        world.init_resource::<bevy::ecs::message::Messages<Cue>>();
+        world.spawn((Player, live::Motion::new(at), Transform::default()));
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(fight);
+
+        for (inp, expected_skill) in [
+            (
+                Input {
+                    strike: Some(StrikeWeight::Light),
+                    guard: false,
+                },
+                elnath_sim::PRIMITIVE_LIGHT_STRIKE,
+            ),
+            (
+                Input {
+                    strike: Some(StrikeWeight::Heavy),
+                    guard: false,
+                },
+                elnath_sim::PRIMITIVE_HEAVY_STRIKE,
+            ),
+            (
+                Input {
+                    strike: None,
+                    guard: true,
+                },
+                elnath_sim::PRIMITIVE_GUARD_STANCE,
+            ),
+        ] {
+            world.resource_mut::<live::QueuedIntent>().0 = None;
+            *world.resource_mut::<Input>() = inp;
+            schedule.run(&mut world);
+            assert_eq!(
+                world.resource::<live::QueuedIntent>().0,
+                Some(elnath_sim::RegionIntent::UseSkill {
+                    skill: expected_skill,
+                    target: None,
+                    aim: [0, 1_000],
+                }),
+                "outside sanctuary should queue UseSkill for {expected_skill:?}"
+            );
+            assert!(
+                !world.resource::<Bout>().guard,
+                "outside sanctuary H must not toggle plaza dummy guard"
+            );
+        }
+
+        // Inside sanctuary, J/N/H still drive the local dummy and leave QueuedIntent empty.
+        let sanctuary_atlas =
+            elnath_sim::Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        let spawn = sanctuary_atlas.region([0, 0]).unwrap().actor(0).unwrap();
+        assert!(
+            sanctuary_atlas
+                .region([0, 0])
+                .unwrap()
+                .in_sanctuary([spawn.0[0], spawn.0[2]])
+        );
+        world.insert_resource(RegionJournal::new(sanctuary_atlas));
+        world.resource_mut::<live::QueuedIntent>().0 = None;
+        *world.resource_mut::<Input>() = Input {
+            strike: None,
+            guard: true,
+        };
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<live::QueuedIntent>().0, None);
+        assert!(world.resource::<Bout>().guard);
     }
 }

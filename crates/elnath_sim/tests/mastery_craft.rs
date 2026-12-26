@@ -1,0 +1,710 @@
+//! Integration acceptance suite for Live-Wiring Slice 1B: Mastery Crafting.
+#[path = "support/village.rs"]
+#[allow(dead_code)]
+mod village;
+
+use RegionIntent::*;
+use elnath_core::craft_session::{
+    Catalyst, CraftSessionConfig, InputPurities, QuenchMedium, SessionStatus, StepOption,
+    quick_craft,
+};
+use elnath_sim::*;
+use village::*;
+
+const SECOND: u64 = TICKS_PER_SECOND as u64;
+const DAY_TICKS: u64 = DAY_SECONDS * SECOND;
+/// South of the cottage wall: clay underfoot, the cottage within reach.
+const CLAY_PIT: [i32; 2] = [11_000, 15_450];
+/// One and a half metres east of the clay: reeds, the cottage still within reach.
+const REED_BED: [i32; 2] = [12_500, 15_450];
+/// South of the forge wall: ore underfoot, the forge within reach.
+const ORE_SEAM: [i32; 2] = [21_000, 15_450];
+/// Open ground far from both the cottage and the forge.
+const OPEN_FIELD: [i32; 2] = [16_000, 22_000];
+
+fn hamlet() -> WorldBundle {
+    village(RegionId {
+        seed: 3,
+        x: 0,
+        z: 0,
+    })
+    .unwrap()
+}
+
+fn potter() -> NpcId {
+    hamlet().region.settlement.buildings[0].resident.id
+}
+
+fn walk(sim: &mut Simulation, route: &[[i32; 2]]) {
+    for &point in route {
+        let mut ticks = 0;
+        while let Some(step) = toward(sim, point) {
+            sim.step(&[step]).unwrap();
+            ticks += 1;
+            assert!(
+                ticks < 20 * SECOND,
+                "stuck at {:?} walking to {point:?}",
+                sim.actor(0)
+            );
+        }
+    }
+}
+
+fn hold(sim: &mut Simulation, intent: RegionIntent, task: Task) {
+    for _ in 0..sim.task_ticks(0, task).unwrap() {
+        sim.step(&[intent]).unwrap();
+    }
+    assert_eq!(sim.task(0), None);
+}
+
+fn gather(sim: &mut Simulation, spot: [i32; 2]) {
+    walk(sim, &[spot]);
+    hold(sim, Gather, Task::Gather);
+}
+
+fn craft_action(
+    recipe: RecipeId,
+    step: CraftStep,
+    option: StepOption,
+    catalyst: Catalyst,
+) -> RegionIntent {
+    CraftAction {
+        recipe,
+        step,
+        option,
+        catalyst,
+    }
+}
+
+/// Walk actor 0 to gather ore + reed and stand within forge reach.
+fn prepare_blade_at_forge(sim: &mut Simulation) {
+    walk(sim, &[[14_950, 15_450]]);
+    gather(sim, REED_BED);
+    gather(sim, [ORE_SEAM[0], 16_000]);
+    walk(sim, &[ORE_SEAM]);
+}
+
+/// Execute a clean smithing sequence (heat into austenite, forge, refine,
+/// oil-quench to martensite, temper in purple band) without finishing yet.
+fn smith_blade_to_temper(sim: &mut Simulation, catalyst: Catalyst) {
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        catalyst,
+    )])
+    .unwrap();
+
+    // Bring steel into austenite window (780..=920 C) and complete forging work.
+    for _ in 0..6 {
+        sim.step(&[craft_action(
+            RECIPE_BLADE,
+            CraftStep::Work,
+            StepOption::TargetTempDc(8_500),
+            catalyst,
+        )])
+        .unwrap();
+    }
+    // Hold in austenite for pearlite -> austenite conversion across idle ticks.
+    for _ in 0..22 {
+        let temp = sim.owner_mastery(0).unwrap().mastery.temp_dc;
+        if temp < 8_000 {
+            sim.step(&[craft_action(
+                RECIPE_BLADE,
+                CraftStep::Work,
+                StepOption::TargetTempDc(8_500),
+                catalyst,
+            )])
+            .unwrap();
+        } else {
+            sim.step(&[]).unwrap();
+        }
+    }
+    // Four genuine refinement passes scrub impurity and raise the purity cap.
+    for _ in 0..4 {
+        sim.step(&[craft_action(
+            RECIPE_BLADE,
+            CraftStep::Refine,
+            StepOption::None,
+            catalyst,
+        )])
+        .unwrap();
+    }
+    // Oil-quench from austenite to martensite finish (<= 100 C).
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Temper,
+        StepOption::Quench(QuenchMedium::EmulsionOil),
+        catalyst,
+    )])
+    .unwrap();
+    for _ in 0..105 {
+        sim.step(&[]).unwrap();
+        if sim.owner_mastery(0).unwrap().mastery.temp_dc <= 1_000 {
+            break;
+        }
+    }
+    // Reheat into the purple temper band (240..=279.9 C) and soak out stress.
+    for _ in 0..4 {
+        sim.step(&[craft_action(
+            RECIPE_BLADE,
+            CraftStep::Temper,
+            StepOption::TargetTempDc(2_550),
+            catalyst,
+        )])
+        .unwrap();
+    }
+    for _ in 0..14 {
+        let temp = sim.owner_mastery(0).unwrap().mastery.temp_dc;
+        if temp < 2_450 {
+            sim.step(&[craft_action(
+                RECIPE_BLADE,
+                CraftStep::Temper,
+                StepOption::TargetTempDc(2_550),
+                catalyst,
+            )])
+            .unwrap();
+        } else {
+            sim.step(&[]).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_mastered_blade_beats_quick_craft_quality() {
+    let bundle = hamlet();
+    let registry = RulesRegistry::builtin();
+
+    // Rev-0 still refuses CraftAction with NOT_YET_IMPLEMENTED.
+    let rev0 = Simulation::new(&bundle, 1).unwrap();
+    assert_eq!(rev0.living_rev(), 0);
+    assert_eq!(
+        rev0.check(
+            0,
+            craft_action(
+                RECIPE_BLADE,
+                CraftStep::Start,
+                StepOption::None,
+                Catalyst::None,
+            )
+        ),
+        Err(NOT_YET_IMPLEMENTED)
+    );
+
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+    prepare_blade_at_forge(&mut sim);
+
+    // Quick-craft baseline at identical level, inputs, and zero catalyst.
+    let quick = quick_craft(
+        &CraftSessionConfig {
+            recipe_id: RECIPE_BLADE,
+            maker_id: Maker::Actor(0),
+            started_tick: sim.tick(),
+            dedication_level: sim
+                .disciplines(0)
+                .unwrap()
+                .level(DISCIPLINE_SMITHING, registry),
+            input_purities: InputPurities::new(&[0, 0]).unwrap(),
+            streak: 0,
+            catalyst: Catalyst::None,
+        },
+        registry,
+    )
+    .unwrap();
+
+    smith_blade_to_temper(&mut sim, Catalyst::None);
+
+    let view = sim.owner_mastery(0).unwrap().mastery;
+    assert!(view.is_active());
+    assert_eq!(view.active_recipe, Some(RECIPE_BLADE));
+    assert_eq!(view.status, Some(SessionStatus::Active));
+    let preview_q = view.quality_preview.expect("quality preview");
+    let preview_p = view.purity_preview.expect("purity preview");
+    assert!(
+        preview_q > quick.quality,
+        "mastered preview {preview_q} must beat quick_craft {}",
+        quick.quality
+    );
+    assert!(preview_p > quick.purity);
+
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Finish,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+
+    // Session closed cleanly, inputs consumed, stamped blade added, Smithing XP awarded.
+    assert!(!sim.owner_mastery(0).unwrap().mastery.is_active());
+    let items = sim.inventory(0).unwrap().items();
+    assert_eq!(items.len(), 1);
+    let blade = items[0];
+    assert_eq!(blade.kind, ItemKind::Blade);
+    assert!(blade.craft_stamp.is_some());
+    assert!(blade.valid(1, sim.tick()));
+    assert_eq!(blade.purity, preview_p);
+    let mastered_q = blade.provenance.unwrap().quality;
+    let quick_q = quick.item.provenance.unwrap().quality;
+    assert!(
+        mastered_q > quick_q,
+        "mastered provenance quality {mastered_q} must beat quick_craft {quick_q}"
+    );
+    assert_eq!(sim.disciplines(0).unwrap().xp(DISCIPLINE_SMITHING), 1);
+
+    // Also exercise Alchemy and Foraging recipes to confirm every registry craft discipline works.
+    walk(&mut sim, &[[14_950, 15_450]]);
+    gather(&mut sim, CLAY_PIT);
+    gather(&mut sim, REED_BED);
+    // Non-None catalysts are rejected on Start until a catalyst inventory cost exists.
+    assert!(
+        sim.check(
+            0,
+            craft_action(
+                RECIPE_HERBAL_TONIC,
+                CraftStep::Start,
+                StepOption::None,
+                Catalyst::PureSolvent,
+            )
+        )
+        .is_err()
+    );
+    sim.step(&[craft_action(
+        RECIPE_HERBAL_TONIC,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    sim.step(&[craft_action(
+        RECIPE_HERBAL_TONIC,
+        CraftStep::Work,
+        StepOption::TargetTempDc(830),
+        Catalyst::None,
+    )])
+    .unwrap();
+    sim.step(&[craft_action(
+        RECIPE_HERBAL_TONIC,
+        CraftStep::Finish,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert_eq!(sim.disciplines(0).unwrap().xp(DISCIPLINE_ALCHEMY), 1);
+
+    gather(&mut sim, CLAY_PIT);
+    gather(&mut sim, REED_BED);
+    let foraging_before_pot = sim.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING);
+    assert_eq!(foraging_before_pot, 6);
+    sim.step(&[craft_action(
+        RECIPE_POT,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    sim.step(&[craft_action(
+        RECIPE_POT,
+        CraftStep::Finish,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert_eq!(
+        sim.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING),
+        foraging_before_pot + 1
+    );
+}
+
+#[test]
+fn cancel_disconnect_and_walkaway_keep_all_inputs() {
+    let mut sim = Simulation::new(&hamlet(), 1).unwrap();
+    sim.enable_living();
+    prepare_blade_at_forge(&mut sim);
+    let original_pack = sim.inventory(0).unwrap().items().to_vec();
+    assert_eq!(
+        original_pack,
+        [Item::raw(ItemKind::Reed), Item::raw(ItemKind::Ore)]
+    );
+
+    // 1. Explicit Cancel consumes nothing and grants no XP.
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Work,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Cancel,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert!(!sim.owner_mastery(0).unwrap().mastery.is_active());
+    assert_eq!(sim.inventory(0).unwrap().items(), original_pack);
+    assert_eq!(sim.disciplines(0).unwrap().xp(DISCIPLINE_SMITHING), 0);
+
+    // 2. Simulated disconnect (no player inputs for 300 ticks) ticks thermally
+    //    without losing inputs; cancel after reconnect still keeps all inputs.
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Work,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    let before_idle = sim.owner_mastery(0).unwrap().mastery;
+    for _ in 0..300 {
+        sim.step(&[]).unwrap();
+    }
+    let after_idle = sim.owner_mastery(0).unwrap().mastery;
+    assert!(after_idle.is_active());
+    assert_eq!(after_idle.elapsed_ticks, before_idle.elapsed_ticks + 300);
+    assert!(after_idle.temp_dc < before_idle.temp_dc);
+    assert_eq!(sim.inventory(0).unwrap().items(), original_pack);
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Cancel,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert_eq!(sim.inventory(0).unwrap().items(), original_pack);
+
+    // 3. Walking outside forge reach cancels cleanly without consuming inputs.
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert!(sim.owner_mastery(0).unwrap().mastery.is_active());
+    walk(&mut sim, &[OPEN_FIELD]);
+    assert!(!sim.owner_mastery(0).unwrap().mastery.is_active());
+    assert_eq!(sim.inventory(0).unwrap().items(), original_pack);
+    assert_eq!(sim.disciplines(0).unwrap().xp(DISCIPLINE_SMITHING), 0);
+
+    // 4. Dodging while crafting cancels cleanly without consuming inputs.
+    walk(&mut sim, &[ORE_SEAM]);
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert!(sim.owner_mastery(0).unwrap().mastery.is_active());
+    sim.step(&[Dodge([1_000, 0])]).unwrap();
+    assert!(!sim.owner_mastery(0).unwrap().mastery.is_active());
+    assert_eq!(sim.inventory(0).unwrap().items(), original_pack);
+    assert_eq!(sim.disciplines(0).unwrap().xp(DISCIPLINE_SMITHING), 0);
+}
+
+#[test]
+fn inputs_cannot_be_swapped_mid_session() {
+    let mut sim = Simulation::new(&hamlet(), 1).unwrap();
+    sim.enable_living();
+
+    // Wait for one market listing so Buy has a real listing ID.
+    while sim.market().is_empty() && sim.tick() < DAY_TICKS {
+        sim.step(&[]).unwrap();
+    }
+    let listing = ListingId::of(sim.market()[0]).unwrap();
+
+    // Prepare materials + a consumable tonic so UseItem would otherwise be legal.
+    walk(&mut sim, &[[14_950, 15_450]]);
+    gather(&mut sim, CLAY_PIT);
+    gather(&mut sim, REED_BED);
+    hold(
+        &mut sim,
+        Craft(ItemKind::HerbalTonic),
+        Task::Craft(ItemKind::HerbalTonic),
+    );
+    gather(&mut sim, REED_BED);
+    gather(&mut sim, CLAY_PIT);
+    gather(&mut sim, [ORE_SEAM[0], 16_000]);
+    walk(&mut sim, &[ORE_SEAM]);
+
+    let pack_before = sim.inventory(0).unwrap().items().to_vec();
+    let tonic_slot = pack_before
+        .iter()
+        .position(|i| i.kind == ItemKind::HerbalTonic)
+        .unwrap();
+
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert_eq!(sim.inventory(0).unwrap().items(), pack_before);
+
+    let locked_digest = sim.digest().unwrap();
+    let blocked_intents = [
+        Gather,
+        Craft(ItemKind::Blade),
+        Barter {
+            payment: [1, 2],
+            wanted: ItemKind::Ore,
+        },
+        Buy {
+            payment: [1, 2, 3],
+            listing,
+        },
+        Gift(potter(), 1),
+        UseItem(tonic_slot),
+        craft_action(
+            RECIPE_BLADE,
+            CraftStep::Start,
+            StepOption::None,
+            Catalyst::None,
+        ),
+    ];
+    for intent in blocked_intents {
+        assert_eq!(
+            sim.check(0, intent),
+            Err("Finish or cancel your craft first"),
+            "{intent:?}"
+        );
+        assert_eq!(
+            sim.step(&[intent]),
+            Err("Finish or cancel your craft first"),
+            "{intent:?}"
+        );
+    }
+    assert_eq!(sim.digest().unwrap(), locked_digest);
+    assert_eq!(sim.inventory(0).unwrap().items(), pack_before);
+
+    // Cancelling unlocks pack actions again.
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Cancel,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    sim.step(&[UseItem(tonic_slot)]).unwrap();
+    assert_eq!(sim.boosts(0).unwrap().gathers, 3);
+}
+
+#[test]
+fn full_pack_finish_neither_loses_nor_duplicates_items() {
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+
+    // Fill all 16 slots: 1 Reed, 14 Clay, 1 Ore (exact full pack).
+    walk(&mut sim, &[[14_950, 15_450]]);
+    gather(&mut sim, REED_BED);
+    for _ in 0..(INVENTORY_SLOTS - 2) {
+        gather(&mut sim, CLAY_PIT);
+    }
+    gather(&mut sim, [ORE_SEAM[0], 16_000]);
+    walk(&mut sim, &[ORE_SEAM]);
+    assert!(sim.inventory(0).unwrap().is_full());
+    assert_eq!(sim.inventory(0).unwrap().items().len(), INVENTORY_SLOTS);
+
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    // Inputs remain in pack until Finish.
+    assert_eq!(sim.inventory(0).unwrap().items().len(), INVENTORY_SLOTS);
+
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Work,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Finish,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+
+    let items = sim.inventory(0).unwrap().items();
+    assert_eq!(items.len(), INVENTORY_SLOTS - 1);
+    let clay_count = items.iter().filter(|i| i.kind == ItemKind::Clay).count();
+    let ore_count = items.iter().filter(|i| i.kind == ItemKind::Ore).count();
+    let reed_count = items.iter().filter(|i| i.kind == ItemKind::Reed).count();
+    let blade_count = items.iter().filter(|i| i.kind == ItemKind::Blade).count();
+    assert_eq!(
+        (clay_count, ore_count, reed_count, blade_count),
+        (14, 0, 0, 1)
+    );
+    let blade = items.last().unwrap();
+    assert_eq!(blade.kind, ItemKind::Blade);
+    assert!(blade.craft_stamp.is_some());
+    assert!(blade.valid(1, sim.tick()));
+
+    // Full-pack finish result persists cleanly across save/restore.
+    let saved = sim.save().unwrap();
+    let restored = Simulation::restore(&bundle, &saved).unwrap();
+    assert_eq!(restored.digest().unwrap(), sim.digest().unwrap());
+    assert_eq!(restored.inventory(0), sim.inventory(0));
+}
+
+#[test]
+fn session_resumes_exactly_after_save_and_restore() {
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+    prepare_blade_at_forge(&mut sim);
+
+    // Start session, heat, refine, and begin oil quench.
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    for _ in 0..5 {
+        sim.step(&[craft_action(
+            RECIPE_BLADE,
+            CraftStep::Work,
+            StepOption::TargetTempDc(8_500),
+            Catalyst::None,
+        )])
+        .unwrap();
+    }
+    for _ in 0..10 {
+        sim.step(&[]).unwrap();
+    }
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Refine,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Temper,
+        StepOption::Quench(QuenchMedium::EmulsionOil),
+        Catalyst::None,
+    )])
+    .unwrap();
+    for _ in 0..25 {
+        sim.step(&[]).unwrap();
+    }
+
+    // Save mid-quench and restore into an independent Simulation.
+    let checkpoint = sim.save().unwrap();
+    let mut restored = Simulation::restore(&bundle, &checkpoint).unwrap();
+    assert_eq!(restored.digest().unwrap(), sim.digest().unwrap());
+    assert_eq!(restored.save().unwrap(), checkpoint);
+    assert_eq!(restored.owner_mastery(0), sim.owner_mastery(0));
+
+    // Continue both simulations identically through quench completion, temper, and Finish.
+    for _ in 0..80 {
+        sim.step(&[]).unwrap();
+        restored.step(&[]).unwrap();
+    }
+    let temper = craft_action(
+        RECIPE_BLADE,
+        CraftStep::Temper,
+        StepOption::TargetTempDc(2_500),
+        Catalyst::None,
+    );
+    for _ in 0..4 {
+        sim.step(&[temper]).unwrap();
+        restored.step(&[temper]).unwrap();
+    }
+    assert_eq!(restored.owner_mastery(0), sim.owner_mastery(0));
+
+    let finish = craft_action(
+        RECIPE_BLADE,
+        CraftStep::Finish,
+        StepOption::None,
+        Catalyst::None,
+    );
+    sim.step(&[finish]).unwrap();
+    restored.step(&[finish]).unwrap();
+
+    assert_eq!(restored.owner_mastery(0), sim.owner_mastery(0));
+    assert_eq!(restored.inventory(0), sim.inventory(0));
+    assert_eq!(restored.disciplines(0), sim.disciplines(0));
+    assert_eq!(restored.digest().unwrap(), sim.digest().unwrap());
+    assert_eq!(restored.save().unwrap(), sim.save().unwrap());
+}
+
+#[test]
+fn legacy_craft_output_is_unchanged() {
+    let bundle = hamlet();
+    let mut rev0 = Simulation::new(&bundle, 1).unwrap();
+    let mut rev1 = Simulation::new(&bundle, 1).unwrap();
+    rev1.enable_living();
+
+    // Run identical legacy Craft(Pot) and Craft(Blade) sequences on rev-0 and rev-1.
+    for sim in [&mut rev0, &mut rev1] {
+        walk(sim, &[[14_950, 15_450]]);
+        gather(sim, CLAY_PIT);
+        gather(sim, REED_BED);
+        hold(sim, Craft(ItemKind::Pot), Task::Craft(ItemKind::Pot));
+        gather(sim, REED_BED);
+        gather(sim, [ORE_SEAM[0], 16_000]);
+        walk(sim, &[ORE_SEAM]);
+        hold(sim, Craft(ItemKind::Blade), Task::Craft(ItemKind::Blade));
+    }
+
+    assert_eq!(rev0.inventory(0), rev1.inventory(0));
+    assert_eq!(rev0.skills(0), rev1.skills(0));
+    assert!(rev0.disciplines(0).unwrap().is_empty());
+    // At living_rev >= 1, Slice 1A awards +1 discipline XP per completed Gather/Craft
+    // (4 gathers + 1 Pot -> 5 Foraging, 1 Blade -> 1 Smithing) without altering output.
+    assert_eq!(rev1.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING), 5);
+    assert_eq!(rev1.disciplines(0).unwrap().xp(DISCIPLINE_SMITHING), 1);
+
+    // Plain Craft(kind) must NEVER route through quick_craft: purity stays 0 and craft_stamp stays None.
+    let items = rev1.inventory(0).unwrap().items();
+    assert_eq!(items.len(), 2);
+    for (item, expected_kind) in items.iter().zip([ItemKind::Pot, ItemKind::Blade]) {
+        assert_eq!(item.kind, expected_kind);
+        assert_eq!(item.purity, 0);
+        assert_eq!(item.craft_stamp, None);
+        let prov = item.provenance.unwrap();
+        assert_eq!(prov.quality, 30);
+        assert_eq!(prov.skill_level, 0);
+        assert_eq!(prov.streak, 1);
+    }
+
+    // Rev-0 still rejects CraftAction without changing state.
+    let rev0_before = rev0.digest().unwrap();
+    assert_eq!(
+        rev0.step(&[craft_action(
+            RECIPE_BLADE,
+            CraftStep::Start,
+            StepOption::None,
+            Catalyst::None,
+        )]),
+        Err(NOT_YET_IMPLEMENTED)
+    );
+    assert_eq!(rev0.digest().unwrap(), rev0_before);
+}

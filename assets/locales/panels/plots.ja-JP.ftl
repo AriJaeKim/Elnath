@@ -1,3 +1,25 @@
 # Romaji for the built-in Latin HUD font.
 plots-panel-title = CHAEN
 plots-panel-header = HATAKE NO KUKAKU
+plots-panel-close = [Y] TOJIRU
+plots-cultivar-selected = HINSHU: { $cultivar }   [Q] KIRIKAE
+plots-cultivar-yabukita = Yabukita
+plots-cultivar-samidori = Samidori
+plots-cultivar-gokou = Gokou
+plots-cultivar-asatsuyu = Asatsuyu
+plots-stage-seedling = Naegi
+plots-stage-vegetative = Seiku
+plots-stage-budding = Hatsuga
+plots-stage-flush-ready = Shukakuka
+plots-stage-dormant = Kyumin
+plots-stage-overgrown = Shigeri
+plots-reach-near = TE GA TODOKU
+plots-reach-far = { $dist }m
+plots-shade-on = ARI
+plots-shade-off = NASHI
+plots-site-none = #{ $slot }  --  KUKAKU NASHI
+plots-slot-empty = #{ $slot }  ({ $x }m, { $z }m)  SUIRYU { $flow }  { $reach }  AKI
+plots-slot-planted = #{ $slot }  SHOYU #{ $owner }  { $cultivar }  { $stage } { $maturity }%  { $reach }
+plots-slot-metrics = SUIBUN { $moisture }%  SHIKIKUSA { $mulch }%  SHAKO { $shade }% ({ $shade_state })  SUIRYU { $flow }
+plots-actions-select = [1-4] KUKAKU   [Q] HINSHU   [5] UERU
+plots-actions-tend = [6] MIZU  [7] SHIKIKUSA  [8] SHAKO  [9] SENTEI  [0] SHUKAKU

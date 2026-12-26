@@ -243,6 +243,8 @@ mod tests {
             met: vec![],
             task: None,
             rejected: None,
+            mastery: Default::default(),
+            board: Default::default(),
             help: None,
         };
         (bundle, owner)
@@ -253,8 +255,9 @@ mod tests {
         use crate::{HelpLine, HelpReply, Rejection};
         use bevy_replicon::postcard::{from_bytes, take_from_bytes, to_slice};
         use elnath_core::{Disciplines, Inventory, Skills};
-        use elnath_sim::{Body, Boosts, Commission, Task};
+        use elnath_sim::{Body, Boosts, Commission, OwnerMastery, RegionBoard, Task};
         // Field order without the help trailer, independent of the extended struct.
+        // Postcard writes the inner tuple in place, and serde stops at 16 members.
         type Legacy = (
             u16,
             Body,
@@ -271,7 +274,7 @@ mod tests {
             [u16; 2],
             Vec<u16>,
             Option<(Task, u16)>,
-            Option<Rejection>,
+            (Option<Rejection>, OwnerMastery, RegionBoard),
         );
         let (_, mut owner) = fixture();
         let mut bytes = [0; 1024];

@@ -12,7 +12,10 @@ use crate::{
 use bevy_app::{App, AppExit, FixedUpdate, Last, Update};
 use bevy_ecs::prelude::*;
 use elnath_core::{Disciplines, Inventory, ItemKind, PositionMm, RegionId, Skills, WorldBundle};
-use elnath_sim::{Atlas, Boosts, Commission, RegionCoord, RegionIntent, Simulation, Task};
+use elnath_sim::{
+    Atlas, Boosts, Commission, FighterView, MasteryView, OwnerMastery, RegionBoard, RegionCoord,
+    RegionIntent, Simulation, Task,
+};
 use elnath_worldgen::Prefetcher;
 use lightyear::netcode::USER_DATA_BYTES;
 use lightyear::prelude::server::*;
@@ -125,6 +128,10 @@ pub fn replay(mut atlas: Atlas, frames: &Frames) -> Result<Atlas, &'static str> 
 const OWNER_KEEPALIVE_TICKS: u32 = 16_384;
 const _: () = assert!(OWNER_KEEPALIVE_TICKS <= 0x7fff / 2 + 1);
 
+/// Fewest ticks between two `OwnerMastery` updates that carry only running
+/// counters, so an active craft session costs at most 10 updates a second.
+const MASTERY_INTERVAL_TICKS: u32 = elnath_core::TICKS_PER_SECOND / 10;
+
 /// One actor slot. A verified seat token names it, or an open token takes the
 /// first one no peer holds.
 #[derive(Default)]
@@ -158,12 +165,14 @@ struct Seat {
     last_reliable_tick: u32,
     /// Exact `Skills` (including `stride_mm`) last confirmed reliably on `Ordered`.
     last_reliable_skills: Option<Skills>,
+    /// Zone tick of the last `OwnerMastery` sent, for `MASTERY_INTERVAL_TICKS`.
+    last_mastery_tick: u32,
     region_epoch: u8,
     help: Option<crate::HelpReply>,
     view: Option<Address>,
 }
 
-/// Wire update emitted by [`Seat::refresh_update`] for one owner tick.
+/// Wire update emitted by [`Seat::update_owner`] for one owner tick.
 enum OwnerUpdate<'a> {
     /// Initial full snapshot for a newly seated link.
     Full(&'a OwnerState),
@@ -172,6 +181,39 @@ enum OwnerUpdate<'a> {
     TickAck { ack: OwnerTickAck, reliable: bool },
     /// Slow-path dirty-bit ledger delta sent on `Ordered`.
     LedgerDelta(Box<OwnerLedgerDelta>),
+}
+
+/// Whether two views differ by an event. Counters that run on their own every
+/// tick are ignored here and wait for `MASTERY_INTERVAL_TICKS`. A field added
+/// to either view later counts as an event until it is listed.
+fn mastery_event(sent: &OwnerMastery, now: &OwnerMastery) -> bool {
+    use elnath_sim::combat::CombatActionState::*;
+    fn still(view: &OwnerMastery) -> (MasteryView, FighterView) {
+        let mastery = MasteryView {
+            temp_dc: 0,
+            elapsed_ticks: 0,
+            impurity_bp: 0,
+            ..view.mastery
+        };
+        let action = match view.fighter.action {
+            Guard { .. } => Guard {
+                facing: [0; 2],
+                guard_ticks: 0,
+            },
+            Dodge { .. } => Dodge { offset: 0 },
+            GuardBroken { .. } => GuardBroken { remaining_ticks: 0 },
+            Staggered { .. } => Staggered { remaining_ticks: 0 },
+            action @ (Neutral | Startup | Active | Recovery { .. }) => action,
+        };
+        let fighter = FighterView {
+            action,
+            poise_damage: 0,
+            cooldown_ticks: 0,
+            ..view.fighter
+        };
+        (mastery, fighter)
+    }
+    still(sent) != still(now) || sent.progression != now.progression || sent.belt != now.belt
 }
 
 impl Seat {
@@ -217,13 +259,17 @@ impl Seat {
     /// - Fast-path locomotion/combat only: compact `<= 24 B` [`OwnerTickAck`]
     ///   (`UnreliableTick` during motion, `Ordered` when settling to rest).
     /// - Nothing reliable for `OWNER_KEEPALIVE_TICKS`: the same ack on `Ordered`.
-    fn refresh_update(
+    ///
+    /// `sent` holds what the client was last told. It equals a fresh build except
+    /// for `mastery`, whose running counters wait for `MASTERY_INTERVAL_TICKS`.
+    fn update_owner(
         &mut self,
         atlas: &Atlas,
         sim: &Simulation,
         slot: usize,
         (at_region, at): (RegionCoord, PositionMm),
         orders: &[Option<Commission>],
+        now_board: &RegionBoard,
     ) -> Option<OwnerUpdate<'_>> {
         /// Assign `now` and report whether that changed anything.
         fn set<T: PartialEq>(field: &mut T, now: T) -> bool {
@@ -270,6 +316,7 @@ impl Seat {
         let now_task = sim.task(slot);
         let now_stamina = sim.stamina(slot);
         let now_dodge = sim.dodge(slot);
+        let now_mastery = sim.owner_mastery(slot).unwrap_or_default();
         let tick = atlas.tick() as u32;
 
         let initial = self.sent.is_none();
@@ -290,6 +337,8 @@ impl Seat {
             met: Vec::new(),
             task: None,
             rejected: None,
+            mastery: OwnerMastery::default(),
+            board: RegionBoard::default(),
             help: None,
         });
         // No `..`, so a new field does not compile until it is kept fresh here.
@@ -310,6 +359,8 @@ impl Seat {
             met,
             task,
             rejected,
+            mastery,
+            board,
             help,
         } = &mut *state;
 
@@ -386,6 +437,21 @@ impl Seat {
             rejected.clone_from(&self.rejected);
             dirty |= ledger_dirty::REJECTED;
         }
+        if board != now_board {
+            board.clone_from(now_board);
+            dirty |= ledger_dirty::BOARD;
+        }
+        // Left as last sent while held back, so the difference is still there
+        // when the interval ends.
+        if *mastery != now_mastery
+            && (initial
+                || slot_changed
+                || tick.wrapping_sub(self.last_mastery_tick) >= MASTERY_INTERVAL_TICKS
+                || mastery_event(mastery, &now_mastery))
+        {
+            *mastery = now_mastery;
+            dirty |= ledger_dirty::MASTERY;
+        }
 
         if initial || slot_changed {
             self.region_epoch = 0;
@@ -401,6 +467,7 @@ impl Seat {
             self.last_ack = Some(ack);
             self.last_reliable_tick = tick;
             self.last_reliable_skills = Some(*skills);
+            self.last_mastery_tick = tick;
             return Some(OwnerUpdate::Full(&*state));
         }
 
@@ -440,6 +507,9 @@ impl Seat {
             if (dirty & ledger_dirty::SKILLS) != 0 {
                 self.last_reliable_skills = Some(*skills);
             }
+            if (dirty & ledger_dirty::MASTERY) != 0 {
+                self.last_mastery_tick = tick;
+            }
             self.last_ack = Some(ack);
             self.last_reliable_tick = tick;
             let delta = OwnerLedgerDelta {
@@ -460,6 +530,8 @@ impl Seat {
                 task: ((dirty & ledger_dirty::TASK) != 0).then_some(*task),
                 rejected: ((dirty & ledger_dirty::REJECTED) != 0).then(|| rejected.clone()),
                 help: ((dirty & ledger_dirty::HELP) != 0).then_some(*help),
+                mastery: ((dirty & ledger_dirty::MASTERY) != 0).then(|| mastery.clone()),
+                board: ((dirty & ledger_dirty::BOARD) != 0).then(|| board.clone()),
             };
             return Some(OwnerUpdate::LedgerDelta(Box::new(delta)));
         }
@@ -475,6 +547,19 @@ impl Seat {
         }
 
         None
+    }
+
+    /// `update_owner` with the board read from `sim`.
+    #[cfg(test)]
+    fn refresh_update(
+        &mut self,
+        atlas: &Atlas,
+        sim: &Simulation,
+        slot: usize,
+        whereabouts: (RegionCoord, PositionMm),
+        orders: &[Option<Commission>],
+    ) -> Option<OwnerUpdate<'_>> {
+        self.update_owner(atlas, sim, slot, whereabouts, orders, &sim.region_board())
     }
 
     /// Bring `sent` up to date in place. Returns it if the client needs an
@@ -640,6 +725,7 @@ struct Scratch {
     inputs: Vec<RegionIntent>,
     active: Vec<RegionCoord>,
     commissions: Vec<Option<Commission>>,
+    board: RegionBoard,
 }
 
 #[derive(Resource)]
@@ -1278,7 +1364,8 @@ impl ZoneServer {
                 }
             }
         }
-        // The orders are public, so every seat in a region receives the same ones.
+        // The orders and the board are public, so every seat in a region receives
+        // the same ones.
         let mut listed = None;
         for (slot, seat) in seats.iter_mut().enumerate() {
             let Some((region, at)) = atlas.whereabouts(slot) else {
@@ -1311,8 +1398,10 @@ impl ZoneServer {
                 scratch
                     .commissions
                     .extend((0..sim.residents().len()).map(|i| sim.commission(i)));
+                scratch.board = sim.region_board();
             }
-            match seat.refresh_update(atlas, sim, slot, (region, at), &scratch.commissions) {
+            let (orders, board) = (&scratch.commissions, &scratch.board);
+            match seat.update_owner(atlas, sim, slot, (region, at), orders, board) {
                 Some(OwnerUpdate::Full(state)) => {
                     let cloned = state.clone();
                     if let Some(mut sender) = world.get_mut::<MessageSender<OwnerState>>(link) {
@@ -1906,6 +1995,8 @@ mod tests {
             inventory: sim.inventory(slot).cloned().unwrap_or_default(),
             task: sim.task(slot),
             rejected: seat.rejected.clone(),
+            mastery: sim.owner_mastery(slot).unwrap(),
+            board: sim.region_board(),
             help: seat.help,
         }
     }
@@ -1967,6 +2058,330 @@ mod tests {
         assert!(sent[1] < 900, "{sent:?}");
     }
 
+    /// `atlas` saved, edited as text, sealed again and restored. The simulation
+    /// cannot start a craft session or a duel yet, but a save can hold one.
+    fn edited<E: 'static>(
+        atlas: &Atlas,
+        land: fn(RegionId) -> Result<WorldBundle, E>,
+        edits: &[(String, String)],
+    ) -> Atlas {
+        let saved = String::from_utf8(atlas.save().unwrap()).unwrap();
+        // `["<64 hex digits>",<payload>]`
+        let mut payload = saved[68..saved.len() - 1].to_string();
+        for (from, to) in edits {
+            assert!(payload.contains(from), "{from} is not in {payload}");
+            payload = payload.replacen(from, to, 1);
+        }
+        let digest = blake3::hash(payload.as_bytes()).to_hex();
+        Atlas::restore(land, format!("[\"{digest}\",{payload}]").as_bytes()).unwrap()
+    }
+
+    /// The edit that gives the first actor who has done nothing this session.
+    fn in_session(session: &elnath_core::craft_session::CraftSession) -> (String, String) {
+        let idle = elnath_sim::Crafter::default();
+        let mut busy = serde_json::to_value(&idle).unwrap();
+        busy["session"] = serde_json::to_value(session).unwrap();
+        // Through the type again, for the field order of a real save.
+        let busy: elnath_sim::Crafter = serde_json::from_value(busy).unwrap();
+        (
+            serde_json::to_string(&idle).unwrap(),
+            serde_json::to_string(&busy).unwrap(),
+        )
+    }
+
+    fn blade_session(tick: u64) -> elnath_core::craft_session::CraftSession {
+        use elnath_core::craft_session::{
+            Catalyst, CraftSession, CraftSessionConfig, InputPurities,
+        };
+        CraftSession::start(
+            CraftSessionConfig {
+                recipe_id: elnath_core::RECIPE_BLADE,
+                maker_id: elnath_core::Maker::Actor(0),
+                started_tick: tick,
+                dedication_level: 1,
+                input_purities: InputPurities::new(&[60, 60]).unwrap(),
+                streak: 0,
+                catalyst: Catalyst::None,
+            },
+            elnath_core::RulesRegistry::builtin(),
+        )
+        .unwrap()
+    }
+
+    /// One owner tick for slot 0, delivered to `client` as `client::receive`
+    /// would. Returns the dirty mask, 0 for a tick ack, `None` for nothing sent.
+    fn deliver(seat: &mut Seat, atlas: &Atlas, client: &mut crate::Owner) -> Option<u16> {
+        let whereabouts = atlas.whereabouts(0).unwrap();
+        let sim = atlas.region(whereabouts.0).unwrap();
+        let orders: Vec<_> = (0..sim.residents().len())
+            .map(|i| sim.commission(i))
+            .collect();
+        match seat.refresh_update(atlas, sim, 0, whereabouts, &orders)? {
+            OwnerUpdate::Full(state) => {
+                client.state = Some(state.clone());
+                Some(u16::MAX)
+            }
+            OwnerUpdate::TickAck { ack, .. } => {
+                client.apply_tick_ack(ack);
+                Some(0)
+            }
+            OwnerUpdate::LedgerDelta(delta) => {
+                let dirty = delta.dirty;
+                client.apply_ledger_delta(*delta);
+                Some(dirty)
+            }
+        }
+    }
+
+    #[test]
+    fn owner_update_matches_a_fresh_build_for_every_field() {
+        use crate::ledger_dirty::*;
+        type Spoil = fn(&mut OwnerState);
+
+        let mut atlas = Atlas::new(8, 2, elnath_worldgen::generate).unwrap();
+        atlas.enable_living();
+        for _ in 0..10 {
+            atlas.step(&[IDLE; 2]).unwrap();
+        }
+        let living = elnath_sim::LivingRegion {
+            rev: elnath_sim::LIVING_REV,
+            duels: elnath_sim::Duels {
+                next_duel_id: 1,
+                active: vec![elnath_sim::ActiveDuel {
+                    duel_id: 1,
+                    challenger: 0,
+                    opponent: 1,
+                    started_tick: atlas.tick(),
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let atlas = edited(
+            &atlas,
+            elnath_worldgen::generate,
+            &[
+                in_session(&blade_session(atlas.tick())),
+                (
+                    "}]],\"living_rev\":1}".into(),
+                    format!(
+                        ",\"living\":{}}}]],\"living_rev\":1}}",
+                        serde_json::to_string(&living).unwrap()
+                    ),
+                ),
+            ],
+        );
+
+        // A linked seat with something in each field it owns.
+        let linked = || {
+            let mut seat = Seat::default();
+            seat.accept_submission(Submit {
+                seq: 7,
+                ticks: 9,
+                intent: RegionIntent::Gather,
+            });
+            // After the submission, which clears the last answer.
+            seat.help = Some(crate::HelpReply {
+                resident: 0,
+                line: crate::HelpLine::Favours(3),
+            });
+            seat.rejected = Some(Rejection {
+                seq: 6,
+                tick: 3,
+                reason: "Inventory full".into(),
+            });
+            let mut client = crate::Owner::default();
+            assert_eq!(deliver(&mut seat, &atlas, &mut client), Some(u16::MAX));
+            (seat, client)
+        };
+        let now = built(&linked().0, &atlas, 0);
+        assert!(now.mastery.mastery.active_recipe.is_some());
+        assert_eq!(now.board.duels.active.len(), 1);
+        assert_eq!((now.seq, now.remaining), (7, 9));
+        assert!(now.help.is_some());
+
+        // Exhaustive, so a new field does not compile until it has a case here.
+        let OwnerState {
+            slot: _,
+            body: _,
+            seq: _,
+            remaining: _,
+            region: _,
+            inventory: _,
+            expedition: _,
+            skills: _,
+            disciplines: _,
+            boosts: _,
+            commissions: _,
+            material: _,
+            work_ticks: _,
+            met: _,
+            task: _,
+            rejected: _,
+            mastery: _,
+            board: _,
+            help: _,
+        } = &now;
+        // The dirty mask each stale field must produce. 0 is a tick ack.
+        let cases: [(&str, u16, Spoil); 19] = [
+            ("slot", u16::MAX, |s| s.slot = 9),
+            ("body", 0, |s| s.body.position.0[1] += 5),
+            ("seq", 0, |s| s.seq = 5),
+            ("remaining", 0, |s| s.remaining = 30),
+            ("region", REGION, |s| s.region = None),
+            ("inventory", INVENTORY, |s| {
+                s.inventory
+                    .add(elnath_core::Item::raw_with_purity(ItemKind::Ore, 77))
+                    .unwrap();
+            }),
+            ("expedition", EXPEDITION, |s| s.expedition = None),
+            ("skills", SKILLS, |s| {
+                s.skills.practise(elnath_core::Skill::Smithing)
+            }),
+            ("disciplines", DISCIPLINES, |s| {
+                s.disciplines
+                    .practise(
+                        elnath_core::DISCIPLINE_SMITHING,
+                        4,
+                        elnath_core::RulesRegistry::builtin(),
+                    )
+                    .unwrap();
+            }),
+            ("boosts", BOOSTS, |s| s.boosts.gathers += 1),
+            ("commissions", COMMISSIONS, |s| s.commissions.push(None)),
+            ("material", MATERIAL, |s| s.material = ItemKind::Pot),
+            ("work_ticks", WORK_TICKS, |s| s.work_ticks[1] += 1),
+            ("met", MET, |s| s.met.push(300)),
+            ("task", TASK, |s| s.task = Some((Task::Gather, 4))),
+            ("rejected", REJECTED, |s| s.rejected = None),
+            ("mastery", MASTERY, |s| s.mastery = OwnerMastery::default()),
+            ("board", BOARD, |s| s.board = RegionBoard::default()),
+            ("help", HELP, |s| s.help = None),
+        ];
+        let every_ledger_field = cases[1..].iter().fold(0, |bits, case| bits | case.1);
+        assert_eq!(every_ledger_field, !COMBAT);
+
+        let check = |name: &str, dirty: u16, spoil: &dyn Fn(&mut OwnerState)| {
+            let (mut seat, mut client) = linked();
+            for state in [&mut seat.sent, &mut client.state] {
+                let state = state.as_mut().unwrap();
+                spoil(state);
+                assert_ne!(*state, now, "{name}");
+            }
+            assert_eq!(
+                deliver(&mut seat, &atlas, &mut client),
+                Some(dirty),
+                "{name}"
+            );
+            assert_eq!(client.state.as_ref(), Some(&now), "{name}: client");
+            assert_eq!(seat.sent.as_ref(), Some(&now), "{name}: server");
+            assert_eq!(deliver(&mut seat, &atlas, &mut client), None, "{name}");
+        };
+        for (name, dirty, spoil) in cases {
+            check(name, dirty, &spoil);
+        }
+        check("every ledger field", every_ledger_field, &|state| {
+            cases[1..].iter().for_each(|(_, _, spoil)| spoil(state));
+        });
+    }
+
+    /// The simulation does not advance craft sessions yet, so this test does.
+    #[test]
+    fn craft_session_owner_updates_stay_at_or_below_10_hz() {
+        const PAUSE: std::ops::Range<u32> = 62..72;
+        const CANCEL: u32 = 141;
+        let mut idle = Atlas::new(42, 1, empty_land).unwrap();
+        idle.step(&[IDLE]).unwrap();
+        let mut session = blade_session(idle.tick());
+        let (mut seat, mut client) = (Seat::default(), crate::Owner::default());
+        let mut previous = None;
+        let mut sent = Vec::new();
+        for tick in 0..160 {
+            idle.step(&[IDLE]).unwrap();
+            if !PAUSE.contains(&tick) {
+                session.tick_one();
+            }
+            if tick == CANCEL {
+                session.cancel();
+            }
+            let atlas = edited(&idle, empty_land, &[in_session(&session)]);
+            let now = built(&seat, &atlas, 0);
+            let changed = previous.as_ref() != Some(&now.mastery);
+            assert_eq!(changed, !PAUSE.contains(&tick) && tick <= CANCEL);
+            previous = Some(now.mastery.clone());
+
+            match deliver(&mut seat, &atlas, &mut client) {
+                None => {}
+                Some(u16::MAX) => assert_eq!(tick, 0),
+                Some(dirty) => {
+                    assert_eq!(dirty, crate::ledger_dirty::MASTERY, "tick {tick}");
+                    sent.push(tick);
+                }
+            }
+            let known = client.state.as_ref().unwrap();
+            let behind = now.mastery.mastery.elapsed_ticks - known.mastery.mastery.elapsed_ticks;
+            assert!(behind < MASTERY_INTERVAL_TICKS, "tick {tick}: {behind}");
+            // Counters that stop are caught up on, and an event does not wait.
+            if tick + 1 == PAUSE.end || tick >= CANCEL {
+                assert_eq!(known, &now, "tick {tick}");
+            }
+        }
+        assert_eq!(sent.last(), Some(&CANCEL));
+        let routine = &sent[..sent.len() - 1];
+        // The event came between two routine updates, not on one.
+        assert!(CANCEL - routine[routine.len() - 1] < MASTERY_INTERVAL_TICKS);
+        for start in 0..CANCEL {
+            let second = start..start + elnath_core::TICKS_PER_SECOND;
+            let updates = routine.iter().filter(|&tick| second.contains(tick)).count();
+            assert!(
+                updates <= 10,
+                "{updates} updates from tick {start}: {sent:?}"
+            );
+        }
+        assert!(routine.len() >= 20, "{sent:?}");
+    }
+
+    /// Nothing gives wildlife a position yet, so this test spawns the body.
+    #[test]
+    fn a_wildlife_body_is_replicated_to_a_client_that_can_see_it() {
+        use crate::{ZoneView, client, credentials_with_rules, join_local};
+        use bevy_time::TimeUpdateStrategy;
+
+        let atlas = Atlas::new(42, 1, elnath_worldgen::generate).unwrap();
+        let rules = atlas.rules_digest();
+        let (region, at) = atlas.whereabouts(0).unwrap();
+        let mut srv = server(atlas, TEST_KEYS.0, TEST_KEYS.1, None);
+        let mut cli = client();
+        for app in [&mut srv, &mut cli] {
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+            app.finish();
+            app.cleanup();
+        }
+        let token = SeatToken::issue(&TEST_KEYS.1, Some(0), 77, crate::unix_now(), 3_600).unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], 4000));
+        let auth = credentials_with_rules(address, TEST_KEYS.0, &token, rules).unwrap();
+        join_local(&mut cli, &mut srv, auth).unwrap();
+
+        let far = PositionMm([
+            at.0[0] + 4 * crate::AOI_CELL_MM * crate::AOI_RADIUS_CELLS,
+            0,
+            at.0[2],
+        ]);
+        srv.world_mut()
+            .resource_scope(|world, mut zone: Mut<ZoneServer>| {
+                zone.cells.spawn(world, Who::Wildlife(3), region, at);
+                zone.cells.spawn(world, Who::Wildlife(4), region, far);
+            });
+        for _ in 0..30 {
+            srv.update();
+            cli.update();
+        }
+        let poses = ZoneView::read(&mut cli).poses;
+        assert_eq!(poses.get(&Who::Wildlife(3)), Some(&at));
+        assert_eq!(poses.get(&Who::Wildlife(4)), None);
+        assert!(poses.contains_key(&Who::Actor(0)));
+    }
+
     #[test]
     fn mismatched_rules_digest_in_handshake_is_refused_before_seating() {
         let (mut app, mut zone) = zone(2);
@@ -2006,11 +2421,15 @@ mod tests {
             RegionIntent::CraftAction {
                 recipe: elnath_core::RECIPE_BLADE,
                 step: elnath_core::CraftStep::Start,
+                option: elnath_core::craft_session::StepOption::None,
+                catalyst: elnath_core::craft_session::Catalyst::None,
             },
             RegionIntent::AdvanceClass {
                 class: elnath_core::CLASS_VANGUARD,
+                confirm: false,
             },
             RegionIntent::SetFocus {
+                slot: 0,
                 discipline: Some(elnath_core::DISCIPLINE_HAIRSTYLING),
             },
             RegionIntent::DuelAccept {
@@ -2328,6 +2747,8 @@ mod tests {
             task: None,
             rejected: None,
             help: None,
+            mastery: None,
+            board: None,
         });
 
         // 3. Live Lightyear server + client integration parity check across walking + gather.
@@ -2607,33 +3028,46 @@ mod tests {
     }
 
     #[test]
-    fn protocol_10_token_and_handshake_are_refused_by_protocol_11_server() {
-        assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000B);
+    fn protocol_11_token_and_handshake_are_refused_by_protocol_12_server() {
+        assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000C);
         let (mut app, mut zone) = zone(2);
         let world = app.world_mut();
         let now = crate::unix_now();
-        // A Protocol 10 SeatToken fails verification with Refusal::WrongProtocol.
-        let p10_bytes = {
+        // A token that claims Protocol 11 fails the MAC, which covers the protocol.
+        let p11_bytes = {
             let mut b = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600)
                 .unwrap()
                 .to_bytes();
-            b[..8].copy_from_slice(&0x454C_4E41_5448_000Au64.to_le_bytes());
+            b[..8].copy_from_slice(&0x454C_4E41_5448_000Bu64.to_le_bytes());
             b
         };
-        let p10_tampered = SeatToken::from_bytes(&p10_bytes).unwrap();
+        let p11_tampered = SeatToken::from_bytes(&p11_bytes).unwrap();
         assert_eq!(
-            p10_tampered.verify(&TEST_KEYS.1, 91, now),
+            p11_tampered.verify(&TEST_KEYS.1, 91, now),
             Err(Refusal::Forged)
         );
-        // Validly signed Protocol 11 token admits cleanly.
-        let p11 = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600).unwrap();
+        // The handshake refuses it too, before any seat is taken.
+        let rules = zone.atlas().rules_digest();
+        let refused = world.spawn_empty().id();
+        assert_eq!(
+            zone.seat(
+                world,
+                refused,
+                PeerId::Netcode(91),
+                Some(&p11_tampered.user_data_with_rules(rules))
+            ),
+            Err(Refusal::Forged)
+        );
+        assert!(zone.seats.iter().all(|seat| seat.owner.is_none()));
+        // Validly signed Protocol 12 token admits cleanly.
+        let p12 = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600).unwrap();
         let link = world.spawn_empty().id();
         assert_eq!(
             zone.seat(
                 world,
                 link,
                 PeerId::Netcode(91),
-                Some(&p11.user_data_with_rules(zone.atlas().rules_digest()))
+                Some(&p12.user_data_with_rules(rules))
             ),
             Ok(0)
         );
