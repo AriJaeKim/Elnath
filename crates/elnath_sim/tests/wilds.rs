@@ -1,6 +1,9 @@
 //! Acceptance suite for Live-Wiring Slice 2B: Ecology & Wildlife.
 use elnath_sim::ecology::{HarvestPressure, RegionEcology};
-use elnath_sim::pve::{ALERT_TO_WARNING_TICKS, FLEE_COOLDOWN_TICKS, MAX_PACK_SIZE, WildlifeState};
+use elnath_sim::pve::{
+    ALERT_TO_WARNING_TICKS, FLEE_COOLDOWN_TICKS, MAX_PACK_SIZE, MAX_PERCEIVED_ACTORS,
+    PerceivedThreat, PerceptionWindow, WildlifeMember, WildlifeProfile, WildlifeState,
+};
 use elnath_sim::*;
 use elnath_worldgen::generate;
 
@@ -723,14 +726,132 @@ fn wildlife_notices_an_actor_in_a_slot_past_the_window() {
     assert_eq!(creature(&sim, id).member.delta.target_actor, Some(11));
 }
 
+/// Ground the masking test needs: `safe` inside sanctuary is nearer to the home
+/// of creature `id` than `exposed`, which is outside it and in charge range.
+struct MaskingGround {
+    sim: Simulation,
+    id: u32,
+    safe: [i32; 2],
+    exposed: [i32; 2],
+}
+
+fn masking_ground() -> MaskingGround {
+    let spots: Vec<[i32; 2]> = (4..=124)
+        .flat_map(|x| (4..=124).map(move |z| [x * 500, z * 500]))
+        .collect();
+    for seed in 0..64 {
+        let mut sim = Simulation::new(&wilds_arena(seed, false), 2).unwrap();
+        sim.enable_living();
+        let spawn = xz(sim.actor(1).unwrap());
+        for c in sim.wilds_creatures() {
+            if c.member.resource_value_bp < c.member.profile.defensive_resource_bp {
+                continue;
+            }
+            let reach = |at: &[i32; 2]| dist_mm_xz(*at, c.home_xz);
+            let open = |at: &&[i32; 2]| sim.is_clear_of_walls(**at);
+            let safe = spots
+                .iter()
+                .filter(open)
+                .filter(|at| sim.in_sanctuary(**at))
+                .min_by_key(|at| reach(at));
+            let exposed = spots
+                .iter()
+                .filter(open)
+                .filter(|at| !sim.in_sanctuary(**at) && (4_000..=4_700).contains(&reach(at)))
+                .min_by_key(|at| dist_mm_xz(**at, spawn));
+            if let (Some(&safe), Some(&exposed)) = (safe, exposed)
+                && reach(&safe) + 500 <= reach(&exposed)
+            {
+                let id = c.id;
+                return MaskingGround {
+                    sim,
+                    id,
+                    safe,
+                    exposed,
+                };
+            }
+        }
+    }
+    panic!("no arena puts a territorial home beside sanctuary");
+}
+
 #[test]
 fn an_actor_in_sanctuary_never_masks_a_real_threat() {
-    // Actor 0 stays inside sanctuary while actor 1 approaches from outside.
-    let bundle = wilds_arena(11, false);
-    let mut sim = Simulation::new(&bundle, 2).unwrap();
-    sim.enable_living();
-    let id = first_creature(&sim, true);
-    provoke(&mut sim, 1, id, WildlifeState::Charge);
-    assert!(sim.in_sanctuary(xz(sim.actor(0).unwrap())));
-    assert_eq!(creature(&sim, id).member.delta.target_actor, Some(1));
+    let MaskingGround {
+        mut sim,
+        id,
+        safe,
+        exposed,
+    } = masking_ground();
+    // Actor 0 stands in sanctuary right beside the animal, which ignores them.
+    for _ in 0..1_200 {
+        step_slot_toward(&mut sim, 0, safe);
+    }
+    assert!(dist_mm_xz(xz(sim.actor(0).unwrap()), safe) <= 100);
+    assert_eq!(creature(&sim, id).member.delta.state, WildlifeState::Calm);
+
+    // Actor 1 is farther away, but outside, so they are the one it charges.
+    for _ in 0..1_200 {
+        step_slot_toward(&mut sim, 1, exposed);
+        if creature(&sim, id).member.delta.state == WildlifeState::Charge {
+            break;
+        }
+    }
+    let animal = creature(&sim, id);
+    let [bystander, threat] = [0, 1].map(|slot| xz(sim.actor(slot).unwrap()));
+    assert_eq!(animal.member.delta.state, WildlifeState::Charge);
+    assert_eq!(animal.member.delta.target_actor, Some(1));
+    assert!(sim.in_sanctuary(bystander) && !sim.in_sanctuary(threat));
+    let at = xz(animal.position);
+    assert!(
+        dist_mm_xz(bystander, at) < dist_mm_xz(threat, at),
+        "the bystander must be the nearer actor"
+    );
+}
+
+#[test]
+fn a_charge_aborts_when_perceive_shows_its_target_in_sanctuary() {
+    let seen = |actor_id: u32, x: i64, in_sanctuary: bool| PerceivedThreat {
+        actor_id,
+        pos_mm: [x, 0],
+        threat_level: 5_000,
+        in_sanctuary,
+    };
+    // Actor 90 is offered last and is the farthest, behind a full window.
+    let window = |member: &WildlifeMember, target_safe: bool| {
+        let mut window = PerceptionWindow::new();
+        for i in 0..MAX_PERCEIVED_ACTORS as u32 {
+            member.perceive(&mut window, seen(i, 5_000 + i64::from(i), false));
+        }
+        member.perceive(&mut window, seen(90, 9_000, target_safe));
+        window
+    };
+
+    let mut calm = WildlifeMember::new(1, [0, 0], [2_000, 0], 7_500, WildlifeProfile::default());
+    let mut alone = PerceptionWindow::new();
+    calm.perceive(&mut alone, seen(90, 1_000, true));
+    assert!(
+        alone.is_empty(),
+        "a safe actor is no threat to a calm animal"
+    );
+
+    for _ in 0..200 {
+        let mut near = PerceptionWindow::new();
+        calm.perceive(&mut near, seen(90, 2_000, false));
+        calm.step(&near);
+        if calm.delta.state == WildlifeState::Charge {
+            break;
+        }
+    }
+    let charging = calm;
+    assert_eq!(charging.delta.state, WildlifeState::Charge);
+    assert_eq!(charging.delta.target_actor, Some(90));
+
+    let mut pressing = charging;
+    pressing.step(&window(&charging, false));
+    assert_eq!(pressing.delta.state, WildlifeState::Charge);
+
+    let mut aborting = charging;
+    aborting.step(&window(&charging, true));
+    assert_eq!(aborting.delta.state, WildlifeState::Recover);
 }
