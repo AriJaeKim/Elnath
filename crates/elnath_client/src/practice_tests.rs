@@ -309,6 +309,40 @@ fn staged_qa_suites_run_without_a_dummy() {
 }
 
 #[test]
+fn input_owner_drops_buffered_strike_but_finishes_current_recovery() {
+    use KeyCode::*;
+    for toggle in [KeyK, F10] {
+        let mut app = client();
+        crate::framing::register(&mut app);
+        press(&mut app, KeyJ);
+        for _ in 0..=STARTUP_TICKS + ACTIVE_TICKS {
+            frame(&mut app, TICK_MS);
+        }
+        assert_eq!(bout(&app).action.phase(), ActionPhase::Recovering);
+        press(&mut app, KeyN);
+        frame(&mut app, TICK_MS);
+        assert_eq!(bout(&app).queued, Some(StrikeWeight::Heavy));
+        let recovering = bout(&app).action.state();
+
+        press(&mut app, toggle);
+        frame(&mut app, 0);
+        assert_eq!(bout(&app).action.state(), recovering);
+        assert_eq!(bout(&app).queued, None);
+        for _ in 0..=STRIKE_RECOVERY_TICKS {
+            frame(&mut app, TICK_MS);
+            assert!(matches!(
+                bout(&app).action.state(),
+                ActionState::Strike {
+                    kind: StrikeWeight::Light,
+                    ..
+                } | ActionState::Idle
+            ));
+        }
+        assert_eq!(bout(&app).action.state(), ActionState::Idle);
+    }
+}
+
+#[test]
 fn keys_strike_and_guard_in_the_live_client_and_leave_replay_unchanged() {
     let mut app = client();
     let mut plain = client();

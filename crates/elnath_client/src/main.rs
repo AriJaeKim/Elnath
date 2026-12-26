@@ -504,6 +504,8 @@ fn main() -> AppExit {
     detail::register(&mut app);
     cone::register(&mut app);
     svf_gi::register(&mut app);
+    exposure::register(&mut app);
+    trails::register(&mut app);
     silk::register(&mut app);
     fitting::register(&mut app);
     secondary::register(&mut app);
@@ -539,11 +541,23 @@ impl Valley {
         Vec3::new(xz.x, self.ground.get_height_at(xz.x, xz.y), xz.y)
     }
 
-    fn clear(&self, xz: Vec2) -> bool {
-        self.houses.iter().all(|house| {
-            let offset = xz - Vec3::from_array(house.base.metres()).xz();
+    const HOUSE_CLEARANCE_M: f32 = 0.45;
+
+    /// Physical footprints. Callers add their own clearance.
+    fn house_bounds(&self) -> impl Iterator<Item = (Vec2, Vec2)> {
+        self.houses.iter().map(|house| {
+            let center = Vec3::from_array(house.base.metres()).xz();
             let half = Vec3::from_array(house.size_mm.map(|mm| mm as f32 / 2000.)).xz();
-            offset.abs().cmpgt(half + Vec2::splat(0.45)).any()
+            (center, half)
+        })
+    }
+
+    fn clear(&self, xz: Vec2) -> bool {
+        self.house_bounds().all(|(center, half)| {
+            (xz - center)
+                .abs()
+                .cmpgt(half + Self::HOUSE_CLEARANCE_M)
+                .any()
         })
     }
 }
@@ -645,6 +659,25 @@ fn setup(
     commands.insert_resource(online::Cast::new(gaze, avatars));
 }
 
+/// Keep one return trip warm. Only the deterministic field handles and
+/// lighting bake survive, never the grass entity or the previous lamps.
+#[derive(Resource)]
+struct PreviousRegion {
+    id: RegionId,
+    field: bevy_grass::GrassField,
+    svf: svf_gi::PlazaSvfGi,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct Crossing<'w, 's> {
+    current: Option<Res<'w, Valley>>,
+    palette: Option<Res<'w, atmosphere::Palette>>,
+    field: Query<'w, 's, &'static bevy_grass::GrassField, With<RegionVisual>>,
+    svf: Option<Res<'w, svf_gi::PlazaSvfGi>>,
+    previous: Option<Res<'w, PreviousRegion>>,
+    old: Query<'w, 's, Entity, With<RegionVisual>>,
+}
+
 type RegionAssets<'w> = (
     ResMut<'w, Assets<Mesh>>,
     ResMut<'w, Assets<paint::Paint>>,
@@ -661,28 +694,36 @@ fn stream(
     (mut meshes, mut materials, mut masonry, grass, mut standard, mut cones): RegionAssets,
     dressing: online::Dressing,
     snapshot: Option<Res<online::Snapshot>>,
-    (journal, horizon): (Option<Res<RegionJournal>>, Option<Res<horizon::Horizon>>),
-    current: Option<Res<Valley>>,
-    old: Query<Entity, With<RegionVisual>>,
+    (journal, horizon): (Option<Res<RegionJournal>>, Option<ResMut<horizon::Horizon>>),
+    crossing: Crossing,
 ) {
     let id = snapshot
         .as_ref()
         .map_or_else(|| journal.as_ref().unwrap().region(), |s| s.region);
-    if current.is_some_and(|v| v.id == id) {
+    if crossing.current.as_ref().is_some_and(|v| v.id == id) {
         return;
     }
-    for entity in &old {
+    let cached = crossing.previous.as_deref().filter(|prev| prev.id == id);
+    if let (Some(current), Ok(field), Some(svf)) = (
+        crossing.current.as_deref(),
+        crossing.field.single(),
+        crossing.svf.as_deref(),
+    ) {
+        commands.insert_resource(PreviousRegion {
+            id: current.id,
+            field: field.clone(),
+            svf: svf.clone(),
+        });
+    }
+    for entity in &crossing.old {
         commands.entity(entity).despawn();
     }
     // The horizon usually holds the region already. Either way it is the same.
-    let ready = horizon.and_then(|horizon| horizon.tile(id));
-    let generated;
-    let region = if let Some(bundle) = &ready {
-        &bundle.region
-    } else {
-        generated = elnath_worldgen::generate(id).expect("valid zone region");
-        &generated.region
-    };
+    let ready = horizon.as_ref().and_then(|horizon| horizon.tile(id));
+    let generated = ready
+        .is_none()
+        .then(|| elnath_worldgen::generate(id).expect("valid zone region"));
+    let region = &ready.as_deref().or(generated.as_ref()).unwrap().region;
     if let Some(snapshot) = snapshot.as_ref() {
         // Rebuild collision data and discard pose history across world seams.
         let prediction = elnath_net::Prediction::new(region, &snapshot.owner)
@@ -698,8 +739,14 @@ fn stream(
         cones.as_deref_mut(),
         &valley,
         centre,
+        (crossing.palette.as_deref(), cached.map(|prev| &prev.svf)),
     );
-    grass.plant(&mut commands, &valley, region);
+    grass.plant(
+        &mut commands,
+        &valley,
+        region,
+        cached.map(|prev| &prev.field),
+    );
     scenery::spawn(
         &mut commands,
         &mut meshes,
@@ -726,6 +773,9 @@ fn stream(
             dressing.dress(&mut commands, id, usize::from(resident.profile.home.slot));
         }
     }
+    if let (Some(mut horizon), Some(generated)) = (horizon, generated) {
+        horizon::Horizon::remember(&mut horizon, generated);
+    }
     commands.insert_resource(valley);
 }
 
@@ -739,7 +789,7 @@ fn follow(
     let rotation = Quat::from_rotation_y(chase.yaw);
     let mut focus = player.translation + Vec3::Y * 1.95;
     let back = rotation * Vec3::Z;
-    let distance = framing::boom(&valley, focus, back, chase.distance, 0.6);
+    let distance = director.gameplay_reach(&valley, focus, back, chase.distance);
     focus.y -= (7.2 - distance).clamp(0., 4.2) * 0.22;
     let rise = 0.113 * distance + (distance - 7.).max(0.) * 0.37;
     let eye = focus + back * distance + Vec3::Y * rise;
@@ -751,9 +801,15 @@ fn follow(
         look: focus.y - player.translation.y,
         side: distance.min(7.2) * 0.21,
     };
-    *camera = director
-        .frame(&player, game, &valley)
-        .unwrap_or_else(|| Transform::from_translation(eye).looking_at(focus + shoulder, Vec3::Y));
+    *camera = director.frame(&player, game, &valley).unwrap_or_else(|| {
+        let target = focus + shoulder;
+        let pose = Transform::from_translation(eye);
+        if eye == target {
+            pose.with_rotation(rotation)
+        } else {
+            pose.looking_at(target, Vec3::Y)
+        }
+    });
 }
 
 #[cfg(test)]

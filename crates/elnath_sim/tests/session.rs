@@ -428,3 +428,68 @@ fn session_journal_rejects_mismatched_rules_digest_and_omits_default() {
     assert!(error.contains("Rules digest mismatch"), "{error}");
     fs::remove_file(file).unwrap();
 }
+
+/// Living rules enabled part-way through a recording replay from that tick on,
+/// even inside one run of equal input, and not from tick zero.
+#[test]
+fn living_rules_enabled_late_replay_from_their_own_tick() {
+    let bundle = generate(RegionId {
+        seed: 8,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let file = path("late-living");
+    let recording = |session: &SessionJournal| -> String {
+        session.save(&file).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        let replay = SessionJournal::load_verified(&file, generate).unwrap();
+        assert_eq!(replay.digest().unwrap(), session.digest().unwrap());
+        assert_eq!(replay.tick(), session.tick());
+        replay.save(&file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        text
+    };
+    for atlas in [false, true] {
+        let new = || match atlas {
+            true => SessionJournal::new_atlas(8, 1, generate).unwrap(),
+            false => SessionJournal::new_region(&bundle, 1).unwrap(),
+        };
+        let mut session = new();
+        for _ in 0..TICKS_PER_SECOND {
+            session.step(&[Gather]).unwrap();
+        }
+        let legacy = recording(&session);
+        assert!(!legacy.contains("living_"), "{legacy}");
+
+        session.enable_living();
+        let late = recording(&session);
+        assert!(late.contains("\"living_since\":60"), "{late}");
+        // The same input goes on, so one run spans the change.
+        for _ in 0..30 {
+            session.step(&[Gather]).unwrap();
+        }
+        // Enabling again changes nothing.
+        session.enable_living();
+        let later = recording(&session);
+        assert!(later.contains("\"living_since\":60"), "{later}");
+        assert_eq!(session.region([0, 0]).unwrap().living_rev(), 1);
+
+        for forged in [
+            "\"living_since\":91",
+            "\"living_since\":18446744073709551615",
+        ] {
+            fs::write(&file, later.replace("\"living_since\":60", forged)).unwrap();
+            assert!(SessionJournal::load_verified(&file, generate).is_err());
+        }
+
+        // From tick zero there is no tick to record.
+        let mut living = new();
+        living.enable_living();
+        living.step(&[Gather]).unwrap();
+        let living = recording(&living);
+        assert!(living.contains("\"living_rev\":1"), "{living}");
+        assert!(!living.contains("living_since"), "{living}");
+    }
+    fs::remove_file(file).unwrap();
+}

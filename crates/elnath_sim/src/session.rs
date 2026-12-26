@@ -1,5 +1,20 @@
 //! Tick-zero recordings. A change applies to the whole frame until the next
 //! change, just as the solo journal holds an intent. Actor IDs are frame indices.
+//!
+//! Compatibility: replay applies today's rules to every tick, so a recording
+//! that holds an input they refuse fails to load with `Tick {tick}: {reason}`.
+//! It is never replayed to another result. Recordings at `living_rev = 0` are
+//! unaffected by living rules, which refuse every living intent there. At
+//! `living_rev = 1`, recordings made before hardening H1 can fail in four cases:
+//! - `PRIMITIVE_FORAGE_HARVEST` during the actor's own craft session;
+//! - `AdvanceClass` or `SetFocus` while their Training Spirit is awake and their
+//!   own action is neutral;
+//! - living rules enabled after tick zero, whose tick was not recorded
+//!   (`living_since`), if starting at tick zero changes the result;
+//! - an `i16::MIN` aim that wakes a spirit, whose negation used to overflow.
+//!
+//! No shipped caller records at revision 1 and no such recording is committed,
+//! so these rules have no version of their own.
 use crate::{
     Atlas, Crossing, RegionCoord, RegionId, RegionIntent, RulesDigest, Simulation, WorldBundle,
 };
@@ -36,8 +51,8 @@ enum Mode {
     Atlas,
 }
 
-fn is_zero(v: &u8) -> bool {
-    *v == 0
+fn is_zero<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -59,6 +74,10 @@ struct Recording {
     rules_digest: RulesDigest,
     #[serde(default, skip_serializing_if = "is_zero")]
     living_rev: u8,
+    /// Tick at which `living_rev` took effect. Omitted when it was tick zero,
+    /// so recordings that never changed revision keep their bytes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    living_since: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -118,6 +137,9 @@ impl Recording {
         }
         if self.living_rev > crate::LIVING_REV {
             return Err(invalid("Unsupported living revision"));
+        }
+        if self.living_since > self.final_tick || (self.living_rev == 0 && self.living_since != 0) {
+            return Err(invalid("Invalid living activation tick"));
         }
         check_limits(self.actors, self.final_tick)?;
         if matches!(self.mode, Mode::Atlas) && self.initial_region != [0, 0] {
@@ -213,6 +235,7 @@ impl SessionJournal {
                 entries: Vec::new(),
                 rules_digest: elnath_core::builtin_rules_digest(),
                 living_rev: 0,
+                living_since: 0,
             },
         }
     }
@@ -226,9 +249,14 @@ impl SessionJournal {
     }
 
     /// Opt this session and its underlying world into the living-world revision.
-    /// Not called by [`Self::new_region`] or [`Self::new_atlas`].
+    /// Not called by [`Self::new_region`] or [`Self::new_atlas`]. The recording
+    /// keeps the tick this happened at, so earlier ticks replay at revision 0.
     pub fn enable_living(&mut self) {
+        if self.recording.living_rev == crate::LIVING_REV {
+            return;
+        }
         self.recording.living_rev = crate::LIVING_REV;
+        self.recording.living_since = self.recording.final_tick;
         match &mut self.world {
             World::Region(sim) => sim.enable_living(),
             World::Atlas(atlas) => atlas.enable_living(),
@@ -351,18 +379,21 @@ impl SessionJournal {
             }
             Mode::Atlas => Self::new_atlas(log.seed, log.actors, source)?,
         };
-        if log.living_rev > 0 {
-            replay.enable_living();
-            replay.recording.living_rev = log.living_rev;
-        }
         let mut entries = log.entries.iter().peekable();
         while let Some(entry) = entries.next() {
             let end = entries.peek().map_or(log.final_tick, |next| next.tick);
             for tick in entry.tick..end {
+                if log.living_rev > 0 && tick == log.living_since {
+                    replay.enable_living();
+                }
                 replay
                     .step(&entry.inputs)
                     .map_err(|error| invalid_step(tick, error))?;
             }
+        }
+        // Enabled after the last step, or in a session with no steps.
+        if log.living_rev > 0 && log.living_since == log.final_tick {
+            replay.enable_living();
         }
         // The digest covers the replayed recording, so the file must match it exactly.
         if replay.recording != log {

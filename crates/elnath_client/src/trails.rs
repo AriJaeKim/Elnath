@@ -1,12 +1,15 @@
 //! Fixed-capacity 128-slot ring buffer for footprints, wet cobble carry-over,
 //! dodge skid-marks, and lazy weather-driven erasure.
 //!
-//! Strictly presentation-only: zero runtime heap allocations and zero replay
-//! impact. Foundation module (tests only); runtime locomotion/dodge wiring is
-//! deferred to a follow-up wiring slice.
-#![cfg_attr(not(test), allow(dead_code))]
+//! Presentation only. The player, camera and trail quads persist across borders.
+//! A new Valley clears the ring and hides its quads without despawning them.
 
-use bevy::prelude::{Resource, Vec3};
+use crate::{Player, Valley, atmosphere::Sky, scenery::Paving, sound::Cue};
+use bevy::{
+    light::NotShadowCaster,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
 use elnath_sim::Weather;
 
 /// Fixed ring capacity for active ground trail marks (stack/inline array).
@@ -39,7 +42,12 @@ pub(crate) enum TrailSurface {
     DryCobble,
     WetCobble,
     Mud,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no snow or plaster surface tags yet")
+    )]
     Snow,
+    #[cfg_attr(not(test), expect(dead_code, reason = "no plaster surface tag yet"))]
     Plaster,
 }
 
@@ -133,18 +141,21 @@ impl TrailPool {
     }
 
     /// Number of currently live marks in the pool (`0..=MAX_TRAIL_SLOTS`).
+    #[cfg(test)]
     #[inline]
     pub(crate) const fn active_count(&self) -> usize {
         self.active_count
     }
 
     /// Remaining wet-cobble carry-over steps (`0..=WET_CARRYOVER_STEPS`).
+    #[cfg(test)]
     #[inline]
     pub(crate) const fn wet_carryover_remaining(&self) -> u8 {
         self.wet_carryover_steps
     }
 
     /// Total valid marks ever recorded into this pool.
+    #[cfg(test)]
     #[inline]
     pub(crate) const fn total_recorded(&self) -> u64 {
         self.sequence
@@ -157,6 +168,7 @@ impl TrailPool {
     }
 
     /// Zero-allocation iterator over live marks in deterministic oldest-to-newest FIFO order.
+    #[cfg(test)]
     pub(crate) fn iter_fifo(&self) -> impl Iterator<Item = &TrailMark> {
         let (head, tail) = self.slots.split_at(self.next_write);
         tail.iter().chain(head.iter()).filter_map(Option::as_ref)
@@ -327,10 +339,425 @@ impl TrailPool {
     }
 }
 
+pub(crate) fn register(app: &mut App) {
+    app.init_resource::<TrailPool>()
+        .add_message::<Cue>()
+        .add_systems(
+            Startup,
+            prepare.run_if(not(resource_exists::<crate::smoke::Capture>)),
+        )
+        .add_systems(
+            Update,
+            (record, draw)
+                .chain()
+                .after(crate::atmosphere::read_sky)
+                .after(crate::follow)
+                .run_if(not(resource_exists::<crate::smoke::Capture>)),
+        );
+}
+
+const FOOT_OFFSET_M: f32 = 0.095;
+const GROUND_LIFT_M: f32 = 0.006;
+
+fn record(
+    mut cues: MessageReader<Cue>,
+    (time, sky): (Res<Time>, Res<Sky>),
+    valley: Res<Valley>,
+    paving: Res<Paving>,
+    player: Single<&Transform, With<Player>>,
+    mut pool: ResMut<TrailPool>,
+    mut right: Local<bool>,
+) {
+    if valley.is_changed() {
+        pool.clear();
+        *right = false;
+        // Step is written in PostUpdate, so unread cues can still refer to
+        // the old region. Clear only this reader, never audio or VFX.
+        if !valley.is_added() {
+            cues.clear();
+        }
+    }
+    let weather = sky.0.weather;
+    pool.advance_weather_erasure(weather, time.delta_secs());
+    for cue in cues.read() {
+        let (kind, offset) = match cue {
+            Cue::Step => {
+                // The traveler faces local +Z, so local +X is the left side.
+                let step = if *right {
+                    (TrailKind::FootprintRight, -FOOT_OFFSET_M)
+                } else {
+                    (TrailKind::FootprintLeft, FOOT_OFFSET_M)
+                };
+                *right = !*right;
+                step
+            }
+            Cue::Dodge => (TrailKind::DodgeSkid, 0.0),
+            _ => continue,
+        };
+        let forward = player.rotation * Vec3::Z;
+        let heading = forward.x.atan2(forward.z);
+        let xz = (player.translation + player.rotation * Vec3::X * offset).xz();
+        if !xz.is_finite() || !heading.is_finite() {
+            continue;
+        }
+        let mut at = valley.point(xz);
+        let slab = paving.height(xz, f32::NEG_INFINITY);
+        let wet = matches!(weather, Weather::Rain | Weather::Storm);
+        let surface = match (wet, slab >= at.y) {
+            (true, true) => TrailSurface::WetCobble,
+            (true, false) => TrailSurface::Mud,
+            (false, _) => TrailSurface::DryCobble,
+        };
+        at.y = at.y.max(slab) + GROUND_LIFT_M;
+        // record_step delegates DodgeSkid without advancing the foot alternation.
+        pool.record_step(at, heading, kind, surface);
+    }
+}
+
+#[derive(Component)]
+struct Slot {
+    index: usize,
+    shown: Option<u64>,
+}
+
+// Immutable opacity levels avoid uploading a new material for every aging mark.
+const LEVELS: usize = 32;
+type Ramp = [Handle<StandardMaterial>; LEVELS];
+
+#[derive(Resource)]
+struct Inks {
+    step: Ramp,
+    skid: Ramp,
+}
+
+// Soft heel and forefoot, or two tapering streaks. Plane UV +V follows +Z.
+fn mask(skid: bool) -> Image {
+    const WIDTH: u32 = 32;
+    const HEIGHT: u32 = 64;
+    let mut pixels = [255_u8; (WIDTH * HEIGHT * 4) as usize];
+    let (rgba, _) = pixels.as_chunks_mut::<4>();
+    for (i, pixel) in rgba.iter_mut().enumerate() {
+        let x = (i as u32 % WIDTH) as f32 + 0.5;
+        let y = (i as u32 / WIDTH) as f32 + 0.5;
+        let u = 2.0 * x / WIDTH as f32 - 1.0;
+        let v = y / HEIGHT as f32;
+        let alpha = if skid {
+            let edge = (u.abs() - 0.48) / 0.39;
+            (1.0 - edge * edge).max(0.0) * (4.0 * v * (1.0 - v)).sqrt()
+        } else {
+            let heel = Vec2::new(u / 0.65, (v - 0.21) / 0.18);
+            let toe = Vec2::new(u / 0.91, (v - 0.69) / 0.29);
+            (1.0 - heel.length_squared().min(toe.length_squared())) * 3.0
+        };
+        pixel[3] = (255.0 * alpha.clamp(0.0, 1.0)) as u8;
+    }
+    Image::new(
+        Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels.to_vec(),
+        TextureFormat::Rgba8Unorm,
+        default(),
+    )
+}
+
+fn prepare(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let quad = meshes.add(Plane3d::default().mesh().size(1.0, 1.0));
+    let mut ramp = |skid| {
+        let texture = images.add(mask(skid));
+        std::array::from_fn(|i| {
+            materials.add(StandardMaterial {
+                base_color: Color::srgba(0.08, 0.10, 0.13, 0.65 * (i + 1) as f32 / LEVELS as f32),
+                base_color_texture: Some(texture.clone()),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                ..default()
+            })
+        })
+    };
+    let inks = Inks {
+        step: ramp(false),
+        skid: ramp(true),
+    };
+    for index in 0..MAX_TRAIL_SLOTS {
+        commands.spawn((
+            Slot { index, shown: None },
+            Mesh3d(quad.clone()),
+            MeshMaterial3d(inks.step[0].clone()),
+            NotShadowCaster,
+            Visibility::Hidden,
+        ));
+    }
+    commands.insert_resource(inks);
+}
+
+/// Half the span of the paving slope sample, about half a footprint width.
+const SLOPE_SPAN_M: f32 = 0.04;
+/// A street crown stays far below this grade. A curb or slab end is a step.
+const STEEPEST_PAVING_GRADE: f32 = 0.2;
+
+/// The way up from a mark: the terrain normal, or the crown of the paving.
+fn surface_normal(valley: &Valley, paving: &Paving, at: Vec3) -> Vec3 {
+    if at.y <= valley.ground.get_height_at(at.x, at.z) + GROUND_LIFT_M {
+        return Vec3::from_array(valley.ground.get_normal_at(at.x, at.z));
+    }
+    let grade = |axis: Vec2| {
+        let top = |offset: Vec2| paving.height(at.xz() + offset, f32::NEG_INFINITY);
+        let grade = (top(axis) - top(-axis)) / (2.0 * SLOPE_SPAN_M);
+        // Off the slab the height is infinite, and the mark stays level.
+        if grade.abs() <= STEEPEST_PAVING_GRADE {
+            grade
+        } else {
+            0.0
+        }
+    };
+    Vec3::new(
+        -grade(Vec2::X * SLOPE_SPAN_M),
+        1.0,
+        -grade(Vec2::Y * SLOPE_SPAN_M),
+    )
+    .normalize()
+}
+
+fn draw(
+    pool: Res<TrailPool>,
+    inks: Res<Inks>,
+    (valley, paving): (Res<Valley>, Res<Paving>),
+    mut quads: Query<(
+        &mut Slot,
+        &mut Transform,
+        &mut MeshMaterial3d<StandardMaterial>,
+        &mut Visibility,
+    )>,
+) {
+    for (mut slot, mut pose, mut material, mut visibility) in &mut quads {
+        let Some(mark) = pool.slots()[slot.index] else {
+            if slot.shown.is_some() {
+                slot.shown = None;
+                *visibility = Visibility::Hidden;
+            }
+            continue;
+        };
+        let skid = mark.kind == TrailKind::DodgeSkid;
+        if slot.shown != Some(mark.sequence) {
+            slot.shown = Some(mark.sequence);
+            *visibility = Visibility::Visible;
+            pose.translation = mark.position;
+            // Sample slope only when a slot is written.
+            let normal = surface_normal(&valley, &paving, mark.position);
+            pose.rotation =
+                Quat::from_rotation_arc(Vec3::Y, normal) * Quat::from_rotation_y(mark.heading_rad);
+            pose.scale = if skid {
+                Vec3::new(0.30, 1.0, 0.85)
+            } else {
+                Vec3::new(0.12, 1.0, 0.26)
+            };
+        }
+        let level = (mark.alpha * LEVELS as f32).ceil() as usize;
+        let ramp = if skid { &inks.skid } else { &inks.step };
+        let ink = &ramp[level.clamp(1, LEVELS) - 1];
+        if material.0 != *ink {
+            material.0 = ink.clone();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::hint::black_box;
+
+    #[test]
+    fn trails_system_records_steps_and_skids_erases_in_rain_and_caps_at_128() {
+        let (mut app, _, _) = scene();
+        for cue in [Cue::Step, Cue::Jump, Cue::Step, Cue::Dodge] {
+            app.world_mut().write_message(cue);
+        }
+        app.update();
+        let pool = app.world().resource::<TrailPool>();
+        assert_eq!(pool.active_count(), 3);
+        let [left, right, skid] = [0, 1, 2].map(|i| pool.slots()[i].unwrap());
+        assert_eq!(left.kind, TrailKind::FootprintLeft);
+        assert_eq!(right.kind, TrailKind::FootprintRight);
+        // Facing +Z, the left foot is on +X.
+        assert!(left.position.x > right.position.x);
+        assert_eq!(skid.kind, TrailKind::DodgeSkid);
+        assert_eq!(skid.surface, TrailSurface::WetCobble);
+        assert_eq!(skid.position.y, 0.1 + GROUND_LIFT_M);
+        assert_eq!(visible(&mut app), 3);
+
+        for _ in 0..MAX_TRAIL_SLOTS {
+            app.world_mut().write_message(Cue::Step);
+        }
+        app.update();
+        let pool = app.world().resource::<TrailPool>();
+        assert_eq!(pool.total_recorded(), 131);
+        assert_eq!(pool.active_count(), 128);
+        assert_eq!(pool.iter_fifo().next().unwrap().sequence, 3);
+        assert_eq!(visible(&mut app), 128);
+        let time = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(ERASURE_RAIN_S / 2.0));
+        };
+        time(&mut app);
+        app.update();
+        let step = app
+            .world()
+            .resource::<TrailPool>()
+            .iter_fifo()
+            .next()
+            .unwrap();
+        assert!((step.alpha - step.initial_alpha * 0.5).abs() < 1e-5);
+        time(&mut app);
+        app.update();
+        assert_eq!(app.world().resource::<TrailPool>().active_count(), 0);
+        assert_eq!(visible(&mut app), 0);
+    }
+
+    #[test]
+    fn recording_and_drawing_a_full_pool_allocate_nothing_after_startup() {
+        let (mut app, _, _) = scene();
+        let world = app.world_mut();
+        let mut record_system = IntoSystem::into_system(record);
+        let mut draw_system = IntoSystem::into_system(draw);
+        record_system.initialize(world);
+        draw_system.initialize(world);
+        for _ in 0..MAX_TRAIL_SLOTS {
+            world.write_message(Cue::Step);
+        }
+        record_system.run((), world).unwrap();
+        draw_system.run((), world).unwrap();
+        assert_eq!(
+            world.resource::<TrailPool>().active_count(),
+            MAX_TRAIL_SLOTS
+        );
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs(1));
+        world.write_message(Cue::Dodge);
+        let allocs = crate::heap::allocs(|| {
+            record_system.run((), world).unwrap();
+            draw_system.run((), world).unwrap();
+        });
+        assert_eq!(allocs, 0);
+        let pool = world.resource::<TrailPool>();
+        assert_eq!(pool.slots()[0].unwrap().kind, TrailKind::DodgeSkid);
+        assert!(pool.slots()[1].unwrap().age_s > 0.0);
+    }
+
+    #[test]
+    fn marks_tilt_with_a_crowned_street_and_stay_level_on_flat_slabs_and_edges() {
+        let (mut app, _, _) = scene();
+        let size = Vec2::new(4.0, 20.0);
+        let mut paving = Paving::default();
+        paving.crowned_slab(Vec3::new(8.0, 0.1, 8.0), size, vec![]);
+        paving.slab(Vec3::new(20.0, 0.1, 8.0), Vec2::splat(4.0));
+        let world = app.world_mut();
+        let valley = world.resource::<Valley>();
+        let normal = |x: f32| {
+            let top = paving.height(Vec2::new(x, 8.0), f32::NEG_INFINITY);
+            surface_normal(valley, &paving, Vec3::new(x, top + GROUND_LIFT_M, 8.0))
+        };
+        assert!(normal(8.0).distance(Vec3::Y) < 1e-4);
+        for side in [-1.0, 1.0] {
+            // y = camber * (1 - (x / half)^2) falls away from the centreline.
+            let slope = 2.0 * crate::street::CROWN_CAMBER_M * 1.0 / (2.0 * 2.0);
+            let up = normal(8.0 + side);
+            assert!((up.x / up.y - side * slope).abs() < 1e-3, "{side} {up}");
+            assert!(up.z.abs() < 1e-3);
+            // A slab end is a drop, not a slope.
+            assert_eq!(normal(20.0 + side * 1.99), Vec3::Y);
+        }
+        assert_eq!(normal(20.0), Vec3::Y);
+
+        // The written quad lies on the camber.
+        let expected = normal(8.0 + FOOT_OFFSET_M);
+        world.insert_resource(paving);
+        world.write_message(Cue::Step);
+        app.update();
+        let world = app.world_mut();
+        let (_, pose) = world
+            .query::<(&Slot, &Transform)>()
+            .iter(world)
+            .find(|(slot, _)| slot.shown.is_some())
+            .unwrap();
+        assert!((pose.rotation * Vec3::Y).distance(expected) < 1e-5);
+        assert!(expected.x > 0.0);
+    }
+
+    fn scene() -> (App, Entity, Entity) {
+        let (mut app, player, camera) = crate::exposure::test_scene();
+        let mut paving = Paving::default();
+        paving.slab(Vec3::new(8.0, 0.1, 8.0), Vec2::splat(4.0));
+        app.insert_resource(paving)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<StandardMaterial>>();
+        register(&mut app);
+        app.world_mut().resource_mut::<Sky>().0.weather = Weather::Rain;
+        app.update();
+        (app, player, camera)
+    }
+
+    fn visible(app: &mut App) -> usize {
+        let world = app.world_mut();
+        let mut slots = world.query_filtered::<&Visibility, (
+            With<Slot>,
+            With<Mesh3d>,
+            With<MeshMaterial3d<StandardMaterial>>,
+        )>();
+        assert_eq!(slots.iter(world).count(), MAX_TRAIL_SLOTS);
+        slots
+            .iter(world)
+            .filter(|v| **v == Visibility::Visible)
+            .count()
+    }
+
+    #[test]
+    fn trails_and_exposure_clear_cleanly_on_region_reset() {
+        let (mut app, _, camera) = scene();
+        app.world_mut().write_message(Cue::Step);
+        app.update();
+        assert_eq!(visible(&mut app), 1);
+        assert_eq!(
+            app.world()
+                .resource::<TrailPool>()
+                .wet_carryover_remaining(),
+            WET_CARRYOVER_STEPS
+        );
+        let world = app.world_mut();
+        world.write_message(Cue::Step);
+        world.resource_mut::<Valley>().id.x += 1;
+        world.resource_mut::<Sky>().0.time = elnath_sim::TimeOfDay::Night;
+        app.update();
+        assert_eq!(visible(&mut app), 0);
+        let pool = app.world().resource::<TrailPool>();
+        assert_eq!(pool.active_count(), 0);
+        assert_eq!(pool.wet_carryover_remaining(), 0);
+        assert_eq!(
+            app.world()
+                .get::<bevy::camera::Exposure>(camera)
+                .unwrap()
+                .ev100,
+            crate::exposure::MIN_EV100
+        );
+        app.world_mut().write_message(Cue::Step);
+        app.update();
+        assert_eq!(visible(&mut app), 1);
+        assert_eq!(
+            app.world().resource::<TrailPool>().slots()[0].unwrap().kind,
+            TrailKind::FootprintLeft
+        );
+    }
 
     #[test]
     fn ring_wraps_deterministically_in_fifo_order_at_128_slots() {

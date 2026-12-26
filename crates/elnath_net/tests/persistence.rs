@@ -4,8 +4,8 @@ mod common;
 use bevy_app::AppExit;
 use bevy_time::TimeUpdateStrategy;
 use elnath_net::{
-    LOOPBACK_KEY, LOOPBACK_SEAT_KEY, TICK, ZoneServer, enable_zone_saves, load_atlas, load_zone,
-    server,
+    LOOPBACK_KEY, LOOPBACK_SEAT_KEY, TICK, ZoneSave, ZoneServer, enable_zone_saves, load_atlas,
+    load_zone, server,
 };
 use std::fs;
 
@@ -19,6 +19,8 @@ fn one_seat_solo_server_solo_preserves_digest() {
     let mut solo = load_atlas(None, 42, 1).unwrap();
     solo.step(&[Gather]).unwrap();
     fs::write(&path, solo.save().unwrap()).unwrap();
+    assert!(load_zone(&path, 8, 2).is_err());
+    ZoneSave::import_solo(&path).unwrap();
     let (incoming, save) = load_zone(&path, 8, 2).unwrap();
     assert_eq!(incoming.digest().unwrap(), solo.digest().unwrap());
     let mut app = server(incoming, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, None);
@@ -31,10 +33,29 @@ fn one_seat_solo_server_solo_preserves_digest() {
     app.update();
     let zone = app.world().resource::<ZoneServer>();
     assert_eq!(zone.atlas().tick(), solo.tick() + 1);
-    let resumed = load_atlas(Some(&path), 8, 1).unwrap();
+    let mut resumed = load_atlas(Some(&path), 8, 1).unwrap();
     let uninterrupted = elnath_net::replay(solo, zone.frames()).unwrap();
     assert_eq!(resumed.digest().unwrap(), uninterrupted.digest().unwrap());
     assert_eq!(resumed.save().unwrap(), zone.atlas().save().unwrap());
+    drop(app);
+
+    // Solo play advances past both server generations without writing seats.
+    resumed.step(&[Gather]).unwrap();
+    let bytes = resumed.save().unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let seats = common::seat_file(&path);
+    let old = fs::read(&seats).unwrap();
+    let error = load_zone(&path, 8, 1).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("no checkpoint matching this atlas generation")
+    );
+    assert_eq!(fs::read(&seats).unwrap(), old);
+    ZoneSave::import_solo(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let (imported, _) = load_zone(&path, 8, 1).unwrap();
+    assert_eq!(imported.save().unwrap(), bytes);
     assert!(common::remove_zone_save(&path));
 }
 

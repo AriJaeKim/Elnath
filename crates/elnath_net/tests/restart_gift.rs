@@ -142,19 +142,25 @@ fn a_gift_resent_after_a_server_restart_gives_one_item() {
     let path = dir.join("zone.save");
     // A save from before seat numbers were kept, or from solo play.
     fs::write(&path, atlas.save().unwrap()).unwrap();
+    assert!(!seat_file(&path).exists());
+    ZoneSave::import_solo(&path).unwrap();
     let mut net = Net {
         server: serve(&path),
         client: manual(client()),
         path: path.clone(),
         npc,
     };
-    assert!(!seat_file(&path).exists());
     assert_eq!(net.join(), 0);
     assert_eq!(net.count(), (5, 0));
 
     // The server saved the gift. The client only knows that it was sent.
     let first = net.give_unseen();
-    assert_eq!(net.restart(|_| ()), first, "the seat remembers the gift");
+    // Re-importing a matching atlas must never reset its submission history.
+    assert_eq!(
+        net.restart(|path| ZoneSave::import_solo(path).unwrap()),
+        first,
+        "the seat remembers the gift"
+    );
     net.resend(first);
     assert_eq!(net.count(), (4, 1));
 
@@ -197,6 +203,20 @@ fn a_gift_resent_after_a_server_restart_gives_one_item() {
         assert_eq!((items(&solo).len(), gifts(&solo)), (1, 4));
     });
     assert_eq!(last, fourth);
+
+    // A second save can even have identical atlas bytes, peer, slot and local
+    // token address. Its fresh history must never receive the first world's gift.
+    let other = dir.join("other.save");
+    fs::copy(&path, &other).unwrap();
+    ZoneSave::import_solo(&other).unwrap();
+    leave(&mut net.client);
+    net.pump(SETTLE);
+    net.server = serve(&other);
+    assert_eq!(net.join(), 0);
+    assert_eq!(resend(&mut net.client), None);
+    net.run();
+    assert_eq!(net.owner().seq, 0);
+    assert_eq!(net.count(), (1, 4));
     drop(net);
     fs::remove_dir_all(dir).unwrap();
 }

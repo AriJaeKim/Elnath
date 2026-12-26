@@ -599,17 +599,8 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         zone.atlas().save().unwrap()
     );
     // Compare a return from the stored delta with the still-loaded world.
-    let mut skip = restored.tick();
-    let remaining = zone
-        .frames()
-        .iter()
-        .filter_map(|(ticks, intents)| {
-            let used = skip.min(u64::from(*ticks));
-            skip -= used;
-            let left = *ticks - used as u32;
-            (left > 0).then(|| (left, intents.clone()))
-        })
-        .collect();
+    let ticks = restored.tick()..zone.atlas().tick();
+    let remaining = zone.frames().subrange(hamlet(2).tick(), ticks);
     let resumed = replay(restored, &remaining).unwrap();
     assert_eq!(resumed.save().unwrap(), zone.atlas().save().unwrap());
 }

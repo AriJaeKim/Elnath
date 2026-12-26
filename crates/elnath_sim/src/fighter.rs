@@ -10,7 +10,11 @@ use crate::combat::{
 use crate::dodge::{DODGE_TICKS, MAX_DELAY_AFTER_DODGE};
 use crate::hitbox::{STRIKE_RECOVERY_TICKS, StrikeWeight, Target};
 use crate::terrain::Body;
-use elnath_core::{MAX_PRIMITIVE_COOLDOWN_TICKS, STAMINA_REGEN_DELAY_TICKS};
+use elnath_core::skill_forge::{
+    Catalyst, CompiledSkill, Delivery, FollowUp, Footwork, SkillRecipe, SkillWeight, Trigger,
+    compile_skill,
+};
+use elnath_core::{MAX_PRIMITIVE_COOLDOWN_TICKS, RulesRegistry, STAMINA_REGEN_DELAY_TICKS};
 use serde::{Deserialize, Serialize};
 
 /// Baseline maximum health points for an actor.
@@ -22,6 +26,9 @@ pub const BASE_POISE_THRESHOLD: u32 = 100;
 pub const GUARD_STANCE_DURATION_TICKS: u8 = 22;
 /// Longest legal post-strike recovery including heavy whiff penalty.
 pub const MAX_RECOVERY_PHASE_TICKS: u8 = STRIKE_RECOVERY_TICKS + 12;
+/// Ordinary strike damage matching `MECHANICS_LOCK.md` §4 and `hitbox.rs`.
+const LIGHT_STRIKE_DAMAGE: u32 = 10;
+const HEAVY_STRIKE_DAMAGE: u32 = 15;
 
 /// Final recovery ticks from which a dodge may start (`MECHANICS_LOCK.md` §4).
 pub const DODGE_CANCEL_RECOVERY_TICKS: u8 = 6;
@@ -61,6 +68,84 @@ pub struct PendingStrike {
 impl PendingStrike {
     pub fn valid(&self) -> bool {
         self.attack_id > 0 && (self.target.is_some() || self.aim != [0, 0])
+    }
+}
+
+/// The compiled technique behind the strike a fighter is throwing.
+///
+/// Kept beside the strike so a tick reads its timing without compiling again,
+/// and so replacing the scroll mid-swing cannot change the swing. The five
+/// slots let [`Fighter::valid`] derive every number again on restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TechniqueSwing {
+    pub delivery: Delivery,
+    pub footwork: Footwork,
+    pub trigger: Trigger,
+    pub catalyst: Catalyst,
+    pub follow_up: FollowUp,
+    pub startup_ticks: u8,
+    pub active_ticks: u8,
+    pub recovery_ticks: u8,
+    /// Recovery ticks, from its start, in which no dodge may start.
+    pub dodge_lock_ticks: u8,
+    /// The strike without its attack id and facing, which are both zero here.
+    pub strike: StrikeSpec,
+}
+
+impl TechniqueSwing {
+    /// The swing `skill` compiles to. Guard cost, pushback and hyper armor are
+    /// not compiled, so they come from the ordinary strike of the same weight.
+    pub fn from_compiled(skill: &CompiledSkill) -> Self {
+        let preset = match skill.weight {
+            SkillWeight::Light => StrikeSpec::light(0, [0, 0]),
+            SkillWeight::Heavy => StrikeSpec::heavy(0, [0, 0]),
+        };
+        Self {
+            delivery: skill.delivery,
+            footwork: skill.footwork,
+            trigger: skill.trigger,
+            catalyst: skill.catalyst,
+            follow_up: skill.follow_up,
+            startup_ticks: skill.startup_ticks,
+            active_ticks: skill.active_ticks,
+            recovery_ticks: skill.recovery_ticks,
+            dodge_lock_ticks: skill.dodge_cancel_lock_ticks,
+            strike: StrikeSpec {
+                reach_mm: skill.reach_mm,
+                cos_half_permille: skill.cos_half_permille,
+                rise_mm: skill.rise_mm,
+                base_damage: u32::from(skill.base_damage),
+                poise_damage: u32::from(skill.poise_damage),
+                hitstun_ticks: skill.stagger_ticks,
+                hitstop_ticks: skill.hitstop_ticks,
+                // The compiled recovery already is the whole recovery.
+                whiff_extra_recovery_ticks: 0,
+                ..preset
+            },
+        }
+    }
+
+    /// The strike as thrown.
+    pub fn spec(&self, attack_id: u32, facing: [i16; 2]) -> StrikeSpec {
+        StrikeSpec {
+            attack_id,
+            facing,
+            ..self.strike
+        }
+    }
+
+    /// Whether the five slots still compile to exactly these numbers.
+    fn valid(&self) -> bool {
+        let recipe = SkillRecipe::from_slots(
+            self.delivery,
+            self.footwork,
+            self.trigger,
+            self.catalyst,
+            self.follow_up,
+        );
+        compile_skill(&recipe, RulesRegistry::builtin())
+            .is_ok_and(|skill| Self::from_compiled(&skill) == *self)
     }
 }
 
@@ -168,7 +253,7 @@ impl TrainingSpirit {
 }
 
 /// Persistent combatant state attached to each actor's [`crate::Crafter`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fighter {
     pub hp: u32,
@@ -195,6 +280,43 @@ pub struct Fighter {
     /// hold. Keeps the fighter in the save until then. Blocks nothing.
     #[serde(default)]
     pub combat_recovery_ticks: u8,
+    /// Set from the start to the end of a strike thrown by a technique.
+    #[serde(default)]
+    pub technique: Option<TechniqueSwing>,
+}
+
+/// JSON omits an absent `technique`, so fights without one save as they did
+/// before techniques. Positional codecs always carry every field.
+impl Serialize for Fighter {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let include_technique = !s.is_human_readable() || self.technique.is_some();
+        let mut out = s.serialize_struct("Fighter", 17 + usize::from(include_technique))?;
+        out.serialize_field("hp", &self.hp)?;
+        out.serialize_field("max_hp", &self.max_hp)?;
+        out.serialize_field("poise_damage", &self.poise_damage)?;
+        out.serialize_field("poise_threshold", &self.poise_threshold)?;
+        out.serialize_field("combo_hits", &self.combo_hits)?;
+        out.serialize_field(
+            "post_stagger_immunity_ticks",
+            &self.post_stagger_immunity_ticks,
+        )?;
+        out.serialize_field("action", &self.action)?;
+        out.serialize_field("active_strike", &self.active_strike)?;
+        out.serialize_field("active_contacts", &self.active_contacts)?;
+        out.serialize_field("cooldown_ticks", &self.cooldown_ticks)?;
+        out.serialize_field("pvp_opted_in", &self.pvp_opted_in)?;
+        out.serialize_field("duel_id", &self.duel_id)?;
+        out.serialize_field("phase_ticks", &self.phase_ticks)?;
+        out.serialize_field("next_attack_id", &self.next_attack_id)?;
+        out.serialize_field("pending_strike", &self.pending_strike)?;
+        out.serialize_field("training_spirit", &self.training_spirit)?;
+        out.serialize_field("combat_recovery_ticks", &self.combat_recovery_ticks)?;
+        if include_technique {
+            out.serialize_field("technique", &self.technique)?;
+        }
+        out.end()
+    }
 }
 
 impl Default for Fighter {
@@ -217,11 +339,61 @@ impl Default for Fighter {
             pending_strike: None,
             training_spirit: None,
             combat_recovery_ticks: 0,
+            technique: None,
         }
     }
 }
 
 impl Fighter {
+    /// Whether a Training Spirit encounter is under way.
+    pub fn has_training_spirit(&self) -> bool {
+        self.training_spirit.is_some()
+    }
+
+    /// Resolve the same strike on activation and when validating a saved swing.
+    pub(crate) fn strike_spec(
+        &self,
+        weight: StrikeWeight,
+        attack_id: u32,
+        facing: [i16; 2],
+    ) -> StrikeSpec {
+        if let Some(technique) = self.technique {
+            return technique.spec(attack_id, facing);
+        }
+        match weight {
+            StrikeWeight::Light => StrikeSpec {
+                base_damage: LIGHT_STRIKE_DAMAGE,
+                ..StrikeSpec::light(attack_id, facing)
+            },
+            StrikeWeight::Heavy => StrikeSpec {
+                base_damage: HEAVY_STRIKE_DAMAGE,
+                ..StrikeSpec::heavy(attack_id, facing)
+            },
+        }
+    }
+
+    pub(crate) fn startup_ticks(&self) -> u8 {
+        self.technique.map_or(STARTUP_TICKS, |t| t.startup_ticks)
+    }
+
+    pub(crate) fn active_ticks(&self) -> u8 {
+        self.technique.map_or(ACTIVE_TICKS, |t| t.active_ticks)
+    }
+
+    /// Strike recovery before any whiff penalty.
+    pub(crate) fn recovery_ticks(&self) -> u8 {
+        self.technique
+            .map_or(STRIKE_RECOVERY_TICKS, |t| t.recovery_ticks)
+    }
+
+    /// Drop the strike under way, whatever started it.
+    pub(crate) fn clear_strike(&mut self) {
+        self.pending_strike = None;
+        self.active_strike = None;
+        self.active_contacts = ActiveAttackContacts::empty();
+        self.technique = None;
+    }
+
     /// Why this fighter has no control of their body, if they have none.
     pub(crate) fn check_control(&self) -> Result<(), &'static str> {
         match self.action {
@@ -237,7 +409,10 @@ impl Fighter {
         match self.action {
             CombatActionState::Startup | CombatActionState::Active => Err("Already mid-strike"),
             CombatActionState::Recovery { .. }
-                if self.phase_ticks > DODGE_CANCEL_RECOVERY_TICKS =>
+                if self.phase_ticks
+                    > self.technique.map_or(DODGE_CANCEL_RECOVERY_TICKS, |t| {
+                        t.recovery_ticks.saturating_sub(t.dodge_lock_ticks)
+                    }) =>
             {
                 Err("Still recovering from a strike")
             }
@@ -283,6 +458,18 @@ impl Fighter {
         if self.training_spirit.is_some_and(|spirit| !spirit.valid()) {
             return false;
         }
+        if let Some(technique) = self.technique {
+            let striking = match self.action {
+                CombatActionState::Startup => self
+                    .pending_strike
+                    .is_some_and(|strike| strike.weight == technique.strike.weight),
+                CombatActionState::Active | CombatActionState::Recovery { .. } => true,
+                _ => false,
+            };
+            if !striking || !technique.valid() {
+                return false;
+            }
+        }
         match self.action {
             CombatActionState::Neutral => {
                 self.phase_ticks == 0
@@ -291,7 +478,7 @@ impl Fighter {
                     && self.active_contacts == ActiveAttackContacts::empty()
             }
             CombatActionState::Startup => {
-                (1..=STARTUP_TICKS).contains(&self.phase_ticks)
+                (1..=self.startup_ticks()).contains(&self.phase_ticks)
                     && self
                         .pending_strike
                         .is_some_and(|ps| ps.valid() && ps.attack_id <= self.next_attack_id)
@@ -299,16 +486,20 @@ impl Fighter {
                     && self.active_contacts == ActiveAttackContacts::empty()
             }
             CombatActionState::Recovery { .. } => {
-                (1..=MAX_RECOVERY_PHASE_TICKS).contains(&self.phase_ticks)
+                let longest = self
+                    .technique
+                    .map_or(MAX_RECOVERY_PHASE_TICKS, |t| t.recovery_ticks);
+                (1..=longest).contains(&self.phase_ticks)
                     && self.pending_strike.is_none()
                     && self.active_strike.is_none()
                     && self.active_contacts == ActiveAttackContacts::empty()
             }
             CombatActionState::Active => {
-                (1..=ACTIVE_TICKS).contains(&self.phase_ticks)
+                (1..=self.active_ticks()).contains(&self.phase_ticks)
                     && self.pending_strike.is_none()
                     && self.active_strike.is_some_and(|spec| {
                         spec.is_valid()
+                            && spec == self.strike_spec(spec.weight, spec.attack_id, spec.facing)
                             && self.active_contacts.attack_id == Some(spec.attack_id)
                             && valid_contacts(&self.active_contacts)
                     })

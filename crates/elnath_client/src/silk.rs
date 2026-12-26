@@ -2,7 +2,7 @@
 use bevy::{
     asset::uuid_handle,
     camera::visibility::DynamicSkinnedMeshBounds,
-    gltf::GltfMaterialName,
+    gltf::{GltfMaterialName, GltfMeshName},
     light::NotShadowCaster,
     mesh::{
         MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexAttributeValues,
@@ -198,7 +198,7 @@ fn soak(shade: Res<crate::scenery::Shade>, mut materials: ResMut<Assets<Silk>>) 
 #[derive(Component)]
 pub struct Aster;
 
-/// Player override only. Overlays keep their own MToon material pass.
+/// Yura and local player overrides. Overlays keep their own MToon material pass.
 #[derive(Component)]
 pub struct CustomAvatar;
 
@@ -650,6 +650,8 @@ impl Material for Silk {
 pub(crate) struct Part {
     entity: Entity,
     name: Option<&'static GltfMaterialName>,
+    mesh_name: Option<&'static GltfMeshName>,
+    primitive_name: Option<&'static Name>,
     head_copy: Has<bevy_vrm1::prelude::VrmHeadOnly>,
     morph: Option<&'static MeshMorphWeights>,
     mesh: &'static Mesh3d,
@@ -658,11 +660,42 @@ pub(crate) struct Part {
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct Fabrics<'w> {
+pub(crate) struct Fabrics<'w, 's> {
     sources: Res<'w, Assets<MToonMaterial>>,
     materials: ResMut<'w, Assets<Silk>>,
     images: ResMut<'w, Assets<Image>>,
     meshes: Option<ResMut<'w, Assets<Mesh>>>,
+    yura: Local<'s, YuraMaps>,
+}
+
+/// Strong handles survive separate scene spawns and split eye primitives.
+#[derive(Default)]
+struct YuraMaps {
+    face: Option<Handle<Image>>,
+    iris: Option<Handle<Image>>,
+}
+
+impl YuraMaps {
+    fn get(&mut self, images: &mut Assets<Image>, kind: u32) -> Option<Handle<Image>> {
+        // The generator encodes face RGB as sRGB (alpha stays linear) and HDMF as data.
+        let (slot, bytes, srgb) = match kind {
+            FACE => (
+                &mut self.face,
+                include_bytes!("../../../assets/textures/yura/yura_face_sdf.png").as_slice(),
+                true,
+            ),
+            IRIS => (
+                &mut self.iris,
+                include_bytes!("../../../assets/textures/yura/yura_iris_hdmf.png").as_slice(),
+                false,
+            ),
+            _ => return None,
+        };
+        Some(
+            slot.get_or_insert_with(|| images.add(crate::paint::sheet(bytes, srgb)))
+                .clone(),
+        )
+    }
 }
 
 // glTF doesn't classify MToon extension textures as data. Reinterpret the
@@ -683,11 +716,22 @@ fn hosiery(name: &str) -> bool {
     name.contains("tights") || name.contains("hosiery")
 }
 
-pub(crate) fn surface(name: &str) -> (u32, bool) {
-    if hosiery(name) {
-        return (TIGHTS, true);
+// Check owner tokens before stripping the prefix. Ivory alone is a legacy eye paint.
+fn named_surface(name: &str) -> Option<(u32, bool)> {
+    if name
+        .split('.')
+        .any(|token| token.eq_ignore_ascii_case("teeth"))
+    {
+        return Some((DETAIL, false));
     }
-    let name = name.rsplit('.').next().unwrap_or(name);
+    hosiery(name).then_some((TIGHTS, true))
+}
+
+pub(crate) fn surface(name: &str) -> (u32, bool) {
+    named_surface(name).unwrap_or_else(|| paint_surface(name.rsplit('.').next().unwrap_or(name)))
+}
+
+fn paint_surface(name: &str) -> (u32, bool) {
     let kind = match name {
         "face" | "porcelain" => FACE,
         "skin" | "bodyskin" | "concha" => SKIN,
@@ -716,8 +760,8 @@ pub(crate) fn paint_name(name: &str) -> &str {
 }
 
 fn custom_surface(name: &str) -> (u32, bool) {
-    if hosiery(name) {
-        return (TIGHTS, true);
+    if let Some(surface) = named_surface(name) {
+        return surface;
     }
     let paint = paint_name(name).to_ascii_lowercase();
     match paint.as_str() {
@@ -729,7 +773,7 @@ fn custom_surface(name: &str) -> (u32, bool) {
         "velvet" => (CLOTH, true),
         "carbon" | "cloth" | "fabric" | "garment" | "jacket" | "shirt" | "shorts" | "pants"
         | "skirt" | "dress" | "scarf" | "primary" | "secondary" => (CLOTH, true),
-        _ => surface(&paint),
+        _ => paint_surface(&paint),
     }
 }
 
@@ -801,6 +845,7 @@ pub(crate) fn dress(
         mut materials,
         mut images,
         mut meshes,
+        mut yura,
     } = fabrics;
     // Split primitives and both eyes can share one imported sheet.
     let mut eye_maps = std::collections::HashMap::new();
@@ -867,7 +912,11 @@ pub(crate) fn dress(
         } else {
             (source.base_color.to_linear(), default(), default())
         };
-        let sweep = if custom && kind == IRIS {
+        // DressingRoom gives only Yura both markers. Local overrides and the
+        // bundled Aster must keep their own UV conventions.
+        let sweep = if custom && shipped && source.shading_shift_texture.is_none() {
+            yura.get(&mut images, kind)
+        } else if custom && kind == IRIS {
             source.shading_shift_texture.as_ref().and_then(|handle| {
                 eye_maps
                     .entry(handle.id())
@@ -924,7 +973,14 @@ pub(crate) fn dress(
             .remove::<MeshMaterial3d<MToonMaterial>>()
             .insert(MeshMaterial3d(silk));
         if matches!(kind, IRIS | SCLERA) || (!custom && matches!(kind, FACE | LASH)) {
-            commands.entity(part.entity).insert(Portrait(root));
+            let side = part
+                .mesh_name
+                .and_then(|mesh| EyeSide::from_name(&mesh.0))
+                .or_else(|| {
+                    part.primitive_name
+                        .and_then(|name| EyeSide::from_name(name.as_str()))
+                });
+            commands.entity(part.entity).insert(Portrait { root, side });
         }
         if outline && (!custom || custom_outline(source)) {
             if let Some(meshes) = meshes.as_deref_mut()
@@ -972,8 +1028,37 @@ pub(crate) fn dress(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EyeSide {
+    Left,
+    Right,
+    /// The name carries both side tokens, so one mesh covers both eyes.
+    Both,
+}
+
+impl EyeSide {
+    // Both Yura irises use CS.iris. The mesh carries the side, e.g. CS_Iris_L.CS.iris.
+    // A name with both sides, e.g. Eyes_L_R, covers both eyes and follows their average.
+    // Only a name with no side at all returns None and lets the next name decide.
+    fn from_name(name: &str) -> Option<Self> {
+        let has = |short: &str, long: &str| {
+            name.split(['_', '.', '-', ' ', '/'])
+                .any(|token| token.eq_ignore_ascii_case(short) || token.eq_ignore_ascii_case(long))
+        };
+        match (has("L", "Left"), has("R", "Right")) {
+            (true, false) => Some(Self::Left),
+            (false, true) => Some(Self::Right),
+            (true, true) => Some(Self::Both),
+            (false, false) => None,
+        }
+    }
+}
+
 #[derive(Component)]
-struct Portrait(Entity);
+struct Portrait {
+    root: Entity,
+    side: Option<EyeSide>,
+}
 
 fn paint_expression(
     parts: Query<(&Portrait, &MeshMaterial3d<Silk>)>,
@@ -981,7 +1066,7 @@ fn paint_expression(
     mut materials: ResMut<Assets<Silk>>,
 ) {
     for (portrait, handle) in &parts {
-        let Ok(weights) = roots.get(portrait.0) else {
+        let Ok(weights) = roots.get(portrait.root) else {
             continue;
         };
         let get = |name: &str| {
@@ -1001,9 +1086,13 @@ fn paint_expression(
                 Vec4::new(get("oh"), 0., get("happy"), get("relaxed")),
             )
         } else {
-            let blink = get("blink")
-                .max(0.5 * (get("blinkLeft") + get("blinkRight")))
-                .clamp(0., 1.);
+            let wink = match portrait.side {
+                Some(EyeSide::Left) => get("blinkLeft"),
+                Some(EyeSide::Right) => get("blinkRight"),
+                // A single mesh spanning both eyes has only one uniform.
+                Some(EyeSide::Both) | None => 0.5 * (get("blinkLeft") + get("blinkRight")),
+            };
+            let blink = get("blink").max(wink).clamp(0., 1.);
             (
                 Vec4::ZERO,
                 Vec4::new(
@@ -1480,6 +1569,227 @@ mod tests {
         );
     }
 
+    fn spawn_yura_portrait(
+        world: &mut World,
+    ) -> (Entity, std::collections::HashMap<String, [Entity; 2]>) {
+        use bevy::gltf::gltf::{Gltf, material::AlphaMode};
+
+        let vrm = Gltf::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/avatars/yura.vrm"),
+        )
+        .unwrap();
+        let root = world
+            .spawn((
+                CustomAvatar,
+                crate::avatar::Shipped,
+                EffectiveExpressionWeights::default(),
+            ))
+            .id();
+        let external = world.spawn(CustomAvatar).id();
+        let mut parts = std::collections::HashMap::new();
+        // Exercise dress with the opaque MToon primitives as named in the real GLB.
+        for mesh in vrm.meshes() {
+            for primitive in mesh.primitives() {
+                let material = primitive.material();
+                let Some(name @ ("CS.face" | "CS.iris" | "CS.sclera" | "CS.Teeth.ivory")) =
+                    material.name()
+                else {
+                    continue;
+                };
+                assert_eq!(material.alpha_mode(), AlphaMode::Opaque);
+                let mtoon = material.extension_value("VRMC_materials_mtoon").unwrap();
+                assert!(mtoon.get("shadingShiftTexture").is_none());
+                let handle = world
+                    .resource_mut::<Assets<MToonMaterial>>()
+                    .add(MToonMaterial::default());
+                let mesh_name = mesh.name().unwrap();
+                let pair = [root, external].map(|parent| {
+                    world
+                        .spawn((
+                            ChildOf(parent),
+                            GltfMaterialName(name.into()),
+                            GltfMeshName(mesh_name.into()),
+                            Mesh3d::default(),
+                            SkinnedMesh::default(),
+                            MeshMaterial3d(handle.clone()),
+                        ))
+                        .id()
+                });
+                assert!(parts.insert(mesh_name.to_owned(), pair).is_none());
+            }
+        }
+        assert_eq!(parts.len(), 8); // Face, two irises, four sclera/socket meshes and teeth.
+        (root, parts)
+    }
+
+    fn dressed(app: &App, entity: Entity) -> &Silk {
+        let handle = app.world().get::<MeshMaterial3d<Silk>>(entity).unwrap();
+        app.world()
+            .resource::<Assets<Silk>>()
+            .get(&handle.0)
+            .unwrap()
+    }
+
+    #[test]
+    fn shipped_yura_binds_shared_maps_only_to_the_bundled_rig() {
+        use bevy::render::render_resource::TextureFormat;
+        let mut app = dressing_app();
+        let (root, parts) = spawn_yura_portrait(app.world_mut());
+        app.update();
+        let images = app.world().resource::<Assets<Image>>();
+        assert_eq!(images.len(), 2);
+        for &[_, other] in parts.values() {
+            let local = dressed(&app, other);
+            assert_eq!(local.has_sweep, 0);
+            assert!(local.sweep.is_none());
+        }
+        let face = dressed(&app, parts["CS_Master_Female_Welded_Skin.CS.face"][0]);
+        assert_eq!((face.kind, face.has_sweep), (FACE, 3));
+        let face_map = face.sweep.clone().unwrap();
+        assert_eq!(
+            images.get(&face_map).unwrap().texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        let irises = ["CS_Iris_L.CS.iris", "CS_Iris_R.CS.iris"].map(|name| parts[name][0]);
+        let maps = irises.map(|eye| {
+            let iris = dressed(&app, eye);
+            assert_eq!((iris.kind, iris.has_sweep), (IRIS, 1));
+            iris.sweep.clone().unwrap()
+        });
+        assert_eq!(maps[0], maps[1]);
+        assert_eq!(
+            images.get(&maps[0]).unwrap().texture_descriptor.format,
+            TextureFormat::Rgba8Unorm
+        );
+
+        // A later spawn (including a head-only copy with just a primitive name)
+        // must not decode or allocate either sheet again.
+        let world = app.world_mut();
+        let source = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        let [later_face, later_iris] = [("CS.face", "Face"), ("CS.iris", "Iris.Left/VrmHeadOnly")]
+            .map(|(paint, name)| {
+                world
+                    .spawn((
+                        ChildOf(root),
+                        GltfMaterialName(paint.into()),
+                        Name::new(name),
+                        Mesh3d::default(),
+                        SkinnedMesh::default(),
+                        MeshMaterial3d(source.clone()),
+                    ))
+                    .id()
+            });
+        app.update();
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 2);
+        assert_eq!(dressed(&app, later_face).sweep.as_ref(), Some(&face_map));
+        assert_eq!(dressed(&app, later_iris).sweep.as_ref(), Some(&maps[0]));
+        assert!(matches!(
+            app.world().get::<Portrait>(later_iris).unwrap().side,
+            Some(EyeSide::Left)
+        ));
+    }
+
+    #[test]
+    fn a_name_with_both_sides_keeps_the_average_of_both_eyes() {
+        for (name, side) in [
+            ("CS_Iris_L.CS.iris", Some(EyeSide::Left)),
+            ("CS_Iris_R.CS.iris", Some(EyeSide::Right)),
+            ("eye left", Some(EyeSide::Left)),
+            ("Eyes_L_R", Some(EyeSide::Both)),
+            ("Eyes_R_L", Some(EyeSide::Both)),
+            ("Right-Left/iris", Some(EyeSide::Both)),
+            ("Lash_Rim", None),
+        ] {
+            assert_eq!(EyeSide::from_name(name), side, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_combined_mesh_name_outranks_a_one_sided_primitive_name() {
+        let mut app = dressing_app();
+        app.add_systems(PostUpdate, paint_expression.after(dress));
+        let (root, _) = spawn_yura_portrait(app.world_mut());
+        let world = app.world_mut();
+        let source = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        // A mesh name with no side still lets the primitive decide.
+        let cases = [
+            ("Eyes_L_R", EyeSide::Both, 0.5),
+            ("Eyes", EyeSide::Left, 1.),
+        ];
+        let eyes = cases.map(|(mesh, ..)| {
+            world
+                .spawn((
+                    ChildOf(root),
+                    GltfMaterialName("CS.iris".into()),
+                    GltfMeshName(mesh.into()),
+                    Name::new("Iris.Left"),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(source.clone()),
+                ))
+                .id()
+        });
+        app.update();
+        let mut weights = app
+            .world_mut()
+            .get_mut::<EffectiveExpressionWeights>(root)
+            .unwrap();
+        weights.0.clear();
+        weights.0.insert("blinkLeft".into(), 1.);
+        app.update();
+        for (eye, (mesh, side, blink)) in eyes.into_iter().zip(cases) {
+            let portrait = app.world().get::<Portrait>(eye).unwrap();
+            assert_eq!(portrait.side, Some(side), "{mesh}");
+            assert_eq!(dressed(&app, eye).expression.y, blink, "{mesh}");
+        }
+    }
+
+    #[test]
+    fn shipped_yura_winks_without_shading_teeth_or_the_open_eye() {
+        let mut app = dressing_app();
+        app.add_systems(PostUpdate, paint_expression.after(dress));
+        let (root, parts) = spawn_yura_portrait(app.world_mut());
+        app.update();
+        let irises = ["CS_Iris_L.CS.iris", "CS_Iris_R.CS.iris"].map(|name| parts[name][0]);
+        let teeth = parts["CS_UpperTeeth.CS.Teeth.ivory"][0];
+        let neutral = dressed(&app, teeth).clone();
+        assert_eq!((neutral.kind, neutral.expression), (DETAIL, Vec4::ZERO));
+        assert!(app.world().get::<Portrait>(teeth).is_none());
+        let sclera = ["CS_Sclera_L.CS.sclera", "CS_Sclera_R.CS.sclera"].map(|name| parts[name][0]);
+        let sockets =
+            ["CS_EyeSocket_L.CS.sclera", "CS_EyeSocket_R.CS.sclera"].map(|name| parts[name][0]);
+        for (key, expected) in [
+            ("blinkLeft", [1., 0.]),
+            ("blinkRight", [0., 1.]),
+            ("blink", [1., 1.]),
+        ] {
+            let mut weights = app
+                .world_mut()
+                .get_mut::<EffectiveExpressionWeights>(root)
+                .unwrap();
+            weights.0.clear();
+            weights.0.insert(key.into(), 1.);
+            app.update();
+            assert_eq!(dressed(&app, teeth), &neutral, "{key}");
+            for eyes in [irises, sclera, sockets] {
+                for (eye, closed) in eyes.into_iter().zip(expected) {
+                    let blink = dressed(&app, eye).expression.y;
+                    assert_eq!(blink, closed, "{key}");
+                    let (base, glint) = eval_iris(blink, 0.5);
+                    if closed == 0. {
+                        assert_eq!((base, glint), (1., 1.));
+                    } else {
+                        assert!(base < 1. && glint == 0.);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn custom_irises_share_linear_hdmf_without_changing_paint_or_aster() {
         use bevy::render::render_resource::TextureFormat;
@@ -1599,7 +1909,12 @@ mod tests {
             ("Hair lilac", HAIR, true),
             ("Iris Tide Steel", IRIS, false),
             ("Lash.001 Brow", LASH, false),
-            ("ivory SCLERA", SCLERA, false),
+            ("ivory eye.ivory SCLERA", SCLERA, false),
+            (
+                "CS.Teeth.ivory teeth.ivory.001 Mouth.TEETH.enamel",
+                DETAIL,
+                false,
+            ),
             ("ink", LEATHER, false),
             ("Boot Leather", LEATHER, true),
             ("Gold Jade.001", JEWEL, false),
@@ -1721,7 +2036,7 @@ mod tests {
         ("CS.lower.lash", LASH),
         ("CS.Tongue.lip", DETAIL),
         ("CS.lash", LASH),
-        ("CS.Teeth.ivory", SCLERA),
+        ("CS.Teeth.ivory", DETAIL),
         ("VH.Apron.cotton", CLOTH),
         ("VH.BootLeather.leather", LEATHER),
         ("VH.BootStrap.leather", LEATHER),
@@ -1935,7 +2250,7 @@ mod tests {
         assert!(shader.contains("clamp(0.55 * fwidth(t), 0.004, 0.16)"));
         // Hair, leather, metal and lace all take it.
         for user in [
-            "strand_specular(n, in.up, halfway, uv, base, spread)",
+            "strand_specular(n, in.up, halfway, uv, base, spread, hair_sweep)",
             "let alpha = widened(surface.roughness, spread);",
             "anisotropic_sheen(n, in.up, eye, halfway, 0.0, spread)",
         ] {
@@ -2399,24 +2714,28 @@ mod tests {
             rest.split_once("\n}\n").unwrap().0
         };
 
-        // `hair_ring` and `strand_specular` must guard their `sweep` reads with `has_sweep`.
+        // Hair and face each read one texel. Iris depth, mid, end and lobe UVs differ.
         for func in ["fn hair_ring(", "fn strand_specular("] {
-            let code = body(func);
-            let (before, after) = code.split_once("if silk.has_sweep != 0u {").expect(func);
-            assert!(
-                !before.contains("textureSample(sweep,"),
-                "{func} samples sweep before checking has_sweep"
-            );
-            assert_eq!(after.matches("textureSample(sweep,").count(), 1, "{func}");
+            assert!(!body(func).contains("textureSample(sweep,"), "{func}");
         }
-
-        // Every sweep texture read across the shader stays inside a `has_sweep != 0u` path.
-        // (`face_light`, custom FACE `.ba` blush/occlusion, and `recessed_uv` are all gated.)
-        assert_eq!(shader.matches("textureSample(sweep,").count(), 8);
+        assert!(shader.contains("if silk.has_sweep != 0u {\n            hair_sweep = textureSample(sweep, field_sampler, uv).r;"));
+        assert!(shader.contains("root_distance_m(in.point, uv), hair_sweep)"));
+        assert_eq!(shader.matches("textureSample(sweep,").count(), 6);
+        // The iris reads depth at the surface, two steps along the protected ray, then the lobe.
+        for sample in [
+            "let hdmf = textureSample(sweep, field_sampler, in.uv);",
+            "let mid = saturate(uv + 0.5 * protected_ray);",
+            "let middle = 0.5 - textureSample(sweep, field_sampler, mid).g;",
+            "let end_uv = saturate(uv + protected_ray);",
+            "let last = -textureSample(sweep, field_sampler, end_uv).g;",
+            "let lobe = textureSample(sweep, field_sampler, uv).r;",
+        ] {
+            assert_eq!(shader.matches(sample).count(), 1, "{sample}");
+        }
         assert_eq!(shader.matches(" face_light(").count(), 2); // def + gated call
         assert_eq!(shader.matches(" recessed_uv(").count(), 2); // def + gated call
         assert!(shader.contains(
-            "if silk.kind == FACE && silk.has_sweep != 0u {\n        let face = face_light("
+            "if silk.kind == FACE && silk.has_sweep != 0u {\n        let face_map = textureSample(sweep, field_sampler, uv);"
         ));
         assert!(shader.contains("else if silk.kind == IRIS && silk.has_sweep != 0u {"));
 
@@ -3077,6 +3396,18 @@ mod tests {
         );
     }
 
+    fn eval_iris(blink: f32, uv_y: f32) -> (f32, f32) {
+        let smoothstep = |lo: f32, hi: f32, x: f32| {
+            let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let lid_drop = 0.58 * blink;
+        let lid_shadow = 0.81 + 0.19 * smoothstep(0.08 + lid_drop, 0.43 + lid_drop, uv_y);
+        let lid_close = 1.0 - 0.72 * smoothstep(0.55, 0.98, blink);
+        let glint_vis = 1.0 - smoothstep(0.20, 0.88, blink);
+        (lid_shadow * lid_close, glint_vis)
+    }
+
     #[test]
     fn custom_face_map_ba_channels_and_custom_iris_blink_contract() {
         use bevy::render::render_resource::{ShaderType, TextureFormat};
@@ -3089,7 +3420,7 @@ mod tests {
             "const SWEEP_PRESENT: u32 = 1u;",
             "const SWEEP_FACE_AUX_BA: u32 = 2u;",
             "} else if (silk.has_sweep & SWEEP_FACE_AUX_BA) != 0u {",
-            "let face_aux = textureSample(sweep, field_sampler, uv).ba;",
+            "let face_aux = face_map.ba;",
             "const FACE_BLUSH_TINT: vec3<f32> = ",
             "const FACE_BLUSH_STRENGTH: f32 = ",
             "const FACE_BLUSH_SCATTER: f32 = ",
@@ -3213,7 +3544,7 @@ mod tests {
             assert_eq!(sweep_flag_of(ext_rgba), SWEEP_PRESENT);
             assert_eq!(sweep_flag_of(yura_rgb), SWEEP_PRESENT);
             assert_eq!(sweep_flag_of(yura_rgba), SWEEP_PRESENT | SWEEP_FACE_AUX_BA);
-            assert_eq!(sweep_flag_of(yura_none), 0);
+            assert_eq!(sweep_flag_of(yura_none), SWEEP_PRESENT | SWEEP_FACE_AUX_BA);
             // Verify external RGB map (0.5, 0.5, 1.0, 1.0) gets zero blush using its dressed flag.
             let (b_mul, s_add, k_out, sh_mul) =
                 eval_face_aux(sweep_flag_of(ext_rgb), external_rgb_texel, 0.9);
@@ -3224,17 +3555,6 @@ mod tests {
         }
 
         // 2. Custom iris blink occlusion curve: full glint at open, zero glint at closed.
-        let smoothstep = |lo: f32, hi: f32, x: f32| {
-            let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        };
-        let eval_iris = |blink: f32, uv_y: f32| {
-            let lid_drop = 0.58 * blink;
-            let lid_shadow = 0.81 + 0.19 * smoothstep(0.08 + lid_drop, 0.43 + lid_drop, uv_y);
-            let lid_close = 1.0 - 0.72 * smoothstep(0.55, 0.98, blink);
-            let glint_vis = 1.0 - smoothstep(0.20, 0.88, blink);
-            (lid_shadow * lid_close, glint_vis)
-        };
         let (open_base, open_glint) = eval_iris(0.0, 0.5);
         let (half_base, half_glint) = eval_iris(0.5, 0.5);
         let (closed_base, closed_glint) = eval_iris(1.0, 0.5);

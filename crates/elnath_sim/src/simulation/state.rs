@@ -345,13 +345,22 @@ impl Simulation {
         crafter: Crafter,
     ) -> Result<(), &'static str> {
         let actors = self.state.actors.len();
-        if slot >= actors || !self.terrain.valid(body) || !self.valid_crafter(&crafter, &self.state)
+        if slot >= actors
+            || !self.terrain.valid(body)
+            || !self.valid_crafter(slot, &crafter, &self.state)
         {
             return Err("Invalid actor");
         }
         self.state.actors[slot] = body;
         self.state.crafters[slot] = crafter;
         Ok(())
+    }
+
+    /// End the Training Spirit encounter of the actor in `slot`, if any.
+    pub(crate) fn end_encounter(&mut self, slot: usize) {
+        if let Some(crafter) = self.state.crafters.get_mut(slot) {
+            crafter.exit_encounter();
+        }
     }
 
     /// Take an actor out of this region. Their slot parks at the spawn with

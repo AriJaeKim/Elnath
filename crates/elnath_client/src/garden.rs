@@ -331,27 +331,35 @@ pub struct GrassAssets<'w> {
 }
 
 impl GrassAssets<'_> {
-    pub fn plant(mut self, commands: &mut Commands, valley: &Valley, region: &Region) {
+    pub fn plant(
+        mut self,
+        commands: &mut Commands,
+        valley: &Valley,
+        region: &Region,
+        cached: Option<&bevy_grass::GrassField>,
+    ) {
         use bevy_grass::{GrassField, GrassFieldOverrides, GrassStyle};
         const CELL_M: f32 = 0.5;
         let span = (region.side - 1) as f32 * valley.ground.scale();
         let center = Vec2::splat(span * 0.5);
-        // Field samplers receive offsets from the center. Region samples
-        // start at the corner, exactly like the rendered height map.
-        let mut style = GrassStyle::CEL_FIELD;
-        style.blade.width = 0.047;
-        style.density = 39.;
-        // Rounding to two bands turned every blade in deep shade pure black.
-        style.toon_bands = 0;
-        style.blade.root_color = Color::srgb(0.13, 0.21, 0.17);
-        style.blade.tip_color = Color::srgb(0.47, 0.54, 0.32);
-        style.variation.patch_color = Color::srgb(0.88, 0.87, 0.66);
-        style.ground_tint.color = Color::srgb(0.27, 0.32, 0.22);
-        let field = GrassField::new(Vec2::splat(span), style, &mut self.styles)
-            .with_ground_from_fn(&mut self.images, CELL_M, |p| valley.point(p + center).y)
-            .with_density_from_fn(&mut self.images, CELL_M, |p| {
-                density(valley, region, p + center)
-            });
+        let field = cached.cloned().unwrap_or_else(|| {
+            // Field samplers receive offsets from the center. Region samples
+            // start at the corner, exactly like the rendered height map.
+            let mut style = GrassStyle::CEL_FIELD;
+            style.blade.width = 0.047;
+            style.density = 39.;
+            // Rounding to two bands turned every blade in deep shade pure black.
+            style.toon_bands = 0;
+            style.blade.root_color = Color::srgb(0.13, 0.21, 0.17);
+            style.blade.tip_color = Color::srgb(0.47, 0.54, 0.32);
+            style.variation.patch_color = Color::srgb(0.88, 0.87, 0.66);
+            style.ground_tint.color = Color::srgb(0.27, 0.32, 0.22);
+            GrassField::new(Vec2::splat(span), style, &mut self.styles)
+                .with_ground_from_fn(&mut self.images, CELL_M, |p| valley.point(p + center).y)
+                .with_density_from_fn(&mut self.images, CELL_M, |p| {
+                    density(valley, region, p + center)
+                })
+        });
         commands.spawn((
             crate::RegionVisual,
             field,

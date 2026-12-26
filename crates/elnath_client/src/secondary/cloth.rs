@@ -3,9 +3,8 @@
 //! uses XPBD multipliers at 120 Hz and welds sewn panel boundaries by index.
 use super::{
     clock::Anchor,
-    contact::Body,
     corrective::{ELBOW, HAND},
-    threadfit,
+    threadfit::{self, Body, Shifts},
 };
 use crate::{
     customizer::Studio,
@@ -150,7 +149,7 @@ const BOX_SLACK_M: f32 = 1e-5;
 
 /// A box around each body capsule and its contact margin, from where it was to
 /// where it is. Anything outside one cannot touch that capsule.
-struct Reach([Bounds; 10]);
+struct Reach([Bounds; threadfit::SHAPES]);
 
 impl Reach {
     fn new(old: &Body, now: &Body) -> Self {
@@ -236,6 +235,9 @@ pub(super) struct Cloth {
     // Anchor poses at the start of the current quiet window, or at the last
     // far-hold reseed.
     still: Vec<Anchor>,
+    still_shifts: Shifts,
+    // World-space patch motion never changes a layer seat or pelvis transport.
+    pub shifts: Shifts,
     // Wind when that window opened, in m/s^2.
     still_wind: Vec3,
     quiet: u32,
@@ -457,14 +459,30 @@ impl Cloth {
         anchor
     }
 
-    fn guide(n: &Node, a: &[Anchor]) -> Vec3 {
+    fn guide(n: &Node, a: &[Anchor], shifts: &Shifts) -> Vec3 {
         let anchor = Self::seat(n.layer, a);
         let local = if n.layer == Layer::Skirt {
             threadfit::drape(n.local, a)
         } else {
             n.local
         };
-        anchor.translation + anchor.rotation * local * anchor.scale.y
+        let mut guide = anchor.translation + anchor.rotation * local * anchor.scale.y;
+        if !n.free {
+            // Only outward movement on the affected face moves a seam.
+            let side = usize::from(local.x < 0.);
+            let forward = anchor.rotation * Vec3::Z;
+            match n.layer {
+                Layer::Jacket => guide += forward * shifts[side].dot(forward).max(0.),
+                Layer::Skirt if local.z < 0. => {
+                    // Taper to zero at the side seam. A full step there
+                    // stretches the cross links and pulls the front row back.
+                    let rear = -n.layer.outward(local).z;
+                    guide += forward * shifts[2 + side].dot(forward).min(0.) * rear;
+                }
+                _ => {}
+            }
+        }
+        guide
     }
 
     pub fn reset(&mut self) {
@@ -485,11 +503,20 @@ impl Cloth {
         self.asleep_measured = false;
     }
 
-    fn anchors_still(from: &[Anchor], to: &[Anchor]) -> bool {
+    fn anchors_still(&self, to: &[Anchor]) -> bool {
+        let from = &self.still;
         if from.len() != to.len() || to.len() <= 2 {
             return false;
         }
         let shift = STILL_SHIFT_M * to[2].pose.scale.y;
+        if self
+            .shifts
+            .iter()
+            .zip(self.still_shifts)
+            .any(|(a, b)| a.distance(b) > shift)
+        {
+            return false;
+        }
         // 1 - |cos(angle / 2)| for a small angle.
         let turn = STILL_TURN_RAD * STILL_TURN_RAD / 8.;
         from.iter().zip(to).all(|(from, to)| {
@@ -502,13 +529,13 @@ impl Cloth {
     // Count steps since the anchors or the wind last left the quiet window. Comparing
     // with where the window opened means a slow creep still wakes the cloth.
     fn watch(&mut self, a: &[Anchor]) {
-        let still = self.still_wind.distance(self.wind) <= STILL_WIND_MPS2
-            && Self::anchors_still(&self.still, a);
+        let still = self.still_wind.distance(self.wind) <= STILL_WIND_MPS2 && self.anchors_still(a);
         if still {
             self.quiet = self.quiet.saturating_add(1);
         } else {
             self.wake();
             self.still.extend_from_slice(a);
+            self.still_shifts = self.shifts;
             self.still_wind = self.wind;
         }
     }
@@ -534,10 +561,10 @@ impl Cloth {
         {
             self.reseeds += 1;
         }
-        let body = threadfit::envelope(a);
+        let body = threadfit::envelope(a, &self.shifts);
         let reach = Reach::new(&body, &body);
         for n in &mut self.nodes {
-            n.target = Self::guide(n, a);
+            n.target = Self::guide(n, a, &self.shifts);
             n.p = Self::fit(&body, &reach, n.target);
         }
         // Fit positions only. The pattern's cut lengths survive every reset.
@@ -571,10 +598,10 @@ impl Cloth {
             if self.far_fitted
                 && self.old.is_some()
                 && !self.display.is_empty()
-                && Self::anchors_still(&self.still, a)
+                && self.anchors_still(a)
             {
                 if measure && !self.far_measured {
-                    let body = threadfit::envelope(a);
+                    let body = threadfit::envelope(a, &self.shifts);
                     self.measure(&body);
                     self.far_measured = true;
                 }
@@ -585,9 +612,10 @@ impl Cloth {
             self.reseed(a);
             self.still.clear();
             self.still.extend_from_slice(a);
+            self.still_shifts = self.shifts;
             self.far_fitted = true;
             if measure {
-                let body = threadfit::envelope(a);
+                let body = threadfit::envelope(a, &self.shifts);
                 self.measure(&body);
                 self.far_measured = true;
             } else {
@@ -598,16 +626,16 @@ impl Cloth {
         if self.stats.asleep
             && self.display_settled
             && !self.display.is_empty()
-            && Self::anchors_still(&self.still, a)
+            && self.anchors_still(a)
         {
             if measure && !self.asleep_measured {
-                let body = threadfit::envelope(a);
+                let body = threadfit::envelope(a, &self.shifts);
                 self.measure(&body);
                 self.asleep_measured = true;
             }
             return;
         }
-        let body = threadfit::envelope(a);
+        let body = threadfit::envelope(a, &self.shifts);
         let carry = LAYERS.map(|layer| {
             let from = self.seats[layer as usize];
             let to = Self::seat(layer, a);
@@ -622,7 +650,7 @@ impl Cloth {
             if n.free {
                 p
             } else {
-                p + (Self::guide(n, a) - carry(n.target))
+                p + (Self::guide(n, a, &self.shifts) - carry(n.target))
             }
         }));
         self.project_faces(&body, &Reach::new(&body, &body), false);
@@ -630,7 +658,7 @@ impl Cloth {
         if measure {
             self.measure(&body);
         }
-        if self.stats.asleep && Self::anchors_still(&self.still, a) {
+        if self.stats.asleep && self.anchors_still(a) {
             self.display_settled = true;
             self.asleep_measured = measure;
         } else {
@@ -709,7 +737,7 @@ impl Cloth {
         }
         let points = ids.map(|i| self.display[i]);
         let bounds = around(points);
-        let near = (0..body.shapes.len()).any(|i| !reach.misses(i, bounds));
+        let near = (0..body.active).any(|i| !reach.misses(i, bounds));
         let hit = near.then(|| threadfit::closest(points, body, THICKNESS * 0.75));
         let Some((_, index, normal)) = hit.flatten() else {
             self.cleared[face] = self.moves;
@@ -873,13 +901,13 @@ impl Cloth {
     fn fit(body: &Body, reach: &Reach, mut p: Vec3) -> Vec3 {
         let near = |i: usize, q: Vec3| !reach.misses(i, (q.into(), q.into()));
         let clear = |q| {
-            let mut shapes = body.shapes.iter().enumerate();
+            let mut shapes = body.shapes[..body.active].iter().enumerate();
             shapes.all(|(i, s)| !near(i, q) || s.gap(q, THICKNESS) >= -0.00001)
         };
         for _ in 0..6 {
             let mut changed = false;
             let mut normal = Vec3::ZERO;
-            for (i, s) in body.shapes.into_iter().enumerate() {
+            for (i, s) in body.shapes[..body.active].iter().copied().enumerate() {
                 changed |= near(i, p) && s.push(&mut p, THICKNESS, &mut normal, Vec3::Z);
             }
             if !changed || clear(p) {
@@ -937,7 +965,12 @@ impl Cloth {
         let settling = self.quiet > SETTLE_STEPS;
         let still = std::mem::take(&mut self.still);
         let a = if settling { &still[..] } else { a };
-        let body = threadfit::envelope(a);
+        let shifts = if settling {
+            &self.still_shifts
+        } else {
+            &self.shifts
+        };
+        let body = threadfit::envelope(a, shifts);
         let scale = a[2].pose.scale.y;
         let mut old = self.old.unwrap_or(body);
         let carry = old.transport(body.hips);
@@ -947,7 +980,7 @@ impl Cloth {
         self.before.clear();
         self.before.extend(self.nodes.iter().map(|n| n.p));
         for n in &mut self.nodes {
-            let target = Self::guide(n, a);
+            let target = Self::guide(n, a, shifts);
             n.target = target;
             n.p = carry(n.p);
             n.prev = carry(n.prev);
@@ -1000,7 +1033,11 @@ impl Cloth {
                 let from = Vec3A::from(n.prev);
                 let path = |p: Vec3| (from.min(p.into()), from.max(p.into()));
                 let mut bounds = path(n.p);
-                for (i, (s, before)) in body.shapes.iter().zip(old.shapes).enumerate() {
+                for (i, (s, before)) in body.shapes[..body.active.max(old.active)]
+                    .iter()
+                    .zip(old.shapes.iter().copied())
+                    .enumerate()
+                {
                     if !swept.misses(i, bounds) && s.resolve(before, n.prev, &mut n.p, THICKNESS) {
                         self.stats.body_hits += 1;
                         bounds = path(n.p);
@@ -1021,7 +1058,7 @@ impl Cloth {
             }
             let peak = &mut self.stats.peak_mm[n.layer as usize];
             *peak = peak.max(n.p.distance(n.target) * 1000.);
-            for (i, s) in body.shapes.into_iter().enumerate() {
+            for (i, s) in body.shapes[..body.active].iter().copied().enumerate() {
                 if reach.misses(i, (n.p.into(), n.p.into())) {
                     continue;
                 }
@@ -1310,7 +1347,7 @@ mod tests {
     #[test]
     fn a_pin_on_the_axis_of_overlapping_capsules_is_fitted_before_solving() {
         let a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
-        let body = Body::new(&a);
+        let body = threadfit::envelope(&a, &default());
         let p = Cloth::fit(&body, &Reach::new(&body, &body), Vec3::ZERO);
         assert!(body.shapes.iter().all(|s| s.gap(p, THICKNESS) >= -0.00001));
     }
@@ -1332,6 +1369,110 @@ mod tests {
     }
 
     #[test]
+    fn front_chest_and_rear_glute_morphs_preserve_opposite_clearance() {
+        let a = standing();
+        let skeleton = threadfit::envelope(&a, &default());
+        let mut rest = Cloth::pattern();
+        rest.reseed(&a);
+        rest.prepare_display(&a, true);
+        for (region, delta, affected, opposite, capsule) in [
+            (0, Vec3::Z * 0.020, Layer::Jacket, Layer::Scarf, 9),
+            (2, Vec3::NEG_Z * 0.020, Layer::Skirt, Layer::Skirt, 8),
+        ] {
+            let mut posed = Cloth::pattern();
+            posed.shifts[region..region + 2].fill(delta);
+            posed.reseed(&a);
+            posed.prepare_display(&a, true);
+            assert_eq!(posed.seats, rest.seats);
+            let body = posed.old.unwrap();
+            let original = skeleton.shapes[capsule];
+            assert_eq!(body.shapes[capsule].a, original.a);
+            assert_eq!(body.shapes[capsule].b, original.b);
+            assert_eq!(body.shapes[10 + region].b, original.b + delta);
+            let (mut moved, mut checked) = (0, 0);
+            for (i, (before, after)) in rest.nodes.iter().zip(&posed.nodes).enumerate() {
+                if before.free {
+                    continue;
+                }
+                if before.layer == opposite && before.local.z * delta.z < 0. {
+                    assert_eq!(after.target, before.target);
+                    let gap = original.gap(posed.display[i], THICKNESS);
+                    let before_gap = original.gap(rest.display[i], THICKNESS);
+                    assert!(
+                        gap + 1e-6 >= before_gap,
+                        "region {region}, pin {i}: {before_gap} -> {gap}"
+                    );
+                    checked += 1;
+                } else if before.layer == affected
+                    && before
+                        .layer
+                        .outward(before.local)
+                        .abs_diff_eq(delta.normalize(), 1e-6)
+                {
+                    assert!(after.target.abs_diff_eq(before.target + delta, 1e-6));
+                    moved += 1;
+                }
+            }
+            assert!(checked > 0 && moved > 0);
+        }
+    }
+
+    #[test]
+    fn idle_breathing_allows_sleep_and_one_far_fit() {
+        use super::super::{contact, region, render::garment_shifts};
+        let a = standing();
+        let mut c = Cloth::pattern();
+        let mut site = contact::Site::default();
+        site.weights.push((Vec4::Y, 1.));
+        let sites = [site];
+        let mut cages = [region::Cage::new(
+            region::tests::sample(),
+            Entity::PLACEHOLDER,
+        )];
+        let surface = contact::Surface::default();
+        let mut peak = 0_f32;
+        let mut legacy = Cloth::pattern();
+        legacy.set_camera_distance(Some(12.));
+        let mut breathe = |step: usize| {
+            let breath = 0.0013 * (step as f32 * H * 1.65).sin();
+            cages[0].solve(&a[0], breath, Vec3::ZERO);
+            let delta = sites[0].delta(&cages, &surface);
+            peak = peak.max(delta.length());
+            if step >= 1200 {
+                // Control: both sides breathing in sync used to move the seat.
+                let mut old = a;
+                old[0].pose.translation += delta;
+                legacy.prepare_display(&old, false);
+            }
+            garment_shifts(default(), &sites, &cages, &surface, 1., false)
+        };
+        for step in 0..1200 {
+            c.shifts = breathe(step);
+            assert!(c.step(&a));
+            if step >= 720 {
+                assert!(c.stats.asleep);
+            }
+        }
+        let before = c.reseeds;
+        c.set_camera_distance(Some(12.));
+        for step in 1200..1800 {
+            c.shifts = breathe(step);
+            c.prepare_display(&a, false);
+        }
+        assert!(peak > STILL_SHIFT_M);
+        assert!(legacy.reseeds > 1);
+        println!(
+            "far fits over 600 frames: {} -> {}",
+            legacy.reseeds,
+            c.reseeds - before
+        );
+        assert_eq!(c.reseeds, before + 1);
+        c.shifts[0] = Vec3::Z * 0.020;
+        c.prepare_display(&a, false);
+        assert_eq!(c.reseeds, before + 2);
+    }
+
+    #[test]
     fn rest_fit_clears_faces_and_preserves_cut_lengths_through_kick() {
         let a = standing();
         let mut c = Cloth::pattern();
@@ -1340,7 +1481,7 @@ mod tests {
         let lengths = |c: &Cloth| c.links.iter().map(|l| l.length).collect::<Vec<_>>();
         let cut = lengths(&c);
         c.reseed(&a);
-        c.measure(&threadfit::envelope(&a));
+        c.measure(&threadfit::envelope(&a, &default()));
         assert!(c.gap_mm.unwrap() > 0.);
         assert!(c.nodes.iter().all(|n| n.p == n.prev));
         assert_eq!(cut, lengths(&c));
@@ -1371,7 +1512,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(batch.steps, 0);
-        let body = threadfit::envelope(&a);
+        let body = threadfit::envelope(&a, &default());
         assert!(
             c.faces
                 .iter()
@@ -1491,13 +1632,17 @@ mod tests {
                     shown.gap_mm
                 );
                 assert_eq!(history_bits(&shown), history_bits(&control));
-                let body = threadfit::envelope(&a);
+                let body = threadfit::envelope(&a, &default());
                 crossed += u32::from(shown.faces.iter().any(|ids| {
                     threadfit::closest(ids.map(|i| shown.nodes[i].p), &body, 0.).is_some()
                 }));
                 for (n, p) in shown.nodes.iter().zip(&shown.display) {
                     if !n.free {
-                        let pin = Cloth::fit(&body, &Reach::new(&body, &body), Cloth::guide(n, &a));
+                        let pin = Cloth::fit(
+                            &body,
+                            &Reach::new(&body, &body),
+                            Cloth::guide(n, &a, &default()),
+                        );
                         error = error.max(p.distance(pin) * 1000.);
                         lag = lag.max(n.p.distance(pin) * 1000.);
                     }
@@ -1874,7 +2019,7 @@ mod tests {
                 a[9].pose.translation + Quat::from_rotation_x(-pitch) * Vec3::NEG_Y * 0.4;
             a[11].pose.translation = a[10].pose.translation + Vec3::NEG_Y * 0.4;
             assert!(c.step(&a));
-            c.measure(&threadfit::envelope(&a));
+            c.measure(&threadfit::envelope(&a, &default()));
             assert!(c.gap_mm.unwrap() >= 0., "frame {frame}: {:?}", c.gap_mm);
             assert!(c.nodes.iter().all(|n| n.p.distance(n.prev) <= 0.03501));
             for l in &c.links {
@@ -1907,7 +2052,7 @@ mod tests {
             assert_eq!(a_node.p, b_node.p);
             if !a_node.free {
                 assert!(
-                    threadfit::envelope(&a)
+                    threadfit::envelope(&a, &default())
                         .shapes
                         .iter()
                         .all(|s| s.gap(a_node.p, 0.) >= 0.)

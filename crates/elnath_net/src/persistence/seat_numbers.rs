@@ -50,6 +50,8 @@ pub(super) enum SeatFileError {
     Damaged,
     Unsupported,
     OtherWorld,
+    Missing,
+    GenerationMismatch,
 }
 
 impl fmt::Display for SeatFileError {
@@ -60,6 +62,14 @@ impl fmt::Display for SeatFileError {
             Self::Damaged => f.write_str("is damaged"),
             Self::Unsupported => f.write_str("has an unsupported schema"),
             Self::OtherWorld => f.write_str("belongs to another world"),
+            Self::Missing | Self::GenerationMismatch => {
+                f.write_str(if matches!(self, Self::Missing) {
+                    "is missing"
+                } else {
+                    "has no checkpoint matching this atlas generation"
+                })?;
+                f.write_str(". Restore the matching file or, for a solo save, run elnath_server --import-solo --save <path> offline")
+            }
         }
     }
 }
@@ -101,26 +111,71 @@ fn read(path: &Path) -> Result<Option<Body>, SeatFileError> {
     decode(&bytes).map(Some)
 }
 
-/// The numbers to restore with this atlas file.
-fn select(
+/// Both recovery and explicit import require an intact history for this world.
+fn validated_checkpoints(
     body: Body,
-    atlas: &str,
     seed: u64,
     seats: usize,
-) -> Result<Vec<SeatNumbers>, SeatFileError> {
+) -> Result<Vec<Checkpoint>, SeatFileError> {
     // An atlas never changes its seed or its seat count.
     if body.seed != seed || body.checkpoints.iter().any(|c| c.seats.len() != seats) {
         return Err(SeatFileError::OtherWorld);
     }
-    let newest = body.checkpoints.first().cloned();
-    let own = body.checkpoints.into_iter().find(|c| c.atlas == atlas);
-    // Without its own numbers, the atlas was replaced by solo play or a backup.
-    // At worst the newest ones then drop a resent submission. They can also be
-    // older than an atlas that another server build wrote, or belong to another
-    // world of the same seed and size. Nothing here can tell.
-    own.or(newest)
-        .map(|checkpoint| checkpoint.seats)
-        .ok_or(SeatFileError::Damaged)
+    if body.checkpoints.is_empty() {
+        return Err(SeatFileError::Damaged);
+    }
+    Ok(body.checkpoints)
+}
+
+impl super::ZoneSave {
+    /// Prepare a solo or legacy atlas offline before calling `load_zone`.
+    /// Keep a matching history or carry the newest numbers across solo play.
+    /// Only a missing file starts at zero, so restore lost server files instead.
+    /// The atlas bytes and any damaged or foreign seat file stay untouched.
+    pub fn import_solo(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = fs::read(path)?;
+        let atlas = elnath_sim::Atlas::restore(elnath_worldgen::generate, &bytes)?;
+        let seed = atlas.seed();
+        let seats = atlas.actors();
+        let path = seat_path(path);
+        let numbers = match read(&path).map_err(|error| error.to_string())? {
+            None => vec![SeatNumbers::default(); seats],
+            Some(body) => {
+                let mut checkpoints =
+                    validated_checkpoints(body, seed, seats).map_err(|error| error.to_string())?;
+                let hash = file_hash(&bytes);
+                if checkpoints.iter().any(|c| c.atlas == hash) {
+                    return Ok(());
+                }
+                // Solo play cannot consume a submission number. Keep both
+                // counters so a retry from before the import is still stale.
+                checkpoints.swap_remove(0).seats
+            }
+        };
+        let mut file = SeatFile {
+            path,
+            seed,
+            committed: None,
+        };
+        file.commit(&bytes, numbers, || Ok(()))
+            .map_err(|error| match error {
+                ReplaceError::BeforeCommit(e) | ReplaceError::CommittedButNotSynced(e) => e,
+            })?;
+        Ok(())
+    }
+}
+
+fn seat_path(save: &Path) -> PathBuf {
+    let mut path = OsString::from(save);
+    path.push(".seats");
+    PathBuf::from(path)
+}
+
+/// Local links have no distinct socket addresses. A saved zone keeps its
+/// identity across server restarts at the same path.
+pub(crate) fn local_zone_path(world: &bevy_ecs::world::World) -> Option<PathBuf> {
+    let saves = world.get_resource::<super::Saves>()?;
+    Some(saves.seats.as_ref()?.path.clone())
 }
 
 /// The seat number file of one save, and what the atlas file on disk goes with.
@@ -142,18 +197,15 @@ impl SeatFile {
         seed: u64,
         seats: usize,
     ) -> Result<(Self, Vec<SeatNumbers>), SeatFileError> {
-        let mut path = OsString::from(save);
-        path.push(".seats");
-        let path = PathBuf::from(path);
+        let path = seat_path(save);
         let stored = read(&path)?;
         let committed = atlas
             .map(|bytes| {
                 let atlas = file_hash(bytes);
-                let seats = match stored {
-                    Some(stored) => select(stored, &atlas, seed, seats)?,
-                    None => vec![SeatNumbers::default(); seats],
-                };
-                Ok::<_, SeatFileError>(Checkpoint { atlas, seats })
+                validated_checkpoints(stored.ok_or(SeatFileError::Missing)?, seed, seats)?
+                    .into_iter()
+                    .find(|c| c.atlas == atlas)
+                    .ok_or(SeatFileError::GenerationMismatch)
             })
             .transpose()?;
         let numbers = committed.as_ref().map_or_else(
@@ -266,8 +318,39 @@ mod tests {
         file.commit(b"ten", numbers(9), crash).unwrap_err();
         assert_eq!(restored(&save, Some(b"two"), 2), numbers(7));
 
-        // An atlas this file has never seen gets the newest numbers.
-        assert_eq!(restored(&save, Some(b"solo"), 2), numbers(9));
+        // Neither an older backup nor a newer atlas may borrow these numbers.
+        let good = fs::read(&file.path).unwrap();
+        for bytes in [b"one".as_slice(), b"eleven"] {
+            let error = SeatFile::open(&save, Some(bytes), SEED, 2).unwrap_err();
+            assert_eq!(error, SeatFileError::GenerationMismatch);
+            assert_eq!(fs::read(&file.path).unwrap(), good);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn solo_import_keeps_the_newest_counters_for_all_seats_and_refuses_invalid_history() {
+        let (dir, save) = scratch("seat-import");
+        let atlas = crate::load_atlas(None, SEED, 2).unwrap().save().unwrap();
+        fs::write(&save, &atlas).unwrap();
+        let (mut file, _) = SeatFile::open(&save, None, SEED, 2).unwrap();
+        let latest = vec![
+            SeatNumbers { seq: 5, started: 5 },
+            SeatNumbers { seq: 9, started: 8 },
+        ];
+        file.commit(b"old", numbers(4), || Ok(())).unwrap();
+        file.commit(b"latest", latest.clone(), || Ok(())).unwrap();
+        crate::ZoneSave::import_solo(&save).unwrap();
+        assert_eq!(restored(&save, Some(&atlas), 2), latest);
+
+        file.seed = SEED + 1;
+        file.commit(b"foreign", numbers(6), || Ok(())).unwrap();
+        for bad in [fs::read(&file.path).unwrap(), b"damaged".to_vec()] {
+            fs::write(&file.path, &bad).unwrap();
+            assert!(crate::ZoneSave::import_solo(&save).is_err());
+            assert_eq!(fs::read(&file.path).unwrap(), bad);
+            assert_eq!(fs::read(&save).unwrap(), atlas);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -285,8 +368,8 @@ mod tests {
                 assert!(error.to_string().ends_with("belongs to another world"));
                 assert_eq!(fs::read(&file.path).unwrap(), good);
             }
-            assert_eq!(restored(&save, Some(atlas), 2), numbers(5));
         }
+        assert_eq!(restored(&save, Some(b"one"), 2), numbers(5));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -321,10 +404,14 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_starts_at_zero_and_a_changed_one_is_refused_unread() {
+    fn missing_and_damaged_files_are_refused_on_recovery() {
         let (dir, save) = scratch("seat-damage");
-        assert_eq!(restored(&save, Some(b"legacy"), 2), numbers(0));
-        let (mut file, _) = SeatFile::open(&save, Some(b"legacy"), SEED, 2).unwrap();
+        assert_eq!(
+            SeatFile::open(&save, Some(b"legacy"), SEED, 2).unwrap_err(),
+            SeatFileError::Missing
+        );
+        let (mut file, _) = SeatFile::open(&save, None, SEED, 2).unwrap();
+        file.commit(b"legacy", numbers(0), || Ok(())).unwrap();
         file.commit(b"now", numbers(41), || Ok(())).unwrap();
         // The save from before the file existed is still covered.
         assert_eq!(restored(&save, Some(b"legacy"), 2), numbers(0));

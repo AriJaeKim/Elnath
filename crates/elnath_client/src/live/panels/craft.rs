@@ -6,11 +6,15 @@ use crate::{
     Valley,
     dialogue::{Speech, tr},
     hud,
-    live::{Controls, QueuedIntent, RegionJournal, workshop},
+    live::{Controls, QueuedIntent, RegionJournal, input_owner::InputOwner, workshop},
 };
 use bevy::{
     ecs::change_detection::Tick,
-    picking::{events::PointerClick, hover::Hovered, pointer::PointerButton},
+    picking::{
+        events::{PointerCancel, PointerClick, PointerPress, PointerRelease},
+        hover::Hovered,
+        pointer::{PointerButton, PointerId},
+    },
     prelude::*,
     ui::Pressed,
     ui_widgets,
@@ -84,7 +88,20 @@ enum Line {
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
+#[require(StepPress)]
 struct StepButton(CraftStep);
+
+/// A click belongs to the button, pointer and gameplay session that began it.
+#[derive(Component, Default)]
+struct StepPress(Option<(PointerId, u64)>);
+
+impl StepPress {
+    fn take(&mut self, pointer: PointerId) -> Option<u64> {
+        self.0
+            .take_if(|(id, _)| *id == pointer)
+            .map(|(_, generation)| generation)
+    }
+}
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 struct ButtonLabel(CraftStep);
@@ -93,7 +110,11 @@ pub(super) fn register(app: &mut App) {
     if crate::qa::staged(app.world()) {
         return;
     }
-    app.add_systems(Startup, spawn)
+    app.add_observer(on_step_press)
+        .add_observer(on_step_click)
+        .add_observer(on_step_release)
+        .add_observer(on_step_cancel)
+        .add_systems(Startup, spawn)
         .add_systems(Update, (handle_buttons, refresh).chain());
 }
 
@@ -160,7 +181,6 @@ fn spawn(mut commands: Commands) {
                 BorderColor::all(hud::AQUA),
                 Visibility::Hidden,
             ))
-            .observe(on_step_click)
             .with_child((
                 ButtonLabel(CraftStep::Start),
                 Text::new(""),
@@ -191,7 +211,6 @@ fn spawn(mut commands: Commands) {
                     BorderColor::all(hud::AQUA),
                     Visibility::Hidden,
                 ))
-                .observe(on_step_click)
                 .with_child((
                     ButtonLabel(step),
                     Text::new(""),
@@ -284,9 +303,38 @@ fn queue_step(
     }
 }
 
+fn on_step_press(
+    press: On<PointerPress>,
+    owner: Res<InputOwner>,
+    mut presses: Query<&mut StepPress>,
+) {
+    if press.button == PointerButton::Primary
+        && let Ok(mut held) = presses.get_mut(press.entity)
+    {
+        held.0 = owner
+            .gameplay_generation()
+            .map(|generation| (press.pointer.id, generation));
+    }
+}
+
+fn on_step_release(release: On<PointerRelease>, mut presses: Query<&mut StepPress>) {
+    if release.button == PointerButton::Primary
+        && let Ok(mut held) = presses.get_mut(release.entity)
+    {
+        held.take(release.pointer.id);
+    }
+}
+
+fn on_step_cancel(cancel: On<PointerCancel>, mut presses: Query<&mut StepPress>) {
+    if let Ok(mut held) = presses.get_mut(cancel.entity) {
+        held.take(cancel.pointer.id);
+    }
+}
+
 fn on_step_click(
     click: On<PointerClick>,
-    buttons: Query<&StepButton>,
+    owner: Res<InputOwner>,
+    mut buttons: Query<(&StepButton, &mut StepPress)>,
     journal: Option<Res<RegionJournal>>,
     valley: Option<Res<Valley>>,
     controls: Option<Res<Controls>>,
@@ -295,11 +343,20 @@ fn on_step_click(
     if click.button != PointerButton::Primary {
         return;
     }
-    let (Ok(button), Some(journal), Some(queued)) =
-        (buttons.get(click.entity), journal, queued.as_deref_mut())
-    else {
+    let (Ok((button, mut held)), Some(journal), Some(queued)) = (
+        buttons.get_mut(click.entity),
+        journal,
+        queued.as_deref_mut(),
+    ) else {
         return;
     };
+    // Bevy sends Click before Release. Consume the matching press only once.
+    let Some(generation) = held.take(click.pointer.id) else {
+        return;
+    };
+    if owner.gameplay_generation() != Some(generation) {
+        return;
+    }
     queue_step(
         button.0,
         journal.sim(),
@@ -603,7 +660,7 @@ fn refresh(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::live) mod tests {
     use super::*;
     use crate::hud::tests::{
         wcag_composite_linear, wcag_composite_srgb, wcag_contrast_ratio, wcag_contrast_rgb,
@@ -641,7 +698,7 @@ pub(super) mod tests {
 
     /// Build a solo `Atlas` with `living_rev = 1`, ore + reed in pack, and actor 0
     /// standing within reach of a Forge (using the deterministic village test region).
-    fn forge_journal(active: bool) -> (RegionJournal, Valley) {
+    pub(in crate::live) fn forge_journal(active: bool) -> (RegionJournal, Valley) {
         let seed = crate::REGION.seed;
         let bundle = elnath_worldgen::generate(RegionId { seed, x: 0, z: 0 }).unwrap();
         let valley = Valley::new(&bundle.region);
@@ -709,11 +766,7 @@ pub(super) mod tests {
     fn craft_panel_reads_view_previews_and_submits_craft_actions_via_queued_intent() {
         use bevy::{
             camera::RenderTarget,
-            picking::{
-                backend::HitData,
-                events::{Pointer, PointerPress, PointerRelease},
-                pointer::{Location, PointerId},
-            },
+            picking::{backend::HitData, events::Pointer, pointer::Location},
             ui_widgets::ButtonPlugin,
         };
         use std::time::Duration;
@@ -743,13 +796,13 @@ pub(super) mod tests {
             let mut app = App::new();
             let (journal, valley) = forge_journal(true);
             app.add_plugins(ButtonPlugin)
+                .init_resource::<InputOwner>()
                 .insert_resource(journal)
                 .insert_resource(valley)
                 .insert_resource(Controls::default())
                 .insert_resource(QueuedIntent::default())
-                .insert_resource(Speech::new(locale))
-                .add_systems(Startup, spawn)
-                .add_systems(Update, (handle_buttons, refresh).chain());
+                .insert_resource(Speech::new(locale));
+            register(&mut app);
             app.update();
 
             // Panel is visible and progress/preview/window read directly from MasteryView.
@@ -916,13 +969,13 @@ pub(super) mod tests {
         let (idle_journal, _) = forge_journal(false);
         let mut app = App::new();
         app.add_plugins(ButtonPlugin)
+            .init_resource::<InputOwner>()
             .insert_resource(idle_journal)
             .insert_resource(valley)
             .insert_resource(Controls::default())
             .insert_resource(QueuedIntent::default())
-            .insert_resource(Speech::new("en-US"))
-            .add_systems(Startup, spawn)
-            .add_systems(Update, (handle_buttons, refresh).chain());
+            .insert_resource(Speech::new("en-US"));
+        register(&mut app);
         app.update();
 
         let start_entity = app

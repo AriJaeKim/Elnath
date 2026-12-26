@@ -75,7 +75,7 @@ fn sample_living_region(region_id: RegionId, tick: u64, day: u64) -> LivingRegio
                 item: ItemKind::Pot,
                 quantity: 2,
                 min_quality: 50,
-                price_coins: 120,
+                price_coins: 200,
                 region_id,
                 origin_biome: None,
                 posted_day: day,
@@ -174,6 +174,15 @@ fn sample_living_region(region_id: RegionId, tick: u64, day: u64) -> LivingRegio
             notices,
             broadsheets,
             arc,
+            notice_escrows: BTreeMap::from([(
+                1,
+                NoticeEscrow {
+                    poster: 0,
+                    coins: 200,
+                    delivered: 0,
+                },
+            )]),
+            next_notice_id: 1,
             ..Civics::default()
         },
         duels,
@@ -518,6 +527,12 @@ fn region_delta_and_encoded_delta_match_with_living_state() {
     crafter_val["disciplines"] = serde_json::to_value(&disciplines).unwrap();
     crafter_val["specialization"] = serde_json::to_value(&specialization).unwrap();
     crafter_val["session"] = serde_json::to_value(session).unwrap();
+    // The inputs of a running session stay in the pack.
+    let mut pack = Inventory::default();
+    for kind in [ItemKind::Ore, ItemKind::Reed] {
+        pack.add(Item::raw_with_purity(kind, 60)).unwrap();
+    }
+    crafter_val["inventory"] = serde_json::to_value(pack).unwrap();
     crafter_val["fighter"] = serde_json::to_value(fighter).unwrap();
     crafter_val["belt"] = serde_json::to_value(&belt).unwrap();
     let populated_crafter: Crafter = serde_json::from_value(crafter_val).unwrap();
@@ -582,6 +597,29 @@ fn region_delta_and_encoded_delta_match_with_living_state() {
     let reloaded = Atlas::restore(generate, &after_bytes).unwrap();
     assert_eq!(reloaded.digest().unwrap(), loaded.digest().unwrap());
     assert_eq!(reloaded.save().unwrap(), after_bytes);
+    // Loading the stored region leaves no stale digest behind.
+    assert!(reloaded.region([0, 0]).is_some());
+    assert_eq!(
+        reloaded.digest().unwrap(),
+        reloaded.digest_uncached().unwrap()
+    );
+    let again = Atlas::restore(generate, &reloaded.save().unwrap()).unwrap();
+    assert_eq!(again.digest().unwrap(), reloaded.digest_uncached().unwrap());
+    // Living state from a revision that has none, alone and inside an atlas.
+    let (from, to) = ("\"living\":{\"rev\":1,", "\"living\":{");
+    for saved in [&bytes, &after_bytes] {
+        assert_eq!(unseal_payload(saved).matches(from).count(), 1);
+    }
+    let forged = reseal_raw(unseal_payload(&bytes).replace(from, to));
+    assert_eq!(
+        Simulation::restore(&bundle, &forged).err(),
+        Some("Invalid checkpoint population")
+    );
+    let forged = reseal_raw(unseal_payload(&after_bytes).replace(from, to));
+    assert_eq!(
+        Atlas::restore(generate, &forged).err(),
+        Some("Mismatched living revision")
+    );
 
     // Verify adopt() rejects forged living/fighter/belt fields (never silent repair).
     for (label, from, to) in [
@@ -736,4 +774,32 @@ fn sanctuary_covers_every_building_stall_and_bridge_seed_sweep() {
         saw_wilderness_point, 32,
         "every 128 m generated region should retain non-sanctuary wilderness outside town"
     );
+}
+
+/// A save from before living rules, restored by a server that turns them on.
+#[test]
+fn an_upgraded_atlas_keeps_its_cached_digest_equal_to_a_full_one() {
+    let mut legacy = Atlas::new(8, 1, generate).unwrap();
+    for _ in 0..TICKS_PER_SECOND {
+        legacy.step(&[RegionIntent::Gather]).unwrap();
+    }
+    let mut atlas = Atlas::restore(generate, &legacy.save().unwrap()).unwrap();
+    let check = |atlas: &Atlas, when: &str| {
+        let cached = atlas.digest().unwrap();
+        assert_eq!(cached, atlas.digest_uncached().unwrap(), "{when}");
+        let restored = Atlas::restore(generate, &atlas.save().unwrap()).unwrap();
+        assert_eq!(restored.digest().unwrap(), cached, "{when}");
+        assert!(restored.region([0, 0]).is_some());
+        assert_eq!(restored.digest().unwrap(), cached, "{when}, loaded");
+        assert_eq!(restored.digest_uncached().unwrap(), cached, "{when}");
+    };
+    check(&atlas, "restored");
+    atlas.enable_living();
+    check(&atlas, "enabled");
+    assert_eq!(atlas.region([0, 0]).unwrap().living_rev(), LIVING_REV);
+    check(&atlas, "loaded");
+    for _ in 0..TICKS_PER_SECOND {
+        atlas.step(&[RegionIntent::Move([0; 3])]).unwrap();
+    }
+    check(&atlas, "stepped");
 }

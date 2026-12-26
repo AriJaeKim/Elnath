@@ -1360,33 +1360,78 @@ fn bind(world: &mut World, owner: Entity) -> Option<SoftTissue> {
         }
     }
     let meshes = world.get_resource::<Assets<Mesh>>()?;
-    let skin = |entities: &[Entity]| world.get::<SkinnedMesh>(*entities.first()?);
+    let skin = |e: Entity| world.get::<SkinnedMesh>(e);
+    // Keep weighted centre sums and field construction stable when the same
+    // primitives are encountered in a different hierarchy order.
+    found.sort_unstable_by_key(|(source, _)| source.id());
     // An avatar without masks stops here, before any other work.
     let mut masks: Vec<Vec<Vertex>> = found
         .iter()
         .map(|(source, _)| meshes.get(source).map(authored).unwrap_or_default())
         .collect();
-    let first = masks.iter().position(|v| !v.is_empty())?;
-    let shared = skin(&found[first].1)?;
-    let shared = (shared.joints.clone(), shared.inverse_bindposes.clone());
+    if masks.iter().all(Vec::is_empty) {
+        return None;
+    }
     let binds = world.get_resource::<Assets<SkinnedMeshInverseBindposes>>()?;
-    // Offsets are bind-space vectors. One skin gives every part the same space.
-    for ((source, entities), vertices) in found.iter().zip(&mut masks) {
-        let same = entities.iter().all(|&e| {
-            world
-                .get::<SkinnedMesh>(e)
-                .is_some_and(|s| s.joints == shared.0 && s.inverse_bindposes == shared.1)
-        });
-        if !same && !vertices.is_empty() {
+    let hips = Bone::Hips.entity(world, owner)?;
+    // Try every distinct pelvis palette, including unmasked body skins.
+    // Visit masked primitives first so a garment cannot crowd out a driver.
+    let mut palettes: Vec<Palette> = Vec::new();
+    let mut by_entity = HashMap::new();
+    for unmasked in [false, true] {
+        for ((_, entities), vertices) in found.iter_mut().zip(&masks) {
+            if vertices.is_empty() != unmasked {
+                continue;
+            }
+            entities.sort_unstable();
+            for &e in entities.iter() {
+                let s = skin(e)?;
+                let index = palettes.iter().position(|p| {
+                    p.skin.inverse_bindposes == s.inverse_bindposes && p.skin.joints == s.joints
+                });
+                let index = match index {
+                    Some(i) => i,
+                    None => {
+                        let Some(palette) = Palette::new(s, binds) else {
+                            continue;
+                        };
+                        palettes.push(palette);
+                        palettes.len() - 1
+                    }
+                };
+                by_entity.insert(e, index);
+            }
+        }
+    }
+    let (shared, accepted, _) = palettes
+        .iter()
+        .filter(|p| p.binds.contains_key(&hips))
+        .map(|seed| {
+            let mut shared = seed.binds.clone();
+            let accepted = join_all(&palettes, &mut shared);
+            let coverage = found
+                .iter()
+                .zip(&masks)
+                .filter(|((_, entities), vertices)| {
+                    !vertices.is_empty()
+                        && entities
+                            .iter()
+                            .any(|e| by_entity.get(e).is_some_and(|&i| accepted[i]))
+                })
+                .count();
+            (shared, accepted, (coverage, seed.binds.len()))
+        })
+        .max_by_key(|(_, _, score)| *score)?;
+    for ((source, entities), vertices) in found.iter_mut().zip(&mut masks) {
+        entities.retain(|e| by_entity.get(e).is_some_and(|&i| accepted[i]));
+        if entities.is_empty() && !vertices.is_empty() {
             warn!("Soft tissue skipped a mesh on another skin: {source:?}");
             vertices.clear();
         }
     }
-    let inverse = binds.get(&shared.1)?;
     let joint = |bone: Bone| {
         let e = bone.entity(world, owner)?;
-        let slot = shared.0.iter().position(|&j| j == e)?;
-        let bind = *inverse.get(slot)?;
+        let bind = *shared.get(&e)?;
         Some(Frame(e, bind, bind.inverse().w_axis.truncate()))
     };
     let mut frames = [joint(Bone::Hips)?; FRAMES];
@@ -1433,63 +1478,78 @@ fn bind(world: &mut World, owner: Entity) -> Option<SoftTissue> {
         .filter(|_| world.contains_resource::<Assets<ShaderBuffer>>());
     let mut layers = Vec::new();
     let mut parts: Vec<Part> = Vec::new();
-    for ((source, entities), own) in found.into_iter().zip(masks) {
-        let (Some(mesh), Some(skin)) = (meshes.get(&source), skin(&entities)) else {
+    // The field samples each source once. Only split its posed copies here:
+    // the same JOINTS_0 values can name different carriers on each instance.
+    for ((source, entities), mut own) in found.into_iter().zip(masks) {
+        let Some(mesh) = meshes.get(&source) else {
             continue;
         };
-        let masked = !own.is_empty();
-        if !masked && !same_space(binds, skin, &shared) {
-            continue;
-        }
-        let shares = shares(mesh, &carriers(world, owner, &skin.joints));
-        let vertices = match &shares {
-            Some(shares) => {
-                let head: f32 = shares.iter().map(|s| s.head).sum();
-                if !masked && head >= HEAD_SHARE * shares.len() as f32 {
-                    continue;
-                }
-                follow(mesh, shares, &fields, own)
+        let mut groups: Vec<(&[Entity], Vec<Entity>)> = Vec::new();
+        for e in entities {
+            let joints = skin(e)?.joints.as_slice();
+            match groups.iter_mut().find(|(mapping, _)| *mapping == joints) {
+                Some((_, group)) => group.push(e),
+                None => groups.push((joints, vec![e])),
             }
-            // Without joints only the mask itself says what may move.
-            None => own
-                .into_iter()
-                .map(|mut v| {
-                    v.share();
-                    v
-                })
-                .collect(),
-        };
-        let reach_mm = vertices.iter().map(Vertex::reach_mm).fold(0., f32::max);
-        if !masked && reach_mm < FOLLOW_MM {
-            continue;
         }
-        if check && let Some(shares) = shares {
-            layers.push((source.clone(), parts.len(), shares));
+        let last = groups.len().saturating_sub(1);
+        for (i, (joints, entities)) in groups.into_iter().enumerate() {
+            let own = if i == last {
+                std::mem::take(&mut own)
+            } else {
+                own.clone()
+            };
+            let masked = !own.is_empty();
+            let shares = shares(mesh, &carriers(world, owner, joints));
+            let vertices = match &shares {
+                Some(shares) => {
+                    let head: f32 = shares.iter().map(|s| s.head).sum();
+                    if !masked && head >= HEAD_SHARE * shares.len() as f32 {
+                        continue;
+                    }
+                    follow(mesh, shares, &fields, own)
+                }
+                // Without joints only the mask itself says what may move.
+                None => own
+                    .into_iter()
+                    .map(|mut v| {
+                        v.share();
+                        v
+                    })
+                    .collect(),
+            };
+            let reach_mm = vertices.iter().map(Vertex::reach_mm).fold(0., f32::max);
+            if !masked && reach_mm < FOLLOW_MM {
+                continue;
+            }
+            if check && let Some(shares) = shares {
+                layers.push((source.clone(), parts.len(), shares));
+            }
+            let name = entities
+                .first()
+                .and_then(|&e| world.get::<Name>(e))
+                .map_or_else(String::new, |n| n.as_str().into());
+            // The part and its hull share a mesh, so both must read the baked weights.
+            let gpu = entities.iter().all(|&e| {
+                let silk = world.get::<MeshMaterial3d<Silk>>(e);
+                silk.is_some_and(|m| silks.is_some_and(|s| s.contains(&m.0)))
+            });
+            parts.push(Part {
+                name,
+                masked,
+                entities,
+                posed: source.clone(),
+                source: source.clone(),
+                gpu,
+                count: vertices.len(),
+                reach_mm,
+                weight: peaks(&vertices),
+                vertices,
+                shown: default(),
+                far_gated: false,
+                peak_m: 0.,
+            });
         }
-        let name = entities
-            .first()
-            .and_then(|&e| world.get::<Name>(e))
-            .map_or_else(String::new, |n| n.as_str().into());
-        // The part and its hull share a mesh, so both must read the baked weights.
-        let gpu = entities.iter().all(|&e| {
-            let silk = world.get::<MeshMaterial3d<Silk>>(e);
-            silk.is_some_and(|m| silks.is_some_and(|s| s.contains(&m.0)))
-        });
-        parts.push(Part {
-            name,
-            masked,
-            entities,
-            posed: source.clone(),
-            source,
-            gpu,
-            count: vertices.len(),
-            reach_mm,
-            weight: peaks(&vertices),
-            vertices,
-            shown: default(),
-            far_gated: false,
-            peak_m: 0.,
-        });
     }
     let layers = check.then(|| {
         let parts: Vec<(&Mesh, &[Vertex], &[Shares])> = layers
@@ -1556,28 +1616,66 @@ fn bind(world: &mut World, owner: Entity) -> Option<SoftTissue> {
     })
 }
 
-/// Separate skins on one rig still share bind space if their common joints agree.
-fn same_space(
-    binds: &Assets<SkinnedMeshInverseBindposes>,
-    skin: &SkinnedMesh,
-    shared: &(Vec<Entity>, Handle<SkinnedMeshInverseBindposes>),
-) -> bool {
-    if skin.inverse_bindposes == shared.1 && skin.joints == shared.0 {
-        return true;
-    }
-    let (Some(a), Some(b)) = (binds.get(&skin.inverse_bindposes), binds.get(&shared.1)) else {
-        return false;
-    };
-    let mut common = 0;
-    for (joint, bind) in skin.joints.iter().zip(a.iter()) {
-        if let Some(other) = shared.0.iter().position(|j| j == joint) {
-            if !b.get(other).is_some_and(|b| b.abs_diff_eq(*bind, 1e-4)) {
-                return false;
+struct Palette<'a> {
+    skin: &'a SkinnedMesh,
+    binds: HashMap<Entity, Mat4>,
+}
+
+impl<'a> Palette<'a> {
+    fn new(skin: &'a SkinnedMesh, assets: &Assets<SkinnedMeshInverseBindposes>) -> Option<Self> {
+        let inverse = assets.get(&skin.inverse_bindposes)?;
+        if inverse.len() != skin.joints.len() {
+            return None;
+        }
+        let mut binds = HashMap::with_capacity(inverse.len());
+        for (&joint, &matrix) in skin.joints.iter().zip(inverse.iter()) {
+            if !matrix.is_finite()
+                || matrix.determinant() == 0.
+                || binds.insert(joint, matrix).is_some()
+            {
+                return None;
             }
-            common += 1;
+        }
+        Some(Self { skin, binds })
+    }
+
+    // Agreement with a hips-only seed is insufficient. Check every previously
+    // accepted joint before adding any new ones to the combined bind space.
+    fn join(&self, shared: &mut HashMap<Entity, Mat4>) -> bool {
+        let mut overlaps = false;
+        for (joint, matrix) in &self.binds {
+            if let Some(existing) = shared.get(joint) {
+                if !existing.abs_diff_eq(*matrix, 1e-4) {
+                    return false;
+                }
+                overlaps = true;
+            }
+        }
+        if overlaps {
+            for (&joint, &matrix) in &self.binds {
+                shared.entry(joint).or_insert(matrix);
+            }
+        }
+        overlaps
+    }
+}
+
+/// Join every palette that agrees with the shared bind space. One palette can
+/// be the only link to another listed before it, so repeat until none joins.
+fn join_all(palettes: &[Palette], shared: &mut HashMap<Entity, Mat4>) -> Vec<bool> {
+    let mut accepted = vec![false; palettes.len()];
+    loop {
+        let mut grew = false;
+        for (palette, accepted) in palettes.iter().zip(&mut accepted) {
+            if !*accepted && palette.join(shared) {
+                *accepted = true;
+                grew = true;
+            }
+        }
+        if !grew {
+            return accepted;
         }
     }
-    common > 0
 }
 
 #[expect(clippy::too_many_arguments, reason = "one system, disjoint queries")]
@@ -2334,6 +2432,245 @@ mod tests {
             soft.world_mut().spawn_empty().id(),
             bare.world_mut().spawn_empty().id()
         );
+    }
+
+    fn subset(world: &mut World, skin: &SkinnedMesh, slots: &[usize]) -> SkinnedMesh {
+        let mut assets = world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>();
+        let bind = assets.get(&skin.inverse_bindposes).unwrap();
+        let matrices: Vec<_> = slots.iter().map(|&i| bind[i]).collect();
+        SkinnedMesh {
+            inverse_bindposes: assets.add(SkinnedMeshInverseBindposes::from(matrices)),
+            joints: slots.iter().map(|&i| skin.joints[i]).collect(),
+        }
+    }
+
+    #[test]
+    fn chest_only_mask_uses_an_unmasked_pelvis_in_either_order() {
+        for reverse in [false, true] {
+            let mut app = app();
+            let world = app.world_mut();
+            let bare = world
+                .resource_mut::<Assets<Mesh>>()
+                .add(sheet(0.003, CHEST));
+            let (owner, joints, [full, _]) = avatar(world, bare);
+            let skin = world.get::<SkinnedMesh>(full).unwrap().clone();
+            let chest = subset(world, &skin, &[CHEST as usize]);
+            let source = world.resource_mut::<Assets<Mesh>>().add(masked());
+            let part = world
+                .spawn((ChildOf(owner), Mesh3d(source.clone()), chest))
+                .id();
+            if reverse {
+                world.entity_mut(owner).replace_children(&[part, full]);
+            }
+            tick(&mut app, joints, Vec3::ZERO);
+            for _ in 0..6 {
+                tick(&mut app, joints, Vec3::Z * 0.08);
+            }
+            let world = app.world();
+            let soft = world.get::<SoftTissue>(owner).unwrap();
+            assert_eq!(soft.frames[PELVIS].0, joints[0]);
+            assert_eq!(soft.frames[0].0, joints[CHEST as usize]);
+            let posed = &world.get::<Mesh3d>(part).unwrap().0;
+            assert_ne!(*posed, source);
+            assert_ne!(
+                positions(world.resource::<Assets<Mesh>>().get(posed).unwrap())[0],
+                REST[0]
+            );
+        }
+    }
+
+    #[test]
+    fn reordered_shared_garment_follows_chest_but_not_head_in_either_order() {
+        for reverse in [false, true] {
+            let mut app = app();
+            let world = app.world_mut();
+            let masked = world.resource_mut::<Assets<Mesh>>().add(body());
+            let (owner, joints, [part, _]) = avatar(world, masked);
+            let skin = world.get::<SkinnedMesh>(part).unwrap().clone();
+            let swapped = subset(world, &skin, &[0, 2, 1, 3, 4]);
+            let source = world
+                .resource_mut::<Assets<Mesh>>()
+                .add(sheet(0.003, CHEST));
+            let [chest, head] = [skin, swapped].map(|s| {
+                world
+                    .spawn((ChildOf(owner), Mesh3d(source.clone()), s))
+                    .id()
+            });
+            if reverse {
+                world
+                    .entity_mut(owner)
+                    .replace_children(&[head, chest, part]);
+            }
+            tick(&mut app, joints, Vec3::ZERO);
+            for _ in 0..6 {
+                tick(&mut app, joints, Vec3::Z * 0.08);
+            }
+            let world = app.world();
+            assert_eq!(world.get::<Mesh3d>(head).unwrap().0, source);
+            let posed = &world.get::<Mesh3d>(chest).unwrap().0;
+            let meshes = world.resource::<Assets<Mesh>>();
+            let centre = SIDE * SIDE / 2;
+            assert_ne!(
+                positions(meshes.get(posed).unwrap())[centre],
+                positions(meshes.get(&source).unwrap())[centre]
+            );
+        }
+    }
+
+    #[test]
+    fn palettes_join_through_a_chain_in_any_order() {
+        let mut world = World::new();
+        let [hips, spine, chest, head, loose] = [(); 5].map(|_| world.spawn_empty().id());
+        let skins = [(); 5].map(|_| SkinnedMesh::default());
+        let bind = |e: Entity| (e, Mat4::from_translation(Vec3::X * e.index_u32() as f32));
+        let links = [
+            vec![bind(hips)],
+            vec![bind(hips), bind(spine)],
+            vec![bind(spine), bind(chest)],
+            vec![bind(chest), bind(head)],
+            // Shares no joint with the chain, or disagrees about one.
+            vec![bind(loose)],
+        ];
+        let conflict = [bind(head), (hips, Mat4::IDENTITY.mul_scalar(2.))];
+        for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [3, 0, 4, 2, 1]] {
+            let palettes: Vec<_> = (order.iter().zip(&skins))
+                .map(|(&i, skin)| Palette {
+                    skin,
+                    binds: links[i].iter().copied().collect(),
+                })
+                .collect();
+            let mut shared = links[0].iter().copied().collect();
+            let accepted = join_all(&palettes, &mut shared);
+            assert_eq!(accepted, order.map(|i| i != 4), "{order:?}");
+            assert_eq!(shared.len(), 4);
+            let odd = Palette {
+                skin: &skins[0],
+                binds: conflict.iter().copied().collect(),
+            };
+            assert_eq!(join_all(&[odd], &mut shared), [false]);
+        }
+    }
+
+    #[test]
+    fn hips_only_palette_cannot_bridge_conflicting_chest_binds() {
+        let run = |reverse| {
+            let mut app = app();
+            let world = app.world_mut();
+            let sources = [(); 3].map(|_| world.resource_mut::<Assets<Mesh>>().add(masked()));
+            let (owner, joints, [part, hull]) = avatar(world, sources[0].clone());
+            let skin = world.get::<SkinnedMesh>(part).unwrap().clone();
+            let hips = subset(world, &skin, &[0]);
+            for e in [part, hull] {
+                world.entity_mut(e).insert(hips.clone());
+            }
+            let first = subset(world, &skin, &[0, 1]);
+            let mut second = first.clone();
+            let mut assets = world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>();
+            let mut matrices = assets.get(&first.inverse_bindposes).unwrap().to_vec();
+            matrices[1] = Mat4::IDENTITY;
+            second.inverse_bindposes = assets.add(SkinnedMeshInverseBindposes::from(matrices));
+            let a = world
+                .spawn((ChildOf(owner), Mesh3d(sources[1].clone()), first))
+                .id();
+            let b = world
+                .spawn((ChildOf(owner), Mesh3d(sources[2].clone()), second))
+                .id();
+            if reverse {
+                world.entity_mut(owner).replace_children(&[b, a, part]);
+            }
+            tick(&mut app, joints, Vec3::ZERO);
+            let world = app.world();
+            let report = world.get::<SoftTissue>(owner).unwrap().report();
+            assert_eq!((report.meshes, report.bound_regions), (2, 3));
+            assert_ne!(world.get::<Mesh3d>(part).unwrap().0, sources[0]);
+            let first_bound = world.get::<Mesh3d>(a).unwrap().0 != sources[1];
+            assert_ne!(first_bound, world.get::<Mesh3d>(b).unwrap().0 != sources[2]);
+            first_bound
+        };
+        assert_eq!(run(false), run(true));
+    }
+
+    #[test]
+    fn equivalent_masked_skins_move_identically_in_both_hierarchy_orders() {
+        let run = |reverse: bool| {
+            let mut app = app();
+            let world = app.world_mut();
+            let sources = [0., 0.5].map(|x| {
+                let at = REST.map(|[px, y, z]| [px + x, y, z]);
+                world
+                    .resource_mut::<Assets<Mesh>>()
+                    .add(masked().with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at.to_vec()))
+            });
+            let (owner, joints, [first, _]) = avatar(world, sources[0].clone());
+            let skin = world.get::<SkinnedMesh>(first).unwrap().clone();
+            let mut binds = world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>();
+            let copy = binds.get(&skin.inverse_bindposes).unwrap().to_vec();
+            let second_skin = SkinnedMesh {
+                inverse_bindposes: binds.add(SkinnedMeshInverseBindposes::from(copy.clone())),
+                joints: joints.to_vec(),
+            };
+            assert_ne!(skin.inverse_bindposes, second_skin.inverse_bindposes);
+            let partial = SkinnedMesh {
+                inverse_bindposes: binds
+                    .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY])),
+                joints: vec![joints[CHEST as usize]],
+            };
+            let mut different = copy;
+            different[0] = Mat4::IDENTITY;
+            let foreign = SkinnedMesh {
+                inverse_bindposes: binds.add(SkinnedMeshInverseBindposes::from(different)),
+                joints: joints.to_vec(),
+            };
+            let second = world
+                .spawn((ChildOf(owner), Mesh3d(sources[1].clone()), second_skin))
+                .id();
+            let unrelated = world
+                .spawn((ChildOf(owner), Mesh3d(sources[0].clone()), foreign))
+                .id();
+            let third = world.resource_mut::<Assets<Mesh>>().add(masked());
+            let no_hips = world
+                .spawn((ChildOf(owner), Mesh3d(third.clone()), partial))
+                .id();
+            // Traverse the two distinct assets in opposite orders even
+            // after the unrelated instance is grouped with the first.
+            let mut children = [first, unrelated, second, no_hips];
+            if reverse {
+                children.reverse();
+            }
+            world.entity_mut(owner).replace_children(&children);
+
+            tick(&mut app, joints, Vec3::ZERO);
+            for _ in 0..6 {
+                tick(&mut app, joints, Vec3::Z * 0.08);
+            }
+            let world = app.world();
+            let report = world.get::<SoftTissue>(owner).unwrap().report();
+            assert_eq!(
+                (report.bound_regions, report.vertices, report.meshes),
+                (3, 6, 2)
+            );
+            assert_eq!(report.garments, 0);
+            assert_eq!(world.get::<Mesh3d>(unrelated).unwrap().0, sources[0]);
+            assert_eq!(world.get::<Mesh3d>(no_hips).unwrap().0, third);
+            let at = |h| positions(world.resource::<Assets<Mesh>>().get(h).unwrap());
+            let shifts = [first, second].map(|e| {
+                let posed = at(world.get::<Mesh3d>(e).unwrap().0.id());
+                let rest = at(sources[usize::from(e == second)].id());
+                let delta =
+                    std::array::from_fn::<_, 5, _>(|i| Vec3::from(posed[i]) - Vec3::from(rest[i]));
+                assert_eq!(delta.iter().filter(|&&d| d != Vec3::ZERO).count(), 3);
+                delta
+            });
+            (
+                report
+                    .regions
+                    .iter()
+                    .map(|r| r.vertices)
+                    .collect::<Vec<_>>(),
+                shifts,
+            )
+        };
+        assert_eq!(run(false), run(true));
     }
 
     #[test]

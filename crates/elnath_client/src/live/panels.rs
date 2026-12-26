@@ -2,13 +2,13 @@
 //! through `live::QueuedIntent`, so none of them edits `live.rs` or `online.rs`.
 use bevy::prelude::App;
 
-mod civics;
+pub(super) mod civics;
 mod combat;
-mod craft;
+pub(super) mod craft;
 mod duel;
-mod focus;
-mod forge;
-mod plots;
+pub(super) mod focus;
+pub(crate) mod forge;
+pub(super) mod plots;
 mod wilds;
 
 pub(super) fn register(app: &mut App) {

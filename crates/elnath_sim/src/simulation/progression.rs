@@ -18,6 +18,7 @@ fn fighter_in_combat(fighter: &crate::Fighter) -> bool {
     fighter.action != CombatActionState::Neutral
         || fighter.active_strike.is_some()
         || fighter.duel_id.is_some()
+        || fighter.has_training_spirit()
 }
 
 fn activity_lock(crafter: &Crafter) -> ActivityLock {

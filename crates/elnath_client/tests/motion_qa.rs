@@ -68,18 +68,53 @@ fn intent(tick: u64) -> RegionIntent {
     })
 }
 
+const SCRIPT_TICKS: u64 = 1320;
+const JUMP_CHECKPOINT: u64 = 601;
+
+fn shipped_atlas() -> Atlas {
+    let atlas = elnath_net::load_atlas(None, 42, 1).unwrap();
+    assert_eq!(atlas.living_rev(), 1);
+    atlas
+}
+
 #[test]
 fn stock_script_replays_across_jump_checkpoint() {
-    let mut atlas = Atlas::new(42, 1, elnath_worldgen::generate).unwrap();
-    for tick in 0..601 {
-        atlas.step(&[intent(tick)]).unwrap();
+    check_jump_replay(shipped_atlas);
+}
+
+#[test]
+fn legacy_rev_zero_replays_across_jump_checkpoint() {
+    check_jump_replay(|| {
+        let atlas = Atlas::new(42, 1, elnath_worldgen::generate).unwrap();
+        assert_eq!(atlas.living_rev(), 0);
+        atlas
+    });
+}
+
+fn check_jump_replay(new_atlas: impl Fn() -> Atlas) {
+    let mut reference = new_atlas();
+    let mut replay = new_atlas();
+    for tick in 0..SCRIPT_TICKS {
+        let inputs = [intent(tick)];
+        reference.step(&inputs).unwrap();
+        replay.step(&inputs).unwrap();
+        if tick + 1 == JUMP_CHECKPOINT {
+            replay = Atlas::restore(elnath_worldgen::generate, &replay.save().unwrap()).unwrap();
+            assert_eq!(replay.living_rev(), reference.living_rev());
+        }
+        assert_eq!(replay.tick(), tick + 1);
+        assert!(reference.visited().eq(replay.visited()));
+        for at in reference.visited() {
+            assert_eq!(
+                reference.region(at).unwrap().digest().unwrap(),
+                replay.region(at).unwrap().digest().unwrap(),
+                "region {at:?} at tick {}",
+                tick + 1
+            );
+        }
     }
-    let mut restored = Atlas::restore(elnath_worldgen::generate, &atlas.save().unwrap()).unwrap();
-    for tick in 601..1320 {
-        atlas.step(&[intent(tick)]).unwrap();
-        restored.step(&[intent(tick)]).unwrap();
-    }
-    assert_eq!(atlas.save().unwrap(), restored.save().unwrap());
+    assert_eq!(reference.digest().unwrap(), replay.digest().unwrap());
+    assert_eq!(reference.save().unwrap(), replay.save().unwrap());
 }
 
 fn fresh_dir() -> std::path::PathBuf {
@@ -213,8 +248,8 @@ fn check_shipped(rig: Rig, mode: &str) {
     let samples = report["samples"].as_array().unwrap();
     assert_eq!(samples.len(), 1200);
     assert_ne!(samples[0]["joints_m"], samples[130]["joints_m"]);
-    let mut atlas = Atlas::new(42, 1, elnath_worldgen::generate).unwrap();
-    for tick in 0..1320 {
+    let mut atlas = shipped_atlas();
+    for tick in 0..SCRIPT_TICKS {
         atlas.step(&[intent(tick)]).unwrap();
         if tick >= 120 {
             let sample = &samples[(tick - 120) as usize];

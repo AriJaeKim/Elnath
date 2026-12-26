@@ -644,12 +644,12 @@ impl Simulation {
                     follow_up,
                 }) => {
                     techniques::apply_inscribe(
-                        i, crafter, belt, delivery, footwork, trigger, catalyst, follow_up,
+                        i, crafter, *tick, belt, delivery, footwork, trigger, catalyst, follow_up,
                     );
                     [0; 3]
                 }
                 Some(UseTechnique { belt, target, aim }) => {
-                    techniques::apply_use(i, crafter, belt, target, aim);
+                    techniques::apply_use(crafter, actor.position, residents, belt, target, aim);
                     [0; 3]
                 }
                 Some(TendPlot { plot, action }) => {

@@ -108,13 +108,81 @@ pub struct Closure {
     pub tick: u64,
 }
 
-/// Applied frames from the first tick, run-length encoded as `(ticks, one intent per slot)`.
-pub type Frames = Vec<(u32, Vec<RegionIntent>)>;
+/// One run of equal ticks: how many, and one intent per slot.
+type Run = (u32, Vec<RegionIntent>);
+
+/// Applied frames from the first tick, run-length encoded. Reads as the slice
+/// of its runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Frames {
+    runs: Vec<Run>,
+    /// Encounters ended by a disconnect, which no intent says: the atlas tick
+    /// before the step that saw it, and the slot. In tick order.
+    exits: Vec<(u64, u16)>,
+}
+
+impl Frames {
+    pub fn push(&mut self, run: (u32, Vec<RegionIntent>)) {
+        self.runs.push(run);
+    }
+
+    /// `(atlas tick, slot)` of every encounter a disconnect ended.
+    pub fn exits(&self) -> &[(u64, u16)] {
+        &self.exits
+    }
+
+    /// The frames and exits of the atlas ticks in `ticks`, to replay from a
+    /// checkpoint taken at `ticks.start`. `first` is the atlas tick before the
+    /// first frame of `self`. A run that crosses either end is split there. An
+    /// exit belongs to the step after its tick, so one at `ticks.end` is left
+    /// for the next range.
+    pub fn subrange(&self, first: u64, ticks: std::ops::Range<u64>) -> Self {
+        let mut end = first;
+        let runs = self.runs.iter().filter_map(|(count, inputs)| {
+            let start = end;
+            end += u64::from(*count);
+            let kept = end.min(ticks.end).saturating_sub(start.max(ticks.start));
+            // At most `count`, so it fits.
+            (kept > 0).then(|| (kept as u32, inputs.clone()))
+        });
+        Self {
+            runs: runs.collect(),
+            exits: self
+                .exits
+                .iter()
+                .filter(|exit| ticks.contains(&exit.0))
+                .copied()
+                .collect(),
+        }
+    }
+}
+
+impl std::ops::Deref for Frames {
+    type Target = [Run];
+    fn deref(&self) -> &[Run] {
+        &self.runs
+    }
+}
+
+impl<'a> IntoIterator for &'a Frames {
+    type Item = &'a Run;
+    type IntoIter = std::slice::Iter<'a, Run>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.runs.iter()
+    }
+}
 
 /// Replay from the same initial atlas (new world or restored checkpoint).
 pub fn replay(mut atlas: Atlas, frames: &Frames) -> Result<Atlas, &'static str> {
+    let start = atlas.tick();
+    let mut exits = frames.exits.iter().skip_while(|exit| exit.0 < start);
+    let mut next = exits.next();
     for (ticks, inputs) in frames {
         for _ in 0..*ticks {
+            while let Some(&(_, slot)) = next.filter(|exit| exit.0 == atlas.tick()) {
+                atlas.end_encounter(usize::from(slot));
+                next = exits.next();
+            }
             atlas.step(inputs)?;
         }
     }
@@ -145,6 +213,9 @@ struct Seat {
     disconnected_at: Option<u64>,
     /// Monotonic disconnect order to break same-tick ties while paused.
     disconnected_seq: u64,
+    /// Whoever was here has left since the last step, which ends their
+    /// Training Spirit encounter. A craft session keeps running.
+    left: bool,
     link: Option<Entity>,
     /// The token that seated `link`, checked again when a revocation is added.
     token: Option<SeatToken>,
@@ -193,6 +264,12 @@ fn mastery_event(sent: &OwnerMastery, now: &OwnerMastery) -> bool {
             temp_dc: 0,
             elapsed_ticks: 0,
             impurity_bp: 0,
+            // Drift on their own as the session cools and ages, so a refine or
+            // temper step that moves nothing else waits for the interval too.
+            // Whether there is a preview at all is still an event.
+            window: 0,
+            quality_preview: view.mastery.quality_preview.map(|_| 0),
+            purity_preview: view.mastery.purity_preview.map(|_| 0),
             ..view.mastery
         };
         let action = match view.fighter.action {
@@ -600,6 +677,7 @@ impl Seat {
 
     /// Forget a dead link, its hold and its replies.
     fn disconnect(&mut self, tick: u64, seq: u64) {
+        self.left = true;
         self.disconnected_at = self.owner.map(|_| tick);
         self.disconnected_seq = if self.owner.is_some() { seq } else { 0 };
         (self.rejected, self.help) = (None, None);
@@ -723,6 +801,8 @@ impl Cells {
 #[derive(Default)]
 struct Scratch {
     inputs: Vec<RegionIntent>,
+    /// `Frames::exits` of the current step.
+    exits: Vec<(u64, u16)>,
     active: Vec<RegionCoord>,
     commissions: Vec<Option<Commission>>,
     board: RegionBoard,
@@ -852,7 +932,7 @@ impl ZoneServer {
     /// A live server calls this.
     pub fn stop_recording(&mut self) {
         self.record_frames = false;
-        self.frames = Frames::new();
+        self.frames = Frames::default();
         self.frames_truncated = false;
         self.digest_interval = DIGEST_CADENCE_TICKS;
     }
@@ -861,13 +941,22 @@ impl ZoneServer {
         if !self.record_frames || self.frames_truncated {
             return;
         }
-        let room = self.frames.len() < MAX_RECORDED_FRAMES;
-        match self.frames.last_mut() {
-            Some((ticks, last)) if *last == self.scratch.inputs && *ticks < u32::MAX => *ticks += 1,
-            _ if room => self.frames.push((1, self.scratch.inputs.clone())),
-            // A later tick equal to the last run must not extend it.
-            _ => self.frames_truncated = true,
+        let (frames, exits) = (&mut self.frames, &self.scratch.exits);
+        if frames.exits.len() + exits.len() > MAX_RECORDED_FRAMES {
+            self.frames_truncated = true;
+            return;
         }
+        let room = frames.runs.len() < MAX_RECORDED_FRAMES;
+        match frames.runs.last_mut() {
+            Some((ticks, last)) if *last == self.scratch.inputs && *ticks < u32::MAX => *ticks += 1,
+            _ if room => frames.push((1, self.scratch.inputs.clone())),
+            // A later tick equal to the last run must not extend it.
+            _ => {
+                self.frames_truncated = true;
+                return;
+            }
+        }
+        frames.exits.extend_from_slice(exits);
     }
     /// Stop or resume stepping. Links, replication and owner state keep flowing.
     pub fn pause(&mut self, paused: bool) {
@@ -1180,6 +1269,7 @@ impl ZoneServer {
             view: Some((region, cell(at))),
             seq: seat.seq,
             started: seat.started,
+            left: seat.left,
             ..Default::default()
         };
         Ok(slot)
@@ -1217,6 +1307,13 @@ impl ZoneServer {
                 return;
             }
         };
+        self.scratch.exits.clear();
+        for (slot, seat) in self.seats.iter_mut().enumerate() {
+            if std::mem::take(&mut seat.left) && self.atlas.end_encounter(slot) {
+                self.scratch.exits.push((tick - 1, slot as u16));
+                self.digest_dirty = true;
+            }
+        }
         let atlas = &self.atlas;
         let commits_frozen = self.drain.commits_frozen();
         let mut frozen_rejected: u64 = 0;
@@ -1698,7 +1795,12 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
             Replicate::to_clients(NetworkTarget::All),
         ))
         .id();
-    let seats = (0..atlas.actors()).map(|_| Seat::default()).collect();
+    // Nobody is linked yet, so an encounter in a restored world has no player.
+    let seat = |_| Seat {
+        left: true,
+        ..Default::default()
+    };
+    let seats = (0..atlas.actors()).map(seat).collect();
     let mut zone = ZoneServer {
         atlas,
         meter: Default::default(),
@@ -1718,7 +1820,7 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
             free_rooms: Vec::new(),
         },
         scratch: Scratch::default(),
-        frames: Frames::new(),
+        frames: Frames::default(),
         record_frames: true,
         frames_truncated: false,
         paused: false,
@@ -1883,7 +1985,7 @@ mod tests {
         for _ in 0..100 {
             walk(&mut zone);
         }
-        assert_eq!(zone.frames.capacity(), 0);
+        assert_eq!(zone.frames.runs.capacity(), 0);
         assert!(!zone.frames_truncated());
     }
 
@@ -2081,6 +2183,14 @@ mod tests {
         let idle = elnath_sim::Crafter::default();
         let mut busy = serde_json::to_value(&idle).unwrap();
         busy["session"] = serde_json::to_value(session).unwrap();
+        // A save holds the inputs of a running session in the pack.
+        let registry = elnath_core::RulesRegistry::builtin();
+        let mut pack = elnath_core::Inventory::default();
+        for &kind in &registry.recipe(session.recipe_id).unwrap().inputs {
+            pack.add(elnath_core::Item::raw_with_purity(kind, 60))
+                .unwrap();
+        }
+        busy["inventory"] = serde_json::to_value(pack).unwrap();
         // Through the type again, for the field order of a real save.
         let busy: elnath_sim::Crafter = serde_json::from_value(busy).unwrap();
         (
@@ -2090,15 +2200,23 @@ mod tests {
     }
 
     fn blade_session(tick: u64) -> elnath_core::craft_session::CraftSession {
+        session_of(elnath_core::RECIPE_BLADE, tick)
+    }
+
+    fn session_of(
+        recipe_id: elnath_core::RecipeId,
+        tick: u64,
+    ) -> elnath_core::craft_session::CraftSession {
         use elnath_core::craft_session::{
             Catalyst, CraftSession, CraftSessionConfig, InputPurities,
         };
         CraftSession::start(
             CraftSessionConfig {
-                recipe_id: elnath_core::RECIPE_BLADE,
+                recipe_id,
                 maker_id: elnath_core::Maker::Actor(0),
                 started_tick: tick,
-                dedication_level: 1,
+                // What the unpractised crafter of `in_session` starts with.
+                dedication_level: 0,
                 input_purities: InputPurities::new(&[60, 60]).unwrap(),
                 streak: 0,
                 catalyst: Catalyst::None,
@@ -2291,6 +2409,7 @@ mod tests {
         const PAUSE: std::ops::Range<u32> = 62..72;
         const CANCEL: u32 = 141;
         let mut idle = Atlas::new(42, 1, empty_land).unwrap();
+        idle.enable_living();
         idle.step(&[IDLE]).unwrap();
         let mut session = blade_session(idle.tick());
         let (mut seat, mut client) = (Seat::default(), crate::Owner::default());
@@ -2339,6 +2458,290 @@ mod tests {
             );
         }
         assert!(routine.len() >= 20, "{sent:?}");
+    }
+
+    /// A steeping tonic changes its previews on ticks when nobody does anything.
+    #[test]
+    fn an_idle_tonic_updates_its_owner_at_most_ten_times_a_second() {
+        const SECOND: u32 = elnath_core::TICKS_PER_SECOND;
+        let mut idle = Atlas::new(42, 1, empty_land).unwrap();
+        idle.enable_living();
+        idle.step(&[IDLE]).unwrap();
+        let mut session = session_of(elnath_core::RECIPE_HERBAL_TONIC, idle.tick());
+        // Hot enough to steep on its own for the rest of the test.
+        for _ in 0..4 {
+            let heat = elnath_core::craft_session::StepOption::TargetTempDc(900);
+            let registry = elnath_core::RulesRegistry::builtin();
+            let work = elnath_core::CraftStep::Work;
+            session.apply_step(work, heat, registry).unwrap();
+        }
+        let (mut seat, mut client) = (Seat::default(), crate::Owner::default());
+        let (mut sent, mut previews) = (Vec::new(), Vec::new());
+        for tick in 0..3 * SECOND {
+            idle.step(&[IDLE]).unwrap();
+            session.tick_one();
+            let atlas = edited(&idle, empty_land, &[in_session(&session)]);
+            let now = built(&seat, &atlas, 0).mastery.mastery;
+            assert!(now.is_active(), "tick {tick}");
+            previews.push((now.quality_preview.unwrap(), now.purity_preview.unwrap()));
+            match deliver(&mut seat, &atlas, &mut client) {
+                None | Some(u16::MAX) => {}
+                Some(dirty) => {
+                    assert_eq!(dirty, crate::ledger_dirty::MASTERY, "tick {tick}");
+                    sent.push(tick);
+                }
+            }
+        }
+        previews.dedup();
+        assert!(previews.len() > 1, "{previews:?}");
+        for start in 0..2 * SECOND {
+            let second = start..start + SECOND;
+            let updates = sent.iter().filter(|&tick| second.contains(tick)).count();
+            assert!(updates <= 10, "{updates} from tick {start}: {sent:?}");
+        }
+
+        // A preview that comes or goes does not wait.
+        let known = client.state.unwrap().mastery;
+        for gone in [
+            MasteryView {
+                quality_preview: None,
+                ..known.mastery
+            },
+            MasteryView {
+                purity_preview: None,
+                ..known.mastery
+            },
+        ] {
+            let gone = OwnerMastery {
+                mastery: gone,
+                ..known.clone()
+            };
+            assert!(mastery_event(&known, &gone) && mastery_event(&gone, &known));
+        }
+    }
+
+    /// A living world whose two actors stand outside the sanctuary.
+    fn land() -> Atlas {
+        let mut atlas = Atlas::new(42, 2, empty_land).unwrap();
+        atlas.enable_living();
+        // Out of the sanctuary around the flooded road.
+        let sheltered = |atlas: &Atlas| {
+            (0..2).any(|slot| {
+                let at = atlas.whereabouts(slot).unwrap().0;
+                let sim = atlas.region(at).unwrap();
+                let at = sim.actor(slot).unwrap().0;
+                sim.in_sanctuary([at[0], at[2]])
+            })
+        };
+        for _ in 0..600 {
+            if sheltered(&atlas) {
+                atlas.step(&[RegionIntent::Move([-75, 0, 0]); 2]).unwrap();
+            }
+        }
+        assert!(!sheltered(&atlas));
+        atlas
+    }
+
+    #[test]
+    fn a_checkpoint_replay_keeps_a_disconnect_inside_an_idle_run() {
+        let (_app, mut zone) = zone_of(land());
+        let first = zone.atlas.tick();
+        zone.seats[0].hold = Some(Submit {
+            seq: 1,
+            ticks: 1,
+            intent: RegionIntent::UseSkill {
+                skill: elnath_core::PRIMITIVE_LIGHT_STRIKE,
+                target: None,
+                aim: [1_000, 0],
+            },
+        });
+        let left = first + 10;
+        let end = left + 60;
+        // Around the strike, inside the idle run, at the exit and after it.
+        let splits = [first, first + 1, left - 4, left, left + 1, left + 20, end];
+        let mut checkpoints = Vec::new();
+        loop {
+            let tick = zone.atlas.tick();
+            if splits.contains(&tick) {
+                checkpoints.push((tick, zone.atlas.save().unwrap()));
+            }
+            if tick == end {
+                break;
+            }
+            if tick == left {
+                zone.seats[0].disconnect(tick, 1);
+            }
+            zone.step();
+            assert_eq!(zone.fault, None);
+        }
+        let frames = zone.frames();
+        let lengths: Vec<_> = frames.iter().map(|run| run.0).collect();
+        assert_eq!(lengths, [1, 69], "one idle run spans the disconnect");
+        assert_eq!(frames.exits(), [(left, 0)]);
+        assert_eq!(&frames.subrange(first, first..end), frames);
+
+        let digest = zone.atlas.digest().unwrap();
+        let resume = |(_, saved): &(u64, Vec<u8>)| Atlas::restore(empty_land, saved).unwrap();
+        for (i, from) in checkpoints.iter().enumerate() {
+            for to in &checkpoints[i..] {
+                let part = frames.subrange(first, from.0..to.0);
+                let kept = (from.0..to.0).contains(&left);
+                assert_eq!(part.exits().len(), usize::from(kept));
+                let replayed = replay(resume(from), &part).unwrap();
+                assert_eq!(replayed.tick(), to.0);
+                assert_eq!(
+                    replayed.digest().unwrap(),
+                    resume(to).digest().unwrap(),
+                    "{} to {}",
+                    from.0,
+                    to.0
+                );
+            }
+        }
+        // The exit is what the digest depends on.
+        let mut lossy = frames.subrange(first, left..end);
+        lossy.exits.clear();
+        let lossy = replay(resume(&checkpoints[3]), &lossy).unwrap();
+        assert_ne!(lossy.digest().unwrap(), digest);
+    }
+
+    /// MECHANICS_LOCK.md: an encounter ends on disconnect.
+    #[test]
+    fn a_disconnect_ends_the_encounter_and_replays() {
+        use elnath_sim::fighter::SpiritPhase;
+        let spirit = |zone: &ZoneServer, slot| {
+            let sim = zone.sim(slot).unwrap();
+            sim.training_spirit(slot).map(|spirit| spirit.phase)
+        };
+        let hp = |zone: &ZoneServer| zone.sim(1).unwrap().fighter(1).unwrap().hp;
+        // The bystander is hurt if the player stays, and not if they leave.
+        for leaves in [false, true] {
+            let (_app, mut zone) = zone_of(land());
+            zone.step();
+            zone.seats[0].owner = Some(PeerId::Netcode(1));
+            zone.seats[0].hold = Some(Submit {
+                seq: 1,
+                ticks: 1,
+                intent: RegionIntent::UseSkill {
+                    skill: elnath_core::PRIMITIVE_LIGHT_STRIKE,
+                    target: None,
+                    aim: [1_000, 0],
+                },
+            });
+            for _ in 0..10 {
+                zone.step();
+            }
+            assert!(
+                matches!(spirit(&zone, 0), Some(SpiritPhase::Telegraph { .. })),
+                "{:?}",
+                spirit(&zone, 0)
+            );
+            let unhurt = hp(&zone);
+            if leaves {
+                let tick = zone.atlas.tick();
+                zone.seats[0].disconnect(tick, 1);
+                // Someone else may take the seat before the next step.
+                zone.seats[0].hold = Some(Submit {
+                    seq: 2,
+                    ticks: 1,
+                    intent: IDLE,
+                });
+                zone.step();
+                assert_eq!(spirit(&zone, 0), None);
+                assert_eq!(zone.frames().exits(), [(tick, 0)]);
+            }
+            for _ in 0..2 * elnath_core::TICKS_PER_SECOND {
+                zone.step();
+            }
+            assert_eq!(zone.fault, None);
+            assert_eq!(spirit(&zone, 0).is_none(), leaves);
+            assert_eq!(hp(&zone) == unhurt, leaves, "{} of {unhurt}", hp(&zone));
+            let replayed = replay(land(), zone.frames()).unwrap();
+            assert_eq!(replayed.digest().unwrap(), zone.atlas.digest().unwrap());
+
+            // A restored world has nobody linked, so nobody to fight.
+            if !leaves {
+                let saved = zone.atlas.save().unwrap();
+                let (_app, mut zone) = zone_of(Atlas::restore(empty_land, &saved).unwrap());
+                assert!(spirit(&zone, 0).is_some());
+                zone.step();
+                assert_eq!(spirit(&zone, 0), None);
+                let replayed = Atlas::restore(empty_land, &saved).unwrap();
+                let replayed = replay(replayed, zone.frames()).unwrap();
+                assert_eq!(replayed.digest().unwrap(), zone.atlas.digest().unwrap());
+            }
+        }
+    }
+
+    /// Level ground 16 m wide with a forge beside the spawn.
+    fn smithy(id: RegionId) -> Result<WorldBundle, &'static str> {
+        use elnath_core::{Building, BuildingKind, LotId, Region, Settlement};
+        let bundle = elnath_worldgen::generate(RegionId { x: 0, z: 0, ..id });
+        let region = bundle.map_err(|_| "no terrain")?.region;
+        let lot = LotId {
+            region: id,
+            slot: 0,
+        };
+        let mut resident = region.settlement.buildings[0].resident.clone();
+        resident.npc.id = elnath_core::NpcId::Resident(lot);
+        resident.npc.memories = vec![elnath_core::Memory::Settled(lot)];
+        (resident.home, resident.workplace) = (lot, lot);
+        WorldBundle::new(Region {
+            id,
+            side: 5,
+            spacing_mm: 4_000,
+            water_mm: vec![None; 25],
+            heights_mm: vec![0; 25],
+            biome_weights: vec![[255, 0, 0, 0]; 25],
+            scatter: Vec::new(),
+            settlement: Settlement {
+                centre: PositionMm([8_000, 0, 8_000]),
+                plaza: None,
+                roads: Vec::new(),
+                buildings: vec![Building {
+                    id: lot,
+                    base: PositionMm([8_000, 0, 10_200]),
+                    kind: BuildingKind::Forge,
+                    size_mm: [2_000, 3_000, 2_000],
+                    layers: Vec::new(),
+                    resident,
+                }],
+            },
+            ..region
+        })
+        .map_err(|_| "invalid smithy")
+    }
+
+    #[test]
+    fn a_disconnect_leaves_a_craft_session_running() {
+        let mut atlas = Atlas::new(42, 2, smithy).unwrap();
+        atlas.enable_living();
+        atlas.step(&[IDLE; 2]).unwrap();
+        let atlas = edited(&atlas, smithy, &[in_session(&blade_session(atlas.tick()))]);
+        let saved = atlas.save().unwrap();
+        let (_app, mut zone) = zone_of(atlas);
+        zone.seats[0].owner = Some(PeerId::Netcode(1));
+        zone.step();
+        let mastery = |zone: &ZoneServer| {
+            let sim = zone.sim(0).unwrap();
+            sim.owner_mastery(0).unwrap().mastery
+        };
+        let before = mastery(&zone);
+        assert!(before.is_active());
+        zone.seats[0].disconnect(zone.atlas.tick(), 1);
+        for _ in 0..elnath_core::TICKS_PER_SECOND {
+            zone.step();
+        }
+        let after = mastery(&zone);
+        assert!(after.is_active());
+        assert_eq!(
+            after.elapsed_ticks - before.elapsed_ticks,
+            elnath_core::TICKS_PER_SECOND
+        );
+        assert!(zone.frames().exits().is_empty());
+        let replayed = Atlas::restore(smithy, &saved).unwrap();
+        let replayed = replay(replayed, zone.frames()).unwrap();
+        assert_eq!(replayed.digest().unwrap(), zone.atlas.digest().unwrap());
     }
 
     /// Nothing gives wildlife a position yet, so this test spawns the body.

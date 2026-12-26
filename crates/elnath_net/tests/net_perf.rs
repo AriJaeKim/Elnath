@@ -444,7 +444,9 @@ fn replicated_state_and_saved_files_are_pinned() {
         assert_eq!((zone.fault(), zone.refused()), (None, 0));
         assert!((0..PLAYERS).all(|slot| zone.connected(slot)));
         let bodies: Vec<_> = (0..PLAYERS).map(|slot| zone.visible_to(slot)).collect();
-        seen.update(format!("{bodies:?}{:?}", zone.frames()).as_bytes());
+        assert!(zone.frames().exits().is_empty());
+        let runs = &zone.frames()[..];
+        seen.update(format!("{bodies:?}{runs:?}").as_bytes());
         pins.push((states, seen.finalize().to_hex().to_string()));
         if name == "generated" {
             net.server.world_mut().write_message(AppExit::Success);
