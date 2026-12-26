@@ -1,7 +1,6 @@
 //! Melee combat (`UseSkill`, per-tick 4-phase simultaneous resolution, and
 //! optional Training Spirit clearing encounter per `MECHANICS_LOCK.md` §4).
 use super::{duels::Duels, sanctuary::Sanctuary, *};
-use crate::action_fsm::{ACTIVE_TICKS, STARTUP_TICKS};
 use crate::combat::{
     ActiveAttackContacts, ActorId, CombatActionState, CombatEvent, CombatFaction, CombatRuleset,
     CombatScratch, CombatantSnapshot, DEFAULT_CHIP_PERMILLE, EvadeWindow,
@@ -12,12 +11,12 @@ use crate::fighter::{
     BASE_POISE_THRESHOLD, Fighter, GUARD_STANCE_DURATION_TICKS, MAX_FIGHTER_HP, PendingStrike,
     SPIRIT_APPROACH_SPEED_MM, SPIRIT_DAMAGE, SPIRIT_ENGAGE_RANGE_MM, SPIRIT_LEASH_MM,
     SPIRIT_POISE_DAMAGE, SPIRIT_RECOVERY_TICKS, SPIRIT_TELEGRAPH_TICKS, SpiritPhase,
-    TrainingSpirit,
+    TechniqueSwing, TrainingSpirit,
 };
 use crate::hitbox::{
-    HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS, STRIKE_COS_PERMILLE, STRIKE_REACH_MM,
-    STRIKE_RECOVERY_TICKS, StrikeWeight,
+    HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS, STRIKE_COS_PERMILLE, STRIKE_REACH_MM, StrikeWeight,
 };
+use elnath_core::skill_forge::CompiledSkill;
 use elnath_core::{
     DISCIPLINE_COMBAT, MAX_PRIMITIVE_COOLDOWN_TICKS, MAX_STAMINA, PRIMITIVE_ALCHEMIC_DISTILL,
     PRIMITIVE_FORAGE_HARVEST, PRIMITIVE_FORGE_TEMPER, PRIMITIVE_GUARD_STANCE, PRIMITIVE_HAIR_STYLE,
@@ -217,6 +216,51 @@ fn spawn_spirit_marker(
     actor_body
 }
 
+/// What every strike and guard needs of its actor, whatever starts it.
+fn check_ready(
+    sim: &Simulation,
+    actor: usize,
+    guard: bool,
+    stamina_cost: u16,
+    target: Option<Target>,
+    aim: [i16; 2],
+) -> Result<(), &'static str> {
+    let crafter = &sim.state.crafters[actor];
+    let fighter = crafter.fighter();
+    fighter.check_control()?;
+    if matches!(
+        fighter.action,
+        CombatActionState::Startup | CombatActionState::Active
+    ) {
+        return Err("Already mid-strike");
+    }
+    // Raising a raised guard again would renew its Just Guard window.
+    if guard && matches!(fighter.action, CombatActionState::Guard { .. }) {
+        return Err("Already guarding");
+    }
+    if fighter.cooldown_ticks > 0 {
+        return Err("Skill on cooldown");
+    }
+    if target == Some(Target::Actor(actor)) && aim == [0; 2] {
+        return Err("Skill aim needs a direction");
+    }
+    crafter.can_spend_stamina(stamina_cost)
+}
+
+/// Whether `actor` can throw `skill` now. The caller checks target and aim.
+pub(super) fn check_technique(
+    sim: &Simulation,
+    actor: usize,
+    skill: &CompiledSkill,
+    target: Option<Target>,
+    aim: [i16; 2],
+) -> Result<(), &'static str> {
+    if sim.in_sanctuary(xz(sim.state.actors[actor].position)) {
+        return Err("Cannot use combat skill in sanctuary");
+    }
+    check_ready(sim, actor, false, skill.stamina_cost, target, aim)
+}
+
 pub(super) fn check(
     sim: &Simulation,
     actor: usize,
@@ -258,27 +302,14 @@ pub(super) fn check(
             {
                 return Err("Cannot use combat skill in sanctuary");
             }
-            fighter.check_control()?;
-            if matches!(
-                fighter.action,
-                CombatActionState::Startup | CombatActionState::Active
-            ) {
-                return Err("Already mid-strike");
-            }
-            // Raising a raised guard again would renew its Just Guard window.
-            if skill == PRIMITIVE_GUARD_STANCE
-                && matches!(fighter.action, CombatActionState::Guard { .. })
-            {
-                return Err("Already guarding");
-            }
-            if fighter.cooldown_ticks > 0 {
-                return Err("Skill on cooldown");
-            }
-            if target == Some(Target::Actor(actor)) && aim == [0; 2] {
-                return Err("Skill aim needs a direction");
-            }
-            crafter.can_spend_stamina(prim.stamina_cost)?;
-            Ok(())
+            check_ready(
+                sim,
+                actor,
+                skill == PRIMITIVE_GUARD_STANCE,
+                prim.stamina_cost,
+                target,
+                aim,
+            )
         }
         PRIMITIVE_FORAGE_HARVEST => {
             if !primitive_unlocked(crafter, skill, reg) {
@@ -301,6 +332,72 @@ pub(super) fn check(
     }
 }
 
+/// `aim`, or the way to a targeted resident. An actor target is tracked later.
+fn resolve_aim(
+    actor_pos: PositionMm,
+    residents: &[Resident],
+    target: Option<Target>,
+    aim: [i16; 2],
+) -> [i16; 2] {
+    match target {
+        Some(Target::Resident(res)) => residents
+            .get(res)
+            .and_then(|r| direction_permille(actor_pos, r.position()))
+            .or_else(|| (aim != [0, 0]).then_some(aim))
+            .unwrap_or([1_000, 0]),
+        _ => aim,
+    }
+}
+
+/// The one way a strike starts. [`resolve`] times it and deals its damage.
+fn start_strike(
+    fighter: &mut Fighter,
+    weight: StrikeWeight,
+    cooldown_ticks: u16,
+    technique: Option<TechniqueSwing>,
+    target: Option<Target>,
+    aim: [i16; 2],
+) {
+    let attack_id = fighter.next_attack_id.wrapping_add(1).max(1);
+    fighter.clear_strike();
+    fighter.next_attack_id = attack_id;
+    fighter.cooldown_ticks = cooldown_ticks.min(MAX_PRIMITIVE_COOLDOWN_TICKS);
+    fighter.technique = technique;
+    fighter.action = CombatActionState::Startup;
+    // +1 so the same tick's resolve() decrements to the full startup, making a
+    // strike entered at tick T first connect on tick T + startup.
+    fighter.phase_ticks = fighter.startup_ticks().saturating_add(1);
+    fighter.pending_strike = Some(PendingStrike {
+        attack_id,
+        weight,
+        target,
+        aim,
+    });
+}
+
+/// Start a checked technique.
+pub(super) fn apply_technique(
+    crafter: &mut Crafter,
+    actor_pos: PositionMm,
+    residents: &[Resident],
+    skill: &CompiledSkill,
+    target: Option<Target>,
+    aim: [i16; 2],
+) {
+    if crafter.try_spend_stamina(skill.stamina_cost).is_err() {
+        return;
+    }
+    let swing = TechniqueSwing::from_compiled(skill);
+    start_strike(
+        crafter.fighter_mut(),
+        swing.strike.weight,
+        skill.cooldown_ticks,
+        Some(swing),
+        target,
+        resolve_aim(actor_pos, residents, target, aim),
+    );
+}
+
 /// Start a checked skill. `locked` is where a [`Target::Actor`] stands now.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
@@ -321,14 +418,7 @@ pub(super) fn apply(
         return;
     }
 
-    let resolved_aim = match target {
-        Some(Target::Resident(res)) => residents
-            .get(res)
-            .and_then(|r| direction_permille(actor_pos, r.position()))
-            .or_else(|| (aim != [0, 0]).then_some(aim))
-            .unwrap_or([1_000, 0]),
-        _ => aim,
-    };
+    let resolved_aim = resolve_aim(actor_pos, residents, target, aim);
 
     match skill {
         PRIMITIVE_LIGHT_STRIKE | PRIMITIVE_HEAVY_STRIKE => {
@@ -337,22 +427,14 @@ pub(super) fn apply(
             } else {
                 StrikeWeight::Light
             };
-            let fighter = crafter.fighter_mut();
-            let attack_id = fighter.next_attack_id.wrapping_add(1).max(1);
-            fighter.next_attack_id = attack_id;
-            fighter.cooldown_ticks = prim.cooldown_ticks.min(MAX_PRIMITIVE_COOLDOWN_TICKS);
-            fighter.action = CombatActionState::Startup;
-            // +1 so the same tick's resolve() decrements to STARTUP_TICKS (6),
-            // making a strike entered at tick T first connect on tick T+6.
-            fighter.phase_ticks = STARTUP_TICKS.saturating_add(1);
-            fighter.pending_strike = Some(PendingStrike {
-                attack_id,
+            start_strike(
+                crafter.fighter_mut(),
                 weight,
+                prim.cooldown_ticks,
+                None,
                 target,
-                aim: resolved_aim,
-            });
-            fighter.active_strike = None;
-            fighter.active_contacts = ActiveAttackContacts::empty();
+                resolved_aim,
+            );
         }
         PRIMITIVE_GUARD_STANCE => {
             // A stance never turns, so a lock without an aim is resolved here.
@@ -372,9 +454,7 @@ pub(super) fn apply(
             };
             // +1 so same-tick resolve() leaves GUARD_STANCE_DURATION_TICKS ticks.
             fighter.phase_ticks = GUARD_STANCE_DURATION_TICKS.saturating_add(1);
-            fighter.pending_strike = None;
-            fighter.active_strike = None;
-            fighter.active_contacts = ActiveAttackContacts::empty();
+            fighter.clear_strike();
         }
         PRIMITIVE_FORAGE_HARVEST => {
             crafter.forage_harvest(ground);
@@ -435,14 +515,12 @@ pub(super) fn resolve(
             // A stagger taken during a dodge still counts down below.
             fighter.action = CombatActionState::Neutral;
             fighter.phase_ticks = 0;
-            fighter.pending_strike = None;
-            fighter.active_strike = None;
-            fighter.active_contacts = ActiveAttackContacts::empty();
+            fighter.clear_strike();
         } else {
             match fighter.action {
                 CombatActionState::Startup => {
-                    if fighter.phase_ticks > STARTUP_TICKS {
-                        // Tick T entry: decrement to STARTUP_TICKS (6).
+                    if fighter.phase_ticks > fighter.startup_ticks() {
+                        // Tick T entry: decrement to the full startup.
                         fighter.phase_ticks -= 1;
                         just_started_strike_aim = fighter
                             .pending_strike
@@ -451,14 +529,18 @@ pub(super) fn resolve(
                         fighter.phase_ticks -= 1;
                     } else if let Some(ps) = fighter.pending_strike.take() {
                         let facing = if ps.aim != [0, 0] { ps.aim } else { [1_000, 0] };
-                        let spec = strike_spec_for(ps.weight, ps.attack_id, facing);
+                        let spec = match fighter.technique {
+                            Some(technique) => technique.spec(ps.attack_id, facing),
+                            None => strike_spec_for(ps.weight, ps.attack_id, facing),
+                        };
                         fighter.action = CombatActionState::Active;
-                        fighter.phase_ticks = ACTIVE_TICKS;
+                        fighter.phase_ticks = fighter.active_ticks();
                         fighter.active_strike = Some(spec);
                         fighter.active_contacts = ActiveAttackContacts::for_attack(ps.attack_id);
                     } else {
                         fighter.action = CombatActionState::Neutral;
                         fighter.phase_ticks = 0;
+                        fighter.technique = None;
                     }
                 }
                 CombatActionState::Active => {
@@ -473,7 +555,7 @@ pub(super) fn resolve(
                                 .map_or(0, |s| s.whiff_extra_recovery_ticks)
                         };
                         fighter.action = CombatActionState::Recovery { punishable: true };
-                        fighter.phase_ticks = STRIKE_RECOVERY_TICKS.saturating_add(whiff_extra);
+                        fighter.phase_ticks = fighter.recovery_ticks().saturating_add(whiff_extra);
                         fighter.active_strike = None;
                         fighter.active_contacts = ActiveAttackContacts::empty();
                     }
@@ -485,6 +567,7 @@ pub(super) fn resolve(
                         fighter.action = CombatActionState::Neutral;
                         fighter.phase_ticks = 0;
                         fighter.combo_hits = 0;
+                        fighter.technique = None;
                     }
                 }
                 CombatActionState::Guard {
@@ -724,9 +807,7 @@ pub(super) fn resolve(
                         remaining_ticks: outcome.staggered_ticks.min(STAGGER_DURATION_TICKS),
                     };
                     fighter.phase_ticks = 0;
-                    fighter.pending_strike = None;
-                    fighter.active_strike = None;
-                    fighter.active_contacts = ActiveAttackContacts::empty();
+                    fighter.clear_strike();
                 } else if outcome.guard_broken_ticks > 0 {
                     fighter.action = CombatActionState::GuardBroken {
                         remaining_ticks: outcome
@@ -734,9 +815,7 @@ pub(super) fn resolve(
                             .min(GUARD_BROKEN_DURATION_TICKS),
                     };
                     fighter.phase_ticks = 0;
-                    fighter.pending_strike = None;
-                    fighter.active_strike = None;
-                    fighter.active_contacts = ActiveAttackContacts::empty();
+                    fighter.clear_strike();
                 }
                 if outcome.pushback_delta_mm[0] != 0 || outcome.pushback_delta_mm[2] != 0 {
                     apply_pushback(terrain, &mut actors[slot], outcome.pushback_delta_mm);
