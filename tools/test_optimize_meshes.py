@@ -19,7 +19,8 @@ sys.path.pop(0)
 AVATARS = Path(__file__).resolve().parents[1] / "assets/avatars"
 
 
-def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5, edit=None):
+def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5, edit=None,
+        order=None, changes=None):
     """A skinned, morphed quad with soft masks and VRM data."""
     doc = dict(
         asset=dict(version="2.0", copyright="CC0-1.0"), extensionsUsed=["VRMC_vrm"],
@@ -36,14 +37,23 @@ def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5
             bufferView=len(doc["bufferViews"]) - 1, count=count, componentType=component, type=kind))
         return len(doc["accessors"]) - 1
 
-    def floats(width, kind, value=0.):
-        return add(struct.pack(f"<{vertices * width}f", *[value] * vertices * width),
-                   vertices, tool.FLOAT, kind)
+    def column(name, make_row, component=tool.FLOAT):
+        rows = [make_row(i) for i in range(vertices)]
+        if changes and name in changes:
+            rows[0] = changes[name]
+        width = len(rows[0])
+        fmt = f"<{width}" + ("H" if component == 5123 else "f")
+        data = b"".join(struct.pack(fmt, *rows[i]) for i in (order or range(vertices)))
+        return add(data, vertices, component, "SCALAR" if width == 1 else f"VEC{width}")
 
-    attributes = dict(POSITION=floats(3, "VEC3"), WEIGHTS_0=floats(4, "VEC4"),
-                      JOINTS_0=add(bytes(vertices * 8), vertices, 5123, "VEC4"))
-    attributes.update((name, floats(1, "SCALAR", level)) for name in sorted(masks))
-    part = dict(attributes=attributes, material=0, targets=[dict(POSITION=floats(3, "VEC3"))],
+    attributes = dict(POSITION=column("POSITION", lambda i: (i % 2, i // 2, 0)),
+                      NORMAL=column("NORMAL", lambda i: (0, 0, 1)),
+                      TEXCOORD_0=column("TEXCOORD_0", lambda i: (i % 2, i // 2)),
+                      WEIGHTS_0=column("WEIGHTS_0", lambda i: (1, 0, 0, 0)),
+                      JOINTS_0=column("JOINTS_0", lambda i: (0, 0, 0, 0), 5123))
+    attributes.update((name, column(name, lambda i: (level,))) for name in sorted(masks))
+    delta = column("delta", lambda i: (0, 0, i * .1))
+    part = dict(attributes=attributes, material=0, targets=[dict(POSITION=delta)],
                 indices=add(struct.pack(f"<{len(indices)}H", *indices), len(indices), 5123, "SCALAR"))
     doc["meshes"] = [dict(primitives=[part])]
     doc["buffers"] = [dict(byteLength=len(blob))]
@@ -132,6 +142,40 @@ class MeshTool(unittest.TestCase):
         self.assertEqual(len(self.reports), 2)
         self.assertTrue(set(tool.GLTFPACK_FLAGS) <= set(self.command))
         self.assertNotIn(str(self.source), self.command)
+
+    def test_lossless_cache_and_vertex_reorder_with_cyclic_rotation(self):
+        # New indices name old vertices (1, 3, 2) and (0, 1, 2).
+        self.assertEqual(self.pack(order=(2, 1, 3, 0), indices=(1, 2, 0, 3, 1, 0)), 0)
+        self.assertTrue(self.output.exists())
+
+    def test_optimize_rejects_same_count_changes_to_vertex_records(self):
+        for name, value in [
+            ("POSITION", (0, 0, .01)), ("NORMAL", (0, 1, 0)), ("TEXCOORD_0", (.5, .5)),
+            ("WEIGHTS_0", (.75, .25, 0, 0)), ("JOINTS_0", (1, 0, 0, 0)),
+            ("delta", (.01, 0, 0)), *((name, (.25,)) for name in sorted(tool.SOFT_MASKS)),
+        ]:
+            with self.subTest(name=name):
+                self.assertEqual(self.pack(changes={name: value}), 2)
+                self.assertIn("mesh geometry", self.log.getvalue())
+                self.assertFalse(self.output.exists())
+
+    def test_optimize_rejects_topology_winding_and_multiplicity_changes(self):
+        for indices in ((0, 1, 3, 0, 3, 2), (0, 2, 1, 2, 1, 3), (0, 1, 2, 0, 1, 2)):
+            with self.subTest(indices=indices):
+                self.assertEqual(self.pack(indices=indices), 2)
+                self.assertIn("mesh geometry", self.log.getvalue())
+                self.assertFalse(self.output.exists())
+
+    def test_optimize_rejects_attribute_reassignment_and_unused_vertex_change(self):
+        def swap(doc):
+            part = doc["meshes"][0]["primitives"][0]
+            attr = part["attributes"]
+            attr["POSITION"], part["targets"][0]["POSITION"] = part["targets"][0]["POSITION"], attr["POSITION"]
+        self.assertEqual(self.pack(edit=swap), 2)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.pack(source=dict(indices=(1, 2, 3)), indices=(1, 2, 3),
+                                   changes={"_SOFT_BELLY": (.25,)}), 2)
+        self.assertFalse(self.output.exists())
 
     def test_optimize_drops_a_lossy_result(self):
         def renumbered(doc):
@@ -328,10 +372,14 @@ class MeshTool(unittest.TestCase):
                 self.assertEqual(self.reports[1]["avatar_budget"]["status"], "fail")
                 self.assertIn("Nothing was written.", self.reports[1]["faults"])
 
-                self.assertEqual(self.pack(*enforce, source=source, indices=under, edit=edit), 0)
+                # Dropping faces cannot be used to meet a budget in lossless mode.
+                self.assertEqual(self.pack(*enforce, source=source, indices=under, edit=edit), 2)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(self.pack(*enforce, source=dict(indices=under, edit=edit),
+                                           indices=under, edit=edit), 0)
                 self.assertEqual(self.output.read_bytes(), glb(indices=under, edit=edit))
                 before, after = self.reports
-                self.assertEqual((before["avatar_budget"]["status"], before["faults"]), ("fail", []))
+                self.assertEqual((before["avatar_budget"]["status"], before["faults"]), ("pass", []))
                 self.assertEqual((after["avatar_budget"]["status"], after["faults"]), ("pass", []))
                 self.assertEqual(after["file"], str(self.output))
                 self.output.unlink()

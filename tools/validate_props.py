@@ -45,6 +45,7 @@ INDEXED_ATTRIBUTES = {
 INDEX_COMPONENT_TYPES = (5121, 5123, 5125)
 JOINTS_COMPONENT_TYPES = (5121, 5123)
 UNIT_TOLERANCE = 1e-2
+WEIGHT_SUM_TOLERANCE = 1e-4
 TRIANGLES_MODE = 4
 TRIANGLE_STRIP_MODE = 5
 TRIANGLE_FAN_MODE = 6
@@ -260,6 +261,7 @@ class Checker:
         self.errors = []
         self.warnings = []
         self.triangles = 0
+        self.layouts = {}
 
     def error(self, text):
         self.errors.append(text)
@@ -375,12 +377,16 @@ class Checker:
         if offset + stride * (count - 1) + element > room:
             self.error(f"{where} runs past its buffer view")
             return
-        if component != FLOAT or view.get("buffer") != 0 or self.binary is None:
+        if view.get("buffer") != 0 or self.binary is None:
             return
         first = start + offset
         span = self.binary[first:first + stride * (count - 1) + element]
         if len(span) < stride * (count - 1) + element:
             return  # the buffer check has reported it
+        if "sparse" not in accessor:
+            self.layouts[i] = (span, stride)
+        if component != FLOAT:
+            return
         if stride != element:
             packed = bytearray()
             for row in range(count):
@@ -455,15 +461,48 @@ class Checker:
     def check_meshes(self):
         if not self.meshes:
             self.error("The file has no meshes")
+        # One mesh can be instantiated with several different joint palettes.
+        limits = {}
+        for node in self.nodes:
+            mesh, skin = node.get("mesh"), node.get("skin")
+            if is_count(mesh) and is_count(skin) and skin < len(self.skins):
+                joints = self.skins[skin].get("joints")
+                if isinstance(joints, list):
+                    limits[mesh] = min(limits.get(mesh, len(joints)), len(joints))
         for i, mesh in enumerate(self.meshes):
             primitives = mesh.get("primitives")
             if not isinstance(primitives, list) or not primitives:
                 self.error(f"meshes[{i}] has no primitives")
                 continue
             for j, primitive in enumerate(primitives):
-                self.check_primitive(primitive, f"meshes[{i}].primitives[{j}]")
+                self.check_primitive(primitive, f"meshes[{i}].primitives[{j}]", limits.get(i))
 
-    def check_primitive(self, primitive, where):
+    def attribute_rows(self, index, where):
+        """Read only the dense, bounds-checked elements, skipping stride padding."""
+        if index not in self.layouts:
+            self.error(f"{where} requires readable, dense embedded data")
+            return iter(())
+        span, stride = self.layouts[index]
+        row = self.accessors[index]
+        unpack = struct.Struct("<" + str(WIDTHS[row["type"]]) + COMPONENTS[row["componentType"]][0])
+        if stride == unpack.size:
+            return unpack.iter_unpack(span)
+        return (unpack.unpack_from(span, offset) for offset in range(0, len(span), stride))
+
+    def check_weights(self, streams, where):
+        # glTF normalizes across all WEIGHTS_n sets of the same vertex.
+        for vertex, rows in enumerate(zip(*(stream for stream, _ in streams))):
+            total = 0.0
+            for row, (_, scale) in zip(rows, streams):
+                if not all(math.isfinite(x) and x >= 0 for x in row):
+                    self.error(f"{where} vertex {vertex} has negative or non-finite skin weights")
+                    return
+                total += sum(row) / scale
+            if abs(total - 1) > WEIGHT_SUM_TOLERANCE:
+                self.error(f"{where} vertex {vertex} skin weights sum to {total}, expected 1")
+                return
+
+    def check_primitive(self, primitive, where, joint_limit):
         attributes = primitive.get("attributes") if isinstance(primitive, dict) else None
         if not isinstance(attributes, dict) or "POSITION" not in attributes:
             self.error(f"{where} has no POSITION")
@@ -471,25 +510,41 @@ class Checker:
         counts = set()
         joints_sets = set()
         weights_sets = set()
+        weights = []
         for name, accessor in attributes.items():
             if not self.index(accessor, self.accessors, f"{where}.{name}"):
                 continue
             row = self.accessors[accessor]
             counts.add(str(row.get("count")))
-            if name.startswith("_"):
-                if name in SOFT_MASKS and (row.get("type"), row.get("componentType")) != ("SCALAR", FLOAT):
+            component = row.get("componentType")
+            normalized = row.get("normalized", False)
+            if name in SOFT_MASKS:
+                if (row.get("type"), component) != ("SCALAR", FLOAT) or normalized is not False:
                     self.error(f"{where}.{name} is not a float scalar")
-            else:
+                elif any(not 0 <= x <= 1 for x, in self.attribute_rows(accessor, f"{where}.{name}")):
+                    self.error(f"{where}.{name} must contain finite values in [0, 1]")
+            elif not name.startswith("_"):
                 allowed, family = attribute_types(name)
                 if allowed is None:
                     self.error(f"{where}.{name} is not a glTF attribute")
                 elif str(row.get("type")) not in allowed:
                     self.error(f"{where}.{name} has type {row.get('type')!r}")
-                elif family == "JOINTS" and row.get("componentType") not in JOINTS_COMPONENT_TYPES:
-                    self.error(
-                        f"{where}.{name} has componentType {row.get('componentType')!r}, "
-                        "expected 5121 or 5123"
-                    )
+                elif family == "JOINTS":
+                    if component not in JOINTS_COMPONENT_TYPES or normalized is not False:
+                        self.error(f"{where}.{name} expected 5121 or 5123 without normalization")
+                    elif joint_limit is not None:
+                        rows = self.attribute_rows(accessor, f"{where}.{name}")
+                        if any(max(indices) >= joint_limit for indices in rows):
+                            self.error(f"{where}.{name} joint index outside 0..{joint_limit - 1}")
+                elif family == "WEIGHTS":
+                    if component == FLOAT and normalized is False:
+                        scale = 1
+                    elif component in JOINTS_COMPONENT_TYPES and normalized is True:
+                        scale = 255 if component == 5121 else 65535
+                    else:
+                        self.error(f"{where}.{name} expected FLOAT or normalized unsigned byte/short")
+                        continue
+                    weights.append((self.attribute_rows(accessor, f"{where}.{name}"), scale))
                 if family == "JOINTS":
                     joints_sets.add(name.partition("_")[2])
                 elif family == "WEIGHTS":
@@ -500,6 +555,8 @@ class Checker:
             self.error(f"{where} has attributes of different lengths")
         if joints_sets != weights_sets:
             self.error(f"{where} has joints or weights without the other")
+        if weights:
+            self.check_weights(weights, where)
         if "indices" in primitive and self.index(primitive["indices"], self.accessors, f"{where}.indices"):
             idx_row = self.accessors[primitive["indices"]]
             if idx_row.get("type") != "SCALAR" or idx_row.get("componentType") not in INDEX_COMPONENT_TYPES:
@@ -599,6 +656,22 @@ class Checker:
                     value = sampler.get(key) if isinstance(sampler, dict) else None
                     self.index(value, self.accessors, f"animations[{i}] {key}")
 
+    def declares_vrm(self):
+        """A VRM declaration in any supported container must be complete."""
+        declared = False
+        for key in ("extensionsUsed", "extensionsRequired"):
+            names = self.document.get(key, [])
+            if (not isinstance(names, list) or not all(isinstance(n, str) and n for n in names)
+                    or len(set(names)) != len(names)):
+                self.error(f"{key} must be an array of distinct extension names")
+            elif "VRMC_vrm" in names:
+                declared = True
+        extensions = self.document.get("extensions", {})
+        if not isinstance(extensions, dict):
+            self.error("extensions must be an object")
+            return declared
+        return declared or "VRMC_vrm" in extensions
+
     def check_vrm(self):
         extensions = self.document.get("extensions")
         vrm = extensions.get("VRMC_vrm") if isinstance(extensions, dict) else None
@@ -607,6 +680,9 @@ class Checker:
             return
         if vrm.get("specVersion") != "1.0":
             self.error(f"VRMC_vrm.specVersion is {vrm.get('specVersion')!r}, expected '1.0'")
+        for key in ("meta", "humanoid", "firstPerson", "lookAt", "expressions"):
+            if key in vrm and not isinstance(vrm[key], dict):
+                self.error(f"VRMC_vrm.{key} must be an object")
         used = self.document.get("extensionsUsed")
         if not isinstance(used, list) or "VRMC_vrm" not in used:
             self.error("extensionsUsed does not list VRMC_vrm")
@@ -681,13 +757,12 @@ def check_file(path, max_bytes=MAX_FILE_BYTES, require_soft_masks=False,
         document, binary = (parse_json(data), None) if suffix == ".gltf" else split_glb(data)
         checker = Checker(document, binary, suffix != ".gltf")
         checker.run()
-        if suffix == ".vrm":
+        is_avatar = checker.declares_vrm() or suffix == ".vrm"
+        if is_avatar:
             checker.check_vrm()
         report["soft_masks"] = checker.soft_masks()
         if require_soft_masks and len(report["soft_masks"]) < len(SOFT_MASKS):
             checker.error("The nine soft-tissue masks are required")
-        used = document.get("extensionsUsed")
-        is_avatar = suffix == ".vrm" or (isinstance(used, list) and "VRMC_vrm" in used)
         budget = evaluate_avatar_budget(checker.triangles, tier=avatar_tier, is_avatar=is_avatar)
         report["avatar_budget"] = budget
         if enforce_avatar_budget and budget["applicable"]:

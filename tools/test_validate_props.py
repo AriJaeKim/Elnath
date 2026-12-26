@@ -63,6 +63,23 @@ def pack(document, binary):
     return struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks
 
 
+def attribute(data, name, component, values, normalized=False):
+    """Three vertices with invalid padding before each element to exercise stride and offset."""
+    document, binary = data
+    width = len(values)
+    row = struct.pack(f"<{width}" + props.COMPONENTS[component][0], *values)
+    stride = len(row) + 4
+    document["bufferViews"].append(dict(buffer=0, byteOffset=len(binary), byteLength=3 * stride,
+                                        byteStride=stride))
+    binary += (b"\xff" * 4 + row) * 3
+    document["buffers"][0]["byteLength"] = len(binary)
+    document["accessors"].append(dict(bufferView=len(document["bufferViews"]) - 1, byteOffset=4,
+                                      count=3, componentType=component, normalized=normalized,
+                                      type="SCALAR" if width == 1 else f"VEC{width}"))
+    document["meshes"][0]["primitives"][0]["attributes"][name] = len(document["accessors"]) - 1
+    return document, binary
+
+
 class ValidateProps(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -183,6 +200,85 @@ class ValidateProps(unittest.TestCase):
     def test_non_finite_vertices(self):
         for bad in (float("nan"), float("inf")):
             self.assert_error(self.check(model((bad, *TRIANGLE[1:]))), "NaN or infinity")
+
+    def test_soft_mask_data_and_shape(self):
+        for bad in (float("nan"), float("inf"), -0.001, 1.001):
+            with self.subTest(value=bad):
+                report = self.check(attribute(model(), "_SOFT_BELLY", props.FLOAT, (bad,)))
+                self.assert_error(report, "_SOFT_BELLY")
+        for change, text in [
+            (dict(componentType=5123), "float scalar"), (dict(type="VEC2"), "float scalar"),
+            (dict(count=2), "different lengths"), (dict(normalized=True), "float scalar"),
+            (dict(sparse={}), "dense embedded"),
+        ]:
+            with self.subTest(change=change):
+                data = attribute(model(), "_SOFT_BELLY", props.FLOAT, (.5,))
+                data[0]["accessors"][-1].update(change)
+                self.assert_error(self.check(data), text)
+        for value in (0, 1):
+            self.assertEqual(self.check(attribute(model(), "_SOFT_BELLY", props.FLOAT, (value,)))["errors"], [])
+
+    def test_joint_bounds_follow_each_skin_bound_to_the_mesh(self):
+        for component in (5121, 5123):
+            with self.subTest(component=component):
+                data = attribute(avatar(), "WEIGHTS_0", props.FLOAT, (1, 0, 0, 0))
+                data = attribute(data, "JOINTS_0", component, (0, 0, 0, 1))
+                doc, _ = data
+                doc["skins"].append({"joints": [1]})
+                self.assertEqual(self.check(data)["errors"], [])  # unused short skin
+                doc["nodes"].append({"mesh": 0, "skin": 1})
+                self.assert_error(self.check(data), "JOINTS_0 joint index outside")
+
+    def test_weight_values_and_normalization(self):
+        for weights, text in [
+            ((float("nan"), 0, 0, 0), "non-finite"), ((float("inf"), 0, 0, 0), "non-finite"),
+            ((.75, .5, -.25, 0), "negative"), ((0, 0, 0, 0), "sum"),
+            ((.5, .49, 0, 0), "sum"), ((.5, .51, 0, 0), "sum"),
+        ]:
+            with self.subTest(weights=weights):
+                data = attribute(avatar(), "JOINTS_0", 5121, (0, 1, 2, 3))
+                data = attribute(data, "WEIGHTS_0", props.FLOAT, weights)
+                self.assert_error(self.check(data), text)
+        data = attribute(avatar(), "JOINTS_0", 5121, (0, 1, 2, 3))
+        data = attribute(data, "WEIGHTS_0", props.FLOAT, (.5, .500001, 0, 0))
+        self.assertEqual(self.check(data)["errors"], [])
+
+    def test_weight_sum_across_sets_and_normalized_integer_storage(self):
+        for component, maximum in ((5121, 255), (5123, 65535)):
+            with self.subTest(component=component):
+                data = attribute(avatar(), "JOINTS_0", 5121, (0, 1, 2, 3))
+                data = attribute(data, "JOINTS_1", 5121, (4, 5, 6, 7))
+                data = attribute(data, "WEIGHTS_0", component, (maximum - 64, 0, 0, 0), True)
+                data = attribute(data, "WEIGHTS_1", component, (64, 0, 0, 0), True)
+                self.assertEqual(self.check(data)["errors"], [])
+                data[0]["accessors"][-1]["normalized"] = False
+                self.assert_error(self.check(data), "normalized unsigned")
+                data = attribute(data, "WEIGHTS_1", component, (32, 0, 0, 0), True)
+                self.assert_error(self.check(data), "sum")
+
+    def test_vrm_declarations_checked_regardless_of_filename(self):
+        for edit, text in [
+            (lambda d: d.pop("extensions"), "VRMC_vrm is missing"),
+            (lambda d: d.pop("extensionsUsed"), "extensionsUsed"),
+            (lambda d: d.update(extensionsUsed="VRMC_vrm"), "extensionsUsed"),
+            (lambda d: d.update(extensionsUsed=["VRMC_vrm", "VRMC_vrm"]), "extensionsUsed"),
+            (lambda d: d.update(extensions={"VRMC_vrm": None}), "VRMC_vrm is missing"),
+            (lambda d: d["extensions"]["VRMC_vrm"].pop("specVersion"), "specVersion"),
+            (lambda d: d["extensions"]["VRMC_vrm"].pop("meta"), "meta.name"),
+            (lambda d: d["extensions"]["VRMC_vrm"].update(humanoid=[]), "humanoid"),
+            (lambda d: d["extensions"]["VRMC_vrm"].update(expressions=1), "expressions"),
+            (lambda d: d["extensions"]["VRMC_vrm"]["humanoid"].pop("humanBones"), "hips"),
+        ]:
+            with self.subTest(text=text):
+                doc, binary = avatar()
+                edit(doc)
+                self.assert_error(self.check((doc, binary)), text)
+        doc, binary = model()
+        doc["extensionsRequired"] = ["VRMC_vrm"]
+        self.assert_error(self.check((doc, binary)), "VRMC_vrm is missing")
+        doc["buffers"][0]["uri"] = "prop.bin"
+        self.assert_error(self.check(json.dumps(doc).encode(), "body.gltf"), "VRMC_vrm is missing")
+        self.assertEqual(self.check(avatar(), "body.glb")["errors"], [])
 
     def test_normals_that_are_not_unit_length_are_a_warning(self):
         for z, warnings in ((0, 1), (1, 0)):
