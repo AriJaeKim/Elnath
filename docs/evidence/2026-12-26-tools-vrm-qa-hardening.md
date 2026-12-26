@@ -44,3 +44,21 @@ The optimizer now compares local transforms, hierarchy, scenes, textures, sample
 The validator checks effective sparse and implicit-zero data, limits expanded accessor storage to 256 MiB per file and preserves warning-only handling of external and data-URI buffers in glTF. It requires set zero on each skin-bound primitive and checks nested VRM structures and references. Invalid weight formats no longer trigger a spurious pairing error.
 
 The optimizer tests used a gltfpack stand-in. Khronos glTF-Validator was unavailable. No Cargo build or runtime playtest ran.
+
+## Final Polish Verification
+
+Implementation commit `53432e5d0d1e97de893dffdf24c67bc3711a2890` passed all 81 focused tests on Python 3.14.7.
+
+| Check | Result |
+| --- | --- |
+| `test_optimize_meshes.py` | 29/29 passed |
+| `test_validate_props.py` | 34/34 passed |
+| `test_lint_layers.py` | 18/18 passed |
+| Focused total | 81/81 passed, 0 failures, 0 errors, 0 skipped |
+| `python -I -B tools/validate_props.py assets/avatars/traveler-layered.vrm assets/avatars/traveler.vrm assets/avatars/yura.vrm` | 3/3 accepted, 0 errors, 2 default-permission warnings on the Traveler files. Yura passed with 9/9 masks. |
+| `python -I -B tools/audit_privacy.py` | 0 findings across 526 tracked files |
+| `git diff --check` and `python -I -B tools/generate_architecture_map.py --check` | Passed |
+
+Passing counts use `python -I -B -m unittest discover -s tools -p <filename> -v` once per file. The combined file-path invocation failed before running tests because isolated mode could not import `tools` (3 import errors). The validator without paths exited 2 because it requires input files. Khronos glTF-Validator was unavailable. The optimizer tests used a gltfpack stand-in.
+
+The regression checks that 256 samplers across two animations decode each shared accessor once. A separate synthetic run with a 16 MiB output and 256 samplers retained 49,722 bytes in Python allocations traced during `animation_contract`, excluding the input. Other tests reject a changed `VRMC_node_constraint` weight with unchanged `extensionsUsed`, lost node extras or camera binding, and lost primitive extensions or target names.
