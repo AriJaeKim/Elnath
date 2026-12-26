@@ -12,7 +12,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_vrm1::prelude::*;
-use elnath_sim::Task;
+use elnath_sim::{Task, combat::CombatActionState};
 use std::f32::consts::{PI, TAU};
 
 #[path = "ajian_gait.rs"]
@@ -266,7 +266,14 @@ impl QuinticBlend {
         if !dt_s.is_finite() || dt_s <= 0. || !self.is_active() {
             return;
         }
-        self.elapsed_s = (self.elapsed_s + dt_s).min(self.duration_s);
+        let elapsed = self.elapsed_s + dt_s;
+        // Eight 10 ms ticks can sum to one f32 step below 80 ms. Close
+        // the endpoint instead of holding a release for an extra frame.
+        self.elapsed_s = if self.duration_s - elapsed <= self.duration_s * f32::EPSILON {
+            self.duration_s
+        } else {
+            elapsed
+        };
     }
 
     pub(crate) fn value(&self) -> f32 {
@@ -541,6 +548,7 @@ struct PivotSample {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PivotTurn {
     yaw_blend: QuinticBlend,
+    steering_offset: f32,
     samples: [PivotSample; PIVOT_HISTORY_CAP],
     head: usize,
     turn_sign: f32,
@@ -565,11 +573,25 @@ impl PivotTurn {
         } else {
             0.
         };
-        if cancel || speed_mps < PIVOT_STOP_MPS {
+        if cancel {
             self.reset();
             return;
         }
+        let before = self.yaw_offset_rad();
+        let blending = self.yaw_blend.is_active() || self.steering_offset != 0.;
+        self.steering_offset = 0.;
+        let dy = wrap_pi(yaw_delta_rad);
         self.yaw_blend.advance(dt);
+        let stopped = speed_mps < PIVOT_STOP_MPS;
+        if stopped {
+            // Stop planting immediately, but let the visible heading finish.
+            self.samples = [PivotSample::default(); PIVOT_HISTORY_CAP];
+            self.head = 0;
+            self.turn_sign = 0.;
+        }
+        if !self.yaw_blend.is_active() {
+            self.turn_sign = 0.;
+        }
         for sample in &mut self.samples {
             if sample.yaw_rad != 0. {
                 sample.age_s += dt;
@@ -578,8 +600,7 @@ impl PivotTurn {
                 }
             }
         }
-        let dy = wrap_pi(yaw_delta_rad);
-        if dy.abs() > 0.05 {
+        if !stopped && dy.abs() > 0.05 {
             for sample in &mut self.samples {
                 if sample.yaw_rad * dy < 0. {
                     *sample = PivotSample::default();
@@ -592,27 +613,34 @@ impl PivotTurn {
             self.head = (self.head + 1) % PIVOT_HISTORY_CAP;
         }
         let accum_yaw: f32 = self.samples.iter().map(|s| s.yaw_rad).sum();
-        if speed_mps >= PIVOT_MIN_SPEED_MPS && accum_yaw.abs() >= PIVOT_TRIGGER_RAD {
-            let reversal = accum_yaw.clamp(-PI, PI);
-            let combined = wrap_pi(self.yaw_blend.value() - reversal);
-            self.yaw_blend = QuinticBlend::clamped(
-                combined,
-                self.yaw_blend.velocity(),
-                self.yaw_blend.acceleration(),
-                PIVOT_DURATION_S,
-            );
-            self.turn_sign = if reversal >= 0. { 1. } else { -1. };
+        let reversal = speed_mps >= PIVOT_MIN_SPEED_MPS && accum_yaw.abs() >= PIVOT_TRIGGER_RAD;
+        // History detects a plant. Only this tick's actor turn needs cancelling:
+        // subtracting earlier deltas again rewinds a two-tick turn by 90 degrees.
+        // Ease sharp turns even before they qualify for a full plant.
+        if reversal || (!stopped && dy.abs() >= PI / 6.) {
+            let remaining = wrap_pi(self.yaw_blend.value() - dy);
+            self.yaw_blend = QuinticBlend::clamped(remaining, 0., 0., PIVOT_DURATION_S);
+        }
+        if blending {
+            // Carry excess travel into the next tick without restarting
+            // the crouch, bank or quintic clock for small steering changes.
+            let step = wrap_pi(dy + self.yaw_blend.value() - before);
+            let limit = 1.875 * PI / PIVOT_DURATION_S * dt;
+            self.steering_offset = step.clamp(-limit, limit) - step;
+        }
+        if reversal {
+            self.turn_sign = accum_yaw.signum();
             self.samples = [PivotSample::default(); PIVOT_HISTORY_CAP];
             self.head = 0;
         }
     }
 
     pub(crate) fn is_active(&self) -> bool {
-        self.yaw_blend.is_active()
+        self.turn_sign != 0. && self.yaw_blend.is_active()
     }
 
     pub(crate) fn yaw_offset_rad(&self) -> f32 {
-        self.yaw_blend.value().clamp(-PI, PI)
+        wrap_pi(self.yaw_blend.value() + self.steering_offset)
     }
 
     pub(crate) fn crouch_drop_m(&self) -> f32 {
@@ -805,7 +833,7 @@ impl FootPinState {
             0.
         };
         let reach = max_horiz_reach_m.max(0.05);
-        if planted {
+        if planted && !pin.release_weight.is_active() {
             if !pin.locked {
                 pin.world_pos = actor_pos + actor_rot * (nominal_local * scale);
                 pin.locked = true;
@@ -819,41 +847,28 @@ impl FootPinState {
                 pinned_local.x - nominal_local.x,
                 pinned_local.z - nominal_local.z,
             );
-            if !raw_offset.is_finite() || raw_offset.length() > PIN_BREAK_OFFSET_M {
-                pin.locked = false;
-                let from = pin.last_offset_xz;
-                pin.release = [
-                    QuinticBlend::clamped(from.x, 0., 0., PIN_UNPIN_S),
-                    QuinticBlend::clamped(from.y, 0., 0., PIN_UNPIN_S),
-                ];
-                pin.release_weight = QuinticBlend::new(1., 0., 0., PIN_UNPIN_S);
-                pin.last_offset_xz = Vec2::ZERO;
-                pin.release[0].advance(dt);
-                pin.release[1].advance(dt);
-                pin.release_weight.advance(dt);
-                return nominal_xz + Vec2::new(pin.release[0].value(), pin.release[1].value());
+            if raw_offset.length() <= PIN_BREAK_OFFSET_M {
+                let candidate = nominal_xz + raw_offset.clamp_length_max(PIN_MAX_OFFSET_M);
+                let target = hip_local_xz + (candidate - hip_local_xz).clamp_length_max(reach);
+                pin.last_offset_xz = target - nominal_xz;
+                return target;
             }
-            let clamped_offset = raw_offset.clamp_length_max(PIN_MAX_OFFSET_M);
-            let candidate = nominal_xz + clamped_offset;
-            let target = hip_local_xz + (candidate - hip_local_xz).clamp_length_max(reach);
-            pin.last_offset_xz = target - nominal_xz;
-            target
-        } else {
-            if pin.locked {
-                pin.locked = false;
-                let from = pin.last_offset_xz;
-                pin.release = [
-                    QuinticBlend::clamped(from.x, 0., 0., PIN_UNPIN_S),
-                    QuinticBlend::clamped(from.y, 0., 0., PIN_UNPIN_S),
-                ];
-                pin.release_weight = QuinticBlend::new(1., 0., 0., PIN_UNPIN_S);
-                pin.last_offset_xz = Vec2::ZERO;
-            }
-            pin.release[0].advance(dt);
-            pin.release[1].advance(dt);
-            pin.release_weight.advance(dt);
-            nominal_xz + Vec2::new(pin.release[0].value(), pin.release[1].value())
         }
+        // A reach break and a liftoff share one release. Even a zero-offset
+        // release owns the foot until its weight has run down.
+        if pin.locked {
+            pin.locked = false;
+            pin.release = pin
+                .last_offset_xz
+                .to_array()
+                .map(|x| QuinticBlend::clamped(x, 0., 0., PIN_UNPIN_S));
+            pin.release_weight = QuinticBlend::new(1., 0., 0., PIN_UNPIN_S);
+            pin.last_offset_xz = Vec2::ZERO;
+        }
+        pin.release[0].advance(dt);
+        pin.release[1].advance(dt);
+        pin.release_weight.advance(dt);
+        nominal_xz + Vec2::new(pin.release[0].value(), pin.release[1].value())
     }
 }
 
@@ -912,6 +927,88 @@ pub(crate) fn react(
     }
 }
 
+/// Owner-only upper body layer. Skills and techniques share fighter phases.
+/// Keep the practice dummy's separate hitstop clock untouched.
+#[derive(Default, Debug)]
+struct CombatPose {
+    weights: [f32; 4],
+    rates: [f32; 4],
+    recovery_ticks: u8,
+    guard_yaw: Option<f32>,
+}
+
+impl CombatPose {
+    fn advance(&mut self, action: CombatActionState) {
+        use CombatActionState::*;
+        // The defended half-circle is fixed in world space, independent of
+        // travel. Keep its direction through the guard's fade-out.
+        if let Guard { facing: [x, z], .. } = action {
+            self.guard_yaw = (x != 0 || z != 0).then(|| f32::from(x).atan2(f32::from(z)));
+        }
+        let recovery = matches!(action, Recovery { punishable: true });
+        self.recovery_ticks = if recovery {
+            self.recovery_ticks.saturating_add(1)
+        } else {
+            0
+        };
+        // Keep the extension into early recovery even if a network sample
+        // skipped the brief active phase. A held recovery cannot retrigger it.
+        let targets = [
+            matches!(action, Startup),
+            matches!(action, Active) || (1..=2).contains(&self.recovery_ticks),
+            matches!(action, Guard { .. }),
+            matches!(action, Staggered { .. } | GuardBroken { .. }),
+        ];
+        const RESPONSE_RAD_S: f32 = 44.;
+        for ((weight, rate), target) in self.weights.iter_mut().zip(&mut self.rates).zip(targets) {
+            settle(weight, rate, f32::from(target), RESPONSE_RAD_S);
+        }
+    }
+
+    fn weight(&self) -> f32 {
+        self.weights.iter().sum::<f32>().clamp(0., 1.)
+    }
+
+    fn apply(&self, rig: &Skeleton, mut apply: impl FnMut(Joint, Quat, f32)) {
+        let weight = self.weight();
+        if weight < 0.001 {
+            return;
+        }
+        // Interpolate angles between windup, extension, guard and recoil.
+        // Fade the resulting pose over the underlying clip or moving gait.
+        let [wind, hit, guard, recoil] = self.weights.map(|w| w / weight);
+        let twist = -0.38 * wind + 0.42 * hit - 0.12 * guard;
+        let lean = 0.08 * wind + 0.23 * hit + 0.16 * guard - 0.32 * recoil;
+        let share = if rig.chest.is_some() { 0.5 } else { 1. };
+        for joint in [Some(rig.spine), rig.chest].into_iter().flatten() {
+            apply(
+                joint,
+                pitch(share * lean) * turn(Vec3::Y, share * twist),
+                weight,
+            );
+        }
+        apply(
+            rig.head,
+            turn(Vec3::Y, -0.65 * twist) * pitch(-0.5 * lean),
+            weight,
+        );
+        for (i, sign) in [1., -1.].into_iter().enumerate() {
+            let side = rig.sides[i];
+            let lift =
+                [0.88, 2.20][i] * wind + [0.45, 1.74][i] * hit + 0.94 * guard - 0.32 * recoil;
+            let elbow =
+                [1.18, 0.96][i] * wind + [1.28, 0.16][i] * hit + 1.62 * guard + 0.34 * recoil;
+            let spread = 1.38 - 0.44 * recoil - 0.22 * wind;
+            apply(
+                side.arm,
+                pitch(-lift) * turn(Vec3::Z, -sign * spread),
+                weight,
+            );
+            apply(side.elbow, turn(Vec3::Y, -sign * elbow), weight);
+        }
+    }
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct Gait {
     phase: f32,
@@ -952,6 +1049,7 @@ pub(crate) struct Gait {
     dash: f32,
     dash_rate: f32,
     pub(crate) blow: crate::practice::Blow,
+    combat: CombatPose,
     /// The player holds a cup. The arms are `tea`'s, the stance is a gesture.
     pub(crate) tea: bool,
     pivot: PivotTurn,
@@ -1009,6 +1107,10 @@ fn contact_at(run: f32) -> f32 {
 }
 
 impl Gait {
+    pub(crate) fn combat_tick(&mut self, action: CombatActionState) {
+        self.combat.advance(action);
+    }
+
     pub(crate) fn advance(
         &mut self,
         velocity: Vec3,
@@ -1107,7 +1209,7 @@ impl Gait {
         } else {
             0.
         };
-        let striking = self.blow.weight > 0.;
+        let striking = self.blow.weight > 0. || self.combat.weight() > 0.01;
         let free =
             speed < STANDING_MPS && !(self.flying || self.dodging || self.dashing || striking);
         if let Some(refused) = self.gestures.advance(free, Hold::of(work, self.tea)) {
@@ -1121,6 +1223,7 @@ impl Gait {
             social: self.social(),
             dodging: self.dodging,
             striking,
+            guarding: self.combat.weights[2] > 0.01,
             flying: self.flying,
             walk,
             run,
@@ -1921,6 +2024,90 @@ impl Reach {
     }
 }
 
+/// Both procedural steps and pinned IK need the fitted footprint. A riser
+/// splits it across two treads. Rest on the upper one instead of fitting a
+/// ramp through the step, which would bury the ball or toe.
+fn sole_patch(
+    ankle: Vec3,
+    facing: Quat,
+    [heel, toe]: [f32; 2],
+    height: impl Fn(Vec3) -> f32,
+    anticipate_step: bool,
+) -> (f32, f32, f32) {
+    const MAX_RELIEF_M: f32 = 0.22;
+    const MAX_GRADE: f32 = 0.55;
+    const HALF_WIDTH_M: f32 = 0.065;
+    let forward = facing * Vec3::Z;
+    let cross = facing * Vec3::X * HALF_WIDTH_M;
+    let centre = height(ankle);
+    let rear = height(ankle + forward * heel);
+    let tip = height(ankle + forward * toe);
+    let ball_z = 0.7 * toe;
+    let ball = height(ankle + forward * ball_z);
+    let left = height(ankle + cross);
+    let right = height(ankle - cross);
+    // Compare adjacent *unclipped* samples. A crease can depart from the
+    // heel-to-toe plane without exceeding a walkable grade on either side.
+    let edge = |rise: f32, span: f32| rise.abs() > MAX_GRADE * span + 0.001;
+    // A trailing ankle can be more than 440 mm from the actor in a run.
+    // Keep the curb limit while allowing the rise of a full stride on a hill.
+    let reach = MAX_RELIEF_M.max(MAX_GRADE * ankle.xz().length());
+    let bounded = |floor: f32| floor.clamp(-reach, reach);
+    let grade = (tip - rear) / (toe - heel);
+    let plane = rear - grade * heel;
+    const EDGE_TOLERANCE_M: f32 = 0.012;
+    let uneven = (centre - plane).abs() > EDGE_TOLERANCE_M
+        || (ball - (plane + grade * ball_z)).abs() > EDGE_TOLERANCE_M
+        || (centre - 0.5 * (left + right)).abs() > EDGE_TOLERANCE_M;
+    if uneven
+        && (edge(centre - rear, -heel)
+            || edge(tip - ball, toe - ball_z)
+            || edge(left - centre, HALF_WIDTH_M)
+            || edge(right - centre, HALF_WIDTH_M)
+            || {
+                // The longest gap can hide a 45 mm curb. Split it only on
+                // uneven ground, keeping the common planar path at six probes.
+                let mid = height(ankle + forward * (0.5 * ball_z));
+                edge(mid - centre, 0.5 * ball_z) || edge(ball - mid, 0.5 * ball_z)
+            })
+    {
+        return (
+            bounded(centre.max(rear).max(tip).max(ball).max(left).max(right)),
+            0.,
+            0.,
+        );
+    }
+    // Raise the fitted plane just enough to clear every sampled point.
+    let mut floor = centre
+        .max(plane)
+        .max(ball - grade * ball_z)
+        .max(0.5 * (left + right));
+    if anticipate_step {
+        // Start lifting before a moving toe crosses a riser. Locate the lip
+        // only when the rise ahead exceeds what a continuous hill can do.
+        const LOOKAHEAD_M: f32 = 0.24;
+        let ahead = |d| height(ankle + forward * (toe + d));
+        let top = ahead(LOOKAHEAD_M);
+        if edge((top - tip).max(0.), LOOKAHEAD_M) {
+            let (mut low, mut high) = (0., LOOKAHEAD_M);
+            for _ in 0..6 {
+                let mid = (low + high) * 0.5;
+                if ahead(mid) > (tip + top) * 0.5 {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            floor = floor.max(top - high);
+        }
+    }
+    let slope = (-grade).atan().clamp(-0.5, 0.5);
+    let roll = ((left - right) / (2. * HALF_WIDTH_M))
+        .atan()
+        .clamp(-0.45, 0.45);
+    (bounded(floor), slope, roll)
+}
+
 fn pose(
     valley: Option<Res<Valley>>,
     paving: Option<Res<crate::scenery::Paving>>,
@@ -1975,8 +2162,9 @@ fn pose(
         // it. A landing must follow the relief before the actor is down.
         let origin = height(Vec3::ZERO);
         let base = ((origin - actor.translation.y) / scale).clamp(-0.22, 0.22);
-        let relief = |local: Vec3| ((height(local) - origin) / scale).clamp(-0.22, 0.22);
+        let relief = |local: Vec3| (height(local) - origin) / scale;
         let gait = &response.gait;
+        let anticipate_step = paving.is_some() && gait.speed > PIVOT_STOP_MPS;
         let (walking, run) = gait.weights();
         let (air, plant) = (gait.air, gait.plant);
         // Lets go of the ground as fast as the actor leaves it.
@@ -2000,16 +2188,11 @@ fn pose(
         // Ankle rise, pitch and roll that rest the sole on the relief.
         let footing = |leg: &Leg, advance: f32| {
             let ankle = ankle_at(leg, advance);
-            let heel = relief(ankle - Vec3::Z * 0.08);
-            let toe = relief(ankle + Vec3::Z * 0.16);
-            let slope = ((heel - toe) / 0.24).atan().clamp(-0.5, 0.5);
-            let cross = Vec3::X * 0.065;
-            let roll = ((relief(ankle + cross) - relief(ankle - cross)) / 0.13)
-                .atan()
-                .clamp(-0.45, 0.45);
+            let (floor, slope, roll) =
+                sole_patch(ankle, Quat::IDENTITY, leg.ends, relief, anticipate_step);
             // A tilted foot holds its ankle higher over the same ground.
             let tilt = Vec3::new(slope.tan(), 1., roll.tan()).length() - 1.;
-            let floor = relief(ankle).max((2. * heel + toe) / 3.) + leg.lever * tilt;
+            let floor = floor + leg.lever * tilt;
             (floor, slope, roll)
         };
         let clear = 0.09;
@@ -2017,8 +2200,13 @@ fn pose(
             + GESTURE_HANDOVER_M * gesture.map_or(0., |g| g.weight);
         let bob = |phase: f32| walking * phase.sin().powi(2) * 0.025;
         let dash = gait.dash;
-        let pivot_yaw = gait.pivot.yaw_offset_rad();
-        let pivot_quat = Quat::from_axis_angle(Vec3::Y, pivot_yaw.clamp(-PI, PI));
+        let mut pivot_yaw = gait.pivot.yaw_offset_rad();
+        if let Some(guard_yaw) = gait.combat.guard_yaw {
+            let forward = actor.rotation * Vec3::Z;
+            let visible = forward.x.atan2(forward.z) + pivot_yaw;
+            pivot_yaw += wrap_pi(guard_yaw - visible) * gait.combat.weights[2];
+        }
+        let pivot_quat = Quat::from_rotation_y(pivot_yaw);
         let pivot_crouch = gait.pivot.crouch_drop_m();
         let pivot_bank = gait.pivot.bank_rad();
         let crouch = 0.003
@@ -2082,7 +2270,9 @@ fn pose(
                 };
                 let (roll_off, ankle) = rolled(leg, i, phase, 1.);
                 let ankle = pitch(slope) * ankle;
-                let rise = floor + swing * clear + ankle.y;
+                // The rocker consumes clearance normal to the slope. Its
+                // vertical equivalent grows with the grade.
+                let rise = floor + swing * clear / slope.cos() + ankle.y;
                 let step = leg.step(advance + ankle.z, rise, slope, roll_off);
                 Reach::new(leg, step, hips, facing, sway)
             });
@@ -2150,7 +2340,7 @@ fn pose(
                 let (forward, bent, foot) = legs[i].aloft();
                 let advance = lerp(legs[i].advance(travel / scale), forward, air);
                 let (floor, slope, _) = footing(&legs[i], advance);
-                let lift = swing * clear;
+                let lift = swing * clear / slope.cos();
                 let (roll_off, ankle) = rolled(&legs[i], i, phase, 1. - air);
                 let ankle = pitch(slope) * ankle;
                 let rise = floor * weight + under + lift + ankle.y;
@@ -2208,7 +2398,10 @@ fn pose(
         let carried = 1. - (1. - smooth(gait.poise / WALK_MPS)) * still;
         // Fades under a landing, a dash or a stride that is still coasting to rest.
         let tea = tea.as_ref().filter(|_| player).and_then(|tea| {
-            let weight = tea.weight() * (1. - moving) * (1. - gait.blow.weight);
+            let weight = tea.weight()
+                * (1. - moving)
+                * (1. - gait.blow.weight)
+                * (1. - gait.combat.weight());
             (weight > 0.).then_some((weight, rig.tea_arms(tea.lift())?))
         });
         // Procedural leg deltas before curb/slope Foot-IK and world-space pinning.
@@ -2241,7 +2434,6 @@ fn pose(
             actor_step,
         );
         let fwd_foot = pivot_quat * Vec3::Z;
-        let right_foot = pivot_quat * Vec3::X;
         let pin_disabled = teleported || gait.flying || air > 0.25 || gait.dashing || gait.dodging;
         for i in 0..2 {
             let side = rig.sides[i];
@@ -2278,18 +2470,11 @@ fn pose(
             let ankle_m =
                 knee_m + m_shins[i] * (side.foot.model.translation - side.shin.model.translation);
 
-            let sample_ground =
-                |local: Vec3| ((height(local) - actor.translation.y) / scale).clamp(-0.22, 0.22);
+            let sample_ground = |local: Vec3| (height(local) - actor.translation.y) / scale;
             let ground_patch = |xz: Vec2| {
                 let p = Vec3::new(xz.x, 0., xz.y);
-                let at_y = sample_ground(p);
-                let heel_h = sample_ground(p - fwd_foot * 0.08);
-                let toe_h = sample_ground(p + fwd_foot * 0.16);
-                let floor_y = at_y.max((2. * heel_h + toe_h) / 3.);
-                let slope_rad = ((heel_h - toe_h) / 0.24).atan().clamp(-0.5, 0.5);
-                let left_h = sample_ground(p + right_foot * 0.065);
-                let right_h = sample_ground(p - right_foot * 0.065);
-                let roll_rad = ((left_h - right_h) / 0.13).atan().clamp(-0.45, 0.45);
+                let (floor_y, slope_rad, roll_rad) =
+                    sole_patch(p, pivot_quat, side.ends, sample_ground, anticipate_step);
                 let normal = pivot_quat
                     * Vec3::new(-roll_rad.tan(), 1., slope_rad.tan())
                         .try_normalize()
@@ -2360,7 +2545,7 @@ fn pose(
             {
                 let ankle_pos = Vec3::new(target_xz.x, 0., target_xz.y);
                 let centre = ankle_pos + fwd_foot * 0.04;
-                let shadow_y = sample_ground(centre);
+                let shadow_y = sample_ground(centre).clamp(-0.22, 0.22);
                 let strength = lerp(hold, 1. - air, plant) * (1. - swings[i]);
                 shadow.translation = Vec3::new(centre.x, shadow_y + 0.0006 / scale, centre.z);
                 shadow.rotation = pivot_quat * pitch(slope_ik) * turn(Vec3::Z, roll_ik);
@@ -2375,17 +2560,40 @@ fn pose(
             .fold(0_f32, f32::max);
         pelvis -= ik_pelvis_drop;
         for i in 0..2 {
-            if let Some(ik_pose) = ik_poses[i]
-                && ik_weights[i] > 1e-4
-            {
-                let m_thigh_new = (ik_pose.leg.root_delta * m_thighs[i]).normalize();
-                let m_shin_new =
+            if let Some(ik_pose) = ik_poses[i] {
+                // A pinned downhill leg can lower both hips. The unpinned
+                // share of the other leg must keep its procedural clearance.
+                let lift = ik_pelvis_drop * (1. - ik_weights[i]);
+                if ik_weights[i] <= 1e-4 && lift <= 1e-4 {
+                    continue;
+                }
+                let mut m_thigh_new = (ik_pose.leg.root_delta * m_thighs[i]).normalize();
+                let mut m_shin_new =
                     (ik_pose.leg.mid_delta * ik_pose.leg.root_delta * m_shins[i]).normalize();
+                let root = foot_grounds[i].hip - Vec3::Y * ik_pelvis_drop;
+                if lift > 1e-4
+                    && let Some(adjust) = crate::ik::solve_two_bone_ik(&crate::ik::TwoBone {
+                        root,
+                        mid: ik_pose.leg.mid,
+                        tip: ik_pose.leg.tip,
+                        target: ik_pose.leg.tip + Vec3::Y * lift,
+                        pole: ik_pose.leg.mid - root,
+                        soften: 1.,
+                        min_angle_rad: crate::ik::KNEE_FLEX_RAD[0],
+                        max_angle_rad: crate::ik::KNEE_FLEX_RAD[1],
+                        weight: 1.,
+                    })
+                {
+                    m_thigh_new = (adjust.root_delta * m_thigh_new).normalize();
+                    m_shin_new = (adjust.mid_delta * adjust.root_delta * m_shin_new).normalize();
+                }
                 thigh_deltas[i] = (hips_turn.inverse() * m_thigh_new).normalize();
                 shin_deltas[i] = (m_thigh_new.inverse() * m_shin_new).normalize();
-                let m_foot_ik =
-                    (ik_pose.foot_delta * pivot_quat * pitch(rocker_pitches[i])).normalize();
-                let m_foot_new = m_foots[i].slerp(m_foot_ik, ik_weights[i]).normalize();
+                // The solver already weighted the target slope. Fade out
+                // the procedural slope before applying that delta once.
+                let rocker = pivot_quat * pitch(rocker_pitches[i]);
+                let m_foot_new =
+                    (ik_pose.foot_delta * m_foots[i].slerp(rocker, ik_weights[i])).normalize();
                 foot_deltas[i] = (m_shin_new.inverse() * m_foot_new).normalize();
             }
         }
@@ -2514,6 +2722,11 @@ fn pose(
                 wrists[i] = Some((gesture.weight, wrist));
             }
         }
+        gait.combat.apply(&rig, |joint, delta, weight| {
+            repose(joint.entity, &|posed| {
+                blend(posed, joint.rotated(delta), weight)
+            });
+        });
         let tea = tea.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
         rig.hands.blend_hands(&gait.hands, wrists, tea, repose);
     }
@@ -3131,11 +3344,127 @@ mod tests {
     }
 
     #[test]
+    fn pivot_world_yaw_tracks_quarter_and_half_turns_without_replaying_history() {
+        let quarter = PI / 2.;
+        for sign in [-1., 1.] {
+            for turns in [
+                [PI, 0.],
+                [quarter, 0.],
+                [quarter, quarter],
+                [quarter, -quarter],
+                [PI, -quarter],
+            ] {
+                let mut pivot = PivotTurn::default();
+                // Start near the wrap seam. Measure actor + visual offset.
+                let mut actor = sign * 3.;
+                let mut visible = actor;
+                for delta in turns.into_iter().chain([0.; 8]) {
+                    let dy = sign * delta;
+                    actor = wrap_pi(actor + dy);
+                    pivot.update(RUN_MPS, dy, STEP_S, false);
+                    let next = wrap_pi(actor + pivot.yaw_offset_rad());
+                    let step = wrap_pi(next - visible);
+                    // Peak derivative of a rest-to-rest quintic is 1.875.
+                    assert!(
+                        step.abs() / STEP_S <= 1.875 * PI / PIVOT_DURATION_S + 1e-4,
+                        "turns {turns:?}, step {step}"
+                    );
+                    if dy == 0. {
+                        let before = wrap_pi(actor - visible).abs();
+                        assert!(wrap_pi(actor - next).abs() <= before + 1e-5);
+                    }
+                    visible = next;
+                }
+                assert!(wrap_pi(visible - actor).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn steering_during_a_pivot_respects_the_world_yaw_speed_limit() {
+        for sign in [-1., 1.] {
+            let mut pivot = PivotTurn::default();
+            let mut actor = 0.;
+            let mut visible = 0.;
+            for degrees in [180_f32, 0., 0., 0., 10.].into_iter().chain([0.; 8]) {
+                let dy = sign * degrees.to_radians();
+                actor += dy;
+                pivot.update(RUN_MPS, dy, STEP_S, false);
+                let next = actor + pivot.yaw_offset_rad();
+                let step = wrap_pi(next - visible).abs();
+                assert!(
+                    step <= 1.875 * PI * STEP_S / PIVOT_DURATION_S + 1e-5,
+                    "{step}"
+                );
+                visible = next;
+            }
+            assert_eq!(pivot.yaw_offset_rad(), 0.);
+        }
+    }
+
+    #[test]
+    fn diagonal_keyboard_turns_ease_on_both_sides_of_45_degrees() {
+        for degrees in [-46_f32, -45., -44., 44., 45., 46.] {
+            let dy = degrees.to_radians();
+            let mut pivot = PivotTurn::default();
+            pivot.update(WALK_MPS, dy, STEP_S, false);
+            assert!((dy + pivot.yaw_offset_rad()).abs() < 1e-5);
+            for _ in 0..7 {
+                let before = pivot.yaw_offset_rad().abs();
+                pivot.update(WALK_MPS, 0., STEP_S, false);
+                assert!(pivot.yaw_offset_rad().abs() < before);
+            }
+            assert_eq!(pivot.yaw_offset_rad(), 0.);
+        }
+    }
+
+    #[test]
+    fn planted_foot_cannot_reacquire_during_the_full_eighty_ms_release() {
+        for reach_break in [false, true] {
+            let mut pins = FootPinState::default();
+            let step = |pins: &mut FootPinState, planted, z, dt| {
+                pins.resolve_foot(
+                    0,
+                    planted,
+                    false,
+                    false,
+                    Vec3::ZERO,
+                    Vec2::ZERO,
+                    0.55,
+                    Vec3::Z * z,
+                    Quat::IDENTITY,
+                    1.,
+                    dt,
+                )
+                .y
+            };
+            step(&mut pins, true, 0., STEP_S);
+            let mut previous = step(&mut pins, true, 0.1, STEP_S);
+            assert!((previous + 0.1).abs() < 1e-6);
+            let z = if reach_break { 0.5 } else { 0.1 };
+            for tick in 0..8 {
+                let offset = step(&mut pins, reach_break || tick > 0, z, 0.01);
+                assert!(!pins.is_locked(0));
+                assert!(offset >= previous && offset <= 0.);
+                if tick < 7 {
+                    assert!(pins.is_releasing(0) && offset < 0.);
+                }
+                previous = offset;
+            }
+            assert!(!pins.is_releasing(0));
+            assert_eq!(previous, 0.);
+            step(&mut pins, true, z, 0.01);
+            assert!(pins.is_locked(0));
+        }
+    }
+
+    #[test]
     fn pivot_180_detects_reversal_completes_within_120ms_and_handles_dt_spikes() {
         // Turns < 135 deg while moving do not trigger a 180-deg pivot.
         let mut pivot = PivotTurn::default();
         pivot.update(WALK_MPS, PI / 2., STEP_S, false);
-        assert!(!pivot.is_active() && pivot.yaw_offset_rad() == 0.);
+        assert!(!pivot.is_active());
+        assert!((PI / 2. + pivot.yaw_offset_rad()).abs() < 1e-5);
 
         // Rapid 180-deg reversal while moving triggers plant-and-turn.
         pivot.reset();
@@ -3164,9 +3493,15 @@ mod tests {
         pivot.update(WALK_MPS, 1.25, STEP_S, false);
         assert!(pivot.is_active());
 
-        // Resets cleanly on stop, dodge, or airborne cancellation.
+        // Stopping cancels the plant without snapping to the actor heading.
+        let before = pivot.yaw_offset_rad();
         pivot.update(0., 0., STEP_S, false);
-        assert!(!pivot.is_active() && pivot.yaw_offset_rad() == 0.);
+        assert!(!pivot.is_active());
+        assert!((pivot.yaw_offset_rad() - before).abs() < 0.1);
+        for _ in 0..7 {
+            pivot.update(0., 0., STEP_S, false);
+        }
+        assert_eq!(pivot.yaw_offset_rad(), 0.);
         pivot.update(RUN_MPS, -PI, STEP_S, false);
         assert!(pivot.is_active());
         pivot.update(RUN_MPS, 0., STEP_S, true);

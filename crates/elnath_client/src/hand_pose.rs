@@ -142,7 +142,7 @@ impl Preset {
                 ],
             ),
             Self::Bundle => (
-                12.,
+                POWER_GRIP_WRIST_DEG,
                 [
                     [50., 58., 28., 3.],
                     [54., 64., 32., 0.],
@@ -152,7 +152,7 @@ impl Preset {
                 ],
             ),
             Self::Tool => (
-                -8.,
+                POWER_GRIP_WRIST_DEG,
                 [
                     [62., 74., 38., 1.],
                     [66., 78., 42., 0.],
@@ -200,11 +200,11 @@ const PICKUP_GRIP: &[Key] = &[
 ];
 const CARRY_HOLD: &[Key] = &[
     Key(0, 0, [100; DIGITS]),
-    Key(65, 10, [100; DIGITS]),
-    Key(131, 16, [100; DIGITS]),
-    Key(142, 14, [100, 100, 100, 100, 45]),
-    Key(158, 14, [100; DIGITS]),
-    Key(185, 10, [100; DIGITS]),
+    Key(65, -12, [100; DIGITS]),
+    Key(131, -12, [100; DIGITS]),
+    Key(142, -12, [100, 100, 100, 100, 45]),
+    Key(158, -12, [100; DIGITS]),
+    Key(185, -12, [100; DIGITS]),
     Key(217, 0, [0; DIGITS]),
     Key(263, 0, [0; DIGITS]),
 ];
@@ -226,7 +226,9 @@ impl Pose {
         let i = keys.partition_point(|k| f32::from(k.0) < frame).max(1);
         let (a, b) = (&keys[i - 1], &keys[i]);
         let t = smooth((frame - f32::from(a.0)) / f32::from(b.0 - a.0));
-        pose.wrist = f32::from(a.1).lerp(b.1.into(), t);
+        // The difference form keeps a constant wrist angle exact through
+        // thumb-only keyframes.
+        pose.wrist = super::lerp(a.1.into(), b.1.into(), t);
         for (d, digit) in pose.digits.iter_mut().enumerate() {
             let closure = f32::from(a.2[d]).lerp(b.2[d].into(), t) * 0.01;
             for (angle, end) in digit.iter_mut().zip(closed.digits[d]) {
@@ -291,6 +293,7 @@ pub(super) struct Action {
     pub(super) social: Option<Social>,
     pub(super) dodging: bool,
     pub(super) striking: bool,
+    pub(super) guarding: bool,
     pub(super) flying: bool,
     pub(super) walk: f32,
     pub(super) run: f32,
@@ -348,7 +351,7 @@ impl Layer {
     fn presets(&self, action: &Action) -> [Preset; 2] {
         use Preset::*;
         let held = self.carry.map_or([Relaxed; 2], |c| c.held.presets());
-        if action.dodging {
+        if action.dodging || action.guarding {
             [Fist; 2]
         } else if action.striking {
             // Only the right arm strikes.
@@ -399,7 +402,7 @@ impl Layer {
 
     pub(super) fn advance(&mut self, action: &Action, dt: f32) {
         let gift = action.social.is_some_and(|s| s.offer);
-        let busy = action.dodging || action.work.is_some() || gift;
+        let busy = action.dodging || action.guarding || action.work.is_some() || gift;
         self.carry = self.carry.filter(|_| !busy).and_then(|mut carry| {
             carry.age_s += dt;
             let along = action.walk > CARRY_WALK && carry.age_s < CARRY_LONGEST_S;
@@ -1244,6 +1247,23 @@ mod tests {
         assert_eq!(digit_weight(1., authored, Quat::IDENTITY), 1.);
         let corrupt = Quat::from_xyzw(0., 0., 0., 0.);
         assert_eq!(sample(&idle, corrupt), [corrupt; 2]);
+    }
+
+    #[test]
+    fn carry_extends_both_wrists_through_contact_and_relaxes_without_flexion() {
+        for preset in [Preset::Tool, Preset::Bundle] {
+            for frame in 0..=263 {
+                let pose = Pose::sample(CARRY_HOLD, frame as f32 / 263., Preset::Relaxed, preset);
+                assert!((-12.0..=0.).contains(&pose.wrist));
+                if (65..=185).contains(&frame) {
+                    assert_eq!(pose.wrist, -12.);
+                    for sign in [-1., 1.] {
+                        let palm = pose.joint_delta(0, sign) * (sign * Vec3::X);
+                        assert!((palm.y - 12_f32.to_radians().sin()).abs() < 1e-6);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
