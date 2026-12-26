@@ -1,4 +1,4 @@
-//! Satoyama tea garden plots panel (`[T]`).
+//! Satoyama tea garden plots panel (`[Y]`).
 //!
 //! Displays derived regional plot sites, ownership, cultivar, growth stage /
 //! maturity, moisture, mulch/fertility, and shade cloth state. Every action
@@ -109,7 +109,7 @@ fn handle_input(
         return;
     }
 
-    if keys.just_pressed(KeyCode::KeyT) {
+    if keys.just_pressed(KeyCode::KeyY) {
         state.open = !state.open;
         return;
     }
@@ -448,7 +448,7 @@ mod tests {
                 "panel must stay closed on startup ({locale})"
             );
 
-            tap(&mut app, KeyCode::KeyT);
+            tap(&mut app, KeyCode::KeyY);
             assert!(app.world().resource::<PlotsPanelState>().open);
             let lines = panel_texts(&mut app);
             assert!(
@@ -467,7 +467,7 @@ mod tests {
             );
 
             // Closing removes the panel cleanly.
-            tap(&mut app, KeyCode::KeyT);
+            tap(&mut app, KeyCode::KeyY);
             assert!(!app.world().resource::<PlotsPanelState>().open);
             assert!(
                 app.world_mut()
@@ -501,7 +501,7 @@ mod tests {
 
         // Open panel, select slot 1 (Digit2), cycle cultivar to Samidori (KeyQ),
         // then press Digit5 (Plant) — intent is queued for journal submission.
-        tap(&mut app, KeyCode::KeyT);
+        tap(&mut app, KeyCode::KeyY);
         tap(&mut app, KeyCode::Digit2);
         tap(&mut app, KeyCode::KeyQ);
         assert_eq!(app.world().resource::<PlotsPanelState>().selected_slot, 1);
@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn plots_panel_closes_when_studio_opens() {
         let mut app = client();
-        tap(&mut app, KeyCode::KeyT);
+        tap(&mut app, KeyCode::KeyY);
         assert!(app.world().resource::<PlotsPanelState>().open);
         tap(&mut app, KeyCode::KeyK);
         frame(&mut app, 0);

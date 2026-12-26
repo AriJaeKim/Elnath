@@ -13,6 +13,7 @@ use bevy::{
     picking::{events::PointerClick, hover::Hovered, pointer::PointerButton},
     prelude::*,
     ui::Pressed,
+    ui_widgets,
 };
 use elnath_core::{
     CraftStep, ItemKind, RecipeId, RulesRegistry,
@@ -142,6 +143,7 @@ fn spawn(mut commands: Commands) {
             // Idle-only Start button when near a workshop with living_rev >= 1.
             p.spawn((
                 StepButton(CraftStep::Start),
+                ui_widgets::Button,
                 Hovered::default(),
                 Node {
                     position_type: PositionType::Absolute,
@@ -172,6 +174,7 @@ fn spawn(mut commands: Commands) {
                 let left = 10 + (idx as i32) * 69;
                 p.spawn((
                     StepButton(step),
+                    ui_widgets::Button,
                     Hovered::default(),
                     Node {
                         position_type: PositionType::Absolute,
@@ -306,13 +309,8 @@ fn on_step_click(
     );
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::type_complexity)]
 fn handle_buttons(
-    journal: Option<Res<RegionJournal>>,
-    valley: Option<Res<Valley>>,
-    controls: Option<Res<Controls>>,
-    mut queued: Option<ResMut<QueuedIntent>>,
-    pressed: Query<&StepButton, Added<Pressed>>,
     mut styled: Query<(&Hovered, Has<Pressed>, &mut BackgroundColor, &Children), With<StepButton>>,
     mut labels: Query<&mut TextColor, With<ButtonLabel>>,
 ) {
@@ -331,19 +329,6 @@ fn handle_buttons(
                 text_color.set_if_neq(TextColor(label_color));
             }
         }
-    }
-
-    let (Some(journal), Some(queued)) = (journal, queued.as_deref_mut()) else {
-        return;
-    };
-    for button in &pressed {
-        queue_step(
-            button.0,
-            journal.sim(),
-            valley.as_deref(),
-            controls.as_deref(),
-            queued,
-        );
     }
 }
 
@@ -722,6 +707,31 @@ mod tests {
 
     #[test]
     fn craft_panel_reads_view_previews_and_submits_craft_actions_via_queued_intent() {
+        use bevy::{
+            camera::RenderTarget,
+            picking::{
+                backend::HitData,
+                events::{Pointer, PointerPress, PointerRelease},
+                pointer::{Location, PointerId},
+            },
+            ui_widgets::ButtonPlugin,
+        };
+        use std::time::Duration;
+
+        let pointer = || {
+            let target = RenderTarget::Image(Handle::<Image>::default().into())
+                .normalize(None)
+                .unwrap();
+            Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target,
+                    position: Vec2::ZERO,
+                },
+            )
+        };
+        let hit = || HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+
         let (journal, valley) = forge_journal(true);
         let view = journal.sim().owner_mastery(0).unwrap().mastery;
         assert!(view.is_active());
@@ -730,32 +740,30 @@ mod tests {
         let expected_pct = view.progress_percent();
 
         for (locale, expected_preview_prefix) in [("en-US", "Quality "), ("ja-JP", "Hinshitsu ")] {
-            let mut world = World::new();
+            let mut app = App::new();
             let (journal, valley) = forge_journal(true);
-            world.insert_resource(journal);
-            world.insert_resource(valley);
-            world.insert_resource(Controls::default());
-            world.insert_resource(QueuedIntent::default());
-            world.insert_resource(Speech::new(locale));
-
-            let mut startup = Schedule::default();
-            startup.add_systems(spawn);
-            startup.run(&mut world);
-
-            let mut update = Schedule::default();
-            update.add_systems((handle_buttons, refresh).chain());
-            update.run(&mut world);
+            app.add_plugins(ButtonPlugin)
+                .insert_resource(journal)
+                .insert_resource(valley)
+                .insert_resource(Controls::default())
+                .insert_resource(QueuedIntent::default())
+                .insert_resource(Speech::new(locale))
+                .add_systems(Startup, spawn)
+                .add_systems(Update, (handle_buttons, refresh).chain());
+            app.update();
 
             // Panel is visible and progress/preview/window read directly from MasteryView.
-            let vis = *world
+            let vis = *app
+                .world_mut()
                 .query_filtered::<&Visibility, With<CraftPanel>>()
-                .single(&world)
+                .single(app.world())
                 .unwrap();
             assert_eq!(vis, Visibility::Inherited, "{locale}");
 
-            let fill_width = world
+            let fill_width = app
+                .world_mut()
                 .query_filtered::<&Node, With<Fill>>()
-                .single(&world)
+                .single(app.world())
                 .unwrap()
                 .width;
             assert_eq!(fill_width, percent(f32::from(expected_pct)), "{locale}");
@@ -763,7 +771,7 @@ mod tests {
             let mut progress_text = String::new();
             let mut preview_text = String::new();
             let mut window_text = String::new();
-            for (line, text) in world.query::<(&Line, &Text)>().iter(&world) {
+            for (line, text) in app.world_mut().query::<(&Line, &Text)>().iter(app.world()) {
                 match line {
                     Line::Progress => progress_text = text.0.clone(),
                     Line::Preview => preview_text = text.0.clone(),
@@ -781,22 +789,89 @@ mod tests {
                     && preview_text.contains(&expected_p.to_string()),
                 "{locale}: {preview_text}"
             );
-            let expected_window = world.resource::<Speech>().label(view.window_key());
+            let expected_window = app.world().resource::<Speech>().label(view.window_key());
             assert_eq!(window_text, expected_window, "{locale}");
 
-            // Pressing each active step button queues the matching CraftAction.
+            // Every step button carries ui_widgets::Button so ButtonPlugin inserts Pressed on
+            // PointerPress, styles fill + hud::INK label, and ONLY primary PointerClick submits.
             for step in ACTIVE_STEPS {
-                world.resource_mut::<QueuedIntent>().0 = None;
-                let entity = world
+                app.world_mut().resource_mut::<QueuedIntent>().0 = None;
+                let entity = app
+                    .world_mut()
                     .query::<(Entity, &StepButton)>()
-                    .iter(&world)
+                    .iter(app.world())
                     .find(|(_, btn)| btn.0 == step)
                     .unwrap()
                     .0;
-                world.entity_mut(entity).insert(Pressed);
-                update.run(&mut world);
+                assert!(
+                    app.world().get::<ui_widgets::Button>(entity).is_some(),
+                    "{locale} {step:?} must carry ui_widgets::Button"
+                );
+                let label_entity = app
+                    .world_mut()
+                    .query::<(Entity, &ButtonLabel)>()
+                    .iter(app.world())
+                    .find(|(_, lbl)| lbl.0 == step)
+                    .unwrap()
+                    .0;
+
+                // PointerPress inserts Pressed via ButtonPlugin -> pressed styling only, no submit.
+                app.world_mut().trigger(PointerPress {
+                    entity,
+                    pointer: pointer(),
+                    button: PointerButton::Primary,
+                    hit: hit(),
+                    count: 1,
+                });
+                app.update();
+                assert!(
+                    app.world().get::<Pressed>(entity).is_some(),
+                    "{locale} {step:?} ButtonPlugin must insert Pressed on PointerPress"
+                );
                 assert_eq!(
-                    world.resource::<QueuedIntent>().0,
+                    app.world().resource::<QueuedIntent>().0,
+                    None,
+                    "{locale} {step:?} press alone must not submit CraftAction"
+                );
+                assert_eq!(
+                    app.world().get::<BackgroundColor>(entity).unwrap().0,
+                    BUTTON_PRESSED_BG,
+                    "{locale} {step:?} pressed bg"
+                );
+                assert_eq!(
+                    app.world().get::<TextColor>(label_entity).unwrap().0,
+                    hud::INK,
+                    "{locale} {step:?} pressed label color"
+                );
+
+                // Secondary click is ignored.
+                app.world_mut().trigger(PointerClick {
+                    entity,
+                    pointer: pointer(),
+                    button: PointerButton::Secondary,
+                    hit: hit(),
+                    duration: Duration::from_millis(50),
+                    count: 1,
+                });
+                app.update();
+                assert_eq!(
+                    app.world().resource::<QueuedIntent>().0,
+                    None,
+                    "{locale} {step:?} secondary click must be ignored"
+                );
+
+                // Primary PointerClick queues the matching CraftAction exactly once.
+                app.world_mut().trigger(PointerClick {
+                    entity,
+                    pointer: pointer(),
+                    button: PointerButton::Primary,
+                    hit: hit(),
+                    duration: Duration::from_millis(50),
+                    count: 1,
+                });
+                app.update();
+                assert_eq!(
+                    app.world().resource::<QueuedIntent>().0,
                     Some(RegionIntent::CraftAction {
                         recipe: RECIPE_BLADE,
                         step,
@@ -805,68 +880,89 @@ mod tests {
                     }),
                     "{locale} {step:?}"
                 );
-                assert_eq!(
-                    world.get::<BackgroundColor>(entity).unwrap().0,
-                    BUTTON_PRESSED_BG,
-                    "{locale} {step:?} pressed bg"
+
+                // PointerRelease removes Pressed via ButtonPlugin -> restores resting styling.
+                app.world_mut().resource_mut::<QueuedIntent>().0 = None;
+                app.world_mut().trigger(PointerRelease {
+                    entity,
+                    pointer: pointer(),
+                    button: PointerButton::Primary,
+                    hit: hit(),
+                });
+                app.update();
+                assert!(
+                    app.world().get::<Pressed>(entity).is_none(),
+                    "{locale} {step:?} ButtonPlugin must remove Pressed on PointerRelease"
                 );
-                let label_entity = world
-                    .query::<(Entity, &ButtonLabel)>()
-                    .iter(&world)
-                    .find(|(_, lbl)| lbl.0 == step)
-                    .unwrap()
-                    .0;
                 assert_eq!(
-                    world.get::<TextColor>(label_entity).unwrap().0,
-                    hud::INK,
-                    "{locale} {step:?} pressed label color"
+                    app.world().resource::<QueuedIntent>().0,
+                    None,
+                    "{locale} {step:?} release must not submit CraftAction"
                 );
-                world.entity_mut(entity).remove::<Pressed>();
-                update.run(&mut world);
                 assert_eq!(
-                    world.get::<BackgroundColor>(entity).unwrap().0,
+                    app.world().get::<BackgroundColor>(entity).unwrap().0,
                     BUTTON_BG,
                     "{locale} {step:?} released bg"
                 );
                 assert_eq!(
-                    world.get::<TextColor>(label_entity).unwrap().0,
+                    app.world().get::<TextColor>(label_entity).unwrap().0,
                     Color::WHITE,
                     "{locale} {step:?} released label color"
                 );
             }
         }
 
-        // Idle near forge with living_rev >= 1 shows Start button and queues CraftStep::Start.
+        // Idle near forge with living_rev >= 1 shows Start button and queues CraftStep::Start on click.
         let (idle_journal, _) = forge_journal(false);
-        let mut world = World::new();
-        world.insert_resource(idle_journal);
-        world.insert_resource(valley);
-        world.insert_resource(Controls::default());
-        world.insert_resource(QueuedIntent::default());
-        world.insert_resource(Speech::new("en-US"));
+        let mut app = App::new();
+        app.add_plugins(ButtonPlugin)
+            .insert_resource(idle_journal)
+            .insert_resource(valley)
+            .insert_resource(Controls::default())
+            .insert_resource(QueuedIntent::default())
+            .insert_resource(Speech::new("en-US"))
+            .add_systems(Startup, spawn)
+            .add_systems(Update, (handle_buttons, refresh).chain());
+        app.update();
 
-        let mut startup = Schedule::default();
-        startup.add_systems(spawn);
-        startup.run(&mut world);
-
-        let mut update = Schedule::default();
-        update.add_systems((handle_buttons, refresh).chain());
-        update.run(&mut world);
-
-        let start_entity = world
+        let start_entity = app
+            .world_mut()
             .query::<(Entity, &StepButton)>()
-            .iter(&world)
+            .iter(app.world())
             .find(|(_, btn)| btn.0 == CraftStep::Start)
             .unwrap()
             .0;
+        assert!(
+            app.world()
+                .get::<ui_widgets::Button>(start_entity)
+                .is_some()
+        );
         assert_eq!(
-            *world.get::<Visibility>(start_entity).unwrap(),
+            *app.world().get::<Visibility>(start_entity).unwrap(),
             Visibility::Inherited
         );
-        world.entity_mut(start_entity).insert(Pressed);
-        update.run(&mut world);
+        app.world_mut().trigger(PointerPress {
+            entity: start_entity,
+            pointer: pointer(),
+            button: PointerButton::Primary,
+            hit: hit(),
+            count: 1,
+        });
+        app.update();
+        assert!(app.world().get::<Pressed>(start_entity).is_some());
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+
+        app.world_mut().trigger(PointerClick {
+            entity: start_entity,
+            pointer: pointer(),
+            button: PointerButton::Primary,
+            hit: hit(),
+            duration: Duration::from_millis(50),
+            count: 1,
+        });
+        app.update();
         assert_eq!(
-            world.resource::<QueuedIntent>().0,
+            app.world().resource::<QueuedIntent>().0,
             Some(RegionIntent::CraftAction {
                 recipe: RECIPE_BLADE,
                 step: CraftStep::Start,
