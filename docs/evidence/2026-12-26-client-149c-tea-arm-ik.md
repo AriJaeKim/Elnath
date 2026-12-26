@@ -29,3 +29,27 @@ CPU only. No GPU capture, human playtest or replay run. The architecture
 map check reported stale entries after the source change. The rollup owns
 regeneration and refresh of all four indexes. General prop and bench reach
 remain outside this slice.
+
+## Review Fix Verification
+
+Code and tests at `b6b515c64c2813a95fd92d2c528c81a13b89fa54`.
+The tea pose now follows the solved elbow and wrist positions with shortest
+arcs. The shared solver and its leg hinge threshold are unchanged.
+
+The `traveler` and `yura` bind fixtures each passed 306 wrist targets
+(both arms, 51 lift samples, 0.6×, 1.0× and 1.4×). All errors were below
+0.000001 m. With the 1 mm wrist rise in the unscaled `yura` fixture, left
+palm normal Y went from −0.77166015 before the fix to +0.872044 after it.
+At 0.6× and 1.4× it measured +0.8720441. Across all 306 `yura` samples,
+each composed joint rotation stayed within 2° of the straight arm and
+the cup and saucer grip positions stayed within 1 mm of that reference.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -j 2 -p elnath_client --bin elnath_client -- tea:: ik::` | 25 passed (10 tea, 15 IK), 0 failed, 0 ignored, 866 filtered out |
+| `cargo clippy --locked -j 2 -p elnath_client --bins --tests -- -D warnings` | 0 warnings, 0 errors |
+| `cargo fmt --all -- --check` | 0 formatting differences |
+| `python -I -B tools/audit_privacy.py` | 0 findings |
+| `git diff --check` | 0 whitespace errors |
+
+CPU only. The checked-in architecture map still needs the rollup refresh.
