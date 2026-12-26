@@ -539,18 +539,24 @@ impl Valley {
         Vec3::new(xz.x, self.ground.get_height_at(xz.x, xz.y), xz.y)
     }
 
+    const HOUSE_CLEARANCE_M: f32 = 0.45;
+
+    /// Physical footprints. Callers add their own clearance.
     fn house_bounds(&self) -> impl Iterator<Item = (Vec2, Vec2)> {
-        const CLEARANCE_M: f32 = 0.45;
         self.houses.iter().map(|house| {
             let center = Vec3::from_array(house.base.metres()).xz();
             let half = Vec3::from_array(house.size_mm.map(|mm| mm as f32 / 2000.)).xz();
-            (center, half + Vec2::splat(CLEARANCE_M))
+            (center, half)
         })
     }
 
     fn clear(&self, xz: Vec2) -> bool {
-        self.house_bounds()
-            .all(|(center, half)| (xz - center).abs().cmpgt(half).any())
+        self.house_bounds().all(|(center, half)| {
+            (xz - center)
+                .abs()
+                .cmpgt(half + Self::HOUSE_CLEARANCE_M)
+                .any()
+        })
     }
 }
 
@@ -757,9 +763,15 @@ fn follow(
         look: focus.y - player.translation.y,
         side: distance.min(7.2) * 0.21,
     };
-    *camera = director
-        .frame(&player, game, &valley)
-        .unwrap_or_else(|| Transform::from_translation(eye).looking_at(focus + shoulder, Vec3::Y));
+    *camera = director.frame(&player, game, &valley).unwrap_or_else(|| {
+        let target = focus + shoulder;
+        let pose = Transform::from_translation(eye);
+        if eye == target {
+            pose.with_rotation(rotation)
+        } else {
+            pose.looking_at(target, Vec3::Y)
+        }
+    });
 }
 
 #[cfg(test)]
