@@ -1,0 +1,31 @@
+# Tea arm two-bone IK · 149-C · 2026-12-26 JST
+
+Code and tests at `2952ca5ed0b6d6618316b6953639e6afd589d181`, based on
+`8a398853f44309799afb9c59da61819e1006fef1`.
+
+`locomotion::pose` → `Skeleton::tea_arms` → `tea::Arm::hold` → `ik::solve_two_bone_ik`.
+The client converts the model-space elbow turn into the shoulder frame and
+retains the saucer palm twist. The tea input handler, prop placement,
+simulation, journal and replay code are unchanged.
+
+## CPU checks
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -j 2 -p elnath_client --bin elnath_client -- tea:: ik::` | 24 passed (9 tea, 15 IK), 0 failed, 0 ignored, 866 filtered out |
+| `cargo clippy --locked -j 2 -p elnath_client --bins --tests -- -D warnings` | Passed with 0 warnings or errors |
+| `cargo fmt --all -- --check` | 0 formatting differences |
+| `python -I -B tools/audit_privacy.py` | 0 findings |
+| `git diff --check` | 0 whitespace errors |
+
+Both hands at 0.6×, 1.0× and 1.4× passed 51 lift samples each. All 306
+reconstructed wrists were within 0.000001 m of the original targets. The
+projected elbow and pole directions had a dot product above 0.99999.
+Far targets stopped at 98% reach. Pole-aligned targets produced finite
+poses. Zero-length, non-finite and severely disproportionate arms kept
+the clip. The test allocator counted 0 allocations over 202 holds.
+
+CPU only. No GPU capture, human playtest or replay run. The architecture
+map check reported stale entries after the source change. The rollup owns
+regeneration and refresh of all four indexes. General prop and bench reach
+remain outside this slice.
