@@ -49,7 +49,7 @@ const BOOM_SKIN_M: f32 = 0.15;
 /// The padded wall takes hold over this much gap past `HOUSE_CLEARANCE_M`, so
 /// a step away from a wall never swings the boom from full to nearest.
 const BOOM_PADDING_EASE_M: f32 = 0.3;
-/// A ray takes hold over this much sideways overlap with the padded wall, so
+/// A ray segment takes hold over this much depth inside the padded wall, so
 /// one that slides onto a free corner never swings the boom.
 const BOOM_CORNER_EASE_M: f32 = 0.12;
 /// Slow critically-damped occlusion pull-out time constant, in seconds.
@@ -269,6 +269,39 @@ impl BoomSpring {
     }
 }
 
+/// How deep a ray segment runs inside a box of half extents `half` around
+/// `base`: the greatest distance from any of its points to the nearest side.
+/// Moving the segment by a millimetre changes it by a millimetre at most.
+fn deepest(ray: &RayCast2d, base: Vec2, half: Vec2) -> f32 {
+    let from = ray.ray.origin - base;
+    let dir = *ray.ray.direction;
+    // Distance inside each side, as a start and a slope along the segment.
+    let sides = [
+        (half.x - from.x, -dir.x),
+        (half.x + from.x, dir.x),
+        (half.y - from.y, -dir.y),
+        (half.y + from.y, dir.y),
+    ];
+    let depth = |along: f32| {
+        sides
+            .iter()
+            .map(|(start, slope)| start + slope * along)
+            .fold(f32::INFINITY, f32::min)
+    };
+    // The nearest side only changes where two of these lines cross, so the
+    // deepest point is at a crossing or at an end.
+    let mut best = depth(0.).max(depth(ray.max));
+    for (i, a) in sides.iter().enumerate() {
+        for b in &sides[i + 1..] {
+            let slope = b.1 - a.1;
+            if slope != 0. {
+                best = best.max(depth(((a.0 - b.0) / slope).clamp(0., ray.max)));
+            }
+        }
+    }
+    best
+}
+
 /// Shorten the boom before a 3-ray whisker fan (center + ±0.28 m lateral
 /// feelers) passes through a wall.
 pub(crate) fn boom(valley: &Valley, from: Vec3, back: Vec3, wanted: f32, nearest: f32) -> f32 {
@@ -307,31 +340,28 @@ pub(crate) fn boom(valley: &Valley, from: Vec3, back: Vec3, wanted: f32, nearest
         }
         let padded = half + Valley::HOUSE_CLEARANCE_M;
         let wall = Aabb2d::new(base, padded);
-        // A ray counts by how far outside the padding both the traveler and
-        // its own line start, and by how far that line runs inside the wall's
-        // silhouette. One that slides along a wall or off its free corner
-        // fades out before it leaves it.
-        let overlap = |start: Vec2, side: Vec2| {
-            let inside = padded.dot(side.abs()) - (start - base).dot(side).abs();
-            smooth(inside / BOOM_CORNER_EASE_M)
-        };
+        // A segment counts by how far outside the padding both the traveler
+        // and its own line start, and by how deep it runs inside the padding.
+        // One that slides along a wall or off its free corner fades out
+        // before it leaves it. Both segments of a whisker count, so the bend
+        // between them can cross any side of the wall.
         let outside = |start: Vec2| ((start - base).abs() - padded).max_element();
-        let mut shorten = |start: Vec2, hit_m: f32, hold: f32| {
+        let mut shorten = |start: Vec2, ray: &RayCast2d, hit_m: f32| {
             let gap = outside(origin).min(outside(start));
-            let weight = smooth(gap / BOOM_PADDING_EASE_M) * overlap(start, right) * hold;
+            let depth = deepest(ray, base, padded);
+            let weight = smooth(gap / BOOM_PADDING_EASE_M) * smooth(depth / BOOM_CORNER_EASE_M);
             let reach = (hit_m - BOOM_WALL_MARGIN_M).max(nearest);
             limit = limit.min(wanted.lerp(reach, weight));
         };
         if let Some(hit) = center.aabb_intersection_at(&wall) {
-            shorten(origin, hit, 1.);
+            shorten(origin, &center, hit);
         }
         for (start, fan, parallel) in &sides {
             if let Some(hit) = fan.aabb_intersection_at(&wall) {
-                // The slanted segment can also graze a corner by itself.
-                let hold = overlap(origin, fan.ray.direction.perp());
-                shorten(*start, hit * ramp_m / fan.max, hold);
-            } else if let Some(hit) = parallel.aabb_intersection_at(&wall) {
-                shorten(*start, ramp_m + hit, 1.);
+                shorten(*start, fan, hit * ramp_m / fan.max);
+            }
+            if let Some(hit) = parallel.aabb_intersection_at(&wall) {
+                shorten(*start, parallel, ramp_m + hit);
             }
         }
     }
@@ -1863,10 +1893,8 @@ mod tests {
             };
             for gap_mm in 310..1_600 {
                 let (near, far) = (reach(gap_mm), reach(gap_mm + 1));
-                // A ray that first meets the padding at full reach takes up
-                // the wall margin at once.
                 assert!(
-                    (near - far).abs() < BOOM_WALL_MARGIN_M + 0.02,
+                    (near - far).abs() < 0.05,
                     "{degrees} deg, {gap_mm} mm: {near} -> {far}"
                 );
                 assert!(
@@ -2058,17 +2086,27 @@ mod tests {
         }
         assert_eq!([reach(-400), reach(2_400)], [wanted; 2]);
 
-        // At a slant the fanned segment grazes the corner before the rest.
-        let slant = Quat::from_rotation_y(25_f32.to_radians()) * Vec3::Z;
-        let reach = |x_mm: i32| {
-            let from = Vec3::new(x_mm as f32 / 1000., 0., 0.7);
-            boom(&valley, from, slant, 4., CHASE_NEAREST_M)
-        };
-        for x_mm in 1_700..2_400 {
-            let (here, next) = (reach(x_mm), reach(x_mm + 1));
-            assert!((here - next).abs() < 0.05, "{x_mm} mm: {here} -> {next}");
+        // At a slant the bend between a whisker's two segments can cross the
+        // side of the wall. Sweep past both corners at every chase heading.
+        let mut worst = (0_f32, 0., 0);
+        for degrees in [0_f32, 15., 18., 20., 22., 25., 30.] {
+            let slant = Quat::from_rotation_y(degrees.to_radians()) * Vec3::Z;
+            let reach = |x_mm: i32| {
+                let from = Vec3::new(x_mm as f32 / 1000., 0., 0.7);
+                boom(&valley, from, slant, 4., CHASE_NEAREST_M)
+            };
+            for x_mm in -3_500..3_000 {
+                let step = (reach(x_mm) - reach(x_mm + 1)).abs();
+                if step > worst.0 {
+                    worst = (step, degrees, x_mm);
+                }
+            }
+            assert_eq!(reach(1_000), CHASE_NEAREST_M, "{degrees} deg");
+            assert_eq!([reach(-3_500), reach(3_000)], [4.; 2], "{degrees} deg");
         }
-        assert!(reach(1_700) < 1.1 && reach(2_400) == 4.);
+        let (step, degrees, x_mm) = worst;
+        println!("largest 1 mm step: {step} m at {degrees} deg, {x_mm} mm");
+        assert!(step < 0.05, "{step} m at {degrees} deg, {x_mm} mm");
     }
 
     #[test]
