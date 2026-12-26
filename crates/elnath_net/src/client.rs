@@ -63,6 +63,18 @@ fn advances(ack: &OwnerTickAck, previous: &OwnerTickAck) -> bool {
 }
 
 impl Owner {
+    /// Lightyear checks authenticated traffic (including keepalives) against
+    /// the connect token's timeout, even when the simulation is paused.
+    /// A handshake in progress or a missing pose is not a disconnect.
+    pub fn disconnected(client: &App) -> bool {
+        let world = client.world();
+        let owner = world.resource::<Self>();
+        owner.left
+            || owner.link.is_none_or(|link| {
+                world.get_entity(link).is_err() || world.get::<Disconnected>(link).is_some()
+            })
+    }
+
     /// Forget the seat of a link that ended. The link stays, so its disconnect
     /// packets are still sent, and `last` stays for `resend` on the next one.
     fn unseat(&mut self) {
@@ -318,12 +330,10 @@ struct Shared<'a>(&'a Option<ZoneStamp>, Vec<(&'a Who, &'a PositionMm)>);
 
 impl ZoneView {
     pub fn read(client: &mut App) -> Self {
-        let world = client.world_mut();
-        let owner = world.resource::<Owner>();
-        let live = |link| !owner.left && world.get::<Disconnected>(link).is_none();
-        if !owner.link.is_some_and(live) {
+        if Owner::disconnected(client) {
             return Self::default();
         }
+        let world = client.world_mut();
         let mut stamps = world.query_filtered::<&ZoneStamp, With<Remote>>();
         let mut bodies = world.query_filtered::<(&Who, &Pose), With<Remote>>();
         // The ordered owner channel and replicated components can arrive
