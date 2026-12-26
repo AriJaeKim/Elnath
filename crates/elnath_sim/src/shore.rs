@@ -75,25 +75,68 @@ impl Shore {
     /// first. Equal distances go to the lower X, then the lower Z. The lattice
     /// holds every terrain sample, and its outermost lines are moved in to the
     /// margin, so the walk along an edge is searched too.
+    ///
+    /// Works outward from `from` one lattice ring at a time, so a caller that
+    /// stops early never pays for the rest of the region.
     pub fn dry_near(&self, from: [i32; 2], margin_mm: i32) -> impl Iterator<Item = [i32; 2]> {
         let cells = self.side as i32 - 1;
         let width = cells * self.spacing_mm;
         let parts = (self.spacing_mm + LATTICE_MM - 1) / LATTICE_MM;
+        let last = cells * parts;
         let line = move |i: i32| {
             let at = i / parts * self.spacing_mm + i % parts * self.spacing_mm / parts;
             at.max(margin_mm).min(width - margin_mm)
         };
-        let lines = 0..=cells * parts;
-        let mut dry: BinaryHeap<_> = lines
-            .clone()
-            .flat_map(|z| lines.clone().map(move |x| [x, z].map(line)))
-            .filter(|&at| !self.submerged(at))
-            .map(|at| {
-                let [dx, dz] = [0, 1].map(|k| i64::from(at[k] - from[k]));
-                Reverse((dx * dx + dz * dz, at))
-            })
-            .collect();
-        std::iter::from_fn(move || dry.pop().map(|Reverse((_, at))| at))
+        // The last line at or before `from` on each axis. Lines never decrease,
+        // so every line outside ring `r` is at least as far as the next one out.
+        let centre = from.map(|v| {
+            let (mut low, mut high) = (0, last);
+            while low < high {
+                let middle = (low + high + 1) / 2;
+                if line(middle) <= v {
+                    low = middle;
+                } else {
+                    high = middle - 1;
+                }
+            }
+            low
+        });
+        let mut dry = BinaryHeap::new();
+        let mut ring = 0;
+        // Squared distance that no point outside the visited rings is within.
+        let mut reach = Some(0);
+        std::iter::from_fn(move || {
+            loop {
+                let ready = dry.peek().is_some_and(|&Reverse((distance, _))| {
+                    reach.is_none_or(|reach: i64| distance < reach)
+                });
+                if ready || reach.is_none() {
+                    return dry.pop().map(|Reverse((_, at))| at);
+                }
+                let [cx, cz] = centre;
+                for z in (cz - ring).max(0)..=(cz + ring).min(last) {
+                    // Whole rows at the ring's two Z edges, else its two X edges.
+                    let step = if (z - cz).abs() == ring { 1 } else { 2 * ring };
+                    for x in (cx - ring..=cx + ring).step_by(step as usize) {
+                        if !(0..=last).contains(&x) {
+                            continue;
+                        }
+                        let at = [x, z].map(line);
+                        if !self.submerged(at) {
+                            let [dx, dz] = [0, 1].map(|k| i64::from(at[k] - from[k]));
+                            dry.push(Reverse((dx * dx + dz * dz, at)));
+                        }
+                    }
+                }
+                ring += 1;
+                reach = [0, 1]
+                    .into_iter()
+                    .flat_map(|k| [(k, centre[k] - ring), (k, centre[k] + ring)])
+                    .filter(|(_, i)| (0..=last).contains(i))
+                    .map(|(k, i)| i64::from(line(i) - from[k]).pow(2))
+                    .min();
+            }
+        })
     }
 }
 
@@ -242,6 +285,41 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn dry_points_match_a_full_sort_of_the_lattice(
+            side in 2usize..=6,
+            spacing_mm in 1i32..=2_600,
+            margin_part in 0i32..=100,
+            from in prop::array::uniform2(-3_000i32..=16_000),
+            cells in prop::collection::vec((0i32..=1_000, prop::option::of(0i32..=1_000)), 36),
+        ) {
+            let shore = Shore {
+                side,
+                spacing_mm,
+                heights_mm: cells[..side * side].iter().map(|c| c.0).collect(),
+                water_mm: cells[..side * side].iter().map(|c| c.1).collect(),
+            };
+            let cells = side as i32 - 1;
+            let width = cells * spacing_mm;
+            let margin_mm = width / 2 * margin_part / 100;
+            let parts = (spacing_mm + LATTICE_MM - 1) / LATTICE_MM;
+            let line = |i: i32| {
+                let at = i / parts * spacing_mm + i % parts * spacing_mm / parts;
+                at.max(margin_mm).min(width - margin_mm)
+            };
+            let mut all: Vec<_> = (0..=cells * parts)
+                .flat_map(|z| (0..=cells * parts).map(move |x| [x, z].map(line)))
+                .filter(|&at| !shore.submerged(at))
+                .map(|at| {
+                    let [dx, dz] = [0, 1].map(|k| i64::from(at[k] - from[k]));
+                    (dx * dx + dz * dz, at)
+                })
+                .collect();
+            all.sort();
+            let expected: Vec<_> = all.into_iter().map(|(_, at)| at).collect();
+            prop_assert_eq!(shore.dry_near(from, margin_mm).collect::<Vec<_>>(), expected);
+        }
 
         #[test]
         fn water_depth_parity_on_random_cells_and_extreme_coords(
