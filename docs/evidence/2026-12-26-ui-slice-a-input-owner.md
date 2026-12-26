@@ -39,3 +39,23 @@ The initial Plots and Civics regression exposed a deferred-command race when Pho
 A temporary timing probe in the CPU client fixture ran 100 warm-up schedules and nine batches of 1,000 idle `PreUpdate` schedules. Median elapsed time per schedule was 153.609 µs on the base and 219.584 µs with the change, before removing the probe. These are whole-schedule debug measurements under variable concurrent host load. They do not isolate the resolver. The routing test measured zero heap allocations across 1,000 decisions.
 
 Host CPU samples exceeded 90% during concurrent work. The live test process was limited to two logical processors at below-normal priority. No GPU run, human playtest, full workspace suite or independent blind review was performed here. No save format or simulation code changed, so no new cross-client save check was run. The rollup owns the four index updates, architecture-map regeneration and verification, and independent review before merge.
+
+## Review Fix Verification
+
+Tested code commit `84c30366b08dd54603566b1f046ebfb5c4e0e54a` on 2026-12-26 JST. All three CPU regressions failed before the fixes and passed afterward.
+
+- **P1, profile smoke.** The real gather script opens Studio with K and keeps F active across frames. At frame 12 the inventory has two materials and Foraging is level 1. No GPU readback or human playtest was run.
+- **P2, practice.** Fixed ticks put a light strike into recovery and buffer a heavy strike. Entering Studio or Photo clears the buffered strike while the light strike finishes.
+- **P2, Craft.** A press during Focus followed by release in gameplay submits nothing. Opening and closing Focus during a gameplay press also invalidates it. Release and cancellation disarm the button, and a fresh gameplay click still submits.
+
+| Check | Result |
+|---|---|
+| `cargo test -j 2 -p elnath_client --bin elnath_client -- input_owner panels:: practice:: live:: smoke::` | 102 passed, 0 failed, 0 ignored, 0 measured, 789 filtered out |
+| `cargo clippy -j 2 -p elnath_client --bins --tests -- -D warnings` | Exit 0, 0 warnings |
+| `cargo fmt --all -- --check` | Exit 0, 0 formatting differences |
+| `python -I -B tools/audit_privacy.py` | Exit 0, 0 findings across 524 tracked files |
+| `git diff --check` | Exit 0, 0 whitespace errors |
+
+Cargo rejected the second positional filter, so all five filters were passed to the test runner after `--`. The overlapping pass counts were 11 for `input_owner`, 16 for `panels::`, 19 for `practice::`, 80 for `live::` and 3 for `smoke::`.
+
+The tracked architecture map remains stale (`python -I -B tools/generate_architecture_map.py --check`, exit 1). A separate map generated under `target/` passed its matching `--check`. The rollup retains the tracked index updates.
