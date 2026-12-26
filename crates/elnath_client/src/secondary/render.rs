@@ -589,6 +589,7 @@ pub(super) fn animate(
     mut gates: Query<&mut Visibility>,
     mut margins: Query<&mut Padding>,
     globals: Query<&GlobalTransform>,
+    morphs: contact::Morphs,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     mut metrics: Option<ResMut<Metrics>>,
 ) {
@@ -612,6 +613,7 @@ pub(super) fn animate(
             time.elapsed_secs_f64(),
             snapshot.as_ref().map(|s| s.tick),
             &globals,
+            &morphs,
             frame,
             response,
             metrics.as_deref_mut(),
@@ -672,6 +674,32 @@ fn pulse(frame: u64) -> f32 {
     }
 }
 
+// ThreadFit uses a single front chest capsule, a pelvis and two thighs.
+// Keep the skeleton and the contact solver's inputs untouched. Where two
+// patches share a capsule, follow their midpoint, with enough forward
+// clearance for the more prominent side of the chest.
+fn garment_pose(
+    mut pose: [clock::Anchor; 21],
+    mut shifts: [Vec3; 9],
+    sites: &[contact::Site],
+    cages: &[Cage],
+    surface: &contact::Surface,
+) -> [clock::Anchor; 21] {
+    for (shift, site) in shifts.iter_mut().zip(sites) {
+        *shift += site.delta(cages, surface);
+    }
+    let forward = pose[0].pose.rotation * Vec3::Z;
+    let extra = (shifts[0] - shifts[1]).dot(forward).abs() * 0.5;
+    pose[0].pose.translation += (shifts[0] + shifts[1]) * 0.5 + forward * extra;
+    pose[2].pose.translation += (shifts[2] + shifts[3]) * 0.5;
+    pose[8].pose.translation += shifts[8];
+    for side in 0..2 {
+        let thigh = 9 + side * corrective::SIDE + corrective::THIGH;
+        pose[thigh].pose.translation += (shifts[4 + side] + shifts[6 + side]) * 0.5;
+    }
+    pose
+}
+
 impl Skin {
     /// Solver counters for scene inspection. None without a garment layer.
     pub(crate) fn cloth(&self) -> Option<impl serde::Serialize + use<>> {
@@ -684,6 +712,7 @@ impl Skin {
         now: f64,
         packet: Option<u64>,
         globals: &Query<&GlobalTransform>,
+        morphs: &contact::Morphs,
         frame: u64,
         response: &super::Response,
         metrics: Option<&mut Metrics>,
@@ -694,23 +723,30 @@ impl Skin {
             .iter()
             .map(|c| clock::basis(*globals.get(c.entity).ok()?))
             .collect::<Option<Vec<_>>>()?;
+        let mut shifts = [Vec3::ZERO; 9];
         if let Some(rig) = &self.rig {
             rig.sample(globals, &mut poses)?;
-            for site in &self.sites {
-                poses.push(site.sample(globals)?);
+            for (site, shift) in self.sites.iter().zip(&mut shifts) {
+                let (pose, delta) = site.sample(globals, morphs)?;
+                poses.push(pose);
+                *shift = delta;
             }
         }
         // [0..9] regional anchors, [9..21] limbs, [21..30] sampled
-        // skin. Only a cloth capture needs an extra copy of the nine
-        // unmodified anchors at [30..39] during the QA pulse tracks.
+        // skin. Cloth interpolates morph vectors in pelvis space [30..39].
+        // QA also keeps the unmodified anchors [39..48] for pulse tracks.
         let real_pose = self.garment.as_ref().map(|_| {
             std::array::from_fn::<_, 21, _>(|i| clock::Anchor {
                 pose: poses[i],
                 ..default()
             })
         });
-        if self.garment.is_some() && metrics.is_some() {
-            poses.extend_from_within(0..9);
+        if self.garment.is_some() {
+            let inverse = poses[2].rotation.inverse();
+            poses.extend(shifts.map(|v| Transform::from_translation(inverse * v)));
+            if metrics.is_some() {
+                poses.extend_from_within(0..9);
+            }
         }
         // Interpolate secondary contact sites relative to the pelvis. A
         // half-turn in one render frame would otherwise collapse both
@@ -754,9 +790,9 @@ impl Skin {
         self.surface.stats = default();
         let mut valid = true;
         let batch = self.clock.advance_with(now, packet, poses, |samples| {
-            let mut world: [clock::Anchor; 39] = std::array::from_fn(|_| default());
+            let mut world: [clock::Anchor; 48] = std::array::from_fn(|_| default());
             let anchors = if self.rig.is_some() {
-                let hips = samples.get(32).unwrap_or(&samples[2]).pose;
+                let hips = samples.get(41).unwrap_or(&samples[2]).pose;
                 for (i, (dest, source)) in world.iter_mut().zip(samples).enumerate() {
                     *dest = *source;
                     if (9..30).contains(&i) {
@@ -789,15 +825,13 @@ impl Skin {
             if let Some(c) = &mut self.garment {
                 // The QA impulse moves cage anchors only. Keep the garment
                 // pinned to the actual pose throughout the calibration clips.
-                if controlled {
-                    let real: [clock::Anchor; 21] = std::array::from_fn(|i| clock::Anchor {
-                        pose: anchors[if i < 9 { 30 + i } else { i }].pose,
-                        ..default()
-                    });
-                    valid &= c.step(&real);
-                } else {
-                    valid &= c.step(anchors);
-                }
+                let real =
+                    std::array::from_fn(|i| anchors[if controlled && i < 9 { 39 + i } else { i }]);
+                let morph = std::array::from_fn(|i| {
+                    real[2].pose.rotation * anchors[30 + i].pose.translation
+                });
+                let pose = garment_pose(real, morph, &self.sites, &self.cages, &self.surface);
+                valid &= c.step(&pose);
             }
         })?;
         if !valid {
@@ -806,9 +840,6 @@ impl Skin {
         if batch.reset.is_some() {
             self.surface = default();
             self.flex = default();
-            if let (Some(c), Some(a)) = (&mut self.garment, real_pose.as_ref()) {
-                c.reseed(a);
-            }
             for c in &mut self.cages {
                 c.reset();
             }
@@ -825,8 +856,12 @@ impl Skin {
                 data[1 + i * 4 + j] = c.u[4 + j].extend(0.);
             }
         }
-        if let (Some(c), Some(a)) = (&mut self.garment, real_pose.as_ref()) {
-            c.prepare_display(a, metrics.is_some());
+        if let (Some(c), Some(a)) = (&mut self.garment, real_pose) {
+            let pose = garment_pose(a, shifts, &self.sites, &self.cages, &self.surface);
+            if batch.reset.is_some() {
+                c.reseed(&pose);
+            }
+            c.prepare_display(&pose, metrics.is_some());
         }
         if let Some(m) = metrics {
             if (121..=1320).contains(&frame) && !m.traces.contains_key(&frame) {
@@ -1107,6 +1142,25 @@ mod tests {
     use crate::customizer::Studio;
     use bevy::{gltf::GltfMaterialName, mesh::skinning::SkinnedMesh};
     use bevy_vrm1::prelude::{MToonMaterial, OutlineWidthMode, VrmHandle};
+
+    #[test]
+    fn garment_clearance_includes_morph_and_solved_chest_pressure() {
+        let mut sites: [contact::Site; 9] = std::array::from_fn(|_| default());
+        sites[0].weights.push((Vec4::Y, 1.));
+        let mut surface = contact::Surface::default();
+        surface.active[0] = true;
+        surface.offsets[0] = Vec3::NEG_Z * 0.005;
+        let mut shifts = [Vec3::ZERO; 9];
+        shifts[0] = Vec3::Z * 0.020;
+        let cages = [Cage::new(
+            super::super::region::tests::sample(),
+            Entity::PLACEHOLDER,
+        )];
+        let rest = [clock::Anchor::default(); 21];
+        let posed = garment_pose(rest, shifts, &sites, &cages, &surface);
+        let chest = |a: &[clock::Anchor]| super::super::threadfit::envelope(a).shapes[9].b;
+        assert!((chest(&posed) - chest(&rest)).abs_diff_eq(Vec3::Z * 0.015, 1e-6));
+    }
 
     fn tool_readback(tool: contact::Shape, point: Vec3) -> (f32, f32) {
         let mut world = World::new();

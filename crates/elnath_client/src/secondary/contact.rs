@@ -979,15 +979,39 @@ mod tests {
 }
 
 // Regional surface samples are actual skinned peak vertices. They use the same
-// bind matrices, weights and primitive-local positions as Silk (before morphs).
+// bind matrices, weights and primitive-local morph targets as Silk.
 use super::{clock::Anchor, corrective::*, region::Cage};
 use bevy::mesh::{
     VertexAttributeValues,
+    morph::{MeshMorphWeights, MorphWeights},
     skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
 };
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct Morphs<'w, 's> {
+    meshes: Query<'w, 's, &'static MeshMorphWeights>,
+    sources: Query<'w, 's, &'static MorphWeights>,
+}
+
+impl Morphs<'_, '_> {
+    fn weights(&self, part: Entity) -> &[f32] {
+        match self.meshes.get(part) {
+            Ok(MeshMorphWeights::Value { weights }) => weights,
+            Ok(MeshMorphWeights::Reference(e)) => self
+                .sources
+                .get(*e)
+                .map(MorphWeights::weights)
+                .unwrap_or_default(),
+            Err(_) => &[],
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Site {
-    joints: Vec<(Entity, Vec3, f32)>,
+    rest: Vec3,
+    morph: Option<(Entity, Vec<Vec3>)>,
+    joints: Vec<(Entity, Mat4, f32)>,
     pub weights: Vec<(Vec4, f32)>,
 }
 
@@ -1029,20 +1053,61 @@ impl Site {
                 continue;
             }
             let i = id as usize;
-            joints.push((*skin.joints.get(i)?, binds.get(i)?.transform_point3(p), w));
+            joints.push((*skin.joints.get(i)?, *binds.get(i)?, w));
         }
-        (!joints.is_empty()).then_some(Self { joints, weights })
+        // Bevy stores one contiguous row of vertices per target. Keep only
+        // this site's column, including zero entries to preserve weight indices.
+        let morph = if let Ok(targets) = mesh.try_morph_targets() {
+            if !targets.len().is_multiple_of(ids.len()) {
+                return None;
+            }
+            Some((
+                part,
+                targets
+                    .chunks_exact(ids.len())
+                    .map(|row| row[index].position)
+                    .collect(),
+            ))
+        } else {
+            None
+        };
+        (!joints.is_empty()).then_some(Self {
+            rest: p,
+            morph,
+            joints,
+            weights,
+        })
     }
 
-    pub fn sample(&self, globals: &Query<&GlobalTransform>) -> Option<Transform> {
+    pub fn sample(
+        &self,
+        globals: &Query<&GlobalTransform>,
+        morphs: &Morphs,
+    ) -> Option<(Transform, Vec3)> {
+        let mut shift = Vec3::ZERO;
+        if let Some((part, targets)) = &self.morph {
+            for (&delta, &weight) in targets.iter().zip(morphs.weights(*part)) {
+                if weight != 0. {
+                    shift += delta * weight;
+                }
+            }
+        }
         let mut p = Vec3::ZERO;
-        for &(id, local, w) in &self.joints {
-            p += globals.get(id).ok()?.transform_point(local) * w;
+        let mut world_shift = Vec3::ZERO;
+        for &(id, bind, w) in &self.joints {
+            let joint = globals.get(id).ok()?;
+            p += joint.transform_point(bind.transform_point3(self.rest + shift)) * w;
+            if shift != Vec3::ZERO {
+                world_shift += joint
+                    .affine()
+                    .transform_vector3(bind.transform_vector3(shift))
+                    * w;
+            }
         }
-        Some(Transform::from_translation(p))
+        Some((Transform::from_translation(p), world_shift))
     }
 
-    fn delta(&self, cages: &[Cage], surface: &Surface) -> Vec3 {
+    pub(super) fn delta(&self, cages: &[Cage], surface: &Surface) -> Vec3 {
         self.weights
             .iter()
             .map(|&(w, k)| {
@@ -1333,6 +1398,70 @@ mod surface_tests {
     use crate::secondary::region::tests::sample;
 
     #[test]
+    fn chest_site_morphs_before_skinning_and_tracks_live_weights() {
+        use bevy::{
+            asset::RenderAssetUsages,
+            ecs::system::SystemState,
+            mesh::{PrimitiveTopology, morph::MorphAttributes},
+        };
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+        let rest = Vec3::new(0.1, 1.2, 0.15);
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![rest.to_array(); 3])
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1_f32, 0., 0., 0.]; 3]);
+        let mut targets = vec![MorphAttributes::default(); 6];
+        // Vertex one, second target. The first target must keep its slot.
+        targets[4].position = Vec3::Z * 0.020;
+        mesh.set_morph_targets(targets);
+        let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        let rotation = Quat::from_rotation_y(0.8);
+        let joint = world
+            .spawn(GlobalTransform::from(
+                Transform::from_xyz(4., 1., 2.).with_rotation(rotation),
+            ))
+            .id();
+        let inverse = Mat4::from_translation(Vec3::NEG_Y);
+        let skin = SkinnedMesh {
+            joints: vec![joint],
+            inverse_bindposes: world
+                .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+                .add(SkinnedMeshInverseBindposes::from(vec![inverse])),
+        };
+        let source = world
+            .spawn(MorphWeights::new(vec![0., 0.], Some(handle.clone())).unwrap())
+            .id();
+        let part = world
+            .spawn((Mesh3d(handle), skin, MeshMorphWeights::Reference(source)))
+            .id();
+        let site = Site::bind(&world, part, 1, rest, vec![(Vec4::Y, 1.)]).unwrap();
+        let mut state: SystemState<(Query<&GlobalTransform>, Morphs)> =
+            SystemState::new(&mut world);
+        let mut read = |world: &mut World| {
+            let (globals, morphs) = state.get_mut(world).unwrap();
+            site.sample(&globals, &morphs).unwrap()
+        };
+        let base = read(&mut world).0.translation;
+        world.get_mut::<MorphWeights>(source).unwrap().weights_mut()[1] = 1.;
+        let (posed, shift) = read(&mut world);
+        let outward = rotation * Vec3::Z * 0.020;
+        assert!((posed.translation - base).abs_diff_eq(outward, 1e-6));
+        assert!(shift.abs_diff_eq(outward, 1e-6));
+        world.entity_mut(part).insert(MeshMorphWeights::Value {
+            weights: vec![1., 0.5],
+        });
+        assert!((read(&mut world).0.translation - base).abs_diff_eq(outward * 0.5, 1e-6));
+    }
+
+    #[test]
     fn controlled_press_moves_only_one_patch_and_flags_impossible_reach() {
         let mut anchors: Vec<Anchor> = (0..30).map(|_| Anchor::default()).collect();
         for i in 0..9 {
@@ -1340,8 +1469,8 @@ mod surface_tests {
         }
         let sites: Vec<Site> = (0..9)
             .map(|i| Site {
-                joints: vec![],
                 weights: vec![(Vec4::new(i as f32, 1., 0.3, 0.4), 1.)],
+                ..default()
             })
             .collect();
         let mut cages: Vec<_> = (0..9)
@@ -1388,8 +1517,8 @@ mod surface_tests {
         }
         let sites: Vec<_> = (0..9)
             .map(|i| Site {
-                joints: vec![],
                 weights: vec![(Vec4::new(i as f32, 1., 0.5, 0.5), 1.)],
+                ..default()
             })
             .collect();
         let mut cages: Vec<_> = (0..9)
