@@ -1167,6 +1167,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn connected_pause_keeps_the_link_until_heartbeats_stop() {
+        use crate::online::{Snapshot, deliver};
+        use elnath_net::ZoneServer;
+
+        let atlas = Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        let (mut app, mut server) = connect(atlas, "en-US");
+        server.world_mut().resource_mut::<ZoneServer>().pause(true);
+        let tick = server.world().resource::<ZoneServer>().atlas().tick();
+        // Both netcode clocks advance by TICK on every update, even with
+        // the atlas frozen. Check each frame so an exit cannot age out.
+        for _ in 0..11 * elnath_core::TICKS_PER_SECOND {
+            server.update();
+            frame(&mut app, 17);
+            assert_eq!(app.should_exit(), None);
+        }
+        let paused = app.world().resource::<Snapshot>().clone();
+        assert_eq!(paused.tick, tick);
+        assert!(server.world().resource::<ZoneServer>().connected(0));
+
+        // Let resumed poses arrive before the owner's region is available.
+        // Keep the last complete frame until the two streams agree again.
+        deliver(&mut app, |owner| owner.region = None);
+        server.world_mut().resource_mut::<ZoneServer>().pause(false);
+        press(&mut app, KeyCode::Space);
+        for _ in 0..12 {
+            frame(&mut app, 17);
+            server.update();
+            assert_eq!(app.should_exit(), None);
+            assert_eq!(app.world().resource::<Snapshot>().tick, tick);
+        }
+        server.world_mut().resource_mut::<ZoneServer>().pause(true);
+        let zone = server.world().resource::<ZoneServer>();
+        let resumed_tick = zone.atlas().tick();
+        let at = zone.sim(0).unwrap().actor(0).unwrap();
+        assert!(resumed_tick > tick);
+        assert_ne!(at, paused.me);
+        deliver(&mut app, |owner| owner.region = Some(paused.region));
+        for _ in 0..12 {
+            server.update();
+            frame(&mut app, 17);
+            assert_eq!(app.should_exit(), None);
+        }
+        let resumed = app.world().resource::<Snapshot>();
+        assert_eq!(resumed.tick, resumed_tick);
+        assert_eq!(resumed.me, at);
+        assert_eq!(resumed.owner.body.position, at);
+        assert_ne!(resumed.owner.seq, paused.owner.seq);
+
+        // Keep the channel open but stop pumping the server. Its last
+        // snapshot must not mask the three-second netcode timeout.
+        for _ in 0..4 * elnath_core::TICKS_PER_SECOND {
+            frame(&mut app, 17);
+            if let Some(exit) = app.should_exit() {
+                assert!(exit.is_error());
+                return;
+            }
+        }
+        panic!("silent link stayed connected");
+    }
+
+    #[test]
     fn connected_input_moves_the_avatar_before_the_server_steps() {
         use crate::online::Snapshot;
         use elnath_net as net;
