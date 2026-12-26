@@ -1,2 +1,11 @@
 wilds-panel-title = WILDS
-wilds-panel-header = WILDLIFE NEARBY
+wilds-count = { $count } WILD  ({ $active } ACTIVE)
+wilds-ecology = FLORA { $flora } / PREY { $prey } / PRED { $predator }
+wilds-biome-meadow = MEADOW
+wilds-biome-highland = HIGHLAND
+wilds-biome-riverside = RIVERSIDE
+wilds-biome-coastal = COASTAL
+wilds-tier-scarce = SCARCE
+wilds-tier-sparse = SPARSE
+wilds-tier-healthy = HEALTHY
+wilds-tier-lush = LUSH
