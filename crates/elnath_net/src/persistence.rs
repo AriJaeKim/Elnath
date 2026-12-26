@@ -66,10 +66,10 @@ pub struct ZoneSave {
     numbers: Vec<SeatNumbers>,
 }
 
-/// `load_atlas` for a server, with the seat numbers in `<path>.seats`. Without
-/// that file every seat starts at zero. A damaged one, or one of another seed or
-/// seat count beside an atlas, is an error, because guessing the numbers could
-/// run a resent submission twice.
+/// `load_atlas` for a server. Only a new world starts at zero without
+/// `<path>.seats`. An existing atlas requires a matching seat checkpoint.
+/// Restore the pair together, or prepare a solo save offline with
+/// `elnath_server --import-solo --save <path>` ([`ZoneSave::import_solo`]).
 pub fn load_zone(
     path: &Path,
     seed: u64,

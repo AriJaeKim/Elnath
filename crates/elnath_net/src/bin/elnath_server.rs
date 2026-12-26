@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
 Usage: elnath_server [serve options]
+       elnath_server --import-solo --save <path>
        elnath_server --revoke-only --revocations <path> [revocation and seat key options]
        elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]
        elnath_server --issue-connect --addr <127.0.0.1:port> --client-id <u64> [issue options]
@@ -37,10 +38,14 @@ Serve:
   --save <path>                    Restore the zone from this file and checkpoint to it
   --pg-schema <name>               Record repairs in this PostgreSQL schema
 
+Offline:
+  --import-solo                    Prepare a solo --save for serving and exit.
+                                   Stop all writers first. Keep any existing seat file.
+
 Keys (files of 64 hex digits; without them the public development keys are used):
   --netcode-key-file <path>        Private handshake key (serve, --issue-connect,
                                    --serve-login)
-  --seat-key-file <path>           Private seat token key (every mode)
+  --seat-key-file <path>           Private seat token key (except --import-solo)
   --previous-seat-key-file <path>  Also accept tokens from this key; needs --seat-key-file
                                    (serve, --revoke-only)
 
@@ -120,6 +125,7 @@ struct Options {
 enum Command {
     Help,
     Version,
+    ImportSolo(PathBuf),
     Run(Box<Options>),
 }
 
@@ -143,10 +149,17 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
     let (mut revoke_token, mut revocations) = (None, None);
     let (mut serve_login, mut caller_key) = (None, None);
     let (mut issue_connect, mut revoke_only) = (false, false);
+    let mut import_solo = false;
+    let mut flags = 0;
     while let Some(flag) = args.next() {
+        flags += 1;
         match flag.as_str() {
             "--help" | "-h" => return Some(Command::Help),
             "--version" | "-V" => return Some(Command::Version),
+            "--import-solo" if !import_solo => {
+                import_solo = true;
+                continue;
+            }
             _ => {}
         }
         if flag == "--revoke-only" && !revoke_only {
@@ -198,6 +211,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
             }
             _ => return None,
         }
+    }
+    if import_solo {
+        // Only --save may accompany an offline import, in either order.
+        return (flags == 2).then_some(Command::ImportSolo(save?));
     }
     // Never implicitly trust the public fixture alongside a previous private key.
     if previous_seat_key.is_some() && seat_key.is_none() {
@@ -577,6 +594,10 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
             println!("{}", version());
             return Ok(AppExit::Success);
         }
+        Some(Command::ImportSolo(path)) => {
+            elnath_net::ZoneSave::import_solo(&path)?;
+            return Ok(AppExit::Success);
+        }
         Some(Command::Run(options)) => *options,
         None => {
             // An argument may be a token or a URL, so none is repeated here.
@@ -730,6 +751,25 @@ mod tests {
             "-H",
         ] {
             assert_eq!(command(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn solo_import_requires_only_a_save_path() {
+        for args in ["--import-solo --save w", "--save w --import-solo"] {
+            assert_eq!(command(args), Some(Command::ImportSolo("w".into())));
+        }
+        for args in [
+            "--import-solo",
+            "--import-solo --save",
+            "--import-solo --save w --import-solo",
+            "--save w --import-solo --save x",
+            "--bind 127.0.0.1:5000 --import-solo --save w",
+            "--import-solo --save w --issue-connect",
+            "--import-solo --save w --revoke-only",
+            "--import-solo --save w --pg-schema world",
+        ] {
+            assert_eq!(command(args), None, "{args}");
         }
     }
 
