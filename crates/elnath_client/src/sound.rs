@@ -5,10 +5,12 @@ use crate::{
     atmosphere::Sky,
     facade::EAVE_M,
     music::{
-        MAX_ACTIVE_VOICES, MaDirector, MusicContext, ScaleMode, TempoBpm, VoiceGovernor, VoiceId,
-        VoiceOutcome, VoicePriority, midi_to_hz,
+        COMBAT_BREAK_SILENCE_THRESHOLD, MAX_ACTIVE_VOICES, MaDirector, MusicContext, ScaleMode,
+        TempoBpm, VoiceGovernor, VoiceId, VoiceOutcome, VoicePriority, midi_to_hz,
     },
-    music_bus::{MAX_STEMS, MusicBusControls, MusicBusError, MusicBusSource, StemBuffer},
+    music_bus::{
+        MAX_STEMS, MusicBusControls, MusicBusError, MusicBusSource, StemBuffer, sanitize_gain,
+    },
     scenery::{Paving, Shade},
     secondary::Response,
     voice::Voice,
@@ -18,9 +20,9 @@ use bevy::{
     ecs::component::Mutable,
     prelude::*,
 };
-use elnath_core::{Building, ItemKind, Skill};
+use elnath_core::{Building, CraftStep, ItemKind, Skill};
 use elnath_net::OwnerState;
-use elnath_sim::{TimeOfDay, Weather};
+use elnath_sim::{TimeOfDay, Weather, pve::AcousticCue};
 use std::{
     f32::consts::{PI, TAU},
     time::Duration,
@@ -56,6 +58,23 @@ pub(crate) enum Cue {
 }
 use Cue::*;
 
+/// Audio-only feedback. Unlike `Cue`, these messages never trigger hit stop,
+/// particle bursts or changes to the player's held item.
+#[derive(Clone, Copy, Debug, Message, PartialEq, Eq)]
+pub(crate) enum Feedback {
+    CraftStart,
+    CraftWork,
+    CraftFinish,
+    CraftFailure,
+    CombatEnter,
+    CombatExit,
+    AlertRustle,
+    WarningGrowl,
+    ChargeSnap,
+    AlarmCall,
+}
+use Feedback::*;
+
 // In declaration order. `Bank` is indexed by discriminant.
 const ALL: [Cue; 13] = [
     Step,
@@ -72,6 +91,75 @@ const ALL: [Cue; 13] = [
     Guard,
     TeaSip,
 ];
+
+const FEEDBACK: [Feedback; 10] = [
+    CraftStart,
+    CraftWork,
+    CraftFinish,
+    CraftFailure,
+    CombatEnter,
+    CombatExit,
+    AlertRustle,
+    WarningGrowl,
+    ChargeSnap,
+    AlarmCall,
+];
+
+/// Optional local encounter snapshot. Remove on disconnect or world replacement.
+#[derive(Resource, Clone, Copy, Default)]
+pub(crate) struct EncounterAudio {
+    pub(crate) in_sanctuary: bool,
+    pub(crate) combat_intensity: f32,
+}
+
+impl EncounterAudio {
+    fn intensity(&self) -> f32 {
+        if self.in_sanctuary {
+            0.
+        } else {
+            sanitize_gain(self.combat_intensity)
+        }
+    }
+}
+
+impl Feedback {
+    /// Call once per resolved local action. A voluntary cancel is quiet.
+    #[cfg_attr(not(test), expect(dead_code, reason = "desktop craft receipts in A2"))]
+    pub(crate) fn craft(step: CraftStep, accepted: bool) -> Option<Self> {
+        if !accepted {
+            return Some(CraftFailure);
+        }
+        match step {
+            CraftStep::Start => Some(CraftStart),
+            CraftStep::Work | CraftStep::Refine | CraftStep::Temper => Some(CraftWork),
+            CraftStep::Finish => Some(CraftFinish),
+            CraftStep::Cancel => None,
+        }
+    }
+
+    /// Compare the same animal's acoustic cues. Joining or restoring a
+    /// snapshot establishes a baseline without replaying the whole pack.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "desktop wildlife snapshots in A2")
+    )]
+    pub(crate) fn wildlife(previous: Option<AcousticCue>, now: AcousticCue) -> Option<Self> {
+        if previous? == now {
+            return None;
+        }
+        match now {
+            AcousticCue::Silent => None,
+            AcousticCue::AlertRustle => Some(AlertRustle),
+            AcousticCue::WarningGrowl => Some(WarningGrowl),
+            AcousticCue::ChargeSnap => Some(ChargeSnap),
+            AcousticCue::AlarmCall => Some(AlarmCall),
+        }
+    }
+
+    pub(crate) fn combat(previous: Option<bool>, fighting: bool) -> Option<Self> {
+        (previous? != fighting).then_some(if fighting { CombatEnter } else { CombatExit })
+    }
+}
 
 /// Ground surfaces distinguished by procedural footstep synthesis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +241,7 @@ fn noise_psd_gain(rate_hz: u32) -> f32 {
 // Deterministic per-step pitch and gain micro-variation bounds.
 const STEP_PITCH_VARIATION: f32 = 0.055;
 const STEP_FOOT_PARITY_PITCH: f32 = 0.015;
-const STEP_GAIN_VARIATION: f32 = 0.11;
+const STEP_GAIN_VARIATION: f32 = 0.15;
 
 // Settlement porch and eave geometry (matches `facade.rs`).
 const PORCH_HALF_WIDTH_M: f32 = 0.95;
@@ -344,6 +432,63 @@ fn blend_loop(pcm: &mut Vec<f32>, len: usize, overlap: usize) {
     pcm.truncate(len);
 }
 
+fn one_shot_envelope(t: f32, remaining_samples: usize) -> f32 {
+    (t * 400.).min(1.) * (remaining_samples as f32 / (SFX_RATE_F32 * 0.025)).min(1.)
+}
+
+fn synth_feedback(cue: Feedback) -> Vec<f32> {
+    let ms = match cue {
+        CraftStart => 210,
+        CraftWork => 120,
+        CraftFinish => 480,
+        CraftFailure => 290,
+        CombatEnter => 360,
+        CombatExit => 420,
+        AlertRustle => 240,
+        WarningGrowl => 460,
+        ChargeSnap => 140,
+        AlarmCall => 310,
+    };
+    let len = SFX_RATE_USIZE * ms / 1000;
+    let mut seed = 9273_u32 + ALL.len() as u32 + cue as u32;
+    let low_alpha = one_pole_alpha(LOW_NOISE_CUTOFF_HZ, SFX_RATE_HZ);
+    let mid_alpha = one_pole_alpha(MID_NOISE_CUTOFF_HZ, SFX_RATE_HZ);
+    let psd_gain = noise_psd_gain(SFX_RATE_HZ);
+    let (mut low, mut mid) = (0., 0.);
+    (0..len)
+        .map(|i| {
+            let t = i as f32 / SFX_RATE_F32;
+            let white = next_white(&mut seed);
+            low += low_alpha * (white * psd_gain - low);
+            mid += mid_alpha * (white * psd_gain - mid);
+            let tone = |hz: f32| (TAU * hz * t).sin();
+            let sample = match cue {
+                // Tool pickup, a short tap, a ringing finish and a dull mis-hit.
+                CraftStart => (0.12 * tone(430.) + 0.09 * (mid - low)) * (-19. * t).exp(),
+                CraftWork => (0.16 * tone(1360.) + 0.08 * (white - mid)) * (-43. * t).exp(),
+                CraftFinish => (0.15 * tone(880.) + 0.08 * tone(2310.)) * (-9. * t).exp(),
+                CraftFailure => (0.18 * tone(275. - 310. * t) + 0.16 * mid) * (-13. * t).exp(),
+                CombatEnter => {
+                    (0.24 * tone(145. - 125. * t) + 0.09 * (mid - low)) * (-11. * t).exp()
+                }
+                CombatExit => (0.12 * tone(392.) + 0.12 * low) * (-8. * t).exp(),
+                AlertRustle => (mid - low) * (0.23 + 0.12 * tone(17.)) * (-8. * t).exp(),
+                WarningGrowl => {
+                    (0.15 * tone(105.) + 0.09 * tone(197.) + 0.12 * low)
+                        * (0.8 + 0.2 * tone(27.))
+                        * (-6. * t).exp()
+                }
+                ChargeSnap => (0.16 * (white - mid) + 0.10 * tone(1830.)) * (-40. * t).exp(),
+                AlarmCall => {
+                    (0.14 * tone(1170. - 700. * t) + 0.05 * tone(2340. - 1400. * t))
+                        * (-9. * t).exp()
+                }
+            };
+            sample * one_shot_envelope(t, len - i - 1)
+        })
+        .collect()
+}
+
 fn synth(cue: Cue) -> Vec<f32> {
     if cue == Step {
         return synth_step(Surface::DryCobble);
@@ -458,7 +603,7 @@ fn synth(cue: Cue) -> Vec<f32> {
         let envelope = if overlap > 0 {
             1.
         } else {
-            (t * 400.).min(1.) * ((len - i - 1) as f32 / (SFX_RATE_F32 * 0.025)).min(1.)
+            one_shot_envelope(t, len - i - 1)
         };
         pcm.push(sample * envelope);
     }
@@ -673,14 +818,14 @@ fn step_variation(step_index: u32) -> (f32, f32) {
     z = (z ^ (z >> 15)).wrapping_mul(0x846c_a68b);
     z ^= z >> 16;
     let u_pitch = (z & 0xffff) as f32 / 32767.5 - 1.;
-    let u_gain = ((z >> 16) & 0xffff) as f32 / 32767.5 - 1.;
+    let u_gain = (z >> 16) as f32 / 65535.;
     let parity = if step_index.is_multiple_of(2) {
         STEP_FOOT_PARITY_PITCH
     } else {
         -STEP_FOOT_PARITY_PITCH
     };
     let speed = 1. + u_pitch * STEP_PITCH_VARIATION + parity;
-    let gain = 1. + u_gain * STEP_GAIN_VARIATION;
+    let gain = 1. - u_gain * STEP_GAIN_VARIATION;
     (speed, gain)
 }
 
@@ -773,18 +918,10 @@ fn ambience(weather: Weather) -> Vec2 {
     }
 }
 
-fn sanitize_unit(value: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(0., 1.)
-    } else {
-        0.
-    }
-}
-
 /// Target gains for `[wind, rain_open, rain_muffled, nocturne]`.
 /// All lanes are in `[0, 1]` and their sum never exceeds `1`.
 fn target_gains(weather: Weather, time: TimeOfDay, shelter: f32) -> Vec4 {
-    let shelter = sanitize_unit(shelter);
+    let shelter = sanitize_gain(shelter);
     let base = ambience(weather);
     let wind = base.x * (1. - WIND_SHELTER_DUCK * shelter);
     let rain_open = base.y * (1. - shelter);
@@ -855,6 +992,7 @@ impl Fade {
 #[derive(Resource)]
 struct Bank {
     cues: [Handle<Voice>; ALL.len()],
+    feedback: [Handle<Voice>; FEEDBACK.len()],
     steps: [Handle<Voice>; Surface::ALL.len()],
     rain_muffled: Handle<Voice>,
     nocturne: Handle<Voice>,
@@ -879,8 +1017,8 @@ struct Voices {
 }
 
 impl Voices {
-    /// Frees the slots of players that finished and despawned.
-    fn reap(&mut self, playing: impl Fn(Entity) -> bool) {
+    /// Free finished or discarded slots before admitting this frame's cues.
+    fn reap(&mut self, mut playing: impl FnMut(Entity) -> bool) {
         for player in &mut self.players {
             if let Some((id, entity)) = *player
                 && !playing(entity)
@@ -942,8 +1080,9 @@ pub fn controls(app: &mut App) {
     app.init_resource::<crate::dialogue::Speech>()
         .init_resource::<Mix>()
         .add_message::<Cue>()
+        .add_message::<Feedback>()
         .add_systems(PreUpdate, toggle.after(bevy::input::InputSystems))
-        .add_systems(PostUpdate, movement);
+        .add_systems(PostUpdate, (movement, combat_edges));
 }
 
 pub fn register(app: &mut App, capture: bool) {
@@ -989,6 +1128,7 @@ fn mixer<S: AudioSinkPlayback + Component<Mutability = Mutable>>(app: &mut App) 
         (blend::<S>, playback::<S>)
             .chain()
             .after(movement)
+            .after(combat_edges)
             .before(TransformSystems::Propagate),
     );
 }
@@ -997,6 +1137,7 @@ fn mixer<S: AudioSinkPlayback + Component<Mutability = Mutable>>(app: &mut App) 
 /// Reads the world and never writes to it.
 fn conduct(
     sky: Res<Sky>,
+    encounter: Option<Res<EncounterAudio>>,
     time: Res<Time<Real>>,
     controls: Res<MusicBusControls>,
     mut director: ResMut<MaDirector>,
@@ -1005,8 +1146,7 @@ fn conduct(
     director.set_context(MusicContext {
         time: sky.0.time,
         weather: sky.0.weather,
-        // No fight reaches the score yet.
-        combat_intensity: 0.,
+        combat_intensity: encounter.as_deref().map_or(0., EncounterAudio::intensity),
     });
     director.advance(whole_samples(time.delta(), &mut carry));
     director.apply_to_controls(&controls);
@@ -1051,6 +1191,7 @@ fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>, score: Opt
     let nocturne = assets.add(Voice::pcm(synth_nocturne(), SFX_RATE_HZ));
     let bank = Bank {
         cues,
+        feedback: FEEDBACK.map(|cue| assets.add(Voice::pcm(synth_feedback(cue), SFX_RATE_HZ))),
         steps,
         rain_muffled,
         nocturne,
@@ -1091,6 +1232,21 @@ fn toggle(
         for mut label in &mut labels {
             label.0 = speech.label(if mix.muted { "audio-off" } else { "audio-on" });
         }
+    }
+}
+
+fn combat_edges(
+    encounter: Option<Res<EncounterAudio>>,
+    mut previous: Local<Option<bool>>,
+    mut cues: MessageWriter<Feedback>,
+) {
+    let Some(encounter) = encounter else {
+        *previous = None;
+        return;
+    };
+    let fighting = encounter.intensity() >= COMBAT_BREAK_SILENCE_THRESHOLD;
+    if let Some(cue) = Feedback::combat(previous.replace(fighting), fighting) {
+        cues.write(cue);
     }
 }
 
@@ -1190,10 +1346,13 @@ fn blend<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     }
 }
 
+type TrackedVoice<'a, S> = (Option<&'a S>, Has<Bed>, Has<Music>);
+
 #[allow(clippy::too_many_arguments)]
-fn playback<S: Component>(
+fn playback<S: Component + AudioSinkPlayback>(
     mut commands: Commands,
     mut cues: MessageReader<Cue>,
+    mut feedback: MessageReader<Feedback>,
     bank: Res<Bank>,
     mix: Res<Mix>,
     sky: Res<Sky>,
@@ -1202,13 +1361,51 @@ fn playback<S: Component>(
     paving: Option<Res<Paving>>,
     player: Query<&Transform, With<Player>>,
     beds: Query<(), (With<Bed>, With<S>)>,
-    playing: Query<(), With<PlaybackSettings>>,
+    playing: Query<TrackedVoice<S>, With<PlaybackSettings>>,
     time: Res<Time>,
     mut voices: ResMut<Voices>,
     mut step_count: Local<u32>,
 ) {
-    voices.reap(|entity| playing.contains(entity));
+    let audible = !mix.muted && !beds.is_empty();
+    voices.reap(|entity| {
+        let Ok((sink, bed, music)) = playing.get(entity) else {
+            return false;
+        };
+        if bed || music {
+            return true;
+        }
+        // One-shots use resident clips and receive their sink by the next
+        // frame. Discard stale players before a rapid unmute can revive them.
+        if !audible || sink.is_none_or(AudioSinkPlayback::empty) {
+            commands.entity(entity).try_despawn();
+            return false;
+        }
+        true
+    });
+    if !audible {
+        cues.clear();
+        feedback.clear();
+        return;
+    }
     let now = (time.elapsed_secs_f64() * f64::from(SFX_RATE_HZ)) as u64;
+    for &cue in feedback.read() {
+        let priority = match cue {
+            CombatEnter | CombatExit | WarningGrowl | ChargeSnap => VoicePriority::Combat,
+            CraftStart | CraftWork | CraftFinish | CraftFailure | AlertRustle | AlarmCall => {
+                VoicePriority::Ambience
+            }
+        };
+        voices.play(
+            &mut commands,
+            priority,
+            now,
+            ALL.len() as u32 + cue as u32,
+            (
+                AudioPlayer(bank.feedback[cue as usize].clone()),
+                PlaybackSettings::DESPAWN,
+            ),
+        );
+    }
     let wet = shade.as_deref().map_or_else(
         || matches!(sky.0.weather, Weather::Rain | Weather::Storm),
         |s| s.wet >= WET_COBBLE_THRESHOLD,
@@ -1226,30 +1423,26 @@ fn playback<S: Component>(
             detect_surface(pose.translation, houses, paving.as_deref(), wet)
         },
     );
-    // With no output Bevy never attaches a sink. Keep only the pending beds,
-    // never accumulate unplayable one-shots or replay them after unmuting.
     for cue in cues.read() {
-        if !beds.is_empty() && !mix.muted {
-            let (clip, settings) = if *cue == Step {
-                let (speed, gain) = step_variation(*step_count);
-                *step_count = step_count.wrapping_add(1);
-                (
-                    &bank.steps[surface as usize],
-                    PlaybackSettings::DESPAWN
-                        .with_speed(speed)
-                        .with_volume(Volume::Linear(gain)),
-                )
-            } else {
-                (&bank.cues[*cue as usize], PlaybackSettings::DESPAWN)
-            };
-            voices.play(
-                &mut commands,
-                priority(*cue),
-                now,
-                *cue as u32,
-                (AudioPlayer(clip.clone()), settings),
-            );
-        }
+        let (clip, settings) = if *cue == Step {
+            let (speed, gain) = step_variation(*step_count);
+            *step_count = step_count.wrapping_add(1);
+            (
+                &bank.steps[surface as usize],
+                PlaybackSettings::DESPAWN
+                    .with_speed(speed)
+                    .with_volume(Volume::Linear(gain)),
+            )
+        } else {
+            (&bank.cues[*cue as usize], PlaybackSettings::DESPAWN)
+        };
+        voices.play(
+            &mut commands,
+            priority(*cue),
+            now,
+            *cue as u32,
+            (AudioPlayer(clip.clone()), settings),
+        );
     }
 }
 
@@ -1395,7 +1588,7 @@ mod tests {
             let (speed, gain) = step_variation(step);
             assert_eq!((speed, gain), step_variation(step));
             assert!(speed.is_finite() && (0.90..=1.10).contains(&speed));
-            assert!(gain.is_finite() && (0.85..=1.15).contains(&gain));
+            assert!(gain.is_finite() && (0.85..=1.).contains(&gain));
             assert_ne!(previous, Some((speed, gain)));
             previous = Some((speed, gain));
             min_speed = min_speed.min(speed);
@@ -1767,6 +1960,7 @@ mod tests {
             .init_resource::<Mix>()
             .insert_resource(Sky(elnath_sim::WorldClock::at(42, 0)))
             .add_message::<Cue>()
+            .add_message::<Feedback>()
             .add_systems(Startup, prepare)
             .add_systems(
                 PostUpdate,
@@ -1793,6 +1987,7 @@ mod tests {
     struct FakeSink {
         volume: Volume,
         muted: bool,
+        finished: bool,
     }
 
     impl FakeSink {
@@ -1829,7 +2024,7 @@ mod tests {
         }
         fn stop(&self) {}
         fn empty(&self) -> bool {
-            false
+            self.finished
         }
         fn is_muted(&self) -> bool {
             self.muted
@@ -1852,11 +2047,12 @@ mod tests {
         app.add_systems(
             First,
             |mut commands: Commands,
-             queued: Query<(Entity, &PlaybackSettings), Without<FakeSink>>| {
+             queued: Query<(Entity, &PlaybackSettings), Added<PlaybackSettings>>| {
                 for (entity, settings) in &queued {
                     commands.entity(entity).insert(FakeSink {
                         volume: settings.volume,
                         muted: false,
+                        finished: false,
                     });
                 }
             },
@@ -1893,6 +2089,175 @@ mod tests {
     type Effect = (Without<Music>, Without<Bed>);
 
     #[test]
+    fn craft_and_wildlife_cues_follow_resolved_steps_and_individual_edges() {
+        for (step, expected) in [
+            (CraftStep::Start, Some(CraftStart)),
+            (CraftStep::Work, Some(CraftWork)),
+            (CraftStep::Refine, Some(CraftWork)),
+            (CraftStep::Temper, Some(CraftWork)),
+            (CraftStep::Finish, Some(CraftFinish)),
+            (CraftStep::Cancel, None),
+        ] {
+            assert_eq!(Feedback::craft(step, true), expected);
+            assert_eq!(Feedback::craft(step, false), Some(CraftFailure));
+        }
+        let mut previous = Some(AcousticCue::Silent);
+        for (now, expected) in [
+            (AcousticCue::AlertRustle, Some(AlertRustle)),
+            (AcousticCue::WarningGrowl, Some(WarningGrowl)),
+            (AcousticCue::ChargeSnap, Some(ChargeSnap)),
+            (AcousticCue::AlarmCall, Some(AlarmCall)),
+            (AcousticCue::Silent, None),
+        ] {
+            assert_eq!(Feedback::wildlife(None, now), None);
+            assert_eq!(Feedback::wildlife(previous, now), expected);
+            assert_eq!(Feedback::wildlife(Some(now), now), None);
+            previous = Some(now);
+        }
+        for (index, cue) in FEEDBACK.into_iter().enumerate() {
+            assert_eq!(cue as usize, index);
+            let pcm = synth_feedback(cue);
+            assert_eq!(pcm, synth_feedback(cue));
+            assert!(pcm.iter().all(|v| v.is_finite() && v.abs() < 0.7));
+            assert!(pcm.iter().any(|v| v.abs() > 0.012));
+            assert_eq!((pcm[0], pcm[pcm.len() - 1]), (0., 0.));
+        }
+    }
+
+    #[test]
+    fn storm_combat_and_sanctuary_crossfade_back_to_dusk() {
+        use crate::music_bus::{HEADROOM_LINEAR, MAX_GAIN_STEP_PER_SAMPLE, StemKind};
+        let mut app = fake_mixer();
+        app.insert_resource(EncounterAudio::default());
+        let mut bus = {
+            let world = app.world();
+            world
+                .resource::<Assets<MusicBusSource>>()
+                .get(&world.resource::<Score>().0)
+                .unwrap()
+                .decoder()
+        };
+        let controls = bus.controls();
+        let render = |bus: &mut MusicBusSource, frames| {
+            let mut gains = StemKind::ALL.map(|s| bus.current_stem_gain(s));
+            for _ in 0..frames {
+                let frame = bus.mix_frame().unwrap();
+                assert!(
+                    frame
+                        .iter()
+                        .all(|v| v.is_finite() && v.abs() <= HEADROOM_LINEAR)
+                );
+                let next = StemKind::ALL.map(|s| bus.current_stem_gain(s));
+                for (a, b) in gains.into_iter().zip(next) {
+                    assert!((a - b).abs() <= MAX_GAIN_STEP_PER_SAMPLE);
+                }
+                gains = next;
+            }
+            gains
+        };
+        app.world_mut().resource_mut::<Sky>().0.time = TimeOfDay::Dusk;
+        app.world_mut().resource_mut::<Sky>().0.weather = Weather::Clear;
+        live::frame(&mut app, 16);
+        let dusk = controls.all_targets();
+        assert_eq!(dusk[3], 0.);
+        render(&mut bus, 4096);
+        app.world_mut().resource_mut::<Sky>().0.weather = Weather::Storm;
+        live::frame(&mut app, 16);
+        let storm = controls.all_targets();
+        assert!(storm[3] > dusk[3]);
+        app.world_mut()
+            .resource_mut::<EncounterAudio>()
+            .combat_intensity = 2.;
+        live::frame(&mut app, 16);
+        assert!(controls.all_targets()[3] > storm[3]);
+        assert!(render(&mut bus, 12000)[3] > 0.);
+        live::frame(&mut app, 16);
+        assert_eq!(heard::<Effect>(&mut app).len(), 1);
+        app.world_mut()
+            .resource_mut::<EncounterAudio>()
+            .in_sanctuary = true;
+        live::frame(&mut app, 16);
+        assert_eq!(controls.all_targets(), storm);
+        app.world_mut().resource_mut::<Sky>().0.weather = Weather::Clear;
+        live::frame(&mut app, 16);
+        assert_eq!(controls.all_targets(), dusk);
+        assert_eq!(render(&mut bus, 2 * controls.ramp_samples()), dusk);
+        assert_eq!(heard::<Effect>(&mut app).len(), 2);
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.] {
+            app.insert_resource(EncounterAudio {
+                combat_intensity: invalid,
+                in_sanctuary: false,
+            });
+            live::frame(&mut app, 16);
+            assert_eq!(controls.all_targets(), dusk);
+        }
+        app.world_mut().remove_resource::<EncounterAudio>();
+        live::frame(&mut app, 16);
+        assert_eq!(heard::<Effect>(&mut app).len(), 2);
+    }
+
+    #[test]
+    fn completed_and_lost_sinks_free_slots_before_admission_and_muted_edges_stay_discarded() {
+        let mut app = fake_mixer();
+        app.insert_resource(EncounterAudio::default());
+        live::frame(&mut app, 16);
+        let held = BedKind::ALL.len() + 1;
+        for _ in held..MAX_ACTIVE_VOICES {
+            app.world_mut().write_message(ChargeSnap);
+        }
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        let world = app.world_mut();
+        assert_eq!(world.resource::<Voices>().governor.active_count(), 16);
+        let effects: Vec<_> = world
+            .query_filtered::<Entity, (With<FakeSink>, Without<Music>, Without<Bed>)>()
+            .iter(world)
+            .collect();
+        world.get_mut::<FakeSink>(effects[0]).unwrap().finished = true;
+        world.entity_mut(effects[1]).remove::<FakeSink>();
+        // Lower priority than a charge, so neither could steal its slot.
+        world.write_message(CraftStart);
+        world.write_message(CraftWork);
+        live::frame(&mut app, 16);
+        let world = app.world_mut();
+        assert_eq!(world.resource::<Voices>().governor.active_count(), 16);
+        for entity in &effects[..2] {
+            assert!(world.get_entity(*entity).is_err());
+        }
+        for cue in [CraftStart, CraftWork] {
+            let clip = world.resource::<Bank>().feedback[cue as usize].clone();
+            assert_eq!(
+                world
+                    .query::<&AudioPlayer<Voice>>()
+                    .iter(world)
+                    .filter(|p| p.0 == clip)
+                    .count(),
+                1
+            );
+        }
+        tap_mute(&mut app);
+        app.world_mut()
+            .resource_mut::<EncounterAudio>()
+            .combat_intensity = 1.;
+        for cue in [CraftFinish, CraftFailure, WarningGrowl, AlarmCall] {
+            app.world_mut().write_message(cue);
+        }
+        live::frame(&mut app, 16);
+        assert_eq!(
+            app.world().resource::<Voices>().governor.active_count(),
+            held
+        );
+        tap_mute(&mut app);
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        assert!(heard::<Effect>(&mut app).is_empty());
+        assert_eq!(
+            app.world().resource::<Voices>().governor.active_count(),
+            held
+        );
+    }
+
+    #[test]
     fn mute_silences_music_and_effects() {
         let mut app = fake_mixer();
         for _ in 0..40 {
@@ -1913,7 +2278,7 @@ mod tests {
         app.world_mut().write_message(Forge);
         live::frame(&mut app, 16);
         assert!(app.world().resource::<Mix>().muted);
-        assert_eq!(heard::<Effect>(&mut app), [0.; 3]);
+        assert!(heard::<Effect>(&mut app).is_empty());
         let mut last = heard::<With<Music>>(&mut app)[0];
         assert!((0.9..1.).contains(&last));
         for _ in 0..20 {
@@ -1922,7 +2287,7 @@ mod tests {
             assert!(now <= last && last - now < 0.081);
             last = now;
         }
-        assert_eq!(heard::<()>(&mut app), [0.; 1 + 4 + 3]);
+        assert_eq!(heard::<()>(&mut app), [0.; 1 + 4]);
         let world = app.world_mut();
         assert!(
             world
@@ -1943,9 +2308,8 @@ mod tests {
         }
         assert!(!app.world().resource::<Mix>().muted);
         assert_eq!(heard::<With<Music>>(&mut app), [1.]);
-        // Forge was dropped while muted and does not play late.
-        let effects = heard::<Effect>(&mut app);
-        assert!(effects.len() == 3 && effects.iter().all(|gain| *gain > 0.));
+        // Neither the interrupted effects nor the muted Forge can play late.
+        assert!(heard::<Effect>(&mut app).is_empty());
     }
 
     #[test]

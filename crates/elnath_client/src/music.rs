@@ -636,7 +636,8 @@ pub struct MaDirector {
     bar_origin_sample: u64,
     /// Exact 48 kHz sample position of the next scheduled phase transition.
     next_transition_sample: u64,
-    /// Exact 48 kHz sample position of the next phrase downbeat (when in `MaSilence` or `Pickup`).
+    /// Ambient downbeat during silence. A combat pickup only commits its earlier
+    /// downbeat once it actually starts, so a passing threat can be cancelled.
     scheduled_downbeat_sample: u64,
     /// Cumulative 48 kHz samples spent in `MaPhase::MaSilence`.
     silence_samples: u64,
@@ -733,6 +734,7 @@ impl MaDirector {
     /// Update world/combat context. High combat schedules an immediate bar-quantized
     /// pickup out of *Ma* silence without breaking bar alignment.
     pub fn set_context(&mut self, context: MusicContext) {
+        let was_high = self.is_high_combat();
         self.context = MusicContext {
             time: context.time,
             weather: context.weather,
@@ -744,19 +746,11 @@ impl MaDirector {
             self.context.combat_intensity,
         );
 
-        if self.phase == MaPhase::MaSilence && !self.clock_exhausted && self.is_high_combat() {
-            let rel_elapsed = self.elapsed_samples.saturating_sub(self.bar_origin_sample);
-            let pickup_offset = u64::from(self.pickup_beats) * self.tempo.samples_per_beat();
-            if let Some(rel_pickup) = self
-                .tempo
-                .checked_next_pickup_sample(rel_elapsed, self.pickup_beats)
-                && let Some(pickup_at) = self.bar_origin_sample.checked_add(rel_pickup)
-                && let Some(downbeat_at) = pickup_at.checked_add(pickup_offset)
-                && pickup_at < self.next_transition_sample
-            {
-                self.next_transition_sample = pickup_at;
-                self.scheduled_downbeat_sample = downbeat_at;
-            }
+        if self.phase == MaPhase::MaSilence
+            && !self.clock_exhausted
+            && was_high != self.is_high_combat()
+        {
+            self.recompute_silence_transition();
         }
     }
 
@@ -918,17 +912,21 @@ impl MaDirector {
 
     #[inline]
     fn recompute_silence_transition(&mut self) {
-        if self.pickup_beats == 0 {
-            self.next_transition_sample = self.scheduled_downbeat_sample;
-            return;
-        }
         let pickup_offset = u64::from(self.pickup_beats) * self.tempo.samples_per_beat();
-        if let Some(pickup_at) = self.scheduled_downbeat_sample.checked_sub(pickup_offset)
-            && pickup_at >= self.elapsed_samples
+        self.next_transition_sample = self
+            .scheduled_downbeat_sample
+            .checked_sub(pickup_offset)
+            .filter(|&at| at >= self.elapsed_samples)
+            .unwrap_or(self.scheduled_downbeat_sample);
+        if self.is_high_combat()
+            && let Some(pickup) = self.tempo.checked_next_pickup_sample(
+                self.elapsed_samples - self.bar_origin_sample,
+                self.pickup_beats,
+            )
+            && let Some(at) = self.bar_origin_sample.checked_add(pickup)
+            && at < self.next_transition_sample
         {
-            self.next_transition_sample = pickup_at;
-        } else {
-            self.next_transition_sample = self.scheduled_downbeat_sample;
+            self.next_transition_sample = at;
         }
     }
 
@@ -1055,6 +1053,8 @@ impl MaDirector {
             MaPhase::MaSilence => {
                 if self.pickup_beats > 0 && self.elapsed_samples < self.scheduled_downbeat_sample {
                     self.phase = MaPhase::Pickup;
+                    let offset = u64::from(self.pickup_beats) * self.tempo.samples_per_beat();
+                    self.scheduled_downbeat_sample = self.elapsed_samples + offset;
                     self.next_transition_sample = self.scheduled_downbeat_sample;
                     self.pickup_count = self.pickup_count.saturating_add(1);
                 } else {
@@ -1994,6 +1994,46 @@ mod tests {
         director.set_pickup_beats(2);
         assert_eq!(director.next_transition_sample(), downbeat2);
         assert!(director.next_transition_sample() >= director.elapsed_samples());
+    }
+
+    #[test]
+    fn withdrawn_combat_pickup_preserves_ambient_rest_and_bar_grid() {
+        let calm = MusicContext::default();
+        let alert = MusicContext {
+            combat_intensity: 2.,
+            ..calm
+        };
+        for beats in 0..BEATS_PER_BAR {
+            let tempo = TempoBpm::Bpm80;
+            let mut director = MaDirector::new(42, tempo, calm);
+            director.set_pickup_beats(beats);
+            director.advance(director.next_transition_sample() + 1);
+            let ambient = director.next_transition_sample();
+            director.set_context(alert);
+            let early = director.next_transition_sample();
+            assert!(early < ambient);
+            director.advance(early - director.elapsed_samples() - 1);
+            director.set_context(calm);
+            director.advance(1);
+            assert_eq!(director.phase(), MaPhase::MaSilence);
+            assert_eq!(director.next_transition_sample(), ambient);
+            assert_eq!(director.current_stem_targets(), [0.; MAX_STEMS]);
+
+            // A new, sustained threat can still take the pickup exactly here.
+            director.set_context(alert);
+            director.advance(tempo.samples_per_bar());
+            assert_eq!(director.phase(), MaPhase::ActivePhrase);
+            assert_eq!(director.pickup_count(), 1);
+            assert_eq!(
+                director.next_transition_sample() % tempo.samples_per_bar(),
+                0
+            );
+            director.set_context(calm);
+            assert_eq!(
+                director.current_stem_targets(),
+                stem_targets_for_context(calm)
+            );
+        }
     }
 
     #[test]
