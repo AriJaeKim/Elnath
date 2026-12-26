@@ -2,6 +2,7 @@ import bevy_pbr::render::{
     clustered_forward as clusters,
     forward_io::VertexOutput,
     mesh_view_bindings::{clustered_lights, fog, globals, lights, view},
+    pbr_bindings::{occlusion_sampler, occlusion_texture},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, calculate_diffuse_color, calculate_F0_dielectric},
     pbr_lighting::{
@@ -233,7 +234,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let distance_m = length(view.world_position - p);
     let face = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
     let level = smoothstep(0.7, 0.95, face.y);
-    let shelter = saturate(surface.diffuse_occlusion.r);
+    // All mapped finishes use UV0 and the same ORM for both Bevy slots.
+    // A moving SSAO silhouette must never change the shape of a puddle.
+    var mortar = 0.0;
+    @if(VERTEX_UVS_A) {
+        if masonry.pooling > 0.0 {
+            let orm_uv = (surface.material.uv_transform * vec3<f32>(aligned.uv, 1.0)).xy;
+            mortar = 1.0 - textureSampleBias(occlusion_texture, occlusion_sampler, orm_uv, view.mip_bias).r;
+        }
+    }
 
     // Broad patches break up the repeat of the sheets.
     let patches = wash(p.xz * 0.43 + p.y * 0.31);
@@ -242,9 +251,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     // Rain soaks into stone, pools in mortar joints first, then floods low basins.
     let film = masonry.wet * mix(0.45, 1.0, smoothstep(-0.2, 0.7, face.y));
     let micro = wash(p.xz * 5.2);
-    let low = patches + 0.28 * wash(p.xz * 1.9) + 0.16 * micro + 0.48 * (1.0 - shelter);
+    let low = patches + 0.28 * wash(p.xz * 1.9) + 0.16 * micro + 0.48 * mortar;
     let wet_ramp = smoothstep(0.0, 0.55, masonry.wet);
-    let mortar_pool = smoothstep(0.22, 0.58, 1.0 - shelter) * smoothstep(0.12, 0.65, masonry.wet);
+    let mortar_pool = smoothstep(0.22, 0.58, mortar) * smoothstep(0.12, 0.65, masonry.wet);
     let basin_pool = smoothstep(0.58, 0.88, low + 0.36 * (masonry.wet - 0.65)) * wet_ramp;
     let puddle = masonry.pooling * level * (1.0 - (1.0 - basin_pool) * (1.0 - 0.72 * mortar_pool));
     albedo *= 1.0 - masonry.porosity * film * mix(0.36, 0.52, puddle);
@@ -270,6 +279,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let f0 = mix(mix(vec3<f32>(0.035), vec3<f32>(WET_F0), puddle), albedo, metal);
     let facing = max(dot(n, v), 0.02);
 
+    // The plaza sun uses shadow maps. Bevy multiplies only its directional
+    // shadow by this factor, before adding point lights and indirect light.
+    if lights.n_directional_lights > 0u {
+        surface.directional_shadow_factor *= touching(p, lights.directional_lights[0].direction_to_light);
+    }
     var lit = apply_pbr_lighting(surface).rgb;
 
     // Single clustered-lamp pass: strip wall-occluded PBR point-light bleed from
@@ -332,12 +346,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         }
     }
     lamps.gleam = clamp_gleam(lamps.gleam);
-    lit = max(lit - view.exposure * occluded_pbr, vec3<f32>(0.0));
+    lit = max(lit - view.exposure * occluded_pbr, vec3<f32>(0.0)) * EXPOSURE_MATCH;
 
-    // Contact shadows take away sunlight only.
-    let soft = min(lit, view.exposure * lights.ambient_color.rgb * body * surface.diffuse_occlusion);
-    lit = (soft + (lit - soft) * touching(p, lights.directional_lights[0].direction_to_light)) * EXPOSURE_MATCH;
-
+    let shelter = saturate(surface.diffuse_occlusion.r);
     let sky_light = hour();
     let sky_fill = mix(SKY_FILL, NOIR_SKY_FILL, masonry.nocturne);
     let ground_fill = mix(GROUND_FILL, NOIR_GROUND_FILL, masonry.nocturne);

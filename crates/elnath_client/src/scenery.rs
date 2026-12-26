@@ -431,10 +431,14 @@ pub fn spawn(
                     .push((Circle::new(radius), pool + Vec3::Y * lift));
             }
             let water = pool + Vec3::Y * POOL_WATER_LIFT_M;
+            // The floor's +Z disc rotates onto +Y. Its clad UVs then match
+            // local (x, z) in metres, including the sign of the second axis.
+            let mut surface = crate::garden::pool(POOL_WATER_M);
+            clad(&mut surface, false);
             commands
                 .spawn((
                     crate::RegionVisual,
-                    Mesh3d(meshes.add(crate::garden::pool(POOL_WATER_M))),
+                    Mesh3d(meshes.add(surface)),
                     Transform::from_translation(water),
                     NotShadowCaster,
                 ))

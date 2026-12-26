@@ -13,13 +13,20 @@
 //! evaluation. Every formula mirrors `water.wesl` so deterministic CPU unit
 //! tests verify optical and NaN/Inf invariants without requiring a GPU.
 
-use crate::scenery::Shade;
 #[cfg(test)]
 use crate::scenery::{hour, hour_light, slate};
+use crate::{masonry, scenery::Shade};
 use bevy::{
     asset::uuid_handle,
+    ecs::system::SystemParamItem,
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::{
+        render_resource::{
+            AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout, BindGroupLayoutEntry,
+            ShaderType,
+        },
+        renderer::RenderDevice,
+    },
     shader::ShaderRef,
 };
 use elnath_sim::TimeOfDay;
@@ -178,26 +185,61 @@ fn soak(
 /// [`WaterOptics::sanitized`]), keeping GPU uniform uploads finite and
 /// domain-bounded for `water.wesl`.
 #[repr(C, align(16))]
-#[derive(Asset, TypePath, AsBindGroup, ShaderType, Debug, Clone, Copy, PartialEq)]
+#[derive(Asset, TypePath, ShaderType, Debug, Clone, Copy, PartialEq)]
 pub struct WaterOptics {
     /// RGB Beer-Lambert extinction coefficients (`1/m`); W = shallow-shore foam band width (`m`).
-    #[uniform(0)]
     extinction_and_foam: Vec4,
     /// RGB shallow linear tint; W = Schlick Fresnel `F0` (default `0.02`).
-    #[uniform(0)]
     shallow_tint_and_f0: Vec4,
     /// RGB deep linear tint; W = caustic intensity scale.
-    #[uniform(0)]
     deep_tint_and_caustics: Vec4,
     /// X = ripple amplitude (`m`), Y = frequency (`rad/m`), Z = speed (`rad/s`), W = rain wetness `[0, 1]`.
-    #[uniform(0)]
     ripple_and_rain: Vec4,
     /// X = night factor `[0, 1]`, Y = caustic depth fade (`m`), Z = snow SSS wrap `[0, 1]`, W = snow coverage `[0, 1]`.
-    #[uniform(0)]
     climate_and_snow: Vec4,
     /// RGB snow subsurface scattering tint (linear); W = minimum water alpha `[0, 1]`.
-    #[uniform(0)]
     snow_sss_and_alpha: Vec4,
+}
+
+// Bind the existing masonry image separately so the material remains a
+// copyable six-lane uniform. Bevy handles sampler validation and image retry.
+#[derive(AsBindGroup)]
+pub struct WaterBindings {
+    #[uniform(0)]
+    optics: WaterOptics,
+    #[texture(1)]
+    #[sampler(2)]
+    floor: Handle<Image>,
+}
+
+impl AsBindGroup for WaterOptics {
+    type Data = ();
+    type Param = <WaterBindings as AsBindGroup>::Param;
+
+    fn label() -> &'static str {
+        WaterBindings::label()
+    }
+
+    fn bind_group_data(&self) {}
+
+    fn bind_group_layout_entries(device: &RenderDevice, force: bool) -> Vec<BindGroupLayoutEntry> {
+        WaterBindings::bind_group_layout_entries(device, force)
+    }
+
+    fn build_bind_group(
+        &self,
+        layout: &BindGroupLayout,
+        device: &RenderDevice,
+        param: &mut SystemParamItem<'_, '_, Self::Param>,
+        force: bool,
+        output: &mut BindGroupBuilder,
+    ) -> Result<(), AsBindGroupError> {
+        WaterBindings {
+            optics: *self,
+            floor: masonry::slate_albedo(),
+        }
+        .build_bind_group(layout, device, param, force, output)
+    }
 }
 
 /// Validated builder for [`WaterOptics`] uniforms.
@@ -496,6 +538,16 @@ impl WaterOptics {
     /// CPU reference evaluator matching `water.wesl` fragment shading.
     #[cfg(test)]
     pub fn evaluate_surface(&self, sample: WaterSurfaceSample) -> WaterOpticsOutput {
+        self.evaluate_with_floor(sample, Vec2::ZERO, |_| masonry::SLATE_MEAN.into())
+    }
+
+    #[cfg(test)]
+    fn evaluate_with_floor(
+        &self,
+        sample: WaterSurfaceSample,
+        local_xz: Vec2,
+        albedo: impl FnOnce(Vec2) -> Vec3,
+    ) -> WaterOpticsOutput {
         let u = self.sanitized();
         let view_dir = safe_normalize(sample.view_dir, Vec3::Y);
         let sun_dir = safe_normalize(sample.sun_dir, Vec3::Y);
@@ -525,12 +577,18 @@ impl WaterOptics {
             night,
         );
 
+        let floor_uv =
+            (local_xz + floor_shift_m(normal, view_dir, depth_m)) / masonry::SLATE_TILE_M;
+        let detail = (albedo(floor_uv) / Vec3::from(masonry::SLATE_MEAN))
+            .clamp(Vec3::splat(0.25), Vec3::splat(2.));
+        let gain = Vec3::ONE.lerp(detail, 0.55 * smoothstep(0.08, 0.16, depth_m));
         let shallow_rgb = u.shallow_tint_and_f0.truncate();
+        let transmitted = shallow_rgb * gain;
         let deep_rgb = u.deep_tint_and_caustics.truncate();
         let body = Vec3::new(
-            lerp(deep_rgb.x, shallow_rgb.x, transmittance.x),
-            lerp(deep_rgb.y, shallow_rgb.y, transmittance.y),
-            lerp(deep_rgb.z, shallow_rgb.z, transmittance.z),
+            lerp(deep_rgb.x, transmitted.x, transmittance.x),
+            lerp(deep_rgb.y, transmitted.y, transmittance.y),
+            lerp(deep_rgb.z, transmitted.z, transmittance.z),
         );
         let lit_body = body + shallow_rgb * caustics;
         let refl_dir = (-view_dir).reflect(normal);
@@ -879,6 +937,16 @@ pub fn snow_sss_tint(
 }
 
 #[cfg(test)]
+fn floor_shift_m(normal: Vec3, view: Vec3, depth_m: f32) -> Vec2 {
+    let slope = |n| {
+        let ray = (-view).refract(n, 0.75);
+        ray.xz() / (-ray.y).max(0.1)
+    };
+    let shift = depth_m * (slope(normal) - slope(Vec3::Y));
+    shift * (0.06_f32.min(0.5 * depth_m) / shift.length().max(MIN_DENOM)).min(1.)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
@@ -986,6 +1054,83 @@ mod tests {
         app.world_mut().remove_resource::<crate::Valley>();
         bevy::ecs::system::RunSystemOnce::run_system_once(app.world_mut(), crate::stream).unwrap();
         assert_eq!(pools(&mut app), 1);
+        let world = app.world_mut();
+        let (mesh, handle) = world
+            .query::<(&Mesh3d, &MeshMaterial3d<WaterOptics>)>()
+            .single(world)
+            .unwrap();
+        let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+        let optics = world
+            .resource::<Assets<WaterOptics>>()
+            .get(&handle.0)
+            .unwrap();
+        assert_eq!(optics.extinction_and_foam.w, 0.08);
+        use masonry::tests::floats;
+        for (p, uv) in floats::<3>(mesh, Mesh::ATTRIBUTE_POSITION)
+            .iter()
+            .zip(floats::<2>(mesh, Mesh::ATTRIBUTE_UV_0))
+        {
+            // Cladding projects onto normalized triangle axes in f32.
+            assert!(Vec2::from(uv).abs_diff_eq(Vec2::new(p[0], p[2]), 1e-6));
+        }
+        assert_eq!(
+            masonry::Stuff::Slate.material().base.base_color_texture,
+            Some(masonry::slate_albedo())
+        );
+    }
+
+    #[test]
+    fn slate_refraction_is_relative_to_flat_water_and_stays_inside_the_rim() {
+        let normal = analytic_ripple_normal(Vec2::ZERO, 0., 0.012, 5., 1.2, 0.);
+        let flat = analytic_ripple_normal(Vec2::ZERO, 0., 0., 5., 1.2, 1.);
+        let shift = floor_shift_m(normal, Vec3::Y, 0.83);
+        assert!(shift.length() > 0.001);
+        assert!(floor_shift_m(normal, Vec3::Y, 0.415).abs_diff_eq(shift * 0.5, 1e-6));
+        for view in [Vec3::Y, Vec3::X, Vec3::new(0., 1e-6, -1.).normalize()] {
+            for depth in [0., 0.01, 0.08, 0.83, MAX_DEPTH_M] {
+                assert_eq!(floor_shift_m(flat, view, depth), Vec2::ZERO);
+                for n in [normal, Vec3::X, -Vec3::Z] {
+                    let delta = floor_shift_m(n, view, depth);
+                    assert!(delta.is_finite());
+                    assert!(delta.length() <= 0.06_f32.min(depth * 0.5) + 1e-6);
+                }
+            }
+        }
+
+        let water = WaterOptics::builder()
+            .extinction_and_foam(Vec4::new(2.6, 1.7, 1.2, 0.08))
+            .ripple_and_rain(Vec4::new(0.012, 5., 1.2, 0.))
+            .build();
+        let sample = WaterSurfaceSample {
+            world_xz: Vec2::ZERO,
+            depth_m: 0.83,
+            time_s: 0.,
+            view_dir: Vec3::Y,
+            sun_dir: Vec3::Y,
+            fog: crate::scenery::NOON_FOG,
+            distance_m: 3.,
+        };
+        let mean = Vec3::from(masonry::SLATE_MEAN);
+        let ramp = |uv: Vec2| mean * (1. + 10. * uv.x);
+        let bent = water.evaluate_with_floor(sample, Vec2::ZERO, ramp);
+        let fixed = water.evaluate_surface(sample);
+        assert_ne!(bent.color.truncate(), fixed.color.truncate());
+        assert_eq!(bent.color.w, fixed.color.w);
+        for depth_m in [0., 0.04, 0.08] {
+            let shore = WaterSurfaceSample { depth_m, ..sample };
+            let dark = water.evaluate_with_floor(shore, Vec2::ZERO, |_| Vec3::ZERO);
+            assert_eq!(dark.color, water.evaluate_surface(shore).color);
+            assert_eq!(dark.foam > 0., depth_m < 0.08);
+        }
+        let night = sky(TimeOfDay::Night, elnath_sim::Weather::Clear);
+        let night_sample = WaterSurfaceSample {
+            fog: crate::scenery::palette(night).0,
+            ..sample
+        };
+        let dim = water
+            .under(&night)
+            .evaluate_with_floor(night_sample, Vec2::ZERO, ramp);
+        assert!(luminance(dim.color.truncate()) < 0.35 * luminance(bent.color.truncate()));
     }
 
     #[test]
@@ -1480,12 +1625,20 @@ mod tests {
     #[test]
     fn water_wesl_contains_required_uniform_and_optical_functions() {
         let src = include_str!("water.wesl");
+        assert!(src.contains(&format!("const SLATE_TILE_M = {};", masonry::SLATE_TILE_M)));
+        let [r, g, b] = masonry::SLATE_MEAN;
+        assert!(src.contains(&format!("const SLATE_MEAN = vec3<f32>({r}, {g}, {b});")));
         for needle in [
             "struct WaterOptics",
             "beer_lambert_transmittance",
             "shore_foam_mask",
             "schlick_fresnel",
             "analytic_ripple_normal",
+            "let floor_uv = (in.uv + floor_shift_m(ripple_n, view_dir, depth_m)) / SLATE_TILE_M;",
+            "textureSampleBias(floor_albedo, floor_sampler, floor_uv, view.mip_bias)",
+            "const MAX_FLOOR_SHIFT_M = 0.06;",
+            "min(MAX_FLOOR_SHIFT_M, 0.5 * depth_m)",
+            "mix(deep_rgb, shallow_rgb * floor_gain, transmittance)",
             "shore_caustics",
             "snow_sss_tint",
             "MIN_DENOM",

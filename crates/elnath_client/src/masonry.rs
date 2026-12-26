@@ -144,11 +144,12 @@ macro_rules! sheet {
     };
 }
 
+pub(crate) const SLATE_MEAN: [f32; 3] = [0.067, 0.077, 0.095];
 static SHEETS: [Sheet; 5] = [
     sheet!("cobble", [0.058, 0.059, 0.064]),
     sheet!("brick", [0.099, 0.068, 0.056]),
     sheet!("plaster", [0.236, 0.234, 0.237]),
-    sheet!("slate", [0.067, 0.077, 0.095]),
+    sheet!("slate", SLATE_MEAN),
     sheet!("timber", [0.060, 0.034, 0.022]),
 ];
 
@@ -180,6 +181,14 @@ pub(crate) enum Stuff {
 pub(crate) const COBBLE_TILE_M: f32 = 1.6;
 /// Width of one granite sett course in metres (`COBBLE_TILE_M / 10`).
 pub(crate) const COBBLE_COURSE_M: f32 = COBBLE_TILE_M / 10.;
+pub(crate) const SLATE_TILE_M: f32 = 2.4;
+const SLATE_SHEET: usize = 3;
+
+/// The pool refracts the same repeating sRGB image as its opaque floor.
+pub(crate) fn slate_albedo() -> Handle<Image> {
+    let [albedo, _, _] = maps(SLATE_SHEET);
+    albedo
+}
 
 impl Stuff {
     /// Index into [`SHEETS`], and the metres that one repeat covers.
@@ -190,7 +199,7 @@ impl Stuff {
             Self::Plaster => (2, 2.),
             Self::Stone => (2, 2.6),
             // Eight courses per tile match the 0.3 m modelled slates.
-            Self::Slate => (3, 2.4),
+            Self::Slate => (SLATE_SHEET, SLATE_TILE_M),
             Self::Timber => (4, 1.),
             Self::Iron => return None,
         })
@@ -944,6 +953,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn contact_attenuates_only_the_shadow_mapped_sun() {
+        let shader = include_str!("masonry.wesl");
+        let (before, after) = shader
+            .split_once("var lit = apply_pbr_lighting(surface)")
+            .unwrap();
+        assert!(before.contains("surface.directional_shadow_factor *= touching(p,"));
+        assert!(before.contains("if lights.n_directional_lights > 0u"));
+        assert!(!after.contains("touching("));
+        assert!(after.contains("lit - view.exposure * occluded_pbr"));
+        let point = Vec3::new(0.9, 0.5, 0.2);
+        let light = |sun: Vec3, contact: f32, wall_vis: f32| {
+            sun * contact + point - point * (1. - wall_vis)
+        };
+        for contact in [0., 0.5, 1.] {
+            assert_eq!(light(Vec3::ZERO, contact, 1.), point);
+            assert_eq!(light(Vec3::ZERO, contact, 0.), Vec3::ZERO);
+        }
+        assert_eq!(light(Vec3::ONE, 0., 1.), point);
+        assert_eq!(light(Vec3::ONE, 1., 1.), Vec3::ONE + point);
+    }
+
+    #[test]
     fn wet_puddle_ripple_and_noir_contracts_stay_bounded_and_smooth() {
         const PUDDLE_ROUGHNESS: f32 = 0.055;
         const RIPPLE_WET_MIN: f32 = 0.25;
@@ -969,10 +1000,19 @@ pub(crate) mod tests {
             let t = ((x - lo) / (hi - lo)).clamp(0., 1.);
             t * t * (3. - 2. * t)
         };
-        let eval_puddle = |wet: f32, shelter: f32, low_noise: f32| -> f32 {
-            let low = low_noise + 0.48 * (1. - shelter);
+        let geometry = masonry_shader
+            .split_once("var lit = apply_pbr_lighting")
+            .unwrap()
+            .0;
+        assert!(!geometry.contains("diffuse_occlusion"));
+        assert!(geometry.contains("surface.material.uv_transform * vec3<f32>(aligned.uv, 1.0)"));
+        assert!(geometry.contains("mortar = 1.0 - textureSampleBias(occlusion_texture, occlusion_sampler, orm_uv, view.mip_bias).r"));
+        assert!(geometry.contains("0.48 * mortar"));
+        assert!(geometry.contains("smoothstep(0.22, 0.58, mortar)"));
+        let eval_puddle = |wet: f32, orm_red: f32, low_noise: f32| -> f32 {
+            let low = low_noise + 0.48 * (1. - orm_red);
             let wet_ramp = smoothstep(0., 0.55, wet);
-            let mortar_pool = smoothstep(0.22, 0.58, 1. - shelter) * smoothstep(0.12, 0.65, wet);
+            let mortar_pool = smoothstep(0.22, 0.58, 1. - orm_red) * smoothstep(0.12, 0.65, wet);
             let basin_pool = smoothstep(0.58, 0.88, low + 0.36 * (wet - 0.65)) * wet_ramp;
             1. - (1. - basin_pool) * (1. - 0.72 * mortar_pool)
         };
@@ -985,6 +1025,23 @@ pub(crate) mod tests {
             let near = 1. - smoothstep(7., 16., distance_m);
             RIPPLE_STRENGTH * near * puddle * smoothstep(RIPPLE_WET_MIN, 0.85, wet)
         };
+
+        let sample = |orm: f32, ssao: f32| {
+            let pool = eval_puddle(0.6, orm, 0.32);
+            (
+                (
+                    pool,
+                    eval_rough(0.8, 0.6, pool),
+                    eval_ripple_weight(0.6, pool, 2.),
+                ),
+                orm.min(ssao),
+            )
+        };
+        let (shape, light) = sample(0.55, 1.);
+        let (shaded, dim) = sample(0.55, 0.1);
+        assert_eq!(shape, shaded);
+        assert!(dim < light);
+        assert_ne!(shape, sample(0.95, 0.1).0);
 
         // Dry stone has zero puddle and zero ripple perturbation.
         for shelter in [0.2, 0.5, 0.9] {
