@@ -1,0 +1,26 @@
+# Offline VRM and mesh QA hardening
+
+Implementation commit `7aebead0e7c845b34346c6472db9e74984e72d3d` on base `8a398853f44309799afb9c59da61819e1006fef1`.
+
+## Verification
+
+Python 3.12.14 with Pillow 13.0.0 ran all 25 tool test files.
+
+| Check | Result |
+| --- | --- |
+| `python -I -B -m unittest discover -s tools -p "test_*.py" -v` | 410 run, 409 passed, 1 failure, 0 errors, 0 skipped |
+| Same command with each individual test filename as the pattern, one process per file | 410 passed, 0 failures, 0 errors, 0 skipped |
+| Changed suites included above | 20 mesh, 26 prop and 18 layer tests passed |
+| `python -I -B tools/validate_props.py assets/avatars/traveler-layered.vrm assets/avatars/traveler.vrm assets/avatars/yura.vrm` | 3 accepted, 0 errors. Both Traveler files warn about default permissions. Yura has all nine masks. |
+| `python -I -B tools/audit_privacy.py` | 0 findings across 525 tracked files at the implementation commit |
+| `git diff --check` and `python -I -B tools/generate_architecture_map.py --check` | Passed |
+
+Single-process discovery imports Pillow through `test_textures.py`. The existing `test_victorian_pbr_textures.py` test `test_no_pillow_dependency_is_loaded` asserts that Pillow is absent from the entire process. It passed alone and in the isolated 48-test file. Both texture files are unchanged.
+
+## Coverage and limits
+
+- The optimizer compares complete vertex and morph records and oriented triangle multiplicities. Reversing triangle order in a temporary copy of layered Traveler preserved all 74,816 faces across 26 index streams. Corrupting one face then failed comparison.
+- Skin weights must sum to one across sets within 0.0001 per vertex. Joint indices must fit every skin bound to that mesh. The new value checks require dense embedded data. VRM declarations trigger validation even in GLB and glTF containers.
+- Layer lint with `--strict` requires at least two distinct layers and every unordered pair. Use `--expected-pairs N` to detect missing directory members.
+- Tests used stand-ins for gltfpack and Sculta. Khronos glTF-Validator was unavailable. No Cargo build or runtime playtest ran.
+- The four documentation indexes remain unchanged. Their refresh is deferred to rollup.
