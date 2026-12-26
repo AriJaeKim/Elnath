@@ -406,7 +406,9 @@ class TestYuraFaceMaps(unittest.TestCase):
             encoding="utf-8"
         )
         for snippet in (
-            "let masks = textureSample(sweep, field_sampler, uv).rg;",
+            "let face_map = textureSample(sweep, field_sampler, uv);",
+            "let face = face_light(uv, local * sun, local * n, face_map.rg);",
+            "let face_aux = face_map.ba;",
             "let field = mix(masks.r, masks.g, smoothstep(-0.06, 0.06, light.x));",
             "let d = field - 0.47 + facing * select(0.64, 0.05, facing > 0.0);",
             "let depth = 1.0 - green;",
