@@ -188,7 +188,12 @@ fn spawn_spirit_marker(
     terrain: &Terrain,
     sanctuary: &Sanctuary,
 ) -> Body {
-    let dir = if aim == [0, 0] { [1_000, 0] } else { aim };
+    // Widened first: `i16::MIN` has no `i16` negation for the fallback angles.
+    let dir = if aim == [0, 0] {
+        [1_000, 0]
+    } else {
+        aim.map(i32::from)
+    };
     let candidates = [
         (dir, SPIRIT_SPAWN_OFFSET_MM),
         (dir, 1_000),
@@ -285,6 +290,9 @@ pub(super) fn check(
                 return Err("Skill not unlocked by active class");
             }
             fighter.check_control()?;
+            if crafter.has_active_craft_session() {
+                return Err("Finish or cancel your craft first");
+            }
             if crafter.inventory().is_full() {
                 return Err("Inventory full");
             }

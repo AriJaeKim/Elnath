@@ -785,3 +785,63 @@ fn every_headline_key_exists_in_both_locales() {
         assert!(ja.contains_key(key), "missing {key} in ja-JP");
     }
 }
+
+#[test]
+fn restore_rejects_a_notice_escrow_its_poster_never_funded() {
+    let bundle = village(RegionId {
+        seed: 3,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let mut sim = Simulation::new(&bundle, 2).unwrap();
+    sim.enable_living();
+    sim.deposit_market_coins(MarketParticipant::Actor(0), 300)
+        .unwrap();
+    sim.step(&[RegionIntent::PostNotice {
+        kind: NoticeKind::Commission,
+        wanted: ItemKind::Pot,
+        quantity: 1,
+        min_quality: 30,
+    }])
+    .unwrap();
+    let living = sim.living();
+    let card = living.civics.notices.cards()[0];
+    let saved = sim.save().unwrap();
+    let payload = unseal_payload(&saved);
+    assert!(Simulation::restore(&bundle, &saved).is_ok());
+
+    let civics = serde_json::to_string(&living.civics).unwrap();
+    assert!(payload.contains(&civics));
+    let forged = |label: &str, forge: &dyn Fn(&mut serde_json::Value)| {
+        let mut value = serde_json::to_value(&living.civics).unwrap();
+        forge(&mut value);
+        // Through the type again, for the field order of a real save.
+        let forged: Civics = serde_json::from_value(value).unwrap();
+        assert_ne!(forged, living.civics, "{label}");
+        let forged = serde_json::to_string(&forged).unwrap();
+        let bytes = reseal_raw(payload.replacen(&civics, &forged, 1));
+        assert_eq!(
+            Simulation::restore(&bundle, &bytes).err(),
+            Some("Invalid checkpoint population"),
+            "{label}"
+        );
+    };
+    let id = card.id.to_string();
+    forged("a poster who does not exist", &|civics| {
+        civics["notice_escrows"][&id]["poster"] = 2.into();
+    });
+    forged("a poster who is not the author", &|civics| {
+        civics["notice_escrows"][&id]["poster"] = 1.into();
+    });
+    forged("an author and poster who do not exist", &|civics| {
+        civics["notice_escrows"][&id]["poster"] = 2.into();
+        civics["notices"]["cards"][0]["author"] = serde_json::json!({ "Player": 2 });
+    });
+    forged("a funded card without its escrow", &|civics| {
+        civics["notice_escrows"] = serde_json::json!({});
+    });
+    forged("a card from another region", &|civics| {
+        civics["notices"]["cards"][0]["region_id"]["x"] = 1.into();
+    });
+}

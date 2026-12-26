@@ -45,10 +45,11 @@ mod techniques;
 mod views;
 mod wilds;
 
-pub use civics::{Civics, CivicsView};
+pub use civics::{Civics, CivicsView, NoticeEscrow};
 pub use duels::{ActiveDuel, DuelOfferRecord, Duels, DuelsView, MAX_ACTIVE_DUELS, MAX_DUEL_OFFERS};
 pub use living::{LIVING_REV, LivingRegion};
 pub use mastery::MasteryView;
+pub(crate) use mastery::{find_input_slots, input_purities_for_slots};
 pub use melee::FighterView;
 #[cfg(test)]
 pub(crate) use persist::RefOrBox;

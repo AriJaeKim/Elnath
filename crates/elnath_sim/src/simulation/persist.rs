@@ -80,15 +80,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for RefOrBox<'_, T> {
     }
 }
 
-fn has_living_subsystems(living: &LivingRegion) -> bool {
-    !living.wilds.is_empty()
-        || !living.plots.is_empty()
-        || !living.civics.is_empty()
-        || !living.duels.is_empty()
-}
-
 fn living_empty(living: &Option<RefOrBox<'_, LivingRegion>>) -> bool {
-    living.as_deref().is_none_or(|l| !has_living_subsystems(l))
+    living.as_deref().is_none_or(|l| !l.is_populated())
 }
 
 /// Everything one region holds that its seed does not: its last simulated
@@ -114,6 +107,13 @@ pub(crate) struct RegionDelta<'a> {
 }
 
 impl RegionDelta<'_> {
+    /// Whether living state is populated and carries the revision of the atlas
+    /// around it. Loading would rewrite any other, under a stale digest.
+    pub fn living_matches(&self, rev: u8) -> bool {
+        let living = self.living.as_deref();
+        living.is_none_or(|living| rev != 0 && living.rev == rev && living.is_populated())
+    }
+
     /// See [`Routine::clamp_supplies`]. Returns whether any store shrank.
     pub fn clamp_supplies(&mut self) -> bool {
         self.residents.iter_mut().fold(false, |any, resident| {
@@ -242,8 +242,9 @@ impl Simulation {
             && ListingId::of(item).is_none_or(|id| state.market.position(id).is_none())
     }
 
-    pub(super) fn valid_crafter(&self, crafter: &Crafter, state: &State) -> bool {
-        crafter.valid(state.actors.len(), state.tick)
+    /// `slot` is the actor who owns this crafter.
+    pub(super) fn valid_crafter(&self, slot: usize, crafter: &Crafter, state: &State) -> bool {
+        crafter.valid(slot, state.actors.len(), state.tick)
             && crafter
                 .inventory()
                 .items()
@@ -302,13 +303,21 @@ impl Simulation {
                 .valid_for_world(actors, population, state.tick)
             || !state.living.valid(actors, state.tick, state.clock.day)
             || state
+                .living
+                .civics
+                .notices
+                .cards()
+                .iter()
+                .any(|card| card.region_id != sim.region)
+            || state
                 .order_book
                 .all_items()
                 .any(|item| !sim.off_market(item, &state))
             || state
                 .crafters
                 .iter()
-                .any(|crafter| !sim.valid_crafter(crafter, &state))
+                .enumerate()
+                .any(|(slot, crafter)| !sim.valid_crafter(slot, crafter, &state))
             || state
                 .residents
                 .iter()
@@ -361,7 +370,10 @@ impl Simulation {
                 .then_some(RefOrBox::Borrowed(&self.state.npc_memories)),
             order_book: (!self.state.order_book.is_empty())
                 .then_some(RefOrBox::Borrowed(&self.state.order_book)),
-            living: has_living_subsystems(&self.state.living)
+            living: self
+                .state
+                .living
+                .is_populated()
                 .then_some(RefOrBox::Borrowed(&self.state.living)),
         }
     }
@@ -391,7 +403,9 @@ impl Simulation {
             order_book: (!state.order_book.is_empty())
                 .then(|| encoded.order_book.get(&state.order_book))
                 .transpose()?,
-            living: has_living_subsystems(&state.living)
+            living: state
+                .living
+                .is_populated()
                 .then(|| encoded.living.get(&state.living))
                 .transpose()?,
         })

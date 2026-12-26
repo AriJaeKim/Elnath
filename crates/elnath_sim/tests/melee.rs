@@ -1129,3 +1129,59 @@ fn a_saved_spirit_has_bounded_combo_and_immunity() {
     assert!(!with(SPIRIT_MAX_HP - 2, 3, 0));
     assert!(!with(SPIRIT_MAX_HP, 1, 0));
 }
+
+#[test]
+fn a_strike_aimed_at_the_most_negative_axis_wakes_a_spirit() {
+    let bundle = clearing_bundle(31);
+    for aim in [[i16::MIN, 0], [0, i16::MIN], [i16::MIN; 2]] {
+        let mut sim = duelist(&bundle);
+        let from = sim.actor(0).unwrap().0;
+        sim.step(&[RegionIntent::UseSkill {
+            skill: PRIMITIVE_LIGHT_STRIKE,
+            target: None,
+            aim,
+        }])
+        .unwrap();
+        let spirit = sim.training_spirit(0).unwrap().body.position.0;
+        for (axis, aim) in [(0, aim[0]), (2, aim[1])] {
+            let away = (spirit[axis] - from[axis]).signum();
+            assert_eq!(away, i32::from(aim.signum()), "{aim:?}: {spirit:?}");
+        }
+        round_trip(&bundle, &sim);
+        for _ in 0..90 {
+            sim.step(&[IDLE]).unwrap();
+        }
+        round_trip(&bundle, &sim);
+    }
+}
+
+#[test]
+fn class_and_focus_stay_locked_while_a_spirit_is_awake() {
+    let bundle = clearing_bundle(32);
+    let mut sim = duelist(&bundle);
+    let changes = [
+        RegionIntent::AdvanceClass {
+            class: CLASS_VANGUARD,
+            confirm: false,
+        },
+        RegionIntent::SetFocus {
+            slot: 0,
+            discipline: Some(DISCIPLINE_FORAGING),
+        },
+    ];
+    for change in changes {
+        assert_eq!(sim.check(0, change), Ok(()));
+    }
+    sim.step(&[skill(PRIMITIVE_LIGHT_STRIKE)]).unwrap();
+    let locked = SpecializationError::ActivityLocked(ActivityLock::Combat).as_str();
+    let mut only_the_spirit = 0;
+    for _ in 0..SPIRIT_TELEGRAPH_TICKS {
+        for change in changes {
+            assert_eq!(sim.check(0, change), Err(locked), "tick {}", sim.tick());
+        }
+        only_the_spirit += u32::from(sim.fighter(0).unwrap().action == CombatActionState::Neutral);
+        sim.step(&[IDLE]).unwrap();
+        assert!(sim.training_spirit(0).is_some());
+    }
+    assert!(only_the_spirit > 0);
+}

@@ -2,6 +2,7 @@
 use crate::combat::CombatActionState;
 use crate::dodge::MAX_DELAY_AFTER_DODGE;
 use crate::fighter::Fighter;
+use crate::simulation::{find_input_slots, input_purities_for_slots};
 use crate::{
     CRAFT_TICKS, DODGE_COST, Disciplines, Dodge, Inventory, Item, ItemKind, MAX_STREAK, Maker,
     PositionMm, RulesRegistry, Skill, Skills, Stamina, TICKS_PER_SECOND,
@@ -573,17 +574,34 @@ impl Crafter {
         self.skills.travel(ground_covered(from, to));
     }
 
-    pub(crate) fn valid(&self, actors: usize, tick: u64) -> bool {
-        self.valid_with_rules(actors, tick, RulesRegistry::builtin())
+    /// `slot` is the actor who owns this crafter.
+    pub(crate) fn valid(&self, slot: usize, actors: usize, tick: u64) -> bool {
+        self.valid_with_rules(slot, actors, tick, RulesRegistry::builtin())
+    }
+
+    /// Whether `session` is one this crafter could have started: their own, with
+    /// no catalyst (none has a cost yet), and with its inputs still in the pack.
+    /// The pack is locked while a session runs, so the inputs cannot have moved.
+    fn owns_session(&self, session: &CraftSession, slot: usize, registry: &RulesRegistry) -> bool {
+        session.maker_id == Maker::Actor(slot)
+            && session.catalyst.is_none()
+            && registry.recipe(session.recipe_id).is_some_and(|recipe| {
+                find_input_slots(&self.inventory, &recipe.inputs).is_some_and(|(slots, count)| {
+                    input_purities_for_slots(&self.inventory, &slots[..count])
+                        == session.input_purities
+                })
+            })
     }
 
     pub(crate) fn valid_with_rules(
         &self,
+        slot: usize,
         actors: usize,
         tick: u64,
         registry: &RulesRegistry,
     ) -> bool {
-        self.inventory.valid_with_rules(actors, tick, registry)
+        slot < actors
+            && self.inventory.valid_with_rules(actors, tick, registry)
             && self.skills.valid()
             && self.disciplines.valid_for(registry)
             && self
@@ -596,7 +614,7 @@ impl Crafter {
                         .started_tick
                         .checked_add(u64::from(session.elapsed_ticks))
                         .is_some_and(|end| end <= tick)
-                    && matches!(session.maker_id, Maker::Actor(id) if id < actors)
+                    && self.owns_session(session, slot, registry)
             })
             && self.fighter.valid()
             && self.belt.valid_with_rules(actors, tick, registry)
@@ -654,7 +672,7 @@ mod tests {
             crafter.work(Task::Gather, 0, 0, ItemKind::Clay);
         }
         assert_eq!(crafter.task(), Some((Task::Gather, GATHER_TICKS - 1)));
-        assert!(crafter.valid(1, 0));
+        assert!(crafter.valid(0, 1, 0));
         crafter.rest();
         assert_eq!(crafter.task(), None);
         for _ in 0..GATHER_TICKS - 1 {
@@ -759,11 +777,11 @@ mod tests {
             progress: 1,
             ..Crafter::default()
         };
-        assert!(!crafter.valid(1, 0));
+        assert!(!crafter.valid(0, 1, 0));
         crafter.task = Some(Task::Gather);
-        assert!(crafter.valid(1, 0));
+        assert!(crafter.valid(0, 1, 0));
         crafter.progress = GATHER_TICKS;
-        assert!(!crafter.valid(1, 0));
+        assert!(!crafter.valid(0, 1, 0));
     }
 
     #[test]
@@ -831,7 +849,7 @@ mod tests {
             .disciplines
             .practise(crate::DISCIPLINE_HAIRSTYLING, 4, reg)
             .unwrap();
-        assert!(crafter.valid(1, 0));
+        assert!(crafter.valid(0, 1, 0));
         let full_json = serde_json::to_string(&crafter).unwrap();
         assert!(full_json.contains(r#""disciplines":{"5":4}"#));
         assert_eq!(
@@ -842,7 +860,7 @@ mod tests {
         // Unknown discipline ID in deserialized Crafter is rejected by Crafter::valid.
         let bad_json = full_json.replace(r#""5":4"#, r#""999":4"#);
         let forged: Crafter = serde_json::from_str(&bad_json).unwrap();
-        assert!(!forged.valid(1, 0));
+        assert!(!forged.valid(0, 1, 0));
     }
 
     proptest::proptest! {
@@ -905,7 +923,7 @@ mod tests {
                     }
                 }
                 proptest::prop_assert!(crafter.stamina().valid());
-                proptest::prop_assert!(crafter.valid(1, tick as u64));
+                proptest::prop_assert!(crafter.valid(0, 1, tick as u64));
             }
         }
     }

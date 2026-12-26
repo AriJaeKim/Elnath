@@ -99,6 +99,12 @@ fn crafter_with(
     val["specialization"] = serde_json::to_value(specialization).unwrap();
     if let Some(session) = session {
         val["session"] = serde_json::to_value(session).unwrap();
+        // The inputs of a running session stay in the pack.
+        let mut pack = Inventory::default();
+        for kind in [ItemKind::Ore, ItemKind::Reed] {
+            pack.add(Item::raw_with_purity(kind, 50)).unwrap();
+        }
+        val["inventory"] = serde_json::to_value(pack).unwrap();
     }
     val["fighter"] = serde_json::to_value(fighter).unwrap();
     serde_json::from_value(val).unwrap()

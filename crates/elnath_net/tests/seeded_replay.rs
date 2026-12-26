@@ -104,7 +104,7 @@ impl Trace {
     fn generate(seed: u64) -> Self {
         let mut trace = Self {
             atlas: fresh(seed),
-            frames: vec![],
+            frames: Frames::default(),
             checkpoints: vec![],
             random: seed,
         };
@@ -181,7 +181,7 @@ fn seeded_journals_match_full_and_checkpoint_replays() {
         let mut resumed = fresh(seed);
         let mut start = 0;
         for (end, digest) in trace.checkpoints {
-            resumed = replay(resumed, &trace.frames[start..end].to_vec()).unwrap();
+            resumed = replay(resumed, &trace.frames[start..end].iter().cloned().collect()).unwrap();
             assert_eq!(resumed.digest().unwrap(), digest, "seed {seed} frame {end}");
             resumed = Atlas::restore(common::source, &resumed.save().unwrap()).unwrap();
             assert_eq!(
@@ -191,7 +191,7 @@ fn seeded_journals_match_full_and_checkpoint_replays() {
             );
             start = end;
         }
-        resumed = replay(resumed, &trace.frames[start..].to_vec()).unwrap();
+        resumed = replay(resumed, &trace.frames[start..].iter().cloned().collect()).unwrap();
         assert_eq!(resumed.digest().unwrap(), expected, "resume seed {seed}");
         assert_eq!(resumed.save().unwrap(), full.save().unwrap(), "seed {seed}");
     }

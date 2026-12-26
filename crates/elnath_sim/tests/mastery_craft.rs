@@ -708,3 +708,79 @@ fn legacy_craft_output_is_unchanged() {
     );
     assert_eq!(rev0.digest().unwrap(), rev0_before);
 }
+
+/// Two actors, the first of them part-way through a blade at the forge.
+fn two_with_a_blade_begun(bundle: &WorldBundle) -> Simulation {
+    let mut sim = Simulation::new(bundle, 2).unwrap();
+    sim.enable_living();
+    prepare_blade_at_forge(&mut sim);
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert!(sim.owner_mastery(0).unwrap().mastery.is_active());
+    sim
+}
+
+#[test]
+fn restore_rejects_a_craft_session_its_owner_could_not_have_started() {
+    let bundle = hamlet();
+    let sim = two_with_a_blade_begun(&bundle);
+    let saved = sim.save().unwrap();
+    assert!(Simulation::restore(&bundle, &saved).is_ok());
+    // `["<64 hex digits>",<payload>]`
+    let payload = std::str::from_utf8(&saved[68..saved.len() - 1]).unwrap();
+    let restore = |own: &str, forged: &str| {
+        assert_eq!(payload.matches(own).count(), 1, "{own}");
+        let forged = payload.replacen(own, forged, 1);
+        let raw = serde_json::value::RawValue::from_string(forged).unwrap();
+        Simulation::restore(&bundle, &seal(&raw, 0).unwrap().1).map(|_| ())
+    };
+    let purities = r#""input_purities":[0,0]"#;
+    assert_eq!(restore(purities, purities), Ok(()), "the unforged state");
+
+    let reed = r#"{"kind":"Reed","provenance":null}"#;
+    let ore = r#"{"kind":"Ore","provenance":null}"#;
+    let catalyst = format!(r#"{purities},"catalyst":"FluxSalt""#);
+    for (label, own, forged) in [
+        ("another maker", r#""maker_id":0"#, r#""maker_id":1"#),
+        ("no such maker", r#""maker_id":0"#, r#""maker_id":2"#),
+        ("a free catalyst", purities, &catalyst),
+        ("better inputs", purities, r#""input_purities":[100,100]"#),
+        ("inputs already gone", &format!("{reed},{ore}"), reed),
+    ] {
+        assert_eq!(
+            restore(own, forged),
+            Err("Invalid checkpoint population"),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn foraging_waits_for_an_active_craft_session() {
+    let bundle = hamlet();
+    let mut sim = two_with_a_blade_begun(&bundle);
+    let forage = UseSkill {
+        skill: PRIMITIVE_FORAGE_HARVEST,
+        target: None,
+        aim: [1_000, 0],
+    };
+    let before = sim.digest().unwrap();
+    let refused = Err("Finish or cancel your craft first");
+    assert_eq!(sim.check(0, forage), refused);
+    assert_eq!(sim.step(&[forage]), refused);
+    assert_eq!(sim.digest().unwrap(), before);
+    assert_eq!(sim.check(1, forage), Ok(()));
+    sim.step(&[craft_action(
+        RECIPE_BLADE,
+        CraftStep::Cancel,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert_eq!(sim.check(0, forage), Ok(()));
+}
