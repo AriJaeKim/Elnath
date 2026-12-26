@@ -539,6 +539,59 @@ impl Hands {
     }
 }
 
+// The same VRM roles for binding, articulated gait and allocation checks.
+// Keep the expected order independent of Hands::bind so swapped links fail.
+#[cfg(test)]
+pub(super) fn spawn_hands(world: &mut World, root: Entity) -> [[Entity; 16]; 2] {
+    macro_rules! bones {
+        ($($role:ident),+ $(,)?) => {
+            [$({
+                let id = world.spawn(Transform::default()).id();
+                world.entity_mut(root).insert($role(id));
+                id
+            }),+]
+        };
+    }
+    [
+        bones!(
+            LeftHandBoneEntity,
+            LeftIndexProximalBoneEntity,
+            LeftIndexIntermediateBoneEntity,
+            LeftIndexDistalBoneEntity,
+            LeftMiddleProximalBoneEntity,
+            LeftMiddleIntermediateBoneEntity,
+            LeftMiddleDistalBoneEntity,
+            LeftRingProximalBoneEntity,
+            LeftRingIntermediateBoneEntity,
+            LeftRingDistalBoneEntity,
+            LeftLittleProximalBoneEntity,
+            LeftLittleIntermediateBoneEntity,
+            LeftLittleDistalBoneEntity,
+            LeftThumbMetacarpalBoneEntity,
+            LeftThumbProximalBoneEntity,
+            LeftThumbDistalBoneEntity,
+        ),
+        bones!(
+            RightHandBoneEntity,
+            RightIndexProximalBoneEntity,
+            RightIndexIntermediateBoneEntity,
+            RightIndexDistalBoneEntity,
+            RightMiddleProximalBoneEntity,
+            RightMiddleIntermediateBoneEntity,
+            RightMiddleDistalBoneEntity,
+            RightRingProximalBoneEntity,
+            RightRingIntermediateBoneEntity,
+            RightRingDistalBoneEntity,
+            RightLittleProximalBoneEntity,
+            RightLittleIntermediateBoneEntity,
+            RightLittleDistalBoneEntity,
+            RightThumbMetacarpalBoneEntity,
+            RightThumbProximalBoneEntity,
+            RightThumbDistalBoneEntity,
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::STEP_S;
@@ -1067,6 +1120,96 @@ mod tests {
     }
 
     #[test]
+    fn articulated_actions_reach_their_own_shapes_and_release_smoothly() {
+        use Preset::*;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Motion {
+            Sprint,
+            Wave,
+            Offer,
+            Carry(Held),
+            Tea,
+        }
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let ids = spawn_hands(&mut world, root);
+        let hands = Hands::bind(&world.entity(root), joint);
+        let idle = [Relaxed; 2];
+        for (action, target) in [
+            (Motion::Sprint, [Fist; 2]),
+            (Motion::Wave, [Relaxed, OpenWave]),
+            (Motion::Offer, [OpenWave; 2]),
+            (Motion::Carry(Held::Bundle), [Bundle; 2]),
+            (Motion::Carry(Held::Tool), [Relaxed, Tool]),
+            (Motion::Tea, [Saucer, Cup]),
+        ] {
+            let mut layer = Layer::default();
+            let mut last = [[Quat::IDENTITY; 16]; 2];
+            for tick in 0..=180 {
+                let active = (1..=60).contains(&tick);
+                let mut input = Action::default();
+                if active {
+                    match action {
+                        Motion::Sprint => input.run = 1.,
+                        Motion::Wave => input.social = Some(GREET),
+                        Motion::Offer => {
+                            input.social = Some(Social {
+                                offer: true,
+                                phase: (tick as f32 / 45.).min(1.),
+                            })
+                        }
+                        Motion::Carry(held) => {
+                            if tick == 1 {
+                                layer.carry(held);
+                            }
+                            input.walk = 1.;
+                        }
+                        Motion::Tea => {}
+                    }
+                }
+                layer.advance(&input, STEP_S);
+                // Tea enters blend_hands as a separate overlay from the arm IK.
+                let tea = (action == Motion::Tea).then(|| {
+                    let weight = smooth(tick.min(90 - tick) as f32 / 30.);
+                    (weight, [turn(Vec3::X, 0.2), turn(Vec3::Y, -0.3)])
+                });
+                let mut count = 0;
+                hands.blend_hands(&layer, [None; 2], tea, |id, pose| {
+                    let (side, slot) = (count / 16, count % 16);
+                    count += 1;
+                    assert_eq!(id, ids[side][slot]);
+                    let q = pose(Quat::IDENTITY);
+                    assert!(q.is_finite() && q.is_normalized());
+                    // The largest step is the 80-degree fist closure damped
+                    // over one 60 Hz tick (~23 degrees). Include release.
+                    let step = q.angle_between(last[side][slot]).to_degrees();
+                    assert!(
+                        tick == 0 || step < 25.,
+                        "{action:?} {tick} {side} {slot}: {step}"
+                    );
+                    last[side][slot] = q;
+                    let expected = match tick {
+                        0 | 180 => idle,
+                        20 if action == Motion::Offer => [Grip; 2],
+                        60 => target,
+                        _ => return,
+                    };
+                    if slot != 0 {
+                        let want = expected[side].pose().joint_delta(slot, [1., -1.][side]);
+                        assert!(
+                            q.dot(want).abs() > 0.99999,
+                            "{action:?} {tick} {side} {slot}"
+                        );
+                    } else if tick == 180 {
+                        assert_eq!(q, Quat::IDENTITY, "{action:?} {side}");
+                    }
+                });
+                assert_eq!(count, 32);
+            }
+        }
+    }
+
+    #[test]
     fn hands_never_allocate() {
         let mut world = World::new();
         let [wrist, finger] = [(); 2].map(|_| world.spawn_empty().id());
@@ -1167,50 +1310,12 @@ mod tests {
         assert!(Hands::bind(&world.entity(partial), |_| None).0.is_empty());
 
         let full = world.spawn_empty().id();
-        let mut expected = Vec::new();
-        macro_rules! bones {
-            ($($role:ident),+ $(,)?) => {$(
-                let id = world.spawn_empty().id();
-                world.entity_mut(full).insert($role(id));
-                expected.push(id);
-            )+};
-        }
-        bones!(
-            LeftHandBoneEntity,
-            LeftIndexProximalBoneEntity,
-            LeftIndexIntermediateBoneEntity,
-            LeftIndexDistalBoneEntity,
-            LeftMiddleProximalBoneEntity,
-            LeftMiddleIntermediateBoneEntity,
-            LeftMiddleDistalBoneEntity,
-            LeftRingProximalBoneEntity,
-            LeftRingIntermediateBoneEntity,
-            LeftRingDistalBoneEntity,
-            LeftLittleProximalBoneEntity,
-            LeftLittleIntermediateBoneEntity,
-            LeftLittleDistalBoneEntity,
-            LeftThumbMetacarpalBoneEntity,
-            LeftThumbProximalBoneEntity,
-            LeftThumbDistalBoneEntity,
-            RightHandBoneEntity,
-            RightIndexProximalBoneEntity,
-            RightIndexIntermediateBoneEntity,
-            RightIndexDistalBoneEntity,
-            RightMiddleProximalBoneEntity,
-            RightMiddleIntermediateBoneEntity,
-            RightMiddleDistalBoneEntity,
-            RightRingProximalBoneEntity,
-            RightRingIntermediateBoneEntity,
-            RightRingDistalBoneEntity,
-            RightLittleProximalBoneEntity,
-            RightLittleIntermediateBoneEntity,
-            RightLittleDistalBoneEntity,
-            RightThumbMetacarpalBoneEntity,
-            RightThumbProximalBoneEntity,
-            RightThumbDistalBoneEntity,
-        );
+        let expected = spawn_hands(&mut world, full);
         let seen = posed(&world, full);
-        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), expected);
+        assert_eq!(
+            seen.iter().map(|s| s.0).collect::<Vec<_>>(),
+            expected.as_flattened()
+        );
         assert!(
             seen.iter()
                 .all(|s| s.1.angle_between(Quat::IDENTITY) > 0.05)

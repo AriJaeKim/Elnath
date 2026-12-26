@@ -86,7 +86,7 @@ fn issued_tokens_recover_their_exact_seats_after_a_saved_restart_over_udp() {
         );
         assert!(!restarted.zone().connected(0));
         assert!(ZoneView::read(&mut restarted.clients[e]).owner.is_none());
-        restarted.leave_last_link(e);
+        restarted.leave_refused(e);
 
         for (token, seat, position) in order {
             let who = restarted.join(token);

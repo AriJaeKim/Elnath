@@ -20,6 +20,10 @@ pub fn turn(id: u64, action: Intent) -> RegionIntent {
     RegionIntent::Expedition { id, action }
 }
 
+/// Updates that outlast netcode's three-second timeout. Until then it reserves
+/// the client id of a link the zone closed.
+pub const NETCODE_TIMEOUT_UPDATES: usize = 200;
+
 pub struct Udp {
     pub server: App,
     pub port: u16,
@@ -148,17 +152,24 @@ impl Udp {
         self.pause(false);
     }
 
-    /// Wait for netcode to release the client id before another handshake.
-    pub fn leave_last_link(&mut self, who: usize) {
-        leave(&mut self.clients[who]);
-        self.until("last link to close", |udp| {
-            let world = udp.server.world_mut();
-            world
-                .query_filtered::<(), (With<ClientOf>, With<Connected>)>()
-                .iter(world)
-                .next()
-                .is_none()
+    pub fn updates(&mut self, count: usize) {
+        let mut left = count;
+        self.until("updates", |_| {
+            let done = left == 0;
+            left = left.saturating_sub(1);
+            done
         });
+    }
+
+    /// Leave after a refusal, then wait for netcode to release the client id
+    /// before another handshake. The zone closed the link when it refused it, so
+    /// the client's own disconnect packet no longer releases the id.
+    pub fn leave_refused(&mut self, who: usize) {
+        let world = self.server.world_mut();
+        let mut open = world.query_filtered::<(), (With<ClientOf>, With<Connected>)>();
+        assert_eq!(open.iter(world).count(), 0, "refused link stayed open");
+        leave(&mut self.clients[who]);
+        self.updates(NETCODE_TIMEOUT_UPDATES);
     }
 
     pub fn seated(&mut self, who: usize) -> Option<(u16, PositionMm)> {

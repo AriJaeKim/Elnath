@@ -6,7 +6,7 @@ use bevy_ecs::prelude::*;
 use common::{HOME, KEY, SEATS, addr, hamlet, manual, token};
 use elnath_net::*;
 use elnath_sim::*;
-use lightyear::prelude::{ConnectionSystems, Link, LinkSystems};
+use lightyear::prelude::{ConnectionSystems, Link, LinkOf, LinkSystems};
 use std::net::UdpSocket;
 use std::time::Duration;
 
@@ -186,6 +186,7 @@ fn a_client_joins_moves_and_converges_over_loopback_udp() {
     assert_eq!(zone.fault(), None);
     let replayed = replay(hamlet(2), zone.frames()).unwrap();
     assert_eq!(replayed.digest().unwrap(), zone.atlas().digest().unwrap());
+    refused_peer(&mut server, &mut client, port);
     server.world_mut().resource_mut::<ZoneServer>().pause(false);
     observe_peer(&mut server, &mut client, port, start[2]);
     leave(&mut client);
@@ -195,6 +196,81 @@ fn a_client_joins_moves_and_converges_over_loopback_udp() {
             && !zone.connected(0)
             && !zone.visible_to(0).contains_key(&Who::Actor(0))
     });
+}
+
+/// Links the server has opened since the counter was installed.
+#[derive(Resource, Default)]
+struct Opened(usize);
+
+/// A refused UDP peer may still send datagrams until it notices the close, and may
+/// retry while netcode holds its client id. Neither may leave another link behind
+/// on the paused server.
+fn refused_peer(server: &mut App, viewer: &mut App, port: u16) {
+    server.init_resource::<Opened>();
+    server.add_observer(|_: On<Add<LinkOf>>, mut opened: ResMut<Opened>| opened.0 += 1);
+    let links = |server: &mut App| {
+        let world = server.world_mut();
+        world.query::<&LinkOf>().iter(world).count()
+    };
+    let mut rival = manual(client());
+    join_udp(&mut rival, common::seat(&SEATS, Some(0), 41, port)).unwrap();
+    assert_eq!(links(server), 1);
+    until(server, viewer, "occupied seat refusal", |server, _| {
+        rival.update();
+        server.world().resource::<ZoneServer>().refused() == 1
+    });
+    assert_eq!(links(server), 1);
+    // Two retries from new ports inside the 3 s hold. Netcode ignores both.
+    for attempt in 0..2 {
+        let before = server.world().resource::<Opened>().0;
+        let mut retry = manual(client());
+        join_udp(&mut retry, common::seat(&SEATS, Some(0), 41, port)).unwrap();
+        let mut left = 40;
+        until(server, viewer, "retry of a held client id", |server, _| {
+            rival.update();
+            retry.update();
+            assert_eq!(links(server), 1, "attempt {attempt}");
+            left -= 1;
+            left == 0
+        });
+        assert!(server.world().resource::<Opened>().0 > before);
+        assert_eq!(server.world().resource::<ZoneServer>().refused(), 1);
+    }
+    until(server, viewer, "refused peer disconnect", |server, _| {
+        rival.update();
+        assert_eq!(links(server), 1);
+        Owner::disconnected(&rival)
+    });
+
+    // Once the hold ends, a retry reaches admission again. Its handshake owns a
+    // second link until the refusal closes it.
+    let mut left = common::udp::NETCODE_TIMEOUT_UPDATES;
+    until(server, viewer, "end of the client id hold", |_, _| {
+        left -= 1;
+        left == 0
+    });
+    let mut retry = manual(client());
+    join_udp(&mut retry, common::seat(&SEATS, Some(0), 41, port)).unwrap();
+    until(server, viewer, "second refusal", |server, _| {
+        retry.update();
+        server.world().resource::<ZoneServer>().refused() == 2
+    });
+    assert_eq!(links(server), 1);
+
+    // Netcode reports the two long datagrams as errors and drops the others
+    // without a word. No link may outlive the frame that read it.
+    let before = server.world().resource::<Opened>().0;
+    for junk in [&[0; 1078][..], &[7; 64], &[7], &[]] {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.send_to(junk, addr(port)).unwrap();
+    }
+    until(server, viewer, "malformed datagrams", |server, _| {
+        assert_eq!(links(server), 1);
+        server.world().resource::<Opened>().0 == before + 4
+    });
+    assert_eq!(ZoneView::read(&mut rival), ZoneView::default());
+    assert_eq!(ZoneView::read(viewer).owner.unwrap().slot, 0);
+    assert!(server.world().resource::<ZoneServer>().connected(0));
 }
 
 /// Sample the second player's movement twice per server tick. A direct pose

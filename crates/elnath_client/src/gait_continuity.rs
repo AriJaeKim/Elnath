@@ -953,6 +953,206 @@ fn strides() -> impl Iterator<Item = ((&'static str, f32), (&'static str, &'stat
         .flat_map(|stride| BODIES.map(|body| (stride, body)))
 }
 
+impl Rig {
+    // The minimal rig normally samples the arms by hand. Give Bevy the real
+    // parent chains so its propagated rotations are an independent observation.
+    fn articulate(&mut self) -> [[Entity; 16]; 2] {
+        self.app.add_plugins(TransformPlugin);
+        let world = self.app.world_mut();
+        let ids = hand_pose::spawn_hands(world, self.root);
+        let skeleton = world.get::<Skeleton>(self.root).unwrap();
+        let (hips, spine, sides) = (skeleton.hips, skeleton.spine, skeleton.sides);
+        world.entity_mut(hips.entity).insert(ChildOf(self.root));
+        world.entity_mut(spine.entity).insert(ChildOf(hips.entity));
+        let joint = |entity| Joint {
+            entity,
+            model: default(),
+            rest: default(),
+        };
+        for (side, hand) in sides.into_iter().zip(ids) {
+            world
+                .entity_mut(side.arm.entity)
+                .insert(ChildOf(spine.entity));
+            world
+                .entity_mut(side.elbow.entity)
+                .insert(ChildOf(side.arm.entity));
+            world.entity_mut(hand[0]).insert(ChildOf(side.elbow.entity));
+            for finger in hand[1..].as_chunks::<3>().0 {
+                let mut parent = hand[0];
+                for &id in finger {
+                    world.entity_mut(id).insert(ChildOf(parent));
+                    parent = id;
+                }
+            }
+        }
+        let hands = hand_pose::Hands::bind(&world.entity(self.root), |id| Some(joint(id)));
+        let mut skeleton = world.get_mut::<Skeleton>(self.root).unwrap();
+        skeleton.hands = hands;
+        for (side, hand) in skeleton.sides.iter_mut().zip(ids) {
+            side.wrist = Some(joint(hand[0]));
+        }
+        ids
+    }
+
+    fn hand_tick(&mut self, speed: f32, hands: [[Entity; 16]; 2]) -> [HandFrame; 2] {
+        self.gait()
+            .advance(Vec3::Z * speed, Vec3::ZERO, 0., 0.004, None);
+        self.app.update();
+        hands.map(|ids| HandFrame::read(self.app.world(), ids))
+    }
+}
+
+const PALM_TRAVEL_DEG: f32 = 5.;
+const FOLLOW_ERROR_DEG: f32 = 0.1;
+
+struct HandFrame {
+    local: [Quat; 16],
+    world: [Quat; 16],
+}
+
+impl HandFrame {
+    fn read(scene: &World, ids: [Entity; 16]) -> Self {
+        let local = ids.map(|id| scene.get::<Transform>(id).unwrap().rotation);
+        let world = ids.map(|id| scene.get::<GlobalTransform>(id).unwrap().rotation());
+        for q in local.iter().chain(&world) {
+            assert!(q.is_finite() && q.is_normalized());
+        }
+        Self { local, world }
+    }
+
+    // A single pointing finger can deliberately hold a direction. Only warn
+    // when all five bases stay fixed in space while their palm turns.
+    fn follow_warning(&self, start: &Self) -> bool {
+        angle_deg(self.world[0], start.world[0]) > PALM_TRAVEL_DEG
+            && (1..16)
+                .step_by(3)
+                .all(|base| angle_deg(self.world[base], start.world[base]) <= FOLLOW_ERROR_DEG)
+    }
+}
+
+// The vector part of the relative rotation resolves small errors even when
+// an f32 dot product would round to one.
+fn angle_deg(a: Quat, b: Quat) -> f32 {
+    let delta = a.inverse() * b;
+    (delta * delta.w.signum())
+        .to_scaled_axis()
+        .length()
+        .to_degrees()
+}
+
+#[test]
+fn articulated_fingers_follow_both_palms_across_24_gaits() {
+    let mut cases = 0;
+    for ((pace, speed), (name, body)) in strides() {
+        for grade in GRADES {
+            let mut rig = Rig::built(grade, body);
+            let hands = rig.articulate();
+            rig.app
+                .world_mut()
+                .get_mut::<Transform>(rig.actor)
+                .unwrap()
+                .translation
+                .y = AT.z * grade;
+            for _ in 0..120 {
+                rig.hand_tick(speed, hands);
+            }
+            let start = rig.hand_tick(speed, hands);
+            let mut moved = [false; 2];
+            for hand in &start {
+                // Every relaxed and fist link bends. A missing binding or a
+                // layer frozen at its default must not pass by being constant.
+                assert!(
+                    hand.local[1..]
+                        .iter()
+                        .all(|&q| angle_deg(q, Quat::IDENTITY) > 1.)
+                );
+                let curl = angle_deg(hand.local[2], Quat::IDENTITY);
+                assert_eq!(
+                    curl > 90.,
+                    matches!(pace, "run" | "sprint"),
+                    "{pace} {curl}"
+                );
+            }
+            for tick in 1..=120 {
+                let now = rig.hand_tick(speed, hands);
+                for (side, (hand, first)) in now.iter().zip(&start).enumerate() {
+                    let delta = hand.world[0] * first.world[0].inverse();
+                    moved[side] |= angle_deg(hand.world[0], first.world[0]) > PALM_TRAVEL_DEG;
+                    assert!(
+                        !hand.follow_warning(first),
+                        "follow: {name} {pace} {grade} {side}"
+                    );
+                    for link in 1..16 {
+                        let dot = hand.local[link].dot(first.local[link]).abs();
+                        let error = angle_deg(hand.world[link], delta * first.world[link]);
+                        assert!(
+                            dot > 0.9999 && error <= FOLLOW_ERROR_DEG,
+                            "{name} {pace} {grade} tick {tick} side {side} link {link}: dot {dot}, error {error} deg"
+                        );
+                    }
+                }
+            }
+            assert_eq!(moved, [true; 2], "{name} {pace} {grade}");
+            cases += 1;
+        }
+    }
+    assert_eq!(cases, 24);
+}
+
+#[test]
+fn follow_warns_on_five_world_fixed_bases_but_allows_a_pointing_index() {
+    let mut rig = Rig::built(0., &YURA);
+    let hands = rig.articulate();
+    for _ in 0..120 {
+        rig.hand_tick(WALK_MPS, hands);
+    }
+    let point = |scene: &mut World, ids: [Entity; 16]| {
+        for &id in &ids[2..=3] {
+            scene.get_mut::<Transform>(id).unwrap().rotation = Quat::IDENTITY;
+        }
+    };
+    rig.hand_tick(WALK_MPS, hands);
+    let scene = rig.app.world_mut();
+    for ids in hands {
+        point(scene, ids);
+    }
+    scene.run_schedule(PostUpdate);
+    let start = hands.map(|ids| HandFrame::read(scene, ids));
+    let mut tested = [false; 2];
+    for _ in 0..120 {
+        let now = rig.hand_tick(WALK_MPS, hands);
+        let scene = rig.app.world_mut();
+        for (side, (hand, first)) in now.iter().zip(&start).enumerate() {
+            if angle_deg(hand.world[0], first.world[0]) <= PALM_TRAVEL_DEG {
+                continue;
+            }
+            // Counter-rotate one base, then all five, in the actual hierarchy.
+            let ids = hands[side];
+            point(scene, ids);
+            for base in (1..16).step_by(3) {
+                scene.get_mut::<Transform>(ids[base]).unwrap().rotation =
+                    hand.world[0].inverse() * first.world[base];
+                if base == 1 || base == 13 {
+                    scene.run_schedule(PostUpdate);
+                    let injected = HandFrame::read(scene, ids);
+                    for link in 1..=3 {
+                        assert!(
+                            angle_deg(injected.world[link], first.world[link]) <= FOLLOW_ERROR_DEG
+                        );
+                    }
+                    assert_eq!(
+                        injected.follow_warning(first),
+                        base == 13,
+                        "follow: {side} {base}"
+                    );
+                }
+            }
+            tested[side] = true;
+        }
+    }
+    assert_eq!(tested, [true; 2]);
+}
+
 #[test]
 fn each_arm_swings_against_its_own_leg_and_with_the_other() {
     for ((name, speed), (avatar, body)) in strides() {
@@ -2281,6 +2481,7 @@ fn steady_gait_ik_pinning_and_pivot_never_allocate() {
     // world with paving curbs, foot pinning, swing releases, and a 180-deg pivot.
     let grade = 10_f32.to_radians().tan();
     let mut rig = Rig::built(grade, &YURA);
+    rig.articulate();
     {
         let mut ground = crate::HeightMap::new(32, 32, 1.);
         for (i, h) in ground.data_mut().iter_mut().enumerate() {

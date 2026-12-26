@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
 
 #[derive(Resource, Clone)]
@@ -73,7 +73,6 @@ impl Snapshot {
 
 struct Connection {
     client: App,
-    last_tick: Instant,
     sent: RegionIntent,
     sent_tick: u64,
     seq: u32,
@@ -146,7 +145,10 @@ pub fn join(
             attach(app, client, snapshot);
             return Ok(());
         }
-        if start.elapsed() > TIMEOUT {
+        if net::Owner::disconnected(&client) {
+            return Err("zone connection closed before seating (see the server log)".into());
+        }
+        if start.elapsed() > JOIN_TIMEOUT {
             return Err(
                 "no seat received within 10 s (server unavailable or full, or it refused the seat token; see the server log)"
                     .into(),
@@ -159,7 +161,6 @@ pub fn join(
 pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
     app.insert_resource(snapshot).insert_non_send(Connection {
         client,
-        last_tick: Instant::now(),
         sent: IDLE,
         sent_tick: 0,
         seq: 0,
@@ -277,6 +278,13 @@ fn receive(
     mut scaffold: ResMut<OnboardingScaffold>,
 ) {
     link.client.update();
+    // A paused world can keep the same stamp indefinitely. Netcode keeps
+    // checking the link even while owner and pose updates are out of sync.
+    if net::Owner::disconnected(&link.client) {
+        error!("Lost the zone server");
+        exit.write(AppExit::error());
+        return;
+    }
     if let Some(next) = Snapshot::read(&mut link.client)
         && next.tick >= snapshot.tick
         && (next.tick > snapshot.tick
@@ -334,14 +342,7 @@ fn receive(
                 }
             }
         }
-        if next.tick > snapshot.tick {
-            link.last_tick = Instant::now();
-        }
         *snapshot = next;
-    }
-    if link.last_tick.elapsed() > TIMEOUT {
-        error!("Lost the zone server");
-        exit.write(AppExit::error());
     }
 }
 

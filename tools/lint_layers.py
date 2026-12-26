@@ -7,6 +7,7 @@ wrapper only runs `sculta lint` on temporary copies and never writes a model.
 
 import argparse
 import json
+from math import comb
 import os
 from pathlib import Path
 import shutil
@@ -100,10 +101,12 @@ def summarize(graph, parts, args):
         counts[kind] += 1
         if kind in blocking:
             pairs.append(dict(a=str(parts[a]), b=str(parts[b]), kind=kind, blocking=blocking[kind]))
-    if len(seen) != len(parts) * (len(parts) - 1) // 2:
-        raise ValueError("Incomplete Sculta contact graph")
+    expected = comb(len(parts), 2)
+    if len(seen) != expected:
+        raise ValueError(f"Incomplete Sculta contact graph: checked {len(seen)} of {expected} pairs")
     status = "blocked" if any(p["blocking"] for p in pairs) else "warning" if pairs else "clean"
-    return dict(status=status, counts=counts, pairs=pairs)
+    return dict(status=status, counts=counts, pairs=pairs, checked_pairs=len(seen),
+                expected_pairs=expected)
 
 
 def main(argv=None):
@@ -114,12 +117,22 @@ def main(argv=None):
     parser.add_argument("--json-out", type=Path, help="New report file (never overwritten)")
     parser.add_argument("--fail-on-intersect", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--fail-on-near-gap", action="store_true")
+    parser.add_argument("--strict", action="store_true",
+                        help="Require a complete scan of at least two distinct layers")
+    parser.add_argument("--expected-pairs", type=int,
+                        help="Require this many distinct pairs even if directory contents change (implies --strict)")
     parser.add_argument("--check-installed", action="store_true",
                         help="Exit 0 without Sculta: report whether it is installed, and lint any paths if it is")
     refused = sorted({arg.partition("=")[0] for arg in argv} & WRITE_FLAGS)
     if refused:
         parser.error(f"{', '.join(refused)} refused. This check is read-only and never writes or exports models.")
     args = parser.parse_args(argv)
+    if args.expected_pairs is not None:
+        if args.expected_pairs < 1:
+            parser.error("--expected-pairs must be positive")
+        args.strict = True
+    if args.strict and args.check_installed:
+        parser.error("--strict requires a scan and cannot be combined with --check-installed")
     if not args.paths and not args.check_installed:
         parser.error("the following arguments are required: paths")
     if args.json_out and args.json_out.suffix.lower() in MODEL_SUFFIXES:
@@ -134,6 +147,11 @@ def main(argv=None):
     else:
         try:
             parts = layers(args.paths)
+            if args.strict and len(parts) < 2:
+                raise ValueError("Strict lint requires at least two distinct layers")
+            expected = comb(len(parts), 2)
+            if args.expected_pairs is not None and expected != args.expected_pairs:
+                raise ValueError(f"Expected {args.expected_pairs} pairs, found {expected} from {len(parts)} layers")
             report = summarize(lint(binary, parts), parts, args)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             report = dict(status="error", error=f"Layer lint failed: {exc}")
@@ -149,6 +167,8 @@ def main(argv=None):
     elif "reason" in report:
         _write_line(sys.stdout, f"{report['status'].upper()}: {report['reason']}")
     else:
+        if args.strict:
+            _write_line(sys.stdout, f"Checked {report['checked_pairs']} of {report['expected_pairs']} pairs")
         _write_line(sys.stdout, " ".join(f"{k}={v}" for k, v in report["counts"].items()))
         if not sum(report["counts"].values()):
             _write_line(sys.stdout, "One layer supplied. No pairs checked.")

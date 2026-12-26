@@ -1,6 +1,7 @@
 civics-panel-title = TOWN NOTICEBOARD
 civics-panel-header = POSTED NOTICES
 civics-panel-keys = B CLOSE   V CLUE   O RESOLVE   L POST   TAB CYCLE
+civics-panel-keys-online = B CLOSE   O RESOLVE   L POST   TAB CYCLE
 civics-section-broadsheet = KAWARABAN BROADSHEET
 civics-broadsheet-issue = { $edition } #{ $issue }  /  Day { $day }
 civics-broadsheet-empty = No broadsheet published yet
@@ -12,7 +13,9 @@ civics-arc-status = { $phase }  /  Clues { $clues }
 civics-arc-resolved = { $phase }  /  { $outcome }
 civics-arc-gentle = Gently concluded
 civics-arc-idle = Idle  /  Press V near plaza to investigate
+civics-arc-idle-online = Idle
 civics-action-investigate = [V] Investigate clue #{ $clue }
+civics-action-investigate-online = Next clue unavailable online
 civics-action-resolve = [O] Resolve arc ({ $path })
 civics-action-post = [L] Post { $kind } ({ $item })
 

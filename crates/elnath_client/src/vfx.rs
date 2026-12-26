@@ -934,17 +934,23 @@ fn weave(mesh: &mut Mesh, bucket: SakugaBucket, quads: &[SakugaQuad], origin: Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::tests::{assert_replay, client, frame, press, sim};
+    use crate::live::tests::{assert_replay, client, frame, press, repeatable_client, sim};
 
     /// A client that has already drawn one frame with its particles wired.
     fn lively() -> App {
-        let mut app = client();
+        let mut app = repeatable_client();
         app.insert_resource(SakugaPool::new(0))
             .add_message::<Cue>()
             .add_systems(Update, (emit, step, draw).chain().after(crate::follow));
         bevy::ecs::system::RunSystemOnce::run_system_once(app.world_mut(), lay_sheets).unwrap();
         frame(&mut app, 16);
         app
+    }
+
+    fn player(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<Entity, With<Player>>();
+        query.single(world).unwrap()
     }
 
     fn sheets(app: &mut App) -> Vec<(SakugaBucket, Visibility, usize, usize)> {
@@ -1055,6 +1061,9 @@ mod tests {
         let mut plain = client();
         frame(&mut plain, 16);
         let mut apps = [plain, lively(), lively()];
+        // The seed uses the player's entity, so only equal players can be compared.
+        let [_, a, b] = &mut apps;
+        assert_eq!(player(a), player(b));
         let mut fullest = 0;
         for i in 0..60 {
             for app in &mut apps {

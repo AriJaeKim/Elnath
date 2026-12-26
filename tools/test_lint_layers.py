@@ -59,6 +59,42 @@ class LayerLint(unittest.TestCase):
             self.assertEqual(lint_layers.main([str(self.body)]), 0)
         self.assertIn("No pairs checked", log.getvalue())
 
+    def test_strict_counts_all_distinct_pairs_including_disjoint(self):
+        (self.root / "hat.glb").touch()
+        self.graph("FlushContact", "Disjoint", "Disjoint")
+        path = self.root / "scan.json"
+        self.assertEqual(self.check_cli("--strict", "--expected-pairs", "3", "--json-out", path), 0)
+        report = json.loads(path.read_text())
+        self.assertEqual((report["checked_pairs"], report["expected_pairs"], report["pairs"]), (3, 3, []))
+
+    def test_strict_rejects_single_layer_and_missing_directory_member(self):
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(lint_layers.main(["--strict", str(self.body), str(self.body)]), 2)
+        self.assertEqual(self.check_cli("--expected-pairs", "3"), 2)
+        self.assertIn("found 1", self.log.getvalue())
+        self.run_cli.assert_not_called()
+
+    def test_strict_rejects_empty_partial_and_repeated_pairs(self):
+        (self.root / "hat.glb").touch()
+        for n in (0, 2):
+            self.graph(*(["Disjoint"] * n))
+            self.assertEqual(self.check_cli("--strict"), 2)
+            self.assertIn(f"checked {n} of 3 pairs", self.log.getvalue())
+        self.graph("Disjoint", "Disjoint", "Disjoint")
+        graph = json.loads(self.run_cli.return_value.stdout)
+        graph["contacts"][2].update(a="layer1", b="layer0")
+        self.run_cli.return_value.stdout = json.dumps(graph)
+        self.assertEqual(self.check_cli("--strict"), 2)
+        self.assertIn("duplicate pair", self.log.getvalue())
+
+    def test_strict_cannot_skip_a_missing_tool(self):
+        self.which.return_value = None
+        self.assertEqual(self.check_cli("--strict"), 2)
+        for options in (("--strict", "--check-installed"), ("--expected-pairs", "0")):
+            with self.assertRaises(SystemExit) as stop:
+                self.check_cli(*options)
+            self.assertEqual(stop.exception.code, 2)
+
     def test_intersection(self):
         self.graph("Intersecting")
         self.assertEqual(self.check_cli(), 1)

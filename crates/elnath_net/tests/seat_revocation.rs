@@ -2,7 +2,10 @@
 mod common;
 
 use bevy_ecs::prelude::*;
-use common::{SEATS, hamlet, udp::Udp};
+use common::{
+    SEATS, hamlet,
+    udp::{NETCODE_TIMEOUT_UPDATES, Udp},
+};
 use elnath_net::*;
 use elnath_sim::RegionIntent;
 use lightyear::prelude::{Connected, server::ClientOf};
@@ -25,7 +28,7 @@ fn expect_refusal(udp: &mut Udp, token: &SeatToken, reason: Refusal) {
     assert_eq!(udp.zone().metrics().connected_clients, 0);
     assert!((0..udp.zone().atlas().actors()).all(|slot| !udp.zone().connected(slot)));
     assert!(ZoneView::read(&mut udp.clients[rejected]).owner.is_none());
-    udp.leave_last_link(rejected);
+    udp.leave_refused(rejected);
 }
 
 fn expiry_precedes_revocation_and_pruning_reclaims_capacity() {
@@ -51,18 +54,6 @@ fn expiry_precedes_revocation_and_pruning_reclaims_capacity() {
         assert!(zone.revoke_client(23, now).is_err());
     }
     expect_refusal(&mut udp, &valid, Refusal::Revoked);
-}
-
-/// Updates that outlast netcode's three-second timeout. Until then it reserves
-/// the client id of a link the zone closed.
-const NETCODE_TIMEOUT_UPDATES: usize = 200;
-
-fn updates(udp: &mut Udp, count: usize) {
-    let mut left = count;
-    udp.until("updates", |_| {
-        left -= 1;
-        left == 0
-    });
 }
 
 fn zone_mut(udp: &mut Udp) -> Mut<'_, ZoneServer> {
@@ -92,7 +83,7 @@ fn every_kind_of_revocation_closes_only_the_links_it_covers() {
     zone_mut(&mut udp).revoke_client(64, now).unwrap();
     zone_mut(&mut udp).revoke_seat(4, now).unwrap();
     zone_mut(&mut udp).revoke_client(99, now).unwrap();
-    updates(&mut udp, 5);
+    udp.updates(5);
     assert_eq!(connected(&udp), [true; 5]);
     assert_eq!(udp.zone().closed(), 0);
 
@@ -124,7 +115,7 @@ fn every_kind_of_revocation_closes_only_the_links_it_covers() {
     assert_eq!(zone.refused(), 0);
 
     // The others play on through and past netcode's own timeout.
-    updates(&mut udp, NETCODE_TIMEOUT_UPDATES);
+    udp.updates(NETCODE_TIMEOUT_UPDATES);
     for (slot, who) in [(3, clients[3]), (4, clients[4])] {
         let from = udp.actor(slot);
         let seq = submit(&mut udp.clients[who], RegionIntent::Move([0, 0, 75]), 4).unwrap();
@@ -167,12 +158,12 @@ fn revocation_closes_a_seated_link_and_keeps_its_reservation() {
     // The client has not noticed and keeps submitting. Nothing it sends runs.
     for _ in 0..10 {
         submit(&mut udp.clients[first], RegionIntent::Move([0, 0, 75]), 600).unwrap();
-        updates(&mut udp, 5);
+        udp.updates(5);
     }
     assert_eq!((udp.actor(1), ran(&udp)), (stopped, before));
     assert_eq!(udp.zone().slot(peer), Some(1));
     assert_eq!(udp.zone().fault(), None);
-    updates(&mut udp, NETCODE_TIMEOUT_UPDATES);
+    udp.updates(NETCODE_TIMEOUT_UPDATES);
     expect_refusal(&mut udp, &named, Refusal::Revoked);
 
     // Seat 0 is unclaimed. An open retry must resolve to the peer's held

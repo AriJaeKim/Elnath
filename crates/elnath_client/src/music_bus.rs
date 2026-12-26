@@ -683,8 +683,9 @@ impl GainRamper {
     #[inline]
     fn step(&mut self, desired_target: f32, curve: RampCurve, full_ramp_samples: u32) -> f32 {
         let target = sanitize_gain(desired_target);
-        let target_changed = (target - self.target).abs() > f32::EPSILON;
-        if target_changed {
+        // Even a sub-epsilon change can be the final request for exact silence.
+        // retarget snaps tiny deltas without starting another ramp.
+        if target != self.target {
             self.retarget(target, curve, full_ramp_samples);
         } else if curve != self.curve {
             if (self.target - self.current).abs() > f32::EPSILON {
@@ -1155,6 +1156,45 @@ mod tests {
             stream.extend_from_slice(&frame);
         }
         stream
+    }
+
+    #[test]
+    fn invalid_targets_and_tiny_residuals_settle_to_exact_silence() {
+        let stems = std::array::from_fn(|_| Some(stereo_dc_stem(17, 0.4, -0.4)));
+        let tiny = f32::EPSILON / 2.;
+        let mut bus = MusicBusSource::new(stems, [tiny, 0., 1., 0.], 1.).unwrap();
+        let controls = bus.controls();
+        controls.set_all_targets([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 2.]);
+        assert_eq!(controls.all_targets(), [0., 0., 0., 1.]);
+        bus.mix_frame().unwrap();
+        assert_eq!(bus.current_stem_gain(StemKind::Pad), 0.);
+        for target in [tiny, f32::NAN, 3., f32::INFINITY, -0.5, f32::NEG_INFINITY] {
+            controls.set_master_gain(target);
+            let expected = if target == tiny {
+                tiny
+            } else if target == 3. {
+                1.
+            } else {
+                0.
+            };
+            assert_eq!(controls.master_gain(), expected);
+            for _ in 0..2 * MIN_FULL_RAMP_SAMPLES {
+                let frame = bus.mix_frame().unwrap();
+                assert!(
+                    frame
+                        .iter()
+                        .all(|x| x.is_finite() && x.abs() <= HEADROOM_LINEAR)
+                );
+            }
+            assert_eq!(bus.current_master_gain(), expected);
+            if expected == 0. {
+                assert_eq!(bus.mix_frame(), Some([0.; 2]));
+            }
+        }
+        assert_eq!(
+            StemKind::ALL.map(|s| bus.current_stem_gain(s)),
+            controls.all_targets()
+        );
     }
 
     #[test]
@@ -1722,5 +1762,33 @@ mod tests {
         );
         assert!(max_sample_peak <= HEADROOM_LINEAR);
         assert!(max_tp_l <= HEADROOM_LINEAR && max_tp_r <= HEADROOM_LINEAR);
+    }
+
+    /// See `live::profile` for the command.
+    #[test]
+    #[ignore = "release timing profile"]
+    fn profile_mix() {
+        use crate::live::profile::{FRAMES, Samples};
+        let stems = std::array::from_fn(|_| Some(stereo_dc_stem(48_000, 0.4, -0.4)));
+        let mut bus = MusicBusSource::new(stems, [0.5; MAX_STEMS], 1.).unwrap();
+        let controls = bus.controls();
+        for moving in [false, true] {
+            let mut samples = Samples::new();
+            for n in 0..FRAMES {
+                if moving {
+                    controls.set_master_gain(if n % 2 == 0 { 0.5 } else { 1. });
+                }
+                samples.take(|| {
+                    for _ in 0..480 {
+                        std::hint::black_box(bus.mix_frame());
+                    }
+                });
+            }
+            samples.print(if moving {
+                "music: mix 10 ms, gain moving"
+            } else {
+                "music: mix 10 ms, steady"
+            });
+        }
     }
 }

@@ -9,6 +9,7 @@ use elnath_core::TICKS_PER_SECOND;
 use elnath_net::*;
 use elnath_sim::RegionIntent;
 use lightyear::netcode::ConnectToken;
+use lightyear::prelude::LinkOf;
 
 const SETTLE: usize = 12;
 const HOUR_SECS: u64 = 3_600;
@@ -59,13 +60,23 @@ impl Zone {
         Some(view.owner?.slot)
     }
 
+    fn links(&mut self) -> usize {
+        let world = self.server.world_mut();
+        world.query::<&LinkOf>().iter(world).count()
+    }
+
     /// Join and wait until the zone has refused the link.
     fn refuse(&mut self, auth: Authentication) -> Refusal {
         let before = self.zone().refused();
+        let baseline = self.links();
         let who = self.join(auth);
+        assert_eq!(self.links(), baseline + 1);
         self.until("a refusal", |zone| zone.zone().refused() == before + 1);
+        assert_eq!(self.links(), baseline, "unseated link survived refusal");
+        self.clients[who].update();
+        assert!(Owner::disconnected(&self.clients[who]));
         self.pump(SETTLE);
-        // The refused client was sent nothing at all.
+        // The refused client received no zone data.
         assert_eq!(
             self.view(who),
             ZoneView {
@@ -164,10 +175,13 @@ fn only_verified_tokens_take_their_named_seats_and_refusals_change_nothing() {
     assert_eq!(zone.zone().slot(PeerId::Netcode(20)), Some(1));
 
     // A valid token for an occupied seat cannot displace its holder.
-    let rival = issue(&SEATS, Some(1), 30, now);
-    assert_eq!(zone.refuse(signed(&rival)), Refusal::SeatTaken);
-    assert_eq!(zone.zone().slot(PeerId::Netcode(20)), Some(1));
-    assert!(zone.zone().connected(1));
+    for id in 40..48 {
+        let rival = issue(&SEATS, Some(1), id, now);
+        assert_eq!(zone.refuse(signed(&rival)), Refusal::SeatTaken);
+        assert_eq!(zone.zone().slot(PeerId::Netcode(20)), Some(1));
+        assert!(zone.zone().connected(1));
+        assert_eq!(zone.seated(ren), Some(1));
+    }
 
     // An open token takes the first seat no peer holds, then the zone is full.
     let open = issue(&SEATS, None, 31, now);

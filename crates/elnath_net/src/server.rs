@@ -9,7 +9,7 @@ use crate::{
     RevocationList, SeatKey, SeatKeyRing, SeatToken, Submit, TICK, UnreliableTick, Who, ZoneStamp,
     cell, in_interest, ledger_dirty, protocol,
 };
-use bevy_app::{App, AppExit, FixedUpdate, Last, Update};
+use bevy_app::{App, AppExit, FixedUpdate, Last, PostUpdate, Update};
 use bevy_ecs::prelude::*;
 use elnath_core::{Disciplines, Inventory, ItemKind, PositionMm, RegionId, Skills, WorldBundle};
 use elnath_sim::{
@@ -17,7 +17,9 @@ use elnath_sim::{
     RegionIntent, Simulation, Task,
 };
 use elnath_worldgen::Prefetcher;
+use lightyear::connection::client::Disconnecting;
 use lightyear::netcode::USER_DATA_BYTES;
+use lightyear::prelude::endpoint::UdpLinkOfIO;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -695,7 +697,7 @@ impl Seat {
     }
 }
 
-/// On a link the server has looked at: seated, or refused with no seat.
+/// A connected link that owns a seat.
 #[derive(Component)]
 pub(crate) struct Seated;
 
@@ -1163,8 +1165,8 @@ impl ZoneServer {
     }
 
     /// Seat a newly connected link on the seat its verified token names. A
-    /// refused link is marked seen and gets nothing: no body, replication or
-    /// owner state. Neither path touches the atlas.
+    /// refused link gets no body, replication or owner state. Neither path
+    /// touches the atlas.
     fn admit(
         &mut self,
         world: &mut World,
@@ -1172,10 +1174,14 @@ impl ZoneServer {
         peer: PeerId,
         user_data: Option<&[u8; USER_DATA_BYTES]>,
     ) {
-        world.entity_mut(link).insert(Seated);
         if let Err(refusal) = self.seat(world, link, peer, user_data) {
             log_recent(&mut self.refusals, (peer, refusal));
             self.refused += 1;
+            // Remove Connected now. Lightyear flushes its handshake queue,
+            // then disconnects and despawns this ClientOf in Last this frame.
+            world.entity_mut(link).insert(Disconnecting);
+        } else {
+            world.entity_mut(link).insert(Seated);
         }
     }
 
@@ -1641,6 +1647,19 @@ fn poll_graceful_shutdown(signal: Res<GracefulShutdownSignal>, mut zone: ResMut<
 
 type Joining = (Entity, &'static RemoteId, Option<&'static TokenUserData>);
 type Unseen = (With<ClientOf>, With<Connected>, Without<Seated>);
+type UnclaimedUdp = (With<UdpLinkOfIO>, Without<Connecting>, Without<ClientOf>);
+
+/// The UDP endpoint opens a link for any datagram from a new address, and nothing
+/// else closes one that never starts a handshake: late traffic after a close, a
+/// retry while netcode still holds the client id, or a malformed request. Netcode
+/// reads new links in the same frame, so after the frame's packets are sent (a
+/// denial among them) every link left unclaimed is finished. A client that still
+/// wants in resends its request.
+fn discard_unclaimed_udp(unclaimed: Query<Entity, UnclaimedUdp>, mut commands: Commands) {
+    for link in &unclaimed {
+        commands.entity(link).try_despawn();
+    }
+}
 
 /// Every frame: free the seats of dead links, close revoked ones, seat new ones
 /// and take the latest submission from each. Lightyear clears unread messages
@@ -1841,6 +1860,7 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
     crate::metrics::register(&mut app);
     app.insert_resource(zone)
         .add_systems(Update, links)
+        .add_systems(PostUpdate, discard_unclaimed_udp.after(LinkSystems::Send))
         .add_systems(FixedUpdate, tick);
     app
 }
