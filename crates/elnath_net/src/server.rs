@@ -130,6 +130,31 @@ impl Frames {
     pub fn exits(&self) -> &[(u64, u16)] {
         &self.exits
     }
+
+    /// The frames and exits of the atlas ticks in `ticks`, to replay from a
+    /// checkpoint taken at `ticks.start`. `first` is the atlas tick before the
+    /// first frame of `self`. A run that crosses either end is split there. An
+    /// exit belongs to the step after its tick, so one at `ticks.end` is left
+    /// for the next range.
+    pub fn subrange(&self, first: u64, ticks: std::ops::Range<u64>) -> Self {
+        let mut end = first;
+        let runs = self.runs.iter().filter_map(|(count, inputs)| {
+            let start = end;
+            end += u64::from(*count);
+            let kept = end.min(ticks.end).saturating_sub(start.max(ticks.start));
+            // At most `count`, so it fits.
+            (kept > 0).then(|| (kept as u32, inputs.clone()))
+        });
+        Self {
+            runs: runs.collect(),
+            exits: self
+                .exits
+                .iter()
+                .filter(|exit| ticks.contains(&exit.0))
+                .copied()
+                .collect(),
+        }
+    }
 }
 
 impl std::ops::Deref for Frames {
@@ -144,15 +169,6 @@ impl<'a> IntoIterator for &'a Frames {
     type IntoIter = std::slice::Iter<'a, Run>;
     fn into_iter(self) -> Self::IntoIter {
         self.runs.iter()
-    }
-}
-
-impl FromIterator<Run> for Frames {
-    fn from_iter<I: IntoIterator<Item = Run>>(runs: I) -> Self {
-        Self {
-            runs: runs.into_iter().collect(),
-            exits: Vec::new(),
-        }
     }
 }
 
@@ -2199,7 +2215,8 @@ mod tests {
                 recipe_id,
                 maker_id: elnath_core::Maker::Actor(0),
                 started_tick: tick,
-                dedication_level: 1,
+                // What the unpractised crafter of `in_session` starts with.
+                dedication_level: 0,
                 input_purities: InputPurities::new(&[60, 60]).unwrap(),
                 streak: 0,
                 catalyst: Catalyst::None,
@@ -2392,6 +2409,7 @@ mod tests {
         const PAUSE: std::ops::Range<u32> = 62..72;
         const CANCEL: u32 = 141;
         let mut idle = Atlas::new(42, 1, empty_land).unwrap();
+        idle.enable_living();
         idle.step(&[IDLE]).unwrap();
         let mut session = blade_session(idle.tick());
         let (mut seat, mut client) = (Seat::default(), crate::Owner::default());
@@ -2447,6 +2465,7 @@ mod tests {
     fn an_idle_tonic_updates_its_owner_at_most_ten_times_a_second() {
         const SECOND: u32 = elnath_core::TICKS_PER_SECOND;
         let mut idle = Atlas::new(42, 1, empty_land).unwrap();
+        idle.enable_living();
         idle.step(&[IDLE]).unwrap();
         let mut session = session_of(elnath_core::RECIPE_HERBAL_TONIC, idle.tick());
         // Hot enough to steep on its own for the rest of the test.
@@ -2501,30 +2520,95 @@ mod tests {
         }
     }
 
+    /// A living world whose two actors stand outside the sanctuary.
+    fn land() -> Atlas {
+        let mut atlas = Atlas::new(42, 2, empty_land).unwrap();
+        atlas.enable_living();
+        // Out of the sanctuary around the flooded road.
+        let sheltered = |atlas: &Atlas| {
+            (0..2).any(|slot| {
+                let at = atlas.whereabouts(slot).unwrap().0;
+                let sim = atlas.region(at).unwrap();
+                let at = sim.actor(slot).unwrap().0;
+                sim.in_sanctuary([at[0], at[2]])
+            })
+        };
+        for _ in 0..600 {
+            if sheltered(&atlas) {
+                atlas.step(&[RegionIntent::Move([-75, 0, 0]); 2]).unwrap();
+            }
+        }
+        assert!(!sheltered(&atlas));
+        atlas
+    }
+
+    #[test]
+    fn a_checkpoint_replay_keeps_a_disconnect_inside_an_idle_run() {
+        let (_app, mut zone) = zone_of(land());
+        let first = zone.atlas.tick();
+        zone.seats[0].hold = Some(Submit {
+            seq: 1,
+            ticks: 1,
+            intent: RegionIntent::UseSkill {
+                skill: elnath_core::PRIMITIVE_LIGHT_STRIKE,
+                target: None,
+                aim: [1_000, 0],
+            },
+        });
+        let left = first + 10;
+        let end = left + 60;
+        // Around the strike, inside the idle run, at the exit and after it.
+        let splits = [first, first + 1, left - 4, left, left + 1, left + 20, end];
+        let mut checkpoints = Vec::new();
+        loop {
+            let tick = zone.atlas.tick();
+            if splits.contains(&tick) {
+                checkpoints.push((tick, zone.atlas.save().unwrap()));
+            }
+            if tick == end {
+                break;
+            }
+            if tick == left {
+                zone.seats[0].disconnect(tick, 1);
+            }
+            zone.step();
+            assert_eq!(zone.fault, None);
+        }
+        let frames = zone.frames();
+        let lengths: Vec<_> = frames.iter().map(|run| run.0).collect();
+        assert_eq!(lengths, [1, 69], "one idle run spans the disconnect");
+        assert_eq!(frames.exits(), [(left, 0)]);
+        assert_eq!(&frames.subrange(first, first..end), frames);
+
+        let digest = zone.atlas.digest().unwrap();
+        let resume = |(_, saved): &(u64, Vec<u8>)| Atlas::restore(empty_land, saved).unwrap();
+        for (i, from) in checkpoints.iter().enumerate() {
+            for to in &checkpoints[i..] {
+                let part = frames.subrange(first, from.0..to.0);
+                let kept = (from.0..to.0).contains(&left);
+                assert_eq!(part.exits().len(), usize::from(kept));
+                let replayed = replay(resume(from), &part).unwrap();
+                assert_eq!(replayed.tick(), to.0);
+                assert_eq!(
+                    replayed.digest().unwrap(),
+                    resume(to).digest().unwrap(),
+                    "{} to {}",
+                    from.0,
+                    to.0
+                );
+            }
+        }
+        // The exit is what the digest depends on.
+        let mut lossy = frames.subrange(first, left..end);
+        lossy.exits.clear();
+        let lossy = replay(resume(&checkpoints[3]), &lossy).unwrap();
+        assert_ne!(lossy.digest().unwrap(), digest);
+    }
+
     /// MECHANICS_LOCK.md: an encounter ends on disconnect.
     #[test]
     fn a_disconnect_ends_the_encounter_and_replays() {
         use elnath_sim::fighter::SpiritPhase;
-        let land = || {
-            let mut atlas = Atlas::new(42, 2, empty_land).unwrap();
-            atlas.enable_living();
-            // Out of the sanctuary around the flooded road.
-            let sheltered = |atlas: &Atlas| {
-                (0..2).any(|slot| {
-                    let at = atlas.whereabouts(slot).unwrap().0;
-                    let sim = atlas.region(at).unwrap();
-                    let at = sim.actor(slot).unwrap().0;
-                    sim.in_sanctuary([at[0], at[2]])
-                })
-            };
-            for _ in 0..600 {
-                if sheltered(&atlas) {
-                    atlas.step(&[RegionIntent::Move([-75, 0, 0]); 2]).unwrap();
-                }
-            }
-            assert!(!sheltered(&atlas));
-            atlas
-        };
         let spirit = |zone: &ZoneServer, slot| {
             let sim = zone.sim(slot).unwrap();
             sim.training_spirit(slot).map(|spirit| spirit.phase)

@@ -75,7 +75,7 @@ fn sample_living_region(region_id: RegionId, tick: u64, day: u64) -> LivingRegio
                 item: ItemKind::Pot,
                 quantity: 2,
                 min_quality: 50,
-                price_coins: 120,
+                price_coins: 200,
                 region_id,
                 origin_biome: None,
                 posted_day: day,
@@ -174,7 +174,7 @@ fn sample_living_region(region_id: RegionId, tick: u64, day: u64) -> LivingRegio
                 1,
                 NoticeEscrow {
                     poster: 0,
-                    coins: 120,
+                    coins: 200,
                     delivered: 0,
                 },
             )]),

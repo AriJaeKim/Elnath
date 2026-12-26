@@ -841,6 +841,24 @@ fn restore_rejects_a_notice_escrow_its_poster_never_funded() {
     forged("a funded card without its escrow", &|civics| {
         civics["notice_escrows"] = serde_json::json!({});
     });
+    // The card and its escrow agree in each of these, but not with the formula.
+    for (label, coins) in [
+        ("a raised bounty", card.price_coins + 1),
+        ("a lowered bounty", card.price_coins - 1),
+    ] {
+        forged(label, &|civics| {
+            civics["notices"]["cards"][0]["price_coins"] = coins.into();
+            civics["notice_escrows"][&id]["coins"] = coins.into();
+        });
+    }
+    forged("a bounty for more units than were funded", &|civics| {
+        civics["notices"]["cards"][0]["quantity"] = 2.into();
+    });
+    forged("an unfunded shortage card", &|civics| {
+        civics["notices"]["cards"][0]["kind"] = "ShortageHelp".into();
+        civics["notices"]["cards"][0]["price_coins"] = 0.into();
+        civics["notice_escrows"] = serde_json::json!({});
+    });
     forged("a card from another region", &|civics| {
         civics["notices"]["cards"][0]["region_id"]["x"] = 1.into();
     });

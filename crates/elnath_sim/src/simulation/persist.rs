@@ -242,9 +242,11 @@ impl Simulation {
             && ListingId::of(item).is_none_or(|id| state.market.position(id).is_none())
     }
 
-    /// `slot` is the actor who owns this crafter.
+    /// `slot` is the actor who owns this crafter. Nothing starts a mastery
+    /// session at living revision 0, so one saved there is forged.
     pub(super) fn valid_crafter(&self, slot: usize, crafter: &Crafter, state: &State) -> bool {
         crafter.valid(slot, state.actors.len(), state.tick)
+            && (state.living.rev != 0 || crafter.craft_session().is_none())
             && crafter
                 .inventory()
                 .items()

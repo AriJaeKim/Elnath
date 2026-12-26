@@ -580,16 +580,22 @@ impl Crafter {
     }
 
     /// Whether `session` is one this crafter could have started: their own, with
-    /// no catalyst (none has a cost yet), and with its inputs still in the pack.
-    /// The pack is locked while a session runs, so the inputs cannot have moved.
+    /// no catalyst (none has a cost yet), at their own dedication and streak, and
+    /// with its inputs still in the pack. The pack is locked while a session runs
+    /// and so is every way to practise a craft discipline or change the streak,
+    /// so none of these can have moved since the start.
     fn owns_session(&self, session: &CraftSession, slot: usize, registry: &RulesRegistry) -> bool {
         session.maker_id == Maker::Actor(slot)
             && session.catalyst.is_none()
             && registry.recipe(session.recipe_id).is_some_and(|recipe| {
-                find_input_slots(&self.inventory, &recipe.inputs).is_some_and(|(slots, count)| {
-                    input_purities_for_slots(&self.inventory, &slots[..count])
-                        == session.input_purities
-                })
+                session.dedication_level == self.disciplines.level(recipe.discipline, registry)
+                    && session.streak == self.craft_streak_for(recipe.output)
+                    && find_input_slots(&self.inventory, &recipe.inputs).is_some_and(
+                        |(slots, count)| {
+                            input_purities_for_slots(&self.inventory, &slots[..count])
+                                == session.input_purities
+                        },
+                    )
             })
     }
 

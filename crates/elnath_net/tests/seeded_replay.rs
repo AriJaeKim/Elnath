@@ -12,7 +12,8 @@ use elnath_sim::{
 struct Trace {
     atlas: Atlas,
     frames: Frames,
-    checkpoints: Vec<(usize, String)>,
+    /// Atlas tick and digest.
+    checkpoints: Vec<(u64, String)>,
     random: u64,
 }
 
@@ -41,7 +42,7 @@ impl Trace {
 
     fn checkpoint(&mut self) {
         self.checkpoints
-            .push((self.frames.len(), self.atlas.digest().unwrap()));
+            .push((self.atlas.tick(), self.atlas.digest().unwrap()));
     }
 
     fn home(&self) -> &Simulation {
@@ -179,19 +180,21 @@ fn seeded_journals_match_full_and_checkpoint_replays() {
         let full = replay(fresh(seed), &trace.frames).unwrap();
         assert_eq!(full.digest().unwrap(), expected, "full seed {seed}");
         let mut resumed = fresh(seed);
-        let mut start = 0;
+        let first = resumed.tick();
+        let mut start = first;
         for (end, digest) in trace.checkpoints {
-            resumed = replay(resumed, &trace.frames[start..end].iter().cloned().collect()).unwrap();
-            assert_eq!(resumed.digest().unwrap(), digest, "seed {seed} frame {end}");
+            resumed = replay(resumed, &trace.frames.subrange(first, start..end)).unwrap();
+            assert_eq!(resumed.digest().unwrap(), digest, "seed {seed} tick {end}");
             resumed = Atlas::restore(common::source, &resumed.save().unwrap()).unwrap();
             assert_eq!(
                 resumed.digest().unwrap(),
                 digest,
-                "restore seed {seed} frame {end}"
+                "restore seed {seed} tick {end}"
             );
             start = end;
         }
-        resumed = replay(resumed, &trace.frames[start..].iter().cloned().collect()).unwrap();
+        let rest = trace.frames.subrange(first, start..trace.atlas.tick());
+        resumed = replay(resumed, &rest).unwrap();
         assert_eq!(resumed.digest().unwrap(), expected, "resume seed {seed}");
         assert_eq!(resumed.save().unwrap(), full.save().unwrap(), "seed {seed}");
     }

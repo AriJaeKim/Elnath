@@ -501,7 +501,7 @@ fn rejected_class_change_mutates_nothing() {
             recipe_id: RECIPE_BLADE,
             maker_id: Maker::Actor(0),
             started_tick: 0,
-            dedication_level: 1,
+            dedication_level: 0,
             input_purities: InputPurities::new(&[50, 50]).unwrap(),
             streak: 0,
             catalyst: CraftCatalyst::None,

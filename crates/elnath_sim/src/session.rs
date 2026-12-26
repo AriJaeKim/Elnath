@@ -1,5 +1,20 @@
 //! Tick-zero recordings. A change applies to the whole frame until the next
 //! change, just as the solo journal holds an intent. Actor IDs are frame indices.
+//!
+//! Compatibility: replay applies today's rules to every tick, so a recording
+//! that holds an input they refuse fails to load with `Tick {tick}: {reason}`.
+//! It is never replayed to another result. Recordings at `living_rev = 0` are
+//! unaffected by living rules, which refuse every living intent there. At
+//! `living_rev = 1`, recordings made before hardening H1 can fail in four cases:
+//! - `PRIMITIVE_FORAGE_HARVEST` during the actor's own craft session;
+//! - `AdvanceClass` or `SetFocus` while their Training Spirit is awake and their
+//!   own action is neutral;
+//! - living rules enabled after tick zero, whose tick was not recorded
+//!   (`living_since`), if starting at tick zero changes the result;
+//! - an `i16::MIN` aim that wakes a spirit, whose negation used to overflow.
+//!
+//! No shipped caller records at revision 1 and no such recording is committed,
+//! so these rules have no version of their own.
 use crate::{
     Atlas, Crossing, RegionCoord, RegionId, RegionIntent, RulesDigest, Simulation, WorldBundle,
 };
