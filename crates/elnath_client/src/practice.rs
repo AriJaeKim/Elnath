@@ -373,10 +373,18 @@ fn sample(
     keys: Res<ButtonInput<KeyCode>>,
     owner: Res<live::input_owner::InputOwner>,
     mut input: ResMut<Input>,
+    bout: Option<ResMut<Bout>>,
 ) {
     use KeyCode::*;
     if !owner.gameplay() {
         *input = Input::default();
+        // A fixed tick may already have buffered the next swing in the bout.
+        // Leave the current swing and its recovery running.
+        if let Some(mut bout) = bout
+            && bout.queued.is_some()
+        {
+            bout.queued = None;
+        }
         return;
     }
     if keys.just_pressed(KeyJ) {

@@ -32,6 +32,10 @@ impl InputOwner {
         self.current == Owner::Gameplay
     }
 
+    pub(super) fn gameplay_generation(&self) -> Option<u64> {
+        self.gameplay().then_some(self.generation)
+    }
+
     pub(super) fn owns(&self, panel: PanelId) -> bool {
         self.current == Owner::InteractivePanel(panel)
     }
@@ -44,11 +48,12 @@ impl InputOwner {
         captured: bool,
     ) -> Owner {
         use KeyCode::*;
-        if studio || keys.just_pressed(KeyK) {
-            return Owner::Studio;
-        }
+        // Profile captures open Studio with K while the script holds F.
         if captured {
             return Owner::Gameplay;
+        }
+        if studio || keys.just_pressed(KeyK) {
+            return Owner::Studio;
         }
         if photo || keys.just_pressed(F10) {
             return Owner::Photo;
@@ -123,6 +128,15 @@ mod tests {
         tests::{client, frame, press, sim},
     };
     use KeyCode::*;
+    use bevy::{
+        camera::RenderTarget,
+        picking::{
+            backend::HitData,
+            events::{Pointer, PointerCancel, PointerClick, PointerPress, PointerRelease},
+            pointer::{Location, PointerButton, PointerId},
+        },
+        ui_widgets::Button,
+    };
     use elnath_core::CLASS_BLADESMITH;
     use elnath_sim::RegionIntent;
 
@@ -299,6 +313,29 @@ mod tests {
     }
 
     #[test]
+    fn profile_capture_opens_studio_while_held_gather_completes() {
+        let mut app = client();
+        crate::smoke::profile_input(&mut app);
+        // The script presses K and holds F on its first frame.
+        for _ in 0..2 {
+            frame(&mut app, 250);
+            assert!(app.world().resource::<Studio>().open);
+            assert_eq!(app.world().resource::<Controls>().work, Some(KeyF));
+        }
+        assert!(sim(&app).task(0).is_some());
+        for _ in 2..12 {
+            frame(&mut app, 250);
+        }
+        assert!(app.world().resource::<Studio>().open);
+        let sim = sim(&app);
+        assert_eq!(sim.inventory(0).unwrap().items().len(), 2);
+        assert_eq!(
+            sim.skills(0).unwrap().level(elnath_core::Skill::Foraging),
+            1
+        );
+    }
+
+    #[test]
     fn studio_preempts_photo_and_generation_tracks_only_owner_changes() {
         let mut app = photo_client();
         for (keys, expected, generation) in [
@@ -316,52 +353,109 @@ mod tests {
         }
     }
 
+    fn idle_forge(app: &mut App) -> Entity {
+        let (journal, valley) = forge_journal(false);
+        app.insert_resource(journal).insert_resource(valley);
+        frame(app, 0);
+        // An idle forge exposes exactly one button (Start).
+        app.world_mut()
+            .query_filtered::<(Entity, &Visibility), With<Button>>()
+            .iter(app.world())
+            .find(|(_, v)| **v == Visibility::Inherited)
+            .unwrap()
+            .0
+    }
+
+    fn primary_press(entity: Entity) -> PointerPress {
+        PointerPress {
+            entity,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: RenderTarget::Image(Handle::<Image>::default().into())
+                        .normalize(None)
+                        .unwrap(),
+                    position: Vec2::ZERO,
+                },
+            ),
+            button: PointerButton::Primary,
+            hit: HitData::new(Entity::PLACEHOLDER, 0., None, None),
+            count: 1,
+        }
+    }
+
+    fn primary_click(entity: Entity) -> PointerClick {
+        let down = primary_press(entity);
+        PointerClick {
+            entity,
+            pointer: down.pointer,
+            button: down.button,
+            hit: down.hit,
+            duration: std::time::Duration::from_millis(50),
+            count: 1,
+        }
+    }
+
+    #[test]
+    fn craft_requires_an_uninterrupted_gameplay_press() {
+        let mut app = client();
+        let start = idle_forge(&mut app);
+        for during_focus in [true, false] {
+            if during_focus {
+                chord(&mut app, &[KeyP]);
+            }
+            app.world_mut().trigger(primary_press(start));
+            if !during_focus {
+                chord(&mut app, &[KeyP]);
+            }
+            assert!(app.world().resource::<FocusPanel>().open);
+            chord(&mut app, &[Escape]);
+            assert!(app.world().resource::<InputOwner>().gameplay());
+            // Bevy delivers Click before Release on pointer up.
+            app.world_mut().trigger(primary_click(start));
+            assert_empty(&app);
+            let down = primary_press(start);
+            app.world_mut().trigger(PointerRelease {
+                entity: start,
+                pointer: down.pointer,
+                button: down.button,
+                hit: down.hit,
+            });
+        }
+        // A release without a click (or a cancellation) disarms a valid press.
+        let down = primary_press(start);
+        app.world_mut().trigger(down.clone());
+        app.world_mut().trigger(PointerRelease {
+            entity: start,
+            pointer: down.pointer.clone(),
+            button: down.button,
+            hit: down.hit.clone(),
+        });
+        app.world_mut().trigger(primary_click(start));
+        assert_empty(&app);
+        app.world_mut().trigger(down.clone());
+        app.world_mut().trigger(PointerCancel {
+            entity: start,
+            pointer: down.pointer,
+            hit: down.hit,
+        });
+        app.world_mut().trigger(primary_click(start));
+        assert_empty(&app);
+        frame(&mut app, 34);
+        assert!(!sim(&app).owner_mastery(0).unwrap().mastery.is_active());
+    }
+
     #[test]
     fn studio_and_photo_block_gameplay_and_craft_clicks_on_entry_active_and_exit() {
-        use bevy::{
-            camera::RenderTarget,
-            picking::{
-                backend::HitData,
-                events::{Pointer, PointerClick},
-                pointer::{Location, PointerButton, PointerId},
-            },
-            ui_widgets::Button,
-        };
-
         for toggle in [KeyK, F10] {
             let mut app = photo_client();
-            let (journal, valley) = forge_journal(false);
-            app.insert_resource(journal).insert_resource(valley);
-            frame(&mut app, 0);
-            // An idle forge exposes exactly one button (Start). Deliver a real
-            // primary click in the picking phase alongside each R edge.
-            let start = app
-                .world_mut()
-                .query_filtered::<(Entity, &Visibility), With<Button>>()
-                .iter(app.world())
-                .find(|(_, v)| **v == Visibility::Inherited)
-                .unwrap()
-                .0;
+            let start = idle_forge(&mut app);
             app.add_systems(
                 PreUpdate,
                 (move |keys: Res<ButtonInput<KeyCode>>, mut commands: Commands| {
                     if keys.just_pressed(KeyR) {
-                        commands.trigger(PointerClick {
-                            entity: start,
-                            pointer: Pointer::new(
-                                PointerId::Mouse,
-                                Location {
-                                    target: RenderTarget::Image(Handle::<Image>::default().into())
-                                        .normalize(None)
-                                        .unwrap(),
-                                    position: Vec2::ZERO,
-                                },
-                            ),
-                            button: PointerButton::Primary,
-                            hit: HitData::new(Entity::PLACEHOLDER, 0., None, None),
-                            duration: std::time::Duration::from_millis(50),
-                            count: 1,
-                        });
+                        commands.trigger(primary_press(start));
+                        commands.trigger(primary_click(start));
                     }
                 })
                 .in_set(PickingSystems::Hover)

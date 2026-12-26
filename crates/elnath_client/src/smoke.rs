@@ -108,29 +108,24 @@ impl Plugin for Smoke {
             crate::render_qa::register(app);
             return;
         }
-        app.add_systems(
-            PreUpdate,
-            gather
-                .after(bevy::input::InputSystems)
-                .before(crate::live::sample),
-        )
-        .add_systems(Update, capture)
-        .add_systems(
-            Update,
-            frame_custom_avatar
-                .after(crate::follow)
-                .run_if(resource_exists::<crate::RegionJournal>)
-                .run_if(not(resource_exists::<Suite>))
-                .run_if(any_with_component::<silk::CustomAvatar>),
-        )
-        .add_systems(
-            PostUpdate,
-            qa::hold_eyes_open::<silk::CustomAvatar>
-                .before(bevy_vrm1::prelude::VrmSystemSets::Expressions)
-                .run_if(resource_exists::<crate::RegionJournal>)
-                .run_if(not(resource_exists::<Suite>)),
-        )
-        .add_systems(Update, portrait.after(crate::follow));
+        register_gather(app)
+            .add_systems(Update, capture)
+            .add_systems(
+                Update,
+                frame_custom_avatar
+                    .after(crate::follow)
+                    .run_if(resource_exists::<crate::RegionJournal>)
+                    .run_if(not(resource_exists::<Suite>))
+                    .run_if(any_with_component::<silk::CustomAvatar>),
+            )
+            .add_systems(
+                PostUpdate,
+                qa::hold_eyes_open::<silk::CustomAvatar>
+                    .before(bevy_vrm1::prelude::VrmSystemSets::Expressions)
+                    .run_if(resource_exists::<crate::RegionJournal>)
+                    .run_if(not(resource_exists::<Suite>)),
+            )
+            .add_systems(Update, portrait.after(crate::follow));
     }
 }
 
@@ -145,6 +140,25 @@ fn frame_custom_avatar(
     let focus = player.translation + Vec3::Y * 0.86;
     **camera = Transform::from_translation(focus + player.rotation * Vec3::new(0., 0.12, 2.34))
         .looking_at(focus, Vec3::Y);
+}
+
+fn register_gather(app: &mut App) -> &mut App {
+    app.add_systems(
+        PreUpdate,
+        gather
+            .after(bevy::input::InputSystems)
+            .before(crate::live::input_owner::resolve)
+            .before(crate::live::sample),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn profile_input(app: &mut App) {
+    app.insert_resource(Capture {
+        preview_profile: true,
+        ..Capture::marker()
+    });
+    register_gather(app);
 }
 
 // Exercise the same held input as a player. The second harvest raises Foraging.
