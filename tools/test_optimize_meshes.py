@@ -20,7 +20,7 @@ AVATARS = Path(__file__).resolve().parents[1] / "assets/avatars"
 
 
 def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5, edit=None,
-        order=None, changes=None):
+        order=None, changes=None, images=(), motion=None):
     """A skinned, morphed quad with soft masks and VRM data."""
     doc = dict(
         asset=dict(version="2.0", copyright="CC0-1.0"), extensionsUsed=["VRMC_vrm"],
@@ -56,6 +56,20 @@ def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5
     part = dict(attributes=attributes, material=0, targets=[dict(POSITION=delta)],
                 indices=add(struct.pack(f"<{len(indices)}H", *indices), len(indices), 5123, "SCALAR"))
     doc["meshes"] = [dict(primitives=[part])]
+    if motion is not None:
+        times = add(struct.pack("<2f", 0, 1), 2, tool.FLOAT, "SCALAR")
+        offsets = add(struct.pack("<6f", 0, 0, 0, motion, 0, 0), 2, tool.FLOAT, "VEC3")
+        doc["animations"] = [dict(samplers=[dict(input=times, output=offsets)],
+                                  channels=[dict(sampler=0, target=dict(node=0, path="translation"))])]
+    if images:
+        doc["images"] = []
+        doc["samplers"] = [dict(wrapS=10497)]
+        doc["textures"] = []
+        for i, data in enumerate(images):
+            doc["images"].append(dict(bufferView=len(doc["bufferViews"]), mimeType="image/png"))
+            doc["bufferViews"].append(dict(buffer=0, byteOffset=len(blob), byteLength=len(data)))
+            blob.extend(data + bytes(-len(data) % 4))
+            doc["textures"].append(dict(source=i, sampler=0))
     doc["buffers"] = [dict(byteLength=len(blob))]
     if edit:
         edit(doc)
@@ -142,6 +156,75 @@ class MeshTool(unittest.TestCase):
         self.assertEqual(len(self.reports), 2)
         self.assertTrue(set(tool.GLTFPACK_FLAGS) <= set(self.command))
         self.assertNotIn(str(self.source), self.command)
+
+    def test_blended_overlapping_faces_keep_draw_order(self):
+        def blend(doc):
+            doc["materials"][0].update(alphaMode="BLEND")
+        # Both triangles cover the bottom edge and overlap below the diagonals.
+        source = dict(edit=blend, indices=(0, 1, 2, 0, 1, 3))
+        self.assertEqual(self.pack(source=source, edit=blend, indices=(0, 1, 3, 0, 1, 2)), 2)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.pack(source=source, edit=blend, indices=(1, 2, 0, 1, 3, 0)), 0)
+
+    def test_bone_transforms_hierarchy_and_scene_roots(self):
+        def rig(doc):
+            doc["nodes"].extend([dict(name="root", children=[0]), dict(name="other")])
+            doc.update(scene=0, scenes=[dict(nodes=[1, 2, 3]), dict(nodes=[1])])
+
+        def reparent(doc):
+            doc["nodes"][3]["children"] = doc["nodes"][2].pop("children")
+
+        for change in (
+            lambda d: d["nodes"][0].update(translation=[0, 1, 0]),
+            lambda d: d["nodes"][0].update(rotation=[1, 0, 0, 0]),
+            lambda d: d["nodes"][0].update(scale=[2, 1, 1]),
+            lambda d: d["nodes"][0].update(matrix=[2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+            reparent, lambda d: d.update(scene=1), lambda d: d["scenes"][0]["nodes"].pop(),
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(self.pack(source=dict(edit=rig), edit=lambda d: (rig(d), change(d))), 2)
+                self.assertFalse(self.output.exists())
+        self.assertEqual(self.pack(edit=lambda d: d["nodes"][0].update(
+            translation=[0, 0, 0], rotation=[0, 0, 0, 1], scale=[1, 1, 1])), 0)
+
+    def test_image_bytes_textures_and_samplers(self):
+        images = (b"red!", b"blue")
+        for packed in (dict(images=images[::-1]),
+                       dict(images=images, edit=lambda d: d["textures"].reverse()),
+                       dict(images=images, edit=lambda d: d["samplers"][0].update(wrapS=33071))):
+            with self.subTest(packed=packed):
+                self.assertEqual(self.pack(source=dict(images=images), **packed), 2)
+                self.assertFalse(self.output.exists())
+
+    def test_target_names_cannot_swap(self):
+        def names(doc, labels):
+            mesh = doc["meshes"][0]
+            mesh["primitives"][0]["targets"].append(dict(POSITION=0))
+            mesh["extras"] = dict(targetNames=labels)
+        self.assertEqual(self.pack(source=dict(edit=lambda d: names(d, ["blink", "smile"])),
+                                   edit=lambda d: names(d, ["smile", "blink"])), 2)
+        self.assertFalse(self.output.exists())
+
+    def test_animation_channels_and_sampler_values(self):
+        def retarget(doc):
+            doc["animations"][0]["channels"][0]["target"]["node"] = 1
+        for packed in (dict(motion=2), dict(motion=1, edit=retarget)):
+            self.assertEqual(self.pack(source=dict(motion=1), **packed), 2)
+            self.assertFalse(self.output.exists())
+
+        def renumber(doc):
+            sampler = doc["animations"][0]["samplers"][0]
+            doc["accessors"].append(doc["accessors"][sampler["output"]])
+            sampler.update(output=len(doc["accessors"]) - 1, interpolation="LINEAR")
+        self.assertEqual(self.pack(source=dict(motion=1), motion=1, edit=renumber), 0)
+
+    def test_data_uri_compares_decoded_image_content(self):
+        def inline(doc):
+            doc["images"] = [dict(uri="data:image/png;base64,cmVkIQ==")]
+        def embedded(doc):
+            doc.pop("textures")
+            doc.pop("samplers")
+        self.assertEqual(self.pack(source=dict(images=(b"red!",), edit=embedded), edit=inline), 0)
 
     def test_lossless_cache_and_vertex_reorder_with_cyclic_rotation(self):
         # New indices name old vertices (1, 3, 2) and (0, 1, 2).

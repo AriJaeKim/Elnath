@@ -262,6 +262,7 @@ class Checker:
         self.warnings = []
         self.triangles = 0
         self.layouts = {}
+        self.expanded_bytes = 0
 
     def error(self, text):
         self.errors.append(text)
@@ -338,6 +339,96 @@ class Checker:
             if stride is not None and not (type(stride) is int and 4 <= stride <= 252 and stride % 4 == 0):
                 self.error(f"{where}.byteStride is {stride!r}")
 
+    def read_view(self, source, count, element, size, where, *, sparse=False):
+        """Check the range even when the bytes are external and cannot be read."""
+        index = source.get("bufferView")
+        if not self.index(index, self.bufferViews, f"{where}.bufferView"):
+            return
+        view = self.bufferViews[index]
+        if sparse and ("byteStride" in view or "target" in view):
+            self.error(f"{where} requires a tightly packed view without a target")
+            return
+        stride = view.get("byteStride", element)
+        offset = source.get("byteOffset", 0)
+        start, room = view.get("byteOffset", 0), view.get("byteLength")
+        if not all(map(is_count, (offset, start, room, stride))) or stride < element:
+            self.error(f"{where} has an invalid offset or stride")
+            return
+        if offset % size or (offset + start) % size:
+            self.error(f"{where} is not aligned to {size} bytes")
+            return
+        length = stride * (count - 1) + element
+        if offset + length > room:
+            self.error(f"{where} runs past its buffer view")
+            return
+        if (view.get("buffer") != 0 or self.binary is None or not self.buffers
+                or "uri" in self.buffers[0] or start + offset + length > len(self.binary)):
+            return  # check_buffers reported external data or a broken view
+        return self.binary[start + offset:start + offset + length], stride
+
+    def sparse_data(self, sparse, count, element, size, where):
+        n = sparse.get("count") if isinstance(sparse, dict) else None
+        if not is_count(n) or not 0 < n <= count:
+            self.error(f"{where}.count is invalid")
+            return
+        indices, values = sparse.get("indices"), sparse.get("values")
+        if not isinstance(indices, dict) or not isinstance(values, dict):
+            self.error(f"{where} requires indices and values objects")
+            return
+        component = indices.get("componentType")
+        if type(component) is not int or component not in INDEX_COMPONENT_TYPES:
+            self.error(f"{where}.indices.componentType is invalid")
+            return
+        code, width = COMPONENTS[component]
+        ids = self.read_view(indices, n, width, width, f"{where}.indices", sparse=True)
+        data = self.read_view(values, n, element, size, f"{where}.values", sparse=True)
+        if ids and data:
+            return struct.iter_unpack("<" + code, ids[0]), data[0]
+
+    def accessor_layout(self, accessor, count, element, size, where):
+        base = None
+        if "bufferView" in accessor:
+            base = self.read_view(accessor, count, element, size, where)
+            if "sparse" not in accessor:
+                return base
+        elif accessor.get("byteOffset", 0) != 0:
+            self.error(f"{where} has an offset without a buffer view")
+            return
+        updates = None
+        if "sparse" in accessor:
+            updates = self.sparse_data(accessor["sparse"], count, element, size, f"{where}.sparse")
+            if not updates or ("bufferView" in accessor and not base):
+                return
+        # A tiny document can declare arbitrarily large implicit zero buffers.
+        self.expanded_bytes += count * element
+        if self.expanded_bytes > MAX_FILE_BYTES:
+            self.error(f"{where} exceeds the expanded accessor byte limit")
+            return
+        packed = bytearray(count * element)
+        if base:
+            span, stride = base
+            if stride == element:
+                packed[:] = span
+            else:
+                for i in range(count):
+                    packed[i * element:(i + 1) * element] = span[i * stride:i * stride + element]
+        if updates:
+            indices, data = updates
+            previous = -1
+            for i, (index,) in enumerate(indices):
+                if not previous < index < count:
+                    self.error(f"{where}.sparse indices must increase strictly within 0..{count - 1}")
+                    return
+                # Substitutions must not hide non-finite floats in the original buffer.
+                if base and accessor["componentType"] == FLOAT:
+                    original = struct.unpack_from(f"<{element // size}f", packed, index * element)
+                    if not all(map(math.isfinite, original)):
+                        self.error(f"{where} contains NaN or infinity")
+                        return
+                packed[index * element:(index + 1) * element] = data[i * element:(i + 1) * element]
+                previous = index
+        return memoryview(packed), element
+
     def check_accessor(self, i):
         accessor = self.accessors[i]
         where = f"accessors[{i}]"
@@ -356,35 +447,15 @@ class Checker:
         low, high = accessor.get("min"), accessor.get("max")
         if low and high and any(a > b for a, b in zip(low, high)):
             self.error(f"{where} has min above max")
-        if "sparse" in accessor:
-            self.warnings.append(f"{where} is sparse and its substituted values were not read")
-        if "bufferView" not in accessor:
-            return
-        if not self.index(accessor["bufferView"], self.bufferViews, f"{where}.bufferView"):
-            return
-        view = self.bufferViews[accessor["bufferView"]]
-        code, size = COMPONENTS[component]
+        size = COMPONENTS[component][1]
         rows = MATRIX_ROWS.get(kind)
         # Matrix columns start on four-byte boundaries.
         element = rows * (rows * size + 3 & ~3) if rows else width * size
-        stride = view.get("byteStride", element)
-        offset, start, room = accessor.get("byteOffset", 0), view.get("byteOffset", 0), view.get("byteLength")
-        if not all(map(is_count, (offset, start, room, stride))) or stride < element:
-            self.error(f"{where} has an invalid offset or stride")
+        layout = self.accessor_layout(accessor, count, element, size, where)
+        if layout is None:
             return
-        if (offset + start) % size:
-            self.error(f"{where} is not aligned to {size} bytes")
-        if offset + stride * (count - 1) + element > room:
-            self.error(f"{where} runs past its buffer view")
-            return
-        if view.get("buffer") != 0 or self.binary is None:
-            return
-        first = start + offset
-        span = self.binary[first:first + stride * (count - 1) + element]
-        if len(span) < stride * (count - 1) + element:
-            return  # the buffer check has reported it
-        if "sparse" not in accessor:
-            self.layouts[i] = (span, stride)
+        self.layouts[i] = layout
+        span, stride = layout
         if component != FLOAT:
             return
         if stride != element:
@@ -392,15 +463,14 @@ class Checker:
             for row in range(count):
                 packed += span[row * stride:row * stride + element]
             span = packed
-        values = array("f", bytes(span))
+        values = array("f")
+        values.frombytes(span)
         if sys.byteorder == "big":
             values.byteswap()
         # A sum of finite 32-bit floats cannot overflow a 64-bit one.
         if not math.isfinite(sum(values)):
             self.error(f"{where} contains NaN or infinity")
             return
-        if "sparse" in accessor:
-            return  # bounds and normals describe the substituted values, not this base data
         if i in self.normals and width == 3:
             bad = sum(abs(math.hypot(*normal) - 1) > UNIT_TOLERANCE
                       for normal in zip(values[::3], values[1::3], values[2::3]))
@@ -477,10 +547,9 @@ class Checker:
             for j, primitive in enumerate(primitives):
                 self.check_primitive(primitive, f"meshes[{i}].primitives[{j}]", limits.get(i))
 
-    def attribute_rows(self, index, where):
-        """Read only the dense, bounds-checked elements, skipping stride padding."""
+    def attribute_rows(self, index):
+        """Use effective values. Missing layouts were already diagnosed or warned."""
         if index not in self.layouts:
-            self.error(f"{where} requires readable, dense embedded data")
             return iter(())
         span, stride = self.layouts[index]
         row = self.accessors[index]
@@ -512,6 +581,11 @@ class Checker:
         weights_sets = set()
         weights = []
         for name, accessor in attributes.items():
+            allowed, family = attribute_types(name)
+            if family == "JOINTS":
+                joints_sets.add(name.partition("_")[2])
+            elif family == "WEIGHTS":
+                weights_sets.add(name.partition("_")[2])
             if not self.index(accessor, self.accessors, f"{where}.{name}"):
                 continue
             row = self.accessors[accessor]
@@ -521,10 +595,9 @@ class Checker:
             if name in SOFT_MASKS:
                 if (row.get("type"), component) != ("SCALAR", FLOAT) or normalized is not False:
                     self.error(f"{where}.{name} is not a float scalar")
-                elif any(not 0 <= x <= 1 for x, in self.attribute_rows(accessor, f"{where}.{name}")):
+                elif any(not 0 <= x <= 1 for x, in self.attribute_rows(accessor)):
                     self.error(f"{where}.{name} must contain finite values in [0, 1]")
             elif not name.startswith("_"):
-                allowed, family = attribute_types(name)
                 if allowed is None:
                     self.error(f"{where}.{name} is not a glTF attribute")
                 elif str(row.get("type")) not in allowed:
@@ -533,7 +606,7 @@ class Checker:
                     if component not in JOINTS_COMPONENT_TYPES or normalized is not False:
                         self.error(f"{where}.{name} expected 5121 or 5123 without normalization")
                     elif joint_limit is not None:
-                        rows = self.attribute_rows(accessor, f"{where}.{name}")
+                        rows = self.attribute_rows(accessor)
                         if any(max(indices) >= joint_limit for indices in rows):
                             self.error(f"{where}.{name} joint index outside 0..{joint_limit - 1}")
                 elif family == "WEIGHTS":
@@ -544,18 +617,16 @@ class Checker:
                     else:
                         self.error(f"{where}.{name} expected FLOAT or normalized unsigned byte/short")
                         continue
-                    weights.append((self.attribute_rows(accessor, f"{where}.{name}"), scale))
-                if family == "JOINTS":
-                    joints_sets.add(name.partition("_")[2])
-                elif family == "WEIGHTS":
-                    weights_sets.add(name.partition("_")[2])
+                    weights.append((self.attribute_rows(accessor), scale))
             if name == "POSITION" and not (row.get("min") and row.get("max")):
                 self.error(f"{where}.POSITION has no finite bounds")
         if len(counts) > 1:
             self.error(f"{where} has attributes of different lengths")
         if joints_sets != weights_sets:
             self.error(f"{where} has joints or weights without the other")
-        if weights:
+        if joint_limit is not None and not {"JOINTS_0", "WEIGHTS_0"} <= attributes.keys():
+            self.error(f"{where} is bound to a skin and requires JOINTS_0 and WEIGHTS_0")
+        if weights and len(weights) == len(weights_sets):
             self.check_weights(weights, where)
         if "indices" in primitive and self.index(primitive["indices"], self.accessors, f"{where}.indices"):
             idx_row = self.accessors[primitive["indices"]]
@@ -703,8 +774,106 @@ class Checker:
                 targets.append(node)
         if len(set(targets)) != len(targets):
             self.error("Two humanoid bones share a node")
+        for key, check in (("firstPerson", self.check_first_person), ("lookAt", self.check_look_at),
+                           ("expressions", self.check_expressions)):
+            if isinstance(vrm.get(key), dict):
+                check(vrm[key])
+
+    def vrm_rows(self, section, key, where):
+        rows = section.get(key, [])
+        if not isinstance(rows, list):
+            self.error(f"{where}.{key} must be an array")
+            return
+        for i, row in enumerate(rows):
+            path = f"{where}.{key}[{i}]"
+            if not isinstance(row, dict):
+                self.error(f"{path} must be an object")
+            else:
+                yield path, row
+
+    def vrm_vector(self, value, width, where):
+        if not (isinstance(value, list) and len(value) == width and all(map(is_number, value))):
+            self.error(f"{where} must contain {width} finite numbers")
+
+    def vrm_mesh(self, node, where):
+        if self.index(node, self.nodes, f"{where}.node"):
+            mesh = self.nodes[node].get("mesh")
+            if self.index(mesh, self.meshes, f"{where}.node.mesh"):
+                return self.meshes[mesh]
+
+    def check_first_person(self, section):
+        for path, row in self.vrm_rows(section, "meshAnnotations", "VRMC_vrm.firstPerson"):
+            self.vrm_mesh(row.get("node"), path)
+            if row.get("type") not in ("auto", "both", "thirdPersonOnly", "firstPersonOnly"):
+                self.error(f"{path}.type is invalid")
+
+    def check_look_at(self, section):
+        where = "VRMC_vrm.lookAt"
+        if "type" in section and section["type"] not in ("bone", "expression"):
+            self.error(f"{where}.type is invalid")
+        if "offsetFromHeadBone" in section:
+            self.vrm_vector(section["offsetFromHeadBone"], 3, f"{where}.offsetFromHeadBone")
+        for key in ("rangeMapHorizontalInner", "rangeMapHorizontalOuter",
+                    "rangeMapVerticalDown", "rangeMapVerticalUp"):
+            if key not in section:
+                continue
+            mapping = section[key]
+            if not isinstance(mapping, dict):
+                self.error(f"{where}.{key} must be an object")
+                continue
+            for field in ("inputMaxValue", "outputScale"):
+                if field in mapping and not is_number(mapping[field]):
+                    self.error(f"{where}.{key}.{field} must be a finite number")
+
+    def check_expressions(self, section):
+        for group in ("preset", "custom"):
+            entries = section.get(group, {})
+            where = f"VRMC_vrm.expressions.{group}"
+            if not isinstance(entries, dict):
+                self.error(f"{where} must be an object")
+                continue
+            for name, expression in entries.items():
+                if not isinstance(expression, dict):
+                    self.error(f"{where}.{name} must be an object")
+                else:
+                    self.check_expression(expression, f"{where}.{name}")
+
+    def check_expression(self, expression, where):
+        if "isBinary" in expression and type(expression["isBinary"]) is not bool:
+            self.error(f"{where}.isBinary must be a boolean")
+        for key in ("overrideBlink", "overrideLookAt", "overrideMouth"):
+            if key in expression and expression[key] not in ("none", "block", "blend"):
+                self.error(f"{where}.{key} is invalid")
+        for path, bind in self.vrm_rows(expression, "morphTargetBinds", where):
+            weight = bind.get("weight")
+            if not is_number(weight) or not 0 <= weight <= 1:
+                self.error(f"{path}.weight must be from 0 to 1")
+            mesh = self.vrm_mesh(bind.get("node"), path)
+            if mesh is None:
+                continue
+            primitives = mesh.get("primitives")
+            if not isinstance(primitives, list):
+                continue  # check_meshes reports malformed primitives
+            for primitive in primitives:
+                targets = primitive.get("targets") if isinstance(primitive, dict) else None
+                if not self.index(bind.get("index"), targets if isinstance(targets, list) else [],
+                                  f"{path}.index"):
+                    break
+        for path, bind in self.vrm_rows(expression, "materialColorBinds", where):
+            self.index(bind.get("material"), self.materials, f"{path}.material")
+            if bind.get("type") not in ("color", "emissionColor", "shadeColor", "matcapColor",
+                                        "rimColor", "outlineColor"):
+                self.error(f"{path}.type is invalid")
+            self.vrm_vector(bind.get("targetValue"), 4, f"{path}.targetValue")
+        for path, bind in self.vrm_rows(expression, "textureTransformBinds", where):
+            self.index(bind.get("material"), self.materials, f"{path}.material")
+            for key in ("scale", "offset"):
+                if key in bind:
+                    self.vrm_vector(bind[key], 2, f"{path}.{key}")
 
     def check_meta(self, meta):
+        if "thumbnailImage" in meta:
+            self.index(meta["thumbnailImage"], self.images, "VRM meta.thumbnailImage")
         for key in ("name", "licenseUrl"):
             if not isinstance(meta.get(key), str) or not meta[key].strip():
                 self.error(f"VRM meta.{key} is missing")
