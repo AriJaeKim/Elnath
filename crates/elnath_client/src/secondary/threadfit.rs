@@ -1,7 +1,7 @@
 //! Capsule clearance for the actual triangle interiors, including sewn edges.
 use super::{
     clock::Anchor,
-    contact::{Body, Shape},
+    contact::{self, Shape},
     corrective::{SHIN, SIDE, THIGH},
 };
 use bevy::prelude::*;
@@ -25,9 +25,19 @@ pub(super) fn pelvis(hips: Transform) -> Shape {
     )
 }
 
+// Keep stable indices for swept contact even when a shift returns to zero.
+// One extra capsule per chest, glute and inner/outer thigh patch. The belly
+// shares the lower endpoint of the two shifted chest capsules.
+const BASE: [usize; 8] = [9, 9, 8, 8, 2, 6, 2, 6];
+const ORIGINAL: usize = 10;
+pub(super) const SHAPES: usize = ORIGINAL + BASE.len();
+pub(super) type Body = contact::Body<SHAPES>;
+pub(super) type Shifts = [Vec3; 9];
+pub(super) const BREATH_MARGIN_M: f32 = 0.002;
+
 // Garments enclose the limb. Tissue uses narrower, opposing contact patches.
-pub(super) fn envelope(a: &[Anchor]) -> Body {
-    let mut body = Body::new(a);
+pub(super) fn envelope(a: &[Anchor], shifts: &Shifts) -> Body {
+    let mut body = contact::Body::new(a);
     let scale = body.hips.scale.y;
     for side in 0..2 {
         let base = 9 + SIDE * side;
@@ -42,9 +52,30 @@ pub(super) fn envelope(a: &[Anchor]) -> Body {
     body.shapes[9] = Shape::segment(
         a[8].pose.translation,
         chest.translation + chest.rotation * Vec3::Z * 0.042 * scale,
-        0.138 * scale,
+        (0.138 + BREATH_MARGIN_M) * scale,
     );
-    body
+    let mut shapes = [body.shapes[0]; SHAPES];
+    shapes[..ORIGINAL].copy_from_slice(&body.shapes);
+    // Only test the original ten capsules at rest. Keep unused slots at
+    // their bone poses so a newly active patch sweeps from the right place.
+    let mut active = body.active;
+    for (i, base) in BASE.into_iter().enumerate() {
+        let s = body.shapes[base];
+        let shifted = match base {
+            9 => Shape::segment(s.a + shifts[8], s.b + shifts[i], s.radius),
+            8 => Shape::segment(s.a + shifts[i], s.b + shifts[i], s.radius),
+            _ => Shape::segment(s.a + shifts[i], s.b, s.radius),
+        };
+        shapes[ORIGINAL + i] = shifted;
+        if shifted.a != s.a || shifted.b != s.b {
+            active = ORIGINAL + i + 1;
+        }
+    }
+    Body {
+        hips: body.hips,
+        shapes,
+        active,
+    }
 }
 
 // Carry the leading hem with a lifted knee. Weight by panel direction so
@@ -127,7 +158,7 @@ pub(super) fn closest(
     let lo = a.min(b).min(c);
     let hi = a.max(b).max(c);
     let mut result = None;
-    for (index, s) in body.shapes.into_iter().enumerate() {
+    for (index, s) in body.shapes[..body.active].iter().copied().enumerate() {
         let pad = Vec3::splat(s.radius + limit.max(0.));
         if lo.cmpgt(s.a.max(s.b) + pad).any() || hi.cmplt(s.a.min(s.b) - pad).any() {
             continue;
@@ -153,6 +184,11 @@ pub(super) fn support(
     wrap: bool,
 ) -> Vec3 {
     let s = body.shapes[index];
+    let index = if index < ORIGINAL {
+        index
+    } else {
+        BASE[index - ORIGINAL]
+    };
     let up = body.hips.rotation * Vec3::Y;
     let axis = (s.b - s.a).normalize_or_zero();
     let tangent = |v: Vec3| v - axis * v.dot(axis);

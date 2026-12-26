@@ -75,7 +75,12 @@ struct Sleep {
     asleep: bool,
     far: bool,
     held: bool,
-    settled_output: Vec<Transform>,
+    settled_output: Vec<Settled>,
+}
+
+struct Settled {
+    rotation: Quat,
+    translation: Option<Vec3>,
 }
 
 impl Sleep {
@@ -1194,16 +1199,11 @@ impl Owned {
         {
             self.clock.hold_at(now, packet);
             self.stats.anchors = self.clock.anchors.len();
-            for ((node, local), input) in self
-                .nodes
-                .iter_mut()
-                .zip(&self.sleep.settled_output)
-                .zip(&self.scratch.source)
-            {
-                if local.translation != input.translation {
+            for (node, local) in self.nodes.iter_mut().zip(&self.sleep.settled_output) {
+                if let Some(translation) = local.translation {
                     let mut bone = bones.get_mut(node.entity).ok()?.0;
                     node.saved_translation = Some(bone.translation);
-                    bone.translation = local.translation;
+                    bone.translation = translation;
                 }
                 if let Some(pair) = &mut node.pair {
                     let mut bone = bones.get_mut(node.entity).ok()?.0;
@@ -1270,7 +1270,7 @@ impl Owned {
             .zip(&self.scratch.output)
             .zip(&self.scratch.source)
         {
-            if local.translation != input.translation {
+            if node.parent.is_some() && local.translation != input.translation {
                 let mut bone = bones.get_mut(node.entity).ok()?.0;
                 node.saved_translation = Some(bone.translation);
                 bone.translation = local.translation;
@@ -1308,10 +1308,13 @@ impl Owned {
                 if self.sleep.quiet_s >= super::SETTLE_S {
                     self.sleep.asleep = true;
                     self.sleep.settled_output.clear();
-                    self.sleep
-                        .settled_output
-                        .extend_from_slice(&self.scratch.output);
-                    for node in &mut self.nodes {
+                    for (node, output) in self.nodes.iter_mut().zip(&self.scratch.output) {
+                        // Only replay channels written above. The owner is in world
+                        // space and animation can drift within the quiet window.
+                        self.sleep.settled_output.push(Settled {
+                            rotation: output.rotation,
+                            translation: node.saved_translation.map(|_| output.translation),
+                        });
                         if let Some(pair) = &mut node.pair {
                             pair.previous = pair.current;
                             if let Some(h) = &mut pair.history {
@@ -1717,6 +1720,61 @@ mod tests {
             .resource_mut::<Time>()
             .advance_by(Duration::from_secs_f64(1. / 60.));
         app.update();
+    }
+
+    #[test]
+    fn sleeping_under_a_moving_parent_preserves_local_animation() {
+        let (mut app, owner, [_, skip, _, _]) = rig();
+        app.add_plugins(TransformPlugin).configure_sets(
+            PostUpdate,
+            TransformSystems::Propagate.before(VrmSystemSets::PropagateAfterExpressions),
+        );
+        let parent = app
+            .world_mut()
+            .spawn(Transform::from_xyz(5., 0., 0.).with_rotation(Quat::from_rotation_y(0.7)))
+            .id();
+        let local = Vec3::new(0.12, 0.3, -0.4);
+        app.world_mut()
+            .entity_mut(owner)
+            .insert((ChildOf(parent), Transform::from_translation(local)));
+        let asleep = |app: &App| app.world().get::<Owned>(owner).unwrap().is_asleep();
+        for _ in 0..360 {
+            step(&mut app);
+            if asleep(&app) {
+                break;
+            }
+        }
+        assert!(asleep(&app));
+        let global = |app: &App| {
+            app.world()
+                .get::<GlobalTransform>(owner)
+                .unwrap()
+                .translation()
+        };
+        let start = global(&app);
+        for (shift, sleeping) in [(0.0001, true), (-0.0001, true), (0.002, false)] {
+            app.world_mut()
+                .get_mut::<Transform>(parent)
+                .unwrap()
+                .translation
+                .x = 5. + shift;
+            app.world_mut()
+                .get_mut::<Transform>(skip)
+                .unwrap()
+                .translation
+                .x = shift;
+            step(&mut app);
+            assert_eq!(asleep(&app), sleeping);
+            assert_eq!(
+                app.world().get::<Transform>(owner).unwrap().translation,
+                local
+            );
+            assert_eq!(
+                app.world().get::<Transform>(skip).unwrap().translation.x,
+                shift
+            );
+            assert!((global(&app) - start).abs_diff_eq(Vec3::X * shift, 1e-6));
+        }
     }
 
     #[test]
