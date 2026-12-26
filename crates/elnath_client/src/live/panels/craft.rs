@@ -2,11 +2,12 @@
 //! `purity_preview`, and current window directly from `MasteryView` without
 //! recalculating crafting math in the UI, and submits `CraftAction` steps
 //! through `live::QueuedIntent`.
+use super::{PanelData, PanelSession};
 use crate::{
     Valley,
     dialogue::{Speech, tr},
     hud,
-    live::{Controls, QueuedIntent, RegionJournal, input_owner::InputOwner, workshop},
+    live::{Controls, QueuedIntent, input_owner::InputOwner, workshop},
 };
 use bevy::{
     ecs::change_detection::Tick,
@@ -23,7 +24,7 @@ use elnath_core::{
     CraftStep, ItemKind, RecipeId, RulesRegistry,
     craft_session::{Catalyst, StepOption},
 };
-use elnath_sim::{MasteryView, RegionIntent, Simulation};
+use elnath_sim::{MasteryView, RegionIntent};
 use std::fmt::Write as _;
 
 const PANEL_WIDTH_PX: i32 = 368;
@@ -93,13 +94,13 @@ struct StepButton(CraftStep);
 
 /// A click belongs to the button, pointer and gameplay session that began it.
 #[derive(Component, Default)]
-struct StepPress(Option<(PointerId, u64)>);
+struct StepPress(Option<(PointerId, u64, PanelSession)>);
 
 impl StepPress {
-    fn take(&mut self, pointer: PointerId) -> Option<u64> {
+    fn take(&mut self, pointer: PointerId) -> Option<(u64, PanelSession)> {
         self.0
-            .take_if(|(id, _)| *id == pointer)
-            .map(|(_, generation)| generation)
+            .take_if(|(id, ..)| *id == pointer)
+            .map(|(_, generation, session)| (generation, session))
     }
 }
 
@@ -241,15 +242,25 @@ fn recipe_index(recipe: RecipeId) -> usize {
 }
 
 fn nearby_recipe(
-    sim: &Simulation,
+    data: &PanelData,
     valley: Option<&Valley>,
     controls: Option<&Controls>,
 ) -> Option<RecipeId> {
-    if sim.living_rev() == 0 {
-        return None;
-    }
-    let at = sim.actor(0)?;
-    let (kind, distance_mm) = workshop(valley?, at, controls.map_or(0, |c| c.selection))?;
+    let valley = valley?;
+    let at = match &data.online {
+        Some(snapshot) if snapshot.region == valley.id && snapshot.owner.board.living_rev != 0 => {
+            snapshot.me
+        }
+        Some(_) => return None,
+        None => {
+            let sim = data.journal.as_ref()?.sim();
+            if sim.living_rev() == 0 {
+                return None;
+            }
+            sim.actor(0)?
+        }
+    };
+    let (kind, distance_mm) = workshop(valley, at, controls.map_or(0, |c| c.selection))?;
     (distance_mm <= STATION_HINT_MM)
         .then(|| recipe_for_output(kind))
         .flatten()
@@ -267,7 +278,7 @@ fn tone(view: MasteryView) -> Color {
 
 fn queue_step(
     step: CraftStep,
-    sim: &Simulation,
+    data: &PanelData,
     valley: Option<&Valley>,
     controls: Option<&Controls>,
     queued: &mut QueuedIntent,
@@ -275,13 +286,13 @@ fn queue_step(
     if queued.0.is_some() {
         return;
     }
-    let view = sim
-        .owner_mastery(0)
+    let view = data
+        .mastery()
         .map(|owner| owner.mastery)
         .unwrap_or_default();
     let intent = match step {
         CraftStep::Start if !view.is_active() => {
-            nearby_recipe(sim, valley, controls).map(|recipe| RegionIntent::CraftAction {
+            nearby_recipe(data, valley, controls).map(|recipe| RegionIntent::CraftAction {
                 recipe,
                 step: CraftStep::Start,
                 option: StepOption::None,
@@ -305,6 +316,7 @@ fn queue_step(
 
 fn on_step_press(
     press: On<PointerPress>,
+    data: PanelData,
     owner: Res<InputOwner>,
     mut presses: Query<&mut StepPress>,
 ) {
@@ -313,7 +325,7 @@ fn on_step_press(
     {
         held.0 = owner
             .gameplay_generation()
-            .map(|generation| (press.pointer.id, generation));
+            .map(|generation| (press.pointer.id, generation, data.session()));
     }
 }
 
@@ -335,7 +347,7 @@ fn on_step_click(
     click: On<PointerClick>,
     owner: Res<InputOwner>,
     mut buttons: Query<(&StepButton, &mut StepPress)>,
-    journal: Option<Res<RegionJournal>>,
+    data: PanelData,
     valley: Option<Res<Valley>>,
     controls: Option<Res<Controls>>,
     mut queued: Option<ResMut<QueuedIntent>>,
@@ -343,23 +355,21 @@ fn on_step_click(
     if click.button != PointerButton::Primary {
         return;
     }
-    let (Ok((button, mut held)), Some(journal), Some(queued)) = (
-        buttons.get_mut(click.entity),
-        journal,
-        queued.as_deref_mut(),
-    ) else {
+    let (Ok((button, mut held)), Some(queued)) =
+        (buttons.get_mut(click.entity), queued.as_deref_mut())
+    else {
         return;
     };
     // Bevy sends Click before Release. Consume the matching press only once.
-    let Some(generation) = held.take(click.pointer.id) else {
+    let Some((generation, session)) = held.take(click.pointer.id) else {
         return;
     };
-    if owner.gameplay_generation() != Some(generation) {
+    if owner.gameplay_generation() != Some(generation) || !data.session().continues(session) {
         return;
     }
     queue_step(
         button.0,
-        journal.sim(),
+        &data,
         valley.as_deref(),
         controls.as_deref(),
         queued,
@@ -504,7 +514,7 @@ fn reserve_at_least(buf: &mut String, min_cap: usize) {
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn refresh(
-    journal: Option<Res<RegionJournal>>,
+    data: PanelData,
     valley: Option<Res<Valley>>,
     controls: Option<Res<Controls>>,
     speech: Res<Speech>,
@@ -516,18 +526,13 @@ fn refresh(
     mut buttons: Query<(&StepButton, &mut Visibility), Without<CraftPanel>>,
     mut button_labels: Query<(&ButtonLabel, &mut Text), Without<Line>>,
 ) {
-    let Some(journal) = journal else {
-        panel.set_if_neq(Visibility::Hidden);
-        return;
-    };
-    let sim = journal.sim();
-    let view = sim
-        .owner_mastery(0)
+    let view = data
+        .mastery()
         .map(|owner| owner.mastery)
         .unwrap_or_default();
     let active = view.is_active();
     let idle_recipe = (!active)
-        .then(|| nearby_recipe(sim, valley.as_deref(), controls.as_deref()))
+        .then(|| nearby_recipe(&data, valley.as_deref(), controls.as_deref()))
         .flatten();
     let visible = active || idle_recipe.is_some();
     let shown_recipe = if active {
@@ -665,6 +670,7 @@ pub(in crate::live) mod tests {
     use crate::hud::tests::{
         wcag_composite_linear, wcag_composite_srgb, wcag_contrast_ratio, wcag_contrast_rgb,
     };
+    use crate::live::RegionJournal;
     use bevy::ecs::system::RunSystemOnce;
     use elnath_core::{BuildingKind, RECIPE_BLADE, RegionId};
     use elnath_sim::{Atlas, TICKS_PER_SECOND, Task};
@@ -762,29 +768,158 @@ pub(in crate::live) mod tests {
         (RegionJournal::new(atlas), valley)
     }
 
+    use bevy::{
+        camera::RenderTarget,
+        picking::{backend::HitData, events::Pointer, pointer::Location},
+        ui_widgets::ButtonPlugin,
+    };
+    use std::time::Duration;
+
+    fn pointer() -> Pointer {
+        let target = RenderTarget::Image(Handle::<Image>::default().into())
+            .normalize(None)
+            .unwrap();
+        Pointer::new(
+            PointerId::Mouse,
+            Location {
+                target,
+                position: Vec2::ZERO,
+            },
+        )
+    }
+
+    fn hit() -> HitData {
+        HitData::new(Entity::PLACEHOLDER, 0.0, None, None)
+    }
+
+    #[test]
+    fn online_craft_uses_replicated_previews_station_and_single_gameplay_clicks() {
+        use super::super::tests::{chord, panel_app};
+        use crate::live::tests::{lines, network_snapshot};
+
+        let (journal, valley) = forge_journal(true);
+        let mut snapshot = network_snapshot();
+        snapshot.region = valley.id;
+        snapshot.owner.region = Some(valley.id);
+        snapshot.me = journal.sim().actor(0).unwrap();
+        snapshot.owner.board = journal.sim().region_board();
+        snapshot.owner.mastery = journal.sim().owner_mastery(0).unwrap();
+        snapshot.owner.mastery.mastery.catalyst = Catalyst::FluxSalt;
+        let view = snapshot.owner.mastery.mastery;
+        let mut app = panel_app();
+        app.add_plugins(ButtonPlugin)
+            .insert_resource(valley)
+            .insert_resource(snapshot.clone());
+        register(&mut app);
+        app.update();
+        let text = lines(&mut app);
+        assert!(
+            text.contains(&format!(
+                "{}%   {} C",
+                view.progress_percent(),
+                view.temp_dc / 10
+            )),
+            "{text}"
+        );
+        assert!(text.contains(&format!(
+            "Quality {}   Purity {}",
+            view.quality_preview.unwrap(),
+            view.purity_preview.unwrap()
+        )));
+        assert!(text.contains(&app.world().resource::<Speech>().label(view.window_key())));
+        super::super::tests::assert_steady(&mut app, refresh);
+        let button = |app: &mut App, step| {
+            let world = app.world_mut();
+            world
+                .query::<(Entity, &StepButton)>()
+                .iter(world)
+                .find(|(_, b)| b.0 == step)
+                .unwrap()
+                .0
+        };
+        let press = |app: &mut App, entity| {
+            app.world_mut().trigger(PointerPress {
+                entity,
+                pointer: pointer(),
+                button: PointerButton::Primary,
+                hit: hit(),
+                count: 1,
+            })
+        };
+        let click = |app: &mut App, entity| {
+            app.world_mut().trigger(PointerClick {
+                entity,
+                pointer: pointer(),
+                button: PointerButton::Primary,
+                hit: hit(),
+                duration: Duration::from_millis(50),
+                count: 1,
+            })
+        };
+        let work = button(&mut app, CraftStep::Work);
+        let start = button(&mut app, CraftStep::Start);
+        press(&mut app, work);
+        chord(&mut app, &[KeyCode::KeyP]);
+        chord(&mut app, &[KeyCode::KeyP]);
+        click(&mut app, work);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        press(&mut app, work);
+        click(&mut app, work);
+        assert_eq!(
+            app.world_mut().resource_mut::<QueuedIntent>().0.take(),
+            Some(RegionIntent::CraftAction {
+                recipe: RECIPE_BLADE,
+                step: CraftStep::Work,
+                option: StepOption::None,
+                catalyst: Catalyst::FluxSalt
+            })
+        );
+        click(&mut app, work);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+
+        press(&mut app, work);
+        snapshot.tick = 1;
+        app.insert_resource(snapshot.clone());
+        click(&mut app, work);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+
+        snapshot.owner.mastery.mastery = default();
+        app.insert_resource(snapshot.clone());
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(work),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(start),
+            Some(&Visibility::Inherited)
+        );
+        assert!(lines(&mut app).contains("Quality --   Purity --"));
+        press(&mut app, start);
+        click(&mut app, start);
+        assert_eq!(
+            app.world_mut().resource_mut::<QueuedIntent>().0.take(),
+            Some(RegionIntent::CraftAction {
+                recipe: RECIPE_BLADE,
+                step: CraftStep::Start,
+                option: StepOption::None,
+                catalyst: Catalyst::None
+            })
+        );
+        snapshot.region.x += 1;
+        app.insert_resource(snapshot);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(start),
+            Some(&Visibility::Hidden)
+        );
+        press(&mut app, start);
+        click(&mut app, start);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+    }
+
     #[test]
     fn craft_panel_reads_view_previews_and_submits_craft_actions_via_queued_intent() {
-        use bevy::{
-            camera::RenderTarget,
-            picking::{backend::HitData, events::Pointer, pointer::Location},
-            ui_widgets::ButtonPlugin,
-        };
-        use std::time::Duration;
-
-        let pointer = || {
-            let target = RenderTarget::Image(Handle::<Image>::default().into())
-                .normalize(None)
-                .unwrap();
-            Pointer::new(
-                PointerId::Mouse,
-                Location {
-                    target,
-                    position: Vec2::ZERO,
-                },
-            )
-        };
-        let hit = || HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
-
         let (journal, valley) = forge_journal(true);
         let view = journal.sim().owner_mastery(0).unwrap().mastery;
         assert!(view.is_active());

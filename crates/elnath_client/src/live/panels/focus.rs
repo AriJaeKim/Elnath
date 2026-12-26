@@ -4,11 +4,12 @@
 //! next dedication level. Permanent (Tier 2+) class transitions require a second
 //! explicit `Enter` press after displaying the permanent-loss warning. All
 //! actions submit strictly through [`QueuedIntent`].
+use super::{PanelData, PanelSession};
 use crate::{
     dialogue::{Speech, tr},
     hud,
     live::{
-        QueuedIntent, RegionJournal,
+        QueuedIntent,
         input_owner::{InputOwner, PanelId, resolve},
         sample,
     },
@@ -61,7 +62,10 @@ pub(super) fn register(app: &mut App) {
     }
     app.init_resource::<FocusPanel>()
         .add_systems(Startup, spawn)
-        .add_systems(PreUpdate, input.after(resolve).before(sample))
+        .add_systems(
+            PreUpdate,
+            input.after(resolve).after(crate::stream).before(sample),
+        )
         .add_systems(Update, refresh.before(hud::fit));
 }
 
@@ -140,21 +144,19 @@ fn next_focus_discipline(
     None
 }
 
-fn current_focus_slots(journal: Option<&RegionJournal>) -> [Option<DisciplineId>; MAX_FOCUS_SLOTS] {
-    journal
-        .and_then(|j| j.sim().owner_mastery(0))
-        .map_or([None; MAX_FOCUS_SLOTS], |m| {
-            *m.progression.specialization.focus.slots()
-        })
-}
-
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
     owner: Res<InputOwner>,
-    journal: Option<Res<RegionJournal>>,
+    data: PanelData,
+    mut previous: Local<PanelSession>,
     mut panel: ResMut<FocusPanel>,
     mut queued: ResMut<QueuedIntent>,
 ) {
+    let session = data.session();
+    if panel.pending_confirm.is_some() && !session.continues(*previous) {
+        panel.pending_confirm = None;
+    }
+    *previous = session;
     let open = owner.owns(PanelId::Focus);
     if panel.open != open {
         panel.open = open;
@@ -207,7 +209,9 @@ fn input(
             panel.slot_cursor = slot;
             panel.pending_confirm = None;
             if queued.0.is_none() {
-                let slots = current_focus_slots(journal.as_deref());
+                let slots = data.mastery().map_or([None; MAX_FOCUS_SLOTS], |m| {
+                    *m.progression.specialization.focus.slots()
+                });
                 let discipline = next_focus_discipline(slots, slot);
                 queued.0 = Some(RegionIntent::SetFocus {
                     slot: slot as u8,
@@ -280,26 +284,17 @@ fn xp_progress_label(speech: &Speech, xp: u32, level: u8, compact: bool) -> Stri
     }
 }
 
-fn read_snapshot(panel: &FocusPanel, journal: Option<&RegionJournal>) -> PanelSnapshot {
+fn read_snapshot(panel: &FocusPanel, data: &PanelData) -> PanelSnapshot {
     let target_class = MVP_CLASSES[panel.class_cursor % MVP_CLASSES.len()];
-    let (active_class, slots, xp) = match journal {
-        Some(journal) => {
-            let sim = journal.sim();
-            let (active_class, slots) =
-                sim.owner_mastery(0)
-                    .map_or((None, [None; MAX_FOCUS_SLOTS]), |m| {
-                        let spec = &m.progression.specialization;
-                        (spec.class_progress.active_class(), *spec.focus.slots())
-                    });
-            let disciplines = sim.disciplines(0);
-            let mut xp = [0u32; MVP_DISCIPLINES.len()];
-            for (i, &id) in MVP_DISCIPLINES.iter().enumerate() {
-                xp[i] = disciplines.map_or(0, |d| d.xp(id));
-            }
-            (active_class, slots, xp)
-        }
-        None => (None, [None; MAX_FOCUS_SLOTS], [0u32; MVP_DISCIPLINES.len()]),
+    let (active_class, slots) = data.mastery().map_or((None, [None; MAX_FOCUS_SLOTS]), |m| {
+        let spec = &m.progression.specialization;
+        (spec.class_progress.active_class(), *spec.focus.slots())
+    });
+    let disciplines = match &data.online {
+        Some(snapshot) => Some(&snapshot.owner.disciplines),
+        None => data.journal.as_ref().and_then(|j| j.sim().disciplines(0)),
     };
+    let xp = MVP_DISCIPLINES.map(|id| disciplines.map_or(0, |d| d.xp(id)));
     PanelSnapshot {
         active_class,
         target_class,
@@ -311,7 +306,7 @@ fn read_snapshot(panel: &FocusPanel, journal: Option<&RegionJournal>) -> PanelSn
 
 fn refresh(
     panel: Res<FocusPanel>,
-    journal: Option<Res<RegionJournal>>,
+    data: PanelData,
     speech: Res<Speech>,
     mut cache: Local<RefreshCache>,
     mut plate: Single<&mut Visibility, With<Plate>>,
@@ -337,7 +332,7 @@ fn refresh(
         return;
     }
 
-    let snapshot = read_snapshot(&panel, journal.as_deref());
+    let snapshot = read_snapshot(&panel, &data);
     if !locale_changed
         && !has_added
         && cache.last_open == Some(true)
@@ -441,6 +436,7 @@ fn refresh(
 #[cfg(test)]
 pub(in crate::live) mod tests {
     use super::*;
+    use crate::live::RegionJournal;
     use crate::live::tests::{client_in, frame, lines, press, sim};
     use elnath_sim::{Atlas, Crafter, seal};
 
@@ -501,6 +497,87 @@ pub(in crate::live) mod tests {
     }
 
     #[test]
+    fn online_focus_renders_and_cycles_the_owner_slots_and_rearms_after_reconnect() {
+        use super::super::tests::{chord, panel_app};
+        use crate::live::tests::network_snapshot;
+        use KeyCode::*;
+
+        let mut atlas = seeded_bladesmith_atlas();
+        atlas
+            .step(&[RegionIntent::AdvanceClass {
+                class: CLASS_ARTISAN,
+                confirm: false,
+            }])
+            .unwrap();
+        atlas
+            .step(&[RegionIntent::SetFocus {
+                slot: 1,
+                discipline: Some(DISCIPLINE_FORAGING),
+            }])
+            .unwrap();
+        let sim = atlas.region([0, 0]).unwrap();
+        let mut snapshot = network_snapshot();
+        snapshot.owner.mastery = sim.owner_mastery(0).unwrap();
+        snapshot.owner.disciplines = sim.disciplines(0).unwrap().clone();
+        let mut app = panel_app();
+        app.insert_resource(snapshot.clone());
+        register(&mut app);
+        chord(&mut app, &[Digit1, Enter]);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        chord(&mut app, &[KeyP]);
+        let text = lines(&mut app);
+        assert!(
+            text.contains("Class: Artisan (T1)") && text.contains("[2] Foraging"),
+            "{text}"
+        );
+        super::super::tests::assert_steady(&mut app, refresh);
+        chord(&mut app, &[Digit1, Digit3]);
+        let expected = RegionIntent::SetFocus {
+            slot: 0,
+            discipline: Some(DISCIPLINE_SMITHING),
+        };
+        assert_eq!(app.world().resource::<QueuedIntent>().0, Some(expected));
+        chord(&mut app, &[Backspace]);
+        assert_eq!(
+            app.world_mut().resource_mut::<QueuedIntent>().0.take(),
+            Some(expected)
+        );
+        atlas.step(&[expected]).unwrap();
+        snapshot.owner.mastery = atlas.region([0, 0]).unwrap().owner_mastery(0).unwrap();
+        app.insert_resource(snapshot.clone());
+        chord(&mut app, &[Tab]);
+        assert!(lines(&mut app).contains("[1] Smithing   Lv 2   +4 XP to Lv 3"));
+        chord(&mut app, &[Tab]);
+        chord(&mut app, &[Enter]);
+        assert_eq!(
+            app.world().resource::<FocusPanel>().pending_confirm,
+            Some(CLASS_BLADESMITH)
+        );
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+
+        snapshot.tick = 1;
+        snapshot.owner.mastery.progression = default();
+        app.insert_resource(snapshot);
+        chord(&mut app, &[]);
+        assert_eq!(app.world().resource::<FocusPanel>().pending_confirm, None);
+        assert!(!lines(&mut app).contains("[1] Smithing"));
+        chord(&mut app, &[Enter]);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        chord(&mut app, &[Enter]);
+        assert_eq!(
+            app.world_mut().resource_mut::<QueuedIntent>().0.take(),
+            Some(RegionIntent::AdvanceClass {
+                class: CLASS_BLADESMITH,
+                confirm: true
+            })
+        );
+        chord(&mut app, &[Enter]);
+        chord(&mut app, &[KeyB, Enter]);
+        assert_eq!(app.world().resource::<FocusPanel>().pending_confirm, None);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+    }
+
+    #[test]
     fn photo_reset_never_records_a_focus_change_even_on_the_toggle_frame() {
         use KeyCode::*;
         let equipped = || {
@@ -512,7 +589,15 @@ pub(in crate::live) mod tests {
         };
         let mut control = equipped();
         let mut app = equipped();
-        let slots = |app: &App| current_focus_slots(Some(app.world().resource::<RegionJournal>()));
+        let slots = |app: &App| {
+            *sim(app)
+                .owner_mastery(0)
+                .unwrap()
+                .progression
+                .specialization
+                .focus
+                .slots()
+        };
         assert_eq!(slots(&app)[0], Some(DISCIPLINE_FORAGING));
         for (toggle, active) in [(true, true), (false, true), (true, false)] {
             if toggle {
