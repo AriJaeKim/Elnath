@@ -3,6 +3,7 @@
 //!
 //! Strictly read-only against simulation state; every player action submits
 //! through [`QueuedIntent`] with zero client-side simulation mutation.
+use super::PanelData;
 use crate::{
     dialogue::{Speech, tr},
     hud,
@@ -24,6 +25,7 @@ use elnath_sim::{
     arc::{ArcOutcome, ClueId, ResolutionPath},
 };
 use fluent_bundle::FluentArgs;
+use std::borrow::Cow;
 
 /// Visible noticeboard card slots rendered inside the Civics overlay panel.
 const MAX_VISIBLE_NOTICES: usize = 4;
@@ -174,7 +176,7 @@ pub(crate) fn format_notice_card(speech: &Speech, card: &NoticeCard) -> String {
 fn handle_input(
     keys: Res<ButtonInput<KeyCode>>,
     owner: Res<InputOwner>,
-    journal: Option<Res<RegionJournal>>,
+    data: PanelData,
     mut panel: ResMut<CivicsPanel>,
     mut queued: ResMut<QueuedIntent>,
 ) {
@@ -192,8 +194,8 @@ fn handle_input(
     if queued.0.is_some() {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyV) {
-        let clue = next_clue_id(journal.as_deref());
+    if data.online.is_none() && keys.just_pressed(KeyCode::KeyV) {
+        let clue = next_clue_id(data.journal.as_deref());
         queued.0 = Some(RegionIntent::InvestigateClue { clue });
     } else if keys.just_pressed(KeyCode::KeyO) {
         let path = panel.selected_path();
@@ -213,7 +215,7 @@ fn handle_input(
 fn sync_panel(
     panel: Res<CivicsPanel>,
     speech: Res<Speech>,
-    journal: Option<Res<RegionJournal>>,
+    data: PanelData,
     root: Option<Single<Entity, With<CivicsPanelRoot>>>,
     mut lines: Query<(&CivicsLine, &mut Text)>,
     mut cache: Local<RenderCache>,
@@ -227,43 +229,44 @@ fn sync_panel(
         return;
     }
 
-    let view = journal
-        .as_deref()
-        .map(|j| j.sim().region_board().civics)
-        .unwrap_or_default();
-    let next_clue = next_clue_id(journal.as_deref());
+    // Protocol 12 carries the discovery mask, but no clue IDs or prerequisites.
+    let (view, next_clue) = match &data.online {
+        Some(snapshot) => (Cow::Borrowed(&snapshot.owner.board.civics), None),
+        None => (
+            Cow::Owned(
+                data.journal
+                    .as_ref()
+                    .map(|j| j.sim().region_board().civics)
+                    .unwrap_or_default(),
+            ),
+            Some(next_clue_id(data.journal.as_deref())),
+        ),
+    };
     let path = panel.selected_path();
     let notice = panel.selected_notice();
 
+    let speech_tick = Some(speech.last_changed());
     if root.is_none() {
         spawn_panel(&mut commands, &speech, &view, next_clue, path, notice);
-        cache.speech_tick = Some(speech.last_changed());
-        cache.last_view = Some(view);
-        cache.last_clue = Some(next_clue);
-        cache.last_path = Some(path);
-        cache.last_notice = Some(notice);
-        return;
-    }
-
-    let speech_tick = Some(speech.last_changed());
-    let dirty = cache.speech_tick != speech_tick
-        || cache.last_view.as_ref() != Some(&view)
-        || cache.last_clue != Some(next_clue)
-        || cache.last_path != Some(path)
-        || cache.last_notice != Some(notice);
-    if !dirty {
-        return;
-    }
-
-    for (line, mut text) in &mut lines {
-        let updated = render_line(*line, &speech, &view, next_clue, path, notice);
-        if text.0 != updated {
-            text.0 = updated;
+    } else {
+        if cache.speech_tick == speech_tick
+            && cache.last_view.as_ref() == Some(view.as_ref())
+            && cache.last_clue == next_clue
+            && cache.last_path == Some(path)
+            && cache.last_notice == Some(notice)
+        {
+            return;
+        }
+        for (line, mut text) in &mut lines {
+            let updated = render_line(*line, &speech, &view, next_clue, path, notice);
+            if text.0 != updated {
+                text.0 = updated;
+            }
         }
     }
     cache.speech_tick = speech_tick;
-    cache.last_view = Some(view);
-    cache.last_clue = Some(next_clue);
+    cache.last_view = Some(view.into_owned());
+    cache.last_clue = next_clue;
     cache.last_path = Some(path);
     cache.last_notice = Some(notice);
 }
@@ -272,12 +275,18 @@ fn render_line(
     line: CivicsLine,
     speech: &Speech,
     view: &CivicsView,
-    next_clue: ClueId,
+    next_clue: Option<ClueId>,
     path: ResolutionPath,
     notice: (NoticeKind, ItemKind, u8, u8),
 ) -> String {
     match line {
         CivicsLine::Title => speech.label("civics-panel-title"),
+        CivicsLine::Keys if next_clue.is_none() => if speech.is_japanese() {
+            "B TOJIRU   O KAIKETSU   L TOUKOU   TAB KIRIKAE"
+        } else {
+            "B CLOSE   O RESOLVE   L POST   TAB CYCLE"
+        }
+        .into(),
         CivicsLine::Keys => speech.label("civics-panel-keys"),
         CivicsLine::BroadsheetHeader => speech.label("civics-section-broadsheet"),
         CivicsLine::BroadsheetIssue => match view.latest_broadsheet {
@@ -325,15 +334,27 @@ fn render_line(
                 phase = speech.label(phase.fluent_key()),
                 clues = view.arc_discovered_clues.count_ones()
             ),
+            (None, _) if next_clue.is_none() => if speech.is_japanese() {
+                "Taiki chuu"
+            } else {
+                "Idle"
+            }
+            .into(),
             (None, _) => speech.label("civics-arc-idle"),
         },
-        CivicsLine::ActionInvestigate => {
-            tr!(
+        CivicsLine::ActionInvestigate => match next_clue {
+            Some(clue) => tr!(
                 speech,
                 "civics-action-investigate",
-                clue = u32::from(next_clue.0)
-            )
-        }
+                clue = u32::from(clue.0)
+            ),
+            None => if speech.is_japanese() {
+                "Tegakari: -- (online)"
+            } else {
+                "Next clue unavailable online"
+            }
+            .into(),
+        },
         CivicsLine::ActionResolve => tr!(
             speech,
             "civics-action-resolve",
@@ -352,7 +373,7 @@ fn spawn_panel(
     commands: &mut Commands,
     speech: &Speech,
     view: &CivicsView,
-    next_clue: ClueId,
+    next_clue: Option<ClueId>,
     path: ResolutionPath,
     notice: (NoticeKind, ItemKind, u8, u8),
 ) {
@@ -409,13 +430,7 @@ mod tests {
     use elnath_sim::arc::ArcPhase;
 
     fn test_app() -> App {
-        let mut app = App::new();
-        app.init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<crate::live::Controls>()
-            .init_resource::<Studio>()
-            .init_resource::<Speech>()
-            .init_resource::<QueuedIntent>();
-        crate::live::input_owner::register(&mut app);
+        let mut app = super::super::tests::panel_app();
         register(&mut app);
         app
     }
@@ -603,12 +618,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn civics_panel_renders_populated_view_and_closes_when_studio_opens() {
+    fn populated_view() -> CivicsView {
         use elnath_core::chronicle::{BroadsheetIssue, HeadlineList};
         use elnath_core::notice::NoticeAuthor;
 
-        let speech = Speech::new("en-US");
         let issue = BroadsheetIssue {
             issue: 2,
             day: 3,
@@ -640,19 +653,90 @@ mod tests {
             posted_day: 2,
             expiry_day: 5,
         };
-        let view = CivicsView {
+        CivicsView {
             notices: vec![card],
             latest_broadsheet: Some(issue),
             arc_phase: Some(ArcPhase::Ten),
             arc_outcome: Some(ArcOutcome::InProgress),
             arc_discovered_clues: 0b0111,
-        };
+        }
+    }
 
+    #[test]
+    fn online_civics_refreshes_the_board_and_never_guesses_a_clue() {
+        use super::super::tests::chord;
+        use crate::live::tests::{lines, network_snapshot};
+        use KeyCode::*;
+
+        let mut app = test_app();
+        let mut snapshot = network_snapshot();
+        snapshot.owner.board.civics = populated_view();
+        app.insert_resource(snapshot.clone());
+        chord(&mut app, &[KeyO, KeyL]);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        tap(&mut app, KeyB);
+        let text = lines(&mut app);
+        for expected in [
+            "DAILY GAZETTE #2",
+            "Day 3",
+            "Story arc #1",
+            "#4 Commission",
+            "90c",
+            "Ten (Twist)",
+            "Clues 3",
+            "Next clue unavailable online",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+        super::super::tests::assert_steady(&mut app, sync_panel);
+        assert!(!text.contains("V CLUE") && !text.contains("Investigate clue #"));
+        tap(&mut app, KeyV);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        chord(&mut app, &[KeyO, KeyL]);
+        tap(&mut app, KeyL);
+        assert_eq!(
+            app.world_mut().resource_mut::<QueuedIntent>().0.take(),
+            Some(RegionIntent::ResolveArc {
+                path: ResolutionPath::SharedTea
+            })
+        );
+        let view = &mut snapshot.owner.board.civics;
+        view.notices.clear();
+        view.latest_broadsheet = None;
+        view.arc_phase = Some(ArcPhase::Ketsu);
+        view.arc_outcome = Some(ArcOutcome::Resolved(ResolutionPath::Dialogue));
+        app.insert_resource(snapshot.clone());
+        tap(&mut app, KeyL);
+        assert!(matches!(
+            app.world_mut().resource_mut::<QueuedIntent>().0.take(),
+            Some(RegionIntent::PostNotice {
+                kind: NoticeKind::TeaGathering,
+                ..
+            })
+        ));
+        let text = lines(&mut app);
+        assert!(text.contains("Ketsu (Resolution)  /  Dialogue"), "{text}");
+        assert!(
+            text.contains("No notices posted")
+                && !text.contains("Story arc #1")
+                && !text.contains("90c")
+        );
+        snapshot.owner.board.civics = default();
+        app.insert_resource(snapshot);
+        tap(&mut app, KeyV);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        assert!(!lines(&mut app).contains("Press V"));
+    }
+
+    #[test]
+    fn civics_panel_renders_populated_view_and_closes_when_studio_opens() {
+        let speech = Speech::new("en-US");
+        let view = populated_view();
         let issue_line = render_line(
             CivicsLine::BroadsheetIssue,
             &speech,
             &view,
-            ClueId(4),
+            Some(ClueId(4)),
             ResolutionPath::SharedTea,
             NOTICE_PRESETS[0],
         );
@@ -661,7 +745,7 @@ mod tests {
             CivicsLine::Headline(0),
             &speech,
             &view,
-            ClueId(4),
+            Some(ClueId(4)),
             ResolutionPath::SharedTea,
             NOTICE_PRESETS[0],
         );
@@ -670,7 +754,7 @@ mod tests {
             CivicsLine::Notice(0),
             &speech,
             &view,
-            ClueId(4),
+            Some(ClueId(4)),
             ResolutionPath::SharedTea,
             NOTICE_PRESETS[0],
         );
@@ -679,7 +763,7 @@ mod tests {
             CivicsLine::ArcStatus,
             &speech,
             &view,
-            ClueId(4),
+            Some(ClueId(4)),
             ResolutionPath::SharedTea,
             NOTICE_PRESETS[0],
         );

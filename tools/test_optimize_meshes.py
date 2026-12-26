@@ -1,6 +1,7 @@
 """Offline mesh tool tests. gltfpack is replaced, never run."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -19,7 +20,8 @@ sys.path.pop(0)
 AVATARS = Path(__file__).resolve().parents[1] / "assets/avatars"
 
 
-def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5, edit=None):
+def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5, edit=None,
+        order=None, changes=None, images=(), motion=None):
     """A skinned, morphed quad with soft masks and VRM data."""
     doc = dict(
         asset=dict(version="2.0", copyright="CC0-1.0"), extensionsUsed=["VRMC_vrm"],
@@ -36,16 +38,39 @@ def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5
             bufferView=len(doc["bufferViews"]) - 1, count=count, componentType=component, type=kind))
         return len(doc["accessors"]) - 1
 
-    def floats(width, kind, value=0.):
-        return add(struct.pack(f"<{vertices * width}f", *[value] * vertices * width),
-                   vertices, tool.FLOAT, kind)
+    def column(name, make_row, component=tool.FLOAT):
+        rows = [make_row(i) for i in range(vertices)]
+        if changes and name in changes:
+            rows[0] = changes[name]
+        width = len(rows[0])
+        fmt = f"<{width}" + ("H" if component == 5123 else "f")
+        data = b"".join(struct.pack(fmt, *rows[i]) for i in (order or range(vertices)))
+        return add(data, vertices, component, "SCALAR" if width == 1 else f"VEC{width}")
 
-    attributes = dict(POSITION=floats(3, "VEC3"), WEIGHTS_0=floats(4, "VEC4"),
-                      JOINTS_0=add(bytes(vertices * 8), vertices, 5123, "VEC4"))
-    attributes.update((name, floats(1, "SCALAR", level)) for name in sorted(masks))
-    part = dict(attributes=attributes, material=0, targets=[dict(POSITION=floats(3, "VEC3"))],
+    attributes = dict(POSITION=column("POSITION", lambda i: (i % 2, i // 2, 0)),
+                      NORMAL=column("NORMAL", lambda i: (0, 0, 1)),
+                      TEXCOORD_0=column("TEXCOORD_0", lambda i: (i % 2, i // 2)),
+                      WEIGHTS_0=column("WEIGHTS_0", lambda i: (1, 0, 0, 0)),
+                      JOINTS_0=column("JOINTS_0", lambda i: (0, 0, 0, 0), 5123))
+    attributes.update((name, column(name, lambda i: (level,))) for name in sorted(masks))
+    delta = column("delta", lambda i: (0, 0, i * .1))
+    part = dict(attributes=attributes, material=0, targets=[dict(POSITION=delta)],
                 indices=add(struct.pack(f"<{len(indices)}H", *indices), len(indices), 5123, "SCALAR"))
     doc["meshes"] = [dict(primitives=[part])]
+    if motion is not None:
+        times = add(struct.pack("<2f", 0, 1), 2, tool.FLOAT, "SCALAR")
+        offsets = add(struct.pack("<6f", 0, 0, 0, motion, 0, 0), 2, tool.FLOAT, "VEC3")
+        doc["animations"] = [dict(samplers=[dict(input=times, output=offsets)],
+                                  channels=[dict(sampler=0, target=dict(node=0, path="translation"))])]
+    if images:
+        doc["images"] = []
+        doc["samplers"] = [dict(wrapS=10497)]
+        doc["textures"] = []
+        for i, data in enumerate(images):
+            doc["images"].append(dict(bufferView=len(doc["bufferViews"]), mimeType="image/png"))
+            doc["bufferViews"].append(dict(buffer=0, byteOffset=len(blob), byteLength=len(data)))
+            blob.extend(data + bytes(-len(data) % 4))
+            doc["textures"].append(dict(source=i, sampler=0))
     doc["buffers"] = [dict(byteLength=len(blob))]
     if edit:
         edit(doc)
@@ -132,6 +157,185 @@ class MeshTool(unittest.TestCase):
         self.assertEqual(len(self.reports), 2)
         self.assertTrue(set(tool.GLTFPACK_FLAGS) <= set(self.command))
         self.assertNotIn(str(self.source), self.command)
+
+    def test_blended_overlapping_faces_keep_draw_order(self):
+        def blend(doc):
+            doc["materials"][0].update(alphaMode="BLEND")
+        # Both triangles cover the bottom edge and overlap below the diagonals.
+        source = dict(edit=blend, indices=(0, 1, 2, 0, 1, 3))
+        self.assertEqual(self.pack(source=source, edit=blend, indices=(0, 1, 3, 0, 1, 2)), 2)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.pack(source=source, edit=blend, indices=(1, 2, 0, 1, 3, 0)), 0)
+
+    def test_bone_transforms_hierarchy_and_scene_roots(self):
+        def rig(doc):
+            doc["nodes"].extend([dict(name="root", children=[0]), dict(name="other")])
+            doc.update(scene=0, scenes=[dict(nodes=[1, 2, 3]), dict(nodes=[1])])
+
+        def reparent(doc):
+            doc["nodes"][3]["children"] = doc["nodes"][2].pop("children")
+
+        for change in (
+            lambda d: d["nodes"][0].update(translation=[0, 1, 0]),
+            lambda d: d["nodes"][0].update(rotation=[1, 0, 0, 0]),
+            lambda d: d["nodes"][0].update(scale=[2, 1, 1]),
+            lambda d: d["nodes"][0].update(matrix=[2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+            reparent, lambda d: d.update(scene=1), lambda d: d["scenes"][0]["nodes"].pop(),
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(self.pack(source=dict(edit=rig), edit=lambda d: (rig(d), change(d))), 2)
+                self.assertFalse(self.output.exists())
+        self.assertEqual(self.pack(edit=lambda d: d["nodes"][0].update(
+            translation=[0, 0, 0], rotation=[0, 0, 0, 1], scale=[1, 1, 1])), 0)
+
+    def test_node_constraint_extras_and_camera_survive_packing(self):
+        def rig(doc):
+            doc["extensionsUsed"].append("VRMC_node_constraint")
+            rotation = dict(source=1, weight=1)
+            constraint = dict(specVersion="1.0", constraint=dict(rotation=rotation))
+            doc["nodes"][0].update(extensions=dict(VRMC_node_constraint=constraint),
+                                   extras=dict(role="root"), camera=0)
+            doc["cameras"] = [dict(type="perspective", perspective=dict(yfov=1, znear=0.1))]
+
+        def change_weight(node):
+            node["extensions"]["VRMC_node_constraint"]["constraint"]["rotation"]["weight"] = 0.5
+
+        for change in (change_weight, lambda n: n.pop("extras"), lambda n: n.pop("camera")):
+            with self.subTest(change=change):
+                def packed(doc):
+                    rig(doc)
+                    change(doc["nodes"][0])
+                self.assertEqual(self.pack(source=dict(edit=rig), edit=packed), 2)
+                self.assertFalse(self.output.exists())
+
+    def test_primitive_extensions_and_target_names_survive_packing(self):
+        def metadata(doc):
+            part = doc["meshes"][0]["primitives"][0]
+            part.update(extensions=dict(EXT_example=dict(slot=1)), extras=dict(targetNames=["blink"]))
+            return part
+
+        for key in ("extensions", "extras"):
+            with self.subTest(key=key):
+                self.assertEqual(self.pack(source=dict(edit=metadata),
+                                           edit=lambda d: metadata(d).pop(key)), 2)
+                self.assertFalse(self.output.exists())
+
+    def test_image_bytes_textures_and_samplers(self):
+        images = (b"red!", b"blue")
+        for packed in (dict(images=images[::-1]),
+                       dict(images=images, edit=lambda d: d["textures"].reverse()),
+                       dict(images=images, edit=lambda d: d["samplers"][0].update(wrapS=33071))):
+            with self.subTest(packed=packed):
+                self.assertEqual(self.pack(source=dict(images=images), **packed), 2)
+                self.assertFalse(self.output.exists())
+
+    def test_target_names_cannot_swap(self):
+        def names(doc, labels):
+            mesh = doc["meshes"][0]
+            mesh["primitives"][0]["targets"].append(dict(POSITION=0))
+            mesh["extras"] = dict(targetNames=labels)
+        self.assertEqual(self.pack(source=dict(edit=lambda d: names(d, ["blink", "smile"])),
+                                   edit=lambda d: names(d, ["smile", "blink"])), 2)
+        self.assertFalse(self.output.exists())
+
+    def test_animation_channels_and_sampler_values(self):
+        def retarget(doc):
+            doc["animations"][0]["channels"][0]["target"]["node"] = 1
+        for packed in (dict(motion=2), dict(motion=1, edit=retarget)):
+            self.assertEqual(self.pack(source=dict(motion=1), **packed), 2)
+            self.assertFalse(self.output.exists())
+
+        def renumber(doc):
+            sampler = doc["animations"][0]["samplers"][0]
+            doc["accessors"].append(doc["accessors"][sampler["output"]])
+            sampler.update(output=len(doc["accessors"]) - 1, interpolation="LINEAR")
+        self.assertEqual(self.pack(source=dict(motion=1), motion=1, edit=renumber), 0)
+
+    def test_shared_animation_accessors_are_digested_once_per_document(self):
+        def share(doc):
+            animation = doc["animations"][0]
+            animation["samplers"] *= 128
+            doc["animations"].append(animation)
+
+        self.source.write_bytes(glb(motion=1, edit=share))
+        doc, _ = tool.load(self.source)
+        shared = doc["animations"][0]["samplers"][0]
+        with patch.object(tool, "values", wraps=tool.values) as decode:
+            animations = tool.contract(self.source)["animations"]
+        for index in (shared["input"], shared["output"]):
+            self.assertEqual(sum(call.args[2] == index for call in decode.call_args_list), 1)
+        expected = hashlib.sha256(struct.pack("=6f", 0, 0, 0, 1, 0, 0)).hexdigest()
+        self.assertEqual(json.loads(animations[1])["samplers"][-1]["output"][-1], expected)
+
+    def test_metadata_types_and_cameras_are_preserved(self):
+        """Python says True == 1, so a plain comparison would miss each of these."""
+        def author(value, scale=1):
+            def edit(doc):
+                part = doc["meshes"][0]["primitives"][0]
+                doc["extensions"]["VRMC_vrm"]["flag"] = value
+                doc["materials"][0]["extras"] = dict(flag=value)
+                part["extras"] = doc["meshes"][0]["extras"] = dict(flag=value)
+                doc["nodes"][0].update(extras=dict(deep=[dict(flag=value)]), scale=[scale] * 3)
+                doc["cameras"] = [dict(type="perspective", extras=dict(flag=value),
+                                       perspective=dict(yfov=1, znear=.1))]
+            return edit
+
+        source = dict(edit=author(True))
+        self.assertEqual(self.pack(source=source, edit=author(1)), 2)
+        for words in ("VRM data", "materials", "mesh extras", "primitive metadata",
+                      "node metadata", "cameras"):
+            self.assertIn(words, self.log.getvalue())
+        self.assertFalse(self.output.exists())
+
+        def refocus(doc):
+            author(True)(doc)
+            doc["cameras"][0]["perspective"]["yfov"] = 2
+        self.assertEqual(self.pack(source=source, edit=refocus), 2)
+        self.assertIn("gltfpack changed cameras.", self.log.getvalue())
+        # 1 and 1.0 are the same JSON number.
+        self.assertEqual(self.pack(source=source, edit=author(True, scale=1.0)), 0)
+
+    def test_data_uri_compares_decoded_image_content(self):
+        def inline(doc):
+            doc["images"] = [dict(uri="data:image/png;base64,cmVkIQ==")]
+        def embedded(doc):
+            doc.pop("textures")
+            doc.pop("samplers")
+        self.assertEqual(self.pack(source=dict(images=(b"red!",), edit=embedded), edit=inline), 0)
+
+    def test_lossless_cache_and_vertex_reorder_with_cyclic_rotation(self):
+        # New indices name old vertices (1, 3, 2) and (0, 1, 2).
+        self.assertEqual(self.pack(order=(2, 1, 3, 0), indices=(1, 2, 0, 3, 1, 0)), 0)
+        self.assertTrue(self.output.exists())
+
+    def test_optimize_rejects_same_count_changes_to_vertex_records(self):
+        for name, value in [
+            ("POSITION", (0, 0, .01)), ("NORMAL", (0, 1, 0)), ("TEXCOORD_0", (.5, .5)),
+            ("WEIGHTS_0", (.75, .25, 0, 0)), ("JOINTS_0", (1, 0, 0, 0)),
+            ("delta", (.01, 0, 0)), *((name, (.25,)) for name in sorted(tool.SOFT_MASKS)),
+        ]:
+            with self.subTest(name=name):
+                self.assertEqual(self.pack(changes={name: value}), 2)
+                self.assertIn("mesh geometry", self.log.getvalue())
+                self.assertFalse(self.output.exists())
+
+    def test_optimize_rejects_topology_winding_and_multiplicity_changes(self):
+        for indices in ((0, 1, 3, 0, 3, 2), (0, 2, 1, 2, 1, 3), (0, 1, 2, 0, 1, 2)):
+            with self.subTest(indices=indices):
+                self.assertEqual(self.pack(indices=indices), 2)
+                self.assertIn("mesh geometry", self.log.getvalue())
+                self.assertFalse(self.output.exists())
+
+    def test_optimize_rejects_attribute_reassignment_and_unused_vertex_change(self):
+        def swap(doc):
+            part = doc["meshes"][0]["primitives"][0]
+            attr = part["attributes"]
+            attr["POSITION"], part["targets"][0]["POSITION"] = part["targets"][0]["POSITION"], attr["POSITION"]
+        self.assertEqual(self.pack(edit=swap), 2)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.pack(source=dict(indices=(1, 2, 3)), indices=(1, 2, 3),
+                                   changes={"_SOFT_BELLY": (.25,)}), 2)
+        self.assertFalse(self.output.exists())
 
     def test_optimize_drops_a_lossy_result(self):
         def renumbered(doc):
@@ -328,10 +532,14 @@ class MeshTool(unittest.TestCase):
                 self.assertEqual(self.reports[1]["avatar_budget"]["status"], "fail")
                 self.assertIn("Nothing was written.", self.reports[1]["faults"])
 
-                self.assertEqual(self.pack(*enforce, source=source, indices=under, edit=edit), 0)
+                # Dropping faces cannot be used to meet a budget in lossless mode.
+                self.assertEqual(self.pack(*enforce, source=source, indices=under, edit=edit), 2)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(self.pack(*enforce, source=dict(indices=under, edit=edit),
+                                           indices=under, edit=edit), 0)
                 self.assertEqual(self.output.read_bytes(), glb(indices=under, edit=edit))
                 before, after = self.reports
-                self.assertEqual((before["avatar_budget"]["status"], before["faults"]), ("fail", []))
+                self.assertEqual((before["avatar_budget"]["status"], before["faults"]), ("pass", []))
                 self.assertEqual((after["avatar_budget"]["status"], after["faults"]), ("pass", []))
                 self.assertEqual(after["file"], str(self.output))
                 self.output.unlink()

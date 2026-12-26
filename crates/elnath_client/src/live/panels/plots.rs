@@ -2,14 +2,14 @@
 //!
 //! Displays derived regional plot sites, ownership, cultivar, growth stage /
 //! maturity, moisture, mulch/fertility, and shade cloth state. Every action
-//! submits [`RegionIntent::TendPlot`] through [`QueuedIntent`] ->
-//! [`RegionJournal`] with zero client-side simulation mutation.
+//! submits [`RegionIntent::TendPlot`] through [`QueuedIntent`].
+use super::PanelData;
 use crate::{
     customizer::{self, Studio},
     dialogue::{Speech, tr},
     hud::{self, AQUA, DIM_SELECT_BG, DIM_SELECT_FG, LIME, MUTED},
     live::{
-        QueuedIntent, RegionJournal,
+        QueuedIntent,
         input_owner::{InputOwner, PanelId, resolve},
         sample,
     },
@@ -56,7 +56,7 @@ struct SlotDisplay {
     site: Option<(PositionMm, u32)>,
     distance_m: Option<u32>,
     in_reach: bool,
-    planted: Option<(u16, TeaPlot)>,
+    planted: Option<(Option<u16>, TeaPlot)>,
 }
 
 #[derive(Component, Clone, PartialEq, Eq)]
@@ -64,11 +64,18 @@ struct PlotsPanelRoot {
     selected_slot: u8,
     cultivar: Cultivar,
     slots: [SlotDisplay; MAX_REGION_PLOTS],
+    online: bool,
 }
 
 pub(super) fn register(app: &mut App) {
     app.init_resource::<PlotsPanelState>()
-        .add_systems(PreUpdate, handle_input.after(resolve).before(sample))
+        .add_systems(
+            PreUpdate,
+            handle_input
+                .after(resolve)
+                .after(crate::stream)
+                .before(sample),
+        )
         // Flush root removal before Photo enumerates the HUD after edit.
         .add_systems(Update, sync_panel.before(customizer::edit).before(hud::fit));
 }
@@ -102,7 +109,7 @@ fn xz_distance_mm(a: PositionMm, b: PositionMm) -> i64 {
 fn handle_input(
     keys: Res<ButtonInput<KeyCode>>,
     owner: Res<InputOwner>,
-    journal: Option<Res<RegionJournal>>,
+    data: PanelData,
     mut state: ResMut<PlotsPanelState>,
     mut queued: ResMut<QueuedIntent>,
 ) {
@@ -141,10 +148,23 @@ fn handle_input(
     } else if keys.just_pressed(KeyCode::Digit7) {
         Some(PlotAction::Mulch)
     } else if keys.just_pressed(KeyCode::Digit8) {
-        let currently_shaded = journal
-            .as_deref()
-            .and_then(|j| j.sim().living().plots.plots.get(&slot))
-            .is_some_and(|tea| tea.shade_bp() >= KABUSE_SHADE_MIN_BP);
+        let tea = match &data.online {
+            Some(snapshot) => snapshot
+                .owner
+                .board
+                .plots
+                .plots
+                .iter()
+                .find_map(|(id, tea)| (*id == slot).then_some(tea)),
+            None => data
+                .journal
+                .as_ref()
+                .and_then(|j| j.sim().living().plots.plots.get(&slot)),
+        };
+        if data.online.is_some() && tea.is_none() {
+            return;
+        }
+        let currently_shaded = tea.is_some_and(|tea| tea.shade_bp() >= KABUSE_SHADE_MIN_BP);
         Some(PlotAction::Shade(!currently_shaded))
     } else if keys.just_pressed(KeyCode::Digit9) {
         Some(PlotAction::Prune)
@@ -159,7 +179,7 @@ fn handle_input(
     }
 }
 
-fn snapshot_slots(journal: Option<&RegionJournal>) -> [SlotDisplay; MAX_REGION_PLOTS] {
+fn snapshot_slots(data: &PanelData) -> [SlotDisplay; MAX_REGION_PLOTS] {
     let mut out = std::array::from_fn(|i| SlotDisplay {
         slot: i as u8,
         site: None,
@@ -167,7 +187,16 @@ fn snapshot_slots(journal: Option<&RegionJournal>) -> [SlotDisplay; MAX_REGION_P
         in_reach: false,
         planted: None,
     });
-    let Some(journal) = journal else {
+    if let Some(snapshot) = &data.online {
+        let plots = &snapshot.owner.board.plots;
+        for &(slot, tea) in &plots.plots {
+            if let Some(entry) = out.get_mut(usize::from(slot)) {
+                entry.planted = Some((plots.owner(slot), tea));
+            }
+        }
+        return out;
+    }
+    let Some(journal) = &data.journal else {
         return out;
     };
     let sim = journal.sim();
@@ -193,7 +222,7 @@ fn snapshot_slots(journal: Option<&RegionJournal>) -> [SlotDisplay; MAX_REGION_P
             site: Some((pos, flow_acc)),
             distance_m,
             in_reach,
-            planted: plots.get(slot),
+            planted: plots.get(slot).map(|(owner, tea)| (Some(owner), tea)),
         };
     }
     out
@@ -204,7 +233,7 @@ fn sync_panel(
     studio: Res<Studio>,
     capture: Option<Res<Capture>>,
     speech: Res<Speech>,
-    journal: Option<Res<RegionJournal>>,
+    data: PanelData,
     existing: Option<Single<(Entity, &PlotsPanelRoot)>>,
     mut commands: Commands,
 ) {
@@ -219,11 +248,12 @@ fn sync_panel(
     let next = PlotsPanelRoot {
         selected_slot: state.selected_slot,
         cultivar: state.cultivar(),
-        slots: snapshot_slots(journal.as_deref()),
+        slots: snapshot_slots(&data),
+        online: data.online.is_some(),
     };
 
     if let Some(panel) = existing {
-        if *panel.1 == next {
+        if *panel.1 == next && !speech.is_changed() {
             return;
         }
         commands.entity(panel.0).despawn();
@@ -238,6 +268,7 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
     let selected_slot = root.selected_slot;
     let cultivar = root.cultivar;
     let slots = root.slots;
+    let online = root.online;
 
     commands
         .spawn((
@@ -298,85 +329,70 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
                 };
                 let secondary_color = if selected { LIME } else { MUTED };
 
-                match entry.site {
-                    None => {
-                        let line = tr!(speech, "plots-site-none", slot = slot_num);
-                        p.spawn(hud::row(
-                            line,
-                            14.,
-                            secondary_color,
-                            [16, y + 8],
-                            WIDTH - 32,
-                        ));
-                    }
-                    Some((pos, flow)) => {
-                        let x_m = pos.0[0] / 1_000;
-                        let z_m = pos.0[2] / 1_000;
-                        let reach = if entry.in_reach {
-                            speech.label("plots-reach-near")
-                        } else {
-                            tr!(
-                                speech,
-                                "plots-reach-far",
-                                dist = entry.distance_m.unwrap_or(0)
-                            )
-                        };
-                        match entry.planted {
-                            None => {
-                                let line = tr!(
-                                    speech,
-                                    "plots-slot-empty",
-                                    slot = slot_num,
-                                    x = x_m,
-                                    z = z_m,
-                                    flow = flow,
-                                    reach = reach
-                                );
-                                p.spawn(hud::row(
-                                    line,
-                                    14.,
-                                    primary_color,
-                                    [16, y + 8],
-                                    WIDTH - 32,
-                                ));
-                            }
-                            Some((owner, tea)) => {
-                                let head = tr!(
-                                    speech,
-                                    "plots-slot-planted",
-                                    slot = slot_num,
-                                    owner = u32::from(owner),
-                                    cultivar = speech.label(cultivar_key(tea.cultivar())),
-                                    stage = speech.label(stage_key(tea.stage())),
-                                    maturity = u32::from(tea.flush_readiness_bp() / 100),
-                                    reach = reach
-                                );
-                                let shade_state =
-                                    speech.label(if tea.shade_bp() >= KABUSE_SHADE_MIN_BP {
-                                        "plots-shade-on"
-                                    } else {
-                                        "plots-shade-off"
-                                    });
-                                let metrics = tr!(
-                                    speech,
-                                    "plots-slot-metrics",
-                                    moisture = u32::from(tea.moisture_bp() / 100),
-                                    mulch = u32::from(tea.fertility_bp() / 100),
-                                    shade = u32::from(tea.shade_bp() / 100),
-                                    shade_state = shade_state,
-                                    flow = flow
-                                );
-                                p.spawn(hud::row(head, 14., primary_color, [16, y], WIDTH - 32));
-                                p.spawn(hud::row(
-                                    metrics,
-                                    13.,
-                                    secondary_color,
-                                    [16, y + 19],
-                                    WIDTH - 32,
-                                ));
-                            }
-                        }
-                    }
+                // Protocol 12 sends planted slots and owners, but no site list,
+                // coordinates, terrain flow or reach. An absent slot may not exist.
+                let reach = if entry.in_reach {
+                    speech.label("plots-reach-near")
+                } else if let Some(dist) = entry.distance_m {
+                    tr!(speech, "plots-reach-far", dist = dist)
+                } else {
+                    "--".into()
+                };
+                if let Some((owner, tea)) = entry.planted {
+                    let head = tr!(
+                        speech,
+                        "plots-slot-planted",
+                        slot = slot_num,
+                        owner = owner.map_or_else(|| "--".into(), |id| id.to_string()),
+                        cultivar = speech.label(cultivar_key(tea.cultivar())),
+                        stage = speech.label(stage_key(tea.stage())),
+                        maturity = u32::from(tea.flush_readiness_bp() / 100),
+                        reach = reach
+                    );
+                    let shade_state = speech.label(if tea.shade_bp() >= KABUSE_SHADE_MIN_BP {
+                        "plots-shade-on"
+                    } else {
+                        "plots-shade-off"
+                    });
+                    let metrics = tr!(
+                        speech,
+                        "plots-slot-metrics",
+                        moisture = u32::from(tea.moisture_bp() / 100),
+                        mulch = u32::from(tea.fertility_bp() / 100),
+                        shade = u32::from(tea.shade_bp() / 100),
+                        shade_state = shade_state,
+                        flow = entry
+                            .site
+                            .map_or_else(|| "--".into(), |(_, flow)| flow.to_string())
+                    );
+                    p.spawn(hud::row(head, 14., primary_color, [16, y], WIDTH - 32));
+                    p.spawn(hud::row(
+                        metrics,
+                        13.,
+                        secondary_color,
+                        [16, y + 19],
+                        WIDTH - 32,
+                    ));
+                } else {
+                    let line = match entry.site {
+                        Some((pos, flow)) => tr!(
+                            speech,
+                            "plots-slot-empty",
+                            slot = slot_num,
+                            x = pos.0[0] / 1_000,
+                            z = pos.0[2] / 1_000,
+                            flow = flow,
+                            reach = reach
+                        ),
+                        None if online => format!("#{slot_num}  --"),
+                        None => tr!(speech, "plots-site-none", slot = slot_num),
+                    };
+                    let color = if entry.site.is_some() {
+                        primary_color
+                    } else {
+                        secondary_color
+                    };
+                    p.spawn(hud::row(line, 14., color, [16, y + 8], WIDTH - 32));
                 }
                 y += 46;
             }
@@ -401,6 +417,7 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::RegionJournal;
     use crate::live::tests::{client, client_in, frame};
     use elnath_core::agronomy::Cultivar;
 
@@ -429,6 +446,77 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn online_plots_refresh_sparse_slots_and_toggle_replicated_shade_once() {
+        use super::super::tests::{chord, panel_app};
+        use crate::live::tests::network_snapshot;
+        use KeyCode::*;
+
+        let mut app = panel_app();
+        let mut snapshot = network_snapshot();
+        let mut tea = TeaPlot::new(Cultivar::Gokou, 0);
+        tea.water(2_000);
+        tea.mulch_chagusaba(1_500);
+        tea.set_shade(8_000);
+        snapshot.owner.board.plots.plots = vec![(2, tea)];
+        snapshot.owner.board.plots.owners = vec![(2, 17)];
+        app.insert_resource(snapshot.clone());
+        register(&mut app);
+        chord(&mut app, &[Digit8]);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        chord(&mut app, &[KeyY]);
+        let text = panel_texts(&mut app).join("\n");
+        for expected in [
+            "#3  OWN #17  Gokou  Seedling",
+            "SHADE 80% (ON)",
+            "FLOW --",
+            "#1  --",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(text.contains(&format!(
+            "H2O {}%  MULCH {}%",
+            tea.moisture_bp() / 100,
+            tea.fertility_bp() / 100
+        )));
+        assert!(!text.contains("NO SITE") && !text.contains("IN REACH") && !text.contains("0m"));
+        super::super::tests::assert_steady(&mut app, sync_panel);
+        chord(&mut app, &[Digit3, Digit8, Digit9]);
+        chord(&mut app, &[Digit6]);
+        assert_eq!(
+            app.world_mut().resource_mut::<QueuedIntent>().0.take(),
+            Some(RegionIntent::TendPlot {
+                plot: 2,
+                action: PlotAction::Shade(false)
+            })
+        );
+
+        snapshot.owner.board.plots.plots[0].1.set_shade(0);
+        snapshot.owner.board.plots.owners.clear();
+        app.insert_resource(snapshot.clone());
+        chord(&mut app, &[Digit8]);
+        let text = panel_texts(&mut app).join("\n");
+        assert!(
+            text.contains("OWN #--") && text.contains("SHADE 0% (OFF)"),
+            "{text}"
+        );
+        assert_eq!(
+            app.world_mut().resource_mut::<QueuedIntent>().0.take(),
+            Some(RegionIntent::TendPlot {
+                plot: 2,
+                action: PlotAction::Shade(true)
+            })
+        );
+        snapshot.owner.board.plots = default();
+        app.insert_resource(snapshot);
+        app.update();
+        assert!(!panel_texts(&mut app).join("\n").contains("Gokou"));
+        chord(&mut app, &[Digit8]);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        chord(&mut app, &[KeyB, Digit6]);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
     }
 
     #[test]
@@ -588,14 +676,14 @@ mod tests {
                     site: Some((PositionMm([12_000, 7_500, 18_000]), 24)),
                     distance_m: Some(1),
                     in_reach: true,
-                    planted: Some((0, shaded)),
+                    planted: Some((Some(0), shaded)),
                 },
                 SlotDisplay {
                     slot: 1,
                     site: Some((PositionMm([22_000, 7_500, 28_000]), 9)),
                     distance_m: Some(14),
                     in_reach: false,
-                    planted: Some((1, sun)),
+                    planted: Some((Some(1), sun)),
                 },
                 SlotDisplay {
                     slot: 2,
@@ -616,6 +704,7 @@ mod tests {
                 selected_slot: 0,
                 cultivar: Cultivar::Asatsuyu,
                 slots,
+                online: false,
             };
             let mut commands = app.world_mut().commands();
             spawn_panel(&mut commands, &speech, root);

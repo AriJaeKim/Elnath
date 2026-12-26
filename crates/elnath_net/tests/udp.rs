@@ -6,7 +6,7 @@ use bevy_ecs::prelude::*;
 use common::{HOME, KEY, SEATS, addr, hamlet, manual, token};
 use elnath_net::*;
 use elnath_sim::*;
-use lightyear::prelude::{ConnectionSystems, Link, LinkSystems};
+use lightyear::prelude::{ConnectionSystems, Link, LinkOf, LinkSystems};
 use std::net::UdpSocket;
 use std::time::Duration;
 
@@ -186,6 +186,7 @@ fn a_client_joins_moves_and_converges_over_loopback_udp() {
     assert_eq!(zone.fault(), None);
     let replayed = replay(hamlet(2), zone.frames()).unwrap();
     assert_eq!(replayed.digest().unwrap(), zone.atlas().digest().unwrap());
+    refused_peer(&mut server, &mut client, port);
     server.world_mut().resource_mut::<ZoneServer>().pause(false);
     observe_peer(&mut server, &mut client, port, start[2]);
     leave(&mut client);
@@ -195,6 +196,31 @@ fn a_client_joins_moves_and_converges_over_loopback_udp() {
             && !zone.connected(0)
             && !zone.visible_to(0).contains_key(&Who::Actor(0))
     });
+}
+
+/// A refused UDP peer may still send datagrams until it notices the close.
+/// They must not leave another link behind on the paused server.
+fn refused_peer(server: &mut App, viewer: &mut App, port: u16) {
+    let links = |server: &mut App| {
+        let world = server.world_mut();
+        world.query::<&LinkOf>().iter(world).count()
+    };
+    let mut rival = manual(client());
+    join_udp(&mut rival, common::seat(&SEATS, Some(0), 41, port)).unwrap();
+    assert_eq!(links(server), 1);
+    until(server, viewer, "occupied seat refusal", |server, _| {
+        rival.update();
+        server.world().resource::<ZoneServer>().refused() == 1
+    });
+    assert_eq!(links(server), 1);
+    until(server, viewer, "refused peer disconnect", |_, _| {
+        rival.update();
+        Owner::disconnected(&rival)
+    });
+    assert_eq!(links(server), 1);
+    assert_eq!(ZoneView::read(&mut rival), ZoneView::default());
+    assert_eq!(ZoneView::read(viewer).owner.unwrap().slot, 0);
+    assert!(server.world().resource::<ZoneServer>().connected(0));
 }
 
 /// Sample the second player's movement twice per server tick. A direct pose

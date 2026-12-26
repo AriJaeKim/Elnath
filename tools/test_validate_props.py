@@ -1,5 +1,6 @@
 """Offline tests for validate_props.py with generated models and the bundled avatars."""
 from contextlib import redirect_stderr, redirect_stdout
+import base64
 import copy
 import hashlib
 import io
@@ -52,7 +53,8 @@ def avatar():
                  "allowExcessivelySexualUsage": False, "allowPoliticalOrReligiousUsage": False,
                  "allowAntisocialOrHateUsage": False},
         "humanoid": {"humanBones": {name: {"node": i + 1} for i, name in enumerate(names)}}}}
-    return document, binary
+    data = attribute((document, binary), "JOINTS_0", 5121, (0, 0, 0, 0))
+    return attribute(data, "WEIGHTS_0", props.FLOAT, (1, 0, 0, 0))
 
 
 def pack(document, binary):
@@ -61,6 +63,40 @@ def pack(document, binary):
     chunks = struct.pack("<II", len(text), props.JSON_CHUNK) + text
     chunks += struct.pack("<II", len(binary), props.BIN_CHUNK) + binary
     return struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks
+
+
+def attribute(data, name, component, values, normalized=False):
+    """Three vertices with invalid padding before each element to exercise stride and offset."""
+    document, binary = data
+    width = len(values)
+    row = struct.pack(f"<{width}" + props.COMPONENTS[component][0], *values)
+    stride = len(row) + 4
+    document["bufferViews"].append(dict(buffer=0, byteOffset=len(binary), byteLength=3 * stride,
+                                        byteStride=stride))
+    binary += (b"\xff" * 4 + row) * 3
+    document["buffers"][0]["byteLength"] = len(binary)
+    document["accessors"].append(dict(bufferView=len(document["bufferViews"]) - 1, byteOffset=4,
+                                      count=3, componentType=component, normalized=normalized,
+                                      type="SCALAR" if width == 1 else f"VEC{width}"))
+    document["meshes"][0]["primitives"][0]["attributes"][name] = len(document["accessors"]) - 1
+    return document, binary
+
+
+def substitute(data, name, indices, values, zero_base=False):
+    document, binary = data
+    index = document["meshes"][0]["primitives"][0]["attributes"][name]
+    row = document["accessors"][index]
+    if zero_base:
+        row.pop("bufferView")
+        row.pop("byteOffset")
+    first = len(document["bufferViews"])
+    for payload in (bytes(indices), struct.pack(f"<{len(values)}f", *values)):
+        document["bufferViews"].append(dict(buffer=0, byteOffset=len(binary), byteLength=len(payload)))
+        binary += payload + bytes(-len(payload) % 4)
+    document["buffers"][0]["byteLength"] = len(binary)
+    row["sparse"] = dict(count=len(indices), indices=dict(bufferView=first, componentType=5121),
+                         values=dict(bufferView=first + 1))
+    return document, binary
 
 
 class ValidateProps(unittest.TestCase):
@@ -95,6 +131,67 @@ class ValidateProps(unittest.TestCase):
         report = self.check(json.dumps(document).encode(), "prop.gltf")
         self.assertEqual(report["errors"], [])
         self.assertIn("external", report["warnings"][0])
+
+    def test_skinned_external_buffers_skip_value_checks(self):
+        doc, binary = avatar()
+        for uri in ("body.bin", "data:application/octet-stream;base64," + base64.b64encode(binary).decode()):
+            doc["buffers"][0]["uri"] = uri
+            report = self.check(json.dumps(doc).encode(), "body.gltf")
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["warnings"], ["buffers[0] data is external and was not read"])
+
+    def test_skin_binding_requires_set_zero_on_every_primitive(self):
+        doc, binary = avatar()
+        doc["meshes"][0]["primitives"].append(dict(attributes=dict(POSITION=0), material=0))
+        self.assert_error(self.check((doc, binary)), "requires JOINTS_0 and WEIGHTS_0")
+
+    def test_invalid_weights_format_is_not_an_unpaired_set(self):
+        doc, binary = avatar()
+        doc["accessors"][-1]["normalized"] = True
+        report = self.check((doc, binary))
+        self.assert_error(report, "normalized unsigned")
+        self.assertEqual(len(report["errors"]), 1)
+
+    def test_sparse_weights_with_and_without_strided_base(self):
+        for zero in (False, True):
+            indices = [0, 1, 2] if zero else [1]
+            for value in (1, .75):
+                data = substitute(avatar(), "WEIGHTS_0", indices, [value, 0, 0, 0] * len(indices), zero)
+                report = self.check(data)
+                if value == 1:
+                    self.assertEqual(report["errors"], [])
+                else:
+                    self.assert_error(report, "skin weights sum")
+
+    def test_implicit_zero_joints_masks_and_weights(self):
+        doc, binary = attribute(avatar(), "_SOFT_BELLY", props.FLOAT, (.5,))
+        for index in (1, 3, 2):
+            row = doc["accessors"][index]
+            row.pop("bufferView")
+            row.pop("byteOffset")
+            report = self.check((doc, binary))
+            if index == 2:
+                self.assert_error(report, "skin weights sum")
+            else:
+                self.assertEqual(report["errors"], [])
+
+    def test_sparse_masks_validate_replacements_and_indices(self):
+        for indices, values, error in [
+            ([1], [.5], None), ([1], [1.1], "_SOFT_BELLY"), ([3], [.1], "sparse"),
+            ([1, 1], [.2, .3], "sparse"), ([2, 0], [.2, .3], "sparse"), ([0, 2], [.1], "sparse"),
+        ]:
+            with self.subTest(indices=indices, values=values):
+                data = attribute(model(), "_SOFT_BELLY", props.FLOAT, (0,))
+                report = self.check(substitute(data, "_SOFT_BELLY", indices, values, True))
+                if error:
+                    self.assert_error(report, error)
+                else:
+                    self.assertEqual(report["errors"], [])
+
+    def test_sparse_expansion_is_bounded(self):
+        doc, binary = model()
+        doc["accessors"].append(dict(type="SCALAR", componentType=props.FLOAT, count=2 ** 40))
+        self.assert_error(self.check((doc, binary)), "expanded accessor byte limit")
 
     def test_broken_containers(self):
         good = pack(*model())
@@ -149,7 +246,7 @@ class ValidateProps(unittest.TestCase):
             (("meshes", 0, "primitives", 0, "attributes", "TANGENT"), 0, "has type"),
             (("meshes", 0, "primitives", 0, "attributes", "_SOFT_BELLY"), 0, "float scalar"),
             (("meshes", 0, "primitives", 0, "attributes", "_SOFT_ARM"), 0, "Unknown soft"),
-            (("meshes", 0, "primitives", 0, "attributes", "WEIGHTS_0"), 0, "without the other"),
+            (("meshes", 0, "primitives", 0, "attributes", "WEIGHTS_0"), None, "without the other"),
             (("meshes", 0, "primitives", 0, "material"), True, "outside"),
             (("accessors", 0, "max"), None, "finite bounds"),
             (("accessors", 0, "max"), [2, 1, 0], "does not match"),
@@ -184,6 +281,85 @@ class ValidateProps(unittest.TestCase):
         for bad in (float("nan"), float("inf")):
             self.assert_error(self.check(model((bad, *TRIANGLE[1:]))), "NaN or infinity")
 
+    def test_soft_mask_data_and_shape(self):
+        for bad in (float("nan"), float("inf"), -0.001, 1.001):
+            with self.subTest(value=bad):
+                report = self.check(attribute(model(), "_SOFT_BELLY", props.FLOAT, (bad,)))
+                self.assert_error(report, "_SOFT_BELLY")
+        for change, text in [
+            (dict(componentType=5123), "float scalar"), (dict(type="VEC2"), "float scalar"),
+            (dict(count=2), "different lengths"), (dict(normalized=True), "float scalar"),
+            (dict(sparse={}), "sparse"),
+        ]:
+            with self.subTest(change=change):
+                data = attribute(model(), "_SOFT_BELLY", props.FLOAT, (.5,))
+                data[0]["accessors"][-1].update(change)
+                self.assert_error(self.check(data), text)
+        for value in (0, 1):
+            self.assertEqual(self.check(attribute(model(), "_SOFT_BELLY", props.FLOAT, (value,)))["errors"], [])
+
+    def test_joint_bounds_follow_each_skin_bound_to_the_mesh(self):
+        for component in (5121, 5123):
+            with self.subTest(component=component):
+                data = attribute(avatar(), "WEIGHTS_0", props.FLOAT, (1, 0, 0, 0))
+                data = attribute(data, "JOINTS_0", component, (0, 0, 0, 1))
+                doc, _ = data
+                doc["skins"].append({"joints": [1]})
+                self.assertEqual(self.check(data)["errors"], [])  # unused short skin
+                doc["nodes"].append({"mesh": 0, "skin": 1})
+                self.assert_error(self.check(data), "JOINTS_0 joint index outside")
+
+    def test_weight_values_and_normalization(self):
+        for weights, text in [
+            ((float("nan"), 0, 0, 0), "non-finite"), ((float("inf"), 0, 0, 0), "non-finite"),
+            ((.75, .5, -.25, 0), "negative"), ((0, 0, 0, 0), "sum"),
+            ((.5, .49, 0, 0), "sum"), ((.5, .51, 0, 0), "sum"),
+        ]:
+            with self.subTest(weights=weights):
+                data = attribute(avatar(), "JOINTS_0", 5121, (0, 1, 2, 3))
+                data = attribute(data, "WEIGHTS_0", props.FLOAT, weights)
+                self.assert_error(self.check(data), text)
+        data = attribute(avatar(), "JOINTS_0", 5121, (0, 1, 2, 3))
+        data = attribute(data, "WEIGHTS_0", props.FLOAT, (.5, .500001, 0, 0))
+        self.assertEqual(self.check(data)["errors"], [])
+
+    def test_weight_sum_across_sets_and_normalized_integer_storage(self):
+        for component, maximum in ((5121, 255), (5123, 65535)):
+            with self.subTest(component=component):
+                data = attribute(avatar(), "JOINTS_0", 5121, (0, 1, 2, 3))
+                data = attribute(data, "JOINTS_1", 5121, (4, 5, 6, 7))
+                data = attribute(data, "WEIGHTS_0", component, (maximum - 64, 0, 0, 0), True)
+                data = attribute(data, "WEIGHTS_1", component, (64, 0, 0, 0), True)
+                self.assertEqual(self.check(data)["errors"], [])
+                data[0]["accessors"][-1]["normalized"] = False
+                self.assert_error(self.check(data), "normalized unsigned")
+                data = attribute(data, "WEIGHTS_1", component, (32, 0, 0, 0), True)
+                self.assert_error(self.check(data), "sum")
+
+    def test_vrm_declarations_checked_regardless_of_filename(self):
+        for edit, text in [
+            (lambda d: d.pop("extensions"), "VRMC_vrm is missing"),
+            (lambda d: d.pop("extensionsUsed"), "extensionsUsed"),
+            (lambda d: d.update(extensionsUsed="VRMC_vrm"), "extensionsUsed"),
+            (lambda d: d.update(extensionsUsed=["VRMC_vrm", "VRMC_vrm"]), "extensionsUsed"),
+            (lambda d: d.update(extensions={"VRMC_vrm": None}), "VRMC_vrm is missing"),
+            (lambda d: d["extensions"]["VRMC_vrm"].pop("specVersion"), "specVersion"),
+            (lambda d: d["extensions"]["VRMC_vrm"].pop("meta"), "meta.name"),
+            (lambda d: d["extensions"]["VRMC_vrm"].update(humanoid=[]), "humanoid"),
+            (lambda d: d["extensions"]["VRMC_vrm"].update(expressions=1), "expressions"),
+            (lambda d: d["extensions"]["VRMC_vrm"]["humanoid"].pop("humanBones"), "hips"),
+        ]:
+            with self.subTest(text=text):
+                doc, binary = avatar()
+                edit(doc)
+                self.assert_error(self.check((doc, binary)), text)
+        doc, binary = model()
+        doc["extensionsRequired"] = ["VRMC_vrm"]
+        self.assert_error(self.check((doc, binary)), "VRMC_vrm is missing")
+        doc["buffers"][0]["uri"] = "prop.bin"
+        self.assert_error(self.check(json.dumps(doc).encode(), "body.gltf"), "VRMC_vrm is missing")
+        self.assertEqual(self.check(avatar(), "body.glb")["errors"], [])
+
     def test_normals_that_are_not_unit_length_are_a_warning(self):
         for z, warnings in ((0, 1), (1, 0)):
             document, binary = model()
@@ -195,7 +371,37 @@ class ValidateProps(unittest.TestCase):
             report = self.check((document, binary))
             self.assertEqual((report["errors"], len(report["warnings"])), ([], warnings))
 
-    def test_sparse_accessors_check_only_finite_base_data(self):
+    def test_vrm_optional_sections_and_morph_references(self):
+        doc, binary = avatar()
+        doc["meshes"][0]["primitives"][0]["targets"] = [dict(POSITION=0)]
+        vrm = doc["extensions"]["VRMC_vrm"]
+        bind = dict(node=0, index=0, weight=1)
+        vrm["expressions"] = dict(preset=dict(blink=dict(morphTargetBinds=[bind])))
+        vrm["firstPerson"] = dict(meshAnnotations=[dict(node=0, type="auto")])
+        self.assertEqual(self.check((doc, binary))["errors"], [])
+        for field, value, error in (
+            ("expressions", dict(preset=[]), "preset"),
+            ("expressions", dict(custom=dict(wink=False)), "wink"),
+            ("expressions", dict(preset=dict(blink=dict(morphTargetBinds={}))), "morphTargetBinds"),
+            ("expressions", dict(custom=dict(wink=dict(isBinary=1))), "isBinary"),
+            ("expressions", dict(custom=dict(wink=dict(materialColorBinds=[dict(material=9)]))), "material"),
+            ("expressions", dict(custom=dict(wink=dict(textureTransformBinds=[dict(material=0, scale=1)]))),
+             "scale"),
+            ("firstPerson", dict(meshAnnotations=[dict(node=999, type="auto")]), "node"),
+            ("lookAt", dict(offsetFromHeadBone=[0]), "offsetFromHeadBone"),
+            ("lookAt", dict(rangeMapVerticalUp=[]), "rangeMapVerticalUp"),
+        ):
+            with self.subTest(field=field, value=value):
+                modified = copy.deepcopy(doc)
+                modified["extensions"]["VRMC_vrm"][field] = value
+                self.assert_error(self.check((modified, binary)), error)
+        for key, value in (("node", 999), ("node", 1), ("index", 1), ("index", False), ("weight", 2)):
+            with self.subTest(key=key, value=value):
+                old, bind[key] = bind[key], value
+                self.assert_error(self.check((doc, binary)), key)
+                bind[key] = old
+
+    def test_sparse_accessors_validate_effective_bounds_and_normals(self):
         def sparse(positions=TRIANGLE):
             """Vertex 1 moves to x=2, and the zero base normals become unit length."""
             document, binary = model(positions)
@@ -215,9 +421,9 @@ class ValidateProps(unittest.TestCase):
 
         report = self.check(sparse())
         self.assertEqual(report["errors"], [])
-        self.assertEqual(len(report["warnings"]), 2)
-        self.assertTrue(all("is sparse" in warning for warning in report["warnings"]))
+        self.assertEqual(report["warnings"], [])
         self.assert_error(self.check(sparse((float("nan"), *TRIANGLE[1:]))), "NaN or infinity")
+        self.assert_error(self.check(sparse((*TRIANGLE[:3], float("inf"), *TRIANGLE[4:]))), "NaN or infinity")
 
     def test_interleaved_vertices_are_read_by_stride(self):
         document, _ = model()
