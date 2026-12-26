@@ -513,8 +513,7 @@ fn surface(input: Vertex, vertex_id: u32) -> Surface {
 
 // Return diffuse coverage and a separate thin scattering band. Fill and
 // fringe occlusion should never tint an entire shadow with the edge color.
-fn face_light(uv: vec2<f32>, light: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
-    let masks = textureSample(sweep, field_sampler, uv).rg;
+fn face_light(uv: vec2<f32>, light: vec3<f32>, normal: vec3<f32>, masks: vec2<f32>) -> vec2<f32> {
     let field = mix(masks.r, masks.g, smoothstep(-0.06, 0.06, light.x));
     // Project onto the head plane, fading to overhead fill at the pole.
     let horizontal = length(light.xz);
@@ -601,7 +600,7 @@ fn root_distance_m(point: vec3<f32>, uv: vec2<f32>) -> f32 {
 // Two hair lobes after Marschner. A crisp white-gold ring slides with the camera
 // and, less, with the sun. A wider one below it takes the hair's own color from
 // passing through the strands. Its locks shift separately from the ring's.
-fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: vec2<f32>, base: vec3<f32>, root_m: f32) -> vec3<f32> {
+fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: vec2<f32>, base: vec3<f32>, root_m: f32, painted: f32) -> vec3<f32> {
     let style = min(silk.style, ZZZ);
     // Backlight would drag the ring over the crown, so let it go there.
     let follow = RING_FOLLOW[style] * saturate(0.5 + 0.5 * dot(eye, sun));
@@ -621,8 +620,7 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: ve
     let sheet = silk.has_sweep != 0u;
     var locks = 1.0;
     var crest = 0.0;
-    if silk.has_sweep != 0u {
-        let painted = textureSample(sweep, field_sampler, uv).r;
+    if sheet {
         locks = mix(0.45, 1.0, smoothstep(0.01, 0.30, painted));
         crest = smoothstep(0.10, 0.72, painted);
     }
@@ -693,7 +691,7 @@ fn eyelets(uv: vec2<f32>) -> f32 {
 }
 
 // Kajiya-Kay with a narrow surface lobe and a wide lobe tinted by the hair.
-fn strand_specular(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, base: vec3<f32>, spread: f32) -> vec3<f32> {
+fn strand_specular(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, base: vec3<f32>, spread: f32, painted: f32) -> vec3<f32> {
     let tangent = up - n * dot(n, up);
     let grain = sin(uv.x * 50.265 + 0.8 * sin(uv.y * 13.0));
     let near = dot(safe_normalize(tangent + n * (0.12 + 0.05 * grain), n), h);
@@ -701,10 +699,7 @@ fn strand_specular(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, bas
     let lobe = calm(70.0, spread);
     let surface = lobe.y * pow(max(1.0 - near * near, 0.0), max(lobe.x, 1e-4));
     let inner = pow(max(1.0 - far * far, 0.0), 14.0);
-    var mask = 1.0;
-    if silk.has_sweep != 0u {
-        mask = 0.35 + 0.65 * textureSample(sweep, field_sampler, uv).r;
-    }
+    let mask = 0.35 + 0.65 * painted;
     return (0.55 * silk.highlight.rgb * surface + 0.16 * base * inner) * mask;
 }
 
@@ -722,7 +717,7 @@ fn rim_response(kind: u32) -> vec4<f32> {
     switch kind {
         case HAIR: { return vec4<f32>(0.78, 0.62, 0.24, 0.30); }
         case FACE: { return vec4<f32>(0.13, 0.58, 0.28, 0.60); }
-        // DETAIL is custom lip, catchlight and hair highlight paint.
+        // DETAIL is custom lip, teeth, catchlight and hair highlight paint.
         case IRIS, SCLERA, LASH, DETAIL: { return vec4<f32>(0.10, 0.60, 0.26, 0.0); }
         case SKIN: { return vec4<f32>(0.46, 0.60, 0.28, 0.60); }
         case CLOTH: { return vec4<f32>(0.62, 0.56, 0.32, 0.35); }
@@ -1084,12 +1079,14 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     var accent = vec3<f32>(0.0);
     var metal_aniso = vec3<f32>(0.0);
     var scatter = 0.0;
+    var hair_sweep = 1.0;
     var shade = vec3<f32>(0.54, 0.48, 0.75);
     if silk.custom != 0u {
         shade = silk.shade.rgb;
     }
     if silk.kind == FACE && silk.has_sweep != 0u {
-        let face = face_light(uv, local * sun, local * n);
+        let face_map = textureSample(sweep, field_sampler, uv);
+        let face = face_light(uv, local * sun, local * n, face_map.rg);
         key = face.x;
         warmth = face.x;
         scatter = face.y;
@@ -1101,7 +1098,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
             // B = cheek/nose blush warmth; A = brow/chin/fringe portrait occlusion.
             // Explicit SWEEP_FACE_AUX_BA gate keeps external RGB face maps
             // (opaque alpha 1.0, arbitrary B > 0) from applying unintended blush.
-            let face_aux = textureSample(sweep, field_sampler, uv).ba;
+            let face_aux = face_map.ba;
             let blush = saturate(face_aux.x);
             base *= mix(vec3<f32>(1.0), FACE_BLUSH_TINT, blush * FACE_BLUSH_STRENGTH);
             scatter = saturate(scatter + blush * FACE_BLUSH_SCATTER * key);
@@ -1187,7 +1184,10 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     } else if silk.kind == HAIR {
         shade = silk.shade.rgb;
         base *= mix(vec3<f32>(1.0), vec3<f32>(1.9, 1.14, 1.65), smoothstep(0.61, 1.0, uv.y));
-        accent = hair_ring(n, in.up, eye, sun, uv, base, root_distance_m(in.point, uv));
+        if silk.has_sweep != 0u {
+            hair_sweep = textureSample(sweep, field_sampler, uv).r;
+        }
+        accent = hair_ring(n, in.up, eye, sun, uv, base, root_distance_m(in.point, uv), hair_sweep);
     } else if silk.kind == IRIS && silk.custom == 0u {
         let glint = local * halfway;
         // Keep the corneal reflection below the upper lash and off the pupil.
@@ -1215,7 +1215,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let wide = smoothstep(-0.32, 0.64, diffuse);
         if silk.kind == HAIR {
             key = wide;
-            accent += strand_specular(n, in.up, halfway, uv, base, spread);
+            accent += strand_specular(n, in.up, halfway, uv, base, spread, hair_sweep);
         } else if silk.kind == TIGHTS || silk.kind == SATIN {
             // These already carry an anisotropic lobe. Nylon also has a fine nap.
             key = wide;

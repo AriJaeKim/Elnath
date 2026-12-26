@@ -383,5 +383,19 @@
     "origin": "Original Elnath paint sheet",
     "author": "Ariel",
     "generator": "tools/generate_textures.py"
+  },
+  "assets/textures/yura/yura_face_sdf.png": {
+    "sha256": "837018f3fdedd3d871e6dae429ee46c99fb22b0c1fa1f8f2d2a90d340b10ab86",
+    "license": "MIT",
+    "origin": "Original Elnath Yura face distance field, blush and occlusion",
+    "author": "Ariel",
+    "generator": "tools/generate_yura_face_maps.py"
+  },
+  "assets/textures/yura/yura_iris_hdmf.png": {
+    "sha256": "f3a170ede3447be3a121b41b425231c0bd345cd066073c3fb68a36bbed9976ca",
+    "license": "MIT",
+    "origin": "Original Elnath Yura iris highlight and depth map",
+    "author": "Ariel",
+    "generator": "tools/generate_yura_face_maps.py"
   }
 }
