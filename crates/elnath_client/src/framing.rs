@@ -49,6 +49,9 @@ const BOOM_SKIN_M: f32 = 0.15;
 /// The padded wall takes hold over this much gap past `HOUSE_CLEARANCE_M`, so
 /// a step away from a wall never swings the boom from full to nearest.
 const BOOM_PADDING_EASE_M: f32 = 0.3;
+/// A ray takes hold over this much sideways overlap with the padded wall, so
+/// one that slides onto a free corner never swings the boom.
+const BOOM_CORNER_EASE_M: f32 = 0.12;
 /// Slow critically-damped occlusion pull-out time constant, in seconds.
 /// Inward occlusion clamps immediately to `raw_reach` so the camera never
 /// enters a newly encountered wall.
@@ -305,22 +308,30 @@ pub(crate) fn boom(valley: &Valley, from: Vec3, back: Vec3, wanted: f32, nearest
         let padded = half + Valley::HOUSE_CLEARANCE_M;
         let wall = Aabb2d::new(base, padded);
         // A ray counts by how far outside the padding both the traveler and
-        // its own line start. One that slides along a wall fades out before it
-        // leaves it.
+        // its own line start, and by how far that line runs inside the wall's
+        // silhouette. One that slides along a wall or off its free corner
+        // fades out before it leaves it.
+        let overlap = |start: Vec2, side: Vec2| {
+            let inside = padded.dot(side.abs()) - (start - base).dot(side).abs();
+            smooth(inside / BOOM_CORNER_EASE_M)
+        };
         let outside = |start: Vec2| ((start - base).abs() - padded).max_element();
-        let mut shorten = |start: Vec2, hit_m: f32| {
+        let mut shorten = |start: Vec2, hit_m: f32, hold: f32| {
             let gap = outside(origin).min(outside(start));
+            let weight = smooth(gap / BOOM_PADDING_EASE_M) * overlap(start, right) * hold;
             let reach = (hit_m - BOOM_WALL_MARGIN_M).max(nearest);
-            limit = limit.min(wanted.lerp(reach, smooth(gap / BOOM_PADDING_EASE_M)));
+            limit = limit.min(wanted.lerp(reach, weight));
         };
         if let Some(hit) = center.aabb_intersection_at(&wall) {
-            shorten(origin, hit);
+            shorten(origin, hit, 1.);
         }
         for (start, fan, parallel) in &sides {
             if let Some(hit) = fan.aabb_intersection_at(&wall) {
-                shorten(*start, hit * ramp_m / fan.max);
+                // The slanted segment can also graze a corner by itself.
+                let hold = overlap(origin, fan.ray.direction.perp());
+                shorten(*start, hit * ramp_m / fan.max, hold);
             } else if let Some(hit) = parallel.aabb_intersection_at(&wall) {
-                shorten(*start, ramp_m + hit);
+                shorten(*start, ramp_m + hit, 1.);
             }
         }
     }
@@ -2029,6 +2040,35 @@ mod tests {
         // Farther laterally (> 0.28 m clearance from the wall margin), all 3 whiskers pass.
         let wide_origin = Vec3::new(-0.35, 0., 0.);
         assert_eq!(boom(&valley, wide_origin, back, wanted, NEAREST_M), wanted);
+
+        // Sliding past either free corner eases the reach, in 1 mm steps.
+        let reach = |x_mm: i32| {
+            let from = Vec3::X * (x_mm as f32 / 1000.);
+            boom(&valley, from, back, wanted, NEAREST_M)
+        };
+        for x_mm in -400..2_400 {
+            let (here, next) = (reach(x_mm), reach(x_mm + 1));
+            assert!((here - next).abs() < 0.035, "{x_mm} mm: {here} -> {next}");
+        }
+        // The whisker is fully in before the center ray meets the padding.
+        let held = reach(1_000);
+        assert!(held < 0.9);
+        for x_mm in 50..=1_950 {
+            assert_eq!(reach(x_mm), held, "{x_mm} mm");
+        }
+        assert_eq!([reach(-400), reach(2_400)], [wanted; 2]);
+
+        // At a slant the fanned segment grazes the corner before the rest.
+        let slant = Quat::from_rotation_y(25_f32.to_radians()) * Vec3::Z;
+        let reach = |x_mm: i32| {
+            let from = Vec3::new(x_mm as f32 / 1000., 0., 0.7);
+            boom(&valley, from, slant, 4., CHASE_NEAREST_M)
+        };
+        for x_mm in 1_700..2_400 {
+            let (here, next) = (reach(x_mm), reach(x_mm + 1));
+            assert!((here - next).abs() < 0.05, "{x_mm} mm: {here} -> {next}");
+        }
+        assert!(reach(1_700) < 1.1 && reach(2_400) == 4.);
     }
 
     #[test]

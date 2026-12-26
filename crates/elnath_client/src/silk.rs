@@ -1032,11 +1032,14 @@ pub(crate) fn dress(
 enum EyeSide {
     Left,
     Right,
+    /// The name carries both side tokens, so one mesh covers both eyes.
+    Both,
 }
 
 impl EyeSide {
     // Both Yura irises use CS.iris. The mesh carries the side, e.g. CS_Iris_L.CS.iris.
     // A name with both sides, e.g. Eyes_L_R, covers both eyes and follows their average.
+    // Only a name with no side at all returns None and lets the next name decide.
     fn from_name(name: &str) -> Option<Self> {
         let has = |short: &str, long: &str| {
             name.split(['_', '.', '-', ' ', '/'])
@@ -1045,7 +1048,8 @@ impl EyeSide {
         match (has("L", "Left"), has("R", "Right")) {
             (true, false) => Some(Self::Left),
             (false, true) => Some(Self::Right),
-            _ => None,
+            (true, true) => Some(Self::Both),
+            (false, false) => None,
         }
     }
 }
@@ -1086,7 +1090,7 @@ fn paint_expression(
                 Some(EyeSide::Left) => get("blinkLeft"),
                 Some(EyeSide::Right) => get("blinkRight"),
                 // A single mesh spanning both eyes has only one uniform.
-                None => 0.5 * (get("blinkLeft") + get("blinkRight")),
+                Some(EyeSide::Both) | None => 0.5 * (get("blinkLeft") + get("blinkRight")),
             };
             let blink = get("blink").max(wink).clamp(0., 1.);
             (
@@ -1693,12 +1697,54 @@ mod tests {
             ("CS_Iris_L.CS.iris", Some(EyeSide::Left)),
             ("CS_Iris_R.CS.iris", Some(EyeSide::Right)),
             ("eye left", Some(EyeSide::Left)),
-            ("Eyes_L_R", None),
-            ("Eyes_R_L", None),
-            ("Right-Left/iris", None),
+            ("Eyes_L_R", Some(EyeSide::Both)),
+            ("Eyes_R_L", Some(EyeSide::Both)),
+            ("Right-Left/iris", Some(EyeSide::Both)),
             ("Lash_Rim", None),
         ] {
             assert_eq!(EyeSide::from_name(name), side, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_combined_mesh_name_outranks_a_one_sided_primitive_name() {
+        let mut app = dressing_app();
+        app.add_systems(PostUpdate, paint_expression.after(dress));
+        let (root, _) = spawn_yura_portrait(app.world_mut());
+        let world = app.world_mut();
+        let source = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        // A mesh name with no side still lets the primitive decide.
+        let cases = [
+            ("Eyes_L_R", EyeSide::Both, 0.5),
+            ("Eyes", EyeSide::Left, 1.),
+        ];
+        let eyes = cases.map(|(mesh, ..)| {
+            world
+                .spawn((
+                    ChildOf(root),
+                    GltfMaterialName("CS.iris".into()),
+                    GltfMeshName(mesh.into()),
+                    Name::new("Iris.Left"),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(source.clone()),
+                ))
+                .id()
+        });
+        app.update();
+        let mut weights = app
+            .world_mut()
+            .get_mut::<EffectiveExpressionWeights>(root)
+            .unwrap();
+        weights.0.clear();
+        weights.0.insert("blinkLeft".into(), 1.);
+        app.update();
+        for (eye, (mesh, side, blink)) in eyes.into_iter().zip(cases) {
+            let portrait = app.world().get::<Portrait>(eye).unwrap();
+            assert_eq!(portrait.side, Some(side), "{mesh}");
+            assert_eq!(dressed(&app, eye).expression.y, blink, "{mesh}");
         }
     }
 

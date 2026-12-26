@@ -766,41 +766,64 @@ mod tests {
     fn a_thrown_technique_moves_the_players_arm() {
         let mut atlas = forge_atlas();
         atlas.step(&[inscribe(0, slots([0; BELT_ROW]))]).unwrap();
-        let mut app = client_with("en-US", leave_sanctuary(atlas));
-        let world = app.world_mut();
-        let player = world
-            .query_filtered::<Entity, With<Player>>()
-            .single(world)
-            .unwrap();
-        let [rig, ..] = crate::locomotion::test_rig(world, player);
-        app.add_systems(
-            FixedUpdate,
-            crate::secondary::solo.after(crate::live::advance),
-        );
+        let atlas = leave_sanctuary(atlas);
+        // The same body with and without the throw, through the whole pose
+        // pipeline.
+        let dressed = |atlas: Atlas| {
+            let mut app = client_with("en-US", atlas);
+            crate::secondary::register(&mut app);
+            let world = app.world_mut();
+            let player = world
+                .query_filtered::<Entity, With<Player>>()
+                .single(world)
+                .unwrap();
+            let [rig, _, arm, _] = crate::locomotion::test_rig(world, player);
+            (app, rig, arm)
+        };
+        let saved = atlas.save().unwrap();
+        let (mut idle, _, idle_arm) =
+            dressed(Atlas::restore(elnath_worldgen::generate, &saved).unwrap());
+        let (mut app, rig, arm) = dressed(atlas);
         let weight = |app: &App| {
             (app.world().get::<crate::secondary::Response>(rig).unwrap())
                 .gait
                 .combat_weight()
         };
+        // How far the throw turns the arm away from the idle body's.
+        let turned = |app: &App, idle: &App| {
+            let arm = app.world().get::<Transform>(arm).unwrap().rotation;
+            let rest = idle.world().get::<Transform>(idle_arm).unwrap().rotation;
+            arm.angle_between(rest)
+        };
         tap(&mut app, KeyCode::KeyX);
+        tap(&mut idle, KeyCode::KeyX);
         assert_eq!(weight(&app), 0.);
+        assert!(turned(&app, &idle) < 1e-3);
         // The panel can stay up, and the throw still reaches the body.
         tap(&mut app, KeyCode::Backslash);
+        frame(&mut idle, TICK_MS);
         assert_eq!(
             sim(&app).fighter(0).unwrap().action,
             CombatActionState::Startup
         );
         let mut peak = weight(&app);
+        let mut swing = turned(&app, &idle);
         for _ in 0..12 {
             frame(&mut app, TICK_MS);
+            frame(&mut idle, TICK_MS);
             peak = peak.max(weight(&app));
+            swing = swing.max(turned(&app, &idle));
         }
         assert!(peak > 0.9, "{peak}");
+        assert!(swing > 0.5, "{swing} rad");
         for _ in 0..120 {
             frame(&mut app, TICK_MS);
+            frame(&mut idle, TICK_MS);
         }
         assert!(sim(&app).fighter(0).unwrap().technique.is_none());
         assert!(weight(&app) < 0.01);
+        let left = turned(&app, &idle);
+        assert!(left < 0.01, "{left} rad");
     }
 
     #[test]
