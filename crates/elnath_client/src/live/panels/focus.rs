@@ -5,13 +5,15 @@
 //! explicit `Enter` press after displaying the permanent-loss warning. All
 //! actions submit strictly through [`QueuedIntent`].
 use crate::{
-    customizer::Studio,
     dialogue::{Speech, tr},
-    framing::PhotoCameraRig,
     hud,
-    live::{QueuedIntent, RegionJournal, sample},
+    live::{
+        QueuedIntent, RegionJournal,
+        input_owner::{InputOwner, PanelId, resolve},
+        sample,
+    },
 };
-use bevy::{ecs::change_detection::Tick, input::InputSystems, prelude::*};
+use bevy::{ecs::change_detection::Tick, prelude::*};
 use elnath_core::{
     CLASS_ARTISAN, CLASS_BLADESMITH, CLASS_VANGUARD, ClassId, DISCIPLINE_ALCHEMY,
     DISCIPLINE_COMBAT, DISCIPLINE_FORAGING, DISCIPLINE_HAIRSTYLING, DISCIPLINE_SMITHING,
@@ -59,7 +61,7 @@ pub(super) fn register(app: &mut App) {
     }
     app.init_resource::<FocusPanel>()
         .add_systems(Startup, spawn)
-        .add_systems(PreUpdate, input.after(InputSystems).before(sample))
+        .add_systems(PreUpdate, input.after(resolve).before(sample))
         .add_systems(Update, refresh.before(hud::fit));
 }
 
@@ -148,35 +150,18 @@ fn current_focus_slots(journal: Option<&RegionJournal>) -> [Option<DisciplineId>
 
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
-    studio: Res<Studio>,
-    photo: Option<Res<PhotoCameraRig>>,
+    owner: Res<InputOwner>,
     journal: Option<Res<RegionJournal>>,
     mut panel: ResMut<FocusPanel>,
     mut queued: ResMut<QueuedIntent>,
 ) {
-    if studio.open || keys.just_pressed(KeyCode::KeyK) {
-        if panel.open || panel.pending_confirm.is_some() {
-            panel.open = false;
-            panel.pending_confirm = None;
-        }
-        return;
-    }
-    // Photo mode toggles in Update, after this PreUpdate input pass. Reserve
-    // the transition frame too, and leave the loadout open for the return.
-    if photo.is_some_and(|rig| rig.active || keys.just_pressed(KeyCode::F10)) {
-        return;
-    }
-    if keys.just_pressed(KeyCode::KeyP) {
-        panel.open = !panel.open;
+    let open = owner.owns(PanelId::Focus);
+    if panel.open != open {
+        panel.open = open;
         panel.pending_confirm = None;
         return;
     }
-    if !panel.open {
-        return;
-    }
-    if keys.just_pressed(KeyCode::Escape) {
-        panel.open = false;
-        panel.pending_confirm = None;
+    if !open {
         return;
     }
     if keys.just_pressed(KeyCode::Tab) {
@@ -454,7 +439,7 @@ fn refresh(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::live) mod tests {
     use super::*;
     use crate::live::tests::{client_in, frame, lines, press, sim};
     use elnath_sim::{Atlas, Crafter, seal};
@@ -482,7 +467,7 @@ mod tests {
         app
     }
 
-    fn seeded_bladesmith_atlas() -> Atlas {
+    pub(in crate::live) fn seeded_bladesmith_atlas() -> Atlas {
         let mut atlas = Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
         atlas.enable_living();
         let saved = atlas.save().unwrap();
@@ -533,12 +518,14 @@ mod tests {
             if toggle {
                 press(&mut app, F10);
             } else {
-                app.world_mut().resource_mut::<PhotoCameraRig>().focal_mm = 90.;
+                app.world_mut()
+                    .resource_mut::<crate::framing::PhotoCameraRig>()
+                    .focal_mm = 90.;
             }
             tap(&mut app, Backspace);
             release(&mut app, F10);
             frame(&mut control, TICK_MS);
-            let rig = app.world().resource::<PhotoCameraRig>();
+            let rig = app.world().resource::<crate::framing::PhotoCameraRig>();
             assert_eq!(rig.active, active);
             assert_eq!(rig.focal_mm, crate::framing::PHOTO_DEFAULT_FOCAL_MM);
             assert_eq!(slots(&app), slots(&control));
@@ -549,6 +536,10 @@ mod tests {
                 control.world().resource::<RegionJournal>().changes
             );
         }
+        // Photo mode closed the panel, so clearing a slot needs it open again.
+        tap(&mut app, Backspace);
+        assert_eq!(slots(&app)[0], Some(DISCIPLINE_FORAGING));
+        tap(&mut app, KeyP);
         tap(&mut app, Backspace);
         assert_eq!(slots(&app)[0], None);
     }

@@ -1,0 +1,531 @@
+//! Resolve keyboard and pointer ownership once, before picking and fixed ticks.
+//! Studio and Photo actually toggle later in Update. Both the outgoing and
+//! incoming mode reserve their transition frame, including the closing edge.
+use super::{Controls, QueuedIntent};
+use crate::{customizer::Studio, framing::PhotoCameraRig, smoke::Capture};
+use bevy::{input::InputSystems, picking::PickingSystems, prelude::*};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PanelId {
+    Focus,
+    Plots,
+    Civics,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Owner {
+    Studio,
+    Photo,
+    InteractivePanel(PanelId),
+    #[default]
+    Gameplay,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct InputOwner {
+    current: Owner,
+    generation: u64,
+}
+
+impl InputOwner {
+    pub(crate) fn gameplay(&self) -> bool {
+        self.current == Owner::Gameplay
+    }
+
+    pub(super) fn gameplay_generation(&self) -> Option<u64> {
+        self.gameplay().then_some(self.generation)
+    }
+
+    pub(super) fn owns(&self, panel: PanelId) -> bool {
+        self.current == Owner::InteractivePanel(panel)
+    }
+
+    fn next(
+        &self,
+        keys: &ButtonInput<KeyCode>,
+        studio: bool,
+        photo: bool,
+        captured: bool,
+    ) -> Owner {
+        use KeyCode::*;
+        // Profile captures open Studio with K while the script holds F.
+        if captured {
+            return Owner::Gameplay;
+        }
+        if studio || keys.just_pressed(KeyK) {
+            return Owner::Studio;
+        }
+        if photo || keys.just_pressed(F10) {
+            return Owner::Photo;
+        }
+        // Simultaneous toggles have a fixed priority, independent of ECS order.
+        for (key, panel) in [
+            (KeyB, PanelId::Civics),
+            (KeyY, PanelId::Plots),
+            (KeyP, PanelId::Focus),
+        ] {
+            if keys.just_pressed(key) {
+                return if self.owns(panel) {
+                    Owner::Gameplay
+                } else {
+                    Owner::InteractivePanel(panel)
+                };
+            }
+        }
+        if matches!(self.current, Owner::InteractivePanel(_))
+            && !(self.owns(PanelId::Focus) && keys.just_pressed(Escape))
+        {
+            self.current
+        } else {
+            Owner::Gameplay
+        }
+    }
+}
+
+pub(super) fn register(app: &mut App) {
+    app.init_resource::<InputOwner>().add_systems(
+        PreUpdate,
+        resolve.after(InputSystems).before(PickingSystems::Hover),
+    );
+}
+
+pub(crate) fn resolve(
+    keys: Res<ButtonInput<KeyCode>>,
+    studio: Res<Studio>,
+    photo: Option<Res<PhotoCameraRig>>,
+    capture: Option<Res<Capture>>,
+    mut owner: ResMut<InputOwner>,
+    mut queued: ResMut<QueuedIntent>,
+    mut controls: ResMut<Controls>,
+) {
+    let next = owner.next(
+        &keys,
+        studio.open,
+        photo.is_some_and(|rig| rig.active),
+        capture.is_some(),
+    );
+    if next != owner.current {
+        owner.current = next;
+        owner.generation = owner.generation.wrapping_add(1);
+        // A short render frame may have buffered an action in either slot
+        // without running a fixed tick. Never submit it for the next owner.
+        queued.0 = None;
+        controls.queued = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::{
+        RegionJournal,
+        panels::{
+            civics::CivicsPanel,
+            craft::tests::forge_journal,
+            focus::{FocusPanel, tests::seeded_bladesmith_atlas},
+            plots::PlotsPanelState,
+        },
+        tests::{client, frame, press, sim},
+    };
+    use KeyCode::*;
+    use bevy::{
+        camera::RenderTarget,
+        picking::{
+            backend::HitData,
+            events::{Pointer, PointerCancel, PointerClick, PointerPress, PointerRelease},
+            pointer::{Location, PointerButton, PointerId},
+        },
+        ui_widgets::Button,
+    };
+    use elnath_core::CLASS_BLADESMITH;
+    use elnath_sim::RegionIntent;
+
+    fn photo_client() -> App {
+        let mut app = client();
+        crate::framing::register(&mut app);
+        app
+    }
+
+    // No fixed tick: inspect both queue slots before even rejected submissions
+    // could be consumed by the simulation.
+    fn chord(app: &mut App, keys: &[KeyCode]) {
+        for &key in keys {
+            press(app, key);
+        }
+        frame(app, 0);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    fn assert_empty(app: &App) {
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        assert_eq!(app.world().resource::<Controls>().queued, None);
+    }
+
+    fn arm_bladesmith(app: &mut App) {
+        for key in [KeyP, Tab, Tab, Enter] {
+            chord(app, &[key]);
+        }
+        assert_eq!(
+            app.world().resource::<FocusPanel>().pending_confirm,
+            Some(CLASS_BLADESMITH)
+        );
+        assert_empty(app);
+    }
+
+    #[test]
+    fn photo_cancels_permanent_advancement_and_rejects_hidden_enter() {
+        let mut app = photo_client();
+        app.insert_resource(RegionJournal::new(seeded_bladesmith_atlas()));
+        let before = sim(&app)
+            .owner_mastery(0)
+            .unwrap()
+            .progression
+            .specialization;
+        arm_bladesmith(&mut app);
+        chord(&mut app, &[F10]);
+        assert!(app.world().resource::<PhotoCameraRig>().active);
+        let panel = app.world().resource::<FocusPanel>();
+        assert!(!panel.open);
+        assert_eq!(panel.pending_confirm, None);
+        chord(&mut app, &[Enter]);
+        assert_empty(&app);
+        frame(&mut app, 34);
+        assert_eq!(
+            sim(&app)
+                .owner_mastery(0)
+                .unwrap()
+                .progression
+                .specialization,
+            before
+        );
+        assert!(
+            app.world()
+                .resource::<RegionJournal>()
+                .changes
+                .iter()
+                .all(|(_, intent)| !matches!(intent, RegionIntent::AdvanceClass { .. }))
+        );
+        // Reopening requires a new warning, even on the same class.
+        for key in [F10, KeyP, Enter] {
+            chord(&mut app, &[key]);
+        }
+        assert_eq!(
+            app.world().resource::<FocusPanel>().pending_confirm,
+            Some(CLASS_BLADESMITH)
+        );
+        assert_empty(&app);
+    }
+
+    #[test]
+    fn studio_and_panel_switches_disarm_focus_and_drop_buffered_submissions() {
+        for key in [KeyK, KeyY, KeyB] {
+            let mut app = client();
+            arm_bladesmith(&mut app);
+            chord(&mut app, &[key, Enter]);
+            let focus = app.world().resource::<FocusPanel>();
+            assert!(!focus.open);
+            assert_eq!(focus.pending_confirm, None);
+            assert_empty(&app);
+        }
+        let mut app = photo_client();
+        arm_bladesmith(&mut app);
+        chord(&mut app, &[Enter]);
+        assert!(matches!(
+            app.world().resource::<Controls>().queued,
+            Some(RegionIntent::AdvanceClass { confirm: true, .. })
+        ));
+        chord(&mut app, &[Digit1]);
+        assert!(app.world().resource::<QueuedIntent>().0.is_some());
+        chord(&mut app, &[F10]);
+        assert_empty(&app);
+    }
+
+    #[test]
+    fn photo_blocks_plot_and_notice_actions_until_after_exit() {
+        for (toggle, action) in [(KeyY, Digit5), (KeyB, KeyL)] {
+            let mut app = photo_client();
+            chord(&mut app, &[toggle]);
+            assert!(!app.world().resource::<InputOwner>().gameplay());
+            chord(&mut app, &[F10]);
+            chord(&mut app, &[action]);
+            assert_empty(&app);
+            for key in [
+                KeyP, KeyB, KeyY, Digit1, Digit2, Digit3, Digit4, KeyQ, Digit5, Digit6, Digit7,
+                Digit8, Digit9, Digit0, KeyV, KeyO, KeyL, Tab, Enter, Backspace,
+            ] {
+                chord(&mut app, &[key]);
+                assert_empty(&app);
+            }
+            chord(&mut app, &[F10, toggle, action]);
+            assert!(!app.world().resource::<PhotoCameraRig>().active);
+            assert!(!app.world().resource::<FocusPanel>().open);
+            assert_eq!(
+                *app.world().resource::<PlotsPanelState>(),
+                PlotsPanelState::default()
+            );
+            assert_eq!(
+                *app.world().resource::<CivicsPanel>(),
+                CivicsPanel::default()
+            );
+            assert_empty(&app);
+            frame(&mut app, 17);
+            assert!(app.world().resource::<RegionJournal>().changes.iter().all(
+                |(_, intent)| !matches!(
+                    intent,
+                    RegionIntent::TendPlot { .. } | RegionIntent::PostNotice { .. }
+                )
+            ));
+            chord(&mut app, &[toggle]);
+            chord(&mut app, &[action]);
+            assert!(app.world().resource::<Controls>().queued.is_some());
+        }
+    }
+
+    #[test]
+    fn shared_keys_move_only_the_exclusive_panel() {
+        let mut app = client();
+        app.world_mut()
+            .resource_mut::<PlotsPanelState>()
+            .selected_slot = 2;
+        app.world_mut().resource_mut::<FocusPanel>().slot_cursor = 1;
+        chord(&mut app, &[KeyP, KeyY]);
+        chord(&mut app, &[Digit1]);
+        let plots = app.world().resource::<PlotsPanelState>();
+        assert!(plots.open);
+        assert_eq!(plots.selected_slot, 0);
+        let focus = app.world().resource::<FocusPanel>();
+        assert!(!focus.open);
+        assert_eq!(focus.slot_cursor, 1);
+        assert_empty(&app);
+        chord(&mut app, &[KeyP, KeyB]);
+        chord(&mut app, &[Tab]);
+        let civics = app.world().resource::<CivicsPanel>();
+        assert!(civics.open);
+        assert_eq!((civics.path_index, civics.notice_index), (1, 1));
+        assert!(!app.world().resource::<PlotsPanelState>().open);
+        let focus = app.world().resource::<FocusPanel>();
+        assert!(!focus.open);
+        assert_eq!(focus.class_cursor, 0);
+        assert_eq!(app.world().resource::<InputOwner>().generation, 2);
+        assert_empty(&app);
+    }
+
+    #[test]
+    fn profile_capture_opens_studio_while_held_gather_completes() {
+        let mut app = client();
+        crate::smoke::profile_input(&mut app);
+        // The script presses K and holds F on its first frame.
+        for _ in 0..2 {
+            frame(&mut app, 250);
+            assert!(app.world().resource::<Studio>().open);
+            assert_eq!(app.world().resource::<Controls>().work, Some(KeyF));
+        }
+        assert!(sim(&app).task(0).is_some());
+        for _ in 2..12 {
+            frame(&mut app, 250);
+        }
+        assert!(app.world().resource::<Studio>().open);
+        let sim = sim(&app);
+        assert_eq!(sim.inventory(0).unwrap().items().len(), 2);
+        assert_eq!(
+            sim.skills(0).unwrap().level(elnath_core::Skill::Foraging),
+            1
+        );
+    }
+
+    #[test]
+    fn studio_preempts_photo_and_generation_tracks_only_owner_changes() {
+        let mut app = photo_client();
+        for (keys, expected, generation) in [
+            (&[F10, KeyP][..], Owner::Photo, 1),
+            (&[KeyK, KeyB], Owner::Studio, 2),
+            (&[F10], Owner::Studio, 2),
+            (&[KeyK, KeyY], Owner::Studio, 2),
+            (&[], Owner::Gameplay, 3),
+            (&[KeyP], Owner::InteractivePanel(PanelId::Focus), 4),
+            (&[Escape], Owner::Gameplay, 5),
+        ] {
+            chord(&mut app, keys);
+            let owner = app.world().resource::<InputOwner>();
+            assert_eq!((owner.current, owner.generation), (expected, generation));
+        }
+    }
+
+    fn idle_forge(app: &mut App) -> Entity {
+        let (journal, valley) = forge_journal(false);
+        app.insert_resource(journal).insert_resource(valley);
+        frame(app, 0);
+        // An idle forge exposes exactly one button (Start).
+        app.world_mut()
+            .query_filtered::<(Entity, &Visibility), With<Button>>()
+            .iter(app.world())
+            .find(|(_, v)| **v == Visibility::Inherited)
+            .unwrap()
+            .0
+    }
+
+    fn primary_press(entity: Entity) -> PointerPress {
+        PointerPress {
+            entity,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: RenderTarget::Image(Handle::<Image>::default().into())
+                        .normalize(None)
+                        .unwrap(),
+                    position: Vec2::ZERO,
+                },
+            ),
+            button: PointerButton::Primary,
+            hit: HitData::new(Entity::PLACEHOLDER, 0., None, None),
+            count: 1,
+        }
+    }
+
+    fn primary_click(entity: Entity) -> PointerClick {
+        let down = primary_press(entity);
+        PointerClick {
+            entity,
+            pointer: down.pointer,
+            button: down.button,
+            hit: down.hit,
+            duration: std::time::Duration::from_millis(50),
+            count: 1,
+        }
+    }
+
+    #[test]
+    fn craft_requires_an_uninterrupted_gameplay_press() {
+        let mut app = client();
+        let start = idle_forge(&mut app);
+        for during_focus in [true, false] {
+            if during_focus {
+                chord(&mut app, &[KeyP]);
+            }
+            app.world_mut().trigger(primary_press(start));
+            if !during_focus {
+                chord(&mut app, &[KeyP]);
+            }
+            assert!(app.world().resource::<FocusPanel>().open);
+            chord(&mut app, &[Escape]);
+            assert!(app.world().resource::<InputOwner>().gameplay());
+            // Bevy delivers Click before Release on pointer up.
+            app.world_mut().trigger(primary_click(start));
+            assert_empty(&app);
+            let down = primary_press(start);
+            app.world_mut().trigger(PointerRelease {
+                entity: start,
+                pointer: down.pointer,
+                button: down.button,
+                hit: down.hit,
+            });
+        }
+        // A release without a click (or a cancellation) disarms a valid press.
+        let down = primary_press(start);
+        app.world_mut().trigger(down.clone());
+        app.world_mut().trigger(PointerRelease {
+            entity: start,
+            pointer: down.pointer.clone(),
+            button: down.button,
+            hit: down.hit.clone(),
+        });
+        app.world_mut().trigger(primary_click(start));
+        assert_empty(&app);
+        app.world_mut().trigger(down.clone());
+        app.world_mut().trigger(PointerCancel {
+            entity: start,
+            pointer: down.pointer,
+            hit: down.hit,
+        });
+        app.world_mut().trigger(primary_click(start));
+        assert_empty(&app);
+        frame(&mut app, 34);
+        assert!(!sim(&app).owner_mastery(0).unwrap().mastery.is_active());
+    }
+
+    #[test]
+    fn studio_and_photo_block_gameplay_and_craft_clicks_on_entry_active_and_exit() {
+        for toggle in [KeyK, F10] {
+            let mut app = photo_client();
+            let start = idle_forge(&mut app);
+            app.add_systems(
+                PreUpdate,
+                (move |keys: Res<ButtonInput<KeyCode>>, mut commands: Commands| {
+                    if keys.just_pressed(KeyR) {
+                        commands.trigger(primary_press(start));
+                        commands.trigger(primary_click(start));
+                    }
+                })
+                .in_set(PickingSystems::Hover)
+                .before(crate::live::sample),
+            );
+
+            // Also cancel gameplay edges sampled just before the mode switch.
+            chord(&mut app, &[KeyE, KeyG, KeyU, Space, ShiftLeft, KeyF]);
+            assert!(app.world().resource::<Controls>().jump);
+            for (edge, active) in [(true, true), (false, true), (true, false)] {
+                if edge {
+                    press(&mut app, toggle);
+                }
+                chord(
+                    &mut app,
+                    &[
+                        KeyE, KeyG, KeyU, Space, ShiftRight, KeyR, KeyF, KeyC, KeyJ, KeyN, KeyH,
+                    ],
+                );
+                let controls = app.world().resource::<Controls>();
+                assert!(
+                    !controls.jump
+                        && !controls.interact
+                        && !controls.gift
+                        && !controls.use_item
+                        && !controls.dodge
+                );
+                assert_eq!(controls.work, None);
+                assert_eq!(controls.selection, 0);
+                assert_empty(&app);
+                assert_eq!(
+                    app.world().resource::<Studio>().open
+                        || app.world().resource::<PhotoCameraRig>().active,
+                    active
+                );
+                if active {
+                    chord(&mut app, &[KeyT]);
+                    assert_eq!(*app.world().resource::<crate::tea::TeaBreak>(), default());
+                }
+            }
+            frame(&mut app, 34);
+            assert_empty(&app);
+            assert!(
+                app.world()
+                    .resource::<RegionJournal>()
+                    .changes
+                    .iter()
+                    .all(|(_, intent)| *intent == RegionIntent::Move([0; 3]))
+            );
+            // Prove the same observer and keyboard edge work again in gameplay.
+            chord(&mut app, &[KeyR]);
+            let controls = app.world().resource::<Controls>();
+            assert_eq!(controls.selection, 1);
+            assert!(matches!(
+                controls.queued,
+                Some(RegionIntent::CraftAction { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn routing_allocates_nothing() {
+        let owner = InputOwner::default();
+        let mut keys = ButtonInput::default();
+        keys.press(KeyY);
+        let allocations = crate::heap::allocs(|| {
+            for _ in 0..1000 {
+                std::hint::black_box(owner.next(&keys, false, false, false));
+            }
+        });
+        assert_eq!(allocations, 0);
+    }
+}
