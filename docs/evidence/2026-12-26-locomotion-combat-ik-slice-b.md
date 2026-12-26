@@ -22,3 +22,21 @@ The client has a binary target only. Cargo rejected the requested library target
 - `python -I -B tools/audit_privacy.py` reported 0 findings. `git diff --check` and the staged diff check reported 0 errors.
 
 CPU-only verification. No GPU capture, human playtest or live multiplayer session. Architecture map regeneration and check, feature catalog, systems list and backlog updates are deferred to the combined rollup.
+
+## Review Fix Verification
+
+Code and tests at `6656260b8d1748774b666de77d8da00f04e12464`. The client has only a binary target. Cargo rejected the library target and multiple positional filters, so the combined run passes its filters to the test harness after `--`. Both debug profiles disabled debug information, the compiler wrapper was empty and Cargo used two jobs.
+
+| CPU check | Passed | Failed | Ignored | Filtered out |
+| --- | ---: | ---: | ---: | ---: |
+| `cargo test -j 2 -p elnath_client --bin elnath_client -- locomotion:: ajian_ hand_pose:: secondary:: --test-threads=4` | 252 | 0 | 3 | 638 |
+| `cargo test -j 2 -p elnath_client --bin elnath_client gait_continuity -- --test-threads=4` | 37 | 0 | 0 | 856 |
+| `cargo test -j 2 -p elnath_client --bin elnath_client -- ik:: steep_grades_and_a_crease --nocapture --test-threads=2` | 16 | 0 | 0 | 877 |
+
+The combined run includes all 37 gait tests. The last run repeats the terrain matrix alongside 15 IK tests. The three ignored release measurements are `profile_sampling`, `spring_cost` and `cloth_cost`. Test executable SHA-256 was `771f630a3a0d53468983f496a36045192a82fcd47300fea37561e41201b4bc8c`.
+
+- Walk and run on Aster and Yura covered grades ±0.45 and ±0.50 and a flat-to-0.30 crease. Across 20 cases of 121 ticks, peak pitch error after removing foot roll was 2.87° or less, penetration stayed below 0.85 mm and terrain-relative ankle rise or fall stayed below 27.72 mm per tick. Both rigs also walked over a 160 mm riser with less than 90 mm of vertical ankle travel per tick.
+- The signed 180° reversal followed by three steady ticks and 10° of steering stayed within the quintic speed bound. Signed 44°, 45° and 46° turns all eased to completion.
+- Backward travel kept the held guard facing forward. For gaps of 6 and 12 ticks, guard entry and release matched the previous action through the missing ticks and one update of the new action on arrival. Duplicate frames held the same pose.
+
+`cargo clippy -j 2 -p elnath_client --bin elnath_client --tests -- -D warnings` reported 0 warnings. `cargo fmt --all -- --check` reported 0 differences. `python -I -B tools/audit_privacy.py` reported 0 findings and `git diff --check` reported 0 errors. The tracked architecture map remains stale pending the combined rollup. A separately generated map passed its check. No GPU, live network or human playtest was run.
